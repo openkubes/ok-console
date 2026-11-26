@@ -77,7 +77,6 @@ let probeCode: string | undefined
 let loginLocation = '/'
 let largeAsset = false
 let foreignRedirect = false
-let failRouting = false
 const serveConsole = (replica: string): https.RequestListener => (request, response) => {
   const url = new URL(request.url!, origin)
   requests.push({ path: url.pathname, cookie: request.headers.cookie ?? '', host: request.headers.host!, replica })
@@ -152,7 +151,7 @@ beforeEach(() => {
   rejectionStatus = 401; rejectionCode = 'OIDC_TRANSACTION_INVALID'; mintOnReject = false; denyProtected = true
   omitTransaction = false; loginStatus = 303; omitSession = false; sessionStatus = 200
   formOnConsole = false; rejectCookieExpired = false; advanceDuring = false
-  probeCode = undefined; loginLocation = '/'; largeAsset = false; foreignRedirect = false; failRouting = false
+  probeCode = undefined; loginLocation = '/'; largeAsset = false; foreignRedirect = false
   runner = new Runner(config, { now: () => now })
 
 })
@@ -325,7 +324,11 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
 })
 
 it('UNIX socket survives clients; protocol and artifacts never disclose planted values', async () => {
-  const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs'), '--socket'], { env: { ...process.env, TMPDIR: directory }, stdio: ['pipe', 'pipe', 'pipe'] })
+  // Private sandbox for everything the runner could write: TMPDIR, HOME and cwd. Inputs live elsewhere.
+  const sandbox = await mkdtemp(join(tmpdir(), 'ok170-leak-'))
+  const [sandboxTmp, sandboxHome, sandboxCwd] = ['tmp', 'home', 'cwd'].map((name) => join(sandbox, name))
+  for (const path of [sandboxTmp, sandboxHome, sandboxCwd]) await mkdir(path)
+  const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs'), '--socket'], { cwd: sandboxCwd, env: { ...process.env, TMPDIR: sandboxTmp, HOME: sandboxHome }, stdio: ['pipe', 'pipe', 'pipe'] })
   let stderr = '', stdout = '', wire = ''
   child.stderr.on('data', (chunk) => { stderr += chunk })
   child.stdout.on('data', (chunk) => { stdout += chunk })
@@ -374,16 +377,20 @@ it('UNIX socket survives clients; protocol and artifacts never disclose planted 
     }
     // The supplied identity, secret, TLS private keys are inputs, not artifacts.
     // The socket's private directory must be gone; Chromium's profile is ephemeral.
-    expect((await readdir(directory)).filter((name) => name.startsWith('ok170-session-'))).toEqual([])
+    expect((await readdir(sandboxTmp)).filter((name) => name.startsWith('ok170-session-') || name.startsWith('ok170-browser-'))).toEqual([])
+    await walk(sandbox)
     await walk(moduleDir)
     const evidence = [stdout, stderr, wire, ...artifacts].join('\n')
-    for (const value of Object.values(planted)) expect(evidence).not.toContain(value)
+    for (const value of Object.values(planted)) {
+      for (const form of [value, JSON.stringify(value).slice(1, -1), Buffer.from(value).toString('base64')]) expect(evidence).not.toContain(form)
+    }
     expect(evidence).not.toContain('FAKE_CODE_PRIVATE')
     expect(evidence).not.toContain('FAKE_STATE_PRIVATE')
     // A malformed request carrying private strings also produces a fixed error.
   } finally {
     child.kill('SIGTERM')
     lines.close()
+    await rm(sandbox, { recursive: true, force: true })
   }
 }, 60000)
 

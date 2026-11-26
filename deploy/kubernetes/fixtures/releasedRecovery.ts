@@ -23,7 +23,7 @@ export const releaseRecord = (record: Record<string, unknown>) => ({ ...record, 
 export const recoveryTree = async () => {
   const root = await mkdtemp(join(tmpdir(), 'ok-console-recovery-tree-'))
   const target = join(root, 'deploy', 'kubernetes')
-  for (const path of ['base', 'overlays', 'recovery-image.mjs', 'render-ok-shared-recovery.mjs', 'verify-recovery-image.sh']) {
+  for (const path of ['base', 'overlays', 'recovery-image.mjs', 'recovery-render.mjs', 'render-ok-shared-recovery.mjs', 'verify-recovery-image.sh']) {
     await cp(join(kubernetesDir, path), join(target, path), { recursive: true })
   }
   const file = join(target, 'overlays', 'expected-digests.json')

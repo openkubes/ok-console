@@ -329,16 +329,29 @@ verification and cleanup emit `KIND-PROOF PASS v1.34.1`.
 From the reviewed checkout, use local `kubectl kustomize` and Python 3 with PyYAML.
 
 ```sh
-node deploy/kubernetes/build-ok170-g0-package.mjs --release release.json --out new-g0-directory
+node deploy/kubernetes/build-ok170-g0-package.mjs --new-identifiers ledger.json
+node deploy/kubernetes/build-ok170-g0-package.mjs --release release.json \
+  --identifiers ledger.json --out new-g0-directory --checkpoint g0 \
+  --deltas deltas.json --allowlist allowlist.json
 ```
 
-Use [the synthetic release fixture](fixtures/ok170-release.json) for the JSON
-shape. Set `sourceRevision` to the reviewed checkout's full revision. The root
-`expected-images.json` describes the G0 baseline (C0/P0). When reviewed
-checkpoint inputs are available, pass `--deltas deltas.json --allowlist
-allowlist.json` to include them in the hashes. Obtain their values through the
-procedure's live admission and inventory steps. Check the proposed identifier
-ledger values and first-use status at G0. A retry or new window requires fresh
-reviewed identifiers. For `C1_UPGRADE`, review the Deployment and its separate
-`C1_UPGRADE_CONFIGMAP.json` together. Recovery stays blocked until the reviewed
-bootstrap and breakglass pins match the release and the sentinel is released.
+Use [the release fixture](fixtures/ok170-release.json) for the input shape. Its
+C0/P0 image references match the tracked pins. Its candidate digests and
+platform child digests are synthetic. Check the manifest's claimed
+`sourceRevision` against `REVIEWED_CHECKOUT` and review the recorded render
+versions before approval. Compare `SHA256SUMS` with the verifier's pathname
+ordering using `LC_ALL=C`.
+
+Select `g0`, `post-upgrade`, `rollback` or `forward` for the checkpoint's
+runtime identity. Phase 3.1 expects C0/P0 during rollback. Pass the reviewed
+overlay's directory name with `--overlay` (default `ok-shared-live`), and point
+`OK170_OVERLAY` at that directory when running the verifier. Obtain the deltas
+and allowlist from the procedure's admission and inventory steps. Use
+`--artifacts-only` for a draft before those inputs are available.
+
+Review the ledger and confirm first use before approval. Generate a fresh
+ledger for each new window. The retry row supplies one unused pair. Further
+retries require fresh values and reapproval. The separate per-object
+`C1_UPGRADE_CONFIGMAP.json` remains provisional pending the G0 delta and a
+procedure decision on its apply step. Recovery rendering requires released,
+reviewed bootstrap and breakglass pins that match the release.

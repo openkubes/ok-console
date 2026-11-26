@@ -62,16 +62,25 @@ export const commitRevision = (value) => typeof value === 'string' && /^[a-f0-9]
 export const bootstrapReleaseTag = (value) => typeof value === 'string' && /^dev-v[0-9][0-9A-Za-z.-]{0,63}$/.test(value)
 
 // Split literals so the source itself is covered by the deploy/ scan.
-const rejectedImageIdentifiers = [
+const rejectedDigests = [
   ['5ddb683f54a41922dbe16a8817c59c4e05', '7e860c474895a18ae8c346f98cf903'],
   ['5c967e2b1e744cff9f6d5fdc290569d02', 'f5624cacee80527a748df020d5f035c'],
+].map((parts) => parts.join(''))
+const rejectedTags = [
   ['dev-breakglass-v0.1.0-', 'rc.30'],
   ['console-observer-dev-v0.1.0-', 'rc.21'],
   ['sha-93c99385426ea3a2f52e', '77aeda83b85301288d6c'],
   ['sha-96027be2d8eefd9a20d', '13a96d021fde351ea43e9'],
 ].map((parts) => parts.join(''))
 
-export const findRejectedImage = (text) => rejectedImageIdentifiers.find((identifier) => text.toLowerCase().includes(identifier))
+const rejectedTagPatterns = rejectedTags.map((identifier) => [
+  identifier, new RegExp(`(?:^|[^0-9A-Za-z])${identifier.replaceAll('.', '\\.')}(?![0-9A-Za-z])`, 'i'),
+])
+export function findRejectedImage(text) {
+  const normalized = text.toLowerCase()
+  return rejectedDigests.find((digest) => normalized.includes(digest))
+    ?? rejectedTagPatterns.find(([, pattern]) => pattern.test(text))?.[0]
+}
 
 export const validateExpectedDigests = (parsed) => {
   const names = Object.values(overlays)

@@ -1,0 +1,100 @@
+import { spawnSync } from 'node:child_process'
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { parse } from '../recovery-image.mjs'
+import { stop, readJson } from './config.mjs'
+
+export const context = 'ok-shared-admin@ok-shared'
+export function targetEnvironment(config, inherited = process.env) {
+  if (Object.keys(inherited).some((key) => key.startsWith('KUBECTL_') && !(key === 'KUBECTL_KUBERC' && inherited[key] === 'false'))) stop('target', 'KUBECTL environment') // guard: target-kubectl-env
+  if (inherited.KUBECONFIG !== undefined && inherited.KUBECONFIG !== config.kubeconfig) stop('target', 'KUBECONFIG environment') // guard: target-kube-env
+  return { ...inherited, KUBECONFIG: config.kubeconfig, KUBECTL_KUBERC: 'false' }
+}
+export function kubectl(config, args, input, inherited = process.env) {
+  const result = spawnSync('kubectl', ['--context', context, ...args], { env: targetEnvironment(config, inherited), input, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+  if (result.error || result.status !== 0) stop('target', 'kubectl command failed') // guard: target-command
+  return result.stdout
+}
+export function checkKubeconfig(config, document) {
+  if (document?.clusters?.length !== 1 || document?.users?.length !== 1 || document?.contexts?.length !== 1) stop('target', 'one cluster user context required') // guard: target-counts
+  const selected = document.contexts[0]
+  if (selected.name !== context || document['current-context'] !== context || selected.context?.cluster !== document.clusters[0].name || selected.context?.user !== document.users[0].name) stop('target', 'context binding') // guard: target-context
+  const cluster = document.clusters[0].cluster
+  if (cluster?.['insecure-skip-tls-verify'] !== undefined && cluster['insecure-skip-tls-verify'] !== false) stop('target', 'insecure TLS') // guard: target-insecure
+  if (typeof cluster?.['certificate-authority-data'] !== 'string' || !cluster['certificate-authority-data'].trim()) stop('target', 'CA data required') // guard: target-ca
+  if (cluster.server !== config.expectedServer) stop('target', 'server mismatch') // guard: target-server
+  if (config.forbiddenServers.includes(cluster.server)) stop('target', 'forbidden server') // guard: target-forbidden
+}
+export function checkTarget(config, { nonce, inherited = process.env, run = kubectl } = {}) {
+  targetEnvironment(config, inherited)
+  const documents = parse('yaml', readFileSync(config.kubeconfig, 'utf8'), 'STOP target kubeconfig YAML')
+  if (documents.length !== 1) stop('target', 'single kubeconfig document') // guard: target-document
+  const [document] = documents
+  checkKubeconfig(config, document)
+  const call = (args) => run(config, args, undefined, inherited)
+  const uid = call(['get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}']).trim()
+  if (uid !== config.expectedKubeSystemUid) stop('target', 'kube-system UID') // guard: target-uid
+  const nodes = JSON.parse(call(['get', 'nodes', '-o', 'json']))
+  if (!Array.isArray(nodes.items) || nodes.items.length === 0) stop('target', 'empty nodes') // guard: target-empty
+  if (nodes.items.some((node) => typeof node.metadata?.name !== 'string' || !node.metadata.name.startsWith(config.nodePrefix))) stop('target', 'node prefix') // guard: target-prefix
+  if (nonce !== undefined) verifyMarker(config, nonce, run, inherited)
+  return { server: config.expectedServer, kubeSystemUid: uid }
+}
+export function verifyMarker(config, nonce, run = kubectl, inherited = process.env) {
+  const marker = JSON.parse(run(config, ['get', 'configmap', 'ok170-rehearsal-marker', '-n', 'kube-system', '-o', 'json'], undefined, inherited))
+  if (typeof nonce !== 'string' || !nonce || marker.data?.runNonce !== nonce) stop('target', 'marker nonce') // guard: target-marker
+  return marker
+}
+function identity(object) {
+  const { apiVersion, kind, metadata } = object ?? {}
+  if (typeof apiVersion !== 'string' || typeof kind !== 'string' || typeof metadata?.name !== 'string' || !/^[A-Za-z][A-Za-z0-9]*$/.test(kind) || !/^[a-z0-9][a-z0-9.-]*$/.test(metadata.name) || (metadata.namespace !== undefined && !/^[a-z0-9][a-z0-9.-]*$/.test(metadata.namespace))) stop('target', 'object identity') // guard: target-identity
+  return { apiVersion, kind, name: metadata.name, ...(metadata.namespace ? { namespace: metadata.namespace } : {}) }
+}
+const resource = (id) => `${id.kind}${id.apiVersion.includes('/') ? `.${id.apiVersion.split('/')[0]}` : ''}/${id.name}`
+const scope = (id) => id.namespace ? ['-n', id.namespace] : []
+export function assertSetupAbsent(config, rendered, run = kubectl) {
+  const objects = [{ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'ok170-rehearsal-marker', namespace: 'kube-system' } },
+    { apiVersion: 'v1', kind: 'Namespace', metadata: { name: 'openkubes-console' } },
+    ...rendered.filter((object) => ['ClusterRole', 'ClusterRoleBinding', 'Namespace'].includes(object.kind))]
+  for (const object of objects) {
+    const id = identity(object)
+    const found = run(config, ['get', resource(id), ...scope(id), '--ignore-not-found', '-o', 'json'])
+    if (found.trim()) stop('target', `setup object exists ${id.kind}/${id.name}`) // guard: target-existing
+  }
+}
+export function recordCreatedObject(path, object) {
+  const id = identity(object)
+  if (typeof object.metadata.uid !== 'string' || !object.metadata.uid) stop('target', 'created UID required') // guard: target-created-uid
+  const records = existsSync(path) ? readJson(path) : []
+  if (!Array.isArray(records) || records.some((entry) => entry.kind === id.kind && entry.name === id.name && entry.namespace === id.namespace)) stop('target', 'duplicate created record') // guard: target-duplicate
+  records.push({ ...id, uid: object.metadata.uid })
+  writeFileSync(path, `${JSON.stringify(records, null, 2)}\n`, { mode: 0o600 })
+}
+export function createMarker(config, nonce, recordPath, run = kubectl) {
+  if (typeof nonce !== 'string' || !nonce) stop('target', 'marker nonce required') // guard: target-create-nonce
+  const marker = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'ok170-rehearsal-marker', namespace: 'kube-system' }, data: { runNonce: nonce } }
+  const created = JSON.parse(run(config, ['create', '-f', '-', '-o', 'json'], JSON.stringify(marker)))
+  recordCreatedObject(recordPath, created)
+  return created
+}
+// Kubernetes DeleteOptions carries the UID precondition atomically; a GET followed by
+// ordinary kubectl delete would allow a replacement object to be removed in the race.
+export function deleteCreatedObjects(config, recordPath, nonce, run = kubectl) {
+  checkTarget(config, { nonce, run })
+  const records = readJson(recordPath)
+  if (!Array.isArray(records)) stop('target', 'created records') // guard: target-records
+  for (const entry of [...records].reverse()) {
+    const id = identity({ apiVersion: entry.apiVersion, kind: entry.kind, metadata: entry })
+    if (typeof entry.uid !== 'string' || !entry.uid) stop('target', 'record UID required') // guard: target-record-uid
+    const raw = run(config, ['get', resource(id), ...scope(id), '--ignore-not-found', '-o', 'json'])
+    if (!raw.trim()) continue
+    const current = JSON.parse(raw)
+    if (current.metadata?.uid !== entry.uid) stop('target', 'delete UID mismatch') // guard: target-delete-uid
+    // Discovery supplies the plural resource rather than guessing English plurals.
+    const api = id.apiVersion.includes('/') ? `/apis/${id.apiVersion}` : `/api/${id.apiVersion}`
+    const discovery = JSON.parse(run(config, ['get', '--raw', api]))
+    const matches = discovery.resources.filter((item) => item.kind === id.kind && !item.name.includes('/') && item.namespaced === Boolean(id.namespace))
+    if (matches.length !== 1) stop('target', 'delete discovery') // guard: target-discovery
+    const url = `${api}${id.namespace ? `/namespaces/${id.namespace}` : ''}/${matches[0].name}/${id.name}`
+    run(config, ['delete', '--raw', url, '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: entry.uid } }))
+  }
+}

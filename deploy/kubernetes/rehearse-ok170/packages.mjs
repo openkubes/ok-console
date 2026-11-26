@@ -1,0 +1,176 @@
+import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { readFileSync, writeFileSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, existsSync, renameSync, rmSync, cpSync } from 'node:fs'
+import { resolve, join, dirname, relative } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { parse } from '../recovery-image.mjs'
+import { stop, readJson, suppliedFiles } from './config.mjs'
+
+export const inputNames = ['deltas', 'allowlist', 'release-selected', 'undo-selected', 'pre-h-allowlist', 'post-h-allowlist']
+export const packagePlan = [
+  ['g0-pre-h', 'g0', 'pre-h'], ['g0-post-h', 'g0', 'post-h'],
+  ['post-upgrade', 'post-upgrade', 'post-h'], ['rollback', 'rollback', 'post-h'], ['forward', 'forward', 'post-h'],
+]
+export const toolNames = ['build-ok170-g0-package.mjs', 'ok170-gates.mjs', 'verify-ok-shared-readonly.sh', 'recovery-image.mjs', 'recovery-render.mjs']
+export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const json = (value) => `${JSON.stringify(value, null, 2)}\n`
+function files(root, prefix = '') {
+  return readdirSync(join(root, prefix)).sort().flatMap((name) => {
+    const path = join(prefix, name)
+    const stat = lstatSync(join(root, path))
+    if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) stop('package', 'non-regular output') // guard: package-regular
+    return stat.isDirectory() ? files(root, path) : [path]
+  })
+}
+function command(executable, args, options) {
+  const result = spawnSync(executable, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, ...options })
+  if (result.error || result.status !== 0) stop('package', 'tool refused') // guard: package-command
+  return result.stdout
+}
+export function toolBindings(config) {
+  const dir = join(config.reviewedCheckout, 'deploy/kubernetes')
+  return Object.fromEntries(toolNames.map((name) => [name, { path: join(dir, name), sha256: sha256(readFileSync(join(dir, name))) }]))
+}
+export function verifyToolBindings(config, tools) {
+  if (!isDeepStrictEqual(toolBindings(config), tools)) stop('binding', 'tools changed during build') // guard: binding-tools
+}
+export function verifyPackage(path, config, checkpoint, ownership, tools = toolBindings(config)) {
+  const sums = readFileSync(join(path, 'SHA256SUMS'), 'utf8')
+  const entries = sums.trimEnd().split('\n').map((line) => /^([a-f0-9]{64})  \.\/([A-Za-z0-9_./-]+)$/.exec(line))
+  if (entries.some((entry) => !entry || entry[2].split('/').some((part) => part === '..' || part === '.' || !part))) stop('binding', 'checksum paths') // guard: binding-paths
+  const names = entries.map((entry) => entry[2]).sort()
+  if (!isDeepStrictEqual(names, files(path).filter((name) => name !== 'SHA256SUMS').sort())) stop('binding', 'checksum coverage') // guard: binding-coverage
+  command('sha256sum', ['-c', 'SHA256SUMS'], { cwd: path })
+  const manifest = readJson(join(path, 'manifest.json'))
+  if (!isDeepStrictEqual(manifest.release, readJson(config.releaseJson))) stop('binding', 'release') // guard: binding-release
+  if (!isDeepStrictEqual(readJson(join(path, 'identifiers.json')), readJson(config.identifiersJson))) stop('binding', 'identifiers') // guard: binding-identifiers
+  if (manifest.GATE_SHA256 !== tools['ok170-gates.mjs'].sha256) stop('binding', 'gate hash') // guard: binding-gate
+  if (manifest.checkpoint !== checkpoint) stop('binding', 'checkpoint') // guard: binding-checkpoint
+  if (manifest.ownership !== ownership) stop('binding', 'ownership') // guard: binding-ownership
+  if (manifest.overlay !== 'ok-shared-live' || manifest.artifactOverlay !== 'ok-shared-live') stop('binding', 'overlay') // guard: binding-overlay
+  if (manifest.verifierInputs?.artifactsOnly !== false || inputNames.some((name) => manifest.verifierInputs[name] !== `${name}.json` || !existsSync(join(path, `${name}.json`)))) stop('binding', 'verifier inputs') // guard: binding-inputs
+  if (!['blocked', 'rendered'].includes(manifest.recovery?.status)) stop('binding', 'recovery status') // guard: binding-recovery
+  return { checkpoint, ownership, recovery: manifest.recovery.status, manifestSha256: sha256(readFileSync(join(path, 'manifest.json'))), sha256sums: sha256(sums) }
+}
+export function packageEnvironment(inherited = process.env) {
+  if (Object.hasOwn(inherited, 'OK170_OVERLAY') || Object.hasOwn(inherited, 'OK170_FIELD_MANAGER')) stop('package', 'inherited overlay or manager') // guard: package-env
+  return { ...inherited, OK170_OVERLAY: 'ok-shared-live', OK170_FIELD_MANAGER: 'ok-172-live' }
+}
+function documents(path, bytes) {
+  return path.endsWith('.yaml') ? parse('yaml', bytes.toString(), 'STOP deviation YAML') : [parse('json', bytes.toString(), 'STOP deviation JSON')]
+}
+function patchDeployment(object, clientId) {
+  if (object?.kind !== 'Deployment' || object.metadata?.name !== 'ok-console') return
+  const containers = object.spec?.template?.spec?.containers?.filter((item) => item.name === 'console') ?? []
+  if (containers.length !== 1) stop('deviation', 'console container') // guard: deviation-container
+  const entries = containers[0].env?.filter((item) => item.name === 'OK_CONSOLE_OIDC_CLIENT_ID') ?? []
+  if (entries.length !== 1 || typeof entries[0].value !== 'string' || !entries[0].value || Object.hasOwn(entries[0], 'valueFrom')) stop('deviation', 'literal client ID') // guard: deviation-literal
+  entries[0].value = clientId
+}
+function differences(before, after, path = []) {
+  if (isDeepStrictEqual(before, after)) return []
+  if (before === null || after === null || typeof before !== 'object' || typeof after !== 'object' || Array.isArray(before) !== Array.isArray(after)) return [{ path, before, after }]
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap((key) => differences(before[key], after[key], [...path, key]))
+}
+export function verifyDeviation(original, copy, clientId) {
+  const originalNames = files(original).filter((name) => name !== 'SHA256SUMS')
+  const copyNames = files(copy).filter((name) => !['SHA256SUMS', 'original-SHA256SUMS', 'original-manifest.sha256'].includes(name))
+  if (!isDeepStrictEqual(originalNames, copyNames)) stop('deviation', 'file inventory') // guard: deviation-inventory
+  const proof = []
+  for (const name of originalNames) {
+    const before = readFileSync(join(original, name)), after = readFileSync(join(copy, name))
+    let changes = []
+    // Check semantic content even when bytes are identical: a missed Deployment patch must fail.
+    if (name.endsWith('.json') || name.endsWith('.yaml')) {
+      const docs = documents(name, before), actual = documents(name, after)
+      const expected = structuredClone(docs)
+      expected.forEach((object) => patchDeployment(object, clientId))
+      if (!isDeepStrictEqual(expected, actual)) stop('deviation', 'unexpected or missing change') // guard: deviation-content
+      changes = differences(docs, actual)
+    } else if (!before.equals(after)) stop('deviation', 'non-document changed') // guard: deviation-bytes
+    proof.push({ file: name, originalSha256: sha256(before), rehearsalSha256: sha256(after), byteIdentical: before.equals(after), changes })
+  }
+  return proof
+}
+export function writeSums(path) {
+  const names = files(path).filter((name) => name !== 'SHA256SUMS')
+  writeFileSync(join(path, 'SHA256SUMS'), names.map((name) => `${sha256(readFileSync(join(path, name)))}  ./${name}\n`).join(''), { mode: 0o600 })
+}
+export function rehearsalCopy(original, copy, clientId) {
+  mkdirSync(copy, { mode: 0o700 })
+  cpSync(original, copy, { recursive: true, errorOnExist: true, force: false })
+  for (const name of files(original).filter((name) => name.endsWith('.json') || name.endsWith('.yaml'))) {
+    const before = readFileSync(join(original, name))
+    const docs = documents(name, before), patched = structuredClone(docs)
+    patched.forEach((object) => patchDeployment(object, clientId))
+    if (!isDeepStrictEqual(docs, patched)) writeFileSync(join(copy, name), name.endsWith('.yaml') ? patched.map(json).join('---\n') : json(patched[0]), { mode: 0o600 })
+  }
+  const proof = verifyDeviation(original, copy, clientId)
+  cpSync(join(original, 'SHA256SUMS'), join(copy, 'original-SHA256SUMS'), { errorOnExist: true, force: false })
+  writeFileSync(join(copy, 'original-manifest.sha256'), `${sha256(readFileSync(join(original, 'manifest.json')))}  ./manifest.json\n`, { mode: 0o600, flag: 'wx' })
+  writeSums(copy)
+  return proof
+}
+export function generateOverlay(config, path, env) {
+  mkdirSync(path, { mode: 0o700 })
+  const base = relative(path, join(config.reviewedCheckout, 'deploy/kubernetes/overlays/ok-shared-live'))
+  const rendered = parse('yaml', command('kubectl', ['kustomize', resolve(config.reviewedCheckout, 'deploy/kubernetes/overlays/ok-shared-live')], { env }), 'STOP deviation render')
+  const deployments = rendered.filter((object) => object.kind === 'Deployment' && object.metadata?.name === 'ok-console')
+  if (deployments.length !== 1) stop('deviation', 'render Deployment') // guard: deviation-render
+  const deployment = deployments[0]
+  patchDeployment(structuredClone(deployment), config.oidc.clientId)
+  const containers = deployment.spec.template.spec.containers
+  const c = containers.findIndex((item) => item.name === 'console')
+  const e = containers[c].env.findIndex((item) => item.name === 'OK_CONSOLE_OIDC_CLIENT_ID')
+  const patch = [{ op: 'replace', path: `/spec/template/spec/containers/${c}/env/${e}/value`, value: config.oidc.clientId }]
+  writeFileSync(join(path, 'kustomization.yaml'), json({ apiVersion: 'kustomize.config.k8s.io/v1beta1', kind: 'Kustomization', resources: [base], patches: [{ target: { group: 'apps', version: 'v1', kind: 'Deployment', name: 'ok-console', namespace: 'openkubes-console' }, patch: JSON.stringify(patch) }] }), { mode: 0o600, flag: 'wx' })
+}
+function leafStrings(value) {
+  return typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(leafStrings) : []
+}
+export function scanSecrets(path, config) {
+  const needles = []
+  // Release/identifier documents are deliberate public package bindings. All credential,
+  // identity, CA and kubeconfig files remain private, including their scalar values.
+  for (const file of suppliedFiles(config).filter((name) => ![config.releaseJson, config.identifiersJson].includes(name))) {
+    const raw = readFileSync(file, 'utf8').trim()
+    if (raw) needles.push(raw)
+    try { needles.push(...leafStrings(parse('yaml', raw, 'invalid supplied document')).filter((value) => value.length >= 8)) } catch { /* An opaque secret file is scanned as a whole. */ }
+  }
+  for (const name of files(path)) {
+    const raw = readFileSync(join(path, name), 'utf8')
+    if (needles.some((needle) => raw.includes(needle)) || /-----BEGIN (?:[A-Z ]*PRIVATE KEY)-----|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\bBearer\s+\S+/i.test(raw)) stop('secret', 'output rejected') // guard: secret-output
+  }
+}
+export function buildPackages(config, output, inputs, { inherited = process.env } = {}) {
+  output = resolve(output)
+  inputs = resolve(inputs)
+  const env = packageEnvironment(inherited)
+  if (lstatSync(output, { throwIfNoEntry: false })) stop('package', 'output exists') // guard: package-output
+  const tools = toolBindings(config)
+  const stage = mkdtempSync(join(dirname(output), '.ok170-stage-'))
+  try {
+    mkdirSync(join(stage, 'packages'), { mode: 0o700 })
+    mkdirSync(join(stage, 'rehearsal-packages'), { mode: 0o700 })
+    const records = {}, deviations = {}
+    for (const [name, checkpoint, ownership] of packagePlan) {
+      const original = join(stage, 'packages', name)
+      // A directory per ownership permits M2 to supply the two different Service allowlists.
+      const inputDir = join(inputs, ownership)
+      const args = ['--release', config.releaseJson, '--identifiers', config.identifiersJson, '--out', original, '--overlay', 'ok-shared-live', '--checkpoint', checkpoint, '--ownership', ownership,
+        ...inputNames.flatMap((flag) => ['--' + flag, join(inputDir, flag + '.json')])]
+      command(process.execPath, [tools['build-ok170-g0-package.mjs'].path, ...args], { env, cwd: config.reviewedCheckout })
+      records[name] = verifyPackage(original, config, checkpoint, ownership, tools)
+      deviations[name] = rehearsalCopy(original, join(stage, 'rehearsal-packages', name), config.oidc.clientId)
+    }
+    generateOverlay(config, join(stage, 'overlay'), env)
+    verifyToolBindings(config, tools)
+    writeFileSync(join(stage, 'package-record.json'), json({ packages: records, tools }), { mode: 0o600, flag: 'wx' })
+    writeFileSync(join(stage, 'deviation-proof.json'), json(deviations), { mode: 0o600, flag: 'wx' })
+    writeSums(stage)
+    scanSecrets(stage, config)
+    // Relative overlay bases have the same depth after the staging directory is renamed.
+    renameSync(stage, output)
+    return { packages: records, tools, overlay: join(output, 'overlay'), verifier: tools['verify-ok-shared-readonly.sh'].path, gate: tools['ok170-gates.mjs'].path }
+  } finally { rmSync(stage, { recursive: true, force: true }) }
+}

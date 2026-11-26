@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+  echo 'STOP usage bash >= 4.4 required' >&2
+  exit 2
+fi
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+case "${1:-}" in
+  check-target) [[ $# == 2 ]] || { echo 'STOP usage check-target <run-config>' >&2; exit 2; } ;;
+  build-packages) [[ $# == 3 || $# == 4 ]] || { echo 'STOP usage build-packages <run-config> <new-output-dir> [inputs-dir]' >&2; exit 2; } ;;
+  *) echo 'STOP usage unknown subcommand' >&2; exit 2 ;;
+esac
+exec node --input-type=module - "$SCRIPT_DIR" "$@" <<'JS'
+import { pathToFileURL } from 'node:url'
+import { resolve, dirname } from 'node:path'
+const [dir, command, path, output, inputs] = process.argv.slice(2)
+try {
+  const { loadConfig } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/config.mjs')))
+  const config = loadConfig(path)
+  if (command === 'check-target') {
+    const { checkTarget } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/target.mjs')))
+    checkTarget(config)
+    console.log('TARGET OK')
+  } else {
+    const { buildPackages } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/packages.mjs')))
+    buildPackages(config, output, inputs ?? resolve(dirname(path), 'inputs'))
+    console.log('PACKAGES OK')
+  }
+} catch (error) {
+  // Child stdout/stderr and supplied values never enter the diagnostic channel.
+  console.error(error.message.startsWith('STOP ') ? error.message : 'STOP rehearsal operation failed')
+  process.exitCode = 2
+}
+JS

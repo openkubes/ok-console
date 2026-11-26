@@ -109,9 +109,12 @@ function parseRender(yaml, overlay) {
   return parse('yaml', yaml, `${overlay} render must be valid YAML.`)
 }
 
+function renderYaml(overlay) {
+  return execFileSync('kubectl', ['kustomize', `deploy/kubernetes/overlays/${overlay}`], { cwd: root, encoding: 'utf8' })
+}
+
 function render(overlay) {
-  const yaml = execFileSync('kubectl', ['kustomize', `deploy/kubernetes/overlays/${overlay}`], { cwd: root, encoding: 'utf8' })
-  return parseRender(yaml, overlay)
+  return parseRender(renderYaml(overlay), overlay)
 }
 
 function objectFrom(objects, kind, name) {
@@ -271,6 +274,11 @@ async function build(flags) {
   const console = objectFrom(live, 'Deployment', 'ok-console')
   const producerDeployment = objectFrom(live, 'Deployment', producer)
   const service = objectFrom(live, 'Service', producer)
+  const breakglass = overlays.postRecovery
+  const undoService = objectFrom(parse('yaml', renderYaml(breakglass), `${breakglass} render must be valid YAML.`), 'Service', producer)
+  if (json(undoService).includes('REPLACE_')) {
+    throw new Error(`${breakglass} Service/${producer} contains an unresolved REPLACE_ placeholder.`)
+  }
   const consoleApp = appContainer(console, 'console')
   for (const [role, app] of [['C0', consoleApp], ['P0', appContainer(producerDeployment, 'producer')]]) {
     if (release[role].image !== app.image) throw new Error(`${role}.image must match the ${app.name} image in the ${liveOverlay} render.`)
@@ -288,7 +296,7 @@ async function build(flags) {
     C1_UPGRADE: c1,
     C1_UPGRADE_CONFIGMAP: objectFrom(live, 'ConfigMap', `${producer}-cluster-observations`),
     HANDOVER_ARTIFACT: { apiVersion: 'v1', kind: 'Service', metadata: { name: producer, namespace } },
-    HANDOVER_UNDO_ARTIFACT: service,
+    HANDOVER_UNDO_ARTIFACT: undoService,
     WITHDRAW: { ...service, spec: { ...service.spec, selector: { 'openkubes.io/ok170-fault': 'unavailable' } } },
     WITHDRAW_RESTORE: service,
     C0_ROLLBACK: withTransition(console, identifiers, 'rollback'),

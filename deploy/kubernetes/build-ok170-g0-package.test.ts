@@ -80,7 +80,7 @@ function verifierInput(name: string, value: object | null) {
   return [`--${name}`, path]
 }
 
-const render = (name: string) => parse('yaml', execFileSync('kubectl', ['kustomize', join(deploy, 'overlays', name)], { encoding: 'utf8' }), 'invalid test render')
+const render = (name: string, scripts = deploy) => parse('yaml', execFileSync('kubectl', ['kustomize', join(scripts, 'overlays', name)], { encoding: 'utf8' }), 'invalid test render')
 const invalid = (input: unknown) => input as never
 
 const cases: [string, (value: typeof fixture) => void, string][] = [
@@ -345,12 +345,11 @@ describe('OK-170 package artifacts', () => {
     })
   })
 
-  it('emits identity-only handover, live Service undo matching breakglass, and a selector-only withdrawal', () => {
+  it('emits identity-only handover, breakglass Service undo, and a selector-only withdrawal', () => {
     const identity = { apiVersion: 'v1', kind: 'Service', metadata: { name: 'observed-state-producer', namespace: 'openkubes-console' } }
     const find = (overlay: string) => render(overlay).find((o: typeof identity) => o.kind === identity.kind && o.metadata.name === identity.metadata.name)
     const service = find('ok-shared-live')
     expect(read(out, 'HANDOVER_ARTIFACT')).toEqual(identity)
-    expect(read(out, 'HANDOVER_UNDO_ARTIFACT')).toEqual(service)
     expect(read(out, 'HANDOVER_UNDO_ARTIFACT')).toEqual(find('ok-shared-breakglass'))
     expect(read(out, 'WITHDRAW_RESTORE')).toEqual(service)
     expect(read(out, 'WITHDRAW')).toEqual({ ...service, spec: { ...service.spec, selector: { 'openkubes.io/ok170-fault': 'unavailable' } } })
@@ -475,6 +474,41 @@ it('rejects a fake P0 pin even when it matches the verifier overlay', () => {
   expect(read(result.out, 'deltas')).toEqual({ 'ConfigMap/window-config': [] })
 })
 
+function scratchBreakglassService(label: string) {
+  const scripts = scratchTree('breakglass-service')
+  const path = join(scripts, 'overlays/ok-shared-breakglass/kustomization.yaml')
+  writeFileSync(path, readFileSync(path, 'utf8') + `  - patch: |-
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: observed-state-producer
+        namespace: openkubes-console
+        labels:
+          ok170-test: "${label}"
+`)
+  return scripts
+}
+
+it('uses the distinct breakglass Service for undo and the live Service for withdrawal restore', () => {
+  const scripts = scratchBreakglassService('breakglass-only')
+  const result = build(fixture, [], scripts)
+  expect(result.status, result.stderr).toBe(0)
+  const service = (overlay: string) => render(overlay, scripts).find((o: { kind: string, metadata: { name: string, namespace: string } }) =>
+    o.kind === 'Service' && o.metadata.name === 'observed-state-producer' && o.metadata.namespace === 'openkubes-console')
+  const undo = read(result.out, 'HANDOVER_UNDO_ARTIFACT')
+  const restore = read(result.out, 'WITHDRAW_RESTORE')
+  expect(undo.metadata.labels['ok170-test']).toBe('breakglass-only')
+  expect(undo).toEqual(service('ok-shared-breakglass'))
+  expect(restore).toEqual(service('ok-shared-live'))
+  expect(restore.metadata.labels?.['ok170-test']).toBeUndefined()
+})
+
+it('rejects a REPLACE_ placeholder in the breakglass undo Service before writing the package', () => {
+  const result = build(fixture, [], scratchBreakglassService('REPLACE_SERVICE_LABEL'))
+  refuse(result, 'ok-shared-breakglass Service/observed-state-producer contains an unresolved REPLACE_ placeholder')
+  expect(existsSync(result.out)).toBe(false)
+})
+
 it('rejects the breakglass overlay as a verifier baseline even in artifacts-only mode', () => {
   refuse(build(fixture, ['--overlay', 'ok-shared-breakglass']), 'ok-shared-breakglass render contains an unresolved REPLACE_ placeholder')
 })
@@ -576,9 +610,9 @@ describe('OK-170 recovery in a scratch copy with reviewed pins', () => {
 
   it('rejects an unresolved placeholder in the final recovery render', () => {
     const tree = scratchTree('unresolved-recovery', true)
-    const path = join(tree, 'overlays/ok-shared-breakglass/kustomization.yaml')
+    const path = join(tree, 'overlays/ok-shared-breakglass/deployment-breakglass.yaml')
     const source = readFileSync(path, 'utf8')
-    writeFileSync(path, source.replace('resources:\n', 'commonAnnotations:\n  example.com/fixture: REPLACE_lowercase\nresources:\n'))
+    writeFileSync(path, source.replace('spec:\n', '  annotations:\n    example.com/fixture: REPLACE_lowercase\nspec:\n'))
     refuse(build(fixture, [], tree), 'ok-shared-breakglass render contains an unresolved REPLACE_ placeholder')
   })
 })

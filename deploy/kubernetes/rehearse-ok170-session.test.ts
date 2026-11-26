@@ -53,7 +53,24 @@ const mutations: Record<string, [string, string, string]> = {
   resumeState: ['runner.mjs', 'requireValue(!state.cookie && !state.consumed)', ''],
   expired: ['runner.mjs', "if (this.now() - state.started >= 300000) return { ok: false, outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs: this.now() - state.started }", ''],
   expiredDuring: ['runner.mjs', "if (elapsedMs >= 300000) return { ok: false, outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs }", ''],
-  transactionSent: ['runner.mjs', 'requireValue(callback.transactionCookieSent)', ''],
+  transactionSent: ['runner.mjs', 'requireValue(callback.transactionCookieSent)\n      requireValue(callback.status === 401', 'requireValue(callback.status === 401'],
+  // G8 (round-2 review): remaining single-site and partial-condition guards.
+  loginLocation: ['runner.mjs', "requireValue(callback.headers.location === '/')", ''],
+  loginSetCookie: ['runner.mjs', "requireValue((callback.headers['set-cookie'] ?? []).some((cookie) => cookie.startsWith(`${SESSION}=`) && !cookie.startsWith(`${SESSION}=;`)))", ''],
+  validFirst: ['runner.mjs', "if (message.expectation === 'rejected') requireValue(state.valid.has(key))", ''],
+  bodyCode: ['runner.mjs', "requireValue(code === (route === SESSION_PATH ? 'UNAUTHENTICATED' : 'FORBIDDEN'))", ''],
+  controlPassed: ['runner.mjs', 'requireValue(this.controlPassed)', ''],
+  controlStatus: ['runner.mjs', "requireValue(callback.status === 303 && callback.headers.location === '/')", ''],
+  controlSession: ['runner.mjs', 'requireValue((await state.context.cookies(ORIGIN)).some((cookie) => cookie.name === SESSION && cookie.value))', ''],
+  controlTransaction: ['runner.mjs', 'requireValue(callback.transactionCookieSent)\n        this.controlPassed = true', 'this.controlPassed = true'],
+  denialCode: ['runner.mjs', "requireValue(JSON.parse(denial.body.toString('utf8'))?.error?.code === 'FORBIDDEN')", ''],
+  portHost: ['runner.mjs', 'requireValue(!port || (consoleHost && Number.isInteger(port) && port > 0 && port <= 65535))', ''],
+  codeIssuedRecord: ['runner.mjs', 'codeIssued: state.callbackRequests > 0, elapsedMs', 'codeIssued: false, elapsedMs'],
+  schemePassword: ['runner.mjs', '!url.username && !url.password)', '!url.username)'],
+  replicasUnique: ['runner.mjs', ' && new Set(message.replicas.map((replica) => replica.replicaId)).size === message.replicas.length)', ')'],
+  replicaPortMax: ['runner.mjs', 'replica.port > 0 && replica.port <= 65535)', 'replica.port > 0)'],
+  identityPassword: ['runner.mjs', " && typeof identity.password === 'string' && identity.password.length)", ')'],
+  rejectionCode: ['runner.mjs', "callback.status === 401 && result?.error?.code === 'OIDC_TRANSACTION_INVALID'", 'callback.status === 401'],
   rejection: ['runner.mjs', "requireValue(callback.status === 401 && result?.error?.code === 'OIDC_TRANSACTION_INVALID')", ''],
   newSession: ['runner.mjs', 'requireValue(!(await state.context.cookies(ORIGIN)).some((cookie) => cookie.name === SESSION && cookie.value))', ''],
   setSession: ['runner.mjs', "requireValue(!(callback.headers['set-cookie'] ?? []).some((cookie) => cookie.startsWith(`${SESSION}=`) && !cookie.startsWith(`${SESSION}=;`)))", ''],
@@ -183,6 +200,8 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
       expect(captured.every((r) => r.cookie === cookie && r.host === 'console.ok-shared.internal')).toBe(true)
     }
     expect(await runner.execute({ action: 'fresh-login' })).toMatchObject({ outcome: 'pass', cookieSent: true })
+    // codeIssued is observed from the callback count, not a literal.
+    expect(runner.records.filter((r: { action?: string }) => r.action === 'login' || r.action === 'fresh-login')).toEqual(expect.arrayContaining([expect.objectContaining({ codeIssued: true })]))
   }, 30000)
   it('park issues no code; resume gives exact epoch rejection without a session', async () => {
     await control()
@@ -276,6 +295,7 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
   })
   it('userinfo is rejected', async () => {
     await expect(runner.transport(new URL(`https://private@keycloak.ok-shared.internal:${idpPort}/form`))).rejects.toThrow('RUNNER_INVALID')
+    await expect(runner.transport(new URL(`https://:private@keycloak.ok-shared.internal:${idpPort}/form`))).rejects.toThrow('RUNNER_INVALID')
   })
   it('invalid identity types are rejected', async () => {
     const file = config.oidc.testIdentitiesFile

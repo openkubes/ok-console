@@ -1,0 +1,381 @@
+// @vitest-environment node
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import https from 'node:https'
+import net from 'node:net'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdtemp, readFile, writeFile, readdir, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL, fileURLToPath } from 'node:url'
+import { createInterface } from 'node:readline'
+
+const sourceDir = fileURLToPath(new URL('./rehearse-ok170/session-runner/', import.meta.url))
+const planted = { cookie: 'FAKE_COOKIE_170_PRIVATE', password: 'FAKE_PASSWORD_170_PRIVATE', secret: 'FAKE_CLIENT_SECRET_170_PRIVATE', transaction: 'FAKE_TRANSACTION_170_PRIVATE' }
+const origin = 'https://console.ok-shared.internal'
+const sessionPath = '/api/console/v0/auth/session'
+const overview = '/api/console/v0/overview'
+const clusters = '/api/console/v0/clusters'
+let directory: string, moduleDir: string
+let server: https.Server, second: https.Server, idp: https.Server
+let port: number, secondPort: number, idpPort: number
+let epoch = 1, startedEpoch = 1, sessionEpoch = 1, issued = 0
+let rejectionStatus = 401, rejectionCode = 'OIDC_TRANSACTION_INVALID', mintOnReject = false, denyProtected = true
+let now = 0
+const requests: { path: string; cookie: string; host: string; replica: string }[] = []
+let config: { ingressAddress: string; ingressCaFile: string; oidc: { caFile: string; testIdentitiesFile: string; clientSecretFile: string; clientId: string } }
+// Dynamic imports keep the same executable harness usable for one-site guard removal.
+let Runner: typeof import('./rehearse-ok170/session-runner/runner.mjs').SessionRunner
+let runner: InstanceType<typeof Runner>
+
+// Each selector is unique in production source. Run one named test after removing
+// the indicated guard; its nonzero exit is the acceptance discriminator.
+const mutations: Record<string, [string, string, string]> = {
+  output: ['runner.mjs', 'cookieSent: true, status: 200', 'cookieSent: state.cookie, status: 200'],
+  tls: ['runner.mjs', 'rejectUnauthorized: true', 'rejectUnauthorized: false'],
+  config: ['runner.mjs', 'requireValue(config?.oidc?.testIdentitiesFile && config.oidc.caFile && config.ingressCaFile && net.isIP(config.ingressAddress))', ''],
+  debug: ['runner.mjs', "requireValue(process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0' && !process.env.DEBUG && !process.env.PWDEBUG && !process.env.NODE_DEBUG)", ''],
+  scheme: ['runner.mjs', "requireValue(url.protocol === 'https:' && !url.username && !url.password)", ''],
+  host: ['runner.mjs', "requireValue(consoleHost || url.hostname === 'keycloak.ok-shared.internal')", ''],
+  identity: ['runner.mjs', "requireValue(Array.isArray(identities) && typeof identity?.username === 'string' && identity.username.length && typeof identity.password === 'string' && identity.password.length)", ''],
+  identityIndex: ['runner.mjs', 'requireValue(Number.isSafeInteger(index) && index >= 0)', ''],
+  transaction: ['runner.mjs', 'requireValue(cookies.some((cookie) => cookie.name === TRANSACTION && cookie.value))', ''],
+  callback: ['runner.mjs', 'requireValue(callback.status === 302)', ''],
+  loginSession: ['runner.mjs', 'requireValue(session)', ''],
+  loginCheck: ['runner.mjs', 'requireValue(check.status === 200)', ''],
+  probeState: ['runner.mjs', "requireValue(state.cookie && ['valid', 'rejected'].includes(message.expectation))", ''],
+  routes: ['runner.mjs', "requireValue(Array.isArray(routes) && routes.length > 0 && routes.every((route) => typeof route === 'string' && /^\\/api\\/console\\/v0\\/(?:overview|clusters(?:\\/[A-Za-z0-9_-]+)?|evidence\\/[A-Za-z0-9_-]+)$/.test(route)))", ''],
+  replicas: ['runner.mjs', 'requireValue(Array.isArray(message.replicas) && message.replicas.length > 0 && new Set(message.replicas.map((replica) => replica.replicaId)).size === message.replicas.length)', ''],
+  replica: ['runner.mjs', "requireValue(typeof replica.replicaId === 'string' && /^[a-z0-9][a-z0-9.-]{0,252}$/.test(replica.replicaId) && Number.isInteger(replica.port) && replica.port > 0 && replica.port <= 65535)", ''],
+  lifetime: ['runner.mjs', 'requireValue(elapsedMs < 15 * 60 * 1000)', ''],
+  status: ['runner.mjs', 'requireValue(result.status === expected)', ''],
+  resumeState: ['runner.mjs', 'requireValue(!state.cookie && !state.consumed)', ''],
+  expired: ['runner.mjs', "if (this.now() - state.started >= 300000) return { outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs: this.now() - state.started }", ''],
+  expiredDuring: ['runner.mjs', "if (elapsedMs >= 300000) return { outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs }", ''],
+  transactionSent: ['runner.mjs', 'requireValue(callback.transactionCookieSent)', ''],
+  rejection: ['runner.mjs', "requireValue(callback.status === 401 && result?.error?.code === 'OIDC_TRANSACTION_INVALID')", ''],
+  newSession: ['runner.mjs', 'requireValue(!(await state.context.cookies(ORIGIN)).some((cookie) => cookie.name === SESSION && cookie.value))', ''],
+  setSession: ['runner.mjs', "requireValue(!(callback.headers['set-cookie'] ?? []).some((cookie) => cookie.startsWith(`${SESSION}=`) && !cookie.startsWith(`${SESSION}=;`)))", ''],
+  protected: ['runner.mjs', 'requireValue(denial.status === 403)', ''],
+  handle: ['runner.mjs', 'requireValue(state)\n        await state.context.close()', 'await state.context.close()'],
+  form: ['flows.mjs', "if (state.failed || state.callback || new URL(state.page.url()).hostname !== 'keycloak.ok-shared.internal') throw new Error('FLOW_INVALID')", ''],
+  submitted: ['flows.mjs', "if (state.failed || !state.callback) throw new Error('FLOW_INVALID')", ''],
+}
+
+const listen = async (target: https.Server) => {
+  await new Promise<void>((resolve) => target.listen(0, '0.0.0.0', resolve))
+  return (target.address() as net.AddressInfo).port
+}
+const close = (target: https.Server) => new Promise<void>((resolve) => { target.closeAllConnections(); target.close(() => resolve()) })
+const cookie = `__Host-ok_console_session=${planted.cookie}`
+const transaction = `__Host-ok_console_oidc=${planted.transaction}`
+let omitTransaction = false, loginStatus = 302, omitSession = false, sessionStatus = 200
+let formOnConsole = false, rejectCookieExpired = false
+let advanceDuring = false
+const serveConsole = (replica: string): https.RequestListener => (request, response) => {
+  const url = new URL(request.url!, origin)
+  requests.push({ path: url.pathname, cookie: request.headers.cookie ?? '', host: request.headers.host!, replica })
+  if (url.pathname.endsWith('/oidc/start')) {
+    startedEpoch = epoch
+    response.writeHead(302, { location: formOnConsole ? '/form' : `https://keycloak.ok-shared.internal:${idpPort}/form`, ...(omitTransaction ? {} : { 'set-cookie': `${transaction}; Path=/; Secure; HttpOnly; SameSite=Lax` }) }).end()
+  } else if (url.pathname === '/form') {
+    response.setHeader('content-type', 'text/html')
+    response.end('<form><input id="username"><input id="password"><button id="kc-login">Login</button></form>')
+  } else if (url.pathname.endsWith('/oidc/callback')) {
+    if (advanceDuring) now = 300000
+    if (startedEpoch === epoch) {
+      sessionEpoch = epoch
+      response.writeHead(loginStatus, { location: '/', ...(!omitSession ? { 'set-cookie': `${cookie}; Path=/; Secure; HttpOnly; SameSite=Lax` } : {}) }).end()
+    } else {
+      response.writeHead(rejectionStatus, { 'content-type': 'application/json', ...(mintOnReject ? { 'set-cookie': `${cookie}; Path=/; Secure; HttpOnly; ${rejectCookieExpired ? 'Max-Age=0;' : ''}` } : {}) }).end(JSON.stringify({ error: { code: rejectionCode } }))
+    }
+  } else if (url.pathname === sessionPath) {
+    response.writeHead(epoch === sessionEpoch ? sessionStatus : 401, { 'set-cookie': '__Host-ok_console_session=; Path=/; Secure; Max-Age=0' }).end('{}')
+  } else if (url.pathname.startsWith('/api/')) {
+    response.writeHead(epoch === sessionEpoch || !denyProtected ? 200 : 403).end('{}')
+  } else { response.setHeader('content-type', 'text/html'); response.end('<html>Console</html>') }
+}
+
+beforeAll(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'ok170-session-test-'))
+  moduleDir = await mkdtemp(join(sourceDir, '.guard-'))
+  const mutate = process.env.OK170_SESSION_MUTATION
+  if (mutate && !mutations[mutate]) throw new Error('Unknown mutation')
+  for (const file of ['runner.mjs', 'flows.mjs']) {
+    let source = await readFile(join(sourceDir, file), 'utf8')
+    if (mutate && mutations[mutate][0] === file) {
+      const [, before, after] = mutations[mutate]
+      expect(source.split(before).length, `unique site ${mutate}`).toBe(2)
+      source = source.replace(before, after)
+    }
+    await writeFile(join(moduleDir, file), source)
+  }
+  Runner = (await import(pathToFileURL(join(moduleDir, 'runner.mjs')).href)).SessionRunner
+  // Certificates and the explicitly supplied identity inputs are the only disk credentials.
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(directory, 'ca.key'), '-out', join(directory, 'ca.pem'), '-days', '1', '-subj', '/CN=Rehearsal Test CA'], { stdio: 'ignore' })
+  execFileSync('openssl', ['req', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(directory, 'server.key'), '-out', join(directory, 'server.csr'), '-subj', '/CN=console.ok-shared.internal'], { stdio: 'ignore' })
+  await writeFile(join(directory, 'extensions'), 'subjectAltName=DNS:console.ok-shared.internal,DNS:keycloak.ok-shared.internal,DNS:foreign.internal\nextendedKeyUsage=serverAuth\n')
+  execFileSync('openssl', ['x509', '-req', '-in', join(directory, 'server.csr'), '-CA', join(directory, 'ca.pem'), '-CAkey', join(directory, 'ca.key'), '-CAcreateserial', '-out', join(directory, 'server.pem'), '-days', '1', '-extfile', join(directory, 'extensions')], { stdio: 'ignore' })
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(directory, 'wrong.key'), '-out', join(directory, 'wrong.pem'), '-days', '1', '-subj', '/CN=Wrong CA'], { stdio: 'ignore' })
+  const tls = { key: await readFile(join(directory, 'server.key')), cert: await readFile(join(directory, 'server.pem')) }
+  server = https.createServer(tls, serveConsole('pod-a'))
+  second = https.createServer(tls, serveConsole('pod-b'))
+  idp = https.createServer(tls, (request, response) => {
+    if (request.method === 'POST') {
+      let body = ''
+      request.on('data', (chunk) => { body += chunk })
+      request.on('end', () => {
+        expect(new URLSearchParams(body).get('password')).toBe(planted.password)
+        issued++
+        response.writeHead(302, { location: `${origin}/api/console/v0/auth/oidc/callback?code=FAKE_CODE_PRIVATE&state=FAKE_STATE_PRIVATE` }).end()
+      })
+    } else { response.setHeader('content-type', 'text/html'); response.end('<form method="post"><input id="username" name="username"><input type="password" id="password" name="password"><button id="kc-login">Login</button></form>') }
+  })
+  await new Promise<void>((resolve) => server.listen(443, '0.0.0.0', resolve))
+  port = 443; secondPort = await listen(second); idpPort = await listen(idp)
+  await writeFile(join(directory, 'identities.json'), JSON.stringify([{ username: 'test-user', password: planted.password }]))
+  await writeFile(join(directory, 'client-secret'), planted.secret)
+  config = { ingressAddress: '127.0.0.1', ingressCaFile: join(directory, 'ca.pem'), oidc: { caFile: join(directory, 'ca.pem'), testIdentitiesFile: join(directory, 'identities.json'), clientSecretFile: join(directory, 'client-secret'), clientId: 'throwaway' } }
+}, 30000)
+
+beforeEach(() => {
+  epoch = 1; sessionEpoch = 1; now = 0; issued = 0; requests.length = 0
+  rejectionStatus = 401; rejectionCode = 'OIDC_TRANSACTION_INVALID'; mintOnReject = false; denyProtected = true
+  omitTransaction = false; loginStatus = 302; omitSession = false; sessionStatus = 200
+  formOnConsole = false; rejectCookieExpired = false; advanceDuring = false
+  runner = new Runner(config, { now: () => now })
+  // Port injection only maps the canonical Console origin to the loopback stub.
+  // Production per-Pod calls still supply their own ports, verified with that Host/SNI.
+  const transport = runner.transport.bind(runner)
+  runner.transport = (url: URL, options = {}) => transport(url, { ...options, ...(url.hostname === 'console.ok-shared.internal' && !('port' in options) ? { port } : {}) })
+})
+afterAll(async () => {
+  await Promise.all([server, second, idp].filter(Boolean).map(close))
+  if (moduleDir) await rm(moduleDir, { recursive: true, force: true })
+  if (directory) await rm(directory, { recursive: true, force: true })
+})
+// Close browser processes even when an assertion fails.
+import { afterEach } from 'vitest'
+afterEach(async () => { await runner?.execute({ action: 'close' }) })
+
+const login = () => runner.execute({ action: 'login' })
+const park = () => runner.execute({ action: 'park' })
+const probe = (handle: string, expectation = 'valid') => runner.execute({ action: 'probe', handle, expectation, replicas: [{ replicaId: 'pod-a', port }, { replicaId: 'pod-b', port: secondPort }] })
+const resume = (handle: string) => runner.execute({ action: 'resume', handle })
+
+describe('M4 local HTTPS protocol', () => {
+  it('login and fixed probes retain the identical header in L240 order on both replicas', async () => {
+    const result = await login()
+    requests.length = 0
+    expect(await probe(result.handle)).toMatchObject({ outcome: 'pass' })
+    epoch++
+    expect(await probe(result.handle, 'rejected')).toMatchObject({ outcome: 'pass', records: expect.arrayContaining([expect.objectContaining({ status: 403 }), expect.objectContaining({ status: 401 })]) })
+    for (const replica of ['pod-a', 'pod-b']) {
+      const captured = requests.filter((r) => r.replica === replica)
+      expect(captured.map((r) => r.path)).toEqual([overview, clusters, sessionPath, overview, clusters, sessionPath])
+      expect(captured.every((r) => r.cookie === cookie && r.host === 'console.ok-shared.internal')).toBe(true)
+    }
+    expect(await runner.execute({ action: 'fresh-login' })).toMatchObject({ outcome: 'pass', cookieSent: true })
+  }, 30000)
+  it('park issues no code; resume gives exact epoch rejection without a session', async () => {
+    const result = await park()
+    expect(issued).toBe(0)
+    expect(result).toMatchObject({ parked: true, codeIssued: false })
+    epoch++
+    expect(await resume(result.handle)).toMatchObject({ outcome: 'pass', transactionCookieSent: true, status: 401, protectedStatus: 403, newSession: false })
+    expect(issued).toBe(1)
+    expect(requests.find((r) => r.path.endsWith('/callback'))?.cookie).toBe(transaction)
+  }, 20000)
+  it('wrong ingress CA fails actual HTTPS verification', async () => {
+    runner.config.ingressCaFile = join(directory, 'wrong.pem')
+    try { await expect(runner.transport(new URL(origin))).rejects.toThrow() }
+    finally { runner.config.ingressCaFile = join(directory, 'ca.pem') }
+  })
+  it('wrong IdP CA fails actual HTTPS verification', async () => {
+    runner.config.oidc.caFile = join(directory, 'wrong.pem')
+    try { await expect(runner.transport(new URL(`https://keycloak.ok-shared.internal:${idpPort}/form`))).rejects.toThrow() }
+    finally { runner.config.oidc.caFile = join(directory, 'ca.pem') }
+  })
+  it('expired park is inconclusive before submitting, never pass', async () => {
+    const result = await park(); epoch++; now = 300000
+    expect(await resume(result.handle)).toMatchObject({ outcome: 'inconclusive', reason: 'PARK_EXPIRED' })
+    expect(issued).toBe(0)
+  }, 20000)
+  it('expiry during submission is inconclusive', async () => {
+    const result = await park(); epoch++; advanceDuring = true
+    expect(await resume(result.handle)).toMatchObject({ outcome: 'inconclusive', reason: 'PARK_EXPIRED' })
+  }, 20000)
+  it.each([[401, 'UNAUTHORIZED'], [503, 'OIDC_TRANSACTION_INVALID'], [401, 'OIDC_UNAVAILABLE']])('generic rejection %i %s is not epoch evidence', async (status, code) => {
+    const result = await park(); epoch++; rejectionStatus = status; rejectionCode = code
+    await expect(resume(result.handle)).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('new session on rejection is rejected', async () => {
+    const result = await park(); epoch++
+    await runner.handles.get(result.handle).context.addCookies([{ name: '__Host-ok_console_session', value: planted.cookie, url: origin, secure: true, httpOnly: true }])
+    await expect(resume(result.handle)).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('even an expired Set-Cookie session on rejection is rejected', async () => {
+    const result = await park(); epoch++; mintOnReject = true; rejectCookieExpired = true
+    await expect(resume(result.handle)).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('protected access after rejection is rejected', async () => {
+    const result = await park(); epoch++; denyProtected = false
+    await expect(resume(result.handle)).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('missing transaction at park is rejected', async () => {
+    omitTransaction = true
+    await expect(park()).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('non-redirect login callback is rejected', async () => {
+    loginStatus = 200
+    await expect(login()).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('login without a session is rejected', async () => {
+    omitSession = true
+    await expect(login()).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('login session check rejects 503', async () => {
+    sessionStatus = 503
+    await expect(login()).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('form must be at IdP', async () => {
+    formOnConsole = true
+    await expect(park()).rejects.toThrow('FLOW_INVALID')
+  }, 20000)
+  it('stale session age is rejected', async () => {
+    const result = await login(); now = 900000
+    await expect(probe(result.handle)).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('generic protected status is rejected', async () => {
+    const result = await login(); epoch++
+    await expect(probe(result.handle)).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('invalid config is rejected', () => { expect(() => new Runner({ ...config, ingressAddress: 'foreign' })).toThrow('RUNNER_INVALID') })
+  it('unsafe diagnostics are rejected', () => {
+    const old = process.env.DEBUG
+    process.env.DEBUG = 'pw:api'
+    try { expect(() => new Runner(config)).toThrow() }
+    finally { if (old === undefined) delete process.env.DEBUG; else process.env.DEBUG = old }
+  })
+  it('foreign authority is rejected', async () => {
+    await expect(runner.transport(new URL(`https://foreign.internal:${idpPort}/form`))).rejects.toThrow('RUNNER_INVALID')
+  })
+  it('userinfo is rejected', async () => {
+    await expect(runner.transport(new URL(`https://private@keycloak.ok-shared.internal:${idpPort}/form`))).rejects.toThrow('RUNNER_INVALID')
+  })
+  it('invalid identity types are rejected', async () => {
+    const file = config.oidc.testIdentitiesFile
+    await writeFile(file, JSON.stringify([{ username: 'test-user', password: null }]))
+    try { await expect(runner.identity()).rejects.toThrow('RUNNER_INVALID') }
+    finally { await writeFile(file, JSON.stringify([{ username: 'test-user', password: planted.password }])) }
+  })
+  it('identity index must be an integer', async () => { await expect(runner.identity('0')).rejects.toThrow('RUNNER_INVALID') })
+  it('empty routes are rejected', async () => {
+    const result = await login()
+    await expect(runner.execute({ action: 'probe', handle: result.handle, expectation: 'valid', routes: [], replicas: [{ replicaId: 'pod-a', port }] })).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('empty replicas are rejected', async () => {
+    const result = await login()
+    await expect(runner.execute({ action: 'probe', handle: result.handle, expectation: 'valid', replicas: [] })).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('invalid replica label is rejected', async () => {
+    const result = await login()
+    await expect(runner.execute({ action: 'probe', handle: result.handle, expectation: 'valid', replicas: [{ replicaId: 'BAD label', port }] })).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('invalid expectation is rejected', async () => {
+    const result = await login(); epoch++
+    await expect(probe(result.handle, 'anything')).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('resume cannot consume a login handle', async () => {
+    const result = await login(); epoch++
+    await expect(resume(result.handle)).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('transaction header must actually be sent', async () => {
+    const result = await park(); epoch++
+    await runner.handles.get(result.handle).context.clearCookies()
+    await expect(resume(result.handle)).rejects.toThrow('RUNNER_INVALID')
+  }, 20000)
+  it('submission must reach a callback', async () => {
+    const result = await park(); epoch++
+    const state = runner.handles.get(result.handle)
+    await state.page.route('**/form', async (route) => {
+      if (route.request().method() === 'POST') await route.fulfill({ status: 200, contentType: 'text/html', body: `<meta http-equiv="refresh" content="0;url=${origin}">` })
+      else await route.fallback()
+    })
+    await expect(resume(result.handle)).rejects.toThrow('FLOW_INVALID')
+  }, 20000)
+  it('unknown close handle is rejected', async () => { await expect(runner.execute({ action: 'close', handle: 'missing' })).rejects.toThrow('RUNNER_INVALID') })
+})
+
+it('UNIX socket survives clients; protocol and artifacts never disclose planted values', async () => {
+  const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs'), '--socket'], { env: { ...process.env, TMPDIR: directory }, stdio: ['pipe', 'pipe', 'pipe'] })
+  let stderr = '', stdout = '', wire = ''
+  child.stderr.on('data', (chunk) => { stderr += chunk })
+  child.stdout.on('data', (chunk) => { stdout += chunk })
+  const exit = new Promise<number | null>((resolve) => child.on('exit', resolve))
+  const lines = createInterface({ input: child.stdout })
+  const announced = await new Promise<string>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('socket startup timed out')), 15000)
+    lines.once('line', (line) => { clearTimeout(timeout); resolve(JSON.parse(line).socket) })
+  })
+  const exchange = async (message: object) => {
+    const connection = net.createConnection(announced)
+    try {
+      const result = await new Promise<string>((resolve, reject) => {
+        const timeout = setTimeout(() => { connection.destroy(); reject(new Error('socket response timed out')) }, 20000)
+        const input = createInterface({ input: connection })
+        input.once('line', (line) => { clearTimeout(timeout); wire += `${line}\n`; resolve(line) })
+        connection.on('error', reject)
+        connection.once('connect', () => connection.write(`${JSON.stringify(message)}\n`))
+      })
+      return JSON.parse(result)
+    } finally { connection.destroy() }
+  }
+  try {
+    expect((await stat(announced)).mode & 0o777).toBe(0o600)
+    expect((await stat(join(announced, '..'))).mode & 0o777).toBe(0o700)
+    const loggedIn = await exchange({ action: 'login', config })
+    expect(loggedIn).toMatchObject({ outcome: 'pass', cookieSent: true })
+    // A separate client gets only an opaque handle, while the first client's cookie
+    // remains in the long-lived process. The IdP/session canary was never in config.
+    const probed = await exchange({ action: 'probe', handle: loggedIn.handle, expectation: 'valid', replicas: [{ replicaId: 'pod-a', port }, { replicaId: 'pod-b', port: secondPort }] })
+    expect(probed).toMatchObject({ outcome: 'pass' })
+    const parked = await exchange({ action: 'park' })
+    epoch++
+    expect(await exchange({ action: 'resume', handle: parked.handle })).toMatchObject({ outcome: 'pass', transactionCookieSent: true })
+    expect(await exchange({ action: 'close' })).toMatchObject({ outcome: 'pass', closed: true })
+    expect(await exit).toBe(0)
+    const artifacts: string[] = []
+    const walk = async (path: string) => {
+      for (const entry of await readdir(path, { withFileTypes: true })) {
+        const next = join(path, entry.name)
+        if (entry.isDirectory()) await walk(next)
+        else if (entry.isFile()) artifacts.push(await readFile(next, 'utf8'))
+      }
+    }
+    // The supplied identity, secret, TLS private keys are inputs, not artifacts.
+    // The socket's private directory must be gone; Chromium's profile is ephemeral.
+    expect((await readdir(directory)).filter((name) => name.startsWith('ok170-session-'))).toEqual([])
+    await walk(moduleDir)
+    const evidence = [stdout, stderr, wire, ...artifacts].join('\n')
+    for (const value of Object.values(planted)) expect(evidence).not.toContain(value)
+    expect(evidence).not.toContain('FAKE_CODE_PRIVATE')
+    expect(evidence).not.toContain('FAKE_STATE_PRIVATE')
+    // A malformed request carrying private strings also produces a fixed error.
+  } finally {
+    child.kill('SIGTERM')
+    lines.close()
+  }
+}, 60000)
+
+it('stdin returns only bounded failure for private malformed inputs', async () => {
+  const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs')], { stdio: ['pipe', 'pipe', 'pipe'] })
+  let stdout = '', stderr = ''
+  child.stdout.on('data', (chunk) => { stdout += chunk })
+  child.stderr.on('data', (chunk) => { stderr += chunk })
+  const exit = new Promise((resolve) => child.on('exit', resolve))
+  child.stdin.end(`${JSON.stringify({ action: planted.password, config: { ...config, ingressCaFile: planted.secret } })}\n`)
+  expect(await exit).toBe(0)
+  expect(JSON.parse(stdout)).toEqual({ outcome: 'fail', reason: 'RUNNER_FAILED' })
+  expect(stderr).toBe('')
+  for (const value of Object.values(planted)) expect(stdout + stderr).not.toContain(value)
+}, 20000)

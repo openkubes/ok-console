@@ -1,0 +1,53 @@
+{
+  "sourceRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "C1": {
+    "image": "ghcr.io/openkubes/ok-console@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "platforms": {
+      "linux/amd64": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "provenance": {
+      "releaseTag": "dev-breakglass-v0.1.0-rc.31",
+      "revision": "4dd41e7d2c8ab844655e63a748f7f2290c4355b9"
+    }
+  },
+  "C1R": {
+    "image": "ghcr.io/openkubes/ok-console@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "platforms": {
+      "linux/amd64": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "provenance": {
+      "releaseTag": "dev-v0.1.0-rc.20",
+      "revision": "4dd41e7d2c8ab844655e63a748f7f2290c4355b9"
+    }
+  },
+  "P1": {
+    "image": "ghcr.io/openkubes/observed-state-producer@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+    "platforms": {
+      "linux/amd64": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    "provenance": {
+      "releaseTag": "console-observer-dev-v0.1.0-rc.22",
+      "revision": "fe9d8c343df71f64ec283ba8e717f5a692bdce36"
+    }
+  },
+  "C0": {
+    "image": "ghcr.io/openkubes/ok-console@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+    "platforms": {
+      "linux/amd64": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    },
+    "provenance": {
+      "releaseTag": "dev-breakglass-v0.1.0-rc.3",
+      "revision": "cccccccccccccccccccccccccccccccccccccccc"
+    }
+  },
+  "P0": {
+    "image": "ghcr.io/openkubes/observed-state-producer@sha256:5555555555555555555555555555555555555555555555555555555555555555",
+    "platforms": {
+      "linux/amd64": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "provenance": {
+      "releaseTag": "console-observer-dev-v0.1.0-rc.1",
+      "revision": "dddddddddddddddddddddddddddddddddddddddd"
+    }
+  }
+}

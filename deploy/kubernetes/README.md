@@ -323,3 +323,22 @@ verification and cleanup emit `KIND-PROOF PASS v1.34.1`.
 - `api-resources` silently omits groups of unavailable aggregated APIs; pairs
   in those groups fail as unknown.
 - Warning-line handling is unit-tested only.
+
+### Build the offline OK-170 G0 package
+
+From the reviewed checkout, use local `kubectl kustomize` and Python 3 with PyYAML.
+
+```sh
+node deploy/kubernetes/build-ok170-g0-package.mjs --release release.json --out new-g0-directory
+```
+
+Use [the synthetic release fixture](fixtures/ok170-release.json) for the JSON
+shape. Set `sourceRevision` to the reviewed checkout's full revision. The root
+`expected-images.json` describes the G0 baseline (C0/P0). When reviewed
+checkpoint inputs are available, pass `--deltas deltas.json --allowlist
+allowlist.json` to include them in the hashes. Obtain their values through the
+procedure's live admission and inventory steps. Check the proposed identifier
+ledger values and first-use status at G0. A retry or new window requires fresh
+reviewed identifiers. For `C1_UPGRADE`, review the Deployment and its separate
+`C1_UPGRADE_CONFIGMAP.json` together. Recovery stays blocked until the reviewed
+bootstrap and breakglass pins match the release and the sentinel is released.

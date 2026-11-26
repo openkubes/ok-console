@@ -31,10 +31,47 @@ export const parse = (mode, text, failure) => {
   if (result.status !== 0) throw new Error(failure)
   return JSON.parse(result.stdout)
 }
-const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
-const sameKeys = (value, keys) => isRecord(value) && JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort())
+export const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+export const sameKeys = (value, keys) => isRecord(value) && JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort())
 
 export const recoveryState = (entry) => entry.image.split('@')[1] === UNRELEASED_DIGEST ? 'unreleased' : 'released'
+
+export function validateImageEntry(entry, name, repository, allowSentinel = false) {
+  const [imageRepository, indexDigest, extra] = typeof entry.image === 'string' ? entry.image.split('@') : []
+  if (imageRepository !== repository || !digestPattern.test(indexDigest ?? '') || extra !== undefined) {
+    throw new Error(`${name}: image must be ${repository}@sha256:<64 hex>.`) // guard: image
+  }
+  const sentinel = allowSentinel && indexDigest === UNRELEASED_DIGEST
+  if (!allowSentinel && indexDigest === UNRELEASED_DIGEST) throw new Error(`${name}: ${name === overlays.postRecovery ? 'breakglass' : 'image'} index must not be the zero sentinel.`) // guard: zero-index
+  if (!isRecord(entry.platforms)) throw new Error(`${name}: platforms must map platform names to child digests (object required).`) // guard: platforms-type
+  const platforms = Object.entries(entry.platforms)
+  if (sentinel && platforms.length !== 0) throw new Error(`${name}: sentinel platforms must be {}.`) // guard: platforms-sentinel
+  if (!sentinel) {
+    if (!platforms.some(([platform]) => platform === 'linux/amd64')) throw new Error(`${name}: platforms must map linux/amd64 (required).`) // guard: platforms-required
+    if (platforms.some(([platform]) => !/^linux\/(?:amd64|arm64)$/.test(platform))) throw new Error(`${name}: platforms must map only linux/amd64 or linux/arm64.`) // guard: platforms-name
+    if (platforms.some(([, child]) => typeof child !== 'string' || !digestPattern.test(child))) throw new Error(`${name}: platforms must map to valid sha256 child digests.`) // guard: platforms-digest
+    if (platforms.some(([, child]) => child === UNRELEASED_DIGEST)) throw new Error(`${name}: platform child must not be the zero sentinel.`) // guard: zero-child
+    if (platforms.some(([, child]) => child === indexDigest)) throw new Error(`${name}: platforms must map to children different from the index.`) // guard: platforms-index
+    if (new Set(platforms.map(([, child]) => child)).size !== platforms.length) throw new Error(`${name}: platforms must map to distinct child digests.`) // guard: platforms-distinct
+  }
+  return sentinel
+}
+
+export const imageDigests = (entry) => [entry.image.split('@')[1], ...Object.values(entry.platforms)]
+export const commitRevision = (value) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
+export const bootstrapReleaseTag = (value) => typeof value === 'string' && /^dev-v[0-9][0-9A-Za-z.-]{0,63}$/.test(value)
+
+// Split literals so the source itself is covered by the deploy/ scan.
+const rejectedImageIdentifiers = [
+  ['5ddb683f54a41922dbe16a8817c59c4e05', '7e860c474895a18ae8c346f98cf903'],
+  ['5c967e2b1e744cff9f6d5fdc290569d02', 'f5624cacee80527a748df020d5f035c'],
+  ['dev-breakglass-v0.1.0-', 'rc.30'],
+  ['console-observer-dev-v0.1.0-', 'rc.21'],
+  ['sha-93c99385426ea3a2f52e', '77aeda83b85301288d6c'],
+  ['sha-96027be2d8eefd9a20d', '13a96d021fde351ea43e9'],
+].map((parts) => parts.join(''))
+
+export const findRejectedImage = (text) => rejectedImageIdentifiers.find((identifier) => text.toLowerCase().includes(identifier))
 
 export const validateExpectedDigests = (parsed) => {
   const names = Object.values(overlays)
@@ -44,23 +81,7 @@ export const validateExpectedDigests = (parsed) => {
     const bootstrap = name === overlays.bootstrap
     const keys = bootstrap ? ['image', 'platforms', 'provenance'] : ['image', 'platforms']
     if (!sameKeys(entry, keys)) throw new Error(`${name}: entry must have exactly ${keys.join(' and ')}.`) // guard: entry-keys
-    const [imageRepository, indexDigest, extra] = typeof entry.image === 'string' ? entry.image.split('@') : []
-    if (imageRepository !== CONSOLE_IMAGE || !digestPattern.test(indexDigest ?? '') || extra !== undefined) {
-      throw new Error(`${name}: image must be ${CONSOLE_IMAGE}@sha256:<64 hex>.`) // guard: image
-    }
-    const sentinel = bootstrap && indexDigest === UNRELEASED_DIGEST
-    if (!bootstrap && indexDigest === UNRELEASED_DIGEST) throw new Error(`${name}: breakglass index must not be the zero sentinel.`) // guard: zero-index
-    if (!isRecord(entry.platforms)) throw new Error(`${name}: platforms must map platform names to child digests (object required).`) // guard: platforms-type
-    const platforms = Object.entries(entry.platforms)
-    if (sentinel && platforms.length !== 0) throw new Error(`${name}: sentinel platforms must be {}.`) // guard: platforms-sentinel
-    if (!sentinel) {
-      if (!platforms.some(([platform]) => platform === 'linux/amd64')) throw new Error(`${name}: platforms must map linux/amd64 (required).`) // guard: platforms-required
-      if (platforms.some(([platform]) => !/^linux\/(?:amd64|arm64)$/.test(platform))) throw new Error(`${name}: platforms must map only linux/amd64 or linux/arm64.`) // guard: platforms-name
-      if (platforms.some(([, child]) => typeof child !== 'string' || !digestPattern.test(child))) throw new Error(`${name}: platforms must map to valid sha256 child digests.`) // guard: platforms-digest
-      if (platforms.some(([, child]) => child === UNRELEASED_DIGEST)) throw new Error(`${name}: platform child must not be the zero sentinel.`) // guard: zero-child
-      if (platforms.some(([, child]) => child === indexDigest)) throw new Error(`${name}: platforms must map to children different from the index.`) // guard: platforms-index
-      if (new Set(platforms.map(([, child]) => child)).size !== platforms.length) throw new Error(`${name}: platforms must map to distinct child digests.`) // guard: platforms-distinct
-    }
+    const sentinel = validateImageEntry(entry, name, CONSOLE_IMAGE, bootstrap)
     if (bootstrap) {
       const provenance = entry.provenance
       if (!sameKeys(provenance, ['authMode', 'dataMode', 'releaseTag', 'revision'])) throw new Error(`${name}: provenance keys must be exactly authMode, dataMode, releaseTag, revision.`) // guard: provenance-keys
@@ -69,14 +90,13 @@ export const validateExpectedDigests = (parsed) => {
       } else {
         if (provenance.authMode !== 'bootstrap') throw new Error('Released bootstrap authMode must be bootstrap.') // guard: auth-mode
         if (provenance.dataMode !== 'bff') throw new Error('Released bootstrap dataMode must be bff.') // guard: data-mode
-        if (typeof provenance.revision !== 'string' || !/^[a-f0-9]{40}$/.test(provenance.revision)) throw new Error('revision must be a full 40-character commit SHA.') // guard: revision
-        if (typeof provenance.releaseTag !== 'string' || !/^dev-v[0-9][0-9A-Za-z.-]{0,63}$/.test(provenance.releaseTag)) throw new Error('releaseTag must be a dev-v* tag.') // guard: release-tag
+        if (!commitRevision(provenance.revision)) throw new Error('revision must be a full 40-character commit SHA.') // guard: revision
+        if (!bootstrapReleaseTag(provenance.releaseTag)) throw new Error('releaseTag must be a dev-v* tag.') // guard: release-tag
       }
     }
   }
-  const digests = (entry) => [entry.image.split('@')[1], ...Object.values(entry.platforms)]
-  const breakglass = new Set(digests(parsed[overlays.postRecovery]))
-  if (digests(parsed[overlays.bootstrap]).some((digest) => breakglass.has(digest))) throw new Error('Bootstrap and break-glass index/child digests must not overlap.') // guard: overlap
+  const breakglass = new Set(imageDigests(parsed[overlays.postRecovery]))
+  if (imageDigests(parsed[overlays.bootstrap]).some((digest) => breakglass.has(digest))) throw new Error('Bootstrap and break-glass index/child digests must not overlap.') // guard: overlap
   return parsed
 }
 

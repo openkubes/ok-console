@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# M2/M5 contract: inputs/{pre-h,post-h}/ hold builder inputs.
+# build-packages accepts an optional fourth inputs-dir argument (default: beside config).
+# check-target is a pre-setup check; post-setup callers must supply the run nonce.
 set -Eeuo pipefail
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
   echo 'STOP usage bash >= 4.4 required' >&2
@@ -19,7 +22,7 @@ try {
   const config = loadConfig(path)
   if (command === 'check-target') {
     const { checkTarget } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/target.mjs')))
-    checkTarget(config)
+    checkTarget(config, { setup: true })
     console.log('TARGET OK')
   } else {
     const { buildPackages } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/packages.mjs')))

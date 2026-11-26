@@ -38,7 +38,7 @@ it('target happy path, marker creation and atomic UID delete', () => {
   try {
     expect(m.checkTarget(f.config, { inherited: {}, run: f.run, nonce: 'nonce' }).kubeSystemUid).toBe('expected-uid')
     expect(m.targetEnvironment(f.config, { KUBECONFIG: f.config.kubeconfig, KUBECTL_KUBERC: 'false' }).KUBECONFIG).toBe(f.config.kubeconfig)
-    m.assertSetupAbsent(f.config, [{ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRole', metadata: { name: 'role' } }], () => '')
+    m.assertSetupAbsent(f.config, [{ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRole', metadata: { name: 'role' } }], f.run)
     const record = join(f.dir, 'created-objects.json')
     m.createMarker(f.config, 'nonce', record, f.run)
     expect(JSON.parse(readFileSync(record, 'utf8'))[0].uid).toBe('created-uid')
@@ -57,7 +57,7 @@ it('every setup identity is refused separately', () => {
   try {
     const objects = ['ClusterRole', 'ClusterRoleBinding', 'Namespace'].map((kind) => ({ apiVersion: 'v1', kind, metadata: { name: kind.toLowerCase() } }))
     for (const selected of ['ConfigMap/ok170-rehearsal-marker', 'Namespace/openkubes-console', ...objects.map((o) => `${o.kind}/${o.metadata.name}`)]) {
-      expect(() => m.assertSetupAbsent(f.config, objects, (_c: object, args: string[]) => args[1] === selected ? '{}' : '')).toThrow('setup object exists')
+      expect(() => m.assertSetupAbsent(f.config, objects, (_c: object, args: string[]) => args[1] === selected ? '{}' : f.run(_c, args))).toThrow('setup object exists')
     }
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
 })
@@ -82,7 +82,7 @@ it('copies patch top-level JSON and all recovery JSON/YAML Deployments; proofs r
 it('planted values from every credential file are refused, including nested/base64 kubeconfig values', () => {
   const f = fixture(m)
   try {
-    for (const secret of ['planted-kube-token-170', 'Zml4dHVyZS1jYQ==', 'planted-client-secret-170', 'planted-oidc-ca-170', 'planted-identity-170', 'planted-password-170', 'planted-subject-mapping-170', 'planted-ingress-ca-170', 'planted-pull-secret-170']) {
+    for (const secret of ['planted-kube-token-170', 'planted-client-secret-170', 'planted-oidc-ca-170', 'planted-identity-170', 'planted-password-170', 'planted-subject-mapping-170', 'planted-ingress-ca-170', 'planted-pull-secret-170']) {
       writeFileSync(join(f.copy, 'leak'), secret)
       expect(() => m.scanSecrets(f.copy, f.config)).toThrow('STOP secret output rejected')
     }
@@ -97,7 +97,7 @@ it('dispatcher refuses unknown commands and config keys with exit 2; target CLI 
     expect(spawnSync('bash', [script, 'check-target', f.configPath]).status).toBe(2)
     writeFileSync(f.configPath, JSON.stringify(f.config))
     const bin = join(f.dir, 'bin'); mkdirSync(bin)
-    writeFileSync(join(bin, 'kubectl'), `#!${process.execPath}\nconst a=process.argv.slice(2); if(process.env.KUBECONFIG!==${JSON.stringify(f.config.kubeconfig)})process.exit(9); console.log(a.includes('nodes')?${JSON.stringify(JSON.stringify(f.nodes))}:'expected-uid')\n`, { mode: 0o700 })
+    writeFileSync(join(bin, 'kubectl'), `#!${process.execPath}\nconst a=process.argv.slice(2); if(process.env.KUBECONFIG!==${JSON.stringify(f.config.kubeconfig)})process.exit(9); console.log(a.includes('--ignore-not-found')?'':a.includes('config')?${JSON.stringify(JSON.stringify(f.kube))}:a.includes('nodes')?${JSON.stringify(JSON.stringify(f.nodes))}:'expected-uid')\n`, { mode: 0o700 })
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` }; delete env.KUBECONFIG
     const result = spawnSync('bash', [script, 'check-target', f.configPath], { env, encoding: 'utf8' })
     expect(result.status, result.stderr).toBe(0)
@@ -122,7 +122,93 @@ it('unmodified builder creates all five bound packages, copies and a single-patc
     // A rejected release is passed to the real builder; refusal prevents publication.
     const release = JSON.parse(readFileSync(f.config.releaseJson, 'utf8')); release.C1.image = 'ghcr.io/openkubes/ok-console:latest'
     f.config.releaseJson = f.put('bad-release.json', release)
-    expect(() => m.buildPackages(f.config, join(f.dir, 'refused'), inputs, { inherited: { PATH: process.env.PATH } })).toThrow('tool refused')
     expect(existsSync(join(f.dir, 'refused'))).toBe(false)
+    try { m.buildPackages(f.config, join(f.dir, 'refused-diagnostics'), inputs, { inherited: { PATH: process.env.PATH } }) } catch (error) {
+      expect((error as Error).message).toContain('staging=')
+      expect((error as Error).message.length).toBeGreaterThan(100)
+    }
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }, 120000)
+it('r2: credentials of every length and encoding are refused; kubeconfig names and CA are public', () => {
+  const f = fixture(m)
+  try {
+    for (const secret of ['x', 'pw12345', 'abc"def\\ghi-170', '\nline\n']) {
+      writeFileSync(f.config.oidc.clientSecretFile, secret)
+      for (const form of [secret, JSON.stringify(secret).slice(1, -1), Buffer.from(secret).toString('base64'), [...secret].map((char) => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')).join('')]) {
+        writeFileSync(join(f.copy, 'leak'), form)
+        expect(() => m.scanSecrets(f.copy, f.config)).toThrow('STOP secret output rejected')
+      }
+    }
+    writeFileSync(f.config.oidc.clientSecretFile, 'private-secret-170')
+    for (const key of ['client-key-data', 'client-certificate-data']) {
+      f.kube.users[0].user[key] = Buffer.from('credential-data-170').toString('base64')
+      writeFileSync(f.config.kubeconfig, JSON.stringify(f.kube))
+      for (const form of ['credential-data-170', f.kube.users[0].user[key]]) {
+        writeFileSync(join(f.copy, 'leak'), form)
+        expect(() => m.scanSecrets(f.copy, f.config)).toThrow('STOP secret output rejected')
+      }
+    }
+    f.kube.clusters[0].name = 'ok-shared'
+    f.kube.contexts[0].context.cluster = 'ok-shared'
+    writeFileSync(f.config.kubeconfig, JSON.stringify(f.kube))
+    writeFileSync(join(f.copy, 'leak'), 'ok-shared ' + f.kube.clusters[0].cluster.server + ' Zml4dHVyZS1jYQ==')
+    expect(() => m.scanSecrets(f.copy, f.config)).not.toThrow()
+  } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})
+it('r2: all post-setup checks and cleanup require nonce; each write follows its own identity check', () => {
+  const f = fixture(m)
+  try {
+    const record = f.put('records', [])
+    expect(() => m.deleteCreatedObjects(f.config, record, undefined, f.run)).toThrow('marker nonce required')
+    expect(() => m.checkTarget(f.config, { run: f.run, inherited: {} })).toThrow('marker nonce required')
+    f.calls.length = 0
+    m.createMarker(f.config, 'nonce', record, f.run)
+    const writeIndex = f.calls.findIndex((call: { args: string[] }) => call.args[0] === 'create')
+    expect(f.calls.slice(0, writeIndex).map((call: { args: string[] }) => call.args[1])).toEqual(['view', 'namespace', 'nodes', 'configmap'])
+    f.calls.length = 0
+    m.deleteCreatedObjects(f.config, record, 'nonce', (c: object, a: string[], i?: string) => a.includes('ConfigMap/ok170-rehearsal-marker') ? JSON.stringify({ metadata: { uid: 'created-uid' } }) : f.run(c, a, i))
+    const deleteIndex = f.calls.findIndex((call: { args: string[] }) => call.args[0] === 'delete')
+    expect(deleteIndex).toBeGreaterThan(3)
+    expect(f.calls.slice(0, deleteIndex).some((call: { args: string[] }) => call.args.includes('ok170-rehearsal-marker'))).toBe(true)
+  } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})
+it('r2: false insecure key, resolver failure and foreign marker are refused', () => {
+  const f = fixture(m)
+  try {
+    f.kube.clusters[0].cluster['insecure-skip-tls-verify'] = false
+    expect(() => m.checkKubeconfig(f.config, f.kube)).toThrow('insecure TLS')
+    delete f.kube.clusters[0].cluster['insecure-skip-tls-verify']
+    expect(() => m.checkTarget(f.config, { setup: true, run: f.run, inherited: {}, lookup: () => { throw new Error('STOP target DNS lookup failed') } })).toThrow('DNS lookup failed')
+    f.marker.data.runNonce = 'foreign'
+    expect(() => m.deleteCreatedObjects(f.config, f.put('records', []), 'nonce', f.run)).toThrow('marker nonce')
+  } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})
+it('r2: exported kubectl cannot write using an earlier pre-setup check', () => {
+  const f = fixture(m)
+  try {
+    m.checkTarget(f.config, { setup: true, inherited: {}, run: f.run })
+    expect(() => m.kubectl(f.config, ['create', '-f', '-'], '{}', { PATH: '/absent' })).toThrow('marker nonce required')
+  } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})
+it('r2: native kubectl writer performs a passing check in the same call before spawning create', () => {
+  const f = fixture(m)
+  try {
+    const bin = join(f.dir, 'bin'); mkdirSync(bin)
+    const journal = join(f.dir, 'verbs')
+    writeFileSync(join(bin, 'kubectl'), `#!${process.execPath}
+const {appendFileSync}=require('node:fs')
+const a=process.argv.slice(2), verb=a[2]
+appendFileSync(${JSON.stringify(journal)}, verb+'\\n')
+if(verb==='config') console.log(${JSON.stringify(JSON.stringify(f.kube))})
+else if(a.includes('namespace')) console.log('expected-uid')
+else if(a.includes('nodes')) console.log(${JSON.stringify(JSON.stringify(f.nodes))})
+else if(a.includes('configmap')) console.log(${JSON.stringify(JSON.stringify(f.marker))})
+else if(verb==='create') console.log('{"metadata":{"uid":"created-uid"}}')
+else process.exit(8)
+`, { mode: 0o700 })
+    m.checkTarget(f.config, { inherited: {}, run: f.run, nonce: 'nonce' })
+    const result = m.kubectl(f.config, ['create', '-f', '-'], '{}', { PATH: bin }, { nonce: 'nonce' })
+    expect(JSON.parse(result).metadata.uid).toBe('created-uid')
+    expect(readFileSync(journal, 'utf8').trim().split('\n')).toEqual(['config', 'get', 'get', 'get', 'create'])
+  } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})

@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, existsSync, renameSync, rmSync, cpSync } from 'node:fs'
+import { readFileSync, writeFileSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, existsSync, renameSync, cpSync } from 'node:fs'
 import { resolve, join, dirname, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { parse } from '../recovery-image.mjs'
-import { stop, readJson, suppliedFiles } from './config.mjs'
+import { stop, readJson } from './config.mjs'
 
 export const inputNames = ['deltas', 'allowlist', 'release-selected', 'undo-selected', 'pre-h-allowlist', 'post-h-allowlist']
 export const packagePlan = [
@@ -22,9 +22,14 @@ function files(root, prefix = '') {
     return stat.isDirectory() ? files(root, path) : [path]
   })
 }
+function refuseCommand(result) {
+  const error = new Error('STOP package tool refused')
+  error.diagnostic = result.stderr || '' // guard: package-diagnostic
+  throw error
+}
 function command(executable, args, options) {
   const result = spawnSync(executable, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, ...options })
-  if (result.error || result.status !== 0) stop('package', 'tool refused') // guard: package-command
+  if (result.error || result.status !== 0) refuseCommand(result) // guard: package-command
   return result.stdout
 }
 export function toolBindings(config) {
@@ -59,7 +64,7 @@ export function packageEnvironment(inherited = process.env) {
 function documents(path, bytes) {
   return path.endsWith('.yaml') ? parse('yaml', bytes.toString(), 'STOP deviation YAML') : [parse('json', bytes.toString(), 'STOP deviation JSON')]
 }
-function patchDeployment(object, clientId) {
+export function patchDeployment(object, clientId) {
   if (object?.kind !== 'Deployment' || object.metadata?.name !== 'ok-console') return
   const containers = object.spec?.template?.spec?.containers?.filter((item) => item.name === 'console') ?? []
   if (containers.length !== 1) stop('deviation', 'console container') // guard: deviation-container
@@ -83,10 +88,21 @@ export function verifyDeviation(original, copy, clientId) {
     // Check semantic content even when bytes are identical: a missed Deployment patch must fail.
     if (name.endsWith('.json') || name.endsWith('.yaml')) {
       const docs = documents(name, before), actual = documents(name, after)
-      const expected = structuredClone(docs)
-      expected.forEach((object) => patchDeployment(object, clientId))
-      if (!isDeepStrictEqual(expected, actual)) stop('deviation', 'unexpected or missing change') // guard: deviation-content
       changes = differences(docs, actual)
+      const allowed = []
+      docs.forEach((object, d) => {
+        if (object?.kind !== 'Deployment' || object.metadata?.name !== 'ok-console') return
+        const containers = object.spec?.template?.spec?.containers ?? []
+        const indices = containers.flatMap((item, i) => item.name === 'console' ? [i] : [])
+        if (indices.length !== 1) stop('deviation', 'console container') // guard: deviation-container-proof
+        const c = indices[0], env = containers[c].env ?? []
+        const entries = env.flatMap((item, i) => item.name === 'OK_CONSOLE_OIDC_CLIENT_ID' ? [i] : [])
+        if (entries.length !== 1 || typeof env[entries[0]].value !== 'string' || !env[entries[0]].value || Object.hasOwn(env[entries[0]], 'valueFrom')) stop('deviation', 'literal client ID') // guard: deviation-literal-proof
+        allowed.push({ path: [String(d), 'spec', 'template', 'spec', 'containers', String(c), 'env', String(entries[0]), 'value'], before: env[entries[0]].value, after: clientId })
+      })
+      if (!before.equals(after) && changes.length === 0) stop('deviation', 'changed file without client ID diff') // guard: deviation-format
+      if (!isDeepStrictEqual(changes, allowed)) stop('deviation', 'unexpected or missing change') // guard: deviation-content
+      if (leafStrings(actual).some((value) => value.includes('OK_CONSOLE_OIDC_CLIENT_ID') && value !== 'OK_CONSOLE_OIDC_CLIENT_ID')) stop('deviation', 'original client ID remains') // guard: deviation-residual
     } else if (!before.equals(after)) stop('deviation', 'non-document changed') // guard: deviation-bytes
     proof.push({ file: name, originalSha256: sha256(before), rehearsalSha256: sha256(after), byteIdentical: before.equals(after), changes })
   }
@@ -128,19 +144,37 @@ export function generateOverlay(config, path, env) {
 function leafStrings(value) {
   return typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(leafStrings) : []
 }
+function suppliedDocument(raw) {
+  try { return [JSON.parse(raw)] } catch {
+    // Opaque scalar files are already covered byte-for-byte. Only structured YAML
+    // needs the shared YAML parser; JSON and ordinary secrets need no subprocess.
+    return /(^|\n)\s*(?:-\s|[^\s:]+:\s)/.test(raw) ? parse('yaml', raw, 'STOP secret supplied YAML') : [raw]
+  }
+}
+function secretNeedles(config) {
+  const kube = suppliedDocument(readFileSync(config.kubeconfig, 'utf8'))
+  const credentials = kube.flatMap((doc) => (doc.users ?? []).flatMap((entry) =>
+    ['client-key-data', 'token', 'password', 'client-certificate-data'].flatMap((key) => {
+      const value = entry.user?.[key]
+      if (typeof value !== 'string') return []
+      const decoded = key.endsWith('-data') ? Buffer.from(value, 'base64').toString('utf8') : value
+      return [value, decoded, decoded.trim()]
+    })))
+  for (const file of [config.oidc.clientSecretFile, config.oidc.caFile, config.oidc.testIdentitiesFile, config.oidc.subjectMappingsFile, config.ingressCaFile, config.pullSecretFile].filter(Boolean)) {
+    const raw = readFileSync(file, 'utf8')
+    credentials.push(raw, raw.trim())
+    try { credentials.push(...leafStrings(suppliedDocument(raw))) } catch { /* Opaque files are scanned whole. */ }
+  }
+  return [...new Set(credentials.filter((value) => value.length >= 1).flatMap((value) => [value, JSON.stringify(value).slice(1, -1), Buffer.from(value).toString('base64')]))]
+}
+function scanText(raw, config, needles = secretNeedles(config)) {
+  const representations = [raw, raw.replace(/\\u([0-9a-f]{4})/gi, (_match, code) => String.fromCharCode(parseInt(code, 16)))]
+  try { representations.push(...leafStrings(JSON.parse(raw))) } catch { /* Non-JSON diagnostic or artifact. */ }
+  if (needles.some((needle) => representations.some((value) => value.includes(needle))) || /-----BEGIN (?:[A-Z ]*PRIVATE KEY)-----|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\bBearer\s+\S+/i.test(raw)) stop('secret', 'output rejected') // guard: secret-output
+}
 export function scanSecrets(path, config) {
-  const needles = []
-  // Release/identifier documents are deliberate public package bindings. All credential,
-  // identity, CA and kubeconfig files remain private, including their scalar values.
-  for (const file of suppliedFiles(config).filter((name) => ![config.releaseJson, config.identifiersJson].includes(name))) {
-    const raw = readFileSync(file, 'utf8').trim()
-    if (raw) needles.push(raw)
-    try { needles.push(...leafStrings(parse('yaml', raw, 'invalid supplied document')).filter((value) => value.length >= 8)) } catch { /* An opaque secret file is scanned as a whole. */ }
-  }
-  for (const name of files(path)) {
-    const raw = readFileSync(join(path, name), 'utf8')
-    if (needles.some((needle) => raw.includes(needle)) || /-----BEGIN (?:[A-Z ]*PRIVATE KEY)-----|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\bBearer\s+\S+/i.test(raw)) stop('secret', 'output rejected') // guard: secret-output
-  }
+  const needles = secretNeedles(config)
+  for (const name of files(path)) scanText(readFileSync(join(path, name), 'utf8'), config, needles)
 }
 export function buildPackages(config, output, inputs, { inherited = process.env } = {}) {
   output = resolve(output)
@@ -172,5 +206,9 @@ export function buildPackages(config, output, inputs, { inherited = process.env 
     // Relative overlay bases have the same depth after the staging directory is renamed.
     renameSync(stage, output)
     return { packages: records, tools, overlay: join(output, 'overlay'), verifier: tools['verify-ok-shared-readonly.sh'].path, gate: tools['ok170-gates.mjs'].path }
-  } finally { rmSync(stage, { recursive: true, force: true }) }
+  } catch (error) {
+    let diagnostic = error.diagnostic || ''
+    try { scanText(diagnostic, config) } catch { diagnostic = '[diagnostic withheld: secret scan rejected]' }
+    throw new Error(`${error.message.startsWith('STOP ') ? error.message : 'STOP package operation failed'} staging=${stage}${diagnostic ? '\n' + diagnostic : ''}`) // guard: package-retained
+  }
 }

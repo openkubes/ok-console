@@ -1,15 +1,35 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { parse } from '../recovery-image.mjs'
-import { stop, readJson } from './config.mjs'
+import { createHash } from 'node:crypto'
+import { isIP } from 'node:net'
+import { isDeepStrictEqual } from 'node:util'
+import { stop, readJson, kubeconfigPath } from './config.mjs'
 
+const hashes = new WeakMap()
+const digest = (config) => createHash('sha256').update(readFileSync(config.kubeconfig)).digest('hex')
+export function serverUrl(value) {
+  const url = new URL(value)
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) stop('target', 'server URL') // guard: target-url
+  return `https://${url.hostname.toLowerCase()}:${url.port || '443'}`
+}
+export function lookupHost(host) {
+  host = host.replace(/^\[|\]$/g, '')
+  if (isIP(host)) return [host]
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', "import {lookup} from 'node:dns/promises'; console.log(JSON.stringify(await lookup(process.argv[1], {all:true})))", host], { encoding: 'utf8' })
+  if (result.status !== 0) stop('target', 'DNS lookup failed') // guard: target-dns
+  return JSON.parse(result.stdout).map((entry) => entry.address)
+}
 export const context = 'ok-shared-admin@ok-shared'
 export function targetEnvironment(config, inherited = process.env) {
+  kubeconfigPath(config.kubeconfig)
   if (Object.keys(inherited).some((key) => key.startsWith('KUBECTL_') && !(key === 'KUBECTL_KUBERC' && inherited[key] === 'false'))) stop('target', 'KUBECTL environment') // guard: target-kubectl-env
   if (inherited.KUBECONFIG !== undefined && inherited.KUBECONFIG !== config.kubeconfig) stop('target', 'KUBECONFIG environment') // guard: target-kube-env
   return { ...inherited, KUBECONFIG: config.kubeconfig, KUBECTL_KUBERC: 'false' }
 }
-export function kubectl(config, args, input, inherited = process.env) {
+export function kubectl(config, args, input, inherited = process.env, { nonce, setup = false } = {}) {
+  if (hashes.get(config) !== digest(config)) stop('target', 'kubeconfig changed or unchecked') // guard: target-hash
+  if (args[0] !== 'get' && !(args[0] === 'config' && args[1] === 'view')) checkTarget(config, { nonce, setup, inherited }) // guard: target-kubectl-write-check
   const result = spawnSync('kubectl', ['--context', context, ...args], { env: targetEnvironment(config, inherited), input, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
   if (result.error || result.status !== 0) stop('target', 'kubectl command failed') // guard: target-command
   return result.stdout
@@ -19,24 +39,34 @@ export function checkKubeconfig(config, document) {
   const selected = document.contexts[0]
   if (selected.name !== context || document['current-context'] !== context || selected.context?.cluster !== document.clusters[0].name || selected.context?.user !== document.users[0].name) stop('target', 'context binding') // guard: target-context
   const cluster = document.clusters[0].cluster
-  if (cluster?.['insecure-skip-tls-verify'] !== undefined && cluster['insecure-skip-tls-verify'] !== false) stop('target', 'insecure TLS') // guard: target-insecure
+  if (Object.hasOwn(cluster ?? {}, 'insecure-skip-tls-verify')) stop('target', 'insecure TLS') // guard: target-insecure
+  if (['proxy-url', 'tls-server-name'].some((key) => Object.hasOwn(cluster ?? {}, key))) stop('target', 'TLS override') // guard: target-override
   if (typeof cluster?.['certificate-authority-data'] !== 'string' || !cluster['certificate-authority-data'].trim()) stop('target', 'CA data required') // guard: target-ca
   if (cluster.server !== config.expectedServer) stop('target', 'server mismatch') // guard: target-server
-  if (config.forbiddenServers.includes(cluster.server)) stop('target', 'forbidden server') // guard: target-forbidden
+  if (config.forbiddenServers.some((server) => serverUrl(server) === serverUrl(cluster.server))) stop('target', 'forbidden server') // guard: target-forbidden
 }
-export function checkTarget(config, { nonce, inherited = process.env, run = kubectl } = {}) {
+export function checkTarget(config, { nonce, setup = false, inherited = process.env, run = kubectl, lookup = lookupHost } = {}) {
   targetEnvironment(config, inherited)
+  if (!setup && (typeof nonce !== 'string' || !nonce)) stop('target', 'marker nonce required') // guard: target-required-nonce
+  hashes.set(config, digest(config))
   const documents = parse('yaml', readFileSync(config.kubeconfig, 'utf8'), 'STOP target kubeconfig YAML')
   if (documents.length !== 1) stop('target', 'single kubeconfig document') // guard: target-document
   const [document] = documents
   checkKubeconfig(config, document)
+  const addresses = lookup(new URL(config.expectedServer).hostname)
+  const forbidden = config.forbiddenServers.flatMap((server) => lookup(new URL(server).hostname))
+  if (!addresses.length || !forbidden.length || addresses.some((address) => forbidden.includes(address))) stop('target', 'forbidden server address') // guard: target-address
   const call = (args) => run(config, args, undefined, inherited)
+  const resolved = parse('json', call(['config', 'view', '--raw', '--minify', '-o', 'json']), 'STOP target kubectl config JSON')
+  checkKubeconfig(config, resolved)
+  if (!isDeepStrictEqual(resolved.clusters[0].cluster, document.clusters[0].cluster) || !isDeepStrictEqual(resolved.users[0].user, document.users[0].user)) stop('target', 'kubectl config differential') // guard: target-differential
   const uid = call(['get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}']).trim()
   if (uid !== config.expectedKubeSystemUid) stop('target', 'kube-system UID') // guard: target-uid
   const nodes = JSON.parse(call(['get', 'nodes', '-o', 'json']))
   if (!Array.isArray(nodes.items) || nodes.items.length === 0) stop('target', 'empty nodes') // guard: target-empty
   if (nodes.items.some((node) => typeof node.metadata?.name !== 'string' || !node.metadata.name.startsWith(config.nodePrefix))) stop('target', 'node prefix') // guard: target-prefix
-  if (nonce !== undefined) verifyMarker(config, nonce, run, inherited)
+  if (setup && call(['get', 'configmap', 'ok170-rehearsal-marker', '-n', 'kube-system', '--ignore-not-found', '-o', 'json']).trim()) stop('target', 'setup marker exists') // guard: target-setup-marker
+  if (!setup) verifyMarker(config, nonce, run, inherited)
   return { server: config.expectedServer, kubeSystemUid: uid }
 }
 export function verifyMarker(config, nonce, run = kubectl, inherited = process.env) {
@@ -52,6 +82,7 @@ function identity(object) {
 const resource = (id) => `${id.kind}${id.apiVersion.includes('/') ? `.${id.apiVersion.split('/')[0]}` : ''}/${id.name}`
 const scope = (id) => id.namespace ? ['-n', id.namespace] : []
 export function assertSetupAbsent(config, rendered, run = kubectl) {
+  checkTarget(config, { setup: true, run }) // guard: target-setup-check
   const objects = [{ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'ok170-rehearsal-marker', namespace: 'kube-system' } },
     { apiVersion: 'v1', kind: 'Namespace', metadata: { name: 'openkubes-console' } },
     ...rendered.filter((object) => ['ClusterRole', 'ClusterRoleBinding', 'Namespace'].includes(object.kind))]
@@ -71,15 +102,16 @@ export function recordCreatedObject(path, object) {
 }
 export function createMarker(config, nonce, recordPath, run = kubectl) {
   if (typeof nonce !== 'string' || !nonce) stop('target', 'marker nonce required') // guard: target-create-nonce
+  checkTarget(config, { setup: true, run }) // guard: target-create-check
   const marker = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'ok170-rehearsal-marker', namespace: 'kube-system' }, data: { runNonce: nonce } }
-  const created = JSON.parse(run(config, ['create', '-f', '-', '-o', 'json'], JSON.stringify(marker)))
+  const created = JSON.parse(run(config, ['create', '-f', '-', '-o', 'json'], JSON.stringify(marker), process.env, { setup: true }))
   recordCreatedObject(recordPath, created)
   return created
 }
 // Kubernetes DeleteOptions carries the UID precondition atomically; a GET followed by
 // ordinary kubectl delete would allow a replacement object to be removed in the race.
 export function deleteCreatedObjects(config, recordPath, nonce, run = kubectl) {
-  checkTarget(config, { nonce, run })
+  checkTarget(config, { nonce, run }) // guard: target-delete-check
   const records = readJson(recordPath)
   if (!Array.isArray(records)) stop('target', 'created records') // guard: target-records
   for (const entry of [...records].reverse()) {
@@ -95,6 +127,6 @@ export function deleteCreatedObjects(config, recordPath, nonce, run = kubectl) {
     const matches = discovery.resources.filter((item) => item.kind === id.kind && !item.name.includes('/') && item.namespaced === Boolean(id.namespace))
     if (matches.length !== 1) stop('target', 'delete discovery') // guard: target-discovery
     const url = `${api}${id.namespace ? `/namespaces/${id.namespace}` : ''}/${matches[0].name}/${id.name}`
-    run(config, ['delete', '--raw', url, '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: entry.uid } }))
+    run(config, ['delete', '--raw', url, '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: entry.uid } }), process.env, { nonce })
   }
 }

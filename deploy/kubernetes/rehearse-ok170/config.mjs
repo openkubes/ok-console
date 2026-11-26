@@ -1,5 +1,5 @@
 import { readFileSync, statSync, existsSync } from 'node:fs'
-import { resolve, dirname } from 'node:path'
+import { resolve, dirname, isAbsolute } from 'node:path'
 import { parse, isRecord } from '../recovery-image.mjs'
 
 export function stop(scope, reason) { throw new Error(`STOP ${scope} ${reason}`) }
@@ -9,6 +9,9 @@ export function exact(value, required, optional = []) {
 }
 export function text(value) {
   if (typeof value !== 'string' || !value.trim() || /[\r\n\0]/.test(value)) stop('config', 'string') // guard: config-string
+}
+export function kubeconfigPath(value) {
+  if (typeof value !== 'string' || !isAbsolute(value) || value.includes(':')) stop('target', 'absolute single kubeconfig path required') // guard: target-path
 }
 export function loadConfig(path) {
   const config = readJson(path)
@@ -35,6 +38,8 @@ export function validateConfig(config) {
   for (const [key, value] of Object.entries(config)) if (!['forbiddenServers', 'liveBaseline', 'oidc'].includes(key)) text(value)
   for (const value of [...Object.values(config.liveBaseline), ...Object.values(config.oidc)]) text(value)
   if (!Array.isArray(config.forbiddenServers)) stop('config', 'forbiddenServers') // guard: config-forbidden
+  if (config.forbiddenServers.length === 0) stop('config', 'forbiddenServers empty') // guard: config-forbidden-empty
+  kubeconfigPath(config.kubeconfig)
   config.forbiddenServers.forEach(text)
   if (!/^https:\/\/[^\s]+$/.test(config.expectedServer) || config.forbiddenServers.some((server) => !/^https:\/\/[^\s]+$/.test(server))) stop('config', 'server URL') // guard: config-url
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(config.oidc.clientId)) stop('config', 'clientId') // guard: config-client

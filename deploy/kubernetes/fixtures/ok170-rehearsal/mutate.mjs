@@ -35,6 +35,30 @@ try {
     console.log(`${killed ? 'KILLED' : 'FAIL'} rehearse-ok170/${file}:${index + 1} test=${id} baseline_exit=${baseline.status} guard_removed_exit=${removed.status}`)
     if (!killed) { console.log(`BASELINE ${baseline.stderr.trim()}\nREMOVED ${removed.stderr.trim()}`); failed = true }
   }
+  const partials = [
+    ...['clusters', 'users', 'contexts'].map((key) => ['target-counts', `document?.${key}?.length !== 1`]),
+    ...["url.protocol !== 'https:'", 'url.username', 'url.password', 'url.search', 'url.hash'].map((condition) => ['target-url', condition]),
+    ...['!addresses.length', '!forbidden.length', 'addresses.some((address) => forbidden.includes(address))'].map((condition) => ['target-address', condition]),
+    ...["typeof nonce !== 'string'", '!nonce'].map((condition) => ['target-required-nonce', condition]),
+    ...['!isDeepStrictEqual(resolved.clusters[0].cluster, document.clusters[0].cluster)', '!isDeepStrictEqual(resolved.users[0].user, document.users[0].user)'].map((condition) => ['target-differential', condition]),
+    ...["!isAbsolute(value)", "value.includes(':')"].map((condition) => ['target-path', condition]),
+  ]
+  for (const [id, condition] of partials) {
+    const mutant = join(dir, 'partial-' + partials.findIndex((item) => item[0] === id && item[1] === condition)); mkdirSync(mutant)
+    let site
+    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs']) {
+      let code = readFileSync(join(source, name), 'utf8')
+      const lines = code.split('\n')
+      const index = lines.findIndex((line) => line.includes(`// guard: ${id}`))
+      if (index >= 0) { site = `${name}:${index + 1}`; lines[index] = lines[index].replace(condition, 'false'); code = lines.join('\n') }
+      code = code.replaceAll("'../recovery-image.mjs'", JSON.stringify(fileURLToPath(new URL('../recovery-image.mjs', 'file://' + source + '/'))))
+      writeFileSync(join(mutant, name), code)
+    }
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./guards.mjs', import.meta.url)), id, mutant], { encoding: 'utf8' })
+    const killed = result.status === 1 && result.stderr.includes('AssertionError')
+    console.log(`${killed ? 'KILLED' : 'FAIL'} ${site} partial-condition=${condition} test=${id} exit=${result.status}`)
+    if (!killed) { console.log(result.stderr); failed = true }
+  }
   // Detect orphaned test names as well as guards without tests.
   if (guards.length !== cases.length) throw new Error('guard/case inventory mismatch')
   console.log(`GUARD_REMOVAL ${guards.length} sites ${failed ? 'FAIL' : 'PASS'}`)

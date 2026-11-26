@@ -3,12 +3,13 @@
  * Identity file: JSON array of {username,password}. Never read clientSecretFile.
  * probe: {handle, replicas:[{replicaId,port}], expectation:'valid'|'rejected',
  * routes?: ['/api/console/v0/overview', '/api/console/v0/clusters', ...]}.
- * Ports are already-running per-Pod loopback TLS port-forwards owned by M5.
+ * Ports are already-running per-Pod loopback HTTP port-forwards owned by M5.
  * resume: {handle}. close: {handle?}; omitting handle closes the whole runner.
  * --socket emits {socket:<path>} once, creates its own 0700 directory, and removes
  * only its own socket/directory at shutdown. Cookies never cross the protocol.
  */
 import https from 'node:https'
+import http from 'node:http'
 import net from 'node:net'
 import { readFile, mkdtemp, chmod, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -34,26 +35,26 @@ export class SessionRunner {
     this.config = config
     this.now = now
     this.handles = new Map()
+    this.records = []
+    this.controlPassed = false
   }
 
   async transport(url, { method = 'GET', headers = {}, body, port } = {}) {
     requireValue(url.protocol === 'https:' && !url.username && !url.password)
     const consoleHost = url.hostname === 'console.ok-shared.internal'
     requireValue(consoleHost || url.hostname === 'keycloak.ok-shared.internal')
-    const ca = await readFile(consoleHost ? this.config.ingressCaFile : this.config.oidc.caFile)
+    requireValue(!port || (consoleHost && Number.isInteger(port) && port > 0 && port <= 65535))
+    const ca = port ? undefined : await readFile(consoleHost ? this.config.ingressCaFile : this.config.oidc.caFile)
     return new Promise((resolve, reject) => {
-      const request = https.request(url, {
+      const request = (port ? http : https).request(port ? new URL(`http://127.0.0.1:${port}${url.pathname}${url.search}`) : url, {
         method, headers: { ...headers, host: url.host, 'accept-encoding': 'identity' }, ca,
         rejectUnauthorized: true, servername: url.hostname,
-        ...(consoleHost ? { hostname: port ? '127.0.0.1' : this.config.ingressAddress, port: port ?? (url.port || 443) } : {}),
+        ...(!port && consoleHost ? { hostname: this.config.ingressAddress } : {}),
         timeout: 10000,
       }, (response) => {
         const chunks = []
-        let size = 0
         response.on('data', (chunk) => {
-          size += chunk.length
-          if (size > 2 * 1024 * 1024) request.destroy(new Error('RESPONSE_LIMIT'))
-          else chunks.push(chunk)
+          chunks.push(chunk)
         })
         response.on('error', reject)
         response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }))
@@ -73,7 +74,19 @@ export class SessionRunner {
   }
 
   async flow(action, index) {
-    this.browser ??= await chromium.launch({ headless: true })
+    if (!this.browser) {
+      this.directory = await mkdtemp(join(tmpdir(), 'ok170-browser-'))
+      await chmod(this.directory, 0o700)
+      // Playwright creates its ephemeral profile under the launching process TMPDIR.
+      const previous = process.env.TMPDIR
+      process.env.TMPDIR = this.directory
+      try {
+        this.browser = await chromium.launch({ headless: true, env: { ...process.env, HOME: this.directory, TMPDIR: this.directory } })
+      } finally {
+        if (previous === undefined) delete process.env.TMPDIR
+        else process.env.TMPDIR = previous
+      }
+    }
     let state
     try {
       const started = this.now()
@@ -84,11 +97,13 @@ export class SessionRunner {
       requireValue(cookies.some((cookie) => cookie.name === TRANSACTION && cookie.value))
       if (action !== 'park') {
         const callback = await submitFlow(state, await this.identity(index))
-        requireValue(callback.status === 302)
+        requireValue(callback.status === 303)
+        requireValue(callback.headers.location === '/')
+        requireValue((callback.headers['set-cookie'] ?? []).some((cookie) => cookie.startsWith(`${SESSION}=`) && !cookie.startsWith(`${SESSION}=;`)))
         const session = (await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === SESSION && cookie.value)
         requireValue(session)
         state.cookie = `${SESSION}=${session.value}`
-        state.loggedIn = this.now()
+        state.valid = new Set()
         // Freeze the header before any session endpoint can clear the browser jar.
         const check = await this.transport(new URL(SESSION_PATH, ORIGIN), { headers: { cookie: state.cookie } })
         requireValue(check.status === 200)
@@ -96,7 +111,8 @@ export class SessionRunner {
       }
       const handle = randomUUID()
       this.handles.set(handle, state)
-      return { outcome: 'pass', handle, ...(action === 'park' ? { parked: true, codeIssued: false } : { cookieSent: true, status: 200 }), elapsedMs: this.now() - state.started }
+      this.records.push({ action, status: state.callback?.status ?? 200, codeIssued: state.callbackRequests > 0, elapsedMs: this.now() - state.started })
+      return { ok: true, outcome: 'pass', handle, ...(action === 'park' ? { parked: true, codeIssued: state.callbackRequests > 0 } : { cookieSent: true, status: 200 }), elapsedMs: this.now() - state.started }
     } catch (error) {
       await state?.context.close().catch(() => {})
       throw error
@@ -111,26 +127,48 @@ export class SessionRunner {
     const records = []
     for (const replica of message.replicas) {
       requireValue(typeof replica.replicaId === 'string' && /^[a-z0-9][a-z0-9.-]{0,252}$/.test(replica.replicaId) && Number.isInteger(replica.port) && replica.port > 0 && replica.port <= 65535)
+      const key = JSON.stringify([replica.replicaId, replica.port, routes])
+      if (message.expectation === 'rejected') requireValue(state.valid.has(key))
       for (const route of [...routes, SESSION_PATH]) {
-        const elapsedMs = this.now() - state.loggedIn
-        requireValue(elapsedMs < 15 * 60 * 1000)
-        const result = await this.transport(new URL(route, ORIGIN), { headers: { cookie: state.cookie }, port: replica.port })
-        const expected = message.expectation === 'valid' ? 200 : route === SESSION_PATH ? 401 : 403
-        records.push({ replicaId: replica.replicaId, route: route === SESSION_PATH ? 'session' : 'protected', status: result.status, cookieSent: true, elapsedMs })
-        requireValue(result.status === expected)
+        for (const attribution of ['ingress-tls', 'port-forward-http']) {
+          const elapsedMs = this.now() - state.started
+          if (elapsedMs >= 14 * 60 * 1000) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
+          const result = await this.transport(new URL(route, ORIGIN), { headers: { cookie: state.cookie }, ...(attribution === 'port-forward-http' ? { port: replica.port } : {}) })
+          const record = { replicaId: replica.replicaId, route: route === SESSION_PATH ? 'session' : 'protected', attribution, status: result.status, cookieSent: true, elapsedMs: this.now() - state.started }
+          records.push(record)
+          this.records.push(record)
+          if (record.elapsedMs >= 14 * 60 * 1000) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
+          const expected = message.expectation === 'valid' ? 200 : route === SESSION_PATH ? 401 : 403
+          requireValue(result.status === expected)
+          if (message.expectation === 'rejected') {
+            // httpSession.mjs:37-40 => 401 UNAUTHENTICATED; app.mjs:309 => 403 FORBIDDEN.
+            const code = JSON.parse(result.body.toString('utf8'))?.error?.code
+            requireValue(code === (route === SESSION_PATH ? 'UNAUTHENTICATED' : 'FORBIDDEN'))
+          }
+        }
       }
+      if (message.expectation === 'valid') state.valid.add(key)
     }
-    return { outcome: 'pass', records }
+    return { ok: true, outcome: 'pass', records }
   }
 
-  async resume(state) {
+  async resume(state, control = false) {
     requireValue(!state.cookie && !state.consumed)
     state.consumed = true
     try {
-      if (this.now() - state.started >= 300000) return { outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs: this.now() - state.started }
+      if (this.now() - state.started >= 300000) return { ok: false, outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs: this.now() - state.started }
       const callback = await submitFlow(state, await this.identity(state.identityIndex))
       const elapsedMs = this.now() - state.started
-      if (elapsedMs >= 300000) return { outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs }
+      if (elapsedMs >= 300000) return { ok: false, outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs }
+      this.records.push({ action: control ? 'resume-control' : 'resume', status: callback.status, elapsedMs, transactionCookieSent: callback.transactionCookieSent })
+      if (control) {
+        requireValue(callback.status === 303 && callback.headers.location === '/')
+        requireValue((await state.context.cookies(ORIGIN)).some((cookie) => cookie.name === SESSION && cookie.value))
+        requireValue(callback.transactionCookieSent)
+        this.controlPassed = true
+        return { ok: true, outcome: 'pass', control: true, status: callback.status, transactionCookieSent: true, elapsedMs }
+      }
+      requireValue(this.controlPassed)
       const result = JSON.parse(callback.body.toString('utf8'))
       requireValue(callback.transactionCookieSent)
       requireValue(callback.status === 401 && result?.error?.code === 'OIDC_TRANSACTION_INVALID')
@@ -138,14 +176,24 @@ export class SessionRunner {
       requireValue(!(callback.headers['set-cookie'] ?? []).some((cookie) => cookie.startsWith(`${SESSION}=`) && !cookie.startsWith(`${SESSION}=;`)))
       const transaction = (await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === TRANSACTION)
       const denial = await this.transport(new URL('/api/console/v0/overview', ORIGIN), { headers: { ...(transaction ? { cookie: `${TRANSACTION}=${transaction.value}` } : {}) } })
+      this.records.push({ action: 'resume-protected', status: denial.status })
       requireValue(denial.status === 403)
+      requireValue(JSON.parse(denial.body.toString('utf8'))?.error?.code === 'FORBIDDEN')
       return { outcome: 'pass', status: callback.status, protectedStatus: denial.status, transactionCookieSent: true, newSession: false, elapsedMs }
     } finally {
       await state.context.close()
     }
   }
 
+  failure(error) {
+    return { ok: false, outcome: 'fail', reason: ['RUNNER_INVALID', 'FLOW_INVALID', 'REDIRECT_INVALID', 'REQUEST_TIMEOUT'].includes(error.message) ? error.message : 'TRANSPORT_OR_INPUT_FAILED', records: [...this.records] }
+  }
+
   async execute(message) {
+    try { return await this.run(message) } catch (error) { return this.failure(error) }
+  }
+
+  async run(message) {
     if (message.action === 'close') {
       if (message.handle) {
         const state = this.handles.get(message.handle)
@@ -155,6 +203,8 @@ export class SessionRunner {
       } else {
         this.handles.clear()
         await this.browser?.close()
+        this.browser = undefined
+        if (this.directory) await rm(this.directory, { recursive: true, force: true })
       }
       return { outcome: 'pass', closed: true }
     }
@@ -162,7 +212,7 @@ export class SessionRunner {
     const state = this.handles.get(message.handle)
     requireValue(state)
     if (message.action === 'probe') return this.probe(state, message)
-    if (message.action === 'resume') return this.resume(state)
+    if (message.action === 'resume' || message.action === 'resume-control') return this.resume(state, message.action === 'resume-control')
     fail()
   }
 }
@@ -187,7 +237,7 @@ export async function serve({ socket = false } = {}) {
           runner ??= new SessionRunner(message.config)
           result = await runner.execute(message)
           closing = message.action === 'close' && !message.handle
-        } catch { result = { outcome: 'fail', reason: 'RUNNER_FAILED' } }
+        } catch (error) { result = { ok: false, outcome: 'fail', reason: ['RUNNER_INVALID', 'FLOW_INVALID', 'REDIRECT_INVALID', 'REQUEST_TIMEOUT'].includes(error.message) ? error.message : 'TRANSPORT_OR_INPUT_FAILED', records: runner?.records ?? [] } }
         output.write(`${JSON.stringify(result)}\n`)
         if (closing) { lines.close(); await cleanup(); input.destroy() }
       })
@@ -209,7 +259,7 @@ export async function serve({ socket = false } = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   serve({ socket: process.argv[2] === '--socket' }).catch(() => {
-    process.stdout.write('{"outcome":"fail","reason":"RUNNER_FAILED"}\n')
+    process.stdout.write('{"ok":false,"outcome":"fail","reason":"STARTUP_FAILED","records":[]}\n')
     process.exitCode = 1
   })
 }

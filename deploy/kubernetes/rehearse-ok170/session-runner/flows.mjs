@@ -2,14 +2,16 @@
 // No HAR, tracing, screenshots, downloads, persistent profiles or cookie jars.
 export async function openFlow(browser, transport, origin) {
   const context = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block' })
-  const state = { context, callback: null, failed: false }
+  const state = { context, callback: null, callbackRequests: 0, failed: false }
   await context.route('**/*', async (route) => {
     try {
       const request = route.request()
       const url = new URL(request.url())
+      const isCallback = url.origin === origin && url.pathname === '/api/console/v0/auth/oidc/callback'
+      if (isCallback) state.callbackRequests++
       const headers = await request.allHeaders()
       const result = await transport(url, { method: request.method(), headers, body: request.postDataBuffer() })
-      if (url.origin === origin && url.pathname === '/api/console/v0/auth/oidc/callback') {
+      if (isCallback) {
         state.callback = { ...result, transactionCookieSent: /(?:^|; )__Host-ok_console_oidc=.+/.test(headers.cookie ?? '') }
       }
       const responseHeaders = { ...result.headers }
@@ -35,11 +37,16 @@ export async function openFlow(browser, transport, origin) {
     }
   })
   state.page = await context.newPage()
+  try {
   await state.page.goto(`${origin}/api/console/v0/auth/oidc/start`, { timeout: 15000 })
   await state.page.locator('#username').waitFor({ timeout: 15000 })
   await state.page.locator('#password').waitFor({ timeout: 15000 })
   if (state.failed || state.callback || new URL(state.page.url()).hostname !== 'keycloak.ok-shared.internal') throw new Error('FLOW_INVALID')
   return state
+  } catch (error) {
+    await context.close()
+    throw error
+  }
 }
 
 export async function submitFlow(state, identity) {

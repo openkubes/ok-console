@@ -8,13 +8,22 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import {
   CONSOLE_IMAGE, bootstrapReleaseTag, commitRevision, findRejectedImage, imageDigests,
-  isRecord, loadExpectedDigests, overlays, parse, recoveryState, sameKeys, validateImageEntry,
+  isRecord, loadExpectedDigests, overlays, parse, recoveryState, sameKeys, validateImageEntry, validateOverlayPin,
 } from './recovery-image.mjs'
 import { renderRecovery } from './recovery-render.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const namespace = 'openkubes-console'
 const producer = 'observed-state-producer'
+const producerService = `Service/${producer}`
+const ownershipManagers = {
+  'pre-h': ['ok-172-live', 'ok-173-breakglass'],
+  'post-h': ['ok-172-live'],
+}
+const selectedManagers = { 'release-selected': 'ok-172-live', 'undo-selected': 'ok-173-breakglass' }
+const handoverAllowlists = { 'pre-h-allowlist': 'pre-h', 'post-h-allowlist': 'post-h' }
+const handoverInputs = [...Object.keys(selectedManagers), ...Object.keys(handoverAllowlists)]
+const verifierInputs = ['deltas', 'allowlist', ...handoverInputs]
 const producerImage = `ghcr.io/openkubes/${producer}`
 const repositories = { C1: CONSOLE_IMAGE, C1R: CONSOLE_IMAGE, P1: producerImage, C0: CONSOLE_IMAGE, P0: producerImage }
 const admissionKinds = new Set(['Deployment', 'Service', 'ConfigMap', 'Ingress'])
@@ -206,6 +215,64 @@ function validateAllowlist(entries, id) {
   }
 }
 
+function validateServiceAllowlist(entries, ownership, name) {
+  const managers = ownershipManagers[ownership]
+  const expected = managers.map((manager) => ({ manager, operation: 'Apply', required: true }))
+  if (!Array.isArray(entries) || entries.length !== expected.length
+    || !expected.every((owner) => entries.some((entry) => isDeepStrictEqual(entry, owner)))) {
+    throw new Error(`${name} ${producerService} must contain exactly the ${ownership} managers (${managers.join(', ')}), each with operation Apply, required: true and no subresource.`)
+  }
+}
+
+// Match ok170-gates.mjs token(): only the JSON object in a k: token is canonicalized.
+function canonicalToken(token, name) {
+  if (typeof token !== 'string' || !/^(f:|k:|v:|i:).+/.test(token)) throw new Error(`${name}: invalid fieldsV1 token.`)
+  if (token.startsWith('k:') || token.startsWith('v:')) {
+    const label = token.startsWith('k:') ? 'key' : 'value'
+    let value
+    try { value = JSON.parse(token.slice(2)) } catch { throw new Error(`${name}: invalid fieldsV1 ${label}.`) }
+    if (token.startsWith('k:')) {
+      if (!isRecord(value) || Object.keys(value).length === 0) throw new Error(`${name}: invalid fieldsV1 key.`)
+      return `k:${JSON.stringify(sortedJson(value))}`
+    }
+  }
+  if (token.startsWith('i:') && !/^i:\d+$/.test(token)) throw new Error(`${name}: invalid fieldsV1 index.`)
+  return token
+}
+
+function selectedPaths(input, manager, name) {
+  exactKeys(input, [producerService], name)
+  const selected = input[producerService]
+  exactKeys(selected, ['manager', 'paths'], `${name} ${producerService}`)
+  if (selected.manager !== manager) throw new Error(`${name} manager must be ${manager}.`)
+  if (!Array.isArray(selected.paths) || selected.paths.length === 0) throw new Error(`${name}: invalid selected paths.`)
+  const paths = selected.paths.map((path) => {
+    if (!Array.isArray(path)) throw new Error(`${name}: invalid selected path.`)
+    return JSON.stringify(path.map((token) => canonicalToken(token, name)))
+  })
+  if (new Set(paths).size !== paths.length) throw new Error(`${name}: duplicate selected path.`)
+  return paths.sort()
+}
+
+async function addHandoverInputs(files, flags) {
+  const selected = {}
+  for (const flag of handoverInputs) {
+    const name = `${flag}.json`
+    const contents = await readFile(flags[flag], 'utf8')
+    const input = parse('json', contents, `${name} must be valid JSON without duplicate keys.`)
+    if (Object.hasOwn(selectedManagers, flag)) {
+      selected[flag] = selectedPaths(input, selectedManagers[flag], name)
+    } else {
+      exactKeys(input, [producerService], name)
+      validateServiceAllowlist(input[producerService], handoverAllowlists[flag], name)
+    }
+    files.set(name, contents)
+  }
+  if (!isDeepStrictEqual(selected['undo-selected'], selected['release-selected'])) {
+    throw new Error('undo-selected.json paths must equal release-selected.json paths after token canonicalization.')
+  }
+}
+
 function admittedObjects(objects) {
   const admitted = new Set()
   for (const { kind, metadata } of objects) {
@@ -220,8 +287,8 @@ function admittedObjects(objects) {
 }
 
 async function addVerifierInputs(files, flags, admitted) {
+  if (flags['artifacts-only']) return
   for (const [flag, validate] of [['deltas', validateDeltas], ['allowlist', validateAllowlist]]) {
-    if (flags[flag] === undefined) continue
     const name = `${flag}.json`
     const input = await readJson(flags[flag], name)
     if (!isRecord(input)) throw new Error(`${name} must be an object.`)
@@ -232,8 +299,13 @@ async function addVerifierInputs(files, flags, admitted) {
     if (flag === 'allowlist' && Object.keys(input).length !== admitted.size) {
       throw new Error('allowlist.json must name exactly the admitted objects.')
     }
+    if (flag === 'allowlist') validateServiceAllowlist(input[producerService], flags.ownership, name)
+    if (flag === 'deltas' && flags.ownership === 'pre-h' && !isDeepStrictEqual(input[producerService], [])) {
+      throw new Error(`${name} must contain an empty ${producerService} delta for pre-h.`)
+    }
     files.set(name, json(sortedJson(input)))
   }
+  await addHandoverInputs(files, flags)
 }
 
 function verifyRecoveryRecord(entry, role, name, { image, platforms, provenance }) {
@@ -246,8 +318,7 @@ function verifyRecoveryRecord(entry, role, name, { image, platforms, provenance 
   }
 }
 
-async function addRecovery(files, release, identifiers) {
-  const expected = await loadExpectedDigests(root)
+async function addRecovery(files, release, identifiers, expected) {
   verifyRecoveryRecord(release.C1, 'C1', overlays.postRecovery, expected[overlays.postRecovery])
   if (recoveryState(expected[overlays.bootstrap]) === 'unreleased') {
     return { status: 'blocked', reason: 'The reviewed bootstrap recovery image is still the unreleased sentinel.' }
@@ -275,13 +346,18 @@ async function build(flags) {
   const producerDeployment = objectFrom(live, 'Deployment', producer)
   const service = objectFrom(live, 'Service', producer)
   const breakglass = overlays.postRecovery
-  const undoService = objectFrom(parse('yaml', renderYaml(breakglass), `${breakglass} render must be valid YAML.`), 'Service', producer)
+  const breakglassYaml = renderYaml(breakglass)
+  rejectImage(breakglassYaml, breakglass)
+  const expected = await loadExpectedDigests(root)
+  await validateOverlayPin(breakglass, expected, root)
+  const undoService = objectFrom(parse('yaml', breakglassYaml, `${breakglass} render must be valid YAML.`), 'Service', producer)
   if (json(undoService).includes('REPLACE_')) {
     throw new Error(`${breakglass} Service/${producer} contains an unresolved REPLACE_ placeholder.`)
   }
   const consoleApp = appContainer(console, 'console')
   for (const [role, app] of [['C0', consoleApp], ['P0', appContainer(producerDeployment, 'producer')]]) {
-    if (release[role].image !== app.image) throw new Error(`${role}.image must match the ${app.name} image in the ${liveOverlay} render.`)
+    const { image } = release[role]
+    if (image !== app.image) throw new Error(`G0 live ${role} ${image} differs from the tracked ok-shared-live pin ${app.image}: drift stops execution (procedure L72); reconcile the tracked pin in a reviewed change first`)
   }
   const baseline = { [epoch]: literalEnv(consoleApp, epoch).value, [authorizationRevision]: literalEnv(consoleApp, authorizationRevision).value }
   const identifiers = validateIdentifiers(await readJson(flags.identifiers, 'identifiers.json'), baseline)
@@ -292,14 +368,14 @@ async function build(flags) {
   template.annotations = { ...template.annotations, [rolloutControl]: identifiers.rolloutControl }
   const artifacts = {
     P1_MANIFEST: p1,
-    P0_MANIFEST: producerDeployment,
+    P0_MANIFEST: withImage(producerDeployment, 'producer', release.P0),
     C1_UPGRADE: c1,
     C1_UPGRADE_CONFIGMAP: objectFrom(live, 'ConfigMap', `${producer}-cluster-observations`),
     HANDOVER_ARTIFACT: { apiVersion: 'v1', kind: 'Service', metadata: { name: producer, namespace } },
     HANDOVER_UNDO_ARTIFACT: undoService,
     WITHDRAW: { ...service, spec: { ...service.spec, selector: { 'openkubes.io/ok170-fault': 'unavailable' } } },
     WITHDRAW_RESTORE: service,
-    C0_ROLLBACK: withTransition(console, identifiers, 'rollback'),
+    C0_ROLLBACK: withTransition(withImage(console, 'console', release.C0), identifiers, 'rollback'),
     C1_FORWARD: withTransition(c1, identifiers, 'forward'),
     EMERGENCY_P_MANIFEST: p1,
     EMERGENCY_C_MANIFEST: withTransition(c1, identifiers, 'emergency'),
@@ -318,7 +394,7 @@ async function build(flags) {
   files.set('expected-images.json', json(expectedImages))
   await addVerifierInputs(files, flags, admitted)
   files.set('identifiers.json', json(identifiers))
-  const recovery = await addRecovery(files, release, identifiers)
+  const recovery = await addRecovery(files, release, identifiers, expected)
   const { clientVersion, kustomizeVersion } = JSON.parse(execFileSync('kubectl', ['version', '--client', '-o', 'json'], { cwd: root, encoding: 'utf8' }))
   if (!clientVersion?.gitVersion || !kustomizeVersion) {
     throw new Error('kubectl version --client must report both the kubectl client and kustomize versions.')
@@ -328,14 +404,15 @@ async function build(flags) {
     sourceRevisionVerification: 'Claim from release.json. Verify against REVIEWED_CHECKOUT before approval.',
     renderVersions: { kubectl: clientVersion.gitVersion, kustomize: kustomizeVersion },
     checkpoint,
+    ownership: flags.ownership ?? null,
+    c0p0Source: 'G0 live read; verified by runtime-identity at g0',
     overlay,
     artifactOverlay: liveOverlay,
     baseline,
     identifierRows: { transition: 'allocated-only', retry: 'EMERGENCY_C_RETRY.json' },
     verifierInputs: {
       artifactsOnly: flags['artifacts-only'],
-      deltas: flags.deltas === undefined ? null : 'deltas.json',
-      allowlist: flags.allowlist === undefined ? null : 'allowlist.json',
+      ...Object.fromEntries(verifierInputs.map((flag) => [flag, files.has(`${flag}.json`) ? `${flag}.json` : null])),
     },
     provisionalArtifacts: {
       'C1_UPGRADE_CONFIGMAP.json': 'Pending the G0 delta and a procedure decision on its apply step.',
@@ -357,7 +434,8 @@ async function build(flags) {
 try {
   const { values, tokens } = parseArgs({ tokens: true, options: {
     release: { type: 'string' }, identifiers: { type: 'string' }, out: { type: 'string' },
-    deltas: { type: 'string' }, allowlist: { type: 'string' }, 'artifacts-only': { type: 'boolean', default: false },
+    ...Object.fromEntries(verifierInputs.map((flag) => [flag, { type: 'string' }])),
+    ownership: { type: 'string' }, 'artifacts-only': { type: 'boolean', default: false },
     overlay: { type: 'string' }, checkpoint: { type: 'string' }, 'new-identifiers': { type: 'string' },
   } })
   if (values['new-identifiers'] !== undefined) {
@@ -366,10 +444,16 @@ try {
     await writeFile(values['new-identifiers'], json(identifiers), { mode: 0o600, flag: 'wx' })
   } else {
     if (!values.release || !values.identifiers || !values.out) {
-      throw new Error('Usage: node deploy/kubernetes/build-ok170-g0-package.mjs --release <release.json> --identifiers <ledger.json> --out <new-directory> [--checkpoint <name>] [--overlay <name>] (--deltas <deltas.json> --allowlist <allowlist.json> | --artifacts-only)')
+      throw new Error(`Usage: node deploy/kubernetes/build-ok170-g0-package.mjs --release <release.json> --identifiers <ledger.json> --out <new-directory> [--checkpoint <name>] [--overlay <name>] (--artifacts-only | --ownership pre-h|post-h ${verifierInputs.map((flag) => `--${flag} <${flag}.json>`).join(' ')})`)
     }
-    if (!values['artifacts-only'] && (!values.deltas || !values.allowlist)) {
-      throw new Error('--deltas and --allowlist are required unless --artifacts-only is set.')
+    for (const flag of ['ownership', ...verifierInputs]) {
+      if (values['artifacts-only'] && values[flag] !== undefined) {
+        throw new Error(`--artifacts-only cannot be combined with --${flag}.`)
+      }
+      if (!values['artifacts-only'] && !values[flag]) throw new Error(`--${flag} is required unless --artifacts-only is set.`)
+    }
+    if (!values['artifacts-only'] && !Object.hasOwn(ownershipManagers, values.ownership)) {
+      throw new Error('--ownership must be pre-h or post-h.')
     }
     await build(values)
   }

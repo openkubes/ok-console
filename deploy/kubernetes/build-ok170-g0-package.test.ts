@@ -14,6 +14,16 @@ import { findRejectedImage, parse } from './recovery-image.mjs'
 const deploy = fileURLToPath(new URL('./', import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), 'ok170-package-test-'))
 let baselineScripts: string
+let renderedAllowlist: Record<string, object[]>
+const producerService = 'Service/observed-state-producer'
+const verifierFlags = ['deltas', 'allowlist', 'release-selected', 'undo-selected', 'pre-h-allowlist', 'post-h-allowlist']
+const liveOwner = { manager: 'ok-172-live', operation: 'Apply', required: true }
+const breakglassOwner = { ...liveOwner, manager: 'ok-173-breakglass' }
+const preH = [liveOwner, breakglassOwner]
+const postH = [liveOwner]
+const releasePaths = [['f:spec', 'k:{"b":[{"y":2,"x":1}],"a":1}'], ['f:spec', 'v:{"a":1}'], ['i:01'], []]
+const undoPaths = [[], ['i:01'], ['f:spec', 'v:{"a":1}'], ['f:spec', 'k:{ "a":1,"b":[{"x":1,"y":2}]}']]
+const selected = (paths: unknown, manager = liveOwner.manager) => ({ [producerService]: { manager, paths } })
 const builder = 'build-ok170-g0-package.mjs'
 const rejected = {
   consoleIndex: '5ddb683f54a41922dbe16a8817c59c4e057e860c' + '474895a18ae8c346f98cf903',
@@ -39,6 +49,9 @@ const read = (path: string, name: string) => JSON.parse(readFileSync(join(path, 
 const ledgerPath = join(dir, 'ledger.json')
 beforeAll(() => {
   baselineScripts = scratchTree('baseline')
+  const live = render('ok-shared-live') as { kind: string, metadata: { name: string } }[]
+  renderedAllowlist = Object.fromEntries(live.filter(({ kind }) => ['Deployment', 'Service', 'ConfigMap', 'Ingress'].includes(kind))
+    .map(({ kind, metadata }) => [`${kind}/${metadata.name}`, [{ manager: 'ok-172-live', operation: 'Apply' }]]))
   const result = cli(['--new-identifiers', ledgerPath])
   expect(result.status, result.stderr).toBe(0)
 })
@@ -74,10 +87,30 @@ function refuse(result: ReturnType<typeof cli>, message: string) {
   expect(result.stderr).toContain(message)
 }
 
-function verifierInput(name: string, value: object | null) {
+function verifierInput(name: string, value: unknown) {
   const path = join(mkdtempSync(join(dir, 'verifier-')), `${name}.json`)
   writeFileSync(path, JSON.stringify(value))
   return [`--${name}`, path]
+}
+
+function verifierArgs(ownership: 'pre-h' | 'post-h' = 'post-h', overrides: Record<string, unknown> = {}, omit?: string) {
+  const inputs: Record<string, unknown> = {
+    deltas: ownership === 'pre-h' ? { [producerService]: [] } : {},
+    allowlist: { ...renderedAllowlist, [producerService]: ownership === 'pre-h' ? preH : postH },
+    'release-selected': selected(releasePaths),
+    'undo-selected': selected(undoPaths, breakglassOwner.manager),
+    'pre-h-allowlist': { [producerService]: [...preH].reverse() },
+    'post-h-allowlist': { [producerService]: postH },
+    ...overrides,
+  }
+  return [
+    ...(omit === 'ownership' ? [] : ['--ownership', ownership]),
+    ...Object.entries(inputs).filter(([name]) => name !== omit).flatMap(([name, value]) => verifierInput(name, value)),
+  ]
+}
+
+function buildVerifier(overrides: Record<string, unknown>) {
+  return build(fixture, verifierArgs('post-h', overrides), baselineScripts, false)
 }
 
 const render = (name: string, scripts = deploy) => parse('yaml', execFileSync('kubectl', ['kustomize', join(scripts, 'overlays', name)], { encoding: 'utf8' }), 'invalid test render')
@@ -111,8 +144,6 @@ const cases: [string, (value: typeof fixture) => void, string][] = [
   ['P1 tag with a non-numeric version', (v) => { v.P1.provenance.releaseTag = 'console-observer-dev-vX' }, 'P1.provenance.releaseTag'],
   ['P1 tag with a version longer than 64 characters', (v) => { v.P1.provenance.releaseTag = 'console-observer-dev-v' + '1'.repeat(65) }, 'P1.provenance.releaseTag'],
   ['wrong producer tag family', (v) => { v.P1.provenance.releaseTag = 'dev-v0.1.0' }, 'P1.provenance.releaseTag'],
-  ['fake C0 pin', (v) => { v.C0.image = consoleImage(digest('4')) }, 'C0.image must match'],
-  ['fake P0 pin', (v) => { v.P0.image = producerImage(digest('5')) }, 'P0.image must match'],
   ['C1 index equals C0 index', (v) => { v.C1.image = v.C0.image }, 'C1.image and C1.platforms must not overlap C0'],
   ['P1 index equals P0 index', (v) => { v.P1.image = v.P0.image }, 'P1.image and P1.platforms must not overlap P0'],
   ['C1R child equals C0 index', (v) => { v.C1R.platforms['linux/amd64'] = v.C0.image.split('@')[1] }, 'C1R.image and C1R.platforms must not overlap C0'],
@@ -205,6 +236,13 @@ describe('OK-170 release and verifier inputs', () => {
     console.log(`${name}: exit=${result.status} ${result.stderr.trim()}`)
   })
 
+  it.each([['C0', consoleImage(digest('4'))], ['P0', producerImage(digest('5'))]] as const)('stops on G0 live %s drift', (role, image) => {
+    const input = { ...fixture, [role]: { ...fixture[role], image } }
+    const result = build(input)
+    refuse(result, `G0 live ${role} ${image} differs from the tracked ok-shared-live pin ${fixture[role].image}: drift stops execution (procedure L72); reconcile the tracked pin in a reviewed change first`)
+    expect(existsSync(result.out)).toBe(false)
+  })
+
   it('rejects missing required CLI options', () => {
     const result = spawnSync(process.execPath, [join(deploy, builder), '--release', join(deploy, 'fixtures/ok170-release.json')], { encoding: 'utf8' })
     expect(result.status).toBe(1)
@@ -228,17 +266,26 @@ describe('OK-170 release and verifier inputs', () => {
     ['deltas', { 'Namespace/openkubes-console': [] }, 'Namespace/openkubes-console'],
     ['allowlist', {}, 'must name exactly the admitted objects'],
   ] as const)('rejects invalid %s input %j', (name, input, message) => {
-    const result = build(fixture, verifierInput(name, input))
+    const result = buildVerifier({ [name]: input })
     refuse(result, message)
   })
 
-  it.each([
-    ['deltas only', ['deltas']],
-    ['allowlist only', ['allowlist']],
-    ['neither verifier input', []],
-  ] as const)('rejects a verifier-ready build with %s', (_name, supplied) => {
-    const args = supplied.flatMap((name) => verifierInput(name, {}))
-    refuse(build(fixture, args, deploy, false), '--deltas and --allowlist are required')
+  it.each(['ownership', ...verifierFlags])('requires --%s for a pre-H package', (name) => {
+    refuse(build(fixture, verifierArgs('pre-h', {}, name), baselineScripts, false), `--${name} is required unless --artifacts-only is set`)
+  })
+
+  it.each(verifierFlags.slice(2))('requires --%s for a post-H package', (name) => {
+    refuse(build(fixture, verifierArgs('post-h', {}, name), baselineScripts, false), `--${name} is required unless --artifacts-only is set`)
+  })
+
+  it.each(['ownership', ...verifierFlags])('rejects --artifacts-only with --%s', (name) => {
+    const result = build(fixture, [`--${name}`, 'unused'])
+    refuse(result, `--artifacts-only cannot be combined with --${name}`)
+    expect(existsSync(result.out)).toBe(false)
+  })
+
+  it('rejects an unknown ownership phase', () => {
+    refuse(build(fixture, [...verifierArgs(), '--ownership', 'unknown'], baselineScripts, false), '--ownership must be pre-h or post-h')
   })
 
   it.each([
@@ -251,7 +298,7 @@ describe('OK-170 release and verifier inputs', () => {
     ['extra key', [{ path: '/spec/replicas', value: 1, extra: true }], 'invalid delta entry'],
     ['overlapping paths', [{ path: '/spec', value: {} }, { path: '/spec/replicas', value: 1 }], 'overlapping delta paths'],
   ] as const)('rejects delta %s', (_name, input, message) => {
-    refuse(build(fixture, verifierInput('deltas', { 'Deployment/ok-console': input })), message)
+    refuse(buildVerifier({ deltas: { 'Deployment/ok-console': input } }), message)
   })
 
   it.each([
@@ -264,7 +311,7 @@ describe('OK-170 release and verifier inputs', () => {
     ['wrong required type', [{ manager: 'test', operation: 'Apply', required: 'false' }], 'invalid allowlist entry'],
     ['extra key', [{ manager: 'test', operation: 'Apply', extra: true }], 'invalid allowlist entry'],
   ] as const)('rejects allowlist %s', (_name, input, message) => {
-    refuse(build(fixture, verifierInput('allowlist', { 'Deployment/ok-console': input })), message)
+    refuse(buildVerifier({ allowlist: { 'Deployment/ok-console': input } }), message)
   })
 
   it.each([rejected.consoleIndex, rejected.producerIndex])('recognizes an embedded rejected digest %s', (digest) => {
@@ -277,28 +324,114 @@ describe('OK-170 release and verifier inputs', () => {
     expect(findRejectedImage(`image: repo:${tag} `)).toBe(tag)
   })
 
-  it('includes both supplied verifier files with the verifier object keys', () => {
-    const live = render('ok-shared-live') as { kind: string, metadata: { name: string } }[]
-    const allowlist = Object.fromEntries(live.filter(({ kind }) => ['Deployment', 'Service', 'ConfigMap', 'Ingress'].includes(kind))
-      .map(({ kind, metadata }) => [`${kind}/${metadata.name}`, [{ manager: 'ok-172-live', operation: 'Apply' }]]))
-    const deltas = { 'Deployment/ok-console': [{ path: '/spec/replicas', value: 2 }, { path: '/spec/unused', deleted: true }] }
-    const result = build(fixture, [...verifierInput('allowlist', allowlist), ...verifierInput('deltas', deltas)], baselineScripts, false)
+  it.each(['pre-h', 'post-h'] as const)('includes and hashes every verifier input at g0 for %s', (ownership) => {
+    const args = verifierArgs(ownership)
+    const result = build(fixture, args, baselineScripts, false)
     expect(result.stderr).toBe('')
     expect(result.status).toBe(0)
-    expect(read(result.out, 'deltas')).toEqual(deltas)
-    expect(read(result.out, 'allowlist')).toEqual(allowlist)
-    expect(read(result.out, 'manifest').verifierInputs).toEqual({
-      artifactsOnly: false, deltas: 'deltas.json', allowlist: 'allowlist.json',
+    expect(read(result.out, 'manifest')).toMatchObject({
+      checkpoint: 'g0', ownership,
+      verifierInputs: { artifactsOnly: false, ...Object.fromEntries(verifierFlags.map((name) => [name, `${name}.json`])) },
     })
-    expect(readFileSync(join(result.out, 'SHA256SUMS'), 'utf8')).toMatch(/\.\/allowlist\.json\n[\s\S]*\.\/deltas\.json\n/)
+    const sums = readFileSync(join(result.out, 'SHA256SUMS'), 'utf8')
+    for (const name of verifierFlags) {
+      const input = readFileSync(args[args.indexOf(`--${name}`) + 1])
+      const output = readFileSync(join(result.out, `${name}.json`))
+      expect(JSON.parse(output.toString())).toEqual(JSON.parse(input.toString()))
+      if (name !== 'deltas' && name !== 'allowlist') expect(output).toEqual(input)
+      expect(sums).toContain(`${sha256(output)}  ./${name}.json
+`)
+    }
   })
 
   it('rejects a rejected image identifier in a supplied verifier file', () => {
-    const result = build(fixture, verifierInput('deltas', {
+    refuse(buildVerifier({ deltas: {
       'Deployment/ok-console': [{ path: '/spec/template/spec/containers/0/image', value: consoleImage(`sha256:${rejected.consoleIndex}`) }],
-    }))
-    expect(result.status).toBe(1)
-    expect(result.stderr).toContain('deltas.json contains rejected image identifier')
+    } }), 'deltas.json contains rejected image identifier')
+  })
+})
+
+describe('OK-170 handover inputs', () => {
+  it.each([
+    ['foreign object', { 'Service/foreign': selected(releasePaths)[producerService] }, 'must be an object with exactly Service/'],
+    ['extra object', { ...selected(releasePaths), 'Service/foreign': {} }, 'extra: Service/foreign'],
+    ['null selection', { [producerService]: null }, 'must be an object with exactly manager, paths'],
+    ['extra selection field', { [producerService]: { ...selected(releasePaths)[producerService], extra: true } }, 'extra: extra'],
+    ['missing paths', selected(undefined), 'missing: paths'],
+    ['wrong manager', selected(releasePaths, breakglassOwner.manager), 'manager must be ok-172-live'],
+    ['non-array paths', selected(null), 'invalid selected paths'],
+    ['empty paths', selected([]), 'invalid selected paths'],
+    ['non-array path', selected(['f:spec']), 'invalid selected path'],
+    ['unknown token prefix', selected([['x:foo']]), 'invalid fieldsV1 token'],
+    ['empty token suffix', selected([['f:']]), 'invalid fieldsV1 token'],
+    ['non-string token', selected([[42]]), 'invalid fieldsV1 token'],
+    ['invalid key JSON', selected([['k:{']]), 'invalid fieldsV1 key'],
+    ['empty key object', selected([['k:{}']]), 'invalid fieldsV1 key'],
+    ['array key', selected([['k:[1]']]), 'invalid fieldsV1 key'],
+    ['invalid value JSON', selected([['v:broken']]), 'invalid fieldsV1 value'],
+    ['invalid index', selected([['i:bad']]), 'invalid fieldsV1 index'],
+    ['duplicate plain path', selected([['f:spec'], ['f:spec']]), 'duplicate selected path'],
+    ['duplicate canonical key', selected([[releasePaths[0][1]], [undoPaths[3][1]]]), 'duplicate selected path'],
+  ] as const)('rejects RELEASE_SELECTED with %s', (_name, input, reason) => {
+    const result = buildVerifier({ 'release-selected': input })
+    refuse(result, 'release-selected.json')
+    expect(result.stderr).toContain(reason)
+  })
+
+  it('rejects the release manager in UNDO_SELECTED', () => {
+    refuse(buildVerifier({ 'undo-selected': selected(undoPaths) }), 'undo-selected.json manager must be ok-173-breakglass')
+  })
+
+  it.each([
+    ['unequal paths', [['f:spec']]],
+    ['different v: token spelling', undoPaths.map((path) => path.map((token) => token.replace('v:{"a":1}', 'v:{ "a":1}')))],
+    ['different i: token spelling', undoPaths.map((path) => path.map((token) => token.replace('i:01', 'i:1')))],
+  ] as const)('rejects UNDO_SELECTED with %s', (_name, paths) => {
+    refuse(buildVerifier({ 'undo-selected': selected(paths, breakglassOwner.manager) }), 'undo-selected.json paths must equal release-selected.json paths')
+  })
+
+  it.each(['pre-h-allowlist', 'post-h-allowlist'])('rejects foreign object in %s', (flag) => {
+    const entries = flag === 'pre-h-allowlist' ? preH : postH
+    refuse(buildVerifier({ [flag]: { [producerService]: entries, 'Service/foreign': entries } }),
+      `${flag}.json must be an object with exactly ${producerService}`)
+  })
+
+  it.each([
+    ['missing owner', [liveOwner]],
+    ['duplicate owner', [liveOwner, liveOwner]],
+    ['foreign owner', [liveOwner, { ...breakglassOwner, manager: 'foreign' }]],
+    ['missing required', [{ manager: liveOwner.manager, operation: 'Apply' }, breakglassOwner]],
+    ['false required', [{ ...liveOwner, required: false }, breakglassOwner]],
+    ['wrong operation', [{ ...liveOwner, operation: 'Update' }, breakglassOwner]],
+    ['subresource', [liveOwner, { ...breakglassOwner, subresource: '' }]],
+    ['extra entry key', [liveOwner, { ...breakglassOwner, extra: true }]],
+    ['null entries', null],
+  ] as const)('rejects pre-H Service allowlists with %s', (_name, entries) => {
+    refuse(buildVerifier({ 'pre-h-allowlist': { [producerService]: entries } }),
+      `pre-h-allowlist.json ${producerService} must contain exactly the pre-h managers`)
+    const args = verifierArgs('pre-h', { allowlist: { ...renderedAllowlist, [producerService]: entries } })
+    if (entries === null) {
+      refuse(build(fixture, args, baselineScripts, false), `allowlist.json ${producerService} must be a non-empty array`)
+    } else if (entries.some((entry) => Object.hasOwn(entry, 'extra'))) {
+      refuse(build(fixture, args, baselineScripts, false), `allowlist.json ${producerService} has an invalid allowlist entry`)
+    } else {
+      refuse(build(fixture, args, baselineScripts, false), `allowlist.json ${producerService} must contain exactly the pre-h managers`)
+    }
+  })
+
+  it('rejects both owners in post-H Service allowlists', () => {
+    refuse(buildVerifier({ 'post-h-allowlist': { [producerService]: preH } }),
+      `post-h-allowlist.json ${producerService} must contain exactly the post-h managers`)
+    refuse(buildVerifier({ allowlist: { ...renderedAllowlist, [producerService]: preH } }),
+      `allowlist.json ${producerService} must contain exactly the post-h managers`)
+  })
+
+  it.each([
+    ['missing Service entry', {}],
+    ['non-empty Service entry', { [producerService]: [{ path: '/spec/selector', value: {} }] }],
+  ])('rejects pre-H deltas with %s', (_name, deltas) => {
+    refuse(build(fixture, verifierArgs('pre-h', { deltas }), baselineScripts, false),
+      `deltas.json must contain an empty ${producerService} delta for pre-h`)
   })
 })
 
@@ -325,7 +458,13 @@ describe('OK-170 package artifacts', () => {
     expect(manifest.sourceRevisionVerification).toContain('REVIEWED_CHECKOUT')
     const versions = JSON.parse(execFileSync('kubectl', ['version', '--client', '-o', 'json'], { encoding: 'utf8' }))
     expect(manifest.renderVersions).toEqual({ kubectl: versions.clientVersion.gitVersion, kustomize: versions.kustomizeVersion })
-    expect(manifest.verifierInputs).toEqual({ artifactsOnly: true, deltas: null, allowlist: null })
+    expect(manifest.verifierInputs).toEqual({
+      artifactsOnly: true, ...Object.fromEntries(verifierFlags.map((name) => [name, null])),
+    })
+    expect(manifest.ownership).toBeNull()
+    expect(manifest.c0p0Source).toBe('G0 live read; verified by runtime-identity at g0')
+    expect(manifest.release.C0).toEqual(fixture.C0)
+    expect(manifest.release.P0).toEqual(fixture.P0)
     expect(manifest.provisionalArtifacts['C1_UPGRADE_CONFIGMAP.json']).toContain('Pending the G0 delta')
     expect(manifest.overlay).toBe('ok-shared-live')
     expect(manifest.artifactOverlay).toBe('ok-shared-live')
@@ -334,7 +473,7 @@ describe('OK-170 package artifacts', () => {
     const sums = readFileSync(join(out, 'SHA256SUMS'), 'utf8')
     expect(sums).toBe(readdirSync(out).filter((path) => path !== 'SHA256SUMS').sort()
       .map((path) => `${sha256(readFileSync(join(out, path)))}  ./${path}\n`).join(''))
-    for (const name of ['deltas.json', 'allowlist.json']) expect(readdirSync(out)).not.toContain(name)
+    for (const name of verifierFlags) expect(readdirSync(out)).not.toContain(`${name}.json`)
   })
 
   it('emits the G0 runtime-identity object keyed by Deployment with the child digests', () => {
@@ -463,8 +602,10 @@ it('rejects a fake P0 pin even when it matches the verifier overlay', () => {
   const source = readFileSync(path, 'utf8').replace('ok-shared-phase-b1-1', 'ok-shared-window-baseline')
   writeFileSync(join(target, 'window-config.yaml'), 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: window-config\n')
   writeFileSync(path, source.replace('resources:\n', 'resources:\n  - window-config.yaml\n'))
-  refuse(build(input, ['--overlay', 'window-overlay'], scripts), 'P0.image must match the producer image in the ok-shared-live render')
-  const result = build(fixture, ['--overlay', 'window-overlay', ...verifierInput('deltas', { 'ConfigMap/window-config': [] })], scripts)
+  refuse(build(input, ['--overlay', 'window-overlay'], scripts), 'drift stops execution (procedure L72)')
+  const deltas = { 'ConfigMap/window-config': [] }
+  const allowlist = { ...renderedAllowlist, [producerService]: postH, 'ConfigMap/window-config': postH }
+  const result = build(fixture, ['--overlay', 'window-overlay', ...verifierArgs('post-h', { deltas, allowlist })], scripts, false)
   expect(result.status, result.stderr).toBe(0)
   const manifest = read(result.out, 'manifest')
   expect(manifest.overlay).toBe('window-overlay')
@@ -507,6 +648,29 @@ it('rejects a REPLACE_ placeholder in the breakglass undo Service before writing
   const result = build(fixture, [], scratchBreakglassService('REPLACE_SERVICE_LABEL'))
   refuse(result, 'ok-shared-breakglass Service/observed-state-producer contains an unresolved REPLACE_ placeholder')
   expect(existsSync(result.out)).toBe(false)
+})
+
+it.each([
+  ['a rejected image', `sha256:${rejected.consoleIndex}`, 'ok-shared-breakglass contains rejected image identifier'],
+  ['an unreviewed image', digest('9'), 'ok-shared-breakglass/kustomization.yaml does not pin the image in'],
+] as const)('rejects a breakglass pin with %s while bootstrap is unreleased', (_name, replacement, reason) => {
+  const scripts = scratchTree('breakglass-pin')
+  const path = join(scripts, 'overlays/ok-shared-breakglass/kustomization.yaml')
+  const pin = fixture.C1.image.split('@')[1]
+  const source = readFileSync(path, 'utf8')
+  expect(source).toContain(pin)
+  writeFileSync(path, source.replace(pin, replacement))
+  const result = build(fixture, [], scripts)
+  refuse(result, reason)
+  expect(existsSync(result.out)).toBe(false)
+})
+
+it('scans the breakglass Deployment beyond its tracked pin while bootstrap is unreleased', () => {
+  const scripts = scratchTree('breakglass-render')
+  const path = join(scripts, 'overlays/ok-shared-breakglass/deployment-breakglass.yaml')
+  const source = readFileSync(path, 'utf8')
+  writeFileSync(path, source.replace('spec:\n', `  annotations:\n    example.com/fixture: "sha256:${rejected.consoleIndex}"\nspec:\n`))
+  refuse(build(fixture, [], scripts), 'ok-shared-breakglass contains rejected image identifier')
 })
 
 it('rejects the breakglass overlay as a verifier baseline even in artifacts-only mode', () => {

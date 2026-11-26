@@ -333,12 +333,19 @@ with PyYAML.
 node deploy/kubernetes/build-ok170-g0-package.mjs --new-identifiers ledger.json
 node deploy/kubernetes/build-ok170-g0-package.mjs --release release.json \
   --identifiers ledger.json --out new-g0-directory --checkpoint g0 \
-  --deltas deltas.json --allowlist allowlist.json
+  --ownership pre-h --deltas deltas.json --allowlist allowlist.json \
+  --release-selected release-selected.json --undo-selected undo-selected.json \
+  --pre-h-allowlist pre-h-allowlist.json --post-h-allowlist post-h-allowlist.json
 ```
 
 Use [the release fixture](fixtures/ok170-release.json) for the input shape. Its
 C0/P0 image references match the tracked pins. Its candidate digests and
-platform child digests are synthetic. Check the manifest's claimed
+platform child digests are synthetic. For a window, record the G0 live pair
+in `release.json` as C0 and P0, with their full index and platform-child
+digests. These entries supply the images for `C0_ROLLBACK` and
+`P0_MANIFEST`. The manifest records their G0 source. The runtime-identity
+gate at `g0` verifies the live pair. If the G0 read differs from the tracked
+`ok-shared-live` pins, stop and reconcile the pins in a reviewed change. Check the manifest's claimed
 `sourceRevision` against `REVIEWED_CHECKOUT` and review the recorded render
 versions before approval. Compare `SHA256SUMS` with the verifier's pathname
 ordering using `LC_ALL=C`.
@@ -348,9 +355,17 @@ runtime identity. Phase 3.1 expects C0/P0 during rollback. Pass the reviewed
 baseline overlay's directory name with `--overlay` (default `ok-shared-live`),
 and point `OK170_OVERLAY` at that directory when running the verifier.
 The builder uses that overlay for verifier inputs and uses `ok-shared-live`
-for the baseline, C0/P0 pins, and G0 operation artifacts. Obtain the deltas and
-allowlist from the procedure's admission and inventory steps. Use
-`--artifacts-only` for a draft before those inputs are available.
+for the baseline and G0 operation artifacts, with the undo Service coming
+from `ok-shared-breakglass`. Obtain the deltas and allowlist from the
+procedure's admission and inventory steps.
+
+Use `--checkpoint g0` for both G0 packages. Select `--ownership pre-h` with
+both producer Service Apply owners required and an explicit empty Service
+delta. Select `--ownership post-h` with only `ok-172-live` required for
+the Service. Both packages include and hash the two Service-only allowlists
+and both selected field-path files for handover and undo. Keep snapshots in
+private scratch as directed by the procedure. For a draft, use
+`--artifacts-only` and omit `--ownership` and all six verifier input flags.
 
 Generate the ledger with `--new-identifiers` once per window. Reviewers must
 confirm first use before approval because the offline builder has no window

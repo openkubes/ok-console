@@ -326,7 +326,8 @@ verification and cleanup emit `KIND-PROOF PASS v1.34.1`.
 
 ### Build the offline OK-170 G0 package
 
-From the reviewed checkout, use local `kubectl kustomize` and Python 3 with PyYAML.
+From the reviewed checkout, use kubectl v1.34.1 (required for G0), and Python 3
+with PyYAML.
 
 ```sh
 node deploy/kubernetes/build-ok170-g0-package.mjs --new-identifiers ledger.json
@@ -344,14 +345,19 @@ ordering using `LC_ALL=C`.
 
 Select `g0`, `post-upgrade`, `rollback` or `forward` for the checkpoint's
 runtime identity. Phase 3.1 expects C0/P0 during rollback. Pass the reviewed
-overlay's directory name with `--overlay` (default `ok-shared-live`), and point
-`OK170_OVERLAY` at that directory when running the verifier. Obtain the deltas
-and allowlist from the procedure's admission and inventory steps. Use
+baseline overlay's directory name with `--overlay` (default `ok-shared-live`),
+and point `OK170_OVERLAY` at that directory when running the verifier.
+The builder uses that overlay for verifier inputs and uses `ok-shared-live`
+for the baseline, C0/P0 pins, and G0 operation artifacts. Obtain the deltas and
+allowlist from the procedure's admission and inventory steps. Use
 `--artifacts-only` for a draft before those inputs are available.
 
-Review the ledger and confirm first use before approval. Generate a fresh
-ledger for each new window. The retry row supplies one unused pair. Further
-retries require fresh values and reapproval. The separate per-object
+Generate the ledger with `--new-identifiers` once per window. Reviewers must
+confirm first use before approval because the offline builder has no window
+history. The retry row supplies `EMERGENCY_C_RETRY.json`, a hashed Console
+Deployment artifact. The transition row is allocated only. Further retries
+require fresh values and reapproval. The separate per-object
 `C1_UPGRADE_CONFIGMAP.json` remains provisional pending the G0 delta and a
-procedure decision on its apply step. Recovery rendering requires released,
-reviewed bootstrap and breakglass pins that match the release.
+procedure decision on its apply step. Build against the reviewed checkout
+after the C1 break-glass pin change updates `overlays/expected-digests.json`.
+Recovery rendering also requires the matching released bootstrap pin.

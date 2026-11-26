@@ -1,39 +1,91 @@
 // @vitest-environment node
 
 import { execFileSync } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import { findRejectedImage } from './recovery-image.mjs'
 
 const deploy = fileURLToPath(new URL('../', import.meta.url))
 const live = 'kubernetes/overlays/ok-shared-live/kustomization.yaml'
+const kustomizationNames = new Set(['kustomization.yaml', 'kustomization.yml', 'Kustomization'])
+const rejectedTag = 'dev-breakglass-v0.1.0-rc.' + '30'
 
-function deployFiles() {
+function deployFiles(root: string, directory = ''): string[] {
   // Includes tracked files and local changes, and works on a source export.
-  return readdirSync(deploy, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() || entry.isSymbolicLink())
-    .map((entry) => relative(deploy, join(entry.parentPath, entry.name)))
+  return readdirSync(join(root, directory), { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name)
+    if (entry.isDirectory()) return deployFiles(root, path)
+    if (entry.isFile() || (entry.isSymbolicLink() && statSync(join(root, path)).isFile())) return [path]
+    return []
+  })
+}
+
+function rejectedInFiles(root: string, paths: string[]) {
+  return paths.flatMap((path) => {
+    const hit = findRejectedImage(readFileSync(join(root, path), 'utf8'))
+    return hit ? [`${path}: ${hit}`] : []
+  })
+}
+
+function rejectedInRenders(root: string, paths: string[]) {
+  const dirs = new Set(paths.filter((path) => kustomizationNames.has(basename(path))).map(dirname))
+  return [...dirs].flatMap((dir) => {
+    const rendered = execFileSync('kubectl', ['kustomize', join(root, dir)], { encoding: 'utf8' })
+    const hit = findRejectedImage(rendered)
+    return hit ? [`${dir}: ${hit}`] : []
+  })
 }
 
 it('keeps rejected image digests and tags out of deploy files', () => {
-  const paths = deployFiles()
+  const paths = deployFiles(deploy)
   expect(paths).toContain('kubernetes/recovery-image.mjs')
   expect(paths).toContain(live)
-  const violations = paths.flatMap((path) => {
-    const hit = findRejectedImage(readFileSync(join(deploy, path), 'utf8'))
-    return hit ? [`${path}: ${hit}`] : []
-  })
-  expect(violations).toEqual([])
+  expect(rejectedInFiles(deploy, paths)).toEqual([])
 })
 
 it('keeps rejected image digests and tags out of every rendered kustomization', () => {
-  const paths = deployFiles().filter((path) => path.split('/').at(-1) === 'kustomization.yaml')
+  const paths = deployFiles(deploy)
   expect(paths).toContain(live)
   expect(paths).toContain('kubernetes/base/kustomization.yaml')
-  for (const path of paths) {
-    const rendered = execFileSync('kubectl', ['kustomize', join(deploy, dirname(path))], { encoding: 'utf8' })
-    expect(findRejectedImage(rendered), path).toBeUndefined()
+  expect(rejectedInRenders(deploy, paths)).toEqual([])
+})
+
+it.each(['kustomization.yaml', 'kustomization.yml', 'Kustomization'])('detects a rejected image via %s outside the deploy file scan', (name) => {
+  const root = mkdtempSync(join(tmpdir(), 'ok170-rejected-render-'))
+  try {
+    const external = join(root, 'external')
+    const scratch = join(root, 'deploy')
+    const overlay = join(scratch, 'overlay')
+    mkdirSync(external)
+    mkdirSync(overlay, { recursive: true })
+    const resources = 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n'
+    writeFileSync(join(external, 'kustomization.yaml'), `${resources}- pod.yaml\n`)
+    writeFileSync(join(external, 'pod.yaml'), [
+      'apiVersion: v1', 'kind: Pod', 'metadata:', '  name: fixture',
+      'spec:', '  containers:', '  - name: console', `    image: ghcr.io/openkubes/ok-console:${rejectedTag}`, '',
+    ].join('\n'))
+    writeFileSync(join(overlay, name), `${resources}- ../../external\n`)
+    const paths = deployFiles(scratch)
+    expect(rejectedInFiles(scratch, paths)).toEqual([])
+    expect(rejectedInRenders(scratch, paths)).toEqual([`overlay: ${rejectedTag}`])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('scans symlinked files and skips a symlink to a directory', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ok170-rejected-links-'))
+  try {
+    const scratch = join(root, 'deploy')
+    mkdirSync(scratch)
+    writeFileSync(join(root, 'external.txt'), `image: repository:${rejectedTag}\n`)
+    symlinkSync(join(root, 'external.txt'), join(scratch, 'file'), 'file')
+    symlinkSync(root, join(scratch, 'directory'), 'dir')
+    expect(rejectedInFiles(scratch, deployFiles(scratch))).toEqual([`file: ${rejectedTag}`])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })

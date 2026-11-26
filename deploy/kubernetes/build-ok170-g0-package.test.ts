@@ -13,6 +13,7 @@ import { findRejectedImage, parse } from './recovery-image.mjs'
 
 const deploy = fileURLToPath(new URL('./', import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), 'ok170-package-test-'))
+let baselineScripts: string
 const builder = 'build-ok170-g0-package.mjs'
 const rejected = {
   consoleIndex: '5ddb683f54a41922dbe16a8817c59c4e057e860c' + '474895a18ae8c346f98cf903',
@@ -37,11 +38,28 @@ const cli = (args: string[], scripts = deploy, options = {}) =>
 const read = (path: string, name: string) => JSON.parse(readFileSync(join(path, `${name}.json`), 'utf8'))
 const ledgerPath = join(dir, 'ledger.json')
 beforeAll(() => {
+  baselineScripts = scratchTree('baseline')
   const result = cli(['--new-identifiers', ledgerPath])
   expect(result.status, result.stderr).toBe(0)
 })
 
-function build(input: string | object, args: string[] = [], scripts = deploy, artifactsOnly = true, options = {}) {
+function scratchTree(name: string, bootstrapReleased = false) {
+  const scripts = join(mkdtempSync(join(dir, `${name}-`)), 'deploy/kubernetes')
+  cpSync(deploy, scripts, { recursive: true })
+  const expectedPath = join(scripts, 'overlays/expected-digests.json')
+  const expected = read(join(scripts, 'overlays'), 'expected-digests')
+  const records = [['ok-shared-breakglass', 'C1'], ['ok-shared-bootstrap-recovery', 'C1R']] as const
+  for (const [name, role] of bootstrapReleased ? records : records.slice(0, 1)) {
+    const path = join(scripts, 'overlays', name, 'kustomization.yaml')
+    const { image, platforms, provenance } = fixture[role]
+    writeFileSync(path, readFileSync(path, 'utf8').replace(expected[name].image.split('@')[1], image.split('@')[1]))
+    expected[name] = { image, platforms, ...(role === 'C1R' ? { provenance: { authMode: 'bootstrap', dataMode: 'bff', ...provenance } } : {}) }
+  }
+  writeFileSync(expectedPath, JSON.stringify(expected))
+  return scripts
+}
+
+function build(input: string | object, args: string[] = [], scripts = baselineScripts, artifactsOnly = true, options = {}) {
   const run = mkdtempSync(join(dir, 'build-'))
   const path = join(run, 'release.json')
   const out = join(run, 'package')
@@ -54,6 +72,12 @@ function refuse(result: ReturnType<typeof cli>, message: string) {
   console.log(`exit=${result.status} ${result.stderr.trim()}`)
   expect(result.status).toBe(1)
   expect(result.stderr).toContain(message)
+}
+
+function verifierInput(name: string, value: object | null) {
+  const path = join(mkdtempSync(join(dir, 'verifier-')), `${name}.json`)
+  writeFileSync(path, JSON.stringify(value))
+  return [`--${name}`, path]
 }
 
 const render = (name: string) => parse('yaml', execFileSync('kubectl', ['kustomize', join(deploy, 'overlays', name)], { encoding: 'utf8' }), 'invalid test render')
@@ -82,6 +106,10 @@ const cases: [string, (value: typeof fixture) => void, string][] = [
   ['duplicate platform children', (v) => { Object.assign(v.C1.platforms, { 'linux/arm64': v.C1.platforms['linux/amd64'] }) }, 'C1: platforms must map to distinct'],
   ['wrong tag type', (v) => { v.C1.provenance.releaseTag = invalid(true) }, 'C1.provenance.releaseTag'],
   ['swapped C1 and C1R', (v) => { [v.C1, v.C1R] = [v.C1R, v.C1] }, 'C1.provenance.releaseTag'],
+  ['C1 tag with a non-numeric version', (v) => { v.C1.provenance.releaseTag = 'dev-breakglass-vX' }, 'C1.provenance.releaseTag'],
+  ['C1 tag with an underscore', (v) => { v.C1.provenance.releaseTag = 'dev-breakglass-v1_test' }, 'C1.provenance.releaseTag'],
+  ['P1 tag with a non-numeric version', (v) => { v.P1.provenance.releaseTag = 'console-observer-dev-vX' }, 'P1.provenance.releaseTag'],
+  ['P1 tag with a version longer than 64 characters', (v) => { v.P1.provenance.releaseTag = 'console-observer-dev-v' + '1'.repeat(65) }, 'P1.provenance.releaseTag'],
   ['wrong producer tag family', (v) => { v.P1.provenance.releaseTag = 'dev-v0.1.0' }, 'P1.provenance.releaseTag'],
   ['fake C0 pin', (v) => { v.C0.image = consoleImage(digest('4')) }, 'C0.image must match'],
   ['fake P0 pin', (v) => { v.P0.image = producerImage(digest('5')) }, 'P0.image must match'],
@@ -127,8 +155,16 @@ describe('OK-170 explicit identifier ledger', () => {
     expect(existsSync(path)).toBe(false)
   })
 
+  it('rejects a ledger with duplicate UUID suffixes across different prefixes', () => {
+    const first = read(dir, 'ledger') as Record<string, string>
+    const suffix = first.forwardEpoch.slice(-36)
+    const ledger = Object.fromEntries(Object.entries(first).map(([key, value]) => [key, value.slice(0, -36) + suffix]))
+    const path = join(dir, 'duplicate-suffixes.json')
+    writeFileSync(path, JSON.stringify(ledger))
+    refuse(build(fixture, ['--identifiers', path]), 'UUID suffixes must be distinct')
+  })
+
   it.each([
-    ['duplicate value', { rollbackEpoch: null }, 'values must be distinct'],
     ['E0 value', { rollbackEpoch: 'ok-shared-phase-b1-1' }, 'must not reuse the rendered E0/A0'],
     ['A0 value', { rollbackEpoch: 'ok-shared-bootstrap-v1' }, 'must not reuse the rendered E0/A0'],
     ['extra key', { extra: 'extra' }, 'extra: extra'],
@@ -136,9 +172,7 @@ describe('OK-170 explicit identifier ledger', () => {
     ['wrong type', { rolloutControl: 3 }, 'rolloutControl must have the form'],
     ['wrong UUID format', { rolloutControl: 'ok-shared-ok170-rollout-control-abc' }, 'rolloutControl must have the form'],
   ] as const)('rejects a ledger with %s', (_name, changes, message) => {
-    const first = read(dir, 'ledger')
-    const ledger = { ...first, ...changes }
-    if (ledger.rollbackEpoch === null) ledger.rollbackEpoch = first.forwardEpoch
+    const ledger = { ...read(dir, 'ledger'), ...changes }
     const path = join(mkdtempSync(join(dir, 'invalid-ledger-')), 'identifiers.json')
     writeFileSync(path, JSON.stringify(ledger))
     refuse(build(fixture, ['--identifiers', path]), message)
@@ -186,12 +220,6 @@ describe('OK-170 release and verifier inputs', () => {
   it.each(Object.entries(rejected))('recognizes the independent %s denylist value', (_name, value) => {
     expect(findRejectedImage(`image: example@${value}`)).toBe(value)
   })
-
-  const verifierInput = (name: string, value: object | null) => {
-    const path = join(mkdtempSync(join(dir, 'verifier-')), `${name}.json`)
-    writeFileSync(path, JSON.stringify(value))
-    return [`--${name}`, path]
-  }
 
   it.each([
     ['deltas', null, 'must be an object'],
@@ -254,7 +282,7 @@ describe('OK-170 release and verifier inputs', () => {
     const allowlist = Object.fromEntries(live.filter(({ kind }) => ['Deployment', 'Service', 'ConfigMap', 'Ingress'].includes(kind))
       .map(({ kind, metadata }) => [`${kind}/${metadata.name}`, [{ manager: 'ok-172-live', operation: 'Apply' }]]))
     const deltas = { 'Deployment/ok-console': [{ path: '/spec/replicas', value: 2 }, { path: '/spec/unused', deleted: true }] }
-    const result = build(fixture, [...verifierInput('allowlist', allowlist), ...verifierInput('deltas', deltas)], deploy, false)
+    const result = build(fixture, [...verifierInput('allowlist', allowlist), ...verifierInput('deltas', deltas)], baselineScripts, false)
     expect(result.stderr).toBe('')
     expect(result.status).toBe(0)
     expect(read(result.out, 'deltas')).toEqual(deltas)
@@ -300,6 +328,8 @@ describe('OK-170 package artifacts', () => {
     expect(manifest.verifierInputs).toEqual({ artifactsOnly: true, deltas: null, allowlist: null })
     expect(manifest.provisionalArtifacts['C1_UPGRADE_CONFIGMAP.json']).toContain('Pending the G0 delta')
     expect(manifest.overlay).toBe('ok-shared-live')
+    expect(manifest.artifactOverlay).toBe('ok-shared-live')
+    expect(manifest.identifierRows).toEqual({ transition: 'allocated-only', retry: 'EMERGENCY_C_RETRY.json' })
     expect(manifest.GATE_SHA256).toBe(sha256(readFileSync(join(deploy, 'ok170-gates.mjs'))))
     const sums = readFileSync(join(out, 'SHA256SUMS'), 'utf8')
     expect(sums).toBe(readdirSync(out).filter((path) => path !== 'SHA256SUMS').sort()
@@ -315,11 +345,12 @@ describe('OK-170 package artifacts', () => {
     })
   })
 
-  it('emits identity-only handover, exact breakglass undo, and a selector-only withdrawal', () => {
+  it('emits identity-only handover, live Service undo matching breakglass, and a selector-only withdrawal', () => {
     const identity = { apiVersion: 'v1', kind: 'Service', metadata: { name: 'observed-state-producer', namespace: 'openkubes-console' } }
     const find = (overlay: string) => render(overlay).find((o: typeof identity) => o.kind === identity.kind && o.metadata.name === identity.metadata.name)
     const service = find('ok-shared-live')
     expect(read(out, 'HANDOVER_ARTIFACT')).toEqual(identity)
+    expect(read(out, 'HANDOVER_UNDO_ARTIFACT')).toEqual(service)
     expect(read(out, 'HANDOVER_UNDO_ARTIFACT')).toEqual(find('ok-shared-breakglass'))
     expect(read(out, 'WITHDRAW_RESTORE')).toEqual(service)
     expect(read(out, 'WITHDRAW')).toEqual({ ...service, spec: { ...service.spec, selector: { 'openkubes.io/ok170-fault': 'unavailable' } } })
@@ -358,6 +389,7 @@ describe('OK-170 package artifacts', () => {
     for (const [artifact, image, row] of [
       ['C1_UPGRADE', fixture.C1.image, 'baseline'], ['C0_ROLLBACK', fixture.C0.image, 'rollback'],
       ['C1_FORWARD', fixture.C1.image, 'forward'], ['EMERGENCY_C_MANIFEST', fixture.C1.image, 'emergency'],
+      ['EMERGENCY_C_RETRY', fixture.C1.image, 'retry'],
     ]) {
       const deployment = read(out, artifact)
       const app = deployment.spec.template.spec.containers.find((c: { name: string }) => c.name === 'console')
@@ -373,8 +405,14 @@ describe('OK-170 package artifacts', () => {
       app.env.find((e: { name: string }) => e.name === 'OK_CONSOLE_AUTHORIZATION_REVISION').value = 'ok-shared-bootstrap-v1'
       expect(deployment).toEqual(base)
     }
-    expect(epochs.size).toBe(4)
-    expect(revisions.size).toBe(4)
+    expect(epochs.size).toBe(5)
+    expect(revisions.size).toBe(5)
+    expect(readFileSync(join(out, 'SHA256SUMS'), 'utf8')).toContain('./EMERGENCY_C_RETRY.json\n')
+    for (const path of readdirSync(out).filter((path) => path.endsWith('.json') && path !== 'identifiers.json')) {
+      const contents = readFileSync(join(out, path), 'utf8')
+      expect(contents, path).not.toContain(ledger.transitionEpoch)
+      expect(contents, path).not.toContain(ledger.transitionAuthorizationRevision)
+    }
   })
 })
 
@@ -409,32 +447,73 @@ else process.exitCode = spawnSync('kubectl', args, {
   env: { ...process.env, PATH: process.env.OK170_TEST_REAL_PATH }, stdio: 'inherit',
 }).status
 `, { mode: 0o700 })
-  refuse(build(fixture, [], deploy, true, {
+  refuse(build(fixture, [], baselineScripts, true, {
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OK170_TEST_REAL_PATH: process.env.PATH },
   }), 'must report both the kubectl client and kustomize versions')
 })
 
-it('uses the selected overlay render and its baseline', () => {
-  const stage = mkdtempSync(join(dir, 'named-overlay-'))
-  const scripts = join(stage, 'deploy/kubernetes')
-  cpSync(deploy, scripts, { recursive: true })
+it('rejects a fake P0 pin even when it matches the verifier overlay', () => {
+  const scripts = scratchTree('named-overlay')
   const target = join(scripts, 'overlays/window-overlay')
   cpSync(join(scripts, 'overlays/ok-shared-live'), target, { recursive: true })
   const path = join(target, 'kustomization.yaml')
-  const ledger = read(dir, 'ledger')
   const actualP0 = producerImage(digest('7'))
   const producerPath = join(target, 'producer-deployment.yaml')
   writeFileSync(producerPath, readFileSync(producerPath, 'utf8').replace(fixture.P0.image, actualP0))
   const input = { ...fixture, P0: { ...fixture.P0, image: actualP0 } }
   const source = readFileSync(path, 'utf8').replace('ok-shared-phase-b1-1', 'ok-shared-window-baseline')
-  writeFileSync(path, source)
-  const result = build(input, ['--overlay', 'window-overlay'], scripts)
+  writeFileSync(join(target, 'window-config.yaml'), 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: window-config\n')
+  writeFileSync(path, source.replace('resources:\n', 'resources:\n  - window-config.yaml\n'))
+  refuse(build(input, ['--overlay', 'window-overlay'], scripts), 'P0.image must match the producer image in the ok-shared-live render')
+  const result = build(fixture, ['--overlay', 'window-overlay', ...verifierInput('deltas', { 'ConfigMap/window-config': [] })], scripts)
   expect(result.status, result.stderr).toBe(0)
   const manifest = read(result.out, 'manifest')
   expect(manifest.overlay).toBe('window-overlay')
-  expect(manifest.baseline.OK_CONSOLE_SESSION_EPOCH).toBe('ok-shared-window-baseline')
-  writeFileSync(path, source.replace('ok-shared-window-baseline', ledger.rollbackEpoch))
-  refuse(build(input, ['--overlay', 'window-overlay'], scripts), 'must not reuse the rendered E0/A0')
+  expect(manifest.artifactOverlay).toBe('ok-shared-live')
+  expect(manifest.baseline.OK_CONSOLE_SESSION_EPOCH).toBe('ok-shared-phase-b1-1')
+  expect(read(result.out, 'P0_MANIFEST').spec.template.spec.containers[0].image).toBe(fixture.P0.image)
+  expect(read(result.out, 'deltas')).toEqual({ 'ConfigMap/window-config': [] })
+})
+
+it('rejects the breakglass overlay as a verifier baseline even in artifacts-only mode', () => {
+  refuse(build(fixture, ['--overlay', 'ok-shared-breakglass']), 'ok-shared-breakglass render contains an unresolved REPLACE_ placeholder')
+})
+
+it.each(['missing', 'extra'])('rejects a %s Deployment in the verifier overlay', (mismatch) => {
+  const scripts = scratchTree('deployment-ids')
+  const target = join(scripts, 'overlays/window-overlay')
+  cpSync(join(scripts, 'overlays/ok-shared-live'), target, { recursive: true })
+  const path = join(target, 'kustomization.yaml')
+  const source = readFileSync(path, 'utf8')
+  if (mismatch === 'missing') {
+    writeFileSync(path, source.replace('  - producer-deployment.yaml\n', ''))
+  } else {
+    writeFileSync(join(target, 'another-deployment.yaml'), 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: another-deployment\n')
+    writeFileSync(path, source.replace('resources:\n', 'resources:\n  - another-deployment.yaml\n'))
+  }
+  refuse(build(fixture, ['--overlay', 'window-overlay'], scripts), 'expected-images.json for window-overlay must be an object with exactly')
+})
+
+it('rejects a valid ledger identifier that equals the live baseline E0', () => {
+  const scripts = scratchTree('baseline-reuse')
+  const path = join(scripts, 'overlays/ok-shared-live/kustomization.yaml')
+  const source = readFileSync(path, 'utf8')
+  writeFileSync(path, source.replace('ok-shared-phase-b1-1', read(dir, 'ledger').rollbackEpoch))
+  refuse(build(fixture, [], scripts), 'must not reuse the rendered E0/A0')
+})
+
+it.each([
+  ['swapped C1 and C1R image/platforms with provenance kept', (input: typeof fixture) => {
+    const { image, platforms } = input.C1
+    input.C1 = { ...input.C1R, provenance: input.C1.provenance }
+    input.C1R = { image, platforms, provenance: input.C1R.provenance }
+  }],
+  ['unrelated C1 index', (input: typeof fixture) => { input.C1.image = consoleImage(digest('9')) }],
+  ['unrelated C1 child digest', (input: typeof fixture) => { input.C1.platforms['linux/amd64'] = digest('9') }],
+] as const)('rejects %s while bootstrap is unreleased', (_name, mutate) => {
+  const input = structuredClone(fixture)
+  mutate(input)
+  refuse(build(input), 'C1.image and platforms must match the reviewed ok-shared-breakglass recovery record')
 })
 
 it('records the unreleased bootstrap sentinel and omits recovery renders', () => {
@@ -446,19 +525,9 @@ it('records the unreleased bootstrap sentinel and omits recovery renders', () =>
 })
 
 describe('OK-170 recovery in a scratch copy with reviewed pins', () => {
-  const stage = mkdtempSync(join(dir, 'released-'))
-  const scripts = join(stage, 'deploy/kubernetes')
+  let scripts: string
   beforeAll(() => {
-    cpSync(deploy, scripts, { recursive: true })
-    const expectedPath = join(scripts, 'overlays/expected-digests.json')
-    const expected = JSON.parse(readFileSync(expectedPath, 'utf8'))
-    for (const [name, role] of [['ok-shared-breakglass', 'C1'], ['ok-shared-bootstrap-recovery', 'C1R']] as const) {
-      const path = join(scripts, 'overlays', name, 'kustomization.yaml')
-      const { image, platforms, provenance } = fixture[role]
-      writeFileSync(path, readFileSync(path, 'utf8').replace(expected[name].image.split('@')[1], image.split('@')[1]))
-      expected[name] = { image, platforms, ...(role === 'C1R' ? { provenance: { authMode: 'bootstrap', dataMode: 'bff', ...provenance } } : {}) }
-    }
-    writeFileSync(expectedPath, JSON.stringify(expected))
+    scripts = scratchTree('released', true)
   })
 
   it('hashes both renderer outputs and extracts only the two matching Console objects deterministically', () => {
@@ -491,12 +560,10 @@ describe('OK-170 recovery in a scratch copy with reviewed pins', () => {
     expect(readFileSync(join(first.out, 'SHA256SUMS'), 'utf8')).toBe(readFileSync(join(second.out, 'SHA256SUMS'), 'utf8'))
   }, 15_000)
 
-  it('rejects a release that differs from reviewed recovery images', () => {
+  it('rejects a C1R child digest that differs from the released bootstrap record', () => {
     const input = structuredClone(fixture)
-    input.C1.image = consoleImage(digest('6'))
-    const result = build(input, [], scripts)
-    expect(result.status).toBe(1)
-    expect(result.stderr).toContain('C1.image and platforms must match')
+    input.C1R.platforms['linux/amd64'] = digest('9')
+    refuse(build(input, [], scripts), 'C1R.image and platforms must match the reviewed ok-shared-bootstrap-recovery recovery record')
   })
 
   it('rejects a release that differs from reviewed bootstrap provenance', () => {
@@ -506,12 +573,18 @@ describe('OK-170 recovery in a scratch copy with reviewed pins', () => {
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('C1R.provenance must match')
   })
+
+  it('rejects an unresolved placeholder in the final recovery render', () => {
+    const tree = scratchTree('unresolved-recovery', true)
+    const path = join(tree, 'overlays/ok-shared-breakglass/kustomization.yaml')
+    const source = readFileSync(path, 'utf8')
+    writeFileSync(path, source.replace('resources:\n', 'commonAnnotations:\n  example.com/fixture: REPLACE_lowercase\nresources:\n'))
+    refuse(build(fixture, [], tree), 'ok-shared-breakglass render contains an unresolved REPLACE_ placeholder')
+  })
 })
 
 it('rejects an admitted object with an invalid name', () => {
-  const stage = mkdtempSync(join(dir, 'invalid-admission-'))
-  const scripts = join(stage, 'deploy/kubernetes')
-  cpSync(deploy, scripts, { recursive: true })
+  const scripts = scratchTree('invalid-admission')
   const overlay = join(scripts, 'overlays/ok-shared-live')
   writeFileSync(join(overlay, 'admission-fixture.yaml'), [
     'apiVersion: v1', 'kind: ConfigMap', 'metadata:', '  name: invalid_name', '',
@@ -530,10 +603,9 @@ describe('OK-170 render prerequisites', () => {
     ['missing authorization revision variable', 'name: OK_CONSOLE_AUTHORIZATION_REVISION', 'name: OK_CONSOLE_UNUSED_AUTHORIZATION', 'expected one literal OK_CONSOLE_AUTHORIZATION_REVISION', 'kustomization.yaml'],
     ['empty epoch variable', 'value: ok-shared-phase-b1-1', 'value: ""', 'expected one literal OK_CONSOLE_SESSION_EPOCH', 'kustomization.yaml'],
     ['missing epoch variable', 'name: OK_CONSOLE_SESSION_EPOCH', 'name: OK_CONSOLE_UNUSED_EPOCH', 'expected one literal OK_CONSOLE_SESSION_EPOCH', 'kustomization.yaml'],
+    ['unresolved placeholder', 'value: ok-shared-phase-b1-1', 'value: REPLACE_FIXTURE_EPOCH', 'ok-shared-live render contains an unresolved REPLACE_ placeholder', 'kustomization.yaml'],
   ] as const)('rejects %s in the rendered input', (_name, find, replacement, message, file) => {
-    const stage = mkdtempSync(join(dir, 'render-input-'))
-    const scripts = join(stage, 'deploy/kubernetes')
-    cpSync(deploy, scripts, { recursive: true })
+    const scripts = scratchTree('render-input')
     const path = join(scripts, 'overlays', 'ok-shared-live', file)
     const source = readFileSync(path, 'utf8')
     const changed = source.replace(find, replacement)

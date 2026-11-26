@@ -22,6 +22,7 @@ const rolloutControl = 'openkubes.io/ok170-rollout-control'
 const epoch = 'OK_CONSOLE_SESSION_EPOCH'
 const authorizationRevision = 'OK_CONSOLE_AUTHORIZATION_REVISION'
 const rows = ['transition', 'rollback', 'forward', 'emergency', 'retry']
+const liveOverlay = 'ok-shared-live'
 const recoveryPrefixes = {
   bootstrapEpoch: 'ok-shared-bootstrap',
   bootstrapAuthorizationRevision: 'ok-shared-bootstrap-auth',
@@ -44,9 +45,9 @@ const checkpoints = {
   forward: ['C1', 'P1'],
 }
 const tagFamilies = {
-  C1: (tag) => /^dev-breakglass-v.+$/.test(tag),
+  C1: (tag) => /^dev-breakglass-v[0-9][0-9A-Za-z.-]{0,63}$/.test(tag),
   C1R: bootstrapReleaseTag,
-  P1: (tag) => /^console-observer-dev-v.+$/.test(tag),
+  P1: (tag) => /^console-observer-dev-v[0-9][0-9A-Za-z.-]{0,63}$/.test(tag),
 }
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 const json = (data) => `${JSON.stringify(data, null, 2)}\n`
@@ -102,10 +103,15 @@ function validateRelease(release) {
   return sortedJson(release)
 }
 
-function render(overlay) {
-  const yaml = execFileSync('kubectl', ['kustomize', `deploy/kubernetes/overlays/${overlay}`], { cwd: root, encoding: 'utf8' })
+function parseRender(yaml, overlay) {
+  if (yaml.includes('REPLACE_')) throw new Error(`${overlay} render contains an unresolved REPLACE_ placeholder.`)
   rejectImage(yaml, overlay)
   return parse('yaml', yaml, `${overlay} render must be valid YAML.`)
+}
+
+function render(overlay) {
+  const yaml = execFileSync('kubectl', ['kustomize', `deploy/kubernetes/overlays/${overlay}`], { cwd: root, encoding: 'utf8' })
+  return parseRender(yaml, overlay)
 }
 
 function objectFrom(objects, kind, name) {
@@ -149,13 +155,15 @@ function validateIdentifiers(identifiers, baseline) {
   if (values.some((value) => Object.values(baseline).includes(value))) {
     throw new Error('identifiers.json must not reuse the rendered E0/A0 values.')
   }
-  if (new Set(values).size !== values.length) throw new Error('identifiers.json values must be distinct.')
+  const suffixes = new Set()
   for (const [key, prefix] of Object.entries(identifierPrefixes)) {
     const value = identifiers[key]
     if (typeof value !== 'string' || !value.startsWith(`${prefix}-`) || !uuid.test(value.slice(prefix.length + 1))) {
       throw new Error(`identifiers.json ${key} must have the form ${prefix}-<UUIDv4>.`)
     }
+    suffixes.add(value.slice(prefix.length + 1))
   }
+  if (suffixes.size !== values.length) throw new Error('identifiers.json UUID suffixes must be distinct.')
   return sortedJson(identifiers)
 }
 
@@ -195,9 +203,9 @@ function validateAllowlist(entries, id) {
   }
 }
 
-async function addVerifierInputs(files, flags, live) {
+function admittedObjects(objects) {
   const admitted = new Set()
-  for (const { kind, metadata } of live) {
+  for (const { kind, metadata } of objects) {
     if (!admissionKinds.has(kind)) continue
     const id = `${kind}/${metadata?.name}`
     if ((metadata?.namespace ?? namespace) !== namespace || !/^[a-z0-9][a-z0-9.-]*$/.test(metadata?.name ?? '') || admitted.has(id)) {
@@ -205,6 +213,10 @@ async function addVerifierInputs(files, flags, live) {
     }
     admitted.add(id)
   }
+  return admitted
+}
+
+async function addVerifierInputs(files, flags, admitted) {
   for (const [flag, validate] of [['deltas', validateDeltas], ['allowlist', validateAllowlist]]) {
     if (flags[flag] === undefined) continue
     const name = `${flag}.json`
@@ -221,26 +233,30 @@ async function addVerifierInputs(files, flags, live) {
   }
 }
 
+function verifyRecoveryRecord(entry, role, name, { image, platforms, provenance }) {
+  if (image !== entry.image || !isDeepStrictEqual(platforms, entry.platforms)) {
+    throw new Error(`${role}.image and platforms must match the reviewed ${name} recovery record.`)
+  }
+  if (provenance && (provenance.releaseTag !== entry.provenance.releaseTag
+    || provenance.revision !== entry.provenance.revision)) {
+    throw new Error(`${role}.provenance must match the reviewed ${name} recovery record.`)
+  }
+}
+
 async function addRecovery(files, release, identifiers) {
   const expected = await loadExpectedDigests(root)
+  verifyRecoveryRecord(release.C1, 'C1', overlays.postRecovery, expected[overlays.postRecovery])
   if (recoveryState(expected[overlays.bootstrap]) === 'unreleased') {
     return { status: 'blocked', reason: 'The reviewed bootstrap recovery image is still the unreleased sentinel.' }
   }
-  for (const [role, name] of [['C1R', overlays.bootstrap], ['C1', overlays.postRecovery]]) {
-    const { image, platforms, provenance } = expected[name]
-    if (image !== release[role].image || !isDeepStrictEqual(platforms, release[role].platforms)) {
-      throw new Error(`${role}.image and platforms must match the reviewed ${name} recovery record.`)
-    }
-    if (provenance && (provenance.releaseTag !== release[role].provenance.releaseTag
-      || provenance.revision !== release[role].provenance.revision)) {
-      throw new Error(`${role}.provenance must match the reviewed ${name} recovery record.`)
-    }
-  }
+  verifyRecoveryRecord(release.C1R, 'C1R', overlays.bootstrap, expected[overlays.bootstrap])
   const values = Object.fromEntries(Object.keys(recoveryPrefixes).map((key) => [key, identifiers[key]]))
   const { bootstrapManifest, postRecoveryManifest, imageDigests: recoveryImages } = await renderRecovery(expected, values, root)
-  for (const [name, raw] of [['bootstrap', bootstrapManifest], ['post-recovery', postRecoveryManifest]]) {
+  for (const [name, overlay, raw] of [
+    ['bootstrap', overlays.bootstrap, bootstrapManifest], ['post-recovery', overlays.postRecovery, postRecoveryManifest],
+  ]) {
     files.set(`recovery/${name}.yaml`, raw)
-    files.set(`recovery/${name}-deployment.json`, json(objectFrom(parse('yaml', raw, `Invalid ${name} render.`), 'Deployment', 'ok-console')))
+    files.set(`recovery/${name}-deployment.json`, json(objectFrom(parseRender(raw, overlay), 'Deployment', 'ok-console')))
   }
   files.set('recovery/recovery-evidence.json', json({ imageDigests: recoveryImages, ...values, singleUse: true }))
   return { status: 'rendered' }
@@ -248,17 +264,16 @@ async function addRecovery(files, release, identifiers) {
 
 async function build(flags) {
   const release = validateRelease(await readJson(flags.release, 'release.json'))
-  const { overlay = 'ok-shared-live', checkpoint = 'g0' } = flags
+  const { overlay = liveOverlay, checkpoint = 'g0' } = flags
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(overlay)) throw new Error('--overlay must name a directory under deploy/kubernetes/overlays.')
   if (!Object.hasOwn(checkpoints, checkpoint)) throw new Error('--checkpoint must be g0, post-upgrade, rollback, or forward.')
-  const live = render(overlay)
-  const breakglass = render(overlays.postRecovery)
+  const live = render(liveOverlay)
   const console = objectFrom(live, 'Deployment', 'ok-console')
   const producerDeployment = objectFrom(live, 'Deployment', producer)
   const service = objectFrom(live, 'Service', producer)
   const consoleApp = appContainer(console, 'console')
   for (const [role, app] of [['C0', consoleApp], ['P0', appContainer(producerDeployment, 'producer')]]) {
-    if (release[role].image !== app.image) throw new Error(`${role}.image must match the ${app.name} image in the ${overlay} render.`)
+    if (release[role].image !== app.image) throw new Error(`${role}.image must match the ${app.name} image in the ${liveOverlay} render.`)
   }
   const baseline = { [epoch]: literalEnv(consoleApp, epoch).value, [authorizationRevision]: literalEnv(consoleApp, authorizationRevision).value }
   const identifiers = validateIdentifiers(await readJson(flags.identifiers, 'identifiers.json'), baseline)
@@ -273,23 +288,27 @@ async function build(flags) {
     C1_UPGRADE: c1,
     C1_UPGRADE_CONFIGMAP: objectFrom(live, 'ConfigMap', `${producer}-cluster-observations`),
     HANDOVER_ARTIFACT: { apiVersion: 'v1', kind: 'Service', metadata: { name: producer, namespace } },
-    HANDOVER_UNDO_ARTIFACT: objectFrom(breakglass, 'Service', producer),
+    HANDOVER_UNDO_ARTIFACT: service,
     WITHDRAW: { ...service, spec: { ...service.spec, selector: { 'openkubes.io/ok170-fault': 'unavailable' } } },
     WITHDRAW_RESTORE: service,
     C0_ROLLBACK: withTransition(console, identifiers, 'rollback'),
     C1_FORWARD: withTransition(c1, identifiers, 'forward'),
     EMERGENCY_P_MANIFEST: p1,
     EMERGENCY_C_MANIFEST: withTransition(c1, identifiers, 'emergency'),
+    EMERGENCY_C_RETRY: withTransition(c1, identifiers, 'retry'),
     SAME_EPOCH_CONTROL: control,
     SAME_EPOCH_RESTORE: c1,
   }
   const files = new Map(Object.entries(artifacts).map(([name, artifact]) => [`${name}.json`, json(artifact)]))
   const [c, p] = checkpoints[checkpoint]
-  files.set('expected-images.json', json({
+  const expectedImages = {
     'Deployment/ok-console': runtimeImage('console', release[c]),
     [`Deployment/${producer}`]: runtimeImage('producer', release[p]),
-  }))
-  await addVerifierInputs(files, flags, live)
+  }
+  const admitted = admittedObjects(overlay === liveOverlay ? live : render(overlay))
+  exactKeys(expectedImages, [...admitted].filter((id) => id.startsWith('Deployment/')), `expected-images.json for ${overlay}`)
+  files.set('expected-images.json', json(expectedImages))
+  await addVerifierInputs(files, flags, admitted)
   files.set('identifiers.json', json(identifiers))
   const recovery = await addRecovery(files, release, identifiers)
   const { clientVersion, kustomizeVersion } = JSON.parse(execFileSync('kubectl', ['version', '--client', '-o', 'json'], { cwd: root, encoding: 'utf8' }))
@@ -302,7 +321,9 @@ async function build(flags) {
     renderVersions: { kubectl: clientVersion.gitVersion, kustomize: kustomizeVersion },
     checkpoint,
     overlay,
+    artifactOverlay: liveOverlay,
     baseline,
+    identifierRows: { transition: 'allocated-only', retry: 'EMERGENCY_C_RETRY.json' },
     verifierInputs: {
       artifactsOnly: flags['artifacts-only'],
       deltas: flags.deltas === undefined ? null : 'deltas.json',

@@ -156,12 +156,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     writeFileSync(join(output, 'seed-record.json'), JSON.stringify(record, null, 2) + '\n', { mode: 0o600 })
   }
   let setup = true
-  const call = (c, args, input, env = inherited, options = {}) => {
-    const bounded = [...args], separator = bounded.indexOf('--')
-    bounded.splice(separator < 0 ? bounded.length : separator, 0, '--request-timeout=15s')
-    return run(c, bounded, input, env, { nonce, setup, ...options })
-  }
-  const command = (args, input) => call(config, args, input)
+  const command = (args, input) => run(config, args, input, inherited, { nonce, setup })
   const get = (o) => JSON.parse(command(['get', resource(o), ...scope(o), '-o', 'json']))
   const timed = (name, budget, fn) => {
     const start = now()

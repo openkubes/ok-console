@@ -156,7 +156,17 @@ add('seed-marker-first', (m, f) => {
   assert.ok(s.calls.filter((c) => c.args[0] === 'delete').at(-1).args.includes('/api/v1/namespaces/kube-system/configmaps/ok170-rehearsal-marker'))
   for (const records of [[], [{ kind: 'Namespace', name: ns, uid: 'x' }], [{ kind: 'ConfigMap', name: 'ok170-rehearsal-marker', namespace: 'kube-system' }]]) reject(() => m.assertMarkerFirst(records, 'nonce'), 'marker must be records[0]') })
 add('seed-pull-secret', (m, f) => reject(() => m.seed(f.config, join(f.dir, 'out'), { nonce: 'nonce', run: () => { throw new Error('offline boundary') } }), 'pull secret unsupported'))
-add('seed-nonce', (m, f) => { delete f.config.pullSecretFile; for (const nonce of [undefined, '', ' \n\t']) reject(() => m.seed(f.config, join(f.dir, 'out'), { nonce, run: () => { throw new Error('offline boundary') } }), 'marker nonce required') })
+add('seed-nonce', (m, f) => {
+  delete f.config.pullSecretFile
+  const saved = process.env.OK170_RUN_NONCE
+  try {
+    delete process.env.OK170_RUN_NONCE
+    for (const nonce of [undefined, '', ' \n\t']) reject(() => m.seed(f.config, join(f.dir, 'out'), { nonce, run: () => { throw new Error('offline boundary') } }), 'marker nonce required')
+  } finally {
+    if (saved === undefined) delete process.env.OK170_RUN_NONCE
+    else process.env.OK170_RUN_NONCE = saved
+  }
+})
 add('seed-output', (m, f) => { delete f.config.pullSecretFile; reject(() => m.seed(f.config, f.dir, { nonce: 'nonce' }), 'output exists') })
 add('seed-reference-inventory', (m, f) => { f.put('objects.json', { kind: 'List', items: [] }); f.put('fields-only.json', []); reject(() => m.loadReferences(f.config), 'reference inventory') })
 add('seed-namespace', (m, f) => { const s = seedFixture(m, f); s.render.shift(); reject(s.execute, 'Namespace openkubes-console render') })

@@ -6,6 +6,7 @@ import { scryptSync } from 'node:crypto'
 import { describe, it, expect } from 'vitest'
 import { modules, fixture } from './fixtures/ok170-rehearsal/guards.mjs'
 import { seedCases, seedFixture, assertPrivateOutput } from './fixtures/ok170-rehearsal/seed-cases.mjs'
+import { defaultSeedSetup, requestTimeoutCase } from './fixtures/ok170-rehearsal/default-runner.mjs'
 import { createSessionRuntime } from '../../bff/security/runtime.mjs'
 import { createLocalAccessVerifier } from '../../bff/security/localAccess.mjs'
 import { createKdf } from '../../bff/security/kdf.mjs'
@@ -25,11 +26,9 @@ it('seeds in order; records every UID; cleans up the complete record with marker
   const nextWrite = s.calls.findIndex((c) => c.args[0] === 'apply' && JSON.parse(c.input).kind === 'Secret')
   expect(probeDelete).toBeLessThan(nextWrite)
   for (const secret of creates.filter((o) => o.kind === 'Secret')) expect(m.secretClasses['controller-issued']).not.toContain(secret.metadata.name)
-  expect(s.calls.every((c) => c.args.some((a) => a.startsWith('--request-timeout=')))).toBe(true)
   expect(s.calls.filter((c) => ['wait', 'rollout', 'delete'].includes(c.args[0])).every((c) => c.args.some((a) => a.startsWith('--timeout=')))).toBe(true)
   expect(s.calls.some((c) => c.args.includes('--force-conflicts'))).toBe(false)
   for (const c of s.calls.filter((c) => c.args[0] === 'exec')) {
-    expect(c.args.indexOf('--request-timeout=15s')).toBeLessThan(c.args.indexOf('--'))
     expect(c.args.join(' ')).not.toContain('planted-')
     expect(c.args.join(' ')).toContain('rejectUnauthorized:true')
   }
@@ -131,3 +130,6 @@ it('generated credentials load through createSessionRuntime, encrypt/decrypt and
   const other = m.generatedSecrets('ok-shared', 'platform', 'session-key-v1')
   assert.notDeepEqual(g.secrets, other.secrets)
 })
+
+it('every default-runner kubectl subprocess has one request timeout before its separator', () => withFixture((f) => { requestTimeoutCase(m, f) }))
+it('seed default runner reaches marker creation and first apply without an unchecked kubeconfig', () => withFixture((f) => { defaultSeedSetup(m, f) }))

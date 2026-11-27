@@ -9,16 +9,17 @@ import { spawnSync } from 'node:child_process'
 const here = fileURLToPath(new URL('./', import.meta.url))
 export const source = resolve(here, '../../rehearse-ok170')
 export async function modules(directory = source) {
-  return Object.assign({}, ...await Promise.all(['config', 'target', 'packages'].map((name) => import(pathToFileURL(join(directory, `${name}.mjs`))))))
+  return Object.assign({ cli: resolve(directory, '../rehearse-ok170-disposable.sh') }, ...await Promise.all(['config', 'target', 'packages'].map((name) => import(pathToFileURL(join(directory, `${name}.mjs`))))))
 }
 export const cases = []
-const add = (id, fn) => cases.push({ id, fn })
+export const cliCases = []
+const add = (id, fn) => (id.startsWith('cli-') ? cliCases : cases).push({ id, fn })
 const reject = (fn, message) => assert.throws(fn, (error) => error.message.includes(message))
 export function fixture(m) {
   const dir = mkdtempSync(join(tmpdir(), 'ok170-rehearse-'))
   const put = (name, value) => { const path = join(dir, name); writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value)); return path }
   const kube = { apiVersion: 'v1', kind: 'Config', clusters: [{ name: 'cluster', cluster: { server: 'https://192.0.2.1:6443', 'certificate-authority-data': 'Zml4dHVyZS1jYQ==' } }], users: [{ name: 'user', user: { token: 'planted-kube-token-170' } }], contexts: [{ name: m.context, context: { cluster: 'cluster', user: 'user' } }], 'current-context': m.context }
-  const config = { kubeconfig: put('kube.json', kube), expectedServer: kube.clusters[0].cluster.server, expectedKubeSystemUid: 'expected-uid', nodePrefix: 'ok170-', forbiddenServers: ['https://192.0.2.2:6443'], liveBaseline: { kubelet: 'v1.34.1', containerd: '2.0.3' }, referenceFieldsDir: dir, releaseJson: join(here, 'release.json'), identifiersJson: join(here, 'identifiers.json'), reviewedCheckout: resolve(here, '../../../..'), oidc: { clientId: 'rehearsal-170', clientSecretFile: put('secret', 'planted-client-secret-170'), caFile: put('ca', 'planted-oidc-ca-170'), testIdentitiesFile: put('identities.json', [{ username: 'planted-identity-170', password: 'planted-password-170' }]), subjectMappingsFile: put('mappings', 'planted-subject-mapping-170') }, ingressAddress: '192.0.2.1', ingressCaFile: put('ingressca', 'planted-ingress-ca-170'), pullSecretFile: put('pull', 'planted-pull-secret-170') }
+  const config = { kubeconfig: put('kube.json', kube), expectedServer: kube.clusters[0].cluster.server, expectedKubeSystemUid: 'expected-uid', nodePrefix: 'ok170-', forbiddenServers: ['https://192.0.2.2:6443'], liveBaseline: { kubelet: 'v1.34.1', containerd: '2.0.3' }, referenceFieldsDir: dir, releaseJson: join(here, 'release.json'), identifiersJson: join(here, 'identifiers.json'), reviewedCheckout: resolve(here, '../../../..'), oidc: { clientId: 'rehearsal-170', clientSecretFile: put('secret', 'planted-client-secret-170'), caFile: put('ca', 'planted-oidc-ca-170'), testIdentitiesFile: put('identities.json', [{ username: 'planted-identity-170', password: 'planted-password-170' }]), subjectMappingsFile: put('mappings', 'planted-subject-mapping-170') }, ingressAddress: '192.0.2.1', ingressCaFile: put('ingressca', 'planted-ingress-ca-170'), pullSecretFile: put('pull', { auths: { registry: { password: 'planted-pull-secret-170', auth: 'planted-pull-auth-170', identitytoken: 'planted-pull-identitytoken-170', username: 'public-pull-user-170' } } }) }
   put('objects.json', [])
   const configPath = put('config.json', config)
   const nodes = { items: [{ metadata: { name: 'ok170-node-1' } }] }
@@ -144,7 +145,69 @@ for (const [id, action] of [
 ]) add(id, (m, f) => { f.config.expectedKubeSystemUid = 'foreign'; reject(() => action(m, f), 'kube-system UID'); assert.equal(f.calls.some((call) => ['create', 'delete'].includes(call.args[0])), false) })
 add('deviation-container-proof', (m, f) => { f.deployment.spec.template.spec.containers[0].name = 'other'; f.writeDeployment(); reject(f.prove, 'console container') })
 add('deviation-literal-proof', (m, f) => { f.deployment.spec.template.spec.containers[0].env[0].valueFrom = {}; f.writeDeployment(); reject(f.prove, 'literal client ID') })
-add('deviation-residual', (m, f) => { f.deployment.note = 'OK_CONSOLE_OIDC_CLIENT_ID=ok-console'; f.writeDeployment(); reject(f.prove, 'original client ID remains') })
+add('deviation-residual', (m, f) => {
+  // clientId equal to an original value cannot demonstrate any reduction.
+  f.config.oidc.clientId = 'ok-console'; f.writeDeployment()
+  reject(f.prove, 'original client ID count')
+})
+add('deviation-env', (m, f) => {
+  const spec = f.deployment.spec.template.spec
+  spec.containers.push({ name: 'sidecar', env: [{ name: 'OK_CONSOLE_OIDC_CLIENT_ID', value: 'ok-console' }] })
+  f.writeDeployment(); reject(f.prove, 'original client ID remains')
+  spec.containers.pop()
+  spec.initContainers = [{ name: 'init', env: [{ name: 'OK_CONSOLE_OIDC_CLIENT_ID', value: 'ok-console' }] }]
+  f.writeDeployment(); reject(f.prove, 'original client ID remains')
+  delete spec.initContainers
+  spec.containers.push({ name: 'sidecar', env: [{ name: 'OK_CONSOLE_OIDC_CLIENT_ID', value: f.config.oidc.clientId, valueFrom: {} }] })
+  f.writeDeployment(); reject(f.prove, 'original client ID remains')
+})
+add('target-invalidate', (m, f) => {
+  f.nodes.items = []
+  reject(() => m.checkTarget(f.config, { setup: true, run: f.run, inherited: {} }), 'empty nodes')
+  reject(() => m.kubectl(f.config, ['get'], undefined, { PATH: '/absent' }), 'kubeconfig changed or unchecked')
+  f.nodes.items = [{ metadata: { name: 'ok170-node-1' } }]
+  m.checkTarget(f.config, { setup: true, run: f.run, inherited: {} })
+  f.nodes.items = []
+  reject(() => m.checkTarget(f.config, { setup: true, run: f.run, inherited: {} }), 'empty nodes')
+  reject(() => m.kubectl(f.config, ['get', 'nodes'], undefined, { PATH: '/absent' }), 'kubeconfig changed or unchecked')
+})
+add('target-stable', (m, f) => {
+  const run = (c, a, i) => { if (a.includes('configmap')) f.put('kube.json', JSON.stringify(f.kube) + ' '); return f.run(c, a, i) }
+  reject(() => m.checkTarget(f.config, { setup: true, run, inherited: {} }), 'kubeconfig changed during check')
+  reject(() => m.kubectl(f.config, ['get'], undefined, { PATH: '/absent' }), 'kubeconfig changed or unchecked')
+})
+add('secret-empty', (m, f) => { writeFileSync(f.config.oidc.clientSecretFile, ' \n\t'); reject(() => m.scanSecrets(f.copy, f.config), 'empty credential input') })
+add('secret-kube-empty', (m, f) => { f.kube.users[0].user.token = '  '; f.put('kube.json', f.kube); reject(() => m.scanSecrets(f.copy, f.config), 'empty credential input') })
+add('secret-client', (m, f) => { f.put('credential-output', 'unused'); writeFileSync(join(f.copy, 'leak'), 'planted-client-secret-170'); reject(() => m.scanSecrets(f.copy, f.config), 'secret output rejected') })
+add('secret-identities', (m, f) => {
+  writeFileSync(join(f.copy, 'public'), 'planted-identity-170 planted-subject-mapping-170 planted-oidc-ca-170 planted-ingress-ca-170 public-pull-user-170')
+  m.scanSecrets(f.copy, f.config)
+  writeFileSync(join(f.copy, 'leak'), 'planted-password-170')
+  reject(() => m.scanSecrets(f.copy, f.config), 'secret output rejected')
+})
+add('secret-pull', (m, f) => {
+  for (const value of ['planted-pull-secret-170', 'planted-pull-auth-170', 'planted-pull-identitytoken-170']) {
+    writeFileSync(join(f.copy, 'leak'), value); reject(() => m.scanSecrets(f.copy, f.config), 'secret output rejected')
+  }
+})
+function cliRun(m, f, args, nonce) {
+  const bin = join(f.dir, 'bin'); mkdirSync(bin, { recursive: true })
+  writeFileSync(join(bin, 'kubectl'), `#!${process.execPath}\nconst a=process.argv.slice(2); console.log(a.includes('--ignore-not-found')?'':a.includes('config')?${JSON.stringify(JSON.stringify(f.kube))}:a.includes('nodes')?${JSON.stringify(JSON.stringify(f.nodes))}:a.includes('configmap')?${JSON.stringify(JSON.stringify(f.marker))}:'expected-uid')\n`, { mode: 0o700 })
+  const env = { ...process.env, PATH: bin + ':' + process.env.PATH }; delete env.KUBECONFIG; delete env.OK170_RUN_NONCE
+  if (nonce !== undefined) env.OK170_RUN_NONCE = nonce
+  return spawnSync('bash', [m.cli, 'check-target', f.configPath, ...args], { env, encoding: 'utf8' })
+}
+add('cli-post-setup', (m, f) => {
+  const result = cliRun(m, f, ['--post-setup'], 'wrong')
+  assert.equal(result.status, 2); assert.match(result.stderr, /STOP target marker nonce/)
+  const good = cliRun(m, f, ['--post-setup'], 'nonce'); assert.equal(good.status, 0, good.stderr); assert.equal(good.stdout.trim(), 'TARGET OK')
+})
+add('cli-empty-nonce', (m, f) => {
+  for (const nonce of [undefined, '']) { const result = cliRun(m, f, ['--post-setup'], nonce); assert.equal(result.status, 2); assert.match(result.stderr, /STOP target marker nonce required/) }
+})
+add('cli-arguments', (m, f) => {
+  for (const args of [['--other'], ['--post-setup', 'extra']]) { const result = cliRun(m, f, args, 'nonce'); assert.equal(result.status, 2); assert.match(result.stderr, /STOP usage/) }
+})
 add('target-kubectl-write-check', (m, f) => { m.checkTarget(f.config, { setup: true, inherited: {}, run: f.run }); reject(() => m.kubectl(f.config, ['create', '-f', '-'], '{}', { PATH: '/absent' }), 'marker nonce required') })
 add('target-setup-marker', (m, f) => reject(() => m.checkTarget(f.config, { setup: true, inherited: {}, run: (c, a, i) => a.includes('configmap') ? JSON.stringify(f.marker) : f.run(c, a, i) }), 'setup marker exists'))
 add('deviation-format', (m, f) => { writeFileSync(join(f.original, 'note.json'), '{}'); writeFileSync(join(f.copy, 'note.json'), '{ }'); reject(f.prove, 'changed file without client ID diff') })
@@ -162,7 +225,7 @@ add('package-diagnostic', (m, f) => { assert.ok(builderRefusal(m, f).includes('b
 add('package-retained', (m, f) => { const message = builderRefusal(m, f); const stage = /staging=([^\n]+)/.exec(message)?.[1]; assert.ok(stage); assert.ok(existsSync(stage)); })
 export async function runCase(id, directory) {
   const m = await modules(directory), f = fixture(m)
-  try { await cases.find((item) => item.id === id).fn(m, f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
+  try { await [...cases, ...cliCases].find((item) => item.id === id).fn(m, f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try { await runCase(process.argv[2], process.argv[3]); console.log(`PASS ${process.argv[2]}`) }

@@ -4,12 +4,12 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, cpSync } fr
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
-import { cases, modules, fixture, runCase } from './fixtures/ok170-rehearsal/guards.mjs'
+import { cases, cliCases, modules, fixture, runCase } from './fixtures/ok170-rehearsal/guards.mjs'
 
 const m = await modules()
 afterEach(() => setImmediate())
 describe('OK-170 M1 guard refusals', () => {
-  for (const item of cases) it(item.id, async () => { await runCase(item.id) })
+  for (const item of [...cases, ...cliCases]) it(item.id, async () => { await runCase(item.id) })
 })
 it('valid config; every absent/extra key and wrong nested type is rejected', () => {
   const f = fixture(m)
@@ -76,13 +76,13 @@ it('copies patch top-level JSON and all recovery JSON/YAML Deployments; proofs r
     expect(readFileSync(join(copy, 'manifest.json'))).toEqual(readFileSync(join(f.original, 'manifest.json')))
     expect(spawnSync('sha256sum', ['-c', 'SHA256SUMS'], { cwd: copy }).status).toBe(0)
     cpSync(join(f.original, 'C1_UPGRADE.json'), join(copy, 'C1_UPGRADE.json'))
-    expect(() => m.verifyDeviation(f.original, copy, f.config.oidc.clientId)).toThrow('missing change')
+    expect(() => m.verifyDeviation(f.original, copy, f.config.oidc.clientId)).toThrow('original client ID remains')
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
 })
-it('planted values from every credential file are refused, including nested/base64 kubeconfig values', () => {
+it('planted credential values are refused, including nested/base64 kubeconfig values', () => {
   const f = fixture(m)
   try {
-    for (const secret of ['planted-kube-token-170', 'planted-client-secret-170', 'planted-oidc-ca-170', 'planted-identity-170', 'planted-password-170', 'planted-subject-mapping-170', 'planted-ingress-ca-170', 'planted-pull-secret-170']) {
+    for (const secret of ['planted-kube-token-170', 'planted-client-secret-170', 'planted-password-170', 'planted-pull-secret-170']) {
       writeFileSync(join(f.copy, 'leak'), secret)
       expect(() => m.scanSecrets(f.copy, f.config)).toThrow('STOP secret output rejected')
     }
@@ -210,5 +210,15 @@ else process.exit(8)
     const result = m.kubectl(f.config, ['create', '-f', '-'], '{}', { PATH: bin }, { nonce: 'nonce' })
     expect(JSON.parse(result).metadata.uid).toBe('created-uid')
     expect(readFileSync(journal, 'utf8').trim().split('\n')).toEqual(['config', 'get', 'get', 'get', 'create'])
+  } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})
+
+it('r3: valueFrom added to the patched entry is refused', () => {
+  const f = fixture(m)
+  try {
+    const patched = JSON.parse(readFileSync(join(f.copy, 'C1_UPGRADE.json'), 'utf8'))
+    patched.spec.template.spec.containers[0].env[0].valueFrom = { secretKeyRef: { name: 'other', key: 'id' } }
+    writeFileSync(join(f.copy, 'C1_UPGRADE.json'), JSON.stringify(patched))
+    expect(f.prove).toThrow('original client ID remains')
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
 })

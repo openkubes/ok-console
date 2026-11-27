@@ -101,8 +101,11 @@ export function verifyDeviation(original, copy, clientId) {
         allowed.push({ path: [String(d), 'spec', 'template', 'spec', 'containers', String(c), 'env', String(entries[0]), 'value'], before: env[entries[0]].value, after: clientId })
       })
       if (!before.equals(after) && changes.length === 0) stop('deviation', 'changed file without client ID diff') // guard: deviation-format
+      if (clientEntries(actual).some((item) => item.value !== clientId || Object.hasOwn(item, 'valueFrom'))) stop('deviation', 'original client ID remains') // guard: deviation-env
+      const oldValues = new Set(allowed.map((item) => item.before))
+      const countOld = (objects) => leafStrings(objects).filter((value) => oldValues.has(value)).length
+      if (countOld(docs) - countOld(actual) !== allowed.length) stop('deviation', 'original client ID count') // guard: deviation-residual
       if (!isDeepStrictEqual(changes, allowed)) stop('deviation', 'unexpected or missing change') // guard: deviation-content
-      if (leafStrings(actual).some((value) => value.includes('OK_CONSOLE_OIDC_CLIENT_ID') && value !== 'OK_CONSOLE_OIDC_CLIENT_ID')) stop('deviation', 'original client ID remains') // guard: deviation-residual
     } else if (!before.equals(after)) stop('deviation', 'non-document changed') // guard: deviation-bytes
     proof.push({ file: name, originalSha256: sha256(before), rehearsalSha256: sha256(after), byteIdentical: before.equals(after), changes })
   }
@@ -141,6 +144,12 @@ export function generateOverlay(config, path, env) {
   const patch = [{ op: 'replace', path: `/spec/template/spec/containers/${c}/env/${e}/value`, value: config.oidc.clientId }]
   writeFileSync(join(path, 'kustomization.yaml'), json({ apiVersion: 'kustomize.config.k8s.io/v1beta1', kind: 'Kustomization', resources: [base], patches: [{ target: { group: 'apps', version: 'v1', kind: 'Deployment', name: 'ok-console', namespace: 'openkubes-console' }, patch: JSON.stringify(patch) }] }), { mode: 0o600, flag: 'wx' })
 }
+function clientEntries(value) {
+  if (!value || typeof value !== 'object') return []
+  return Object.entries(value).flatMap(([key, child]) => ['containers', 'initContainers'].includes(key) && Array.isArray(child)
+    ? child.flatMap((container) => (container.env ?? []).filter((item) => item.name === 'OK_CONSOLE_OIDC_CLIENT_ID'))
+    : clientEntries(child))
+}
 function leafStrings(value) {
   return typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(leafStrings) : []
 }
@@ -160,10 +169,19 @@ function secretNeedles(config) {
       const decoded = key.endsWith('-data') ? Buffer.from(value, 'base64').toString('utf8') : value
       return [value, decoded, decoded.trim()]
     })))
-  for (const file of [config.oidc.clientSecretFile, config.oidc.caFile, config.oidc.testIdentitiesFile, config.oidc.subjectMappingsFile, config.ingressCaFile, config.pullSecretFile].filter(Boolean)) {
-    const raw = readFileSync(file, 'utf8')
-    credentials.push(raw, raw.trim())
-    try { credentials.push(...leafStrings(suppliedDocument(raw))) } catch { /* Opaque files are scanned whole. */ }
+  for (const value of credentials) if (!value.trim()) stop('secret', 'empty credential input') // guard: secret-kube-empty
+  const addCredential = (value) => {
+    if (typeof value !== 'string' || !value.trim()) stop('secret', 'empty credential input') // guard: secret-empty
+    credentials.push(value, value.trim())
+  }
+  addCredential(readFileSync(config.oidc.clientSecretFile, 'utf8')) // guard: secret-client
+  for (const entry of suppliedDocument(readFileSync(config.oidc.testIdentitiesFile, 'utf8')).flat()) addCredential(entry.password) // guard: secret-identities
+  if (config.pullSecretFile) {
+    for (const doc of suppliedDocument(readFileSync(config.pullSecretFile, 'utf8'))) {
+      for (const auth of Object.values(doc.auths ?? {})) {
+        for (const key of ['password', 'auth', 'identitytoken']) if (Object.hasOwn(auth, key)) addCredential(auth[key]) // guard: secret-pull
+      }
+    }
   }
   return [...new Set(credentials.filter((value) => value.length >= 1).flatMap((value) => [value, JSON.stringify(value).slice(1, -1), Buffer.from(value).toString('base64')]))]
 }

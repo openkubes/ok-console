@@ -30,6 +30,9 @@ export function targetEnvironment(config, inherited = process.env) {
 export function kubectl(config, args, input, inherited = process.env, { nonce, setup = false } = {}) {
   if (hashes.get(config) !== digest(config)) stop('target', 'kubeconfig changed or unchecked') // guard: target-hash
   if (args[0] !== 'get' && !(args[0] === 'config' && args[1] === 'view')) checkTarget(config, { nonce, setup, inherited }) // guard: target-kubectl-write-check
+  return targetRead(config, args, input, inherited)
+}
+function targetRead(config, args, input, inherited) {
   const result = spawnSync('kubectl', ['--context', context, ...args], { env: targetEnvironment(config, inherited), input, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
   if (result.error || result.status !== 0) stop('target', 'kubectl command failed') // guard: target-command
   return result.stdout
@@ -45,10 +48,11 @@ export function checkKubeconfig(config, document) {
   if (cluster.server !== config.expectedServer) stop('target', 'server mismatch') // guard: target-server
   if (config.forbiddenServers.some((server) => serverUrl(server) === serverUrl(cluster.server))) stop('target', 'forbidden server') // guard: target-forbidden
 }
-export function checkTarget(config, { nonce, setup = false, inherited = process.env, run = kubectl, lookup = lookupHost } = {}) {
+export function checkTarget(config, { nonce, setup = false, inherited = process.env, run = targetRead, lookup = lookupHost } = {}) {
+  hashes.delete(config) // guard: target-invalidate
+  const initialHash = digest(config)
   targetEnvironment(config, inherited)
   if (!setup && (typeof nonce !== 'string' || !nonce)) stop('target', 'marker nonce required') // guard: target-required-nonce
-  hashes.set(config, digest(config))
   const documents = parse('yaml', readFileSync(config.kubeconfig, 'utf8'), 'STOP target kubeconfig YAML')
   if (documents.length !== 1) stop('target', 'single kubeconfig document') // guard: target-document
   const [document] = documents
@@ -67,6 +71,8 @@ export function checkTarget(config, { nonce, setup = false, inherited = process.
   if (nodes.items.some((node) => typeof node.metadata?.name !== 'string' || !node.metadata.name.startsWith(config.nodePrefix))) stop('target', 'node prefix') // guard: target-prefix
   if (setup && call(['get', 'configmap', 'ok170-rehearsal-marker', '-n', 'kube-system', '--ignore-not-found', '-o', 'json']).trim()) stop('target', 'setup marker exists') // guard: target-setup-marker
   if (!setup) verifyMarker(config, nonce, run, inherited)
+  if (digest(config) !== initialHash) stop('target', 'kubeconfig changed during check') // guard: target-stable
+  hashes.set(config, initialHash)
   return { server: config.expectedServer, kubeSystemUid: uid }
 }
 export function verifyMarker(config, nonce, run = kubectl, inherited = process.env) {

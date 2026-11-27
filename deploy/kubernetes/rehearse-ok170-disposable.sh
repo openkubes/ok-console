@@ -9,7 +9,7 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) ))
 fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 case "${1:-}" in
-  check-target) [[ $# == 2 ]] || { echo 'STOP usage check-target <run-config>' >&2; exit 2; } ;;
+  check-target) [[ $# == 2 || ( $# == 3 && $3 == --post-setup ) ]] || { echo 'STOP usage check-target <run-config> [--post-setup]' >&2; exit 2; } ;; # guard: cli-arguments
   build-packages) [[ $# == 3 || $# == 4 ]] || { echo 'STOP usage build-packages <run-config> <new-output-dir> [inputs-dir]' >&2; exit 2; } ;;
   *) echo 'STOP usage unknown subcommand' >&2; exit 2 ;;
 esac
@@ -22,7 +22,9 @@ try {
   const config = loadConfig(path)
   if (command === 'check-target') {
     const { checkTarget } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/target.mjs')))
-    checkTarget(config, { setup: true })
+    const postSetup = output === '--post-setup' // guard: cli-post-setup
+    const nonce = process.env.OK170_RUN_NONCE
+    checkTarget(config, postSetup ? { nonce } : { setup: true })
     console.log('TARGET OK')
   } else {
     const { buildPackages } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/packages.mjs')))

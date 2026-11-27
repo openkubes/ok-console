@@ -1,0 +1,334 @@
+import { readFileSync, writeFileSync, mkdirSync, lstatSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { randomBytes, scryptSync, createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { parse } from '../recovery-image.mjs'
+import { stop, readJson } from './config.mjs'
+import { kubectl, checkTarget, assertSetupAbsent, createMarker, recordCreatedObject } from './target.mjs'
+import { patchDeployment } from './packages.mjs'
+
+const namespace = 'openkubes-console'
+const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const key = (o) => `${o.kind}/${o.metadata.name}`
+const scope = (o) => o.metadata.namespace ? ['-n', o.metadata.namespace] : []
+const resource = (o) => `${o.kind}${o.apiVersion.includes('/') ? '.' + o.apiVersion.split('/')[0] : ''}/${o.metadata.name}`
+export const secretClasses = {
+  generated: ['ok-console-session', 'ok-console-local-access'],
+  supplied: ['ok-console-oidc', 'ok-console-oidc-ca'],
+  'controller-issued': ['ok-console-db-app', 'ok-console-db-ca', 'observed-state-producer-server-tls', 'ok-console-observed-state-client-tls', 'ok-console-ingress-tls'],
+}
+export const referenceNames = ['Service/observed-state-producer', 'Deployment/ok-console', 'Deployment/observed-state-producer', 'ConfigMap/observed-state-producer-cluster-observations', 'Ingress/ok-console']
+export const budgets = { certificate: 180, cnpg: 300, rollout: 180, probe: 120, deletion: 60, secret: 180, ingress: 180, ownership: 60 }
+
+// Inspect the Kubernetes reference forms, including init containers and projected sources.
+export function discoverSecrets(objects) {
+  const names = new Set()
+  const visit = (value) => {
+    if (!value || typeof value !== 'object') return
+    if (value.secret?.secretName) names.add(value.secret.secretName)
+    if (value.secret?.name) names.add(value.secret.name)
+    if (value.secretKeyRef?.name) names.add(value.secretKeyRef.name)
+    if (value.secretRef?.name) names.add(value.secretRef.name)
+    for (const entry of value.imagePullSecrets ?? []) names.add(entry.name)
+    for (const child of Object.values(value)) visit(child)
+  }
+  for (const o of objects) {
+    visit(o)
+    if (o.kind === 'Ingress') for (const tls of o.spec?.tls ?? []) names.add(tls.secretName)
+    if (o.kind === 'Certificate') names.add(o.spec?.secretName)
+  }
+  for (const name of names) {
+    if (!Object.values(secretClasses).flat().includes(name)) stop('seed', 'unknown Secret reference') // guard: seed-secret-reference
+  }
+  if (objects.some((o) => o.kind === 'Secret')) stop('seed', 'render contains Secret') // guard: seed-render-secret
+  return names
+}
+
+export function generatedSecrets(environmentId, tenantId, primaryKeyId) {
+  const password = randomBytes(32).toString('base64url'), salt = randomBytes(16)
+  const verifier = scryptSync(password, salt, 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 })
+  const account = { username: 'rehearsal-recovery', identityId: 'rehearsal-recovery', displayName: 'Rehearsal Recovery', enabled: true, environmentId, tenantIds: [tenantId], permissions: ['platform.read'], salt: salt.toString('base64'), verifier: verifier.toString('base64') }
+  return { password, secrets: {
+    'ok-console-session': { 'keys.json': JSON.stringify({ [primaryKeyId]: randomBytes(32).toString('base64') }) },
+    'ok-console-local-access': { 'accounts.json': JSON.stringify({ version: 'v1', accounts: [account] }), pepper: randomBytes(32).toString('base64') },
+  } }
+}
+
+// A path is an array of FieldsV1 keys, not a dot-joined string: annotation names
+// and list keys contain punctuation. Include interior nodes and the "." membership.
+export function fieldPaths(tree, prefix = []) {
+  return Object.entries(tree ?? {}).flatMap(([name, child]) => [JSON.stringify([...prefix, name]), ...fieldPaths(child, [...prefix, name])]).sort()
+}
+const entryKey = (e) => JSON.stringify([e.manager, e.operation, e.subresource ?? ''])
+export function fidelityDiff(expected, actual) {
+  const wanted = new Map((expected ?? []).map((e) => [entryKey(e), fieldPaths(e.fieldsV1)]))
+  const found = new Map((actual ?? []).map((e) => [entryKey(e), fieldPaths(e.fieldsV1)]))
+  const entries = [...new Set([...wanted.keys(), ...found.keys()])].sort().map((entry) => ({ entry: JSON.parse(entry), missing: (wanted.get(entry) ?? []).filter((p) => !found.get(entry)?.includes(p)), extra: (found.get(entry) ?? []).filter((p) => !wanted.get(entry)?.includes(p)), absent: !found.has(entry), unexpected: !wanted.has(entry) })).filter((e) => e.absent || e.unexpected || e.missing.length || e.extra.length)
+  const managers = (es) => [...new Set((es ?? []).map((e) => e.manager))].sort()
+  return { managers: { missing: managers(expected).filter((m) => !managers(actual).includes(m)), extra: managers(actual).filter((m) => !managers(expected).includes(m)) }, entries }
+}
+export function assertFidelity(name, diff) {
+  if (diff.entries.length || diff.managers.missing.length || diff.managers.extra.length) stop('seed fidelity', name) // guard: seed-fidelity
+}
+
+const equalKeys = (value, selector) => value && Object.entries(selector).every(([k, v]) => isDeepStrictEqual(value[k], v))
+function child(value, token) {
+  if (token.startsWith('f:')) return value?.[token.slice(2)]
+  if (token.startsWith('k:')) return value?.find?.((item) => equalKeys(item, JSON.parse(token.slice(2))))
+  if (token.startsWith('v:')) return value?.find?.((item) => isDeepStrictEqual(item, JSON.parse(token.slice(2))))
+  if (token.startsWith('i:')) return value?.[Number(token.slice(2))]
+  stop('seed', 'unsupported FieldsV1 token')
+}
+// Project exactly a reference field set, taking absent render values from captured
+// non-Secret state. No environment or Secret is consulted for this operation.
+export function referencePartial(rendered, captured, tree, statePaths, prefix = []) {
+  if (Object.keys(tree).length === 0) {
+    if (rendered === undefined && captured === undefined) stop('seed', 'missing reference value') // guard: seed-reference-value
+    if (rendered === undefined) statePaths.push(JSON.stringify(prefix))
+    return structuredClone(rendered === undefined ? captured : rendered)
+  }
+  if (rendered === undefined && Object.hasOwn(tree, '.')) statePaths.push(JSON.stringify([...prefix, '.'])) // guard: seed-state-membership
+  const list = Object.keys(tree).some((token) => /^[kvi]:/.test(token))
+  const result = list ? [] : {}
+  for (const [token, fields] of Object.entries(tree)) {
+    if (token === '.') continue
+    const projected = referencePartial(child(rendered, token), child(captured, token), fields, statePaths, [...prefix, token])
+    if (token.startsWith('f:')) result[token.slice(2)] = projected
+    else if (token.startsWith('k:')) result.push({ ...JSON.parse(token.slice(2)), ...projected })
+    else if (token.startsWith('v:')) result.push(projected)
+    else if (token.startsWith('i:')) result[Number(token.slice(2))] = projected
+  }
+  return result
+}
+function mergeState(target, partial) {
+  if (Array.isArray(partial)) {
+    if (!Array.isArray(target)) return structuredClone(partial)
+    for (const item of partial) {
+      const found = item?.name ? target.findIndex((x) => x.name === item.name) : item?.port ? target.findIndex((x) => x.port === item.port && x.protocol === item.protocol) : -1
+      if (found < 0) { if (!target.some((x) => isDeepStrictEqual(x, item))) target.push(structuredClone(item)) }
+      else target[found] = mergeState(target[found], item)
+    }
+    return target
+  }
+  if (partial && typeof partial === 'object') {
+    target = target && typeof target === 'object' ? target : {}
+    for (const [k, v] of Object.entries(partial)) target[k] = mergeState(target[k], v)
+    return target
+  }
+  return structuredClone(partial)
+}
+export function loadReferences(config) {
+  const full = readJson(join(config.referenceFieldsDir, 'objects.json'))
+  const fields = readJson(join(config.referenceFieldsDir, 'fields-only.json'))
+  const objects = (v) => Array.isArray(v) ? v : v.items ?? v.objects ?? [v]
+  const refs = [...objects(full), ...objects(fields)].filter((o) => referenceNames.includes(o.kind + '/' + (o.metadata?.name ?? o.name)))
+  if (referenceNames.some((name) => refs.filter((o) => (o.kind + '/' + (o.metadata?.name ?? o.name)) === name).length !== 1)) stop('seed', 'reference inventory') // guard: seed-reference-inventory
+  return refs.map((o) => ({ ...o, metadata: { ...o.metadata, name: o.metadata?.name ?? o.name, managedFields: o.metadata?.managedFields ?? o.managedFields } }))
+}
+
+export function imageIDForm(imageID, release, platform) {
+  const normalized = typeof imageID === 'string' ? imageID.replace(/^docker-pullable:\/\//, '') : ''
+  const match = /^([^\s@]+)@(sha256:[a-f0-9]{64})$/.exec(normalized)
+  const approved = release.platforms?.[platform]
+  const repository = release.image.split('@')[0]
+  const form = !match ? (/^sha256:[a-f0-9]{64}$/.test(normalized) ? 'bare-digest' : 'unrecognized') : match[2] === release.image.split('@')[1] ? 'index' : 'platform-child'
+  return { form, approved: Boolean(match && form === 'platform-child' && match[1] === repository && match[2] === approved) }
+}
+export function assertImageID(observed) {
+  if (!observed.approved) stop('seed', 'imageID-form') // guard: seed-image-id
+}
+export function assertMarkerFirst(records, nonce) {
+  if (records[0]?.kind !== 'ConfigMap' || records[0]?.name !== 'ok170-rehearsal-marker' || records[0]?.namespace !== 'kube-system' || !records[0]?.uid || !nonce?.trim()) stop('seed', 'marker must be records[0]') // guard: seed-marker-first
+}
+
+export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run = kubectl, inherited = process.env, now = () => Date.now(), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
+  if (config.pullSecretFile) stop('seed', 'pull secret unsupported') // guard: seed-pull-secret
+  if (typeof nonce !== 'string' || !nonce.trim()) stop('seed', 'marker nonce required') // guard: seed-nonce
+  output = resolve(output)
+  if (lstatSync(output, { throwIfNoEntry: false })) stop('seed', 'output exists') // guard: seed-output
+  mkdirSync(output, { mode: 0o700 })
+  const recordPath = join(output, 'created-objects.json')
+  const record = { method: 'Update remove/restore membership or toggle/restore leaf; then complete non-forced SSA per Apply entry; status by controller', temporary: [], waits: [], imageIDs: [], ownershipRounds: 0 }
+  const inventory = Object.entries(secretClasses).flatMap(([type, names]) => names.map((name) => `Secret ${type} ${name}`))
+  const save = () => {
+    writeFileSync(join(output, 'seed-inventory.txt'), inventory.join('\n') + '\n', { mode: 0o600 })
+    writeFileSync(join(output, 'seed-record.json'), JSON.stringify(record, null, 2) + '\n', { mode: 0o600 })
+  }
+  let setup = true
+  const call = (c, args, input, env = inherited, options = {}) => {
+    const bounded = [...args], separator = bounded.indexOf('--')
+    bounded.splice(separator < 0 ? bounded.length : separator, 0, '--request-timeout=15s')
+    return run(c, bounded, input, env, { nonce, setup, ...options })
+  }
+  const command = (args, input) => call(config, args, input)
+  const get = (o) => JSON.parse(command(['get', resource(o), ...scope(o), '-o', 'json']))
+  const timed = (name, budget, fn) => {
+    const start = now()
+    try { return fn() } finally { const durationMs = now() - start; record.waits.push({ name, budgetSeconds: budget, durationMs, withinBudget: durationMs <= budget * 1000 }); save() }
+  }
+  const wait = (name, budget, args) => timed(name, budget, () => command([...args, `--timeout=${budget}s`]))
+  const poll = (name, budget, fn) => timed(name, budget, () => {
+    const end = now() + budget * 1000
+    do { if (fn()) return; sleep(1000) } while (now() < end)
+    stop('seed', name)
+  })
+  const apply = (object, manager = 'ok-172-live', track = false) => {
+    // Never request the returned Secret body. UIDs are obtained separately.
+    command(['apply', '--server-side', `--field-manager=${manager}`, '-f', '-'], JSON.stringify(object))
+    if (track) {
+      const raw = object.kind === 'Secret' ? command(['get', resource(object), ...scope(object), '-o', 'jsonpath={.metadata.uid}']) : get(object).metadata.uid
+      recordCreatedObject(recordPath, { ...object, metadata: { ...object.metadata, uid: raw.trim() } })
+    }
+  }
+  try {
+    checkTarget(config, { setup: true, run: call, inherited })
+    // Kustomize is local, but uses the same checked runner as every other kubectl invocation.
+    const render = (overlay) => parse('yaml', command(['kustomize', join(config.reviewedCheckout, 'deploy/kubernetes/overlays', overlay)]), 'STOP seed render')
+    const rendered = render('ok-shared-live'), breakglass = render('ok-shared-breakglass')
+    const release = readJson(config.releaseJson), refs = loadReferences(config)
+    discoverSecrets(rendered)
+    for (const o of rendered) {
+      patchDeployment(o, config.oidc.clientId)
+      if (o.kind === 'Deployment') for (const container of o.spec.template.spec.containers) {
+        if (o.metadata.name === 'ok-console' && container.name === 'console') container.image = release.C0.image
+        if (o.metadata.name === 'observed-state-producer' && container.name === 'producer') container.image = release.P0.image
+      }
+    }
+    const ns = rendered.find((o) => o.kind === 'Namespace' && o.metadata.name === namespace)
+    if (!ns) stop('seed', 'Namespace openkubes-console render') // guard: seed-namespace
+    assertSetupAbsent(config, rendered, call)
+    createMarker(config, nonce, recordPath, call)
+    setup = false
+    assertMarkerFirst(readJson(recordPath), nonce)
+    apply(ns, 'ok-172-live', true)
+    const requireObject = (kind, name, condition = () => true) => {
+      let object
+      try { object = JSON.parse(command(['get', `${kind}/${name}`, '-o', 'json'])) } catch { stop('seed prerequisite', `${kind}/${name}`) }
+      if (!object?.metadata?.name || !condition(object)) stop('seed prerequisite', `${kind}/${name}`) // guard: seed-prerequisite
+    }
+    for (const crd of ['clusters.postgresql.cnpg.io', 'certificates.cert-manager.io', 'ciliumnetworkpolicies.cilium.io']) requireObject('CustomResourceDefinition', crd)
+    requireObject('ClusterIssuer', 'ok-shared-internal-ca', (o) => o.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True'))
+    for (const o of rendered) {
+      if (o.kind === 'Cluster') requireObject('StorageClass', o.spec.storage.storageClass)
+      if (o.kind === 'Ingress') requireObject('IngressClass', o.spec.ingressClassName)
+    }
+    const consoleSpec = rendered.find((o) => key(o) === 'Deployment/ok-console').spec.template.spec
+    const consoleEnv = Object.fromEntries(consoleSpec.containers.find((c) => c.name === 'console').env.filter((e) => e.value !== undefined).map((e) => [e.name, e.value]))
+    const probe = { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'ok170-keycloak-probe', namespace }, spec: {
+      restartPolicy: 'Never', activeDeadlineSeconds: budgets.probe, securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: { type: 'RuntimeDefault' } },
+      containers: [{ name: 'probe', image: release.C0.image, securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } }, resources: { requests: { cpu: '10m', memory: '32Mi' }, limits: { cpu: '100m', memory: '128Mi' } }, command: ['node', '-e', 'setTimeout(()=>{},120000)'] }],
+    } }
+    apply(probe, 'ok-172-live', true)
+    try {
+      wait('probe ready', budgets.probe, ['wait', '-n', namespace, 'pod/' + probe.metadata.name, '--for=condition=Ready'])
+      // CA enters the Pod over stdin; no Secret, local credential file or argv value.
+      const script = `const https=require('node:https');let ca='';process.stdin.on('data',x=>ca+=x);process.stdin.on('end',()=>{const r=https.get({host:'192.168.100.207',port:443,servername:'keycloak.ok-shared.internal',headers:{Host:'keycloak.ok-shared.internal'},path:'/realms/openkubes/.well-known/openid-configuration',ca,rejectUnauthorized:true,timeout:10000},s=>{let b='';s.on('data',x=>b+=x);s.on('end',()=>{try{process.exit(s.statusCode===200&&JSON.parse(b).issuer==='https://keycloak.ok-shared.internal/realms/openkubes'?0:2)}catch{process.exit(2)}})});r.on('timeout',()=>r.destroy());r.on('error',()=>process.exit(2))})`
+      try { timed('Keycloak TCP TLS issuer', budgets.probe, () => command(['exec', '-i', '-n', namespace, probe.metadata.name, '--', 'node', '-e', script], readFileSync(config.oidc.caFile))) } catch { stop('seed prerequisite', 'keycloak.ok-shared.internal 192.168.100.207:443 TLS oidc.caFile') }
+    } finally {
+      wait('probe deletion', budgets.deletion, ['delete', '-n', namespace, 'pod/' + probe.metadata.name, '--wait=true'])
+    }
+    const generated = generatedSecrets(consoleEnv.OK_CONSOLE_ENVIRONMENT_ID, consoleEnv.OK_CONSOLE_TENANT_ID, consoleEnv.OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID)
+    const supplied = { 'ok-console-oidc': { 'client-secret': readFileSync(config.oidc.clientSecretFile, 'utf8').trim(), 'subjects.json': readFileSync(config.oidc.subjectMappingsFile, 'utf8') }, 'ok-console-oidc-ca': { 'ca.crt': readFileSync(config.oidc.caFile, 'utf8') } }
+    for (const [name, stringData] of Object.entries({ ...generated.secrets, ...supplied })) apply({ apiVersion: 'v1', kind: 'Secret', metadata: { name, namespace }, type: 'Opaque', stringData }, 'ok-172-live', true)
+    for (const o of rendered.filter((o) => o !== ns)) apply(o, 'ok-172-live', true)
+    for (const o of rendered.filter((o) => o.kind === 'Certificate')) wait('certificate/' + o.metadata.name, budgets.certificate, ['wait', ...scope(o), resource(o), '--for=condition=Ready'])
+    const cluster = rendered.find((o) => o.kind === 'Cluster')
+    wait('CNPG Ready', budgets.cnpg, ['wait', ...scope(cluster), resource(cluster), '--for=condition=Ready'])
+    for (const name of secretClasses['controller-issued']) poll('controller Secret/' + name, budgets.secret, () => {
+      const uid = command(['get', 'Secret/' + name, '-n', namespace, '--ignore-not-found', '-o', 'jsonpath={.metadata.uid}']).trim()
+      if (!uid) return false
+      recordCreatedObject(recordPath, { apiVersion: 'v1', kind: 'Secret', metadata: { name, namespace, uid } }); return true
+    })
+    const plans = refs.map((ref) => {
+      const base = rendered.find((o) => key(o) === key(ref))
+      if (!base || ref.kind === 'Secret' || !Array.isArray(ref.metadata.managedFields)) stop('seed', 'reference object or managedFields') // guard: seed-reference-object
+      const final = structuredClone(base)
+      const entries = ref.metadata.managedFields.filter((e) => !e.subresource).map((entry) => {
+        const source = ref.kind === 'Service' && entry.manager === 'ok-173-breakglass' ? breakglass.find((o) => key(o) === key(ref)) : base
+        const paths = []
+        const partial = referencePartial(source, ref, entry.fieldsV1, paths)
+        mergeState(final, partial)
+        paths.forEach((path) => inventory.push(`seed-state ${key(ref)} ${path}`))
+        return { entry, partial: { ...partial, apiVersion: base.apiVersion, kind: base.kind, metadata: { ...partial.metadata, name: base.metadata.name, namespace: base.metadata.namespace } } }
+      })
+      return { ref, base, final, entries }
+    })
+    // Introduce absent captured state before the first Update ownership cycle.
+    for (const plan of plans) apply(plan.final)
+    const patch = (base, manager, ops) => command(['patch', resource(base), ...scope(base), '--type=json', `--field-manager=${manager}`, '--patch-file=/dev/stdin'], JSON.stringify(ops))
+    const escape = (s) => s.replaceAll('~', '~0').replaceAll('/', '~1')
+    const updates = (tree, value, prefix = []) => {
+      const result = []
+      for (const [token, fields] of Object.entries(tree)) {
+        if (token === '.') continue
+        let segment
+        if (token.startsWith('f:')) segment = token.slice(2)
+        else if (token.startsWith('k:')) segment = String(value.findIndex((v) => equalKeys(v, JSON.parse(token.slice(2)))))
+        else if (token.startsWith('i:')) segment = token.slice(2)
+        else if (token.startsWith('v:')) segment = String(value.findIndex((v) => isDeepStrictEqual(v, JSON.parse(token.slice(2)))))
+        const finalValue = value[segment], path = [...prefix, segment]
+        // Removing the whole associative element / annotations map reproduces
+        // membership and name ownership that a same-value patch cannot acquire.
+        if (Object.hasOwn(fields, '.') || Object.keys(fields).length === 0) result.push({ path: '/' + path.map(escape).join('/'), finalValue, remove: Object.hasOwn(fields, '.') })
+        else result.push(...updates(fields, finalValue, path))
+      }
+      return result
+    }
+    poll('ownership settle', budgets.ownership, () => {
+      record.ownershipRounds++
+      for (const plan of plans) {
+        for (const { entry } of plan.entries.filter(({ entry }) => entry.operation === 'Update')) {
+          for (const change of updates(entry.fieldsV1, plan.final)) {
+            const { path, finalValue, remove } = change
+            const temporary = remove ? null : typeof finalValue === 'number' ? finalValue + 1 : typeof finalValue === 'boolean' ? !finalValue : typeof finalValue === 'string' ? finalValue + '-ok170-temporary' : {}
+            record.temporary.push({ object: key(plan.base), manager: entry.manager, path, operation: remove ? 'remove/restore' : 'toggle/restore', sha256: hash(temporary) }); save()
+            patch(plan.base, entry.manager, [{ op: remove ? 'remove' : 'replace', path, ...(remove ? {} : { value: temporary }) }])
+            patch(plan.base, entry.manager, [{ op: remove ? 'add' : 'replace', path, value: finalValue }])
+          }
+        }
+        for (const { entry, partial } of plan.entries.filter(({ entry }) => entry.operation === 'Apply')) apply(partial, entry.manager)
+      }
+      const fidelity = {}
+      for (const { ref, base } of plans) fidelity[key(base)] = fidelityDiff(ref.metadata.managedFields, get(base).metadata.managedFields)
+      writeFileSync(join(output, 'fidelity.json'), JSON.stringify(fidelity, null, 2) + '\n', { mode: 0o600 })
+      return Object.values(fidelity).every((d) => !d.entries.length && !d.managers.missing.length && !d.managers.extra.length)
+    })
+    for (const [name, diff] of Object.entries(readJson(join(output, 'fidelity.json')))) assertFidelity(name, diff)
+    for (const [name, replicas] of [['ok-console', 2], ['observed-state-producer', 1]]) {
+      wait('rollout/' + name, budgets.rollout, ['rollout', 'status', 'deployment/' + name, '-n', namespace])
+      const d = get({ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name, namespace } })
+      if (d.status?.readyReplicas !== replicas || d.status?.updatedReplicas !== replicas || d.status?.replicas !== replicas) stop('seed', 'replicas ' + name) // guard: seed-replicas
+    }
+    const nodes = JSON.parse(command(['get', 'nodes', '-o', 'json'])).items
+    const pods = JSON.parse(command(['get', 'pods', '-n', namespace, '-o', 'json'])).items
+    for (const [name, role, containerName, count] of [['ok-console', 'C0', 'console', 2], ['observed-state-producer', 'P0', 'producer', 1]]) {
+      const selected = pods.filter((p) => p.metadata?.labels?.['app.kubernetes.io/name'] === name && !p.metadata.deletionTimestamp)
+      if (selected.length !== count) stop('seed', 'Pod count ' + name) // guard: seed-pods
+      for (const pod of selected) for (const container of pod.spec.containers) {
+        const status = pod.status?.containerStatuses?.find((s) => s.name === container.name)
+        const node = nodes.find((n) => n.metadata.name === pod.spec.nodeName)
+        const platform = `${node?.metadata.labels?.['kubernetes.io/os']}/${node?.metadata.labels?.['kubernetes.io/arch']}`
+        const result = imageIDForm(status?.imageID, release[role], platform)
+        record.imageIDs.push({ pod: pod.metadata.name, container: container.name, role, platform, ...result }); save()
+        assertImageID({ ...result, approved: result.approved && container.name === containerName && status?.ready === true })
+      }
+    }
+    // TLS/HTTP verification runs inside an existing Console Pod; CA goes over stdin.
+    const pod = pods.find((p) => p.metadata?.labels?.['app.kubernetes.io/name'] === 'ok-console' && !p.metadata.deletionTimestamp)
+    poll('Ingress admitted', budgets.ingress, () => {
+      const script = `const https=require('node:https');let ca='';process.stdin.on('data',x=>ca+=x);process.stdin.on('end',()=>{const r=https.get({host:${JSON.stringify(config.ingressAddress)},port:443,servername:'console.ok-shared.internal',headers:{Host:'console.ok-shared.internal'},path:'/health/live',ca,rejectUnauthorized:true,timeout:10000},s=>{s.resume();s.on('end',()=>process.exit(s.statusCode===200?0:2))});r.on('timeout',()=>r.destroy());r.on('error',()=>process.exit(2))})`
+      try { command(['exec', '-i', '-n', namespace, pod.metadata.name, '-c', 'console', '--', 'node', '-e', script], readFileSync(config.ingressCaFile)); return true } catch { return false }
+    })
+    // Fidelity is re-read after rollouts / status have settled, including controller entries.
+    const fidelity = {}
+    for (const { ref, base } of plans) fidelity[key(base)] = fidelityDiff(ref.metadata.managedFields, get(base).metadata.managedFields)
+    writeFileSync(join(output, 'fidelity.json'), JSON.stringify(fidelity, null, 2) + '\n', { mode: 0o600 })
+    for (const [name, diff] of Object.entries(fidelity)) assertFidelity(name, diff)
+    return record
+  } catch (error) {
+    if (error.message === 'STOP seed ownership settle') {
+      for (const [name, diff] of Object.entries(readJson(join(output, 'fidelity.json')))) assertFidelity(name, diff)
+    }
+    throw error
+  } finally { save() }
+}

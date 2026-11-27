@@ -94,12 +94,14 @@ let probeCode: string | undefined
 let loginLocation = '/'
 let largeAsset = false
 let foreignRedirect = false
+let sessionAtStart = false
 const serveConsole = (replica: string): https.RequestListener => (request, response) => {
   const url = new URL(request.url!, origin)
   requests.push({ path: url.pathname, cookie: request.headers.cookie ?? '', host: request.headers.host!, replica })
   if (url.pathname.endsWith('/oidc/start')) {
     startedEpoch = epoch
-    response.writeHead(302, { location: formOnConsole ? '/form' : `https://keycloak.ok-shared.internal:${idpPort}/form`, ...(omitTransaction ? {} : { 'set-cookie': `${transaction}; Path=/; Secure; HttpOnly; SameSite=Lax` }) }).end()
+    const startCookies = [...(omitTransaction ? [] : [`${transaction}; Path=/; Secure; HttpOnly; SameSite=Lax`]), ...(sessionAtStart ? [`${cookie}; Path=/; Secure; HttpOnly; SameSite=Lax`] : [])]
+    response.writeHead(302, { location: formOnConsole ? '/form' : `https://keycloak.ok-shared.internal:${idpPort}/form`, ...(startCookies.length ? { 'set-cookie': startCookies } : {}) }).end()
   } else if (url.pathname === '/form') {
     response.setHeader('content-type', 'text/html')
     response.end('<form><input id="username"><input id="password"><button id="kc-login">Login</button></form>')
@@ -168,7 +170,7 @@ beforeEach(() => {
   rejectionStatus = 401; rejectionCode = 'OIDC_TRANSACTION_INVALID'; mintOnReject = false; denyProtected = true
   omitTransaction = false; loginStatus = 303; omitSession = false; sessionStatus = 200
   formOnConsole = false; rejectCookieExpired = false; advanceDuring = false
-  probeCode = undefined; loginLocation = '/'; largeAsset = false; foreignRedirect = false
+  probeCode = undefined; loginLocation = '/'; largeAsset = false; foreignRedirect = false; sessionAtStart = false
   runner = new Runner(config, { now: () => now })
 
 })
@@ -339,6 +341,62 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
       else await route.fallback()
     })
     expect(await resume(result.handle)).toMatchObject({ ok: false, reason: 'FLOW_INVALID', records: expect.any(Array) })
+  }, 20000)
+  // G8 survivors: one test per guard, each failing only on its own site.
+  const invalid = { ok: false, reason: 'RUNNER_INVALID', records: expect.any(Array) }
+  it('login redirect must land on /', async () => {
+    loginLocation = '/elsewhere'
+    expect(await login()).toMatchObject(invalid)
+  }, 20000)
+  it('login callback must itself set the session cookie', async () => {
+    sessionAtStart = true; omitSession = true
+    expect(await login()).toMatchObject(invalid)
+  }, 20000)
+  it('rejected probe requires an earlier valid probe of the same replica and routes', async () => {
+    const result = await login(); epoch++
+    expect(await probe(result.handle, 'rejected')).toMatchObject(invalid)
+  }, 20000)
+  it('rejected probe requires the exact error code', async () => {
+    const result = await login()
+    expect(await probe(result.handle)).toMatchObject({ outcome: 'pass' })
+    epoch++; probeCode = 'OTHER'
+    expect(await probe(result.handle, 'rejected')).toMatchObject(invalid)
+  }, 30000)
+  it('duplicate replica ids are rejected', async () => {
+    const result = await login()
+    expect(await runner.execute({ action: 'probe', handle: result.handle, expectation: 'valid', replicas: [{ replicaId: 'pod-a', port }, { replicaId: 'pod-a', port: secondPort }] })).toMatchObject(invalid)
+  }, 20000)
+  it('out-of-range replica port is rejected before any request', async () => {
+    const result = await login(); requests.length = 0
+    const before = runner.records.length
+    expect(await runner.execute({ action: 'probe', handle: result.handle, expectation: 'valid', replicas: [{ replicaId: 'pod-a', port: 65536 }] })).toMatchObject(invalid)
+    expect(requests).toEqual([])
+    expect(runner.records.length).toBe(before)
+  }, 20000)
+  it.each([['keycloak.ok-shared.internal', () => secondPort], ['console.ok-shared.internal', () => 1.5], ['console.ok-shared.internal', () => 65536], ['console.ok-shared.internal', () => -1]])('port-forward to %s port is rejected', async (host, value) => {
+    await expect(runner.transport(new URL(`https://${host}/api/console/v0/overview`), { port: value() })).rejects.toThrow('RUNNER_INVALID')
+  })
+  it('resume without a passing control is rejected', async () => {
+    const result = await park(); epoch++
+    expect(await resume(result.handle)).toMatchObject(invalid)
+  }, 20000)
+  it.each([[200, '/'], [303, '/elsewhere']])('control callback %i %s is rejected', async (status, location) => {
+    const parked = await park(); loginStatus = status; loginLocation = location
+    expect(await runner.execute({ action: 'resume-control', handle: parked.handle })).toMatchObject(invalid)
+  }, 20000)
+  it('control without a session is rejected', async () => {
+    const parked = await park(); omitSession = true
+    expect(await runner.execute({ action: 'resume-control', handle: parked.handle })).toMatchObject(invalid)
+  }, 20000)
+  it('control without the transaction cookie is rejected', async () => {
+    const parked = await park()
+    await runner.handles.get(parked.handle).context.clearCookies()
+    expect(await runner.execute({ action: 'resume-control', handle: parked.handle })).toMatchObject(invalid)
+  }, 20000)
+  it('resume denial requires the exact FORBIDDEN code', async () => {
+    await control()
+    const result = await park(); epoch++; probeCode = 'OTHER'
+    expect(await resume(result.handle)).toMatchObject(invalid)
   }, 20000)
   it('unknown close handle is rejected', async () => { expect(await runner.execute({ action: 'close', handle: 'missing' })).toMatchObject({ ok: false, reason: 'RUNNER_INVALID', records: expect.any(Array) }) })
 })

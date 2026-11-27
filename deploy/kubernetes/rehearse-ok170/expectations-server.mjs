@@ -150,14 +150,18 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
   const ns = rendered.find((o) => o.kind === 'Namespace' && o.metadata.name === liveNamespace)
   if (!ns || admitted.some((o) => (o.metadata?.namespace ?? liveNamespace) !== liveNamespace) || !equal(admitted.map(id).sort(), expectedIds)) stop('render inventory') // guard: server-inventory
   const targets = new Set(admitted.map(id))
-  const bases = admitted.map((o) => ({ ...o, metadata: { ...o.metadata, namespace: liveNamespace } }))
+  const bases = structuredClone(admitted).map((o) => ({ ...o, metadata: { ...o.metadata, namespace: liveNamespace } }))
   const refs = loadReferences(config)
   const recoveryStatus = read('g0-post-h', 'manifest').recovery.status
   const plan = checkpointPlan(recoveryStatus)
-  // Pin the initial deployment values to the package's C0/P0 rather than a later overlay image.
+  // The verifier admits the UNPINNED overlay render (verify-ok-shared-readonly.sh renders the overlay), so the oracle
+  // must too: the render's images must already be the package's initial C0/P0, or every verifier delta is wrong.
   for (const [name, artifact] of [['Deployment/ok-console', 'C0_ROLLBACK'], ['Deployment/observed-state-producer', 'P0_MANIFEST']]) {
     const base = bases.find((o) => id(o) === name), initial = read('g0-pre-h', artifact)
-    for (const c of base.spec.template.spec.containers) c.image = initial.spec.template.spec.containers.find((x) => x.name === c.name).image
+    // Name -> image over containers and initContainers, both directions; every image must be a non-empty string.
+    const images = (o) => ['containers', 'initContainers'].flatMap((list) => (o.spec?.template?.spec?.[list] ?? []).map((c) => [`${list}/${c.name}`, c.image]))
+    const rendered = images(base), packaged = images(initial)
+    if (!equal(Object.fromEntries(rendered), Object.fromEntries(packaged)) || rendered.length !== packaged.length || [...rendered, ...packaged].some(([, image]) => typeof image !== 'string' || !image)) stop(`overlay image differs from package ${artifact} ${name}`) // guard: server-overlay-image
   }
   const labels = Object.fromEntries(Object.entries(ns.metadata.labels ?? {}).filter(([name]) => name.startsWith('pod-security.kubernetes.io/')))
   if (!Object.keys(labels).length) stop('pod security labels absent') // guard: server-security-labels

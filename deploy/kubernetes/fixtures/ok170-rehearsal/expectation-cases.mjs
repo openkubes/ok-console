@@ -223,6 +223,25 @@ mutation('server-revision-presence', 'expectations-server.mjs', 'Object.hasOwn(a
 mutation('server-conflict-help', 'expectations-server.mjs', 'if (body.slice(help + 1).trimEnd() !== conflictHelp) return null;', '', (m) => assert.equal(m.classifyRejection(conflictStderr.replace('Please review the fields above--', 'Please review the fields above--bad'), {}), null))
 mutation('server-conflict-warning', 'expectations-server.mjs', "  stderr = stderr.replace(/^(?:Warning:[^\\r\\n]*\\r?\\n)+/, '');", '', (m) => { const artifact = { kind: 'Service', metadata: { name: 'observed-state-producer' } }; assert.deepEqual(m.classifyRejection('Warning: fixture\n' + conflictStderr, artifact), m.classifyRejection(conflictStderr, artifact)) })
 negative('server-scratch-label', (o) => { o.options.scratchLabel = '../bad' }, 'scratch label')
+negative('server-overlay-image', (o) => { const i = o.render.findIndex((x) => x.kind === 'Deployment' && x.metadata.name === 'ok-console'); const d = o.render[i] = structuredClone(o.render[i]); d.spec.template.spec.containers[0].image = 'ghcr.io/openkubes/ok-console@sha256:' + '9'.repeat(64) }, 'overlay image differs from package C0_ROLLBACK')
+add('server-overlay-image-variants', (m, f) => {
+  const variants = [
+    (d) => { d.spec.template.spec.initContainers = [{ name: 'init-db', image: 'db:v2' }] },
+    (d) => { d.spec.template.spec.containers.push({ name: 'metrics' }) },
+    (d) => { d.spec.template.spec.containers.push({ name: 'metrics', image: 'm:1' }) },
+    (d) => { d.spec.template.spec.containers[0].image = '' },
+  ]
+  // Both sides without an image (the fixture's render and C0_ROLLBACK share one object): equal, still refused.
+  variants.push('shared')
+  for (const variant of variants) {
+    const o = serverFixture(m, f.dir), i = o.render.findIndex((x) => x.kind === 'Deployment' && x.metadata.name === 'ok-console')
+    if (variant === 'shared') delete o.render[i].spec.template.spec.containers[0].image
+    else variant(o.render[i] = structuredClone(o.render[i]))
+    reject(o.run, 'overlay image differs from package C0_ROLLBACK')
+    // The guard runs before any scratch write.
+    assert.ok(!o.calls.some((c) => Array.isArray(c.args) && ['create', 'apply', 'delete', 'patch'].includes(c.args[0])), 'no write before the image guard')
+  }
+})
 negative('server-security-labels', (o) => { o.render[0].metadata.labels = { unrelated: 'value' } }, 'pod security labels absent')
 negative('server-namespace-absent', (o) => { o.fault = 'namespace-existing' }, 'scratch namespace exists or unreadable')
 negative('server-deployment-settle', (o) => { o.fault = 'deployment-settle' }, 'Deployment settle')

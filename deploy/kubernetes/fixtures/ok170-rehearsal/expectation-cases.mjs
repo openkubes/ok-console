@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync, readFileSync, symlinkSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { serverFixture, conflictStderr, multiConflictStderr } from './expectation-server-fixture.mjs'
+import { serverFixture, conflictStderr, multiConflictStderr, selectorConflictStderr } from './expectation-server-fixture.mjs'
 const reject = (fn, text) => assert.throws(fn, (e) => e.message.includes(`STOP expectations ${text}`))
 export const expectationCases = []
 const add = (id, fn) => expectationCases.push({ id, fn })
@@ -278,3 +278,95 @@ mutation('server-patch-file', 'seed.mjs', '`--patch-file=${file}`', "'--patch-fi
   assert.ok(files.length >= 2)
   for (const path of files) assert.equal(existsSync(path), false)
 })
+
+// Re-admission at each gate (A7 / procedure L223). The required rule below is the red-team coverage script's,
+// written independently of expectations.mjs; post-apply/ files count as post state.
+const redTeamPairs = { P1_MANIFEST: 'P0_MANIFEST', C1_UPGRADE: 'C0_ROLLBACK', C1_FORWARD: 'C0_ROLLBACK', P0_MANIFEST: 'P1_MANIFEST', C0_ROLLBACK: 'C1_FORWARD', SAME_EPOCH_CONTROL: 'SAME_EPOCH_RESTORE', WITHDRAW: 'WITHDRAW_RESTORE' }
+export function missingReadmissions(plan, status) {
+  const rows = []
+  for (let i = 0; i < plan.length - 1; i++) {
+    const here = plan[i], next = plan[i + 1]
+    const post = new Set([...here.admits.filter((a) => !here.applies.includes(a)), ...(here.readmit ?? []).filter((a) => here.applies.includes(a))])
+    if (next.applies[0]) post.add(next.applies[0])
+    const required = new Set(['WITHDRAW', 'WITHDRAW_RESTORE', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', ...(status === 'rendered' ? ['recovery/bootstrap-deployment', 'recovery/post-recovery-deployment'] : []), ...next.applies, ...next.applies.map((a) => redTeamPairs[a]).filter(Boolean)])
+    const missing = here.phase === 'p0' ? [] : [...required].filter((a) => !post.has(a)) // p0 -> p0b is not a gate (L179 pre-H exclusion)
+    rows.push({ state: here.phase, next: next.phase, missing })
+  }
+  return rows
+}
+export const readmitSets = {
+  blocked: { p0: [], p0b: [], g1: ['SAME_EPOCH_RESTORE'], g2r: [], 'g3-withdraw': ['WITHDRAW'], 'g3-rollback': ['P0_MANIFEST', 'C0_ROLLBACK'], 'g3-forward': [], 'g3-restore': ['WITHDRAW_RESTORE'], re: [] },
+  rendered: { p0: [], p0b: [], g1: ['SAME_EPOCH_RESTORE'], g2r: [], 'g3-withdraw': ['WITHDRAW'], 'g3-rollback': ['P0_MANIFEST', 'C0_ROLLBACK'], 'g3-forward': [], 'g3-restore': ['WITHDRAW_RESTORE'], re: ['WITHDRAW_RESTORE', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST'], rb: [] },
+}
+const coverageCase = (m) => {
+  for (const status of ['blocked', 'rendered']) {
+    let plan; assert.doesNotThrow(() => { plan = m.checkpointPlan(status) })
+    for (const row of missingReadmissions(plan, status)) assert.deepEqual(row.missing, [], `${status} ${row.state}`)
+    assert.deepEqual(Object.fromEntries(plan.map((s) => [s.phase, s.readmit])), readmitSets[status])
+    assert.ok(!plan[0].admits.includes('WITHDRAW') && !plan[0].admits.includes('WITHDRAW_RESTORE'), 'L179 pre-H exclusion')
+  }
+  assert.deepEqual(m.readmissionRequired({ phase: 'rb', applies: ['WITHDRAW'] }, 'blocked'), [])
+}
+add('exp-readmission', (m) => {
+  for (const status of ['blocked', 'rendered']) {
+    const drop = (phase, field, artifact) => { const plan = m.checkpointPlan(status), step = plan.find((s) => s.phase === phase); step[field] = step[field].filter((a) => a !== artifact); return plan }
+    reject(() => m.assertReadmission(drop('g1', 'admits', 'SAME_EPOCH_RESTORE'), status), 'readmission coverage g1 SAME_EPOCH_RESTORE')
+    reject(() => m.assertReadmission(drop('g2r', 'admits', 'WITHDRAW_RESTORE'), status), 'readmission coverage g2r WITHDRAW_RESTORE')
+    reject(() => m.assertReadmission(drop('g3-withdraw', 'readmit', 'WITHDRAW'), status), 'readmission coverage g3-withdraw WITHDRAW')
+    reject(() => m.assertReadmission(drop('g3-rollback', 'readmit', 'C0_ROLLBACK'), status), 'readmission coverage g3-rollback C0_ROLLBACK')
+    if (status === 'rendered') reject(() => m.assertReadmission(drop('re', 'admits', 'recovery/bootstrap-deployment'), status), 'readmission coverage re recovery/bootstrap-deployment')
+  }
+})
+const puVariant = (m, dir, response) => {
+  mkdirSync(dir)
+  const o = serverFixture(m, dir), run = o.options.run
+  o.options.run = (config, args, input, ...rest) => {
+    const r = run(config, args, input, ...rest)
+    return args.includes('--dry-run=server') && r.stderr === selectorConflictStderr ? response(o) : r
+  }
+  reject(o.run, 'pu WITHDRAW must conflict on .spec.selector')
+  assert.equal(existsSync(o.output), false)
+}
+const conflict = (text) => ({ status: 1, stdout: '', stderr: text })
+add('server-pu-withdraw', (m, f) => {
+  const service = 'Service/observed-state-producer'
+  puVariant(m, join(f.dir, 'delta'), (o) => ({ status: 0, stderr: '', stdout: JSON.stringify({ ...structuredClone(o.state.get(service)), spec: { ...o.state.get(service).spec, selector: { fault: 'unavailable' } } }) }))
+  puVariant(m, join(f.dir, 'path'), () => conflict(selectorConflictStderr.replace(': .spec.selector', ': .spec.type')))
+  puVariant(m, join(f.dir, 'manager'), () => conflict(selectorConflictStderr.replace('"ok-173-breakglass"', '"ok-172-live"')))
+  puVariant(m, join(f.dir, 'extra'), () => conflict(selectorConflictStderr.replace('1 conflict: conflict with "ok-173-breakglass" using v1: .spec.selector', '2 conflicts: conflicts with "ok-173-breakglass" using v1:\n- .spec.selector\n- .spec.type')))
+})
+const readmitCase = (m, f) => {
+  const o = serverFixture(m, f.dir); let result; assert.doesNotThrow(() => { result = o.run() })
+  const post = Object.fromEntries(Object.entries(result.expectations).filter(([phase]) => !phase.endsWith('.json')).map(([phase, files]) => [phase, Object.keys(files).filter((k) => k.startsWith('post-apply/')).sort()]))
+  assert.deepEqual(post, { p0: [], pu: [], p0b: [], g1: [], g2r: [], 'g3-withdraw': ['post-apply/WITHDRAW.delta.json'], 'g3-rollback': ['post-apply/C0_ROLLBACK.delta.json', 'post-apply/P0_MANIFEST.delta.json'], 'g3-forward': [], 'g3-restore': ['post-apply/WITHDRAW_RESTORE.delta.json'], re: ['post-apply/EMERGENCY_C_MANIFEST.delta.json', 'post-apply/EMERGENCY_P_MANIFEST.delta.json', 'post-apply/WITHDRAW_RESTORE.delta.json'], rb: [] })
+  for (const [phase, files] of Object.entries(post)) for (const name of files) {
+    assert.deepEqual(result.expectations[phase][name], [], `${phase}/${name} post state`)
+    assert.equal(readFileSync(join(o.output, 'expectations', phase, name), 'utf8'), JSON.stringify(result.expectations[phase][name], null, 2) + '\n')
+  }
+  assert.notDeepEqual(result.expectations['g3-withdraw']['WITHDRAW.delta.json'], [])
+  assert.deepEqual(result.expectations.g1['SAME_EPOCH_RESTORE.delta.json'], [])
+  assert.deepEqual(result.expectations.pu, { 'WITHDRAW.rejection.json': { paths: ['.spec.selector'], manager: 'ok-173-breakglass' } })
+  assert.deepEqual(JSON.parse(readFileSync(join(o.output, 'expectations/pu/WITHDRAW.rejection.json'), 'utf8')), result.expectations.pu['WITHDRAW.rejection.json'])
+  assert.equal(result.expectations.p0['WITHDRAW.rejection.json'], undefined)
+}
+const nestCase = (m, f) => {
+  const out = join(f.dir, 'nest')
+  assert.doesNotThrow(() => m.writeExpectations(out, { expectations: { re: { 'A.delta.json': [1], 'recovery/b.delta.json': [2], 'post-apply/A.delta.json': [3], 'post-apply/recovery/b.delta.json': [4] } } }))
+  assert.deepEqual(treeBytes(join(out, 'expectations', 're')), { 'A.delta.json': '[\n  1\n]\n', 'recovery/b.delta.json': '[\n  2\n]\n', 'post-apply/A.delta.json': '[\n  3\n]\n', 'post-apply/recovery/b.delta.json': '[\n  4\n]\n' })
+  reject(() => m.writeExpectations(join(f.dir, 'bad'), { expectations: { re: { 'post-apply/../x.json': [] } } }), 'output name')
+  reject(() => m.writeExpectations(join(f.dir, 'empty'), { expectations: { re: { 'post-apply//x.json': [] } } }), 'output name')
+}
+mutation('exp-readmit-applied', 'expectations-server.mjs', 'for (const name of step.readmit.filter((a) => step.applies.includes(a)))', 'for (const name of [])', readmitCase)
+mutation('exp-readmit-post-dir', 'expectations-server.mjs', '`post-apply/${name}.${admission.suffix}.json`', '`${name}.${admission.suffix}.json`', readmitCase)
+mutation('server-pu-file', 'expectations-server.mjs', "result.expectations.pu = { 'WITHDRAW.rejection.json': pu.value }", '', readmitCase)
+mutation('server-pu-artifact', 'expectations-server.mjs', "admit(read('g0-pre-h', 'WITHDRAW'))", "admit(read('g0-pre-h', 'WITHDRAW_RESTORE'))", readmitCase)
+mutation('exp-readmit-admits', 'expectations.mjs', ', ...here.readmit.filter((a) => !here.applies.includes(a))', '', coverageCase)
+mutation('exp-readmit-next-first', 'expectations.mjs', ', ...next.applies.slice(0, 1)])', '])', coverageCase)
+mutation('exp-readmit-pairs', 'expectations.mjs', "C1_FORWARD: ['C0_ROLLBACK'], ", '', coverageCase)
+mutation('exp-readmit-gates', 'expectations.mjs', '!readmissionGates.includes(step.phase) || ', '', coverageCase)
+mutation('exp-readmit-rb', 'expectations.mjs', " || (step.phase === 'rb' && recoveryStatus !== 'rendered')", '', coverageCase)
+mutation('exp-readmit-self-check', 'expectations.mjs', 'return assertReadmission(plan, recoveryStatus)', 'return plan', (m) => {
+  // checkpointPlan itself must STOP when its own table leaves a pair uncovered (assertReadmission is its last step).
+  assert.match(m.checkpointPlan.toString(), /assertReadmission\(plan, recoveryStatus\)/)
+})
+mutation('exp-writer-nest', 'expectations.mjs', "nest(Object.entries(v))", "Object.entries(v).reduce((o, [n, x]) => { if (n.startsWith('recovery/')) (o.recovery ??= {})[n.slice(9)] = x; else o[n] = x; return o }, {})", nestCase)

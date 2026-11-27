@@ -40,11 +40,29 @@ export function gateDelta(before, after) {
 export const unscheduledArtifacts = ['HANDOVER_ARTIFACT', 'HANDOVER_UNDO_ARTIFACT', 'EMERGENCY_C_RETRY', 'C1_UPGRADE_CONFIGMAP']
 export const recoveryArtifacts = ['recovery/bootstrap-deployment', 'recovery/post-recovery-deployment']
 const paired = ['P1_MANIFEST', 'C1_UPGRADE', 'P0_MANIFEST', 'C0_ROLLBACK']
+const alwaysAdmitted = (recoveryStatus) => ['WITHDRAW', 'WITHDRAW_RESTORE', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', ...(recoveryStatus === 'rendered' ? recoveryArtifacts : [])]
+export const readmissionGates = ['g1', 'g2r', 'g3-withdraw', 'g3-rollback', 'g3-forward', 'g3-restore', 're', 'rb']
+export const readmissionPairs = { P1_MANIFEST: ['P0_MANIFEST'], P0_MANIFEST: ['P1_MANIFEST'], C1_UPGRADE: ['C0_ROLLBACK'], C1_FORWARD: ['C0_ROLLBACK'], C0_ROLLBACK: ['C1_FORWARD'], SAME_EPOCH_CONTROL: ['SAME_EPOCH_RESTORE'], WITHDRAW: ['WITHDRAW_RESTORE'] }
+/** A7 / L223: what is re-admitted at the start of gate `step`, i.e. against the state the previous step leaves. */
+export function readmissionRequired(step, recoveryStatus) {
+  if (!readmissionGates.includes(step.phase) || (step.phase === 'rb' && recoveryStatus !== 'rendered')) return []
+  return [...new Set([...alwaysAdmitted(recoveryStatus), ...step.applies, ...step.applies.flatMap((a) => readmissionPairs[a] ?? [])])]
+}
+// Admissions evaluated at the state after `here`'s applies: its non-applied admits (top-level files), its applied
+// re-admissions (post-apply/ files), and the next step's first scheduled artifact (admitted at that same state).
+const postState = (here, next) => new Set([...here.admits.filter((a) => !here.applies.includes(a)), ...here.readmit.filter((a) => here.applies.includes(a)), ...next.applies.slice(0, 1)])
+export function assertReadmission(plan, recoveryStatus) {
+  for (const [i, here] of plan.slice(0, -1).entries()) {
+    const covered = postState(here, plan[i + 1])
+    for (const a of readmissionRequired(plan[i + 1], recoveryStatus)) if (!covered.has(a)) stop(`readmission coverage ${here.phase} ${a}`) // guard: exp-readmission
+  }
+  return plan
+}
 /** Each scheduled artifact is admitted and applied before the next admission. */
 export function checkpointPlan(recoveryStatus) {
   if (!['blocked', 'rendered'].includes(recoveryStatus)) stop('recovery status') // guard: exp-recovery
-  const always = ['WITHDRAW', 'WITHDRAW_RESTORE', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', ...(recoveryStatus === 'rendered' ? recoveryArtifacts : [])]
-  return [
+  const always = alwaysAdmitted(recoveryStatus)
+  const plan = [
     // L179: "Pass Q1-Q9 and every non-forced admission unaffected by H: P1_MANIFEST, C1_UPGRADE, their restorations, all Recovery E Deployment artifacts (including the two Console recovery renders), and the Ingress and ConfigMap checks. The pre-H package excludes WITHDRAW, WITHDRAW_RESTORE and the Recovery E admission sequence that depends on them."
     ['p0', [...paired, 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', ...(recoveryStatus === 'rendered' ? recoveryArtifacts : [])], []],
     ['p0b', paired, []],
@@ -57,6 +75,14 @@ export function checkpointPlan(recoveryStatus) {
     ['re', ['P0_MANIFEST', 'C0_ROLLBACK'], ['WITHDRAW', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', 'WITHDRAW_RESTORE']],
     ...(recoveryStatus === 'rendered' ? [['rb', [], ['WITHDRAW', ...recoveryArtifacts, 'WITHDRAW_RESTORE']]] : []),
   ].map(([phase, admits, applies]) => ({ phase, admits: [...new Set([...admits, ...(phase === 'p0' ? [] : always)])], applies }))
+  // readmit = required(next gate) minus what this step already admits at its post-apply state, minus next.applies[0].
+  // Applied members are written as <phase>/post-apply/<A>; the others join this step's admits (top-level = post state).
+  for (const [i, here] of plan.entries()) {
+    const next = plan[i + 1], covered = next ? postState({ ...here, readmit: [] }, next) : new Set()
+    here.readmit = next ? readmissionRequired(next, recoveryStatus).filter((a) => !covered.has(a)) : []
+    here.admits = [...new Set([...here.admits, ...here.readmit.filter((a) => !here.applies.includes(a))])]
+  }
+  return assertReadmission(plan, recoveryStatus)
 }
 /** A new output directory only. All names originate from the result tree, never argv. */
 export function writeExpectations(dir, result) {
@@ -80,7 +106,9 @@ export function writeExpectations(dir, result) {
     }
   }
   const tree = { ...result }
-  if (tree.expectations) tree.expectations = Object.fromEntries(Object.entries(tree.expectations).map(([p, v]) => [p, p.endsWith('.json') ? v : Object.entries(v).reduce((o, [n, x]) => { if (n.startsWith('recovery/')) (o.recovery ??= {})[n.slice(9)] = x; else o[n] = x; return o }, {})]))
+  // Any '/'-separated key (recovery/..., post-apply/..., post-apply/recovery/...) nests; walk() checks every segment.
+  const nest = (entries) => entries.reduce((o, [n, x]) => { const parts = n.split('/'); let t = o; for (const s of parts.slice(0, -1)) t = Object.hasOwn(t, s) ? t[s] : (t[s] = Object.create(null)); t[parts.at(-1)] = x; return o }, Object.create(null))
+  if (tree.expectations) tree.expectations = Object.fromEntries(Object.entries(tree.expectations).map(([p, v]) => [p, p.endsWith('.json') ? v : nest(Object.entries(v))]))
   walk(tree, '')
   let created = false
   try {

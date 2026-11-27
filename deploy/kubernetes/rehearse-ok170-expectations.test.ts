@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import * as expectations from './rehearse-ok170/expectations.mjs'
 import * as seed from './rehearse-ok170/seed.mjs'
 import * as server from './rehearse-ok170/expectations-server.mjs'
-import { expectationCases, treeBytes, assertPrivateTree } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
+import { expectationCases, treeBytes, assertPrivateTree, missingReadmissions, readmitSets } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
 import { serverFixture, conflictStderr, multiConflictStderr } from './fixtures/ok170-rehearsal/expectation-server-fixture.mjs'
 const api = { ...expectations, ...server, ...seed }
 const service = 'Service/observed-state-producer'
@@ -27,6 +27,7 @@ it('server defaults and changing controller revision survive fresh GETs; real ap
   const f = serverFixture(api, temp()), result = f.run()
   expect(result.inputs['pre-h'].deltas['Service/observed-state-producer']).toEqual([])
   expect(result.expectations.p0['WITHDRAW.rejection.json']).toBeUndefined()
+  expect(result.expectations.pu).toEqual({ 'WITHDRAW.rejection.json': { paths: ['.spec.selector'], manager: 'ok-173-breakglass' } })
   expect(Object.keys(result.expectations.p0).sort()).toEqual(['C0_ROLLBACK.delta.json', 'C1_UPGRADE.delta.json', 'EMERGENCY_C_MANIFEST.delta.json', 'EMERGENCY_P_MANIFEST.delta.json', 'P0_MANIFEST.delta.json', 'P1_MANIFEST.delta.json', 'recovery/bootstrap-deployment.delta.json', 'recovery/post-recovery-deployment.delta.json'])
   expect(result.expectations.p0b['WITHDRAW.delta.json']).toEqual([{ path: '/spec/selector/app', deleted: true }, { path: '/spec/selector/fault', value: 'unavailable' }])
   expect(result.expectations.g2r['SAME_EPOCH_RESTORE.delta.json']).toEqual([{ path: '/spec/template/spec/containers/0/image', value: 'c1' }])
@@ -238,4 +239,27 @@ it('both entry points call the exported seed object sequence', () => {
     expect(fn.toString()).not.toContain('ownershipPlans(')
     expect(fn.toString()).not.toContain('ownershipRound(')
   }
+})
+
+it.each(['blocked', 'rendered'])('re-admission coverage (red-team checkpoint-coverage port) has no missing pair: %s', (status) => {
+  const plan = expectations.checkpointPlan(status)
+  const rows = missingReadmissions(plan, status)
+  for (const row of rows) console.log(`${status} state after ${row.state} (start of ${row.next}): missing post-state expectations: ${JSON.stringify(row.missing)}`)
+  expect(rows.map((row) => row.missing)).toEqual(rows.map(() => []))
+  expect(rows.map((row) => row.state)).toEqual(plan.slice(0, -1).map((step) => step.phase))
+  expect(Object.fromEntries(plan.map((step) => [step.phase, step.readmit]))).toEqual(readmitSets[status])
+  for (const step of plan) expect(step.readmit.filter((a) => !step.applies.includes(a)).every((a) => step.admits.includes(a))).toBe(true)
+  // The rule is not vacuous: the B3 plan shape (no re-admission) leaves the four red-team gaps.
+  const b3 = plan.map((step) => ({ ...step, admits: step.admits.filter((a) => !(step.readmit.includes(a) && !step.applies.includes(a))), readmit: [] }))
+  const gaps = Object.fromEntries(missingReadmissions(b3, status).filter((row) => row.missing.length).map((row) => [row.state, row.missing]))
+  expect(gaps).toEqual({ g1: ['SAME_EPOCH_RESTORE'], 'g3-withdraw': ['WITHDRAW'], 'g3-rollback': ['P0_MANIFEST', 'C0_ROLLBACK'], 'g3-restore': ['WITHDRAW_RESTORE'], ...(status === 'rendered' ? { re: ['WITHDRAW_RESTORE', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST'] } : {}) })
+})
+it('blocked recovery writes post-apply re-admissions up to RE only, and the PU expectation', () => {
+  const f = serverFixture(api, temp()); f.recovery = 'blocked'
+  const result = f.run()
+  const post = Object.entries(result.expectations).flatMap(([phase, files]) => phase.endsWith('.json') ? [] : Object.keys(files as object).filter((k) => k.startsWith('post-apply/')).map((k) => `${phase}/${k}`)).sort()
+  expect(post).toEqual(['g3-restore/post-apply/WITHDRAW_RESTORE.delta.json', 'g3-rollback/post-apply/C0_ROLLBACK.delta.json', 'g3-rollback/post-apply/P0_MANIFEST.delta.json', 'g3-withdraw/post-apply/WITHDRAW.delta.json'])
+  for (const name of post) expect(JSON.parse(readFileSync(join(f.output, 'expectations', name), 'utf8'))).toEqual([])
+  expect(JSON.parse(readFileSync(join(f.output, 'expectations/pu/WITHDRAW.rejection.json'), 'utf8'))).toEqual({ paths: ['.spec.selector'], manager: 'ok-173-breakglass' })
+  expect(readdirSync(join(f.output, 'expectations/re'))).not.toContain('post-apply')
 })

@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 export const conflictStderr = readFileSync(new URL('./conflict-stderr-1.34.1-single.txt', import.meta.url), 'utf8')
 export const multiConflictStderr = readFileSync(new URL('./conflict-stderr-1.34.1.txt', import.meta.url), 'utf8')
+// The same kubectl v1.34.1 diagnostic shape for the atomic Service selector co-owned by break-glass (pre-H).
+export const selectorConflictStderr = conflictStderr.replace('"kubectl-rollout" using apps/v1: .spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt', '"ok-173-breakglass" using v1: .spec.selector')
 const live = 'ok-172-live', bg = 'ok-173-breakglass'
 const clone = (o) => structuredClone(o)
 const key = (o) => `${o.kind}/${o.metadata.name}`
@@ -121,7 +123,7 @@ export function serverFixture(m, dir) {
     if (dry && f.fault === 'rejection') return { status: 1, stderr: 'server unavailable' }
     const changedSelector = o.kind === 'Service' && o.spec?.selector?.fault
     if (dry && (f.fault === 'single-conflict' && coowned && o.kind === 'Deployment' && o.spec.template.spec.containers[0].image === 'c1' || f.fault === 'verifier' || f.fault === 'scheduled' && o.kind === 'Deployment' && o.spec.template.spec.containers[0].image === 'p1' && !coowned || changedSelector && coowned || f.fault === 'managers')) {
-      return { status: 1, stdout: '', stderr: f.fault === 'managers' ? multiConflictStderr : conflictStderr }
+      return { status: 1, stdout: '', stderr: f.fault === 'managers' ? multiConflictStderr : changedSelector && coowned ? selectorConflictStderr : conflictStderr }
     }
     let after = merge(before, o)
     if (f.listOrder && o.kind === 'Deployment' && o.metadata.name === 'ok-console' && !before) {

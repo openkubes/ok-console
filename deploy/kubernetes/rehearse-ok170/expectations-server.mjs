@@ -279,6 +279,19 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
           apply(rewrite(artifact))
         }
       }
+      // Re-admissions for the next gate whose same-named top-level file encodes this step's PRE-apply state.
+      for (const name of step.readmit.filter((a) => step.applies.includes(a))) {
+        const admission = admit(read(packageName, name))
+        expectations[`post-apply/${name}.${admission.suffix}.json`] = admission.value
+      }
+      if (step.phase === 'p0') {
+        // PU (A7): "assert pre-H co-ownership restored and WITHDRAW non-forced dry-run conflicts naming .spec.selector".
+        // The restored pre-H state is this p0 state; the scratch run does not replay H and its undo. WITHDRAW stays out
+        // of the p0 admits (L179); pu/ is the separate expectation for the PU undo check.
+        const pu = admit(read('g0-pre-h', 'WITHDRAW'))
+        if (!equal(pu, { suffix: 'rejection', value: { paths: ['.spec.selector'], manager: bg } })) stop('pu WITHDRAW must conflict on .spec.selector') // guard: server-pu-withdraw
+        result.expectations.pu = { 'WITHDRAW.rejection.json': pu.value }
+      }
       const checkpoint = verifierCheckpoints[step.phase]
       if (checkpoint) {
         // WITHDRAW changes the Service selector while preserving its post-H owners.

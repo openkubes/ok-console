@@ -271,6 +271,11 @@ export const liveSeedCases = [
 add('seed-final-values', (m) => {
   const expected = object('Deployment', 'ok-console', { spec: { env: [{ name: 'A', value: 'one' }, { name: 'B', value: 'two' }] } })
   m.assertFinalValues(expected, structuredClone(expected))
+  // Top-level user fields outside spec/data are values too (Codex B1 review blocker).
+  for (const [kind, field, a, b] of [['ServiceAccount', 'automountServiceAccountToken', false, true], ['Role', 'rules', [{ verbs: ['get'] }], [{ verbs: ['get', 'list'] }]], ['RoleBinding', 'roleRef', { name: 'a' }, { name: 'b' }], ['RoleBinding', 'subjects', [{ name: 'a' }], [{ name: 'b' }]]]) {
+    reject(() => m.assertFinalValues(object(kind, 'x', { [field]: a }), object(kind, 'x', { [field]: b })), `STOP seed final values ${kind}/x /${field}`)
+    reject(() => m.assertFinalValues(m.finalProjection(object(kind, 'x', { [field]: a })), m.finalProjection(object(kind, 'x', { [field]: b }))), `STOP seed final values ${kind}/x /${field}`)
+  }
   for (const [field, value] of Object.entries({ spec: { a: 1 }, data: { a: 'one' }, binaryData: { a: 'b25l' }, immutable: true })) {
     const a = object('ConfigMap', 'values', { [field]: value })
     for (const b of [object('ConfigMap', 'values'), object('ConfigMap', 'values', { [field]: null }), object('ConfigMap', 'values', { [field]: [] })]) reject(() => m.assertFinalValues(a, b), 'STOP seed final values ConfigMap/values /' + field)
@@ -323,6 +328,9 @@ add('seed-owned-by', (m) => {
   assert.deepEqual(owners('spec', 'containers', '0', 'image'), [])
   assert.deepEqual(owners('spec', 'ports', '0', 'protocol'), ['keyed'])
   assert.deepEqual(owners('spec', 'ports', '0', 'nodePort'), [])
+  // i: tokens are positions, not values: a duplicate value at another index is not owned.
+  assert.deepEqual(m.ownedBy({ spec: { list: ['x', 'x'] } }, [apply('index', { 'f:spec': { 'f:list': { 'i:0': {} } } })], ['spec', 'list', '1']), [])
+  assert.deepEqual(m.ownedBy({ spec: { list: ['x', 'x'] } }, [apply('index', { 'f:spec': { 'f:list': { 'i:0': {} } } })], ['spec', 'list', '0']), ['index'])
   assert.deepEqual(owners('metadata', 'finalizers', '0'), ['set'])
   assert.deepEqual(owners('metadata', 'finalizers', '1'), [])
   assert.deepEqual(owners('spec', 'list', '0', 'z'), ['index'])

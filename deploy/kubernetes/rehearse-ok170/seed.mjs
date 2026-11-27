@@ -166,8 +166,16 @@ export function seedProjection(object) {
   return result
 }
 // The Deployment revision is a controller counter, not a rendered or seeded value (both sides drop it).
+// Final values cover every user field: ServiceAccount automountServiceAccountToken, RBAC rules/subjects/roleRef and
+// other top-level fields sit outside spec/data (seedProjection is the narrower gate contract for admitted kinds).
+export function valueProjection(object) {
+  const result = { metadata: {} }
+  for (const name of Object.keys(object)) if (!['apiVersion', 'kind', 'metadata', 'status'].includes(name)) result[name] = object[name]
+  for (const name of ['labels', 'annotations', 'finalizers', 'ownerReferences']) if (Object.hasOwn(object.metadata ?? {}, name)) result.metadata[name] = object.metadata[name]
+  return result
+}
 export function finalProjection(o) {
-  const projected = structuredClone(seedProjection(o))
+  const projected = structuredClone(valueProjection(o))
   const value = { kind: o.kind, ...projected, metadata: { name: o.metadata.name, ...projected.metadata } }
   if (o.kind === 'Deployment' && value.metadata.annotations) {
     delete value.metadata.annotations['deployment.kubernetes.io/revision']
@@ -184,7 +192,7 @@ export function ownedBy(object, entries, path) {
       let token
       if (Array.isArray(value)) {
         const item = value[Number(segment)]
-        token = Object.keys(tree).find((t) => /^[kvi]:/.test(t) && child(value, t) === item)
+        token = Object.keys(tree).find((t) => t.startsWith('i:') ? Number(t.slice(2)) === Number(segment) : /^[kv]:/.test(t) && child(value, t) === item)
         value = item
       } else {
         token = 'f:' + segment
@@ -212,7 +220,7 @@ export function assertFinalValues(expected, actual, live = actual) {
     }
     stop('seed final values', key(expected) + ' /' + path.map(pointer).join('/')) // guard: seed-final-values
   }
-  visit(seedProjection(expected), seedProjection(actual), [])
+  visit(valueProjection(expected), valueProjection(actual), [])
 }
 
 // Shared with the scratch expectations oracle; the seed call order is unchanged.

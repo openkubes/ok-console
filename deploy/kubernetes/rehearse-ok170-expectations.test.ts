@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import * as expectations from './rehearse-ok170/expectations.mjs'
 import * as seed from './rehearse-ok170/seed.mjs'
 import * as server from './rehearse-ok170/expectations-server.mjs'
@@ -37,7 +38,7 @@ it('server defaults and changing controller revision survive fresh GETs; real ap
     if (c.args[0] === 'apply') {
       expect(c.object.metadata.namespace).toBe('ok170-exp-one')
       expect(c.args).toContain('--force-conflicts=false')
-      expect(['Service', 'Deployment', 'ConfigMap']).toContain(c.object.kind)
+      expect(['Service', 'Deployment', 'ConfigMap', 'Ingress']).toContain(c.object.kind)
     }
     if (c.args.includes('--dry-run=server')) {
       expect(f.calls[index - 1].args[0]).toBe('get')
@@ -49,6 +50,53 @@ it('server defaults and changing controller revision survive fresh GETs; real ap
   expect(f.calls.at(-1).log).toBe('cleanup namespace ok170-exp-one gone')
   expect(JSON.parse(readFileSync(f.output + '.created-objects.json', 'utf8'))[0].uid).toBe('scratch-one')
 })
+
+it('writes all eight scratch-derived verifier inputs and the unmodified builder accepts both ownership states', () => {
+  const plain = ['ConfigMap/observed-state-producer-ownership', 'ConfigMap/ok-console-postgres-migrations', 'Service/ok-console']
+  const ingress = 'Ingress/ok-console'
+  const ids = [
+    ...plain, ingress, 'Deployment/ok-console', 'Deployment/observed-state-producer',
+    'ConfigMap/observed-state-producer-cluster-observations', 'Service/observed-state-producer',
+  ].sort()
+  const normal = serverFixture(api, temp()).run()
+  expect(normal.inputs['pre-h'].deltas[ingress]).toEqual([])
+  console.log(`fake server pre-h ${ingress} default delta=${JSON.stringify(normal.inputs['pre-h'].deltas[ingress])}`)
+
+  const dir = temp(), f = serverFixture(api, dir)
+  f.scratchIngressStatus = true
+  f.verifierDrift = new Set([...plain, ingress])
+  f.run()
+  const deployDir = fileURLToPath(new URL('./', import.meta.url))
+  const fixtureDir = join(deployDir, 'fixtures/ok170-rehearsal')
+  for (const phase of ['pre-h', 'post-h']) {
+    const input = join(f.output, 'inputs', phase)
+    const read = (name: string) => JSON.parse(readFileSync(join(input, name + '.json'), 'utf8'))
+    const deltas = read('deltas'), allowlist = read('allowlist')
+    expect(Object.keys(deltas).sort()).toEqual(ids)
+    expect(Object.keys(allowlist).sort()).toEqual(ids)
+    for (const id of f.verifierDrift) expect(deltas[id]).toEqual([{ path: '/metadata/labels/fixture-drift', value: id }])
+    expect(allowlist[ingress]).toContainEqual({ manager: 'scratch-status', operation: 'Update', subresource: 'status', required: true })
+    const flags = ['deltas', 'allowlist', 'release-selected', 'undo-selected', 'pre-h-allowlist', 'post-h-allowlist']
+    const out = join(dir, 'built-' + phase)
+    const built = spawnSync(process.execPath, [
+      join(deployDir, 'build-ok170-g0-package.mjs'),
+      '--release', join(fixtureDir, 'release.json'), '--identifiers', join(fixtureDir, 'identifiers.json'),
+      '--out', out, '--overlay', 'ok-shared-live', '--checkpoint', 'g0', '--ownership', phase,
+      ...flags.flatMap((flag) => ['--' + flag, join(input, flag + '.json')]),
+    ], { encoding: 'utf8' })
+    console.log(`builder ${phase} rc=${built.status} ingress_delta=${JSON.stringify(deltas[ingress])} ${built.stderr.trim()}`)
+    expect(built.status, built.stderr).toBe(0)
+    expect(JSON.parse(readFileSync(join(out, 'deltas.json'), 'utf8'))).toEqual(deltas)
+    expect(JSON.parse(readFileSync(join(out, 'allowlist.json'), 'utf8'))).toEqual(allowlist)
+  }
+  const applies = f.calls.filter((c) => c.args?.[0] === 'apply')
+  const idOf = (c: typeof applies[number]) => `${c.object.kind}/${c.object.metadata.name}`
+  expect(applies.slice(0, ids.length).map(idOf).sort()).toEqual(ids)
+  const plainApplies = applies.filter((c) => plain.includes(idOf(c)) && !c.args.includes('--dry-run=server'))
+  expect(plainApplies.map(idOf).sort()).toEqual([...plain].sort())
+  for (const c of plainApplies) expect(c.args).toContain('--field-manager=ok-172-live')
+}, 20000)
+
 it('same marker nonce with different scratch labels produces byte-identical expectation and verifier trees with complete hashes and private modes', () => {
   const a = serverFixture(api, temp()), b = serverFixture(api, temp()); b.options.scratchLabel = 'two'
   a.run(); b.run()

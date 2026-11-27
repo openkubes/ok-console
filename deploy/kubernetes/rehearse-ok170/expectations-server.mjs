@@ -10,7 +10,11 @@ import { gateDelta, checkpointPlan, unscheduledArtifacts, recoveryArtifacts, wri
 
 const stop = (reason) => { throw new Error(`STOP expectations ${reason}`) }
 const live = 'ok-172-live', bg = 'ok-173-breakglass', service = 'Service/observed-state-producer'
-const id = (o) => `${o.kind}/${o.metadata.name}`
+const liveNamespace = 'openkubes-console'
+const scratchIngressClass = 'ok170-scratch-no-controller'
+const admissionKinds = new Set(['Deployment', 'Service', 'ConfigMap', 'Ingress'])
+const expectedIds = [...referenceNames, 'Service/ok-console', 'ConfigMap/observed-state-producer-ownership', 'ConfigMap/ok-console-postgres-migrations'].sort()
+const id = (o) => `${o.kind}/${o.metadata?.name}`
 const nonStatus = (entries) => entries.filter((e) => e.subresource !== 'status')
 const ownerList = (entries) => {
   const result = entries.map((e) => ({ manager: e.manager, operation: e.operation, ...(e.subresource ? { subresource: e.subresource } : {}), required: true }))
@@ -113,7 +117,10 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
   if (check) check(config, { nonce, inherited })
   else checkTarget(config, { nonce, inherited, run: (c, a) => command(a) })
   const namespace = `ok170-exp-${scratchLabel}`
-  const rewrite = (o) => ({ ...o, metadata: { ...o.metadata, namespace } })
+  const inScratch = (o) => ({ ...o, metadata: { ...o.metadata, namespace } })
+  const rewrite = (o) => o.kind === 'Ingress'
+    ? inScratch({ ...o, spec: { ...o.spec, ingressClassName: scratchIngressClass } })
+    : inScratch(o)
   const get = (o) => object(['get', id(o), '-n', namespace, '--show-managed-fields', '-o', 'json'])
   const applyArgs = (manager, dry = false) => ['apply', '--server-side', '--force-conflicts=false', `--field-manager=${manager}`, ...(dry ? ['--dry-run=server'] : []), '--show-managed-fields', '-f', '-', '-o', 'json']
   const settleDeployment = (o) => {
@@ -129,7 +136,8 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     stop(`Deployment settle ${id(o)}`) // guard: server-deployment-settle
   }
   const apply = (o, manager = live) => {
-    const applied = object(applyArgs(manager), rewrite(o))
+    // Ownership replay sends partial objects. Preserve their exact field sets.
+    const applied = object(applyArgs(manager), inScratch(o))
     settleDeployment(o)
     return applied
   }
@@ -137,12 +145,12 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
   const read = (packageName, name) => JSON.parse(readFileSync(join(root, packageName, name + '.json'), 'utf8'))
   const rendered = parse('yaml', command(['kustomize', join(packagesDir, 'overlay')]), 'STOP expectations render')
   const breakglass = parse('yaml', command(['kustomize', join(config.reviewedCheckout, 'deploy/kubernetes/overlays/ok-shared-breakglass')]), 'STOP expectations breakglass render')
-  const targets = referenceNames.filter((n) => !n.startsWith('Ingress/'))
-  const bases = structuredClone(rendered.filter((o) => targets.includes(id(o))))
-  const ns = rendered.find((o) => o.kind === 'Namespace' && o.metadata.name === 'openkubes-console')
-  if (!ns || targets.some((n) => bases.filter((o) => id(o) === n).length !== 1)) stop('render inventory') // guard: server-inventory
-  const allRefs = loadReferences(config)
-  const refs = allRefs.filter((o) => targets.includes(id(o)))
+  const admitted = rendered.filter((o) => admissionKinds.has(o.kind))
+  const ns = rendered.find((o) => o.kind === 'Namespace' && o.metadata.name === liveNamespace)
+  if (!ns || admitted.some((o) => (o.metadata?.namespace ?? liveNamespace) !== liveNamespace) || !equal(admitted.map(id).sort(), expectedIds)) stop('render inventory') // guard: server-inventory
+  const targets = new Set(admitted.map(id))
+  const bases = admitted.map((o) => ({ ...o, metadata: { ...o.metadata, namespace: liveNamespace } }))
+  const refs = loadReferences(config)
   const recoveryStatus = read('g0-post-h', 'manifest').recovery.status
   const plan = checkpointPlan(recoveryStatus)
   // Pin the initial deployment values to the package's C0/P0 rather than a later overlay image.
@@ -152,6 +160,8 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
   }
   const labels = Object.fromEntries(Object.entries(ns.metadata.labels ?? {}).filter(([name]) => name.startsWith('pod-security.kubernetes.io/')))
   if (!Object.keys(labels).length) stop('pod security labels absent') // guard: server-security-labels
+  const ingressClass = call(['get', 'IngressClass/' + scratchIngressClass, '--ignore-not-found', '-o', 'name'])
+  if (ingressClass.error || ingressClass.signal || ingressClass.status !== 0 || ingressClass.stderr || ingressClass.stdout?.trim()) stop('scratch IngressClass exists or unreadable') // guard: server-ingress-class
   let uid, original, createAttempted = false
   const result = { inputs: {}, expectations: {} }
   try {
@@ -183,13 +193,20 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
       }
       return value
     }
+    const initialValues = new WeakMap()
     seedObjectSequence(bases.map(rewrite), refs, breakglass, {
       command: (a, o) => command(a, o === undefined ? undefined : JSON.parse(o)), get, apply, now, sleep,
-      // Capture server defaults from the initial rendered apply, before ownership changes.
-      prepareBase: (o) => rewrite({ apiVersion: o.apiVersion, ...finalProjection(get(o)) }), project: finalProjection, fidelityEntries: nonStatus,
+      prepareBase: (o) => {
+        const base = { apiVersion: o.apiVersion, ...finalProjection(get(o)) }
+        initialValues.set(o, base)
+        return inScratch(base)
+      },
+      // Compare plain applies with their initial server values, including defaults.
+      project: (o) => finalProjection(initialValues.get(o) ?? o),
+      fidelityEntries: nonStatus,
     })
     const admit = (artifact) => {
-      if (!targets.includes(id(artifact)) || artifact.metadata.namespace !== 'openkubes-console') stop('artifact target') // guard: server-artifact
+      if (!targets.has(id(artifact)) || artifact.metadata.namespace !== liveNamespace) stop('artifact target') // guard: server-artifact
       const fresh = get(artifact)
       const r = call(applyArgs(live, true), rewrite(artifact))
       if (r.status === 0) {
@@ -234,7 +251,6 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
           allowlist[id(base)] = ownerList(get(base).metadata.managedFields)
         }
         if (!post && deltas[service].length) stop('pre-h Service delta') // guard: server-pre-service
-        for (const ref of allRefs.filter((o) => o.kind === 'Ingress')) allowlist[id(ref)] = ownerList(ref.metadata.managedFields)
         result.inputs[post ? 'post-h' : 'pre-h'] = { deltas, allowlist, 'release-selected': { [service]: { manager: live, paths: selected } }, 'undo-selected': { [service]: { manager: bg, paths: selected } }, 'pre-h-allowlist': { [service]: owners(false) }, 'post-h-allowlist': { [service]: owners(true) } }
       }
       const packageName = step.phase === 'p0' ? 'g0-pre-h' : step.phase === 'g2r' || step.phase === 'g3-withdraw' || step.phase === 're' || step.phase === 'rb' ? 'post-upgrade' : step.phase === 'g3-forward' ? 'rollback' : step.phase === 'g3-restore' ? 'forward' : 'g0-post-h'
@@ -246,7 +262,7 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
         expectations[`${name}.${admission.suffix}.json`] = admission.value
         if (step.applies.includes(name)) {
           if (admission.suffix !== 'delta') stop(`scheduled conflict ${step.phase}/${name}`) // guard: server-scheduled
-          apply(artifact)
+          apply(rewrite(artifact))
         }
       }
     }

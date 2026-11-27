@@ -33,11 +33,24 @@ const negative = (id, configure, message) => add(id, (m, f) => { const o = serve
 negative('server-nonce', (o) => { o.options.nonce = '  ' }, 'nonce')
 add('server-output', (m, f) => { const o = serverFixture(m, f.dir); mkdirSync(o.output); reject(o.run, 'output exists'); assert.equal(o.calls.length, 0) })
 negative('server-success', (o) => { o.fault = 'success-warning' }, 'kubectl failed, stderr or empty stdout')
-negative('server-inventory', (o) => { o.render.splice(0, 1) }, 'render inventory')
+negative('server-inventory', (o) => { o.render.pop() }, 'render inventory')
+negative('server-inventory-namespace', (o) => { o.render.shift() }, 'render inventory')
+negative('server-inventory-duplicate', (o) => { o.render.push(o.render.at(-1)) }, 'render inventory')
+negative('server-inventory-extra', (o) => { o.render.push({ kind: 'Service', metadata: { name: 'extra', namespace: 'openkubes-console' } }) }, 'render inventory')
+negative('server-inventory-malformed', (o) => { delete o.render.at(-1).metadata }, 'render inventory')
+negative('server-inventory-foreign', (o) => { o.render.at(-1).metadata.namespace = 'foreign' }, 'render inventory')
+add('server-ingress-class', (m, f) => {
+  const o = serverFixture(m, f.dir); o.fault = 'ingress-class-exists'
+  reject(o.run, 'scratch IngressClass exists or unreadable')
+  assert.equal(o.calls.filter((c) => c.args?.[1] === 'IngressClass/ok170-scratch-no-controller').length, 1)
+  assert.ok(!o.calls.some((c) => c.args?.[0] === 'create'))
+})
+negative('server-ingress-class-unreadable', (o) => { o.fault = 'ingress-class-denied' }, 'scratch IngressClass exists or unreadable')
 negative('server-uid', (o) => { o.fault = 'uid' }, 'namespace UID')
 negative('server-quota', (o) => { o.fault = 'quota' }, 'quota not enforced')
 const fidelityCase = (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'fidelity'; assert.throws(o.run, /STOP seed fidelity/) }
 negative('server-artifact', (o) => { o.packages.P1_MANIFEST.metadata.namespace = 'foreign' }, 'artifact target')
+negative('server-artifact-unknown', (o) => { o.packages.P1_MANIFEST = { ...o.packages.P1_MANIFEST, metadata: { name: 'unknown', namespace: 'openkubes-console' } } }, 'artifact target')
 negative('server-rejection', (o) => { o.fault = 'rejection' }, 'unclassified rejection')
 negative('server-managers', (o) => { o.fault = 'managers' }, 'multiple conflict managers')
 negative('server-verifier', (o) => { o.fault = 'verifier' }, 'verifier conflict')
@@ -66,7 +79,7 @@ const happy = (m, f) => {
   return { o, result }
 }
 mutation('server-fresh-read', 'expectations-server.mjs', 'const fresh = get(artifact)', 'const fresh = bases.find((o) => id(o) === id(artifact))', happy)
-mutation('server-real-apply', 'expectations-server.mjs', '          apply(artifact)', '', happy)
+mutation('server-real-apply', 'expectations-server.mjs', '          apply(rewrite(artifact))', '', happy)
 mutation('server-quota-order', 'expectations-server.mjs', "quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'])", "quota = { status: { hard: { pods: '0' } } }", happy)
 mutation('server-real-handover', 'expectations-server.mjs', "apply(read('g0-post-h', 'HANDOVER_ARTIFACT'), bg)", '', happy)
 mutation('server-shared-ownership', 'seed.mjs', '      ownershipRound(plans, { command,', '      void (plans, { command,', happy)
@@ -79,8 +92,37 @@ mutation('server-status-filter', 'expectations-server.mjs', 'fidelityEntries: no
   o.noStatus = true
   assert.doesNotThrow(o.run)
 })
-mutation('server-default-base', 'expectations-server.mjs', 'prepareBase: (o) => rewrite({ apiVersion: o.apiVersion, ...finalProjection(get(o)) })', 'prepareBase: (o) => o', happy)
-mutation('server-default-metadata', 'expectations-server.mjs', 'prepareBase: (o) => rewrite({ apiVersion: o.apiVersion, ...finalProjection(get(o)) })', 'prepareBase: get', happy)
+mutation('server-default-base', 'expectations-server.mjs', 'return inScratch(base)', 'return o', happy)
+mutation('server-default-metadata', 'expectations-server.mjs', 'const base = { apiVersion: o.apiVersion, ...finalProjection(get(o)) }', 'const base = get(o)', happy)
+mutation('server-plain-apply-defaults', 'expectations-server.mjs', 'finalProjection(initialValues.get(o) ?? o)', 'finalProjection(o)', happy)
+mutation('server-inventory-namespace-guard', 'expectations-server.mjs', "if (!ns || admitted.some", "if (admitted.some", (m, f) => {
+  const o = serverFixture(m, f.dir); o.render.shift(); reject(o.run, 'render inventory')
+})
+mutation('server-inventory-foreign-guard', 'expectations-server.mjs', 'admitted.some((o) => (o.metadata?.namespace ?? liveNamespace) !== liveNamespace) || ', '', (m, f) => {
+  const o = serverFixture(m, f.dir); o.render.at(-1).metadata.namespace = 'foreign'; reject(o.run, 'render inventory')
+})
+mutation('server-artifact-membership', 'expectations-server.mjs', '!targets.has(id(artifact)) || ', '', (m, f) => {
+  expectationCases.find(({ id }) => id === 'server-artifact-unknown').fn(m, f)
+})
+mutation('server-artifact-namespace', 'expectations-server.mjs', ' || artifact.metadata.namespace !== liveNamespace', '', (m, f) => {
+  expectationCases.find(({ id }) => id === 'server-artifact').fn(m, f)
+})
+mutation('server-ingress-class-read-failure', 'expectations-server.mjs', 'ingressClass.error || ingressClass.signal || ingressClass.status !== 0 || ingressClass.stderr || ', '', (m, f) => {
+  expectationCases.find(({ id }) => id === 'server-ingress-class-unreadable').fn(m, f)
+})
+mutation('server-ingress-rewrite', 'expectations-server.mjs', "const rewrite = (o) => o.kind === 'Ingress'", "const rewrite = (o) => false", (m, f) => {
+  const o = serverFixture(m, f.dir)
+  const ingress = o.render.find((item) => item.kind === 'Ingress')
+  const artifact = structuredClone(ingress)
+  delete artifact.spec.ingressClassName
+  o.packages.EMERGENCY_P_MANIFEST = artifact
+  const result = o.run()
+  const applies = o.calls.filter((c) => c.args?.[0] === 'apply' && c.object.kind === 'Ingress')
+  assert.equal(applies.filter((c) => !c.args.includes('--dry-run=server')).length, 4)
+  assert.equal(applies.filter((c) => c.args.includes('--dry-run=server')).length > 2, true)
+  for (const c of applies) assert.deepEqual(c.object.spec, { ...ingress.spec, ingressClassName: 'ok170-scratch-no-controller' })
+  assert.deepEqual(result.expectations.p0['EMERGENCY_P_MANIFEST.delta.json'], [])
+})
 export const sequenceOrderCase = (m, f) => {
   const o = serverFixture(m, f.dir)
   o.listOrder = true

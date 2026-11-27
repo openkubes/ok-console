@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { lstatSync, readFileSync, mkdtempSync, chmodSync, writeFileSync, rmSync } from 'node:fs'
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
-import { tmpdir } from 'node:os'
+import { randomBytes } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { checkTarget, targetEnvironment, context, recordCreatedObject } from './target.mjs'
-import { loadReferences, referencePartial, mergeState, ownershipUpdates, fidelityDiff, referenceNames } from './seed.mjs'
+import { loadReferences, ownershipPlans, ownershipRound, assertFinalValues, seedProjection, budgets, fidelityDiff, referenceNames } from './seed.mjs'
 import { parse } from '../recovery-image.mjs'
 import { gateDelta, checkpointPlan, unscheduledArtifacts, recoveryArtifacts, writeExpectations } from './expectations.mjs'
 
@@ -13,7 +13,7 @@ const live = 'ok-172-live', bg = 'ok-173-breakglass', service = 'Service/observe
 const id = (o) => `${o.kind}/${o.metadata.name}`
 const nonStatus = (entries) => entries.filter((e) => e.subresource !== 'status')
 const ownerList = (entries) => {
-  const result = nonStatus(entries).map((e) => ({ manager: e.manager, operation: e.operation, ...(e.subresource ? { subresource: e.subresource } : {}), required: true }))
+  const result = entries.map((e) => ({ manager: e.manager, operation: e.operation, ...(e.subresource ? { subresource: e.subresource } : {}), required: true }))
   return result.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0)
 }
 const bounded = (args) => [...args, '--request-timeout=15s']
@@ -91,10 +91,11 @@ export function admissionDelta(before, after) {
 }
 
 /** Purely repository-sourced state, evaluated by the disposable API server. */
-export function serverExpectations(config, packagesDir, output, { nonce = process.env.OK170_RUN_NONCE, run = serverKubectl, check, inherited = process.env, now = () => Date.now(), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), log = console.error } = {}) {
-  if (typeof nonce !== 'string' || !/^[a-z0-9][a-z0-9-]{0,24}$/.test(nonce)) stop('nonce') // guard: server-nonce
+export function serverExpectations(config, packagesDir, output, { nonce = process.env.OK170_RUN_NONCE, scratchLabel = randomBytes(8).toString('hex'), run = serverKubectl, check, inherited = process.env, now = () => Date.now(), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), log = console.error } = {}) {
+  if (typeof nonce !== 'string' || !nonce.trim()) stop('nonce') // guard: server-nonce
+  if (typeof scratchLabel !== 'string' || !/^[a-z0-9][a-z0-9-]{0,24}$/.test(scratchLabel)) stop('scratch label') // guard: server-scratch-label
   output = resolve(output)
-  if (lstatSync(output, { throwIfNoEntry: false }) || lstatSync(output + '.created-objects.json', { throwIfNoEntry: false })) stop('output exists') // guard: server-output
+  if (lstatSync(output, { throwIfNoEntry: false }) || lstatSync(output + '.created-objects.json', { throwIfNoEntry: false }) || lstatSync(output + '.scratch-namespace.json', { throwIfNoEntry: false })) stop('output exists') // guard: server-output
   for (let p = dirname(output); ; p = dirname(p)) {
     if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) stop('symlink output') // guard: server-output-link
     if (p === dirname(p)) break
@@ -111,17 +112,33 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
   const object = (args, input) => JSON.parse(command(args, input))
   if (check) check(config, { nonce, inherited })
   else checkTarget(config, { nonce, inherited, run: (c, a) => command(a) })
-  const namespace = `ok170-exp-${nonce}`
+  const namespace = `ok170-exp-${scratchLabel}`
   const rewrite = (o) => ({ ...o, metadata: { ...o.metadata, namespace } })
   const get = (o) => object(['get', id(o), '-n', namespace, '--show-managed-fields', '-o', 'json'])
   const applyArgs = (manager, dry = false) => ['apply', '--server-side', '--force-conflicts=false', `--field-manager=${manager}`, ...(dry ? ['--dry-run=server'] : []), '--show-managed-fields', '-f', '-', '-o', 'json']
-  const apply = (o, manager = live) => object(applyArgs(manager), rewrite(o))
+  const settleDeployment = (o) => {
+    if (o.kind !== 'Deployment') return
+    const deadline = now() + budgets.ownership * 1000
+    let previous
+    do {
+      const current = get(o), revision = current.metadata.annotations?.['deployment.kubernetes.io/revision']
+      if (current.status?.observedGeneration === current.metadata.generation && typeof revision === 'string' && revision === previous) return
+      previous = current.status?.observedGeneration === current.metadata.generation ? revision : undefined
+      sleep(1000)
+    } while (now() < deadline)
+    stop(`Deployment settle ${id(o)}`) // guard: server-deployment-settle
+  }
+  const apply = (o, manager = live) => {
+    const applied = object(applyArgs(manager), rewrite(o))
+    settleDeployment(o)
+    return applied
+  }
   const root = join(packagesDir, 'rehearsal-packages')
   const read = (packageName, name) => JSON.parse(readFileSync(join(root, packageName, name + '.json'), 'utf8'))
   const rendered = parse('yaml', command(['kustomize', join(packagesDir, 'overlay')]), 'STOP expectations render')
   const breakglass = parse('yaml', command(['kustomize', join(config.reviewedCheckout, 'deploy/kubernetes/overlays/ok-shared-breakglass')]), 'STOP expectations breakglass render')
   const targets = referenceNames.filter((n) => !n.startsWith('Ingress/'))
-  const bases = rendered.filter((o) => targets.includes(id(o)))
+  const bases = structuredClone(rendered.filter((o) => targets.includes(id(o))))
   const ns = rendered.find((o) => o.kind === 'Namespace' && o.metadata.name === 'openkubes-console')
   if (!ns || targets.some((n) => bases.filter((o) => id(o) === n).length !== 1)) stop('render inventory') // guard: server-inventory
   const allRefs = loadReferences(config)
@@ -133,66 +150,66 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     const base = bases.find((o) => id(o) === name), initial = read('g0-pre-h', artifact)
     for (const c of base.spec.template.spec.containers) c.image = initial.spec.template.spec.containers.find((x) => x.name === c.name).image
   }
-  let uid, original
+  const labels = Object.fromEntries(Object.entries(ns.metadata.labels ?? {}).filter(([name]) => name.startsWith('pod-security.kubernetes.io/')))
+  if (!Object.keys(labels).length) stop('pod security labels absent') // guard: server-security-labels
+  let uid, original, createAttempted = false
   const result = { inputs: {}, expectations: {} }
   try {
-    const created = object(['create', '-f', '-', '-o', 'json'], { apiVersion: 'v1', kind: 'Namespace', metadata: { name: namespace, labels: ns.metadata.labels } })
+    const readNamespace = () => call(['get', 'Namespace/' + namespace, '--ignore-not-found', '-o', 'json'])
+    const existing = readNamespace()
+    if (existing.error || existing.status !== 0 || existing.stderr || existing.stdout?.trim()) stop('scratch namespace exists or unreadable') // guard: server-namespace-absent
+    // Persist the name before create: a timed-out create may already have reached the API.
+    writeFileSync(output + '.scratch-namespace.json', JSON.stringify({ namespace }) + '\n', { flag: 'wx', mode: 0o600 })
+    createAttempted = true
+    const created = object(['create', '-f', '-', '-o', 'json'], { apiVersion: 'v1', kind: 'Namespace', metadata: { name: namespace, labels } })
     uid = created.metadata?.uid
     if (typeof uid !== 'string' || !uid) stop('namespace UID') // guard: server-uid
     recordCreatedObject(output + '.created-objects.json', created)
     object(['create', '-f', '-', '-o', 'json'], { apiVersion: 'v1', kind: 'ResourceQuota', metadata: { name: 'no-pods', namespace }, spec: { hard: { pods: '0' } } })
     const deadline = now() + 60000
-    while (object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json']).status?.hard?.pods !== '0') {
-      if (now() >= deadline) stop('quota not enforced') // guard: server-quota
-      sleep(1000)
-    }
-    const plans = refs.map((ref) => {
-      const base = bases.find((o) => id(o) === id(ref)), final = structuredClone(base)
-      const entries = nonStatus(ref.metadata.managedFields).map((entry) => {
-        const source = ref.kind === 'Service' && entry.manager === bg ? breakglass.find((o) => id(o) === id(ref)) : base
-        const partial = referencePartial(source, ref, entry.fieldsV1, [])
-        mergeState(final, partial)
-        return { entry, partial: { ...partial, apiVersion: base.apiVersion, kind: base.kind, metadata: { ...partial.metadata, name: base.metadata.name, namespace } } }
-      })
-      return { ref, base, final, entries }
-    })
-    for (const p of plans) apply(p.final)
-    const settleDeadline = now() + 60000
-    let bad
+    let quota
     do {
-      for (const p of plans) {
-        for (const { entry } of p.entries.filter(({ entry }) => entry.operation === 'Update')) {
-          for (const { path, finalValue, remove } of ownershipUpdates(entry.fieldsV1, p.final)) {
-            const temporary = remove ? null : typeof finalValue === 'number' ? finalValue + 1 : typeof finalValue === 'boolean' ? !finalValue : typeof finalValue === 'string' ? finalValue + '-ok170-temporary' : {}
-            const patch = (ops) => {
-              // kubectl opens --patch-file itself; spawnSync stdin is a socket.
-              const dir = mkdtempSync(join(tmpdir(), 'ok170-exp-patch-'))
-              try {
-                chmodSync(dir, 0o700)
-                const file = join(dir, 'patch.json')
-                writeFileSync(file, JSON.stringify(ops), { flag: 'wx', mode: 0o600 }); chmodSync(file, 0o600)
-                return command(['patch', id(p.base), '-n', namespace, '--type=json', `--field-manager=${entry.manager}`, `--patch-file=${file}`])
-              } finally { rmSync(dir, { recursive: true, force: true }) }
-            }
-            patch([{ op: remove ? 'remove' : 'replace', path, ...(remove ? {} : { value: temporary }) }])
-            patch([{ op: remove ? 'add' : 'replace', path, value: finalValue }])
-          }
-        }
-        for (const { entry, partial } of p.entries.filter(({ entry }) => entry.operation === 'Apply')) apply(partial, entry.manager)
-      }
-      bad = plans.find((p) => {
-        const diff = fidelityDiff(nonStatus(p.ref.metadata.managedFields), nonStatus(get(p.base).metadata.managedFields))
-        return diff.entries.length || diff.managers.missing.length || diff.managers.extra.length
-      })
-      if (!bad) break
-      if (now() >= settleDeadline) stop(`scratch fidelity ${id(bad.base)}`) // guard: server-fidelity
+      quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'])
+      if (quota.status?.hard?.pods === '0') break
       sleep(1000)
-    } while (true)
+    } while (now() < deadline)
+    if (quota.status?.hard?.pods !== '0') stop('quota not enforced') // guard: server-quota
+    const plans = ownershipPlans(refs, bases.map(rewrite), breakglass)
+    const finalProjection = (o) => {
+      const projected = structuredClone(seedProjection(o))
+      const value = { kind: o.kind, ...projected, metadata: { name: o.metadata.name, ...projected.metadata } }
+      if (value.metadata.annotations) {
+        delete value.metadata.annotations['deployment.kubernetes.io/revision']
+        if (!Object.keys(value.metadata.annotations).length) delete value.metadata.annotations
+      }
+      return value
+    }
+    const expected = plans.map((p) => finalProjection(apply(p.final)))
+    let bad
+    for (let round = 0; round < 3; round++) {
+      const deadline = now() + budgets.ownership * 1000
+      ownershipRound(plans, { command: (a, o) => command(a, o === undefined ? undefined : JSON.parse(o)), get, apply })
+      do {
+        bad = plans.find((p) => {
+          const diff = fidelityDiff(nonStatus(p.ref.metadata.managedFields), nonStatus(get(p.base).metadata.managedFields))
+          return diff.entries.length || diff.managers.missing.length || diff.managers.extra.length
+        })
+        if (!bad || now() >= deadline) break
+        sleep(1000)
+      } while (true)
+      if (!bad) break
+    }
+    if (bad) stop(`scratch fidelity ${id(bad.base)}`) // guard: server-fidelity
+    for (const [i, p] of plans.entries()) assertFinalValues(expected[i], finalProjection(get(p.base)))
     const admit = (artifact) => {
       if (!targets.includes(id(artifact)) || artifact.metadata.namespace !== 'openkubes-console') stop('artifact target') // guard: server-artifact
       const fresh = get(artifact)
       const r = call(applyArgs(live, true), rewrite(artifact))
-      if (r.status === 0) return { suffix: 'delta', value: admissionDelta(fresh, JSON.parse(success(r))) }
+      if (r.status === 0) {
+        const admitted = JSON.parse(success(r))
+        if (!fresh.metadata.uid || admitted.metadata.uid !== fresh.metadata.uid) stop('dry-run UID mismatch') // guard: server-admission-uid
+        return { suffix: 'delta', value: admissionDelta(fresh, admitted) }
+      }
       const rejection = classifyRejection(r.stderr ?? '', artifact)
       if (r.error || r.signal || rejection?.classification !== 'conflict') stop('unclassified rejection') // guard: server-rejection
       const managers = [...new Set(rejection.managers)]
@@ -204,16 +221,25 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
       if (!Object.keys(tree).length || Object.hasOwn(tree, '.')) selected.push(path)
       for (const [token, child] of Object.entries(tree)) if (token !== '.') walk(child, [...path, token])
     }
-    walk(refs.find((o) => id(o) === service).metadata.managedFields.find((e) => e.manager === bg && e.operation === 'Apply').fieldsV1)
+    const breakglassEntry = refs.find((o) => id(o) === service).metadata.managedFields.find((e) => e.manager === bg && e.operation === 'Apply')
+    if (!breakglassEntry) stop('breakglass Apply entry absent') // guard: server-breakglass-entry
+    walk(breakglassEntry.fieldsV1)
     selected.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b), 'en'))
     const owners = (post) => (post ? [live] : [live, bg]).map((manager) => ({ manager, operation: 'Apply', required: true }))
+    const serviceProjection = seedProjection(get(bases.find((o) => id(o) === service)))
+    const assertService = (post) => {
+      const current = get(bases.find((o) => id(o) === service))
+      if (!equal(ownerList(current.metadata.managedFields), ownerList(owners(post)))) stop(post ? 'post-h Service owners' : 'pre-h Service owners') // guard: server-service-owners
+      if (!equal(seedProjection(current), serviceProjection)) stop('post-h Service projection') // guard: server-service-projection
+    }
     for (const step of plan) {
       if (step.phase === 'p0b') {
-        const restore = read('g0-post-h', 'HANDOVER_UNDO_ARTIFACT'), release = read('g0-post-h', 'HANDOVER_ARTIFACT')
-        apply(restore, live); apply(release, bg)
+        apply(read('g0-post-h', 'HANDOVER_ARTIFACT'), bg)
       }
       if (['p0', 'p0b'].includes(step.phase)) {
-        const post = step.phase === 'p0b', deltas = {}, allowlist = {}
+        const post = step.phase === 'p0b'
+        assertService(post)
+        const deltas = {}, allowlist = {}
         for (const base of bases) {
           const admission = admit(base)
           if (admission.suffix !== 'delta') stop('verifier conflict') // guard: server-verifier
@@ -222,7 +248,6 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
         }
         if (!post && deltas[service].length) stop('pre-h Service delta') // guard: server-pre-service
         for (const ref of allRefs.filter((o) => o.kind === 'Ingress')) allowlist[id(ref)] = ownerList(ref.metadata.managedFields)
-        allowlist[service] = owners(post)
         result.inputs[post ? 'post-h' : 'pre-h'] = { deltas, allowlist, 'release-selected': { [service]: { manager: live, paths: selected } }, 'undo-selected': { [service]: { manager: bg, paths: selected } }, 'pre-h-allowlist': { [service]: owners(false) }, 'post-h-allowlist': { [service]: owners(true) } }
       }
       const packageName = step.phase === 'p0' ? 'g0-pre-h' : step.phase === 'g2r' || step.phase === 'g3-withdraw' || step.phase === 're' || step.phase === 'rb' ? 'post-upgrade' : step.phase === 'g3-forward' ? 'rollback' : step.phase === 'g3-restore' ? 'forward' : 'g0-post-h'
@@ -241,11 +266,33 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     result.expectations['unscheduled.json'] = { artifacts: unscheduledArtifacts, notAdmitted: recoveryStatus === 'blocked' ? recoveryArtifacts : [] }
   } catch (error) { original = error; throw error }
   finally {
-    if (uid) {
-      try { command(['delete', '--raw', `/api/v1/namespaces/${namespace}`, '-f', '-'], { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid } }) }
-      catch (cleanup) { if (original) log(cleanup.message); else throw cleanup }
+    if (createAttempted) {
+      try {
+        log(`cleanup namespace ${namespace}`)
+        const read = () => {
+          const r = call(['get', 'Namespace/' + namespace, '--ignore-not-found', '-o', 'json'])
+          if (r.error || r.signal || r.status !== 0 || r.stderr) stop(`cleanup read ${namespace}`) // guard: server-cleanup-read
+          return r.stdout?.trim() ? JSON.parse(r.stdout) : null
+        }
+        if (!uid) {
+          const found = read()
+          uid = found?.metadata?.uid
+          if (uid) recordCreatedObject(output + '.created-objects.json', found)
+        }
+        if (uid) command(['delete', '--raw', `/api/v1/namespaces/${namespace}`, '-f', '-'], { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid } })
+        const deadline = now() + 120000
+        let remaining
+        do {
+          remaining = read()
+          if (!remaining) break
+          sleep(1000)
+        } while (now() < deadline)
+        if (remaining) stop(`cleanup timeout namespace ${namespace}`) // guard: server-cleanup-timeout
+        log(`cleanup namespace ${namespace} gone`)
+      } catch (cleanup) { if (original) log(`cleanup namespace ${namespace}: ${cleanup.message}`); else throw cleanup }
     }
   }
+
   writeExpectations(output, result)
   return result
 }

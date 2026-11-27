@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync, readFileSync, symlinkSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { serverFixture } from './expectation-server-fixture.mjs'
+import { serverFixture, conflictStderr, multiConflictStderr } from './expectation-server-fixture.mjs'
 const reject = (fn, text) => assert.throws(fn, (e) => e.message.includes(`STOP expectations ${text}`))
 export const expectationCases = []
 const add = (id, fn) => expectationCases.push({ id, fn })
@@ -30,7 +30,7 @@ export function treeBytes(root, prefix = '', out = {}) {
 
 
 const negative = (id, configure, message) => add(id, (m, f) => { const o = serverFixture(m, f.dir); configure(o); reject(o.run, message) })
-negative('server-nonce', (o) => { o.options.nonce = '../bad' }, 'nonce')
+negative('server-nonce', (o) => { o.options.nonce = '  ' }, 'nonce')
 add('server-output', (m, f) => { const o = serverFixture(m, f.dir); mkdirSync(o.output); reject(o.run, 'output exists'); assert.equal(o.calls.length, 0) })
 negative('server-success', (o) => { o.fault = 'success-warning' }, 'kubectl failed, stderr or empty stdout')
 negative('server-inventory', (o) => { o.render.splice(0, 1) }, 'render inventory')
@@ -46,39 +46,106 @@ negative('server-scheduled', (o) => { o.fault = 'scheduled' }, 'scheduled confli
 
 add('server-output-link', (m, f) => { const o = serverFixture(m, f.dir); const path = join(f.dir, 'link'); mkdirSync(join(f.dir, 'actual')); symlinkSync(join(f.dir, 'actual'), path); o.output = join(path, 'out'); reject(() => m.serverExpectations({}, f.dir, o.output, o.options), 'symlink output'); assert.equal(o.calls.length, 0) })
 
-export const expectationMutations = [
-  { id: 'server-fresh-read', file: 'expectations-server.mjs', from: 'const fresh = get(artifact)', to: 'const fresh = bases.find((o) => id(o) === id(artifact))' },
-  { id: 'server-real-apply', file: 'expectations-server.mjs', from: '          apply(artifact)', to: '' },
-  { id: 'server-quota-order', file: 'expectations-server.mjs', from: "while (object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json']).status?.hard?.pods !== '0')", to: 'while (false)' },
-  { id: 'server-real-handover', file: 'expectations-server.mjs', from: 'apply(restore, live); apply(release, bg)', to: '' },
-  { id: 'server-update-restore', file: 'expectations-server.mjs', from: "patch([{ op: remove ? 'add' : 'replace', path, value: finalValue }])", to: '' },
-  { id: 'server-revision-change', file: 'expectations-server.mjs', from: 'if (Object.hasOwn(a.metadata.annotations ?? {}, revision) && Object.hasOwn(b.metadata.annotations ?? {}, revision) && equal(a.metadata.annotations[revision], b.metadata.annotations[revision]))', to: 'if (true)' },
-  { id: 'server-conflict-help', file: 'expectations-server.mjs', from: 'if (body.slice(help + 1).trimEnd() !== conflictHelp) return null;', to: '' },
-  { id: 'server-conflict-warning', file: 'expectations-server.mjs', from: "  stderr = stderr.replace(/^(?:Warning:[^\\r\\n]*\\r?\\n)+/, '');", to: '' },
-]
-for (const mutation of expectationMutations.slice(0, 5)) add(mutation.id, (m, f) => {
-  const o = serverFixture(m, f.dir)
-  assert.doesNotThrow(() => {
-    const result = o.run()
-    for (const [i, call] of o.calls.entries()) if (call.args?.includes('--dry-run=server')) assert.equal(o.calls[i - 1].args[0], 'get')
-    const quota = o.calls.filter((c) => c.args?.[1] === 'ResourceQuota/no-pods')
-    assert.equal(quota.length, 2)
-    assert.deepEqual(result.expectations.g2r['SAME_EPOCH_RESTORE.delta.json'], [{ path: '/spec/template/spec/containers/0/image', value: 'c1' }])
-    assert.deepEqual(result.expectations.re['WITHDRAW_RESTORE.delta.json'], [{ path: '/spec/selector/app', value: 'producer' }, { path: '/spec/selector/fault', deleted: true }])
-    assert.ok(o.calls.some((c) => c.args?.[0] === 'patch' && c.object[0].op === 'add'))
-    assert.deepEqual(result.inputs['pre-h'].deltas['Service/observed-state-producer'], [])
-  })
+export const expectationMutations = []
+const mutation = (id, file, from, to, fn) => { expectationMutations.push({ id, file, from, to }); add(id, fn) }
+const happy = (m, f) => {
+  const o = serverFixture(m, f.dir); let result; assert.doesNotThrow(() => { result = o.run() })
+  for (const [i, call] of o.calls.entries()) if (call.args?.includes('--dry-run=server')) {
+    assert.equal(o.calls[i - 1].args[0], 'get')
+    assert.equal(o.calls[i - 1].args[1], `${call.object.kind}/${call.object.metadata.name}`)
+  }
+  assert.equal(o.calls.filter((c) => c.args?.[1] === 'ResourceQuota/no-pods').length, 2)
+  assert.deepEqual(result.expectations.g2r['SAME_EPOCH_RESTORE.delta.json'], [{ path: '/spec/template/spec/containers/0/image', value: 'c1' }])
+  assert.deepEqual(result.expectations.re['WITHDRAW_RESTORE.delta.json'], [{ path: '/spec/selector/app', value: 'producer' }, { path: '/spec/selector/fault', deleted: true }])
+  assert.ok(o.calls.some((c) => c.args?.[0] === 'patch' && c.object.at(-1).op === 'add'))
+  for (const checkpoint of Object.values(result.expectations)) for (const delta of Object.values(checkpoint)) if (Array.isArray(delta)) assert.ok(!JSON.stringify(delta).includes('unsettled-bump'))
+  return { o, result }
+}
+mutation('server-fresh-read', 'expectations-server.mjs', 'const fresh = get(artifact)', 'const fresh = bases.find((o) => id(o) === id(artifact))', happy)
+mutation('server-real-apply', 'expectations-server.mjs', '          apply(artifact)', '', happy)
+mutation('server-quota-order', 'expectations-server.mjs', "quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'])", "quota = { status: { hard: { pods: '0' } } }", happy)
+mutation('server-real-handover', 'expectations-server.mjs', "apply(read('g0-post-h', 'HANDOVER_ARTIFACT'), bg)", '', happy)
+mutation('server-shared-ownership', 'expectations-server.mjs', '      ownershipRound(plans, { command:', '      void (plans, { command:', happy)
+mutation('server-settle-call', 'expectations-server.mjs', '    settleDeployment(o)', '', happy)
+mutation('server-rounds', 'expectations-server.mjs', 'round < 3', 'round < 1', (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'two-rounds'; assert.doesNotThrow(o.run) })
+mutation('server-final-check', 'expectations-server.mjs', 'assertFinalValues(expected[i], finalProjection(get(p.base)))', 'void expected[i]', (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'final-values'; assert.throws(o.run, /STOP seed final values/) })
+// Same comparisons as ownership-inventory in ok170-gates.mjs, including subresource.
+export function assertInventory(entries, allow) {
+  for (const e of entries) assert.ok(allow.some((a) => a.manager === e.manager && a.operation === e.operation && (a.subresource ?? '') === (e.subresource ?? '')), 'foreign manager or operation')
+  for (const a of allow) assert.ok(!a.required || entries.some((e) => e.manager === a.manager && e.operation === a.operation && (e.subresource ?? '') === (a.subresource ?? '')), 'required manager absent')
+}
+mutation('server-owner-status', 'expectations-server.mjs', 'const result = entries.map', "const result = nonStatus(entries).map", (m, f) => {
+  const { o, result } = happy(m, f)
+  for (const ref of o.refs) assertInventory(ref.metadata.managedFields, result.inputs['pre-h'].allowlist[`${ref.kind}/${ref.metadata.name}`])
 })
-add('server-revision-change', (m) => {
-  const a = { metadata: { annotations: { 'deployment.kubernetes.io/revision': '1' } } }, b = structuredClone(a)
-  b.metadata.annotations['deployment.kubernetes.io/revision'] = '2'
+mutation('server-p0-set', 'expectations.mjs', "[...paired, 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', ...(recoveryStatus === 'rendered' ? recoveryArtifacts : [])]", 'paired', (m) => {
+  for (const status of ['rendered', 'blocked']) {
+    const step = m.checkpointPlan(status)[0]
+    assert.deepEqual(step.admits, ['P1_MANIFEST', 'C1_UPGRADE', 'P0_MANIFEST', 'C0_ROLLBACK', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', ...(status === 'rendered' ? ['recovery/bootstrap-deployment', 'recovery/post-recovery-deployment'] : [])])
+    assert.deepEqual(step.applies, [])
+  }
+})
+mutation('server-scratch-separate', 'expectations-server.mjs', '`ok170-exp-${scratchLabel}`', '`ok170-exp-${nonce}`', (m, f) => {
+  const a = join(f.dir, 'a'), b = join(f.dir, 'b'); mkdirSync(a); mkdirSync(b)
+  const x = serverFixture(m, a), y = serverFixture(m, b); y.options.scratchLabel = 'two'
+  x.run(); y.run()
+  assert.deepEqual(treeBytes(x.output), treeBytes(y.output))
+  assert.equal(x.calls.find((c) => c.object?.kind === 'Namespace').object.metadata.name, 'ok170-exp-one')
+  assert.equal(y.calls.find((c) => c.object?.kind === 'Namespace').object.metadata.name, 'ok170-exp-two')
+})
+mutation('server-cleanup-wait', 'expectations-server.mjs', 'remaining = read()', 'remaining = null', (m, f) => { const { o } = happy(m, f); const index = o.calls.findIndex((c) => c.args?.[0] === 'delete'); assert.equal(o.calls.slice(index + 1).filter((c) => c.args?.[0] === 'get').length, 3) })
+mutation('server-label-filter', 'expectations-server.mjs', ".filter(([name]) => name.startsWith('pod-security.kubernetes.io/'))", '', (m, f) => { const { o } = happy(m, f); assert.deepEqual(o.calls.find((c) => c.object?.kind === 'Namespace').object.metadata.labels, { 'pod-security.kubernetes.io/enforce': 'restricted' }) })
+mutation('server-record-before-create', 'expectations-server.mjs', "    writeFileSync(output + '.scratch-namespace.json', JSON.stringify({ namespace }) + '\\n', { flag: 'wx', mode: 0o600 })", '', (m, f) => {
+  const o = serverFixture(m, f.dir), run = o.options.run
+  o.options.run = (c, args, input, ...rest) => { if (args[0] === 'create') assert.equal(JSON.parse(readFileSync(o.output + '.scratch-namespace.json')).namespace, 'ok170-exp-one'); return run(c, args, input, ...rest) }
+  assert.doesNotThrow(o.run)
+})
+mutation('server-owner-order', 'expectations-server.mjs', 'return result.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0)', 'return result', (m, f) => {
+  const a = join(f.dir, 'a'), b = join(f.dir, 'b'); mkdirSync(a); mkdirSync(b)
+  const x = serverFixture(m, a), y = serverFixture(m, b), run = y.options.run
+  y.options.run = (c, args, ...rest) => { const r = run(c, args, ...rest); if (args[0] === 'get' && args.includes('--show-managed-fields') && y.calls.at(-2)?.args?.includes('--dry-run=server')) { const o = JSON.parse(r.stdout); o.metadata.managedFields.reverse(); r.stdout = JSON.stringify(o) }; return r }
+  x.run(); y.run(); assert.deepEqual(treeBytes(x.output), treeBytes(y.output))
+})
+mutation('server-revision-change', 'expectations-server.mjs', 'if (Object.hasOwn(a.metadata.annotations ?? {}, revision) && Object.hasOwn(b.metadata.annotations ?? {}, revision) && equal(a.metadata.annotations[revision], b.metadata.annotations[revision]))', 'if (true)', (m) => {
+  const a = { metadata: { annotations: { 'deployment.kubernetes.io/revision': '1' } } }, b = structuredClone(a); b.metadata.annotations['deployment.kubernetes.io/revision'] = '2'
   assert.deepEqual(m.admissionDelta(a, b), [{ path: '/metadata/annotations/deployment.kubernetes.io~1revision', value: '2' }])
 })
-add('server-conflict-help', (m) => assert.equal(m.classifyRejection('error: Apply failed with 1 conflict: conflict with "owner": .spec.selector\nPlease review the fields above--bad help\n', {}), null))
-add('server-conflict-warning', (m) => assert.doesNotThrow(() => assert.deepEqual(m.classifyRejection('Warning: default\nerror: Apply failed with 1 conflict: conflict with "owner": .spec.selector\n', {}), { classification: 'conflict', paths: ['.spec.selector'], managers: ['owner'] })))
+mutation('server-revision-presence', 'expectations-server.mjs', 'Object.hasOwn(a.metadata.annotations ?? {}, revision) && Object.hasOwn(b.metadata.annotations ?? {}, revision) && equal(a.metadata.annotations[revision], b.metadata.annotations[revision])', 'equal(a.metadata.annotations?.[revision], b.metadata.annotations?.[revision])', (m) => assert.deepEqual(m.admissionDelta({ metadata: {} }, { metadata: { annotations: {} } }), [{ path: '/metadata/annotations', value: {} }]))
+mutation('server-conflict-help', 'expectations-server.mjs', 'if (body.slice(help + 1).trimEnd() !== conflictHelp) return null;', '', (m) => assert.equal(m.classifyRejection(conflictStderr.replace('Please review the fields above--', 'Please review the fields above--bad'), {}), null))
+mutation('server-conflict-warning', 'expectations-server.mjs', "  stderr = stderr.replace(/^(?:Warning:[^\\r\\n]*\\r?\\n)+/, '');", '', (m) => { const artifact = { kind: 'Service', metadata: { name: 'observed-state-producer' } }; assert.deepEqual(m.classifyRejection('Warning: fixture\n' + conflictStderr, artifact), m.classifyRejection(conflictStderr, artifact)) })
+negative('server-scratch-label', (o) => { o.options.scratchLabel = '../bad' }, 'scratch label')
+negative('server-security-labels', (o) => { o.render[0].metadata.labels = { unrelated: 'value' } }, 'pod security labels absent')
+negative('server-namespace-absent', (o) => { o.fault = 'namespace-existing' }, 'scratch namespace exists or unreadable')
+negative('server-deployment-settle', (o) => { o.fault = 'deployment-settle' }, 'Deployment settle')
+negative('server-admission-uid', (o) => { o.fault = 'admission-uid' }, 'dry-run UID mismatch')
+negative('server-breakglass-entry', (o) => { o.refs[0].metadata.managedFields = o.refs[0].metadata.managedFields.filter((e) => e.manager !== 'ok-173-breakglass') }, 'breakglass Apply entry absent')
+negative('server-service-owners', (o) => { o.fault = 'pre-owners' }, 'pre-h Service owners')
+negative('server-post-owners', (o) => { o.fault = 'post-owners' }, 'post-h Service owners')
+negative('server-service-projection', (o) => { o.fault = 'post-projection' }, 'post-h Service projection')
+negative('server-cleanup-read', (o) => { o.fault = 'cleanup-read' }, 'cleanup read ok170-exp-one')
+negative('server-cleanup-timeout', (o) => { o.fault = 'cleanup-timeout' }, 'cleanup timeout namespace ok170-exp-one')
+add('server-real-marker', (m, f) => { const o = serverFixture(m, f.dir); o.options.nonce = 'wrong'; assert.throws(o.run, /STOP target marker nonce/); assert.ok(!o.calls.some((c) => c.args[0] === 'create')) })
+add('server-create-timeout', (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'create-timeout'; reject(o.run, 'kubectl failed'); assert.equal(o.calls.find((c) => c.args?.[0] === 'delete').object.preconditions.uid, 'scratch-one'); assert.ok(o.calls.at(-1).log.endsWith('gone')) })
+add('server-real-conflicts', (m) => {
+  assert.deepEqual(m.classifyRejection(conflictStderr, {}), { classification: 'conflict', paths: ['.spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt'], managers: ['kubectl-rollout'] })
+  assert.deepEqual(m.classifyRejection(multiConflictStderr, {}), { classification: 'conflict', paths: ['.spec.replicas', '.spec.revisionHistoryLimit'], managers: ['ok-170-preview', 'ok-170-preview', 'ok-172-live', 'ok-172-live', 'ok-173-breakglass', 'ok-173-breakglass'] })
+})
 
-expectationMutations.push({ id: 'server-patch-file', file: 'expectations-server.mjs', from: '`--patch-file=${file}`', to: "'--patch-file=/dev/stdin'" })
-add('server-patch-file', (m, f) => {
+mutation('server-cli-order', 'rehearse-ok170-disposable.sh', 'serverExpectations(config, output, inputs)', 'serverExpectations(config, inputs, output)', (m, f) => {
+  const root = join(f.dir, 'cli'), modules = join(root, 'rehearse-ok170'); mkdirSync(modules, { recursive: true })
+  const script = join(root, 'rehearse-ok170-disposable.sh'), capture = join(root, 'capture.json')
+  writeFileSync(script, readFileSync(m.cli ?? new URL('../../rehearse-ok170-disposable.sh', import.meta.url)))
+  writeFileSync(join(modules, 'config.mjs'), "export const loadConfig = (path) => ({ configPath: path })")
+  writeFileSync(join(modules, 'expectations-server.mjs'), "import {writeFileSync} from 'node:fs'; export function serverExpectations(...args) { writeFileSync(process.env.CLI_CAPTURE, JSON.stringify(args)) }")
+  const args = ['expectations', 'run-config', 'packages-dir', 'new-output-dir']
+  const r = spawnSync('bash', [script, ...args], { encoding: 'utf8', env: { ...process.env, CLI_CAPTURE: capture } })
+  assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout.trim(), 'EXPECTATIONS OK')
+  assert.deepEqual(JSON.parse(readFileSync(capture)), [{ configPath: 'run-config' }, 'packages-dir', 'new-output-dir'])
+  for (const bad of [args.slice(0, -1), [...args, 'extra']]) { const r = spawnSync('bash', [script, ...bad], { encoding: 'utf8' }); assert.equal(r.status, 2); assert.match(r.stderr, /STOP usage expectations/) }
+})
+
+mutation('server-update-restore', 'seed.mjs', "patch(plan.base, entry.manager, [...tests.filter((t) => !t.path.startsWith(path)), { op: 'test', path: parentPath, value: remaining }, { op: remove ? 'add' : 'replace', path, value: finalValue }])", '', happy)
+mutation('server-patch-file', 'seed.mjs', '`--patch-file=${file}`', "'--patch-file=/dev/stdin'", (m, f) => {
   const o = serverFixture(m, f.dir), run = o.options.run, files = []
   o.options.run = (config, args, input, ...rest) => {
     if (args[0] === 'patch') {
@@ -87,39 +154,18 @@ add('server-patch-file', (m, f) => {
       assert.doesNotThrow(() => {
         assert.equal(statSync(path).mode & 0o777, 0o600)
         assert.equal(statSync(dirname(path)).mode & 0o777, 0o700)
-        const object = join(f.dir, 'local-object.json')
-        writeFileSync(object, JSON.stringify(o.state.get(args[1])))
+        const object = join(f.dir, 'local-object.json'), key = args[1].replace(/^Deployment\.[^/]+\//, 'Deployment/')
+        writeFileSync(object, JSON.stringify(o.state.get(key)))
         const response = spawnSync('kubectl', ['patch', '--local', '-f', object, '--type=json', `--patch-file=${path}`, '-o', 'json', '--request-timeout=15s'], { input, encoding: 'utf8', env: { ...process.env, KUBECONFIG: '/dev/null', KUBECTL_KUBERC: 'false' } })
         assert.equal(response.status, 0, response.stderr)
         const patched = JSON.parse(response.stdout), ops = JSON.parse(readFileSync(path, 'utf8'))
-        if (ops[0].op === 'remove') assert.equal(patched.metadata.annotations, undefined)
+        if (ops.at(-1).op === 'remove') assert.equal(patched.metadata.annotations, undefined)
         else assert.equal(patched.metadata.annotations['kubectl.kubernetes.io/restartedAt'], 'captured')
       })
     }
     return run(config, args, input, ...rest)
   }
-  o.run()
+  assert.doesNotThrow(o.run)
   assert.ok(files.length >= 2)
   for (const path of files) assert.equal(existsSync(path), false)
-})
-
-expectationMutations.push({ id: 'server-owner-order', file: 'expectations-server.mjs', from: 'return result.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0)', to: 'return result' })
-add('server-owner-order', (m, f) => {
-  const aDir = join(f.dir, 'ordered'), bDir = join(f.dir, 'reversed'); mkdirSync(aDir); mkdirSync(bDir)
-  const a = serverFixture(m, aDir), b = serverFixture(m, bDir), run = b.options.run
-  b.options.nonce = 'two'
-  b.options.run = (c, args, ...rest) => {
-    const response = run(c, args, ...rest)
-    if (args[0] === 'get' && args.includes('--show-managed-fields')) {
-      const value = JSON.parse(response.stdout); value.metadata.managedFields.reverse(); response.stdout = JSON.stringify(value)
-    }
-    return response
-  }
-  a.run(); b.run()
-  assert.deepEqual(treeBytes(a.output), treeBytes(b.output))
-})
-
-expectationMutations.push({ id: 'server-revision-presence', file: 'expectations-server.mjs', from: 'Object.hasOwn(a.metadata.annotations ?? {}, revision) && Object.hasOwn(b.metadata.annotations ?? {}, revision) && equal(a.metadata.annotations[revision], b.metadata.annotations[revision])', to: 'equal(a.metadata.annotations?.[revision], b.metadata.annotations?.[revision])' })
-add('server-revision-presence', (m) => {
-  assert.deepEqual(m.admissionDelta({ metadata: {} }, { metadata: { annotations: {} } }), [{ path: '/metadata/annotations', value: {} }])
 })

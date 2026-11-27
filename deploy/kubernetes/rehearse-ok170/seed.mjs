@@ -161,6 +161,84 @@ export function assertFinalValues(expected, actual) {
   visit(seedProjection(expected), seedProjection(actual), '')
 }
 
+// Shared with the scratch expectations oracle; the seed call order is unchanged.
+export function ownershipPlans(refs, rendered, breakglass, onState = () => {}) {
+  return refs.map((ref) => {
+      const base = rendered.find((o) => key(o) === key(ref))
+      if (!base || ref.kind === 'Secret' || !Array.isArray(ref.metadata.managedFields)) stop('seed', 'reference object or managedFields') // guard: seed-reference-object
+      const final = structuredClone(base)
+      const entries = ref.metadata.managedFields.filter((e) => !e.subresource).map((entry) => {
+        const source = ref.kind === 'Service' && entry.manager === 'ok-173-breakglass' ? breakglass.find((o) => key(o) === key(ref)) : base
+        const paths = []
+        const partial = referencePartial(source, ref, entry.fieldsV1, paths)
+        mergeState(final, partial)
+        paths.forEach((path) => onState(`seed-state ${key(ref)} ${path}`))
+        return { entry, partial: { ...partial, apiVersion: base.apiVersion, kind: base.kind, metadata: { ...partial.metadata, name: base.metadata.name, namespace: base.metadata.namespace } } }
+      })
+      return { ref, base, final, entries }
+    })
+}
+
+export function ownershipRound(plans, { command, get, apply, record = { temporary: [] }, save = () => {}, setStep = () => {} }) {
+    // kubectl opens --patch-file; /dev/stdin is a socket under spawnSync input (ENXIO), so use a private file.
+    const patch = (base, manager, ops) => {
+      const dir = mkdtempSync(join(tmpdir(), 'ok170-patch-'))
+      try {
+        chmodSync(dir, 0o700)
+        const file = join(dir, 'patch.json')
+        writeFileSync(file, JSON.stringify(ops), { mode: 0o600, flag: 'wx' })
+        return command(['patch', resource(base), ...scope(base), '--type=json', `--field-manager=${manager}`, `--patch-file=${file}`])
+      } finally { rmSync(dir, { recursive: true, force: true }) }
+    }
+    const updates = (tree, tokens = []) => Object.entries(tree).flatMap(([token, fields]) => {
+      if (token === '.') return []
+      const path = [...tokens, token]
+      return Object.hasOwn(fields, '.') || Object.keys(fields).length === 0 ? [{ tokens: path, remove: Object.hasOwn(fields, '.') }] : updates(fields, path)
+    })
+    const locate = (object, tokens) => {
+      let value = object
+      const segments = [], tests = []
+      for (const token of tokens) {
+        let segment
+        if (token.startsWith('f:')) segment = token.slice(2)
+        else {
+          const selector = token.startsWith('k:') ? JSON.parse(token.slice(2)) : null
+          const matches = Array.isArray(value) ? value.map((v, i) => (selector ? equalKeys(v, selector) : token.startsWith('v:') ? isDeepStrictEqual(v, JSON.parse(token.slice(2))) : i === Number(token.slice(2))) ? i : -1).filter((i) => i >= 0) : []
+          if (matches.length !== 1) stop('seed', 'Update list key') // guard: seed-update-key
+          segment = String(matches[0])
+          const path = '/' + [...segments, segment].map(pointer).join('/')
+          tests.push(...(selector ? Object.entries(selector).map(([k, v]) => ({ op: 'test', path: path + '/' + pointer(k), value: v })) : [{ op: 'test', path, value: value[segment] }]))
+        }
+        segments.push(segment)
+        value = value?.[segment]
+      }
+      const path = '/' + segments.map(pointer).join('/')
+      // Also guard maps/leaves and detect concurrent changes before removal.
+      tests.push({ op: 'test', path, value })
+      return { path, tests, finalValue: value }
+    }
+      for (const plan of plans) {
+        for (const { entry } of plan.entries.filter(({ entry }) => entry.operation === 'Update')) {
+          for (const { tokens, remove } of updates(entry.fieldsV1)) {
+            setStep('ownership patch ' + entry.manager + ' ' + tokens.map((t) => t.startsWith('k:') ? Object.values(JSON.parse(t.slice(2))).join(' ') : t.startsWith('f:') ? t.slice(2) : 'list entry').join(' '))
+            const live = get(plan.base)
+            const { path, tests, finalValue } = locate(live, tokens)
+            const temporary = remove ? null : typeof finalValue === 'number' ? finalValue + 1 : typeof finalValue === 'boolean' ? !finalValue : typeof finalValue === 'string' ? finalValue + '-ok170-temporary' : {}
+            record.temporary.push({ object: key(plan.base), manager: entry.manager, path, operation: remove ? 'remove/restore' : 'toggle/restore', sha256: hash(temporary) }); save()
+            patch(plan.base, entry.manager, [...tests, { op: remove ? 'remove' : 'replace', path, ...(remove ? {} : { value: temporary }) }])
+            const parentPath = path.slice(0, path.lastIndexOf('/'))
+            const parent = path.slice(1, path.lastIndexOf('/')).split('/').reduce((v, p) => v[p.replaceAll('~1', '/').replaceAll('~0', '~')], live)
+            const remaining = structuredClone(parent)
+            const last = path.slice(path.lastIndexOf('/') + 1).replaceAll('~1', '/').replaceAll('~0', '~')
+            if (remove) { if (Array.isArray(remaining)) remaining.splice(Number(last), 1); else delete remaining[last] }
+            else remaining[last] = temporary
+            patch(plan.base, entry.manager, [...tests.filter((t) => !t.path.startsWith(path)), { op: 'test', path: parentPath, value: remaining }, { op: remove ? 'add' : 'replace', path, value: finalValue }])
+          }
+        }
+        for (const { entry, partial } of plan.entries.filter(({ entry }) => entry.operation === 'Apply')) apply(partial, entry.manager)
+      }
+}
+
 export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run = kubectl, inherited = process.env, now = () => Date.now(), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
   if (config.pullSecretFile) stop('seed', 'pull secret unsupported') // guard: seed-pull-secret
   if (typeof nonce !== 'string' || !nonce.trim()) stop('seed', 'marker nonce required') // guard: seed-nonce
@@ -260,81 +338,12 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
       recordCreatedObject(recordPath, { apiVersion: 'v1', kind: 'Secret', metadata: { name, namespace, uid } }); return true
     })
     step = 'ownership plan'
-    const plans = refs.map((ref) => {
-      const base = rendered.find((o) => key(o) === key(ref))
-      if (!base || ref.kind === 'Secret' || !Array.isArray(ref.metadata.managedFields)) stop('seed', 'reference object or managedFields') // guard: seed-reference-object
-      const final = structuredClone(base)
-      const entries = ref.metadata.managedFields.filter((e) => !e.subresource).map((entry) => {
-        const source = ref.kind === 'Service' && entry.manager === 'ok-173-breakglass' ? breakglass.find((o) => key(o) === key(ref)) : base
-        const paths = []
-        const partial = referencePartial(source, ref, entry.fieldsV1, paths)
-        mergeState(final, partial)
-        paths.forEach((path) => inventory.push(`seed-state ${key(ref)} ${path}`))
-        return { entry, partial: { ...partial, apiVersion: base.apiVersion, kind: base.kind, metadata: { ...partial.metadata, name: base.metadata.name, namespace: base.metadata.namespace } } }
-      })
-      return { ref, base, final, entries }
-    })
+    const plans = ownershipPlans(refs, rendered, breakglass, (line) => inventory.push(line))
     // Introduce absent captured state before the first Update ownership cycle.
     for (const plan of plans) apply(plan.final)
-    // kubectl opens --patch-file; /dev/stdin is a socket under spawnSync input (ENXIO), so use a private file.
-    const patch = (base, manager, ops) => {
-      const dir = mkdtempSync(join(tmpdir(), 'ok170-patch-'))
-      try {
-        chmodSync(dir, 0o700)
-        const file = join(dir, 'patch.json')
-        writeFileSync(file, JSON.stringify(ops), { mode: 0o600, flag: 'wx' })
-        return command(['patch', resource(base), ...scope(base), '--type=json', `--field-manager=${manager}`, `--patch-file=${file}`])
-      } finally { rmSync(dir, { recursive: true, force: true }) }
-    }
-    const updates = (tree, tokens = []) => Object.entries(tree).flatMap(([token, fields]) => {
-      if (token === '.') return []
-      const path = [...tokens, token]
-      return Object.hasOwn(fields, '.') || Object.keys(fields).length === 0 ? [{ tokens: path, remove: Object.hasOwn(fields, '.') }] : updates(fields, path)
-    })
-    const locate = (object, tokens) => {
-      let value = object
-      const segments = [], tests = []
-      for (const token of tokens) {
-        let segment
-        if (token.startsWith('f:')) segment = token.slice(2)
-        else {
-          const selector = token.startsWith('k:') ? JSON.parse(token.slice(2)) : null
-          const matches = Array.isArray(value) ? value.map((v, i) => (selector ? equalKeys(v, selector) : token.startsWith('v:') ? isDeepStrictEqual(v, JSON.parse(token.slice(2))) : i === Number(token.slice(2))) ? i : -1).filter((i) => i >= 0) : []
-          if (matches.length !== 1) stop('seed', 'Update list key') // guard: seed-update-key
-          segment = String(matches[0])
-          const path = '/' + [...segments, segment].map(pointer).join('/')
-          tests.push(...(selector ? Object.entries(selector).map(([k, v]) => ({ op: 'test', path: path + '/' + pointer(k), value: v })) : [{ op: 'test', path, value: value[segment] }]))
-        }
-        segments.push(segment)
-        value = value?.[segment]
-      }
-      const path = '/' + segments.map(pointer).join('/')
-      // Also guard maps/leaves and detect concurrent changes before removal.
-      tests.push({ op: 'test', path, value })
-      return { path, tests, finalValue: value }
-    }
     poll('ownership settle', budgets.ownership, () => {
       record.ownershipRounds++
-      for (const plan of plans) {
-        for (const { entry } of plan.entries.filter(({ entry }) => entry.operation === 'Update')) {
-          for (const { tokens, remove } of updates(entry.fieldsV1)) {
-            step = 'ownership patch ' + entry.manager + ' ' + tokens.map((t) => t.startsWith('k:') ? Object.values(JSON.parse(t.slice(2))).join(' ') : t.startsWith('f:') ? t.slice(2) : 'list entry').join(' ')
-            const live = get(plan.base)
-            const { path, tests, finalValue } = locate(live, tokens)
-            const temporary = remove ? null : typeof finalValue === 'number' ? finalValue + 1 : typeof finalValue === 'boolean' ? !finalValue : typeof finalValue === 'string' ? finalValue + '-ok170-temporary' : {}
-            record.temporary.push({ object: key(plan.base), manager: entry.manager, path, operation: remove ? 'remove/restore' : 'toggle/restore', sha256: hash(temporary) }); save()
-            patch(plan.base, entry.manager, [...tests, { op: remove ? 'remove' : 'replace', path, ...(remove ? {} : { value: temporary }) }])
-            const parentPath = path.slice(0, path.lastIndexOf('/'))
-            const parent = path.slice(1, path.lastIndexOf('/')).split('/').reduce((v, p) => v[p.replaceAll('~1', '/').replaceAll('~0', '~')], live)
-            const remaining = structuredClone(parent)
-            const last = path.slice(path.lastIndexOf('/') + 1).replaceAll('~1', '/').replaceAll('~0', '~')
-            if (remove) { if (Array.isArray(remaining)) remaining.splice(Number(last), 1); else delete remaining[last] }
-            else remaining[last] = temporary
-            patch(plan.base, entry.manager, [...tests.filter((t) => !t.path.startsWith(path)), { op: 'test', path: parentPath, value: remaining }, { op: remove ? 'add' : 'replace', path, value: finalValue }])
-          }
-        }
-        for (const { entry, partial } of plan.entries.filter(({ entry }) => entry.operation === 'Apply')) apply(partial, entry.manager)
-      }
+      ownershipRound(plans, { command, get, apply, record, save, setStep: (value) => { step = value } })
       step = 'ownership fidelity'
       const fidelity = {}
       for (const { ref, base } of plans) fidelity[key(base)] = fidelityDiff(ref.metadata.managedFields, get(base).metadata.managedFields)

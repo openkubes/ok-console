@@ -9,7 +9,7 @@ import { cases, cliCases, r4Cases, modules, fixture, runCase } from './fixtures/
 const m = await modules()
 afterEach(() => setImmediate())
 describe('OK-170 M1 guard refusals', () => {
-  for (const item of [...cases, ...cliCases, ...r4Cases]) it(item.id, async () => { await runCase(item.id) })
+  for (const item of [...cases, ...cliCases, ...r4Cases]) it(item.id, async () => { await runCase(item.id) }, item.timeout)
 })
 it('valid config; every absent/extra key and wrong nested type is rejected', () => {
   const f = fixture(m)

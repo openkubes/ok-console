@@ -45,7 +45,8 @@ export function checkpointPlan(recoveryStatus) {
   if (!['blocked', 'rendered'].includes(recoveryStatus)) stop('recovery status') // guard: exp-recovery
   const always = ['WITHDRAW', 'WITHDRAW_RESTORE', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', ...(recoveryStatus === 'rendered' ? recoveryArtifacts : [])]
   return [
-    ['p0', paired, []],
+    // L179: "Pass Q1-Q9 and every non-forced admission unaffected by H: P1_MANIFEST, C1_UPGRADE, their restorations, all Recovery E Deployment artifacts (including the two Console recovery renders), and the Ingress and ConfigMap checks. The pre-H package excludes WITHDRAW, WITHDRAW_RESTORE and the Recovery E admission sequence that depends on them."
+    ['p0', [...paired, 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', ...(recoveryStatus === 'rendered' ? recoveryArtifacts : [])], []],
     ['p0b', paired, []],
     ['g1', paired, ['P1_MANIFEST', 'C1_UPGRADE']],
     ['g2r', ['SAME_EPOCH_CONTROL', 'SAME_EPOCH_RESTORE'], ['SAME_EPOCH_CONTROL', 'SAME_EPOCH_RESTORE']],

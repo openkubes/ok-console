@@ -3,7 +3,9 @@
 // or checkpoint result is passed to it.
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-export const conflictStderr = 'Warning: fixture admission warning\nerror: Apply failed with 1 conflict: conflict with "ok-173-breakglass": .spec.selector\n'
+import { isDeepStrictEqual } from 'node:util'
+export const conflictStderr = readFileSync(new URL('./conflict-stderr-1.34.1-single.txt', import.meta.url), 'utf8')
+export const multiConflictStderr = readFileSync(new URL('./conflict-stderr-1.34.1.txt', import.meta.url), 'utf8')
 const live = 'ok-172-live', bg = 'ok-173-breakglass'
 const clone = (o) => structuredClone(o)
 const key = (o) => `${o.kind}/${o.metadata.name}`
@@ -14,7 +16,7 @@ export function serverFixture(m, dir) {
   const deployment = (name, image) => ({ apiVersion: 'apps/v1', kind: 'Deployment', metadata: metadata(name), spec: { replicas: 1, template: { spec: { containers: [{ name: 'app', image }] } } } })
   const console = deployment('ok-console', 'c0'), producer = deployment('observed-state-producer', 'p0')
   const cm = { apiVersion: 'v1', kind: 'ConfigMap', metadata: metadata('observed-state-producer-cluster-observations'), data: { 'observations.json': '{}' } }
-  const render = [{ apiVersion: 'v1', kind: 'Namespace', metadata: { name: 'openkubes-console', labels: { 'pod-security.kubernetes.io/enforce': 'restricted' } } }, svc, console, producer, cm]
+  const render = [{ apiVersion: 'v1', kind: 'Namespace', metadata: { name: 'openkubes-console', labels: { 'pod-security.kubernetes.io/enforce': 'restricted', 'unrelated/label': 'omit' } } }, svc, console, producer, cm]
   const svcFields = { 'f:spec': { 'f:selector': {}, 'f:ports': { 'k:{"port":443,"protocol":"TCP"}': { '.': {}, 'f:port': {}, 'f:protocol': {}, 'f:targetPort': {} } } } }
   const deployFields = { 'f:spec': { 'f:replicas': {}, 'f:template': { 'f:spec': { 'f:containers': { 'k:{"name":"app"}': { '.': {}, 'f:name': {}, 'f:image': {} } } } } } }
   const refs = [svc, console, producer, cm].map((o) => ({ ...clone(o), metadata: { ...o.metadata, managedFields: [owner(live, o.kind === 'Service' ? svcFields : o.kind === 'Deployment' ? deployFields : { 'f:data': { 'f:observations.json': {} } }, 'Apply', o.apiVersion)] } }))
@@ -22,16 +24,19 @@ export function serverFixture(m, dir) {
   refs[1].metadata.annotations = { 'kubectl.kubernetes.io/restartedAt': 'captured' }
   refs[1].metadata.managedFields.push(owner('kubectl-rollout', { 'f:metadata': { 'f:annotations': { '.': {}, 'f:kubectl.kubernetes.io/restartedAt': {} } } }, 'Update', 'apps/v1'))
   // Fidelity deliberately ignores the status entry; no Pod controller is needed.
-  refs[1].metadata.managedFields.push({ ...owner('kube-controller-manager', { 'f:status': {} }, 'Update', 'apps/v1'), subresource: 'status' })
+  for (const ref of refs.filter((o) => o.kind === 'Deployment')) ref.metadata.managedFields.push({ ...owner('kube-controller-manager', { 'f:status': {} }, 'Update', 'apps/v1'), subresource: 'status' })
   const ingress = { apiVersion: 'networking.k8s.io/v1', kind: 'Ingress', metadata: { ...metadata('ok-console'), managedFields: [owner(live, { 'f:spec': {} }, 'Apply', 'networking.k8s.io/v1')] }, spec: {} }
   writeFileSync(join(dir, 'objects.json'), JSON.stringify([...refs.slice(1), ingress]))
   writeFileSync(join(dir, 'fields-only.json'), JSON.stringify([refs[0]]))
   const image = (o, value) => { const out = clone(o); out.spec.template.spec.containers[0].image = value; return out }
   const packages = { P0_MANIFEST: producer, P1_MANIFEST: image(producer, 'p1'), C1_UPGRADE: image(console, 'c1'), C0_ROLLBACK: console, C1_FORWARD: image(console, 'forward'), SAME_EPOCH_CONTROL: image(console, 'control'), SAME_EPOCH_RESTORE: image(console, 'c1'), WITHDRAW: { ...clone(svc), spec: { ...clone(svc.spec), selector: { fault: 'unavailable' } } }, WITHDRAW_RESTORE: svc, EMERGENCY_P_MANIFEST: image(producer, 'p0'), EMERGENCY_C_MANIFEST: image(console, 'emergency'), HANDOVER_ARTIFACT: { apiVersion: 'v1', kind: 'Service', metadata: metadata(svc.metadata.name) }, HANDOVER_UNDO_ARTIFACT: svc, EMERGENCY_C_RETRY: console, C1_UPGRADE_CONFIGMAP: cm, 'recovery/bootstrap-deployment': image(console, 'bootstrap'), 'recovery/post-recovery-deployment': image(console, 'post-recovery') }
   const calls = [], state = new Map(), partials = new Map()
-  let clock = 0, coowned = true, quotaReads = 0, admissionReads = 0, tick = 0
-  const output = join(dir, 'out'), config = { reviewedCheckout: dir, referenceFieldsDir: dir }
-  const f = { packages, render, calls, state, output, options: { nonce: 'one', check: () => { calls.push({ args: ['check-target'] }) }, now: () => clock, sleep: () => { clock += 60000 }, log: (text) => calls.push({ log: text }) }, fault: '', recovery: 'rendered' }
+  let clock = 0, coowned = true, quotaReads = 0, admissionReads = 0, tick = 0, namespaceObject, deletionReads = 0, ownershipRounds = 0, serviceReads = 0
+  const pending = new Map()
+  const kube = { apiVersion: 'v1', kind: 'Config', clusters: [{ name: 'cluster', cluster: { server: 'https://192.0.2.1:6443', 'certificate-authority-data': 'Zml4dHVyZQ==' } }], users: [{ name: 'user', user: { token: 'fixture' } }], contexts: [{ name: 'ok-shared-admin@ok-shared', context: { cluster: 'cluster', user: 'user' } }], 'current-context': 'ok-shared-admin@ok-shared' }
+  const output = join(dir, 'out'), config = { reviewedCheckout: dir, referenceFieldsDir: dir, kubeconfig: join(dir, 'kube.json'), expectedServer: 'https://192.0.2.1:6443', expectedKubeSystemUid: 'expected-uid', nodePrefix: 'ok170-', forbiddenServers: ['https://192.0.2.2:6443'] }
+  writeFileSync(config.kubeconfig, JSON.stringify(kube))
+  const f = { packages, render, refs, config, calls, state, output, options: { nonce: 'marker-one', scratchLabel: 'one', inherited: {}, now: () => clock, sleep: () => { clock += 1000 }, log: (text) => calls.push({ log: text }) }, fault: '', recovery: 'rendered' }
   const result = (o) => ({ status: 0, stderr: '', stdout: JSON.stringify(o) })
   const merge = (a, b) => {
     if (Array.isArray(b)) {
@@ -45,28 +50,53 @@ export function serverFixture(m, dir) {
   const run = (_c, args, input) => {
     const patchFile = args.find((a) => a.startsWith('--patch-file='))?.slice('--patch-file='.length)
     const o = patchFile ? JSON.parse(readFileSync(patchFile, 'utf8')) : input && JSON.parse(input), dry = args.includes('--dry-run=server'), manager = args.find((a) => a.startsWith('--field-manager='))?.split('=')[1]
+    const resource = args[1]?.replace(/^(Deployment|Service|ConfigMap)\.[^/]+\//, '$1/')
     calls.push({ args, object: o && clone(o) })
+    if (args[0] === 'config') return result(kube)
+    if (args[1] === 'namespace' && args[2] === 'kube-system') return { status: 0, stderr: '', stdout: 'expected-uid' }
+    if (args[1] === 'nodes') return result({ items: [{ metadata: { name: 'ok170-node' } }] })
+    if (args[1] === 'configmap') return result({ data: { runNonce: f.fault === 'marker' ? 'other' : 'marker-one' } })
+    if (args[0] === 'get' && args[1]?.startsWith('Namespace/')) {
+      if (f.fault === 'namespace-existing' && !namespaceObject) return result({ metadata: { uid: 'foreign' } })
+      if (f.fault === 'cleanup-read' && deletionReads) return { status: 1, stderr: 'denied' }
+      if (deletionReads && f.fault !== 'cleanup-timeout' && deletionReads++ >= 3) namespaceObject = undefined
+      return namespaceObject ? result(namespaceObject) : { status: 0, stderr: '', stdout: '' }
+    }
     if (args[0] === 'kustomize') return { status: 0, stderr: '', stdout: (args[1].endsWith('ok-shared-breakglass') ? [svc] : f.render).map((o) => JSON.stringify(o)).join('\n---\n') }
-    if (args[0] === 'create') return result({ ...o, metadata: { ...o.metadata, ...(f.fault === 'uid' ? {} : { uid: 'scratch-' + f.options.nonce }) } })
-    if (args[0] === 'delete') return f.fault.includes('cleanup') ? { status: 1, stderr: 'denied' } : result({ deleted: true })
-    if (args[0] === 'get' && args[1] === 'ResourceQuota/no-pods') return result({ status: { hard: { pods: quotaReads++ < (f.fault === 'quota' ? 2 : 1) ? '1' : '0' } } })
+    if (args[0] === 'create') {
+      const created = { ...o, metadata: { ...o.metadata, ...(f.fault === 'uid' ? {} : { uid: 'scratch-' + f.options.scratchLabel }) } }
+      if (o.kind === 'Namespace') {
+        namespaceObject = created
+        if (f.fault === 'create-timeout') return { status: null, error: { code: 'ETIMEDOUT' }, stderr: '' }
+      }
+      return result(created)
+    }
+    if (args[0] === 'delete') { deletionReads = 1; return ['cleanup', 'rejection-cleanup'].includes(f.fault) ? { status: 1, stderr: 'denied' } : result({ deleted: true }) }
+    if (args[0] === 'get' && args[1] === 'ResourceQuota/no-pods') return result({ status: { hard: { pods: quotaReads++ < (f.fault === 'quota' ? Infinity : 1) ? '1' : '0' } } })
     if (args[0] === 'get') {
-      const current = state.get(args[1])
-      if (f.fault === 'fidelity') current.metadata.managedFields = clock < 180000 ? [] : clone(refs.find((r) => key(r) === args[1]).metadata.managedFields.filter((e) => !e.subresource))
+      const current = state.get(resource)
+      if (f.fault === 'fidelity' || f.fault === 'two-rounds' && (ownershipRounds < 3 || clock < 98500)) current.metadata.managedFields = []
+      else if (f.fault === 'two-rounds') current.metadata.managedFields = clone(refs.find((r) => key(r) === resource).metadata.managedFields.filter((e) => coowned || e.manager !== bg))
+      if (current.kind === 'Service' && ++serviceReads >= 4 && f.fault === 'pre-owners') current.metadata.managedFields = current.metadata.managedFields.filter((e) => e.manager !== bg)
       // Fresh controller metadata changes on every GET and is retained by dry-run.
       current.metadata.resourceVersion = String(++tick)
-      if (current.kind === 'Deployment') current.metadata.annotations = { ...current.metadata.annotations, 'deployment.kubernetes.io/revision': String(tick) }
+      const update = pending.get(resource)
+      if (update && ++update.reads >= 2 && f.fault !== 'deployment-settle') {
+        current.metadata.annotations = { ...current.metadata.annotations, 'deployment.kubernetes.io/revision': String(current.metadata.generation) }
+        current.status = { observedGeneration: current.metadata.generation }
+        pending.delete(resource)
+      }
       admissionReads++
       return result(current)
     }
     if (args[0] === 'patch') {
-      const current = state.get(args[1])
+      const current = state.get(resource)
       for (const op of o) {
         const path = op.path.slice(1).split('/').map((s) => s.replaceAll('~1', '/').replaceAll('~0', '~')); let target = current
         for (const p of path.slice(0, -1)) target = target[p]
-        if (op.op === 'remove') delete target[path.at(-1)]; else target[path.at(-1)] = op.value
+        if (op.op === 'test') { if (!isDeepStrictEqual(target[path.at(-1)], op.value)) throw new Error('JSON patch test'); continue }
+        if (op.op === 'remove') delete target[path.at(-1)]; else target[path.at(-1)] = clone(op.value)
       }
-      current.metadata.managedFields = refs.find((r) => key(r) === args[1]).metadata.managedFields.filter((e) => !e.subresource)
       return result(current)
     }
     const objectKey = key(o), before = state.get(objectKey)
@@ -74,7 +104,7 @@ export function serverFixture(m, dir) {
     if (dry && f.fault === 'rejection') return { status: 1, stderr: 'server unavailable' }
     const changedSelector = o.kind === 'Service' && o.spec?.selector?.fault
     if (dry && (f.fault === 'single-conflict' && coowned && o.kind === 'Deployment' && o.spec.template.spec.containers[0].image === 'c1' || f.fault === 'verifier' || f.fault === 'scheduled' && o.kind === 'Deployment' && o.spec.template.spec.containers[0].image === 'p1' && !coowned || changedSelector && coowned || f.fault === 'managers')) {
-      return { status: 1, stdout: '', stderr: f.fault === 'managers' ? 'Warning: fixture\nerror: Apply failed with 2 conflicts: conflicts with "a":\n- .spec.selector\nconflicts with "b": .spec.ports\n' : conflictStderr }
+      return { status: 1, stdout: '', stderr: f.fault === 'managers' ? multiConflictStderr : conflictStderr }
     }
     let after = merge(before, o)
     if (o.kind === 'Service') after.spec = { ...after.spec, clusterIP: '10.0.0.7', sessionAffinity: 'None' }
@@ -82,20 +112,33 @@ export function serverFixture(m, dir) {
     after.metadata.uid = 'uid-' + objectKey
     if (dry && f.fault === 'pre-service' && o.kind === 'Service') after.spec.sessionAffinity = 'ClientIP'
     if (dry) {
+      if (pending.has(objectKey)) after.metadata.annotations['deployment.kubernetes.io/revision'] = 'unsettled-bump'
+      if (f.fault === 'admission-uid') after.metadata.uid = 'replacement'
       // Detect a dry-run performed without the immediately preceding fresh read.
       if (!admissionReads) throw new Error('stub expected a fresh GET')
       admissionReads = 0
       return result(after)
     }
-    if (manager === bg && !o.spec) coowned = false
+    if (manager === bg && !o.spec) {
+      if (f.fault !== 'post-owners') coowned = false
+      if (f.fault === 'post-projection') after.spec.selector = { changed: 'bad' }
+    }
+    if (o.kind === 'Service' && manager === live) ownershipRounds++
     const reference = refs.find((r) => key(r) === objectKey)
-    after.metadata.managedFields = clone(reference.metadata.managedFields.filter((e) => !e.subresource && (coowned || e.manager !== bg)))
+    after.metadata.managedFields = clone(reference.metadata.managedFields.filter((e) => (coowned || e.manager !== bg)))
     const list = partials.get(objectKey) ?? []; list.push({ manager, o }); partials.set(objectKey, list)
+    if (o.kind === 'Deployment') {
+      after.metadata.generation = (before?.metadata.generation ?? 0) + 1
+      after.status = clone(before?.status ?? { observedGeneration: 0 })
+      pending.set(objectKey, { reads: 0 })
+    }
+    if (f.fault === 'final-values' && ownershipRounds >= 1 && o.kind === 'ConfigMap') after.data = { 'observations.json': 'corrupt' }
     state.set(objectKey, after)
     return result(after)
   }
   f.options.run = run
   f.run = () => {
+    writeFileSync(join(dir, 'fields-only.json'), JSON.stringify([refs[0]]))
     for (const packageName of ['g0-pre-h', 'g0-post-h', 'post-upgrade', 'rollback', 'forward']) {
       const p = join(dir, 'rehearsal-packages', packageName); mkdirSync(join(p, 'recovery'), { recursive: true })
       for (const [name, o] of Object.entries(packages)) writeFileSync(join(p, name + '.json'), JSON.stringify(o))

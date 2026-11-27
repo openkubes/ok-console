@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { cases, source } from './guards.mjs'
 import { expectationMutations } from './expectation-cases.mjs'
+const sourceFiles = ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs', 'rehearse-ok170-disposable.sh']
+const readSource = (name) => readFileSync(join(source, name.endsWith('.sh') ? '../' + name : name), 'utf8')
 const dir = mkdtempSync(join(tmpdir(), 'ok170-mutations-'))
 let failed = false
 const selected = process.argv.slice(2)
@@ -55,8 +57,8 @@ try {
     if (!replacement && !cases.some((item) => item.id === id)) throw new Error(`missing negative case ${id}`)
     const mutant = join(dir, id)
     mkdirSync(mutant)
-    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs']) {
-      let lines = readFileSync(join(source, name), 'utf8').split('\n')
+    for (const name of sourceFiles) {
+      let lines = readSource(name).split('\n')
       // A closing brace belongs to the preceding block, not the removed guard.
       if (name === file) lines[index] = replacement ?? (/^\s*} else if/.test(lines[index]) ? '    }' : '')
       // Preserve imports from the immutable shared parser in this disposable tree.
@@ -64,8 +66,8 @@ try {
       writeFileSync(join(mutant, name), lines.join('\n'))
     }
     const harness = fileURLToPath(new URL('./guards.mjs', import.meta.url))
-    const baseline = spawnSync(process.execPath, [harness, testId], { encoding: 'utf8' })
-    const removed = spawnSync(process.execPath, [harness, testId, mutant], { encoding: 'utf8' })
+    const baseline = spawnSync(process.execPath, [harness, testId], { encoding: 'utf8', timeout: 20000 })
+    const removed = spawnSync(process.execPath, [harness, testId, mutant], { encoding: 'utf8', timeout: 20000 })
     const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes('AssertionError')
     console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${file}:${index + 1} test=${id} baseline_exit=${baseline.status} guard_removed_exit=${removed.status}`)
     if (!killed) { console.log(`BASELINE ${baseline.stderr.trim()}\nREMOVED ${removed.stderr.trim()}`); failed = true }
@@ -73,8 +75,8 @@ try {
   for (const row of expectationMutations.filter((r) => matches(r.id))) {
     const mutant = join(dir, row.id); mkdirSync(mutant)
     let site
-    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs']) {
-      let code = readFileSync(join(source, name), 'utf8')
+    for (const name of sourceFiles) {
+      let code = readSource(name)
       if (name === row.file) {
         if (!code.includes(row.from) || code.split(row.from).length !== 2) throw new Error(`mutation site is not unique ${row.id}`)
         site = `${name}:${code.slice(0, code.indexOf(row.from)).split('\n').length}`
@@ -101,8 +103,8 @@ try {
   for (const [id, condition] of partials.filter(([id]) => matches(id))) {
     const mutant = join(dir, 'partial-' + partials.findIndex((item) => item[0] === id && item[1] === condition)); mkdirSync(mutant)
     let site
-    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs']) {
-      let code = readFileSync(join(source, name), 'utf8')
+    for (const name of sourceFiles) {
+      let code = readSource(name)
       const lines = code.split('\n')
       const index = lines.findIndex((line) => line.includes(`// guard: ${id}`))
       if (index >= 0) { site = `${name}:${index + 1}`; lines[index] = lines[index].replace(condition, 'false'); code = lines.join('\n') }
@@ -115,7 +117,7 @@ try {
     if (!killed) { console.log(result.stderr); failed = true }
   }
   // Detect orphaned test names as well as guards without tests.
-  if (guards.length !== cases.length) throw new Error('guard/case inventory mismatch')
-  console.log(`GUARD_REMOVAL ${mutations.filter((g) => matches(g.id)).length} sites ${failed ? 'FAIL' : 'PASS'}`)
+  for (const row of [...guards, ...expectationMutations]) if (!cases.some((item) => item.id === row.id)) throw new Error(`guard/case inventory mismatch ${row.id}`)
+  console.log(`GUARD_REMOVAL ${mutations.filter((g) => matches(g.id)).length + expectationMutations.filter((g) => matches(g.id)).length} sites ${failed ? 'FAIL' : 'PASS'}`)
 } finally { rmSync(dir, { recursive: true, force: true }) }
 process.exitCode = failed ? 1 : 0

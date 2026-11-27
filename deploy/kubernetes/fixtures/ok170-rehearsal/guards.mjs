@@ -12,9 +12,9 @@ import { spawnSync } from 'node:child_process'
 const here = fileURLToPath(new URL('./', import.meta.url))
 export const source = resolve(here, '../../rehearse-ok170')
 export async function modules(directory = source) {
-  return Object.assign({ cli: resolve(directory, '../rehearse-ok170-disposable.sh') }, ...await Promise.all(['config', 'target', 'packages', 'seed', 'expectations', 'expectations-server'].map((name) => import(pathToFileURL(join(directory, `${name}.mjs`))))))
+  return Object.assign({ cli: resolve(directory, directory === source ? '../rehearse-ok170-disposable.sh' : 'rehearse-ok170-disposable.sh') }, ...await Promise.all(['config', 'target', 'packages', 'seed', 'expectations', 'expectations-server'].map((name) => import(pathToFileURL(join(directory, `${name}.mjs`))))))
 }
-export const cases = [...seedCases, ...expectationCases]
+export const cases = [...seedCases, ...liveSeedCases, ...expectationCases]
 export const cliCases = []
 const add = (id, fn) => (id.startsWith('cli-') ? cliCases : cases).push({ id, fn })
 const reject = (fn, message) => assert.throws(fn, (error) => error.message.includes(message))

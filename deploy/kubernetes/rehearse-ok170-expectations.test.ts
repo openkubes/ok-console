@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process'
 import * as expectations from './rehearse-ok170/expectations.mjs'
 import * as server from './rehearse-ok170/expectations-server.mjs'
 import { expectationCases, treeBytes, assertPrivateTree } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
-import { serverFixture, conflictStderr } from './fixtures/ok170-rehearsal/expectation-server-fixture.mjs'
+import { serverFixture, conflictStderr, multiConflictStderr } from './fixtures/ok170-rehearsal/expectation-server-fixture.mjs'
 const api = { ...expectations, ...server }
 const scratch: string[] = []
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'ok170-server-')); scratch.push(dir); return dir }
@@ -18,7 +18,7 @@ it('server defaults and changing controller revision survive fresh GETs; real ap
   const f = serverFixture(api, temp()), result = f.run()
   expect(result.inputs['pre-h'].deltas['Service/observed-state-producer']).toEqual([])
   expect(result.expectations.p0['WITHDRAW.rejection.json']).toBeUndefined()
-  expect(Object.keys(result.expectations.p0).sort()).toEqual(['C0_ROLLBACK.delta.json', 'C1_UPGRADE.delta.json', 'P0_MANIFEST.delta.json', 'P1_MANIFEST.delta.json'])
+  expect(Object.keys(result.expectations.p0).sort()).toEqual(['C0_ROLLBACK.delta.json', 'C1_UPGRADE.delta.json', 'EMERGENCY_C_MANIFEST.delta.json', 'EMERGENCY_P_MANIFEST.delta.json', 'P0_MANIFEST.delta.json', 'P1_MANIFEST.delta.json', 'recovery/bootstrap-deployment.delta.json', 'recovery/post-recovery-deployment.delta.json'])
   expect(result.expectations.p0b['WITHDRAW.delta.json']).toEqual([{ path: '/spec/selector/app', deleted: true }, { path: '/spec/selector/fault', value: 'unavailable' }])
   expect(result.expectations.g2r['SAME_EPOCH_RESTORE.delta.json']).toEqual([{ path: '/spec/template/spec/containers/0/image', value: 'c1' }])
   for (const phase of ['re', 'rb']) expect(result.expectations[phase]['WITHDRAW_RESTORE.delta.json']).toEqual([{ path: '/spec/selector/app', value: 'producer' }, { path: '/spec/selector/fault', deleted: true }])
@@ -27,7 +27,7 @@ it('server defaults and changing controller revision survive fresh GETs; real ap
   const workload = f.calls.findIndex((c) => c.args?.[0] === 'apply')
   const quota = f.calls.map((c, i) => c.args?.[1] === 'ResourceQuota/no-pods' ? i : -1).filter((i) => i >= 0)
   expect(quota).toHaveLength(2); expect(quota[1]).toBeLessThan(workload)
-  expect(f.calls[0].args).toEqual(['check-target'])
+  expect(f.calls.some((c) => c.args?.[1] === 'configmap')).toBe(true)
   expect(f.calls.filter((c) => c.object?.kind === 'Namespace')).toHaveLength(1)
   expect(f.calls.find((c) => c.object?.kind === 'Namespace').object.metadata.labels).toEqual({ 'pod-security.kubernetes.io/enforce': 'restricted' })
   for (const [index, c] of f.calls.entries()) {
@@ -43,12 +43,13 @@ it('server defaults and changing controller revision survive fresh GETs; real ap
       expect(f.calls[index - 1].args[1]).toBe(`${c.object.kind}/${c.object.metadata.name}`)
     }
   }
-  expect(f.calls.some((c) => c.args?.[0] === 'patch' && c.args.includes('--field-manager=kubectl-rollout') && c.object[0].op === 'remove')).toBe(true)
-  expect(f.calls.at(-1).object.preconditions.uid).toBe('scratch-one')
+  expect(f.calls.some((c) => c.args?.[0] === 'patch' && c.args.includes('--field-manager=kubectl-rollout') && c.object.at(-1).op === 'remove')).toBe(true)
+  expect(f.calls.find((c) => c.args?.[0] === 'delete').object.preconditions.uid).toBe('scratch-one')
+  expect(f.calls.at(-1).log).toBe('cleanup namespace ok170-exp-one gone')
   expect(JSON.parse(readFileSync(f.output + '.created-objects.json', 'utf8'))[0].uid).toBe('scratch-one')
 })
-it('two nonces produce byte-identical expectation and verifier trees with complete hashes and private modes', () => {
-  const a = serverFixture(api, temp()), b = serverFixture(api, temp()); b.options.nonce = 'two'
+it('same marker nonce with different scratch labels produces byte-identical expectation and verifier trees with complete hashes and private modes', () => {
+  const a = serverFixture(api, temp()), b = serverFixture(api, temp()); b.options.scratchLabel = 'two'
   a.run(); b.run()
   expect(treeBytes(a.output)).toEqual(treeBytes(b.output))
   assertPrivateTree(a.output)
@@ -69,7 +70,7 @@ it('cleanup runs after a STOP and logs its own failure without masking the origi
   const f = serverFixture(api, temp()); f.fault = 'rejection-cleanup'
   const run = f.options.run; f.options.run = (c, args, input) => args.includes('--dry-run=server') ? { status: 1, stderr: 'unavailable' } : run(c, args, input)
   expect(f.run).toThrow('STOP expectations unclassified rejection')
-  expect(f.calls.at(-1).log).toBe('STOP expectations kubectl failed, stderr or empty stdout')
+  expect(f.calls.at(-1).log).toBe('cleanup namespace ok170-exp-one: STOP expectations kubectl failed, stderr or empty stdout')
   expect(f.calls.at(-2).object.preconditions.uid).toBe('scratch-one')
   const cleanup = serverFixture(api, temp()); cleanup.fault = 'cleanup'
   expect(cleanup.run).toThrow('STOP expectations kubectl failed, stderr or empty stdout')
@@ -80,10 +81,11 @@ it('classifier mirrors real-format kubectl conflicts, Warning stripping and exac
   writeFileSync(stub, '#!/bin/sh\ncat >&2 <<\'DIAGNOSTIC\'\n' + conflictStderr + 'DIAGNOSTIC\nexit 1\n', { mode: 0o700 })
   const r = spawnSync(stub, [], { encoding: 'utf8' })
   expect(r.status).toBe(1)
-  expect(server.classifyRejection(r.stderr, {})).toEqual({ classification: 'conflict', paths: ['.spec.selector'], managers: ['ok-173-breakglass'] })
+  expect(server.classifyRejection(r.stderr, {})).toEqual({ classification: 'conflict', paths: ['.spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt'], managers: ['kubectl-rollout'] })
+  expect(server.classifyRejection(multiConflictStderr, {}).managers).toHaveLength(6)
   expect(server.classifyRejection(conflictStderr + 'Please review the fields above--bad help\n', {})).toBeNull()
   expect(server.classifyRejection(conflictStderr.replace('1 conflict', '2 conflicts'), {})).toBeNull()
-  expect(server.classifyRejection(conflictStderr.replace('.spec.selector', 'invalid path ?'), {})).toBeNull()
+  expect(server.classifyRejection(conflictStderr.replace('.spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt', 'invalid path ?'), {})).toBeNull()
   const gates = readFileSync(new URL('./ok170-gates.mjs', import.meta.url), 'utf8')
   const production = readFileSync(new URL('./rehearse-ok170/expectations-server.mjs', import.meta.url), 'utf8')
   const block = gates.slice(gates.indexOf('function fieldPath('), gates.indexOf('\nfunction ', gates.indexOf('function classifyRejection(') + 10))
@@ -105,5 +107,5 @@ it('writer refuses symlink output and preserves unrelated parent files on a writ
 it('single-manager rejection writes gate arguments rather than the old offline format', () => {
   const f = serverFixture(api, temp()); f.fault = 'single-conflict'
   const result = f.run()
-  expect(result.expectations.p0['C1_UPGRADE.rejection.json']).toEqual({ paths: ['.spec.selector'], manager: 'ok-173-breakglass' })
+  expect(result.expectations.p0['C1_UPGRADE.rejection.json']).toEqual({ paths: ['.spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt'], manager: 'kubectl-rollout' })
 })

@@ -216,14 +216,14 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     const consoleEnv = Object.fromEntries(consoleSpec.containers.find((c) => c.name === 'console').env.filter((e) => e.value !== undefined).map((e) => [e.name, e.value]))
     const probe = { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'ok170-keycloak-probe', namespace }, spec: {
       restartPolicy: 'Never', activeDeadlineSeconds: budgets.probe, securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: { type: 'RuntimeDefault' } },
-      containers: [{ name: 'probe', image: release.C0.image, securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } }, resources: { requests: { cpu: '10m', memory: '32Mi' }, limits: { cpu: '100m', memory: '128Mi' } }, command: ['node', '-e', 'setTimeout(()=>{},120000)'] }],
+      containers: [{ name: 'probe', image: release.C0.image, securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } }, resources: { requests: { cpu: '10m', memory: '32Mi' }, limits: { cpu: '100m', memory: '128Mi' } }, command: ['/nodejs/bin/node', '-e', 'setTimeout(()=>{},120000)'] }],
     } }
     apply(probe, 'ok-172-live', true)
     try {
       wait('probe ready', budgets.probe, ['wait', '-n', namespace, 'pod/' + probe.metadata.name, '--for=condition=Ready'])
       // CA enters the Pod over stdin; no Secret, local credential file or argv value.
       const script = `const https=require('node:https');let ca='';process.stdin.on('data',x=>ca+=x);process.stdin.on('end',()=>{const r=https.get({host:'192.168.100.207',port:443,servername:'keycloak.ok-shared.internal',headers:{Host:'keycloak.ok-shared.internal'},path:'/realms/openkubes/.well-known/openid-configuration',ca,rejectUnauthorized:true,timeout:10000},s=>{let b='';s.on('data',x=>b+=x);s.on('end',()=>{try{process.exit(s.statusCode===200&&JSON.parse(b).issuer==='https://keycloak.ok-shared.internal/realms/openkubes'?0:2)}catch{process.exit(2)}})});r.on('timeout',()=>r.destroy());r.on('error',()=>process.exit(2))})`
-      try { timed('Keycloak TCP TLS issuer', budgets.probe, () => command(['exec', '-i', '-n', namespace, probe.metadata.name, '--', 'node', '-e', script], readFileSync(config.oidc.caFile))) } catch { stop('seed prerequisite', 'keycloak.ok-shared.internal 192.168.100.207:443 TLS oidc.caFile') }
+      try { timed('Keycloak TCP TLS issuer', budgets.probe, () => command(['exec', '-i', '-n', namespace, probe.metadata.name, '--', '/nodejs/bin/node', '-e', script], readFileSync(config.oidc.caFile))) } catch { stop('seed prerequisite', 'keycloak.ok-shared.internal 192.168.100.207:443 TLS oidc.caFile') }
     } finally {
       wait('probe deletion', budgets.deletion, ['delete', '-n', namespace, 'pod/' + probe.metadata.name, '--wait=true'])
     }
@@ -317,7 +317,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     const pod = pods.find((p) => p.metadata?.labels?.['app.kubernetes.io/name'] === 'ok-console' && !p.metadata.deletionTimestamp)
     poll('Ingress admitted', budgets.ingress, () => {
       const script = `const https=require('node:https');let ca='';process.stdin.on('data',x=>ca+=x);process.stdin.on('end',()=>{const r=https.get({host:${JSON.stringify(config.ingressAddress)},port:443,servername:'console.ok-shared.internal',headers:{Host:'console.ok-shared.internal'},path:'/health/live',ca,rejectUnauthorized:true,timeout:10000},s=>{s.resume();s.on('end',()=>process.exit(s.statusCode===200?0:2))});r.on('timeout',()=>r.destroy());r.on('error',()=>process.exit(2))})`
-      try { command(['exec', '-i', '-n', namespace, pod.metadata.name, '-c', 'console', '--', 'node', '-e', script], readFileSync(config.ingressCaFile)); return true } catch { return false }
+      try { command(['exec', '-i', '-n', namespace, pod.metadata.name, '-c', 'console', '--', '/nodejs/bin/node', '-e', script], readFileSync(config.ingressCaFile)); return true } catch { return false }
     })
     // Fidelity is re-read after rollouts / status have settled, including controller entries.
     const fidelity = {}

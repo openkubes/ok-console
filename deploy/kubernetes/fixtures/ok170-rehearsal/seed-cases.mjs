@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 const ns = 'openkubes-console'
 const object = (kind, name, content = {}) => ({ apiVersion: kind === 'Deployment' ? 'apps/v1' : kind === 'Ingress' ? 'networking.k8s.io/v1' : 'v1', kind, metadata: { name, ...(kind === 'Namespace' ? {} : { namespace: ns }) }, ...content })
@@ -44,6 +44,17 @@ export function seedFixture(m, f) {
     }
   }
   const run = (c, args, input, inherited, options) => {
+    // A patch arrives in a private --patch-file (kubectl cannot open /dev/stdin under spawnSync); record its content.
+    const patchFile = args.find((x) => typeof x === 'string' && x.startsWith('--patch-file='))
+    if (patchFile) {
+      assert.ok(!args[1].startsWith('Secret/'), 'Secret must never enter a patch file')
+      assert.equal(input, undefined)
+      const file = patchFile.slice('--patch-file='.length)
+      assert.equal(statSync(file).mode & 0o777, 0o600)
+      assert.equal(statSync(join(file, '..')).mode & 0o777, 0o700)
+      input = readFileSync(file, 'utf8')
+      for (const value of ['planted-client-secret-170', 'planted-password-170', 'planted-oidc-ca-170']) assert.ok(!input.includes(value))
+    }
     calls.push({ args: [...args], input, options })
     const a = args.filter((v) => !v.startsWith('--request-timeout='))
     if (a[0] === 'config') return JSON.stringify(f.kube)
@@ -55,17 +66,23 @@ export function seedFixture(m, f) {
       let current = state.get(identity(o))
       if (!current) { current = structuredClone(o); current.metadata.uid = 'seed-uid-' + (++seq); state.set(identity(o), current) }
       else merge(current, o)
+      if (settings.reorder && a.includes('--field-manager=ok-170-preview') && current.kind === 'Deployment') current.spec.template.spec.containers[0].env.reverse()
       return a.includes('-o') ? JSON.stringify(current) : ''
     }
     if (a[0] === 'patch') {
-      const o = lookup(a[1])
+      if (settings.restoreRace && calls.filter((c) => c.args[0] === 'patch').length === 2) lookup(a[1]).spec.template.spec.containers[0].env.reverse()
+      if (settings.patchFailure) throw new Error('STOP kubectl planted-client-secret-170')
+      if (settings.race) { lookup(a[1]).spec.template.spec.containers[0].env.reverse(); settings.race = false }
+      const o = structuredClone(lookup(a[1]))
       for (const op of JSON.parse(input)) {
         const parts = op.path.slice(1).split('/').map((s) => s.replaceAll('~1', '/').replaceAll('~0', '~'))
         const last = parts.pop(); let parent = o
         for (const part of parts) parent = parent[part]
+        if (op.op === 'test') { assert.ok(Object.hasOwn(parent, last), 'JSON patch test path must exist'); assert.deepEqual(parent[last], op.value, 'JSON patch test'); continue }
         if (Array.isArray(parent)) { if (op.op === 'remove') parent.splice(Number(last), 1); else if (op.op === 'add') parent.splice(Number(last), 0, op.value); else parent[Number(last)] = op.value }
         else if (op.op === 'remove') delete parent[last]; else parent[last] = op.value
       }
+      state.set(identity(o), o)
       return ''
     }
     if (a[0] === 'delete') {
@@ -81,6 +98,7 @@ export function seedFixture(m, f) {
     }
     if (a[0] === 'wait' || a[0] === 'rollout') return ''
     if (a[0] === 'exec') {
+      if (!a.includes('ok170-keycloak-probe') && settings.ingressFailures > 0) { settings.ingressFailures--; throw new Error('transport failure') }
       if (a.includes('ok170-keycloak-probe') && settings.keycloakFailure) throw new Error('transport failure')
       if (!a.includes('ok170-keycloak-probe') && settings.ingressFailure) throw new Error('transport failure')
       return ''
@@ -114,9 +132,12 @@ export function seedFixture(m, f) {
       if (a.some((v) => v.includes('jsonpath='))) return current.metadata.uid
       const result = structuredClone(current)
       const reference = refs.find((o) => identity(o) === identity(current))
-      if (reference) result.metadata.managedFields = structuredClone(reference.metadata.managedFields)
-      if (settings.badFidelity && name.startsWith('Service')) result.metadata.managedFields[0].fieldsV1['f:spec']['f:selector'] = { 'f:one-path': {} }
+      if (reference && a.includes('--show-managed-fields')) result.metadata.managedFields = structuredClone(reference.metadata.managedFields)
+      if (settings.badFidelity && result.metadata.managedFields && name.startsWith('Service')) result.metadata.managedFields[0].fieldsV1['f:spec']['f:selector'] = { 'f:one-path': {} }
       if (current.kind === 'Deployment') result.status = { readyReplicas: settings.badReplicas ? 0 : current.spec.replicas, updatedReplicas: current.spec.replicas, replicas: current.spec.replicas }
+      if (settings.reorder && calls.some((c) => c.args[0] === 'patch') && name.startsWith('Service') && !settings.forcedRound) { result.metadata.managedFields = []; settings.forcedRound = true }
+      if (settings.liveList !== undefined && current.kind === 'Deployment' && current.metadata.name === 'ok-console' && current.spec.template.metadata.annotations) result.spec.template.spec.containers[0].env = settings.liveList
+      if (settings.corruptValues && current.kind === 'ConfigMap' && reference) result.data = { changed: 'value-must-not-be-logged' }
       return JSON.stringify(result)
     }
     throw new Error('unhandled stub command')
@@ -153,7 +174,17 @@ add('seed-marker-first', (m, f) => {
   assert.ok(s.calls.filter((c) => c.args[0] === 'delete').at(-1).args.includes('/api/v1/namespaces/kube-system/configmaps/ok170-rehearsal-marker'))
   for (const records of [[], [{ kind: 'Namespace', name: ns, uid: 'x' }], [{ kind: 'ConfigMap', name: 'ok170-rehearsal-marker', namespace: 'kube-system' }]]) reject(() => m.assertMarkerFirst(records, 'nonce'), 'marker must be records[0]') })
 add('seed-pull-secret', (m, f) => reject(() => m.seed(f.config, join(f.dir, 'out'), { nonce: 'nonce', run: () => { throw new Error('offline boundary') } }), 'pull secret unsupported'))
-add('seed-nonce', (m, f) => { delete f.config.pullSecretFile; for (const nonce of [undefined, '', ' \n\t']) reject(() => m.seed(f.config, join(f.dir, 'out'), { nonce, run: () => { throw new Error('offline boundary') } }), 'marker nonce required') })
+add('seed-nonce', (m, f) => {
+  delete f.config.pullSecretFile
+  const saved = process.env.OK170_RUN_NONCE
+  try {
+    delete process.env.OK170_RUN_NONCE
+    for (const nonce of [undefined, '', ' \n\t']) reject(() => m.seed(f.config, join(f.dir, 'out'), { nonce, run: () => { throw new Error('offline boundary') } }), 'marker nonce required')
+  } finally {
+    if (saved === undefined) delete process.env.OK170_RUN_NONCE
+    else process.env.OK170_RUN_NONCE = saved
+  }
+})
 add('seed-output', (m, f) => { delete f.config.pullSecretFile; reject(() => m.seed(f.config, f.dir, { nonce: 'nonce' }), 'output exists') })
 add('seed-reference-inventory', (m, f) => { f.put('objects.json', { kind: 'List', items: [] }); f.put('fields-only.json', []); reject(() => m.loadReferences(f.config), 'reference inventory') })
 add('seed-namespace', (m, f) => { const s = seedFixture(m, f); s.render.shift(); reject(s.execute, 'Namespace openkubes-console render') })
@@ -173,3 +204,60 @@ export function assertPrivateOutput(m, f, s) {
   }
   assert.equal(existsSync(join(s.out, 'client')), false)
 }
+
+export const liveSeedCases = [
+  { id: 'seed-retry-record', fn(m, f) { const s = seedFixture(m, f); s.settings.ingressFailures = 1; const record = s.execute(); assert.ok(!Object.hasOwn(record, 'failedStep')) } },
+  { id: 'seed-final-call', fn(m, f) { const s = seedFixture(m, f); s.settings.corruptValues = true; reject(s.execute, 'STOP seed final values ConfigMap/observed-state-producer-cluster-observations /data/observations.json'); const r = readFileSync(join(s.out, 'seed-record.json'), 'utf8'); assert.equal(JSON.parse(r).failedStep, 'final values'); assert.ok(!r.includes('value-must-not-be-logged')) } },
+  { id: 'seed-restore-test', fn(m, f) { const s = seedFixture(m, f); s.settings.restoreRace = true; assert.throws(s.execute, /JSON patch test/); assert.equal(s.state.get('Deployment/ok-console').spec.template.spec.containers[0].env.length, 4) } },
+  { id: 'seed-managed-fields', fn(m, f) {
+    const s = seedFixture(m, f)
+    assert.doesNotThrow(s.execute)
+    const reads = s.calls.filter((c) => c.args[0] === 'get' && c.args.includes('json') && m.referenceNames.some((name) => name.split('/')[1] === c.args[1]?.split('/')[1]))
+    assert.ok(reads.length > 5)
+    assert.ok(reads.every((c) => c.args.includes('--show-managed-fields')))
+  } },
+  { id: 'seed-fresh-index', fn(m, f) {
+    const s = seedFixture(m, f); s.settings.reorder = true
+    try { s.execute() } catch (e) { assert.ok(e.message.startsWith('STOP seed final values'), e.message) }
+    const patches = s.calls.filter((c) => c.args[0] === 'patch' && c.args.includes('--field-manager=kubectl-set'))
+    assert.equal(patches.length, 8)
+    for (const c of patches.filter((c) => JSON.parse(c.input).at(-1).op === 'remove')) {
+      const ops = JSON.parse(c.input), op = ops.at(-1)
+      assert.ok(ops.some((t) => t.op === 'test' && t.path === op.path + '/name'))
+    }
+    const env = s.state.get('Deployment/ok-console').spec.template.spec.containers[0].env
+    assert.equal(new Set(env.map((e) => e.name)).size, 5)
+    assert.equal(env.find((e) => e.name === 'OK_CONSOLE_TENANT_ID').value, 'platform')
+  } },
+  { id: 'seed-patch-test', fn(m, f) { const s = seedFixture(m, f); s.settings.race = true; assert.throws(s.execute, /JSON patch test/); assert.equal(s.state.get('Deployment/ok-console').spec.template.spec.containers[0].env.length, 5) } },
+  { id: 'seed-distroless', fn(m, f) { const s = seedFixture(m, f); s.execute(); const pod = JSON.parse(s.calls.find((c) => c.args[0] === 'apply' && JSON.parse(c.input).kind === 'Pod').input); assert.equal(pod.spec.containers[0].command[0], '/nodejs/bin/node'); const execs = s.calls.filter((c) => c.args[0] === 'exec'); assert.equal(execs.length, 2); for (const c of execs) assert.equal(c.args[c.args.indexOf('--') + 1], '/nodejs/bin/node') } },
+  { id: 'seed-patch-cleanup', fn(m, f) { const s = seedFixture(m, f); s.execute(); for (const c of s.calls.filter((c) => c.args[0] === 'patch')) { const file = c.args.find((a) => a.startsWith('--patch-file=')).slice(13); assert.equal(existsSync(file), false); assert.equal(existsSync(join(file, '..')), false) } } },
+  { id: 'seed-failed-step', fn(m, f) { const s = seedFixture(m, f); s.settings.patchFailure = true; assert.throws(s.execute); const record = readFileSync(join(s.out, 'seed-record.json'), 'utf8'); assert.match(JSON.parse(record).failedStep, /^ownership patch kubectl-set /); assert.ok(!record.includes('planted-')); for (const c of s.calls.filter((c) => c.args[0] === 'patch')) { const file = c.args.find((a) => a.startsWith('--patch-file=')).slice(13); assert.equal(existsSync(file), false); assert.equal(existsSync(join(file, '..')), false) } } },
+]
+
+add('seed-final-values', (m) => {
+  const expected = object('Deployment', 'ok-console', { spec: { env: [{ name: 'A', value: 'one' }, { name: 'B', value: 'two' }] } })
+  m.assertFinalValues(expected, structuredClone(expected))
+  for (const [field, value] of Object.entries({ spec: { a: 1 }, data: { a: 'one' }, binaryData: { a: 'b25l' }, immutable: true })) {
+    const a = object('ConfigMap', 'values', { [field]: value })
+    for (const b of [object('ConfigMap', 'values'), object('ConfigMap', 'values', { [field]: null }), object('ConfigMap', 'values', { [field]: [] })]) reject(() => m.assertFinalValues(a, b), 'STOP seed final values ConfigMap/values /' + field)
+    reject(() => m.assertFinalValues(object('ConfigMap', 'values'), a), 'STOP seed final values ConfigMap/values /' + field)
+  }
+  for (const [field, value] of Object.entries({ labels: { a: 'one' }, annotations: { a: 'one' }, finalizers: ['one', 'two'], ownerReferences: [{ uid: 'one' }] })) {
+    const a = object('ConfigMap', 'values'); a.metadata[field] = value
+    reject(() => m.assertFinalValues(a, object('ConfigMap', 'values')), 'STOP seed final values ConfigMap/values /metadata/' + field)
+  }
+
+  for (const env of [[{ name: 'A', value: 'wrong' }, expected.spec.env[1]], [...expected.spec.env].reverse(), [...expected.spec.env, expected.spec.env[0]], [], null, {}]) reject(() => m.assertFinalValues(expected, { ...expected, spec: { env } }), 'STOP seed final values Deployment/ok-console /spec/env')
+})
+add('seed-update-key', (m, f) => { const s = seedFixture(m, f); s.render[1].spec.template.spec.containers[0].env.push({ name: 'OK_CONSOLE_TENANT_ID', value: 'duplicate' }); reject(s.execute, 'Update list key') })
+
+// Missing, null and non-list live values all stop before a patch can be submitted.
+liveSeedCases.push({ id: 'seed-live-key-shapes', timeout: 15000, fn(m, f) {
+  for (const list of [[], null, {}]) {
+    const s = seedFixture(m, f); s.settings.liveList = list
+    reject(s.execute, 'STOP seed Update list key')
+    assert.equal(s.calls.filter((c) => c.args[0] === 'patch').length, 0)
+    rmSync(s.out, { recursive: true, force: true })
+  }
+} })

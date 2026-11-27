@@ -19,21 +19,53 @@ try {
       if (match) guards.push({ file, index, id: match[1] })
     })
   }
-  for (const { file, index, id } of guards.filter((g) => matches(g.id))) {
-    if (!cases.some((item) => item.id === id)) throw new Error(`missing negative case ${id}`)
+  // Regressions that change a call argument or insertion position rather than remove a guard.
+  const variants = [
+    ['seed-projection-roots', 'seed.mjs', "['spec', 'data', 'binaryData', 'immutable']", '[]', 'seed-final-values'],
+    ['seed-projection-metadata', 'seed.mjs', "['labels', 'annotations', 'finalizers', 'ownerReferences']", '[]', 'seed-final-values'],
+    ['seed-live-key-shapes', 'seed.mjs', "matches.length !== 1", 'false', 'seed-live-key-shapes'],
+    ['seed-restore-test', 'seed.mjs', "{ op: 'test', path: parentPath, value: remaining }, ", '', 'seed-restore-test'],
+    ['seed-final-failed-step', 'seed.mjs', '    record.failedStep ??= step', '    void step', 'seed-final-call'],
+    ['seed-managed-fields', 'seed.mjs', "...scope(o), '--show-managed-fields', '-o'", "...scope(o), '-o'", 'seed-managed-fields'],
+    ['seed-fresh-index', 'seed.mjs', 'const live = get(plan.base)', 'const live = plan.final', 'seed-fresh-index'],
+    ['seed-patch-test', 'seed.mjs', '[...tests, { op: remove', '[{ op: remove', 'seed-patch-test'],
+    ['seed-probe-command', 'seed.mjs', "command: ['/nodejs/bin/node'", "command: ['node'", 'seed-distroless'],
+    ['seed-probe-exec', 'seed.mjs', "probe.metadata.name, '--', '/nodejs/bin/node'", "probe.metadata.name, '--', 'node'", 'seed-distroless'],
+    ['seed-ingress-exec', 'seed.mjs', "'-c', 'console', '--', '/nodejs/bin/node'", "'-c', 'console', '--', 'node'", 'seed-distroless'],
+    ['seed-patch-file-mode', 'seed.mjs', "mode: 0o600, flag: 'wx'", "mode: 0o644, flag: 'wx'", 'seed-patch-cleanup'],
+    ['seed-patch-dir-mode', 'seed.mjs', 'chmodSync(dir, 0o700)', 'chmodSync(dir, 0o755)', 'seed-patch-cleanup'],
+    ['seed-patch-cleanup', 'seed.mjs', 'rmSync(dir, { recursive: true, force: true })', 'void dir', 'seed-patch-cleanup'],
+    ['seed-patch-failure-cleanup', 'seed.mjs', 'rmSync(dir, { recursive: true, force: true })', 'void dir', 'seed-failed-step'],
+    ['seed-failed-step', 'seed.mjs', 'record.failedStep ??= step', "record.failedStep = 'unknown'", 'seed-failed-step'],
+    ['seed-final-call', 'seed.mjs', "for (const base of rendered) assertFinalValues", "for (const base of []) assertFinalValues", 'seed-final-call'],
+
+    ['seed-default-check', 'seed.mjs', 'checkTarget(config, { setup: true, run, inherited })', 'checkTarget(config, { setup: true, run: (...args) => run(...args), inherited })', 'r4-default-seed'],
+    ['seed-default-absent', 'seed.mjs', 'assertSetupAbsent(config, rendered, run)', 'assertSetupAbsent(config, rendered, (...args) => run(...args))', 'r4-default-seed'],
+    ['seed-default-marker', 'seed.mjs', 'createMarker(config, nonce, recordPath, run)', 'createMarker(config, nonce, recordPath, (...args) => run(...args))', 'r4-default-seed'],
+    ['target-timeout-duplicate', 'target.mjs', "if (!bounded.slice(0, flagEnd).some((arg) => arg === '--request-timeout' || arg.startsWith('--request-timeout=')))", 'if (true)', 'target-request-timeout'],
+    ['target-timeout-separator', 'target.mjs', 'const flagEnd = separator < 0 ? bounded.length : separator', 'const flagEnd = bounded.length', 'target-request-timeout'],
+  ].map(([id, file, before, replacement, testId]) => {
+    const lines = readFileSync(join(source, file), 'utf8').split('\n')
+    const index = lines.findIndex((line) => line.includes(before))
+    if (index < 0) throw new Error(`missing mutation site ${id}`)
+    return { id, file, index, replacement: lines[index].replace(before, replacement), testId }
+  })
+  const mutations = [...guards, ...variants]
+  for (const { file, index, id, replacement, testId = id } of mutations.filter((g) => matches(g.id))) {
+    if (!replacement && !cases.some((item) => item.id === id)) throw new Error(`missing negative case ${id}`)
     const mutant = join(dir, id)
     mkdirSync(mutant)
     for (const name of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs']) {
       let lines = readFileSync(join(source, name), 'utf8').split('\n')
       // A closing brace belongs to the preceding block, not the removed guard.
-      if (name === file) lines[index] = /^\s*} else if/.test(lines[index]) ? '    }' : ''
+      if (name === file) lines[index] = replacement ?? (/^\s*} else if/.test(lines[index]) ? '    }' : '')
       // Preserve imports from the immutable shared parser in this disposable tree.
       lines = lines.map((line) => line.replace("'../recovery-image.mjs'", JSON.stringify(fileURLToPath(new URL('../recovery-image.mjs', 'file://' + source + '/')))))
       writeFileSync(join(mutant, name), lines.join('\n'))
     }
     const harness = fileURLToPath(new URL('./guards.mjs', import.meta.url))
-    const baseline = spawnSync(process.execPath, [harness, id], { encoding: 'utf8' })
-    const removed = spawnSync(process.execPath, [harness, id, mutant], { encoding: 'utf8' })
+    const baseline = spawnSync(process.execPath, [harness, testId], { encoding: 'utf8' })
+    const removed = spawnSync(process.execPath, [harness, testId, mutant], { encoding: 'utf8' })
     const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes('AssertionError')
     console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${file}:${index + 1} test=${id} baseline_exit=${baseline.status} guard_removed_exit=${removed.status}`)
     if (!killed) { console.log(`BASELINE ${baseline.stderr.trim()}\nREMOVED ${removed.stderr.trim()}`); failed = true }
@@ -83,7 +115,7 @@ try {
     if (!killed) { console.log(result.stderr); failed = true }
   }
   // Detect orphaned test names as well as guards without tests.
-  if (guards.length + expectationMutations.length !== cases.length) throw new Error('guard/case inventory mismatch')
-  console.log(`GUARD_REMOVAL ${guards.filter((g) => matches(g.id)).length + expectationMutations.filter((r) => matches(r.id)).length} sites ${failed ? 'FAIL' : 'PASS'}`)
+  if (guards.length !== cases.length) throw new Error('guard/case inventory mismatch')
+  console.log(`GUARD_REMOVAL ${mutations.filter((g) => matches(g.id)).length} sites ${failed ? 'FAIL' : 'PASS'}`)
 } finally { rmSync(dir, { recursive: true, force: true }) }
 process.exitCode = failed ? 1 : 0

@@ -2,7 +2,8 @@
 // exactly the same assertions against the production modules.
 import assert from 'node:assert/strict'
 import { expectationCases } from './expectation-cases.mjs'
-import { seedCases } from './seed-cases.mjs'
+import { requestTimeoutCase, processBoundCase, defaultSeedSetup } from './default-runner.mjs'
+import { seedCases, liveSeedCases } from './seed-cases.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, cpSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -61,6 +62,9 @@ export function fixture(m) {
   const prove = () => m.verifyDeviation(original, copy, config.oidc.clientId)
   return { dir, put, kube, config, configPath, nodes, marker, run, calls, pkg, manifest, writePackage, verify, original, copy, deployment, writeDeployment, prove }
 }
+add('target-request-timeout', requestTimeoutCase)
+add('target-process-timeout', processBoundCase)
+add('target-process-kill', processBoundCase)
 add('config-keys', (m, f) => { f.config.extra = true; reject(() => m.validateConfig(f.config), 'config keys') })
 add('config-string', (m, f) => { f.config.nodePrefix = null; reject(() => m.validateConfig(f.config), 'config string') })
 add('config-forbidden', (m, f) => { f.config.forbiddenServers = {}; reject(() => m.validateConfig(f.config), 'config forbiddenServers') })
@@ -247,7 +251,7 @@ function builderRefusal(m, f, secret = false) {
 }
 add('package-diagnostic', (m, f) => { assert.ok(builderRefusal(m, f).includes('builder-specific-refusal')); const other = fixture(m); try { const message = builderRefusal(m, other, true); assert.ok(message.includes('diagnostic withheld')); assert.ok(!message.includes('planted-client-secret-170')) } finally { rmSync(other.dir, { recursive: true, force: true }) } })
 add('package-retained', (m, f) => { const message = builderRefusal(m, f); const stage = /staging=([^\n]+)/.exec(message)?.[1]; assert.ok(stage); assert.ok(existsSync(stage)); })
-export const r4Cases = []
+export const r4Cases = [{ id: 'r4-default-seed', fn: defaultSeedSetup }]
 const r4 = (id, fn) => r4Cases.push({ id, fn })
 for (const action of ['setup', 'create', 'delete']) r4(`r4-default-${action}`, (m, f) => {
   const bin = stubKubectl(f), saved = { ...process.env }
@@ -257,7 +261,7 @@ for (const action of ['setup', 'create', 'delete']) r4(`r4-default-${action}`, (
     const records = join(f.dir, 'records')
     if (action === 'setup') m.assertSetupAbsent(f.config, [])
     if (action === 'create') {
-      m.createMarker(f.config, 'nonce', records)
+      assert.doesNotThrow(() => m.createMarker(f.config, 'nonce', records))
       assert.equal(JSON.parse(readFileSync(records))[0].uid, 'created-uid')
       assert.equal(JSON.parse(readFileSync(join(f.dir, 'stub-marker'))).data.runNonce, 'nonce')
     }
@@ -337,7 +341,7 @@ for (const [id, regression] of [
 ]) add(id, r4Cases.find((item) => item.id === regression).fn)
 export async function runCase(id, directory) {
   const m = await modules(directory), f = fixture(m)
-  try { await [...cases, ...cliCases, ...r4Cases].find((item) => item.id === id).fn(m, f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
+  try { await [...cases, ...cliCases, ...r4Cases, ...liveSeedCases].find((item) => item.id === id).fn(m, f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try { await runCase(process.argv[2], process.argv[3]); console.log(`PASS ${process.argv[2]}`) }

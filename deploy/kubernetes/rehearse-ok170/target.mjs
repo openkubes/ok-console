@@ -33,7 +33,14 @@ export function kubectl(config, args, input, inherited = process.env, { nonce, s
   return targetRead(config, args, input, inherited)
 }
 function targetRead(config, args, input, inherited) {
-  const result = spawnSync('kubectl', ['--context', context, ...args], { env: targetEnvironment(config, inherited), input, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+  const bounded = [...args], separator = bounded.indexOf('--')
+  const flagEnd = separator < 0 ? bounded.length : separator
+  if (!bounded.slice(0, flagEnd).some((arg) => arg === '--request-timeout' || arg.startsWith('--request-timeout='))) bounded.splice(flagEnd, 0, '--request-timeout=15s') // guard: target-request-timeout
+  const options = { env: targetEnvironment(config, inherited), input, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }
+  // Allow the longest seed wait (300s) to finish, while bounding even a stuck client.
+  options.timeout = 330_000 // guard: target-process-timeout
+  options.killSignal = 'SIGKILL' // guard: target-process-kill
+  const result = spawnSync('kubectl', ['--context', context, ...bounded], options)
   if (result.error || result.status !== 0) stop('target', 'kubectl command failed') // guard: target-command
   return result.stdout
 }

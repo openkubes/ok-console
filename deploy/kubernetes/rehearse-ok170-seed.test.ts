@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { scryptSync } from 'node:crypto'
 import { describe, it, expect } from 'vitest'
 import { modules, fixture } from './fixtures/ok170-rehearsal/guards.mjs'
-import { seedCases, seedFixture, assertPrivateOutput } from './fixtures/ok170-rehearsal/seed-cases.mjs'
+import { seedCases, liveSeedCases, seedFixture, assertPrivateOutput } from './fixtures/ok170-rehearsal/seed-cases.mjs'
+import { defaultSeedSetup, requestTimeoutCase } from './fixtures/ok170-rehearsal/default-runner.mjs'
 import { createSessionRuntime } from '../../bff/security/runtime.mjs'
 import { createLocalAccessVerifier } from '../../bff/security/localAccess.mjs'
 import { createKdf } from '../../bff/security/kdf.mjs'
@@ -15,7 +16,7 @@ const withFixture = async (fn: (f: ReturnType<typeof fixture>) => unknown) => {
   try { await fn(f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }
 describe('M3 seed guards', () => {
-  for (const row of seedCases) it(row.id, () => withFixture((f) => row.fn(m, f)))
+  for (const row of [...seedCases, ...liveSeedCases]) it(row.id, () => withFixture((f) => row.fn(m, f)), row.timeout)
 })
 it('seeds in order; records every UID; cleans up the complete record with marker last; outputs contain no supplied values', () => withFixture((f) => {
   const s = seedFixture(m, f), record = s.execute()
@@ -25,11 +26,9 @@ it('seeds in order; records every UID; cleans up the complete record with marker
   const nextWrite = s.calls.findIndex((c) => c.args[0] === 'apply' && JSON.parse(c.input).kind === 'Secret')
   expect(probeDelete).toBeLessThan(nextWrite)
   for (const secret of creates.filter((o) => o.kind === 'Secret')) expect(m.secretClasses['controller-issued']).not.toContain(secret.metadata.name)
-  expect(s.calls.every((c) => c.args.some((a) => a.startsWith('--request-timeout=')))).toBe(true)
   expect(s.calls.filter((c) => ['wait', 'rollout', 'delete'].includes(c.args[0])).every((c) => c.args.some((a) => a.startsWith('--timeout=')))).toBe(true)
   expect(s.calls.some((c) => c.args.includes('--force-conflicts'))).toBe(false)
   for (const c of s.calls.filter((c) => c.args[0] === 'exec')) {
-    expect(c.args.indexOf('--request-timeout=15s')).toBeLessThan(c.args.indexOf('--'))
     expect(c.args.join(' ')).not.toContain('planted-')
     expect(c.args.join(' ')).toContain('rejectUnauthorized:true')
   }
@@ -54,8 +53,8 @@ it('removes and restores both env memberships and the annotations map, then subm
   expect(patches.filter((c) => c.args.includes('--field-manager=kubectl-set'))).toHaveLength(4)
   expect(patches.filter((c) => c.args.includes('--field-manager=kubectl-rollout'))).toHaveLength(2)
   for (let i = 0; i < patches.length; i += 2) {
-    expect(JSON.parse(patches[i].input)[0].op).toBe('remove')
-    expect(JSON.parse(patches[i + 1].input)[0].op).toBe('add')
+    expect(JSON.parse(patches[i].input).at(-1).op).toBe('remove')
+    expect(JSON.parse(patches[i + 1].input).at(-1).op).toBe('add')
   }
   expect(record.temporary).toHaveLength(3)
   for (const temp of record.temporary) { expect(temp.sha256).toMatch(/^[a-f0-9]{64}$/); expect(temp).not.toHaveProperty('value') }
@@ -131,3 +130,6 @@ it('generated credentials load through createSessionRuntime, encrypt/decrypt and
   const other = m.generatedSecrets('ok-shared', 'platform', 'session-key-v1')
   assert.notDeepEqual(g.secrets, other.secrets)
 })
+
+it('every default-runner kubectl subprocess has one request timeout before its separator', () => withFixture((f) => { requestTimeoutCase(m, f) }))
+it('seed default runner reaches marker creation and first apply without an unchecked kubeconfig', () => withFixture((f) => { defaultSeedSetup(m, f) }))

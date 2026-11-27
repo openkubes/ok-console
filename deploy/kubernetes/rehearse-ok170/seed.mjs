@@ -142,6 +142,25 @@ export function assertMarkerFirst(records, nonce) {
   if (records[0]?.kind !== 'ConfigMap' || records[0]?.name !== 'ok170-rehearsal-marker' || records[0]?.namespace !== 'kube-system' || !records[0]?.uid || !nonce?.trim()) stop('seed', 'marker must be records[0]') // guard: seed-marker-first
 }
 
+// Same projection contract as ok170-gates: compare ordered lists and all user fields.
+const pointer = (s) => s.replaceAll('~', '~0').replaceAll('/', '~1')
+export function seedProjection(object) {
+  const result = { metadata: {} }
+  for (const name of ['spec', 'data', 'binaryData', 'immutable']) if (Object.hasOwn(object, name)) result[name] = object[name]
+  for (const name of ['labels', 'annotations', 'finalizers', 'ownerReferences']) if (Object.hasOwn(object.metadata, name)) result.metadata[name] = object.metadata[name]
+  return result
+}
+export function assertFinalValues(expected, actual) {
+  const visit = (a, b, path) => {
+    if (isDeepStrictEqual(a, b)) return
+    if (a && b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b)) {
+      for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) visit(a[name], b[name], path + '/' + pointer(name))
+    }
+    stop('seed final values', key(expected) + ' ' + (path || '/')) // guard: seed-final-values
+  }
+  visit(seedProjection(expected), seedProjection(actual), '')
+}
+
 export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run = kubectl, inherited = process.env, now = () => Date.now(), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
   if (config.pullSecretFile) stop('seed', 'pull secret unsupported') // guard: seed-pull-secret
   if (typeof nonce !== 'string' || !nonce.trim()) stop('seed', 'marker nonce required') // guard: seed-nonce
@@ -155,11 +174,12 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     writeFileSync(join(output, 'seed-inventory.txt'), inventory.join('\n') + '\n', { mode: 0o600 })
     writeFileSync(join(output, 'seed-record.json'), JSON.stringify(record, null, 2) + '\n', { mode: 0o600 })
   }
-  let setup = true
+  let setup = true, step = 'target check'
   const command = (args, input) => run(config, args, input, inherited, { nonce, setup })
-  const get = (o) => JSON.parse(command(['get', resource(o), ...scope(o), '-o', 'json']))
+  const get = (o) => JSON.parse(command(['get', resource(o), ...scope(o), '--show-managed-fields', '-o', 'json']))
   const timed = (name, budget, fn) => {
     const start = now()
+    step = name
     try { return fn() } finally { const durationMs = now() - start; record.waits.push({ name, budgetSeconds: budget, durationMs, withinBudget: durationMs <= budget * 1000 }); save() }
   }
   const wait = (name, budget, args) => timed(name, budget, () => command([...args, `--timeout=${budget}s`]))
@@ -169,6 +189,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     stop('seed', name)
   })
   const apply = (object, manager = 'ok-172-live', track = false) => {
+    step = 'apply ' + manager + ' ' + key(object)
     // Never request the returned Secret body. UIDs are obtained separately.
     command(['apply', '--server-side', `--field-manager=${manager}`, '-f', '-'], JSON.stringify(object))
     if (track) {
@@ -179,7 +200,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
   try {
     checkTarget(config, { setup: true, run, inherited })
     // Kustomize is local, but uses the same checked runner as every other kubectl invocation.
-    const render = (overlay) => parse('yaml', command(['kustomize', join(config.reviewedCheckout, 'deploy/kubernetes/overlays', overlay)]), 'STOP seed render')
+    const render = (overlay) => { step = 'render ' + overlay; return parse('yaml', command(['kustomize', join(config.reviewedCheckout, 'deploy/kubernetes/overlays', overlay)]), 'STOP seed render') }
     const rendered = render('ok-shared-live'), breakglass = render('ok-shared-breakglass')
     const release = readJson(config.releaseJson), refs = loadReferences(config)
     discoverSecrets(rendered)
@@ -192,12 +213,15 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     }
     const ns = rendered.find((o) => o.kind === 'Namespace' && o.metadata.name === namespace)
     if (!ns) stop('seed', 'Namespace openkubes-console render') // guard: seed-namespace
+    step = 'setup absence'
     assertSetupAbsent(config, rendered, run)
+    step = 'marker creation'
     createMarker(config, nonce, recordPath, run)
     setup = false
     assertMarkerFirst(readJson(recordPath), nonce)
     apply(ns, 'ok-172-live', true)
     const requireObject = (kind, name, condition = () => true) => {
+      step = 'prerequisite ' + kind + '/' + name
       let object
       try { object = JSON.parse(command(['get', `${kind}/${name}`, '-o', 'json'])) } catch { stop('seed prerequisite', `${kind}/${name}`) }
       if (!object?.metadata?.name || !condition(object)) stop('seed prerequisite', `${kind}/${name}`) // guard: seed-prerequisite
@@ -235,6 +259,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
       if (!uid) return false
       recordCreatedObject(recordPath, { apiVersion: 'v1', kind: 'Secret', metadata: { name, namespace, uid } }); return true
     })
+    step = 'ownership plan'
     const plans = refs.map((ref) => {
       const base = rendered.find((o) => key(o) === key(ref))
       if (!base || ref.kind === 'Secret' || !Array.isArray(ref.metadata.managedFields)) stop('seed', 'reference object or managedFields') // guard: seed-reference-object
@@ -261,38 +286,56 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
         return command(['patch', resource(base), ...scope(base), '--type=json', `--field-manager=${manager}`, `--patch-file=${file}`])
       } finally { rmSync(dir, { recursive: true, force: true }) }
     }
-    const escape = (s) => s.replaceAll('~', '~0').replaceAll('/', '~1')
-    const updates = (tree, value, prefix = []) => {
-      const result = []
-      for (const [token, fields] of Object.entries(tree)) {
-        if (token === '.') continue
+    const updates = (tree, tokens = []) => Object.entries(tree).flatMap(([token, fields]) => {
+      if (token === '.') return []
+      const path = [...tokens, token]
+      return Object.hasOwn(fields, '.') || Object.keys(fields).length === 0 ? [{ tokens: path, remove: Object.hasOwn(fields, '.') }] : updates(fields, path)
+    })
+    const locate = (object, tokens) => {
+      let value = object
+      const segments = [], tests = []
+      for (const token of tokens) {
         let segment
         if (token.startsWith('f:')) segment = token.slice(2)
-        else if (token.startsWith('k:')) segment = String(value.findIndex((v) => equalKeys(v, JSON.parse(token.slice(2)))))
-        else if (token.startsWith('i:')) segment = token.slice(2)
-        else if (token.startsWith('v:')) segment = String(value.findIndex((v) => isDeepStrictEqual(v, JSON.parse(token.slice(2)))))
-        const finalValue = value[segment], path = [...prefix, segment]
-        // Removing the whole associative element / annotations map reproduces
-        // membership and name ownership that a same-value patch cannot acquire.
-        if (Object.hasOwn(fields, '.') || Object.keys(fields).length === 0) result.push({ path: '/' + path.map(escape).join('/'), finalValue, remove: Object.hasOwn(fields, '.') })
-        else result.push(...updates(fields, finalValue, path))
+        else {
+          const selector = token.startsWith('k:') ? JSON.parse(token.slice(2)) : null
+          const matches = Array.isArray(value) ? value.map((v, i) => (selector ? equalKeys(v, selector) : token.startsWith('v:') ? isDeepStrictEqual(v, JSON.parse(token.slice(2))) : i === Number(token.slice(2))) ? i : -1).filter((i) => i >= 0) : []
+          if (matches.length !== 1) stop('seed', 'Update list key') // guard: seed-update-key
+          segment = String(matches[0])
+          const path = '/' + [...segments, segment].map(pointer).join('/')
+          tests.push(...(selector ? Object.entries(selector).map(([k, v]) => ({ op: 'test', path: path + '/' + pointer(k), value: v })) : [{ op: 'test', path, value: value[segment] }]))
+        }
+        segments.push(segment)
+        value = value?.[segment]
       }
-      return result
+      const path = '/' + segments.map(pointer).join('/')
+      // Also guard maps/leaves and detect concurrent changes before removal.
+      tests.push({ op: 'test', path, value })
+      return { path, tests, finalValue: value }
     }
     poll('ownership settle', budgets.ownership, () => {
       record.ownershipRounds++
       for (const plan of plans) {
         for (const { entry } of plan.entries.filter(({ entry }) => entry.operation === 'Update')) {
-          for (const change of updates(entry.fieldsV1, plan.final)) {
-            const { path, finalValue, remove } = change
+          for (const { tokens, remove } of updates(entry.fieldsV1)) {
+            step = 'ownership patch ' + entry.manager + ' ' + tokens.map((t) => t.startsWith('k:') ? Object.values(JSON.parse(t.slice(2))).join(' ') : t.startsWith('f:') ? t.slice(2) : 'list entry').join(' ')
+            const live = get(plan.base)
+            const { path, tests, finalValue } = locate(live, tokens)
             const temporary = remove ? null : typeof finalValue === 'number' ? finalValue + 1 : typeof finalValue === 'boolean' ? !finalValue : typeof finalValue === 'string' ? finalValue + '-ok170-temporary' : {}
             record.temporary.push({ object: key(plan.base), manager: entry.manager, path, operation: remove ? 'remove/restore' : 'toggle/restore', sha256: hash(temporary) }); save()
-            patch(plan.base, entry.manager, [{ op: remove ? 'remove' : 'replace', path, ...(remove ? {} : { value: temporary }) }])
-            patch(plan.base, entry.manager, [{ op: remove ? 'add' : 'replace', path, value: finalValue }])
+            patch(plan.base, entry.manager, [...tests, { op: remove ? 'remove' : 'replace', path, ...(remove ? {} : { value: temporary }) }])
+            const parentPath = path.slice(0, path.lastIndexOf('/'))
+            const parent = path.slice(1, path.lastIndexOf('/')).split('/').reduce((v, p) => v[p.replaceAll('~1', '/').replaceAll('~0', '~')], live)
+            const remaining = structuredClone(parent)
+            const last = path.slice(path.lastIndexOf('/') + 1).replaceAll('~1', '/').replaceAll('~0', '~')
+            if (remove) { if (Array.isArray(remaining)) remaining.splice(Number(last), 1); else delete remaining[last] }
+            else remaining[last] = temporary
+            patch(plan.base, entry.manager, [...tests.filter((t) => !t.path.startsWith(path)), { op: 'test', path: parentPath, value: remaining }, { op: remove ? 'add' : 'replace', path, value: finalValue }])
           }
         }
         for (const { entry, partial } of plan.entries.filter(({ entry }) => entry.operation === 'Apply')) apply(partial, entry.manager)
       }
+      step = 'ownership fidelity'
       const fidelity = {}
       for (const { ref, base } of plans) fidelity[key(base)] = fidelityDiff(ref.metadata.managedFields, get(base).metadata.managedFields)
       writeFileSync(join(output, 'fidelity.json'), JSON.stringify(fidelity, null, 2) + '\n', { mode: 0o600 })
@@ -304,6 +347,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
       const d = get({ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name, namespace } })
       if (d.status?.readyReplicas !== replicas || d.status?.updatedReplicas !== replicas || d.status?.replicas !== replicas) stop('seed', 'replicas ' + name) // guard: seed-replicas
     }
+    step = 'runtime inventory'
     const nodes = JSON.parse(command(['get', 'nodes', '-o', 'json'])).items
     const pods = JSON.parse(command(['get', 'pods', '-n', namespace, '-o', 'json'])).items
     for (const [name, role, containerName, count] of [['ok-console', 'C0', 'console', 2], ['observed-state-producer', 'P0', 'producer', 1]]) {
@@ -325,12 +369,16 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
       try { command(['exec', '-i', '-n', namespace, pod.metadata.name, '-c', 'console', '--', '/nodejs/bin/node', '-e', script], readFileSync(config.ingressCaFile)); return true } catch { return false }
     })
     // Fidelity is re-read after rollouts / status have settled, including controller entries.
+    step = 'settled fidelity'
     const fidelity = {}
     for (const { ref, base } of plans) fidelity[key(base)] = fidelityDiff(ref.metadata.managedFields, get(base).metadata.managedFields)
     writeFileSync(join(output, 'fidelity.json'), JSON.stringify(fidelity, null, 2) + '\n', { mode: 0o600 })
     for (const [name, diff] of Object.entries(fidelity)) assertFidelity(name, diff)
+    step = 'final values'
+    for (const base of rendered) assertFinalValues(plans.find((p) => key(p.base) === key(base))?.final ?? base, get(base))
     return record
   } catch (error) {
+    record.failedStep ??= step
     if (error.message === 'STOP seed ownership settle') {
       for (const [name, diff] of Object.entries(readJson(join(output, 'fidelity.json')))) assertFidelity(name, diff)
     }

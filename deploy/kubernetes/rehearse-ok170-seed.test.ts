@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { scryptSync } from 'node:crypto'
 import { describe, it, expect } from 'vitest'
 import { modules, fixture } from './fixtures/ok170-rehearsal/guards.mjs'
-import { seedCases, seedFixture, assertPrivateOutput } from './fixtures/ok170-rehearsal/seed-cases.mjs'
+import { seedCases, liveSeedCases, seedFixture, assertPrivateOutput } from './fixtures/ok170-rehearsal/seed-cases.mjs'
 import { defaultSeedSetup, requestTimeoutCase } from './fixtures/ok170-rehearsal/default-runner.mjs'
 import { createSessionRuntime } from '../../bff/security/runtime.mjs'
 import { createLocalAccessVerifier } from '../../bff/security/localAccess.mjs'
@@ -16,7 +16,7 @@ const withFixture = async (fn: (f: ReturnType<typeof fixture>) => unknown) => {
   try { await fn(f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }
 describe('M3 seed guards', () => {
-  for (const row of seedCases) it(row.id, () => withFixture((f) => row.fn(m, f)))
+  for (const row of [...seedCases, ...liveSeedCases]) it(row.id, () => withFixture((f) => row.fn(m, f)), row.timeout)
 })
 it('seeds in order; records every UID; cleans up the complete record with marker last; outputs contain no supplied values', () => withFixture((f) => {
   const s = seedFixture(m, f), record = s.execute()
@@ -53,8 +53,8 @@ it('removes and restores both env memberships and the annotations map, then subm
   expect(patches.filter((c) => c.args.includes('--field-manager=kubectl-set'))).toHaveLength(4)
   expect(patches.filter((c) => c.args.includes('--field-manager=kubectl-rollout'))).toHaveLength(2)
   for (let i = 0; i < patches.length; i += 2) {
-    expect(JSON.parse(patches[i].input)[0].op).toBe('remove')
-    expect(JSON.parse(patches[i + 1].input)[0].op).toBe('add')
+    expect(JSON.parse(patches[i].input).at(-1).op).toBe('remove')
+    expect(JSON.parse(patches[i + 1].input).at(-1).op).toBe('add')
   }
   expect(record.temporary).toHaveLength(3)
   for (const temp of record.temporary) { expect(temp.sha256).toMatch(/^[a-f0-9]{64}$/); expect(temp).not.toHaveProperty('value') }

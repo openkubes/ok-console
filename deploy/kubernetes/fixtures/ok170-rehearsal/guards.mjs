@@ -2,7 +2,7 @@
 // exactly the same assertions against the production modules.
 import assert from 'node:assert/strict'
 import { requestTimeoutCase, processBoundCase, defaultSeedSetup } from './default-runner.mjs'
-import { seedCases } from './seed-cases.mjs'
+import { seedCases, liveSeedCases } from './seed-cases.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, cpSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -340,7 +340,7 @@ for (const [id, regression] of [
 ]) add(id, r4Cases.find((item) => item.id === regression).fn)
 export async function runCase(id, directory) {
   const m = await modules(directory), f = fixture(m)
-  try { await [...cases, ...cliCases, ...r4Cases].find((item) => item.id === id).fn(m, f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
+  try { await [...cases, ...cliCases, ...r4Cases, ...liveSeedCases].find((item) => item.id === id).fn(m, f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try { await runCase(process.argv[2], process.argv[3]); console.log(`PASS ${process.argv[2]}`) }

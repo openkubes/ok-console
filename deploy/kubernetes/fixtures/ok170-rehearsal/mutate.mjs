@@ -20,6 +20,24 @@ try {
   }
   // Regressions that change a call argument or insertion position rather than remove a guard.
   const variants = [
+    ['seed-projection-roots', 'seed.mjs', "['spec', 'data', 'binaryData', 'immutable']", '[]', 'seed-final-values'],
+    ['seed-projection-metadata', 'seed.mjs', "['labels', 'annotations', 'finalizers', 'ownerReferences']", '[]', 'seed-final-values'],
+    ['seed-live-key-shapes', 'seed.mjs', "matches.length !== 1", 'false', 'seed-live-key-shapes'],
+    ['seed-restore-test', 'seed.mjs', "{ op: 'test', path: parentPath, value: remaining }, ", '', 'seed-restore-test'],
+    ['seed-final-failed-step', 'seed.mjs', '    record.failedStep ??= step', '    void step', 'seed-final-call'],
+    ['seed-managed-fields', 'seed.mjs', "...scope(o), '--show-managed-fields', '-o'", "...scope(o), '-o'", 'seed-managed-fields'],
+    ['seed-fresh-index', 'seed.mjs', 'const live = get(plan.base)', 'const live = plan.final', 'seed-fresh-index'],
+    ['seed-patch-test', 'seed.mjs', '[...tests, { op: remove', '[{ op: remove', 'seed-patch-test'],
+    ['seed-probe-command', 'seed.mjs', "command: ['/nodejs/bin/node'", "command: ['node'", 'seed-distroless'],
+    ['seed-probe-exec', 'seed.mjs', "probe.metadata.name, '--', '/nodejs/bin/node'", "probe.metadata.name, '--', 'node'", 'seed-distroless'],
+    ['seed-ingress-exec', 'seed.mjs', "'-c', 'console', '--', '/nodejs/bin/node'", "'-c', 'console', '--', 'node'", 'seed-distroless'],
+    ['seed-patch-file-mode', 'seed.mjs', "mode: 0o600, flag: 'wx'", "mode: 0o644, flag: 'wx'", 'seed-patch-cleanup'],
+    ['seed-patch-dir-mode', 'seed.mjs', 'chmodSync(dir, 0o700)', 'chmodSync(dir, 0o755)', 'seed-patch-cleanup'],
+    ['seed-patch-cleanup', 'seed.mjs', 'rmSync(dir, { recursive: true, force: true })', 'void dir', 'seed-patch-cleanup'],
+    ['seed-patch-failure-cleanup', 'seed.mjs', 'rmSync(dir, { recursive: true, force: true })', 'void dir', 'seed-failed-step'],
+    ['seed-failed-step', 'seed.mjs', 'record.failedStep ??= step', "record.failedStep = 'unknown'", 'seed-failed-step'],
+    ['seed-final-call', 'seed.mjs', "for (const base of rendered) assertFinalValues", "for (const base of []) assertFinalValues", 'seed-final-call'],
+
     ['seed-default-check', 'seed.mjs', 'checkTarget(config, { setup: true, run, inherited })', 'checkTarget(config, { setup: true, run: (...args) => run(...args), inherited })', 'r4-default-seed'],
     ['seed-default-absent', 'seed.mjs', 'assertSetupAbsent(config, rendered, run)', 'assertSetupAbsent(config, rendered, (...args) => run(...args))', 'r4-default-seed'],
     ['seed-default-marker', 'seed.mjs', 'createMarker(config, nonce, recordPath, run)', 'createMarker(config, nonce, recordPath, (...args) => run(...args))', 'r4-default-seed'],

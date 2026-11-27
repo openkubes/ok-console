@@ -44,6 +44,9 @@ export function seedFixture(m, f) {
     }
   }
   const run = (c, args, input, inherited, options) => {
+    // A patch arrives in a private --patch-file (kubectl cannot open /dev/stdin under spawnSync); record its content.
+    const patchFile = args.find((x) => typeof x === 'string' && x.startsWith('--patch-file='))
+    if (patchFile) { assert.equal(input, undefined); input = readFileSync(patchFile.slice('--patch-file='.length), 'utf8') }
     calls.push({ args: [...args], input, options })
     const a = args.filter((v) => !v.startsWith('--request-timeout='))
     if (a[0] === 'config') return JSON.stringify(f.kube)

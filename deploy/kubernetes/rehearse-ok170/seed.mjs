@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync, mkdirSync, lstatSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, lstatSync, mkdtempSync, chmodSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { randomBytes, scryptSync, createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { parse } from '../recovery-image.mjs'
@@ -255,7 +256,16 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     })
     // Introduce absent captured state before the first Update ownership cycle.
     for (const plan of plans) apply(plan.final)
-    const patch = (base, manager, ops) => command(['patch', resource(base), ...scope(base), '--type=json', `--field-manager=${manager}`, '--patch-file=/dev/stdin'], JSON.stringify(ops))
+    // kubectl opens --patch-file; /dev/stdin is a socket under spawnSync input (ENXIO), so use a private file.
+    const patch = (base, manager, ops) => {
+      const dir = mkdtempSync(join(tmpdir(), 'ok170-patch-'))
+      try {
+        chmodSync(dir, 0o700)
+        const file = join(dir, 'patch.json')
+        writeFileSync(file, JSON.stringify(ops), { mode: 0o600, flag: 'wx' })
+        return command(['patch', resource(base), ...scope(base), '--type=json', `--field-manager=${manager}`, `--patch-file=${file}`])
+      } finally { rmSync(dir, { recursive: true, force: true }) }
+    }
     const escape = (s) => s.replaceAll('~', '~0').replaceAll('/', '~1')
     const updates = (tree, value, prefix = []) => {
       const result = []

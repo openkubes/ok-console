@@ -135,7 +135,8 @@ export function seedFixture(m, f) {
       if (reference && a.includes('--show-managed-fields')) result.metadata.managedFields = structuredClone(reference.metadata.managedFields)
       if (settings.badFidelity && result.metadata.managedFields && name.startsWith('Service')) result.metadata.managedFields[0].fieldsV1['f:spec']['f:selector'] = { 'f:one-path': {} }
       if (current.kind === 'Deployment') result.status = { readyReplicas: settings.badReplicas ? 0 : current.spec.replicas, updatedReplicas: current.spec.replicas, replicas: current.spec.replicas }
-      if (settings.reorder && calls.some((c) => c.args[0] === 'patch') && name.startsWith('Service') && !settings.forcedRound) { result.metadata.managedFields = []; settings.forcedRound = true }
+      // Ownership remains unsettled until a second complete Update round repairs it.
+      if (settings.reorder && calls.some((c) => c.args[0] === 'patch') && name.startsWith('Service') && calls.filter((c) => c.args[0] === 'patch' && c.args.includes('--field-manager=kubectl-set')).length < 8) result.metadata.managedFields = []
       if (settings.liveList !== undefined && current.kind === 'Deployment' && current.metadata.name === 'ok-console' && current.spec.template.metadata.annotations) result.spec.template.spec.containers[0].env = settings.liveList
       if (settings.corruptValues && current.kind === 'ConfigMap' && reference) result.data = { changed: 'value-must-not-be-logged' }
       return JSON.stringify(result)

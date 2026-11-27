@@ -107,6 +107,11 @@ export function serverFixture(m, dir) {
       return { status: 1, stdout: '', stderr: f.fault === 'managers' ? multiConflictStderr : conflictStderr }
     }
     let after = merge(before, o)
+    if (f.listOrder && o.kind === 'Deployment' && o.metadata.name === 'ok-console' && !before) {
+      const env = after.spec.template.spec.containers[0].env
+      f.initialEnv = env.map((e) => e.name)
+      if (env.some((e) => e.name === 'CAPTURED')) env.reverse()
+    }
     if (o.kind === 'Service') after.spec = { ...after.spec, clusterIP: '10.0.0.7', sessionAffinity: 'None' }
     if (o.kind === 'Deployment') after.spec.revisionHistoryLimit = 10
     after.metadata.uid = 'uid-' + objectKey
@@ -125,19 +130,30 @@ export function serverFixture(m, dir) {
     }
     if (o.kind === 'Service' && manager === live) ownershipRounds++
     const reference = refs.find((r) => key(r) === objectKey)
-    after.metadata.managedFields = clone(reference.metadata.managedFields.filter((e) => (coowned || e.manager !== bg)))
+    after.metadata.managedFields = clone(reference.metadata.managedFields.filter((e) => (coowned || e.manager !== bg) && (!f.noStatus || !e.subresource)))
     const list = partials.get(objectKey) ?? []; list.push({ manager, o }); partials.set(objectKey, list)
     if (o.kind === 'Deployment') {
       after.metadata.generation = (before?.metadata.generation ?? 0) + 1
       after.status = clone(before?.status ?? { observedGeneration: 0 })
       pending.set(objectKey, { reads: 0 })
     }
-    if (f.fault === 'final-values' && ownershipRounds >= 1 && o.kind === 'ConfigMap') after.data = { 'observations.json': 'corrupt' }
+    if (f.fault === 'final-values' && ownershipRounds >= 2 && o.kind === 'ConfigMap') after.data = { 'observations.json': 'corrupt' }
     state.set(objectKey, after)
     return result(after)
   }
   f.options.run = run
   f.run = () => {
+    if (f.listOrder) {
+      console.spec.template.spec.containers[0].env = [{ name: 'RENDERED', value: 'one' }]
+      const ref = refs.find((o) => key(o) === 'Deployment/ok-console')
+      ref.spec.template.spec.containers[0].env = [{ name: 'RENDERED', value: 'one' }, { name: 'CAPTURED', value: 'two' }]
+      ref.metadata.managedFields[0].fieldsV1 = clone(ref.metadata.managedFields[0].fieldsV1)
+      ref.metadata.managedFields[0].fieldsV1['f:spec']['f:template']['f:spec']['f:containers']['k:{"name":"app"}']['f:env'] = {
+        'k:{"name":"CAPTURED"}': { '.': {}, 'f:name': {}, 'f:value': {} },
+        'k:{"name":"RENDERED"}': { '.': {}, 'f:name': {}, 'f:value': {} },
+      }
+      writeFileSync(join(dir, 'objects.json'), JSON.stringify([...refs.slice(1), ingress]))
+    }
     writeFileSync(join(dir, 'fields-only.json'), JSON.stringify([refs[0]]))
     for (const packageName of ['g0-pre-h', 'g0-post-h', 'post-upgrade', 'rollback', 'forward']) {
       const p = join(dir, 'rehearsal-packages', packageName); mkdirSync(join(p, 'recovery'), { recursive: true })

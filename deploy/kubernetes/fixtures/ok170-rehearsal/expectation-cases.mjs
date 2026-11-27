@@ -36,7 +36,7 @@ negative('server-success', (o) => { o.fault = 'success-warning' }, 'kubectl fail
 negative('server-inventory', (o) => { o.render.splice(0, 1) }, 'render inventory')
 negative('server-uid', (o) => { o.fault = 'uid' }, 'namespace UID')
 negative('server-quota', (o) => { o.fault = 'quota' }, 'quota not enforced')
-negative('server-fidelity', (o) => { o.fault = 'fidelity' }, 'scratch fidelity')
+const fidelityCase = (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'fidelity'; assert.throws(o.run, /STOP seed fidelity/) }
 negative('server-artifact', (o) => { o.packages.P1_MANIFEST.metadata.namespace = 'foreign' }, 'artifact target')
 negative('server-rejection', (o) => { o.fault = 'rejection' }, 'unclassified rejection')
 negative('server-managers', (o) => { o.fault = 'managers' }, 'multiple conflict managers')
@@ -54,6 +54,10 @@ const happy = (m, f) => {
     assert.equal(o.calls[i - 1].args[0], 'get')
     assert.equal(o.calls[i - 1].args[1], `${call.object.kind}/${call.object.metadata.name}`)
   }
+  for (const c of o.calls.filter((c) => c.args?.[0] === 'apply')) {
+    for (const field of ['uid', 'resourceVersion', 'managedFields', 'generation']) assert.ok(!Object.hasOwn(c.object.metadata, field), field)
+    assert.ok(!Object.hasOwn(c.object, 'status'))
+  }
   assert.equal(o.calls.filter((c) => c.args?.[1] === 'ResourceQuota/no-pods').length, 2)
   assert.deepEqual(result.expectations.g2r['SAME_EPOCH_RESTORE.delta.json'], [{ path: '/spec/template/spec/containers/0/image', value: 'c1' }])
   assert.deepEqual(result.expectations.re['WITHDRAW_RESTORE.delta.json'], [{ path: '/spec/selector/app', value: 'producer' }, { path: '/spec/selector/fault', deleted: true }])
@@ -65,10 +69,73 @@ mutation('server-fresh-read', 'expectations-server.mjs', 'const fresh = get(arti
 mutation('server-real-apply', 'expectations-server.mjs', '          apply(artifact)', '', happy)
 mutation('server-quota-order', 'expectations-server.mjs', "quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'])", "quota = { status: { hard: { pods: '0' } } }", happy)
 mutation('server-real-handover', 'expectations-server.mjs', "apply(read('g0-post-h', 'HANDOVER_ARTIFACT'), bg)", '', happy)
-mutation('server-shared-ownership', 'expectations-server.mjs', '      ownershipRound(plans, { command:', '      void (plans, { command:', happy)
+mutation('server-shared-ownership', 'seed.mjs', '      ownershipRound(plans, { command,', '      void (plans, { command,', happy)
 mutation('server-settle-call', 'expectations-server.mjs', '    settleDeployment(o)', '', happy)
-mutation('server-rounds', 'expectations-server.mjs', 'round < 3', 'round < 1', (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'two-rounds'; assert.doesNotThrow(o.run) })
-mutation('server-final-check', 'expectations-server.mjs', 'assertFinalValues(expected[i], finalProjection(get(p.base)))', 'void expected[i]', (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'final-values'; assert.throws(o.run, /STOP seed final values/) })
+mutation('server-rounds', 'seed.mjs', 'round < 3', 'round < 1', (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'two-rounds'; assert.doesNotThrow(o.run) })
+mutation('server-final-check', 'seed.mjs', 'for (const base of rendered) assertFinalValues', 'for (const base of []) assertFinalValues', (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'final-values'; assert.throws(o.run, /STOP seed final values/) })
+mutation('server-fidelity', 'seed.mjs', 'fidelity[key(base)] = fidelityDiff(fidelityEntries(ref.metadata.managedFields), fidelityEntries(get(base).metadata.managedFields))', 'fidelity[key(base)] = fidelityDiff([], [])', fidelityCase)
+mutation('server-status-filter', 'expectations-server.mjs', 'fidelityEntries: nonStatus', 'fidelityEntries: (entries) => entries', (m, f) => {
+  const o = serverFixture(m, f.dir)
+  o.noStatus = true
+  assert.doesNotThrow(o.run)
+})
+mutation('server-default-base', 'expectations-server.mjs', 'prepareBase: (o) => rewrite({ apiVersion: o.apiVersion, ...finalProjection(get(o)) })', 'prepareBase: (o) => o', happy)
+mutation('server-default-metadata', 'expectations-server.mjs', 'prepareBase: (o) => rewrite({ apiVersion: o.apiVersion, ...finalProjection(get(o)) })', 'prepareBase: get', happy)
+export const sequenceOrderCase = (m, f) => {
+  const o = serverFixture(m, f.dir)
+  o.listOrder = true
+  assert.doesNotThrow(o.run)
+  const applies = o.calls.filter((c) => c.args?.[0] === 'apply' && c.object?.kind === 'Deployment' && c.object.metadata.name === 'ok-console')
+  assert.deepEqual(applies[0].object.spec.template.spec.containers[0].env.map((e) => e.name), ['RENDERED'])
+  assert.deepEqual(o.initialEnv, ['RENDERED'])
+}
+mutation('server-rendered-first', 'seed.mjs', "for (const o of rendered) apply(o, 'ok-172-live', true)", "for (const p of ownershipPlans(refs, rendered, breakglass)) apply(p.final)", sequenceOrderCase)
+const sequenceFixture = (m, { bad = false, settledBad = false } = {}) => {
+  const base = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'sequence', namespace: 'scratch' }, data: { key: 'value' } }
+  const entries = [{ manager: 'ok-172-live', operation: 'Apply', apiVersion: 'v1', fieldsType: 'FieldsV1', fieldsV1: { 'f:data': { 'f:key': {} } } }]
+  const ref = { ...base, metadata: { ...base.metadata, managedFields: entries } }
+  let clock = 0, after = 0
+  const record = { temporary: [], ownershipRounds: 0 }, waits = []
+  const run = () => m.seedObjectSequence([base], [ref], [], {
+    command: () => {}, apply: () => {},
+    get: () => ({ ...base, metadata: { ...base.metadata, managedFields: bad || settledBad && after ? [] : entries } }),
+    now: () => clock, sleep: (ms) => { clock += ms }, record,
+    timed: (name, budget, fn) => { waits.push([name, budget]); return fn() },
+    afterOwnership: () => { after++ },
+  })
+  return { run, record, waits, elapsed: () => clock, after: () => after }
+}
+const boundedFailure = (m) => {
+  const f = sequenceFixture(m, { bad: true })
+  assert.throws(f.run, /STOP seed fidelity ConfigMap\/sequence/)
+  assert.equal(f.record.ownershipRounds, 3)
+  assert.equal(f.elapsed(), 180000)
+  assert.deepEqual(f.waits, Array.from({ length: 3 }, () => ['ownership settle', 60]))
+  assert.equal(f.after(), 0)
+}
+const immediateSuccess = (m) => {
+  const f = sequenceFixture(m)
+  assert.doesNotThrow(f.run)
+  assert.equal(f.record.ownershipRounds, 1)
+  assert.equal(f.elapsed(), 0)
+  assert.equal(f.after(), 1)
+}
+mutation('sequence-round-cap', 'seed.mjs', 'round < 3', 'round < 4', boundedFailure)
+mutation('sequence-deadline', 'seed.mjs', 'if (now() >= deadline) break', 'if (true) break', boundedFailure)
+mutation('sequence-inner-ready', 'seed.mjs', '        if (Object.values(fidelity).every', '        if (false && Object.values(fidelity).every', immediateSuccess)
+mutation('sequence-outer-ready', 'seed.mjs', '\n    if (Object.values(fidelity).every', '\n    if (false && Object.values(fidelity).every', immediateSuccess)
+mutation('sequence-first-fidelity', 'seed.mjs', 'for (const [name, diff] of Object.entries(fidelity)) assertFidelity(name, diff)', 'void fidelity', boundedFailure)
+mutation('sequence-settled-fidelity', 'seed.mjs', 'for (const [name, diff] of Object.entries(readFidelity())) assertFidelity(name, diff)', 'void readFidelity', (m) => {
+  const f = sequenceFixture(m, { settledBad: true })
+  assert.throws(f.run, /STOP seed fidelity ConfigMap\/sequence/)
+})
+const callSite = (fn) => {
+  assert.ok(fn.toString().includes('seedObjectSequence'))
+  assert.ok(!fn.toString().includes('ownershipPlans('))
+  assert.ok(!fn.toString().includes('ownershipRound('))
+}
+mutation('sequence-seed-call', 'seed.mjs', 'seedObjectSequence(rendered.filter', 'ownershipPlans(rendered.filter', (m) => callSite(m.seed))
+mutation('sequence-server-call', 'expectations-server.mjs', 'seedObjectSequence(bases.map', 'ownershipPlans(bases.map', (m) => callSite(m.serverExpectations))
 // Same comparisons as ownership-inventory in ok170-gates.mjs, including subresource.
 export function assertInventory(entries, allow) {
   for (const e of entries) assert.ok(allow.some((a) => a.manager === e.manager && a.operation === e.operation && (a.subresource ?? '') === (e.subresource ?? '')), 'foreign manager or operation')

@@ -239,6 +239,51 @@ export function ownershipRound(plans, { command, get, apply, record = { temporar
       }
 }
 
+/** The seed and scratch oracle execute this one ordered object rebuild. */
+export function seedObjectSequence(rendered, refs, breakglass, {
+  command, get, apply, now, sleep, record = { temporary: [], ownershipRounds: 0 }, save = () => {},
+  setStep = () => {}, onState = () => {}, afterInitialApply = () => {}, afterOwnership = () => {},
+  prepareBase = (o) => o, project = (o) => o, fidelityEntries = (entries) => entries,
+  onFidelity = () => {}, timed = (_name, _budget, fn) => fn(),
+}) {
+  for (const o of rendered) apply(o, 'ok-172-live', true)
+  afterInitialApply()
+  setStep('ownership plan')
+  const plans = ownershipPlans(refs, rendered.map(prepareBase), breakglass, onState)
+  // Introduce captured state only after the plain rendered objects exist.
+  for (const plan of plans) apply(plan.final)
+  const readFidelity = () => {
+    const fidelity = {}
+    for (const { ref, base } of plans) fidelity[key(base)] = fidelityDiff(fidelityEntries(ref.metadata.managedFields), fidelityEntries(get(base).metadata.managedFields))
+    onFidelity(fidelity)
+    return fidelity
+  }
+  let fidelity
+  for (let round = 0; round < 3; round++) {
+    timed('ownership settle', budgets.ownership, () => {
+      const deadline = now() + budgets.ownership * 1000
+      record.ownershipRounds++
+      ownershipRound(plans, { command, get, apply, record, save, setStep })
+      do {
+        setStep('ownership fidelity')
+        fidelity = readFidelity()
+        if (Object.values(fidelity).every((d) => !d.entries.length && !d.managers.missing.length && !d.managers.extra.length)) break
+        if (now() >= deadline) break
+        sleep(1000)
+      } while (true)
+    })
+    if (Object.values(fidelity).every((d) => !d.entries.length && !d.managers.missing.length && !d.managers.extra.length)) break
+  }
+  for (const [name, diff] of Object.entries(fidelity)) assertFidelity(name, diff)
+  afterOwnership()
+  // Re-read after the caller's rollout/status waits, including controller entries.
+  setStep('settled fidelity')
+  for (const [name, diff] of Object.entries(readFidelity())) assertFidelity(name, diff)
+  setStep('final values')
+  for (const base of rendered) assertFinalValues(project(plans.find((p) => key(p.base) === key(base))?.final ?? base), project(get(base)))
+  return plans
+}
+
 export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run = kubectl, inherited = process.env, now = () => Date.now(), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
   if (config.pullSecretFile) stop('seed', 'pull secret unsupported') // guard: seed-pull-secret
   if (typeof nonce !== 'string' || !nonce.trim()) stop('seed', 'marker nonce required') // guard: seed-nonce
@@ -328,69 +373,53 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     const generated = generatedSecrets(consoleEnv.OK_CONSOLE_ENVIRONMENT_ID, consoleEnv.OK_CONSOLE_TENANT_ID, consoleEnv.OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID)
     const supplied = { 'ok-console-oidc': { 'client-secret': readFileSync(config.oidc.clientSecretFile, 'utf8').trim(), 'subjects.json': readFileSync(config.oidc.subjectMappingsFile, 'utf8') }, 'ok-console-oidc-ca': { 'ca.crt': readFileSync(config.oidc.caFile, 'utf8') } }
     for (const [name, stringData] of Object.entries({ ...generated.secrets, ...supplied })) apply({ apiVersion: 'v1', kind: 'Secret', metadata: { name, namespace }, type: 'Opaque', stringData }, 'ok-172-live', true)
-    for (const o of rendered.filter((o) => o !== ns)) apply(o, 'ok-172-live', true)
-    for (const o of rendered.filter((o) => o.kind === 'Certificate')) wait('certificate/' + o.metadata.name, budgets.certificate, ['wait', ...scope(o), resource(o), '--for=condition=Ready'])
-    const cluster = rendered.find((o) => o.kind === 'Cluster')
-    wait('CNPG Ready', budgets.cnpg, ['wait', ...scope(cluster), resource(cluster), '--for=condition=Ready'])
-    for (const name of secretClasses['controller-issued']) poll('controller Secret/' + name, budgets.secret, () => {
-      const uid = command(['get', 'Secret/' + name, '-n', namespace, '--ignore-not-found', '-o', 'jsonpath={.metadata.uid}']).trim()
-      if (!uid) return false
-      recordCreatedObject(recordPath, { apiVersion: 'v1', kind: 'Secret', metadata: { name, namespace, uid } }); return true
+    seedObjectSequence(rendered.filter((o) => o !== ns), refs, breakglass, {
+      command, get, apply, now, sleep, record, save, timed,
+      setStep: (value) => { step = value }, onState: (line) => inventory.push(line),
+      onFidelity: (fidelity) => writeFileSync(join(output, 'fidelity.json'), JSON.stringify(fidelity, null, 2) + '\n', { mode: 0o600 }),
+      afterInitialApply: () => {
+        for (const o of rendered.filter((o) => o.kind === 'Certificate')) wait('certificate/' + o.metadata.name, budgets.certificate, ['wait', ...scope(o), resource(o), '--for=condition=Ready'])
+        const cluster = rendered.find((o) => o.kind === 'Cluster')
+        wait('CNPG Ready', budgets.cnpg, ['wait', ...scope(cluster), resource(cluster), '--for=condition=Ready'])
+        for (const name of secretClasses['controller-issued']) poll('controller Secret/' + name, budgets.secret, () => {
+          const uid = command(['get', 'Secret/' + name, '-n', namespace, '--ignore-not-found', '-o', 'jsonpath={.metadata.uid}']).trim()
+          if (!uid) return false
+          recordCreatedObject(recordPath, { apiVersion: 'v1', kind: 'Secret', metadata: { name, namespace, uid } }); return true
+        })
+      },
+      afterOwnership: () => {
+        for (const [name, replicas] of [['ok-console', 2], ['observed-state-producer', 1]]) {
+          wait('rollout/' + name, budgets.rollout, ['rollout', 'status', 'deployment/' + name, '-n', namespace])
+          const d = get({ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name, namespace } })
+          if (d.status?.readyReplicas !== replicas || d.status?.updatedReplicas !== replicas || d.status?.replicas !== replicas) stop('seed', 'replicas ' + name) // guard: seed-replicas
+        }
+        step = 'runtime inventory'
+        const nodes = JSON.parse(command(['get', 'nodes', '-o', 'json'])).items
+        const pods = JSON.parse(command(['get', 'pods', '-n', namespace, '-o', 'json'])).items
+        for (const [name, role, containerName, count] of [['ok-console', 'C0', 'console', 2], ['observed-state-producer', 'P0', 'producer', 1]]) {
+          const selected = pods.filter((p) => p.metadata?.labels?.['app.kubernetes.io/name'] === name && !p.metadata.deletionTimestamp)
+          if (selected.length !== count) stop('seed', 'Pod count ' + name) // guard: seed-pods
+          for (const pod of selected) for (const container of pod.spec.containers) {
+            const status = pod.status?.containerStatuses?.find((s) => s.name === container.name)
+            const node = nodes.find((n) => n.metadata.name === pod.spec.nodeName)
+            const platform = `${node?.metadata.labels?.['kubernetes.io/os']}/${node?.metadata.labels?.['kubernetes.io/arch']}`
+            const result = imageIDForm(status?.imageID, release[role], platform)
+            record.imageIDs.push({ pod: pod.metadata.name, container: container.name, role, platform, ...result }); save()
+            assertImageID({ ...result, approved: result.approved && container.name === containerName && status?.ready === true })
+          }
+        }
+        // TLS/HTTP verification runs inside an existing Console Pod; CA goes over stdin.
+        const pod = pods.find((p) => p.metadata?.labels?.['app.kubernetes.io/name'] === 'ok-console' && !p.metadata.deletionTimestamp)
+        poll('Ingress admitted', budgets.ingress, () => {
+          const script = `const https=require('node:https');let ca='';process.stdin.on('data',x=>ca+=x);process.stdin.on('end',()=>{const r=https.get({host:${JSON.stringify(config.ingressAddress)},port:443,servername:'console.ok-shared.internal',headers:{Host:'console.ok-shared.internal'},path:'/health/live',ca,rejectUnauthorized:true,timeout:10000},s=>{s.resume();s.on('end',()=>process.exit(s.statusCode===200?0:2))});r.on('timeout',()=>r.destroy());r.on('error',()=>process.exit(2))})`
+          try { command(['exec', '-i', '-n', namespace, pod.metadata.name, '-c', 'console', '--', '/nodejs/bin/node', '-e', script], readFileSync(config.ingressCaFile)); return true } catch { return false }
+        })
+      },
     })
-    step = 'ownership plan'
-    const plans = ownershipPlans(refs, rendered, breakglass, (line) => inventory.push(line))
-    // Introduce absent captured state before the first Update ownership cycle.
-    for (const plan of plans) apply(plan.final)
-    poll('ownership settle', budgets.ownership, () => {
-      record.ownershipRounds++
-      ownershipRound(plans, { command, get, apply, record, save, setStep: (value) => { step = value } })
-      step = 'ownership fidelity'
-      const fidelity = {}
-      for (const { ref, base } of plans) fidelity[key(base)] = fidelityDiff(ref.metadata.managedFields, get(base).metadata.managedFields)
-      writeFileSync(join(output, 'fidelity.json'), JSON.stringify(fidelity, null, 2) + '\n', { mode: 0o600 })
-      return Object.values(fidelity).every((d) => !d.entries.length && !d.managers.missing.length && !d.managers.extra.length)
-    })
-    for (const [name, diff] of Object.entries(readJson(join(output, 'fidelity.json')))) assertFidelity(name, diff)
-    for (const [name, replicas] of [['ok-console', 2], ['observed-state-producer', 1]]) {
-      wait('rollout/' + name, budgets.rollout, ['rollout', 'status', 'deployment/' + name, '-n', namespace])
-      const d = get({ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name, namespace } })
-      if (d.status?.readyReplicas !== replicas || d.status?.updatedReplicas !== replicas || d.status?.replicas !== replicas) stop('seed', 'replicas ' + name) // guard: seed-replicas
-    }
-    step = 'runtime inventory'
-    const nodes = JSON.parse(command(['get', 'nodes', '-o', 'json'])).items
-    const pods = JSON.parse(command(['get', 'pods', '-n', namespace, '-o', 'json'])).items
-    for (const [name, role, containerName, count] of [['ok-console', 'C0', 'console', 2], ['observed-state-producer', 'P0', 'producer', 1]]) {
-      const selected = pods.filter((p) => p.metadata?.labels?.['app.kubernetes.io/name'] === name && !p.metadata.deletionTimestamp)
-      if (selected.length !== count) stop('seed', 'Pod count ' + name) // guard: seed-pods
-      for (const pod of selected) for (const container of pod.spec.containers) {
-        const status = pod.status?.containerStatuses?.find((s) => s.name === container.name)
-        const node = nodes.find((n) => n.metadata.name === pod.spec.nodeName)
-        const platform = `${node?.metadata.labels?.['kubernetes.io/os']}/${node?.metadata.labels?.['kubernetes.io/arch']}`
-        const result = imageIDForm(status?.imageID, release[role], platform)
-        record.imageIDs.push({ pod: pod.metadata.name, container: container.name, role, platform, ...result }); save()
-        assertImageID({ ...result, approved: result.approved && container.name === containerName && status?.ready === true })
-      }
-    }
-    // TLS/HTTP verification runs inside an existing Console Pod; CA goes over stdin.
-    const pod = pods.find((p) => p.metadata?.labels?.['app.kubernetes.io/name'] === 'ok-console' && !p.metadata.deletionTimestamp)
-    poll('Ingress admitted', budgets.ingress, () => {
-      const script = `const https=require('node:https');let ca='';process.stdin.on('data',x=>ca+=x);process.stdin.on('end',()=>{const r=https.get({host:${JSON.stringify(config.ingressAddress)},port:443,servername:'console.ok-shared.internal',headers:{Host:'console.ok-shared.internal'},path:'/health/live',ca,rejectUnauthorized:true,timeout:10000},s=>{s.resume();s.on('end',()=>process.exit(s.statusCode===200?0:2))});r.on('timeout',()=>r.destroy());r.on('error',()=>process.exit(2))})`
-      try { command(['exec', '-i', '-n', namespace, pod.metadata.name, '-c', 'console', '--', '/nodejs/bin/node', '-e', script], readFileSync(config.ingressCaFile)); return true } catch { return false }
-    })
-    // Fidelity is re-read after rollouts / status have settled, including controller entries.
-    step = 'settled fidelity'
-    const fidelity = {}
-    for (const { ref, base } of plans) fidelity[key(base)] = fidelityDiff(ref.metadata.managedFields, get(base).metadata.managedFields)
-    writeFileSync(join(output, 'fidelity.json'), JSON.stringify(fidelity, null, 2) + '\n', { mode: 0o600 })
-    for (const [name, diff] of Object.entries(fidelity)) assertFidelity(name, diff)
-    step = 'final values'
-    for (const base of rendered) assertFinalValues(plans.find((p) => key(p.base) === key(base))?.final ?? base, get(base))
+    assertFinalValues(ns, get(ns))
     return record
   } catch (error) {
     record.failedStep ??= step
-    if (error.message === 'STOP seed ownership settle') {
-      for (const [name, diff] of Object.entries(readJson(join(output, 'fidelity.json')))) assertFidelity(name, diff)
-    }
     throw error
   } finally { save() }
 }

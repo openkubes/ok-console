@@ -1,18 +1,19 @@
 // @vitest-environment node
-import { it, expect, afterEach } from 'vitest'
+import { it, expect, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import * as expectations from './rehearse-ok170/expectations.mjs'
+import * as seed from './rehearse-ok170/seed.mjs'
 import * as server from './rehearse-ok170/expectations-server.mjs'
 import { expectationCases, treeBytes, assertPrivateTree } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
 import { serverFixture, conflictStderr, multiConflictStderr } from './fixtures/ok170-rehearsal/expectation-server-fixture.mjs'
-const api = { ...expectations, ...server }
+const api = { ...expectations, ...server, ...seed }
 const scratch: string[] = []
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'ok170-server-')); scratch.push(dir); return dir }
-afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+afterEach(() => { vi.restoreAllMocks(); for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 for (const item of expectationCases) it(item.id, () => item.fn(api, { dir: temp() }))
 it('server defaults and changing controller revision survive fresh GETs; real applies change subsequent admissions', () => {
   const f = serverFixture(api, temp()), result = f.run()
@@ -108,4 +109,16 @@ it('single-manager rejection writes gate arguments rather than the old offline f
   const f = serverFixture(api, temp()); f.fault = 'single-conflict'
   const result = f.run()
   expect(result.expectations.p0['C1_UPGRADE.rejection.json']).toEqual({ paths: ['.spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt'], manager: 'kubectl-rollout' })
+})
+
+it('both entry points call the exported seed object sequence', () => {
+  expect(typeof seed.seedObjectSequence).toBe('function')
+  const spy = vi.spyOn(seed, 'seedObjectSequence')
+  serverFixture(api, temp()).run()
+  expect(spy).toHaveBeenCalledTimes(1)
+  for (const fn of [seed.seed, server.serverExpectations]) {
+    expect(fn.toString()).toContain('seedObjectSequence')
+    expect(fn.toString()).not.toContain('ownershipPlans(')
+    expect(fn.toString()).not.toContain('ownershipRound(')
+  }
 })

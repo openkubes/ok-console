@@ -4,7 +4,7 @@ import { join, resolve, dirname } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { checkTarget, targetEnvironment, context, recordCreatedObject } from './target.mjs'
-import { loadReferences, ownershipPlans, ownershipRound, assertFinalValues, seedProjection, budgets, fidelityDiff, referenceNames } from './seed.mjs'
+import { loadReferences, seedObjectSequence, seedProjection, budgets, referenceNames } from './seed.mjs'
 import { parse } from '../recovery-image.mjs'
 import { gateDelta, checkpointPlan, unscheduledArtifacts, recoveryArtifacts, writeExpectations } from './expectations.mjs'
 
@@ -174,7 +174,6 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
       sleep(1000)
     } while (now() < deadline)
     if (quota.status?.hard?.pods !== '0') stop('quota not enforced') // guard: server-quota
-    const plans = ownershipPlans(refs, bases.map(rewrite), breakglass)
     const finalProjection = (o) => {
       const projected = structuredClone(seedProjection(o))
       const value = { kind: o.kind, ...projected, metadata: { name: o.metadata.name, ...projected.metadata } }
@@ -184,23 +183,11 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
       }
       return value
     }
-    const expected = plans.map((p) => finalProjection(apply(p.final)))
-    let bad
-    for (let round = 0; round < 3; round++) {
-      const deadline = now() + budgets.ownership * 1000
-      ownershipRound(plans, { command: (a, o) => command(a, o === undefined ? undefined : JSON.parse(o)), get, apply })
-      do {
-        bad = plans.find((p) => {
-          const diff = fidelityDiff(nonStatus(p.ref.metadata.managedFields), nonStatus(get(p.base).metadata.managedFields))
-          return diff.entries.length || diff.managers.missing.length || diff.managers.extra.length
-        })
-        if (!bad || now() >= deadline) break
-        sleep(1000)
-      } while (true)
-      if (!bad) break
-    }
-    if (bad) stop(`scratch fidelity ${id(bad.base)}`) // guard: server-fidelity
-    for (const [i, p] of plans.entries()) assertFinalValues(expected[i], finalProjection(get(p.base)))
+    seedObjectSequence(bases.map(rewrite), refs, breakglass, {
+      command: (a, o) => command(a, o === undefined ? undefined : JSON.parse(o)), get, apply, now, sleep,
+      // Capture server defaults from the initial rendered apply, before ownership changes.
+      prepareBase: (o) => rewrite({ apiVersion: o.apiVersion, ...finalProjection(get(o)) }), project: finalProjection, fidelityEntries: nonStatus,
+    })
     const admit = (artifact) => {
       if (!targets.includes(id(artifact)) || artifact.metadata.namespace !== 'openkubes-console') stop('artifact target') // guard: server-artifact
       const fresh = get(artifact)

@@ -24,6 +24,7 @@ try {
     const { checkTarget } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/target.mjs')))
     const postSetup = output === '--post-setup' // guard: cli-post-setup
     const nonce = process.env.OK170_RUN_NONCE
+    if (postSetup && (typeof nonce !== 'string' || !nonce.trim())) throw new Error('STOP target marker nonce required (CLI)') // guard: cli-required-nonce
     checkTarget(config, postSetup ? { nonce } : { setup: true })
     console.log('TARGET OK')
   } else {

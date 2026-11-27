@@ -49,10 +49,11 @@ export function checkKubeconfig(config, document) {
   if (config.forbiddenServers.some((server) => serverUrl(server) === serverUrl(cluster.server))) stop('target', 'forbidden server') // guard: target-forbidden
 }
 export function checkTarget(config, { nonce, setup = false, inherited = process.env, run = targetRead, lookup = lookupHost } = {}) {
+  if (run === kubectl) run = targetRead // guard: target-default-reader
   hashes.delete(config) // guard: target-invalidate
   const initialHash = digest(config)
   targetEnvironment(config, inherited)
-  if (!setup && (typeof nonce !== 'string' || !nonce)) stop('target', 'marker nonce required') // guard: target-required-nonce
+  if (!setup && (typeof nonce !== 'string' || !nonce.trim())) stop('target', 'marker nonce required') // guard: target-required-nonce
   const documents = parse('yaml', readFileSync(config.kubeconfig, 'utf8'), 'STOP target kubeconfig YAML')
   if (documents.length !== 1) stop('target', 'single kubeconfig document') // guard: target-document
   const [document] = documents
@@ -77,7 +78,7 @@ export function checkTarget(config, { nonce, setup = false, inherited = process.
 }
 export function verifyMarker(config, nonce, run = kubectl, inherited = process.env) {
   const marker = JSON.parse(run(config, ['get', 'configmap', 'ok170-rehearsal-marker', '-n', 'kube-system', '-o', 'json'], undefined, inherited))
-  if (typeof nonce !== 'string' || !nonce || marker.data?.runNonce !== nonce) stop('target', 'marker nonce') // guard: target-marker
+  if (typeof nonce !== 'string' || !nonce.trim() || marker.data?.runNonce !== nonce) stop('target', 'marker nonce') // guard: target-marker
   return marker
 }
 function identity(object) {
@@ -107,7 +108,7 @@ export function recordCreatedObject(path, object) {
   writeFileSync(path, `${JSON.stringify(records, null, 2)}\n`, { mode: 0o600 })
 }
 export function createMarker(config, nonce, recordPath, run = kubectl) {
-  if (typeof nonce !== 'string' || !nonce) stop('target', 'marker nonce required') // guard: target-create-nonce
+  if (typeof nonce !== 'string' || !nonce.trim()) stop('target', 'marker nonce required') // guard: target-create-nonce
   checkTarget(config, { setup: true, run }) // guard: target-create-check
   const marker = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'ok170-rehearsal-marker', namespace: 'kube-system' }, data: { runNonce: nonce } }
   const created = JSON.parse(run(config, ['create', '-f', '-', '-o', 'json'], JSON.stringify(marker), process.env, { setup: true }))

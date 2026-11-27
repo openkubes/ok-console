@@ -1,6 +1,7 @@
 // Round-1 vectors, exercised through the full target check and real kubectl config
 // resolution. Cluster reads use the same deterministic fixture; no cluster is contacted.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { modules, fixture } from './guards.mjs'
@@ -9,8 +10,13 @@ function test(name, fn) {
   const f = fixture(m)
   try { fn(f); console.log(`PASS ${name}`) } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }
+function resolvedConfig(config, args) {
+  const result = spawnSync('kubectl', ['--context', m.context, ...args], { env: { PATH: process.env.PATH, KUBECONFIG: config.kubeconfig, KUBECTL_KUBERC: 'false' }, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  return result.stdout
+}
 function refused(fn, expected = 'STOP ') {
-  assert.throws(fn, (error) => { assert.ok(error.message.includes(expected), error.message); console.log(error.message); return true })
+  assert.throws(fn, (error) => { if (expected === 'STOP ') assert.ok(error.message.startsWith(expected), error.message); else if (expected === 'STOP target kubectl config differential') assert.equal(error.message, expected); else assert.ok(error.message.includes(expected), error.message); console.log(error.message); return true })
 }
 for (const [name, extra] of [
   ['case-insensitive insecure key', '    Insecure-Skip-TLS-Verify: true'],
@@ -20,7 +26,7 @@ for (const [name, extra] of [
 ]) test(`m1-kubeconfig-differential ${name}`, (f) => {
   const yaml = `apiVersion: v1\nkind: Config\nclusters:\n- name: cluster\n  cluster:\n    server: ${f.config.expectedServer}\n    certificate-authority-data: Zml4dHVyZS1jYQ==\n${extra}\nusers:\n- name: user\n  user:\n    token: planted-kube-token-170\ncontexts:\n- name: ${m.context}\n  context:\n    cluster: cluster\n    user: user\ncurrent-context: ${m.context}\n`
   writeFileSync(f.config.kubeconfig, yaml)
-  refused(() => m.checkTarget(f.config, { setup: true, inherited: {}, run: (c, a, i) => a[0] === 'config' ? m.kubectl(c, a, i, { PATH: process.env.PATH }) : f.run(c, a, i) }))
+  refused(() => m.checkTarget(f.config, { setup: true, inherited: {}, run: (c, a, i) => a[0] === 'config' ? resolvedConfig(c, a) : f.run(c, a, i) }), name.startsWith('case-') ? 'STOP target kubectl config differential' : 'STOP ')
 })
 test('m1-kubeconfig-differential KUBECONFIG list', (f) => {
   f.config.kubeconfig = f.put('kube:list', readFileSync(f.config.kubeconfig))

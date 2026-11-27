@@ -175,13 +175,40 @@ function secretNeedles(config) {
     credentials.push(value, value.trim())
   }
   addCredential(readFileSync(config.oidc.clientSecretFile, 'utf8')) // guard: secret-client
-  for (const entry of suppliedDocument(readFileSync(config.oidc.testIdentitiesFile, 'utf8')).flat()) addCredential(entry.password) // guard: secret-identities
+  const identitiesRaw = readFileSync(config.oidc.testIdentitiesFile, 'utf8')
+  addCredential(identitiesRaw) // guard: secret-identities-whole
+  const [identities, ...extraIdentities] = suppliedDocument(identitiesRaw)
+  if (!Array.isArray(identities) || extraIdentities.length) stop('secret', 'credential input shape') // guard: secret-identities-shape
+  for (const entry of identities) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) stop('secret', 'credential input shape') // guard: secret-identity-shape
+    addCredential(entry.password) // guard: secret-identities
+    for (const [key, value] of Object.entries(entry)) {
+      if (key !== 'username' && key !== 'password' && typeof value === 'string') addCredential(value) // guard: secret-identity-extra
+    }
+  }
   if (config.pullSecretFile) {
-    for (const doc of suppliedDocument(readFileSync(config.pullSecretFile, 'utf8'))) {
-      for (const auth of Object.values(doc.auths ?? {})) {
-        for (const key of ['password', 'auth', 'identitytoken']) if (Object.hasOwn(auth, key)) addCredential(auth[key]) // guard: secret-pull
+    const pullRaw = readFileSync(config.pullSecretFile, 'utf8')
+    addCredential(pullRaw) // guard: secret-pull-whole
+    let found = false
+    for (const doc of suppliedDocument(pullRaw)) {
+      if (typeof doc === 'string') continue
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) stop('secret', 'credential input shape') // guard: secret-pull-shape
+      if (doc.auths === undefined) continue
+      if (!doc.auths || typeof doc.auths !== 'object' || Array.isArray(doc.auths)) stop('secret', 'credential input shape') // guard: secret-auths-shape
+      for (const auth of Object.values(doc.auths)) {
+        if (!auth || typeof auth !== 'object' || Array.isArray(auth)) stop('secret', 'credential input shape') // guard: secret-auth-shape
+        for (const key of ['password', 'auth', 'identitytoken', 'registrytoken']) {
+          if (!Object.hasOwn(auth, key)) continue
+          addCredential(auth[key]); found = true // guard: secret-pull
+          if (key === 'auth') {
+            const decoded = Buffer.from(auth.auth, 'base64').toString('utf8')
+            const colon = decoded.indexOf(':')
+            if (colon >= 0) addCredential(decoded.slice(colon + 1)) // guard: secret-auth-password
+          }
+        }
       }
     }
+    if (!found) stop('secret', 'empty credential input') // guard: secret-pull-empty
   }
   return [...new Set(credentials.filter((value) => value.length >= 1).flatMap((value) => [value, JSON.stringify(value).slice(1, -1), Buffer.from(value).toString('base64')]))]
 }

@@ -135,7 +135,7 @@ add('target-url', (m) => { for (const url of ['http://host', 'https://user@host'
 add('target-dns', (m) => reject(() => m.lookupHost('unresolvable.invalid'), 'DNS lookup failed'))
 add('target-hash', (m, f) => { m.checkTarget(f.config, { setup: true, inherited: {}, run: f.run }); f.put('kube.json', JSON.stringify(f.kube) + ' '); reject(() => m.kubectl(f.config, ['config', 'view'], undefined, { PATH: process.env.PATH }), 'kubeconfig changed') })
 add('target-override', (m, f) => { for (const key of ['proxy-url', 'tls-server-name']) { const doc = structuredClone(f.kube); doc.clusters[0].cluster[key] = 'override'; reject(() => m.checkKubeconfig(f.config, doc), 'TLS override') } })
-add('target-required-nonce', (m, f) => { for (const nonce of [undefined, '', {}]) reject(() => m.checkTarget(f.config, { nonce, run: f.run, inherited: {} }), 'marker nonce required') })
+add('target-required-nonce', (m, f) => { for (const nonce of [undefined, '', ' \n\t', {}]) reject(() => m.checkTarget(f.config, { nonce, run: f.run, inherited: {} }), 'marker nonce required') })
 add('target-address', (m, f) => { for (const lookup of [() => ['192.0.2.7'], (host) => host === '192.0.2.1' ? [] : ['192.0.2.7'], (host) => host === '192.0.2.2' ? [] : ['192.0.2.7']]) reject(() => m.checkTarget(f.config, { setup: true, run: f.run, inherited: {}, lookup }), 'forbidden server address') })
 add('target-differential', (m, f) => { for (const field of ['user', 'ca']) { const resolved = structuredClone(f.kube); if (field === 'user') resolved.users[0].user.token = 'foreign'; else resolved.clusters[0].cluster['certificate-authority-data'] = 'b3RoZXI='; reject(() => m.checkTarget(f.config, { setup: true, inherited: {}, run: (c, a, i) => a[0] === 'config' ? JSON.stringify(resolved) : f.run(c, a, i) }), 'kubectl config differential') } })
 for (const [id, action] of [
@@ -190,9 +190,31 @@ add('secret-pull', (m, f) => {
     writeFileSync(join(f.copy, 'leak'), value); reject(() => m.scanSecrets(f.copy, f.config), 'secret output rejected')
   }
 })
-function cliRun(m, f, args, nonce) {
+// The CLI and default-runner regression cases share the PATH fixture.
+function stubKubectl(f) {
   const bin = join(f.dir, 'bin'); mkdirSync(bin, { recursive: true })
-  writeFileSync(join(bin, 'kubectl'), `#!${process.execPath}\nconst a=process.argv.slice(2); console.log(a.includes('--ignore-not-found')?'':a.includes('config')?${JSON.stringify(JSON.stringify(f.kube))}:a.includes('nodes')?${JSON.stringify(JSON.stringify(f.nodes))}:a.includes('configmap')?${JSON.stringify(JSON.stringify(f.marker))}:'expected-uid')\n`, { mode: 0o700 })
+  writeFileSync(join(bin, 'kubectl'), `#!${process.execPath}
+const {readFileSync,writeFileSync,existsSync,appendFileSync,unlinkSync}=require('node:fs')
+const a=process.argv.slice(4), state=${JSON.stringify(join(f.dir, 'stub-marker'))}
+appendFileSync(${JSON.stringify(join(f.dir, 'stub-calls'))}, JSON.stringify(a)+'\\n')
+if(a[0]==='config') console.log(${JSON.stringify(JSON.stringify(f.kube))})
+else if(a.includes('namespace')) console.log('expected-uid')
+else if(a.includes('nodes')) console.log(${JSON.stringify(JSON.stringify(f.nodes))})
+else if(a[0]==='create') {
+ const o=JSON.parse(readFileSync(0,'utf8')); o.metadata.uid='created-uid'
+ writeFileSync(state,JSON.stringify(o)); console.log(JSON.stringify(o))
+} else if(a[0]==='delete') {
+ const options=JSON.parse(readFileSync(0,'utf8'))
+ if(options.preconditions.uid!==JSON.parse(readFileSync(state)).metadata.uid) process.exit(9)
+ unlinkSync(state); console.log('{}')
+} else if(a.includes('--raw')) console.log('{"resources":[{"name":"configmaps","kind":"ConfigMap","namespaced":true}]}')
+else if(a.includes('configmap') || a.includes('ConfigMap/ok170-rehearsal-marker')) console.log(existsSync(state)?readFileSync(state,'utf8'):a.includes('--ignore-not-found')?'':${JSON.stringify(JSON.stringify(f.marker))})
+else console.log('')
+`, { mode: 0o700 })
+  return bin
+}
+function cliRun(m, f, args, nonce) {
+  const bin = stubKubectl(f)
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH }; delete env.KUBECONFIG; delete env.OK170_RUN_NONCE
   if (nonce !== undefined) env.OK170_RUN_NONCE = nonce
   return spawnSync('bash', [m.cli, 'check-target', f.configPath, ...args], { env, encoding: 'utf8' })
@@ -203,7 +225,7 @@ add('cli-post-setup', (m, f) => {
   const good = cliRun(m, f, ['--post-setup'], 'nonce'); assert.equal(good.status, 0, good.stderr); assert.equal(good.stdout.trim(), 'TARGET OK')
 })
 add('cli-empty-nonce', (m, f) => {
-  for (const nonce of [undefined, '']) { const result = cliRun(m, f, ['--post-setup'], nonce); assert.equal(result.status, 2); assert.match(result.stderr, /STOP target marker nonce required/) }
+  for (const nonce of [undefined, '', ' \n\t']) { const result = cliRun(m, f, ['--post-setup'], nonce); assert.equal(result.status, 2); assert.match(result.stderr, /STOP target marker nonce required/) }
 })
 add('cli-arguments', (m, f) => {
   for (const args of [['--other'], ['--post-setup', 'extra']]) { const result = cliRun(m, f, args, 'nonce'); assert.equal(result.status, 2); assert.match(result.stderr, /STOP usage/) }
@@ -223,9 +245,97 @@ function builderRefusal(m, f, secret = false) {
 }
 add('package-diagnostic', (m, f) => { assert.ok(builderRefusal(m, f).includes('builder-specific-refusal')); const other = fixture(m); try { const message = builderRefusal(m, other, true); assert.ok(message.includes('diagnostic withheld')); assert.ok(!message.includes('planted-client-secret-170')) } finally { rmSync(other.dir, { recursive: true, force: true }) } })
 add('package-retained', (m, f) => { const message = builderRefusal(m, f); const stage = /staging=([^\n]+)/.exec(message)?.[1]; assert.ok(stage); assert.ok(existsSync(stage)); })
+export const r4Cases = []
+const r4 = (id, fn) => r4Cases.push({ id, fn })
+for (const action of ['setup', 'create', 'delete']) r4(`r4-default-${action}`, (m, f) => {
+  const bin = stubKubectl(f), saved = { ...process.env }
+  try {
+    process.env.PATH = bin + ':' + saved.PATH
+    delete process.env.KUBECONFIG
+    const records = join(f.dir, 'records')
+    if (action === 'setup') m.assertSetupAbsent(f.config, [])
+    if (action === 'create') {
+      m.createMarker(f.config, 'nonce', records)
+      assert.equal(JSON.parse(readFileSync(records))[0].uid, 'created-uid')
+      assert.equal(JSON.parse(readFileSync(join(f.dir, 'stub-marker'))).data.runNonce, 'nonce')
+    }
+    if (action === 'delete') {
+      writeFileSync(join(f.dir, 'stub-marker'), JSON.stringify(f.marker))
+      m.recordCreatedObject(records, f.marker)
+      m.deleteCreatedObjects(f.config, records, 'nonce')
+      assert.equal(existsSync(join(f.dir, 'stub-marker')), false)
+    }
+    const calls = readFileSync(join(f.dir, 'stub-calls'), 'utf8').trim().split('\n').map(JSON.parse)
+    assert.equal(calls[0][0], 'config')
+    if (action !== 'setup') assert.ok(calls.some((a) => a[0] === action))
+  } finally { for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]; Object.assign(process.env, saved) }
+})
+for (const site of ['required', 'marker', 'create']) r4(`r4-nonce-${site}`, (m, f) => {
+  const nonce = ' \n\t'
+  f.marker.data.runNonce = nonce
+  const call = site === 'required' ? () => m.checkTarget(f.config, { nonce, run: f.run, inherited: {} })
+    : site === 'marker' ? () => m.verifyMarker(f.config, nonce, f.run, {})
+    : () => m.createMarker(f.config, nonce, join(f.dir, 'records'), f.run)
+  reject(call, site === 'marker' ? 'STOP target marker nonce' : 'STOP target marker nonce required')
+})
+r4('r4-cli-nonce', (m, f) => {
+  const result = cliRun(m, f, ['--post-setup'], ' \n\t')
+  assert.equal(result.status, 2)
+  assert.equal(result.stderr.trim(), 'STOP target marker nonce required (CLI)')
+})
+for (const file of ['client', 'identities', 'pull']) for (const form of ['raw', 'trim', 'base64']) r4(`r4-whole-${file}-${form}`, (m, f) => {
+  const path = file === 'client' ? f.config.oidc.clientSecretFile : file === 'identities' ? f.config.oidc.testIdentitiesFile : f.config.pullSecretFile
+  // Escaped credential bytes keep whole-file base64 distinct from field encodings.
+  if (file === 'pull') writeFileSync(path, JSON.stringify({ auths: { registry: { password: 'pull-\"credential-\\value\n-170' } } }))
+  const raw = ' \n' + readFileSync(path, 'utf8') + '\n '
+  writeFileSync(path, raw)
+  writeFileSync(join(f.copy, 'leak'), form === 'base64' ? Buffer.from(raw).toString('base64') : form === 'trim' ? raw.trim() : raw)
+  reject(() => m.scanSecrets(f.copy, f.config), 'STOP secret output rejected')
+})
+r4('r4-identity-extra', (m, f) => {
+  writeFileSync(f.config.oidc.testIdentitiesFile, JSON.stringify([{ username: 'public-user', password: 'private-password', token: 'private-token' }]))
+  writeFileSync(join(f.copy, 'leak'), 'private-token')
+  reject(() => m.scanSecrets(f.copy, f.config), 'STOP secret output rejected')
+})
+for (const key of ['password', 'auth', 'identitytoken', 'registrytoken']) r4(`r4-pull-${key}`, (m, f) => {
+  const value = key === 'auth' ? Buffer.from('public-user:private:password').toString('base64') : 'private-' + key
+  writeFileSync(f.config.pullSecretFile, JSON.stringify({ auths: { registry: { [key]: value } } }))
+  writeFileSync(join(f.copy, 'leak'), key === 'auth' ? 'private:password' : value)
+  reject(() => m.scanSecrets(f.copy, f.config), 'STOP secret output rejected')
+})
+for (const [id, value] of [['opaque', 'opaque-private-file'], ['legacy', { registry: { auth: 'private-auth' } }], ['empty-auths', { auths: {} }], ['username-only', { auths: { registry: { username: 'public-user' } } }]]) r4(`r4-pull-empty-${id}`, (m, f) => {
+  writeFileSync(f.config.pullSecretFile, typeof value === 'string' ? value : JSON.stringify(value))
+  reject(() => m.scanSecrets(f.copy, f.config), 'STOP secret empty credential input')
+})
+for (const [id, value] of [['null', null], ['object', {}], ['scalar', 'opaque'], ['entry-null', [null]], ['entry-array', [[]]], ['entry-scalar', ['opaque']]]) r4(`r4-identities-shape-${id}`, (m, f) => {
+  writeFileSync(f.config.oidc.testIdentitiesFile, JSON.stringify(value))
+  reject(() => m.scanSecrets(f.copy, f.config), 'STOP secret credential input shape')
+})
+for (const [id, value] of [['null', null], ['array', []], ['auths-null', { auths: null }], ['auths-array', { auths: [] }], ['auths-scalar', { auths: 'opaque' }], ['entry-null', { auths: { r: null } }], ['entry-array', { auths: { r: [] } }], ['entry-scalar', { auths: { r: 'opaque' } }]]) r4(`r4-pull-shape-${id}`, (m, f) => {
+  writeFileSync(f.config.pullSecretFile, JSON.stringify(value))
+  reject(() => m.scanSecrets(f.copy, f.config), 'STOP secret credential input shape')
+})
+for (const file of ['identities', 'pull']) r4(`r4-empty-${file}`, (m, f) => {
+  writeFileSync(file === 'pull' ? f.config.pullSecretFile : f.config.oidc.testIdentitiesFile, ' \n\t')
+  reject(() => m.scanSecrets(f.copy, f.config), 'STOP secret empty credential input')
+})
+for (const [id, regression] of [
+  ['target-default-reader', 'r4-default-create'],
+  ['secret-identities-whole', 'r4-whole-identities-base64'],
+  ['secret-identities-shape', 'r4-identities-shape-null'],
+  ['secret-identity-shape', 'r4-identities-shape-entry-null'],
+  ['secret-identity-extra', 'r4-identity-extra'],
+  ['secret-pull-whole', 'r4-whole-pull-base64'],
+  ['secret-pull-shape', 'r4-pull-shape-null'],
+  ['secret-auths-shape', 'r4-pull-shape-auths-null'],
+  ['secret-auth-shape', 'r4-pull-shape-entry-null'],
+  ['secret-auth-password', 'r4-pull-auth'],
+  ['secret-pull-empty', 'r4-pull-empty-opaque'],
+  ['cli-required-nonce', 'r4-cli-nonce'],
+]) add(id, r4Cases.find((item) => item.id === regression).fn)
 export async function runCase(id, directory) {
   const m = await modules(directory), f = fixture(m)
-  try { await [...cases, ...cliCases].find((item) => item.id === id).fn(m, f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
+  try { await [...cases, ...cliCases, ...r4Cases].find((item) => item.id === id).fn(m, f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try { await runCase(process.argv[2], process.argv[3]); console.log(`PASS ${process.argv[2]}`) }

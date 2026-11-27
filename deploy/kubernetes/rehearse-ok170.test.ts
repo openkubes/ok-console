@@ -4,12 +4,12 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, cpSync } fr
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
-import { cases, cliCases, modules, fixture, runCase } from './fixtures/ok170-rehearsal/guards.mjs'
+import { cases, cliCases, r4Cases, modules, fixture, runCase } from './fixtures/ok170-rehearsal/guards.mjs'
 
 const m = await modules()
 afterEach(() => setImmediate())
 describe('OK-170 M1 guard refusals', () => {
-  for (const item of [...cases, ...cliCases]) it(item.id, async () => { await runCase(item.id) })
+  for (const item of [...cases, ...cliCases, ...r4Cases]) it(item.id, async () => { await runCase(item.id) })
 })
 it('valid config; every absent/extra key and wrong nested type is rejected', () => {
   const f = fixture(m)
@@ -221,4 +221,11 @@ it('r3: valueFrom added to the patched entry is refused', () => {
     writeFileSync(join(f.copy, 'C1_UPGRADE.json'), JSON.stringify(patched))
     expect(f.prove).toThrow('original client ID remains')
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})
+
+it('r4: kubeconfig differential reproducer rejects the exact cause', () => {
+  const script = readFileSync(new URL('./fixtures/ok170-rehearsal/reproduce-r2.mjs', import.meta.url), 'utf8')
+  expect(script).toContain("'STOP target kubectl config differential'")
+  expect(script).not.toContain('m.kubectl(')
+  expect(script).toContain('assert.equal(error.message, expected)')
 })

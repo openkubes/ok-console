@@ -10,6 +10,7 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 case "${1:-}" in
   check-target) [[ $# == 2 || ( $# == 3 && $3 == --post-setup ) ]] || { echo 'STOP usage check-target <run-config> [--post-setup]' >&2; exit 2; } ;; # guard: cli-arguments
+  expectations) [[ $# == 4 ]] || { echo 'STOP usage expectations <run-config> <packages-dir> <new-output-dir>' >&2; exit 2; } ;;
   seed) [[ $# == 3 ]] || { echo 'STOP usage seed <run-config> <new-output-dir>' >&2; exit 2; } ;;
   build-packages) [[ $# == 3 || $# == 4 ]] || { echo 'STOP usage build-packages <run-config> <new-output-dir> [inputs-dir]' >&2; exit 2; } ;;
   *) echo 'STOP usage unknown subcommand' >&2; exit 2 ;;
@@ -28,6 +29,10 @@ try {
     if (postSetup && (typeof nonce !== 'string' || !nonce.trim())) throw new Error('STOP target marker nonce required (CLI)') // guard: cli-required-nonce
     checkTarget(config, postSetup ? { nonce } : { setup: true })
     console.log('TARGET OK')
+  } else if (command === 'expectations') {
+    const { serverExpectations } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/expectations-server.mjs')))
+    serverExpectations(config, output, inputs)
+    console.log('EXPECTATIONS OK')
   } else if (command === 'seed') {
     const { seed } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/seed.mjs')))
     seed(config, output, { nonce: process.env.OK170_RUN_NONCE })

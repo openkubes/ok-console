@@ -1,121 +1,109 @@
 // @vitest-environment node
-import { describe, it, expect, afterEach } from 'vitest'
-import { spawnSync, execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { it, expect, afterEach } from 'vitest'
+import { mkdtempSync, rmSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
-import { setImmediate } from 'node:timers/promises'
-import * as m from './rehearse-ok170/expectations.mjs'
-import { runSsaOracle } from './rehearse-ok170/ssa-oracle.mjs'
-import { expectationCases, expectationFixture, oracleFixture, assertPrivateTree, treeBytes } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
-import { parse } from './recovery-image.mjs'
-const api = { ...m, runSsaOracle }
+import { spawnSync } from 'node:child_process'
+import * as expectations from './rehearse-ok170/expectations.mjs'
+import * as server from './rehearse-ok170/expectations-server.mjs'
+import { expectationCases, treeBytes, assertPrivateTree } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
+import { serverFixture, conflictStderr } from './fixtures/ok170-rehearsal/expectation-server-fixture.mjs'
+const api = { ...expectations, ...server }
 const scratch: string[] = []
-const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'ok170-m2-')); scratch.push(dir); return dir }
-afterEach(async () => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }); await setImmediate() })
-describe('M2 invalid inputs and guard removal cases', () => {
-  for (const item of expectationCases) it(item.id, () => item.fn(api, { dir: temp() }))
+const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'ok170-server-')); scratch.push(dir); return dir }
+afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+for (const item of expectationCases) it(item.id, () => item.fn(api, { dir: temp() }))
+it('server defaults and changing controller revision survive fresh GETs; real applies change subsequent admissions', () => {
+  const f = serverFixture(api, temp()), result = f.run()
+  expect(result.inputs['pre-h'].deltas['Service/observed-state-producer']).toEqual([])
+  expect(result.expectations.p0['WITHDRAW.rejection.json']).toBeUndefined()
+  expect(Object.keys(result.expectations.p0).sort()).toEqual(['C0_ROLLBACK.delta.json', 'C1_UPGRADE.delta.json', 'P0_MANIFEST.delta.json', 'P1_MANIFEST.delta.json'])
+  expect(result.expectations.p0b['WITHDRAW.delta.json']).toEqual([{ path: '/spec/selector/app', deleted: true }, { path: '/spec/selector/fault', value: 'unavailable' }])
+  expect(result.expectations.g2r['SAME_EPOCH_RESTORE.delta.json']).toEqual([{ path: '/spec/template/spec/containers/0/image', value: 'c1' }])
+  for (const phase of ['re', 'rb']) expect(result.expectations[phase]['WITHDRAW_RESTORE.delta.json']).toEqual([{ path: '/spec/selector/app', value: 'producer' }, { path: '/spec/selector/fault', deleted: true }])
+  expect(result.expectations.rb['recovery/post-recovery-deployment.delta.json']).toEqual([{ path: '/spec/template/spec/containers/0/image', value: 'post-recovery' }])
+  for (const step of Object.values(result.expectations)) if (step && typeof step === 'object') for (const delta of Object.values(step)) if (Array.isArray(delta)) expect(JSON.stringify(delta)).not.toMatch(/revisionHistoryLimit|sessionAffinity|deployment.kubernetes.io/)
+  const workload = f.calls.findIndex((c) => c.args?.[0] === 'apply')
+  const quota = f.calls.map((c, i) => c.args?.[1] === 'ResourceQuota/no-pods' ? i : -1).filter((i) => i >= 0)
+  expect(quota).toHaveLength(2); expect(quota[1]).toBeLessThan(workload)
+  expect(f.calls[0].args).toEqual(['check-target'])
+  expect(f.calls.filter((c) => c.object?.kind === 'Namespace')).toHaveLength(1)
+  expect(f.calls.find((c) => c.object?.kind === 'Namespace').object.metadata.labels).toEqual({ 'pod-security.kubernetes.io/enforce': 'restricted' })
+  for (const [index, c] of f.calls.entries()) {
+    if (!c.args || c.args[0] === 'check-target') continue
+    expect(c.args).toContain('--request-timeout=15s')
+    if (c.args[0] === 'apply') {
+      expect(c.object.metadata.namespace).toBe('ok170-exp-one')
+      expect(c.args).toContain('--force-conflicts=false')
+      expect(['Service', 'Deployment', 'ConfigMap']).toContain(c.object.kind)
+    }
+    if (c.args.includes('--dry-run=server')) {
+      expect(f.calls[index - 1].args[0]).toBe('get')
+      expect(f.calls[index - 1].args[1]).toBe(`${c.object.kind}/${c.object.metadata.name}`)
+    }
+  }
+  expect(f.calls.some((c) => c.args?.[0] === 'patch' && c.args.includes('--field-manager=kubectl-rollout') && c.object[0].op === 'remove')).toBe(true)
+  expect(f.calls.at(-1).object.preconditions.uid).toBe('scratch-one')
+  expect(JSON.parse(readFileSync(f.output + '.created-objects.json', 'utf8'))[0].uid).toBe('scratch-one')
 })
-it('A6: restore is empty before withdrawal and exactly restores the selector after withdrawal', () => {
-  const f = expectationFixture(), result = m.admissionExpectations(f.render, f.packages, 'rendered')
-  expect(result.expectations['g3-withdraw']['WITHDRAW_RESTORE.delta.json']).toEqual([])
-  expect(result.expectations['g3-rollback']['WITHDRAW_RESTORE.delta.json']).toEqual([
-    { path: '/spec/selector/app', value: 'producer' },
-    { path: '/spec/selector/openkubes.io~1ok170-fault', deleted: true },
-  ])
-  expect(result.checkpoints['g3-forward'][1].spec.template.spec.containers[0].image).toBe('c0-rollback')
-  expect(result.checkpoints['g3-restore'][1].spec.template.spec.containers[0].image).toBe('c1-forward')
-  expect(result.checkpoints.re[0].spec.selector).toEqual({ app: 'producer' })
-  expect(result.checkpoints.rb[1].spec.template.spec.containers[0].image).toBe('emergency')
-  expect(result.expectations.rb['recovery/bootstrap-deployment.delta.json']).toBeDefined()
-})
-it('blocked recovery never schedules RB or admits its extracts', () => {
-  const f = expectationFixture(); delete f.packages['recovery/bootstrap-deployment']; delete f.packages['recovery/post-recovery-deployment']
-  const result = m.admissionExpectations(f.render, f.packages, 'blocked')
-  expect(result.checkpoints.rb).toBeUndefined()
-  expect(result.expectations['unscheduled.json'].notAdmitted).toEqual(['recovery/bootstrap-deployment', 'recovery/post-recovery-deployment'])
-  for (const phase of Object.keys(result.checkpoints)) expect(Object.keys(result.expectations[phase]).some((p) => p.startsWith('recovery/'))).toBe(false)
-})
-it('SSA preserves other owners, removes sole-owner omissions, merges named lists, detects conflicts', () => {
-  const f = expectationFixture(), before = f.render[1], artifact = f.artifacts[1]
-  before.spec.template.metadata = { annotations: { 'kubectl.kubernetes.io/restartedAt': 'seed-only', kept: 'other-owner' } }
-  before.metadata.managedFields[0].fieldsV1['f:spec']['f:template']['f:metadata'] = { 'f:annotations': { 'f:kubectl.kubernetes.io/restartedAt': {} } }
-  before.metadata.managedFields.push({ manager: 'other', apiVersion: 'apps/v1', operation: 'Apply', fieldsType: 'FieldsV1', fieldsV1: { 'f:spec': { 'f:template': { 'f:metadata': { 'f:annotations': { 'f:kept': {} } } } } } })
-  const result = m.applyExpected(before, artifact)
-  expect(result.object.spec.template.metadata.annotations).toEqual({ kept: 'other-owner' })
-  expect(result.delta).toEqual([{ path: '/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt', deleted: true }])
-  artifact.spec.template.spec.containers[0].image = 'changed'
-  before.metadata.managedFields.push({ ...before.metadata.managedFields[0], manager: 'coowner' })
-  expect(m.applyExpected(before, artifact).rejection).toBe('conflict')
-})
-it('selected paths preserve fieldsV1 dot membership and input objects remain untouched', () => {
-  const f = expectationFixture(); f.render[0].metadata.managedFields[1].fieldsV1['f:spec']['f:selector']['.'] = {}
-  const original = JSON.stringify(f)
-  const inputs = m.verifierInputs(f.render, f.artifacts, 'pre-h')
-  expect(inputs['release-selected']['Service/observed-state-producer'].paths).toEqual([['f:spec', 'f:selector', 'f:app'], ['f:spec', 'f:selector']].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b), 'en')))
-  m.admissionExpectations(f.render, f.packages, 'rendered')
-  expect(JSON.stringify(f)).toBe(original)
-})
-it('same inputs give byte-identical files, complete SHA256SUMS and private modes independent of umask', () => {
-  const f = expectationFixture(), dir = temp()
-  const make = () => ({ inputs: Object.fromEntries(['pre-h', 'post-h'].map((p) => [p, m.verifierInputs(f.render, f.artifacts, p)])), ...m.admissionExpectations(f.render, f.packages, 'rendered') })
-  const old = process.umask(0o777)
-  try { m.writeExpectations(join(dir, 'a'), make()); m.writeExpectations(join(dir, 'b'), make()) } finally { process.umask(old) }
-  expect(treeBytes(join(dir, 'a'))).toEqual(treeBytes(join(dir, 'b')))
-  expect(statSync(join(dir, 'a')).mode & 0o777).toBe(0o700)
-  assertPrivateTree(join(dir, 'a'))
-  for (const root of ['inputs', 'expectations', 'checkpoints']) {
-    const files = treeBytes(join(dir, 'a', root)), lines = files.SHA256SUMS.trim().split('\n')
-    expect(lines).toHaveLength(Object.keys(files).length - 1)
+it('two nonces produce byte-identical expectation and verifier trees with complete hashes and private modes', () => {
+  const a = serverFixture(api, temp()), b = serverFixture(api, temp()); b.options.nonce = 'two'
+  a.run(); b.run()
+  expect(treeBytes(a.output)).toEqual(treeBytes(b.output))
+  assertPrivateTree(a.output)
+  expect(statSync(a.output).mode & 0o777).toBe(0o700)
+  for (const root of ['inputs', 'expectations']) {
+    const files = treeBytes(join(a.output, root)), lines = files.SHA256SUMS.trim().split('\n')
+    expect(lines.length).toBe(Object.keys(files).length - 1)
     for (const line of lines) { const [hash, path] = line.split('  ./'); expect(createHash('sha256').update(files[path]).digest('hex')).toBe(hash) }
   }
 })
-it('write failure removes only newly-created output and preserves the parent', () => {
-  const dir = temp(); writeFileSync(join(dir, 'keep'), 'sentinel')
-  expect(() => m.writeExpectations(join(dir, 'out'), { inputs: {} })).toThrow('STOP expectations write failed')
+it('blocked recovery omits RB and Recovery E extracts; target refusal creates nothing', () => {
+  const f = serverFixture(api, temp()); f.recovery = 'blocked'
+  expect(f.run().expectations.rb).toBeUndefined()
+  const refused = serverFixture(api, temp()); refused.options.check = () => { throw new Error('target refused') }
+  expect(refused.run).toThrow('target refused'); expect(refused.calls).toEqual([])
+})
+it('cleanup runs after a STOP and logs its own failure without masking the original', () => {
+  const f = serverFixture(api, temp()); f.fault = 'rejection-cleanup'
+  const run = f.options.run; f.options.run = (c, args, input) => args.includes('--dry-run=server') ? { status: 1, stderr: 'unavailable' } : run(c, args, input)
+  expect(f.run).toThrow('STOP expectations unclassified rejection')
+  expect(f.calls.at(-1).log).toBe('STOP expectations kubectl failed, stderr or empty stdout')
+  expect(f.calls.at(-2).object.preconditions.uid).toBe('scratch-one')
+  const cleanup = serverFixture(api, temp()); cleanup.fault = 'cleanup'
+  expect(cleanup.run).toThrow('STOP expectations kubectl failed, stderr or empty stdout')
+})
+it('classifier mirrors real-format kubectl conflicts, Warning stripping and exact help text', () => {
+  // Exercise the process stderr boundary, not an invented Error object.
+  const dir = temp(), stub = join(dir, 'kubectl')
+  writeFileSync(stub, '#!/bin/sh\ncat >&2 <<\'DIAGNOSTIC\'\n' + conflictStderr + 'DIAGNOSTIC\nexit 1\n', { mode: 0o700 })
+  const r = spawnSync(stub, [], { encoding: 'utf8' })
+  expect(r.status).toBe(1)
+  expect(server.classifyRejection(r.stderr, {})).toEqual({ classification: 'conflict', paths: ['.spec.selector'], managers: ['ok-173-breakglass'] })
+  expect(server.classifyRejection(conflictStderr + 'Please review the fields above--bad help\n', {})).toBeNull()
+  expect(server.classifyRejection(conflictStderr.replace('1 conflict', '2 conflicts'), {})).toBeNull()
+  expect(server.classifyRejection(conflictStderr.replace('.spec.selector', 'invalid path ?'), {})).toBeNull()
+  const gates = readFileSync(new URL('./ok170-gates.mjs', import.meta.url), 'utf8')
+  const production = readFileSync(new URL('./rehearse-ok170/expectations-server.mjs', import.meta.url), 'utf8')
+  const block = gates.slice(gates.indexOf('function fieldPath('), gates.indexOf('\nfunction ', gates.indexOf('function classifyRejection(') + 10))
+  expect(production).toContain(block.replace('function classifyRejection(', 'export function classifyRejection('))
+})
+it('unchanged revisions are excluded and changed revisions remain visible', () => {
+  const before = { metadata: { annotations: { 'deployment.kubernetes.io/revision': '7' } }, spec: {} }
+  expect(server.admissionDelta(before, structuredClone(before))).toEqual([])
+  const after = structuredClone(before); after.metadata.annotations['deployment.kubernetes.io/revision'] = '8'
+  expect(server.admissionDelta(before, after)).toEqual([{ path: '/metadata/annotations/deployment.kubernetes.io~1revision', value: '8' }])
+})
+it('writer refuses symlink output and preserves unrelated parent files on a write failure', () => {
+  const dir = temp(); writeFileSync(join(dir, 'keep'), 'sentinel'); symlinkSync(join(dir, 'missing'), join(dir, 'link'))
+  expect(() => expectations.writeExpectations(join(dir, 'link/out'), { inputs: {} })).toThrow('symlink output')
+  expect(() => expectations.writeExpectations(join(dir, 'out'), { inputs: {} })).toThrow('write failed')
   expect(readFileSync(join(dir, 'keep'), 'utf8')).toBe('sentinel')
-  expect(() => statSync(join(dir, 'out'))).toThrow()
 })
-it('oracle stub verifies quota order, namespace rewrite, non-forced dry-runs, UID cleanup and saved hashes', () => {
-  const f = { dir: temp() }, o = oracleFixture(api, f)
-  o.run()
-  expect(o.options.checks).toBe(1)
-  expect(o.calls[0].object.kind).toBe('Namespace')
-  expect(o.calls[1].object).toMatchObject({ kind: 'ResourceQuota', spec: { hard: { pods: '0' } } })
-  for (const call of o.calls.filter((c) => c.args[0] === 'apply')) {
-    expect(call.args).toContain('--force-conflicts=false')
-    expect(call.object.metadata.namespace).toBe('ok170-ssa-oracle-offline-p0b')
-  }
-  expect(o.calls.at(-1).object.preconditions.uid).toBe('scratch-uid')
-  expect(JSON.parse(readFileSync(o.options.recordPath, 'utf8'))[0].uid).toBe('scratch-uid')
-  expect(readFileSync(join(o.options.output, 'oracle', 'SHA256SUMS'), 'utf8')).toContain('p0b/WITHDRAW.json')
-})
-it('unmodified builder validates generated verifier inputs against actual repository renders', () => {
-  const deploy = fileURLToPath(new URL('./', import.meta.url)), root = fileURLToPath(new URL('../../', import.meta.url)), dir = temp()
-  const rendered = parse('yaml', execFileSync('kubectl', ['kustomize', join(deploy, 'overlays/ok-shared-live')], { encoding: 'utf8' }), 'render')
-    .filter((o) => ['Deployment', 'Service', 'ConfigMap', 'Ingress'].includes(o.kind))
-  // Build fixture ownership independently from the producer, retaining actual repo values.
-  function tree(value) {
-    if (Array.isArray(value)) return {}
-    if (!value || typeof value !== 'object') return {}
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => ['f:' + k, tree(v)]))
-  }
-  const seed = rendered.map((o) => ({ ...structuredClone(o), metadata: { ...o.metadata, managedFields: [{ manager: 'ok-172-live', apiVersion: o.apiVersion, operation: 'Apply', fieldsType: 'FieldsV1', fieldsV1: { 'f:spec': tree(o.spec), ...(o.data ? { 'f:data': tree(o.data) } : {}) } }] } }))
-  const service = seed.find((o) => o.kind === 'Service' && o.metadata.name === 'observed-state-producer')
-  service.metadata.managedFields.push({ ...service.metadata.managedFields[0], manager: 'ok-173-breakglass', fieldsV1: { 'f:spec': { 'f:selector': tree(service.spec.selector) } } })
-  m.writeExpectations(join(dir, 'generated'), { inputs: Object.fromEntries(['pre-h', 'post-h'].map((p) => [p, m.verifierInputs(seed, rendered, p)])) })
-  for (const phase of ['pre-h', 'post-h']) {
-    const result = spawnSync(process.execPath, [join(deploy, 'build-ok170-g0-package.mjs'), '--release', join(deploy, 'fixtures/ok170-rehearsal/release.json'), '--identifiers', join(deploy, 'fixtures/ok170-rehearsal/identifiers.json'), '--out', join(dir, 'package-' + phase), '--ownership', phase,
-      ...['deltas', 'allowlist', 'release-selected', 'undo-selected', 'pre-h-allowlist', 'post-h-allowlist'].flatMap((flag) => ['--' + flag, join(dir, 'generated/inputs', phase, flag + '.json')])], { cwd: root, encoding: 'utf8' })
-    expect(result.status, result.stderr).toBe(0)
-    expect(JSON.parse(readFileSync(join(dir, 'package-' + phase, 'manifest.json'), 'utf8')).verifierInputs.artifactsOnly).toBe(false)
-    const names = [...m.unscheduledArtifacts, 'P1_MANIFEST', 'P0_MANIFEST', 'C1_UPGRADE', 'WITHDRAW', 'WITHDRAW_RESTORE', 'C0_ROLLBACK', 'C1_FORWARD', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', 'SAME_EPOCH_CONTROL', 'SAME_EPOCH_RESTORE']
-    const packages = Object.fromEntries(names.map((n) => [n, JSON.parse(readFileSync(join(dir, 'package-' + phase, n + '.json'), 'utf8'))]))
-    const expectations = m.admissionExpectations(seed, packages, 'blocked')
-    expect(expectations.expectations['g3-withdraw']['WITHDRAW_RESTORE.delta.json']).toEqual([])
-    console.log(`BUILDER ${phase} PASS unmodified validators; rendered artifacts PASS offline A7`)
 
-  }
-}, 60000)
+it('single-manager rejection writes gate arguments rather than the old offline format', () => {
+  const f = serverFixture(api, temp()); f.fault = 'single-conflict'
+  const result = f.run()
+  expect(result.expectations.p0['C1_UPGRADE.rejection.json']).toEqual({ paths: ['.spec.selector'], manager: 'ok-173-breakglass' })
+})

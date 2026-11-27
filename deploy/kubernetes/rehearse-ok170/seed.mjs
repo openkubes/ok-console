@@ -100,7 +100,7 @@ export function referencePartial(rendered, captured, tree, statePaths, prefix = 
   }
   return result
 }
-function mergeState(target, partial) {
+export function mergeState(target, partial) {
   if (Array.isArray(partial)) {
     if (!Array.isArray(target)) return structuredClone(partial)
     for (const item of partial) {
@@ -117,6 +117,24 @@ function mergeState(target, partial) {
   }
   return structuredClone(partial)
 }
+export const ownershipUpdates = (tree, value, prefix = []) => {
+  const result = []
+  for (const [token, fields] of Object.entries(tree)) {
+    if (token === '.') continue
+    let segment
+    if (token.startsWith('f:')) segment = token.slice(2)
+    else if (token.startsWith('k:')) segment = String(value.findIndex((v) => equalKeys(v, JSON.parse(token.slice(2)))))
+    else if (token.startsWith('i:')) segment = token.slice(2)
+    else if (token.startsWith('v:')) segment = String(value.findIndex((v) => isDeepStrictEqual(v, JSON.parse(token.slice(2)))))
+    const finalValue = value[segment], path = [...prefix, segment]
+    // Removing the whole associative element / annotations map reproduces
+    // membership and name ownership that a same-value patch cannot acquire.
+    if (Object.hasOwn(fields, '.') || Object.keys(fields).length === 0) result.push({ path: '/' + path.map((s) => s.replaceAll('~', '~0').replaceAll('/', '~1')).join('/'), finalValue, remove: Object.hasOwn(fields, '.') })
+    else result.push(...ownershipUpdates(fields, finalValue, path))
+  }
+  return result
+}
+
 export function loadReferences(config) {
   const full = readJson(join(config.referenceFieldsDir, 'objects.json'))
   const fields = readJson(join(config.referenceFieldsDir, 'fields-only.json'))
@@ -256,29 +274,11 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     // Introduce absent captured state before the first Update ownership cycle.
     for (const plan of plans) apply(plan.final)
     const patch = (base, manager, ops) => command(['patch', resource(base), ...scope(base), '--type=json', `--field-manager=${manager}`, '--patch-file=/dev/stdin'], JSON.stringify(ops))
-    const escape = (s) => s.replaceAll('~', '~0').replaceAll('/', '~1')
-    const updates = (tree, value, prefix = []) => {
-      const result = []
-      for (const [token, fields] of Object.entries(tree)) {
-        if (token === '.') continue
-        let segment
-        if (token.startsWith('f:')) segment = token.slice(2)
-        else if (token.startsWith('k:')) segment = String(value.findIndex((v) => equalKeys(v, JSON.parse(token.slice(2)))))
-        else if (token.startsWith('i:')) segment = token.slice(2)
-        else if (token.startsWith('v:')) segment = String(value.findIndex((v) => isDeepStrictEqual(v, JSON.parse(token.slice(2)))))
-        const finalValue = value[segment], path = [...prefix, segment]
-        // Removing the whole associative element / annotations map reproduces
-        // membership and name ownership that a same-value patch cannot acquire.
-        if (Object.hasOwn(fields, '.') || Object.keys(fields).length === 0) result.push({ path: '/' + path.map(escape).join('/'), finalValue, remove: Object.hasOwn(fields, '.') })
-        else result.push(...updates(fields, finalValue, path))
-      }
-      return result
-    }
     poll('ownership settle', budgets.ownership, () => {
       record.ownershipRounds++
       for (const plan of plans) {
         for (const { entry } of plan.entries.filter(({ entry }) => entry.operation === 'Update')) {
-          for (const change of updates(entry.fieldsV1, plan.final)) {
+          for (const change of ownershipUpdates(entry.fieldsV1, plan.final)) {
             const { path, finalValue, remove } = change
             const temporary = remove ? null : typeof finalValue === 'number' ? finalValue + 1 : typeof finalValue === 'boolean' ? !finalValue : typeof finalValue === 'string' ? finalValue + '-ok170-temporary' : {}
             record.temporary.push({ object: key(plan.base), manager: entry.manager, path, operation: remove ? 'remove/restore' : 'toggle/restore', sha256: hash(temporary) }); save()

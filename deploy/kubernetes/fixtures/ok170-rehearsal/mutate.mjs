@@ -5,13 +5,14 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { cases, source } from './guards.mjs'
+import { expectationMutations } from './expectation-cases.mjs'
 const dir = mkdtempSync(join(tmpdir(), 'ok170-mutations-'))
 let failed = false
 const selected = process.argv.slice(2)
 const matches = (id) => !selected.length || selected.includes(id)
 try {
   const guards = []
-  for (const file of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'ssa-oracle.mjs']) {
+  for (const file of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs']) {
     const lines = readFileSync(join(source, file), 'utf8').split('\n')
     lines.forEach((line, index) => {
       const match = /\/\/ guard: ([\w-]+)/.exec(line)
@@ -22,7 +23,7 @@ try {
     if (!cases.some((item) => item.id === id)) throw new Error(`missing negative case ${id}`)
     const mutant = join(dir, id)
     mkdirSync(mutant)
-    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'ssa-oracle.mjs']) {
+    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs']) {
       let lines = readFileSync(join(source, name), 'utf8').split('\n')
       // A closing brace belongs to the preceding block, not the removed guard.
       if (name === file) lines[index] = /^\s*} else if/.test(lines[index]) ? '    }' : ''
@@ -37,6 +38,26 @@ try {
     console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${file}:${index + 1} test=${id} baseline_exit=${baseline.status} guard_removed_exit=${removed.status}`)
     if (!killed) { console.log(`BASELINE ${baseline.stderr.trim()}\nREMOVED ${removed.stderr.trim()}`); failed = true }
   }
+  for (const row of expectationMutations.filter((r) => matches(r.id))) {
+    const mutant = join(dir, row.id); mkdirSync(mutant)
+    let site
+    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs']) {
+      let code = readFileSync(join(source, name), 'utf8')
+      if (name === row.file) {
+        if (!code.includes(row.from) || code.split(row.from).length !== 2) throw new Error(`mutation site is not unique ${row.id}`)
+        site = `${name}:${code.slice(0, code.indexOf(row.from)).split('\n').length}`
+        code = code.replace(row.from, row.to)
+      }
+      code = code.replaceAll("'../recovery-image.mjs'", JSON.stringify(fileURLToPath(new URL('../recovery-image.mjs', 'file://' + source + '/'))))
+      writeFileSync(join(mutant, name), code)
+    }
+    const harness = fileURLToPath(new URL('./guards.mjs', import.meta.url))
+    const baseline = spawnSync(process.execPath, [harness, row.id], { encoding: 'utf8', timeout: 20000 })
+    const removed = spawnSync(process.execPath, [harness, row.id, mutant], { encoding: 'utf8', timeout: 20000 })
+    const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes('AssertionError')
+    console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${site} test=${row.id} baseline_exit=${baseline.status} mutated_exit=${removed.status}`)
+    if (!killed) { console.log(`BASELINE ${baseline.stderr.trim()}\nMUTATED ${removed.stderr.trim()}`); failed = true }
+  }
   const partials = [
     ...['clusters', 'users', 'contexts'].map((key) => ['target-counts', `document?.${key}?.length !== 1`]),
     ...["url.protocol !== 'https:'", 'url.username', 'url.password', 'url.search', 'url.hash'].map((condition) => ['target-url', condition]),
@@ -48,7 +69,7 @@ try {
   for (const [id, condition] of partials.filter(([id]) => matches(id))) {
     const mutant = join(dir, 'partial-' + partials.findIndex((item) => item[0] === id && item[1] === condition)); mkdirSync(mutant)
     let site
-    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'ssa-oracle.mjs']) {
+    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs']) {
       let code = readFileSync(join(source, name), 'utf8')
       const lines = code.split('\n')
       const index = lines.findIndex((line) => line.includes(`// guard: ${id}`))
@@ -62,7 +83,7 @@ try {
     if (!killed) { console.log(result.stderr); failed = true }
   }
   // Detect orphaned test names as well as guards without tests.
-  if (guards.length !== cases.length) throw new Error('guard/case inventory mismatch')
-  console.log(`GUARD_REMOVAL ${guards.filter((g) => matches(g.id)).length} sites ${failed ? 'FAIL' : 'PASS'}`)
+  if (guards.length + expectationMutations.length !== cases.length) throw new Error('guard/case inventory mismatch')
+  console.log(`GUARD_REMOVAL ${guards.filter((g) => matches(g.id)).length + expectationMutations.filter((r) => matches(r.id)).length} sites ${failed ? 'FAIL' : 'PASS'}`)
 } finally { rmSync(dir, { recursive: true, force: true }) }
 process.exitCode = failed ? 1 : 0

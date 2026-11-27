@@ -1,0 +1,1 @@
+{"Service/observed-state-producer": [{"manager": "ok-172-live", "operation": "Apply", "required": true}, {"manager": "ok-173-breakglass", "operation": "Apply", "required": true}]}

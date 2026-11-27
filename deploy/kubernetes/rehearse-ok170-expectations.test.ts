@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { it, expect, afterEach, vi } from 'vitest'
-import { mkdtempSync, rmSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -12,6 +12,13 @@ import * as server from './rehearse-ok170/expectations-server.mjs'
 import { expectationCases, treeBytes, assertPrivateTree } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
 import { serverFixture, conflictStderr, multiConflictStderr } from './fixtures/ok170-rehearsal/expectation-server-fixture.mjs'
 const api = { ...expectations, ...server, ...seed }
+const service = 'Service/observed-state-producer'
+const consoleDeployment = 'Deployment/ok-console'
+const producerDeployment = 'Deployment/observed-state-producer'
+const deltaImage = (value: string) => [{ path: '/spec/template/spec/containers/0/image', value }]
+const restoreSelector = [{ path: '/spec/selector/app', value: 'producer' }, { path: '/spec/selector/fault', deleted: true }]
+const g3State = (f: ReturnType<typeof serverFixture>) => f.state.get(service)?.spec.selector.fault === 'unavailable'
+const currentImage = (f: ReturnType<typeof serverFixture>, id: string) => f.state.get(id)?.spec.template.spec.containers[0].image
 const scratch: string[] = []
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'ok170-server-')); scratch.push(dir); return dir }
 afterEach(() => { vi.restoreAllMocks(); for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }) })
@@ -51,7 +58,7 @@ it('server defaults and changing controller revision survive fresh GETs; real ap
   expect(JSON.parse(readFileSync(f.output + '.created-objects.json', 'utf8'))[0].uid).toBe('scratch-one')
 })
 
-it('writes all eight scratch-derived verifier inputs and the unmodified builder accepts both ownership states', () => {
+it('writes all eight scratch-derived verifier inputs at five checkpoints accepted by the unmodified builder', () => {
   const plain = ['ConfigMap/observed-state-producer-ownership', 'ConfigMap/ok-console-postgres-migrations', 'Service/ok-console']
   const ingress = 'Ingress/ok-console'
   const ids = [
@@ -65,26 +72,55 @@ it('writes all eight scratch-derived verifier inputs and the unmodified builder 
   const dir = temp(), f = serverFixture(api, dir)
   f.scratchIngressStatus = true
   f.verifierDrift = new Set([...plain, ingress])
+  const run = f.options.run
+  f.options.run = (config, args, input) => {
+    const result = run(config, args, input)
+    if (args[0] === 'get' && args[1] === ingress && currentImage(f, consoleDeployment) === 'c1') {
+      const current = JSON.parse(result.stdout)
+      current.metadata.managedFields.push({ manager: 'checkpoint-status', operation: 'Update', subresource: 'status' })
+      return { ...result, stdout: JSON.stringify(current) }
+    }
+    return result
+  }
   f.run()
   const deployDir = fileURLToPath(new URL('./', import.meta.url))
   const fixtureDir = join(deployDir, 'fixtures/ok170-rehearsal')
-  for (const phase of ['pre-h', 'post-h']) {
-    const input = join(f.output, 'inputs', phase)
+  const checkpoints = [
+    { dir: 'pre-h', checkpoint: 'g0', ownership: 'pre-h', console: [], producer: [], service: [] },
+    { dir: 'post-h', checkpoint: 'g0', ownership: 'post-h', console: [], producer: [], service: [] },
+    { dir: 'post-upgrade', checkpoint: 'post-upgrade', ownership: 'post-h', console: deltaImage('c0'), producer: deltaImage('p0'), service: [] },
+    { dir: 'rollback', checkpoint: 'rollback', ownership: 'post-h', console: [], producer: [], service: restoreSelector },
+    { dir: 'forward', checkpoint: 'forward', ownership: 'post-h', console: deltaImage('c0'), producer: deltaImage('p0'), service: restoreSelector },
+  ]
+  const inputRoot = join(f.output, 'inputs')
+  expect(readdirSync(inputRoot).sort()).toEqual(['SHA256SUMS', ...checkpoints.map((row) => row.dir)].sort())
+  for (const row of checkpoints) {
+    const input = join(inputRoot, row.dir)
     const read = (name: string) => JSON.parse(readFileSync(join(input, name + '.json'), 'utf8'))
     const deltas = read('deltas'), allowlist = read('allowlist')
     expect(Object.keys(deltas).sort()).toEqual(ids)
     expect(Object.keys(allowlist).sort()).toEqual(ids)
+    expect(deltas[consoleDeployment]).toEqual(row.console)
+    expect(deltas[producerDeployment]).toEqual(row.producer)
+    expect(deltas[service]).toEqual(row.service)
+    if (row.ownership === 'post-h') expect(allowlist[service]).toEqual([{ manager: 'ok-172-live', operation: 'Apply', required: true }])
     for (const id of f.verifierDrift) expect(deltas[id]).toEqual([{ path: '/metadata/labels/fixture-drift', value: id }])
     expect(allowlist[ingress]).toContainEqual({ manager: 'scratch-status', operation: 'Update', subresource: 'status', required: true })
-    const flags = ['deltas', 'allowlist', 'release-selected', 'undo-selected', 'pre-h-allowlist', 'post-h-allowlist']
-    const out = join(dir, 'built-' + phase)
+    expect(allowlist[ingress].filter((entry: { manager: string }) => entry.manager === 'checkpoint-status')).toEqual(row.dir === 'post-upgrade'
+      ? [{ manager: 'checkpoint-status', operation: 'Update', subresource: 'status', required: true }]
+      : [])
+    const handover = ['release-selected', 'undo-selected', 'pre-h-allowlist', 'post-h-allowlist']
+    const flags = ['deltas', 'allowlist', ...handover]
+    expect(readdirSync(input).sort()).toEqual(flags.map((flag) => flag + '.json').sort())
+    for (const flag of handover) expect(readFileSync(join(input, flag + '.json'))).toEqual(readFileSync(join(inputRoot, 'post-h', flag + '.json')))
+    const out = join(dir, 'built-' + row.dir)
     const built = spawnSync(process.execPath, [
       join(deployDir, 'build-ok170-g0-package.mjs'),
       '--release', join(fixtureDir, 'release.json'), '--identifiers', join(fixtureDir, 'identifiers.json'),
-      '--out', out, '--overlay', 'ok-shared-live', '--checkpoint', 'g0', '--ownership', phase,
+      '--out', out, '--overlay', 'ok-shared-live', '--checkpoint', row.checkpoint, '--ownership', row.ownership,
       ...flags.flatMap((flag) => ['--' + flag, join(input, flag + '.json')]),
     ], { encoding: 'utf8' })
-    console.log(`builder ${phase} rc=${built.status} ingress_delta=${JSON.stringify(deltas[ingress])} ${built.stderr.trim()}`)
+    console.log(`builder ${row.dir} rc=${built.status} console_delta=${JSON.stringify(deltas[consoleDeployment])} producer_delta=${JSON.stringify(deltas[producerDeployment])} service_delta=${JSON.stringify(deltas[service])} service_owners=${JSON.stringify(allowlist[service])}`)
     expect(built.status, built.stderr).toBe(0)
     expect(JSON.parse(readFileSync(join(out, 'deltas.json'), 'utf8'))).toEqual(deltas)
     expect(JSON.parse(readFileSync(join(out, 'allowlist.json'), 'utf8'))).toEqual(allowlist)
@@ -96,6 +132,39 @@ it('writes all eight scratch-derived verifier inputs and the unmodified builder 
   expect(plainApplies.map(idOf).sort()).toEqual([...plain].sort())
   for (const c of plainApplies) expect(c.args).toContain('--field-manager=ok-172-live')
 }, 20000)
+
+it.each([
+  ['post-upgrade', 'c1', 'p1', false],
+  ['rollback', 'c0', 'p0', true],
+  ['forward', 'forward', 'p1', true],
+])('stops on a verifier conflict at %s', (_checkpoint, console, producer, withdrawn) => {
+  const f = serverFixture(api, temp()), run = f.options.run
+  f.options.run = (config, args, input) => {
+    const object = input && JSON.parse(input)
+    if (args.includes('--dry-run=server') && object?.metadata.name === 'ok-console-postgres-migrations'
+      && currentImage(f, consoleDeployment) === console && currentImage(f, producerDeployment) === producer && g3State(f) === withdrawn) {
+      return { status: 1, stdout: '', stderr: conflictStderr }
+    }
+    return run(config, args, input)
+  }
+  expect(f.run).toThrow('STOP expectations verifier conflict')
+  expect(existsSync(f.output)).toBe(false)
+})
+
+it('stops on a new Service manager at rollback despite the expected selector change', () => {
+  const f = serverFixture(api, temp()), run = f.options.run
+  f.options.run = (config, args, input) => {
+    const result = run(config, args, input)
+    if (args[0] === 'get' && args[1] === service && g3State(f) && currentImage(f, consoleDeployment) === 'c0') {
+      const current = JSON.parse(result.stdout)
+      current.metadata.managedFields.push({ manager: 'foreign', operation: 'Update' })
+      return { ...result, stdout: JSON.stringify(current) }
+    }
+    return result
+  }
+  expect(f.run).toThrow('STOP expectations post-h Service owners')
+  expect(existsSync(f.output)).toBe(false)
+})
 
 it('same marker nonce with different scratch labels produces byte-identical expectation and verifier trees with complete hashes and private modes', () => {
   const a = serverFixture(api, temp()), b = serverFixture(api, temp()); b.options.scratchLabel = 'two'

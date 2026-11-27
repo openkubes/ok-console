@@ -1,0 +1,8 @@
+{
+  "Deployment/ok-console": [
+    {
+      "path": "/spec/template/spec/containers/0/image",
+      "value": "fixture-post-upgrade"
+    }
+  ]
+}

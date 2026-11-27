@@ -7,9 +7,13 @@ import { parse } from '../recovery-image.mjs'
 import { stop, readJson } from './config.mjs'
 
 export const inputNames = ['deltas', 'allowlist', 'release-selected', 'undo-selected', 'pre-h-allowlist', 'post-h-allowlist']
+// Package name, builder checkpoint, ownership state, verifier inputs directory.
 export const packagePlan = [
-  ['g0-pre-h', 'g0', 'pre-h'], ['g0-post-h', 'g0', 'post-h'],
-  ['post-upgrade', 'post-upgrade', 'post-h'], ['rollback', 'rollback', 'post-h'], ['forward', 'forward', 'post-h'],
+  ['g0-pre-h', 'g0', 'pre-h', 'pre-h'],
+  ['g0-post-h', 'g0', 'post-h', 'post-h'],
+  ['post-upgrade', 'post-upgrade', 'post-h', 'post-upgrade'],
+  ['rollback', 'rollback', 'post-h', 'rollback'],
+  ['forward', 'forward', 'post-h', 'forward'],
 ]
 export const toolNames = ['build-ok170-g0-package.mjs', 'ok170-gates.mjs', 'verify-ok-shared-readonly.sh', 'recovery-image.mjs', 'recovery-render.mjs']
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
@@ -232,10 +236,9 @@ export function buildPackages(config, output, inputs, { inherited = process.env 
     mkdirSync(join(stage, 'packages'), { mode: 0o700 })
     mkdirSync(join(stage, 'rehearsal-packages'), { mode: 0o700 })
     const records = {}, deviations = {}
-    for (const [name, checkpoint, ownership] of packagePlan) {
+    for (const [name, checkpoint, ownership, inputDirectory] of packagePlan) {
       const original = join(stage, 'packages', name)
-      // A directory per ownership permits M2 to supply the two different Service allowlists.
-      const inputDir = join(inputs, ownership)
+      const inputDir = join(inputs, inputDirectory)
       const args = ['--release', config.releaseJson, '--identifiers', config.identifiersJson, '--out', original, '--overlay', 'ok-shared-live', '--checkpoint', checkpoint, '--ownership', ownership,
         ...inputNames.flatMap((flag) => ['--' + flag, join(inputDir, flag + '.json')])]
       command(process.execPath, [tools['build-ok170-g0-package.mjs'].path, ...args], { env, cwd: config.reviewedCheckout })

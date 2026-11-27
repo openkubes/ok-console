@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M2/M5 contract: inputs/{pre-h,post-h}/ hold builder inputs.
+# M2/M5 contract: inputs/{pre-h,post-h,post-upgrade,rollback,forward}/ hold builder inputs.
 # build-packages accepts an optional fourth inputs-dir argument (default: beside config).
 # check-target is a pre-setup check; post-setup callers must supply the run nonce.
 set -Eeuo pipefail

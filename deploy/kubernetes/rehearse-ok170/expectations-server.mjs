@@ -13,6 +13,7 @@ const live = 'ok-172-live', bg = 'ok-173-breakglass', service = 'Service/observe
 const liveNamespace = 'openkubes-console'
 const scratchIngressClass = 'ok170-scratch-no-controller'
 const admissionKinds = new Set(['Deployment', 'Service', 'ConfigMap', 'Ingress'])
+const verifierCheckpoints = { g1: 'post-upgrade', 'g3-rollback': 'rollback', 'g3-forward': 'forward' }
 const expectedIds = [...referenceNames, 'Service/ok-console', 'ConfigMap/observed-state-producer-ownership', 'ConfigMap/ok-console-postgres-migrations'].sort()
 const id = (o) => `${o.kind}/${o.metadata?.name}`
 const nonStatus = (entries) => entries.filter((e) => e.subresource !== 'status')
@@ -230,11 +231,30 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     walk(breakglassEntry.fieldsV1)
     selected.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b), 'en'))
     const owners = (post) => (post ? [live] : [live, bg]).map((manager) => ({ manager, operation: 'Apply', required: true }))
-    const serviceProjection = seedProjection(get(bases.find((o) => id(o) === service)))
-    const assertService = (post) => {
-      const current = get(bases.find((o) => id(o) === service))
+    const serviceBase = bases.find((o) => id(o) === service)
+    const serviceProjection = seedProjection(get(serviceBase))
+    const assertServiceOwners = (current, post) => {
       if (!equal(ownerList(current.metadata.managedFields), ownerList(owners(post)))) stop(post ? 'post-h Service owners' : 'pre-h Service owners') // guard: server-service-owners
+    }
+    const assertServiceProjection = (current) => {
       if (!equal(seedProjection(current), serviceProjection)) stop('post-h Service projection') // guard: server-service-projection
+    }
+    const handoverInputs = {
+      'release-selected': { [service]: { manager: live, paths: selected } },
+      'undo-selected': { [service]: { manager: bg, paths: selected } },
+      'pre-h-allowlist': { [service]: owners(false) },
+      'post-h-allowlist': { [service]: owners(true) },
+    }
+    const collectInputs = (checkpoint) => {
+      const deltas = {}, allowlist = {}
+      for (const base of bases) {
+        const admission = admit(base)
+        if (admission.suffix !== 'delta') stop('verifier conflict') // guard: server-verifier
+        deltas[id(base)] = admission.value
+        allowlist[id(base)] = ownerList(get(base).metadata.managedFields)
+      }
+      if (checkpoint === 'pre-h' && deltas[service].length) stop('pre-h Service delta') // guard: server-pre-service
+      result.inputs[checkpoint] = { deltas, allowlist, ...handoverInputs }
     }
     for (const step of plan) {
       if (step.phase === 'p0b') {
@@ -242,16 +262,10 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
       }
       if (['p0', 'p0b'].includes(step.phase)) {
         const post = step.phase === 'p0b'
-        assertService(post)
-        const deltas = {}, allowlist = {}
-        for (const base of bases) {
-          const admission = admit(base)
-          if (admission.suffix !== 'delta') stop('verifier conflict') // guard: server-verifier
-          deltas[id(base)] = admission.value
-          allowlist[id(base)] = ownerList(get(base).metadata.managedFields)
-        }
-        if (!post && deltas[service].length) stop('pre-h Service delta') // guard: server-pre-service
-        result.inputs[post ? 'post-h' : 'pre-h'] = { deltas, allowlist, 'release-selected': { [service]: { manager: live, paths: selected } }, 'undo-selected': { [service]: { manager: bg, paths: selected } }, 'pre-h-allowlist': { [service]: owners(false) }, 'post-h-allowlist': { [service]: owners(true) } }
+        const current = get(serviceBase)
+        assertServiceOwners(current, post)
+        assertServiceProjection(current)
+        collectInputs(post ? 'post-h' : 'pre-h')
       }
       const packageName = step.phase === 'p0' ? 'g0-pre-h' : step.phase === 'g2r' || step.phase === 'g3-withdraw' || step.phase === 're' || step.phase === 'rb' ? 'post-upgrade' : step.phase === 'g3-forward' ? 'rollback' : step.phase === 'g3-restore' ? 'forward' : 'g0-post-h'
       const expectations = result.expectations[step.phase] = {}
@@ -264,6 +278,12 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
           if (admission.suffix !== 'delta') stop(`scheduled conflict ${step.phase}/${name}`) // guard: server-scheduled
           apply(rewrite(artifact))
         }
+      }
+      const checkpoint = verifierCheckpoints[step.phase]
+      if (checkpoint) {
+        // WITHDRAW changes the Service selector while preserving its post-H owners.
+        assertServiceOwners(get(serviceBase), true)
+        collectInputs(checkpoint)
       }
     }
     result.expectations['unscheduled.json'] = { artifacts: unscheduledArtifacts, notAdmitted: recoveryStatus === 'blocked' ? recoveryArtifacts : [] }

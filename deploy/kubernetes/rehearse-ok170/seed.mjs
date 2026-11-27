@@ -181,7 +181,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     }
   }
   try {
-    checkTarget(config, { setup: true, run: call, inherited })
+    checkTarget(config, { setup: true, run, inherited })
     // Kustomize is local, but uses the same checked runner as every other kubectl invocation.
     const render = (overlay) => parse('yaml', command(['kustomize', join(config.reviewedCheckout, 'deploy/kubernetes/overlays', overlay)]), 'STOP seed render')
     const rendered = render('ok-shared-live'), breakglass = render('ok-shared-breakglass')
@@ -196,8 +196,8 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     }
     const ns = rendered.find((o) => o.kind === 'Namespace' && o.metadata.name === namespace)
     if (!ns) stop('seed', 'Namespace openkubes-console render') // guard: seed-namespace
-    assertSetupAbsent(config, rendered, call)
-    createMarker(config, nonce, recordPath, call)
+    assertSetupAbsent(config, rendered, run)
+    createMarker(config, nonce, recordPath, run)
     setup = false
     assertMarkerFirst(readJson(recordPath), nonce)
     apply(ns, 'ok-172-live', true)

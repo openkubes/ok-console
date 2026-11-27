@@ -9,18 +9,19 @@ const dir = mkdtempSync(join(tmpdir(), 'ok170-mutations-'))
 let failed = false
 try {
   const guards = []
-  for (const file of ['config.mjs', 'target.mjs', 'packages.mjs']) {
+  const onlyNew = process.argv.includes('--expectations-only')
+  for (const file of ['config.mjs', 'target.mjs', 'packages.mjs', 'expectations.mjs', 'ssa-oracle.mjs']) {
     const lines = readFileSync(join(source, file), 'utf8').split('\n')
     lines.forEach((line, index) => {
       const match = /\/\/ guard: ([\w-]+)/.exec(line)
-      if (match) guards.push({ file, index, id: match[1] })
+      if (match && (!onlyNew || ['expectations.mjs', 'ssa-oracle.mjs'].includes(file))) guards.push({ file, index, id: match[1] })
     })
   }
   for (const { file, index, id } of guards) {
     if (!cases.some((item) => item.id === id)) throw new Error(`missing negative case ${id}`)
     const mutant = join(dir, id)
     mkdirSync(mutant)
-    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs']) {
+    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs', 'expectations.mjs', 'ssa-oracle.mjs']) {
       let lines = readFileSync(join(source, name), 'utf8').split('\n')
       // A closing brace belongs to the preceding block, not the removed guard.
       if (name === file) lines[index] = /^\s*} else if/.test(lines[index]) ? '    }' : ''
@@ -32,10 +33,10 @@ try {
     const baseline = spawnSync(process.execPath, [harness, id], { encoding: 'utf8' })
     const removed = spawnSync(process.execPath, [harness, id, mutant], { encoding: 'utf8' })
     const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes('AssertionError')
-    console.log(`${killed ? 'KILLED' : 'FAIL'} rehearse-ok170/${file}:${index + 1} test=${id} baseline_exit=${baseline.status} guard_removed_exit=${removed.status}`)
+    console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${file}:${index + 1} test=${id} baseline_exit=${baseline.status} guard_removed_exit=${removed.status}`)
     if (!killed) { console.log(`BASELINE ${baseline.stderr.trim()}\nREMOVED ${removed.stderr.trim()}`); failed = true }
   }
-  const partials = [
+  const partials = onlyNew ? [] : [
     ...['clusters', 'users', 'contexts'].map((key) => ['target-counts', `document?.${key}?.length !== 1`]),
     ...["url.protocol !== 'https:'", 'url.username', 'url.password', 'url.search', 'url.hash'].map((condition) => ['target-url', condition]),
     ...['!addresses.length', '!forbidden.length', 'addresses.some((address) => forbidden.includes(address))'].map((condition) => ['target-address', condition]),
@@ -46,7 +47,7 @@ try {
   for (const [id, condition] of partials) {
     const mutant = join(dir, 'partial-' + partials.findIndex((item) => item[0] === id && item[1] === condition)); mkdirSync(mutant)
     let site
-    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs']) {
+    for (const name of ['config.mjs', 'target.mjs', 'packages.mjs', 'expectations.mjs', 'ssa-oracle.mjs']) {
       let code = readFileSync(join(source, name), 'utf8')
       const lines = code.split('\n')
       const index = lines.findIndex((line) => line.includes(`// guard: ${id}`))
@@ -56,11 +57,11 @@ try {
     }
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('./guards.mjs', import.meta.url)), id, mutant], { encoding: 'utf8' })
     const killed = result.status === 1 && result.stderr.includes('AssertionError')
-    console.log(`${killed ? 'KILLED' : 'FAIL'} ${site} partial-condition=${condition} test=${id} exit=${result.status}`)
+    console.log(`${killed ? 'KILLED' : 'SURVIVED'} ${site} partial-condition=${condition} test=${id} exit=${result.status}`)
     if (!killed) { console.log(result.stderr); failed = true }
   }
   // Detect orphaned test names as well as guards without tests.
-  if (guards.length !== cases.length) throw new Error('guard/case inventory mismatch')
+  if (!onlyNew && guards.length !== cases.length) throw new Error('guard/case inventory mismatch')
   console.log(`GUARD_REMOVAL ${guards.length} sites ${failed ? 'FAIL' : 'PASS'}`)
 } finally { rmSync(dir, { recursive: true, force: true }) }
 process.exitCode = failed ? 1 : 0

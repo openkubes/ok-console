@@ -133,3 +133,17 @@ it('generated credentials load through createSessionRuntime, encrypt/decrypt and
 
 it('every default-runner kubectl subprocess has one request timeout before its separator', () => withFixture((f) => { requestTimeoutCase(m, f) }))
 it('seed default runner reaches marker creation and first apply without an unchecked kubeconfig', () => withFixture((f) => { defaultSeedSetup(m, f) }))
+
+// Live seed run 7: fieldsV1 keys are stored sorted, and building Apply partials in that order made SSA reorder the
+// producer env alphabetically while live keeps render order. Partials must follow the rendered list order.
+it('reference partials keep the rendered list order, not sorted fieldsV1 key order', () => {
+  const env = (...names: string[]) => names.map((name) => ({ name, value: name.toLowerCase() }))
+  const tree = { 'f:env': Object.fromEntries(['A_FIRST', 'B_SECOND', 'C_STATE'].map((n) => [`k:{"name":"${n}"}`, { '.': {}, 'f:name': {}, 'f:value': {} }])) }
+  const rendered = { env: env('B_SECOND', 'A_FIRST') }
+  const captured = { env: env('B_SECOND', 'C_STATE', 'A_FIRST') }
+  const statePaths: string[] = []
+  const partial = m.referencePartial(rendered, captured, tree, statePaths)
+  // Rendered items first in rendered order, then seed-state items in captured order.
+  expect(partial.env.map((e: { name: string }) => e.name)).toEqual(['B_SECOND', 'A_FIRST', 'C_STATE'])
+  expect(statePaths).toContain(JSON.stringify(['f:env', 'k:{"name":"C_STATE"}', '.']))
+})

@@ -91,15 +91,30 @@ export function referencePartial(rendered, captured, tree, statePaths, prefix = 
   if (rendered === undefined && Object.hasOwn(tree, '.')) statePaths.push(JSON.stringify([...prefix, '.'])) // guard: seed-state-membership
   const list = Object.keys(tree).some((token) => /^[kvi]:/.test(token))
   const result = list ? [] : {}
+  // fieldsV1 keys are stored sorted; SSA adopts the APPLIED list order. Keyed/valued items therefore follow the
+  // rendered list (then the captured live list for seed-state items), never fieldsV1 key order (live seed run 7
+  // produced an alphabetical producer env while live ok-shared has render order).
+  const ordered = []
   for (const [token, fields] of Object.entries(tree)) {
     if (token === '.') continue
     const projected = referencePartial(child(rendered, token), child(captured, token), fields, statePaths, [...prefix, token])
     if (token.startsWith('f:')) result[token.slice(2)] = projected
-    else if (token.startsWith('k:')) result.push({ ...JSON.parse(token.slice(2)), ...projected })
-    else if (token.startsWith('v:')) result.push(projected)
+    else if (token.startsWith('k:')) ordered.push({ item: { ...JSON.parse(token.slice(2)), ...projected }, rank: listRank(rendered, captured, token) })
+    else if (token.startsWith('v:')) ordered.push({ item: projected, rank: listRank(rendered, captured, token) })
     else if (token.startsWith('i:')) result[Number(token.slice(2))] = projected
   }
+  for (const { item } of ordered.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1])) result.push(item)
   return result
+}
+// [source, index]: source 0 = rendered list, 1 = captured live list; an item in neither is a missing-value STOP
+// raised by the leaf recursion above, so rank 2 only keeps the sort total.
+function listRank(rendered, captured, token) {
+  for (const [source, values] of [[0, rendered], [1, captured]]) {
+    if (!Array.isArray(values)) continue
+    const index = values.indexOf(child(values, token))
+    if (index >= 0) return [source, index]
+  }
+  return [2, 0]
 }
 function mergeState(target, partial) {
   if (Array.isArray(partial)) {

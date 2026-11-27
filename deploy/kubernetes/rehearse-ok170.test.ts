@@ -109,7 +109,19 @@ it('unmodified builder creates all five bound packages, copies and a single-patc
   try {
     const output = join(f.dir, 'output'), inputs = join(f.config.reviewedCheckout, 'deploy/kubernetes/fixtures/ok170-rehearsal/inputs')
     const result = m.buildPackages(f.config, output, inputs, { inherited: { PATH: process.env.PATH } })
-    expect(Object.keys(result.packages)).toEqual(m.packagePlan.map((item: string[]) => item[0]))
+    const routed = {
+      'g0-pre-h': { 'Service/observed-state-producer': [] },
+      'g0-post-h': {},
+      'post-upgrade': { 'Deployment/ok-console': [{ path: '/spec/template/spec/containers/0/image', value: 'fixture-post-upgrade' }] },
+      rollback: { 'Deployment/ok-console': [{ path: '/spec/template/spec/containers/0/image', value: 'fixture-rollback' }] },
+      forward: { 'Deployment/ok-console': [{ path: '/spec/template/spec/containers/0/image', value: 'fixture-forward' }] },
+    }
+    expect(Object.keys(result.packages)).toEqual(Object.keys(routed))
+    for (const [name, expected] of Object.entries(routed)) {
+      const deltas = JSON.parse(readFileSync(join(output, 'packages', name, 'deltas.json'), 'utf8'))
+      expect(deltas).toEqual(expected)
+      console.log(`package ${name} fixture_deltas=${JSON.stringify(deltas)}`)
+    }
     expect(result.verifier).toBe(join(f.config.reviewedCheckout, 'deploy/kubernetes/verify-ok-shared-readonly.sh'))
     const overlay = JSON.parse(readFileSync(join(output, 'overlay/kustomization.yaml'), 'utf8'))
     expect(overlay.patches).toHaveLength(1)
@@ -127,6 +139,17 @@ it('unmodified builder creates all five bound packages, copies and a single-patc
       expect((error as Error).message).toContain('staging=')
       expect((error as Error).message.length).toBeGreaterThan(100)
     }
+  } finally { rmSync(f.dir, { recursive: true, force: true }) }
+}, 120000)
+it('refuses to publish packages when a checkpoint inputs directory is missing', () => {
+  const f = fixture(m)
+  try {
+    const output = join(f.dir, 'output'), inputs = join(f.dir, 'inputs')
+    cpSync(join(f.config.reviewedCheckout, 'deploy/kubernetes/fixtures/ok170-rehearsal/inputs'), inputs, { recursive: true })
+    rmSync(join(inputs, 'post-upgrade'), { recursive: true })
+    expect(() => m.buildPackages(f.config, output, inputs, { inherited: { PATH: process.env.PATH } }))
+      .toThrow(/STOP package tool refused[\s\S]*ENOENT[^\n]*post-upgrade\/deltas\.json/)
+    expect(existsSync(output)).toBe(false)
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }, 120000)
 it('r2: credentials of every length and encoding are refused; kubeconfig names and CA are public', () => {

@@ -6,6 +6,27 @@ const object = (kind, name, content = {}) => ({ apiVersion: kind === 'Deployment
 const apply = (manager, fieldsV1) => ({ manager, operation: 'Apply', fieldsType: 'FieldsV1', fieldsV1 })
 const update = (manager, fieldsV1, subresource) => ({ manager, operation: 'Update', fieldsType: 'FieldsV1', fieldsV1, ...(subresource ? { subresource } : {}) })
 const nameField = { 'f:metadata': { 'f:labels': { 'f:app.kubernetes.io/name': {} } } }
+// FieldsV1 an SSA Apply of value would record: maps by field, named lists by k:{name}, other lists atomic.
+const fieldsOf = (v) => {
+  if (Array.isArray(v)) return v.length && v.every((x) => typeof x?.name === 'string') ? Object.fromEntries(v.map((x) => ['k:' + JSON.stringify({ name: x.name }), { '.': {}, ...fieldsOf(x) }])) : {}
+  return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => ['f:' + k, fieldsOf(x)])) : {}
+}
+// What the API server and admission webhooks add on read; none of it is in the render or the reference.
+function addServerDefaults(o) {
+  if (o.kind === 'Service') {
+    Object.assign(o.spec, { clusterIP: '10.43.0.17', clusterIPs: ['10.43.0.17'], type: 'ClusterIP', sessionAffinity: 'None', ipFamilies: ['IPv4'], ipFamilyPolicy: 'SingleStack', internalTrafficPolicy: 'Cluster' })
+    for (const port of o.spec.ports) port.protocol ??= 'TCP'
+  }
+  if (o.kind === 'Deployment') {
+    o.metadata.annotations = { ...o.metadata.annotations, 'deployment.kubernetes.io/revision': o.metadata.annotations?.['deployment.kubernetes.io/revision'] ?? '1' }
+    Object.assign(o.spec, { progressDeadlineSeconds: 600, revisionHistoryLimit: 10, strategy: { type: 'RollingUpdate', rollingUpdate: { maxSurge: '25%', maxUnavailable: '25%' } } })
+    Object.assign(o.spec.template.spec, { restartPolicy: 'Always', dnsPolicy: 'ClusterFirst', schedulerName: 'default-scheduler', terminationGracePeriodSeconds: 30, securityContext: {} })
+    for (const c of o.spec.template.spec.containers) Object.assign(c, { imagePullPolicy: 'IfNotPresent', terminationMessagePath: '/dev/termination-log', terminationMessagePolicy: 'File', resources: {} })
+    for (const v of o.spec.template.spec.volumes ?? []) if (v.secret) v.secret.defaultMode = 420
+  }
+  if (o.kind === 'Cluster') { o.spec.storage.resizeInUseVolumes = true; o.spec.enableSuperuserAccess = false }
+  if (o.kind === 'Namespace') { o.metadata.labels = { ...o.metadata.labels, 'kubernetes.io/metadata.name': o.metadata.name }; o.spec = { finalizers: ['kubernetes'] } }
+}
 export function seedFixture(m, f) {
   delete f.config.pullSecretFile
   let clock = 0
@@ -22,7 +43,7 @@ export function seedFixture(m, f) {
     if (ref.kind === 'ConfigMap') fields = { 'f:data': { 'f:observations.json': {} } }
     ref.metadata.managedFields = [apply('ok-172-live', fields)]
     if (ref.kind !== 'ConfigMap') ref.metadata.managedFields.unshift(apply('ok-173-breakglass', fields))
-    if (ref.kind === 'Deployment') ref.metadata.managedFields.push(update('kube-controller-manager', { 'f:status': { 'f:readyReplicas': {}, 'f:replicas': {}, 'f:updatedReplicas': {} } }, 'status'))
+    if (ref.kind === 'Deployment') ref.metadata.managedFields.push(update('kube-controller-manager', { 'f:metadata': { 'f:annotations': { '.': {}, 'f:deployment.kubernetes.io/revision': {} } }, 'f:status': { 'f:readyReplicas': {}, 'f:replicas': {}, 'f:updatedReplicas': {} } }, 'status'))
     if (ref.kind === 'Deployment' && ref.metadata.name === 'ok-console') {
       ref.metadata.managedFields.unshift(apply('ok-170-preview', fields))
       ref.metadata.managedFields.push(update('kubectl-set', { 'f:spec': { 'f:template': { 'f:spec': { 'f:containers': { 'k:{"name":"console"}': { 'f:env': Object.fromEntries(['OK_CONSOLE_TENANT_ID', 'OK_CONSOLE_DRY_RUN_URL'].map((name) => ['k:' + JSON.stringify({ name }), { '.': {}, 'f:name': {}, 'f:value': {} }])) } } } } } }))
@@ -139,6 +160,17 @@ export function seedFixture(m, f) {
       if (settings.reorder && calls.some((c) => c.args[0] === 'patch') && name.startsWith('Service') && calls.filter((c) => c.args[0] === 'patch' && c.args.includes('--field-manager=kubectl-set')).length < 8) result.metadata.managedFields = []
       if (settings.liveList !== undefined && current.kind === 'Deployment' && current.metadata.name === 'ok-console' && current.spec.template.metadata.annotations) result.spec.template.spec.containers[0].env = settings.liveList
       if (settings.corruptValues && current.kind === 'ConfigMap' && reference) result.data = { changed: 'value-must-not-be-logged' }
+      if (settings.serverDefaults) {
+        // Objects without a reference get the entry their rendered apply records (before defaults are added).
+        if (!reference && a.includes('--show-managed-fields')) {
+          const fieldsV1 = { 'f:metadata': { 'f:labels': fieldsOf(current.metadata.labels) }, ...Object.fromEntries(['spec', 'data'].filter((k) => current[k]).map((k) => ['f:' + k, fieldsOf(current[k])])) }
+          if (settings.ownedDefault === current.kind) fieldsV1['f:spec']['f:storage']['f:resizeInUseVolumes'] = {}
+          result.metadata.managedFields = [apply('ok-172-live', fieldsV1)]
+        }
+        addServerDefaults(result)
+        if (current.kind === 'Deployment' && calls.some((c) => c.args[0] === 'rollout')) result.metadata.annotations['deployment.kubernetes.io/revision'] = '2'
+      }
+      if (settings.badNamespace && current.kind === 'Namespace') result.metadata.labels['app.kubernetes.io/name'] = 'drifted'
       return JSON.stringify(result)
     }
     throw new Error('unhandled stub command')
@@ -242,14 +274,63 @@ add('seed-final-values', (m) => {
   for (const [field, value] of Object.entries({ spec: { a: 1 }, data: { a: 'one' }, binaryData: { a: 'b25l' }, immutable: true })) {
     const a = object('ConfigMap', 'values', { [field]: value })
     for (const b of [object('ConfigMap', 'values'), object('ConfigMap', 'values', { [field]: null }), object('ConfigMap', 'values', { [field]: [] })]) reject(() => m.assertFinalValues(a, b), 'STOP seed final values ConfigMap/values /' + field)
-    reject(() => m.assertFinalValues(object('ConfigMap', 'values'), a), 'STOP seed final values ConfigMap/values /' + field)
+    // A path only the server added passes while no manager owns it (status entries never count).
+    m.assertFinalValues(object('ConfigMap', 'values'), a)
+    m.assertFinalValues(object('ConfigMap', 'values'), { ...a, metadata: { ...a.metadata, managedFields: [update('controller', { ['f:' + field]: {} }, 'status')] } })
   }
   for (const [field, value] of Object.entries({ labels: { a: 'one' }, annotations: { a: 'one' }, finalizers: ['one', 'two'], ownerReferences: [{ uid: 'one' }] })) {
     const a = object('ConfigMap', 'values'); a.metadata[field] = value
     reject(() => m.assertFinalValues(a, object('ConfigMap', 'values')), 'STOP seed final values ConfigMap/values /metadata/' + field)
+    m.assertFinalValues(object('ConfigMap', 'values'), a)
   }
+  // A longer actual list is a value mismatch, never a server-only item, even when nothing owns the extra item.
+  reject(() => m.assertFinalValues(object('ConfigMap', 'values', { spec: { list: ['a'] } }), object('ConfigMap', 'values', { spec: { list: ['a', 'b'] } })), 'STOP seed final values ConfigMap/values /spec/list')
 
   for (const env of [[{ name: 'A', value: 'wrong' }, expected.spec.env[1]], [...expected.spec.env].reverse(), [...expected.spec.env, expected.spec.env[0]], [], null, {}]) reject(() => m.assertFinalValues(expected, { ...expected, spec: { env } }), 'STOP seed final values Deployment/ok-console /spec/env')
+})
+// guard: seed-final-server-owned. A server-only path that a manager owns STOPs, naming the path and owners.
+add('seed-final-server-owned', (m) => {
+  for (const [field, value] of Object.entries({ spec: { a: 1 }, data: { a: 'one' }, binaryData: { a: 'b25l' }, immutable: true })) {
+    const a = object('ConfigMap', 'values', { [field]: value })
+    a.metadata.managedFields = [apply('ok-172-live', { ['f:' + field]: {} }), update('kubectl-edit', { ['f:' + field]: {} })]
+    reject(() => m.assertFinalValues(object('ConfigMap', 'values'), a), 'STOP seed final values ConfigMap/values server-only path owned /' + field + ' by ok-172-live,kubectl-edit')
+  }
+  const labelled = object('ConfigMap', 'values'); labelled.metadata.labels = { 'a/b': 'one', c: 'two' }
+  labelled.metadata.managedFields = [apply('ok-172-live', { 'f:metadata': { 'f:labels': { 'f:a/b': {} } } })]
+  reject(() => m.assertFinalValues(object('ConfigMap', 'values', { metadata: { name: 'values', namespace: ns, labels: { c: 'two' } } }), labelled), 'STOP seed final values ConfigMap/values server-only path owned /metadata/labels/a~1b by ok-172-live')
+  // Ownership is read from the live object (third argument): a projection carries no managedFields.
+  const live = object('ConfigMap', 'values', { data: { a: 'one' } }); live.metadata.managedFields = [apply('ok-172-live', { 'f:data': { 'f:a': {} } })]
+  const projected = object('ConfigMap', 'values', { data: { a: 'one' } })
+  m.assertFinalValues(object('ConfigMap', 'values'), projected)
+  reject(() => m.assertFinalValues(object('ConfigMap', 'values'), projected, live), 'server-only path owned /data by ok-172-live')
+})
+add('seed-owned-by', (m) => {
+  const o = { metadata: { finalizers: ['x', 'y'], annotations: { rev: '1' } }, spec: { a: 1, b: 2, selector: { app: 'p' }, ports: [{ port: 80, protocol: 'TCP', nodePort: 30080 }], containers: [{ name: 'a', image: 'i' }, { name: 'b', image: 'j', imagePullPolicy: 'Always' }], list: [{ z: 1 }] } }
+  const entries = [
+    apply('map', { 'f:spec': { 'f:a': {} } }),
+    apply('keyed', { 'f:spec': { 'f:containers': { 'k:{"name":"b"}': { '.': {}, 'f:name': {}, 'f:image': {} } }, 'f:ports': { 'k:{"port":80,"protocol":"TCP"}': { '.': {}, 'f:port': {}, 'f:protocol': {} } } } }),
+    apply('set', { 'f:metadata': { 'f:finalizers': { 'v:"x"': {} } } }),
+    apply('index', { 'f:spec': { 'f:list': { 'i:0': { 'f:z': {} } } } }),
+    apply('atomic', { 'f:spec': { 'f:selector': {} } }),
+    update('kube-controller-manager', { 'f:metadata': { 'f:annotations': { '.': {}, 'f:rev': {} } } }, 'status'),
+  ]
+  const owners = (...path) => m.ownedBy(o, entries, path)
+  assert.deepEqual(owners('spec', 'a'), ['map'])
+  assert.deepEqual(owners('spec', 'b'), [])
+  assert.deepEqual(owners('spec'), ['map', 'keyed', 'index', 'atomic'])
+  assert.deepEqual(owners('spec', 'containers', '1', 'image'), ['keyed'])
+  assert.deepEqual(owners('spec', 'containers', '1', 'imagePullPolicy'), [])
+  assert.deepEqual(owners('spec', 'containers', '0', 'image'), [])
+  assert.deepEqual(owners('spec', 'ports', '0', 'protocol'), ['keyed'])
+  assert.deepEqual(owners('spec', 'ports', '0', 'nodePort'), [])
+  assert.deepEqual(owners('metadata', 'finalizers', '0'), ['set'])
+  assert.deepEqual(owners('metadata', 'finalizers', '1'), [])
+  assert.deepEqual(owners('spec', 'list', '0', 'z'), ['index'])
+  assert.deepEqual(owners('spec', 'selector', 'app'), ['atomic'])
+  assert.deepEqual(owners('spec', 'selector', 'app', 'deeper'), ['atomic'])
+  assert.deepEqual(owners('metadata', 'annotations', 'rev'), [])
+  assert.deepEqual(m.ownedBy(o, [{ ...entries.at(-1), subresource: undefined }], ['metadata', 'annotations', 'rev']), ['kube-controller-manager'])
+  for (const none of [undefined, []]) assert.deepEqual(m.ownedBy(o, none, ['spec', 'a']), [])
 })
 add('seed-update-key', (m, f) => { const s = seedFixture(m, f); s.render[1].spec.template.spec.containers[0].env.push({ name: 'OK_CONSOLE_TENANT_ID', value: 'duplicate' }); reject(s.execute, 'Update list key') })
 
@@ -261,4 +342,54 @@ liveSeedCases.push({ id: 'seed-live-key-shapes', timeout: 15000, fn(m, f) {
     assert.equal(s.calls.filter((c) => c.args[0] === 'patch').length, 0)
     rmSync(s.out, { recursive: true, force: true })
   }
+} })
+
+// Server defaults, allocated clusterIP, CNPG webhook defaults and the Namespace label/finalizer are unowned
+// server-only paths: the seed passes final values and reaches the runtime inventory and Ingress probe.
+const seedRecord = (s) => JSON.parse(readFileSync(join(s.out, 'seed-record.json'), 'utf8'))
+const runtimeExecs = (s) => s.calls.filter((c) => c.args[0] === 'exec' && !c.args.includes('ok170-keycloak-probe'))
+liveSeedCases.push({ id: 'seed-final-server-defaults', fn(m, f) {
+  const s = seedFixture(m, f); s.settings.serverDefaults = true
+  const record = s.execute()
+  assert.ok(!Object.hasOwn(record, 'failedStep'))
+  assert.equal(record.imageIDs.length, 3)
+  assert.equal(runtimeExecs(s).length, 1)
+  const read = (r) => JSON.parse(s.run(f.config, ['get', r, '-n', ns, '--show-managed-fields', '-o', 'json'], undefined, {}, {}))
+  assert.equal(read('Service/observed-state-producer').spec.clusterIP, '10.43.0.17')
+  assert.equal(read('Deployment/ok-console').metadata.annotations['deployment.kubernetes.io/revision'], '2')
+  assert.equal(read('Cluster.postgresql.cnpg.io/ok-console-db').spec.storage.resizeInUseVolumes, true)
+  assert.equal(read('Namespace/' + ns).metadata.labels['kubernetes.io/metadata.name'], ns)
+} })
+liveSeedCases.push({ id: 'seed-final-server-defaults-image', fn(m, f) {
+  const s = seedFixture(m, f), release = JSON.parse(readFileSync(f.config.releaseJson, 'utf8'))
+  s.settings.serverDefaults = true; s.settings.badImage = release.C0.image
+  reject(s.execute, 'STOP seed imageID-form')
+  assert.equal(seedRecord(s).failedStep, 'runtime inventory')
+} })
+liveSeedCases.push({ id: 'seed-final-server-defaults-owned', fn(m, f) {
+  const s = seedFixture(m, f); s.settings.serverDefaults = true; s.settings.ownedDefault = 'Cluster'
+  reject(s.execute, 'STOP seed final values Cluster/ok-console-db server-only path owned /spec/storage/resizeInUseVolumes by ok-172-live')
+  assert.equal(seedRecord(s).failedStep, 'final values')
+  assert.equal(seedRecord(s).imageIDs.length, 0)
+} })
+// Final values run before the runtime inventory (imageID) and the Ingress probe; the Namespace is checked first.
+liveSeedCases.push({ id: 'seed-final-before-runtime', fn(m, f) {
+  const s = seedFixture(m, f), release = JSON.parse(readFileSync(f.config.releaseJson, 'utf8'))
+  s.settings.corruptValues = true; s.settings.badImage = release.C0.image
+  reject(s.execute, 'STOP seed final values ConfigMap/observed-state-producer-cluster-observations /data/observations.json')
+  assert.equal(seedRecord(s).failedStep, 'final values')
+  assert.equal(seedRecord(s).imageIDs.length, 0)
+} })
+liveSeedCases.push({ id: 'seed-final-namespace-before-runtime', fn(m, f) {
+  const s = seedFixture(m, f), release = JSON.parse(readFileSync(f.config.releaseJson, 'utf8'))
+  s.settings.serverDefaults = true; s.settings.badNamespace = true; s.settings.badImage = release.C0.image
+  reject(s.execute, 'STOP seed final values Namespace/openkubes-console /metadata/labels/app.kubernetes.io~1name')
+  assert.equal(seedRecord(s).failedStep, 'final values Namespace/openkubes-console')
+  assert.equal(seedRecord(s).imageIDs.length, 0)
+} })
+liveSeedCases.push({ id: 'seed-final-namespace-before-ingress', fn(m, f) {
+  const s = seedFixture(m, f); s.settings.badNamespace = true
+  reject(s.execute, 'STOP seed final values Namespace/openkubes-console /metadata/labels/app.kubernetes.io~1name')
+  assert.equal(seedRecord(s).failedStep, 'final values Namespace/openkubes-console')
+  assert.equal(runtimeExecs(s).length, 0)
 } })

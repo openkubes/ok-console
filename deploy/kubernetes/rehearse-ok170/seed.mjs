@@ -165,15 +165,54 @@ export function seedProjection(object) {
   for (const name of ['labels', 'annotations', 'finalizers', 'ownerReferences']) if (Object.hasOwn(object.metadata, name)) result.metadata[name] = object.metadata[name]
   return result
 }
-export function assertFinalValues(expected, actual) {
+// The Deployment revision is a controller counter, not a rendered or seeded value (both sides drop it).
+export function finalProjection(o) {
+  const projected = structuredClone(seedProjection(o))
+  const value = { kind: o.kind, ...projected, metadata: { name: o.metadata.name, ...projected.metadata } }
+  if (o.kind === 'Deployment' && value.metadata.annotations) {
+    delete value.metadata.annotations['deployment.kubernetes.io/revision']
+    if (!Object.keys(value.metadata.annotations).length) delete value.metadata.annotations
+  }
+  return value
+}
+// Does a non-status managedFields entry own the object node at path (or anything under it)?
+export function ownedBy(object, entries, path) {
+  return (entries ?? []).filter((e) => e.subresource !== 'status').filter((entry) => {
+    let value = object, tree = entry.fieldsV1 ?? {}
+    for (const segment of path) {
+      if (!Object.keys(tree).length) return true // an atomic leaf owns everything below it
+      let token
+      if (Array.isArray(value)) {
+        const item = value[Number(segment)]
+        token = Object.keys(tree).find((t) => /^[kvi]:/.test(t) && child(value, t) === item)
+        value = item
+      } else {
+        token = 'f:' + segment
+        value = value?.[segment]
+      }
+      if (token === undefined || !Object.hasOwn(tree, token)) return false
+      tree = tree[token]
+    }
+    return true
+  }).map((e) => e.manager)
+}
+// Render and seed-state paths must hold exactly the expected value; a path only the server added (a default,
+// an allocated clusterIP) must be owned by no manager, so a server value can never stand in for an owned one.
+export function assertFinalValues(expected, actual, live = actual) {
   const visit = (a, b, path) => {
     if (isDeepStrictEqual(a, b)) return
-    if (a && b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b)) {
-      for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) visit(a[name], b[name], path + '/' + pointer(name))
+    if (a === undefined) {
+      const owners = ownedBy(live, live.metadata?.managedFields, path)
+      if (owners.length) stop('seed final values', key(expected) + ' server-only path owned /' + path.map(pointer).join('/') + ' by ' + owners.join(',')) // guard: seed-final-server-owned
+      return
     }
-    stop('seed final values', key(expected) + ' ' + (path || '/')) // guard: seed-final-values
+    if (a && b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b) && (!Array.isArray(a) || a.length === b.length)) {
+      for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) visit(a[name], b[name], [...path, name])
+      return
+    }
+    stop('seed final values', key(expected) + ' /' + path.map(pointer).join('/')) // guard: seed-final-values
   }
-  visit(seedProjection(expected), seedProjection(actual), '')
+  visit(seedProjection(expected), seedProjection(actual), [])
 }
 
 // Shared with the scratch expectations oracle; the seed call order is unchanged.
@@ -257,8 +296,8 @@ export function ownershipRound(plans, { command, get, apply, record = { temporar
 /** The seed and scratch oracle execute this one ordered object rebuild. */
 export function seedObjectSequence(rendered, refs, breakglass, {
   command, get, apply, now, sleep, record = { temporary: [], ownershipRounds: 0 }, save = () => {},
-  setStep = () => {}, onState = () => {}, afterInitialApply = () => {}, afterOwnership = () => {},
-  prepareBase = (o) => o, project = (o) => o, fidelityEntries = (entries) => entries,
+  setStep = () => {}, onState = () => {}, afterInitialApply = () => {}, afterOwnership = () => {}, afterFinalValues = () => {},
+  prepareBase = (o) => o, project = finalProjection, fidelityEntries = (entries) => entries,
   onFidelity = () => {}, timed = (_name, _budget, fn) => fn(),
 }) {
   for (const o of rendered) apply(o, 'ok-172-live', true)
@@ -295,7 +334,12 @@ export function seedObjectSequence(rendered, refs, breakglass, {
   setStep('settled fidelity')
   for (const [name, diff] of Object.entries(readFidelity())) assertFidelity(name, diff)
   setStep('final values')
-  for (const base of rendered) assertFinalValues(project(plans.find((p) => key(p.base) === key(base))?.final ?? base), project(get(base)))
+  for (const base of rendered) {
+    const live = get(base)
+    assertFinalValues(project(plans.find((p) => key(p.base) === key(base))?.final ?? base), project(live), live)
+  }
+  // Runtime checks (imageID, Ingress) come after: a designed runtime STOP must not hide a value defect.
+  afterFinalValues()
   return plans
 }
 
@@ -408,6 +452,11 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
           const d = get({ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name, namespace } })
           if (d.status?.readyReplicas !== replicas || d.status?.updatedReplicas !== replicas || d.status?.replicas !== replicas) stop('seed', 'replicas ' + name) // guard: seed-replicas
         }
+      },
+      afterFinalValues: () => {
+        step = 'final values Namespace/' + namespace
+        const liveNamespace = get(ns)
+        assertFinalValues(finalProjection(ns), finalProjection(liveNamespace), liveNamespace)
         step = 'runtime inventory'
         const nodes = JSON.parse(command(['get', 'nodes', '-o', 'json'])).items
         const pods = JSON.parse(command(['get', 'pods', '-n', namespace, '-o', 'json'])).items
@@ -431,7 +480,6 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
         })
       },
     })
-    assertFinalValues(ns, get(ns))
     return record
   } catch (error) {
     record.failedStep ??= step

@@ -72,7 +72,7 @@ mutation('server-real-handover', 'expectations-server.mjs', "apply(read('g0-post
 mutation('server-shared-ownership', 'seed.mjs', '      ownershipRound(plans, { command,', '      void (plans, { command,', happy)
 mutation('server-settle-call', 'expectations-server.mjs', '    settleDeployment(o)', '', happy)
 mutation('server-rounds', 'seed.mjs', 'round < 3', 'round < 1', (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'two-rounds'; assert.doesNotThrow(o.run) })
-mutation('server-final-check', 'seed.mjs', 'for (const base of rendered) assertFinalValues', 'for (const base of []) assertFinalValues', (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'final-values'; assert.throws(o.run, /STOP seed final values/) })
+mutation('server-final-check', 'seed.mjs', 'for (const base of rendered) {', 'for (const base of []) {', (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'final-values'; assert.throws(o.run, /STOP seed final values/) })
 mutation('server-fidelity', 'seed.mjs', 'fidelity[key(base)] = fidelityDiff(fidelityEntries(ref.metadata.managedFields), fidelityEntries(get(base).metadata.managedFields))', 'fidelity[key(base)] = fidelityDiff([], [])', fidelityCase)
 mutation('server-status-filter', 'expectations-server.mjs', 'fidelityEntries: nonStatus', 'fidelityEntries: (entries) => entries', (m, f) => {
   const o = serverFixture(m, f.dir)

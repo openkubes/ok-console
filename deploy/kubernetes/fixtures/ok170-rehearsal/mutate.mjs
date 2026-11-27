@@ -39,7 +39,7 @@ try {
     ['seed-patch-cleanup', 'seed.mjs', 'rmSync(dir, { recursive: true, force: true })', 'void dir', 'seed-patch-cleanup'],
     ['seed-patch-failure-cleanup', 'seed.mjs', 'rmSync(dir, { recursive: true, force: true })', 'void dir', 'seed-failed-step'],
     ['seed-failed-step', 'seed.mjs', 'record.failedStep ??= step', "record.failedStep = 'unknown'", 'seed-failed-step'],
-    ['seed-final-call', 'seed.mjs', "for (const base of rendered) assertFinalValues", "for (const base of []) assertFinalValues", 'seed-final-call'],
+    ['seed-final-call', 'seed.mjs', "for (const base of rendered) {", "for (const base of []) {", 'seed-final-call'],
 
     ['seed-default-check', 'seed.mjs', 'checkTarget(config, { setup: true, run, inherited })', 'checkTarget(config, { setup: true, run: (...args) => run(...args), inherited })', 'r4-default-seed'],
     ['seed-default-absent', 'seed.mjs', 'assertSetupAbsent(config, rendered, run)', 'assertSetupAbsent(config, rendered, (...args) => run(...args))', 'r4-default-seed'],

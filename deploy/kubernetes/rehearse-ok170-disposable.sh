@@ -45,6 +45,6 @@ try {
 } catch (error) {
   // Child stdout/stderr and supplied values never enter the diagnostic channel.
   console.error(error.message.startsWith('STOP ') ? error.message : 'STOP rehearsal operation failed')
-  process.exitCode = 2
+  process.exitCode = error.code === 'OK170_PHASE_STOP' ? 1 : 2 // guard: procedure-cli-stop
 }
 JS

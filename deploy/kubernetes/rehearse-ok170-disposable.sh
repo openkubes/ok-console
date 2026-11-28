@@ -35,7 +35,7 @@ try {
     console.log('EXPECTATIONS OK')
   } else if (command === 'seed') {
     const { seed } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/seed.mjs')))
-    seed(config, output, { nonce: process.env.OK170_RUN_NONCE })
+    await seed(config, output, { nonce: process.env.OK170_RUN_NONCE })
     console.log('SEED OK')
   } else {
     const { buildPackages } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/packages.mjs')))

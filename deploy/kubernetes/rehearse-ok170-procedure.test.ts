@@ -38,7 +38,7 @@ it('anchors each table command verbatim in the reviewed Bash fence or procedure 
   expect(lines[97]).toContain('`PROCEDURE_MANAGER=' + procedure.PROCEDURE_MANAGER + '`')
   expect(procedure.CONTINUITY_READ).toMatchObject({ line: 225 })
   expect(lines[224]).toContain('record generation and resourceVersion of the Console and producer Deployments, the producer Service, the cluster-observations ConfigMap and the Ingress')
-  for (const phase of [procedure.PHASE_BOUNDS.ph1, procedure.PHASE_BOUNDS.pu, procedure.PHASE_BOUNDS.ph2]) {
+  for (const phase of Object.values(procedure.PHASE_BOUNDS)) {
     expect(lines[phase.line - 1]).toContain(`${phase.text} — CHANGES ok-shared (≤${phase.bound! / 60} min`)
   }
   const [, producer, console] = /Producer ≤(\d+) s, Console ≤(\d+) s/.exec(lines[255])!
@@ -55,7 +55,7 @@ async function withFixture(run: (dir: string) => Promise<void> | void) {
 }
 
 for (const row of procedureCases) it(row.id, () => withFixture((dir) => row.run(api, dir)))
-it('runs a phase in one Bash child and records apply responses, the next baseline, and private evidence', () =>
+it('runs a phase in one Bash child and records derived post-apply versions, the next baseline, and private evidence', () =>
   withFixture((dir) => positiveProcedure(api, dir)))
 it('records ph1 and ph2 separately and opens ph2 on the post-PU snapshot', () =>
   withFixture((dir) => repeatHandover(api, dir)))

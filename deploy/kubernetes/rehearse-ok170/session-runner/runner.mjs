@@ -117,7 +117,7 @@ export class SessionRunner {
       const previous = process.env.TMPDIR
       process.env.TMPDIR = this.directory
       try {
-        this.browser = await chromium.launch({ headless: true, env: { ...process.env, HOME: this.directory, TMPDIR: this.directory } })
+        this.browser = await chromium.launch({ headless: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, env: { ...process.env, HOME: this.directory, TMPDIR: this.directory } })
       } finally {
         if (previous === undefined) delete process.env.TMPDIR
         else process.env.TMPDIR = previous
@@ -133,6 +133,8 @@ export class SessionRunner {
       state.transactionValue = cookies.find((cookie) => cookie.name === TRANSACTION)?.value
       requireValue(state.transactionValue)
       if (action !== 'park') {
+        // The jar may hold only a session this callback sets.
+        await state.context.clearCookies({ name: SESSION })
         const callback = await submitFlow(state, await this.identity(index))
         this.verifyCallback(state, callback)
         requireValue(callback.status === 303)
@@ -201,6 +203,7 @@ export class SessionRunner {
     state.consumed = true
     try {
       if (this.now() - state.started >= 300000) return { ok: false, outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs: this.now() - state.started }
+      await state.context.clearCookies({ name: SESSION })
       const callback = await submitFlow(state, await this.identity(state.identityIndex))
       const elapsedMs = this.now() - state.started
       if (elapsedMs >= 300000) return { ok: false, outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs }
@@ -214,6 +217,7 @@ export class SessionRunner {
         requireValue((await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === SESSION)?.value === minted)
         const sessionCheck = await this.transport(new URL(SESSION_PATH, ORIGIN), { headers: { cookie: `${SESSION}=${minted}` } })
         requireValue(sessionCheck.status === 200)
+        await state.context.close()
         this.controlPassed = true
         return { ok: true, outcome: 'pass', control: true, status: callback.status, transactionCookieSent, elapsedMs }
       }
@@ -231,6 +235,22 @@ export class SessionRunner {
     }
   }
 
+  // Every resource is attempted; anything that fails stays recorded so a retry can finish it.
+  async teardown() {
+    this.closed = true
+    for (const state of this.handles.values()) await state.context?.close().catch(() => {})
+    this.handles.clear()
+    let failed = false
+    if (this.browser) {
+      try { await this.browser.close(); this.browser = undefined } catch { failed = true }
+    }
+    if (this.directory) {
+      try { await rm(this.directory, { recursive: true, force: true }); this.directory = undefined } catch { failed = true }
+    }
+    requireValue(!failed)
+    return { ok: true, outcome: 'pass', closed: true }
+  }
+
   failure(error) {
     return { ok: false, outcome: 'fail', reason: REASONS.includes(error.message) ? error.message : 'TRANSPORT_OR_INPUT_FAILED', records: [...this.records] }
   }
@@ -240,20 +260,16 @@ export class SessionRunner {
   }
 
   async run(message) {
-    // Close-all is terminal: no browser or flow may start afterwards.
-    requireValue(!this.closed)
+    // Close-all is terminal: no browser or flow may start afterwards; only teardown may be retried.
+    const closeAll = message.action === 'close' && !message.handle
+    if (this.closed && !closeAll) fail()
+    if (closeAll) return this.teardown()
     if (message.action === 'close') {
       if (message.handle) {
         const state = this.handles.get(message.handle)
         requireValue(state)
         await state.context.close().catch(() => {})
         this.handles.delete(message.handle)
-      } else {
-        this.closed = true
-        this.handles.clear()
-        await this.browser?.close()
-        this.browser = undefined
-        if (this.directory) await rm(this.directory, { recursive: true, force: true })
       }
       return { ok: true, outcome: 'pass', closed: true }
     }
@@ -276,7 +292,7 @@ export async function serve({ socket = false } = {}) {
   // Idempotent; always runs on the queue, after the active command (e.g. a browser launch).
   const cleanup = () => (cleaned ??= (async () => {
     for (const reader of readers) reader.close()
-    await runner?.execute({ action: 'close' })
+    for (let attempt = 0; runner && attempt < 3; attempt++) if ((await runner.execute({ action: 'close' })).ok) break
     // Closing the runner ends the service: idle clients must not keep it alive.
     for (const connection of connections) connection.destroy()
     server?.close()
@@ -286,6 +302,7 @@ export async function serve({ socket = false } = {}) {
   const listen = (input, output) => {
     const lines = createInterface({ input })
     readers.add(lines)
+    lines.once('close', () => readers.delete(lines))
     lines.on('line', (line) => {
       queue = queue.then(async () => {
         // Work queued behind a close-all or a signal never runs.
@@ -310,7 +327,9 @@ export async function serve({ socket = false } = {}) {
   }
   process.once('SIGTERM', shutdown)
   process.once('SIGINT', shutdown)
-  if (socket) {
+  // Startup runs on the queue too, so a signal during startup cleans up what startup acquired.
+  // A command pipelined behind close-all on the same socket is never run; its connection is closed.
+  const startup = async () => {
     directory = await mkdtemp(join(tmpdir(), 'ok170-session-'))
     await chmod(directory, 0o700)
     const path = join(directory, 'runner.sock')
@@ -321,8 +340,10 @@ export async function serve({ socket = false } = {}) {
     })
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(path, resolve) })
     await chmod(path, 0o600)
-    process.stdout.write(`${JSON.stringify({ socket: path })}\n`)
-  } else listen(process.stdin, process.stdout)
+    if (!shuttingDown) process.stdout.write(`${JSON.stringify({ socket: path })}\n`)
+  }
+  if (socket) await (queue = queue.then(startup))
+  else listen(process.stdin, process.stdout)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

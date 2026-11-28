@@ -86,7 +86,14 @@ const mutations: Record<string, [string, string, string]> = {
   handle: ['runner.mjs', 'requireValue(state)\n        await state.context.close()', 'await state.context.close()'],
   closeAll: ['runner.mjs', 'for (const connection of connections) connection.destroy()', ''],
   keylogUnderscore: ['runner.mjs', ".replaceAll('_', '-'))", ')'],
-  closedRunner: ['runner.mjs', 'requireValue(!this.closed)', ''],
+  closedRunner: ['runner.mjs', 'if (this.closed && !closeAll) fail()', ''],
+  teardownRetry: ['runner.mjs', '(this.closed && !closeAll)', '(this.closed)'],
+  teardownKeep: ['runner.mjs', 'try { await this.browser.close(); this.browser = undefined } catch { failed = true }', 'try { await this.browser.close() } catch { failed = true } finally { this.browser = undefined }'],
+  playwrightSignals: ['runner.mjs', 'handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, ', ''],
+  clearSessionLogin: ['runner.mjs', '// The jar may hold only a session this callback sets.\n        await state.context.clearCookies({ name: SESSION })', ''],
+  clearSessionResume: ['runner.mjs', 'await state.context.clearCookies({ name: SESSION })\n      const callback = await submitFlow(state, await this.identity(state.identityIndex))', 'const callback = await submitFlow(state, await this.identity(state.identityIndex))'],
+  startupQueue: ['runner.mjs', 'await (queue = queue.then(startup))', 'await startup()'],
+  controlArmAfterClose: ['runner.mjs', 'await state.context.close()\n        this.controlPassed = true', 'this.controlPassed = true'],
   controlCheck: ['runner.mjs', 'requireValue(sessionCheck.status === 200)', ''],
   queuedAfterClose: ['runner.mjs', 'if (shuttingDown) {', 'if (false) {'],
   signalQueue: ['runner.mjs', "process.once('SIGTERM', shutdown)", "process.once('SIGTERM', () => { void cleanup() })"],
@@ -116,7 +123,7 @@ let foreignRedirect = false
 let sessionAtStart = false
 const goodCallback = 'code=FAKE_CODE_PRIVATE&state=FAKE_STATE_PRIVATE'
 let withdrawn = false, startState = true, insecureSession = false, advanceOnLast = false, callbackQuery = goodCallback
-let sessionCode: string | undefined, loginCookieExpired = false
+let sessionCode: string | undefined, loginCookieExpired = false, doubleSession = false
 let onCredentials: (() => Promise<void>) | undefined
 const serveConsole = (replica: string): https.RequestListener => (request, response) => {
   const url = new URL(request.url!, origin)
@@ -133,7 +140,8 @@ const serveConsole = (replica: string): https.RequestListener => (request, respo
     if (startedEpoch === epoch) {
       sessionEpoch = epoch
       // Real BFF: bff/security/oidc.mjs:88,173-175 (303, Location=/, session cookie).
-      response.writeHead(loginStatus, { location: loginLocation, ...(!omitSession ? { 'set-cookie': `${cookie}; Path=/; ${insecureSession ? '' : 'Secure; '}HttpOnly; SameSite=Lax${loginCookieExpired ? '; Max-Age=0' : ''}` } : {}) }).end()
+      const minted = `${cookie}; Path=/; ${insecureSession ? '' : 'Secure; '}HttpOnly; SameSite=Lax${loginCookieExpired ? '; Max-Age=0' : ''}`
+      response.writeHead(loginStatus, { location: loginLocation, ...(!omitSession ? { 'set-cookie': doubleSession ? [minted, '__Host-ok_console_session=SECOND; Path=/; Secure; HttpOnly'] : minted } : {}) }).end()
     } else {
       response.writeHead(rejectionStatus, { 'content-type': 'application/json', ...(mintOnReject ? { 'set-cookie': `${cookie}; Path=/; Secure; HttpOnly; ${rejectCookieExpired ? 'Max-Age=0;' : ''}` } : {}) }).end(JSON.stringify({ error: { code: rejectionCode } }))
     }
@@ -204,7 +212,7 @@ beforeEach(() => {
   formOnConsole = false; rejectCookieExpired = false; advanceDuring = false
   probeCode = undefined; loginLocation = '/'; largeAsset = false; foreignRedirect = false; sessionAtStart = false
   withdrawn = false; startState = true; insecureSession = false; advanceOnLast = false; callbackQuery = goodCallback
-  sessionCode = undefined; loginCookieExpired = false; onCredentials = undefined
+  sessionCode = undefined; loginCookieExpired = false; doubleSession = false; onCredentials = undefined
   runner = new Runner(config, { now: () => now })
 
 })
@@ -279,7 +287,10 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
   it('new session on rejection is rejected', async () => {
     await control()
     const result = await park(); epoch++
-    await runner.handles.get(result.handle).context.addCookies([{ name: '__Host-ok_console_session', value: planted.cookie, url: origin, secure: true, httpOnly: true }])
+    // A session that appears in the jar after the pre-submit clear, without any Set-Cookie on the callback.
+    const context = runner.handles.get(result.handle).context
+    const clear = context.clearCookies.bind(context)
+    context.clearCookies = async (options: object) => { await clear(options); await context.addCookies([{ name: '__Host-ok_console_session', value: planted.cookie, url: origin, secure: true, httpOnly: true }]) }
     expect(await resume(result.handle)).toMatchObject({ ok: false, reason: 'RUNNER_INVALID', records: expect.any(Array) })
   }, 20000)
   it('even an expired Set-Cookie session on rejection is rejected', async () => {
@@ -551,7 +562,7 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
     expect(await runner.execute({ action: 'resume-control', handle: parked.handle })).toMatchObject(invalid)
     expect(requests.filter((r) => r.path === sessionPath).length).toBe(1)
   }, 20000)
-  it.each([['repeated code', 'code=A&code=B&state=FAKE_STATE_PRIVATE'], ['empty code', 'code=&state=FAKE_STATE_PRIVATE'], ['repeated state', 'code=A&state=FAKE_STATE_PRIVATE&state=FAKE_STATE_PRIVATE']])('callback with %s is rejected', async (_name, query) => {
+  it.each([['repeated code', 'code=A&code=B&state=FAKE_STATE_PRIVATE'], ['empty code', 'code=&state=FAKE_STATE_PRIVATE'], ['absent code', 'state=FAKE_STATE_PRIVATE'], ['repeated state', 'code=A&state=FAKE_STATE_PRIVATE&state=FAKE_STATE_PRIVATE'], ['absent state', 'code=A'], ['empty state', 'code=A&state=']])('callback with %s is rejected', async (_name, query) => {
     callbackQuery = query
     expect(await login()).toMatchObject(invalid)
   }, 20000)
@@ -601,6 +612,41 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
       finally { process.execArgv.pop() }
     }
   })
+  it('an earlier jar session with the same value cannot stand in for a rejected login cookie', async () => {
+    sessionAtStart = true; insecureSession = true
+    expect(await login()).toMatchObject(invalid)
+  }, 20000)
+  it('an earlier jar session with the same value cannot stand in for a rejected control cookie', async () => {
+    sessionAtStart = true
+    const parked = await park(); insecureSession = true
+    expect(await runner.execute({ action: 'resume-control', handle: parked.handle })).toMatchObject(invalid)
+  }, 20000)
+  it('two session cookies in one callback are rejected', async () => {
+    doubleSession = true
+    expect(await login()).toMatchObject(invalid)
+  }, 20000)
+  it('control is not armed when its context fails to close', async () => {
+    const parked = await park()
+    const state = runner.handles.get(parked.handle)
+    state.context.close = async () => { throw new Error('close failed') }
+    expect(await runner.execute({ action: 'resume-control', handle: parked.handle })).toMatchObject({ ok: false })
+    expect(runner.controlPassed).toBe(false)
+  }, 20000)
+  it('a failed browser close can be retried until the profile is gone', async () => {
+    await login()
+    const browser = runner.browser
+    const real = browser.close.bind(browser)
+    let calls = 0
+    browser.close = async () => { calls++; if (calls === 1) throw new Error('close failed'); return real() }
+    const profile = runner.directory
+    expect(await runner.execute({ action: 'close' })).toMatchObject({ ok: false })
+    // Teardown still removed the profile; the browser stays recorded for the retry.
+    await expect(stat(profile)).rejects.toThrow()
+    expect(runner.browser).toBe(browser)
+    expect(await runner.execute({ action: 'close' })).toMatchObject({ ok: true, closed: true })
+    expect(calls).toBe(2)
+    expect(runner.browser).toBeUndefined()
+  }, 20000)
   it('close-all is terminal', async () => {
     expect(await runner.execute({ action: 'close' })).toMatchObject({ ok: true, closed: true })
     requests.length = 0
@@ -667,10 +713,12 @@ it('UNIX socket survives clients; protocol and artifacts never disclose planted 
       return live.length
     }
     let scannedDuringSubmission = 0
-    onCredentials = async () => { scannedDuringSubmission = await scanLive() }
+    let scanError: unknown
+    onCredentials = async () => { try { scannedDuringSubmission = await scanLive() } catch (error) { scanError = error } }
     const controlled = await exchange({ action: 'park' })
     expect(await exchange({ action: 'resume-control', handle: controlled.handle })).toMatchObject({ outcome: 'pass', control: true })
     onCredentials = undefined
+    if (scanError) throw scanError
     expect(scannedDuringSubmission).toBeGreaterThan(0)
     const parked = await exchange({ action: 'park' })
     await scanLive()
@@ -723,21 +771,29 @@ it('stdin: work queued behind close-all is refused, never run', async () => {
   expect(requests).toEqual([])
 }, 20000)
 
-it('SIGTERM during browser launch waits for the launch, then closes everything', async () => {
+const waitFor = async (check: () => Promise<boolean>, what: string) => {
+  for (let i = 0; i < 500; i++) { if (await check()) return; await new Promise((resolve) => setTimeout(resolve, 20)) }
+  throw new Error(`timed out waiting for ${what}`)
+}
+it.each(['SIGTERM', 'SIGINT'] as const)('%s during browser launch: the launch completes, then everything closes', async (signal) => {
   const sandbox = await mkdtemp(join(tmpdir(), 'ok170-signal-'))
   const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs'), '--socket'], { env: { ...process.env, TMPDIR: sandbox }, stdio: ['pipe', 'pipe', 'pipe'] })
-  const exit = new Promise<number | null>((resolve) => child.on('exit', resolve))
+  const exit = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)))
   const lines = createInterface({ input: child.stdout })
   try {
     const announced = await new Promise<string>((resolve) => lines.once('line', (line) => resolve(JSON.parse(line).socket)))
     const connection = net.createConnection(announced)
     connection.on('error', () => {})
+    const reply = new Promise<string>((resolve) => createInterface({ input: connection }).once('line', resolve))
     await new Promise((resolve) => connection.once('connect', resolve))
+    requests.length = 0
     connection.write(`${JSON.stringify({ action: 'login', config })}\n`)
-    // The browser directory exists from just before chromium.launch until close.
-    for (let i = 0; i < 300 && !(await readdir(sandbox)).some((name) => name.startsWith('ok170-browser-')); i++) await new Promise((resolve) => setTimeout(resolve, 20))
-    child.kill('SIGTERM')
-    expect(await Promise.race([exit, new Promise((resolve) => setTimeout(() => resolve('alive'), 30000))])).not.toBe('alive')
+    // Launch boundary: the profile directory exists and the browser has not sent its first request yet.
+    await waitFor(async () => (await readdir(sandbox)).some((name) => name.startsWith('ok170-browser-')), 'browser profile directory')
+    expect(requests).toEqual([])
+    child.kill(signal)
+    expect(JSON.parse(await reply)).toMatchObject({ ok: true, outcome: 'pass', cookieSent: true })
+    expect(await Promise.race([exit, new Promise((resolve) => setTimeout(() => resolve('alive'), 30000))])).toBe(0)
     expect((await readdir(sandbox)).filter((name) => name.startsWith('ok170-'))).toEqual([])
   } finally {
     child.kill('SIGKILL')
@@ -745,6 +801,29 @@ it('SIGTERM during browser launch waits for the launch, then closes everything',
     await rm(sandbox, { recursive: true, force: true })
   }
 }, 45000)
+
+it('SIGTERM during socket startup leaves no socket and exits', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'ok170-startup-'))
+  // Slow only the socket directory creation, so the signal lands inside startup.
+  const preload = join(sandbox, 'slow-mkdtemp.cjs')
+  await writeFile(preload, "const fsp = require('node:fs/promises'); const real = fsp.mkdtemp; fsp.mkdtemp = (...args) => { process.stderr.write('MKDTEMP\\n'); return new Promise((resolve) => setTimeout(resolve, 1500)).then(() => real(...args)) }; require('node:module').syncBuiltinESMExports()\n")
+  const child = spawn(process.execPath, ['--require', preload, join(moduleDir, 'runner.mjs'), '--socket'], { env: { ...process.env, TMPDIR: sandbox }, stdio: ['pipe', 'pipe', 'pipe'] })
+  let stdout = '', stderr = ''
+  child.stdout.on('data', (chunk) => { stdout += chunk })
+  child.stderr.on('data', (chunk) => { stderr += chunk })
+  const exit = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)))
+  try {
+    // serve() installs its signal handlers before startup calls mkdtemp.
+    await waitFor(async () => stderr.includes('MKDTEMP'), 'socket mkdtemp')
+    child.kill('SIGTERM')
+    expect(await Promise.race([exit, new Promise((resolve) => setTimeout(() => resolve('alive'), 15000))])).toBe(0)
+    expect(stdout).toBe('')
+    expect((await readdir(sandbox)).filter((name) => name.startsWith('ok170-'))).toEqual([])
+  } finally {
+    child.kill('SIGKILL')
+    await rm(sandbox, { recursive: true, force: true })
+  }
+}, 30000)
 
 it('stdin returns only bounded failure for private malformed inputs', async () => {
   const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs')], { stdio: ['pipe', 'pipe', 'pipe'] })

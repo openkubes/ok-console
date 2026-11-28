@@ -52,7 +52,7 @@ const mintedSession = (callback) => {
 }
 // TLS key logs and inspectors expose decryptable traffic or process memory.
 const unsafeRuntime = () => process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0' || process.env.DEBUG || process.env.PWDEBUG || process.env.NODE_DEBUG
-  || process.env.SSLKEYLOGFILE || /--(?:tls-keylog|inspect)/.test(`${process.env.NODE_OPTIONS ?? ''} ${process.execArgv.join(' ')}`)
+  || process.env.SSLKEYLOGFILE || /--(?:tls-keylog|inspect)/.test(`${process.env.NODE_OPTIONS ?? ''} ${process.execArgv.join(' ')}`.replaceAll('_', '-'))
 
 export class SessionRunner {
   constructor(config, { now = () => performance.now() } = {}) {
@@ -64,6 +64,7 @@ export class SessionRunner {
     this.handles = new Map()
     this.records = []
     this.controlPassed = false
+    this.closed = false
   }
 
   async transport(url, { method = 'GET', headers = {}, body, port } = {}) {
@@ -211,6 +212,8 @@ export class SessionRunner {
         const minted = mintedSession(callback)
         requireValue(minted)
         requireValue((await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === SESSION)?.value === minted)
+        const sessionCheck = await this.transport(new URL(SESSION_PATH, ORIGIN), { headers: { cookie: `${SESSION}=${minted}` } })
+        requireValue(sessionCheck.status === 200)
         this.controlPassed = true
         return { ok: true, outcome: 'pass', control: true, status: callback.status, transactionCookieSent, elapsedMs }
       }
@@ -237,6 +240,8 @@ export class SessionRunner {
   }
 
   async run(message) {
+    // Close-all is terminal: no browser or flow may start afterwards.
+    requireValue(!this.closed)
     if (message.action === 'close') {
       if (message.handle) {
         const state = this.handles.get(message.handle)
@@ -244,6 +249,7 @@ export class SessionRunner {
         await state.context.close().catch(() => {})
         this.handles.delete(message.handle)
       } else {
+        this.closed = true
         this.handles.clear()
         await this.browser?.close()
         this.browser = undefined
@@ -263,18 +269,30 @@ export class SessionRunner {
 export async function serve({ socket = false } = {}) {
   let runner, server, directory
   let queue = Promise.resolve()
+  let shuttingDown = false
+  let cleaned
   const connections = new Set()
-  const cleanup = async () => {
+  const readers = new Set()
+  // Idempotent; always runs on the queue, after the active command (e.g. a browser launch).
+  const cleanup = () => (cleaned ??= (async () => {
+    for (const reader of readers) reader.close()
     await runner?.execute({ action: 'close' })
     // Closing the runner ends the service: idle clients must not keep it alive.
     for (const connection of connections) connection.destroy()
     server?.close()
     if (directory) await rm(directory, { recursive: true, force: true })
-  }
+  })())
+  const shutdown = () => { shuttingDown = true; queue = queue.then(cleanup) }
   const listen = (input, output) => {
     const lines = createInterface({ input })
+    readers.add(lines)
     lines.on('line', (line) => {
       queue = queue.then(async () => {
+        // Work queued behind a close-all or a signal never runs.
+        if (shuttingDown) {
+          if (output.writable) output.write('{"ok":false,"outcome":"fail","reason":"RUNNER_CLOSED","records":[]}\n')
+          return
+        }
         let closing = false
         let result
         try {
@@ -285,13 +303,13 @@ export async function serve({ socket = false } = {}) {
           closing = message.action === 'close' && !message.handle
         } catch (error) { result = { ok: false, outcome: 'fail', reason: REASONS.includes(error.message) ? error.message : 'TRANSPORT_OR_INPUT_FAILED', records: runner?.records ?? [] } }
         output.write(`${JSON.stringify(result)}\n`)
-        if (closing) { lines.close(); await cleanup(); input.destroy() }
+        if (closing) { shuttingDown = true; await cleanup(); input.destroy() }
       })
     })
     if (!socket) lines.on('close', () => { queue = queue.then(cleanup) })
   }
-  process.once('SIGTERM', () => { void cleanup() })
-  process.once('SIGINT', () => { void cleanup() })
+  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
   if (socket) {
     directory = await mkdtemp(join(tmpdir(), 'ok170-session-'))
     await chmod(directory, 0o700)

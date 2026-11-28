@@ -17,8 +17,8 @@ const sessionPath = '/api/console/v0/auth/session'
 const overview = '/api/console/v0/overview'
 const clusters = '/api/console/v0/clusters'
 let directory: string, moduleDir: string
-let server: https.Server, first: http.Server, second: http.Server, idp: https.Server
-let port: number, secondPort: number, idpPort: number, ingressPort: number
+let server: https.Server, first: http.Server, second: http.Server, third: http.Server, fourth: http.Server, idp: https.Server
+let port: number, secondPort: number, thirdPort: number, fourthPort: number, idpPort: number, ingressPort: number
 let epoch = 1, startedEpoch = 1, sessionEpoch = 1, issued = 0
 let rejectionStatus = 401, rejectionCode = 'OIDC_TRANSACTION_INVALID', mintOnReject = false, denyProtected = true
 let now = 0
@@ -85,6 +85,15 @@ const mutations: Record<string, [string, string, string]> = {
   protected: ['runner.mjs', 'requireValue(denial.status === 403)', ''],
   handle: ['runner.mjs', 'requireValue(state)\n        await state.context.close()', 'await state.context.close()'],
   closeAll: ['runner.mjs', 'for (const connection of connections) connection.destroy()', ''],
+  keylogUnderscore: ['runner.mjs', ".replaceAll('_', '-'))", ')'],
+  closedRunner: ['runner.mjs', 'requireValue(!this.closed)', ''],
+  controlCheck: ['runner.mjs', 'requireValue(sessionCheck.status === 200)', ''],
+  queuedAfterClose: ['runner.mjs', 'if (shuttingDown) {', 'if (false) {'],
+  signalQueue: ['runner.mjs', "process.once('SIGTERM', shutdown)", "process.once('SIGTERM', () => { void cleanup() })"],
+  codeSingle: ['flows.mjs', 'codes.length === 1 && ', ''],
+  codeEmpty: ['flows.mjs', " && codes[0] !== ''", ''],
+  stateSingle: ['flows.mjs', 'states.length === 1 && ', ''],
+  cookieSingle: ['flows.mjs', 'return values.length === 1 && values[0] ?', 'return values[0] ?'],
   form: ['flows.mjs', "if (state.failed || state.callback || new URL(state.page.url()).hostname !== 'keycloak.ok-shared.internal') throw new Error('FLOW_INVALID')", ''],
   startState: ['flows.mjs', "if (state.startRequests !== 1 || !state.expectedState) throw new Error('FLOW_INVALID')", ''],
   submitted: ['flows.mjs', "if (state.failed || !state.callback) throw new Error('FLOW_INVALID')", ''],
@@ -107,6 +116,8 @@ let foreignRedirect = false
 let sessionAtStart = false
 const goodCallback = 'code=FAKE_CODE_PRIVATE&state=FAKE_STATE_PRIVATE'
 let withdrawn = false, startState = true, insecureSession = false, advanceOnLast = false, callbackQuery = goodCallback
+let sessionCode: string | undefined, loginCookieExpired = false
+let onCredentials: (() => Promise<void>) | undefined
 const serveConsole = (replica: string): https.RequestListener => (request, response) => {
   const url = new URL(request.url!, origin)
   requests.push({ path: url.pathname, cookie: request.headers.cookie ?? '', host: request.headers.host!, replica })
@@ -122,14 +133,14 @@ const serveConsole = (replica: string): https.RequestListener => (request, respo
     if (startedEpoch === epoch) {
       sessionEpoch = epoch
       // Real BFF: bff/security/oidc.mjs:88,173-175 (303, Location=/, session cookie).
-      response.writeHead(loginStatus, { location: loginLocation, ...(!omitSession ? { 'set-cookie': `${cookie}; Path=/; ${insecureSession ? '' : 'Secure; '}HttpOnly; SameSite=Lax` } : {}) }).end()
+      response.writeHead(loginStatus, { location: loginLocation, ...(!omitSession ? { 'set-cookie': `${cookie}; Path=/; ${insecureSession ? '' : 'Secure; '}HttpOnly; SameSite=Lax${loginCookieExpired ? '; Max-Age=0' : ''}` } : {}) }).end()
     } else {
       response.writeHead(rejectionStatus, { 'content-type': 'application/json', ...(mintOnReject ? { 'set-cookie': `${cookie}; Path=/; Secure; HttpOnly; ${rejectCookieExpired ? 'Max-Age=0;' : ''}` } : {}) }).end(JSON.stringify({ error: { code: rejectionCode } }))
     }
   } else if (url.pathname === sessionPath) {
     // The final request of a probe (session, last slot) can outlast the idle margin.
     if (advanceOnLast && replica === 'pod-b') now = 900000
-    response.writeHead(epoch === sessionEpoch ? sessionStatus : 401, { 'content-type': 'application/json', ...(epoch === sessionEpoch ? {} : { 'set-cookie': '__Host-ok_console_session=; Path=/; Secure; Max-Age=0' }) }).end(JSON.stringify({ error: { code: probeCode ?? 'UNAUTHENTICATED' } }))
+    response.writeHead(epoch === sessionEpoch ? sessionStatus : 401, { 'content-type': 'application/json', ...(epoch === sessionEpoch ? {} : { 'set-cookie': '__Host-ok_console_session=; Path=/; Secure; Max-Age=0' }) }).end(JSON.stringify({ error: { code: sessionCode ?? probeCode ?? 'UNAUTHENTICATED' } }))
   } else if (url.pathname.startsWith('/api/')) {
     // Real BFF: authorization (app.mjs:309) precedes the source read (app.mjs:322).
     const valid = epoch === sessionEpoch
@@ -163,20 +174,24 @@ beforeAll(async () => {
   server = https.createServer(tls, serveConsole('ingress'))
   first = http.createServer(serveConsole('pod-a'))
   second = http.createServer(serveConsole('pod-b'))
+  third = http.createServer(serveConsole('pod-c'))
+  fourth = http.createServer(serveConsole('pod-d'))
   idp = https.createServer(tls, (request, response) => {
     if (request.method === 'POST') {
       let body = ''
       request.on('data', (chunk) => { body += chunk })
-      request.on('end', () => {
+      request.on('end', async () => {
         expect(new URLSearchParams(body).get('password')).toBe(planted.password)
         issued++
+        // Lets a test inspect the runner's files while credentials are being submitted.
+        await onCredentials?.()
         response.writeHead(302, { location: foreignRedirect ? 'https://foreign.internal/landing' : `${origin}/api/console/v0/auth/oidc/callback?${callbackQuery}` }).end()
       })
     } else { response.setHeader('content-type', 'text/html'); response.end('<form method="post"><input id="username" name="username"><input type="password" id="password" name="password"><button id="kc-login">Login</button></form>') }
   })
   // No privileged port or host mapping: the runner pins both hostnames to loopback.
   ingressPort = await listen(server as unknown as http.Server)
-  port = await listen(first); secondPort = await listen(second); idpPort = await listen(idp)
+  port = await listen(first); secondPort = await listen(second); thirdPort = await listen(third); fourthPort = await listen(fourth); idpPort = await listen(idp)
   await writeFile(join(directory, 'identities.json'), JSON.stringify([{ username: 'test-user', password: planted.password }]))
   await writeFile(join(directory, 'client-secret'), planted.secret)
   config = { ingressAddress: '127.0.0.1', ingressPort, ingressCaFile: join(directory, 'ca.pem'), oidc: { address: '127.0.0.1', caFile: join(directory, 'ca.pem'), testIdentitiesFile: join(directory, 'identities.json'), clientSecretFile: join(directory, 'client-secret'), clientId: 'throwaway' } }
@@ -189,11 +204,12 @@ beforeEach(() => {
   formOnConsole = false; rejectCookieExpired = false; advanceDuring = false
   probeCode = undefined; loginLocation = '/'; largeAsset = false; foreignRedirect = false; sessionAtStart = false
   withdrawn = false; startState = true; insecureSession = false; advanceOnLast = false; callbackQuery = goodCallback
+  sessionCode = undefined; loginCookieExpired = false; onCredentials = undefined
   runner = new Runner(config, { now: () => now })
 
 })
 afterAll(async () => {
-  await Promise.all([server, first, second, idp].filter(Boolean).map(close))
+  await Promise.all([server, first, second, third, fourth, idp].filter(Boolean).map(close))
   if (moduleDir) await rm(moduleDir, { recursive: true, force: true })
   if (directory) await rm(directory, { recursive: true, force: true })
 })
@@ -385,7 +401,7 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
     sessionAtStart = true; omitSession = true
     expect(await login()).toMatchObject(invalid)
   }, 20000)
-  it('rejected probe requires an earlier valid probe of the same replica and routes', async () => {
+  it('rejected probe requires an earlier valid probe of the same slots and routes', async () => {
     const result = await login(); epoch++
     expect(await probe(result.handle, 'rejected')).toMatchObject(invalid)
   }, 20000)
@@ -508,7 +524,8 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
     expect(await park()).toMatchObject({ ok: false, reason: 'FLOW_INVALID', records: expect.any(Array) })
   }, 20000)
   it('control session must be minted by its own callback', async () => {
-    const parked = await park(); sessionAtStart = true; omitSession = true
+    sessionAtStart = true
+    const parked = await park(); omitSession = true
     expect(await runner.execute({ action: 'resume-control', handle: parked.handle })).toMatchObject(invalid)
   }, 20000)
   it('control session must be accepted by the browser', async () => {
@@ -523,6 +540,72 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
   })
   it.each([['ingressPort 0', () => ({ ...config, ingressPort: 0 })], ['ingressPort 65536', () => ({ ...config, ingressPort: 65536 })], ['oidc.address hostname', () => ({ ...config, oidc: { ...config.oidc, address: 'keycloak' } })]])('invalid optional pin %s is rejected', (_name, build) => {
     expect(() => new Runner(build())).toThrow('RUNNER_INVALID')
+  })
+  it('an expiring callback cookie cannot reuse an earlier session', async () => {
+    sessionAtStart = true
+    const parked = await park(); loginCookieExpired = true
+    expect(await runner.execute({ action: 'resume-control', handle: parked.handle })).toMatchObject(invalid)
+  }, 20000)
+  it('control session must be valid on the server', async () => {
+    const parked = await park(); sessionStatus = 503
+    expect(await runner.execute({ action: 'resume-control', handle: parked.handle })).toMatchObject(invalid)
+    expect(requests.filter((r) => r.path === sessionPath).length).toBe(1)
+  }, 20000)
+  it.each([['repeated code', 'code=A&code=B&state=FAKE_STATE_PRIVATE'], ['empty code', 'code=&state=FAKE_STATE_PRIVATE'], ['repeated state', 'code=A&state=FAKE_STATE_PRIVATE&state=FAKE_STATE_PRIVATE']])('callback with %s is rejected', async (_name, query) => {
+    callbackQuery = query
+    expect(await login()).toMatchObject(invalid)
+  }, 20000)
+  it('transaction cookie must occur exactly once in the callback request', async () => {
+    const { cookieValue } = await import(pathToFileURL(join(moduleDir, 'flows.mjs')).href)
+    expect(cookieValue('a=1; __Host-ok_console_oidc=x', '__Host-ok_console_oidc')).toBe('x')
+    expect(cookieValue('__Host-ok_console_oidc=x; __Host-ok_console_oidc=y', '__Host-ok_console_oidc')).toBeUndefined()
+    expect(cookieValue('__Host-ok_console_oidc=', '__Host-ok_console_oidc')).toBeUndefined()
+  })
+  it('valid-before proof follows slots onto replacement Pods on new ports', async () => {
+    const result = await login()
+    expect(await probe(result.handle)).toMatchObject({ outcome: 'pass' })
+    epoch++; requests.length = 0
+    const replaced = [{ slot: 0, podName: 'pod-c', port: thirdPort }, { slot: 1, podName: 'pod-d', port: fourthPort }]
+    expect(await runner.execute({ action: 'probe', handle: result.handle, expectation: 'rejected', replicas: replaced })).toMatchObject({ outcome: 'pass' })
+    for (const replica of ['pod-c', 'pod-d']) {
+      const captured = requests.filter((r) => r.replica === replica)
+      expect(captured.map((r) => r.path)).toEqual([overview, clusters, sessionPath])
+      expect(captured.every((r) => r.cookie === cookie)).toBe(true)
+    }
+    expect(requests.some((r) => r.replica === 'pod-a' || r.replica === 'pod-b')).toBe(false)
+  }, 30000)
+  it('valid-before proof for other routes does not count', async () => {
+    const result = await login()
+    expect(await probeWith(result.handle, 'valid', [overview])).toMatchObject({ outcome: 'pass' })
+    epoch++
+    expect(await probe(result.handle, 'rejected')).toMatchObject(invalid)
+  }, 20000)
+  it('rejected session needs UNAUTHENTICATED after the protected denials pass', async () => {
+    const result = await login()
+    expect(await probe(result.handle)).toMatchObject({ outcome: 'pass' })
+    epoch++; sessionCode = 'OTHER'
+    const rejected = await probe(result.handle, 'rejected')
+    expect(rejected).toMatchObject(invalid)
+    expect(rejected.records.filter((r: { route?: string; status?: number }) => r.route === 'protected' && r.status === 403).length).toBeGreaterThan(0)
+  }, 30000)
+  it.each([['NODE_OPTIONS', '--tls_keylog=/tmp/keys'], ['NODE_OPTIONS', '--inspect_brk']])('Node option spelling %s %s is rejected', (name, value) => {
+    const old = process.env[name]
+    process.env[name] = value
+    try { expect(() => new Runner(config)).toThrow('RUNNER_INVALID') }
+    finally { if (old === undefined) delete process.env[name]; else process.env[name] = old }
+  })
+  it('key logging on the command line is rejected in either spelling', () => {
+    for (const flag of ['--tls-keylog=/tmp/keys', '--tls_keylog=/tmp/keys']) {
+      process.execArgv.push(flag)
+      try { expect(() => new Runner(config)).toThrow('RUNNER_INVALID') }
+      finally { process.execArgv.pop() }
+    }
+  })
+  it('close-all is terminal', async () => {
+    expect(await runner.execute({ action: 'close' })).toMatchObject({ ok: true, closed: true })
+    requests.length = 0
+    expect(await login()).toMatchObject(invalid)
+    expect(requests).toEqual([])
   })
   it('unknown close handle is rejected', async () => { expect(await runner.execute({ action: 'close', handle: 'missing' })).toMatchObject({ ok: false, reason: 'RUNNER_INVALID', records: expect.any(Array) }) })
 })
@@ -564,21 +647,33 @@ it('UNIX socket survives clients; protocol and artifacts never disclose planted 
     // remains in the long-lived process. The IdP/session canary was never in config.
     const probed = await exchange({ action: 'probe', handle: loggedIn.handle, expectation: 'valid', replicas: pods() })
     expect(probed).toMatchObject({ outcome: 'pass' })
+    // Scan the live profile, not only after close deletes it. Files may vanish mid-walk (ENOENT); any other error fails.
+    const scanLive = async () => {
+      const live: string[] = []
+      const tolerate = (error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return null }
+      const collect = async (path: string) => {
+        for (const entry of (await readdir(path, { withFileTypes: true }).catch(tolerate)) ?? []) {
+          const next = join(path, entry.name)
+          if (entry.isDirectory()) await collect(next)
+          else if (entry.isFile()) { const data = await readFile(next).catch(tolerate); if (data) live.push(data.toString('latin1')) }
+        }
+      }
+      await collect(sandbox)
+      expect(live.length).toBeGreaterThan(0)
+      const text = live.join('\n')
+      for (const value of Object.values(planted)) {
+        for (const form of [value, JSON.stringify(value).slice(1, -1), Buffer.from(value).toString('base64')]) expect(text).not.toContain(form)
+      }
+      return live.length
+    }
+    let scannedDuringSubmission = 0
+    onCredentials = async () => { scannedDuringSubmission = await scanLive() }
     const controlled = await exchange({ action: 'park' })
     expect(await exchange({ action: 'resume-control', handle: controlled.handle })).toMatchObject({ outcome: 'pass', control: true })
+    onCredentials = undefined
+    expect(scannedDuringSubmission).toBeGreaterThan(0)
     const parked = await exchange({ action: 'park' })
-    // Scan while the browser and a parked flow are live, not only after close deletes the profile.
-    const live: string[] = []
-    const collect = async (path: string) => {
-      for (const entry of await readdir(path, { withFileTypes: true }).catch(() => [])) {
-        const next = join(path, entry.name)
-        if (entry.isDirectory()) await collect(next)
-        else if (entry.isFile()) live.push((await readFile(next).catch(() => Buffer.alloc(0))).toString('latin1'))
-      }
-    }
-    await collect(sandbox)
-    expect(live.length).toBeGreaterThan(0)
-    for (const value of Object.values(planted)) expect(live.join('\n')).not.toContain(value)
+    await scanLive()
     epoch++
     expect(await exchange({ action: 'resume', handle: parked.handle })).toMatchObject({ outcome: 'pass', transactionCookieSent: true })
     // An idle client must not keep the service alive after close-all.
@@ -612,6 +707,44 @@ it('UNIX socket survives clients; protocol and artifacts never disclose planted 
     await rm(sandbox, { recursive: true, force: true })
   }
 }, 60000)
+
+it('stdin: work queued behind close-all is refused, never run', async () => {
+  const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs')], { stdio: ['pipe', 'pipe', 'pipe'] })
+  let stdout = ''
+  child.stdout.on('data', (chunk) => { stdout += chunk })
+  const exit = new Promise((resolve) => child.on('exit', resolve))
+  requests.length = 0
+  child.stdin.end(`${JSON.stringify({ action: 'close', config })}\n${JSON.stringify({ action: 'login', config })}\n`)
+  expect(await exit).toBe(0)
+  expect(stdout.trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+    { ok: true, outcome: 'pass', closed: true },
+    { ok: false, outcome: 'fail', reason: 'RUNNER_CLOSED', records: [] },
+  ])
+  expect(requests).toEqual([])
+}, 20000)
+
+it('SIGTERM during browser launch waits for the launch, then closes everything', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'ok170-signal-'))
+  const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs'), '--socket'], { env: { ...process.env, TMPDIR: sandbox }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const exit = new Promise<number | null>((resolve) => child.on('exit', resolve))
+  const lines = createInterface({ input: child.stdout })
+  try {
+    const announced = await new Promise<string>((resolve) => lines.once('line', (line) => resolve(JSON.parse(line).socket)))
+    const connection = net.createConnection(announced)
+    connection.on('error', () => {})
+    await new Promise((resolve) => connection.once('connect', resolve))
+    connection.write(`${JSON.stringify({ action: 'login', config })}\n`)
+    // The browser directory exists from just before chromium.launch until close.
+    for (let i = 0; i < 300 && !(await readdir(sandbox)).some((name) => name.startsWith('ok170-browser-')); i++) await new Promise((resolve) => setTimeout(resolve, 20))
+    child.kill('SIGTERM')
+    expect(await Promise.race([exit, new Promise((resolve) => setTimeout(() => resolve('alive'), 30000))])).not.toBe('alive')
+    expect((await readdir(sandbox)).filter((name) => name.startsWith('ok170-'))).toEqual([])
+  } finally {
+    child.kill('SIGKILL')
+    lines.close()
+    await rm(sandbox, { recursive: true, force: true })
+  }
+}, 45000)
 
 it('stdin returns only bounded failure for private malformed inputs', async () => {
   const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs')], { stdio: ['pipe', 'pipe', 'pipe'] })

@@ -29,11 +29,13 @@ export async function openFlow(browser, transport, origin) {
         state.expectedState = new URL(result.headers.location, url).searchParams.get('state') || null
       }
       if (isCallback) {
+        const codes = url.searchParams.getAll('code')
+        const states = url.searchParams.getAll('state')
         state.callback = {
           ...result,
-          code: Boolean(url.searchParams.get('code')),
+          code: codes.length === 1 && codes[0] !== '',
           error: url.searchParams.has('error'),
-          stateMatches: Boolean(state.expectedState) && url.searchParams.get('state') === state.expectedState,
+          stateMatches: Boolean(state.expectedState) && states.length === 1 && states[0] === state.expectedState,
           transactionValue: cookieValue(headers.cookie, TRANSACTION),
         }
       }

@@ -1,12 +1,23 @@
 /** M4 JSONL protocol (stdin/stdout, or one JSONL connection to --socket).
  * First login/park/fresh-login supplies {config: runConfig, identity: index=0}.
+ * runConfig: {ingressAddress, ingressCaFile, ingressPort? (default 443),
+ *   oidc: {testIdentitiesFile, caFile, address? (pins keycloak.ok-shared.internal)}}.
  * Identity file: JSON array of {username,password}. Never read clientSecretFile.
- * probe: {handle, replicas:[{replicaId,port}], expectation:'valid'|'rejected',
- * routes?: ['/api/console/v0/overview', '/api/console/v0/clusters', ...]}.
- * Ports are already-running per-Pod loopback HTTP port-forwards owned by M5.
- * resume: {handle}. close: {handle?}; omitting handle closes the whole runner.
- * --socket emits {socket:<path>} once, creates its own 0700 directory, and removes
- * only its own socket/directory at shutdown. Cookies never cross the protocol.
+ * probe: {handle, expectation:'valid'|'withdrawn'|'rejected',
+ *   replicas:[{slot:0,podName,port},{slot:1,podName,port}], routes?: [...]}.
+ *   Exactly two Console replicas, in slot order, with distinct Pod names and ports.
+ *   Ports are already-running per-Pod loopback HTTP port-forwards owned by M5;
+ *   slots stay stable across rollouts, podName records the current binding.
+ *   valid: protected 200, session 200. withdrawn (WITHDRAW in place): the four views
+ *   (overview, clusters, clusters/<id>, evidence/<id>) return 503 SOURCE_UNAVAILABLE,
+ *   session 200. Both record the valid-before proof per [slot, routes] for this handle.
+ *   rejected: needs that proof for both slots and the same routes; protected 403
+ *   FORBIDDEN, session 401 UNAUTHENTICATED. Ingress requests are attributed to
+ *   'ingress-tls' with no slot: the Service picks the backend.
+ * resume: {handle}. close: {handle?}; omitting handle closes the whole runner and
+ * every client connection. --socket emits {socket:<path>} once, creates its own 0700
+ * directory, and removes only its own socket/directory at shutdown.
+ * Cookies, codes and state never cross the protocol.
  */
 import https from 'node:https'
 import http from 'node:http'
@@ -25,13 +36,29 @@ const SESSION = '__Host-ok_console_session'
 const TRANSACTION = '__Host-ok_console_oidc'
 const SESSION_PATH = '/api/console/v0/auth/session'
 const DEFAULT_ROUTES = ['/api/console/v0/overview', '/api/console/v0/clusters']
+const VIEW = /^\/api\/console\/v0\/(?:overview|clusters(?:\/[A-Za-z0-9_-]+)?|evidence\/[A-Za-z0-9_-]+)$/
+const POD = /^[a-z0-9][a-z0-9.-]{0,252}$/
+const IDLE_MS = 14 * 60 * 1000
+const REASONS = ['RUNNER_INVALID', 'FLOW_INVALID', 'REDIRECT_INVALID', 'REQUEST_TIMEOUT']
 const fail = () => { throw new Error('RUNNER_INVALID') }
 const requireValue = (value) => { if (!value) fail() }
+const validPort = (port) => Number.isInteger(port) && port > 0 && port <= 65535
+const viewKind = (route) => { const [kind, id] = route.split('/').slice(4); return id ? `${kind}/id` : kind }
+const errorCode = (body) => JSON.parse(body.toString('utf8'))?.error?.code
+// The session value the callback itself set; an expiring Set-Cookie is not a session.
+const mintedSession = (callback) => {
+  const values = (callback.headers['set-cookie'] ?? []).filter((cookie) => cookie.startsWith(`${SESSION}=`) && !cookie.startsWith(`${SESSION}=;`) && !/;\s*max-age=0\s*(?:;|$)/i.test(cookie))
+  return values.length === 1 ? values[0].slice(SESSION.length + 1).split(';')[0] : undefined
+}
+// TLS key logs and inspectors expose decryptable traffic or process memory.
+const unsafeRuntime = () => process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0' || process.env.DEBUG || process.env.PWDEBUG || process.env.NODE_DEBUG
+  || process.env.SSLKEYLOGFILE || /--(?:tls-keylog|inspect)/.test(`${process.env.NODE_OPTIONS ?? ''} ${process.execArgv.join(' ')}`)
 
 export class SessionRunner {
   constructor(config, { now = () => performance.now() } = {}) {
     requireValue(config?.oidc?.testIdentitiesFile && config.oidc.caFile && config.ingressCaFile && net.isIP(config.ingressAddress))
-    requireValue(process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0' && !process.env.DEBUG && !process.env.PWDEBUG && !process.env.NODE_DEBUG)
+    requireValue((config.ingressPort === undefined || validPort(config.ingressPort)) && (config.oidc.address === undefined || net.isIP(config.oidc.address)))
+    requireValue(!unsafeRuntime())
     this.config = config
     this.now = now
     this.handles = new Map()
@@ -43,13 +70,14 @@ export class SessionRunner {
     requireValue(url.protocol === 'https:' && !url.username && !url.password)
     const consoleHost = url.hostname === 'console.ok-shared.internal'
     requireValue(consoleHost || url.hostname === 'keycloak.ok-shared.internal')
-    requireValue(!port || (consoleHost && Number.isInteger(port) && port > 0 && port <= 65535))
+    requireValue(!port || (consoleHost && validPort(port)))
     const ca = port ? undefined : await readFile(consoleHost ? this.config.ingressCaFile : this.config.oidc.caFile)
+    const pinned = port ? {} : consoleHost ? { hostname: this.config.ingressAddress, port: this.config.ingressPort ?? 443 } : this.config.oidc.address ? { hostname: this.config.oidc.address } : {}
     return new Promise((resolve, reject) => {
       const request = (port ? http : https).request(port ? new URL(`http://127.0.0.1:${port}${url.pathname}${url.search}`) : url, {
         method, headers: { ...headers, host: url.host, 'accept-encoding': 'identity' }, ca,
         rejectUnauthorized: true, servername: url.hostname,
-        ...(!port && consoleHost ? { hostname: this.config.ingressAddress } : {}),
+        ...pinned,
         timeout: 10000,
       }, (response) => {
         const chunks = []
@@ -73,6 +101,13 @@ export class SessionRunner {
     return identity
   }
 
+  // One callback, carrying a code and the original state, sent with the exact transaction cookie of this flow.
+  verifyCallback(state, callback) {
+    requireValue(state.callbackRequests === 1 && callback.code && !callback.error)
+    requireValue(callback.stateMatches)
+    requireValue(callback.transactionValue === state.transactionValue)
+  }
+
   async flow(action, index) {
     if (!this.browser) {
       this.directory = await mkdtemp(join(tmpdir(), 'ok170-browser-'))
@@ -94,14 +129,17 @@ export class SessionRunner {
       state.started = started
       state.identityIndex = index
       const cookies = await state.context.cookies(ORIGIN)
-      requireValue(cookies.some((cookie) => cookie.name === TRANSACTION && cookie.value))
+      state.transactionValue = cookies.find((cookie) => cookie.name === TRANSACTION)?.value
+      requireValue(state.transactionValue)
       if (action !== 'park') {
         const callback = await submitFlow(state, await this.identity(index))
+        this.verifyCallback(state, callback)
         requireValue(callback.status === 303)
         requireValue(callback.headers.location === '/')
-        requireValue((callback.headers['set-cookie'] ?? []).some((cookie) => cookie.startsWith(`${SESSION}=`) && !cookie.startsWith(`${SESSION}=;`)))
-        const session = (await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === SESSION && cookie.value)
-        requireValue(session)
+        const minted = mintedSession(callback)
+        requireValue(minted)
+        const session = (await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === SESSION)
+        requireValue(session?.value === minted)
         state.cookie = `${SESSION}=${session.value}`
         state.valid = new Set()
         // Freeze the header before any session endpoint can clear the browser jar.
@@ -120,73 +158,78 @@ export class SessionRunner {
   }
 
   async probe(state, message) {
-    requireValue(state.cookie && ['valid', 'rejected'].includes(message.expectation))
-    const routes = message.routes ?? DEFAULT_ROUTES
-    requireValue(Array.isArray(routes) && routes.length > 0 && routes.every((route) => typeof route === 'string' && /^\/api\/console\/v0\/(?:overview|clusters(?:\/[A-Za-z0-9_-]+)?|evidence\/[A-Za-z0-9_-]+)$/.test(route)))
-    requireValue(Array.isArray(message.replicas) && message.replicas.length > 0 && new Set(message.replicas.map((replica) => replica.replicaId)).size === message.replicas.length)
+    const { expectation } = message
+    requireValue(state.cookie && ['valid', 'withdrawn', 'rejected'].includes(expectation))
+    const routes = message.routes ?? (expectation === 'withdrawn' ? undefined : DEFAULT_ROUTES)
+    requireValue(Array.isArray(routes) && routes.length > 0 && routes.every((route) => typeof route === 'string' && VIEW.test(route)) && new Set(routes).size === routes.length)
+    if (expectation === 'withdrawn') requireValue(routes.length === 4 && new Set(routes.map(viewKind)).size === 4)
+    const replicas = message.replicas
+    requireValue(Array.isArray(replicas) && replicas.length === 2)
+    replicas.forEach((replica, slot) => requireValue(replica?.slot === slot && typeof replica.podName === 'string' && POD.test(replica.podName) && validPort(replica.port)))
+    requireValue(replicas[0].podName !== replicas[1].podName && replicas[0].port !== replicas[1].port)
+    const keys = replicas.map((replica) => JSON.stringify([replica.slot, routes]))
+    if (expectation === 'rejected') requireValue(keys.every((key) => state.valid.has(key)))
+    const channels = [{ attribution: 'ingress-tls', slot: null, podName: null }, ...replicas.map((replica) => ({ attribution: 'port-forward-http', slot: replica.slot, podName: replica.podName, port: replica.port }))]
     const records = []
-    for (const replica of message.replicas) {
-      requireValue(typeof replica.replicaId === 'string' && /^[a-z0-9][a-z0-9.-]{0,252}$/.test(replica.replicaId) && Number.isInteger(replica.port) && replica.port > 0 && replica.port <= 65535)
-      const key = JSON.stringify([replica.replicaId, replica.port, routes])
-      if (message.expectation === 'rejected') requireValue(state.valid.has(key))
-      for (const route of [...routes, SESSION_PATH]) {
-        for (const attribution of ['ingress-tls', 'port-forward-http']) {
-          const elapsedMs = this.now() - state.started
-          if (elapsedMs >= 14 * 60 * 1000) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
-          const result = await this.transport(new URL(route, ORIGIN), { headers: { cookie: state.cookie }, ...(attribution === 'port-forward-http' ? { port: replica.port } : {}) })
-          const record = { replicaId: replica.replicaId, route: route === SESSION_PATH ? 'session' : 'protected', attribution, status: result.status, cookieSent: true, elapsedMs: this.now() - state.started }
-          records.push(record)
-          this.records.push(record)
-          if (record.elapsedMs >= 14 * 60 * 1000) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
-          const expected = message.expectation === 'valid' ? 200 : route === SESSION_PATH ? 401 : 403
-          requireValue(result.status === expected)
-          if (message.expectation === 'rejected') {
-            // httpSession.mjs:37-40 => 401 UNAUTHENTICATED; app.mjs:309 => 403 FORBIDDEN.
-            const code = JSON.parse(result.body.toString('utf8'))?.error?.code
-            requireValue(code === (route === SESSION_PATH ? 'UNAUTHENTICATED' : 'FORBIDDEN'))
-          }
-        }
+    // Every channel sees the protected routes before /auth/session (L240).
+    for (const route of [...routes, SESSION_PATH]) {
+      const session = route === SESSION_PATH
+      const [status, code] = expectation === 'rejected' ? (session ? [401, 'UNAUTHENTICATED'] : [403, 'FORBIDDEN'])
+        : expectation === 'withdrawn' && !session ? [503, 'SOURCE_UNAVAILABLE'] : [200, undefined]
+      for (const channel of channels) {
+        const elapsedMs = this.now() - state.started
+        if (elapsedMs >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
+        const result = await this.transport(new URL(route, ORIGIN), { headers: { cookie: state.cookie }, ...(channel.port ? { port: channel.port } : {}) })
+        const record = { slot: channel.slot, podName: channel.podName, route: session ? 'session' : 'protected', attribution: channel.attribution, status: result.status, cookieSent: true, elapsedMs: this.now() - state.started }
+        records.push(record)
+        this.records.push(record)
+        if (record.elapsedMs >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
+        requireValue(result.status === status)
+        // httpSession.mjs:37-40 => 401 UNAUTHENTICATED; app.mjs:309 => 403 FORBIDDEN; app.mjs:322 => 503 SOURCE_UNAVAILABLE.
+        if (code) requireValue(errorCode(result.body) === code)
       }
-      if (message.expectation === 'valid') state.valid.add(key)
     }
+    if (expectation !== 'rejected') for (const key of keys) state.valid.add(key)
     return { ok: true, outcome: 'pass', records }
   }
 
   async resume(state, control = false) {
     requireValue(!state.cookie && !state.consumed)
+    // The negative resume is evidence only after a same-epoch control passed on this runner.
+    requireValue(control || this.controlPassed)
     state.consumed = true
     try {
       if (this.now() - state.started >= 300000) return { ok: false, outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs: this.now() - state.started }
       const callback = await submitFlow(state, await this.identity(state.identityIndex))
       const elapsedMs = this.now() - state.started
       if (elapsedMs >= 300000) return { ok: false, outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs }
-      this.records.push({ action: control ? 'resume-control' : 'resume', status: callback.status, elapsedMs, transactionCookieSent: callback.transactionCookieSent })
+      const transactionCookieSent = callback.transactionValue === state.transactionValue
+      this.records.push({ action: control ? 'resume-control' : 'resume', status: callback.status, elapsedMs, transactionCookieSent })
+      this.verifyCallback(state, callback)
       if (control) {
         requireValue(callback.status === 303 && callback.headers.location === '/')
-        requireValue((await state.context.cookies(ORIGIN)).some((cookie) => cookie.name === SESSION && cookie.value))
-        requireValue(callback.transactionCookieSent)
+        const minted = mintedSession(callback)
+        requireValue(minted)
+        requireValue((await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === SESSION)?.value === minted)
         this.controlPassed = true
-        return { ok: true, outcome: 'pass', control: true, status: callback.status, transactionCookieSent: true, elapsedMs }
+        return { ok: true, outcome: 'pass', control: true, status: callback.status, transactionCookieSent, elapsedMs }
       }
-      requireValue(this.controlPassed)
-      const result = JSON.parse(callback.body.toString('utf8'))
-      requireValue(callback.transactionCookieSent)
-      requireValue(callback.status === 401 && result?.error?.code === 'OIDC_TRANSACTION_INVALID')
+      requireValue(callback.status === 401 && errorCode(callback.body) === 'OIDC_TRANSACTION_INVALID')
       requireValue(!(await state.context.cookies(ORIGIN)).some((cookie) => cookie.name === SESSION && cookie.value))
       requireValue(!(callback.headers['set-cookie'] ?? []).some((cookie) => cookie.startsWith(`${SESSION}=`) && !cookie.startsWith(`${SESSION}=;`)))
       const transaction = (await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === TRANSACTION)
       const denial = await this.transport(new URL('/api/console/v0/overview', ORIGIN), { headers: { ...(transaction ? { cookie: `${TRANSACTION}=${transaction.value}` } : {}) } })
       this.records.push({ action: 'resume-protected', status: denial.status })
       requireValue(denial.status === 403)
-      requireValue(JSON.parse(denial.body.toString('utf8'))?.error?.code === 'FORBIDDEN')
-      return { outcome: 'pass', status: callback.status, protectedStatus: denial.status, transactionCookieSent: true, newSession: false, elapsedMs }
+      requireValue(errorCode(denial.body) === 'FORBIDDEN')
+      return { ok: true, outcome: 'pass', status: callback.status, protectedStatus: denial.status, transactionCookieSent, newSession: false, elapsedMs }
     } finally {
       await state.context.close()
     }
   }
 
   failure(error) {
-    return { ok: false, outcome: 'fail', reason: ['RUNNER_INVALID', 'FLOW_INVALID', 'REDIRECT_INVALID', 'REQUEST_TIMEOUT'].includes(error.message) ? error.message : 'TRANSPORT_OR_INPUT_FAILED', records: [...this.records] }
+    return { ok: false, outcome: 'fail', reason: REASONS.includes(error.message) ? error.message : 'TRANSPORT_OR_INPUT_FAILED', records: [...this.records] }
   }
 
   async execute(message) {
@@ -206,7 +249,7 @@ export class SessionRunner {
         this.browser = undefined
         if (this.directory) await rm(this.directory, { recursive: true, force: true })
       }
-      return { outcome: 'pass', closed: true }
+      return { ok: true, outcome: 'pass', closed: true }
     }
     if (['login', 'fresh-login', 'park'].includes(message.action)) return this.flow(message.action, message.identity ?? 0)
     const state = this.handles.get(message.handle)
@@ -220,8 +263,11 @@ export class SessionRunner {
 export async function serve({ socket = false } = {}) {
   let runner, server, directory
   let queue = Promise.resolve()
+  const connections = new Set()
   const cleanup = async () => {
     await runner?.execute({ action: 'close' })
+    // Closing the runner ends the service: idle clients must not keep it alive.
+    for (const connection of connections) connection.destroy()
     server?.close()
     if (directory) await rm(directory, { recursive: true, force: true })
   }
@@ -237,7 +283,7 @@ export async function serve({ socket = false } = {}) {
           runner ??= new SessionRunner(message.config)
           result = await runner.execute(message)
           closing = message.action === 'close' && !message.handle
-        } catch (error) { result = { ok: false, outcome: 'fail', reason: ['RUNNER_INVALID', 'FLOW_INVALID', 'REDIRECT_INVALID', 'REQUEST_TIMEOUT'].includes(error.message) ? error.message : 'TRANSPORT_OR_INPUT_FAILED', records: runner?.records ?? [] } }
+        } catch (error) { result = { ok: false, outcome: 'fail', reason: REASONS.includes(error.message) ? error.message : 'TRANSPORT_OR_INPUT_FAILED', records: runner?.records ?? [] } }
         output.write(`${JSON.stringify(result)}\n`)
         if (closing) { lines.close(); await cleanup(); input.destroy() }
       })
@@ -250,7 +296,11 @@ export async function serve({ socket = false } = {}) {
     directory = await mkdtemp(join(tmpdir(), 'ok170-session-'))
     await chmod(directory, 0o700)
     const path = join(directory, 'runner.sock')
-    server = net.createServer((connection) => listen(connection, connection))
+    server = net.createServer((connection) => {
+      connections.add(connection)
+      connection.once('close', () => connections.delete(connection))
+      listen(connection, connection)
+    })
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(path, resolve) })
     await chmod(path, 0o600)
     process.stdout.write(`${JSON.stringify({ socket: path })}\n`)

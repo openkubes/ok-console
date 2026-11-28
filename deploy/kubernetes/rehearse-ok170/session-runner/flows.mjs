@@ -1,18 +1,41 @@
 // All browser traffic uses the CA-verifying transport, including redirects and assets.
 // No HAR, tracing, screenshots, downloads, persistent profiles or cookie jars.
+const START_PATH = '/api/console/v0/auth/oidc/start'
+const CALLBACK_PATH = '/api/console/v0/auth/oidc/callback'
+const TRANSACTION = '__Host-ok_console_oidc'
+
+// The exact value of a cookie sent in a request header; undefined unless it occurs exactly once.
+export function cookieValue(header, name) {
+  const values = (header ?? '').split(/;\s*/).filter((part) => part.startsWith(`${name}=`)).map((part) => part.slice(name.length + 1))
+  return values.length === 1 && values[0] ? values[0] : undefined
+}
+
 export async function openFlow(browser, transport, origin) {
   const context = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block' })
-  const state = { context, callback: null, callbackRequests: 0, failed: false }
+  // expectedState and transactionValue stay in process memory only.
+  const state = { context, callback: null, callbackRequests: 0, startRequests: 0, expectedState: null, failed: false }
   await context.route('**/*', async (route) => {
     try {
       const request = route.request()
       const url = new URL(request.url())
-      const isCallback = url.origin === origin && url.pathname === '/api/console/v0/auth/oidc/callback'
+      const isStart = url.origin === origin && url.pathname === START_PATH
+      const isCallback = url.origin === origin && url.pathname === CALLBACK_PATH
+      if (isStart) state.startRequests++
       if (isCallback) state.callbackRequests++
       const headers = await request.allHeaders()
       const result = await transport(url, { method: request.method(), headers, body: request.postDataBuffer() })
+      if (isStart && result.headers.location) {
+        // The authorization request carries the state the callback must echo.
+        state.expectedState = new URL(result.headers.location, url).searchParams.get('state') || null
+      }
       if (isCallback) {
-        state.callback = { ...result, transactionCookieSent: /(?:^|; )__Host-ok_console_oidc=.+/.test(headers.cookie ?? '') }
+        state.callback = {
+          ...result,
+          code: Boolean(url.searchParams.get('code')),
+          error: url.searchParams.has('error'),
+          stateMatches: Boolean(state.expectedState) && url.searchParams.get('state') === state.expectedState,
+          transactionValue: cookieValue(headers.cookie, TRANSACTION),
+        }
       }
       const responseHeaders = { ...result.headers }
       delete responseHeaders['transfer-encoding']
@@ -38,10 +61,11 @@ export async function openFlow(browser, transport, origin) {
   })
   state.page = await context.newPage()
   try {
-  await state.page.goto(`${origin}/api/console/v0/auth/oidc/start`, { timeout: 15000 })
+  await state.page.goto(`${origin}${START_PATH}`, { timeout: 15000 })
   await state.page.locator('#username').waitFor({ timeout: 15000 })
   await state.page.locator('#password').waitFor({ timeout: 15000 })
   if (state.failed || state.callback || new URL(state.page.url()).hostname !== 'keycloak.ok-shared.internal') throw new Error('FLOW_INVALID')
+  if (state.startRequests !== 1 || !state.expectedState) throw new Error('FLOW_INVALID')
   return state
   } catch (error) {
     await context.close()

@@ -133,22 +133,30 @@ const revisionKey = 'deployment.kubernetes.io/revision'
 
 const orderEntries = (entries) => entries.map(stateDigest).sort()
 
-// Kubernetes tracks /status separately for Apply and Update. Update alone
-// identifies an operation, so only an Update by kube-controller-manager owning
-// the Deployment rollout revision gets a main-resource controller exception.
-function mainOwnership(kind, entry) {
-  if (entry.subresource === 'status') return [] // guard: procedure-status-writer
-  if (kind !== 'Deployment' || entry.manager !== 'kube-controller-manager' || entry.operation !== 'Update'
-    || entry.subresource) return [entry] // guard: procedure-controller-writer
-  const annotations = entry.fieldsV1?.['f:metadata']?.['f:annotations']
-  if (!annotations || !Object.hasOwn(annotations, 'f:' + revisionKey)) return [entry]
-  const main = structuredClone(entry)
-  delete main.time
-  const metadata = main.fieldsV1['f:metadata']
-  delete metadata['f:annotations']['f:' + revisionKey]
-  if (!Object.keys(metadata['f:annotations']).length) delete metadata['f:annotations']
-  if (!Object.keys(metadata).length) delete main.fieldsV1['f:metadata']
-  return Object.keys(main.fieldsV1).length ? [main] : []
+// /status identifies the status writer for both Apply and Update. Kubernetes
+// 1.34's Deployment controller also writes the rollout revision via UpdateStatus.
+// Attribute that one annotation only to kube-controller-manager's /status Update.
+function ownsControllerRevision(kind, entry) {
+  return kind === 'Deployment' && entry.subresource === 'status'
+    && entry.manager === 'kube-controller-manager' && entry.operation === 'Update'
+    && Object.hasOwn(entry.fieldsV1?.['f:metadata']?.['f:annotations'] ?? {}, 'f:' + revisionKey) // guard: procedure-controller-writer
+}
+
+function mainOwnership(entry, ownsRevision) {
+  if (entry.subresource !== 'status') return entry // guard: procedure-status-writer
+  const fieldsV1 = structuredClone(entry.fieldsV1 ?? {})
+  delete fieldsV1['f:status']
+  if (ownsRevision) {
+    const metadata = fieldsV1['f:metadata']
+    const annotations = metadata['f:annotations']
+    delete annotations['f:' + revisionKey]
+    if (Object.keys(annotations).every((key) => key === '.')) delete metadata['f:annotations']
+    if (!Object.keys(metadata).length) delete fieldsV1['f:metadata']
+  }
+  // A status update changes its timestamp even if its other owned paths are
+  // unchanged. Compare those paths separately from status ownership.
+  const { time: _time, ...owner } = entry
+  return Object.keys(fieldsV1).length ? { ...owner, fieldsV1 } : null
 }
 
 const isMainApply = (entry, manager) => entry.manager === manager && entry.operation === 'Apply' && !entry.subresource
@@ -169,12 +177,15 @@ function versions(document) {
     delete stableMetadata.managedFields
     const managed = metadata.managedFields ?? []
     const main = [], controllerEntries = []
+    let controllerOwnsRevision = false
     for (const entry of managed) {
-      const ownership = mainOwnership(kind, entry)
-      main.push(...ownership)
-      if (ownership[0] !== entry) controllerEntries.push(entry)
+      const ownsRevision = ownsControllerRevision(kind, entry)
+      controllerOwnsRevision ||= ownsRevision
+      const ownership = mainOwnership(entry, ownsRevision)
+      if (ownership) main.push(ownership)
+      if (entry.subresource === 'status') controllerEntries.push(entry)
     }
-    const revision = kind === 'Deployment' ? stableMetadata.annotations?.[revisionKey] : undefined
+    const revision = controllerOwnsRevision ? stableMetadata.annotations?.[revisionKey] : undefined
     if (revision !== undefined) {
       stableMetadata.annotations = { ...stableMetadata.annotations }
       delete stableMetadata.annotations[revisionKey]
@@ -256,11 +267,11 @@ function openPhaseShell(wrapper, env, phase) {
       try {
         return await new Promise((accept, reject) => {
           pending = { accept, reject }
-          child.stdin.write(`${prefix}REHEARSAL_RC=0
+        child.stdin.write(`REHEARSAL_RC=0
 REHEARSAL_OUTPUT=$(
   REHEARSAL_COMMAND_RC=0
   (
-${text}
+${prefix}${text}
   ) || REHEARSAL_COMMAND_RC=$?
   printf '.'
   exit "$REHEARSAL_COMMAND_RC"

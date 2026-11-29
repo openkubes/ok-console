@@ -91,7 +91,10 @@ if (op === 'version' && flags.includes('--client')) {
     const request = JSON.parse(fs.readFileSync(0, 'utf8'))
     const dry = flags.includes('--dry-run=server')
     const service = state.objects[2]
-    if (dry ? request.metadata.resourceVersion !== undefined : request.metadata.resourceVersion !== service.metadata.resourceVersion) process.exit(95)
+    // Both requests in the gate's --apply invocation use the snapshot RV.
+    if (request.metadata.resourceVersion !== service.metadata.resourceVersion ||
+        request.kind !== service.kind || request.apiVersion !== service.apiVersion ||
+        request.metadata.name !== service.metadata.name || request.metadata.namespace !== service.metadata.namespace) process.exit(95)
     const entries = service.metadata.managedFields
     if (state.handoverMode === 'release') entries.pop()
     else entries.push({ ...entries[0], manager: 'ok-173-breakglass' })
@@ -385,16 +388,16 @@ add('status-writer', 'An Apply manager on the status subresource is attributed i
   effect(() => assert.equal(checked, true))
   assert.equal(error, null)
   assert.equal(evidence(f, 'g1')[0].duringApply[producerId].resourceVersion, '11')
-})
+}, '  return entry')
 
-add('controller-writer', 'A foreign Update does not inherit the controller revision exception', async (api, dir) => {
+add('controller-writer', 'A foreign status Update does not inherit the controller revision exception', async (api, dir) => {
   const f = procedureFixture(api, dir)
   const check = () => f.update(({ objects }) => {
     const producer = objects[1]
     producer.metadata.resourceVersion = '12'
     producer.metadata.annotations = { 'deployment.kubernetes.io/revision': '2' }
     producer.metadata.managedFields.push({
-      manager: 'foreign-writer', operation: 'Update',
+      manager: 'foreign-writer', operation: 'Update', subresource: 'status',
       fieldsV1: { 'f:metadata': { 'f:annotations': { 'f:deployment.kubernetes.io/revision': {} } } },
     })
   })
@@ -403,7 +406,7 @@ add('controller-writer', 'A foreign Update does not inherit the controller revis
   ], { P1_MANIFEST: f.artifact('producer'), C1_UPGRADE: f.artifact('console') }))
   effect(() => assert.equal(applies(f).length, 1))
   reason(error, 'STOP g1 foreign apply movement ' + producerId)
-}, { back: 1 })
+}, { back: 2, text: "  return kind === 'Deployment' && entry.subresource === 'status' && entry.operation === 'Update' && Object.hasOwn(entry.fieldsV1?.['f:metadata']?.['f:annotations'] ?? {}, 'f:' + revisionKey)" })
 
 regression('unscheduled-configmap', async (api, dir) => {
   const f = procedureFixture(api, dir)
@@ -428,6 +431,11 @@ regression('kubectl-stderr', async (api, dir) => {
   await f.runner('p0', plan('g0-undo-dry-run'), {
     HANDOVER_UNDO_ARTIFACT: f.artifact('undo'), UNDO_DRY_RUN: f.artifact('dry-run'),
   })
+  assert.deepEqual(f.calls().find(({ op }) => op === 'apply').args, [
+    '--context', 'ok-shared-admin@ok-shared', '-n', 'openkubes-console', 'apply',
+    '--server-side', '--dry-run=server', '--field-manager=ok-173-breakglass',
+    '-f', f.artifact('undo'), '--show-managed-fields', '-o', 'json',
+  ])
   await withdraw(f)
   const ledger = readFileSync(f.phase('g3', 'exit-codes.json'), 'utf8')
   assert.deepEqual(JSON.parse(ledger), [{ command: 'withdraw', status: 0 }])
@@ -448,7 +456,7 @@ add('read-format', 'Malformed read output gets the continuity-format diagnostic'
   const error = await outcome(() => f.snapshot('p0'))
   assert.equal(snapshots(f).length, 0)
   effect(() => reason(error, 'STOP p0 invalid continuity response'))
-}, '  const found = versions(JSON.parse(stdout))')
+}, '  found = versions(JSON.parse(stdout))')
 
 add('read-complete', 'A partial list cannot open a step', async (api, dir) => {
   const f = procedureFixture(api, dir)
@@ -724,8 +732,8 @@ export async function positiveProcedure(api, dir) {
       producer.status.updatedReplicas = 1
       producer.metadata.annotations = { 'deployment.kubernetes.io/revision': '2' }
       producer.metadata.managedFields.push({
-        manager: 'kube-controller-manager', operation: 'Update', time: '2026-11-28T00:00:00Z',
-        fieldsV1: { 'f:metadata': { 'f:annotations': { 'f:deployment.kubernetes.io/revision': {} } } },
+        manager: 'kube-controller-manager', operation: 'Update', subresource: 'status', time: '2026-11-28T00:00:00Z',
+        fieldsV1: { 'f:status': {}, 'f:metadata': { 'f:annotations': { '.': {}, 'f:deployment.kubernetes.io/revision': {} } } },
       })
     })
   }
@@ -959,15 +967,16 @@ async function mutations() {
       const index = lines.findIndex((line) => line.endsWith('// guard: ' + row.id))
       assert.ok(index >= 0, row.id)
       const back = row.replacement?.back ?? 0
-      lines.splice(index - back, back + 1, typeof row.replacement === 'string' ? row.replacement : '')
+      const replacement = typeof row.replacement === 'string' ? row.replacement : row.replacement?.text ?? ''
+      lines.splice(index - back, back + 1, replacement)
       const mutant = join(dir, row.cli ? 'mutant.sh' : 'procedure.mjs')
       writeFileSync(mutant, lines.join('\n'))
       if (!row.cli) symlinkSync(resolve(dirname(source), 'config.mjs'), join(dir, 'config.mjs'))
       const url = pathToFileURL(row.cli ? source : mutant).href
-      const api = { ...await import(url), url }
       let result = 'SURVIVED'
       selectedAssertion = row.proof
       try {
+        const api = { ...await import(url), url }
         await row.run(api, dir, row.cli ? mutant : undefined)
       } catch (error) {
         result = error[assertion] === row.proof ? 'Caught' : 'Unrelated failure'

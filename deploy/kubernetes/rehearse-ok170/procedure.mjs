@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  closeSync, fchmodSync, lstatSync, mkdirSync, openSync,
-  readFileSync, writeFileSync,
+  closeSync, fchmodSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  readFileSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { referencePartial } from './seed.mjs'
 import { kubeconfigPath } from './config.mjs'
 
 // Exact bytes of lines 121–132 including their final LF, inside the Bash fence.
@@ -58,6 +60,8 @@ const tracked = [
 ]
 const variableNames = (text) => [...new Set([...text.matchAll(/"\$([A-Z][A-Z_0-9]*)"/g)].map((match) => match[1]))]
 const outputPathNames = (text) => [...text.matchAll(/>"\$([A-Z][A-Z_0-9]*)"/g)].map((match) => match[1])
+const artifactInputName = (text) => /(?:-f |--artifact )"\$([A-Z][A-Z_0-9]*)"/.exec(text)?.[1]
+const shellQuote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
 const validId = (id) => typeof id === 'string' && /^[a-z][a-z0-9-]*$/.test(id)
 const json = (value) => JSON.stringify(value, null, 2) + '\n'
 
@@ -105,16 +109,22 @@ function writePrivate(path, data) {
   } finally { closeSync(fd) }
 }
 
+function validateArtifact(path, phase) {
+  if (!isAbsolute(path)) refusal(phase, 'artifact must be absolute') // guard: procedure-artifact-absolute
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) refusal(phase, 'artifact must be a regular file') // guard: procedure-artifact-file
+}
+
 function planSteps(phase, steps, env, changed) {
   if (!Array.isArray(steps) || steps.length === 0) refusal(phase, 'steps required', changed) // guard: procedure-steps
   const planned = steps.map(({ command: id, check }) => {
     if (typeof id !== 'string' || !Object.hasOwn(COMMANDS, id)) refusal(phase, 'unreviewed command', changed) // guard: procedure-command
     const entry = COMMANDS[id]
-    return { id, entry, check, names: variableNames(entry.text) }
+    return { id, entry, check, names: variableNames(entry.text), artifact: artifactInputName(entry.text) }
   })
   const required = new Set(planned.flatMap(({ names }) => names))
   if ([...required].some((name) => !Object.hasOwn(env, name) || typeof env[name] !== 'string' || !env[name].trim())) refusal(phase, 'missing procedure environment', changed) // guard: procedure-env-missing
   if (Object.keys(env).some((name) => !required.has(name))) refusal(phase, 'extra procedure environment', changed) // guard: procedure-env-extra
+  for (const { artifact } of planned) if (artifact) validateArtifact(env[artifact], phase) // guard: procedure-artifact-plan
   return planned
 }
 
@@ -133,17 +143,21 @@ const revisionKey = 'deployment.kubernetes.io/revision'
 
 const orderEntries = (entries) => entries.map(stateDigest).sort()
 
-// /status identifies the status writer for both Apply and Update. Kubernetes
-// 1.34's Deployment controller also writes the rollout revision via UpdateStatus.
-// Attribute that one annotation only to kube-controller-manager's /status Update.
-function ownsControllerRevision(kind, entry) {
-  return kind === 'Deployment' && entry.subresource === 'status'
-    && entry.manager === 'kube-controller-manager' && entry.operation === 'Update'
-    && Object.hasOwn(entry.fieldsV1?.['f:metadata']?.['f:annotations'] ?? {}, 'f:' + revisionKey) // guard: procedure-controller-writer
+function isControllerStatus(kind, entry) {
+  if (entry.subresource !== 'status') return false // guard: procedure-status-subresource
+  if (kind !== 'Deployment') return false // guard: procedure-status-kind
+  if (entry.manager !== 'kube-controller-manager') return false // guard: procedure-status-manager
+  if (entry.operation !== 'Update') return false // guard: procedure-status-operation
+  return true
 }
 
-function mainOwnership(entry, ownsRevision) {
-  if (entry.subresource !== 'status') return entry // guard: procedure-status-writer
+// Kubernetes 1.34's Deployment controller also writes the rollout revision via UpdateStatus.
+function ownsControllerRevision(controllerStatus, entry) {
+  return controllerStatus && Object.hasOwn(entry.fieldsV1?.['f:metadata']?.['f:annotations'] ?? {}, 'f:' + revisionKey) // guard: procedure-controller-writer
+}
+
+function mainOwnership(entry, controllerStatus, ownsRevision) {
+  if (!controllerStatus) return entry // guard: procedure-status-writer
   const fieldsV1 = structuredClone(entry.fieldsV1 ?? {})
   delete fieldsV1['f:status']
   if (ownsRevision) {
@@ -155,7 +169,7 @@ function mainOwnership(entry, ownsRevision) {
   }
   // A status update changes its timestamp even if its other owned paths are
   // unchanged. Compare those paths separately from status ownership.
-  const { time: _time, ...owner } = entry
+  const { time: _time, ...owner } = entry // guard: procedure-status-time
   return Object.keys(fieldsV1).length ? { ...owner, fieldsV1 } : null
 }
 
@@ -165,7 +179,8 @@ const handoverManager = 'ok-173-breakglass'
 function versions(document) {
   const objects = document.kind === 'List' ? document.items : [document]
   const entries = new Map()
-  for (const { kind, metadata, status = null, ...body } of objects) {
+  for (const object of objects) {
+    const { kind, metadata, status = null, ...body } = object
     const id = `${kind}/${metadata.name}`
     const { uid, resourceVersion, generation = null } = metadata
     if (!tracked.includes(id) || metadata.namespace !== 'openkubes-console' || entries.has(id)) throw new Error('unexpected version object') // guard: procedure-version-identity
@@ -179,11 +194,12 @@ function versions(document) {
     const main = [], controllerEntries = []
     let controllerOwnsRevision = false
     for (const entry of managed) {
-      const ownsRevision = ownsControllerRevision(kind, entry)
+      const controllerStatus = isControllerStatus(kind, entry)
+      const ownsRevision = ownsControllerRevision(controllerStatus, entry)
       controllerOwnsRevision ||= ownsRevision
-      const ownership = mainOwnership(entry, ownsRevision)
+      const ownership = mainOwnership(entry, controllerStatus, ownsRevision)
       if (ownership) main.push(ownership)
-      if (entry.subresource === 'status') controllerEntries.push(entry)
+      if (controllerStatus) controllerEntries.push(entry)
     }
     const revision = controllerOwnsRevision ? stableMetadata.annotations?.[revisionKey] : undefined
     if (revision !== undefined) {
@@ -191,11 +207,16 @@ function versions(document) {
       delete stableMetadata.annotations[revisionKey]
       if (!Object.keys(stableMetadata.annotations).length) delete stableMetadata.annotations
     }
-    // Only versions are public. Keep value and ownership fingerprints in memory.
+    // Only versions are public. The replay and movement checks use in-memory objects and fingerprints.
     entries.set(id, {
-      uid, generation, resourceVersion,
+      uid, generation, resourceVersion, object,
+      status: stateDigest(status), hasStatusController: controllerEntries.length > 0,
       stable: stateDigest({ ...body, metadata: stableMetadata }),
-      controller: stateDigest([status, revision, orderEntries(controllerEntries)]),
+      controller: stateDigest([
+        status,
+        revision, // guard: procedure-controller-revision-digest
+        orderEntries(controllerEntries), // guard: procedure-controller-entries-digest
+      ]),
       ownership: stateDigest(orderEntries(main)),
       foreign: stateDigest(orderEntries(main.filter((entry) => !isMainApply(entry, PROCEDURE_MANAGER)))),
       handoverForeign: stateDigest(orderEntries(main.filter((entry) => !isMainApply(entry, handoverManager)))),
@@ -219,15 +240,19 @@ function movement(before, after, phase, applied = [], manager) {
     if (sameVersion(prior, next)) continue // guard: procedure-same-version
     if (!applied.includes(id) || prior.uid !== next.uid) stop(phase, 'continuity movement ' + id) // guard: procedure-movement
     const delta = next.generation - prior.generation
-    if ((prior.generation === null) !== (next.generation === null) || delta < 0 || delta > (manager === PROCEDURE_MANAGER ? 1 : 0)) stop(phase, 'unexplained apply generation ' + id) // guard: procedure-apply-generation
+    if ((prior.generation === null) !== (next.generation === null)) stop(phase, 'unexplained apply generation ' + id) // guard: procedure-apply-generation-null
+    if (delta < 0) stop(phase, 'unexplained apply generation ' + id) // guard: procedure-apply-generation-backwards
+    if (delta > (manager === PROCEDURE_MANAGER ? 1 : 0)) stop(phase, 'unexplained apply generation ' + id) // guard: procedure-apply-generation
     const foreignKey = manager === handoverManager ? 'handoverForeign' : 'foreign'
-    // A write using the approved procedure manager name cannot be distinguished
-    // from the approved apply by managedFields alone.
+    // Same-name writes and same-second rewrites by a foreign owner already in the
+    // baseline can hide in managedFields; the dry-run checks the applied paths.
+    // A foreign write before the apply commits that the apply overwrites is an accepted residual.
+    if (prior.status !== next.status && !next.hasStatusController) stop(phase, 'foreign status movement ' + id) // guard: procedure-status-unowned
     if (prior[foreignKey] !== next[foreignKey]) stop(phase, 'foreign apply movement ' + id) // guard: procedure-foreign-owner
-    if ((manager !== PROCEDURE_MANAGER && prior.stable !== next.stable)
-      || (!manager && prior.ownership !== next.ownership)
-      || (prior.ownership === next.ownership && prior.controller === next.controller)
-      || (prior.stable !== next.stable && prior.ownership === next.ownership)) stop(phase, 'unattributed apply movement ' + id) // guard: procedure-attribution
+    if (manager && manager !== PROCEDURE_MANAGER && prior.stable !== next.stable) stop(phase, 'unattributed apply movement ' + id) // guard: procedure-attribution-handover-value
+    if (!manager && prior.ownership !== next.ownership) stop(phase, 'unattributed apply movement ' + id) // guard: procedure-attribution-closing-ownership
+    if (prior.ownership === next.ownership && prior.controller === next.controller) stop(phase, 'unattributed apply movement ' + id) // guard: procedure-attribution
+    if (prior.stable !== next.stable && prior.ownership === next.ownership) stop(phase, 'unattributed apply movement ' + id) // guard: procedure-attribution-value
     attributed.set(id, next)
   }
   return publicVersions(attributed)
@@ -235,28 +260,41 @@ function movement(before, after, phase, applied = [], manager) {
 
 function openPhaseShell(wrapper, env, phase) {
   const child = spawn('bash', ['--noprofile', '--norc', '-s'], {
-    env, stdio: ['pipe', 'pipe', 'ignore'],
+    env, stdio: ['pipe', 'pipe', 'pipe'],
   })
   let pending
-  let buffer = ''
+  let stdout = '', stderr = ''
   let broken = false
   const fail = () => {
     broken = true
     pending?.reject(new ProcedureStop(phase, 'phase shell failed'))
   }
+  const receive = () => {
+    // Output beyond 32 MiB marks the shell broken without killing it.
+    if (stdout.length + stderr.length > 32 * 1024 * 1024) return fail()
+    const endStatus = stdout.indexOf('\0')
+    const endOutput = stdout.indexOf('\0', endStatus + 1)
+    const endError = stderr.indexOf('\0')
+    if (endStatus < 0 || endOutput <= endStatus || endError < 0) return
+    const result = {
+      status: Number(stdout.slice(0, endStatus)),
+      stdout: stdout.slice(endStatus + 1, endOutput),
+      stderr: stderr.slice(0, endError),
+    }
+    stdout = stdout.slice(endOutput + 1)
+    stderr = stderr.slice(endError + 1)
+    pending?.accept(result)
+  }
   child.on('error', fail)
   child.stdin.on('error', fail)
   child.on('close', fail)
   child.stdout.setEncoding('utf8').on('data', (chunk) => {
-    buffer += chunk
-    if (buffer.length > 32 * 1024 * 1024) return fail()
-    const endStatus = buffer.indexOf('\0')
-    const endOutput = buffer.indexOf('\0', endStatus + 1)
-    if (endStatus >= 0 && endOutput > endStatus) {
-      const result = { status: Number(buffer.slice(0, endStatus)), stdout: buffer.slice(endStatus + 1, endOutput) }
-      buffer = buffer.slice(endOutput + 1)
-      pending?.accept(result)
-    }
+    stdout += chunk
+    receive()
+  })
+  child.stderr.setEncoding('utf8').on('data', (chunk) => {
+    stderr += chunk
+    receive()
   })
   // These shell options wrap the extracted fence. The fence defines gate() and k().
   child.stdin.write('set -Euo pipefail; set -C; umask 077\n' + wrapper)
@@ -267,7 +305,7 @@ function openPhaseShell(wrapper, env, phase) {
       try {
         return await new Promise((accept, reject) => {
           pending = { accept, reject }
-        child.stdin.write(`REHEARSAL_RC=0
+          child.stdin.write(`REHEARSAL_RC=0
 REHEARSAL_OUTPUT=$(
   REHEARSAL_COMMAND_RC=0
   (
@@ -277,6 +315,7 @@ ${prefix}${text}
   exit "$REHEARSAL_COMMAND_RC"
 ) || REHEARSAL_RC=$?
 printf '%s\\0%s\\0' "$REHEARSAL_RC" "${'$'}{REHEARSAL_OUTPUT%.}"
+printf '\\0' >&2
 `)
         })
       } finally {
@@ -296,6 +335,52 @@ async function checkpoint(shell, phase) {
   return found
 }
 
+// L225 derives a read-only SSA replay from the reviewed apply. H/undo's
+// gate supplies the resourceVersion from its snapshot and explicitly disables force.
+const APPLIED_CONFIGURATION_READ = 'apply --server-side --dry-run=server'
+const conflict = /^(?:Error from server \(Conflict\):|error: Apply failed with \d+ conflicts?:)/m
+const applyEntry = (object, manager) => object.metadata.managedFields?.find((entry) => isMainApply(entry, manager))
+const drift = (phase) => stop(phase, 'applied configuration drift')
+
+async function verifyApplied(shell, phase, artifact, id, live, manager, record) {
+  const request = JSON.parse(readFileSync(artifact, 'utf8')) // The reviewed package emits JSON.
+  const handover = manager === handoverManager
+  let scratch
+  try {
+    let input = artifact
+    if (handover || Object.hasOwn(request.metadata, 'resourceVersion')) { // guard: procedure-replay-versioned
+      scratch = mkdtempSync(join(tmpdir(), 'ok170-procedure-replay-'))
+      input = join(scratch, 'request.json')
+      request.metadata.resourceVersion = live.resourceVersion
+      writePrivate(input, json(request))
+    }
+    record.appliedConfiguration = { derived: CONTINUITY_READ.line, object: id }
+    const { status, stdout, stderr } = await shell.run(
+      `k ${handover ? '--request-timeout=10s ' : ''}${APPLIED_CONFIGURATION_READ}${handover ? ' --force-conflicts=false' : ''} --field-manager=${manager} -f ${shellQuote(input)} --show-managed-fields -o json`,
+    )
+    record.appliedConfiguration.status = status
+    if (status !== 0 && conflict.test(stderr)) drift(phase) // guard: procedure-replay-conflict
+    if (status !== 0) stop(phase, 'applied configuration read failed') // guard: procedure-replay-status
+    let replay
+    try {
+      const found = versions(JSON.parse(stdout))
+      if (found.size === 1) replay = found.get(id)
+    } catch { /* Invalid server result. */ }
+    if (!replay || replay.uid !== live.uid || !Array.isArray(replay.object.metadata.managedFields)) stop(phase, 'invalid applied configuration response') // guard: procedure-replay-identity
+    const actual = applyEntry(live.object, manager)
+    const expected = applyEntry(replay.object, manager)
+    if (stateDigest(actual?.fieldsV1 ?? null) !== stateDigest(expected?.fieldsV1 ?? null)) drift(phase) // guard: procedure-replay-fields
+    if (expected) {
+      const liveValues = stateDigest(referencePartial(live.object, {}, expected.fieldsV1, []))
+      const replayValues = stateDigest(referencePartial(replay.object, {}, expected.fieldsV1, []))
+      if (liveValues !== replayValues) drift(phase) // guard: procedure-replay-values
+    }
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+// Checks must honour the AbortSignal (M5c); a check that ignores it can keep running.
 async function runCheck(check, timeout, phase) {
   const controller = new AbortController()
   if (timeout === Infinity) return check(controller.signal)
@@ -340,7 +425,10 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
   let baseline, trustedWrapper, trustedEnv
   let active = false
   let postUndo = false
+  // Continuity and the exit-class split are per runner; M5d/M5e share it
+  // across all phases. M5d owns continuity from seed to the first opening read.
   let changeAttempted = false
+  let latchedStop, rebaselineOrdinal = 0
 
   function shellEnv() {
     return {
@@ -365,6 +453,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
   }
 
   async function runPhase(id, steps, env = {}, { kind } = {}) {
+    if (latchedStop && kind !== 'abort') refusal('procedure', 'abort phase required') // guard: procedure-stop-latch
     if (active) refusal('procedure', 'phase active', changeAttempted) // guard: procedure-phase-active
     active = true
     let phaseDir, shell, planned, permittedNames, failure
@@ -374,6 +463,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
     const elapsed = () => Math.ceil(performance.now() - start)
     const phaseBudget = () => timings.boundSeconds === null ? Infinity : timings.boundSeconds * 1000 - elapsed()
     try {
+      if (kind !== undefined && kind !== 'abort' && !Object.hasOwn(PHASE_BOUNDS, kind)) refusal('procedure', 'unknown phase kind') // guard: procedure-unknown-kind
       if (!validId(id)) refusal('procedure', 'invalid phase id', changeAttempted) // guard: procedure-phase-id
       if (claimed.has(id)) refusal(id, 'phase id reused', changeAttempted) // guard: procedure-phase-reuse
       if (id === 'ph2' && !postUndo) refusal(id, 'fresh post-pu baseline required', changeAttempted) // guard: procedure-ph2
@@ -382,6 +472,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
       const wrapper = loadWrapper(reviewedCheckout, changeAttempted)
       env = { ...env }
       planned = planSteps(id, steps, env, changeAttempted)
+      if (planned.some(({ entry }) => entry.changes.length) && typeof beforeApply !== 'function') refusal(id, 'target check required', changeAttempted) // guard: procedure-target
       const handover = planned.find(({ id }) => id === 'release' || id === 'adopt')
       timings.boundSeconds ??= handover ? PHASE_BOUNDS[handover.id === 'release' ? 'handover' : 'handover-undo'].bound : null
       permittedNames = new Set(planned.flatMap(({ names }) => names))
@@ -407,7 +498,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
 
       const phaseEnvironment = { ...trustedEnv, ...env }
       if (planned.some(({ entry }) => shellCommand(entry).prefix)) phaseEnvironment.PROCEDURE_MANAGER = PROCEDURE_MANAGER
-      for (const { id: commandId, entry, check, names } of planned) {
+      for (const { id: commandId, entry, check, names, artifact } of planned) {
         const stepStart = elapsed()
         const bound = entry.bound ?? timings.boundSeconds
         const budget = () => Math.min(phaseBudget(), bound === null ? Infinity : bound * 1000 - (elapsed() - stepStart))
@@ -415,13 +506,13 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
         output.push(record)
         try {
           if (entry.changes.length) {
-            if (typeof beforeApply !== 'function') refusal(id, 'target check required', changeAttempted) // guard: procedure-target
             try { await runCheck((signal) => beforeApply?.(signal), budget(), id) } catch (error) {
               if (error instanceof ProcedureStop) throw error
               if (changeAttempted) stop(id, 'target recheck failed') // guard: procedure-target-stop-code
               refusal('target', 'phase recheck failed') // guard: procedure-target-after-change
             }
           }
+          if (artifact) validateArtifact(env[artifact], id) // guard: procedure-artifact-phase
           shell ??= openPhaseShell(wrapper, phaseEnvironment, id)
           const before = await checkpoint(shell, id)
           record.before = publicVersions(before)
@@ -436,6 +527,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
           // so always wait for it to return and record the closing read.
           const result = await shell.run(text, prefix)
           exit.status = result.status
+          exit.stderrNonEmpty = result.stderr.length !== 0
           let returned = before
           let stepFailure
           try {
@@ -446,6 +538,9 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
               // H and undo use the manager explicitly named by the reviewed gate.
               // Its ownership exception ends with this read.
               record.duringApply = movement(before, returned, id, entry.changes, manager)
+              if (result.status === 0) {
+                for (const object of entry.changes) await verifyApplied(shell, id, env[artifact], object, returned.get(object), manager, record)
+              }
             }
             const remaining = budget()
             if (result.status === 0 && check && remaining > 0) {
@@ -474,14 +569,20 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
         : new ProcedureStop(validId(id) ? id : 'procedure', 'operation failed')
     } finally {
       try {
-        if (failure && (shell || changeAttempted)) { // guard: procedure-abort-read
+        const hasAbortReader = Boolean(shell) // guard: procedure-abort-read-shell
+        const hadChange = changeAttempted && failure instanceof ProcedureStop // guard: procedure-abort-read-change
+        if (failure && (hasAbortReader || hadChange)) { // guard: procedure-abort-read
           const record = await refresh(failure.message, shell)
           output.push(record)
           failure.abortBaseline = record // guard: procedure-abort-record
         }
         if (phaseDir) writePhase(phaseDir, commands, permittedNames, exits, { ...timings, elapsedMs: elapsed() }, output)
       } catch {
-        if (!failure) {
+        if (failure) {
+          failure = Object.assign(new ProcedureStop(id, 'evidence write failed after ' + failure.message), {
+            cause: failure, abortBaseline: failure.abortBaseline,
+          })
+        } else {
           failure = new ProcedureStop(id, 'write failed')
           failure.abortBaseline = await refresh(failure.message, shell)
         }
@@ -491,8 +592,9 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
       }
     }
     if (failure) {
-      if (changeAttempted) throw failure
-      const error = new ProcedureRefusal(failure.message)
+      if (failure instanceof ProcedureStop) latchedStop = failure.message // guard: procedure-latch-stop
+      if (changeAttempted || failure instanceof ProcedureRefusal) throw failure // guard: procedure-stop-exit-class
+      const error = new ProcedureRefusal(failure.message, { cause: failure.cause })
       error.abortBaseline = failure.abortBaseline
       throw error
     }
@@ -500,10 +602,27 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
   }
 
   runPhase.rebaseline = async (reason) => {
-    if (active || !trustedWrapper) refusal('procedure', 'rebaseline unavailable', changeAttempted) // guard: procedure-rebaseline
+    if (!latchedStop || !trustedWrapper) refusal('procedure', 'rebaseline unavailable') // guard: procedure-rebaseline
+    if (active) refusal('procedure', 'phase active') // guard: procedure-rebaseline-active
+    if (typeof reason !== 'string' || !reason.trim()) refusal('procedure', 'rebaseline reason required') // guard: procedure-rebaseline-reason
     active = true
-    try { return await refresh(reason) }
-    finally { active = false }
+    const previous = baseline
+    try {
+      const refreshed = await refresh(reason)
+      const record = {
+        ...refreshed, stop: latchedStop,
+        before: previous ? publicVersions(previous) : null,
+        after: refreshed.versions ?? null,
+      }
+      const path = resolve(outputDir, `rebaseline-${rebaselineOrdinal + 1}.json`)
+      refuseOutput(path, 'procedure', changeAttempted)
+      writePrivate(path, json(record))
+      rebaselineOrdinal++
+      return record
+    } catch {
+      baseline = previous
+      stop('procedure', 'rebaseline evidence write failed')
+    } finally { active = false }
   }
   return runPhase
 }

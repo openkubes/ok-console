@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -110,7 +112,10 @@ if (op === 'version' && flags.includes('--client')) {
         request.kind !== service.kind || request.apiVersion !== service.apiVersion ||
         request.metadata.name !== service.metadata.name || request.metadata.namespace !== service.metadata.namespace) process.exit(95)
     if (path !== '-') {
-      state.replayRequest = { request, path, mode: fs.statSync(path).mode & 0o777 }
+      state.replayRequest = {
+        request, path, mode: fs.statSync(path).mode & 0o777,
+        directoryMode: fs.statSync(require('node:path').dirname(path)).mode & 0o777,
+      }
       save()
     }
     const entries = service.metadata.managedFields
@@ -137,6 +142,7 @@ if (op === 'version' && flags.includes('--client')) {
       } else emit(obj)
     } else emit(state.objects[2])
     if (state.warning) console.error(${JSON.stringify(marker)})
+    if (state.replayWarning) console.error(state.replayWarning)
   } else {
     const artifact = flags[flags.indexOf('-f') + 1]
     if (artifact === '-' && fs.readFileSync(0, 'utf8') !== 'fixture-request-body') process.exit(95)
@@ -262,7 +268,7 @@ add('output-exists', 'A pre-existing device cannot receive a private snapshot', 
   effect(() => assert.equal(snapshots(f).length, 0))
   reason(error, 'STOP p0 output exists')
   mkdirSync(f.phase('p0', ''))
-  reason(await outcome(() => f.snapshot('p0')), 'STOP p0 output exists')
+  reason(await outcome(() => f.makeRunner()('p0', plan('g0-service-snapshot'), { G0_SERVICE_SNAPSHOT: f.artifact('snapshot') })), 'STOP p0 output exists')
 })
 
 add('output-exclusive', 'An existing commands.txt keeps its original bytes', async (api, dir) => {
@@ -296,17 +302,17 @@ add('command', 'A coerced command identifier cannot execute its reviewed equival
   }))
   effect(() => assert.equal(snapshots(f).length, 0))
   reason(error, 'STOP p0 unreviewed command')
-  reason(await outcome(() => f.runner('p0', plan('unknown'))), 'STOP p0 unreviewed command')
+  reason(await outcome(() => f.makeRunner()('p0', plan('unknown'))), 'STOP p0 unreviewed command')
   assert.equal(existsSync(f.phase('p0', '')), false)
 })
 
-add('env-missing', 'An empty gate input prevents all commands', async (api, dir) => {
+add('env-missing', 'An empty gate variable reports missing procedure environment before path validation', async (api, dir) => {
   const f = procedureFixture(api, dir)
   const gateError = await outcome(() => f.runner('p0', plan('pre-h-inventory'), { PRE_H_ALLOWLIST: ' ' }))
   effect(() => assert.equal(f.calls().length, 0))
-  reason(gateError, 'STOP p0 missing procedure environment')
+  effect(() => reason(gateError, 'STOP p0 missing procedure environment'))
   for (const env of [{ P1_MANIFEST: '' }, {}, { P1_MANIFEST: null }]) {
-    const error = await outcome(() => f.runner('g1', plan('initial-producer'), env))
+    const error = await outcome(() => f.makeRunner()('g1', plan('initial-producer'), env))
     effect(() => assert.equal(applies(f).length, 0))
     reason(error, 'STOP g1 missing procedure environment')
   }
@@ -315,7 +321,7 @@ add('env-missing', 'An empty gate input prevents all commands', async (api, dir)
 add('env-extra', 'An extra environment name cannot enter the shell or run kubectl', async (api, dir) => {
   const f = procedureFixture(api, dir)
   for (const name of ['OK170_RETURNED_VERSIONS', 'OTHER_ENV', 'PATH']) {
-    const error = await outcome(() => f.runner('p0', plan('g0-service-snapshot'), {
+    const error = await outcome(() => f.makeRunner()('p0', plan('g0-service-snapshot'), {
       G0_SERVICE_SNAPSHOT: f.artifact('snapshot'), [name]: name === 'PATH' ? dir + ':' + process.env.PATH : marker,
     }))
     effect(() => assert.equal(snapshots(f).length, 0))
@@ -584,7 +590,11 @@ add('abort-read', 'A failed apply gets exactly one additional read and recovery 
   assert.deepEqual(evidence(f, 'g1').at(-1), error.abortBaseline)
   assert.equal(error.abortBaseline.versions[producerId].resourceVersion, '11')
   f.update((s) => { s.failAfterApply = 0 })
-  await f.runner('recovery', plan('emergency-producer'), { EMERGENCY_P_MANIFEST: f.artifact('producer') }, { kind: 'abort' })
+  const recovery = (id) => f.runner(id, plan('emergency-producer'), { EMERGENCY_P_MANIFEST: f.artifact('producer') }, { kind: 'abort' })
+  reason(await outcome(() => recovery('recovery')), 'STOP recovery continuity movement ' + producerId)
+  assert.equal(applies(f).length, 1)
+  await f.runner.rebaseline('operator confirmed abort baseline')
+  await recovery('recovery-retry')
   assert.equal(applies(f).length, 2)
 }, '        if (false) {')
 
@@ -613,10 +623,10 @@ add('phase-active', 'An active phase keeps the second request from opening a she
   })
   const second = await outcome(() => f.snapshot('concurrent'))
   resume()
-  await first
+  await outcome(() => first)
   effect(() => assert.equal(existsSync(f.phase('concurrent', '')), false))
   reason(second, 'STOP procedure phase active')
-})
+}, '    if (false) {')
 
 add('phase-reuse', 'A claimed phase cannot run again after its output directory is removed', async (api, dir) => {
   const f = procedureFixture(api, dir)
@@ -669,7 +679,7 @@ add('target-after-change', 'A failed target recheck prevents the second apply', 
   assert.equal(error.code, 'OK170_PHASE_STOP')
 })
 
-add('target-stop-code', 'A target refusal after a change carries the phase STOP exit class', async (api, dir) => {
+regression('target-stop-code', async (api, dir) => {
   const f = procedureFixture(api, dir)
   let rechecks = 0
   const runner = f.makeRunner({ beforeApply: () => { if (++rechecks === 2) throw new Error(marker) } })
@@ -677,7 +687,7 @@ add('target-stop-code', 'A target refusal after a change carries the phase STOP 
     P1_MANIFEST: f.artifact('producer'), C1_UPGRADE: f.artifact('console'),
   }))
   assert.equal(applies(f).length, 1)
-  effect(() => assert.equal(error?.code, 'OK170_PHASE_STOP'))
+  assert.equal(error?.code, 'OK170_PHASE_STOP')
   reason(error, 'STOP apply target recheck failed')
 })
 
@@ -747,7 +757,7 @@ add('start-bound', 'An expired handover phase cannot start a command under a dif
   await offsetClock(async (advance) => {
     const runner = f.makeRunner({ beforeApply: () => { advance(600_001) } })
     const error = await outcome(() => runner('custom', plan('release'), {
-      PRE_H_SNAPSHOT: f.artifact('snap'), RELEASE_SELECTED: f.artifact('selected'), HANDOVER_ARTIFACT: f.artifact('handover'),
+      PRE_H_SNAPSHOT: f.input('snap'), RELEASE_SELECTED: f.input('selected'), HANDOVER_ARTIFACT: f.artifact('handover'),
     }, { kind: 'handover' }))
     effect(() => assert.equal(applies(f).length, 0))
     reason(error, 'STOP custom time bound exceeded before command')
@@ -761,12 +771,12 @@ add('phase-kind', 'A handover check-only plan has a ten-minute bound under a cus
     const error = await outcome(() => f.runner('custom', [
       { command: 'g0-service-snapshot', check: () => advance(600_001) },
       { command: 'pre-h-inventory' },
-    ], { G0_SERVICE_SNAPSHOT: f.artifact('snapshot'), PRE_H_ALLOWLIST: f.artifact('allowlist') }, { kind: 'handover' }))
+    ], { G0_SERVICE_SNAPSHOT: f.artifact('snapshot'), PRE_H_ALLOWLIST: f.input('allowlist') }, { kind: 'handover' }))
     const exits = JSON.parse(readFileSync(f.phase('custom', 'exit-codes.json'), 'utf8'))
     effect(() => assert.equal(exits.length, 1))
     reason(error, 'STOP custom time bound exceeded')
   })
-}, '    const timings = { boundSeconds: null, steps: [] }')
+}, '      timings.boundSeconds = null')
 
 add('check-timeout', 'A check that never settles is cancelled at its convergence bound', async (api, dir) => {
   const f = procedureFixture(api, dir)
@@ -802,7 +812,7 @@ add('rebaseline', 'An unlatched rebaseline absorbs no foreign state and writes n
   reason(error, 'STOP procedure rebaseline unavailable')
   assert.equal(existsSync(join(f.options.outputDir, 'rebaseline-1.json')), false)
   reason(await outcome(() => f.snapshot('next')), 'STOP next continuity movement ' + producerId)
-}, '    if (!trustedWrapper) refusal("procedure", "rebaseline unavailable")')
+}, '    if (!trustedWrapper) refusal("procedure", "rebaseline unavailable", changeAttempted)')
 
 async function failedApply(f) {
   f.update((s) => { s.failAfterApply = 17 })
@@ -819,10 +829,31 @@ async function assertLatched(api, dir) {
   const error = await outcome(() => f.snapshot('next'))
   effect(() => assert.equal(f.read().reads, after))
   reason(error, 'STOP procedure abort phase required')
-  assert.equal(error.code, undefined)
+  assert.equal(error.code, 'OK170_PHASE_STOP')
 }
 add('stop-latch', 'A normal phase after STOP executes zero commands', assertLatched)
-add('latch-stop', 'A thrown STOP latches the runner before the next phase opens', assertLatched)
+add('latch-stop', 'A pre-change refusal with an open shell records foreign movement and prevents the next normal phase', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  const runner = f.makeRunner({ beforeApply: () => {
+    f.update(({ objects }) => {
+      objects[2].metadata.resourceVersion = '11'
+      objects[2].metadata.labels = { foreign: 'value' }
+    })
+    throw new Error(marker)
+  } })
+  const error = await outcome(() => runner('p1', plan('g0-service-snapshot', 'withdraw'), {
+    G0_SERVICE_SNAPSHOT: f.artifact('snapshot'), WITHDRAW: f.artifact('withdraw'),
+  }))
+  reason(error, 'STOP target phase recheck failed')
+  assert.equal(error.code, undefined)
+  assert.equal(error.abortBaseline.versions[serviceId].resourceVersion, '11')
+  assert.deepEqual(evidence(f, 'p1').at(-1), error.abortBaseline)
+  const count = f.calls().length
+  const next = await outcome(() => runner('next', plan('g0-service-snapshot'), { G0_SERVICE_SNAPSHOT: f.artifact('next') }))
+  effect(() => assert.equal(f.calls().length, count))
+  reason(next, 'STOP procedure abort phase required')
+  assert.equal(next.code, undefined)
+})
 
 add('rebaseline-reason', 'An empty reason leaves the abort baseline and evidence untouched', async (api, dir) => {
   const f = procedureFixture(api, dir)
@@ -835,15 +866,16 @@ add('rebaseline-reason', 'An empty reason leaves the abort baseline and evidence
 add('rebaseline-active', 'An active abort phase prevents rebaseline from writing evidence', async (api, dir) => {
   const f = procedureFixture(api, dir)
   await failedApply(f)
+  await f.runner.rebaseline('operator confirmed')
   let resume
   const hold = new Promise((accept) => { resume = accept })
-  const running = f.runner('abort', [{ command: 'g0-service-snapshot', check: () => hold }], {
+  const running = outcome(() => f.runner('abort', [{ command: 'g0-service-snapshot', check: () => hold }], {
     G0_SERVICE_SNAPSHOT: f.artifact('abort'),
-  }, { kind: 'abort' })
+  }, { kind: 'abort' }))
   const error = await outcome(() => f.runner.rebaseline('during abort'))
   resume()
-  await running
-  effect(() => assert.equal(existsSync(join(f.options.outputDir, 'rebaseline-1.json')), false))
+  assert.equal(await running, null)
+  effect(() => assert.equal(existsSync(join(f.options.outputDir, 'rebaseline-2.json')), false))
   reason(error, 'STOP procedure phase active')
 })
 
@@ -856,7 +888,7 @@ regression('rebaseline-evidence', async (api, dir) => {
   assert.equal(statSync(path).mode & 0o777, 0o600)
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), result)
   assert.equal(result.stop, failed.message)
-  assert.equal(result.before[producerId].resourceVersion, '11')
+  assert.equal(result.before[producerId].resourceVersion, '10')
   assert.equal(result.after[producerId].resourceVersion, '12')
   reason(await outcome(() => f.snapshot('next')), 'STOP procedure abort phase required')
   const next = await f.runner('abort', plan('g0-service-snapshot'), {
@@ -965,10 +997,17 @@ for (const item of ['service-port', 'service-selector', 'deployment-label']) {
 
 add('replay-conflict', 'A 409 replay conflict is reported as applied configuration drift', async (api, dir) => {
   const f = procedureFixture(api, dir)
-  f.update((state) => { state.replayStatus = 1; state.replayError = 'Error from server (Conflict): the object has been modified' })
+  f.update((state) => { state.replayStatus = 1; state.replayError = 'error: Operation cannot be fulfilled on deployments.apps "observed-state-producer": the object has been modified; please apply your changes to the latest version' })
   const error = await outcome(() => producer(f))
   effect(() => reason(error, 'STOP g1 applied configuration drift'))
   assert.equal(error.code, 'OK170_PHASE_STOP')
+})
+
+regression('replay-success-conflict-text', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  f.update((state) => { state.replayWarning = 'Error from server (Conflict): fixture warning' })
+  await producer(f)
+  assert.equal(evidence(f, 'g1')[0].appliedConfiguration.status, 0)
 })
 
 add('replay-status', 'A nonzero replay with a valid body blocks convergence', async (api, dir) => {
@@ -998,6 +1037,39 @@ add('replay-identity', 'A replay response without managedFields cannot authorize
   reason(error, 'STOP g1 invalid applied configuration response')
 })
 
+for (const mode of ['uid', 'size']) {
+  add('replay-' + mode, 'A replay with ' + (mode === 'uid' ? 'another UID' : 'an extra object') + ' blocks convergence', async (api, dir) => {
+    const f = procedureFixture(api, dir)
+    f.update((state) => {
+      state.noop = true
+      const obj = structuredClone(state.objects[1])
+      if (mode === 'uid') obj.metadata.uid += '-other'
+      state.replayDocument = mode === 'uid' ? obj : { kind: 'List', items: [obj, state.objects[2]] }
+    })
+    let checked = false
+    const error = await outcome(() => afterProducer(f, () => { checked = true }))
+    effect(() => assert.equal(checked, false))
+    reason(error, 'STOP g1 invalid applied configuration response')
+  }, mode === 'size' ? '      replay = found.get(id)' : '')
+}
+
+regression('replay-legacy-conflict', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  f.update((state) => { state.replayStatus = 1; state.replayError = 'Error from server (Conflict): the object has been modified' })
+  reason(await outcome(() => producer(f)), 'STOP g1 applied configuration drift')
+})
+
+add('replay-timeout', 'Both replay managers use one request timeout on derived dry-runs', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  await producer(f)
+  await f.runner('handover', plan('pre-h-snapshot', 'release'), {
+    PRE_H_SNAPSHOT: f.artifact('snapshot'), RELEASE_SELECTED: f.input('selected'), HANDOVER_ARTIFACT: f.artifact('handover'),
+  })
+  const commands = f.calls().filter(({ flags }) => flags.includes('--dry-run=server'))
+  assert.equal(commands.length, 2)
+  for (const { args } of commands) effect(() => assert.deepEqual(args.filter((arg) => arg.startsWith('--request-timeout=')), ['--request-timeout=10s']))
+}, "      `k ${APPLIED_CONFIGURATION_READ}${handover ? ' --force-conflicts=false' : ''} --field-manager=${manager} -f ${shellQuote(input)} --show-managed-fields -o json`,")
+
 add('replay-versioned', 'An approved versioned artifact is replayed against the post-apply version', async (api, dir) => {
   const f = procedureFixture(api, dir)
   const path = f.artifact('producer')
@@ -1019,7 +1091,7 @@ add('artifact-absolute', 'An existing relative regular file cannot be applied', 
   effect(() => assert.equal(f.calls().length, 0))
   reason(error, 'STOP g1 artifact must be absolute')
   for (const path of ['-', 'https://invalid.example/a']) {
-    reason(await outcome(() => f.runner('g1', plan('initial-producer'), { P1_MANIFEST: path })), 'STOP g1 artifact must be absolute')
+    reason(await outcome(() => f.makeRunner()('g1', plan('initial-producer'), { P1_MANIFEST: path })), 'STOP g1 artifact must be absolute')
   }
 })
 
@@ -1028,7 +1100,7 @@ add('artifact-file', 'A directory, symlink, device or absent manifest cannot be 
   const link = f.artifact('link')
   symlinkSync(f.artifact('producer'), link)
   for (const [i, path] of [dir, link, '/dev/stdin', f.artifact('missing')].entries()) {
-    const error = await outcome(() => f.runner('input-' + i, plan('initial-producer'), { P1_MANIFEST: path }))
+    const error = await outcome(() => f.makeRunner()('input-' + i, plan('initial-producer'), { P1_MANIFEST: path }))
     effect(() => assert.equal(f.calls().length, 0))
     reason(error, 'STOP input-' + i + ' artifact must be a regular file')
     assert.equal(error.code, undefined)
@@ -1146,7 +1218,7 @@ add('attribution-handover-value', 'H ownership transfer with a value change bloc
   f.update((state) => Object.assign(state, { bumpAt: 2, bumpObject: 2, drift: { index: 2, object: service } }))
   let checked = false
   const error = await outcome(() => f.runner('ph1', [{ command: 'release', check: () => { checked = true } }], {
-    PRE_H_SNAPSHOT: f.artifact('snapshot'), RELEASE_SELECTED: f.artifact('selected'), HANDOVER_ARTIFACT: f.artifact('handover'),
+    PRE_H_SNAPSHOT: f.input('snapshot'), RELEASE_SELECTED: f.input('selected'), HANDOVER_ARTIFACT: f.artifact('handover'),
   }))
   effect(() => assert.equal(checked, false))
   reason(error, 'STOP ph1 unattributed apply movement ' + serviceId)
@@ -1228,12 +1300,12 @@ export async function positiveProcedure(api, dir) {
 export async function repeatHandover(api, dir) {
   const f = procedureFixture(api, dir)
   const release = (n) => f.runner('ph' + n, plan('pre-h-snapshot', 'release'), {
-    PRE_H_SNAPSHOT: f.artifact('pre-h-' + n), RELEASE_SELECTED: f.artifact('selected'), HANDOVER_ARTIFACT: f.artifact('handover'),
+    PRE_H_SNAPSHOT: f.artifact('pre-h-' + n), RELEASE_SELECTED: f.input('selected'), HANDOVER_ARTIFACT: f.artifact('handover'),
   })
   await f.snapshot('p0')
   const ph1 = await release(1)
   const pu = await f.runner('pu', plan('undo-snapshot', 'adopt'), {
-    UNDO_SNAPSHOT: f.artifact('undo'), UNDO_SELECTED: f.artifact('undo-selected'), HANDOVER_UNDO_ARTIFACT: f.artifact('undo-artifact'),
+    UNDO_SNAPSHOT: f.artifact('undo'), UNDO_SELECTED: f.input('undo-selected'), HANDOVER_UNDO_ARTIFACT: f.artifact('undo-artifact'),
   })
   const ph2 = await release(2)
   assert.equal(ph1[0].before[serviceId].resourceVersion, '10')
@@ -1303,11 +1375,13 @@ regression('all-apply-argv', async (api, dir) => {
     const calls = f.calls().filter(({ op, args }) => op === 'apply' && args.includes('-')).slice(-2)
     const replay = f.calls().filter(({ op, flags }) => op === 'apply' && flags.includes('--dry-run=server')).at(-1)
     const actual = f.read().replayRequest
+    assert.ok(actual, 'The handover apply must record a separate replay request')
     assert.deepEqual(actual.request, {
       ...JSON.parse(readFileSync(artifact, 'utf8')),
       metadata: { ...JSON.parse(readFileSync(artifact, 'utf8')).metadata, resourceVersion: f.read().objects[2].metadata.resourceVersion },
     })
     assert.equal(actual.mode, 0o600)
+    assert.equal(actual.directoryMode, 0o700)
     assert.equal(existsSync(actual.path), false)
     assert.deepEqual(replay.flags, [
       '--server-side', '--dry-run=server', '--force-conflicts=false', '--field-manager=ok-173-breakglass',
@@ -1366,11 +1440,15 @@ async function cliCase(api, dir, cli = cliSource) {
     // dispatch to call the actual procedure module with a fixture plan.
     rmSync(adapter)
     writeFileSync(adapter, [
-      "import { readFileSync } from 'node:fs'",
+      "import { readFileSync, rmSync } from 'node:fs'",
       'import { createProcedure } from ' + JSON.stringify(api.url),
       'export async function seed(config, input) {',
-      '  const {id, steps, env, targetFails, wrappers, options} = JSON.parse(readFileSync(input))',
-      '  const beforeApply = () => { if (targetFails) throw new Error("fixture refusal") }',
+      '  const {id, steps, env, targetFails, wrappers, options, removedArtifact} = JSON.parse(readFileSync(input))',
+      '  let targetChecks = 0',
+      '  const beforeApply = () => {',
+      '    if (targetFails) throw new Error("fixture refusal")',
+      '    if (++targetChecks === 2 && removedArtifact) rmSync(removedArtifact)',
+      '  }',
       '  const runner = createProcedure({...options, reviewedCheckout: wrappers ?? config.reviewedCheckout, kubeconfig: config.kubeconfig, beforeApply})',
       '  await runner(id, steps, env)',
       '}',
@@ -1406,17 +1484,284 @@ async function cliCase(api, dir, cli = cliSource) {
     verify('Real Bash dispatcher exits 2 when the opening read STOPs before apply', () => assert.equal(stopped.status, 2, stopped.stderr))
     assert.equal(stopped.stderr.trim(), 'STOP pre-change-stop continuity read failed')
     assert.equal(applies(f).length, 0)
-    f.update((state) => { state.failAfterApply = 17 })
-    const changed = run({})
+    const changed = run({
+      steps: plan('initial-producer', 'initial-console'),
+      env: { P1_MANIFEST: f.artifact('producer'), C1_UPGRADE: f.artifact('console') },
+      removedArtifact: f.artifact('console'),
+    })
     assert.equal(applies(f).length, 1)
     verify('The real shell CLI exits 1 after an apply actually ran', () => assert.equal(changed.status, 1, changed.stderr))
-    assert.equal(changed.stderr.trim(), 'STOP g1 command failed initial-producer')
+    assert.equal(changed.stderr.trim(), 'STOP g1 artifact must be a regular file')
   } finally {
     rmSync(cliFixture.dir, { recursive: true, force: true })
   }
 }
-add('stop-exit-class', 'Real Bash dispatcher exits 2 when the opening read STOPs before apply', cliCase, '      throw failure')
+add('stop-exit-class', 'Real Bash dispatcher exits 2 when the opening read STOPs before apply', cliCase, '      const error = failure')
 add('cli-stop', 'The real shell CLI exits 1 after an apply actually ran', cliCase, '  process.exitCode = 2', true)
+
+add('controller-revision-owner', 'A foreign-owned revision change blocks the next apply despite legitimate controller movement', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  f.update(({ objects }) => {
+    objects[1].metadata.annotations = { [revision]: '2' }
+    objects[1].metadata.managedFields.unshift(
+      { ...revisionOwner(), manager: 'foreign-writer' },
+      controller({ 'f:status': { 'f:ready': {} } }),
+    )
+  })
+  const error = await outcome(() => afterProducer(f, () => f.update(({ objects }) => {
+    objects[1].metadata.resourceVersion = '12'
+    objects[1].metadata.annotations[revision] = '3'
+    objects[1].status.ready = false
+  })))
+  effect(() => assert.equal(applies(f).length, 1))
+  reason(error, 'STOP g1 unattributed apply movement ' + producerId)
+})
+
+const abortSnapshot = (f, runner, id) => runner(id, plan('g0-service-snapshot'), {
+  G0_SERVICE_SNAPSHOT: f.artifact(id),
+}, { kind: 'abort' })
+
+add('rebaseline-write-order', 'An occupied evidence file leaves the prior baseline in force', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  await failedApply(f)
+  const file = join(f.options.outputDir, 'rebaseline-1.json')
+  writeFileSync(file, 'reserved')
+  const error = await outcome(() => f.runner.rebaseline('operator confirmed'))
+  reason(error, 'STOP procedure rebaseline evidence write failed')
+  assert.equal(readFileSync(file, 'utf8'), 'reserved')
+  const abort = await outcome(() => abortSnapshot(f, f.runner, 'abort'))
+  effect(() => assert.equal(snapshots(f).length, 0))
+  reason(abort, 'STOP abort continuity movement ' + producerId)
+}, '        baseline = found\n        writePrivate(path, json(record))')
+
+add('rebaseline-output', 'A replaced evidence parent cannot receive a rebaseline record', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  await failedApply(f)
+  const displaced = join(dir, 'old-evidence')
+  renameSync(f.options.outputDir, displaced)
+  symlinkSync(displaced, f.options.outputDir)
+  const error = await outcome(() => f.runner.rebaseline('operator confirmed'))
+  effect(() => assert.equal(existsSync(join(displaced, 'rebaseline-1.json')), false))
+  reason(error, 'STOP procedure rebaseline evidence write failed')
+})
+
+add('rebaseline-read', 'A failed rebaseline read writes no evidence and returns a STOP', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  await failedApply(f)
+  f.update((state) => { state.readStatus = 9 })
+  const error = await outcome(() => f.runner.rebaseline('operator confirmed'))
+  effect(() => assert.equal(existsSync(join(f.options.outputDir, 'rebaseline-1.json')), false))
+  reason(error, 'STOP procedure rebaseline read failed')
+  assert.equal(error.code, 'OK170_PHASE_STOP')
+})
+
+add('abort-no-baseline', 'An abort after a failed first continuity read must obtain a recorded rebaseline', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  f.update((state) => { state.failReadAt = 1 })
+  const failed = await outcome(() => f.snapshot('first'))
+  reason(failed, 'STOP first continuity read failed')
+  const error = await outcome(() => abortSnapshot(f, f.runner, 'abort'))
+  effect(() => assert.equal(snapshots(f).length, 0))
+  reason(error, 'STOP abort abort rebaseline required')
+  await f.runner.rebaseline('operator confirmed')
+  await abortSnapshot(f, f.runner, 'retry')
+})
+
+add('post-change-exit', 'A phase that ran a wet apply refuses the next invalid artifact with exit class 1', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  let checks = 0
+  const runner = f.makeRunner({ beforeApply: () => {
+    if (++checks === 2) {
+      rmSync(f.artifact('console'))
+      f.update(({ objects }) => { objects[0].metadata.resourceVersion = '11' })
+    }
+  } })
+  const error = await outcome(() => runner('change', plan('initial-producer', 'initial-console'), {
+    P1_MANIFEST: f.artifact('producer'), C1_UPGRADE: f.artifact('console'),
+  }))
+  reason(error, 'STOP change artifact must be a regular file')
+  effect(() => assert.equal(error.code, 'OK170_PHASE_STOP'))
+  assert.equal(applies(f).length, 1)
+  assert.equal(error.abortBaseline.versions[consoleId].resourceVersion, '11')
+  const next = await outcome(() => runner('next', plan('g0-service-snapshot'), { G0_SERVICE_SNAPSHOT: f.artifact('next') }))
+  reason(next, 'STOP procedure abort phase required')
+  assert.equal(next.code, 'OK170_PHASE_STOP')
+  assert.equal(snapshots(f).length, 0)
+})
+
+add('phase-options', 'Unreadable phase options create no phase and latch the runner', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  const options = { get kind() { throw new Error(marker) } }
+  const error = await outcome(() => f.runner('bad', plan('g0-service-snapshot'), {
+    G0_SERVICE_SNAPSHOT: f.artifact('snapshot'),
+  }, options))
+  effect(() => assert.equal(existsSync(f.phase('bad', '')), false))
+  reason(error, 'STOP procedure invalid phase options')
+  assert.equal(error.code, undefined)
+  reason(await outcome(() => f.snapshot('next')), 'STOP procedure abort phase required')
+})
+
+regression('unexpected-phase-error', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  const error = await outcome(() => f.runner('bad', [null]))
+  reason(error, 'STOP bad operation failed')
+  assert.equal(error.code, undefined)
+  reason(await outcome(() => f.snapshot('next')), 'STOP procedure abort phase required')
+  assert.equal(f.calls().length, 0)
+})
+
+regression('read-only-without-target-check', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  const runner = f.makeRunner({ beforeApply: undefined })
+  await runner('read', plan('g0-service-snapshot'), { G0_SERVICE_SNAPSHOT: f.artifact('snapshot') })
+  assert.equal(snapshots(f).length, 1)
+  assert.equal(applies(f).length, 0)
+})
+
+async function concurrentChange(api, dir, check) {
+  const f = procedureFixture(api, dir)
+  let started, release
+  const ready = new Promise((resolve) => { started = resolve })
+  const hold = new Promise((resolve) => { release = resolve })
+  const first = outcome(() => afterProducer(f, () => { started(); return hold }))
+  await Promise.race([ready, first])
+  const second = await outcome(() => f.snapshot('concurrent'))
+  release()
+  await first
+  reason(second, 'STOP procedure phase active')
+  assert.equal(second.code, 'OK170_PHASE_STOP')
+  await check(f)
+}
+
+add('latch-active', 'A rejected concurrent phase after a wet apply latches subsequent normal phases', (api, dir) =>
+  concurrentChange(api, dir, async (f) => {
+    const error = await outcome(() => f.snapshot('next'))
+    effect(() => assert.equal(snapshots(f).length, 0))
+    reason(error, 'STOP procedure abort phase required')
+  }))
+
+add('concurrent-step', 'Once latched, the in-flight phase starts no further approved commands', (api, dir) =>
+  concurrentChange(api, dir, (f) => effect(() => assert.equal(applies(f).length, 1))))
+
+const gatePlans = {
+  PRE_H_ALLOWLIST: ['pre-h-inventory', ['PRE_H_ALLOWLIST']],
+  POST_H_ALLOWLIST: ['post-h-inventory', ['POST_H_ALLOWLIST']],
+  RELEASE_SELECTED: ['release-dry-run', ['PRE_H_SNAPSHOT', 'RELEASE_SELECTED', 'HANDOVER_ARTIFACT']],
+  PRE_H_SNAPSHOT: ['release-dry-run', ['PRE_H_SNAPSHOT', 'RELEASE_SELECTED', 'HANDOVER_ARTIFACT']],
+  UNDO_SELECTED: ['adopt-dry-run', ['UNDO_SNAPSHOT', 'UNDO_SELECTED', 'HANDOVER_UNDO_ARTIFACT']],
+  UNDO_SNAPSHOT: ['adopt-dry-run', ['UNDO_SNAPSHOT', 'UNDO_SELECTED', 'HANDOVER_UNDO_ARTIFACT']],
+}
+
+function gateInput(f, name, value) {
+  const [command, names] = gatePlans[name]
+  return f.runner('gate', plan(command), Object.fromEntries(names.map((key) => [key, key === name ? value : f.input(key)])))
+}
+
+for (const name of Object.keys(gatePlans)) {
+  regression('gate-input-' + name, async (api, dir) => {
+    const f = procedureFixture(api, dir)
+    const error = await outcome(() => gateInput(f, name, '/dev/stdin'))
+    assert.equal(f.calls().length, 0)
+    assert.equal(existsSync(f.phase('gate', '')), false)
+    reason(error, 'STOP gate gate input must be a regular file')
+  })
+}
+
+for (const [id, value, expected] of [
+  ['dash', () => '-', 'must be absolute'],
+  ['relative', (f) => relative(process.cwd(), f.input('allowlist')), 'must be absolute'],
+  ['directory', (_f, dir) => dir, 'must be a regular file'],
+]) {
+  regression('gate-input-' + id, async (api, dir) => {
+    const f = procedureFixture(api, dir)
+    const error = await outcome(() => gateInput(f, 'PRE_H_ALLOWLIST', value(f, dir)))
+    assert.equal(f.calls().length, 0)
+    reason(error, 'STOP gate gate input ' + expected)
+  })
+}
+
+add('input-parent', 'A regular gate input under a symlink parent is refused before planning completes', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  const path = f.input('allowlist')
+  const link = join(dir, 'link')
+  symlinkSync(dir, link)
+  const error = await outcome(() => gateInput(f, 'PRE_H_ALLOWLIST', join(link, path.slice(dirname(path).length + 1))))
+  effect(() => assert.equal(f.calls().length, 0))
+  reason(error, 'STOP gate gate input has a symlink parent')
+})
+
+regression('gate-input-rechecked', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  const path = f.input('allowlist')
+  let checked = false
+  const error = await outcome(() => f.runner('gate', [
+    { command: 'g0-service-snapshot', check: () => rmSync(path) },
+    { command: 'pre-h-inventory', check: () => { checked = true } },
+  ], { G0_SERVICE_SNAPSHOT: f.artifact('first'), PRE_H_ALLOWLIST: path }))
+  assert.equal(checked, false)
+  assert.equal(snapshots(f).length, 1)
+  reason(error, 'STOP gate gate input must be a regular file')
+})
+
+async function replayRoot(api, dir, kind) {
+  const f = procedureFixture(api, dir)
+  writeFileSync(f.artifact('producer'), JSON.stringify({ metadata: { resourceVersion: '10' } }))
+  const previous = process.env.TMPDIR
+  const root = kind === 'evidence' ? f.options.outputDir : kind === 'link' ? join(dir, 'link') : relative(process.cwd(), dir)
+  if (kind === 'link') symlinkSync(f.options.outputDir, root)
+  process.env.TMPDIR = root
+  let error
+  try { error = await outcome(() => producer(f)) }
+  finally {
+    if (previous === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previous
+  }
+  return { error, replayed: f.calls().some(({ flags }) => flags.includes('--dry-run=server')) }
+}
+
+add('replay-private-root', 'A replay never sends a private file under evidence or through a symlink into it', async (api, dir) => {
+  const { error, replayed } = await replayRoot(api, dir, 'evidence')
+  effect(() => assert.equal(replayed, false))
+  reason(error, 'STOP g1 private output inside evidence')
+})
+
+regression('replay-private-symlink', async (api, dir) => {
+  const { error, replayed } = await replayRoot(api, dir, 'link')
+  assert.equal(replayed, false)
+  reason(error, 'STOP g1 symlink output')
+})
+
+add('replay-private-path', 'A relative temp path cannot put the derived request in a cwd-relative location', async (api, dir) => {
+  const { error, replayed } = await replayRoot(api, dir, 'relative')
+  effect(() => assert.equal(replayed, false))
+  reason(error, 'STOP g1 private output must be absolute')
+})
+
+regression('private-output-different-device', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  const parent = join(dir, 'private')
+  mkdirSync(parent)
+  const output = join(parent, 'snapshot.json')
+  const original = fs.lstatSync
+  const evidence = original(f.options.outputDir)
+  // Inode numbers are only unique on a device. Model a second mount with the same number.
+  fs.lstatSync = (path, options) => {
+    const stat = original(path, options)
+    if (path === parent) {
+      stat.ino = evidence.ino
+      stat.dev = evidence.dev + 1
+    }
+    return stat
+  }
+  syncBuiltinESMExports()
+  try {
+    await f.snapshot('private', output)
+    assert.equal(existsSync(output), true)
+  } finally {
+    fs.lstatSync = original
+    syncBuiltinESMExports()
+  }
+})
 
 async function mutations() {
   const results = ['| Guard site | Selected test | Specific assertion | Outcome |', '|---|---|---|---|']

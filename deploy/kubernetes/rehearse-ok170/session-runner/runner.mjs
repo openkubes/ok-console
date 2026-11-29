@@ -201,6 +201,7 @@ export class SessionRunner {
     // The negative resume is evidence only after a same-epoch control passed on this runner.
     requireValue(control || this.controlPassed)
     state.consumed = true
+    let armed = false
     try {
       if (this.now() - state.started >= 300000) return { ok: false, outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs: this.now() - state.started }
       await state.context.clearCookies({ name: SESSION })
@@ -217,8 +218,7 @@ export class SessionRunner {
         requireValue((await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === SESSION)?.value === minted)
         const sessionCheck = await this.transport(new URL(SESSION_PATH, ORIGIN), { headers: { cookie: `${SESSION}=${minted}` } })
         requireValue(sessionCheck.status === 200)
-        await state.context.close()
-        this.controlPassed = true
+        armed = true
         return { ok: true, outcome: 'pass', control: true, status: callback.status, transactionCookieSent, elapsedMs }
       }
       requireValue(callback.status === 401 && errorCode(callback.body) === 'OIDC_TRANSACTION_INVALID')
@@ -231,7 +231,9 @@ export class SessionRunner {
       requireValue(errorCode(denial.body) === 'FORBIDDEN')
       return { ok: true, outcome: 'pass', status: callback.status, protectedStatus: denial.status, transactionCookieSent, newSession: false, elapsedMs }
     } finally {
+      // One close per flow; the control arms only after its context is gone.
       await state.context.close()
+      if (armed) this.controlPassed = true
     }
   }
 
@@ -292,11 +294,14 @@ export async function serve({ socket = false } = {}) {
   // Idempotent; always runs on the queue, after the active command (e.g. a browser launch).
   const cleanup = () => (cleaned ??= (async () => {
     for (const reader of readers) reader.close()
-    for (let attempt = 0; runner && attempt < 3; attempt++) if ((await runner.execute({ action: 'close' })).ok) break
+    let closed = !runner
+    for (let attempt = 0; !closed && attempt < 3; attempt++) closed = (await runner.execute({ action: 'close' })).ok
+    // Leftover browser state must not look like a clean exit.
+    if (!closed) process.exitCode = 1
     // Closing the runner ends the service: idle clients must not keep it alive.
     for (const connection of connections) connection.destroy()
     server?.close()
-    if (directory) await rm(directory, { recursive: true, force: true })
+    if (directory) await rm(directory, { recursive: true, force: true }).catch(() => { process.exitCode = 1 })
   })())
   const shutdown = () => { shuttingDown = true; queue = queue.then(cleanup) }
   const listen = (input, output) => {
@@ -327,6 +332,7 @@ export async function serve({ socket = false } = {}) {
   }
   process.once('SIGTERM', shutdown)
   process.once('SIGINT', shutdown)
+  process.once('SIGHUP', shutdown)
   // Startup runs on the queue too, so a signal during startup cleans up what startup acquired.
   // A command pipelined behind close-all on the same socket is never run; its connection is closed.
   const startup = async () => {
@@ -342,7 +348,12 @@ export async function serve({ socket = false } = {}) {
     await chmod(path, 0o600)
     if (!shuttingDown) process.stdout.write(`${JSON.stringify({ socket: path })}\n`)
   }
-  if (socket) await (queue = queue.then(startup))
+  if (socket) {
+    // A failed startup releases what it acquired; the queue itself never rejects.
+    let failure
+    await (queue = queue.then(startup).catch(async (error) => { failure = error; shuttingDown = true; await cleanup() }))
+    if (failure) throw failure
+  }
   else listen(process.stdin, process.stdout)
 }
 

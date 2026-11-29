@@ -16,6 +16,9 @@ export async function openFlow(browser, transport, origin) {
   const state = { context, callback: null, callbackRequests: 0, startRequests: 0, expectedState: null, failed: false }
   await context.route('**/*', async (route) => {
     try {
+      // Nothing after the callback reaches the server (not even the landing refresh), so
+      // only the callback response can have put a session in the jar the runner reads.
+      if (state.callback) { await route.abort('blockedbyclient'); return }
       const request = route.request()
       const url = new URL(request.url())
       const isStart = url.origin === origin && url.pathname === START_PATH

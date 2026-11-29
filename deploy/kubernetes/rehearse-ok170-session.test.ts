@@ -92,8 +92,14 @@ const mutations: Record<string, [string, string, string]> = {
   playwrightSignals: ['runner.mjs', 'handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, ', ''],
   clearSessionLogin: ['runner.mjs', '// The jar may hold only a session this callback sets.\n        await state.context.clearCookies({ name: SESSION })', ''],
   clearSessionResume: ['runner.mjs', 'await state.context.clearCookies({ name: SESSION })\n      const callback = await submitFlow(state, await this.identity(state.identityIndex))', 'const callback = await submitFlow(state, await this.identity(state.identityIndex))'],
-  startupQueue: ['runner.mjs', 'await (queue = queue.then(startup))', 'await startup()'],
-  controlArmAfterClose: ['runner.mjs', 'await state.context.close()\n        this.controlPassed = true', 'this.controlPassed = true'],
+  startupQueue: ['runner.mjs', 'await (queue = queue.then(startup).catch(', 'await (startup().catch('],
+  controlArmAfterClose: ['runner.mjs', 'await state.context.close()\n      if (armed) this.controlPassed = true', 'if (armed) this.controlPassed = true\n      await state.context.close()'],
+  controlSingleClose: ['runner.mjs', 'armed = true\n', 'armed = true\n        await state.context.close()\n'],
+  afterCallback: ['flows.mjs', "if (state.callback) { await route.abort('blockedbyclient'); return }", ''],
+  cleanupExit: ['runner.mjs', 'if (!closed) process.exitCode = 1', ''],
+  cleanupRetry: ['runner.mjs', '!closed && attempt < 3', '!closed && attempt < 1'],
+  sighup: ['runner.mjs', "process.once('SIGHUP', shutdown)", ''],
+  startupCleanup: ['runner.mjs', '.catch(async (error) => { failure = error; shuttingDown = true; await cleanup() })', '.catch((error) => { failure = error })'],
   controlCheck: ['runner.mjs', 'requireValue(sessionCheck.status === 200)', ''],
   queuedAfterClose: ['runner.mjs', 'if (shuttingDown) {', 'if (false) {'],
   signalQueue: ['runner.mjs', "process.once('SIGTERM', shutdown)", "process.once('SIGTERM', () => { void cleanup() })"],
@@ -121,6 +127,7 @@ let loginLocation = '/'
 let largeAsset = false
 let foreignRedirect = false
 let sessionAtStart = false
+let sessionAtLanding = false
 const goodCallback = 'code=FAKE_CODE_PRIVATE&state=FAKE_STATE_PRIVATE'
 let withdrawn = false, startState = true, insecureSession = false, advanceOnLast = false, callbackQuery = goodCallback
 let sessionCode: string | undefined, loginCookieExpired = false, doubleSession = false
@@ -154,7 +161,11 @@ const serveConsole = (replica: string): https.RequestListener => (request, respo
     const valid = epoch === sessionEpoch
     response.writeHead(valid ? (withdrawn ? 503 : 200) : denyProtected ? 403 : 200, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: probeCode ?? (valid && withdrawn ? 'SOURCE_UNAVAILABLE' : 'FORBIDDEN') } }))
   } else if (url.pathname === '/large.js') { response.end(' '.repeat(3 * 1024 * 1024)) }
-  else { response.setHeader('content-type', 'text/html'); response.end(`<html>Console${largeAsset ? '<script src="/large.js"></script>' : ''}</html>`) }
+  else {
+    // A valid same-value session set by the landing page, after the callback's own cookie.
+    if (sessionAtLanding && url.pathname === '/') response.setHeader('set-cookie', `${cookie}; Path=/; Secure; HttpOnly`)
+    response.setHeader('content-type', 'text/html'); response.end(`<html>Console${largeAsset ? '<script src="/large.js"></script>' : ''}</html>`)
+  }
 }
 
 beforeAll(async () => {
@@ -210,7 +221,7 @@ beforeEach(() => {
   rejectionStatus = 401; rejectionCode = 'OIDC_TRANSACTION_INVALID'; mintOnReject = false; denyProtected = true
   omitTransaction = false; loginStatus = 303; omitSession = false; sessionStatus = 200
   formOnConsole = false; rejectCookieExpired = false; advanceDuring = false
-  probeCode = undefined; loginLocation = '/'; largeAsset = false; foreignRedirect = false; sessionAtStart = false
+  probeCode = undefined; loginLocation = '/'; largeAsset = false; foreignRedirect = false; sessionAtStart = false; sessionAtLanding = false
   withdrawn = false; startState = true; insecureSession = false; advanceOnLast = false; callbackQuery = goodCallback
   sessionCode = undefined; loginCookieExpired = false; doubleSession = false; onCredentials = undefined
   runner = new Runner(config, { now: () => now })
@@ -647,6 +658,36 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
     expect(calls).toBe(2)
     expect(runner.browser).toBeUndefined()
   }, 20000)
+  it.each(['login', 'resume-control'] as const)('%s: a landing response cannot supply the session cookie', async (action) => {
+    const parked = action === 'resume-control' ? await park() : undefined
+    insecureSession = true; sessionAtLanding = true
+    expect(await runner.execute({ action, ...(parked ? { handle: parked.handle } : {}) })).toMatchObject(invalid)
+    expect(requests.map((r) => r.path)).not.toContain('/')
+  }, 20000)
+  it('a landing response cannot supply the control cookie even when the jar is read after it', async () => {
+    const parked = await park()
+    const state = runner.handles.get(parked.handle)
+    const cookies = state.context.cookies.bind(state.context)
+    // Read the jar only after the landing refresh had its chance to complete.
+    state.context.cookies = async (...args: Parameters<typeof cookies>) => {
+      await state.page.waitForURL(`${origin}/`, { timeout: 3000 }).catch(() => {})
+      return cookies(...args)
+    }
+    insecureSession = true; sessionAtLanding = true
+    expect(await runner.execute({ action: 'resume-control', handle: parked.handle })).toMatchObject(invalid)
+    expect(runner.controlPassed).toBe(false)
+    expect(requests.map((r) => r.path)).not.toContain('/')
+  }, 20000)
+  it('control closes its context exactly once, then arms', async () => {
+    const parked = await park()
+    const state = runner.handles.get(parked.handle)
+    const real = state.context.close.bind(state.context)
+    let calls = 0
+    state.context.close = async () => { calls++; if (calls > 1) throw new Error('second close'); return real() }
+    expect(await runner.execute({ action: 'resume-control', handle: parked.handle })).toMatchObject({ outcome: 'pass', control: true })
+    expect(calls).toBe(1)
+    expect(runner.controlPassed).toBe(true)
+  }, 20000)
   it('close-all is terminal', async () => {
     expect(await runner.execute({ action: 'close' })).toMatchObject({ ok: true, closed: true })
     requests.length = 0
@@ -775,7 +816,7 @@ const waitFor = async (check: () => Promise<boolean>, what: string) => {
   for (let i = 0; i < 500; i++) { if (await check()) return; await new Promise((resolve) => setTimeout(resolve, 20)) }
   throw new Error(`timed out waiting for ${what}`)
 }
-it.each(['SIGTERM', 'SIGINT'] as const)('%s during browser launch: the launch completes, then everything closes', async (signal) => {
+it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('%s during browser launch: the launch completes, then everything closes', async (signal) => {
   const sandbox = await mkdtemp(join(tmpdir(), 'ok170-signal-'))
   const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs'), '--socket'], { env: { ...process.env, TMPDIR: sandbox }, stdio: ['pipe', 'pipe', 'pipe'] })
   const exit = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)))
@@ -840,4 +881,57 @@ it('stdin returns only bounded failure for private malformed inputs', async () =
   ])
   expect(stderr).toBe('')
   for (const value of Object.values(planted)) expect(stdout + stderr).not.toContain(value)
+}, 20000)
+
+// Fails the runner-owned profile removal (top-level directory only), transiently or persistently.
+it.each([['transient', 2, 0, 0], ['persistent', 3, 1, 1]] as const)('SIGTERM shutdown with a %s profile removal failure: retries, then reports leftovers', async (kind, attempts, code, profiles) => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'ok170-rm-'))
+  const preload = join(sandbox, 'profile-rm.cjs')
+  await writeFile(preload, [
+    "const fsp = require('node:fs/promises'); const path = require('node:path'); const real = fsp.rm; let count = 0",
+    "fsp.rm = (...args) => { if (/^ok170-browser-[^/]+$/.test(path.relative(process.env.TMPDIR, String(args[0])))) { count++; process.stderr.write('PROFILE_RM\\n'); if (process.env.RM_KIND === 'persistent' || count === 1) return Promise.reject(Object.assign(new Error('injected'), { code: 'EACCES' })) } return real(...args) }",
+    "require('node:module').syncBuiltinESMExports()",
+  ].join('\n'))
+  const child = spawn(process.execPath, ['--require', preload, join(moduleDir, 'runner.mjs'), '--socket'], { env: { ...process.env, TMPDIR: sandbox, RM_KIND: kind }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const exit = new Promise<{ code: number | null, signal: string | null }>((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })))
+  const lines = createInterface({ input: child.stdout })
+  let stderr = ''
+  child.stderr.on('data', (chunk) => { stderr += chunk })
+  let connection: net.Socket | undefined
+  try {
+    const announced = await new Promise<string>((resolve) => lines.once('line', (line) => resolve(JSON.parse(line).socket)))
+    connection = net.createConnection(announced)
+    connection.on('error', () => {})
+    const reply = new Promise<string>((resolve) => createInterface({ input: connection! }).once('line', resolve))
+    connection.write(`${JSON.stringify({ action: 'park', config })}\n`)
+    expect(JSON.parse(await reply)).toMatchObject({ ok: true, parked: true })
+    child.kill('SIGTERM')
+    expect(await Promise.race([exit, new Promise((resolve) => setTimeout(() => resolve('alive'), 15000))])).toEqual({ code, signal: null })
+    expect(stderr.split('PROFILE_RM').length - 1).toBe(attempts)
+    expect((await readdir(sandbox)).filter((name) => name.startsWith('ok170-browser-')).length).toBe(profiles)
+    expect((await readdir(sandbox)).filter((name) => name.startsWith('ok170-session-'))).toEqual([])
+  } finally {
+    child.kill('SIGKILL')
+    connection?.destroy()
+    lines.close()
+    await rm(sandbox, { recursive: true, force: true })
+  }
+}, 30000)
+
+it('a startup failure after listen releases the socket and exits 1 on its own', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'ok170-startup-fail-'))
+  const preload = join(sandbox, 'fail-chmod.cjs')
+  await writeFile(preload, "const fsp = require('node:fs/promises'); const real = fsp.chmod; fsp.chmod = (...args) => String(args[0]).endsWith('/runner.sock') ? Promise.reject(new Error('injected')) : real(...args); require('node:module').syncBuiltinESMExports()\n")
+  const child = spawn(process.execPath, ['--require', preload, join(moduleDir, 'runner.mjs'), '--socket'], { env: { ...process.env, TMPDIR: sandbox }, stdio: ['pipe', 'pipe', 'pipe'] })
+  let stdout = ''
+  child.stdout.on('data', (chunk) => { stdout += chunk })
+  const exit = new Promise<{ code: number | null, signal: string | null }>((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })))
+  try {
+    expect(await Promise.race([exit, new Promise((resolve) => setTimeout(() => resolve('alive'), 10000))])).toEqual({ code: 1, signal: null })
+    expect(stdout).toContain('STARTUP_FAILED')
+    expect((await readdir(sandbox)).filter((name) => name.startsWith('ok170-'))).toEqual([])
+  } finally {
+    child.kill('SIGKILL')
+    await rm(sandbox, { recursive: true, force: true })
+  }
 }, 20000)

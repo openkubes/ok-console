@@ -136,6 +136,14 @@ add('deviation-render', (m, f) => {
   reject(() => m.generateOverlay(f.config, join(f.dir, 'overlay'), { PATH: bin }), 'render Deployment')
 })
 add('secret-output', (m, f) => { writeFileSync(join(f.copy, 'leak'), 'planted-client-secret-170'); reject(() => m.scanSecrets(f.copy, f.config), 'secret output rejected') })
+add('secret-session-output', (m, f) => {
+  for (const value of [
+    { cookie: '__Host-ok_console_session=planted' },
+    { callback: 'https://console.ok-shared.internal/callback?code=planted' },
+  ]) {
+    assert.throws(() => m.scanSecrets(Buffer.from(JSON.stringify(value)), f.config, { sessionEvidence: true }), { message: 'STOP secret output rejected' })
+  }
+})
 add('target-path', (m, f) => { for (const path of [null, 'relative', f.config.kubeconfig + ':other']) reject(() => m.targetEnvironment({ ...f.config, kubeconfig: path }, {}), 'absolute single kubeconfig') })
 add('config-forbidden-empty', (m, f) => { f.config.forbiddenServers = []; reject(() => m.validateConfig(f.config), 'forbiddenServers empty') })
 add('target-url', (m) => { for (const url of ['http://host', 'https://user@host', 'https://:pass@host', 'https://host?q=1', 'https://host#fragment']) reject(() => m.serverUrl(url), 'server URL') })

@@ -832,7 +832,7 @@ async function assertLatched(api, dir) {
   assert.equal(error.code, 'OK170_PHASE_STOP')
 }
 add('stop-latch', 'A normal phase after STOP executes zero commands', assertLatched)
-add('latch-stop', 'A pre-change refusal with an open shell records foreign movement and prevents the next normal phase', async (api, dir) => {
+regression('latch-pre-change-refusal', async (api, dir) => {
   const f = procedureFixture(api, dir)
   const runner = f.makeRunner({ beforeApply: () => {
     f.update(({ objects }) => {
@@ -853,6 +853,28 @@ add('latch-stop', 'A pre-change refusal with an open shell records foreign movem
   effect(() => assert.equal(f.calls().length, count))
   reason(next, 'STOP procedure abort phase required')
   assert.equal(next.code, undefined)
+})
+
+add('latch-stop', 'A message-less caller STOP latches and blocks every subsequent normal command', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  const error = new api.ProcedureStop('read', 'unused')
+  error.message = ''
+  const first = await outcome(() => f.runner('read', [{ command: 'g0-service-snapshot', check: () => { throw error } }], {
+    G0_SERVICE_SNAPSHOT: f.artifact('snapshot'),
+  }))
+  assert.equal(first, error)
+  const next = await outcome(() => f.snapshot('next'))
+  effect(() => reason(next, 'STOP procedure abort phase required'))
+})
+
+add('caller-check-stop', 'A foreign caller error is replaced by the phase STOP without leaking its message', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  const error = await outcome(() => f.runner('read', [{ command: 'g0-service-snapshot', check: () => { throw new Error(marker) } }], {
+    G0_SERVICE_SNAPSHOT: f.artifact('snapshot'),
+  }))
+  effect(() => reason(error, 'STOP read step check failed g0-service-snapshot'))
+  assert.equal(error.code, 'OK170_PHASE_STOP')
+  assert.ok(!JSON.stringify(evidence(f, 'read')).includes(marker))
 })
 
 add('rebaseline-reason', 'An empty reason leaves the abort baseline and evidence untouched', async (api, dir) => {
@@ -1443,13 +1465,14 @@ async function cliCase(api, dir, cli = cliSource) {
       "import { readFileSync, rmSync } from 'node:fs'",
       'import { createProcedure } from ' + JSON.stringify(api.url),
       'export async function seed(config, input) {',
-      '  const {id, steps, env, targetFails, wrappers, options, removedArtifact} = JSON.parse(readFileSync(input))',
+      '  const {id, steps, env, targetFails, wrappers, options, removedArtifact, checkFails} = JSON.parse(readFileSync(input))',
       '  let targetChecks = 0',
       '  const beforeApply = () => {',
       '    if (targetFails) throw new Error("fixture refusal")',
       '    if (++targetChecks === 2 && removedArtifact) rmSync(removedArtifact)',
       '  }',
       '  const runner = createProcedure({...options, reviewedCheckout: wrappers ?? config.reviewedCheckout, kubeconfig: config.kubeconfig, beforeApply})',
+      '  if (checkFails) steps[0].check = () => { throw new Error("fixture caller error") }',
       '  await runner(id, steps, env)',
       '}',
     ].join('\n'))
@@ -1481,7 +1504,7 @@ async function cliCase(api, dir, cli = cliSource) {
     }
     f.update((state) => { state.failReadAt = state.reads + 1 })
     const stopped = run({ id: 'pre-change-stop' })
-    verify('Real Bash dispatcher exits 2 when the opening read STOPs before apply', () => assert.equal(stopped.status, 2, stopped.stderr))
+    verify('Real Bash dispatcher classifies initial refusals as exit 2 and caller check STOPs as exit 1', () => assert.equal(stopped.status, 2, stopped.stderr))
     assert.equal(stopped.stderr.trim(), 'STOP pre-change-stop continuity read failed')
     assert.equal(applies(f).length, 0)
     const changed = run({
@@ -1492,11 +1515,19 @@ async function cliCase(api, dir, cli = cliSource) {
     assert.equal(applies(f).length, 1)
     verify('The real shell CLI exits 1 after an apply actually ran', () => assert.equal(changed.status, 1, changed.stderr))
     assert.equal(changed.stderr.trim(), 'STOP g1 artifact must be a regular file')
+    const priorApplies = applies(f).length
+    const callerStop = run({
+      id: 'caller-check-stop', checkFails: true, steps: plan('g0-service-snapshot'),
+      env: { G0_SERVICE_SNAPSHOT: f.artifact('callback-snapshot') },
+    })
+    verify('Real Bash dispatcher classifies initial refusals as exit 2 and caller check STOPs as exit 1', () => assert.equal(callerStop.status, 1, callerStop.stderr))
+    assert.equal(callerStop.stderr.trim(), 'STOP caller-check-stop step check failed g0-service-snapshot')
+    assert.equal(applies(f).length, priorApplies)
   } finally {
     rmSync(cliFixture.dir, { recursive: true, force: true })
   }
 }
-add('stop-exit-class', 'Real Bash dispatcher exits 2 when the opening read STOPs before apply', cliCase, '      const error = failure')
+add('stop-exit-class', 'Real Bash dispatcher classifies initial refusals as exit 2 and caller check STOPs as exit 1', cliCase, '      const error = new ProcedureRefusal(failure.message)')
 add('cli-stop', 'The real shell CLI exits 1 after an apply actually ran', cliCase, '  process.exitCode = 2', true)
 
 add('controller-revision-owner', 'A foreign-owned revision change blocks the next apply despite legitimate controller movement', async (api, dir) => {

@@ -312,6 +312,10 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
         if (step.applies.includes(name)) {
           if (admission.suffix !== 'delta') stop(`scheduled conflict ${step.phase}/${name}`) // guard: server-scheduled
           apply(rewrite(artifact))
+          if (artifact.kind === 'Deployment') {
+            const post = admit(bound(step.phase, name))
+            expectations[`post-apply/deployment/${name}.${post.suffix}.json`] = post.value
+          }
         }
       }
       // Re-admissions for the next gate whose same-named top-level file encodes this step's PRE-apply state.

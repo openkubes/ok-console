@@ -274,9 +274,9 @@ it.each(['blocked', 'rendered'])('re-admission coverage (red-team checkpoint-cov
 it('blocked recovery writes post-apply re-admissions up to RE only, and the PU expectation', () => {
   const f = serverFixture(api, temp()); f.recovery = 'blocked'
   const result = f.run()
-  const post = Object.entries(result.expectations).flatMap(([phase, files]) => phase.endsWith('.json') ? [] : Object.keys(files as object).filter((k) => k.startsWith('post-apply/')).map((k) => `${phase}/${k}`)).sort()
+  const post = Object.entries(result.expectations).flatMap(([phase, files]) => phase.endsWith('.json') ? [] : Object.keys(files as object).filter((k) => k.startsWith('post-apply/') && !k.startsWith('post-apply/deployment/')).map((k) => `${phase}/${k}`)).sort()
   expect(post).toEqual(['g3-restore/post-apply/WITHDRAW_RESTORE.delta.json', 'g3-rollback/post-apply/C0_ROLLBACK.delta.json', 'g3-rollback/post-apply/P0_MANIFEST.delta.json', 'g3-withdraw/post-apply/WITHDRAW.delta.json'])
   for (const name of post) expect(JSON.parse(readFileSync(join(f.output, 'expectations', name), 'utf8'))).toEqual([])
   expect(JSON.parse(readFileSync(join(f.output, 'expectations/pu/WITHDRAW.rejection.json'), 'utf8'))).toEqual({ paths: ['.spec.selector'], manager: 'ok-173-breakglass' })
-  expect(readdirSync(join(f.output, 'expectations/re'))).not.toContain('post-apply')
+  expect(readdirSync(join(f.output, 'expectations/re/post-apply'))).toEqual(['deployment'])
 })

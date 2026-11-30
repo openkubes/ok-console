@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
+import { checkSessionOutcome } from './rehearse-ok170/session.mjs'
 
 const sourceDir = fileURLToPath(new URL('./rehearse-ok170/session-runner/', import.meta.url))
 const planted = { cookie: 'FAKE_COOKIE_170_PRIVATE', password: 'FAKE_PASSWORD_170_PRIVATE', secret: 'FAKE_CLIENT_SECRET_170_PRIVATE', transaction: 'FAKE_TRANSACTION_170_PRIVATE' }
@@ -491,11 +492,15 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
   }, 20000)
   it('withdrawn rejects a serving view', async () => {
     const result = await login()
-    expect(await probeWith(result.handle, 'withdrawn', fourViews)).toMatchObject(invalid)
+    const outcome = await probeWith(result.handle, 'withdrawn', fourViews)
+    expect(outcome).toMatchObject(invalid)
+    expect(() => checkSessionOutcome('g3-withdraw', 'probe', outcome)).toThrow('STOP g3-withdraw session-RUNNER_INVALID')
   }, 20000)
   it('withdrawn requires SOURCE_UNAVAILABLE', async () => {
     const result = await login(); withdrawn = true; probeCode = 'OTHER'
-    expect(await probeWith(result.handle, 'withdrawn', fourViews)).toMatchObject(invalid)
+    const outcome = await probeWith(result.handle, 'withdrawn', fourViews)
+    expect(outcome).toMatchObject(invalid)
+    expect(() => checkSessionOutcome('g3-withdraw', 'probe', outcome)).toThrow('STOP g3-withdraw session-RUNNER_INVALID')
   }, 20000)
   it('duplicate routes are rejected', async () => {
     const result = await login()

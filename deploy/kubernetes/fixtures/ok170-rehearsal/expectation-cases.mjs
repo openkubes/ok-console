@@ -438,7 +438,7 @@ add('server-undo-fields', (m, f) => {
 })
 const readmitCase = (m, f) => {
   const o = serverFixture(m, f.dir); let result; assert.doesNotThrow(() => { result = o.run() })
-  const post = Object.fromEntries(Object.entries(result.expectations).filter(([phase]) => !phase.endsWith('.json')).map(([phase, files]) => [phase, Object.keys(files).filter((k) => k.startsWith('post-apply/')).sort()]))
+  const post = Object.fromEntries(Object.entries(result.expectations).filter(([phase]) => !phase.endsWith('.json')).map(([phase, files]) => [phase, Object.keys(files).filter((k) => k.startsWith('post-apply/') && !k.startsWith('post-apply/deployment/')).sort()]))
   assert.deepEqual(post, { p0: [], pu: [], p0b: [], g1: [], g2r: [], 'g3-withdraw': ['post-apply/WITHDRAW.delta.json'], 'g3-rollback': ['post-apply/C0_ROLLBACK.delta.json', 'post-apply/P0_MANIFEST.delta.json'], 'g3-forward': [], 'g3-restore': ['post-apply/WITHDRAW_RESTORE.delta.json'], re: ['post-apply/EMERGENCY_C_MANIFEST.delta.json', 'post-apply/EMERGENCY_P_MANIFEST.delta.json', 'post-apply/WITHDRAW_RESTORE.delta.json'], rb: [] })
   for (const [phase, files] of Object.entries(post)) for (const name of files) {
     assert.deepEqual(result.expectations[phase][name], [], `${phase}/${name} post state`)
@@ -457,6 +457,23 @@ const nestCase = (m, f) => {
   reject(() => m.writeExpectations(join(f.dir, 'bad'), { expectations: { re: { 'post-apply/../x.json': [] } } }), 'output name')
   reject(() => m.writeExpectations(join(f.dir, 'empty'), { expectations: { re: { 'post-apply//x.json': [] } } }), 'output name')
 }
+mutation('server-deployment-post-apply', 'expectations-server.mjs',
+  '            expectations[`post-apply/deployment/${name}.${post.suffix}.json`] = post.value', '', (m, f) => {
+    const o = serverFixture(m, f.dir)
+    const { expectations } = o.run()
+    const states = {
+      g1: ['P1_MANIFEST', 'C1_UPGRADE'], g2r: ['SAME_EPOCH_CONTROL', 'SAME_EPOCH_RESTORE'],
+      'g3-rollback': ['P0_MANIFEST', 'C0_ROLLBACK'], 'g3-forward': ['P1_MANIFEST', 'C1_FORWARD'],
+      re: ['EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST'],
+      rb: ['recovery/bootstrap-deployment', 'recovery/post-recovery-deployment'],
+    }
+    for (const [phase, names] of Object.entries(states)) for (const name of names) {
+      const key = `post-apply/deployment/${name}.delta.json`
+      assert.deepEqual(expectations[phase][key], [], `${phase}/${name} must be admitted at its applied state`)
+      assert.equal(readFileSync(join(o.output, 'expectations', phase, key), 'utf8'), '[]\n')
+    }
+    assert.notDeepEqual(expectations.g1['P1_MANIFEST.delta.json'], expectations.g1['post-apply/deployment/P1_MANIFEST.delta.json'])
+  })
 mutation('exp-readmit-applied', 'expectations-server.mjs', 'for (const name of step.readmit.filter((a) => step.applies.includes(a)))', 'for (const name of [])', readmitCase)
 mutation('exp-readmit-post-dir', 'expectations-server.mjs', '`post-apply/${name}.${admission.suffix}.json`', '`${name}.${admission.suffix}.json`', readmitCase)
 mutation('server-pu-file', 'expectations-server.mjs', "result.expectations.pu = { 'WITHDRAW.rejection.json': pu.value }", '', readmitCase)

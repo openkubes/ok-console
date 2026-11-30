@@ -22,6 +22,7 @@ export const PROCEDURE_MANAGER = 'ok-172-live' // L98
 // The full commands at L244/256/268/282 are inline code checked against those
 // rows. The -f fragments use the verbatim default command at L96.
 export const COMMANDS = Object.freeze({
+  q1: command(141, `k get deployment ok-console observed-state-producer -o custom-columns='NAME:.metadata.name,GEN:.metadata.generation,OBS:.status.observedGeneration,DESIRED:.spec.replicas,UPDATED:.status.updatedReplicas,READY:.status.readyReplicas,AVAILABLE:.status.availableReplicas,IMAGE:.spec.template.spec.containers[*].image'`),
   'g0-service-snapshot': command(186, 'k get service observed-state-producer --show-managed-fields -o json >"$G0_SERVICE_SNAPSHOT"'),
   'g0-undo-dry-run': command(187, String.raw`k apply --server-side --dry-run=server --field-manager=ok-173-breakglass \
   -f "$HANDOVER_UNDO_ARTIFACT" --show-managed-fields -o json >"$UNDO_DRY_RUN"`),
@@ -456,7 +457,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
   // Continuity and the exit-class split are per runner; M5d/M5e share it
   // across all phases. M5d owns continuity from seed to the first opening read.
   let changeAttempted = false
-  let latchedStop, rebaselineOrdinal = 0
+  let latchedStop = false, latchReason, rebaselineOrdinal = 0
 
   function shellEnv() {
     return {
@@ -488,7 +489,8 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
     // M5e must restrict the self-declared abort kind to the abort-routing commands.
     if (latchedStop && kind !== 'abort') refusal('procedure', 'abort phase required', changeAttempted) // guard: procedure-stop-latch
     if (active) { // guard: procedure-phase-active
-      latchedStop ??= 'STOP procedure phase active' // guard: procedure-latch-active
+      latchedStop = true // guard: procedure-latch-active
+      latchReason ??= 'STOP procedure phase active'
       refusal('procedure', 'phase active', changeAttempted)
     }
     const priorLatch = latchedStop
@@ -497,6 +499,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
     }
     active = true
     let phaseDir, shell, planned, permittedNames, failure
+    let callerCheckFailed = false
     const commands = [], exits = [], output = []
     const timings = { boundSeconds: null, steps: [] }
     const start = performance.now()
@@ -593,10 +596,15 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
             }
             const remaining = budget()
             if (result.status === 0 && check && remaining > 0) {
-              await runCheck((signal) => check(result.stdout, signal), remaining, id)
+              try { await runCheck((signal) => check(result.stdout, signal), remaining, id) }
+              catch (error) {
+                callerCheckFailed = true
+                if (!(error instanceof ProcedureStop)) stop(id, 'step check failed ' + commandId) // guard: procedure-caller-check-stop
+                throw error
+              }
             }
           } catch (error) {
-            stepFailure = error instanceof ProcedureStop ? error : new ProcedureStop(id, 'step check failed ' + commandId)
+            stepFailure = callerCheckFailed || error instanceof ProcedureStop ? error : new ProcedureStop(id, 'step check failed ' + commandId)
           }
           const exceeded = budget() <= 0
           let after
@@ -642,9 +650,10 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
       }
     }
     if (failure) {
-      latchedStop = failure.message // guard: procedure-latch-stop
+      latchedStop = true // guard: procedure-latch-stop
+      latchReason = failure.message
       if (changeAttempted) throw failure // guard: procedure-post-change-exit
-      const error = new ProcedureRefusal(failure.message, { cause: failure.cause }) // guard: procedure-stop-exit-class
+      const error = callerCheckFailed ? failure : new ProcedureRefusal(failure.message, { cause: failure.cause }) // guard: procedure-stop-exit-class
       error.abortBaseline = failure.abortBaseline
       throw error
     }
@@ -661,7 +670,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
       const { record: refreshed, found } = await refresh(reason)
       if (!found) stop('procedure', 'rebaseline read failed') // guard: procedure-rebaseline-read
       const record = {
-        ...refreshed, stop: latchedStop,
+        ...refreshed, stop: latchReason,
         before: previous ? publicVersions(previous) : null,
         after: refreshed.versions,
       }

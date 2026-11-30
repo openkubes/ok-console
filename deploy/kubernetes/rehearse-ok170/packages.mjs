@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, existsSync, renameSync, cpSync } from 'node:fs'
-import { resolve, join, dirname, relative } from 'node:path'
+import { resolve, join, dirname, relative, basename } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { parse } from '../recovery-image.mjs'
-import { stop, readJson } from './config.mjs'
+import { stop, readJson, suppliedFiles } from './config.mjs'
 import { prettyJson, sha256 } from './common.mjs'
 
 export const inputNames = ['deltas', 'allowlist', 'release-selected', 'undo-selected', 'pre-h-allowlist', 'post-h-allowlist']
@@ -220,7 +220,15 @@ function scanText(raw, config, needles = secretNeedles(config)) {
   try { representations.push(...leafStrings(JSON.parse(raw))) } catch { /* Non-JSON diagnostic or artifact. */ }
   if (needles.some((needle) => representations.some((value) => value.includes(needle))) || /-----BEGIN (?:[A-Z ]*PRIVATE KEY)-----|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\bBearer\s+\S+/i.test(raw)) stop('secret', 'output rejected') // guard: secret-output
 }
-export function scanSecrets(path, config) {
+export function scanSecrets(path, config, { sessionEvidence = false } = {}) {
+  if (sessionEvidence) {
+    // Stage the candidate in memory. This path needs only credential filenames.
+    const raw = path.toString('utf8')
+    const names = suppliedFiles(config).filter(Boolean).map((file) => basename(file))
+    scanText(raw, config, names)
+    if (/(?:^|[^\w])(?:set-cookie|cookies?|code|state|session_state)["']?\s*[:=]|__Host-ok_console_(?:session|oidc)=/i.test(raw)) stop('secret', 'output rejected') // guard: secret-session-output
+    return
+  }
   const needles = secretNeedles(config)
   for (const name of files(path)) scanText(readFileSync(join(path, name), 'utf8'), config, needles)
 }

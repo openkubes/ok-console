@@ -54,6 +54,12 @@ export const COMMANDS = Object.freeze({
 // L225 is prose. This derived read-only command is separate from the procedure
 // commands and obtains each named object with its own resourceVersion.
 export const CONTINUITY_READ = command(225, 'k get deployment/ok-console deployment/observed-state-producer service/observed-state-producer configmap/observed-state-producer-cluster-observations ingress/ok-console --show-managed-fields -o json')
+// Derived L225 check envelope and L244 per-Deployment recovery extracts.
+const derivedCommands = Object.freeze({
+  inspect: command(CONTINUITY_READ.line, ''),
+  'recovery-bootstrap': command(244, '-f "$ARTIFACT"', { changes: ['Deployment/ok-console'], bound: 180 }),
+  'recovery-post': command(244, '-f "$ARTIFACT"', { changes: ['Deployment/ok-console'], bound: 180 }),
+})
 export const PHASE_BOUNDS = Object.freeze({ handover: command(195, 'H', { bound: 600 }), 'handover-undo': command(214, 'Undo H', { bound: 600 }) })
 
 const tracked = [
@@ -90,7 +96,7 @@ export async function observeProcedureStop(phase, latchStop, run) {
     throw latched ?? failure // guard: procedure-observe-stop
   }
 }
-class ProcedureRefusal extends Error {}
+export class ProcedureRefusal extends Error {}
 function refusal(phase, reason, changed = false) {
   if (changed) stop(phase, reason)
   throw new ProcedureRefusal(`STOP ${phase} ${reason}`)
@@ -143,11 +149,11 @@ function validateInputs(step, env, phase, changed, generated) {
 
 function planSteps(phase, steps, env, changed) {
   if (!Array.isArray(steps) || steps.length === 0) refusal(phase, 'steps required', changed) // guard: procedure-steps
-  const planned = steps.map(({ command: id, check }) => {
-    if (typeof id !== 'string' || !Object.hasOwn(COMMANDS, id)) refusal(phase, 'unreviewed command', changed) // guard: procedure-command
-    const entry = COMMANDS[id]
+  const planned = steps.map(({ command: id, check, onAttempt }) => {
+    if (typeof id !== 'string' || (!Object.hasOwn(COMMANDS, id) && !Object.hasOwn(derivedCommands, id))) refusal(phase, 'unreviewed command', changed) // guard: procedure-command
+    const entry = (Object.hasOwn(COMMANDS, id) ? COMMANDS : derivedCommands)[id]
     return {
-      id, entry, check, names: variableNames(entry.text),
+      id, entry, check, onAttempt, names: variableNames(entry.text),
       artifact: artifactInputName(entry.text), gateInputs: gateInputNames(entry.text),
     }
   })
@@ -456,8 +462,9 @@ function writePhase(phaseDir, commands, permittedNames, exits, timings, output) 
 
 /**
  * One runner per execution. A phase uses one Bash child and a fixed environment.
- * Optional checks receive in-memory stdout and an AbortSignal. Before every
- * change the caller must recheck the target and its marker.
+ * Optional checks receive private stdout, an AbortSignal and a warning flag.
+ * beforeApply rechecks the target and marker. onAttempt runs immediately before
+ * sending a change request, including requests whose response is later lost.
  *
  * Pass the returned latchStop hook to checks and sessions used outside runPhase.
  * The returned function exposes rebaseline(reason) for abort routing. A
@@ -560,7 +567,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
       const phaseEnvironment = { ...trustedEnv, ...env }
       if (planned.some(({ entry }) => shellCommand(entry).prefix)) phaseEnvironment.PROCEDURE_MANAGER = PROCEDURE_MANAGER
       for (const step of planned) {
-        const { id: commandId, entry, check, names, artifact } = step
+        const { id: commandId, entry, check, onAttempt, names, artifact } = step
         const stepStart = elapsed()
         const bound = entry.bound ?? timings.boundSeconds
         const budget = () => Math.min(phaseBudget(), bound === null ? Infinity : bound * 1000 - (elapsed() - stepStart))
@@ -589,10 +596,13 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
           commands.push(names)
           const exit = { command: commandId, status: null }
           exits.push(exit)
-          if (entry.changes.length) changeAttempted = true
+          if (entry.changes.length) {
+            onAttempt?.()
+            changeAttempted = true
+          }
           // Bounds govern convergence. A change request may already have landed,
           // so always wait for it to return and record the closing read.
-          const result = await shell.run(text, prefix)
+          const result = text ? await shell.run(text, prefix) : { status: 0, stdout: '', stderr: '' }
           exit.status = result.status
           exit.stderrNonEmpty = result.stderr.length !== 0
           let returned = before
@@ -611,7 +621,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
             }
             const remaining = budget()
             if (result.status === 0 && check && remaining > 0) {
-              try { await runCheck((signal) => check(result.stdout, signal), remaining, id) }
+              try { await runCheck((signal) => check(result.stdout, signal, { stderrNonEmpty: exit.stderrNonEmpty, before: record.before }), remaining, id) }
               catch (error) {
                 callerCheckFailed = true
                 if (!(error instanceof ProcedureStop || error instanceof ProcedureRefusal)) stop(id, 'step check failed ' + commandId) // guard: procedure-caller-check-stop

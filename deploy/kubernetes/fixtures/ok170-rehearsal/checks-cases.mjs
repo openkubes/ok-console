@@ -221,7 +221,11 @@ async function startStub(api, dir, reply, signal, options = {}) {
     }
     const ignoreTerm = stuck || ${JSON.stringify(options.ignoreTerm ?? false)}
     if (ignoreTerm) process.on('SIGTERM', () => {})
-    if (orphan) process.on('SIGTERM', () => process.exit(0))
+    if (orphan) {
+      // Keep the runner alive after server.close() until terminate() signals it.
+      setInterval(() => {}, 1000)
+      process.on('SIGTERM', () => process.exit(0))
+    }
     const server = net.createServer(client => createInterface({input:client}).on('line', line => {
       const {action, config} = JSON.parse(line)
       if ('clientSecretFile' in config.oidc) process.exit(5)
@@ -389,7 +393,7 @@ add('checks-checkpoint-input', async (api, dir) => {
 })
 add('checks-runtime-state', async (api, dir) => {
   const f = fixture(api, dir)
-  await assert.rejects(f.checks.runtimeIdentity('re', ['C0', 'P1'], undefined, undefined, 'EMERGENCY_P_MANIFEST'), {
+  await assert.rejects(f.checks.runtimeIdentity('re', ['C0', 'P1'], undefined, undefined, 'WITHDRAW'), {
     message: 'STOP re ambiguous runtime-identity state', code: 'OK170_PHASE_STOP',
   })
 })

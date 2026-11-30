@@ -152,6 +152,7 @@ export function prepareRun(config, output, steps, { nonce = randomBytes(16).toSt
   const at = (name) => join(output, name)
   steps.checkTarget(config, { setup: true })
   writePrivateJson(at('q9.json'), steps.q9(config))
+  const q9Sha256 = sha256(readFileSync(at('q9.json')))
   steps.seed(config, at('seed'), { nonce })
   requireSeedPass(at('seed'))
   steps.buildPackages(config, at('bootstrap-packages'), bootstrapInputs)
@@ -172,6 +173,9 @@ export function prepareRun(config, output, steps, { nonce = randomBytes(16).toSt
   return {
     nonce, packages: at('packages'), expectations: at('expectations-1'), bindings,
     overlayRenderSha256: overlayRender?.sha256,
+    q9Sha256,
+    expectationsSha256: sha256(oracle.get('SHA256SUMS')),
+    inputsSha256: sha256(verifySums(join(at('expectations-1'), 'inputs')).get('SHA256SUMS')),
     packageRecordSha256: sha256(packageRecord ?? Buffer.alloc(0)),
     packageStageSha256: sha256(stage.get('SHA256SUMS')),
   }

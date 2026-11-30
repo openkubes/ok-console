@@ -98,7 +98,7 @@ async function privateScratch(run) {
 // prepared is the return value of prepareRun. Every observed helper latches on
 // its first STOP. M5d must never poll or retry Q1, health, or session through
 // these helpers, and supplies applied from the procedure step it just ran.
-export function createChecks(config, prepared, { run = execute, latchStop } = {}) {
+export function createChecks(config, prepared, { run = execute, latchStop, artifactBytes } = {}) {
   if (typeof latchStop !== 'function') stop('checks', 'procedure latch required') // guard: checks-latch-required
   const ip = isIP(config.ingressAddress)
   if (!ip) stop('checks', 'health ingress address') // guard: checks-health-address
@@ -150,7 +150,7 @@ export function createChecks(config, prepared, { run = execute, latchStop } = {}
     if (plan[phase]?.[name] !== packageName || entry?.package !== packageName) phaseStop(phase, 'unbound Q3 artifact') // guard: checks-artifact-binding
     const path = join(prepared.packages, 'rehearsal-packages', packageName, name + '.json')
     let bytes
-    try { bytes = regularBytes(path) } catch { phaseStop(phase, 'unreadable Q3 artifact') } // guard: checks-artifact-read
+    try { bytes = artifactBytes ? artifactBytes(phase, name) : regularBytes(path) } catch { phaseStop(phase, 'unreadable Q3 artifact') } // guard: checks-artifact-read
     if (sha256(bytes) !== entry.sha256) phaseStop(phase, 'Q3 artifact hash mismatch') // guard: checks-artifact-hash
     return bytes
   }
@@ -175,10 +175,11 @@ export function createChecks(config, prepared, { run = execute, latchStop } = {}
     if (checkpoint && (!applied || applied === 'checkpoint')) return expectedImages(release, checkpointRoles.get(checkpoint))
     if ((!applied || deployments?.includes(applied)) && unchangedRoles.has(phase)) return expectedImages(release, unchangedRoles.get(phase))
     if (applied && mixedRoles.has(phase) && deployments.includes(applied)) return expectedImages(release, applied === deployments[0] ? mixedRoles.get(phase) : checkpointRoles.get(checkpoint))
-    // Recovery E can begin from more than one Console image. The producer apply
-    // alone gives no proof of the prior Console, so only the settled RE pair is
-    // derivable from its two applied artifacts. RB assumes the producer is the
-    // one applied from EMERGENCY_P_MANIFEST in RE.
+    // The scheduled RE follows verified G3 forward and restore. Abort recovery
+    // has its own entry state. Scheduled RB follows RE on its settled producer.
+    if (phase === 're' && applied === 'EMERGENCY_P_MANIFEST') {
+      return expectedImages(release, ['C1', artifactRole(phase, applied, 1)])
+    }
     if (phase === 're' && applied === 'EMERGENCY_C_MANIFEST') {
       return expectedImages(release, [artifactRole(phase, applied, 0), artifactRole(phase, 'EMERGENCY_P_MANIFEST', 1)])
     }

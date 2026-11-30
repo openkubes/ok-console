@@ -32,14 +32,19 @@ export function loadConfig(path) {
   return config
 }
 export function validateConfig(config) {
-  exact(config, ['kubeconfig', 'expectedServer', 'expectedKubeSystemUid', 'nodePrefix', 'forbiddenServers', 'liveBaseline', 'referenceFieldsDir', 'releaseJson', 'identifiersJson', 'reviewedCheckout', 'oidc', 'ingressAddress', 'ingressCaFile'], ['pullSecretFile'])
+  exact(config, ['kubeconfig', 'expectedServer', 'expectedKubeSystemUid', 'nodePrefix', 'forbiddenServers', 'liveBaseline', 'referenceFieldsDir', 'releaseJson', 'identifiersJson', 'reviewedCheckout', 'oidc', 'ingressAddress', 'ingressCaFile'], ['pullSecretFile', 'frozenRunUrls'])
   exact(config.liveBaseline, ['kubelet', 'containerd'])
   exact(config.oidc, ['clientId', 'clientSecretFile', 'caFile', 'testIdentitiesFile', 'subjectMappingsFile'])
-  for (const [key, value] of Object.entries(config)) if (!['forbiddenServers', 'liveBaseline', 'oidc'].includes(key)) text(value)
+  for (const [key, value] of Object.entries(config)) if (!['forbiddenServers', 'liveBaseline', 'oidc', 'frozenRunUrls'].includes(key)) text(value)
   for (const value of [...Object.values(config.liveBaseline), ...Object.values(config.oidc)]) text(value)
   if (!Array.isArray(config.forbiddenServers)) stop('config', 'forbiddenServers') // guard: config-forbidden
   if (config.forbiddenServers.length === 0) stop('config', 'forbiddenServers empty') // guard: config-forbidden-empty
   kubeconfigPath(config.kubeconfig)
+  if (Object.hasOwn(config, 'frozenRunUrls')) {
+    // Q9 (procedure): run URLs equal the frozen identity. Exactly the three published roles.
+    exact(config.frozenRunUrls, ['C1', 'C1R', 'P1'])
+    if (Object.values(config.frozenRunUrls).some((url) => typeof url !== 'string' || !/^https:\/\/github\.com\/openkubes\/[A-Za-z0-9._-]+\/actions\/runs\/[1-9][0-9]*$/.test(url))) stop('config', 'frozenRunUrls') // guard: config-run-urls
+  }
   config.forbiddenServers.forEach(text)
   if (!/^https:\/\/[^\s]+$/.test(config.expectedServer) || config.forbiddenServers.some((server) => !/^https:\/\/[^\s]+$/.test(server))) stop('config', 'server URL') // guard: config-url
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(config.oidc.clientId)) stop('config', 'clientId') // guard: config-client

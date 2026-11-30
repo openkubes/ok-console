@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, createHash } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { checkTarget, targetEnvironment, context, recordCreatedObject } from './target.mjs'
 import { loadReferences, seedObjectSequence, seedProjection, budgets, referenceNames } from './seed.mjs'
@@ -144,6 +144,17 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
   }
   const root = join(packagesDir, 'rehearsal-packages')
   const read = (packageName, name) => JSON.parse(readFileSync(join(root, packageName, name + '.json'), 'utf8'))
+  // b1: every artifact a phase applies or admits is hashed from the very bytes the oracle evaluates. The runner
+  // recomputes these hashes from the final packages before P0 (binding.mjs verifyPackageBindings).
+  const bindings = {}
+  const bound = (phase, packageName, name) => {
+    const bytes = readFileSync(join(root, packageName, name + '.json'))
+    const entry = { package: packageName, sha256: createHash('sha256').update(bytes).digest('hex') }
+    const phaseBindings = bindings[phase] ??= {}
+    if (Object.hasOwn(phaseBindings, name) && !equal(phaseBindings[name], entry)) stop(`binding changed ${phase} ${name}`) // guard: server-binding-stable
+    phaseBindings[name] = entry
+    return JSON.parse(bytes.toString('utf8'))
+  }
   const rendered = parse('yaml', command(['kustomize', join(packagesDir, 'overlay')]), 'STOP expectations render')
   const breakglass = parse('yaml', command(['kustomize', join(config.reviewedCheckout, 'deploy/kubernetes/overlays/ok-shared-breakglass')]), 'STOP expectations breakglass render')
   const admitted = rendered.filter((o) => admissionKinds.has(o.kind))
@@ -262,7 +273,7 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     }
     for (const step of plan) {
       if (step.phase === 'p0b') {
-        apply(read('g0-post-h', 'HANDOVER_ARTIFACT'), bg)
+        apply(bound('ph', 'g0-post-h', 'HANDOVER_ARTIFACT'), bg)
       }
       if (['p0', 'p0b'].includes(step.phase)) {
         const post = step.phase === 'p0b'
@@ -276,7 +287,7 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
       // Scheduled operations go first, with GET/dry-run/apply interleaved. Other admissions
       // use the resulting checkpoint state; paired restores therefore see the mutation.
       for (const name of [...new Set([...step.applies, ...step.admits])]) {
-        const artifact = read(packageName, name), admission = admit(artifact)
+        const artifact = bound(step.phase, packageName, name), admission = admit(artifact)
         expectations[`${name}.${admission.suffix}.json`] = admission.value
         if (step.applies.includes(name)) {
           if (admission.suffix !== 'delta') stop(`scheduled conflict ${step.phase}/${name}`) // guard: server-scheduled
@@ -285,14 +296,16 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
       }
       // Re-admissions for the next gate whose same-named top-level file encodes this step's PRE-apply state.
       for (const name of step.readmit.filter((a) => step.applies.includes(a))) {
-        const admission = admit(read(packageName, name))
+        const admission = admit(bound(step.phase, packageName, name))
         expectations[`post-apply/${name}.${admission.suffix}.json`] = admission.value
       }
       if (step.phase === 'p0') {
         // PU (A7): "assert pre-H co-ownership restored and WITHDRAW non-forced dry-run conflicts naming .spec.selector".
         // The restored pre-H state is this p0 state; the scratch run does not replay H and its undo. WITHDRAW stays out
         // of the p0 admits (L179); pu/ is the separate expectation for the PU undo check.
-        const pu = admit(read('g0-pre-h', 'WITHDRAW'))
+        const pu = admit(bound('pu', 'g0-pre-h', 'WITHDRAW'))
+        // PU applies the H undo; the oracle does not replay H+undo (known limitation) but binds its bytes.
+        bound('pu', 'g0-post-h', 'HANDOVER_UNDO_ARTIFACT')
         if (!equal(pu, { suffix: 'rejection', value: { paths: ['.spec.selector'], manager: bg } })) stop('pu WITHDRAW must conflict on .spec.selector') // guard: server-pu-withdraw
         result.expectations.pu = { 'WITHDRAW.rejection.json': pu.value }
       }
@@ -304,6 +317,7 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
       }
     }
     result.expectations['unscheduled.json'] = { artifacts: unscheduledArtifacts, notAdmitted: recoveryStatus === 'blocked' ? recoveryArtifacts : [] }
+    result.expectations['package-bindings.json'] = bindings
   } catch (error) { original = error; throw error }
   finally {
     if (createAttempted) {

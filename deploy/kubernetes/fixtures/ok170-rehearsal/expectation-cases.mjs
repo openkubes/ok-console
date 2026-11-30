@@ -354,6 +354,22 @@ add('server-pu-withdraw', (m, f) => {
   puVariant(m, join(f.dir, 'manager'), () => conflict(selectorConflictStderr.replace('"ok-173-breakglass"', '"ok-172-live"')))
   puVariant(m, join(f.dir, 'extra'), () => conflict(selectorConflictStderr.replace('1 conflict: conflict with "ok-173-breakglass" using v1: .spec.selector', '2 conflicts: conflicts with "ok-173-breakglass" using v1:\n- .spec.selector\n- .spec.type')))
 })
+add('server-binding-stable', (m, f) => {
+  // An artifact rewritten between the oracle's two reads of it (post-apply re-admission) must not be bound twice.
+  const o = serverFixture(m, f.dir), run = o.options.run
+  o.options.run = (config, args, input, ...rest) => {
+    const r = run(config, args, input, ...rest)
+    if (args[0] === 'apply' && !args.includes('--dry-run=server')) {
+      for (const p of ['g0-pre-h', 'g0-post-h', 'post-upgrade', 'rollback', 'forward']) {
+        const root = join(f.dir, 'rehearsal-packages', p)
+        for (const name of readdirSync(root)) if (name.endsWith('.json') && name !== 'manifest.json') writeFileSync(join(root, name), readFileSync(join(root, name), 'utf8') + ' ')
+      }
+    }
+    return r
+  }
+  assert.throws(o.run, (e) => /^STOP expectations binding changed \S+ \S+$/.test(e.message))
+  assert.equal(existsSync(o.output), false)
+})
 const readmitCase = (m, f) => {
   const o = serverFixture(m, f.dir); let result; assert.doesNotThrow(() => { result = o.run() })
   const post = Object.fromEntries(Object.entries(result.expectations).filter(([phase]) => !phase.endsWith('.json')).map(([phase, files]) => [phase, Object.keys(files).filter((k) => k.startsWith('post-apply/')).sort()]))

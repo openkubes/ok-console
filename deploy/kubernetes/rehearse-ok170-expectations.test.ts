@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import * as expectations from './rehearse-ok170/expectations.mjs'
 import * as seed from './rehearse-ok170/seed.mjs'
 import * as server from './rehearse-ok170/expectations-server.mjs'
+import * as binding from './rehearse-ok170/binding.mjs'
 import { expectationCases, treeBytes, assertPrivateTree, missingReadmissions, readmitSets } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
 import { serverFixture, conflictStderr, multiConflictStderr } from './fixtures/ok170-rehearsal/expectation-server-fixture.mjs'
 const api = { ...expectations, ...server, ...seed }
@@ -23,6 +24,20 @@ const scratch: string[] = []
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'ok170-server-')); scratch.push(dir); return dir }
 afterEach(() => { vi.restoreAllMocks(); for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 for (const item of expectationCases) it(item.id, () => item.fn(api, { dir: temp() }))
+it('the oracle binds every artifact it reads to its package and sha256 (b1)', () => {
+  for (const recovery of ['rendered', 'blocked']) {
+    const dir = temp(), f = serverFixture(api, dir); f.recovery = recovery
+    const result = f.run(), bindings = result.expectations['package-bindings.json']
+    const required = binding.requiredBindings(recovery)
+    expect(Object.keys(bindings).sort()).toEqual(Object.keys(required).sort())
+    for (const [phase, names] of Object.entries(required)) expect(Object.keys(bindings[phase]).sort(), phase).toEqual(names)
+    for (const [, artifacts] of Object.entries(bindings)) for (const [name, entry] of Object.entries(artifacts as Record<string, { package: string, sha256: string }>)) {
+      expect(entry.sha256).toBe(createHash('sha256').update(readFileSync(join(dir, 'rehearsal-packages', entry.package, name + '.json'))).digest('hex'))
+    }
+    expect(bindings.ph.HANDOVER_ARTIFACT.package).toBe('g0-post-h'); expect(bindings.pu.WITHDRAW.package).toBe('g0-pre-h')
+    expect(readFileSync(join(f.output, 'expectations', 'package-bindings.json'), 'utf8')).toBe(expectations.expectationBytes(bindings))
+  }
+})
 it('server defaults and changing controller revision survive fresh GETs; real applies change subsequent admissions', () => {
   const f = serverFixture(api, temp()), result = f.run()
   expect(result.inputs['pre-h'].deltas['Service/observed-state-producer']).toEqual([])

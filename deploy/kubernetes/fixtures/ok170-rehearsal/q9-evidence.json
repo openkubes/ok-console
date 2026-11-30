@@ -1,0 +1,266 @@
+{
+ "_source": "Recorded registry/signature/attestation output of the three verified OK-170 DEV releases (2026-11-28); cosign/attestation entries trimmed to the checked fields.",
+ "roles": {
+  "C1": {
+   "image": "ghcr.io/openkubes/ok-console@sha256:7246decae885b593121908d0cdb2b0d3702d162e8d047906affc7050a99b5ac2",
+   "platforms": {
+    "linux/amd64": "sha256:b6f851f3277f14b5fcfc1bf538b935603b73b8c3effbfb14441f3525ba04d755",
+    "linux/arm64": "sha256:0aef3d84ff02b54a83469fd98b9c9f4335eda2085cafaa06b841429cb6653699"
+   },
+   "provenance": {
+    "releaseTag": "dev-breakglass-v0.1.0-rc.32",
+    "revision": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635"
+   },
+   "index": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:b6f851f3277f14b5fcfc1bf538b935603b73b8c3effbfb14441f3525ba04d755\",\n      \"size\": 5416,\n      \"platform\": {\n        \"architecture\": \"amd64\",\n        \"os\": \"linux\"\n      }\n    },\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:0aef3d84ff02b54a83469fd98b9c9f4335eda2085cafaa06b841429cb6653699\",\n      \"size\": 5416,\n      \"platform\": {\n        \"architecture\": \"arm64\",\n        \"os\": \"linux\"\n      }\n    }\n  ]\n}",
+   "cosign": [
+    {
+     "critical": {
+      "identity": {
+       "docker-reference": "ghcr.io/openkubes/ok-console"
+      },
+      "image": {
+       "docker-manifest-digest": "sha256:7246decae885b593121908d0cdb2b0d3702d162e8d047906affc7050a99b5ac2"
+      },
+      "type": "cosign container image signature"
+     },
+     "optional": {
+      "Issuer": "https://token.actions.githubusercontent.com",
+      "Subject": "https://github.com/openkubes/ok-console/.github/workflows/publish-dev-image.yaml@refs/tags/dev-breakglass-v0.1.0-rc.32",
+      "githubWorkflowRef": "refs/tags/dev-breakglass-v0.1.0-rc.32",
+      "githubWorkflowRepository": "openkubes/ok-console",
+      "githubWorkflowSha": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635"
+     }
+    }
+   ],
+   "slsa": [
+    {
+     "verificationResult": {
+      "statement": {
+       "_type": "https://in-toto.io/Statement/v1",
+       "subject": [
+        {
+         "name": "ghcr.io/openkubes/ok-console",
+         "digest": {
+          "sha256": "7246decae885b593121908d0cdb2b0d3702d162e8d047906affc7050a99b5ac2"
+         }
+        }
+       ],
+       "predicateType": "https://slsa.dev/provenance/v1",
+       "predicate": {
+        "buildDefinition": {
+         "externalParameters": {
+          "workflow": {
+           "path": ".github/workflows/publish-dev-image.yaml",
+           "ref": "refs/tags/dev-breakglass-v0.1.0-rc.32",
+           "repository": "https://github.com/openkubes/ok-console"
+          }
+         }
+        },
+        "runDetails": {
+         "metadata": {
+          "invocationId": "https://github.com/openkubes/ok-console/actions/runs/46141583571/attempts/1"
+         }
+        }
+       }
+      }
+     }
+    }
+   ],
+   "spdx": [
+    {
+     "verificationResult": {
+      "statement": {
+       "_type": "https://in-toto.io/Statement/v1",
+       "subject": [
+        {
+         "name": "ghcr.io/openkubes/ok-console",
+         "digest": {
+          "sha256": "7246decae885b593121908d0cdb2b0d3702d162e8d047906affc7050a99b5ac2"
+         }
+        }
+       ],
+       "predicateType": "https://spdx.dev/Document/v2.3",
+       "predicate": {
+        "spdxVersion": "SPDX-2.3"
+       }
+      }
+     }
+    }
+   ]
+  },
+  "C1R": {
+   "image": "ghcr.io/openkubes/ok-console@sha256:9d4cd302d7ba52482150652373a61e35842664c4b4ce70907d2eacdd46f151bc",
+   "platforms": {
+    "linux/amd64": "sha256:5309e1e945056a3c399960f558c488d4bfcdb89276c673902707617307419e3a",
+    "linux/arm64": "sha256:adc02590e443f57ba525eca9d2c3c1064f64ba4c2efdc2253dec0efc685b7250"
+   },
+   "provenance": {
+    "releaseTag": "dev-v0.1.0-rc.21",
+    "revision": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635"
+   },
+   "index": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:5309e1e945056a3c399960f558c488d4bfcdb89276c673902707617307419e3a\",\n      \"size\": 5416,\n      \"platform\": {\n        \"architecture\": \"amd64\",\n        \"os\": \"linux\"\n      }\n    },\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:adc02590e443f57ba525eca9d2c3c1064f64ba4c2efdc2253dec0efc685b7250\",\n      \"size\": 5416,\n      \"platform\": {\n        \"architecture\": \"arm64\",\n        \"os\": \"linux\"\n      }\n    }\n  ]\n}",
+   "cosign": [
+    {
+     "critical": {
+      "identity": {
+       "docker-reference": "ghcr.io/openkubes/ok-console"
+      },
+      "image": {
+       "docker-manifest-digest": "sha256:9d4cd302d7ba52482150652373a61e35842664c4b4ce70907d2eacdd46f151bc"
+      },
+      "type": "cosign container image signature"
+     },
+     "optional": {
+      "Issuer": "https://token.actions.githubusercontent.com",
+      "Subject": "https://github.com/openkubes/ok-console/.github/workflows/publish-dev-image.yaml@refs/tags/dev-v0.1.0-rc.21",
+      "githubWorkflowRef": "refs/tags/dev-v0.1.0-rc.21",
+      "githubWorkflowRepository": "openkubes/ok-console",
+      "githubWorkflowSha": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635"
+     }
+    }
+   ],
+   "slsa": [
+    {
+     "verificationResult": {
+      "statement": {
+       "_type": "https://in-toto.io/Statement/v1",
+       "subject": [
+        {
+         "name": "ghcr.io/openkubes/ok-console",
+         "digest": {
+          "sha256": "9d4cd302d7ba52482150652373a61e35842664c4b4ce70907d2eacdd46f151bc"
+         }
+        }
+       ],
+       "predicateType": "https://slsa.dev/provenance/v1",
+       "predicate": {
+        "buildDefinition": {
+         "externalParameters": {
+          "workflow": {
+           "path": ".github/workflows/publish-dev-image.yaml",
+           "ref": "refs/tags/dev-v0.1.0-rc.21",
+           "repository": "https://github.com/openkubes/ok-console"
+          }
+         }
+        },
+        "runDetails": {
+         "metadata": {
+          "invocationId": "https://github.com/openkubes/ok-console/actions/runs/46141583545/attempts/1"
+         }
+        }
+       }
+      }
+     }
+    }
+   ],
+   "spdx": [
+    {
+     "verificationResult": {
+      "statement": {
+       "_type": "https://in-toto.io/Statement/v1",
+       "subject": [
+        {
+         "name": "ghcr.io/openkubes/ok-console",
+         "digest": {
+          "sha256": "9d4cd302d7ba52482150652373a61e35842664c4b4ce70907d2eacdd46f151bc"
+         }
+        }
+       ],
+       "predicateType": "https://spdx.dev/Document/v2.3",
+       "predicate": {
+        "spdxVersion": "SPDX-2.3"
+       }
+      }
+     }
+    }
+   ]
+  },
+  "P1": {
+   "image": "ghcr.io/openkubes/observed-state-producer@sha256:dd2d3b1907cc34524ab005669f6f5d64eb04e1b83a5bbdbbff69dbcf4d61b1c3",
+   "platforms": {
+    "linux/amd64": "sha256:de83ba15a614bc9c6fd4a9046d4855450e4bef90c0e0a6851f841cf4fadf0c0c",
+    "linux/arm64": "sha256:622100bd235ba53fbcb232c5edef148abd8cfc1255fd6cf5471f9f7671a6edb5"
+   },
+   "provenance": {
+    "releaseTag": "console-observer-dev-v0.1.0-rc.22",
+    "revision": "fe9d8c343df71f64ec283ba8e717f5a692bdce36"
+   },
+   "index": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:de83ba15a614bc9c6fd4a9046d4855450e4bef90c0e0a6851f841cf4fadf0c0c\",\n      \"size\": 1619,\n      \"platform\": {\n        \"architecture\": \"amd64\",\n        \"os\": \"linux\"\n      }\n    },\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:622100bd235ba53fbcb232c5edef148abd8cfc1255fd6cf5471f9f7671a6edb5\",\n      \"size\": 1619,\n      \"platform\": {\n        \"architecture\": \"arm64\",\n        \"os\": \"linux\"\n      }\n    }\n  ]\n}",
+   "cosign": [
+    {
+     "critical": {
+      "identity": {
+       "docker-reference": "ghcr.io/openkubes/observed-state-producer"
+      },
+      "image": {
+       "docker-manifest-digest": "sha256:dd2d3b1907cc34524ab005669f6f5d64eb04e1b83a5bbdbbff69dbcf4d61b1c3"
+      },
+      "type": "cosign container image signature"
+     },
+     "optional": {
+      "Issuer": "https://token.actions.githubusercontent.com",
+      "Subject": "https://github.com/openkubes/openkubes/.github/workflows/publish-console-observed-state-producer.yaml@refs/tags/console-observer-dev-v0.1.0-rc.22",
+      "githubWorkflowRef": "refs/tags/console-observer-dev-v0.1.0-rc.22",
+      "githubWorkflowRepository": "openkubes/openkubes",
+      "githubWorkflowSha": "fe9d8c343df71f64ec283ba8e717f5a692bdce36"
+     }
+    }
+   ],
+   "slsa": [
+    {
+     "verificationResult": {
+      "statement": {
+       "_type": "https://in-toto.io/Statement/v1",
+       "subject": [
+        {
+         "name": "ghcr.io/openkubes/observed-state-producer",
+         "digest": {
+          "sha256": "dd2d3b1907cc34524ab005669f6f5d64eb04e1b83a5bbdbbff69dbcf4d61b1c3"
+         }
+        }
+       ],
+       "predicateType": "https://slsa.dev/provenance/v1",
+       "predicate": {
+        "buildDefinition": {
+         "externalParameters": {
+          "workflow": {
+           "path": ".github/workflows/publish-console-observed-state-producer.yaml",
+           "ref": "refs/tags/console-observer-dev-v0.1.0-rc.22",
+           "repository": "https://github.com/openkubes/openkubes"
+          }
+         }
+        },
+        "runDetails": {
+         "metadata": {
+          "invocationId": "https://github.com/openkubes/openkubes/actions/runs/46027252323/attempts/1"
+         }
+        }
+       }
+      }
+     }
+    }
+   ],
+   "spdx": [
+    {
+     "verificationResult": {
+      "statement": {
+       "_type": "https://in-toto.io/Statement/v1",
+       "subject": [
+        {
+         "name": "ghcr.io/openkubes/observed-state-producer",
+         "digest": {
+          "sha256": "dd2d3b1907cc34524ab005669f6f5d64eb04e1b83a5bbdbbff69dbcf4d61b1c3"
+         }
+        }
+       ],
+       "predicateType": "https://spdx.dev/Document/v2.3",
+       "predicate": {
+        "spdxVersion": "SPDX-2.3"
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+}

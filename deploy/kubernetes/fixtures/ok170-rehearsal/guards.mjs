@@ -68,6 +68,7 @@ add('target-process-kill', processBoundCase)
 add('config-keys', (m, f) => { f.config.extra = true; reject(() => m.validateConfig(f.config), 'config keys') })
 add('config-string', (m, f) => { f.config.nodePrefix = null; reject(() => m.validateConfig(f.config), 'config string') })
 add('config-forbidden', (m, f) => { f.config.forbiddenServers = {}; reject(() => m.validateConfig(f.config), 'config forbiddenServers') })
+add('config-run-urls', (m, f) => { f.config.frozenRunUrls = { C1: 'https://github.com/openkubes/ok-console/actions/runs/1', C1R: 'https://github.com/openkubes/ok-console/actions/runs/2', P1: 'https://example.com/openkubes/openkubes/actions/runs/3' }; reject(() => m.validateConfig(f.config), 'config frozenRunUrls') })
 add('config-url', (m, f) => { f.config.expectedServer = 'http://unsafe'; reject(() => m.validateConfig(f.config), 'config server URL') })
 add('config-client', (m, f) => { f.config.oidc.clientId = 'bad client'; reject(() => m.validateConfig(f.config), 'config clientId') })
 for (const [id, change, message] of [

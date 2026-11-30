@@ -1,8 +1,9 @@
 // runRehearsalPhases(config, prepared, dependencies) consumes prepareRun's pinned
 // output. procedure is one createProcedure runner, including its beforeApply
 // target/marker check and latchStop. Its evidence directory is separate from
-// the private snapshots under the run output. checks, session and replicas default to M5c
-// factories. gate(phase, argv, signal) runs the reviewed gate or throws.
+// the private snapshots under the run output. checks and session are the M5c
+// factories, and replicas wraps each probe with M5c's replica port forwards.
+// gate(phase, argv, signal) runs the reviewed gate or throws.
 // read(phase, argv, signal) returns {status, stdout, stderr} from k, including
 // the expected denials of auth can-i. inspect(phase, check, input, signal)
 // supplies the read-only ingress/dependency attestations (q5/q6: true), Q7
@@ -30,7 +31,8 @@ const service = 'Service/observed-state-producer'
 const manager = 'ok-173-breakglass'
 const selector = 'openkubes.io/ok170-fault=unavailable'
 const c1p1 = ['C1', 'P1']
-const nodesWarning = "Warning: resource 'nodes' is not namespace scoped\n"
+// Exact kubectl v1.34.1 output from the gates image.
+const nodesWarning = "Warning: resource 'nodes' is not namespace scoped\n\n"
 const managedFields = '--show-managed-fields'
 const routeKinds = [
   /^\/api\/console\/v0\/overview$/, /^\/api\/console\/v0\/clusters$/,
@@ -316,6 +318,18 @@ export async function runRehearsalPhases(config, prepared, {
     await checks.runtimeIdentity(phase, c1p1, signal, undefined, applied) // guard: phases-recovery-pair
     noted('recovery-pair', { roles: c1p1 })
   }
+  async function recoverService(handle, flow, applied) {
+    let freshHandle
+    await readStep(async (signal) => {
+      await q4(signal, true)
+      await q5q6(signal)
+      freshHandle = await fresh(signal, 'withdrawn')
+      await probe(handle, 'rejected', signal)
+      await resume(flow, signal)
+    })
+    await readStep((signal) => verifyRecoveryPair(signal, applied))
+    await apply('WITHDRAW_RESTORE', 'restore', 'WITHDRAW_RESTORE', (signal, start) => restore(freshHandle, signal, start))
+  }
   async function handover(id, baseline) {
     phase = id
     const snapshot = join(scratch, id + '-snapshot')
@@ -476,16 +490,7 @@ export async function runRehearsalPhases(config, prepared, {
           await apply('WITHDRAW', 'withdraw', 'WITHDRAW', (signal, start) => withdraw(handle, signal, start))
           await apply('EMERGENCY_P_MANIFEST', 'emergency-producer', 'EMERGENCY_P_MANIFEST', undefined, async (signal) => { flow = await park(signal) })
           await apply('EMERGENCY_C_MANIFEST', 'emergency-console', 'EMERGENCY_C_MANIFEST')
-          let freshHandle
-          await readStep(async (signal) => {
-            await q4(signal, true)
-            await q5q6(signal)
-            freshHandle = await fresh(signal, 'withdrawn')
-            await probe(handle, 'rejected', signal)
-            await resume(flow, signal)
-          })
-          await readStep((signal) => verifyRecoveryPair(signal, 'EMERGENCY_C_MANIFEST'))
-          await apply('WITHDRAW_RESTORE', 'restore', 'WITHDRAW_RESTORE', (signal, start) => restore(freshHandle, signal, start))
+          await recoverService(handle, flow, 'EMERGENCY_C_MANIFEST')
           break
         }
         case 'rb': {
@@ -495,13 +500,7 @@ export async function runRehearsalPhases(config, prepared, {
           await apply('WITHDRAW', 'withdraw', 'WITHDRAW', (signal, start) => withdraw(handle, signal, start))
           await apply(recoveryArtifacts[0], 'recovery-bootstrap', 'ARTIFACT', undefined, async (signal) => { flow = await park(signal) })
           await apply(recoveryArtifacts[1], 'recovery-post', 'ARTIFACT')
-          let freshHandle
-          await readStep(async (signal) => {
-            await resume(flow, signal)
-            freshHandle = await fresh(signal, 'withdrawn')
-            await verifyRecoveryPair(signal, recoveryArtifacts[1])
-          })
-          await apply('WITHDRAW_RESTORE', 'restore', 'WITHDRAW_RESTORE', (signal, start) => restore(freshHandle, signal, start))
+          await recoverService(handle, flow, recoveryArtifacts[1])
           break
         }
       }

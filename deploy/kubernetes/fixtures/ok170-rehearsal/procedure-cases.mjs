@@ -85,8 +85,11 @@ if (contextFlag !== '--context' || context !== 'ok-shared-admin@ok-shared' ||
     process.env.KUBECTL_KUBERC !== 'false') process.exit(92)
 const log = ${JSON.stringify(paths.calls)}
 const statePath = ${JSON.stringify(paths.state)}
-fs.appendFileSync(log, JSON.stringify({ op, flags, args, env: Object.keys(process.env).sort() }) + '\\n')
 const state = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+const call = { op, flags, args, env: Object.keys(process.env).sort() }
+const recordingHandover = op === 'apply' && state.phaseHandover && !flags.includes('--dry-run=server')
+const record = (details) => fs.appendFileSync(log, JSON.stringify({ ...call, ...details }) + '\\n')
+if (!recordingHandover) record()
 const save = () => fs.writeFileSync(statePath, JSON.stringify(state))
 const emit = (value) => console.log(JSON.stringify(value))
 if (op === 'version' && flags.includes('--client')) {
@@ -141,7 +144,10 @@ if (op === 'version' && flags.includes('--client')) {
       entries.push({ ...entries[0], manager: 'ok-173-breakglass' })
     }
     service.metadata.resourceVersion = String(Number(service.metadata.resourceVersion) + 1)
-    if (!dry) save()
+    if (!dry) {
+      save()
+      if (recordingHandover) record({ applied: service, artifact: state.phaseHandover.artifact })
+    }
     if (state.phaseHandover?.lost && !dry) process.exitCode = 17
     else emit(service)
   } else if (flags.includes('--dry-run=server')) {
@@ -204,6 +210,7 @@ if (mode.startsWith('ownership-') && args.includes('--apply')) {
   let body = 'fixture-request-body'
   if (state.phaseHandover) {
     state.handoverMode = mode.slice('ownership-'.length)
+    state.phaseHandover.artifact = JSON.parse(readFileSync(args[args.indexOf('--artifact') + 1], 'utf8')).fixtureArtifact
     writeFileSync(path, JSON.stringify(state))
     body = JSON.stringify(state.objects[2])
   }

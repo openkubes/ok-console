@@ -85,7 +85,9 @@ export async function observeProcedureStop(phase, latchStop, run) {
     let failure = new ProcedureStop(phase, 'check failed') // guard: procedure-observe-foreign
     if (error instanceof ProcedureStop) failure = error // guard: procedure-observe-keep-stop
     else if (error instanceof Error && error.message.startsWith('STOP ')) failure.message = error.message // guard: procedure-observe-stop-text
-    throw latchStop(failure) // guard: procedure-observe-stop
+    const latched = latchStop(failure)
+    if (latched != null && !(latched instanceof Error)) refusal('procedure', 'invalid latch result') // guard: procedure-observe-latch-result
+    throw latched ?? failure // guard: procedure-observe-stop
   }
 }
 class ProcedureRefusal extends Error {}
@@ -665,10 +667,8 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
     if (failure) {
       latchedStop = true // guard: procedure-latch-stop
       latchReason = failure.message
-      // A check used as beforeApply before the first change attempt is a
-      // refusal (exit 2). A step check after a change attempt is exit 1.
-      if (changeAttempted) throw failure // guard: procedure-post-change-exit
-      const error = callerCheckFailed ? failure : new ProcedureRefusal(failure.message, { cause: failure.cause }) // guard: procedure-stop-exit-class
+      if (changeAttempted) throw Object.assign(failure, { code: 'OK170_PHASE_STOP' }) // guard: procedure-post-change-exit
+      const error = new ProcedureRefusal(failure.message, { cause: failure.cause }) // guard: procedure-stop-exit-class
       error.abortBaseline = failure.abortBaseline
       throw error
     }

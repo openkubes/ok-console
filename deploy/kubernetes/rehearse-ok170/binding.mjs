@@ -38,7 +38,10 @@ export function verifySums(dir, scope = 'binding') {
  * (inputs/ + expectations/); `packagesDir` the final build output. Returns the bindings for the phase runner.
  */
 export function verifyPackageBindings(expectationsDir, packagesDir) {
-  const files = verifySums(join(expectationsDir, 'expectations'))
+  return verifyArtifactBindings(verifySums(join(expectationsDir, 'expectations')), packagesDir)
+}
+
+function verifyArtifactBindings(files, packagesDir) {
   const raw = files.get('package-bindings.json')
   if (!raw) stop('binding', 'package-bindings absent') // guard: binding-file
   let bindings
@@ -158,12 +161,17 @@ export function prepareRun(config, output, steps, { nonce = randomBytes(16).toSt
   assertFinalMatchesBootstrap(at('packages'), at('bootstrap-packages'))
   assertCrossPackage(at('packages'))
   assertGeneratedInputs(at('expectations-1'), at('packages'))
-  const bindings = verifyPackageBindings(at('expectations-1'), at('packages'))
+  const oracle = verifySums(join(at('expectations-1'), 'expectations'))
+  const bindings = verifyArtifactBindings(oracle, at('packages'))
+  let overlayRender
+  try { overlayRender = JSON.parse(oracle.get('overlay-render.json')) } catch { /* Require checksummed render metadata below. */ }
+  if (!record(overlayRender) || Object.keys(overlayRender).length !== 1 || typeof overlayRender.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(overlayRender.sha256)) stop('binding', 'overlay render digest') // guard: binding-overlay-render
   const stage = verifySums(at('packages'), 'pipeline')
   const packageRecord = stage.get('package-record.json')
   if (!packageRecord) stop('pipeline', 'package record absent') // guard: binding-package-record
   return {
     nonce, packages: at('packages'), expectations: at('expectations-1'), bindings,
+    overlayRenderSha256: overlayRender?.sha256,
     packageRecordSha256: sha256(packageRecord ?? Buffer.alloc(0)),
     packageStageSha256: sha256(stage.get('SHA256SUMS')),
   }

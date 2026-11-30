@@ -8,6 +8,7 @@ import { promisify, isDeepStrictEqual } from 'node:util'
 import { verifySums } from './binding.mjs'
 import { bindingPlan, checkpointPlan, phasePackage } from './expectations.mjs'
 import { packagePlan } from './packages.mjs'
+import { targetEnvironment } from './target.mjs'
 import { loadWrapper, observeProcedureStop, phaseStop, PROCEDURE_MANAGER } from './procedure.mjs'
 import { isRecord, regularTree, refuseSymlinkAncestors, sha256, stop, writePrivateJson } from './common.mjs'
 
@@ -111,9 +112,10 @@ export function createChecks(config, prepared, { run = execute, latchStop } = {}
   if (sha256(stage.get('SHA256SUMS')) !== prepared.packageStageSha256) stop('checks', 'package stage pin mismatch') // guard: checks-stage-sum-pin
   const record = JSON.parse(recordBytes)
   const overlay = join(prepared.packages, 'overlay')
-  const rendered = spawnSync('kubectl', ['kustomize', overlay], { timeout: 180000, maxBuffer: 32 * 1024 * 1024 })
+  const rendered = spawnSync('kubectl', ['kustomize', overlay], { env: targetEnvironment(config), timeout: 180000, maxBuffer: 32 * 1024 * 1024 }) // guard: checks-overlay-env
   if (rendered.status !== 0 || !rendered.stdout?.length) stop('checks', 'Q3 overlay render failed') // guard: checks-overlay-render
   const pinnedOverlay = rendered.stdout
+  if (sha256(pinnedOverlay) !== prepared.overlayRenderSha256) stop('checks', 'overlay render drift') // guard: checks-overlay-render-drift
 
   function original(name, phase) {
     const refuse = (reason) => phase ? phaseStop(phase, reason) : stop('checks', reason)

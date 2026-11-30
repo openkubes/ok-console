@@ -30,7 +30,7 @@ function serverKubectl(config, args, input, inherited, { nonce }) {
     if (r.error || r.status !== 0) stop('target command')
     return r.stdout
   } })
-  return spawnSync('kubectl', ['--context', context, ...args], { input, env: targetEnvironment(config, inherited), encoding: 'utf8', timeout: 20000, maxBuffer: 32 * 1024 * 1024 })
+  return spawnSync('kubectl', ['--context', context, ...args], { input, env: targetEnvironment(config, inherited), encoding: args[0] === 'kustomize' ? 'buffer' : 'utf8', timeout: 20000, maxBuffer: 32 * 1024 * 1024 })
 }
 
 function fieldPath(path) {
@@ -124,7 +124,7 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     return typeof r === 'string' ? { status: 0, stdout: r, stderr: '' } : r
   }
   const success = (r) => {
-    if (r.error || r.signal || r.status !== 0 || r.stderr !== '' || !r.stdout?.trim()) stop('kubectl failed, stderr or empty stdout') // guard: server-success
+    if (r.error || r.signal || r.status !== 0 || r.stderr?.length !== 0 || !r.stdout?.toString().trim()) stop('kubectl failed, stderr or empty stdout') // guard: server-success
     return r.stdout
   }
   const command = (args, object) => success(call(args, object))
@@ -172,7 +172,8 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     phaseBindings[name] = entry
     return JSON.parse(bytes.toString('utf8'))
   }
-  const rendered = parse('yaml', command(['kustomize', join(packagesDir, 'overlay')]), 'STOP expectations render')
+  const overlayRender = command(['kustomize', join(packagesDir, 'overlay')])
+  const rendered = parse('yaml', overlayRender, 'STOP expectations render')
   const breakglass = parse('yaml', command(['kustomize', join(config.reviewedCheckout, 'deploy/kubernetes/overlays/ok-shared-breakglass')]), 'STOP expectations breakglass render')
   const admitted = rendered.filter((o) => admissionKinds.has(o.kind))
   const ns = rendered.find((o) => o.kind === 'Namespace' && o.metadata.name === liveNamespace)
@@ -350,6 +351,7 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     }
     result.expectations['unscheduled.json'] = { artifacts: unscheduledArtifacts, notAdmitted: recoveryStatus === 'blocked' ? recoveryArtifacts : [] }
     result.expectations['package-bindings.json'] = bindings
+    result.expectations['overlay-render.json'] = { sha256: sha256(overlayRender) }
   } catch (error) { original = error; throw error }
   finally {
     if (createAttempted) {

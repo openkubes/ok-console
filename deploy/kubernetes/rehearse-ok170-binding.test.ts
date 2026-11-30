@@ -101,6 +101,7 @@ it('prepareRun: check-target, Q9, seed, bootstrap build, oracle twice, final bui
   const digest = (file: string) => createHash('sha256').update(readFileSync(join(result.packages, file))).digest('hex')
   expect(result.packageRecordSha256).toBe(digest('package-record.json'))
   expect(result.packageStageSha256).toBe(digest('SHA256SUMS'))
+  expect(result.overlayRenderSha256).toBe(createHash('sha256').update('fixture render').digest('hex'))
   expect(Object.keys(result.bindings)).toContain('ph')
   expect(statSync(f.output).mode & 0o777).toBe(0o700)
   expect(statSync(join(f.output, 'q9.json')).mode & 0o777).toBe(0o600)

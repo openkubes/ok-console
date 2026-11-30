@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync, readFileSync, symlinkSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { verifySums } from '../../rehearse-ok170/binding.mjs'
 import { serverFixture, conflictStderr, multiConflictStderr, selectorConflictStderr } from './expectation-server-fixture.mjs'
 const reject = (fn, text) => assert.throws(fn, (e) => e.message.includes(`STOP expectations ${text}`))
 export const expectationCases = []
@@ -95,6 +97,17 @@ const happy = (m, f) => {
   for (const checkpoint of Object.values(result.expectations)) for (const delta of Object.values(checkpoint)) if (Array.isArray(delta)) assert.ok(!JSON.stringify(delta).includes('unsettled-bump'))
   return { o, result }
 }
+mutation('server-overlay-render', 'expectations-server.mjs', 'sha256(overlayRender)', 'sha256(JSON.stringify(rendered))', (m, f) => {
+  const o = serverFixture(m, f.dir)
+  const run = o.options.run
+  const renderBytes = Buffer.from(o.render.map((object) => JSON.stringify(object)).join('\n---\n') + '\n')
+  o.options.run = (config, args, ...rest) => args[0] === 'kustomize' && args[1].endsWith('/overlay')
+    ? { status: 0, stdout: renderBytes, stderr: Buffer.alloc(0) }
+    : run(config, args, ...rest)
+  o.run()
+  const files = verifySums(join(o.output, 'expectations'))
+  assert.deepEqual(JSON.parse(files.get('overlay-render.json')), { sha256: createHash('sha256').update(renderBytes).digest('hex') })
+})
 mutation('server-fresh-read', 'expectations-server.mjs', 'const fresh = get(artifact)', 'const fresh = bases.find((o) => id(o) === id(artifact))', happy)
 mutation('server-real-apply', 'expectations-server.mjs', '          apply(rewrite(artifact))', '', happy)
 mutation('server-quota-order', 'expectations-server.mjs', "quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'])", "quota = { status: { hard: { pods: '0' } } }", happy)

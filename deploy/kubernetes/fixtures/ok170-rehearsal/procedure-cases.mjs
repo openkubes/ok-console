@@ -865,7 +865,8 @@ add('latch-stop', 'A message-less caller STOP latches and blocks every subsequen
   const first = await outcome(() => f.runner('read', [{ command: 'g0-service-snapshot', check: () => { throw error } }], {
     G0_SERVICE_SNAPSHOT: f.artifact('snapshot'),
   }))
-  assert.equal(first, error)
+  assert.equal(first.message, error.message)
+  assert.equal(first.code, undefined)
   const next = await outcome(() => f.snapshot('next'))
   effect(() => reason(next, 'STOP procedure abort phase required'))
 })
@@ -880,6 +881,19 @@ add('observe-stop', 'A caller STOP reaches the procedure hook and uses its retur
   effect(() => assert.equal(exitClass(error), 2))
   assert.equal(applies(f).length, 0)
 }, '    throw failure')
+
+add('observe-latch-result', 'A non-Error latch result yields a refusal and a nullish result retains the original STOP', async (api) => {
+  for (const value of [undefined, null]) {
+    const original = new api.ProcedureStop('g1', 'caller check refused')
+    const error = await outcome(() => api.observeProcedureStop('g1', () => value, () => { throw original }))
+    assert.equal(error, original)
+  }
+  for (const value of [1, false, 'STOP foreign', {}]) {
+    const error = await outcome(() => api.observeProcedureStop('g1', () => value, () => api.phaseStop('g1', 'caller check refused')))
+    effect(() => reason(error, 'STOP procedure invalid latch result'))
+    assert.equal(exitClass(error), 2)
+  }
+})
 
 add('external-exit-class', 'The external STOP exits 2 with zero applies and 1 after an apply', async (api, dir) => {
   for (const changed of [false, true]) {
@@ -940,8 +954,19 @@ add('caller-check-stop', 'A foreign caller error is replaced by the phase STOP w
     G0_SERVICE_SNAPSHOT: f.artifact('snapshot'),
   }))
   effect(() => reason(error, 'STOP read step check failed g0-service-snapshot'))
-  assert.equal(error.code, 'OK170_PHASE_STOP')
+  assert.equal(exitClass(error), 2)
+  assert.equal(applies(f).length, 0)
   assert.ok(!JSON.stringify(evidence(f, 'read')).includes(marker))
+})
+
+regression('caller-check-stop-after-apply', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  const error = await outcome(() => f.runner('g1', [{ command: 'initial-producer', check: () => api.phaseStop('g1', 'caller check refused') }], {
+    P1_MANIFEST: f.artifact('producer'),
+  }))
+  reason(error, 'STOP g1 caller check refused')
+  assert.equal(exitClass(error), 1)
+  assert.equal(applies(f).length, 1)
 })
 
 add('rebaseline-reason', 'An empty reason leaves the abort baseline and evidence untouched', async (api, dir) => {
@@ -1573,7 +1598,7 @@ async function cliCase(api, dir, cli = cliSource) {
     }
     f.update((state) => { state.failReadAt = state.reads + 1 })
     const stopped = run({ id: 'pre-change-stop' })
-    verify('Real Bash dispatcher classifies initial refusals as exit 2 and caller check STOPs as exit 1', () => assert.equal(stopped.status, 2, stopped.stderr))
+    verify('Real Bash dispatcher classifies STOPs before an apply attempt as exit 2', () => assert.equal(stopped.status, 2, stopped.stderr))
     assert.equal(stopped.stderr.trim(), 'STOP pre-change-stop continuity read failed')
     assert.equal(applies(f).length, 0)
     const changed = run({
@@ -1597,14 +1622,14 @@ async function cliCase(api, dir, cli = cliSource) {
       id: 'caller-check-stop', checkFails: true, steps: plan('g0-service-snapshot'),
       env: { G0_SERVICE_SNAPSHOT: f.artifact('callback-snapshot') },
     })
-    verify('Real Bash dispatcher classifies initial refusals as exit 2 and caller check STOPs as exit 1', () => assert.equal(callerStop.status, 1, callerStop.stderr))
+    verify('Real Bash dispatcher classifies STOPs before an apply attempt as exit 2', () => assert.equal(callerStop.status, 2, callerStop.stderr))
     assert.equal(callerStop.stderr.trim(), 'STOP caller-check-stop step check failed g0-service-snapshot')
     assert.equal(applies(f).length, priorApplies)
   } finally {
     rmSync(cliFixture.dir, { recursive: true, force: true })
   }
 }
-add('stop-exit-class', 'Real Bash dispatcher classifies initial refusals as exit 2 and caller check STOPs as exit 1', cliCase, '      const error = new ProcedureRefusal(failure.message)')
+add('stop-exit-class', 'Real Bash dispatcher classifies STOPs before an apply attempt as exit 2', cliCase, '      const error = failure')
 add('cli-stop', 'The real shell CLI exits 1 after an apply actually ran', cliCase, '  process.exitCode = 2', true)
 
 add('controller-revision-owner', 'A foreign-owned revision change blocks the next apply despite legitimate controller movement', async (api, dir) => {

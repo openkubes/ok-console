@@ -90,7 +90,7 @@ export function reindex(f, role, transform) {
 }
 
 // ---------- package / expectations fixture ----------
-export function packageFixture(m, dir, { status = 'rendered' } = {}) {
+export function packageFixture(m, dir, { status = 'rendered', overlayRender = { sha256: sha('fixture render') } } = {}) {
   const required = bindingPlan(status)
   const artifacts = [...new Set(Object.values(required).flatMap((p) => Object.keys(p)))].sort()
   const body = (name) => JSON.stringify({ kind: 'Fixture', name }) + '\n'
@@ -112,7 +112,7 @@ export function packageFixture(m, dir, { status = 'rendered' } = {}) {
   build(final, 'final'); build(bootstrap, 'bootstrap')
   const bindings = Object.fromEntries(Object.entries(required).map(([phase, packages]) => [phase, Object.fromEntries(Object.entries(packages).map(([n, pkg]) => [n, { package: pkg, sha256: sha(body(n)) }]))]))
   const inputs = Object.fromEntries(packagePlan.map(([name, , , inputDir]) => [inputDir, { deltas: { [name]: 'deltas.json' }, allowlist: { [name]: 'allowlist.json' } }]))
-  const writeTree = (path, value = bindings) => writeExpectations(path, { inputs, expectations: { 'package-bindings.json': value } })
+  const writeTree = (path, value = bindings) => writeExpectations(path, { inputs, expectations: { 'package-bindings.json': value, ...(overlayRender === false ? {} : { 'overlay-render.json': overlayRender }) } })
   const expectations = join(dir, 'expectations-1'); writeTree(expectations)
   /** Rewrite expectations/ with new content and fresh, consistent checksums. */
   const reseal = (mutate) => {
@@ -125,7 +125,7 @@ export function packageFixture(m, dir, { status = 'rendered' } = {}) {
 // ---------- prepareRun fixture: fake steps that write real fixture trees ----------
 export function pipelineFixture(m, dir, faults = {}) {
   const source = join(dir, 'source'); mkdirSync(source)
-  const pkg = packageFixture(m, source)
+  const pkg = packageFixture(m, source, { overlayRender: faults.overlayRender })
   if (faults.staleBinding) pkg.reseal((b) => { b.g1.C1_UPGRADE.sha256 = 'e'.repeat(64) })
   const calls = []
   const steps = {
@@ -295,6 +295,13 @@ add('binding-inputs-allowlist', (m, dir) => {
 })
 add('binding-output-new', (m, dir) => { const f = pipelineFixture(m, dir); mkdirSync(f.output); rejects(() => m.prepareRun(f.config, f.output, f.steps, { nonce: f.nonce }), 'STOP pipeline output exists'); assert.deepEqual(f.calls, []) })
 add('binding-nonce', (m, dir) => { const f = pipelineFixture(m, dir); rejects(() => m.prepareRun(f.config, f.output, f.steps, { nonce: 'short' }), 'STOP pipeline nonce'); assert.deepEqual(f.calls, []) })
+
+add('binding-overlay-render', (m, dir) => {
+  for (const [index, overlayRender] of [false, null, [], {}, { sha256: 7 }, { sha256: 'bad' }, { sha256: sha('fixture render'), extra: true }].entries()) {
+    const f = pipelineFixture(m, fresh(dir, String(index)), { overlayRender })
+    rejects(() => m.prepareRun(f.config, f.output, f.steps, { nonce: f.nonce }), 'STOP binding overlay render digest')
+  }
+})
 
 add('binding-package-record', (m, dir) => {
   const f = pipelineFixture(m, dir)

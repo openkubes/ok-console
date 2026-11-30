@@ -94,8 +94,18 @@ function fixture(api, dir, {
     [phase]: { P1_MANIFEST: { package: 'g0-post-h', sha256: sha256(bytes) } },
     re: recoveryBindings, rb: recoveryBindings,
   }
+  const overlayDir = join(packages, 'overlay')
+  const overlayFile = join(overlayDir, 'kustomization.yaml')
+  const base = join(reviewed, 'overlays/ok-shared-live')
+  const baseFile = join(base, 'deployment.yaml')
+  const baseYaml = 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: ok-console\nspec:\n  replicas: 2\n'
+  mkdirFile(baseFile, baseYaml)
+  mkdirFile(join(base, 'kustomization.yaml'), 'resources: [deployment.yaml]\n')
+  mkdirFile(overlayFile, JSON.stringify({ resources: [relative(overlayDir, base)] }))
+  const overlayRenderSha256 = sha256(baseYaml)
+  if (badOverlay) mkdirFile(overlayFile, 'resources: [missing.yaml]\n')
   writeExpectations(expectations, {
-    expectations: { [phase]: { [noPostApply ? 'P1_MANIFEST.delta.json' : 'post-apply/deployment/P1_MANIFEST.delta.json']: [] }, 'package-bindings.json': bindings },
+    expectations: { [phase]: { [noPostApply ? 'P1_MANIFEST.delta.json' : 'post-apply/deployment/P1_MANIFEST.delta.json']: [] }, 'package-bindings.json': bindings, 'overlay-render.json': { sha256: overlayRenderSha256 } },
     inputs: { 'post-h': noAllowlist ? { deltas: {} } : { allowlist }, 'post-upgrade': { allowlist, deltas: { [producerId]: [] } } },
   })
   const pkg = {
@@ -115,23 +125,16 @@ function fixture(api, dir, {
       manifestSha256: badRecordManifest && name === 'post-upgrade' ? sha256('wrong') : sha256(manifest),
     }]
   }))
-  const overlayDir = join(packages, 'overlay')
-  const overlayFile = join(overlayDir, 'kustomization.yaml')
-  const base = join(reviewed, 'overlays/ok-shared-live')
-  const baseFile = join(base, 'deployment.yaml')
-  mkdirFile(baseFile, 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: ok-console\nspec:\n  replicas: 2\n')
-  mkdirFile(join(base, 'kustomization.yaml'), 'resources: [deployment.yaml]\n')
-  mkdirFile(overlayFile, JSON.stringify({ resources: [badOverlay ? 'missing.yaml' : relative(overlayDir, base)] }))
   const recordPath = join(packages, 'package-record.json')
   mkdirFile(recordPath, JSON.stringify({ packages: records, tools: { [tool]: { sha256: sha256('fixture verifier') } } }))
   writeSums(packages)
   const prepared = {
-    packages, expectations, bindings,
+    packages, expectations, bindings, overlayRenderSha256,
     packageRecordSha256: sha256(readFileSync(recordPath)),
     packageStageSha256: sha256(readFileSync(join(packages, 'SHA256SUMS'))),
   }
   if (badStage) writeFileSync(recordPath, readFileSync(recordPath, 'utf8') + ' ')
-  rewriteStage?.({ prepared, recordPath, packages })
+  rewriteStage?.({ prepared, recordPath, packages, baseFile })
   const calls = []
   const f = { config, dir, calls, artifact, artifactPath, bindings, allowlist, toolPath: join(reviewed, tool), code: '204', stderr: '', checkpoint, overlayFile, baseFile, verifier: 'VERIFY_READONLY=PASS manager=ok-172-live' }
   f.checks = api.createChecks(config, prepared, { latchStop: Object.hasOwn(options, 'latchStop') ? options.latchStop : keepStop, run: async (executable, args, options) => {
@@ -435,6 +438,22 @@ add('checks-package-manifest-pin', async (api, dir) => {
 })
 add('checks-overlay-render', (api, dir) => {
   assert.throws(() => fixture(api, dir, { badOverlay: true }), refusal('STOP checks Q3 overlay render failed'))
+})
+add('checks-overlay-env', (api, dir) => {
+  for (const name of ['KUBECTL_KUBERC', 'KUBECTL_EXTERNAL_DIFF']) {
+    const previous = process.env[name]
+    process.env[name] = 'true'
+    try { assert.throws(() => fixture(api, join(dir, name)), refusal('STOP target KUBECTL environment')) }
+    finally {
+      if (previous === undefined) delete process.env[name]
+      else process.env[name] = previous
+    }
+  }
+}, "  const rendered = spawnSync('kubectl', ['kustomize', overlay], { timeout: 180000, maxBuffer: 32 * 1024 * 1024 })")
+add('checks-overlay-render-drift', (api, dir) => {
+  assert.throws(() => fixture(api, dir, { rewriteStage: ({ baseFile }) => {
+    writeFileSync(baseFile, readFileSync(baseFile, 'utf8').replace('replicas: 2', 'replicas: 7'))
+  } }), refusal('STOP checks overlay render drift'))
 })
 add('checks-overlay-snapshot', async (api, dir) => {
   const f = fixture(api, dir)

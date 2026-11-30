@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { writeExpectations } from '../../rehearse-ok170/expectations.mjs'
 import { writeSums } from '../../rehearse-ok170/packages.mjs'
@@ -28,12 +31,18 @@ const q1Header = 'NAME GEN OBS DESIRED UPDATED READY AVAILABLE IMAGE'
 const q1 = () => [q1Header, 'ok-console 2 2 2 2 2 2 ' + release.C0.image, 'observed-state-producer 7 7 1 1 1 1 ' + release.P1.image].join('\n')
 const phase = 'g1'
 const fixedStop = (reason) => ({ message: `STOP ${phase} ${reason}`, code: 'OK170_PHASE_STOP' })
+const refusal = (message) => (error) => {
+  assert.equal(error.message, message)
+  assert.equal(error.code, undefined)
+  return true
+}
+const keepStop = (error) => error
 const ok = (stdout = '') => ({ stdout, stderr: '' })
 const mkdirFile = (path, bytes) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes) }
 
 function fixture(api, dir, {
   noPostApply = false, noAllowlist = false, foreignCheckpoint = false, staleImages = false,
-  badStage = false, badRecordManifest = false, badRecoveryRole = false, ...options
+  badStage = false, badOverlay = false, rewriteStage, badRecordManifest = false, badRecoveryRole = false, ...options
 } = {}) {
   const reviewed = join(dir, 'deploy/kubernetes')
   const procedure = 'docs/evidence/ok-170/maintenance-procedure.md'
@@ -106,23 +115,37 @@ function fixture(api, dir, {
       manifestSha256: badRecordManifest && name === 'post-upgrade' ? sha256('wrong') : sha256(manifest),
     }]
   }))
-  const overlayFile = join(packages, 'overlay/kustomization.yaml')
-  mkdirFile(overlayFile, 'fixture overlay')
-  mkdirFile(join(packages, 'package-record.json'), JSON.stringify({
-    packages: records, tools: { [tool]: { sha256: sha256('fixture verifier') } },
-  }))
+  const overlayDir = join(packages, 'overlay')
+  const overlayFile = join(overlayDir, 'kustomization.yaml')
+  const base = join(reviewed, 'overlays/ok-shared-live')
+  const baseFile = join(base, 'deployment.yaml')
+  mkdirFile(baseFile, 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: ok-console\nspec:\n  replicas: 2\n')
+  mkdirFile(join(base, 'kustomization.yaml'), 'resources: [deployment.yaml]\n')
+  mkdirFile(overlayFile, JSON.stringify({ resources: [badOverlay ? 'missing.yaml' : relative(overlayDir, base)] }))
+  const recordPath = join(packages, 'package-record.json')
+  mkdirFile(recordPath, JSON.stringify({ packages: records, tools: { [tool]: { sha256: sha256('fixture verifier') } } }))
   writeSums(packages)
-  if (badStage) writeFileSync(join(packages, 'package-record.json'), readFileSync(join(packages, 'package-record.json'), 'utf8') + ' ')
+  const prepared = {
+    packages, expectations, bindings,
+    packageRecordSha256: sha256(readFileSync(recordPath)),
+    packageStageSha256: sha256(readFileSync(join(packages, 'SHA256SUMS'))),
+  }
+  if (badStage) writeFileSync(recordPath, readFileSync(recordPath, 'utf8') + ' ')
+  rewriteStage?.({ prepared, recordPath, packages })
   const calls = []
-  const f = { config, dir, calls, artifact, artifactPath, bindings, allowlist, toolPath: join(reviewed, tool), code: '204', stderr: '', checkpoint, overlayFile, verifier: 'VERIFY_READONLY=PASS manager=ok-172-live' }
-  f.checks = api.createChecks(config, { packages, expectations, bindings }, { latchStop: options.latchStop, run: async (executable, args, options) => {
+  const f = { config, dir, calls, artifact, artifactPath, bindings, allowlist, toolPath: join(reviewed, tool), code: '204', stderr: '', checkpoint, overlayFile, baseFile, verifier: 'VERIFY_READONLY=PASS manager=ok-172-live' }
+  f.checks = api.createChecks(config, prepared, { latchStop: Object.hasOwn(options, 'latchStop') ? options.latchStop : keepStop, run: async (executable, args, options) => {
     calls.push({ executable, args, options })
     if (executable === 'curl') {
       assert.equal(readFileSync(join(options.env.CURL_HOME, '.curlrc'), 'utf8'), '')
       return { stdout: f.code + '\n', stderr: f.stderr }
     }
     if (args[0] === f.toolPath) {
-      assert.equal(options.env.OK170_OVERLAY, join(packages, 'overlay'))
+      f.beforeVerifier?.()
+      f.verifierOverlay = options.env.OK170_OVERLAY
+      f.overlayRender = execFileSync('kubectl', ['kustomize', f.verifierOverlay], { encoding: 'utf8' })
+      f.overlayMode = statSync(f.verifierOverlay).mode & 0o777
+      f.overlayResources = JSON.parse(readFileSync(join(f.verifierOverlay, 'kustomization.yaml'))).resources
       assert.deepEqual(JSON.parse(readFileSync(join(args[1], 'deltas.json'))), { [producerId]: [] })
       return ok(f.verifier)
     }
@@ -156,7 +179,7 @@ function replicasFixture() {
   const children = []
   const reads = []
   const f = {
-    namespace, children, reads, pods: [pod('pod-b'), pod('pod-a')], pod,
+    namespace, latchStop: keepStop, children, reads, pods: [pod('pod-b'), pod('pod-a')], pod,
     deployment: { kind: 'Deployment', metadata: { namespace, uid: 'deployment-uid', name: 'ok-console', annotations: { [revision]: '1' } }, spec: { selector: { matchLabels: { app: 'console' } } } },
     sets: [{ metadata: { uid: 'rs-uid', ownerReferences: owner('Deployment', 'deployment-uid'), annotations: { [revision]: '1' } } }],
     async k(_phase, args) {
@@ -181,29 +204,34 @@ async function startStub(api, dir, reply, signal, options = {}) {
   const script = `
     const net = require('node:net'), { createInterface } = require('node:readline')
     const stuck = ${JSON.stringify(options.stuck ?? false)}
-    if (stuck) {
+    const orphan = ${JSON.stringify(options.orphan ?? false)}
+    if (stuck || orphan) {
       const { mkdirSync, writeFileSync } = require('node:fs')
       const { join } = require('node:path')
-      mkdirSync(join(process.env.TMPDIR, 'ok170-browser-test'))
-      mkdirSync(join(process.env.TMPDIR, 'ok170-session-test'))
-      const leftover = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+      if (stuck) {
+        mkdirSync(join(process.env.TMPDIR, 'ok170-browser-test'))
+        mkdirSync(join(process.env.TMPDIR, 'ok170-session-test'))
+      }
+      const leftover = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: orphan, stdio: 'ignore' })
       leftover.unref()
-      writeFileSync(join(process.env.TMPDIR, 'leftover.pid'), String(leftover.pid))
-      process.on('SIGTERM', () => {})
+      writeFileSync(join(orphan ? ${JSON.stringify(dir)} : process.env.TMPDIR, 'leftover.pid'), String(leftover.pid))
     }
+    const ignoreTerm = stuck || ${JSON.stringify(options.ignoreTerm ?? false)}
+    if (ignoreTerm) process.on('SIGTERM', () => {})
+    if (orphan) process.on('SIGTERM', () => process.exit(0))
     const server = net.createServer(client => createInterface({input:client}).on('line', line => {
       const {action, config} = JSON.parse(line)
       if ('clientSecretFile' in config.oidc) process.exit(5)
       if(action === 'close') {
         client.end(JSON.stringify({ok:true,outcome:'pass'})+'\\n')
-        if (!stuck) server.close()
+        if (!ignoreTerm) server.close()
       } else client.end(${JSON.stringify(reply)}+'\\n')
     }))
     server.listen(${JSON.stringify(socket)}, () => console.log(JSON.stringify({socket:${JSON.stringify(socket)}})))
   `
   let child, own
   try {
-    own = await api.startSession(fixture(api, dir).config, phase, { signal, ...options, launch: (bin, args, opts) => {
+    own = await api.startSession(fixture(api, dir).config, phase, { signal, latchStop: keepStop, ...options, launch: (bin, args, opts) => {
       assert.equal(bin, process.execPath)
       assert.ok(args[0].endsWith('/session-runner/runner.mjs'))
       assert.deepEqual(args.slice(1), ['--socket'])
@@ -221,7 +249,7 @@ async function startStub(api, dir, reply, signal, options = {}) {
 export const cases = []
 const add = (id, run, replacement) => cases.push({ id, run, replacement })
 const regression = (id, run) => cases.push({ id, run, regression: true })
-const q1Stop = (id, from, to, reason) => add(id, (api) => assert.throws(() => api.checkQ1(phase, q1().replace(from, to), expected), fixedStop(reason)))
+const q1Stop = (id, from, to, reason) => add(id, (api) => assert.throws(() => api.validateQ1(phase, q1().replace(from, to), expected), fixedStop(reason)))
 q1Stop('checks-q1-columns', 'NAME GEN', 'THING GEN', 'Q1 invalid columns or rows')
 q1Stop('checks-q1-pair', 'ok-console 2', 'other 2', 'Q1 expected Deployments')
 q1Stop('checks-q1-generation', '2 2 2 2 2 2', '2 1 2 2 2 2', 'Q1 generation not observed')
@@ -233,7 +261,7 @@ add('checks-runtime-pair', async (api, dir) => {
   for (const id of [consoleId, producerId]) {
     const images = structuredClone(expected)
     delete images[id]
-    await assert.rejects(f.checks.runtimeIdentity(phase, roles, undefined, images), fixedStop('runtime-identity requires both Deployments'))
+    await assert.rejects(f.checks.runtimeIdentity(phase, roles, undefined, images, 'P1_MANIFEST'), fixedStop('runtime-identity requires both Deployments'))
   }
   assert.equal(f.calls.length, 0)
 })
@@ -244,11 +272,11 @@ add('checks-runtime-entry', (api) => {
 add('checks-runtime-image', async (api, dir) => {
   const f = fixture(api, dir)
   for (const [phase, applied, wrong] of [
-    ['g1', undefined, ['C1R', 'P0']],
+    ['g1', 'P1_MANIFEST', ['C1R', 'P0']],
     ['g1', 'C1_UPGRADE', ['C0', 'P1']],
-    ['g3-rollback', undefined, ['C0', 'P1']],
+    ['g3-rollback', 'P0_MANIFEST', ['C0', 'P1']],
     ['g3-rollback', 'C0_ROLLBACK', ['C1', 'P0']],
-    ['g3-forward', undefined, ['C1', 'P0']],
+    ['g3-forward', 'P1_MANIFEST', ['C1', 'P0']],
     ['g3-forward', 'C1_FORWARD', ['C0', 'P1']],
     ['re', 'EMERGENCY_C_MANIFEST', ['C0', 'P1']],
     ['rb', 'recovery/bootstrap-deployment', ['C1', 'P1']],
@@ -258,6 +286,47 @@ add('checks-runtime-image', async (api, dir) => {
   })
   assert.equal(f.calls.length, 0)
 })
+add('checks-runtime-applied', async (api, dir) => {
+  const f = fixture(api, dir)
+  for (const phase of ['g1', 'g3-rollback', 'g3-forward']) {
+    await assert.rejects(f.checks.runtimeIdentity(phase), {
+      message: 'STOP ' + phase + ' runtime-identity applied step required', code: 'OK170_PHASE_STOP',
+    })
+  }
+  assert.equal(f.calls.length, 0)
+})
+
+for (const [id, tableKey, phase, applied, consoleRole, producerRole] of [
+  ['p0', 'g0-pre-h', 'p0', undefined, 'C0', 'P0'],
+  ['p0b', 'g0-post-h', 'p0b', undefined, 'C0', 'P0'],
+  ['g1-producer', 'g1', 'g1', 'P1_MANIFEST', 'C0', 'P1'],
+  ['g1-console', 'post-upgrade', 'g1', 'C1_UPGRADE', 'C1', 'P1'],
+  ['g3-rollback-producer', 'g3-rollback', 'g3-rollback', 'P0_MANIFEST', 'C1', 'P0'],
+  ['g3-rollback-console', 'rollback', 'g3-rollback', 'C0_ROLLBACK', 'C0', 'P0'],
+  ['g3-forward-producer', 'g3-forward', 'g3-forward', 'P1_MANIFEST', 'C0', 'P1'],
+  ['g3-forward-console', 'forward', 'g3-forward', 'C1_FORWARD', 'C1', 'P1'],
+  ['ph', 'ph', 'ph', undefined, 'C0', 'P0'],
+  ['pu', 'pu', 'pu', undefined, 'C0', 'P0'],
+  ['g2r', 'g2r', 'g2r', 'SAME_EPOCH_CONTROL', 'C1', 'P1'],
+  ['g3-withdraw', 'g3-withdraw', 'g3-withdraw', undefined, 'C1', 'P1'],
+  ['g3-restore', 'g3-restore', 'g3-restore', undefined, 'C1', 'P1'],
+]) {
+  const wrongConsole = consoleRole === 'C0' ? 'C1' : 'C0'
+  add('checks-roles-' + id, async (api, dir) => {
+    const f = fixture(api, dir)
+    await f.checks.runtimeIdentity(phase, undefined, undefined, undefined, applied)
+    assert.deepEqual(f.runtime, {
+      [consoleId]: { container: 'console', image: release[consoleRole].image, imageIDs: Object.values(release[consoleRole].platforms) },
+      [producerId]: { container: 'producer', image: release[producerRole].image, imageIDs: Object.values(release[producerRole].platforms) },
+    })
+  }, `  ['${tableKey}', ['${wrongConsole}', '${producerRole}']],`)
+}
+add('checks-latch-required', (api, dir) => {
+  for (const [index, latchStop] of [undefined, true].entries()) {
+    assert.throws(() => fixture(api, join(dir, String(index)), { latchStop }), refusal('STOP checks procedure latch required'))
+  }
+})
+
 add('checks-command-stderr', async (api, dir) => {
   const f = fixture(api, dir); f.stderr = 'an unexpected diagnostic'
   await assert.rejects(f.checks.health(phase), fixedStop('health live request failed'))
@@ -330,6 +399,25 @@ add('checks-recovery-role', async (api, dir) => {
 add('checks-stage-sums', (api, dir) => {
   assert.throws(() => fixture(api, dir, { badStage: true }), { message: 'STOP checks package stage checksum mismatch' })
 })
+add('checks-stage-record-pin', (api, dir) => {
+  assert.throws(() => fixture(api, dir, { rewriteStage: ({ packages, recordPath }) => {
+    const record = JSON.parse(readFileSync(recordPath))
+    record.tools['verify-ok-shared-readonly.sh'].sha256 = sha256('rewritten verifier')
+    writeFileSync(recordPath, JSON.stringify(record))
+    writeSums(packages)
+  } }), refusal('STOP checks package record pin mismatch'))
+})
+add('checks-stage-sum-pin', (api, dir) => {
+  assert.throws(() => fixture(api, dir, { rewriteStage: ({ packages }) => {
+    writeFileSync(join(packages, 'new-file'), 'drift')
+    writeSums(packages)
+  } }), refusal('STOP checks package stage pin mismatch'))
+})
+regression('both prepareRun digests are required', (api, dir) => {
+  for (const [key, subject] of [['packageRecordSha256', 'record'], ['packageStageSha256', 'stage']]) {
+    assert.throws(() => fixture(api, join(dir, key), { rewriteStage: ({ prepared }) => { delete prepared[key] } }), refusal('STOP checks package ' + subject + ' pin mismatch'))
+  }
+})
 add('checks-package-sums', async (api, dir) => {
   const f = fixture(api, dir)
   writeFileSync(join(f.checkpoint, 'deltas.json'), readFileSync(join(f.checkpoint, 'deltas.json'), 'utf8') + ' ')
@@ -345,11 +433,28 @@ add('checks-package-manifest-pin', async (api, dir) => {
   const f = fixture(api, dir, { badRecordManifest: true })
   await assert.rejects(f.checks.checkpointQ3(phase), fixedStop('Q3 package manifest drift'))
 })
-add('checks-overlay-pin', async (api, dir) => {
-  const f = fixture(api, dir)
-  writeFileSync(f.overlayFile, 'different overlay')
-  await assert.rejects(f.checks.checkpointQ3(phase), fixedStop('Q3 overlay drift'))
+add('checks-overlay-render', (api, dir) => {
+  assert.throws(() => fixture(api, dir, { badOverlay: true }), refusal('STOP checks Q3 overlay render failed'))
 })
+add('checks-overlay-snapshot', async (api, dir) => {
+  const f = fixture(api, dir)
+  writeFileSync(f.baseFile, readFileSync(f.baseFile, 'utf8').replace('replicas: 2', 'replicas: 7'))
+  await f.checks.checkpointQ3(phase)
+  assert.match(f.overlayRender, /replicas: 2/)
+  assert.doesNotMatch(f.overlayRender, /replicas: 7/)
+}, "        writeFileSync(join(privateOverlay, 'rendered.yaml'), spawnSync('kubectl', ['kustomize', overlay]).stdout, { flag: 'wx', mode: 0o600 })")
+add('checks-overlay-private', async (api, dir) => {
+  const f = fixture(api, dir)
+  const rewrite = join(dirname(f.overlayFile), 'swapped.yaml')
+  mkdirFile(rewrite, readFileSync(f.baseFile, 'utf8').replace('replicas: 2', 'replicas: 7'))
+  f.beforeVerifier = () => writeFileSync(f.overlayFile, JSON.stringify({ resources: ['swapped.yaml'] }))
+  await f.checks.checkpointQ3(phase)
+  assert.notEqual(f.verifierOverlay, dirname(f.overlayFile))
+  assert.deepEqual(f.overlayResources, ['rendered.yaml'])
+  assert.equal(f.overlayMode, 0o700)
+  assert.match(f.overlayRender, /replicas: 2/)
+  assert.equal(existsSync(f.verifierOverlay), false)
+}, '          OK170_OVERLAY: overlay,')
 add('checks-checkpoint-images', async (api, dir) => {
   const f = fixture(api, dir, { staleImages: true })
   await assert.rejects(f.checks.checkpointQ3(phase), fixedStop('Q3 checkpoint expected images mismatch'))
@@ -400,7 +505,8 @@ add('session-forward-before-use', async (api) => {
 })
 add('session-forward-drain', async (api) => {
   const f = replicasFixture()
-  await api.withReplicas(f, phase, () => assert.ok(f.children.every(({ child }) => child.stdout.readableFlowing)))
+  const drained = await api.withReplicas(f, phase, () => f.children.every(({ child }) => child.stdout.readableFlowing))
+  assert.equal(drained, true)
 })
 add('session-forward-exit', (api) => {
   const f = replicasFixture()
@@ -467,9 +573,92 @@ add('session-runner-cleanup', async (api, dir) => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+add('session-cleanup-owned', async (api, dir) => {
+  let root, runner
+  const latched = []
+  const client = await startStub(api, dir, '{}', undefined, {
+    orphan: true, onLaunch: (path) => { root = path }, onChild: (child) => { runner = child },
+    latchStop: (error) => { latched.push(error.message); return error },
+  })
+  const pid = Number(readFileSync(join(dir, 'leftover.pid'), 'utf8'))
+  const reason = 'session-runner cleanup incomplete (browser dirs=0, socket dirs=0, processes=' + pid + ')'
+  try {
+    await assert.rejects(client.close(phase), fixedStop(reason))
+    assert.deepEqual(latched, [fixedStop(reason).message])
+    assert.equal(runner.exitCode, 0)
+  } finally {
+    process.kill(pid, 'SIGTERM')
+    rmSync(root, { recursive: true, force: true })
+  }
+}, '  if (!killed && entries.length === 0) {')
+
+add('session-termination-deadline', async (api, dir) => {
+  let root, runner
+  const client = await startStub(api, dir, '{}', undefined, {
+    ignoreTerm: true, runnerGraceMs: 20, onLaunch: (path) => { root = path }, onChild: (child) => { runner = child },
+  })
+  const kill = runner.kill.bind(runner)
+  runner.kill = () => true
+  const timeout = new AbortController()
+  const close = client.close(phase)
+  const reason = 'session-runner cleanup incomplete (browser dirs=0, socket dirs=0, processes=' + runner.pid + ')'
+  try {
+    await assert.rejects(Promise.race([close, delay(4000, undefined, { signal: timeout.signal })]), fixedStop(reason))
+  } finally {
+    timeout.abort()
+    kill('SIGKILL')
+    await close.catch(() => {})
+    rmSync(root, { recursive: true, force: true })
+  }
+}, '    await exited')
+
+add('session-latch-required', async (api, dir) => {
+  const f = fixture(api, dir)
+  for (const latchStop of [undefined, true]) {
+    let started = false
+    await assert.rejects(async () => api.startSession(f.config, phase, { latchStop, launch: () => { started = true; throw new Error() } }), refusal('STOP session procedure latch required'))
+    assert.equal(started, false)
+  }
+})
+
+add('session-process-scan', async (api, dir) => {
+  let root
+  const latched = []
+  const client = await startStub(api, dir, '{}', undefined, {
+    onLaunch: (path) => { root = path }, latchStop: (error) => { latched.push(error.message); return error },
+  })
+  const read = fs.readFileSync
+  // Simulate an unexpected scan I/O error on an existing /proc entry.
+  const missing = join(dir, 'loop')
+  symlinkSync(missing, missing)
+  fs.readFileSync = function (path, ...args) {
+    return read(path === `/proc/${process.pid}/environ` ? missing : path, ...args)
+  }
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(client.close(phase), fixedStop('check failed'))
+    assert.deepEqual(latched, ['STOP g1 check failed'])
+  } finally {
+    fs.readFileSync = read
+    syncBuiltinESMExports()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+regression('session close latches a failing directory read', async (api, dir) => {
+  let root
+  const latched = []
+  const client = await startStub(api, dir, '{}', undefined, {
+    onLaunch: (path) => { root = path }, latchStop: (error) => { latched.push(error.message); return error },
+  })
+  rmSync(root, { recursive: true })
+  await assert.rejects(client.close(phase), fixedStop('check failed'))
+  assert.deepEqual(latched, ['STOP g1 check failed'])
+})
+
 add('session-runner-start', async (api, dir) => {
   const f = fixture(api, dir)
-  await assert.rejects(api.startSession(f.config, phase, { launch: (bin, _args, opts) => spawn(bin, ['-e', 'process.exit(2)'], opts) }), fixedStop('session-runner-start'))
+  await assert.rejects(api.startSession(f.config, phase, { latchStop: keepStop, launch: (bin, _args, opts) => spawn(bin, ['-e', 'process.exit(2)'], opts) }), fixedStop('session-runner-start'))
 }, '  if (false) {')
 add('session-transport', async (api, dir) => {
   const client = await startStub(api, dir, '{')
@@ -479,9 +668,9 @@ add('session-transport', async (api, dir) => {
 
 regression('checks pass the reviewed argv, check both health endpoints and isolate checkpoint verification', async (api, dir) => {
   const f = fixture(api, dir)
-  await f.checks.checkQ1(phase, q1())
+  await f.checks.checkQ1(phase, q1(), 'P1_MANIFEST')
   assert.equal(f.calls.length, 0)
-  await assert.rejects(f.checks.checkQ1(phase, q1().replace(release.C0.image, release.C1.image)), fixedStop('Q1 image mismatch'))
+  await assert.rejects(f.checks.checkQ1(phase, q1().replace(release.C0.image, release.C1.image), 'P1_MANIFEST'), fixedStop('Q1 image mismatch'))
   assert.equal(f.calls.length, 0)
   await f.checks.health(phase)
   assert.deepEqual(f.calls.filter((c) => c.executable === 'curl').map((c) => c.args), ['live', 'ready'].map((endpoint) => [
@@ -489,7 +678,7 @@ regression('checks pass the reviewed argv, check both health endpoints and isola
     '--resolve', 'console.ok-shared.internal:443:192.0.2.17', '--cacert', f.config.ingressCaFile,
     'https://console.ok-shared.internal/health/' + endpoint,
   ]))
-  await f.checks.runtimeIdentity(phase, roles)
+  await f.checks.runtimeIdentity(phase, roles, undefined, undefined, 'P1_MANIFEST')
   assert.deepEqual(f.runtime, expected)
   await f.checks.runtimeIdentity('rb', ['C1R', 'P1'], undefined, undefined, 'recovery/bootstrap-deployment')
   assert.deepEqual(f.runtime, { ...expected, [consoleId]: { container: 'console', image: release.C1R.image, imageIDs: Object.values(release.C1R.platforms) } })
@@ -508,7 +697,7 @@ regression('Q1 judges the stdout of the command recorded by runPhase', async (ap
   const f = procedureFixture(procedure, phaseDir)
   const { checks } = fixture(api, join(dir, 'checks'), { latchStop: f.runner.latchStop })
   f.update((state) => { state.q1 = q1().replace(release.C0.image, release.C1.image) })
-  await assert.rejects(f.runner(phase, [{ command: 'q1', check: (stdout) => checks.checkQ1(phase, stdout) }]), fixedStop('Q1 image mismatch'))
+  await assert.rejects(f.runner(phase, [{ command: 'q1', check: (stdout) => checks.checkQ1(phase, stdout, 'P1_MANIFEST') }]), refusal('STOP g1 Q1 image mismatch'))
   const reads = f.calls().filter(({ op, flags }) => op === 'get' && flags[0] === 'deployment')
   assert.equal(reads.length, 1)
   assert.deepEqual(JSON.parse(readFileSync(f.phase(phase, 'exit-codes.json'))), [{ command: 'q1', status: 0, stderrNonEmpty: false }])
@@ -550,7 +739,7 @@ regression('session evidence distinguishes control and parked flows', async (api
 })
 regression('external check and session STOPs notify the procedure hook', async (api, dir) => {
   const messages = []
-  const latchStop = (error) => messages.push(error.message)
+  const latchStop = (error) => { messages.push(error.message); return error }
   const f = fixture(api, join(dir, 'checks'), { latchStop })
   f.code = '503'
   await assert.rejects(f.checks.health(phase), fixedStop('health live expected 204'))

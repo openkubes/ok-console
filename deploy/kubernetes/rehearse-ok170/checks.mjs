@@ -1,6 +1,6 @@
 // Read-only checks to run inside a createProcedure caller check.
-import { execFile, spawn } from 'node:child_process'
-import { constants, openSync, closeSync, fstatSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, spawn, spawnSync } from 'node:child_process'
+import { constants, openSync, closeSync, fstatSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,16 +24,24 @@ const positiveInteger = /^[1-9][0-9]*$/
 const verifierPackages = new Map([['p0', 'g0-pre-h'], ['p0b', 'g0-post-h'], ['g1', 'post-upgrade'], ['g3-rollback', 'rollback'], ['g3-forward', 'forward']])
 // Mirrors the settled builder's checkpoints map.
 const checkpointRoles = new Map([
-  ['g0-pre-h', ['C0', 'P0']], ['g0-post-h', ['C0', 'P0']],
-  ['post-upgrade', ['C1', 'P1']], ['rollback', ['C0', 'P0']], ['forward', ['C1', 'P1']],
+  ['g0-pre-h', ['C0', 'P0']], // guard: checks-roles-p0
+  ['g0-post-h', ['C0', 'P0']], // guard: checks-roles-p0b
+  ['post-upgrade', ['C1', 'P1']], // guard: checks-roles-g1-console
+  ['rollback', ['C0', 'P0']], // guard: checks-roles-g3-rollback-console
+  ['forward', ['C1', 'P1']], // guard: checks-roles-g3-forward-console
 ])
 // Procedure rows 1.2, 3.1 and 3.2, between the producer and Console applies.
 const mixedRoles = new Map([
-  ['g1', ['C0', 'P1']], ['g3-rollback', ['C1', 'P0']], ['g3-forward', ['C0', 'P1']],
+  ['g1', ['C0', 'P1']], // guard: checks-roles-g1-producer
+  ['g3-rollback', ['C1', 'P0']], // guard: checks-roles-g3-rollback-producer
+  ['g3-forward', ['C0', 'P1']], // guard: checks-roles-g3-forward-producer
 ])
 const unchangedRoles = new Map([
-  ['ph', ['C0', 'P0']], ['pu', ['C0', 'P0']], ['g2r', ['C1', 'P1']],
-  ['g3-withdraw', ['C1', 'P1']], ['g3-restore', ['C1', 'P1']],
+  ['ph', ['C0', 'P0']], // guard: checks-roles-ph
+  ['pu', ['C0', 'P0']], // guard: checks-roles-pu
+  ['g2r', ['C1', 'P1']], // guard: checks-roles-g2r
+  ['g3-withdraw', ['C1', 'P1']], // guard: checks-roles-g3-withdraw
+  ['g3-restore', ['C1', 'P1']], // guard: checks-roles-g3-restore
 ])
 const checkpointInputs = new Map(packagePlan.map(([name, , , inputs]) => [name, inputs]))
 
@@ -68,7 +76,7 @@ export function checkExpectedImages(phase, expected, approved) {
 
 // The literal procedure columns can show 2/2 while an old Pod is still Ready
 // and a new one is not. Every Q1 in M5d must be followed by Q2 runtime identity.
-export function checkQ1(phase, stdout, expected) {
+export function validateQ1(phase, stdout, expected) {
   const [columns, ...rows] = stdout.trim().split(/\r?\n/).map((row) => row.trim().split(/\s+/))
   if (columns.join(' ') !== header || rows.length !== workloads.length || rows.some((row) => row.length !== columns.length)) phaseStop(phase, 'Q1 invalid columns or rows') // guard: checks-q1-columns
   for (const [id, , count] of workloads) {
@@ -86,13 +94,11 @@ async function privateScratch(run) {
   try { return await run(dir) } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
-function overlayHash(files) {
-  return sha256(JSON.stringify([...files].map(([path, bytes]) => [path, sha256(bytes)])))
-}
-
-// prepared is the return value of prepareRun. Verify the stage before trusting
-// its package record. Retain its digests independently of subsequent disk reads.
+// prepared is the return value of prepareRun. Every observed helper latches on
+// its first STOP. M5d must never poll or retry Q1, health, or session through
+// these helpers, and supplies applied from the procedure step it just ran.
 export function createChecks(config, prepared, { run = execute, latchStop } = {}) {
+  if (typeof latchStop !== 'function') stop('checks', 'procedure latch required') // guard: checks-latch-required
   const ip = isIP(config.ingressAddress)
   if (!ip) stop('checks', 'health ingress address') // guard: checks-health-address
   const address = ip === 6 ? '[' + config.ingressAddress + ']' : config.ingressAddress
@@ -100,10 +106,14 @@ export function createChecks(config, prepared, { run = execute, latchStop } = {}
   let stage
   try { stage = verifySums(prepared.packages, 'checks') } catch { /* Refuse without exposing paths. */ }
   if (!stage) stop('checks', 'package stage checksum mismatch') // guard: checks-stage-sums
-  const record = JSON.parse((stage?.get('package-record.json') ?? regularBytes(join(prepared.packages, 'package-record.json'))).toString())
+  const recordBytes = stage?.get('package-record.json') ?? Buffer.alloc(0)
+  if (!recordBytes.length || sha256(recordBytes) !== prepared.packageRecordSha256) stop('checks', 'package record pin mismatch') // guard: checks-stage-record-pin
+  if (sha256(stage.get('SHA256SUMS')) !== prepared.packageStageSha256) stop('checks', 'package stage pin mismatch') // guard: checks-stage-sum-pin
+  const record = JSON.parse(recordBytes)
   const overlay = join(prepared.packages, 'overlay')
-  const pinnedOverlay = overlayHash([...(stage ?? [])].filter(([path]) => path.startsWith('overlay/'))
-    .map(([path, bytes]) => [path.slice('overlay/'.length), bytes]))
+  const rendered = spawnSync('kubectl', ['kustomize', overlay], { timeout: 180000, maxBuffer: 32 * 1024 * 1024 })
+  if (rendered.status !== 0 || !rendered.stdout?.length) stop('checks', 'Q3 overlay render failed') // guard: checks-overlay-render
+  const pinnedOverlay = rendered.stdout
 
   function original(name, phase) {
     const refuse = (reason) => phase ? phaseStop(phase, reason) : stop('checks', reason)
@@ -159,13 +169,14 @@ export function createChecks(config, prepared, { run = execute, latchStop } = {}
     const checkpoint = verifierPackages.get(phase)
     const step = steps.get(phase)
     const deployments = step?.applies.filter((name) => !['WITHDRAW', 'WITHDRAW_RESTORE'].includes(name))
-    if (!applied && mixedRoles.has(phase)) return expectedImages(release, mixedRoles.get(phase))
+    if (!applied && mixedRoles.has(phase)) phaseStop(phase, 'runtime-identity applied step required') // guard: checks-runtime-applied
     if (checkpoint && (!applied || applied === 'checkpoint')) return expectedImages(release, checkpointRoles.get(checkpoint))
     if ((!applied || deployments?.includes(applied)) && unchangedRoles.has(phase)) return expectedImages(release, unchangedRoles.get(phase))
     if (applied && mixedRoles.has(phase) && deployments.includes(applied)) return expectedImages(release, applied === deployments[0] ? mixedRoles.get(phase) : checkpointRoles.get(checkpoint))
     // Recovery E can begin from more than one Console image. The producer apply
     // alone gives no proof of the prior Console, so only the settled RE pair is
-    // derivable from its two applied artifacts. RB follows the RE P1 apply.
+    // derivable from its two applied artifacts. RB assumes the producer is the
+    // one applied from EMERGENCY_P_MANIFEST in RE.
     if (phase === 're' && applied === 'EMERGENCY_C_MANIFEST') {
       return expectedImages(release, [artifactRole(phase, applied, 0), artifactRole(phase, 'EMERGENCY_P_MANIFEST', 1)])
     }
@@ -191,12 +202,12 @@ export function createChecks(config, prepared, { run = execute, latchStop } = {}
   const k = (phase, args, signal) => shell(phase, 'kubectl failed', 'k "$@"', args, signal)
   const gate = (phase, args, signal) => shell(phase, 'gate ' + args[0] + ' failed', 'gate "$@"', args, signal)
 
-  const observe = (check) => observeProcedureStop(latchStop, check)
+  const observe = (phase, check) => observeProcedureStop(phase, latchStop, check)
   return {
     latchStop,
     // Wire this to the q1 procedure step's check(stdout, signal) callback.
-    checkQ1: (phase, stdout, applied) => observe(() => checkQ1(phase, stdout, approvedImages(phase, applied))),
-    health: (phase, signal) => observe(() => privateScratch(async (dir) => {
+    checkQ1: (phase, stdout, applied) => observe(phase, () => validateQ1(phase, stdout, approvedImages(phase, applied))),
+    health: (phase, signal) => observe(phase, () => privateScratch(async (dir) => {
       // An empty default config keeps the exact procedure argv and prevents local curl overrides.
       writeFileSync(join(dir, '.curlrc'), '', { flag: 'wx', mode: 0o600 })
       for (const endpoint of ['live', 'ready']) {
@@ -209,7 +220,7 @@ export function createChecks(config, prepared, { run = execute, latchStop } = {}
       }
     })),
     runtimeIdentity(phase, roles, signal, expected, applied) {
-      return observe(() => privateScratch(async (dir) => {
+      return observe(phase, () => privateScratch(async (dir) => {
         const approved = approvedImages(phase, applied)
         const requested = roles === undefined ? approved : expectedImages(release, roles)
         checkExpectedImages(phase, requested, approved)
@@ -222,7 +233,7 @@ export function createChecks(config, prepared, { run = execute, latchStop } = {}
     },
     // Use this for each Deployment apply. End-of-phase re-admissions are separate.
     intermediateQ3(phase, applied, signal) {
-      return observe(() => privateScratch(async (dir) => {
+      return observe(phase, () => privateScratch(async (dir) => {
         const bytes = readArtifact(phase, applied)
         const expectation = oracle.get(`${phase}/post-apply/deployment/${applied}.delta.json`)
         if (!expectation || !steps.get(phase)?.applies.includes(applied)) phaseStop(phase, 'missing post-apply Deployment delta') // guard: checks-q3-expectation
@@ -242,14 +253,11 @@ export function createChecks(config, prepared, { run = execute, latchStop } = {}
     // For completed checkpoints only. The verifier's output stays private and
     // is discarded; its stdout and stderr never enter rehearsal evidence.
     checkpointQ3(phase, signal) {
-      return observe(() => privateScratch(async (dir) => {
+      return observe(phase, () => privateScratch(async (dir) => {
         const packageName = verifierPackages.get(phase)
         if (!packageName) phaseStop(phase, 'Q3 verifier requires a checkpoint') // guard: checks-q3-checkpoint
         const checkpoint = checkpointInputs.get(packageName)
         const files = original(packageName, phase)
-        let currentOverlay
-        try { currentOverlay = overlayHash(regularTree(overlay, 'checks')) } catch { /* Unreadable counts as drift. */ }
-        if (currentOverlay !== pinnedOverlay) phaseStop(phase, 'Q3 overlay drift') // guard: checks-overlay-pin
         for (const name of ['deltas.json', 'allowlist.json', 'expected-images.json']) {
           const bound = files.get(name)
           const input = inputs.get(checkpoint + '/' + name)
@@ -266,8 +274,14 @@ export function createChecks(config, prepared, { run = execute, latchStop } = {}
         const toolDir = join(config.reviewedCheckout, 'deploy/kubernetes')
         const verifier = 'verify-ok-shared-readonly.sh'
         if (sha256(regularBytes(join(toolDir, verifier))) !== toolRecord[verifier]?.sha256 || sha256(regularBytes(join(toolDir, 'ok170-gates.mjs'))) !== gateSha256) phaseStop(phase, 'Q3 verifier tool hash mismatch') // guard: checks-checkpoint-tool
+        const privateOverlay = join(dir, 'overlay')
+        mkdirSync(privateOverlay, { mode: 0o700 })
+        writePrivateJson(join(privateOverlay, 'kustomization.yaml'), {
+          apiVersion: 'kustomize.config.k8s.io/v1beta1', kind: 'Kustomization', resources: ['rendered.yaml'],
+        })
+        writeFileSync(join(privateOverlay, 'rendered.yaml'), pinnedOverlay, { flag: 'wx', mode: 0o600 }) // guard: checks-overlay-snapshot
         const output = await capture(phase, 'Q3 verifier failed', 'bash', [join(toolDir, verifier), dir, join(dir, 'output')], signal, {
-          OK170_OVERLAY: overlay,
+          OK170_OVERLAY: privateOverlay, // guard: checks-overlay-private
         })
         if (!/^VERIFY_READONLY=PASS(?:[ \t]+[^\r\n]*)?$/m.test(output)) phaseStop(phase, 'Q3 verifier missing PASS') // guard: checks-verifier-pass
       }))

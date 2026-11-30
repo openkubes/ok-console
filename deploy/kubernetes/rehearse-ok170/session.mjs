@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
 import { observeProcedureStop, phaseStop } from './procedure.mjs'
-import { isRecord, prettyJson, refuseSymlinkAncestors, writePrivateJson } from './common.mjs'
+import { isRecord, prettyJson, refuseSymlinkAncestors, stop, writePrivateJson } from './common.mjs'
 import { scanSecrets } from './packages.mjs'
 
 const runnerPath = fileURLToPath(new URL('./session-runner/runner.mjs', import.meta.url))
@@ -47,13 +47,16 @@ const OWNED_GRACE_MS = 2000
 async function terminate(child, graceMs = OWNED_GRACE_MS) {
   if (!alive(child)) return
   const exited = once(child, 'exit').catch(() => {})
+  async function waitForExit(ms) {
+    const controller = new AbortController()
+    try { await Promise.race([exited, delay(ms, undefined, { signal: controller.signal, ref: false })]) }
+    finally { controller.abort() }
+  }
   child.kill('SIGTERM')
-  const controller = new AbortController()
-  try { await Promise.race([exited, delay(graceMs, undefined, { signal: controller.signal, ref: false })]) }
-  finally { controller.abort() }
+  await waitForExit(graceMs)
   if (alive(child)) {
     child.kill('SIGKILL')
-    await exited
+    await waitForExit(OWNED_GRACE_MS) // guard: session-termination-deadline
     return true
   }
   return false
@@ -71,20 +74,25 @@ function ownedProcesses(root) {
       const environment = readFileSync(join('/proc', pid, 'environ'))
       const offset = environment.indexOf(needle)
       return offset === 0 || offset > 0 && environment[offset - 1] === 0
-    } catch { return false }
+    } catch (error) {
+      // Processes may disappear during the scan, and other users' processes
+      // may be unreadable. Unexpected failures must stop cleanup verification.
+      if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) throw error // guard: session-process-scan
+      return false
+    }
   })
 }
 
 async function terminateRunner(child, root, phase, graceMs) {
   const killed = await terminate(child, graceMs)
   const entries = readdirSync(root)
-  if (!killed && entries.length === 0) {
+  const processes = ownedProcesses(root)
+  if (!killed && entries.length === 0 && processes.length === 0) { // guard: session-cleanup-owned
     rmdirSync(root)
     return
   }
   const browsers = entries.filter((name) => name.startsWith('ok170-browser-')).length
   const sockets = entries.filter((name) => name.startsWith('ok170-session-')).length
-  const processes = ownedProcesses(root)
   phaseStop(phase, 'session-runner cleanup incomplete (browser dirs=' + browsers + ', socket dirs=' + sockets + ', processes=' + (processes.join(',') || 'none') + ')') // guard: session-runner-cleanup
 }
 
@@ -123,7 +131,7 @@ async function readyConsolePods(checks, phase, signal) {
 // Scope the two forwards to a single operation. Each call rereads the current
 // Deployment/ReplicaSet/Pods. A replacement pair inherits slots in name order.
 export function withReplicas(checks, phase, use, signal) {
-  return observeProcedureStop(checks.latchStop, () => useReplicas(checks, phase, use, signal))
+  return observeProcedureStop(phase, checks.latchStop, () => useReplicas(checks, phase, use, signal))
 }
 
 async function useReplicas(checks, phase, use, signal) {
@@ -191,9 +199,13 @@ function recordSession(phase, path, action, response, config) {
 
 // Own one private runner across the control and negative resume, and use a
 // short-lived socket connection for each request. Handles stay in memory.
+// Observed session calls latch on their first STOP. M5d must never poll or
+// retry them, and must route WITHDRAW before awaiting close() (request timeout
+// plus termination grace, including the bounded SIGKILL wait).
 export function startSession(config, phase, { signal, launch = spawn, latchStop, runnerGraceMs = RUNNER_GRACE_MS } = {}) {
-  const observe = (check) => observeProcedureStop(latchStop, check)
-  return observe(() => openSession(config, phase, signal, launch, runnerGraceMs, observe))
+  if (typeof latchStop !== 'function') stop('session', 'procedure latch required') // guard: session-latch-required
+  const observe = (phase, check) => observeProcedureStop(phase, latchStop, check)
+  return observe(phase, () => openSession(config, phase, signal, launch, runnerGraceMs, observe))
 }
 
 async function openSession(config, phase, signal, launch, runnerGraceMs, observe) {
@@ -240,9 +252,9 @@ async function openSession(config, phase, signal, launch, runnerGraceMs, observe
   }
   let closing
   return {
-    request: (...args) => observe(() => request(...args)),
+    request: (phase, message, options) => observe(phase, () => request(phase, message, options)),
     close(phase, options) {
-      closing ??= observe(async () => {
+      closing ??= observe(phase, async () => {
         try { await request(phase, { action: 'close' }, options) }
         finally { await terminateRunner(child, root, phase, runnerGraceMs) }
       })

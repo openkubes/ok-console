@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { it, expect } from 'vitest'
 import { mkdtempSync, rmSync, readFileSync, statSync, existsSync, appendFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import * as binding from './rehearse-ok170/binding.mjs'
@@ -97,6 +98,9 @@ it('prepareRun: check-target, Q9, seed, bootstrap build, oracle twice, final bui
   const result = binding.prepareRun(f.config, f.output, f.steps, { nonce: f.nonce })
   expect(f.calls).toEqual(['checkTarget', 'q9', 'seed', 'build bootstrap-packages', 'expectations expectations-1', 'expectations expectations-2', 'build packages'])
   expect(result.nonce).toBe(f.nonce)
+  const digest = (file: string) => createHash('sha256').update(readFileSync(join(result.packages, file))).digest('hex')
+  expect(result.packageRecordSha256).toBe(digest('package-record.json'))
+  expect(result.packageStageSha256).toBe(digest('SHA256SUMS'))
   expect(Object.keys(result.bindings)).toContain('ph')
   expect(statSync(f.output).mode & 0o777).toBe(0o700)
   expect(statSync(join(f.output, 'q9.json')).mode & 0o777).toBe(0o600)

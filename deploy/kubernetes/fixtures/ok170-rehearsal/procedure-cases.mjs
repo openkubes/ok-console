@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { stop as commonStop } from '../../rehearse-ok170/common.mjs'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -869,17 +870,69 @@ add('latch-stop', 'A message-less caller STOP latches and blocks every subsequen
   effect(() => reason(next, 'STOP procedure abort phase required'))
 })
 
-async function assertExternalStop(api, dir) {
+const exitClass = (error) => error.code === 'OK170_PHASE_STOP' ? 1 : 2
+const externalStop = (api, f, run) => outcome(() => api.observeProcedureStop('g1', f.runner.latchStop, run))
+
+add('observe-stop', 'A caller STOP reaches the procedure hook and uses its returned error', async (api, dir) => {
   const f = procedureFixture(api, dir)
-  const error = await outcome(() => api.observeProcedureStop(f.runner.latchStop, () => api.phaseStop('g1', 'caller check refused')))
+  const error = await externalStop(api, f, () => api.phaseStop('g1', 'caller check refused'))
   reason(error, 'STOP g1 caller check refused')
-  assert.equal(error.code, 'OK170_PHASE_STOP')
+  effect(() => assert.equal(exitClass(error), 2))
+  assert.equal(applies(f).length, 0)
+}, '    throw failure')
+
+add('external-exit-class', 'The external STOP exits 2 with zero applies and 1 after an apply', async (api, dir) => {
+  for (const changed of [false, true]) {
+    const subdir = join(dir, String(changed))
+    mkdirSync(subdir)
+    const f = procedureFixture(api, subdir)
+    if (changed) await producer(f)
+    const error = await externalStop(api, f, () => api.phaseStop('g1', 'caller check refused'))
+    reason(error, 'STOP g1 caller check refused')
+    assert.equal(applies(f).length, Number(changed))
+    effect(() => assert.equal(exitClass(error), changed ? 1 : 2))
+  }
+})
+
+add('external-latch', 'A STOP outside a phase blocks the next normal command', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  await externalStop(api, f, () => commonStop('checks', 'release role'))
   const refused = await outcome(() => f.snapshot('next'))
   effect(() => reason(refused, 'STOP procedure abort phase required'))
   assert.equal(f.calls().length, 0)
-}
-add('observe-stop', 'A caller STOP reaches the procedure hook', assertExternalStop)
-add('external-latch', 'A STOP outside a phase blocks the next normal command', assertExternalStop)
+})
+
+add('observe-keep-stop', 'An existing ProcedureStop keeps its identity after an apply', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  await producer(f)
+  const original = new api.ProcedureStop('g1', 'caller check refused')
+  const error = await externalStop(api, f, () => { throw original })
+  effect(() => assert.equal(error, original))
+}, '    if (false) failure = error')
+
+add('observe-stop-text', 'A plain STOP carries only its STOP text into the latch', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  const error = await externalStop(api, f, () => commonStop('checks', 'release role'))
+  effect(() => reason(error, 'STOP checks release role'))
+  assert.equal(exitClass(error), 2)
+})
+
+add('observe-foreign', 'Filesystem failures are latched with a value-free STOP', async (api, dir) => {
+  for (const code of ['ENOENT', 'ELOOP']) {
+    const subdir = join(dir, code)
+    mkdirSync(subdir)
+    const f = procedureFixture(api, subdir)
+    const path = join(subdir, marker)
+    if (code === 'ELOOP') symlinkSync(path, path)
+    const original = await outcome(() => readFileSync(path))
+    assert.equal(original.code, code)
+    const error = await externalStop(api, f, () => readFileSync(path))
+    effect(() => reason(error, 'STOP g1 check failed'))
+    assert.equal(exitClass(error), 2)
+    reason(await outcome(() => f.snapshot('next')), 'STOP procedure abort phase required')
+    assert.equal(applies(f).length, 0)
+  }
+}, '    let failure = error')
 
 add('caller-check-stop', 'A foreign caller error is replaced by the phase STOP without leaking its message', async (api, dir) => {
   const f = procedureFixture(api, dir)

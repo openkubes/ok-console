@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { pathToFileURL, fileURLToPath } from 'node:url'
-import { packagePlan } from '../../rehearse-ok170/packages.mjs'
+import { packagePlan, writeSums } from '../../rehearse-ok170/packages.mjs'
 import { writeExpectations, expectationBytes, bindingPlan } from '../../rehearse-ok170/expectations.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -105,6 +105,8 @@ export function packageFixture(m, dir, { status = 'rendered' } = {}) {
       if (tree === 'rehearsal-packages') writeFileSync(join(p, 'original-SHA256SUMS'), variant)
     }
     mkdirSync(join(root, 'overlay'), { recursive: true }); writeFileSync(join(root, 'overlay', 'kustomization.yaml'), 'resources: []\n')
+    writeFileSync(join(root, 'package-record.json'), '{}\n')
+    writeSums(root)
   }
   const final = join(dir, 'packages'), bootstrap = join(dir, 'bootstrap-packages')
   build(final, 'final'); build(bootstrap, 'bootstrap')
@@ -293,6 +295,19 @@ add('binding-inputs-allowlist', (m, dir) => {
 })
 add('binding-output-new', (m, dir) => { const f = pipelineFixture(m, dir); mkdirSync(f.output); rejects(() => m.prepareRun(f.config, f.output, f.steps, { nonce: f.nonce }), 'STOP pipeline output exists'); assert.deepEqual(f.calls, []) })
 add('binding-nonce', (m, dir) => { const f = pipelineFixture(m, dir); rejects(() => m.prepareRun(f.config, f.output, f.steps, { nonce: 'short' }), 'STOP pipeline nonce'); assert.deepEqual(f.calls, []) })
+
+add('binding-package-record', (m, dir) => {
+  const f = pipelineFixture(m, dir)
+  const build = f.steps.buildPackages
+  f.steps.buildPackages = (config, output) => {
+    build(config, output)
+    if (output.endsWith('/packages')) {
+      unlinkSync(join(output, 'package-record.json'))
+      writeSums(output)
+    }
+  }
+  rejects(() => m.prepareRun(f.config, f.output, f.steps, { nonce: f.nonce }), 'STOP pipeline package record absent')
+})
 
 /** Guard-removal proof: each tagged line removed in a private copy; its case must fail by assertion. */
 export async function mutations() {

@@ -79,11 +79,13 @@ export function phaseStop(phase, reason) { throw new ProcedureStop(phase, reason
 const stop = phaseStop
 
 /** Keep the first STOP available to the procedure when a check runs outside runPhase. */
-export async function observeProcedureStop(latchStop, run) {
+export async function observeProcedureStop(phase, latchStop, run) {
   try { return await run() }
   catch (error) {
-    if (error instanceof ProcedureStop) latchStop?.(error) // guard: procedure-observe-stop
-    throw error
+    let failure = new ProcedureStop(phase, 'check failed') // guard: procedure-observe-foreign
+    if (error instanceof ProcedureStop) failure = error // guard: procedure-observe-keep-stop
+    else if (error instanceof Error && error.message.startsWith('STOP ')) failure.message = error.message // guard: procedure-observe-stop-text
+    throw latchStop(failure) // guard: procedure-observe-stop
   }
 }
 class ProcedureRefusal extends Error {}
@@ -566,7 +568,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
           checkConcurrentFailure()
           if (entry.changes.length) {
             try { await runCheck((signal) => beforeApply?.(signal), budget(), id) } catch (error) {
-              if (error instanceof ProcedureStop) throw error
+              if (error instanceof ProcedureStop || error instanceof ProcedureRefusal) throw error
               const phase = changeAttempted ? id : 'target'
               const reason = changeAttempted ? 'target recheck failed' : 'phase recheck failed'
               refusal(phase, reason, changeAttempted) // guard: procedure-target-after-change
@@ -610,7 +612,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
               try { await runCheck((signal) => check(result.stdout, signal), remaining, id) }
               catch (error) {
                 callerCheckFailed = true
-                if (!(error instanceof ProcedureStop)) stop(id, 'step check failed ' + commandId) // guard: procedure-caller-check-stop
+                if (!(error instanceof ProcedureStop || error instanceof ProcedureRefusal)) stop(id, 'step check failed ' + commandId) // guard: procedure-caller-check-stop
                 throw error
               }
             }
@@ -676,6 +678,8 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
   runPhase.latchStop = (error) => {
     latchedStop = true // guard: procedure-external-latch
     latchReason ??= error.message
+    if (!changeAttempted) return new ProcedureRefusal(error.message) // guard: procedure-external-exit-class
+    return error
   }
   runPhase.rebaseline = async (reason) => {
     if (!latchedStop || !trustedWrapper) refusal('procedure', 'rebaseline unavailable', changeAttempted) // guard: procedure-rebaseline

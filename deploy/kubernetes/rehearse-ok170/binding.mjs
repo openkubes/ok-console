@@ -159,5 +159,12 @@ export function prepareRun(config, output, steps, { nonce = randomBytes(16).toSt
   assertCrossPackage(at('packages'))
   assertGeneratedInputs(at('expectations-1'), at('packages'))
   const bindings = verifyPackageBindings(at('expectations-1'), at('packages'))
-  return { nonce, packages: at('packages'), expectations: at('expectations-1'), bindings }
+  const stage = verifySums(at('packages'), 'pipeline')
+  const packageRecord = stage.get('package-record.json')
+  if (!packageRecord) stop('pipeline', 'package record absent') // guard: binding-package-record
+  return {
+    nonce, packages: at('packages'), expectations: at('expectations-1'), bindings,
+    packageRecordSha256: sha256(packageRecord ?? Buffer.alloc(0)),
+    packageStageSha256: sha256(stage.get('SHA256SUMS')),
+  }
 }

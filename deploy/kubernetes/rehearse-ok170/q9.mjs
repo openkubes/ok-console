@@ -81,6 +81,11 @@ export function verifyRole(role, entry, frozenRunUrl, { run, env, signingEnv }) 
     const results = json(output(run, role, `attestation-${name}`, 'gh', args, signingEnv), role, `attestation-${name}-json`)
     if (!Array.isArray(results) || !results.length) stop(role, `attestation-${name}-empty`) // guard: q9-attestation-empty
     for (const r of results) {
+      // The Fulcio certificate's claims come from the run's OIDC token, not from the workflow-written predicate.
+      const certificate = r?.verificationResult?.signature?.certificate
+      const signingRun = typeof certificate?.runInvocationURI === 'string' && /^(https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/[1-9][0-9]*)\/attempts\/[1-9][0-9]*$/.exec(certificate.runInvocationURI)
+      if (!signingRun || certificate.sourceRepositoryDigest !== revision || certificate.sourceRepositoryRef !== ref) stop(role, `attestation-${name}-certificate`) // guard: q9-attestation-certificate
+      runUrls.add(signingRun[1])
       const statement = r?.verificationResult?.statement
       if (statement?.predicateType !== predicateType || !Array.isArray(statement.subject) || !statement.subject.some((s) => 'sha256:' + s?.digest?.sha256 === index)) stop(role, `attestation-${name}-subject`) // guard: q9-attestation-subject
       if (name !== 'slsa') continue
@@ -88,8 +93,7 @@ export function verifyRole(role, entry, frozenRunUrl, { run, env, signingEnv }) 
       if (workflow?.ref !== ref || workflow?.repository !== `https://github.com/${publisher.repo}` || workflow?.path !== publisher.workflow) stop(role, 'attestation-slsa-workflow') // guard: q9-attestation-workflow
       const invocation = statement.predicate?.runDetails?.metadata?.invocationId
       const match = typeof invocation === 'string' && /^(https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/[1-9][0-9]*)\/attempts\/[1-9][0-9]*$/.exec(invocation)
-      if (!match) stop(role, 'attestation-slsa-run') // guard: q9-attestation-run
-      runUrls.add(match[1])
+      if (!match || invocation !== certificate.runInvocationURI) stop(role, 'attestation-slsa-run') // guard: q9-attestation-run
     }
     counts[name] = results.length
   }
@@ -100,6 +104,7 @@ export function verifyRole(role, entry, frozenRunUrl, { run, env, signingEnv }) 
 /** Value-free record of the checks; the caller writes it. */
 export function q9(config, { run = defaultRun, inherited = process.env } = {}) {
   const release = readJson(config.releaseJson)
+  if (!record(release)) stop('release', 'release-json') // guard: q9-release-json
   if (!config.frozenRunUrls) stop('release', 'run-urls-unfrozen') // guard: q9-run-urls-required
   const head = output(run, 'release', 'source-revision', 'git', ['-C', config.reviewedCheckout, 'rev-parse', 'HEAD'], inherited).toString('utf8').trim()
   if (head !== release.sourceRevision) stop('release', 'source-revision') // guard: q9-source-revision

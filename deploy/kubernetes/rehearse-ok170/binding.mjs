@@ -6,7 +6,7 @@ import { join, resolve, dirname } from 'node:path'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { stop, isRecord as record, sha256, regularTree, refuseSymlinkAncestors, writePrivateJson } from './common.mjs'
 import { packagePlan } from './packages.mjs'
-import { checkpointPlan } from './expectations.mjs'
+import { bindingPlan } from './expectations.mjs'
 
 export const packageNames = packagePlan.map(([name]) => name)
 export const artifactPattern = /^(?:[A-Z][A-Z0-9_]*|recovery\/[a-z][a-z0-9-]*)$/
@@ -33,13 +33,6 @@ export function verifySums(dir, scope = 'binding') {
   return files
 }
 
-/** The phases and artifacts the oracle must have bound: every apply, admit and re-admit of the plan, plus PH and PU. */
-export function requiredBindings(recoveryStatus) {
-  const required = { ph: ['HANDOVER_ARTIFACT'], pu: ['HANDOVER_UNDO_ARTIFACT', 'WITHDRAW'] }
-  for (const step of checkpointPlan(recoveryStatus)) required[step.phase] = [...new Set([...step.applies, ...step.admits, ...step.readmit])].sort()
-  return required
-}
-
 /**
  * b1: recompute every bound artifact from the final rehearsal packages. `expectationsDir` is the oracle output
  * (inputs/ + expectations/); `packagesDir` the final build output. Returns the bindings for the phase runner.
@@ -51,15 +44,20 @@ export function verifyPackageBindings(expectationsDir, packagesDir) {
   let bindings
   try { bindings = JSON.parse(raw.toString('utf8')) } catch { stop('binding', 'package-bindings JSON') }
   const status = JSON.parse(readFileSync(join(packagesDir, 'packages', 'g0-post-h', 'manifest.json'), 'utf8')).recovery?.status
-  const required = requiredBindings(status)
+  const required = bindingPlan(status)
   if (!record(bindings) || !equal(Object.keys(bindings).sort(), Object.keys(required).sort())) stop('binding', 'phases') // guard: binding-phases
-  for (const [phase, names] of Object.entries(required)) {
-    if (!record(bindings[phase]) || !equal(Object.keys(bindings[phase]).sort(), names)) stop('binding', `${phase} artifacts`) // guard: binding-coverage
+  for (const [phase, packages] of Object.entries(required)) {
+    if (!record(bindings[phase])) stop('binding', `${phase} entries`) // guard: binding-phase-entries
+    const missing = Object.keys(packages).find((a) => !Object.hasOwn(bindings[phase], a))
+    if (missing) stop('binding', `${phase} ${missing} unbound`) // guard: binding-coverage
+    const extra = Object.keys(bindings[phase]).find((a) => !Object.hasOwn(packages, a))
+    if (extra) stop('binding', `${phase} ${extra} unplanned`) // guard: binding-unplanned
   }
   const root = join(packagesDir, 'rehearsal-packages')
   for (const [phase, artifacts] of Object.entries(bindings)) {
     for (const [artifact, entry] of Object.entries(artifacts)) {
       if (!artifactPattern.test(artifact) || !record(entry) || !packageNames.includes(entry.package) || !/^[a-f0-9]{64}$/.test(entry.sha256 ?? '')) stop('binding', `${phase} ${artifact} entry`) // guard: binding-entry
+      if (entry.package !== required[phase][artifact]) stop('binding', `${phase} ${artifact} package`) // guard: binding-package
       const path = join(root, entry.package, artifact + '.json')
       for (let p = path; p !== root && p !== dirname(p); p = dirname(p)) if (!lstatSync(p, { throwIfNoEntry: false }) || lstatSync(p).isSymbolicLink()) stop('binding', `${phase} ${artifact} path`) // guard: binding-path
       if (!lstatSync(path).isFile() || sha256(readFileSync(path)) !== entry.sha256) stop('binding', `${phase} ${artifact}`) // guard: binding-hash
@@ -83,9 +81,16 @@ export function assertDeterministic(first, second) {
   for (const [path, bytes] of a) if (!bytes.equals(b.get(path))) stop('pipeline', `determinism ${path}`) // guard: binding-determinism-bytes
 }
 
+/** Exactly the planned package directories under root. */
+function packageDirectories(finalDir, root) {
+  const names = [...tree(join(finalDir, root)).keys()].map((p) => p.split('/')[0])
+  if (!equal([...new Set(names)].sort(), [...packageNames].sort())) stop('pipeline', `package directories ${root}`) // guard: binding-package-dirs
+}
+
 /** live-run.sh check 6: the final build differs from the bootstrap build only in generated inputs and their binding. */
 export function assertFinalMatchesBootstrap(finalDir, bootstrapDir) {
   for (const root of ['packages', 'rehearsal-packages']) {
+    packageDirectories(finalDir, root); packageDirectories(bootstrapDir, root)
     for (const name of packageNames) {
       const a = tree(join(finalDir, root, name)), b = tree(join(bootstrapDir, root, name))
       if (!equal([...a.keys()], [...b.keys()])) stop('pipeline', `bootstrap inventory ${root}/${name}`) // guard: binding-bootstrap-inventory
@@ -102,9 +107,15 @@ export function assertFinalMatchesBootstrap(finalDir, bootstrapDir) {
 /** live-run.sh check 7: a same-named artifact is byte-identical in every package (expected-images.json excepted). */
 export function assertCrossPackage(finalDir) {
   for (const root of ['packages', 'rehearsal-packages']) {
+    packageDirectories(finalDir, root)
     const seen = new Map()
+    let inventory
     for (const name of packageNames) {
-      for (const [path, bytes] of tree(join(finalDir, root, name))) {
+      const files = tree(join(finalDir, root, name))
+      // Every package of a build carries the same file names (run-9: identical across all five).
+      if (inventory && !equal([...files.keys()], inventory)) stop('pipeline', `cross-package inventory ${root}/${name}`) // guard: binding-cross-inventory
+      inventory = [...files.keys()]
+      for (const [path, bytes] of files) {
         if (bindingFree.has(path) || path === 'expected-images.json') continue
         if (seen.has(path) && !bytes.equals(seen.get(path))) stop('pipeline', `cross-package ${root}/${name}/${path}`) // guard: binding-cross-package
         seen.set(path, bytes)

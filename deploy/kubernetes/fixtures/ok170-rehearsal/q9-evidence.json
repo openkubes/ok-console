@@ -1,5 +1,5 @@
 {
- "_source": "Recorded registry/signature/attestation output of the three verified OK-170 DEV releases (2026-11-28); cosign/attestation entries trimmed to the checked fields.",
+ "_source": "Recorded registry/signature/attestation output of the three verified OK-170 DEV releases (2026-11-28); cosign/attestation entries trimmed to the checked fields (incl. Fulcio certificate claims).",
  "roles": {
   "C1": {
    "image": "ghcr.io/openkubes/ok-console@sha256:7246decae885b593121908d0cdb2b0d3702d162e8d047906affc7050a99b5ac2",
@@ -62,6 +62,13 @@
          }
         }
        }
+      },
+      "signature": {
+       "certificate": {
+        "runInvocationURI": "https://github.com/openkubes/ok-console/actions/runs/46141583571/attempts/1",
+        "sourceRepositoryDigest": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635",
+        "sourceRepositoryRef": "refs/tags/dev-breakglass-v0.1.0-rc.32"
+       }
       }
      }
     }
@@ -82,6 +89,13 @@
        "predicateType": "https://spdx.dev/Document/v2.3",
        "predicate": {
         "spdxVersion": "SPDX-2.3"
+       }
+      },
+      "signature": {
+       "certificate": {
+        "runInvocationURI": "https://github.com/openkubes/ok-console/actions/runs/46141583571/attempts/1",
+        "sourceRepositoryDigest": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635",
+        "sourceRepositoryRef": "refs/tags/dev-breakglass-v0.1.0-rc.32"
        }
       }
      }
@@ -149,6 +163,13 @@
          }
         }
        }
+      },
+      "signature": {
+       "certificate": {
+        "runInvocationURI": "https://github.com/openkubes/ok-console/actions/runs/46141583545/attempts/1",
+        "sourceRepositoryDigest": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635",
+        "sourceRepositoryRef": "refs/tags/dev-v0.1.0-rc.21"
+       }
       }
      }
     }
@@ -169,6 +190,13 @@
        "predicateType": "https://spdx.dev/Document/v2.3",
        "predicate": {
         "spdxVersion": "SPDX-2.3"
+       }
+      },
+      "signature": {
+       "certificate": {
+        "runInvocationURI": "https://github.com/openkubes/ok-console/actions/runs/46141583545/attempts/1",
+        "sourceRepositoryDigest": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635",
+        "sourceRepositoryRef": "refs/tags/dev-v0.1.0-rc.21"
        }
       }
      }
@@ -236,6 +264,13 @@
          }
         }
        }
+      },
+      "signature": {
+       "certificate": {
+        "runInvocationURI": "https://github.com/openkubes/openkubes/actions/runs/46027252323/attempts/1",
+        "sourceRepositoryDigest": "fe9d8c343df71f64ec283ba8e717f5a692bdce36",
+        "sourceRepositoryRef": "refs/tags/console-observer-dev-v0.1.0-rc.22"
+       }
       }
      }
     }
@@ -256,6 +291,13 @@
        "predicateType": "https://spdx.dev/Document/v2.3",
        "predicate": {
         "spdxVersion": "SPDX-2.3"
+       }
+      },
+      "signature": {
+       "certificate": {
+        "runInvocationURI": "https://github.com/openkubes/openkubes/actions/runs/46027252323/attempts/1",
+        "sourceRepositoryDigest": "fe9d8c343df71f64ec283ba8e717f5a692bdce36",
+        "sourceRepositoryRef": "refs/tags/console-observer-dev-v0.1.0-rc.22"
        }
       }
      }

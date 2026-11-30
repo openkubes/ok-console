@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url'
 import * as expectations from './rehearse-ok170/expectations.mjs'
 import * as seed from './rehearse-ok170/seed.mjs'
 import * as server from './rehearse-ok170/expectations-server.mjs'
-import * as binding from './rehearse-ok170/binding.mjs'
 import { expectationCases, treeBytes, assertPrivateTree, missingReadmissions, readmitSets } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
 import { serverFixture, conflictStderr, multiConflictStderr } from './fixtures/ok170-rehearsal/expectation-server-fixture.mjs'
 const api = { ...expectations, ...server, ...seed }
@@ -28,9 +27,10 @@ it('the oracle binds every artifact it reads to its package and sha256 (b1)', ()
   for (const recovery of ['rendered', 'blocked']) {
     const dir = temp(), f = serverFixture(api, dir); f.recovery = recovery
     const result = f.run(), bindings = result.expectations['package-bindings.json']
-    const required = binding.requiredBindings(recovery)
+    const required = expectations.bindingPlan(recovery)
     expect(Object.keys(bindings).sort()).toEqual(Object.keys(required).sort())
-    for (const [phase, names] of Object.entries(required)) expect(Object.keys(bindings[phase]).sort(), phase).toEqual(names)
+    for (const [phase, packages] of Object.entries(required)) for (const [name, pkg] of Object.entries(packages)) expect(bindings[phase][name]?.package, `${phase} ${name}`).toBe(pkg)
+    for (const [phase, packages] of Object.entries(required)) expect(Object.keys(bindings[phase]).sort(), phase).toEqual(Object.keys(packages).sort())
     for (const [, artifacts] of Object.entries(bindings)) for (const [name, entry] of Object.entries(artifacts as Record<string, { package: string, sha256: string }>)) {
       expect(entry.sha256).toBe(createHash('sha256').update(readFileSync(join(dir, 'rehearsal-packages', entry.package, name + '.json'))).digest('hex'))
     }
@@ -43,7 +43,9 @@ it('server defaults and changing controller revision survive fresh GETs; real ap
   expect(result.inputs['pre-h'].deltas['Service/observed-state-producer']).toEqual([])
   expect(result.expectations.p0['WITHDRAW.rejection.json']).toBeUndefined()
   expect(result.expectations.pu).toEqual({ 'WITHDRAW.rejection.json': { paths: ['.spec.selector'], manager: 'ok-173-breakglass' } })
-  expect(Object.keys(result.expectations.p0).sort()).toEqual(['C0_ROLLBACK.delta.json', 'C1_UPGRADE.delta.json', 'EMERGENCY_C_MANIFEST.delta.json', 'EMERGENCY_P_MANIFEST.delta.json', 'P0_MANIFEST.delta.json', 'P1_MANIFEST.delta.json', 'recovery/bootstrap-deployment.delta.json', 'recovery/post-recovery-deployment.delta.json'])
+  expect(Object.keys(result.expectations.p0).sort()).toEqual(['C0_ROLLBACK.delta.json', 'C1_UPGRADE.delta.json', 'EMERGENCY_C_MANIFEST.delta.json', 'EMERGENCY_P_MANIFEST.delta.json', 'P0_MANIFEST.delta.json', 'P1_MANIFEST.delta.json', 'recovery/bootstrap-deployment.delta.json', 'recovery/post-recovery-deployment.delta.json', 'undo/HANDOVER_UNDO_ARTIFACT.delta.json'])
+  // G0 undo dry-run (L187) at the pre-H state it restores: admitted, no change.
+  expect(result.expectations.p0['undo/HANDOVER_UNDO_ARTIFACT.delta.json']).toEqual([])
   expect(result.expectations.p0b['WITHDRAW.delta.json']).toEqual([{ path: '/spec/selector/app', deleted: true }, { path: '/spec/selector/fault', value: 'unavailable' }])
   expect(result.expectations.g2r['SAME_EPOCH_RESTORE.delta.json']).toEqual([{ path: '/spec/template/spec/containers/0/image', value: 'c1' }])
   for (const phase of ['re', 'rb']) expect(result.expectations[phase]['WITHDRAW_RESTORE.delta.json']).toEqual([{ path: '/spec/selector/app', value: 'producer' }, { path: '/spec/selector/fault', deleted: true }])

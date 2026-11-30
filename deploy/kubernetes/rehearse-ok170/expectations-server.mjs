@@ -6,7 +6,7 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import { checkTarget, targetEnvironment, context, recordCreatedObject } from './target.mjs'
 import { loadReferences, seedObjectSequence, seedProjection, budgets, referenceNames } from './seed.mjs'
 import { parse } from '../recovery-image.mjs'
-import { gateDelta, checkpointPlan, unscheduledArtifacts, recoveryArtifacts, writeExpectations } from './expectations.mjs'
+import { gateDelta, checkpointPlan, bindingPlan, unscheduledArtifacts, recoveryArtifacts, writeExpectations } from './expectations.mjs'
 
 const stop = (reason) => { throw new Error(`STOP expectations ${reason}`) }
 const live = 'ok-172-live', bg = 'ok-173-breakglass', service = 'Service/observed-state-producer'
@@ -147,7 +147,10 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
   // b1: every artifact a phase applies or admits is hashed from the very bytes the oracle evaluates. The runner
   // recomputes these hashes from the final packages before P0 (binding.mjs verifyPackageBindings).
   const bindings = {}
-  const bound = (phase, packageName, name) => {
+  let planned
+  const bound = (phase, name) => {
+    // Code invariant: only planned (phase, artifact) pairs are read; an unplanned one throws on the lookup.
+    const packageName = planned[phase][name]
     const bytes = readFileSync(join(root, packageName, name + '.json'))
     const entry = { package: packageName, sha256: createHash('sha256').update(bytes).digest('hex') }
     const phaseBindings = bindings[phase] ??= {}
@@ -165,6 +168,7 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
   const refs = loadReferences(config)
   const recoveryStatus = read('g0-post-h', 'manifest').recovery.status
   const plan = checkpointPlan(recoveryStatus)
+  planned = bindingPlan(recoveryStatus)
   // The verifier admits the UNPINNED overlay render (verify-ok-shared-readonly.sh renders the overlay), so the oracle
   // must too: the render's images must already be the package's initial C0/P0, or every verifier delta is wrong.
   for (const [name, artifact] of [['Deployment/ok-console', 'C0_ROLLBACK'], ['Deployment/observed-state-producer', 'P0_MANIFEST']]) {
@@ -221,10 +225,10 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
       project: (o) => finalProjection(initialValues.get(o) ?? o),
       fidelityEntries: nonStatus,
     })
-    const admit = (artifact) => {
+    const admit = (artifact, manager = live) => {
       if (!targets.has(id(artifact)) || artifact.metadata.namespace !== liveNamespace) stop('artifact target') // guard: server-artifact
       const fresh = get(artifact)
-      const r = call(applyArgs(live, true), rewrite(artifact))
+      const r = call(applyArgs(manager, true), rewrite(artifact))
       if (r.status === 0) {
         const admitted = JSON.parse(success(r))
         if (!fresh.metadata.uid || admitted.metadata.uid !== fresh.metadata.uid) stop('dry-run UID mismatch') // guard: server-admission-uid
@@ -273,7 +277,7 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     }
     for (const step of plan) {
       if (step.phase === 'p0b') {
-        apply(bound('ph', 'g0-post-h', 'HANDOVER_ARTIFACT'), bg)
+        apply(bound('ph', 'HANDOVER_ARTIFACT'), bg)
       }
       if (['p0', 'p0b'].includes(step.phase)) {
         const post = step.phase === 'p0b'
@@ -282,12 +286,11 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
         assertServiceProjection(current)
         collectInputs(post ? 'post-h' : 'pre-h')
       }
-      const packageName = step.phase === 'p0' ? 'g0-pre-h' : step.phase === 'g2r' || step.phase === 'g3-withdraw' || step.phase === 're' || step.phase === 'rb' ? 'post-upgrade' : step.phase === 'g3-forward' ? 'rollback' : step.phase === 'g3-restore' ? 'forward' : 'g0-post-h'
       const expectations = result.expectations[step.phase] = {}
       // Scheduled operations go first, with GET/dry-run/apply interleaved. Other admissions
       // use the resulting checkpoint state; paired restores therefore see the mutation.
       for (const name of [...new Set([...step.applies, ...step.admits])]) {
-        const artifact = bound(step.phase, packageName, name), admission = admit(artifact)
+        const artifact = bound(step.phase, name), admission = admit(artifact)
         expectations[`${name}.${admission.suffix}.json`] = admission.value
         if (step.applies.includes(name)) {
           if (admission.suffix !== 'delta') stop(`scheduled conflict ${step.phase}/${name}`) // guard: server-scheduled
@@ -296,16 +299,19 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
       }
       // Re-admissions for the next gate whose same-named top-level file encodes this step's PRE-apply state.
       for (const name of step.readmit.filter((a) => step.applies.includes(a))) {
-        const admission = admit(bound(step.phase, packageName, name))
+        const admission = admit(bound(step.phase, name))
         expectations[`post-apply/${name}.${admission.suffix}.json`] = admission.value
       }
       if (step.phase === 'p0') {
         // PU (A7): "assert pre-H co-ownership restored and WITHDRAW non-forced dry-run conflicts naming .spec.selector".
         // The restored pre-H state is this p0 state; the scratch run does not replay H and its undo. WITHDRAW stays out
         // of the p0 admits (L179); pu/ is the separate expectation for the PU undo check.
-        const pu = admit(bound('pu', 'g0-pre-h', 'WITHDRAW'))
+        // G0 (procedure L187): the undo artifact's server dry-run as ok-173-breakglass, at the pre-H state.
+        const undo = admit(bound('p0', 'HANDOVER_UNDO_ARTIFACT'), bg)
+        expectations[`undo/HANDOVER_UNDO_ARTIFACT.${undo.suffix}.json`] = undo.value
+        const pu = admit(bound('pu', 'WITHDRAW'))
         // PU applies the H undo; the oracle does not replay H+undo (known limitation) but binds its bytes.
-        bound('pu', 'g0-post-h', 'HANDOVER_UNDO_ARTIFACT')
+        bound('pu', 'HANDOVER_UNDO_ARTIFACT')
         if (!equal(pu, { suffix: 'rejection', value: { paths: ['.spec.selector'], manager: bg } })) stop('pu WITHDRAW must conflict on .spec.selector') // guard: server-pu-withdraw
         result.expectations.pu = { 'WITHDRAW.rejection.json': pu.value }
       }

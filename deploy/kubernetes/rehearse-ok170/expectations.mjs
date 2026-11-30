@@ -84,6 +84,23 @@ export function checkpointPlan(recoveryStatus) {
   }
   return assertReadmission(plan, recoveryStatus)
 }
+// Which rehearsal package each phase reads its artifacts from. One mapping for the oracle (expectations-server.mjs),
+// the binding verifier (binding.mjs) and the phase runner.
+export function phasePackage(phase) {
+  return phase === 'p0' ? 'g0-pre-h' : ['g2r', 'g3-withdraw', 're', 'rb'].includes(phase) ? 'post-upgrade' : phase === 'g3-forward' ? 'rollback' : phase === 'g3-restore' ? 'forward' : 'g0-post-h'
+}
+/** b1: phase -> artifact -> package for every artifact a phase applies, admits or re-admits; plus G0's undo dry-run
+ * (procedure L187, at P0), H (PH) and the PU undo check. */
+export function bindingPlan(recoveryStatus) {
+  const plan = {}
+  for (const step of checkpointPlan(recoveryStatus)) {
+    plan[step.phase] = Object.fromEntries([...new Set([...step.applies, ...step.admits, ...step.readmit])].sort().map((a) => [a, phasePackage(step.phase)]))
+  }
+  plan.p0.HANDOVER_UNDO_ARTIFACT = 'g0-pre-h'
+  plan.ph = { HANDOVER_ARTIFACT: 'g0-post-h' }
+  plan.pu = { HANDOVER_UNDO_ARTIFACT: 'g0-post-h', WITHDRAW: 'g0-pre-h' }
+  return plan
+}
 /** A new output directory only. All names originate from the result tree, never argv. */
 export function writeExpectations(dir, result) {
   dir = resolve(dir)

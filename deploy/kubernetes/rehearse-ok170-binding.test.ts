@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import * as binding from './rehearse-ok170/binding.mjs'
 import * as q9 from './rehearse-ok170/q9.mjs'
+import { bindingPlan } from './rehearse-ok170/expectations.mjs'
 import { bindingCases, q9Fixture, packageFixture, pipelineFixture, rejects, sourceRevision } from './fixtures/ok170-rehearsal/binding-cases.mjs'
 
 const api = { ...binding, ...q9 }
@@ -73,8 +74,11 @@ it('verifies every bound artifact of the final packages and returns the bindings
   expect(() => binding.assertGeneratedInputs(p.expectations, p.final)).not.toThrow()
 }))
 
-it('requires bindings for PH, PU and every apply/admit/re-admit; RB only when the recovery renders', () => {
-  const rendered = binding.requiredBindings('rendered'), blocked = binding.requiredBindings('blocked')
+it('binding plan: PH, PU, the P0 undo dry-run and every apply/admit/re-admit; RB only when the recovery renders', () => {
+  const plan = (s: string) => Object.fromEntries(Object.entries(bindingPlan(s)).map(([phase, packages]) => [phase, Object.keys(packages).sort()]))
+  const rendered = plan('rendered'), blocked = plan('blocked')
+  expect(rendered.p0).toContain('HANDOVER_UNDO_ARTIFACT'); expect(bindingPlan('rendered').p0.HANDOVER_UNDO_ARTIFACT).toBe('g0-pre-h')
+  expect(new Set(Object.values(bindingPlan('rendered').p0))).toEqual(new Set(['g0-pre-h']))
   expect(Object.keys(rendered).sort()).toEqual(['g1', 'g2r', 'g3-forward', 'g3-restore', 'g3-rollback', 'g3-withdraw', 'p0', 'p0b', 'ph', 'pu', 'rb', 're'])
   expect(Object.keys(blocked)).not.toContain('rb')
   expect(rendered.ph).toEqual(['HANDOVER_ARTIFACT']); expect(rendered.pu).toEqual(['HANDOVER_UNDO_ARTIFACT', 'WITHDRAW'])
@@ -123,7 +127,15 @@ it('prepareRun: non-deterministic oracle output stops before the final build', (
   expect(f.calls.at(-1)).toBe('expectations expectations-2')
 }))
 
-it('prepareRun: an artifact changed after the oracle ran stops at binding (exit-2 class, not a phase STOP)', () => withDir((dir) => {
+it('prepareRun: a binding that does not match the final package stops at binding, exit-2 class', () => withDir((dir) => {
+  const f = pipelineFixture(api, dir, { staleBinding: true })
+  let error: (Error & { code?: string }) | undefined
+  try { binding.prepareRun(f.config, f.output, f.steps, { nonce: f.nonce }) } catch (e) { error = e as Error }
+  expect(error?.message).toBe('STOP binding g1 C1_UPGRADE')
+  expect(error?.code).toBeUndefined()
+  expect(f.calls.at(-1)).toBe('build packages')
+}))
+it('prepareRun: a final artifact that differs from the bootstrap build stops at the identity check before binding', () => withDir((dir) => {
   const f = pipelineFixture(api, dir)
   const build = f.steps.buildPackages
   f.steps.buildPackages = (c: unknown, out: string, inputs: string) => { build(c, out, inputs); if (out.endsWith('/packages')) for (const tree of ['packages', 'rehearsal-packages']) appendFileSync(join(out, tree, 'g0-post-h', 'C1_UPGRADE.json'), ' ') }

@@ -7,7 +7,7 @@ import { join, dirname, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { packagePlan } from '../../rehearse-ok170/packages.mjs'
-import { writeExpectations, expectationBytes } from '../../rehearse-ok170/expectations.mjs'
+import { writeExpectations, expectationBytes, bindingPlan } from '../../rehearse-ok170/expectations.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 export const sourceDir = resolve(here, '../../rehearse-ok170')
@@ -91,8 +91,8 @@ export function reindex(f, role, transform) {
 
 // ---------- package / expectations fixture ----------
 export function packageFixture(m, dir, { status = 'rendered' } = {}) {
-  const required = m.requiredBindings(status)
-  const artifacts = [...new Set(Object.values(required).flat())].sort()
+  const required = bindingPlan(status)
+  const artifacts = [...new Set(Object.values(required).flatMap((p) => Object.keys(p)))].sort()
   const body = (name) => JSON.stringify({ kind: 'Fixture', name }) + '\n'
   const build = (root, variant) => {
     for (const [name] of packagePlan) for (const tree of ['packages', 'rehearsal-packages']) {
@@ -108,7 +108,7 @@ export function packageFixture(m, dir, { status = 'rendered' } = {}) {
   }
   const final = join(dir, 'packages'), bootstrap = join(dir, 'bootstrap-packages')
   build(final, 'final'); build(bootstrap, 'bootstrap')
-  const bindings = Object.fromEntries(Object.entries(required).map(([phase, names]) => [phase, Object.fromEntries(names.map((n) => [n, { package: 'g0-post-h', sha256: sha(body(n)) }]))]))
+  const bindings = Object.fromEntries(Object.entries(required).map(([phase, packages]) => [phase, Object.fromEntries(Object.entries(packages).map(([n, pkg]) => [n, { package: pkg, sha256: sha(body(n)) }]))]))
   const inputs = Object.fromEntries(packagePlan.map(([name, , , inputDir]) => [inputDir, { deltas: { [name]: 'deltas.json' }, allowlist: { [name]: 'allowlist.json' } }]))
   const writeTree = (path, value = bindings) => writeExpectations(path, { inputs, expectations: { 'package-bindings.json': value } })
   const expectations = join(dir, 'expectations-1'); writeTree(expectations)
@@ -124,6 +124,7 @@ export function packageFixture(m, dir, { status = 'rendered' } = {}) {
 export function pipelineFixture(m, dir, faults = {}) {
   const source = join(dir, 'source'); mkdirSync(source)
   const pkg = packageFixture(m, source)
+  if (faults.staleBinding) pkg.reseal((b) => { b.g1.C1_UPGRADE.sha256 = 'e'.repeat(64) })
   const calls = []
   const steps = {
     checkTarget: () => { calls.push('checkTarget'); if (faults.target) throw new Error('STOP target fixture') },
@@ -141,6 +142,9 @@ export function pipelineFixture(m, dir, faults = {}) {
 
 // ---------- cases ----------
 export const bindingCases = []
+// Guards whose absence still refuses, through a non-STOP error: shape guards (TypeError on the next access) and
+// filesystem guards (EEXIST/ENOENT from the next call). Fail-closed either way; the guard adds the STOP diagnostic.
+export const crashGuards = ['q9-entry', 'q9-index-manifests', 'q9-release-json', 'q9-run-urls-required', 'binding-sums-line', 'binding-sums-absent', 'binding-output-new', 'common-tree-root']
 const add = (id, run) => bindingCases.push({ id, run })
 const q9Stop = (m, f, message) => rejects(() => f.q9(m), message)
 const fresh = (dir, name) => { const p = join(dir, name); mkdirSync(p); return p }
@@ -162,12 +166,23 @@ add('q9-cosign-claims', (m, dir) => { const f = q9Fixture(dir, (f) => { f.roles.
 add('q9-attestation-empty', (m, dir) => { const f = q9Fixture(dir, (f) => { f.roles.C1R.slsa = [] }); q9Stop(m, f, 'STOP q9 C1R attestation-slsa-empty') })
 add('q9-attestation-subject', (m, dir) => { const f = q9Fixture(dir, (f) => { f.roles.P1.spdx[0].verificationResult.statement.subject[0].digest.sha256 = '0'.repeat(64) }); q9Stop(m, f, 'STOP q9 P1 attestation-spdx-subject') })
 add('q9-attestation-workflow', (m, dir) => { const f = q9Fixture(dir, (f) => { f.roles.C1.slsa[0].verificationResult.statement.predicate.buildDefinition.externalParameters.workflow.path = '.github/workflows/verify.yaml' }); q9Stop(m, f, 'STOP q9 C1 attestation-slsa-workflow') })
-add('q9-attestation-run', (m, dir) => { const f = q9Fixture(dir, (f) => { const md = f.roles.C1.slsa[0].verificationResult.statement.predicate.runDetails.metadata; md.invocationId = md.invocationId.replace(/\/attempts\/\d+$/, '') }); q9Stop(m, f, 'STOP q9 C1 attestation-slsa-run') })
+add('q9-attestation-run', (m, dir) => {
+  // The workflow-written predicate names another run than the certificate (OIDC) does.
+  const f = q9Fixture(dir, (f) => { f.roles.C1.slsa[0].verificationResult.statement.predicate.runDetails.metadata.invocationId = 'https://github.com/openkubes/ok-console/actions/runs/7/attempts/1' })
+  q9Stop(m, f, 'STOP q9 C1 attestation-slsa-run')
+})
+add('q9-attestation-certificate', (m, dir) => {
+  const digest = q9Fixture(fresh(dir, 'digest'), (f) => { f.roles.C1.spdx[0].verificationResult.signature.certificate.sourceRepositoryDigest = 'b'.repeat(40) })
+  q9Stop(m, digest, 'STOP q9 C1 attestation-spdx-certificate')
+  const run = q9Fixture(fresh(dir, 'run'), (f) => { f.roles.P1.slsa[0].verificationResult.signature.certificate.runInvocationURI = 'https://github.com/openkubes/openkubes/actions/runs/46027252323' })
+  q9Stop(m, run, 'STOP q9 P1 attestation-slsa-certificate')
+})
+add('q9-release-json', (m, dir) => { const f = q9Fixture(dir); writeFileSync(f.config.releaseJson, 'null'); q9Stop(m, f, 'STOP q9 release release-json') })
 add('q9-run-url', (m, dir) => {
   const other = q9Fixture(fresh(dir, 'frozen'), (f) => { f.frozenRunUrls.P1 = 'https://github.com/openkubes/openkubes/actions/runs/1' })
   q9Stop(m, other, 'STOP q9 P1 run-url')
   // Two SLSA attestations from different runs are not one frozen identity.
-  const two = q9Fixture(fresh(dir, 'two'), (f) => { const a = structuredClone(f.roles.C1.slsa[0]); a.verificationResult.statement.predicate.runDetails.metadata.invocationId = 'https://github.com/openkubes/ok-console/actions/runs/7/attempts/1'; f.roles.C1.slsa.push(a) })
+  const two = q9Fixture(fresh(dir, 'two'), (f) => { const a = structuredClone(f.roles.C1.slsa[0]), uri = 'https://github.com/openkubes/ok-console/actions/runs/7/attempts/1'; a.verificationResult.statement.predicate.runDetails.metadata.invocationId = uri; a.verificationResult.signature.certificate.runInvocationURI = uri; f.roles.C1.slsa.push(a) })
   q9Stop(m, two, 'STOP q9 C1 run-url')
 })
 add('q9-run-urls-required', (m, dir) => { const f = q9Fixture(dir, (f) => { f.frozenRunUrls = undefined }); q9Stop(m, f, 'STOP q9 release run-urls-unfrozen') })
@@ -177,7 +192,7 @@ add('common-tree-regular', (m, dir) => {
   const p = packageFixture(m, dir)
   const target = join(p.final, 'rehearsal-packages', 'forward', 'C1_UPGRADE.json'), copy = target + '.real'
   renameSync(target, copy); symlinkSync(copy, target)
-  rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline non-regular C1_UPGRADE.json')
+  rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline non-regular forward/C1_UPGRADE.json')
 })
 add('common-tree-root', (m, dir) => { const p = packageFixture(m, dir); rejects(() => m.assertDeterministic(p.expectations, join(dir, 'absent')), 'STOP pipeline tree absent') })
 add('common-symlink-ancestor', (m, dir) => {
@@ -208,12 +223,26 @@ add('binding-file', (m, dir) => {
   rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding package-bindings absent')
 })
 add('binding-phases', (m, dir) => { const p = packageFixture(m, dir); p.reseal((b) => { delete b.ph }); rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding phases') })
-add('binding-coverage', (m, dir) => { const p = packageFixture(m, dir); p.reseal((b) => { delete b.g1.C1_UPGRADE }); rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding g1 artifacts') })
+add('binding-coverage', (m, dir) => { const p = packageFixture(m, dir); p.reseal((b) => { delete b.g1.C1_UPGRADE }); rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding g1 C1_UPGRADE unbound') })
+add('binding-phase-entries', (m, dir) => { const p = packageFixture(m, dir); p.reseal((b) => { b.g1 = [] }); rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding g1 entries') })
+add('binding-unplanned', (m, dir) => {
+  // A bound artifact the plan does not schedule for the phase, with a correct hash of a real file.
+  const p = packageFixture(m, dir)
+  writeFileSync(join(p.final, 'rehearsal-packages', 'g0-post-h', 'EXTRA_ARTIFACT.json'), p.body('EXTRA_ARTIFACT'))
+  p.reseal((b) => { b.g1.EXTRA_ARTIFACT = { package: 'g0-post-h', sha256: sha(p.body('EXTRA_ARTIFACT')) } })
+  rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding g1 EXTRA_ARTIFACT unplanned')
+})
+add('binding-package', (m, dir) => {
+  // Same bytes, wrong package: P0 evaluates g0-pre-h, not g0-post-h.
+  const p = packageFixture(m, dir); p.reseal((b) => { b.p0.C1_UPGRADE.package = 'g0-post-h' })
+  rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding p0 C1_UPGRADE package')
+})
 add('binding-entry', (m, dir) => { const p = packageFixture(m, dir); p.reseal((b) => { b.g1.C1_UPGRADE.sha256 = 'XYZ' }); rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding g1 C1_UPGRADE entry') })
 add('binding-path', (m, dir) => {
-  const p = packageFixture(m, dir), target = join(p.final, 'rehearsal-packages', 'g0-post-h', 'C1_UPGRADE.json'), copy = join(dir, 'same-bytes.json')
+  // A symlinked package directory with identical bytes: the leaf is a regular file, only the ancestor check refuses.
+  const p = packageFixture(m, dir), target = join(p.final, 'rehearsal-packages', 'g0-pre-h'), copy = join(dir, 'same-bytes-package')
   renameSync(target, copy); symlinkSync(copy, target)
-  rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding g1 C1_UPGRADE path')
+  rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding p0 C0_ROLLBACK path')
 })
 add('binding-hash', (m, dir) => {
   const p = packageFixture(m, dir)
@@ -234,7 +263,9 @@ add('binding-determinism-bytes', (m, dir) => {
   appendFileSync(join(second, 'inputs', 'pre-h', 'deltas.json'), ' ')
   rejects(() => m.assertDeterministic(p.expectations, second), 'STOP pipeline determinism inputs/pre-h/deltas.json')
 })
-add('binding-bootstrap-inventory', (m, dir) => { const p = packageFixture(m, dir); writeFileSync(join(p.final, 'packages', 'forward', 'extra.json'), '{}'); rejects(() => m.assertFinalMatchesBootstrap(p.final, p.bootstrap), 'STOP pipeline bootstrap inventory packages/forward') })
+add('binding-bootstrap-inventory', (m, dir) => { const p = packageFixture(m, dir); unlinkSync(join(p.final, 'packages', 'forward', 'C1_UPGRADE.json')); rejects(() => m.assertFinalMatchesBootstrap(p.final, p.bootstrap), 'STOP pipeline bootstrap inventory packages/forward') })
+add('binding-package-dirs', (m, dir) => { const p = packageFixture(m, dir); mkdirSync(join(p.final, 'packages', 'unplanned')); writeFileSync(join(p.final, 'packages', 'unplanned', 'C1_UPGRADE.json'), '{}'); rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline package directories packages') })
+add('binding-cross-inventory', (m, dir) => { const p = packageFixture(m, dir); writeFileSync(join(p.final, 'rehearsal-packages', 'forward', 'EXTRA.json'), '{}'); rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline cross-package inventory rehearsal-packages/forward') })
 add('binding-bootstrap-bytes', (m, dir) => { const p = packageFixture(m, dir); appendFileSync(join(p.final, 'packages', 'rollback', 'C0_ROLLBACK.json'), ' '); rejects(() => m.assertFinalMatchesBootstrap(p.final, p.bootstrap), 'STOP pipeline bootstrap artifact packages/rollback/C0_ROLLBACK.json') })
 add('binding-bootstrap-overlay', (m, dir) => { const p = packageFixture(m, dir); appendFileSync(join(p.final, 'overlay', 'kustomization.yaml'), '# drift\n'); rejects(() => m.assertFinalMatchesBootstrap(p.final, p.bootstrap), 'STOP pipeline bootstrap overlay') })
 add('binding-cross-package', (m, dir) => { const p = packageFixture(m, dir); appendFileSync(join(p.final, 'rehearsal-packages', 'forward', 'C1_UPGRADE.json'), ' '); rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline cross-package rehearsal-packages/forward/C1_UPGRADE.json') })
@@ -265,14 +296,19 @@ export async function mutations() {
       const m = { ...await import(pathToFileURL(join(copy, 'binding.mjs'))), ...await import(pathToFileURL(join(copy, 'q9.mjs'))) }
       const work = mkdtempSync(join(tmpdir(), 'ok170-binding-case-'))
       let outcome = 'SURVIVED'
-      try { bindingCases.find((c) => c.id === site.id).run(m, work) } catch (error) { outcome = error.code === 'ERR_ASSERTION' ? 'KILLED' : 'UNRELATED ' + error.message }
+      try { bindingCases.find((c) => c.id === site.id).run(m, work) } catch (error) {
+        // KILLED: the wrong input passed or reached a different STOP. CRASH: it reached a non-STOP error (fail-closed,
+        // but the guard's own diagnostic is what is proven); allowed only for the listed type guards.
+        const actual = error.actual
+        outcome = error.code !== 'ERR_ASSERTION' ? 'UNRELATED ' + error.message : typeof actual === 'string' && !actual.startsWith('STOP ') ? (crashGuards.includes(site.id) ? 'CRASH (type guard)' : 'CRASH') : 'KILLED'
+      }
       finally { rmSync(work, { recursive: true, force: true }) }
-      if (outcome !== 'KILLED') failed = true
+      if (outcome !== 'KILLED' && outcome !== 'CRASH (type guard)') failed = true
       rows.push(`| ${site.file}:${site.index + 1} | ${site.id} | ${outcome} |`)
     } finally { rmSync(dir, { recursive: true, force: true }) }
   }
   console.log(rows.join('\n'))
-  console.log(`${sites.length - rows.filter((r) => / (SURVIVED|UNRELATED)/.test(r)).length}/${sites.length} KILLED`)
+  console.log(`${rows.filter((r) => r.endsWith('| KILLED |')).length} KILLED, ${rows.filter((r) => r.includes('CRASH (type guard)')).length} type-guard CRASH, ${rows.filter((r) => / (SURVIVED|UNRELATED|CRASH \|)/.test(r)).length} failing, of ${sites.length}`)
   if (failed) process.exitCode = 1
 }
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--mutations') await mutations()

@@ -306,9 +306,18 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
         // PU (A7): "assert pre-H co-ownership restored and WITHDRAW non-forced dry-run conflicts naming .spec.selector".
         // The restored pre-H state is this p0 state; the scratch run does not replay H and its undo. WITHDRAW stays out
         // of the p0 admits (L179); pu/ is the separate expectation for the PU undo check.
-        // G0 (procedure L187): the undo artifact's server dry-run as ok-173-breakglass, at the pre-H state.
-        const undo = admit(bound('p0', 'HANDOVER_UNDO_ARTIFACT'), bg)
-        expectations[`undo/HANDOVER_UNDO_ARTIFACT.${undo.suffix}.json`] = undo.value
+        // G0 (procedure L186-L190): the undo artifact's server dry-run as ok-173-breakglass at the pre-H state must be
+        // warning-free, on the snapshot UID and resourceVersion, with zero value delta and the breakglass v1 Apply
+        // field set unchanged; otherwise STOP before H. success() already refuses a rejection, warning or failure.
+        const undoArtifact = bound('p0', 'HANDOVER_UNDO_ARTIFACT'), snapshot = get(undoArtifact)
+        const undone = JSON.parse(success(call(applyArgs(bg, true), rewrite(undoArtifact))))
+        if (!snapshot.metadata.uid || undone.metadata?.uid !== snapshot.metadata.uid || undone.metadata?.resourceVersion !== snapshot.metadata.resourceVersion) stop('undo dry-run identity') // guard: server-undo-identity
+        const undoDelta = gateDelta(snapshot, undone)
+        if (undoDelta.length) stop('undo dry-run value delta') // guard: server-undo-delta
+        const breakglassFields = (o) => (o.metadata?.managedFields ?? []).filter((e) => e.manager === bg && e.operation === 'Apply' && e.apiVersion === 'v1' && !e.subresource)
+        const [before, after] = [breakglassFields(snapshot), breakglassFields(undone)]
+        if (before.length !== 1 || after.length !== 1 || !equal(before[0].fieldsV1, after[0].fieldsV1)) stop('undo dry-run breakglass fields') // guard: server-undo-fields
+        expectations['undo/HANDOVER_UNDO_ARTIFACT.delta.json'] = undoDelta
         const pu = admit(bound('pu', 'WITHDRAW'))
         // PU applies the H undo; the oracle does not replay H+undo (known limitation) but binds its bytes.
         bound('pu', 'HANDOVER_UNDO_ARTIFACT')

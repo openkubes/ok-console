@@ -144,7 +144,7 @@ export function pipelineFixture(m, dir, faults = {}) {
 export const bindingCases = []
 // Guards whose absence still refuses, through a non-STOP error: shape guards (TypeError on the next access) and
 // filesystem guards (EEXIST/ENOENT from the next call). Fail-closed either way; the guard adds the STOP diagnostic.
-export const crashGuards = ['q9-entry', 'q9-index-manifests', 'q9-release-json', 'q9-run-urls-required', 'binding-sums-line', 'binding-sums-absent', 'binding-output-new', 'common-tree-root']
+export const crashGuards = ['q9-entry', 'q9-index-manifests', 'q9-release-json', 'q9-run-urls-required', 'binding-sums-absent', 'binding-output-new']
 const add = (id, run) => bindingCases.push({ id, run })
 const q9Stop = (m, f, message) => rejects(() => f.q9(m), message)
 const fresh = (dir, name) => { const p = join(dir, name); mkdirSync(p); return p }
@@ -192,9 +192,14 @@ add('common-tree-regular', (m, dir) => {
   const p = packageFixture(m, dir)
   const target = join(p.final, 'rehearsal-packages', 'forward', 'C1_UPGRADE.json'), copy = target + '.real'
   renameSync(target, copy); symlinkSync(copy, target)
-  rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline non-regular forward/C1_UPGRADE.json')
+  rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline non-regular C1_UPGRADE.json')
 })
-add('common-tree-root', (m, dir) => { const p = packageFixture(m, dir); rejects(() => m.assertDeterministic(p.expectations, join(dir, 'absent')), 'STOP pipeline tree absent') })
+add('common-tree-root', (m, dir) => {
+  // A symlink to the very same tree would otherwise compare equal.
+  const p = packageFixture(m, dir); symlinkSync(p.expectations, join(dir, 'linked'))
+  rejects(() => m.assertDeterministic(p.expectations, join(dir, 'linked')), 'STOP pipeline tree absent')
+  rejects(() => m.assertDeterministic(p.expectations, join(dir, 'absent')), 'STOP pipeline tree absent')
+})
 add('common-symlink-ancestor', (m, dir) => {
   const real = fresh(dir, 'real'); symlinkSync(real, join(dir, 'link'))
   const f = pipelineFixture(m, fresh(dir, 'p'))
@@ -204,10 +209,11 @@ add('common-symlink-ancestor', (m, dir) => {
 add('binding-sums-absent', (m, dir) => { const p = packageFixture(m, dir); unlinkSync(join(p.expectations, 'expectations', 'SHA256SUMS')); rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding checksums absent') })
 add('binding-sums-line', (m, dir) => {
   const p = packageFixture(m, dir), sums = join(p.expectations, 'expectations', 'SHA256SUMS')
-  appendFileSync(sums, 'not a checksum line\n')
+  // A duplicate valid row (otherwise deduplicated by the map and passing), then a malformed row.
+  const valid = readFileSync(sums, 'utf8')
+  writeFileSync(sums, valid + valid.split('\n')[0] + '\n')
   rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding checksum line')
-  // A duplicate path is refused too (a second entry could otherwise shadow the first).
-  writeFileSync(sums, readFileSync(sums, 'utf8').split('\n').filter((l) => l && l !== 'not a checksum line').map((l) => l + '\n' + l).join('\n') + '\n')
+  writeFileSync(sums, valid + 'not a checksum line\n')
   rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding checksum line')
 })
 add('binding-sums-coverage', (m, dir) => { const p = packageFixture(m, dir); writeFileSync(join(p.expectations, 'expectations', 'extra.json'), '{}\n'); rejects(() => m.verifyPackageBindings(p.expectations, p.final), 'STOP binding checksum coverage') })
@@ -264,7 +270,11 @@ add('binding-determinism-bytes', (m, dir) => {
   rejects(() => m.assertDeterministic(p.expectations, second), 'STOP pipeline determinism inputs/pre-h/deltas.json')
 })
 add('binding-bootstrap-inventory', (m, dir) => { const p = packageFixture(m, dir); unlinkSync(join(p.final, 'packages', 'forward', 'C1_UPGRADE.json')); rejects(() => m.assertFinalMatchesBootstrap(p.final, p.bootstrap), 'STOP pipeline bootstrap inventory packages/forward') })
-add('binding-package-dirs', (m, dir) => { const p = packageFixture(m, dir); mkdirSync(join(p.final, 'packages', 'unplanned')); writeFileSync(join(p.final, 'packages', 'unplanned', 'C1_UPGRADE.json'), '{}'); rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline package directories packages') })
+add('binding-package-dirs', (m, dir) => {
+  const p = packageFixture(m, dir)
+  mkdirSync(join(p.final, 'packages', 'unplanned')) // empty: no file reveals it
+  rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline package directories packages')
+})
 add('binding-cross-inventory', (m, dir) => { const p = packageFixture(m, dir); writeFileSync(join(p.final, 'rehearsal-packages', 'forward', 'EXTRA.json'), '{}'); rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline cross-package inventory rehearsal-packages/forward') })
 add('binding-bootstrap-bytes', (m, dir) => { const p = packageFixture(m, dir); appendFileSync(join(p.final, 'packages', 'rollback', 'C0_ROLLBACK.json'), ' '); rejects(() => m.assertFinalMatchesBootstrap(p.final, p.bootstrap), 'STOP pipeline bootstrap artifact packages/rollback/C0_ROLLBACK.json') })
 add('binding-bootstrap-overlay', (m, dir) => { const p = packageFixture(m, dir); appendFileSync(join(p.final, 'overlay', 'kustomization.yaml'), '# drift\n'); rejects(() => m.assertFinalMatchesBootstrap(p.final, p.bootstrap), 'STOP pipeline bootstrap overlay') })

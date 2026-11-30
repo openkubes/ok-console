@@ -1,7 +1,7 @@
 // M5b b1/b2: everything between "new output" and P0. Every refusal here is a pre-change STOP (exit 2): no phase has
 // run. The phase runner (M5d/M5e) calls prepareRun and receives the verified bindings.
 import { randomBytes } from 'node:crypto'
-import { readFileSync, lstatSync, mkdirSync, chmodSync } from 'node:fs'
+import { readFileSync, readdirSync, lstatSync, mkdirSync, chmodSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { stop, isRecord as record, sha256, regularTree, refuseSymlinkAncestors, writePrivateJson } from './common.mjs'
@@ -83,8 +83,9 @@ export function assertDeterministic(first, second) {
 
 /** Exactly the planned package directories under root. */
 function packageDirectories(finalDir, root) {
-  const names = [...tree(join(finalDir, root)).keys()].map((p) => p.split('/')[0])
-  if (!equal([...new Set(names)].sort(), [...packageNames].sort())) stop('pipeline', `package directories ${root}`) // guard: binding-package-dirs
+  // Every entry (including empty directories and stray files), not only paths that hold files.
+  const entries = readdirSync(join(finalDir, root)).sort()
+  if (!equal(entries, [...packageNames].sort()) || entries.some((name) => !lstatSync(join(finalDir, root, name)).isDirectory())) stop('pipeline', `package directories ${root}`) // guard: binding-package-dirs
 }
 
 /** live-run.sh check 6: the final build differs from the bootstrap build only in generated inputs and their binding. */

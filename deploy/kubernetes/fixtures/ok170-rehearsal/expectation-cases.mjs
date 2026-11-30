@@ -370,6 +370,29 @@ add('server-binding-stable', (m, f) => {
   assert.throws(o.run, (e) => /^STOP expectations binding changed \S+ \S+$/.test(e.message))
   assert.equal(existsSync(o.output), false)
 })
+// G0 undo dry-run (procedure L190): each invalid response is a STOP before H, and nothing is written.
+const undoVariant = (m, dir, change) => {
+  mkdirSync(dir)
+  const o = serverFixture(m, dir), run = o.options.run
+  o.options.run = (config, args, input, ...rest) => {
+    const r = run(config, args, input, ...rest)
+    if (!(args.includes('--dry-run=server') && args.includes('--field-manager=ok-173-breakglass'))) return r
+    if (r.status !== 0) return r
+    const changed = JSON.parse(r.stdout); change(changed)
+    return { ...r, stdout: JSON.stringify(changed) }
+  }
+  return o
+}
+const undoStop = (o, reason) => { assert.throws(o.run, (e) => e.message === `STOP expectations ${reason}`); assert.equal(existsSync(o.output), false) }
+add('server-undo-identity', (m, f) => {
+  undoStop(undoVariant(m, join(f.dir, 'rv'), (o) => { o.metadata.resourceVersion = 'moved' }), 'undo dry-run identity')
+  undoStop(undoVariant(m, join(f.dir, 'uid'), (o) => { o.metadata.uid = 'other' }), 'undo dry-run identity')
+})
+add('server-undo-delta', (m, f) => undoStop(undoVariant(m, f.dir + '/delta', (o) => { o.metadata.labels = { ...(o.metadata.labels ?? {}), drift: 'yes' } }), 'undo dry-run value delta'))
+add('server-undo-fields', (m, f) => {
+  undoStop(undoVariant(m, join(f.dir, 'missing'), (o) => { o.metadata.managedFields = o.metadata.managedFields.filter((e) => e.manager !== 'ok-173-breakglass') }), 'undo dry-run breakglass fields')
+  undoStop(undoVariant(m, join(f.dir, 'changed'), (o) => { for (const e of o.metadata.managedFields) if (e.manager === 'ok-173-breakglass') e.fieldsV1 = { 'f:spec': { 'f:type': {} } } }), 'undo dry-run breakglass fields')
+})
 const readmitCase = (m, f) => {
   const o = serverFixture(m, f.dir); let result; assert.doesNotThrow(() => { result = o.run() })
   const post = Object.fromEntries(Object.entries(result.expectations).filter(([phase]) => !phase.endsWith('.json')).map(([phase, files]) => [phase, Object.keys(files).filter((k) => k.startsWith('post-apply/')).sort()]))

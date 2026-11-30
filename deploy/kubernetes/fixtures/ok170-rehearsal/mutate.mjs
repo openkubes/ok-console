@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { cases, source } from './guards.mjs'
 import { expectationMutations } from './expectation-cases.mjs'
-const sourceFiles = ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs', 'rehearse-ok170-disposable.sh']
+const sourceFiles = ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs', 'common.mjs', 'rehearse-ok170-disposable.sh']
 const readSource = (name) => readFileSync(join(source, name.endsWith('.sh') ? '../' + name : name), 'utf8')
 const dir = mkdtempSync(join(tmpdir(), 'ok170-mutations-'))
 let failed = false

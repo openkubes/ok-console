@@ -84,6 +84,7 @@ export function assertDeterministic(first, second) {
 /** Exactly the planned package directories under root. */
 function packageDirectories(finalDir, root) {
   // Every entry (including empty directories and stray files), not only paths that hold files.
+  if (!lstatSync(join(finalDir, root), { throwIfNoEntry: false })?.isDirectory()) stop('pipeline', `package root ${root}`) // guard: binding-package-root
   const entries = readdirSync(join(finalDir, root)).sort()
   if (!equal(entries, [...packageNames].sort()) || entries.some((name) => !lstatSync(join(finalDir, root, name)).isDirectory())) stop('pipeline', `package directories ${root}`) // guard: binding-package-dirs
 }

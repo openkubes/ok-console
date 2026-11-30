@@ -81,7 +81,7 @@ const happy = (m, f) => {
 mutation('server-fresh-read', 'expectations-server.mjs', 'const fresh = get(artifact)', 'const fresh = bases.find((o) => id(o) === id(artifact))', happy)
 mutation('server-real-apply', 'expectations-server.mjs', '          apply(rewrite(artifact))', '', happy)
 mutation('server-quota-order', 'expectations-server.mjs', "quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'])", "quota = { status: { hard: { pods: '0' } } }", happy)
-mutation('server-real-handover', 'expectations-server.mjs', "apply(read('g0-post-h', 'HANDOVER_ARTIFACT'), bg)", '', happy)
+mutation('server-real-handover', 'expectations-server.mjs', "apply(bound('ph', 'HANDOVER_ARTIFACT'), bg)", '', happy)
 mutation('server-shared-ownership', 'seed.mjs', '      ownershipRound(plans, { command,', '      void (plans, { command,', happy)
 mutation('server-settle-call', 'expectations-server.mjs', '    settleDeployment(o)', '', happy)
 mutation('server-rounds', 'seed.mjs', 'round < 3', 'round < 1', (m, f) => { const o = serverFixture(m, f.dir); o.fault = 'two-rounds'; assert.doesNotThrow(o.run) })
@@ -384,12 +384,32 @@ const undoVariant = (m, dir, change) => {
   return o
 }
 const undoStop = (o, reason) => { assert.throws(o.run, (e) => e.message === `STOP expectations ${reason}`); assert.equal(existsSync(o.output), false) }
+const undoPair = () => {
+  const fields = { 'f:spec': { 'f:selector': {} } }
+  const o = { apiVersion: 'v1', kind: 'Service', metadata: { name: 'observed-state-producer', uid: 'u', resourceVersion: '7', managedFields: [{ manager: 'ok-173-breakglass', operation: 'Apply', apiVersion: 'v1', fieldsType: 'FieldsV1', fieldsV1: fields }] }, spec: { selector: { app: 'producer' } } }
+  return [o, structuredClone(o)]
+}
 add('server-undo-identity', (m, f) => {
+  // Absent on both sides is not "equal" (L190 requires the snapshot resourceVersion and UID).
+  for (const key of ['resourceVersion', 'uid']) {
+    const [a, b] = undoPair(); delete a.metadata[key]; delete b.metadata[key]
+    assert.throws(() => m.assertUndoDryRun(a, b), (e) => e.message === 'STOP expectations undo dry-run identity')
+  }
+  assert.deepEqual(m.assertUndoDryRun(...undoPair()), [])
   undoStop(undoVariant(m, join(f.dir, 'rv'), (o) => { o.metadata.resourceVersion = 'moved' }), 'undo dry-run identity')
   undoStop(undoVariant(m, join(f.dir, 'uid'), (o) => { o.metadata.uid = 'other' }), 'undo dry-run identity')
 })
+add('server-undo-target', (m, f) => {
+  // The undo artifact gets the same target check as every admission, before any dry-run.
+  const o = serverFixture(m, f.dir)
+  o.packages.HANDOVER_UNDO_ARTIFACT = { ...o.packages.HANDOVER_UNDO_ARTIFACT, metadata: { ...o.packages.HANDOVER_UNDO_ARTIFACT.metadata, namespace: 'foreign' } }
+  assert.throws(o.run, (e) => e.message === 'STOP expectations artifact target')
+  assert.equal(o.calls.some((c) => c.args?.includes('--field-manager=ok-173-breakglass') && c.args?.includes('--dry-run=server')), false)
+})
 add('server-undo-delta', (m, f) => undoStop(undoVariant(m, f.dir + '/delta', (o) => { o.metadata.labels = { ...(o.metadata.labels ?? {}), drift: 'yes' } }), 'undo dry-run value delta'))
 add('server-undo-fields', (m, f) => {
+  const [a, b] = undoPair(); delete a.metadata.managedFields[0].fieldsV1; delete b.metadata.managedFields[0].fieldsV1
+  assert.throws(() => m.assertUndoDryRun(a, b), (e) => e.message === 'STOP expectations undo dry-run breakglass fields')
   undoStop(undoVariant(m, join(f.dir, 'missing'), (o) => { o.metadata.managedFields = o.metadata.managedFields.filter((e) => e.manager !== 'ok-173-breakglass') }), 'undo dry-run breakglass fields')
   undoStop(undoVariant(m, join(f.dir, 'changed'), (o) => { for (const e of o.metadata.managedFields) if (e.manager === 'ok-173-breakglass') e.fieldsV1 = { 'f:spec': { 'f:type': {} } } }), 'undo dry-run breakglass fields')
 })
@@ -417,7 +437,7 @@ const nestCase = (m, f) => {
 mutation('exp-readmit-applied', 'expectations-server.mjs', 'for (const name of step.readmit.filter((a) => step.applies.includes(a)))', 'for (const name of [])', readmitCase)
 mutation('exp-readmit-post-dir', 'expectations-server.mjs', '`post-apply/${name}.${admission.suffix}.json`', '`${name}.${admission.suffix}.json`', readmitCase)
 mutation('server-pu-file', 'expectations-server.mjs', "result.expectations.pu = { 'WITHDRAW.rejection.json': pu.value }", '', readmitCase)
-mutation('server-pu-artifact', 'expectations-server.mjs', "admit(read('g0-pre-h', 'WITHDRAW'))", "admit(read('g0-pre-h', 'WITHDRAW_RESTORE'))", readmitCase)
+mutation('server-pu-artifact', 'expectations-server.mjs', "admit(bound('pu', 'WITHDRAW'))", "admit(read('g0-pre-h', 'WITHDRAW_RESTORE'))", readmitCase)
 mutation('exp-readmit-admits', 'expectations.mjs', ', ...here.readmit.filter((a) => !here.applies.includes(a))', '', coverageCase)
 mutation('exp-readmit-next-first', 'expectations.mjs', ', ...next.applies.slice(0, 1)])', '])', coverageCase)
 mutation('exp-readmit-pairs', 'expectations.mjs', "C1_FORWARD: ['C0_ROLLBACK'], ", '', coverageCase)

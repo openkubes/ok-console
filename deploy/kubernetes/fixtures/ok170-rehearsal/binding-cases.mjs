@@ -275,6 +275,12 @@ add('binding-package-dirs', (m, dir) => {
   mkdirSync(join(p.final, 'packages', 'unplanned')) // empty: no file reveals it
   rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline package directories packages')
 })
+add('binding-package-root', (m, dir) => {
+  // A symlinked package root (lstat on the root itself; readdir would follow it).
+  const p = packageFixture(m, dir), moved = join(dir, 'moved-packages')
+  renameSync(join(p.final, 'packages'), moved); symlinkSync(moved, join(p.final, 'packages'))
+  rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline package root packages')
+})
 add('binding-cross-inventory', (m, dir) => { const p = packageFixture(m, dir); writeFileSync(join(p.final, 'rehearsal-packages', 'forward', 'EXTRA.json'), '{}'); rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline cross-package inventory rehearsal-packages/forward') })
 add('binding-bootstrap-bytes', (m, dir) => { const p = packageFixture(m, dir); appendFileSync(join(p.final, 'packages', 'rollback', 'C0_ROLLBACK.json'), ' '); rejects(() => m.assertFinalMatchesBootstrap(p.final, p.bootstrap), 'STOP pipeline bootstrap artifact packages/rollback/C0_ROLLBACK.json') })
 add('binding-bootstrap-overlay', (m, dir) => { const p = packageFixture(m, dir); appendFileSync(join(p.final, 'overlay', 'kustomization.yaml'), '# drift\n'); rejects(() => m.assertFinalMatchesBootstrap(p.final, p.bootstrap), 'STOP pipeline bootstrap overlay') })

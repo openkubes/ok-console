@@ -6,6 +6,7 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import { checkTarget, targetEnvironment, context, recordCreatedObject } from './target.mjs'
 import { loadReferences, seedObjectSequence, seedProjection, budgets, referenceNames } from './seed.mjs'
 import { parse } from '../recovery-image.mjs'
+import { isRecord } from './common.mjs'
 import { gateDelta, checkpointPlan, bindingPlan, unscheduledArtifacts, recoveryArtifacts, writeExpectations } from './expectations.mjs'
 
 const stop = (reason) => { throw new Error(`STOP expectations ${reason}`) }
@@ -80,6 +81,22 @@ export function classifyRejection(stderr, artifact) {
   const paths = items.map((item) => /^([^:]+):\s+.+$/.exec(item)?.[1]);
   if (!paths.length || !paths.every(fieldPath)) return null;
   return { classification: 'invalid', paths: [...new Set(paths)].sort() };
+}
+
+/**
+ * Procedure L190, G0 undo dry-run as ok-173-breakglass: on the snapshot UID and resourceVersion (both present), zero
+ * value delta, and exactly one breakglass v1 Apply entry without subresource on each side with equal, present
+ * fieldsV1. Warnings and failures are refused by the caller (success()). Returns the (empty) delta.
+ */
+export function assertUndoDryRun(snapshot, undone) {
+  const uid = snapshot?.metadata?.uid, rv = snapshot?.metadata?.resourceVersion
+  if (typeof uid !== 'string' || !uid || typeof rv !== 'string' || !rv || undone?.metadata?.uid !== uid || undone.metadata.resourceVersion !== rv) stop('undo dry-run identity') // guard: server-undo-identity
+  const delta = gateDelta(snapshot, undone)
+  if (delta.length) stop('undo dry-run value delta') // guard: server-undo-delta
+  const entries = (o) => (o.metadata.managedFields ?? []).filter((e) => e.manager === bg && e.operation === 'Apply' && e.apiVersion === 'v1' && !e.subresource)
+  const [before, after] = [entries(snapshot), entries(undone)]
+  if (before.length !== 1 || after.length !== 1 || !isRecord(before[0].fieldsV1) || !equal(before[0].fieldsV1, after[0].fieldsV1)) stop('undo dry-run breakglass fields') // guard: server-undo-fields
+  return delta
 }
 
 /** Suppress only an unchanged controller revision; changes remain gate-visible. */
@@ -225,8 +242,11 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
       project: (o) => finalProjection(initialValues.get(o) ?? o),
       fidelityEntries: nonStatus,
     })
-    const admit = (artifact, manager = live) => {
+    const assertTarget = (artifact) => {
       if (!targets.has(id(artifact)) || artifact.metadata.namespace !== liveNamespace) stop('artifact target') // guard: server-artifact
+    }
+    const admit = (artifact, manager = live) => {
+      assertTarget(artifact)
       const fresh = get(artifact)
       const r = call(applyArgs(manager, true), rewrite(artifact))
       if (r.status === 0) {
@@ -309,15 +329,11 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
         // G0 (procedure L186-L190): the undo artifact's server dry-run as ok-173-breakglass at the pre-H state must be
         // warning-free, on the snapshot UID and resourceVersion, with zero value delta and the breakglass v1 Apply
         // field set unchanged; otherwise STOP before H. success() already refuses a rejection, warning or failure.
-        const undoArtifact = bound('p0', 'HANDOVER_UNDO_ARTIFACT'), snapshot = get(undoArtifact)
+        const undoArtifact = bound('p0', 'HANDOVER_UNDO_ARTIFACT')
+        assertTarget(undoArtifact)
+        const snapshot = get(undoArtifact)
         const undone = JSON.parse(success(call(applyArgs(bg, true), rewrite(undoArtifact))))
-        if (!snapshot.metadata.uid || undone.metadata?.uid !== snapshot.metadata.uid || undone.metadata?.resourceVersion !== snapshot.metadata.resourceVersion) stop('undo dry-run identity') // guard: server-undo-identity
-        const undoDelta = gateDelta(snapshot, undone)
-        if (undoDelta.length) stop('undo dry-run value delta') // guard: server-undo-delta
-        const breakglassFields = (o) => (o.metadata?.managedFields ?? []).filter((e) => e.manager === bg && e.operation === 'Apply' && e.apiVersion === 'v1' && !e.subresource)
-        const [before, after] = [breakglassFields(snapshot), breakglassFields(undone)]
-        if (before.length !== 1 || after.length !== 1 || !equal(before[0].fieldsV1, after[0].fieldsV1)) stop('undo dry-run breakglass fields') // guard: server-undo-fields
-        expectations['undo/HANDOVER_UNDO_ARTIFACT.delta.json'] = undoDelta
+        expectations['undo/HANDOVER_UNDO_ARTIFACT.delta.json'] = assertUndoDryRun(snapshot, undone)
         const pu = admit(bound('pu', 'WITHDRAW'))
         // PU applies the H undo; the oracle does not replay H+undo (known limitation) but binds its bytes.
         bound('pu', 'HANDOVER_UNDO_ARTIFACT')

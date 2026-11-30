@@ -222,10 +222,12 @@ function scanText(raw, config, needles = secretNeedles(config)) {
 }
 export function scanSecrets(path, config, { sessionEvidence = false } = {}) {
   if (sessionEvidence) {
-    // Stage the candidate in memory. This path needs only credential filenames.
+    // Check in memory for both credential values and supplied-file basenames.
     const raw = path.toString('utf8')
     const names = suppliedFiles(config).filter(Boolean).map((file) => basename(file))
-    scanText(raw, config, names)
+    const needles = [...names]
+    needles.push(...secretNeedles(config)) // guard: secret-session-needles
+    scanText(raw, config, needles)
     if (/(?:^|[^\w])(?:set-cookie|cookies?|code|state|session_state)["']?\s*[:=]|__Host-ok_console_(?:session|oidc)=/i.test(raw)) stop('secret', 'output rejected') // guard: secret-session-output
     return
   }

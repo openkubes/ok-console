@@ -136,6 +136,10 @@ add('deviation-render', (m, f) => {
   reject(() => m.generateOverlay(f.config, join(f.dir, 'overlay'), { PATH: bin }), 'render Deployment')
 })
 add('secret-output', (m, f) => { writeFileSync(join(f.copy, 'leak'), 'planted-client-secret-170'); reject(() => m.scanSecrets(f.copy, f.config), 'secret output rejected') })
+add('secret-session-needles', (m, f) => {
+  const response = Buffer.from(JSON.stringify({ diagnostic: 'planted-password-170' }))
+  assert.throws(() => m.scanSecrets(response, f.config, { sessionEvidence: true }), { message: 'STOP secret output rejected' })
+})
 add('secret-session-output', (m, f) => {
   for (const value of [
     { cookie: '__Host-ok_console_session=planted' },

@@ -5,8 +5,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { writeExpectations } from '../../rehearse-ok170/expectations.mjs'
+import { writeSums } from '../../rehearse-ok170/packages.mjs'
 import { sha256 } from '../../rehearse-ok170/common.mjs'
 import * as checks from '../../rehearse-ok170/checks.mjs'
+import * as procedure from '../../rehearse-ok170/procedure.mjs'
+import { procedureFixture } from './procedure-cases.mjs'
 import * as session from '../../rehearse-ok170/session.mjs'
 
 const source = fileURLToPath(new URL('../../rehearse-ok170/', import.meta.url))
@@ -17,6 +20,10 @@ const expected = {
   [consoleId]: { container: 'console', image: release.C0.image, imageIDs: Object.values(release.C0.platforms) },
   [producerId]: { container: 'producer', image: release.P1.image, imageIDs: Object.values(release.P1.platforms) },
 }
+const checkpointImages = {
+  ...expected, [consoleId]: { container: 'console', image: release.C1.image, imageIDs: Object.values(release.C1.platforms) },
+}
+const password = 'planted-ok170-session-password'
 const q1Header = 'NAME GEN OBS DESIRED UPDATED READY AVAILABLE IMAGE'
 const q1 = () => [q1Header, 'ok-console 2 2 2 2 2 2 ' + release.C0.image, 'observed-state-producer 7 7 1 1 1 1 ' + release.P1.image].join('\n')
 const phase = 'g1'
@@ -24,7 +31,10 @@ const fixedStop = (reason) => ({ message: `STOP ${phase} ${reason}`, code: 'OK17
 const ok = (stdout = '') => ({ stdout, stderr: '' })
 const mkdirFile = (path, bytes) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes) }
 
-function fixture(api, dir, { noPostApply = false, noAllowlist = false, foreignCheckpoint = false } = {}) {
+function fixture(api, dir, {
+  noPostApply = false, noAllowlist = false, foreignCheckpoint = false, staleImages = false,
+  badStage = false, badRecordManifest = false, badRecoveryRole = false, ...options
+} = {}) {
   const reviewed = join(dir, 'deploy/kubernetes')
   const procedure = 'docs/evidence/ok-170/maintenance-procedure.md'
   const doc = join(dir, procedure)
@@ -41,37 +51,71 @@ function fixture(api, dir, { noPostApply = false, noAllowlist = false, foreignCh
       clientSecretFile: join(dir, 'private-oidc-secret.fixture'), subjectMappingsFile: join(dir, 'subject-mappings.fixture'),
     },
   }
+  Object.assign(config, options.config)
+  mkdirFile(config.kubeconfig, '{}')
+  mkdirFile(config.oidc.testIdentitiesFile, JSON.stringify([{ username: 'test', password }]))
+  mkdirFile(config.oidc.clientSecretFile, 'planted-client-secret-fixture')
   const packages = join(dir, 'prepared')
-  mkdirFile(join(packages, 'package-record.json'), JSON.stringify({ tools: {
-    [tool]: { sha256: sha256('fixture verifier') },
-  } }))
   const artifact = { kind: 'Deployment', metadata: { name: 'observed-state-producer' } }
   const artifactPath = join(packages, 'rehearsal-packages/g0-post-h/P1_MANIFEST.json')
   const bytes = JSON.stringify(artifact)
   mkdirFile(artifactPath, bytes)
-  const sum = (name, content) => `${sha256(content)}  ./${name}\n`
+  const deployment = (name, container, role) => ({
+    kind: 'Deployment', metadata: { name },
+    spec: { template: { spec: { containers: [{ name: container, image: release[role].image }] } } },
+  })
+  const recovery = {
+    EMERGENCY_P_MANIFEST: deployment('observed-state-producer', 'producer', 'P1'),
+    EMERGENCY_C_MANIFEST: deployment('ok-console', 'console', 'C1'),
+    'recovery/bootstrap-deployment': deployment('ok-console', 'console', 'C1R'),
+    'recovery/post-recovery-deployment': deployment('ok-console', 'console', 'C1'),
+  }
+  if (badRecoveryRole) recovery['recovery/bootstrap-deployment'].spec.template.spec.containers[0].image = 'foreign'
+  const recoveryBindings = Object.fromEntries(Object.entries(recovery).map(([name, deployment]) => {
+    const bytes = JSON.stringify(deployment)
+    mkdirFile(join(packages, 'rehearsal-packages/post-upgrade', name + '.json'), bytes)
+    return [name, { package: 'post-upgrade', sha256: sha256(bytes) }]
+  }))
   const manifest = JSON.stringify({ release, recovery: { status: 'rendered' }, GATE_SHA256: sha256('fixture gate') })
   mkdirFile(join(packages, 'packages/g0-post-h/manifest.json'), manifest)
-  mkdirFile(join(packages, 'packages/g0-post-h/SHA256SUMS'), sum('manifest.json', manifest))
 
   const allowlist = { [producerId]: [{ manager: 'ok-172-live', operation: 'Apply', required: true }] }
   const expectations = join(dir, 'oracle')
-  const bindings = { [phase]: { P1_MANIFEST: { package: 'g0-post-h', sha256: sha256(bytes) } } }
+  const bindings = {
+    [phase]: { P1_MANIFEST: { package: 'g0-post-h', sha256: sha256(bytes) } },
+    re: recoveryBindings, rb: recoveryBindings,
+  }
   writeExpectations(expectations, {
     expectations: { [phase]: { [noPostApply ? 'P1_MANIFEST.delta.json' : 'post-apply/deployment/P1_MANIFEST.delta.json']: [] }, 'package-bindings.json': bindings },
     inputs: { 'post-h': noAllowlist ? { deltas: {} } : { allowlist }, 'post-upgrade': { allowlist, deltas: { [producerId]: [] } } },
   })
   const pkg = {
+    'manifest.json': manifest,
     'allowlist.json': foreignCheckpoint ? '{}' : readFileSync(join(expectations, 'inputs/post-upgrade/allowlist.json')),
     // Equivalent to the oracle with intentionally different JSON formatting.
     'deltas.json': JSON.stringify({ [producerId]: [] }),
-    'expected-images.json': JSON.stringify(expected),
+    'expected-images.json': JSON.stringify(staleImages ? expected : checkpointImages),
   }
-  for (const [file, content] of Object.entries(pkg)) mkdirFile(join(packages, 'packages/post-upgrade', file), content)
-  mkdirFile(join(packages, 'packages/post-upgrade/SHA256SUMS'), Object.entries(pkg).map(([file, bytes]) => sum(file, bytes)).join(''))
+  const checkpoint = join(packages, 'packages/post-upgrade')
+  for (const [file, content] of Object.entries(pkg)) mkdirFile(join(checkpoint, file), content)
+  const records = Object.fromEntries(['g0-post-h', 'post-upgrade'].map((name) => {
+    const path = join(packages, 'packages', name)
+    writeSums(path)
+    return [name, {
+      sha256sums: sha256(readFileSync(join(path, 'SHA256SUMS'))),
+      manifestSha256: badRecordManifest && name === 'post-upgrade' ? sha256('wrong') : sha256(manifest),
+    }]
+  }))
+  const overlayFile = join(packages, 'overlay/kustomization.yaml')
+  mkdirFile(overlayFile, 'fixture overlay')
+  mkdirFile(join(packages, 'package-record.json'), JSON.stringify({
+    packages: records, tools: { [tool]: { sha256: sha256('fixture verifier') } },
+  }))
+  writeSums(packages)
+  if (badStage) writeFileSync(join(packages, 'package-record.json'), readFileSync(join(packages, 'package-record.json'), 'utf8') + ' ')
   const calls = []
-  const f = { config, dir, calls, artifact, artifactPath, bindings, allowlist, toolPath: join(reviewed, tool), code: '204', stderr: '', q1: q1() }
-  f.checks = api.createChecks(config, { packages, expectations, bindings }, { run: async (executable, args, options) => {
+  const f = { config, dir, calls, artifact, artifactPath, bindings, allowlist, toolPath: join(reviewed, tool), code: '204', stderr: '', checkpoint, overlayFile, verifier: 'VERIFY_READONLY=PASS manager=ok-172-live' }
+  f.checks = api.createChecks(config, { packages, expectations, bindings }, { latchStop: options.latchStop, run: async (executable, args, options) => {
     calls.push({ executable, args, options })
     if (executable === 'curl') {
       assert.equal(readFileSync(join(options.env.CURL_HOME, '.curlrc'), 'utf8'), '')
@@ -80,7 +124,7 @@ function fixture(api, dir, { noPostApply = false, noAllowlist = false, foreignCh
     if (args[0] === f.toolPath) {
       assert.equal(options.env.OK170_OVERLAY, join(packages, 'overlay'))
       assert.deepEqual(JSON.parse(readFileSync(join(args[1], 'deltas.json'))), { [producerId]: [] })
-      return ok()
+      return ok(f.verifier)
     }
     if (args[3].endsWith('\n' + 'gate "$@"')) {
       const file = (flag) => JSON.parse(readFileSync(args[args.indexOf(flag) + 1]))
@@ -97,8 +141,7 @@ function fixture(api, dir, { noPostApply = false, noAllowlist = false, foreignCh
       return ok()
     }
     if (args[5] === 'get') return ok('{"uid":"live"}')
-    assert.match(args[3], /k get deployment ok-console observed-state-producer/)
-    return ok(f.q1)
+    assert.fail('unexpected command')
   } })
   return f
 }
@@ -122,6 +165,7 @@ function replicasFixture() {
       return JSON.stringify(args[1] === 'deployment/ok-console' ? f.deployment : { items: args[1] === 'pods' ? f.pods : f.sets })
     },
     startPortForward(name) {
+      if (f.killFirst && children.length === 1) children[0].child.kill('SIGTERM')
       const port = 11000 + (f.duplicatePorts ? 1 : children.length)
       const script = f.early ? 'process.exit(2)' : `console.log("Forwarding from 127.0.0.1:${port} -> 8787");setInterval(() => {}, 1000)`
       const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] })
@@ -132,27 +176,40 @@ function replicasFixture() {
   return f
 }
 
-async function startStub(api, dir, reply, signal) {
+async function startStub(api, dir, reply, signal, options = {}) {
   const socket = join(dir, 'runner.sock')
   const script = `
     const net = require('node:net'), { createInterface } = require('node:readline')
+    const stuck = ${JSON.stringify(options.stuck ?? false)}
+    if (stuck) {
+      const { mkdirSync, writeFileSync } = require('node:fs')
+      const { join } = require('node:path')
+      mkdirSync(join(process.env.TMPDIR, 'ok170-browser-test'))
+      mkdirSync(join(process.env.TMPDIR, 'ok170-session-test'))
+      const leftover = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+      leftover.unref()
+      writeFileSync(join(process.env.TMPDIR, 'leftover.pid'), String(leftover.pid))
+      process.on('SIGTERM', () => {})
+    }
     const server = net.createServer(client => createInterface({input:client}).on('line', line => {
       const {action, config} = JSON.parse(line)
       if ('clientSecretFile' in config.oidc) process.exit(5)
       if(action === 'close') {
         client.end(JSON.stringify({ok:true,outcome:'pass'})+'\\n')
-        server.close()
+        if (!stuck) server.close()
       } else client.end(${JSON.stringify(reply)}+'\\n')
     }))
     server.listen(${JSON.stringify(socket)}, () => console.log(JSON.stringify({socket:${JSON.stringify(socket)}})))
   `
   let child, own
   try {
-    own = await api.startSession(fixture(api, dir).config, phase, { signal, launch: (bin, args, opts) => {
+    own = await api.startSession(fixture(api, dir).config, phase, { signal, ...options, launch: (bin, args, opts) => {
       assert.equal(bin, process.execPath)
       assert.ok(args[0].endsWith('/session-runner/runner.mjs'))
       assert.deepEqual(args.slice(1), ['--socket'])
+      options.onLaunch?.(opts.env.TMPDIR)
       child = spawn(bin, ['-e', script], opts)
+      options.onChild?.(child)
       return child
     } })
     return own
@@ -186,18 +243,31 @@ add('checks-runtime-entry', (api) => {
 })
 add('checks-runtime-image', async (api, dir) => {
   const f = fixture(api, dir)
-  const images = structuredClone(expected)
-  images[consoleId].image = release.C1.image
-  await assert.rejects(f.checks.runtimeIdentity(phase, roles, undefined, images), fixedStop('runtime-identity release mismatch'))
+  for (const [phase, applied, wrong] of [
+    ['g1', undefined, ['C1R', 'P0']],
+    ['g1', 'C1_UPGRADE', ['C0', 'P1']],
+    ['g3-rollback', undefined, ['C0', 'P1']],
+    ['g3-rollback', 'C0_ROLLBACK', ['C1', 'P0']],
+    ['g3-forward', undefined, ['C1', 'P0']],
+    ['g3-forward', 'C1_FORWARD', ['C0', 'P1']],
+    ['re', 'EMERGENCY_C_MANIFEST', ['C0', 'P1']],
+    ['rb', 'recovery/bootstrap-deployment', ['C1', 'P1']],
+    ['rb', 'recovery/post-recovery-deployment', ['C1R', 'P1']],
+  ]) await assert.rejects(f.checks.runtimeIdentity(phase, wrong, undefined, undefined, applied), {
+    message: 'STOP ' + phase + ' runtime-identity release mismatch', code: 'OK170_PHASE_STOP',
+  })
+  assert.equal(f.calls.length, 0)
 })
 add('checks-command-stderr', async (api, dir) => {
   const f = fixture(api, dir); f.stderr = 'an unexpected diagnostic'
   await assert.rejects(f.checks.health(phase), fixedStop('health live request failed'))
 })
-add('checks-health-address', async (api, dir) => {
-  const f = fixture(api, dir); f.config.ingressAddress = 'invalid'
-  await assert.rejects(f.checks.health(phase), fixedStop('health ingress address'))
-  assert.equal(f.calls.length, 0)
+add('checks-health-address', (api, dir) => {
+  assert.throws(() => fixture(api, dir, { config: { ingressAddress: 'invalid' } }), (error) => {
+    assert.equal(error.message, 'STOP checks health ingress address')
+    assert.equal(error.code, undefined)
+    return true
+  })
 })
 add('checks-health-status', async (api, dir) => {
   const f = fixture(api, dir)
@@ -245,6 +315,49 @@ add('checks-checkpoint-input', async (api, dir) => {
   const f = fixture(api, dir, { foreignCheckpoint: true })
   await assert.rejects(f.checks.checkpointQ3(phase), fixedStop('Q3 checkpoint input mismatch'))
 })
+add('checks-runtime-state', async (api, dir) => {
+  const f = fixture(api, dir)
+  await assert.rejects(f.checks.runtimeIdentity('re', ['C0', 'P1'], undefined, undefined, 'EMERGENCY_P_MANIFEST'), {
+    message: 'STOP re ambiguous runtime-identity state', code: 'OK170_PHASE_STOP',
+  })
+})
+add('checks-recovery-role', async (api, dir) => {
+  const f = fixture(api, dir, { badRecoveryRole: true })
+  await assert.rejects(f.checks.runtimeIdentity('rb', ['C1R', 'P1'], undefined, undefined, 'recovery/bootstrap-deployment'), {
+    message: 'STOP rb ambiguous runtime-identity artifact image', code: 'OK170_PHASE_STOP',
+  })
+})
+add('checks-stage-sums', (api, dir) => {
+  assert.throws(() => fixture(api, dir, { badStage: true }), { message: 'STOP checks package stage checksum mismatch' })
+})
+add('checks-package-sums', async (api, dir) => {
+  const f = fixture(api, dir)
+  writeFileSync(join(f.checkpoint, 'deltas.json'), readFileSync(join(f.checkpoint, 'deltas.json'), 'utf8') + ' ')
+  await assert.rejects(f.checks.checkpointQ3(phase), fixedStop('Q3 package checksum drift'))
+})
+add('checks-package-sum-pin', async (api, dir) => {
+  const f = fixture(api, dir)
+  writeFileSync(join(f.checkpoint, 'deltas.json'), readFileSync(join(f.checkpoint, 'deltas.json'), 'utf8') + ' ')
+  writeSums(f.checkpoint)
+  await assert.rejects(f.checks.checkpointQ3(phase), fixedStop('Q3 package checksum drift'))
+})
+add('checks-package-manifest-pin', async (api, dir) => {
+  const f = fixture(api, dir, { badRecordManifest: true })
+  await assert.rejects(f.checks.checkpointQ3(phase), fixedStop('Q3 package manifest drift'))
+})
+add('checks-overlay-pin', async (api, dir) => {
+  const f = fixture(api, dir)
+  writeFileSync(f.overlayFile, 'different overlay')
+  await assert.rejects(f.checks.checkpointQ3(phase), fixedStop('Q3 overlay drift'))
+})
+add('checks-checkpoint-images', async (api, dir) => {
+  const f = fixture(api, dir, { staleImages: true })
+  await assert.rejects(f.checks.checkpointQ3(phase), fixedStop('Q3 checkpoint expected images mismatch'))
+})
+add('checks-verifier-pass', async (api, dir) => {
+  const f = fixture(api, dir); f.verifier = 'VERIFY_READONLY=PASSED'
+  await assert.rejects(f.checks.checkpointQ3(phase), fixedStop('Q3 verifier missing PASS'))
+})
 add('checks-checkpoint-tool', async (api, dir) => {
   const f = fixture(api, dir)
   writeFileSync(f.toolPath, 'changed')
@@ -279,6 +392,16 @@ add('session-duplicate-port', (api) => {
   const f = replicasFixture(); f.duplicatePorts = true
   return assert.rejects(api.withReplicas(f, phase, () => {}), fixedStop('session-duplicate-port'))
 })
+add('session-forward-before-use', async (api) => {
+  const f = replicasFixture(); f.killFirst = true
+  let used = false
+  await assert.rejects(api.withReplicas(f, phase, () => { used = true }), fixedStop('session-port-forward-exited'))
+  assert.equal(used, false)
+})
+add('session-forward-drain', async (api) => {
+  const f = replicasFixture()
+  await api.withReplicas(f, phase, () => assert.ok(f.children.every(({ child }) => child.stdout.readableFlowing)))
+})
 add('session-forward-exit', (api) => {
   const f = replicasFixture()
   return assert.rejects(api.withReplicas(f, phase, () => new Promise((resolve) => {
@@ -302,7 +425,7 @@ add('session-outcome', (api) => {
 })
 const negativeProof = { ok: true, outcome: 'pass', status: 401, protectedStatus: 403, newSession: false, transactionCookieSent: true }
 add('session-negative-resume', (api) => {
-  for (const changed of [{ status: 403 }, { protectedStatus: 200 }, { newSession: true }, { transactionCookieSent: false }]) {
+  for (const changed of [{ status: 403 }, { protectedStatus: 200 }, { newSession: true }, { transactionCookieSent: false }, { control: true }]) {
     assert.throws(() => api.checkSessionOutcome(phase, 'resume', { ...negativeProof, ...changed }), fixedStop('session-negative-resume-proof'))
   }
 })
@@ -312,6 +435,7 @@ add('session-evidence', async (api, dir) => {
     { cookie: '__Host-ok_console_session=fixture' },
     { callback: 'https://console.ok-shared.internal/callback?code=fixture' },
     { diagnostic: 'private-identities.fixture' },
+    { diagnostic: password },
   ].entries()) {
     const home = join(dir, String(index))
     const client = await startStub(api, home, JSON.stringify({ ...negativeProof, ...leaked }))
@@ -325,6 +449,24 @@ add('session-aborted', async (api, dir) => {
   const start = async () => { const client = await startStub(api, dir, '{}', signal); await client.close(phase) }
   await assert.rejects(start, fixedStop('session-runner-start'))
 })
+add('session-runner-drain', async (api, dir) => {
+  let child
+  const client = await startStub(api, dir, '{}', undefined, { onChild: (launched) => { child = launched } })
+  try { assert.equal(child.stdout.readableFlowing, true) } finally { await client.close(phase) }
+})
+add('session-runner-cleanup', async (api, dir) => {
+  let root
+  const client = await startStub(api, dir, '{}', undefined, {
+    stuck: true, runnerGraceMs: 50, onLaunch: (path) => { root = path },
+  })
+  const pid = Number(readFileSync(join(root, 'leftover.pid'), 'utf8'))
+  try {
+    await assert.rejects(client.close(phase), fixedStop('session-runner cleanup incomplete (browser dirs=1, socket dirs=1, processes=' + pid + ')'))
+  } finally {
+    process.kill(pid, 'SIGTERM')
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 add('session-runner-start', async (api, dir) => {
   const f = fixture(api, dir)
   await assert.rejects(api.startSession(f.config, phase, { launch: (bin, _args, opts) => spawn(bin, ['-e', 'process.exit(2)'], opts) }), fixedStop('session-runner-start'))
@@ -337,7 +479,10 @@ add('session-transport', async (api, dir) => {
 
 regression('checks pass the reviewed argv, check both health endpoints and isolate checkpoint verification', async (api, dir) => {
   const f = fixture(api, dir)
-  await f.checks.q1(phase, roles)
+  await f.checks.checkQ1(phase, q1())
+  assert.equal(f.calls.length, 0)
+  await assert.rejects(f.checks.checkQ1(phase, q1().replace(release.C0.image, release.C1.image)), fixedStop('Q1 image mismatch'))
+  assert.equal(f.calls.length, 0)
   await f.checks.health(phase)
   assert.deepEqual(f.calls.filter((c) => c.executable === 'curl').map((c) => c.args), ['live', 'ready'].map((endpoint) => [
     '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}\\n',
@@ -346,12 +491,27 @@ regression('checks pass the reviewed argv, check both health endpoints and isola
   ]))
   await f.checks.runtimeIdentity(phase, roles)
   assert.deepEqual(f.runtime, expected)
-  await f.checks.runtimeIdentity('rb', ['C1R', 'P1'])
+  await f.checks.runtimeIdentity('rb', ['C1R', 'P1'], undefined, undefined, 'recovery/bootstrap-deployment')
   assert.deepEqual(f.runtime, { ...expected, [consoleId]: { container: 'console', image: release.C1R.image, imageIDs: Object.values(release.C1R.platforms) } })
+  for (const [name, applied] of [['g1', 'checkpoint'], ['re', 'EMERGENCY_C_MANIFEST'], ['rb', 'recovery/post-recovery-deployment']]) {
+    await f.checks.runtimeIdentity(name, ['C1', 'P1'], undefined, undefined, applied)
+    assert.deepEqual(f.runtime, checkpointImages)
+  }
   await f.checks.intermediateQ3(phase, 'P1_MANIFEST')
   assert.deepEqual(f.calls.slice(-3).map(({ args }) => args[5]), ['get', 'admission', 'ownership-inventory'])
   await f.checks.checkpointQ3(phase)
   assert.equal(f.calls.at(-1).args[0], f.toolPath)
+})
+regression('Q1 judges the stdout of the command recorded by runPhase', async (api, dir) => {
+  const phaseDir = join(dir, 'phase')
+  mkdirSync(phaseDir)
+  const f = procedureFixture(procedure, phaseDir)
+  const { checks } = fixture(api, join(dir, 'checks'), { latchStop: f.runner.latchStop })
+  f.update((state) => { state.q1 = q1().replace(release.C0.image, release.C1.image) })
+  await assert.rejects(f.runner(phase, [{ command: 'q1', check: (stdout) => checks.checkQ1(phase, stdout) }]), fixedStop('Q1 image mismatch'))
+  const reads = f.calls().filter(({ op, flags }) => op === 'get' && flags[0] === 'deployment')
+  assert.equal(reads.length, 1)
+  assert.deepEqual(JSON.parse(readFileSync(f.phase(phase, 'exit-codes.json'))), [{ command: 'q1', status: 0, stderrNonEmpty: false }])
 })
 regression('replicas are reread and retain slots across rollout, with only their children killed', async (api) => {
   const f = replicasFixture()
@@ -370,7 +530,34 @@ regression('socket negative resume passes with proof and writes only public fiel
   const client = await startStub(api, dir, JSON.stringify({ ...negativeProof, handle: 'memory-only' }))
   try { assert.equal((await client.request(phase, { action: 'resume' }, { evidenceFile })).handle, 'memory-only') }
   finally { await client.close(phase) }
-  assert.deepEqual(JSON.parse(readFileSync(evidenceFile)), { outcome: 'pass', status: 401, protectedStatus: 403, newSession: false, transactionCookieSent: true, records: [] })
+  assert.deepEqual(JSON.parse(readFileSync(evidenceFile)), { outcome: 'pass', action: 'resume', status: 401, protectedStatus: 403, newSession: false, transactionCookieSent: true, records: [] })
+})
+
+regression('session evidence distinguishes control and parked flows', async (api, dir) => {
+  for (const [action, result] of [
+    ['resume-control', { control: true, records: [{ action: 'resume-control', status: 303 }] }],
+    ['park', { parked: true, codeIssued: false, handle: 'memory-only', records: [{ action: 'park', codeIssued: false }] }],
+  ]) {
+    const home = join(dir, action)
+    const evidenceFile = join(home, 'evidence.json')
+    const client = await startStub(api, home, JSON.stringify({ ok: true, outcome: 'pass', ...result }))
+    try { await client.request(phase, { action }, { evidenceFile }) }
+    finally { await client.close(phase) }
+    const evidence = { ...result }
+    delete evidence.handle
+    assert.deepEqual(JSON.parse(readFileSync(evidenceFile)), { outcome: 'pass', action, ...evidence })
+  }
+})
+regression('external check and session STOPs notify the procedure hook', async (api, dir) => {
+  const messages = []
+  const latchStop = (error) => messages.push(error.message)
+  const f = fixture(api, join(dir, 'checks'), { latchStop })
+  f.code = '503'
+  await assert.rejects(f.checks.health(phase), fixedStop('health live expected 204'))
+  const client = await startStub(api, join(dir, 'session'), '{}', undefined, { latchStop })
+  try { await assert.rejects(client.request(phase, { action: 'probe' }), fixedStop('session-RUNNER_INVALID')) }
+  finally { await client.close(phase) }
+  assert.deepEqual(messages, ['STOP g1 health live expected 204', 'STOP g1 session-RUNNER_INVALID'])
 })
 
 export const api = { ...checks, ...session }

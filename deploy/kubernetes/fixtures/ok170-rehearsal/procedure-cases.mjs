@@ -98,6 +98,8 @@ if (op === 'version' && flags.includes('--client')) {
   if (state.badReadAt === state.reads) console.log('invalid JSON')
   else emit({ kind: 'List', items: state.objects })
   if (state.readStatus || state.failReadAt === state.reads) process.exitCode = state.readStatus ?? 9
+} else if (op === 'get' && flags[0] === 'deployment' && flags[1] === 'ok-console' && flags[2] === 'observed-state-producer') {
+  console.log(state.q1)
 } else if (op === 'get' && ['service', 'Service/observed-state-producer'].includes(flags[0])) {
   emit(state.objects[2])
   if (state.commandStatus) process.exitCode = state.commandStatus
@@ -197,7 +199,7 @@ console.log(${JSON.stringify(marker)})
   const phase = (id, name) => join(outputDir, 'phase-' + id, name)
   const makeRunner = (opts = {}) => {
     const runner = api.createProcedure({ ...options, ...opts })
-    return Object.assign((...args) => withPath(() => runner(...args)), { rebaseline: (...args) => withPath(() => runner.rebaseline(...args)) })
+    return Object.assign((...args) => withPath(() => runner(...args)), { latchStop: runner.latchStop, rebaseline: (...args) => withPath(() => runner.rebaseline(...args)) })
   }
   // Keep the stub on the caller's normal PATH for the lifetime of the phase.
   async function withPath(run) {
@@ -867,6 +869,18 @@ add('latch-stop', 'A message-less caller STOP latches and blocks every subsequen
   effect(() => reason(next, 'STOP procedure abort phase required'))
 })
 
+async function assertExternalStop(api, dir) {
+  const f = procedureFixture(api, dir)
+  const error = await outcome(() => api.observeProcedureStop(f.runner.latchStop, () => api.phaseStop('g1', 'caller check refused')))
+  reason(error, 'STOP g1 caller check refused')
+  assert.equal(error.code, 'OK170_PHASE_STOP')
+  const refused = await outcome(() => f.snapshot('next'))
+  effect(() => reason(refused, 'STOP procedure abort phase required'))
+  assert.equal(f.calls().length, 0)
+}
+add('observe-stop', 'A caller STOP reaches the procedure hook', assertExternalStop)
+add('external-latch', 'A STOP outside a phase blocks the next normal command', assertExternalStop)
+
 add('caller-check-stop', 'A foreign caller error is replaced by the phase STOP without leaking its message', async (api, dir) => {
   const f = procedureFixture(api, dir)
   const error = await outcome(() => f.runner('read', [{ command: 'g0-service-snapshot', check: () => { throw new Error(marker) } }], {
@@ -1463,16 +1477,18 @@ async function cliCase(api, dir, cli = cliSource) {
     rmSync(adapter)
     writeFileSync(adapter, [
       "import { readFileSync, rmSync } from 'node:fs'",
-      'import { createProcedure } from ' + JSON.stringify(api.url),
+      'import { createProcedure, phaseStop } from ' + JSON.stringify(api.url),
       'export async function seed(config, input) {',
-      '  const {id, steps, env, targetFails, wrappers, options, removedArtifact, checkFails} = JSON.parse(readFileSync(input))',
+      '  const {id, steps, env, targetFails, wrappers, options, removedArtifact, checkFails, stopBefore, stopAfter} = JSON.parse(readFileSync(input))',
       '  let targetChecks = 0',
       '  const beforeApply = () => {',
+      '    if (stopBefore) phaseStop(id, "fixture check refused")',
       '    if (targetFails) throw new Error("fixture refusal")',
       '    if (++targetChecks === 2 && removedArtifact) rmSync(removedArtifact)',
       '  }',
       '  const runner = createProcedure({...options, reviewedCheckout: wrappers ?? config.reviewedCheckout, kubeconfig: config.kubeconfig, beforeApply})',
       '  if (checkFails) steps[0].check = () => { throw new Error("fixture caller error") }',
+      '  if (stopAfter) steps[0].check = () => phaseStop(id, "fixture check refused")',
       '  await runner(id, steps, env)',
       '}',
     ].join('\n'))
@@ -1515,6 +1531,14 @@ async function cliCase(api, dir, cli = cliSource) {
     assert.equal(applies(f).length, 1)
     verify('The real shell CLI exits 1 after an apply actually ran', () => assert.equal(changed.status, 1, changed.stderr))
     assert.equal(changed.stderr.trim(), 'STOP g1 artifact must be a regular file')
+    const before = run({ id: 'check-before', stopBefore: true })
+    assert.equal(before.stderr.trim(), 'STOP check-before fixture check refused')
+    assert.equal(before.status, 2, before.stderr)
+    assert.equal(applies(f).length, 1)
+    const after = run({ id: 'check-after', stopAfter: true })
+    assert.equal(after.stderr.trim(), 'STOP check-after fixture check refused')
+    assert.equal(after.status, 1, after.stderr)
+    assert.equal(applies(f).length, 2)
     const priorApplies = applies(f).length
     const callerStop = run({
       id: 'caller-check-stop', checkFails: true, steps: plan('g0-service-snapshot'),

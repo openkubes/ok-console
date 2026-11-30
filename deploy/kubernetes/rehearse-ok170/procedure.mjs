@@ -75,7 +75,17 @@ export class ProcedureStop extends Error {
   }
 }
 
-const stop = (phase, reason) => { throw new ProcedureStop(phase, reason) }
+export function phaseStop(phase, reason) { throw new ProcedureStop(phase, reason) }
+const stop = phaseStop
+
+/** Keep the first STOP available to the procedure when a check runs outside runPhase. */
+export async function observeProcedureStop(latchStop, run) {
+  try { return await run() }
+  catch (error) {
+    if (error instanceof ProcedureStop) latchStop?.(error) // guard: procedure-observe-stop
+    throw error
+  }
+}
 class ProcedureRefusal extends Error {}
 function refusal(phase, reason, changed = false) {
   if (changed) stop(phase, reason)
@@ -445,6 +455,7 @@ function writePhase(phaseDir, commands, permittedNames, exits, timings, output) 
  * Optional checks receive in-memory stdout and an AbortSignal. Before every
  * change the caller must recheck the target and its marker.
  *
+ * Pass the returned latchStop hook to checks and sessions used outside runPhase.
  * The returned function exposes rebaseline(reason) for abort routing. A
  * failed read leaves the previous baseline intact and the STOP records it.
  */
@@ -652,6 +663,8 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
     if (failure) {
       latchedStop = true // guard: procedure-latch-stop
       latchReason = failure.message
+      // A check used as beforeApply before the first change attempt is a
+      // refusal (exit 2). A step check after a change attempt is exit 1.
       if (changeAttempted) throw failure // guard: procedure-post-change-exit
       const error = callerCheckFailed ? failure : new ProcedureRefusal(failure.message, { cause: failure.cause }) // guard: procedure-stop-exit-class
       error.abortBaseline = failure.abortBaseline
@@ -660,6 +673,10 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
     return output
   }
 
+  runPhase.latchStop = (error) => {
+    latchedStop = true // guard: procedure-external-latch
+    latchReason ??= error.message
+  }
   runPhase.rebaseline = async (reason) => {
     if (!latchedStop || !trustedWrapper) refusal('procedure', 'rebaseline unavailable', changeAttempted) // guard: procedure-rebaseline
     if (active) refusal('procedure', 'phase active', changeAttempted) // guard: procedure-rebaseline-active

@@ -321,11 +321,11 @@ export async function runRehearsalPhases(config, prepared, {
   async function recoverService(handle, flow, applied) {
     let freshHandle
     await readStep(async (signal) => {
+      await resume(flow, signal)
       await q4(signal, true)
       await q5q6(signal)
       freshHandle = await fresh(signal, 'withdrawn')
       await probe(handle, 'rejected', signal)
-      await resume(flow, signal)
     })
     await readStep((signal) => verifyRecoveryPair(signal, applied))
     await apply('WITHDRAW_RESTORE', 'restore', 'WITHDRAW_RESTORE', (signal, start) => restore(freshHandle, signal, start))

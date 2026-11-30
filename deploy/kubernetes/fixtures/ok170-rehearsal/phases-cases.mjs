@@ -113,6 +113,7 @@ function fixture(dir, fault, recovery = 'blocked') {
   let withdrawn = false, released = false, rv = 10, now = 0, handle = 0, q7Reads = 0, sessionOpened = false
   let sleeps = 0, withdrawReads = 0, forwardVerified = false
   const retrySleeps = [], recoveryHandles = new Map(), parkedHandles = new Map()
+  const revokedHandles = new Set()
   // Attach a handler so removing an await fails the fixture assertion without
   // turning the mutation run into an unhandled rejection.
   const rejectCheck = (phase, reason) => {
@@ -129,6 +130,9 @@ function fixture(dir, fault, recovery = 'blocked') {
   let consoleRole = 'C0', producerRole = 'P0'
   const real = ['lost-h', 'uid', 'nonce'].includes(fault) ? procedureFixture(procedureApi, dir) : null
   const history = [], applies = [], aborts = [], handles = new Map()
+  const recoveryFault = (phase, name) => fault === phase + '-' + name
+    && ((phase === 're' && applies.at(-1) === 'EMERGENCY_C_MANIFEST')
+      || (phase === 'rb' && applies.at(-1) === recoveryArtifacts[1]))
   const hit = (name, details) => history.push({ name, ...details })
   const snapshot = () => real ? real.read().objects[2] : ({
     kind: 'Service', apiVersion: 'v1',
@@ -163,9 +167,15 @@ function fixture(dir, fault, recovery = 'blocked') {
         if (changed === 'WITHDRAW_RESTORE') withdrawn = false
         if (['C1_UPGRADE', 'C1_FORWARD'].includes(changed)) consoleRole = 'C1'
         if (changed === 'C0_ROLLBACK') consoleRole = 'C0'
-        if (changed === 'EMERGENCY_C_MANIFEST') consoleRole = fault === 're-c1r' ? 'C1R' : 'C1'
+        if (changed === 'EMERGENCY_C_MANIFEST') {
+          consoleRole = fault === 're-c1r' ? 'C1R' : 'C1'
+          if (fault === 're-restore-fresh-handle') revokedHandles.add(recoveryHandles.get('re'))
+        }
         if (changed === recoveryArtifacts[0]) consoleRole = 'C1R'
-        if (changed === recoveryArtifacts[1]) consoleRole = fault === 'rb-c1r' ? 'C1R' : 'C1'
+        if (changed === recoveryArtifacts[1]) {
+          consoleRole = fault === 'rb-c1r' ? 'C1R' : 'C1'
+          if (fault === 'rb-restore-fresh-handle') revokedHandles.add(recoveryHandles.get('rb'))
+        }
         if (['P1_MANIFEST', 'EMERGENCY_P_MANIFEST'].includes(changed)) producerRole = 'P1'
         if (changed === 'P0_MANIFEST') producerRole = 'P0'
       }
@@ -339,6 +349,7 @@ function fixture(dir, fault, recovery = 'blocked') {
         hit('q4', { phase, withdrawn })
         if (fault === 'slices') return ok('{}')
         let ready = fault === 'backend' && phase === 'p0' ? false : !withdrawn
+        if (recoveryFault(phase, 'ready-backend')) ready = true
         if (phase === 'g3-withdraw' && ['backend-retry', 'backend-never'].includes(fault)) {
           if (++withdrawReads === 1) now += 29625
           ready = fault === 'backend-never' || withdrawReads < 3
@@ -369,7 +380,7 @@ function fixture(dir, fault, recovery = 'blocked') {
         if (fault === 'withdraw-bound') now += 30001
         if (fault === 'stale-ui') return false
       }
-      return fault !== 'dependencies'
+      return fault !== 'dependencies' && !(check === 'q5' && recoveryFault(phase, 'q5'))
     },
     curl: async (phase, path) => {
       assert.equal(path, '/api/console/v0/overview')
@@ -392,9 +403,11 @@ function fixture(dir, fault, recovery = 'blocked') {
             handles.set(id, action)
             if (action === 'park') {
               parkedHandles.set(phase, id)
+              if (fault === 'park-request-delay' && phase === 're') now += 300000
               return valid({ handle: id, parked: true, codeIssued: fault === 'park' })
             }
             const response = valid({ handle: id, status: fault === 'login' ? 403 : 200, cookieSent: true })
+            if (action === 'fresh-login' && withdrawn && recoveryFault(phase, 'fresh-cookie')) delete response.cookieSent
             if (fault === 'raw-object') response.raw = { kind: 'Deployment', spec: { value: sensitive[2] } }
             if (fault === 'credential-filename') response.handle = sensitive[3]
             if (fault === 'cookie') response.handle = '__Host-ok_console_session=' + sensitive[0]
@@ -405,7 +418,9 @@ function fixture(dir, fault, recovery = 'blocked') {
           if (action === 'resume-control') return valid({ status: fault === 'control-200' ? 200 : 303, control: fault !== 'control', transactionCookieSent: true, elapsedMs: 1 })
           if (action === 'resume') {
             assert.equal(message.handle, parkedHandles.get(phase))
-            return valid({ status: 401, protectedStatus: 403, transactionCookieSent: true, newSession: false, elapsedMs: fault === 'callback-elapsed' ? 300000 : 1 })
+            if (fault === 'callback-response-delay' && phase === 're') now += 300001
+            const expired = fault === 'callback-elapsed' || recoveryFault(phase, 'callback-elapsed')
+            return valid({ status: 401, protectedStatus: 403, transactionCookieSent: true, newSession: false, elapsedMs: expired ? 300000 : 1 })
           }
           if (['re', 'rb'].includes(phase)) {
             if (!withdrawn && expectation === 'valid' && !recoveryHandles.has(phase)) recoveryHandles.set(phase, message.handle)
@@ -414,18 +429,22 @@ function fixture(dir, fault, recovery = 'blocked') {
           assert.deepEqual(message.routes, routes)
           if (fault === 'proxy' && expectation === 'withdrawn') return { ok: false, reason: 'TRANSPORT_OR_INPUT_FAILED', outcome: 'fail' }
           if (fault === 'callback-start' && phase === 'g3-rollback' && expectation === 'rejected') now += 300000
-          const protectedStatus = { withdrawn: 503, rejected: 403, valid: 200 }[expectation]
-          const status = expectation === 'rejected' ? 401 : 200
+          const oldRecoveryHandle = expectation === 'valid' && revokedHandles.has(message.handle)
+          const protectedStatus = oldRecoveryHandle ? 403 : { withdrawn: 503, rejected: 403, valid: 200 }[expectation]
+          const status = expectation === 'rejected' || oldRecoveryHandle ? 401 : 200
           const views = fault === 'three-views' && phase === 'g3-restore' && expectation === 'valid' ? 3 : 4
           const records = [['ingress-tls', null], ['port-forward-http', 0], ['port-forward-http', 1]].flatMap(([attribution, slot]) => [
             ...Array.from({ length: views }, () => ({ attribution, slot, route: 'protected', status: protectedStatus, cookieSent: true, elapsedMs: 1 })),
             { attribution, slot, route: 'session', status, cookieSent: true, elapsedMs: 1 },
           ])
           if (expectation === 'rejected') {
-            if (fault === 'session-200') records[4].status = 200
+            if (fault === 'session-200' || recoveryFault(phase, 'old-session')) records[4].status = 200
+            if (fault === 'session-route') records[4].route = 'protected'
             if (fault === 'session-order') [records[3], records[4]] = [records[4], records[3]]
             if (fault === 'session-no-cookie') delete records[4].cookieSent
           }
+          if ((fault === 'valid-session-401' && phase === 'g3-restore' && expectation === 'valid')
+            || (fault === 'withdrawn-session-401' && phase === 'g3-withdraw' && expectation === 'withdrawn')) records[4].status = 401
           return valid({ records })
         },
         async close() { hit('close') },
@@ -460,7 +479,7 @@ function fixture(dir, fault, recovery = 'blocked') {
 const rows = []
 const add = (id, run, replacement, fault = id) => rows.push({ id, run, replacement, fault })
 const stopCase = (fault, message, last = null, verify = () => {}) => async (run, dir) => {
-  const f = fixture(dir, fault, fault === 'rb-c1r' ? 'rendered' : 'blocked')
+  const f = fixture(dir, fault, fault?.startsWith('rb-') ? 'rendered' : 'blocked')
   await assert.rejects(() => run(f.config, f.prepared, f.dependencies), { message })
   assert.equal(f.applies.at(-1) ?? null, last)
   assert.equal(f.aborts.length, fault === 'latch' ? 0 : 1)
@@ -507,6 +526,9 @@ for (const [fault, phase, message, last] of [
   ['control-200', 'g3-rollback', 'session control proof missing', 'WITHDRAW'],
   ['session-200', 'g3-rollback', 'session four-view replica proof missing', 'C0_ROLLBACK'],
   ['session-order', 'g3-rollback', 'session four-view replica proof missing', 'C0_ROLLBACK'],
+  ['session-route', 'g3-rollback', 'session four-view replica proof missing', 'C0_ROLLBACK'],
+  ['valid-session-401', 'g3-restore', 'session four-view replica proof missing', 'WITHDRAW_RESTORE'],
+  ['withdrawn-session-401', 'g3-withdraw', 'session four-view replica proof missing', 'WITHDRAW'],
   ['session-no-cookie', 'g3-rollback', 'session four-view replica proof missing', 'C0_ROLLBACK'],
   ['nodes-stderr', 'p0', 'Q8 permission differs', null],
   ['namespaced-stderr', 'p0', 'Q8 permission differs', null],
@@ -587,6 +609,37 @@ for (const [fault, reason] of [['uid', 'kube-system UID'], ['nonce', 'marker non
     assert.deepEqual(evidence.events.filter(({ check }) => check === 'apply-attempt').map(({ artifact }) => artifact), [h, undo, h])
     assert.deepEqual(evidence.events.at(-1), { phase: 'g1', check: 'stop', lastAttempt: h })
   } })
+}
+
+const recoveryFailures = [
+  ['callback-elapsed', 'session-PARK_EXPIRED', 'resume', 'await resume(flow, signal)'],
+  ['ready-backend', 'Q4 ready backend count', 'q4', 'await q4(signal, true)'],
+  ['q5', 'q5 did not pass', 'q5', 'await q5q6(signal)'],
+  ['fresh-cookie', 'session login proof missing', 'fresh-login', "freshHandle = await fresh(signal, 'withdrawn')"],
+  ['old-session', 'session four-view replica proof missing', 'probe', "await probe(handle, 'rejected', signal)"],
+]
+for (const [phase, last] of [['re', 'EMERGENCY_C_MANIFEST'], ['rb', recoveryArtifacts[1]]]) {
+  for (const [name, message, check] of recoveryFailures) {
+    const id = phase + '-' + name
+    rows.push({ id, regression: true, run: stopCase(id, `STOP ${phase} ${message}`, last, (f, dir) => {
+      const events = parseFile(join(dir, 'phase-observations.json')).events.filter((event) => event.phase === phase)
+      const scheduled = schedule(phase === 'rb').events
+      const expected = scheduled.filter((event) => event.phase === phase)
+      const converged = expected.findIndex((event) => event.check === 'deployment-checks' && event.artifact === last)
+      const failed = expected.findIndex((event, index) => index > converged && event.check === check
+        && (check !== 'probe' || event.expectation === 'rejected'))
+      assert.ok(converged >= 0 && failed > converged)
+      assert.deepEqual(events, [...expected.slice(0, failed), { phase, check: 'stop', lastAttempt: last }])
+      const lastApply = scheduled.findIndex((event) => event.phase === phase && event.check === 'apply-attempt' && event.artifact === last)
+      assert.deepEqual(f.applies, scheduled.slice(0, lastApply + 1)
+        .filter((event) => event.check === 'apply-attempt').map((event) => event.artifact))
+    }) })
+  }
+}
+for (const [id, resumed] of [['park-request-delay', false], ['callback-response-delay', true]]) {
+  rows.push({ id, regression: true, run: stopCase(id, 'STOP re session-PARK_EXPIRED', 'EMERGENCY_C_MANIFEST', (f) => {
+    assert.equal(f.history.some(({ phase, name }) => phase === 're' && name === 'resume'), resumed)
+  }) })
 }
 
 // Independently transcribed admission owners and checkpoint order. Each
@@ -710,12 +763,12 @@ function schedule(rendered, retry = false) {
     note('restored', { intervalMs: 5000 })
   }
   function recoveryVerification(artifact) {
+    resumeFlow()
     q4(true)
     observed('q5')
     observed('q6')
     fresh('withdrawn')
     probe('rejected')
-    resumeFlow()
     event('recovery-pair', artifact)
     note('recovery-pair', { roles: ['C1', 'P1'] })
   }
@@ -923,6 +976,10 @@ rows.push({ id: 'backend-retry', regression: true, run: (run, dir) => success(ru
 add('phases-rb-skipped', success)
 add('phases-rb-result', success, "    evidence.finish = 'REHEARSAL PASS'")
 rows.push({ id: 'rendered happy path', run: (run, dir) => success(run, dir, 'rendered'), regression: true })
+for (const phase of ['re', 'rb']) {
+  const id = phase + '-restore-fresh-handle'
+  rows.push({ id, run: (run, dir) => success(run, dir, 'rendered', id), regression: true })
+}
 rows.push({ id: 'early timer waits for full restore gap', run: (run, dir) => success(run, dir, 'blocked', 'spacing-early'), regression: true })
 rows.push({ id: 'hashed replay after package rewrite', run: (run, dir) => success(run, dir, 'blocked', 'replay'), regression: true })
 rows.push({ id: 'concurrent procedure call during beforeApply', regression: true, async run(_run, dir) {
@@ -1008,8 +1065,15 @@ export const phaseCallsites = [
   ['recovery-q4', '      await q4(signal, true)\n', ''],
   ['recovery-q5-q6', '      await q5q6(signal)\n      freshHandle', '      freshHandle'],
   ['recovery-fresh', "      freshHandle = await fresh(signal, 'withdrawn')\n", ''],
-  ['recovery-prior-rejection', "      await probe(handle, 'rejected', signal)\n      await resume", '      await resume'],
-  ['recovery-resume', '      await resume(flow, signal)\n    })', '    })'],
+  ['recovery-prior-rejection', "\n      await probe(handle, 'rejected', signal)\n", '\n'],
+  ['recovery-resume', '      await resume(flow, signal)\n      await q4', '      await q4'],
+  ...recoveryFailures.flatMap(([name, , , call]) => ['re', 'rb'].map((phase) =>
+    [phase + '-swallowed-' + name, '\n      ' + call + '\n', '\n      ' + call + '.catch(() => {})\n', phase + '-' + name])),
+  ...['re', 'rb'].map((phase) => [phase + '-restore-old-handle', 'restore(freshHandle, signal, start)', 'restore(handle, signal, start)',
+    phase + '-restore-fresh-handle', stopCase(phase + '-restore-fresh-handle',
+      'STOP ' + phase + ' session four-view replica proof missing', 'WITHDRAW_RESTORE')]),
+  ['recovery-resume-after-q4', '      await resume(flow, signal)\n      await q4(signal, true)\n',
+    '      await q4(signal, true)\n      await resume(flow, signal)\n'],
   ['rb-recovery-verification', '          await recoverService(handle, flow, recoveryArtifacts[1])\n', ''],
   ['p0-exit-admissions', '        await exitAdmissions(p0, signal)\n', ''],
   ['gate-exit-admissions', '      await readStep((signal) => exitAdmissions(step, signal))\n', ''],
@@ -1025,6 +1089,13 @@ export const phaseCallsites = [
   ['intermediate-q3-unawaited', '      await checks.intermediateQ3', '      void checks.intermediateQ3', 'intermediate-q3'],
   ['verified-console', '            if (!rollback) verifiedConsole = c1p1[0]\n', '', undefined,
     stopCase(undefined, 'STOP re ambiguous runtime-identity state', 'EMERGENCY_P_MANIFEST')],
+  ['session-route', "subset[4].route === 'session' && ", '', 'session-route'],
+  ...['valid', 'withdrawn'].map((expectation) => [expectation + '-session-status',
+    'subset[4].status === sessionStatus', "(expectation === '" + expectation + "' || subset[4].status === sessionStatus)",
+    expectation + '-session-401']),
+  ['callback-response-time', ' || clock.now() - flow.started >= 300000) fail', ') fail', 'callback-response-delay'],
+  ['park-start-before-request', "    const started = clock.now()\n    const result = await request({ action: 'park' }, signal)\n",
+    "    const result = await request({ action: 'park' }, signal)\n    const started = clock.now()\n", 'park-request-delay'],
   ['session-status', ' && subset[4].status === sessionStatus', '', 'session-200'],
   ['session-order', 'Number.isFinite(row.elapsedMs) && row.elapsedMs >= 0)',
     "Number.isFinite(row.elapsedMs) && row.elapsedMs >= 0).sort((a, b) => Number(a.route === 'session') - Number(b.route === 'session'))", 'session-order'],

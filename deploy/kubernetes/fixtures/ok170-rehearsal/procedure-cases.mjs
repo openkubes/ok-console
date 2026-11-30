@@ -1784,7 +1784,7 @@ async function mutations() {
       const mutant = join(dir, row.cli ? 'mutant.sh' : 'procedure.mjs')
       writeFileSync(mutant, lines.join('\n'))
       if (!row.cli) {
-        for (const name of ['config.mjs', 'seed.mjs']) symlinkSync(resolve(dirname(source), name), join(dir, name))
+        for (const name of ['config.mjs', 'seed.mjs', 'common.mjs']) symlinkSync(resolve(dirname(source), name), join(dir, name))
       }
       const url = pathToFileURL(row.cli ? source : mutant).href
       let result = 'SURVIVED'

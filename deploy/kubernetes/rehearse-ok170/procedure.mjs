@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { referencePartial } from './seed.mjs'
 import { kubeconfigPath } from './config.mjs'
+import { prettyJson, sha256 } from './common.mjs'
 
 // Exact bytes of lines 121–132 including their final LF, inside the Bash fence.
 export const WRAPPER_SHA256 = '6359225b980d519eb52f8b2e0435e41305b97ceef4b8747972fdc6eb2354ecf5'
@@ -65,7 +66,6 @@ const gateInputNames = (text) =>
   [...text.matchAll(/--(?:allowlist|selected|snapshot) "\$([A-Z][A-Z_0-9]*)"/g)].map((match) => match[1])
 const shellQuote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
 const validId = (id) => typeof id === 'string' && /^[a-z][a-z0-9-]*$/.test(id)
-const json = (value) => JSON.stringify(value, null, 2) + '\n'
 
 export class ProcedureStop extends Error {
   constructor(phase, reason) {
@@ -89,7 +89,7 @@ export function loadWrapper(reviewedCheckout, changeAttempted = false) {
     const doc = readFileSync(join(reviewedCheckout, procedurePath), 'utf8')
     fence = /^```bash\r?\n(export KUBECTL_KUBERC[^\n]*\n[\s\S]*?)^kubectl version -o json\r?\nkubectl config current-context\r?\n```\r?$/m.exec(doc)?.[1]
   } catch { /* A missing procedure is wrapper drift too. */ }
-  if (!fence || createHash('sha256').update(fence).digest('hex') !== WRAPPER_SHA256) refusal('procedure', 'wrapper-drift', changeAttempted) // guard: procedure-wrapper
+  if (!fence || sha256(fence) !== WRAPPER_SHA256) refusal('procedure', 'wrapper-drift', changeAttempted) // guard: procedure-wrapper
   return fence
 }
 
@@ -378,7 +378,7 @@ async function verifyApplied(shell, phase, artifact, id, live, manager, record, 
       chmodSync(scratch, 0o700)
       input = join(scratch, 'request.json')
       request.metadata.resourceVersion = live.resourceVersion
-      writePrivate(input, json(request))
+      writePrivate(input, prettyJson(request))
     }
     record.appliedConfiguration = { derived: CONTINUITY_READ.line, object: id }
     const { status, stdout, stderr } = await shell.run(
@@ -434,9 +434,9 @@ export function writeCommands(phaseDir, commands, permittedNames) {
 
 function writePhase(phaseDir, commands, permittedNames, exits, timings, output) {
   writeCommands(phaseDir, commands, permittedNames)
-  writePrivate(join(phaseDir, 'exit-codes.json'), json(exits))
-  writePrivate(join(phaseDir, 'timings.json'), json(timings))
-  writePrivate(join(phaseDir, 'outputs', 'continuity.json'), json(output))
+  writePrivate(join(phaseDir, 'exit-codes.json'), prettyJson(exits))
+  writePrivate(join(phaseDir, 'timings.json'), prettyJson(timings))
+  writePrivate(join(phaseDir, 'outputs', 'continuity.json'), prettyJson(output))
 }
 
 /**
@@ -668,7 +668,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
       const path = resolve(outputDir, `rebaseline-${rebaselineOrdinal + 1}.json`)
       try {
         refuseOutput(path, 'procedure', changeAttempted) // guard: procedure-rebaseline-output
-        writePrivate(path, json(record)) // guard: procedure-rebaseline-write-order
+        writePrivate(path, prettyJson(record)) // guard: procedure-rebaseline-write-order
       } catch {
         stop('procedure', 'rebaseline evidence write failed')
       }

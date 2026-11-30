@@ -1,15 +1,15 @@
 import { spawnSync } from 'node:child_process'
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve, dirname } from 'node:path'
-import { randomBytes, createHash } from 'node:crypto'
+import { join, resolve } from 'node:path'
+import { randomBytes } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { checkTarget, targetEnvironment, context, recordCreatedObject } from './target.mjs'
 import { loadReferences, seedObjectSequence, seedProjection, budgets, referenceNames } from './seed.mjs'
 import { parse } from '../recovery-image.mjs'
-import { isRecord } from './common.mjs'
+import { isRecord, refuseSymlinkAncestors, sha256, stop as scopedStop } from './common.mjs'
 import { gateDelta, checkpointPlan, bindingPlan, unscheduledArtifacts, recoveryArtifacts, writeExpectations } from './expectations.mjs'
 
-const stop = (reason) => { throw new Error(`STOP expectations ${reason}`) }
+const stop = (reason) => scopedStop('expectations', reason)
 const live = 'ok-172-live', bg = 'ok-173-breakglass', service = 'Service/observed-state-producer'
 const liveNamespace = 'openkubes-console'
 const scratchIngressClass = 'ok170-scratch-no-controller'
@@ -118,10 +118,7 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
   if (typeof scratchLabel !== 'string' || !/^[a-z0-9][a-z0-9-]{0,24}$/.test(scratchLabel)) stop('scratch label') // guard: server-scratch-label
   output = resolve(output)
   if (lstatSync(output, { throwIfNoEntry: false }) || lstatSync(output + '.created-objects.json', { throwIfNoEntry: false }) || lstatSync(output + '.scratch-namespace.json', { throwIfNoEntry: false })) stop('output exists') // guard: server-output
-  for (let p = dirname(output); ; p = dirname(p)) {
-    if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) stop('symlink output') // guard: server-output-link
-    if (p === dirname(p)) break
-  }
+  refuseSymlinkAncestors(output, 'expectations') // guard: server-output-link
   const call = (args, object) => {
     const r = run(config, bounded(args), object === undefined ? undefined : JSON.stringify(object), inherited, { nonce })
     return typeof r === 'string' ? { status: 0, stdout: r, stderr: '' } : r
@@ -169,7 +166,7 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     // Code invariant: only planned (phase, artifact) pairs are read; an unplanned one throws on the lookup.
     const packageName = planned[phase][name]
     const bytes = readFileSync(join(root, packageName, name + '.json'))
-    const entry = { package: packageName, sha256: createHash('sha256').update(bytes).digest('hex') }
+    const entry = { package: packageName, sha256: sha256(bytes) }
     const phaseBindings = bindings[phase] ??= {}
     if (Object.hasOwn(phaseBindings, name) && !equal(phaseBindings[name], entry)) stop(`binding changed ${phase} ${name}`) // guard: server-binding-stable
     phaseBindings[name] = entry

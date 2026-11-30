@@ -8,6 +8,14 @@ export const expectationCases = []
 const add = (id, fn) => expectationCases.push({ id, fn })
 add('exp-recovery', (m) => reject(() => m.checkpointPlan('unknown'), 'recovery status'))
 add('exp-writer-link', (m, f) => { const p = join(f.dir, 'link'); symlinkSync(join(f.dir, 'absent'), p); reject(() => m.writeExpectations(p, { inputs: {} }), 'symlink output') })
+add('seed-gate-projection', (m) => {
+  const projected = {
+    spec: { replicas: 1 }, data: { value: 'text' }, binaryData: { value: 'dGV4dA==' }, immutable: false,
+    metadata: { labels: { app: 'fixture' }, annotations: { reason: 'fixture' }, finalizers: ['fixture'], ownerReferences: [{ uid: 'fixture' }] },
+  }
+  const live = { ...projected, kind: 'Fixture', status: {}, metadata: { ...projected.metadata, uid: 'server' } }
+  assert.deepEqual(m.seedProjection(live), projected)
+})
 add('exp-writer-exists', (m, f) => { const p = join(f.dir, 'exists'); mkdirSync(p); reject(() => m.writeExpectations(p, { inputs: {} }), 'output exists') })
 add('exp-writer-roots', (m, f) => reject(() => m.writeExpectations(join(f.dir, 'out'), { foreign: {} }), 'output roots'))
 add('exp-writer-tree', (m, f) => reject(() => m.writeExpectations(join(f.dir, 'out'), { inputs: [] }), 'output tree'))
@@ -61,6 +69,15 @@ add('server-output-link', (m, f) => { const o = serverFixture(m, f.dir); const p
 
 export const expectationMutations = []
 const mutation = (id, file, from, to, fn) => { expectationMutations.push({ id, file, from, to }); add(id, fn) }
+mutation('exp-writer-ancestor', 'expectations.mjs', "  refuseSymlinkAncestors(dir, 'expectations')", '', (m, f) => {
+  const actual = join(f.dir, 'actual'), link = join(f.dir, 'link'), output = join(link, 'out')
+  mkdirSync(actual)
+  symlinkSync(actual, link)
+  assert.throws(() => m.writeExpectations(output, { inputs: {} }), { message: 'STOP expectations symlink output' })
+  assert.equal(existsSync(join(actual, 'out')), false)
+  mkdirSync(join(actual, 'out'))
+  assert.throws(() => m.writeExpectations(output, { inputs: {} }), { message: 'STOP expectations output exists' })
+})
 const happy = (m, f) => {
   const o = serverFixture(m, f.dir); let result; assert.doesNotThrow(() => { result = o.run() })
   for (const [i, call] of o.calls.entries()) if (call.args?.includes('--dry-run=server')) {
@@ -92,7 +109,13 @@ mutation('server-status-filter', 'expectations-server.mjs', 'fidelityEntries: no
   o.noStatus = true
   assert.doesNotThrow(o.run)
 })
-mutation('server-default-base', 'expectations-server.mjs', 'return inScratch(base)', 'return o', happy)
+mutation('server-default-base', 'expectations-server.mjs', 'return inScratch(base)', 'return o', (m, f) => {
+  const { o } = happy(m, f)
+  const applies = o.calls.filter((c) => c.args?.[0] === 'apply' && !c.args.includes('--dry-run=server') &&
+    c.object.kind === 'Deployment' && c.object.metadata.name === 'ok-console')
+  assert.equal(applies[0].object.spec.revisionHistoryLimit, undefined)
+  assert.equal(applies[1].object.spec.revisionHistoryLimit, 10)
+})
 mutation('server-default-metadata', 'expectations-server.mjs', 'const base = { apiVersion: o.apiVersion, ...finalProjection(get(o)) }', 'const base = get(o)', happy)
 mutation('server-plain-apply-defaults', 'expectations-server.mjs', 'finalProjection(initialValues.get(o) ?? o)', 'finalProjection(o)', happy)
 mutation('server-inventory-namespace-guard', 'expectations-server.mjs', "if (!ns || admitted.some", "if (admitted.some", (m, f) => {

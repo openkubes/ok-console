@@ -1,4 +1,4 @@
-// Shared helpers for the rehearsal modules. New code imports from here; older modules migrate in a separate commit.
+// Shared helpers for the rehearsal modules.
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, lstatSync, writeFileSync, chmodSync } from 'node:fs'
 import { join, dirname } from 'node:path'

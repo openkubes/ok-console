@@ -1,15 +1,15 @@
 import { readFileSync, writeFileSync, mkdirSync, lstatSync, mkdtempSync, chmodSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { randomBytes, scryptSync, createHash } from 'node:crypto'
+import { randomBytes, scryptSync } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { parse } from '../recovery-image.mjs'
 import { stop, readJson } from './config.mjs'
 import { kubectl, checkTarget, assertSetupAbsent, createMarker, recordCreatedObject } from './target.mjs'
 import { patchDeployment } from './packages.mjs'
+import { prettyJson, sha256 } from './common.mjs'
 
 const namespace = 'openkubes-console'
-const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const key = (o) => `${o.kind}/${o.metadata.name}`
 const scope = (o) => o.metadata.namespace ? ['-n', o.metadata.namespace] : []
 const resource = (o) => `${o.kind}${o.apiVersion.includes('/') ? '.' + o.apiVersion.split('/')[0] : ''}/${o.metadata.name}`
@@ -286,7 +286,7 @@ export function ownershipRound(plans, { command, get, apply, record = { temporar
             const live = get(plan.base)
             const { path, tests, finalValue } = locate(live, tokens)
             const temporary = remove ? null : typeof finalValue === 'number' ? finalValue + 1 : typeof finalValue === 'boolean' ? !finalValue : typeof finalValue === 'string' ? finalValue + '-ok170-temporary' : {}
-            record.temporary.push({ object: key(plan.base), manager: entry.manager, path, operation: remove ? 'remove/restore' : 'toggle/restore', sha256: hash(temporary) }); save()
+            record.temporary.push({ object: key(plan.base), manager: entry.manager, path, operation: remove ? 'remove/restore' : 'toggle/restore', sha256: sha256(JSON.stringify(temporary)) }); save()
             patch(plan.base, entry.manager, [...tests, { op: remove ? 'remove' : 'replace', path, ...(remove ? {} : { value: temporary }) }])
             const parentPath = path.slice(0, path.lastIndexOf('/'))
             const parent = path.slice(1, path.lastIndexOf('/')).split('/').reduce((v, p) => v[p.replaceAll('~1', '/').replaceAll('~0', '~')], live)
@@ -362,7 +362,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
   const inventory = Object.entries(secretClasses).flatMap(([type, names]) => names.map((name) => `Secret ${type} ${name}`))
   const save = () => {
     writeFileSync(join(output, 'seed-inventory.txt'), inventory.join('\n') + '\n', { mode: 0o600 })
-    writeFileSync(join(output, 'seed-record.json'), JSON.stringify(record, null, 2) + '\n', { mode: 0o600 })
+    writeFileSync(join(output, 'seed-record.json'), prettyJson(record), { mode: 0o600 })
   }
   let setup = true, step = 'target check'
   const command = (args, input) => run(config, args, input, inherited, { nonce, setup })
@@ -443,7 +443,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     seedObjectSequence(rendered.filter((o) => o !== ns), refs, breakglass, {
       command, get, apply, now, sleep, record, save, timed,
       setStep: (value) => { step = value }, onState: (line) => inventory.push(line),
-      onFidelity: (fidelity) => writeFileSync(join(output, 'fidelity.json'), JSON.stringify(fidelity, null, 2) + '\n', { mode: 0o600 }),
+      onFidelity: (fidelity) => writeFileSync(join(output, 'fidelity.json'), prettyJson(fidelity), { mode: 0o600 }),
       afterInitialApply: () => {
         for (const o of rendered.filter((o) => o.kind === 'Certificate')) wait('certificate/' + o.metadata.name, budgets.certificate, ['wait', ...scope(o), resource(o), '--for=condition=Ready'])
         const cluster = rendered.find((o) => o.kind === 'Cluster')

@@ -1,8 +1,9 @@
 import { readFileSync, statSync, existsSync } from 'node:fs'
 import { resolve, dirname, isAbsolute } from 'node:path'
-import { parse, isRecord } from '../recovery-image.mjs'
+import { parse } from '../recovery-image.mjs'
+import { isRecord, stop } from './common.mjs'
 
-export function stop(scope, reason) { throw new Error(`STOP ${scope} ${reason}`) }
+export { stop } from './common.mjs'
 export const readJson = (path) => parse('json', readFileSync(path, 'utf8'), 'STOP config invalid JSON')
 export function exact(value, required, optional = []) {
   if (!isRecord(value) || required.some((key) => !Object.hasOwn(value, key)) || Object.keys(value).some((key) => ![...required, ...optional].includes(key))) stop('config', 'keys') // guard: config-keys

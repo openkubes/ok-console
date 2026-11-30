@@ -1,13 +1,12 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { parse } from '../recovery-image.mjs'
-import { createHash } from 'node:crypto'
 import { isIP } from 'node:net'
 import { isDeepStrictEqual } from 'node:util'
 import { stop, readJson, kubeconfigPath } from './config.mjs'
+import { prettyJson, sha256 } from './common.mjs'
 
 const hashes = new WeakMap()
-const digest = (config) => createHash('sha256').update(readFileSync(config.kubeconfig)).digest('hex')
 export function serverUrl(value) {
   const url = new URL(value)
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) stop('target', 'server URL') // guard: target-url
@@ -28,7 +27,7 @@ export function targetEnvironment(config, inherited = process.env) {
   return { ...inherited, KUBECONFIG: config.kubeconfig, KUBECTL_KUBERC: 'false' }
 }
 export function kubectl(config, args, input, inherited = process.env, { nonce, setup = false } = {}) {
-  if (hashes.get(config) !== digest(config)) stop('target', 'kubeconfig changed or unchecked') // guard: target-hash
+  if (hashes.get(config) !== sha256(readFileSync(config.kubeconfig))) stop('target', 'kubeconfig changed or unchecked') // guard: target-hash
   if (args[0] !== 'get' && !(args[0] === 'config' && args[1] === 'view')) checkTarget(config, { nonce, setup, inherited }) // guard: target-kubectl-write-check
   return targetRead(config, args, input, inherited)
 }
@@ -58,7 +57,7 @@ export function checkKubeconfig(config, document) {
 export function checkTarget(config, { nonce, setup = false, inherited = process.env, run = targetRead, lookup = lookupHost } = {}) {
   if (run === kubectl) run = targetRead // guard: target-default-reader
   hashes.delete(config) // guard: target-invalidate
-  const initialHash = digest(config)
+  const initialHash = sha256(readFileSync(config.kubeconfig))
   targetEnvironment(config, inherited)
   if (!setup && (typeof nonce !== 'string' || !nonce.trim())) stop('target', 'marker nonce required') // guard: target-required-nonce
   const documents = parse('yaml', readFileSync(config.kubeconfig, 'utf8'), 'STOP target kubeconfig YAML')
@@ -79,7 +78,7 @@ export function checkTarget(config, { nonce, setup = false, inherited = process.
   if (nodes.items.some((node) => typeof node.metadata?.name !== 'string' || !node.metadata.name.startsWith(config.nodePrefix))) stop('target', 'node prefix') // guard: target-prefix
   if (setup && call(['get', 'configmap', 'ok170-rehearsal-marker', '-n', 'kube-system', '--ignore-not-found', '-o', 'json']).trim()) stop('target', 'setup marker exists') // guard: target-setup-marker
   if (!setup) verifyMarker(config, nonce, run, inherited)
-  if (digest(config) !== initialHash) stop('target', 'kubeconfig changed during check') // guard: target-stable
+  if (sha256(readFileSync(config.kubeconfig)) !== initialHash) stop('target', 'kubeconfig changed during check') // guard: target-stable
   hashes.set(config, initialHash)
   return { server: config.expectedServer, kubeSystemUid: uid }
 }
@@ -112,7 +111,7 @@ export function recordCreatedObject(path, object) {
   const records = existsSync(path) ? readJson(path) : []
   if (!Array.isArray(records) || records.some((entry) => entry.kind === id.kind && entry.name === id.name && entry.namespace === id.namespace)) stop('target', 'duplicate created record') // guard: target-duplicate
   records.push({ ...id, uid: object.metadata.uid })
-  writeFileSync(path, `${JSON.stringify(records, null, 2)}\n`, { mode: 0o600 })
+  writeFileSync(path, prettyJson(records), { mode: 0o600 })
 }
 export function createMarker(config, nonce, recordPath, run = kubectl) {
   if (typeof nonce !== 'string' || !nonce.trim()) stop('target', 'marker nonce required') // guard: target-create-nonce

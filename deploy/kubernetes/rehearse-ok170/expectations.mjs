@@ -1,12 +1,12 @@
 import { isDeepStrictEqual as equal } from 'node:util'
-import { createHash } from 'node:crypto'
 import { mkdirSync, chmodSync, lstatSync, writeFileSync, rmSync } from 'node:fs'
 import { resolve, dirname, join } from 'node:path'
 
-const record = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
-const stop = (reason) => { throw new Error(`STOP expectations ${reason}`) }
-const stable = (x) => Array.isArray(x) ? x.map(stable) : record(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, stable(x[k])])) : x
-export const expectationBytes = (x) => JSON.stringify(stable(x), null, 2) + '\n'
+import { isRecord, prettyJson, refuseSymlinkAncestors, sha256, stop as scopedStop } from './common.mjs'
+
+const stop = (reason) => scopedStop('expectations', reason)
+const stable = (x) => Array.isArray(x) ? x.map(stable) : isRecord(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, stable(x[k])])) : x
+export const expectationBytes = (x) => prettyJson(stable(x))
 const esc = (x) => x.replaceAll('~', '~0').replaceAll('/', '~1')
 const absent = Symbol('absent')
 // Mirrors ok170-gates.mjs:77-104. Arrays use numeric JSON pointers in gate deltas.
@@ -18,7 +18,7 @@ export function projection(x) {
 }
 function differences(a, b, path = '') {
   if (equal(a, b)) return []
-  const branch = (v) => record(v) || Array.isArray(v)
+  const branch = (v) => isRecord(v) || Array.isArray(v)
   if ((branch(a) || a === absent) && (branch(b) || b === absent) && (a === absent || b === absent || Array.isArray(a) === Array.isArray(b))) {
     const keys = [...new Set([...Object.keys(a === absent ? {} : a), ...Object.keys(b === absent ? {} : b)])]
     if (keys.length) return keys.flatMap((k) => differences(a !== absent && Object.hasOwn(a, k) ? a[k] : absent, b !== absent && Object.hasOwn(b, k) ? b[k] : absent, `${path}/${esc(k)}`))
@@ -27,7 +27,7 @@ function differences(a, b, path = '') {
 }
 function at(x, path) {
   for (const k of path.slice(1).split('/').map((s) => s.replaceAll('~1', '/').replaceAll('~0', '~'))) {
-    if ((!record(x) && !Array.isArray(x)) || !Object.hasOwn(x, k)) return absent
+    if ((!isRecord(x) && !Array.isArray(x)) || !Object.hasOwn(x, k)) return absent
     x = x[k]
   }
   return x
@@ -104,16 +104,14 @@ export function bindingPlan(recoveryStatus) {
 /** A new output directory only. All names originate from the result tree, never argv. */
 export function writeExpectations(dir, result) {
   dir = resolve(dir)
-  for (let p = dir; ; p = dirname(p)) {
-    const stat = lstatSync(p, { throwIfNoEntry: false })
-    if (stat?.isSymbolicLink()) stop('symlink output') // guard: exp-writer-link
-    if (p === dir && stat) stop('output exists') // guard: exp-writer-exists
-    if (p === dirname(p)) break
-  }
-  if (!record(result) || !Object.keys(result).length || Object.keys(result).some((k) => !['inputs', 'expectations'].includes(k))) stop('output roots') // guard: exp-writer-roots
+  const stat = lstatSync(dir, { throwIfNoEntry: false })
+  if (stat?.isSymbolicLink()) stop('symlink output') // guard: exp-writer-link
+  if (stat) stop('output exists') // guard: exp-writer-exists
+  refuseSymlinkAncestors(dir, 'expectations')
+  if (!isRecord(result) || !Object.keys(result).length || Object.keys(result).some((k) => !['inputs', 'expectations'].includes(k))) stop('output roots') // guard: exp-writer-roots
   const files = new Map()
   function walk(value, prefix) {
-    if (!record(value)) stop('output tree') // guard: exp-writer-tree
+    if (!isRecord(value)) stop('output tree') // guard: exp-writer-tree
     for (const [name, child] of Object.entries(value)) {
       if (!/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(name) || name === 'SHA256SUMS') stop('output name') // guard: exp-writer-name
       const path = prefix ? `${prefix}/${name}` : name
@@ -138,7 +136,7 @@ export function writeExpectations(dir, result) {
       writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 }); chmodSync(target, 0o600)
     }
     for (const root of Object.keys(tree)) {
-      const sums = [...files].filter(([p]) => p.startsWith(root + '/')).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([p, bytes]) => `${createHash('sha256').update(bytes).digest('hex')}  ./${p.slice(root.length + 1)}\n`).join('')
+      const sums = [...files].filter(([p]) => p.startsWith(root + '/')).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([p, bytes]) => `${sha256(bytes)}  ./${p.slice(root.length + 1)}\n`).join('')
       const path = join(dir, root, 'SHA256SUMS'); writeFileSync(path, sums, { flag: 'wx', mode: 0o600 }); chmodSync(path, 0o600)
     }
   } catch { if (created) rmSync(dir, { recursive: true, force: true }); stop('write failed') }

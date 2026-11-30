@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, existsSync, renameSync, cpSync } from 'node:fs'
 import { resolve, join, dirname, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { parse } from '../recovery-image.mjs'
 import { stop, readJson } from './config.mjs'
+import { prettyJson, sha256 } from './common.mjs'
 
 export const inputNames = ['deltas', 'allowlist', 'release-selected', 'undo-selected', 'pre-h-allowlist', 'post-h-allowlist']
 // Package name, builder checkpoint, ownership state, verifier inputs directory.
@@ -16,8 +16,7 @@ export const packagePlan = [
   ['forward', 'forward', 'post-h', 'forward'],
 ]
 export const toolNames = ['build-ok170-g0-package.mjs', 'ok170-gates.mjs', 'verify-ok-shared-readonly.sh', 'recovery-image.mjs', 'recovery-render.mjs']
-export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
-const json = (value) => `${JSON.stringify(value, null, 2)}\n`
+export { sha256 } from './common.mjs'
 function files(root, prefix = '') {
   return readdirSync(join(root, prefix)).sort().flatMap((name) => {
     const path = join(prefix, name)
@@ -126,7 +125,7 @@ export function rehearsalCopy(original, copy, clientId) {
     const before = readFileSync(join(original, name))
     const docs = documents(name, before), patched = structuredClone(docs)
     patched.forEach((object) => patchDeployment(object, clientId))
-    if (!isDeepStrictEqual(docs, patched)) writeFileSync(join(copy, name), name.endsWith('.yaml') ? patched.map(json).join('---\n') : json(patched[0]), { mode: 0o600 })
+    if (!isDeepStrictEqual(docs, patched)) writeFileSync(join(copy, name), name.endsWith('.yaml') ? patched.map(prettyJson).join('---\n') : prettyJson(patched[0]), { mode: 0o600 })
   }
   const proof = verifyDeviation(original, copy, clientId)
   cpSync(join(original, 'SHA256SUMS'), join(copy, 'original-SHA256SUMS'), { errorOnExist: true, force: false })
@@ -146,7 +145,7 @@ export function generateOverlay(config, path, env) {
   const c = containers.findIndex((item) => item.name === 'console')
   const e = containers[c].env.findIndex((item) => item.name === 'OK_CONSOLE_OIDC_CLIENT_ID')
   const patch = [{ op: 'replace', path: `/spec/template/spec/containers/${c}/env/${e}/value`, value: config.oidc.clientId }]
-  writeFileSync(join(path, 'kustomization.yaml'), json({ apiVersion: 'kustomize.config.k8s.io/v1beta1', kind: 'Kustomization', resources: [base], patches: [{ target: { group: 'apps', version: 'v1', kind: 'Deployment', name: 'ok-console', namespace: 'openkubes-console' }, patch: JSON.stringify(patch) }] }), { mode: 0o600, flag: 'wx' })
+  writeFileSync(join(path, 'kustomization.yaml'), prettyJson({ apiVersion: 'kustomize.config.k8s.io/v1beta1', kind: 'Kustomization', resources: [base], patches: [{ target: { group: 'apps', version: 'v1', kind: 'Deployment', name: 'ok-console', namespace: 'openkubes-console' }, patch: JSON.stringify(patch) }] }), { mode: 0o600, flag: 'wx' })
 }
 function clientEntries(value) {
   if (!value || typeof value !== 'object') return []
@@ -247,8 +246,8 @@ export function buildPackages(config, output, inputs, { inherited = process.env 
     }
     generateOverlay(config, join(stage, 'overlay'), env)
     verifyToolBindings(config, tools)
-    writeFileSync(join(stage, 'package-record.json'), json({ packages: records, tools }), { mode: 0o600, flag: 'wx' })
-    writeFileSync(join(stage, 'deviation-proof.json'), json(deviations), { mode: 0o600, flag: 'wx' })
+    writeFileSync(join(stage, 'package-record.json'), prettyJson({ packages: records, tools }), { mode: 0o600, flag: 'wx' })
+    writeFileSync(join(stage, 'deviation-proof.json'), prettyJson(deviations), { mode: 0o600, flag: 'wx' })
     writeSums(stage)
     scanSecrets(stage, config)
     // Relative overlay bases have the same depth after the staging directory is renamed.

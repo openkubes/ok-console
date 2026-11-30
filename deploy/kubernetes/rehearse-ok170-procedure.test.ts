@@ -41,6 +41,13 @@ it('anchors each table command verbatim in the reviewed Bash fence or procedure 
   for (const phase of Object.values(procedure.PHASE_BOUNDS)) {
     expect(lines[phase.line - 1]).toContain(`${phase.text} — CHANGES ok-shared (≤${phase.bound! / 60} min`)
   }
+  expect(procedure.derivedCommands.inspect).toMatchObject({ line: 225, text: '', changes: [] })
+  for (const id of ['recovery-bootstrap', 'recovery-post'] as const) {
+    const recovery = procedure.derivedCommands[id]
+    expect(recovery).toMatchObject({ line: 244, text: '-f "$ARTIFACT"', changes: ['Deployment/ok-console'], bound: 180 })
+    expect(lines[recovery.line - 1]).toContain('k apply --server-side --field-manager=ok-172-live -f ')
+    expect(lines[recovery.line - 1]).toContain(`≤${recovery.bound} s per Deployment`)
+  }
   const [, producer, console] = /Producer ≤(\d+) s, Console ≤(\d+) s/.exec(lines[255])!
   expect(procedure.COMMANDS['initial-producer'].bound).toBe(Number(producer))
   expect(procedure.COMMANDS['initial-console'].bound).toBe(Number(console))

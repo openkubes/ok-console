@@ -167,7 +167,7 @@ export function createChecks(config, prepared, { run = execute, latchStop, artif
     return matching[0]
   }
 
-  function approvedImages(phase, applied) {
+  function approvedImages(phase, applied, priorConsoleRole) {
     const checkpoint = verifierPackages.get(phase)
     const step = steps.get(phase)
     const deployments = step?.applies.filter((name) => !['WITHDRAW', 'WITHDRAW_RESTORE'].includes(name))
@@ -175,10 +175,9 @@ export function createChecks(config, prepared, { run = execute, latchStop, artif
     if (checkpoint && (!applied || applied === 'checkpoint')) return expectedImages(release, checkpointRoles.get(checkpoint))
     if ((!applied || deployments?.includes(applied)) && unchangedRoles.has(phase)) return expectedImages(release, unchangedRoles.get(phase))
     if (applied && mixedRoles.has(phase) && deployments.includes(applied)) return expectedImages(release, applied === deployments[0] ? mixedRoles.get(phase) : checkpointRoles.get(checkpoint))
-    // The scheduled RE follows verified G3 forward and restore. Abort recovery
-    // has its own entry state. Scheduled RB follows RE on its settled producer.
-    if (phase === 're' && applied === 'EMERGENCY_P_MANIFEST') {
-      return expectedImages(release, ['C1', artifactRole(phase, applied, 1)])
+    // The caller identifies the Console already verified at Recovery E entry.
+    if (phase === 're' && applied === 'EMERGENCY_P_MANIFEST' && priorConsoleRole) {
+      return expectedImages(release, [priorConsoleRole, artifactRole(phase, applied, 1)])
     }
     if (phase === 're' && applied === 'EMERGENCY_C_MANIFEST') {
       return expectedImages(release, [artifactRole(phase, applied, 0), artifactRole(phase, 'EMERGENCY_P_MANIFEST', 1)])
@@ -209,7 +208,7 @@ export function createChecks(config, prepared, { run = execute, latchStop, artif
   return {
     latchStop,
     // Wire this to the q1 procedure step's check(stdout, signal) callback.
-    checkQ1: (phase, stdout, applied) => observe(phase, () => validateQ1(phase, stdout, approvedImages(phase, applied))),
+    checkQ1: (phase, stdout, applied, priorConsoleRole) => observe(phase, () => validateQ1(phase, stdout, approvedImages(phase, applied, priorConsoleRole))),
     health: (phase, signal) => observe(phase, () => privateScratch(async (dir) => {
       // An empty default config keeps the exact procedure argv and prevents local curl overrides.
       writeFileSync(join(dir, '.curlrc'), '', { flag: 'wx', mode: 0o600 })
@@ -222,9 +221,9 @@ export function createChecks(config, prepared, { run = execute, latchStop, artif
         if (code.trim() !== '204') phaseStop(phase, 'health ' + endpoint + ' expected 204') // guard: checks-health-status
       }
     })),
-    runtimeIdentity(phase, roles, signal, expected, applied) {
+    runtimeIdentity(phase, roles, signal, expected, applied, priorConsoleRole) {
       return observe(phase, () => privateScratch(async (dir) => {
-        const approved = approvedImages(phase, applied)
+        const approved = approvedImages(phase, applied, priorConsoleRole)
         const requested = roles === undefined ? approved : expectedImages(release, roles)
         checkExpectedImages(phase, requested, approved)
         const images = expected === undefined ? requested : expected

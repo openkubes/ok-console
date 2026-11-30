@@ -55,7 +55,8 @@ export const COMMANDS = Object.freeze({
 // commands and obtains each named object with its own resourceVersion.
 export const CONTINUITY_READ = command(225, 'k get deployment/ok-console deployment/observed-state-producer service/observed-state-producer configmap/observed-state-producer-cluster-observations ingress/ok-console --show-managed-fields -o json')
 // Derived L225 check envelope and L244 per-Deployment recovery extracts.
-const derivedCommands = Object.freeze({
+// phases.mjs orders bootstrap before post-recovery and binds each extract.
+export const derivedCommands = Object.freeze({
   inspect: command(CONTINUITY_READ.line, ''),
   'recovery-bootstrap': command(244, '-f "$ARTIFACT"', { changes: ['Deployment/ok-console'], bound: 180 }),
   'recovery-post': command(244, '-f "$ARTIFACT"', { changes: ['Deployment/ok-console'], bound: 180 }),
@@ -462,7 +463,7 @@ function writePhase(phaseDir, commands, permittedNames, exits, timings, output) 
 
 /**
  * One runner per execution. A phase uses one Bash child and a fixed environment.
- * Optional checks receive private stdout, an AbortSignal and a warning flag.
+ * Optional checks receive private stdout, an AbortSignal and private step metadata.
  * beforeApply rechecks the target and marker. onAttempt runs immediately before
  * sending a change request, including requests whose response is later lost.
  *
@@ -594,7 +595,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
           checkConcurrentFailure()
           const { text, prefix } = shellCommand(entry)
           commands.push(names)
-          const exit = { command: commandId, status: null }
+          const exit = text ? { command: commandId, status: null } : { command: commandId, derived: entry.line }
           exits.push(exit)
           if (entry.changes.length) {
             onAttempt?.()
@@ -602,9 +603,9 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
           }
           // Bounds govern convergence. A change request may already have landed,
           // so always wait for it to return and record the closing read.
-          const result = text ? await shell.run(text, prefix) : { status: 0, stdout: '', stderr: '' }
-          exit.status = result.status
-          exit.stderrNonEmpty = result.stderr.length !== 0
+          const result = text ? await shell.run(text, prefix) : { stdout: '', stderr: '' }
+          const stderrNonEmpty = result.stderr.length !== 0
+          if (text) Object.assign(exit, { status: result.status, stderrNonEmpty })
           let returned = before
           let stepFailure
           try {
@@ -620,8 +621,8 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
               }
             }
             const remaining = budget()
-            if (result.status === 0 && check && remaining > 0) {
-              try { await runCheck((signal) => check(result.stdout, signal, { stderrNonEmpty: exit.stderrNonEmpty, before: record.before }), remaining, id) }
+            if ((!text || result.status === 0) && check && remaining > 0) {
+              try { await runCheck((signal) => check(result.stdout, signal, { stderrNonEmpty, before: record.before }), remaining, id) }
               catch (error) {
                 callerCheckFailed = true
                 if (!(error instanceof ProcedureStop || error instanceof ProcedureRefusal)) stop(id, 'step check failed ' + commandId) // guard: procedure-caller-check-stop
@@ -636,7 +637,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
           try { after = await checkpoint(shell, id) }
           catch (error) { throw stepFailure ?? error }
           record.after = publicVersions(after)
-          if (result.status !== 0) stop(id, 'command failed ' + commandId) // guard: procedure-command-status
+          if (text && result.status !== 0) stop(id, 'command failed ' + commandId) // guard: procedure-command-status
           if (stepFailure) throw stepFailure // guard: procedure-step-check
           record.attributed = movement(returned, after, id, entry.changes)
           if (exceeded) stop(id, 'time bound exceeded') // guard: procedure-time-bound

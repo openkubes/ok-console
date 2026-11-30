@@ -1,6 +1,7 @@
 // runRehearsalPhases(config, prepared, dependencies) consumes prepareRun's pinned
 // output. procedure is one createProcedure runner, including its beforeApply
-// target/marker check and latchStop. checks, session and replicas default to M5c
+// target/marker check and latchStop. Its evidence directory is separate from
+// the private snapshots under the run output. checks, session and replicas default to M5c
 // factories. gate(phase, argv, signal) runs the reviewed gate or throws.
 // read(phase, argv, signal) returns {status, stdout, stderr} from k, including
 // the expected denials of auth can-i. inspect(phase, check, input, signal)
@@ -13,7 +14,6 @@
 // owns routing; clock.now()/sleep(ms, signal) are monotonic milliseconds.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { verifySums } from './binding.mjs'
@@ -22,13 +22,15 @@ import { isRecord, sha256, writePrivateJson } from './common.mjs'
 import { bindingPlan, checkpointPlan, readmissionRequired, recoveryArtifacts } from './expectations.mjs'
 import { assertUndoDryRun } from './expectations-server.mjs'
 import { scanSecrets } from './packages.mjs'
-import { COMMANDS, PROCEDURE_MANAGER, ProcedureRefusal, ProcedureStop, phaseStop } from './procedure.mjs'
+import { COMMANDS, derivedCommands, PROCEDURE_MANAGER, ProcedureRefusal, ProcedureStop, phaseStop } from './procedure.mjs'
 import { q9Roles } from './q9.mjs'
 import { checkSessionOutcome, startSession, withReplicas } from './session.mjs'
 
 const service = 'Service/observed-state-producer'
 const manager = 'ok-173-breakglass'
 const selector = 'openkubes.io/ok170-fault=unavailable'
+const c1p1 = ['C1', 'P1']
+const nodesWarning = "Warning: resource 'nodes' is not namespace scoped\n"
 const managedFields = '--show-managed-fields'
 const routeKinds = [
   /^\/api\/console\/v0\/overview$/, /^\/api\/console\/v0\/clusters$/,
@@ -54,7 +56,7 @@ export async function runRehearsalPhases(config, prepared, {
   const evidence = { finish: null, events: [] }
   let stopped = false
   let scratch, sequence = 0, fileNumber = 0, phase = 'p0', session, checks, lastAttempt = null, h = false
-  let stage, oracle, inputs, pins, plan, recovery, p0Service, initialInventory, unscheduled, baseline
+  let stage, oracle, inputs, pins, plan, recovery, p0Service, initialInventory, unscheduled, baseline, verifiedConsole
   const copies = new Map()
   const fail = (reason) => phaseStop(phase, reason)
   const noted = (check, details = {}) => evidence.events.push({ phase, check, ...details })
@@ -86,7 +88,7 @@ export async function runRehearsalPhases(config, prepared, {
   const readStep = (check) => run([{ command: 'inspect', check: (_, signal) => check(signal) }])
   async function commandRead(args, signal, reason) {
     let result
-    try { result = await read(phase, args, signal) } catch { /* Capture diagnostics privately. */ }
+    try { result = await read(phase, args, signal) } catch { /* Keep transport diagnostics out of evidence. */ }
     if (!kubectlOk(result)) fail(reason) // guard: phases-read
     return result.stdout
   }
@@ -114,6 +116,7 @@ export async function runRehearsalPhases(config, prepared, {
     const actual = [...oracle.keys()].filter((key) => key.startsWith(owner + '/')).map((key) => key.slice(owner.length + 1))
     if (expected.some((key) => !actual.includes(key))) fail('admission file missing') // guard: phases-admission-missing
     if (actual.some((key) => !expected.includes(key))) fail('admission file unlisted') // guard: phases-admission-extra
+    noted('admission-coverage', { owner, files: expected })
   }
   function guardCoverage(step) {
     const { phase: owner, admits, applies, readmit } = step
@@ -121,6 +124,7 @@ export async function runRehearsalPhases(config, prepared, {
       ...new Set([...admits, ...applies].map(delta)),
       ...readmit.filter((name) => applies.includes(name)).map(post),
       ...applies.filter(isDeployment).map(deploymentDelta),
+      ...(owner === 'p0' ? ['undo/' + delta('HANDOVER_UNDO_ARTIFACT')] : []),
     ])
   }
   async function entry(step, signal) {
@@ -142,16 +146,19 @@ export async function runRehearsalPhases(config, prepared, {
     noted('q3-checkpoint')
   }
   async function q1q2(stdout, signal, applied) {
-    await checks.checkQ1(phase, stdout, applied)
-    await checks.runtimeIdentity(phase, undefined, signal, undefined, applied) // guard: phases-runtime-identity
+    await checks.checkQ1(phase, stdout, applied, verifiedConsole)
+    await checks.runtimeIdentity(phase, undefined, signal, undefined, applied, verifiedConsole) // guard: phases-runtime-identity
     noted('q1-q2', applied ? { artifact: applied } : {})
   }
-  async function apply(name, command, variable, after) {
-    await readStep((signal) => admit(phase, name, delta(name), signal))
+  async function apply(name, command, variable, after, before) {
+    await readStep(async (signal) => {
+      await admit(phase, name, delta(name), signal)
+      if (before) await before(signal)
+    })
     const item = artifact(phase, name)
     const start = clock.now()
     const steps = [{ command, onAttempt: attempted(name), check: isDeployment(name) ? async (_, signal) => {
-      const bound = COMMANDS[command]?.bound ?? 180
+      const bound = (COMMANDS[command] ?? derivedCommands[command]).bound
       await commandRead(['rollout', 'status', item.id, '--timeout=' + bound + 's'], signal, 'Deployment rollout failed')
     } : after && ((_, signal) => after(signal, start)) }]
     if (isDeployment(name)) steps.push({ command: 'q1', check: async (stdout, signal) => {
@@ -159,7 +166,7 @@ export async function runRehearsalPhases(config, prepared, {
       await ownership(signal)
       await checks.intermediateQ3(phase, name, signal)
       await checks.health(phase, signal)
-      const bound = COMMANDS[command]?.bound ?? 180
+      const bound = (COMMANDS[command] ?? derivedCommands[command]).bound
       if (clock.now() - start > bound * 1000) fail('Deployment time bound exceeded') // guard: phases-rollout-bound
       noted('deployment-checks', { artifact: name })
     } })
@@ -217,7 +224,8 @@ export async function runRehearsalPhases(config, prepared, {
         const allow = name === 'observed-state-producer' && resource === 'nodes'
         let result
         try { result = await read(phase, ['auth', 'can-i', verb, resource, subject], signal) } catch { /* Refuse transport failures. */ }
-        if (result?.status !== (allow ? 0 : 1) || result.stderr !== '' || result.stdout?.trim() !== (allow ? 'yes' : 'no')) fail('Q8 permission differs') // guard: phases-q8
+        const clean = result?.stderr === '' || (resource === 'nodes' && result?.stderr === nodesWarning)
+        if (result?.status !== (allow ? 0 : 1) || !clean || typeof result.stdout !== 'string' || result.stdout.trim() !== (allow ? 'yes' : 'no')) fail('Q8 permission differs') // guard: phases-q8
       }
     }
     noted('q8')
@@ -285,20 +293,28 @@ export async function runRehearsalPhases(config, prepared, {
     await q4(signal, false, until)
     await probe(handle, 'valid', signal)
     const first = clock.now()
-    await clock.sleep(5000, signal)
-    const interval = clock.now() - first
-    if (interval < 5000) fail('restore probes less than 5 s apart') // guard: phases-restore-spacing
+    let interval = 0
+    while (interval < 5000) {
+      await clock.sleep(5000 - interval, signal)
+      const measured = clock.now() - first
+      if (!Number.isFinite(measured) || measured <= interval) fail('restore probes less than 5 s apart') // guard: phases-restore-spacing
+      interval = measured
+    }
     await probe(handle, 'valid', signal)
     if (clock.now() > until) fail('restore time bound exceeded') // guard: phases-restore-bound
     noted('restored', { intervalMs: interval })
   }
-  async function prepare(expectation) {
-    let handle, flow
+  async function validBefore(expectation, parkNow = false) {
+    let handle
     await readStep(async (signal) => {
       handle = await fresh(signal, expectation)
-      flow = await park(signal)
+      if (parkNow) await park(signal)
     })
-    return { handle, flow }
+    return handle
+  }
+  async function verifyRecoveryPair(signal, applied) {
+    await checks.runtimeIdentity(phase, c1p1, signal, undefined, applied) // guard: phases-recovery-pair
+    noted('recovery-pair', { roles: c1p1 })
   }
   async function handover(id, baseline) {
     phase = id
@@ -337,11 +353,10 @@ export async function runRehearsalPhases(config, prepared, {
 
   try {
     load()
-    scratch = mkdtempSync(join(tmpdir(), 'ok170-phases-'))
+    scratch = mkdtempSync(join(output, 'ok170-phases-'))
     checks = makeChecks(config, prepared, { latchStop, artifactBytes: (owner, name) => artifact(owner, name).bytes }) // guard: phases-checks-latch
     const p0 = plan[0]
     guardCoverage(p0)
-    coverage('undo', [delta('HANDOVER_UNDO_ARTIFACT')])
     const g0 = join(scratch, 'g0-snapshot'), undone = join(scratch, 'undo-dry-run')
     await run([
       { command: 'g0-service-snapshot', check: () => {
@@ -425,7 +440,7 @@ export async function runRehearsalPhases(config, prepared, {
           await readStep((signal) => probe(baseline, 'valid', signal))
           break
         case 'g3-withdraw': {
-          const { handle } = await prepare('valid')
+          const handle = await validBefore('valid', true)
           await enter()
           await apply('WITHDRAW', 'withdraw', 'WITHDRAW', (signal, start) => withdraw(handle, signal, start))
           break
@@ -434,12 +449,14 @@ export async function runRehearsalPhases(config, prepared, {
         case 'g3-forward': {
           const rollback = phase === 'g3-rollback'
           if (rollback) await readStep(async (signal) => resume(await park(signal), signal, true))
-          const { handle, flow } = await prepare('withdrawn')
+          let flow
+          const handle = await validBefore('withdrawn')
           await enter()
-          await apply(rollback ? 'P0_MANIFEST' : 'P1_MANIFEST', rollback ? 'rollback-producer' : 'forward-producer', rollback ? 'P0_MANIFEST' : 'P1_MANIFEST')
+          await apply(rollback ? 'P0_MANIFEST' : 'P1_MANIFEST', rollback ? 'rollback-producer' : 'forward-producer', rollback ? 'P0_MANIFEST' : 'P1_MANIFEST', undefined, async (signal) => { flow = await park(signal) })
           await apply(rollback ? 'C0_ROLLBACK' : 'C1_FORWARD', rollback ? 'rollback-console' : 'forward-console', rollback ? 'C0_ROLLBACK' : 'C1_FORWARD')
           await readStep(async (signal) => {
             await checkpointQ3(signal)
+            if (!rollback) verifiedConsole = c1p1[0]
             await probe(handle, 'rejected', signal)
             await resume(flow, signal)
             await fresh(signal, 'withdrawn')
@@ -447,16 +464,17 @@ export async function runRehearsalPhases(config, prepared, {
           break
         }
         case 'g3-restore': {
-          const { handle } = await prepare('withdrawn')
+          const handle = await validBefore('withdrawn', true)
           await enter()
           await apply('WITHDRAW_RESTORE', 'restore', 'WITHDRAW_RESTORE', (signal, start) => restore(handle, signal, start))
           break
         }
         case 're': {
-          const { handle, flow } = await prepare('valid')
+          let flow
+          const handle = await validBefore('valid')
           await enter()
           await apply('WITHDRAW', 'withdraw', 'WITHDRAW', (signal, start) => withdraw(handle, signal, start))
-          await apply('EMERGENCY_P_MANIFEST', 'emergency-producer', 'EMERGENCY_P_MANIFEST')
+          await apply('EMERGENCY_P_MANIFEST', 'emergency-producer', 'EMERGENCY_P_MANIFEST', undefined, async (signal) => { flow = await park(signal) })
           await apply('EMERGENCY_C_MANIFEST', 'emergency-console', 'EMERGENCY_C_MANIFEST')
           let freshHandle
           await readStep(async (signal) => {
@@ -466,17 +484,23 @@ export async function runRehearsalPhases(config, prepared, {
             await probe(handle, 'rejected', signal)
             await resume(flow, signal)
           })
+          await readStep((signal) => verifyRecoveryPair(signal, 'EMERGENCY_C_MANIFEST'))
           await apply('WITHDRAW_RESTORE', 'restore', 'WITHDRAW_RESTORE', (signal, start) => restore(freshHandle, signal, start))
           break
         }
         case 'rb': {
-          const { handle } = await prepare('valid')
+          let flow
+          const handle = await validBefore('valid')
           await enter()
           await apply('WITHDRAW', 'withdraw', 'WITHDRAW', (signal, start) => withdraw(handle, signal, start))
-          await apply(recoveryArtifacts[0], 'recovery-bootstrap', 'ARTIFACT')
+          await apply(recoveryArtifacts[0], 'recovery-bootstrap', 'ARTIFACT', undefined, async (signal) => { flow = await park(signal) })
           await apply(recoveryArtifacts[1], 'recovery-post', 'ARTIFACT')
           let freshHandle
-          await readStep(async (signal) => { freshHandle = await fresh(signal, 'withdrawn') })
+          await readStep(async (signal) => {
+            await resume(flow, signal)
+            freshHandle = await fresh(signal, 'withdrawn')
+            await verifyRecoveryPair(signal, recoveryArtifacts[1])
+          })
           await apply('WITHDRAW_RESTORE', 'restore', 'WITHDRAW_RESTORE', (signal, start) => restore(freshHandle, signal, start))
           break
         }

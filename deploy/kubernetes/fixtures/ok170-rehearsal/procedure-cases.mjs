@@ -66,6 +66,19 @@ tee "${paths.program}" | /bin/bash "$@"
   putExecutable('kubectl', `#!/usr/bin/env node
 const fs = require('node:fs')
 const args = process.argv.slice(2)
+const targetState = () => JSON.parse(fs.readFileSync(${JSON.stringify(paths.state)}, 'utf8')).target
+const targetArgs = args.filter((arg) => !arg.startsWith('--request-timeout=')).slice(2)
+if (args[0] === '--context' && args[1] === 'ok-shared-admin@ok-shared' && (targetArgs[0] === 'config' || targetArgs[0] === 'get')) {
+  const target = targetState()
+  if (target) {
+    if (targetArgs[0] === 'config') console.log(fs.readFileSync(process.env.KUBECONFIG, 'utf8'))
+    else if (targetArgs[1] === 'namespace') console.log(target.uid)
+    else if (targetArgs[1] === 'nodes') console.log(JSON.stringify({ items: [{ metadata: { name: 'fixture-1' } }] }))
+    else if (targetArgs[1] === 'configmap') console.log(JSON.stringify({ data: { runNonce: target.nonce } }))
+    else process.exit(92)
+    process.exit(0)
+  }
+}
 const [contextFlag, context, nsFlag, namespace, op, ...flags] = args.filter((arg) => !arg.startsWith('--request-timeout='))
 if (contextFlag !== '--context' || context !== 'ok-shared-admin@ok-shared' ||
     !['-n', '--namespace'].includes(nsFlag) || namespace !== 'openkubes-console' ||
@@ -129,7 +142,8 @@ if (op === 'version' && flags.includes('--client')) {
     }
     service.metadata.resourceVersion = String(Number(service.metadata.resourceVersion) + 1)
     if (!dry) save()
-    emit(service)
+    if (state.phaseHandover?.lost && !dry) process.exitCode = 17
+    else emit(service)
   } else if (flags.includes('--dry-run=server')) {
     const path = flags[flags.indexOf('-f') + 1]
     if (state.replayStatus) {
@@ -173,7 +187,7 @@ if (op === 'version' && flags.includes('--client')) {
     if (state.applyDelay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.applyDelay)
     if (state.applyDelay) fs.writeFileSync(statePath + '.returned', 'apply returned')
     if (flags.includes('-o')) emit(obj)
-    else console.log(${JSON.stringify(marker)})
+    else if (!state.failAfterApply) console.log(${JSON.stringify(marker)})
     if (state.warning) console.error(${JSON.stringify(marker)})
     if (state.failAfterApply) process.exitCode = state.failAfterApply
   }
@@ -182,10 +196,19 @@ if (op === 'version' && flags.includes('--client')) {
 }
 `)
   writeFileSync(gate, `import { spawnSync } from 'node:child_process'
+import { readFileSync, writeFileSync } from 'node:fs'
+const path = ${JSON.stringify(paths.state)}
 const [mode,, context,, ns, ...args] = process.argv.slice(2)
 if (mode.startsWith('ownership-') && args.includes('--apply')) {
+  const state = JSON.parse(readFileSync(path, 'utf8'))
+  let body = 'fixture-request-body'
+  if (state.phaseHandover) {
+    state.handoverMode = mode.slice('ownership-'.length)
+    writeFileSync(path, JSON.stringify(state))
+    body = JSON.stringify(state.objects[2])
+  }
   const result = spawnSync('kubectl', ['--context', context, '--namespace', ns, '--request-timeout=10s',
-    'apply', '--server-side', '--force-conflicts=false', '--field-manager=ok-173-breakglass', '-f', '-', '-o', 'json'], { input: 'fixture-request-body' })
+    'apply', '--server-side', '--force-conflicts=false', '--field-manager=ok-173-breakglass', '-f', '-', '-o', 'json'], { input: body })
   if (result.status !== 0) process.exit(94)
 }
 console.log(${JSON.stringify(marker)})
@@ -1741,6 +1764,68 @@ regression('unexpected-phase-error', async (api, dir) => {
   assert.equal(error.code, undefined)
   reason(await outcome(() => f.snapshot('next')), 'STOP procedure abort phase required')
   assert.equal(f.calls().length, 0)
+})
+
+regression('inspect records a derived check and sends only continuity reads', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  let checked = 0
+  await f.runner('inspect', [{ command: 'inspect', check(stdout, signal, metadata) {
+    checked++
+    assert.equal(stdout, '')
+    assert.equal(signal.aborted, false)
+    assert.deepEqual(metadata, { stderrNonEmpty: false, before: evidenceBefore() })
+    function evidenceBefore() {
+      return Object.fromEntries(identities.map(([kind, name]) => [kind + '/' + name, {
+        resourceVersion: '10', generation: ['Service', 'ConfigMap'].includes(kind) ? null : 1,
+      }]))
+    }
+  } }])
+  assert.equal(checked, 1)
+  assert.equal(f.calls().length, 2)
+  assert.ok(f.calls().every(({ op, flags }) => op === 'get' && flags[0] === 'deployment/ok-console'))
+  assert.deepEqual(JSON.parse(readFileSync(f.phase('inspect', 'exit-codes.json'))), [{ command: 'inspect', derived: 225 }])
+})
+
+regression('check metadata carries warnings and the opening continuity state', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  f.update((state) => { state.warning = true })
+  let metadata
+  await f.runner('undo-check', [{ command: 'g0-undo-dry-run', check: (_stdout, _signal, result) => { metadata = result } }], {
+    HANDOVER_UNDO_ARTIFACT: f.artifact('undo-artifact'), UNDO_DRY_RUN: f.artifact('private-result'),
+  })
+  assert.equal(metadata.stderrNonEmpty, true)
+  assert.deepEqual(metadata.before, evidence(f, 'undo-check')[0].before)
+  assert.equal(metadata.before[serviceId].resourceVersion, '10')
+})
+
+for (const command of ['recovery-bootstrap', 'recovery-post']) {
+  regression(command + ' validates its extract before sending', async (api, dir) => {
+    const f = procedureFixture(api, dir)
+    reason(await outcome(() => f.makeRunner()('missing', plan(command))), 'STOP missing missing procedure environment')
+    reason(await outcome(() => f.makeRunner()('relative', plan(command), { ARTIFACT: 'relative.json' })), 'STOP relative artifact must be absolute')
+    reason(await outcome(() => f.makeRunner()('directory', plan(command), { ARTIFACT: dir })), 'STOP directory artifact must be a regular file')
+    assert.equal(f.calls().length, 0)
+    assert.equal(existsSync(f.paths.bash), false)
+    const input = f.artifact('console')
+    await f.makeRunner()('valid', plan(command), { ARTIFACT: input })
+    assert.deepEqual(applies(f).at(-1).flags, ['--server-side', '--field-manager=ok-172-live', '-f', input])
+  })
+}
+
+regression('onAttempt runs before a request whose response is lost', async (api, dir) => {
+  const f = procedureFixture(api, dir)
+  f.update((state) => { state.failAfterApply = 17 })
+  let attempted = 0
+  const error = await outcome(() => f.runner('lost', [{
+    command: 'initial-producer',
+    onAttempt() { assert.equal(applies(f).length, 0); attempted++ },
+    check() { assert.fail('a lost response cannot confirm the apply') },
+  }], { P1_MANIFEST: f.artifact('producer') }))
+  reason(error, 'STOP lost command failed initial-producer')
+  assert.equal(error.code, 'OK170_PHASE_STOP')
+  assert.equal(attempted, 1)
+  assert.equal(applies(f).length, 1)
+  assert.equal(evidence(f, 'lost')[0].returned[producerId].resourceVersion, '11')
 })
 
 regression('read-only-without-target-check', async (api, dir) => {

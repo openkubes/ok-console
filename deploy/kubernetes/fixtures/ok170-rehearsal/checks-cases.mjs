@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -393,7 +394,7 @@ add('checks-checkpoint-input', async (api, dir) => {
 })
 add('checks-runtime-state', async (api, dir) => {
   const f = fixture(api, dir)
-  await assert.rejects(f.checks.runtimeIdentity('re', ['C0', 'P1'], undefined, undefined, 'WITHDRAW'), {
+  await assert.rejects(f.checks.runtimeIdentity('re', ['C0', 'P1'], undefined, undefined, 'EMERGENCY_P_MANIFEST'), {
     message: 'STOP re ambiguous runtime-identity state', code: 'OK170_PHASE_STOP',
   })
 })
@@ -608,6 +609,7 @@ add('session-cleanup-owned', async (api, dir) => {
   try {
     await assert.rejects(client.close(phase), fixedStop(reason))
     assert.deepEqual(latched, [fixedStop(reason).message])
+    if (runner.exitCode === null && runner.signalCode === null) await once(runner, 'exit', { signal: AbortSignal.timeout(4000) })
     assert.equal(runner.exitCode, 0)
   } finally {
     process.kill(pid, 'SIGTERM')
@@ -702,6 +704,9 @@ regression('checks pass the reviewed argv, check both health endpoints and isola
     'https://console.ok-shared.internal/health/' + endpoint,
   ]))
   await f.checks.runtimeIdentity(phase, roles, undefined, undefined, 'P1_MANIFEST')
+  assert.deepEqual(f.runtime, expected)
+  await f.checks.checkQ1('re', q1(), 'EMERGENCY_P_MANIFEST', 'C0')
+  await f.checks.runtimeIdentity('re', undefined, undefined, undefined, 'EMERGENCY_P_MANIFEST', 'C0')
   assert.deepEqual(f.runtime, expected)
   await f.checks.runtimeIdentity('rb', ['C1R', 'P1'], undefined, undefined, 'recovery/bootstrap-deployment')
   assert.deepEqual(f.runtime, { ...expected, [consoleId]: { container: 'console', image: release.C1R.image, imageIDs: Object.values(release.C1R.platforms) } })

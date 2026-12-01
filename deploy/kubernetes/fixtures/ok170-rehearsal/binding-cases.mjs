@@ -194,7 +194,7 @@ add('common-tree-regular', (m, dir) => {
   const p = packageFixture(m, dir)
   const target = join(p.final, 'rehearsal-packages', 'forward', 'C1_UPGRADE.json'), copy = target + '.real'
   renameSync(target, copy); symlinkSync(copy, target)
-  rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline non-regular C1_UPGRADE.json')
+  rejects(() => m.assertCrossPackage(p.final), 'STOP pipeline non-regular output')
 })
 add('common-tree-root', (m, dir) => {
   // A symlink to the very same tree would otherwise compare equal.

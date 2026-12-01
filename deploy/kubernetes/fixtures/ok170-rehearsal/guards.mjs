@@ -18,12 +18,12 @@ const m5Sources = {
   'checks-cases': ['checks.mjs', 'session.mjs'],
   'phases-cases': ['phases.mjs'],
   'procedure-cases': ['procedure.mjs', '../rehearse-ok170-disposable.sh'],
-  'run-cases': ['run.mjs', 'packages.mjs', '../rehearse-ok170-disposable.sh'],
+  'run-cases': ['run.mjs', 'packages.mjs', 'target.mjs', '../rehearse-ok170-disposable.sh', '../fixtures/ok170-rehearsal/mutate.mjs'],
   'session-ui-vitest': ['session-runner/runner.mjs'],
 }
 export const guardCampaigns = Object.fromEntries(Object.entries(m5Sources).flatMap(([campaign, files]) =>
   files.flatMap((file) => [...readFileSync(join(source, file), 'utf8').matchAll(/\/\/ guard: ([\w-]+)/g)]
-    .filter(([, id]) => file !== 'packages.mjs' || id.startsWith('run-'))
+    .filter(([, id]) => !['packages.mjs', 'target.mjs'].includes(file) || id.startsWith('run-'))
     .filter(([, id]) => !file.endsWith('.sh') || id.startsWith(campaign === 'run-cases' ? 'run-' : 'procedure-'))
     .map(([, id]) => [id, id.startsWith('run-') && campaign !== 'session-ui-vitest' ? 'run-cases' : campaign]))))
 
@@ -284,10 +284,10 @@ function builderRefusal(m, f, secret = false) {
   let caught
   try { m.buildPackages(f.config, join(f.dir, 'out'), f.dir, { inherited: { PATH: process.env.PATH, SECRET_FILE: f.config.oidc.clientSecretFile } }) } catch (failure) { caught = failure }
   assert.ok(caught, 'builder refusal must propagate')
-  return caught.message
+  return caught
 }
-add('package-diagnostic', (m, f) => { assert.ok(builderRefusal(m, f).includes('builder-specific-refusal')); const other = fixture(m); try { const message = builderRefusal(m, other, true); assert.ok(message.includes('diagnostic withheld')); assert.ok(!message.includes('planted-client-secret-170')) } finally { rmSync(other.dir, { recursive: true, force: true }) } })
-add('package-retained', (m, f) => { const message = builderRefusal(m, f); const stage = /staging=([^\n]+)/.exec(message)?.[1]; assert.ok(stage); assert.ok(existsSync(stage)); })
+add('package-diagnostic', (m, f) => { assert.ok(builderRefusal(m, f).diagnostic.includes('builder-specific-refusal')); const other = fixture(m); try { const message = builderRefusal(m, other, true).diagnostic; assert.ok(message.includes('diagnostic withheld')); assert.ok(!message.includes('planted-client-secret-170')) } finally { rmSync(other.dir, { recursive: true, force: true }) } })
+add('package-retained', (m, f) => { const error = builderRefusal(m, f); assert.ok(error.staging); assert.ok(existsSync(error.staging)); assert.equal(error.message, 'STOP package tool refused'); })
 export const r4Cases = [{ id: 'r4-default-seed', fn: defaultSeedSetup }]
 const r4 = (id, fn) => r4Cases.push({ id, fn })
 for (const action of ['setup', 'create', 'delete']) r4(`r4-default-${action}`, (m, f) => {

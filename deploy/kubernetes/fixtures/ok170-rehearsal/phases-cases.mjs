@@ -158,9 +158,10 @@ function fixture(dir, fault, recovery = 'blocked') {
 
   const target = { uid: 'fixture-cluster', nonce: 'fixture-run' }
   let withdrawn = false, released = false, rv = 10, now = 0, handle = 0, q7Reads = 0, sessionOpened = false
-  let sleeps = 0, withdrawReads = 0, forwardVerified = false
+  let sleeps = 0, withdrawReads = 0, forwardVerified = false, abortWithdrawals = 0, emergencyConsoleApplied = false
   const retrySleeps = [], recoveryHandles = new Map(), parkedHandles = new Map()
-  const revokedHandles = new Set()
+  const revokedHandles = new Set(), verifiedProbeHandles = new Set(), flowEpochs = new Map()
+  let callbackControlPassed = false
   // Attach a handler so removing an await fails the fixture assertion without
   // turning the mutation run into an unhandled rejection.
   const rejectCheck = (phase, reason) => {
@@ -200,6 +201,7 @@ function fixture(dir, fault, recovery = 'blocked') {
       hit('open', { command })
       const changed = change[command]
       if (changed) {
+        if (fault === 'abort-seam-g3' && !routingAbort) hit('rollout-plan', { command, rollout: step.rollout })
         hit('target', { artifact: changed })
         step.onAttempt?.()
         const file = Object.values(env).find((path) => path.includes('input-') && parseFile(path)?.fixtureArtifact === changed)
@@ -214,7 +216,11 @@ function fixture(dir, fault, recovery = 'blocked') {
           released = false
           if (abortIntegration && !routingAbort) priorSnapshotGeneration++
         }
-        if (changed === 'WITHDRAW') withdrawn = true
+        if (changed === 'WITHDRAW') {
+          withdrawn = true
+          if (routingAbort) abortWithdrawals++
+        }
+        if (routingAbort && ['EMERGENCY_C_MANIFEST', 'EMERGENCY_C_RETRY'].includes(changed)) emergencyConsoleApplied = true
         if (changed === 'WITHDRAW_RESTORE') withdrawn = false
         if (['C1_UPGRADE', 'C1_FORWARD'].includes(changed)) consoleRole = 'C1'
         if (changed === 'C0_ROLLBACK') consoleRole = 'C0'
@@ -228,7 +234,9 @@ function fixture(dir, fault, recovery = 'blocked') {
           consoleRole = fault === 'rb-c1r' ? 'C1R' : 'C1'
           if (fault === 'rb-restore-fresh-handle') revokedHandles.add(recoveryHandles.get('rb'))
         }
-        if (['P1_MANIFEST', 'EMERGENCY_P_MANIFEST'].includes(changed)) producerRole = 'P1'
+        if (['P1_MANIFEST', 'EMERGENCY_P_MANIFEST'].includes(changed)) {
+          producerRole = routingAbort && fault === 'abort-seam-wrong-producer' ? 'P0' : 'P1'
+        }
         if (changed === 'P0_MANIFEST') producerRole = 'P0'
       }
       for (const [name, matches] of Object.entries({
@@ -326,8 +334,11 @@ function fixture(dir, fault, recovery = 'blocked') {
       } })
       return {
         namespace: 'openkubes-console',
-        checkQ1(phase, _stdout, applied, prior) {
-          if (routingAbort) return realChecks.checkQ1(phase, _stdout, applied, prior)
+        checkQ1(phase, _stdout, applied, prior, producerOnly) {
+          if (routingAbort) {
+            hit('abort-q1', { applied, producerOnly })
+            return realChecks.checkQ1(phase, _stdout, applied, prior, producerOnly)
+          }
           checkPrior(phase, applied, prior)
           hit('q1', { phase, applied })
           if (fault === 'q1' && applied === 'P1_MANIFEST') return rejectCheck(phase, 'Q1 spec proof failed')
@@ -370,6 +381,7 @@ function fixture(dir, fault, recovery = 'blocked') {
         if (mode === 'ownership-inventory') {
           const wanted = args.includes('--forbid-manager') ? 'post-h-allowlist' : 'recovery-allowlist'
           assert.equal(parseFile(args[2]).fixture, wanted)
+          hit(wanted)
         } else {
           const artifact = args[args.indexOf('--artifact') + 1]
           admissions.set(parseFile(artifact).fixtureArtifact, artifact)
@@ -415,8 +427,19 @@ function fixture(dir, fault, recovery = 'blocked') {
       if (phase === 'p0' && fault === 'read' && args[1] === 'Service/' + producer) return { status: 8, stdout: JSON.stringify(snapshot()), stderr: sensitive[0] }
       if (args[0] === 'rollout') {
         hit('rollout', { phase, target: args[2] })
-        if (!routingAbort && ['abort-seam-g3', 'abort-seam-unverified'].includes(fault) && phase === 'g3-rollback' && args[2] === 'Deployment/ok-console') {
-          return { status: 1, stdout: '', stderr: 'error: timed out waiting for the condition' }
+        if (!routingAbort && abortIntegration && phase === 'g3-rollback' && args[2] === 'Deployment/ok-console') {
+          if (fault === 'abort-seam-transport') throw new Error('dial tcp: connection refused')
+          if (fault === 'abort-seam-forbidden') return { status: 1, stdout: '', stderr: 'Error from server (Forbidden): deployments.apps is forbidden' }
+          if (fault === 'abort-seam-other-stderr') return { status: 1, stdout: '', stderr: 'error: unable to watch deployment' }
+          if (fault === 'abort-seam-warning') return { status: 0, stdout: '', stderr: 'Warning: deprecated' }
+          if (fault === 'abort-seam-warning-timeout') return { status: 1, stdout: '', stderr: 'Warning: deprecated\nerror: timed out waiting for the condition\n' }
+          if (fault === 'abort-seam-deadline') return { status: 1, stdout: '', stderr: 'error: deployment "ok-console" exceeded its progress deadline\n' }
+          if (!['abort-seam-epoch', 'abort-seam-retry', 'abort-seam-emergency-producer', 'abort-seam-opening', 'abort-seam-broken-login'].includes(fault)) {
+            return { status: 1, stdout: '', stderr: 'error: timed out waiting for the condition' }
+          }
+        }
+        if (routingAbort && fault === 'abort-seam-emergency-read' && args[2] === 'Deployment/' + producer) {
+          return { status: 1, stdout: '', stderr: 'Error from server (Forbidden): deployments.apps is forbidden' }
         }
         return ok()
       }
@@ -435,6 +458,7 @@ function fixture(dir, fault, recovery = 'blocked') {
         if (fault === 'slices') return ok('{}')
         let ready = fault === 'backend' && phase === 'p0' ? false : !withdrawn
         if (recoveryFault(phase, 'ready-backend')) ready = true
+        if (routingAbort && (fault === 'abort-seam-ready-backend' || fault === 'abort-seam-re-withdraw-backend' && abortWithdrawals === 2)) ready = true
         if (phase === 'g3-withdraw' && ['backend-retry', 'backend-never'].includes(fault)) {
           if (++withdrawReads === 1) now += 29625
           ready = fault === 'backend-never' || withdrawReads < 3
@@ -453,7 +477,10 @@ function fixture(dir, fault, recovery = 'blocked') {
         if (args[1] === 'Deployment/ok-console') {
           const object = deployment('ok-console')
           object.spec.template.spec.containers[0].env = [{ name: 'OK_CONSOLE_SESSION_EPOCH', value: epochs[consoleArtifact] }]
-          return ok(JSON.stringify({ ...object, metadata: { uid: consoleUid, generation: 8 }, status: { observedGeneration: 8, updatedReplicas: 2 } }))
+          const stuck = ['abort-seam-stuck', 'abort-seam-wrong-producer'].includes(fault) && !emergencyConsoleApplied
+          if (stuck) object.spec.template.spec.containers[0].image = release.C1.image
+          return ok(JSON.stringify({ ...object, metadata: { uid: consoleUid, generation: 8 },
+            status: { observedGeneration: 8, updatedReplicas: stuck ? 0 : 2 } }))
         }
         if (args[1] === 'Deployment/' + producer) {
           if (withdrawn) hit('producer-ready', { phase })
@@ -480,13 +507,18 @@ function fixture(dir, fault, recovery = 'blocked') {
       }
       if (check === 'withdrawn-ui') {
         if (fault === 'withdraw-bound') now += 30001
-        if (fault === 'stale-ui' || (routingAbort && fault === 'abort-seam-unverified')) return false
+        if (fault === 'stale-ui') return false
       }
       return fault !== 'dependencies' && !(check === 'q5' && recoveryFault(phase, 'q5'))
     },
     curl: async (phase, path) => {
       assert.equal(path, '/api/console/v0/overview')
       hit('unauthenticated-overview', { phase })
+      if (routingAbort && withdrawn) {
+        if (fault === 'abort-seam-bound') now += 30001
+        if (fault === 'abort-seam-unverified' || fault === 'abort-seam-re-withdraw-ingress' && abortWithdrawals === 2) return 200
+        return 503
+      }
       return ['overview', 'abort-failure', 'stop-evidence-write'].includes(fault) ? 200 : 403
     },
     async replicas(_checks, _phase, use) {
@@ -505,10 +537,13 @@ function fixture(dir, fault, recovery = 'blocked') {
             handles.set(id, action)
             if (action === 'park') {
               parkedHandles.set(phase, id)
+              flowEpochs.set(id, consoleArtifact)
               if (fault === 'park-request-delay' && phase === 're') now += 300000
               return valid({ handle: id, parked: true, codeIssued: fault === 'park' })
             }
-            const response = valid({ handle: id, status: fault === 'login' ? 403 : 200, cookieSent: true })
+            const rejectedLogin = fault === 'login' || fault === 'abort-seam-broken-login' && phase === 'g3-forward' && !emergencyConsoleApplied
+            if (rejectedLogin) hit('login-403')
+            const response = valid({ handle: id, status: rejectedLogin ? 403 : 200, cookieSent: !rejectedLogin })
             if (action === 'fresh-login' && withdrawn && recoveryFault(phase, 'fresh-cookie')) delete response.cookieSent
             if (fault === 'raw-object') response.raw = { kind: 'Deployment', spec: { value: sensitive[2] } }
             if (fault === 'credential-filename') response.handle = sensitive[3]
@@ -517,9 +552,18 @@ function fixture(dir, fault, recovery = 'blocked') {
             return response
           }
           assert.ok(handles.has(message.handle))
-          if (action === 'resume-control') return valid({ status: fault === 'control-200' ? 200 : 303, control: fault !== 'control', transactionCookieSent: true, elapsedMs: 1 })
+          if (action === 'resume-control') {
+            assert.equal(flowEpochs.get(message.handle), consoleArtifact)
+            if (routingAbort && fault === 'abort-seam-broken-login' && !emergencyConsoleApplied) return valid({ status: 403 })
+            if (fault !== 'control-200' && fault !== 'control') callbackControlPassed = true
+            return valid({ status: fault === 'control-200' ? 200 : 303, control: fault !== 'control', transactionCookieSent: true, elapsedMs: 1 })
+          }
           if (action === 'resume') {
-            assert.equal(message.handle, parkedHandles.get(phase))
+            if (routingAbort) {
+              assert.equal(callbackControlPassed, true)
+              assert.ok(flowEpochs.has(message.handle))
+              assert.notEqual(flowEpochs.get(message.handle), consoleArtifact)
+            } else assert.equal(message.handle, parkedHandles.get(phase))
             if (fault === 'callback-response-delay' && phase === 're') now += 300001
             const expired = fault === 'callback-elapsed' || recoveryFault(phase, 'callback-elapsed')
             return valid({ status: 401, protectedStatus: 403, transactionCookieSent: true, newSession: false, elapsedMs: expired ? 300000 : 1 })
@@ -529,6 +573,10 @@ function fixture(dir, fault, recovery = 'blocked') {
             if (!routingAbort && expectation === 'rejected') assert.equal(message.handle, recoveryHandles.get(phase))
           }
           assert.deepEqual(message.routes, routes)
+          if (expectation === 'rejected') assert.ok(verifiedProbeHandles.has(message.handle), 'runner requires prior probe proof')
+          if (routingAbort && expectation === 'valid' && fault?.startsWith('abort-seam-re-withdraw')) {
+            return { ok: false, reason: 'TRANSPORT_OR_INPUT_FAILED', outcome: 'fail' }
+          }
           if (fault === 'proxy' && expectation === 'withdrawn') return { ok: false, reason: 'TRANSPORT_OR_INPUT_FAILED', outcome: 'fail' }
           if (fault === 'callback-start' && phase === 'g3-rollback' && expectation === 'rejected') now += 300000
           const oldRecoveryHandle = expectation === 'valid' && revokedHandles.has(message.handle)
@@ -547,6 +595,7 @@ function fixture(dir, fault, recovery = 'blocked') {
           }
           if ((fault === 'valid-session-401' && phase === 'g3-restore' && expectation === 'valid')
             || (fault === 'withdrawn-session-401' && phase === 'g3-withdraw' && expectation === 'withdrawn')) records[4].status = 401
+          if (expectation !== 'rejected') verifiedProbeHandles.add(message.handle)
           return valid({ records })
         },
         async close() { hit('close') },
@@ -568,7 +617,8 @@ function fixture(dir, fault, recovery = 'blocked') {
         await routeAbort(details, { procedure, read, gate: dependencies.gate, record: abortRecord,
           q1: async () => [
             'NAME GEN OBS DESIRED UPDATED READY AVAILABLE IMAGE',
-            'ok-console 8 8 2 2 2 2 ' + release[consoleRole].image,
+            (['abort-seam-stuck', 'abort-seam-wrong-producer'].includes(fault) && !emergencyConsoleApplied
+              ? 'ok-console 8 7 2 0 2 2 ' + release.C1.image : 'ok-console 8 8 2 2 2 2 ' + release[consoleRole].image),
             producer + ' 8 8 1 1 1 1 ' + release[producerRole].image,
           ].join('\n'),
         })
@@ -730,17 +780,29 @@ for (const [fault, reason] of [['uid', 'kube-system UID'], ['nonce', 'marker non
   } })
 }
 
-for (const [suffix, phase, reason, path, last, checks] of [
+for (const [suffix, phase, reason, path, last, checks, guard] of [
   ['retry', 're', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
   ['epoch', 're', 'recovery-failed', 'emergency-withdrawn', 'WITHDRAW', 0],
   ['emergency-producer', 're', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
   ['g3', 'g3-rollback', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
-  ['unverified', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0],
+  ['unverified', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0, 'phases-abort-withdraw-overview'],
+  ['bound', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0, 'phases-abort-withdraw-bound'],
+  ['ready-backend', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0],
+  ['re-withdraw-ingress', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 2],
+  ['re-withdraw-backend', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 2],
+  ['re-withdraw-verified', 'g3-rollback', 'recovery-failed', 'emergency-withdrawn', 'WITHDRAW', 2],
+  ['broken-login', 'g3-forward', 'session login proof missing', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
+  ['deadline', 'g3-rollback', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2, 'phases-rollout-outcome'],
+  ...['transport', 'forbidden', 'other-stderr', 'warning', 'warning-timeout'].map((failure) =>
+    [failure, 'g3-rollback', 'read or gate failed', 'withdraw-only', 'WITHDRAW', 0]),
+  ['stuck', 'g3-rollback', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 1, 'phases-abort-defer-pair'],
+  ['wrong-producer', 'g3-rollback', 'recovery-failed', 'emergency-withdrawn', 'EMERGENCY_P_MANIFEST', 0],
+  ['emergency-read', 'g3-rollback', 'recovery-failed', 'emergency-withdrawn', 'EMERGENCY_P_MANIFEST', 0],
   ['apply-conflict', 'g3-rollback', 'command failed rollback-console', 'withdraw-only', 'WITHDRAW', 0],
   ['opening', 're', 'fixture H failure', 'undo-h', undo, 0],
 ]) {
   const id = 'abort-seam-' + suffix
-  rows.push({ id, regression: true, async run(run, dir, actualChecks = createChecks) {
+  const row = { id: guard ?? id, regression: !guard, async run(run, dir, actualChecks = createChecks) {
     const f = fixture(dir, id)
     f.dependencies.actualChecks = actualChecks
     const wantedPhase = suffix === 'opening' ? 'ph2' : phase
@@ -748,17 +810,61 @@ for (const [suffix, phase, reason, path, last, checks] of [
     assert.equal(f.abortRecord.abortPath, path)
     assert.equal(f.applies.at(-1), last)
     assert.equal(f.abortRecord.lastAttempt, last)
-    if (suffix === 'unverified') assert.equal(f.abortRecord.closingState.route, 'unknown')
+    assert.equal(f.abortRecord.closingState.withdrawalProof, ['undo-h', 'withdraw-unverified'].includes(path) ? undefined : 'route-level')
+    if (path === 'withdraw-unverified') assert.equal(f.abortRecord.closingState.route, 'unknown')
+    const routed = f.history.slice(f.history.findIndex(({ name }) => name === 'abort'))
+    const index = (name, artifact) => routed.findIndex((event) => event.name === name && (!artifact || event.artifact === artifact))
     if (suffix === 'g3') {
-      const routed = f.history.slice(f.history.findIndex(({ name }) => name === 'abort'))
-      for (const check of ['q4', 'producer-ready', 'withdrawn-ui']) assert.ok(routed.some(({ name }) => name === check))
-      assert.ok(routed.some(({ name, expectation }) => name === 'probe' && expectation === 'withdrawn'))
+      const checked = ['initial-producer', 'initial-console', 'withdraw']
+      assert.deepEqual(f.history.filter(({ name, command }) => name === 'rollout-plan' && checked.includes(command))
+        .map(({ command, rollout }) => [command, rollout]),
+      [['initial-producer', true], ['initial-console', true], ['withdraw', false]])
     }
+    if (suffix === 'g3' || suffix === 'broken-login') {
+      const proofStart = index('post-h-allowlist')
+      const proofEnd = index('unauthenticated-overview')
+      const recoveryStart = index('apply', 'EMERGENCY_P_MANIFEST')
+      assert.ok(proofStart > 0 && proofStart < index('apply', 'WITHDRAW') && index('apply', 'WITHDRAW') < index('q4'))
+      assert.ok(index('q4') < index('producer-ready') && index('producer-ready') < proofEnd && proofEnd < recoveryStart)
+      assert.deepEqual(routed.slice(0, proofEnd).filter(({ name }) => ['probe', 'withdrawn-ui', 'fresh-login'].includes(name)), [])
+      const console = index('apply', 'EMERGENCY_C_MANIFEST')
+      const fourViews = routed.findIndex(({ name, expectation }) => name === 'probe' && expectation === 'withdrawn')
+      assert.ok(console < fourViews && fourViews < index('apply', 'WITHDRAW_RESTORE'))
+      assert.ok(recoveryStart < index('park') && index('park') < console)
+      assert.ok(console < index('resume-control') && index('resume-control') < index('resume'))
+      if (suffix === 'broken-login') {
+        assert.ok(f.history.findIndex(({ name }) => name === 'login-403') < f.history.findIndex(({ name }) => name === 'abort'))
+        assert.equal(routed.filter(({ name }) => name === 'fresh-login').length, 1)
+      }
+    }
+    if (suffix.startsWith('re-withdraw')) {
+      const restore = index('apply', 'WITHDRAW_RESTORE')
+      const afterRestore = routed.slice(restore + 1)
+      const withdraw = afterRestore.findIndex(({ name, artifact }) => name === 'apply' && artifact === 'WITHDRAW')
+      const inventory = afterRestore.findIndex(({ name }) => name === 'post-h-allowlist')
+      assert.ok(inventory >= 0 && inventory < withdraw)
+      const second = afterRestore.slice(withdraw + 1).map(({ name }) => name)
+      if (suffix === 're-withdraw-backend') {
+        assert.ok(second.includes('q4'))
+        assert.ok(!second.includes('producer-ready'))
+        assert.ok(!second.includes('unauthenticated-overview'))
+      } else {
+        assert.deepEqual(second.filter((name) => ['q4', 'producer-ready', 'unauthenticated-overview'].includes(name)),
+          ['q4', 'producer-ready', 'unauthenticated-overview'])
+      }
+      assert.ok(!second.some((name) => ['probe', 'withdrawn-ui', 'fresh-login'].includes(name)))
+    }
+    if (suffix === 'wrong-producer') assert.deepEqual(routed.filter(({ name }) => name === 'abort-q1'),
+      [{ name: 'abort-q1', applied: 'EMERGENCY_P_MANIFEST', producerOnly: true }])
+    if (suffix === 'emergency-read') assert.ok(!routed.some(({ name }) => name === 'abort-q1'))
     assert.equal(f.history.filter(({ name }) => name === 'abort-runtime').length, checks, 'abort runtime identity observations')
     assert.equal(f.history.filter(({ name }) => name === 'abort-health').length, checks * 2, 'abort health observations')
     assert.equal(f.applies.includes('EMERGENCY_C_RETRY'), suffix === 'retry')
     if (suffix === 'emergency-producer') assert.equal(f.applies.filter((name) => name === 'EMERGENCY_C_MANIFEST').length, 1)
-  } })
+  } }
+  rows.push(row)
+  // Keep the review script's stable audit ID for the withdrawal STOP case.
+  if (suffix === 'unverified') rows.push({ ...row, id, regression: true })
 }
 
 const recoveryFailures = [
@@ -1285,8 +1391,16 @@ export const phaseCallsites = [
 ].map(([id, from, to, testId, verifyMutant]) => ({ id, file: 'phases.mjs', from, to, testId, verifyMutant }))
 
 phaseCallsites.push(
-  { id: 'rollout-stop-classification', file: 'phases.mjs', from: "'Deployment rollout failed', command)",
-    to: "'read or gate failed', command)", testId: 'abort-seam-g3' },
+  { id: 'retain-probed-handle', file: 'phases.mjs', from: "    if (expectation !== 'rejected') lastVerifiedHandle = handle",
+    to: '', testId: 'abort-seam-broken-login' },
+  { id: 'scheduled-phase-rollout-flag', file: 'phases.mjs', from: 'rollout: isDeployment(name), ',
+    to: '', testId: 'abort-seam-g3' },
+  { id: 'rollout-stop-classification', file: 'phases.mjs', from: "phaseStop(phase, 'read or gate failed')",
+    to: "phaseStop(phase, 'Deployment rollout failed')", testId: 'abort-seam-forbidden' },
+  { id: 'deferred-producer-q1', file: 'phases.mjs', from: "        await checks.checkQ1('re', stdout, name, priorConsoleRole, deferPair)",
+    to: "        if (!deferPair) await checks.checkQ1('re', stdout, name, priorConsoleRole)", testId: 'abort-seam-wrong-producer' },
+  { id: 'deferred-console-q1', file: 'checks.mjs', from: "producerOnly ? workloads.slice(1) : workloads",
+    to: "workloads", testId: 'phases-abort-defer-pair' },
   { id: 'preserve-withdrawal-stop', file: 'phases.mjs', from: "error instanceof AbortRoutingStop ? error : new ProcedureStop(phase, 'recovery-failed')",
     to: "new ProcedureStop(phase, 'recovery-failed')", testId: 'abort-seam-unverified' },
   { id: 'no-epoch-history', file: 'phases.mjs', from: '    if (epoch) attemptedEpochs.add(epoch)', to: '', testId: 'abort-seam-epoch' },

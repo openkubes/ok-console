@@ -152,8 +152,8 @@ it('unmodified builder creates all five bound packages, copies and a single-patc
     f.config.releaseJson = f.put('bad-release.json', release)
     expect(existsSync(join(f.dir, 'refused'))).toBe(false)
     try { m.buildPackages(f.config, join(f.dir, 'refused-diagnostics'), inputs, { inherited: { PATH: process.env.PATH } }) } catch (error) {
-      expect((error as Error).message).toContain('staging=')
-      expect((error as Error).message.length).toBeGreaterThan(100)
+      expect((error as Error).message).toBe('STOP package tool refused')
+      expect((error as Error & { diagnostic: string }).diagnostic).toContain('C1: image must be')
     }
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }, 120000)
@@ -163,8 +163,11 @@ it('refuses to publish packages when a checkpoint inputs directory is missing', 
     const output = join(f.dir, 'output'), inputs = join(f.dir, 'inputs')
     cpSync(join(f.config.reviewedCheckout, 'deploy/kubernetes/fixtures/ok170-rehearsal/inputs'), inputs, { recursive: true })
     rmSync(join(inputs, 'post-upgrade'), { recursive: true })
-    expect(() => m.buildPackages(f.config, output, inputs, { inherited: { PATH: process.env.PATH } }))
-      .toThrow(/STOP package tool refused[\s\S]*ENOENT[^\n]*post-upgrade\/deltas\.json/)
+    let refusal: (Error & { diagnostic?: string }) | undefined
+    try { m.buildPackages(f.config, output, inputs, { inherited: { PATH: process.env.PATH } }) }
+    catch (error) { refusal = error as typeof refusal }
+    expect(refusal?.message).toBe('STOP package tool refused')
+    expect(refusal?.diagnostic).toMatch(/ENOENT[^\n]*post-upgrade\/deltas\.json/)
     expect(existsSync(output)).toBe(false)
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }, 120000)

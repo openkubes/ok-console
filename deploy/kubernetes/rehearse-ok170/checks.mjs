@@ -77,10 +77,10 @@ export function checkExpectedImages(phase, expected, approved) {
 
 // The literal procedure columns can show 2/2 while an old Pod is still Ready
 // and a new one is not. Every Q1 in M5d must be followed by Q2 runtime identity.
-export function validateQ1(phase, stdout, expected) {
+export function validateQ1(phase, stdout, expected, producerOnly = false) {
   const [columns, ...rows] = stdout.trim().split(/\r?\n/).map((row) => row.trim().split(/\s+/))
   if (columns.join(' ') !== header || rows.length !== workloads.length || rows.some((row) => row.length !== columns.length)) phaseStop(phase, 'Q1 invalid columns or rows') // guard: checks-q1-columns
-  for (const [id, , count] of workloads) {
+  for (const [id, , count] of producerOnly ? workloads.slice(1) : workloads) {
     const row = rows.find(([name]) => name === id.split('/')[1])
     if (!row) phaseStop(phase, 'Q1 expected Deployments') // guard: checks-q1-pair
     const [, generation, observed, desired, updated, ready, available, image] = row ?? []
@@ -209,7 +209,7 @@ export function createChecks(config, prepared, { run = execute, latchStop, artif
   return {
     latchStop,
     // Wire this to the q1 procedure step's check(stdout, signal) callback.
-    checkQ1: (phase, stdout, applied, priorConsoleRole) => observe(phase, () => validateQ1(phase, stdout, approvedImages(phase, applied, priorConsoleRole))),
+    checkQ1: (phase, stdout, applied, priorConsoleRole, producerOnly) => observe(phase, () => validateQ1(phase, stdout, approvedImages(phase, applied, priorConsoleRole), producerOnly)),
     health: (phase, signal) => observe(phase, () => privateScratch(async (dir) => {
       // An empty default config keeps the exact procedure argv and prevents local curl overrides.
       writeFileSync(join(dir, '.curlrc'), '', { flag: 'wx', mode: 0o600 })

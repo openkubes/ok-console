@@ -140,23 +140,29 @@ export function assertGeneratedInputs(expectationsDir, finalDir) {
 }
 
 /**
- * e2 prefix: check-target -> Q9 -> seed -> bootstrap build -> expectations x2 -> final build -> binding.
+ * e2 prefix: target, Q9, seed, package builds, expectations x2 and binding. A run
+ * preflight builds and inspects the reusable bootstrap packages before setup.
  * Steps are injected (production modules by default in run.mjs); each refusal stops before the next step.
  */
-export function prepareRun(config, output, steps, { nonce = randomBytes(16).toString('hex'), onOutput, bootstrapInputs = join(config.reviewedCheckout, 'deploy/kubernetes/fixtures/ok170-rehearsal/inputs') } = {}) {
+export function prepareRun(config, output, steps, { nonce = randomBytes(16).toString('hex'), onOutput, preflightPackages, bootstrapInputs = join(config.reviewedCheckout, 'deploy/kubernetes/fixtures/ok170-rehearsal/inputs') } = {}) {
   output = resolve(output)
   refuseSymlinkAncestors(output, 'pipeline')
   if (lstatSync(output, { throwIfNoEntry: false })) stop('pipeline', 'output exists') // guard: binding-output-new
   if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) stop('pipeline', 'nonce') // guard: binding-nonce
   mkdirSync(output, { mode: 0o700 }); chmodSync(output, 0o700)
-  onOutput?.()
   const at = (name) => join(output, name)
+  const bootstrap = () => steps.buildPackages(config, at('bootstrap-packages'), bootstrapInputs)
+  if (preflightPackages) {
+    bootstrap()
+    preflightPackages(at('bootstrap-packages'))
+  }
+  onOutput?.()
   steps.checkTarget(config, { setup: true })
   writePrivateJson(at('q9.json'), steps.q9(config))
   const q9Sha256 = sha256(readFileSync(at('q9.json')))
   steps.seed(config, at('seed'), { nonce })
   requireSeedPass(at('seed'))
-  steps.buildPackages(config, at('bootstrap-packages'), bootstrapInputs)
+  if (!preflightPackages) bootstrap()
   for (const n of [1, 2]) steps.serverExpectations(config, at('bootstrap-packages'), at(`expectations-${n}`), { nonce })
   assertDeterministic(at('expectations-1'), at('expectations-2'))
   steps.buildPackages(config, at('packages'), join(at('expectations-1'), 'inputs'))

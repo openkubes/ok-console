@@ -9,6 +9,7 @@ import * as session from '../../rehearse-ok170/session.mjs'
 import { provePreviousReadyReplicas } from './checks-cases.mjs'
 import * as procedure from '../../rehearse-ok170/procedure.mjs'
 import { verifySums } from '../../rehearse-ok170/binding.mjs'
+import { generateOverlay, validateRunSecrets } from '../../rehearse-ok170/packages.mjs'
 import { packageFixture } from './binding-cases.mjs'
 import { deleteCreatedObjects } from '../../rehearse-ok170/target.mjs'
 import { fixture, modules, source, uniqueMutationSite } from './guards.mjs'
@@ -108,8 +109,11 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
     openingService: original, emergencyAttempted: retry, attemptedEpochs: new Set(fault === 'attempted-epoch' ? [params.epoch] : []),
     write, input: (name) => write(name), recoveryAllowlist: () => write('post-upgrade inventory'), artifact, retryArtifact: () => artifact('re', 'EMERGENCY_C_RETRY'),
     release: () => (Object.fromEntries(['C0', 'C1', 'C1R'].map((role) => [role, { image: 'image-' + role, platforms: { arch: 'sha256:' + role } }]))),
-    withdraw: async (handle) => {
-      assert.equal(handle, undefined)
+    oldHandle: 'old-handle',
+    rollout: async () => {
+      if (fault === 'emergency-read') throw new procedure.ProcedureStop('g1', 'read or gate failed')
+    },
+    withdrawRoute: async () => {
       events.push(['withdraw-proof'])
       const count = events.filter(([event]) => event === 'withdraw-proof').length
       if (fault === 'withdraw-proof' || (fault === 're-withdraw-proof' && count === 2)) throw new Error('fixture withdrawal proof failed')
@@ -125,7 +129,7 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
       return 'oidc-' + ++loginCount
     },
     park: async () => {
-      if (fault === 'old-context') throw new Error('context unavailable')
+      if (fault === 'old-context' && parkCount++ === 0) throw new Error('context unavailable')
       events.push(['park', ++parkCount]); return { handle: 'flow' + parkCount }
     },
     resume: async (flow, _, control) => { events.push(['resume', flow?.handle, Boolean(control)]) },
@@ -204,6 +208,7 @@ add('run-recovery-allowlist', async (api, dir) => {
   assert.equal(f.record.abortPath, 'withdraw-only')
   assert.equal(f.record.lastAttempt, 'WITHDRAW')
   assert.equal(f.record.closingState.route, 'withdrawn')
+  assert.equal(f.record.closingState.withdrawalProof, 'route-level')
   assert.deepEqual(f.applies, ['WITHDRAW'])
   assert.deepEqual(f.events, [
     ['rebaseline', 'abort after 1.2'],
@@ -236,12 +241,14 @@ for (const [name, fault, retry, path, last] of [
   assert.equal(f.events.filter(([event]) => event === 'q4').length, 1)
   assert.equal(f.events.filter(([event]) => event === 'q5-q6').length, 1)
   if (path === 'emergency-restored') {
+    assert.deepEqual(f.events.filter(([event]) => event === 'resume'), [['resume', 'flow2', true], ['resume', 'flow1', false]])
     assert.deepEqual(f.events.filter(([event]) => event === 'restore' || event === 'probe'),
-      [['probe', 'oidc-1', 'rejected'], ['restore', 'oidc-2']])
+      [['probe', 'old-handle', 'rejected'], ['restore', 'oidc-1']])
   }
 })
 for (const [name, fault, message, applies] of [
   ['run-unused-epoch', 'epoch', 'STOP abort emergency epoch unavailable', ['WITHDRAW']],
+  ['emergency-rollout-read-failed', 'emergency-read', 'STOP g1 read or gate failed', ['WITHDRAW', 'EMERGENCY_P_MANIFEST']],
   ['emergency-apply-failed', 'apply', 'lost response fixture', ['WITHDRAW', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST']],
   ['already-used-epoch', 'attempted-epoch', 'STOP abort emergency epoch unavailable', ['WITHDRAW']],
   ['emergency-q6-failed', 'q6', 'Q6 verification failed', ['WITHDRAW', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST']],
@@ -290,6 +297,7 @@ for (const [fault, expected, path, route, expectedApplies] of [
   await rejects(() => f.run(api), expected)
   assert.equal(f.record.abortPath, path)
   assert.equal(f.record.closingState.route, route)
+  assert.equal(f.record.closingState.withdrawalProof, route === 'withdrawn' ? 'route-level' : undefined)
   assert.deepEqual(f.applies, expectedApplies)
   assert.equal(f.record.lastAttempt, 'WITHDRAW')
   assert.equal(f.events.filter(([event]) => event === 'withdraw-proof').length, expectedApplies.length === 1 ? 1 : 2)
@@ -380,6 +388,24 @@ for (const [id, fault, action] of [
   }],
 ]) add(id, (api, dir) => configured(dir, (f) => action(adapterFixture(api, f, fault))))
 
+add('run-rollout-check-timeout', async (api, dir) => {
+  const f = procedureFixture(api.procedure ?? procedure, dir)
+  let attempted = false, cancelled = false
+  const now = performance.now.bind(performance)
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => now() + (attempted ? 28_000 : 0) })
+  try {
+    await assert.rejects(() => f.runner('g3', [{
+      command: 'withdraw', rollout: true, onAttempt: () => { attempted = true },
+      check: (_, signal) => new Promise((resume) => signal.addEventListener('abort', () => {
+        cancelled = true
+        resume()
+      }, { once: true })),
+    }], { WITHDRAW: f.artifact('withdraw') }), { message: 'STOP g3 read or gate failed', code: 'OK170_PHASE_STOP' })
+    assert.equal(cancelled, true)
+    assert.equal(f.calls().filter(({ op, flags }) => op === 'apply' && !flags.includes('--dry-run=server')).length, 1)
+  } finally { delete performance.now }
+})
+
 add('run-abort-command', async (api, dir) => {
   const f = procedureFixture(api.procedure ?? procedure, dir)
   await rejects(() => f.runner('invalid', [{ command: 'q1' }], {}, { kind: 'abort' }), 'STOP invalid command forbidden in abort')
@@ -432,7 +458,7 @@ const scanCases = [
   ['subject-identity', 'nested/trace', 'planted-identity-id-170'],
   ['test-identity', 'nested/trace', 'planted-password-170'],
   ['pull-credential', 'nested/trace', 'planted-pull-secret-170'],
-  ...['kubeconfig', 'releaseJson', 'identifiersJson', 'testIdentitiesFile', 'subjectMappingsFile', 'caFile', 'pullSecretFile']
+  ...['kubeconfig', 'testIdentitiesFile', 'subjectMappingsFile', 'caFile', 'pullSecretFile']
     .map((key) => ['whole-' + key, 'nested/trace', (config) => readFileSync(config[key] ?? config.oidc[key], 'utf8').trim()]),
 ]
 for (const [id, filename, contents] of scanCases) add(id, (api, dir) => configured(dir, (f, output) => {
@@ -443,6 +469,76 @@ for (const [id, filename, contents] of scanCases) add(id, (api, dir) => configur
     (error) => error.message === 'STOP secret output rejected')
   assert.deepEqual(readdirSync(output).sort(), ['nested', 'rehearsal-record.json'])
   assert.equal(JSON.parse(readFileSync(join(output, 'rehearsal-record.json'))).lastAttempt, 'WITHDRAW')
+}))
+
+add('run-public-inputs', (api, dir) => configured(dir, (f, output) => {
+  for (const key of ['releaseJson', 'identifiersJson']) {
+    cpSync(f.config[key], join(output, key + '.json'))
+  }
+  let failure
+  try { api.finishRecord(output, f.config, { result: 'STOP' }) } catch (error) { failure = error.message }
+  assert.equal(failure, undefined)
+  assert.ok(verifySums(output).has('identifiersJson.json'))
+}))
+
+add('run-exec-split-credential', (api, dir) => configured(dir, (f, output) => {
+  evidenceConfig(f)
+  f.kube.users[0].user.exec.args = ['--use-token', 'x', '--access-token', 'planted-split-access-token-170', '--print-token']
+  writeFileSync(f.config.kubeconfig, JSON.stringify(f.kube))
+  const benign = join(output, 'benign')
+  mkdirSync(benign)
+  assert.doesNotThrow(() => api.finishRecord(benign, f.config, { result: 'STOP' }))
+  writeFileSync(join(output, 'leak'), 'planted-split-access-token-170')
+  assert.throws(() => api.finishRecord(output, f.config, { result: 'STOP' }), { message: 'STOP secret output rejected' })
+}))
+
+add('run-evidence-reviewed-segments', (api, dir) => configured(dir, (f, output) => {
+  const artifact = 'bootstrap-packages/rendered.yaml'
+  const bytes = 'fixture: /path/to/producer'
+  const reviewed = validateRunSecrets(f.config, new Map([[artifact, bytes]]))
+  mkdirSync(join(output, 'bootstrap-packages'))
+  writeFileSync(join(output, artifact), bytes)
+  api.finishRecord(output, f.config, { result: 'STOP' }, reviewed)
+  const record = JSON.parse(readFileSync(join(output, 'rehearsal-record.json')))
+  assert.equal(record.reviewedPathSegmentsSkipped, 10)
+  assert.ok(verifySums(output).has('rehearsal-record.json'))
+  const changed = join(dir, 'changed')
+  mkdirSync(join(changed, 'bootstrap-packages'), { recursive: true })
+  writeFileSync(join(changed, artifact), 'fixture: /path/to/kube.json')
+  assert.throws(() => api.finishRecord(changed, f.config, { result: 'STOP' }, reviewed), { message: 'STOP secret output rejected' })
+}))
+
+function preflightFixture(config, packages) {
+  mkdirSync(packages)
+  writeFileSync(join(packages, 'manifest.json'), '{"public":"/path/fixture-package-only"}')
+  generateOverlay(config, join(packages, 'overlay'), { PATH: process.env.PATH })
+}
+
+add('run-credential-collision', (api, dir) => configured(dir, async (f, output) => {
+  const { kubeconfig, oidc: { clientSecretFile } } = f.config
+  const configPath = f.put('config', f.kube)
+  const clientPath = f.put('client-secret', 'planted-client-secret-170')
+  const packageOnlyPath = f.put('fixture-package-only', f.kube)
+  for (const [label, kube, secret, expected] of [
+    ['kube-collides', configPath, clientSecretFile, 'STOP config credential filename collides with rendered artifacts'],
+    ['client-collides', kubeconfig, clientPath, 'STOP config credential filename collides with rendered artifacts'],
+    ['package-collides', packageOnlyPath, clientSecretFile, 'STOP config credential filename collides with rendered artifacts'],
+    ['distinct', kubeconfig, clientSecretFile, 'STOP target fixture reached setup'],
+  ]) {
+    const config = { ...f.config, kubeconfig: kube, oidc: { ...f.config.oidc, clientSecretFile: secret } }
+    const target = join(output, label)
+    const visited = []
+    await rejects(() => api.runRehearsal(config, target, { nonce, pipeline: {
+      buildPackages(config, packages) {
+        visited.push('build')
+        preflightFixture(config, packages)
+      },
+      checkTarget() { visited.push('target'); throw new Error('STOP target fixture reached setup') },
+      seed() { visited.push('seed') },
+    } }), expected)
+    assert.deepEqual(visited, label === 'distinct' ? ['build', 'target'] : ['build'])
+    assert.equal(readdirSync(target).includes('rehearsal-record.json'), label === 'distinct')
+  }
 }))
 
 export function proveRealisticRunEvidence(f, packages) {
@@ -568,7 +664,7 @@ add('run-cleanup-partial', (api, dir) => configured(dir, (f, output) => {
     }, processed)
   }
   assert.throws(() => api.cleanupRehearsal(f.config, output, { remove }), {
-    code: 'OK170_PHASE_STOP', message: 'STOP cleanup partial delete (deleted=1 remaining=1)',
+    code: 'OK170_PHASE_STOP', message: 'STOP cleanup partial delete (processed=1 remaining=1)',
   })
   assert.deepEqual(f.calls.filter(({ args }) => args[0] === 'delete').map(({ args }) => args[2]),
     ['/api/v1/namespaces/openkubes-console/configmaps/owned'])
@@ -601,7 +697,7 @@ add('uncertain-stop-wet', (api, dir) => configured(dir, async (f, output) => {
 add('setup-stop-retained', (api, dir) => configured(dir, async (f, output) => {
   const run = join(output, 'run')
   await rejects(() => api.runRehearsal(f.config, run, {
-    pipeline: { checkTarget() { throw new Error('STOP target kube-system UID') } },
+    pipeline: { buildPackages: preflightFixture, checkTarget() { throw new Error('STOP target kube-system UID') } },
   }), 'STOP target kube-system UID')
   assert.equal(JSON.parse(readFileSync(join(run, 'rehearsal-record.json'))).abortPath, 'setup-refused')
 }))
@@ -611,6 +707,61 @@ function invoke(cliPath, f, args, path = process.env.PATH) {
     encoding: 'utf8', timeout: 30_000, env: { PATH: path, HOME: f.dir },
   })
 }
+
+add('run-delete-dispatched', (api, dir) => configured(dir, (f, output) => {
+  const bash = join(dir, 'cli.sh'), app = join(dir, 'rehearse-ok170')
+  mkdirSync(app)
+  symlinkSync(join(source, 'config.mjs'), join(app, 'config.mjs'))
+  writeFileSync(bash, readFileSync(cli))
+  writeFileSync(join(app, 'run.mjs'), 'export { cleanupRehearsal } from ' + JSON.stringify(api.runUrl ?? new URL('../../rehearse-ok170/run.mjs', import.meta.url).href))
+  const sent = join(dir, 'sent')
+  f.marker.data.runNonce = nonce
+  mkdirSync(join(output, 'seed'))
+  writeFileSync(join(output, 'rehearsal-record.json'), JSON.stringify({ nonce }))
+  writeFileSync(join(output, 'seed/created-objects.json'), JSON.stringify([
+    { apiVersion: 'v1', kind: 'ConfigMap', namespace: 'kube-system', name: f.marker.metadata.name, uid: f.marker.metadata.uid },
+    { apiVersion: 'v1', kind: 'ConfigMap', namespace: 'openkubes-console', name: 'owned', uid: 'owned-uid' },
+  ]))
+  writeFileSync(join(dir, 'kubectl'), `#!${process.execPath}
+const { readFileSync, writeFileSync } = require('node:fs')
+const args = process.argv.slice(4)
+if (args[0] === 'config') console.log(${JSON.stringify(JSON.stringify(f.kube))})
+else if (args[0] === 'delete') {
+  writeFileSync(${JSON.stringify(sent)}, JSON.stringify({ url: args[2], options: JSON.parse(readFileSync(0, 'utf8')) }))
+  console.error('fixture transport failed after sending DELETE')
+  process.exit(1)
+} else if (args[1] === 'namespace') console.log('expected-uid')
+else if (args[1] === 'nodes') console.log(${JSON.stringify(JSON.stringify(f.nodes))})
+else if (args[1] === 'configmap') console.log(${JSON.stringify(JSON.stringify(f.marker))})
+else if (args[1] === 'ConfigMap/owned') console.log('{"metadata":{"uid":"owned-uid"}}')
+else if (args[1] === '--raw') console.log('{"resources":[{"name":"configmaps","kind":"ConfigMap","namespaced":true}]}')
+else process.exit(9)
+`, { mode: 0o700 })
+  const result = invoke(bash, f, ['cleanup', f.configPath, output], dir + ':' + process.env.PATH)
+  assert.equal(result.stderr, 'STOP cleanup partial delete (processed=1 remaining=1)\n')
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.deepEqual(JSON.parse(readFileSync(sent)), {
+    url: '/api/v1/namespaces/openkubes-console/configmaps/owned',
+    options: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: 'owned-uid' } },
+  })
+}))
+
+add('cli-package-stop-paths', (_, dir) => configured(dir, (f, output) => {
+  const checkout = join(dir, 'checkout')
+  const tools = join(checkout, 'deploy/kubernetes')
+  mkdirSync(tools, { recursive: true })
+  for (const name of ['build-ok170-g0-package.mjs', 'ok170-gates.mjs', 'verify-ok-shared-readonly.sh', 'recovery-image.mjs', 'recovery-render.mjs']) {
+    writeFileSync(join(tools, name), `console.error(process.argv[process.argv.indexOf('--out') + 1]); process.exit(9)`)
+  }
+  f.config.reviewedCheckout = checkout
+  writeFileSync(f.configPath, JSON.stringify(f.config))
+  const result = invoke(cli, f, ['build-packages', f.configPath, join(output, 'packages')])
+  assert.equal(result.status, 2)
+  assert.equal(result.stderr, 'STOP package tool refused\n')
+  assert.ok(!result.stderr.includes('/'))
+  assert.ok(readdirSync(output).some((name) => name.startsWith('.ok170-stage-')))
+}))
 
 add('cli-existing-and-grandparent', (_, dir) => configured(dir, (f, output) => {
   const link = join(dir, 'alias')
@@ -718,6 +869,15 @@ export const runRehearsal = (config, output) => run(config, output, {
   else assert.ok(verifySums(target).has('phase-observations.json'))
 }))
 
+add('mutation-empty-replacement', async (api) => {
+  const requireCase = api.requireNegativeCase ?? (await import('./mutate.mjs')).requireNegativeCase
+  for (const id of ['ui-consumed', 'original-stop-recorded', 'verify-q3-ownership']) {
+    assert.doesNotThrow(() => requireCase(id, ''))
+  }
+  assert.doesNotThrow(() => requireCase('unlisted-mutation', 'replacement line'))
+  assert.throws(() => requireCase('unlisted-mutation', ''), { message: 'missing negative case unlisted-mutation' })
+})
+
 add('stuck-withdraw-replicas', (api) => provePreviousReadyReplicas(api.session ?? session))
 
 export const runCases = [...cases.keys()]
@@ -732,10 +892,14 @@ export const runCallsites = [
   ['admit-live', 'const live = await read(snapshot(item.id), signal)', "const live = { metadata: { resourceVersion: 'planned' }, spec: { selector: { app: 'producer' } } }", 'run-recovery-allowlist'],
   ['after-attempt', 'procedure.changeAttempted() && lastAttempt !== null && !serviceAttempts.has(lastAttempt)', 'procedure.changeAttempted() && lastAttempt !== null', 'response-lost-released'],
   ['abort-prior-role', 'await helpers.emergencyChecks(await q1(phase, signal), name, priorConsoleRole, signal, deferChecks)', "await helpers.emergencyChecks(await q1(phase, signal), name, 'C1', signal, deferChecks)", 'stuck-console-uses-running-role'],
-  ['verify-abort-withdrawal', 'try { await helpers.withdraw(undefined, signal, start) }', 'try { void start }', 'withdraw-proof'],
+  ['verify-abort-withdrawal', 'try { await helpers.withdrawRoute(signal, start) }', 'try { void start }', 'withdraw-proof'],
   ['verify-restore-failure-withdrawal', "      await withdraw('re-withdraw')", "      record.closingState.route = 'withdrawn'", 're-withdraw-proof'],
-  ['re-withdraw-ownership', "    await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], signal)",
-    "    if (id !== 're-withdraw') await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], signal)", 're-withdraw-verified'],
+  ['re-withdraw-ownership', "    await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], budgetSignal)",
+    "    if (id !== 're-withdraw') await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], budgetSignal)", 're-withdraw-verified'],
+  ['record-route-proof', "    record.closingState.withdrawalProof = 'route-level'", '    void record', 'run-recovery-allowlist'],
+  ['clear-stale-route-proof', '    delete record.closingState.withdrawalProof', '    void record', 're-withdraw-proof'],
+  ['verify-emergency-rollout', '    await helpers.rollout(artifact.id, command, signal)', '    void signal', 'emergency-rollout-read-failed'],
+  ['credential-preflight-handoff', '        reviewed = validateRunSecrets(config, artifacts)', '        void artifacts', 'run-credential-collision'],
   ['withdraw-conflict-path', "    record.abortPath = 'withdraw-failed'", "    record.abortPath = 'withdraw-only'", 'withdraw-conflict'],
   ['no-apply-recovery', 'if (!imageProfileStops.has(reason)) return', "if (!imageProfileStops.has(reason) && reason !== 'command failed initial-console') return", 'apply-conflict-withdraws'],
   ['no-runner-invalid-recovery', 'if (!imageProfileStops.has(reason)) return', "if (!imageProfileStops.has(reason) && reason !== 'session-RUNNER_INVALID') return", 'runner-invalid-withdraws'],
@@ -751,15 +915,28 @@ export const runCallsites = [
   ['verify-q3-ownership', "    await callGate(['ownership-inventory', '--allowlist', helpers.recoveryAllowlist()], signal)", '', 'emergency-restored'],
   ['verify-q4', '  await helpers.q4(checksSignal, true)', '  void checksSignal', 'emergency-restored'],
   ['verify-q5-q6', '  await helpers.q5q6(checksSignal)', '  void checksSignal', 'emergency-restored'],
+  ['abort-callback-control', "    await helpers.resume(await helpers.park(authSignal), authSignal, true)", '    void authSignal', 'emergency-restored'],
   ['reject-old-context', "    await helpers.probe(oldHandle, 'rejected', authSignal)", '    void oldHandle', 'emergency-restored'],
   ['preserve-withdrawal', "    freshHandle = await helpers.fresh(authSignal, 'withdrawn')", "    freshHandle = 'unverified'", 'emergency-oidc'],
 ].map(([id, from, to, testId]) => ({ id, from, to, testId, file: 'run.mjs' }))
 
 runCallsites.push(
+  { id: 'credential-segment-byte-binding', file: 'packages.mjs', from: 'artifact?.sha256 === sha256(bytes)',
+    to: 'artifact', testId: 'run-evidence-reviewed-segments' },
+  { id: 'exec-boolean-token-option', file: 'packages.mjs', from: 'splitCredentialOptions.has(flag)',
+    to: "flag.startsWith('-') && secretKey.test(flag)", testId: 'run-exec-split-credential' },
+  { id: 'credential-preflight-order', file: 'binding.mjs', from: "    preflightPackages(at('bootstrap-packages'))",
+    to: '    void preflightPackages', testId: 'run-credential-collision' },
   { id: 'withdraw-previous-ready-replicas', file: 'session.mjs', from: 'allowPrevious && owned ? owned.map((rs) => rs.metadata?.uid).filter(Boolean)',
     to: 'false ? []', testId: 'stuck-withdraw-replicas' },
 )
-const guardFiles = ['run.mjs', 'procedure.mjs', 'packages.mjs', 'rehearse-ok170-disposable.sh']
+const mutationHarness = '../fixtures/ok170-rehearsal/mutate.mjs'
+const emptyReplacementCallsite = {
+  id: 'mutation-empty-replacement', file: mutationHarness,
+  from: readFileSync(join(source, mutationHarness), 'utf8').split('\n').find((line) => line.endsWith('// guard: mutation-empty-replacement')),
+  to: '',
+}
+const guardFiles = ['run.mjs', 'procedure.mjs', 'packages.mjs', 'target.mjs', 'rehearse-ok170-disposable.sh']
 const guardPath = (file) => join(source, file.endsWith('.sh') ? '../' + file : file)
 const caseForGuard = { 'run-cli-incomplete': 'cli-rb-incomplete', 'run-uncertain-stop': 'cli-uncertain' }
 async function campaign(mutations) {
@@ -768,7 +945,7 @@ async function campaign(mutations) {
     const code = readFileSync(guardPath(file), 'utf8')
     const offset = uniqueMutationSite(code, { file, id, from })
     const dir = mkdtempSync(join(tmpdir(), 'ok170-run-mutant-'))
-    const mutant = join(dir, file)
+    const mutant = join(dir, file === mutationHarness ? 'mutate.mjs' : file)
     let killed = false, failure
     try {
       for (const name of readdirSync(source).filter((name) => name.endsWith('.mjs') && !['run.mjs', file].includes(name))) {
@@ -777,9 +954,12 @@ async function campaign(mutations) {
       symlinkSync(join(source, '../recovery-image.mjs'), join(dir, 'recovery-image.mjs'))
       const rewrite = (body) => body.replaceAll("'../recovery-image.mjs'", JSON.stringify(join(source, '../recovery-image.mjs')))
       if (file !== 'run.mjs') writeFileSync(join(dir, 'run.mjs'), readFileSync(join(source, 'run.mjs')))
-      writeFileSync(mutant, rewrite(code.replace(from, to)))
+      const modified = code.replace(from, to)
+      writeFileSync(mutant, file === mutationHarness ? modified.replace(/from '\.\/(.+?\.mjs)'/g, (_, name) =>
+        'from ' + JSON.stringify(new URL(name, import.meta.url).href)) : rewrite(modified))
       const runUrl = pathToFileURL(join(dir, 'run.mjs')).href
       const api = { ...await import(runUrl), runUrl, cli: file.endsWith('.sh') ? mutant : cli, procedure: await import(pathToFileURL(join(dir, 'procedure.mjs'))), session: await import(pathToFileURL(join(dir, 'session.mjs'))) }
+      if (file === mutationHarness) api.requireNegativeCase = (await import(pathToFileURL(mutant))).requireNegativeCase
       await runRunCase(caseForGuard[testId] ?? testId)
       try { await runRunCase(caseForGuard[testId] ?? testId, api) }
       catch (error) {
@@ -803,7 +983,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }))
     for (const id of runCases) await runRunCase(id)
     await campaign(rows)
-  } else if (process.argv[2] === '--callsites') await campaign(runCallsites)
+  } else if (process.argv[2] === '--callsites') await campaign([...runCallsites, emptyReplacementCallsite])
   else {
     const [id, directory] = process.argv.slice(2)
     try {

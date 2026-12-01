@@ -1011,13 +1011,18 @@ add('rebaseline-active', 'An active abort phase prevents rebaseline from writing
   const f = procedureFixture(api, dir)
   await failedApply(f)
   await f.runner.rebaseline('operator confirmed')
-  let resume
+  let resume, entered
   const hold = new Promise((accept) => { resume = accept })
-  const running = outcome(() => f.runner('abort', [{ command: 'undo-snapshot', check: () => hold }], {
-    UNDO_SNAPSHOT: f.artifact('abort'),
-  }, { kind: 'abort' }))
-  const error = await outcome(() => f.runner.rebaseline('during abort'))
-  resume()
+  const checkStarted = new Promise((accept) => { entered = accept })
+  const running = outcome(() => f.runner('abort', [{ command: 'undo-snapshot', check: () => {
+    entered()
+    return hold
+  } }], { UNDO_SNAPSHOT: f.artifact('abort') }, { kind: 'abort' }))
+  let error
+  try {
+    await Promise.race([checkStarted, running.then((failure) => { throw failure ?? new Error('abort check did not start') })])
+    error = await outcome(() => f.runner.rebaseline('during abort'))
+  } finally { resume() }
   assert.equal(await running, null)
   effect(() => assert.equal(existsSync(join(f.options.outputDir, 'rebaseline-2.json')), false))
   reason(error, 'STOP procedure phase active')

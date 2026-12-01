@@ -26,7 +26,7 @@ export function regularTree(root, scope) {
       const path = prefix ? `${prefix}/${name}` : name, stat = lstatSync(join(root, path))
       if (stat.isDirectory()) walk(path)
       else if (stat.isFile()) out.set(path, readFileSync(join(root, path)))
-      else stop(scope, `non-regular ${path}`) // guard: common-tree-regular
+      else stop(scope, 'non-regular output') // guard: common-tree-regular
     }
   }
   walk('')

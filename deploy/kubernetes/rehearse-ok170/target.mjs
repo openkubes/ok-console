@@ -26,12 +26,12 @@ export function targetEnvironment(config, inherited = process.env) {
   if (inherited.KUBECONFIG !== undefined && inherited.KUBECONFIG !== config.kubeconfig) stop('target', 'KUBECONFIG environment') // guard: target-kube-env
   return { ...inherited, KUBECONFIG: config.kubeconfig, KUBECTL_KUBERC: 'false' }
 }
-export function kubectl(config, args, input, inherited = process.env, { nonce, setup = false } = {}) {
+export function kubectl(config, args, input, inherited = process.env, { nonce, setup = false, onDispatch } = {}) {
   if (hashes.get(config) !== sha256(readFileSync(config.kubeconfig))) stop('target', 'kubeconfig changed or unchecked') // guard: target-hash
   if (args[0] !== 'get' && !(args[0] === 'config' && args[1] === 'view')) checkTarget(config, { nonce, setup, inherited }) // guard: target-kubectl-write-check
-  return targetRead(config, args, input, inherited)
+  return targetRead(config, args, input, inherited, onDispatch)
 }
-function targetRead(config, args, input, inherited) {
+function targetRead(config, args, input, inherited, onDispatch) {
   const bounded = [...args], separator = bounded.indexOf('--')
   const flagEnd = separator < 0 ? bounded.length : separator
   if (!bounded.slice(0, flagEnd).some((arg) => arg === '--request-timeout' || arg.startsWith('--request-timeout='))) bounded.splice(flagEnd, 0, '--request-timeout=15s') // guard: target-request-timeout
@@ -40,6 +40,7 @@ function targetRead(config, args, input, inherited) {
   options.timeout = 330_000 // guard: target-process-timeout
   options.killSignal = 'SIGKILL' // guard: target-process-kill
   const result = spawnSync('kubectl', ['--context', context, ...bounded], options)
+  if (result.pid) onDispatch?.() // guard: run-delete-dispatched
   if (result.error || result.status !== 0) stop('target', 'kubectl command failed') // guard: target-command
   return result.stdout
 }
@@ -140,7 +141,10 @@ export function deleteCreatedObjects(config, recordPath, nonce, run = kubectl, o
     const matches = discovery.resources.filter((item) => item.kind === id.kind && !item.name.includes('/') && item.namespaced === Boolean(id.namespace))
     if (matches.length !== 1) stop('target', 'delete discovery') // guard: target-discovery
     const url = `${api}${id.namespace ? `/namespaces/${id.namespace}` : ''}/${matches[0].name}/${id.name}`
-    run(config, ['delete', '--raw', url, '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: entry.uid } }), process.env, { nonce })
-    onProcessed(true)
+    const onDispatch = () => onProcessed(true)
+    // Injected runners represent the dispatch itself. The default runner
+    // dispatches only after rechecking the target and starting kubectl.
+    if (run !== kubectl) onDispatch()
+    run(config, ['delete', '--raw', url, '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: entry.uid } }), process.env, { nonce, onDispatch: run === kubectl ? onDispatch : undefined })
   }
 }

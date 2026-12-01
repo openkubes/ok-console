@@ -12,7 +12,7 @@ import { isRecord, prettyJson, refuseSymlinkAncestors, regularTree, sha256, stop
 import { readJson } from './config.mjs'
 import { gateDelta } from './expectations.mjs'
 import { serverExpectations } from './expectations-server.mjs'
-import { buildPackages, scanSecrets, validateRunSecrets, writeSums } from './packages.mjs'
+import { buildPackages, reviewedRunArtifacts, scanSecrets, validateRunSecrets, writeSums } from './packages.mjs'
 import { consoleEpoch, runRehearsalPhases } from './phases.mjs'
 import { AbortRoutingStop, COMMANDS, createProcedure, derivedCommands, loadWrapper, PROCEDURE_MANAGER, ProcedureStop, WRAPPER_SHA256 } from './procedure.mjs'
 import { q9 } from './q9.mjs'
@@ -170,18 +170,22 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
   record.abortPath = 'withdraw-only'
   record.closingState = closing('post-h')
   const apply = async (name, command, item, check, { id = command, rollout = false } = {}) => {
-    const signal = AbortSignal.timeout(commandBound(command) * 1000)
-    await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], signal)
-    await admitCurrent(item, readObject, callGate, helpers, signal)
+    const budgetSignal = AbortSignal.timeout(commandBound(command) * 1000)
     const start = helpers.now()
-    await run(id, [{ command, onAttempt: attempt(name), check: (stdout, signal) => check(stdout, signal, start), rollout }], { [name]: item.path })
+    await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], budgetSignal)
+    await admitCurrent(item, readObject, callGate, helpers, budgetSignal)
+    const applyStart = helpers.now()
+    await run(id, [{ command, onAttempt: attempt(name), rollout,
+      check: (stdout, signal) => command === 'withdraw' ? check(stdout, AbortSignal.any([signal, budgetSignal]), start) : check(stdout, signal, applyStart),
+    }], { [name]: item.path })
   }
   const withdraw = async (id) => {
     record.abortPath = 'withdraw-failed'
     record.closingState.route = 'unknown'
+    delete record.closingState.withdrawalProof
     try {
       await apply('WITHDRAW', 'withdraw', helpers.artifact('re', 'WITHDRAW'), async (_, signal, start) => {
-        try { await helpers.withdraw(undefined, signal, start) }
+        try { await helpers.withdrawRoute(signal, start) }
         catch { throw new AbortRoutingStop(phase, 'withdrawal-unverified') }
       }, { id })
     } catch (error) {
@@ -193,6 +197,7 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
     }
     record.abortPath = 'withdraw-only'
     record.closingState.route = 'withdrawn'
+    record.closingState.withdrawalProof = 'route-level'
   }
   await procedure.rebaseline('abort after 1.2')
   await withdraw('withdraw')
@@ -213,22 +218,19 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
   if (typeof candidateEpoch !== 'string' || !candidateEpoch || consoleEpoch(before) === candidateEpoch || helpers.attemptedEpochs.has(candidateEpoch)) stop('abort', 'emergency epoch unavailable') // guard: run-unused-epoch
 
   const deploy = (name, command, artifact, deferChecks = false) => apply(name, command, artifact, async (_, signal) => {
-    try {
-      await read(phase, ['rollout', 'status', artifact.id, '--timeout=' + commandBound(command) + 's'], signal, false, command)
-    } catch { throw new ProcedureStop(phase, 'Deployment rollout failed') }
+    await helpers.rollout(artifact.id, command, signal)
     await helpers.emergencyChecks(await q1(phase, signal), name, priorConsoleRole, signal, deferChecks)
     await admitCurrent(artifact, readObject, callGate, helpers, signal)
     await callGate(['ownership-inventory', '--allowlist', helpers.recoveryAllowlist()], signal)
   }, { rollout: true })
   await deploy('EMERGENCY_P_MANIFEST', 'emergency-producer', helpers.artifact('re', 'EMERGENCY_P_MANIFEST'), deferPair)
 
-  let flow, oldHandle
-  try {
-    const setupSignal = AbortSignal.timeout(120_000)
-    await helpers.resume(await helpers.park(setupSignal), setupSignal, true)
-    oldHandle = await helpers.fresh(setupSignal, 'withdrawn', true)
-    flow = await helpers.park(setupSignal)
-  } catch { /* The pair can recover while the route remains withdrawn. */ }
+  const oldHandle = helpers.oldHandle
+  let flow
+  // Capture the old transaction without submitting a login to the broken
+  // Console. Its negative callback needs a same-epoch control after recovery.
+  try { flow = await helpers.park(AbortSignal.timeout(120_000)) }
+  catch { /* The pair can recover while the route remains withdrawn. */ }
   await deploy(consoleArtifact, helpers.emergencyAttempted ? 'emergency-console-retry' : 'emergency-console', item)
   const checksSignal = AbortSignal.timeout(120_000)
   await helpers.q4(checksSignal, true)
@@ -239,6 +241,7 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
   try {
     const authSignal = AbortSignal.timeout(120_000)
     if (!flow || !oldHandle) stop('abort', 'old context proof unavailable') // guard: run-old-context
+    await helpers.resume(await helpers.park(authSignal), authSignal, true)
     await helpers.resume(flow, authSignal)
     await helpers.probe(oldHandle, 'rejected', authSignal)
     freshHandle = await helpers.fresh(authSignal, 'withdrawn')
@@ -411,9 +414,14 @@ function phaseDurations(output) {
     }))
 }
 
-export function finishRecord(output, config, record) {
-  writePrivateJson(join(output, 'rehearsal-record.json'), record)
-  scanSecrets(output, config, { runEvidence: true }) // guard: run-final-scan
+export function finishRecord(output, config, record, reviewed) {
+  const path = join(output, 'rehearsal-record.json')
+  writePrivateJson(path, record)
+  const skipped = scanSecrets(output, config, { runEvidence: true, reviewed }) // guard: run-final-scan
+  if (reviewed) {
+    record.reviewedPathSegmentsSkipped = skipped
+    writeFileSync(path, prettyJson(record))
+  }
   writeSums(output) // guard: run-final-sums
 }
 
@@ -430,10 +438,16 @@ export async function runRehearsal(config, directory, {
   const record = { schemaVersion: 1, nonce, abortPath: 'setup-refused', lastAttempt: null, stoppedAtAttempt: null,
     closingState: closing(), versions: null, imageIDForms: [], phaseDurations: {}, packageHashes: null, toolHashes: null,
     deviationProofSha256: null, wrapperSha256: WRAPPER_SHA256, result: 'STOP' }
-  let started = false, procedure, failure, abortPhase
+  let started = false, procedure, failure, abortPhase, reviewed
   try {
     validateRunSecrets(config)
-    const prepared = prepare(config, output, pipeline, { nonce, onOutput: () => { started = true } })
+    const prepared = prepare(config, output, pipeline, {
+      nonce, onOutput: () => { started = true },
+      preflightPackages(packages) {
+        const artifacts = new Map([...reviewedRunArtifacts(packages)].map(([name, bytes]) => ['bootstrap-packages/' + name, bytes]))
+        reviewed = validateRunSecrets(config, artifacts)
+      },
+    })
     const pkg = readJson(join(prepared.packages, 'package-record.json'))
     record.packageHashes = pkg.packages
     record.toolHashes = Object.fromEntries(Object.entries(pkg.tools).map(([name, entry]) => [name, entry.sha256]))
@@ -465,15 +479,14 @@ export async function runRehearsal(config, directory, {
     if (record.abortPath === 'abort-state-uncertain') {
       failure = new ProcedureStop(abortPhase, 'abort-state-uncertain') // guard: run-uncertain-stop
     } else if (error.code !== 'OK170_PHASE_STOP' && !procedure && started) {
-      const message = /^STOP package(?: [^\r\n]+)? staging=/.test(error.message)
-        ? 'STOP package preparation failed' : error.message.replace(/^(STOP target setup object exists) .*/, '$1')
+      const message = error.message.replace(/^(STOP target setup object exists) .*/, '$1')
       failure = new Error(/^STOP [a-z][a-z0-9-]* [^\r\n]+$/.test(message) ? message : 'STOP run preparation failed')
     }
   }
   if (started) {
     try {
       record.phaseDurations = phaseDurations(output)
-      finishRecord(output, config, record)
+      finishRecord(output, config, record, reviewed)
     } catch (error) {
       if (record.result !== 'STOP') {
         record.result = 'STOP'
@@ -507,15 +520,15 @@ export function cleanupRehearsal(config, directory, { remove = deleteCreatedObje
     if (info && !info.isFile()) stop('cleanup', 'invalid UID record path') // guard: run-cleanup-ledger
     return Boolean(info)
   })
-  let deleted = 0
+  let processed = 0
   let remaining = existing.reduce((count, path) => count + (readJson(path)?.length ?? 0), 0)
   try {
-    for (const path of existing) remove(config, path, nonce, undefined, (removed) => {
-      if (removed) deleted++
+    for (const path of existing) remove(config, path, nonce, undefined, (sent) => {
+      if (sent) processed++
       remaining--
     })
   } catch (error) {
-    if (deleted) throw new ProcedureStop('cleanup', `partial delete (deleted=${deleted} remaining=${remaining})`) // guard: run-cleanup-partial
+    if (processed) throw new ProcedureStop('cleanup', `partial delete (processed=${processed} remaining=${remaining})`) // guard: run-cleanup-partial
     throw error
   }
 }

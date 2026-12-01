@@ -38,6 +38,11 @@ export const variants = [
 
 export { uniqueMutationSite } from './guards.mjs'
 
+const emptyReplacementRows = new Set(['ui-consumed', 'original-stop-recorded', 'verify-q3-ownership'])
+export function requireNegativeCase(id, replacement) {
+  if (!replacement && !emptyReplacementRows.has(id) && !cases.some((item) => item.id === id) && guardCampaigns[id] !== 'run-cases') throw new Error(`missing negative case ${id}`) // guard: mutation-empty-replacement
+}
+
 async function runMutations() {
   const { runCallsites } = await import('./run-cases.mjs')
   const dir = mkdtempSync(join(tmpdir(), 'ok170-mutations-'))
@@ -60,8 +65,8 @@ async function runMutations() {
       return { ...row, index, replacement: code.split('\n')[index].replace(row.from, row.to) }
     })
     const mutations = [...guards, ...variantLines]
+    for (const { id, replacement } of mutations) requireNegativeCase(id, replacement)
     for (const { file, index, id, replacement, testId = id } of mutations.filter((g) => matches(g.id))) {
-      if (!replacement && !variantLines.some((row) => row.id === id) && !cases.some((item) => item.id === id) && guardCampaigns[id] !== 'run-cases') throw new Error(`missing negative case ${id}`)
       const mutant = join(dir, id)
       mkdirSync(mutant)
       for (const name of sourceFiles) {

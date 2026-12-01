@@ -133,10 +133,15 @@ export function rehearsalCopy(original, copy, clientId) {
   writeSums(copy)
   return proof
 }
+function renderOverlay(path, env) {
+  return command('kubectl', ['kustomize', path], { env })
+}
+
 export function generateOverlay(config, path, env) {
   mkdirSync(path, { mode: 0o700 })
-  const base = relative(path, join(config.reviewedCheckout, 'deploy/kubernetes/overlays/ok-shared-live'))
-  const rendered = parse('yaml', command('kubectl', ['kustomize', resolve(config.reviewedCheckout, 'deploy/kubernetes/overlays/ok-shared-live')], { env }), 'STOP deviation render')
+  const live = resolve(config.reviewedCheckout, 'deploy/kubernetes/overlays/ok-shared-live')
+  const base = relative(path, live)
+  const rendered = parse('yaml', renderOverlay(live, env), 'STOP deviation render')
   const deployments = rendered.filter((object) => object.kind === 'Deployment' && object.metadata?.name === 'ok-console')
   if (deployments.length !== 1) stop('deviation', 'render Deployment') // guard: deviation-render
   const deployment = deployments[0]
@@ -230,6 +235,13 @@ function providerSecrets(value) {
     secretKey.test(key) && typeof entry !== 'object' ? [entry] : providerSecrets(entry))
 }
 
+// Exec plugins define their own option grammars. For split arguments, only
+// recognize explicit credential option names. Other secret options use '='.
+const splitCredentialOptions = new Set([
+  '--token', '--access-token', '--refresh-token', '--id-token', '--identity-token', '--registry-token',
+  '--bearer-token', '--password', '--passwd', '--secret', '--client-secret', '--client-key', '--private-key', '--api-key',
+])
+
 function runNeedles(config) {
   const read = (path) => readFileSync(path, 'utf8').trim()
   const secretValues = []
@@ -242,7 +254,8 @@ function runNeedles(config) {
       const args = user.exec?.args ?? []
       for (const [index, arg] of args.entries()) {
         const [flag] = arg.split('=', 1)
-        if (flag.startsWith('-') && secretKey.test(flag)) secretValues.push(arg.includes('=') ? arg.slice(flag.length + 1) : args[index + 1])
+        if (arg.includes('=') && flag.startsWith('-') && secretKey.test(flag)) secretValues.push(arg.slice(flag.length + 1))
+        else if (splitCredentialOptions.has(flag)) secretValues.push(args[index + 1]) // guard: run-exec-split-credential
       }
     }
   }
@@ -275,43 +288,69 @@ function runNeedles(config) {
   }
   if (secretValues.some((value) => typeof value !== 'string' || value.trim().length < 12)) stop('config', 'secret input must be at least 12 characters') // guard: run-secret-length
   const values = [...new Set(secretValues.flatMap((value) => [...encodings(value), ...encodings(value.trim())]))]
-  const wholeFiles = new Map(suppliedFiles(config).map((path) => [path, read(path)]))
-  return { values, wholeFiles }
+  const publicFiles = new Set([config.releaseJson, config.identifiersJson])
+  for (const file of suppliedFiles(config)) {
+    if (publicFiles.has(file)) continue // guard: run-public-inputs
+    const contents = read(file)
+    if (contents.length >= 12) values.push(...encodings(contents))
+  }
+  return values
 }
 
-export function validateRunSecrets(config) { runNeedles(config) }
+const credentialNames = (config) => new Set([config.kubeconfig, config.oidc.clientSecretFile].map((path) => basename(path)))
+function pathSegments(name, raw, document) {
+  const candidatePaths = raw.split(/[\s"'<>()[\]{},=]+/).filter((word) => word.includes('/'))
+  return [name, ...candidatePaths, ...leafStrings(document), ...raw.split(/\r?\n/).map((line) => line.trim())]
+    .flatMap((value) => value.split('/'))
+}
+function jsonEvidence(raw) {
+  try { return JSON.parse(raw) } catch { return undefined }
+}
+
+// The bootstrap build is local and runs before seed or expectations can apply.
+// Reuse its checked bytes during finalization only at the same artifact path.
+export function reviewedRunArtifacts(packages) {
+  const publicArtifacts = regularTree(packages, 'package')
+  const overlay = renderOverlay(join(packages, 'overlay'), packageEnvironment())
+  return new Map([...publicArtifacts, ['overlay/rendered.yaml', overlay]])
+}
+
+export function validateRunSecrets(config, artifacts) {
+  if (artifacts === undefined) { runNeedles(config); return }
+  const names = credentialNames(config)
+  const reviewed = new Map()
+  for (const [name, bytes] of artifacts) {
+    const raw = bytes.toString()
+    const segments = pathSegments(name, raw, jsonEvidence(raw))
+    if (segments.some((part) => names.has(part))) stop('config', 'credential filename collides with rendered artifacts') // guard: run-credential-collision
+    reviewed.set(name, { sha256: sha256(bytes), segmentCount: segments.length })
+  }
+  return reviewed
+}
 
 const rawObject = (obj) => obj && typeof obj === 'object'
   && ((typeof obj.kind === 'string' && (obj.metadata?.resourceVersion !== undefined || obj.metadata?.managedFields !== undefined))
     || (obj.kind === 'Secret' && (obj.data !== undefined || obj.stringData !== undefined))
     || Object.values(obj).some(rawObject))
 
-export function scanSecrets(path, config, { sessionEvidence = false, runEvidence = false } = {}) {
+export function scanSecrets(path, config, { sessionEvidence = false, runEvidence = false, reviewed } = {}) {
   if (runEvidence) {
-    const { values, wholeFiles } = runNeedles(config)
-    const privateNames = new Set([config.kubeconfig, config.oidc.clientSecretFile].map((file) => basename(file)))
-    const includesPrivateSegment = (value) => value.split('/').some((part) => privateNames.has(part))
+    const needles = runNeedles(config)
+    const names = credentialNames(config)
+    let skippedSegments = 0
     for (const [name, bytes] of regularTree(path, 'secret')) {
       const raw = bytes.toString('utf8')
-      const needles = [...values]
-      for (const [file, contents] of wholeFiles) {
-        // The reviewed builder emits the public ledger as identifiers.json.
-        const publicLedger = file === config.identifiersJson && raw.trim() === contents
-          && /^(?:bootstrap-packages|packages)\/(?:rehearsal-)?packages\/[a-z0-9-]+\/identifiers\.json$/.test(name)
-        if (!publicLedger && contents.length >= 12) needles.push(...encodings(contents))
-      }
       scanText(name, config, needles)
       scanText(raw, config, needles)
       if (!/^[A-Za-z0-9_.\/-]+$/.test(name)) stop('secret', 'output rejected') // guard: run-evidence-name
       if (/(?:^|[^\w])(?:set-cookie|cookies?|session_state)["']?\s*[:=]|(?:[?&]|%26|%3F)(?:code|state|session_state)(?:=|%3D)/i.test(raw)) stop('secret', 'output rejected') // guard: run-evidence-session
-      let document
-      try { document = JSON.parse(raw) } catch { /* Public non-JSON evidence is checked below. */ }
-      const candidatePaths = raw.split(/[\s"'<>()[\]{},=]+/).filter((word) => word.includes('/'))
-      const segments = [name, ...candidatePaths, ...leafStrings(document), ...raw.split(/\r?\n/).map((line) => line.trim())]
-      if (segments.some(includesPrivateSegment)) stop('secret', 'output rejected') // guard: run-evidence-filename
+      const document = jsonEvidence(raw)
+      const artifact = reviewed?.get(name)
       if (rawObject(document) || /^\s*(?:managedFields|resourceVersion)\s*:/m.test(raw)) stop('secret', 'output rejected') // guard: run-evidence-raw
+      if (artifact?.sha256 === sha256(bytes)) { skippedSegments += artifact.segmentCount; continue } // guard: run-evidence-reviewed-segments
+      if (pathSegments(name, raw, document).some((part) => names.has(part))) stop('secret', 'output rejected') // guard: run-evidence-filename
     }
-    return
+    return skippedSegments
   }
   if (sessionEvidence) {
     // Check in memory for both credential values and supplied-file basenames.
@@ -358,6 +397,9 @@ export function buildPackages(config, output, inputs, { inherited = process.env 
   } catch (error) {
     let diagnostic = error.diagnostic || ''
     try { scanText(diagnostic, config) } catch { diagnostic = '[diagnostic withheld: secret scan rejected]' }
-    throw new Error(`${error.message.startsWith('STOP ') ? error.message : 'STOP package operation failed'} staging=${stage}${diagnostic ? '\n' + diagnostic : ''}`) // guard: package-retained
+    const refusal = new Error(error.message.startsWith('STOP ') ? error.message : 'STOP package operation failed')
+    refusal.staging = stage // guard: package-retained
+    refusal.diagnostic = diagnostic
+    throw refusal
   }
 }

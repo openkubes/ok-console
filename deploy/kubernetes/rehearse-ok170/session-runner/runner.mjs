@@ -192,8 +192,31 @@ export class SessionRunner {
         if (code) requireValue(errorCode(result.body) === code)
       }
     }
+    if (expectation === 'withdrawn' && message.verifyUi === true) await this.verifyWithdrawnUi(state)
     if (expectation !== 'rejected') for (const key of keys) state.valid.add(key)
     return { ok: true, outcome: 'pass', records }
+  }
+
+  async verifyWithdrawnUi(state) {
+    const context = await this.browser.newContext({ acceptDownloads: false, serviceWorkers: 'block' })
+    let unavailable = false
+    try {
+      await context.route('**/*', async (route) => {
+        try {
+          const url = new URL(route.request().url())
+          if (url.origin !== ORIGIN || route.request().method() !== 'GET') { await route.abort(); return }
+          const response = await this.transport(url, { headers: { cookie: state.cookie } })
+          if (url.pathname === '/api/console/v0/overview' && response.status === 503) unavailable = errorCode(response.body) === 'SOURCE_UNAVAILABLE'
+          const headers = { ...response.headers }
+          for (const name of ['content-length', 'content-encoding', 'transfer-encoding', 'set-cookie', 'location']) delete headers[name]
+          await route.fulfill({ status: response.status, headers, body: response.body })
+        } catch { await route.abort().catch(() => {}) }
+      })
+      const page = await context.newPage()
+      await page.goto(ORIGIN + '/#/overview', { timeout: 15000 })
+      await page.getByText('Observation refresh failed', { exact: true }).waitFor({ timeout: 15000 })
+      requireValue(unavailable && await page.getByText('Current', { exact: true }).count() === 0) // guard: run-withdrawn-ui
+    } finally { await context.close() }
   }
 
   async resume(state, control = false) {

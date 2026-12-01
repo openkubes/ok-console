@@ -11,6 +11,30 @@ import { pathToFileURL, fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 const here = fileURLToPath(new URL('./', import.meta.url))
 export const source = resolve(here, '../../rehearse-ok170')
+// M5 campaign index. The source line is the canonical guard ID and each
+// campaign checks its own case inventory before running removals.
+const m5Sources = {
+  'binding-cases': ['binding.mjs', 'q9.mjs', 'common.mjs'],
+  'checks-cases': ['checks.mjs', 'session.mjs'],
+  'phases-cases': ['phases.mjs'],
+  'procedure-cases': ['procedure.mjs', '../rehearse-ok170-disposable.sh'],
+  'run-cases': ['run.mjs', 'packages.mjs'],
+  'session-ui-vitest': ['session-runner/runner.mjs'],
+}
+export const guardCampaigns = Object.fromEntries(Object.entries(m5Sources).flatMap(([campaign, files]) =>
+  files.flatMap((file) => [...readFileSync(join(source, file), 'utf8').matchAll(/\/\/ guard: ([\w-]+)/g)]
+    .filter(([, id]) => file !== 'packages.mjs' || id.startsWith('run-'))
+    .filter(([, id]) => !file.endsWith('.sh') || id.startsWith('procedure-'))
+    .map(([, id]) => [id, id.startsWith('run-') && campaign !== 'session-ui-vitest' ? 'run-cases' : campaign]))))
+
+export function uniqueMutationSite(code, { id, file, from }) {
+  const offset = code.indexOf(from)
+  if (!from || offset < 0 || code.indexOf(from, offset + 1) >= 0) {
+    throw new Error(`mutation site must occur exactly once: ${id} in ${file}`)
+  }
+  return offset
+}
+
 export async function modules(directory = source) {
   return Object.assign({ cli: resolve(directory, directory === source ? '../rehearse-ok170-disposable.sh' : 'rehearse-ok170-disposable.sh') }, ...await Promise.all(['config', 'target', 'packages', 'seed', 'expectations', 'expectations-server'].map((name) => import(pathToFileURL(join(directory, `${name}.mjs`))))))
 }

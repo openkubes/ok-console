@@ -143,12 +143,13 @@ export function assertGeneratedInputs(expectationsDir, finalDir) {
  * e2 prefix: check-target -> Q9 -> seed -> bootstrap build -> expectations x2 -> final build -> binding.
  * Steps are injected (production modules by default in run.mjs); each refusal stops before the next step.
  */
-export function prepareRun(config, output, steps, { nonce = randomBytes(16).toString('hex'), bootstrapInputs = join(config.reviewedCheckout, 'deploy/kubernetes/fixtures/ok170-rehearsal/inputs') } = {}) {
+export function prepareRun(config, output, steps, { nonce = randomBytes(16).toString('hex'), onOutput, bootstrapInputs = join(config.reviewedCheckout, 'deploy/kubernetes/fixtures/ok170-rehearsal/inputs') } = {}) {
   output = resolve(output)
   refuseSymlinkAncestors(output, 'pipeline')
   if (lstatSync(output, { throwIfNoEntry: false })) stop('pipeline', 'output exists') // guard: binding-output-new
   if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) stop('pipeline', 'nonce') // guard: binding-nonce
   mkdirSync(output, { mode: 0o700 }); chmodSync(output, 0o700)
+  onOutput?.()
   const at = (name) => join(output, name)
   steps.checkTarget(config, { setup: true })
   writePrivateJson(at('q9.json'), steps.q9(config))

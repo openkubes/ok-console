@@ -54,6 +54,7 @@ const mutations: Record<string, [string, string, string]> = {
   probeState: ['runner.mjs', "requireValue(state.cookie && ['valid', 'withdrawn', 'rejected'].includes(expectation))", ''],
   routes: ['runner.mjs', "requireValue(Array.isArray(routes) && routes.length > 0 && routes.every((route) => typeof route === 'string' && VIEW.test(route)) && new Set(routes).size === routes.length)", ''],
   routesUnique: ['runner.mjs', ' && new Set(routes).size === routes.length)', ')'],
+  withdrawnUi: ['runner.mjs', "requireValue(unavailable && await page.getByText('Current', { exact: true }).count() === 0)", ''],
   withdrawnRoutes: ['runner.mjs', "if (expectation === 'withdrawn') requireValue(routes.length === 4 && new Set(routes.map(viewKind)).size === 4)", ''],
   replicas: ['runner.mjs', 'requireValue(Array.isArray(replicas) && replicas.length === 2)', ''],
   replica: ['runner.mjs', "replicas.forEach((replica, slot) => requireValue(replica?.slot === slot && typeof replica.podName === 'string' && POD.test(replica.podName) && validPort(replica.port)))", ''],
@@ -130,6 +131,7 @@ let foreignRedirect = false
 let sessionAtStart = false
 let sessionAtLanding = false
 const goodCallback = 'code=FAKE_CODE_PRIVATE&state=FAKE_STATE_PRIVATE'
+let withdrawnUi: boolean | undefined
 let withdrawn = false, startState = true, insecureSession = false, advanceOnLast = false, callbackQuery = goodCallback
 let sessionCode: string | undefined, loginCookieExpired = false, doubleSession = false
 let onCredentials: (() => Promise<void>) | undefined
@@ -161,6 +163,15 @@ const serveConsole = (replica: string): https.RequestListener => (request, respo
     // Real BFF: authorization (app.mjs:309) precedes the source read (app.mjs:322).
     const valid = epoch === sessionEpoch
     response.writeHead(valid ? (withdrawn ? 503 : 200) : denyProtected ? 403 : 200, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: probeCode ?? (valid && withdrawn ? 'SOURCE_UNAVAILABLE' : 'FORBIDDEN') } }))
+  } else if (url.pathname === '/' && withdrawnUi !== undefined) {
+    response.setHeader('content-type', 'text/html')
+    response.end(`<main>${withdrawnUi ? '<p>Current</p>' : ''}</main><script>
+      fetch('${overview}').then(async (r) => {
+        if (r.status === 503 && (await r.json()).error.code === 'SOURCE_UNAVAILABLE') {
+          document.querySelector('main').append(Object.assign(document.createElement('p'), {textContent: 'Observation refresh failed'}))
+        }
+      })
+    </script>`)
   } else if (url.pathname === '/large.js') { response.end(' '.repeat(3 * 1024 * 1024)) }
   else {
     // A valid same-value session set by the landing page, after the callback's own cookie.
@@ -223,6 +234,7 @@ beforeEach(() => {
   omitTransaction = false; loginStatus = 303; omitSession = false; sessionStatus = 200
   formOnConsole = false; rejectCookieExpired = false; advanceDuring = false
   probeCode = undefined; loginLocation = '/'; largeAsset = false; foreignRedirect = false; sessionAtStart = false; sessionAtLanding = false
+  withdrawnUi = undefined
   withdrawn = false; startState = true; insecureSession = false; advanceOnLast = false; callbackQuery = goodCallback
   sessionCode = undefined; loginCookieExpired = false; doubleSession = false; onCredentials = undefined
   runner = new Runner(config, { now: () => now })
@@ -486,6 +498,18 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
     epoch++
     expect(await probeWith(result.handle, 'rejected', fourViews, pods('pod-c', 'pod-d'))).toMatchObject({ outcome: 'pass' })
   }, 30000)
+  it.each([false, true])('withdrawn UI with Current visible=%s', async (current) => {
+    const result = await login()
+    withdrawn = true
+    withdrawnUi = current
+    const outcome = await runner.execute({ action: 'probe', handle: result.handle, expectation: 'withdrawn',
+      routes: fourViews, replicas: pods(), verifyUi: true })
+    if (current) {
+      expect(outcome).toMatchObject(invalid)
+      expect(() => checkSessionOutcome('g3-withdraw', 'probe', outcome)).toThrow('STOP g3-withdraw session-RUNNER_INVALID')
+    } else expect(outcome).toMatchObject({ outcome: 'pass' })
+    expect(requests.some((request) => request.replica === 'ingress' && request.path === '/' && request.cookie === cookie)).toBe(true)
+  }, 20000)
   it('withdrawn needs the four views', async () => {
     const result = await login(); withdrawn = true
     expect(await probeWith(result.handle, 'withdrawn', [overview, clusters, `${clusters}/a`, `${clusters}/b`])).toMatchObject(invalid)

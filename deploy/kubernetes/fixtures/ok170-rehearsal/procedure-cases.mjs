@@ -1013,8 +1013,8 @@ add('rebaseline-active', 'An active abort phase prevents rebaseline from writing
   await f.runner.rebaseline('operator confirmed')
   let resume
   const hold = new Promise((accept) => { resume = accept })
-  const running = outcome(() => f.runner('abort', [{ command: 'g0-service-snapshot', check: () => hold }], {
-    G0_SERVICE_SNAPSHOT: f.artifact('abort'),
+  const running = outcome(() => f.runner('abort', [{ command: 'undo-snapshot', check: () => hold }], {
+    UNDO_SNAPSHOT: f.artifact('abort'),
   }, { kind: 'abort' }))
   const error = await outcome(() => f.runner.rebaseline('during abort'))
   resume()
@@ -1035,8 +1035,8 @@ regression('rebaseline-evidence', async (api, dir) => {
   assert.equal(result.before[producerId].resourceVersion, '10')
   assert.equal(result.after[producerId].resourceVersion, '12')
   reason(await outcome(() => f.snapshot('next')), 'STOP procedure abort phase required')
-  const next = await f.runner('abort', plan('g0-service-snapshot'), {
-    G0_SERVICE_SNAPSHOT: f.artifact('abort'),
+  const next = await f.runner('abort', plan('undo-snapshot'), {
+    UNDO_SNAPSHOT: f.artifact('abort'),
   }, { kind: 'abort' })
   assert.equal(next[0].before[producerId].resourceVersion, '12')
 })
@@ -1680,8 +1680,8 @@ add('controller-revision-owner', 'A foreign-owned revision change blocks the nex
   reason(error, 'STOP g1 unattributed apply movement ' + producerId)
 })
 
-const abortSnapshot = (f, runner, id) => runner(id, plan('g0-service-snapshot'), {
-  G0_SERVICE_SNAPSHOT: f.artifact(id),
+const abortSnapshot = (f, runner, id) => runner(id, plan('undo-snapshot'), {
+  UNDO_SNAPSHOT: f.artifact(id),
 }, { kind: 'abort' })
 
 add('rebaseline-write-order', 'An occupied evidence file leaves the prior baseline in force', async (api, dir) => {

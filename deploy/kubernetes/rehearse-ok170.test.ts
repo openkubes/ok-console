@@ -6,6 +6,7 @@ import { setImmediate } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import { cases, cliCases, r4Cases, modules, fixture, runCase } from './fixtures/ok170-rehearsal/guards.mjs'
 import { expectationMutations } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
+import { runCallsites } from './fixtures/ok170-rehearsal/run-cases.mjs'
 import { phaseCallsites } from './fixtures/ok170-rehearsal/phases-cases.mjs'
 import { readSource, uniqueMutationSite, variants } from './fixtures/ok170-rehearsal/mutate.mjs'
 
@@ -15,7 +16,7 @@ describe('OK-170 M1 guard refusals', () => {
   for (const item of [...cases, ...cliCases, ...r4Cases]) it(item.id, async () => { await runCase(item.id) }, item.timeout)
 })
 it('every rehearsal variant and expectation mutation site occurs exactly once', () => {
-  for (const row of [...variants, ...expectationMutations, ...phaseCallsites]) {
+  for (const row of [...variants, ...expectationMutations, ...phaseCallsites, ...runCallsites]) {
     expect(() => uniqueMutationSite(readSource(row.file), row)).not.toThrow()
   }
 })

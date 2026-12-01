@@ -179,8 +179,9 @@ export function createChecks(config, prepared, { run = execute, latchStop, artif
     if (phase === 're' && applied === 'EMERGENCY_P_MANIFEST' && priorConsoleRole) {
       return expectedImages(release, [priorConsoleRole, artifactRole(phase, applied, 1)])
     }
-    if (phase === 're' && applied === 'EMERGENCY_C_MANIFEST') {
-      return expectedImages(release, [artifactRole(phase, applied, 0), artifactRole(phase, 'EMERGENCY_P_MANIFEST', 1)])
+    if (phase === 're' && ['EMERGENCY_C_MANIFEST', 'EMERGENCY_C_RETRY'].includes(applied)) {
+      // Retry is the same pinned pair, with the separately allocated ledger row.
+      return expectedImages(release, [artifactRole(phase, 'EMERGENCY_C_MANIFEST', 0), artifactRole(phase, 'EMERGENCY_P_MANIFEST', 1)])
     }
     if (phase === 'rb' && deployments?.includes(applied)) {
       return expectedImages(release, [artifactRole(phase, applied, 0), artifactRole(phase, 'EMERGENCY_P_MANIFEST', 1)])

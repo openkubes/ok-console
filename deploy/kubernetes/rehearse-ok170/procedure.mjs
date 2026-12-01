@@ -57,11 +57,15 @@ export const CONTINUITY_READ = command(225, 'k get deployment/ok-console deploym
 // Derived L225 check envelope and L244 per-Deployment recovery extracts.
 // phases.mjs orders bootstrap before post-recovery and binds each extract.
 export const derivedCommands = Object.freeze({
+  'emergency-console-retry': command(108, '-f "$EMERGENCY_C_RETRY"', { changes: ['Deployment/ok-console'], bound: 180 }),
   inspect: command(CONTINUITY_READ.line, ''),
   'recovery-bootstrap': command(244, '-f "$ARTIFACT"', { changes: ['Deployment/ok-console'], bound: 180 }),
   'recovery-post': command(244, '-f "$ARTIFACT"', { changes: ['Deployment/ok-console'], bound: 180 }),
 })
 export const PHASE_BOUNDS = Object.freeze({ handover: command(195, 'H', { bound: 600 }), 'handover-undo': command(214, 'Undo H', { bound: 600 }) })
+
+const abortCommands = new Set(['withdraw', 'undo-snapshot', 'adopt-dry-run', 'adopt', 'restored-inventory',
+  'emergency-producer', 'emergency-console', 'emergency-console-retry', 'restore'])
 
 const tracked = [
   'Deployment/ok-console', 'Deployment/observed-state-producer', 'Service/observed-state-producer',
@@ -509,7 +513,6 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
   async function runPhase(id, steps, env = {}, options = {}) {
     let kind, optionsFailure
     try { kind = options.kind } catch { optionsFailure = new ProcedureStop('procedure', 'invalid phase options') }
-    // M5e must restrict the self-declared abort kind to the abort-routing commands.
     if (latchedStop && kind !== 'abort') refusal('procedure', 'abort phase required', changeAttempted) // guard: procedure-stop-latch
     if (active) { // guard: procedure-phase-active
       latchedStop = true // guard: procedure-latch-active
@@ -541,6 +544,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
       const wrapper = loadWrapper(reviewedCheckout, changeAttempted)
       env = { ...env }
       planned = planSteps(id, steps, env, changeAttempted)
+      if (kind === 'abort' && planned.some(({ id }) => !abortCommands.has(id))) refusal(id, 'command forbidden in abort', changeAttempted) // guard: run-abort-command
       if (planned.some(({ entry }) => entry.changes.length) && typeof beforeApply !== 'function') refusal(id, 'target check required', changeAttempted) // guard: procedure-target
       const handover = planned.find(({ id }) => id === 'release' || id === 'adopt')
       timings.boundSeconds ??= handover ? PHASE_BOUNDS[handover.id === 'release' ? 'handover' : 'handover-undo'].bound : null
@@ -690,8 +694,9 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
     latchedStop = true // guard: procedure-external-latch
     latchReason ??= error.message
     if (!changeAttempted) return new ProcedureRefusal(error.message) // guard: procedure-external-exit-class
-    return error
+    return Object.assign(error, { code: 'OK170_PHASE_STOP' })
   }
+  runPhase.changeAttempted = () => changeAttempted
   runPhase.rebaseline = async (reason) => {
     if (!latchedStop || !trustedWrapper) refusal('procedure', 'rebaseline unavailable', changeAttempted) // guard: procedure-rebaseline
     if (active) refusal('procedure', 'phase active', changeAttempted) // guard: procedure-rebaseline-active

@@ -48,6 +48,11 @@ const isDeployment = (name) => !isServiceChange(name)
 const kubectlOk = (result) => result?.status === 0 && result.stderr === '' && typeof result.stdout === 'string'
 const snapshotArgs = (id) => ['get', id, managedFields, '-o', 'json']
 
+export function consoleEpoch(object) {
+  return object?.spec?.template?.spec?.containers?.find((container) => container.name === 'console')
+    ?.env?.find((entry) => entry.name === 'OK_CONSOLE_SESSION_EPOCH')?.value
+}
+
 export async function runRehearsalPhases(config, prepared, {
   procedure, gate, read, inspect, routes, abort, curl,
   checks: makeChecks = createChecks, session: makeSession = startSession, replicas = withReplicas, clock = defaultClock,
@@ -57,13 +62,16 @@ export async function runRehearsalPhases(config, prepared, {
   const output = dirname(prepared.packages)
   const evidence = { finish: null, events: [] }
   let stopped = false
-  let scratch, sequence = 0, fileNumber = 0, phase = 'p0', session, checks, lastAttempt = null, h = false
-  let stage, oracle, inputs, pins, plan, recovery, p0Service, initialInventory, unscheduled, baseline, verifiedConsole
+  let scratch, sequence = 0, fileNumber = 0, phase = 'p0', session, checks, lastAttempt = null, emergencyAttempted = false, h = false
+  let stage, oracle, inputs, pins, plan, recovery, p0Service, afterUndo, initialInventory, unscheduled, baseline, verifiedConsole
   const copies = new Map()
+  const attemptedEpochs = new Set()
   const fail = (reason) => phaseStop(phase, reason)
   const noted = (check, details = {}) => evidence.events.push({ phase, check, ...details })
-  const attempted = (name) => () => {
+  const attempted = (name, epoch) => () => {
     lastAttempt = name
+    if (epoch) attemptedEpochs.add(epoch)
+    if (name === 'EMERGENCY_P_MANIFEST' || name === 'EMERGENCY_C_MANIFEST') emergencyAttempted = true
     noted('apply-attempt', { artifact: name })
   }
   const write = (value) => {
@@ -159,7 +167,8 @@ export async function runRehearsalPhases(config, prepared, {
     })
     const item = artifact(phase, name)
     const start = clock.now()
-    const steps = [{ command, onAttempt: attempted(name), check: isDeployment(name) ? async (_, signal) => {
+    const epoch = item.id === 'Deployment/ok-console' ? consoleEpoch(parse(item.bytes)) : undefined
+    const steps = [{ command, onAttempt: attempted(name, epoch), check: isDeployment(name) ? async (_, signal) => {
       const bound = (COMMANDS[command] ?? derivedCommands[command]).bound
       await commandRead(['rollout', 'status', item.id, '--timeout=' + bound + 's'], signal, 'Deployment rollout failed')
     } : after && ((_, signal) => after(signal, start)) }]
@@ -349,6 +358,28 @@ export async function runRehearsalPhases(config, prepared, {
       { command: 'post-h-inventory' },
     ], env, id)
   }
+  // Bound to the same private artifacts, checks, and session as the phase.
+  function abortHelpers() {
+    return {
+      openingService: afterUndo ?? p0Service, emergencyAttempted, attemptedEpochs, write, input,
+      artifact, q4, q5q6, fresh, restore, probe, park, resume,
+      emergencyChecks: async (stdout, name, priorConsoleRole, signal) => {
+        await checks.checkQ1('re', stdout, name, priorConsoleRole)
+        const roles = name === 'EMERGENCY_P_MANIFEST' ? undefined : c1p1
+        await checks.runtimeIdentity('re', roles, signal, undefined, name, priorConsoleRole)
+        await checks.health('re', signal)
+      },
+      retryArtifact: () => {
+        const bytes = stage.get('rehearsal-packages/post-upgrade/EMERGENCY_C_RETRY.json')
+        // The retry is deliberately outside the happy-path plan. stage has already
+        // passed the final package checksum pin and bootstrap/final parity checks.
+        return { bytes, path: write(bytes), id: 'Deployment/ok-console' }
+      },
+      release: () => parse(stage.get('packages/g0-post-h/manifest.json')).release,
+      recoveryAllowlist: () => write(inputs.get('post-upgrade/allowlist.json')),
+      now: clock.now,
+    }
+  }
   function load() {
     const files = (path) => {
       try { return verifySums(path, 'phases') } catch { fail('prepared checksum verification failed') }
@@ -402,7 +433,6 @@ export async function runRehearsalPhases(config, prepared, {
     await handover('ph1', p0Service)
     phase = 'pu'
     coverage('pu', ['WITHDRAW.rejection.json'])
-    let afterUndo
     await run([
       { command: 'undo-snapshot' },
       { command: 'adopt-dry-run' },
@@ -518,7 +548,7 @@ export async function runRehearsalPhases(config, prepared, {
     // Procedure pre-apply refusals carry no exit code. Its latch remains the
     // authority for classification when a phase check fails outside the shell.
     let failure = latchStop(safe)
-    try { await abort({ phase, failure, lastAttempt }) } // guard: phases-abort
+    try { await abort({ phase, failure, lastAttempt, helpers: abortHelpers() }) } // guard: phases-abort
     catch { failure = latchStop(new ProcedureStop(phase, 'recovery-failed')) } // guard: phases-recovery-failure
     finally {
       try { await session?.close(phase) } catch { /* Preserve the first STOP or recovery failure. */ }

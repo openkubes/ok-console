@@ -13,6 +13,7 @@ case "${1:-}" in
   expectations) [[ $# == 4 ]] || { echo 'STOP usage expectations <run-config> <packages-dir> <new-output-dir>' >&2; exit 2; } ;;
   seed) [[ $# == 3 ]] || { echo 'STOP usage seed <run-config> <new-output-dir>' >&2; exit 2; } ;;
   build-packages) [[ $# == 3 || $# == 4 ]] || { echo 'STOP usage build-packages <run-config> <new-output-dir> [inputs-dir]' >&2; exit 2; } ;;
+  run|cleanup) [[ $# == 3 ]] || { echo 'STOP usage run|cleanup <run-config> <output-dir>' >&2; exit 2; } ;;
   *) echo 'STOP usage unknown subcommand' >&2; exit 2 ;;
 esac
 exec node --input-type=module - "$SCRIPT_DIR" "$@" <<'JS'
@@ -37,6 +38,10 @@ try {
     const { seed } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/seed.mjs')))
     await seed(config, output, { nonce: process.env.OK170_RUN_NONCE })
     console.log('SEED OK')
+  } else if (command === 'run' || command === 'cleanup') {
+    const { runRehearsal, cleanupRehearsal } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/run.mjs')))
+    if (command === 'run') console.log(await runRehearsal(config, output))
+    else { cleanupRehearsal(config, output); console.log('CLEANUP OK') }
   } else {
     const { buildPackages } = await import(pathToFileURL(resolve(dir, 'rehearse-ok170/packages.mjs')))
     buildPackages(config, output, inputs ?? resolve(dirname(path), 'inputs'))

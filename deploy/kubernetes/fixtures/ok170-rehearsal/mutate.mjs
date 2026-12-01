@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { cases, source } from './guards.mjs'
+import { cases, guardCampaigns, source, uniqueMutationSite } from './guards.mjs'
 import { expectationMutations } from './expectation-cases.mjs'
-const sourceFiles = ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs', 'common.mjs', 'binding.mjs', 'procedure.mjs', 'checks.mjs', 'session.mjs', 'phases.mjs', 'rehearse-ok170-disposable.sh']
+const sourceFiles = ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs', 'common.mjs', 'q9.mjs', 'binding.mjs', 'procedure.mjs', 'checks.mjs', 'session.mjs', 'phases.mjs', 'run.mjs', 'rehearse-ok170-disposable.sh']
 export const readSource = (name) => readFileSync(join(source, name.endsWith('.sh') ? '../' + name : name), 'utf8')
 
 // Regressions that change a call argument or insertion position rather than remove a guard.
@@ -36,29 +36,24 @@ export const variants = [
   ['target-timeout-separator', 'target.mjs', 'const flagEnd = separator < 0 ? bounded.length : separator', 'const flagEnd = bounded.length', 'target-request-timeout'],
 ].map(([id, file, from, to, testId]) => ({ id, file, from, to, testId }))
 
-export function uniqueMutationSite(code, { id, file, from }) {
-  const offset = code.indexOf(from)
-  if (!from || offset < 0 || code.indexOf(from, offset + 1) >= 0) {
-    throw new Error(`mutation site must occur exactly once: ${id} in ${file}`)
-  }
-  return offset
-}
+export { uniqueMutationSite } from './guards.mjs'
 
-function runMutations() {
+async function runMutations() {
+  const { runCallsites } = await import('./run-cases.mjs')
   const dir = mkdtempSync(join(tmpdir(), 'ok170-mutations-'))
   let failed = false
   const selected = process.argv.slice(2)
   const matches = (id) => !selected.length || selected.includes(id)
   try {
     const guards = []
-    for (const file of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs']) {
+    for (const file of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs', 'run.mjs', 'procedure.mjs']) {
       const lines = readFileSync(join(source, file), 'utf8').split('\n')
       lines.forEach((line, index) => {
         const match = /\/\/ guard: ([\w-]+)/.exec(line)
-        if (match) guards.push({ file, index, id: match[1] })
+        if (match && (file !== 'procedure.mjs' || guardCampaigns[match[1]] === 'run-cases')) guards.push({ file, index, id: match[1] })
       })
     }
-    const variantLines = variants.map((row) => {
+    const variantLines = [...variants, ...runCallsites].map((row) => {
       const code = readSource(row.file)
       const offset = uniqueMutationSite(code, row)
       const index = code.slice(0, offset).split('\n').length - 1
@@ -66,7 +61,7 @@ function runMutations() {
     })
     const mutations = [...guards, ...variantLines]
     for (const { file, index, id, replacement, testId = id } of mutations.filter((g) => matches(g.id))) {
-      if (!replacement && !cases.some((item) => item.id === id)) throw new Error(`missing negative case ${id}`)
+      if (replacement === undefined && !cases.some((item) => item.id === id) && guardCampaigns[id] !== 'run-cases') throw new Error(`missing negative case ${id}`)
       const mutant = join(dir, id)
       mkdirSync(mutant)
       for (const name of sourceFiles) {
@@ -77,7 +72,8 @@ function runMutations() {
         lines = lines.map((line) => line.replace("'../recovery-image.mjs'", JSON.stringify(fileURLToPath(new URL('../recovery-image.mjs', 'file://' + source + '/')))))
         writeFileSync(join(mutant, name), lines.join('\n'))
       }
-      const harness = fileURLToPath(new URL('./guards.mjs', import.meta.url))
+      const runCase = guardCampaigns[id] === 'run-cases' || runCallsites.some((row) => row.id === id)
+      const harness = fileURLToPath(new URL(runCase ? './run-cases.mjs' : './guards.mjs', import.meta.url))
       const baseline = spawnSync(process.execPath, [harness, testId], { encoding: 'utf8', timeout: 20000 })
       const removed = spawnSync(process.execPath, [harness, testId, mutant], { encoding: 'utf8', timeout: 20000 })
       const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes('AssertionError')
@@ -129,10 +125,10 @@ function runMutations() {
       if (!killed) { console.log(result.stderr); failed = true }
     }
     // Detect orphaned test names as well as guards without tests.
-    for (const row of [...guards, ...expectationMutations]) if (!cases.some((item) => item.id === row.id)) throw new Error(`guard/case inventory mismatch ${row.id}`)
+    for (const row of [...guards, ...expectationMutations]) if (!cases.some((item) => item.id === row.id) && guardCampaigns[row.id] !== 'run-cases') throw new Error(`guard/case inventory mismatch ${row.id}`)
     console.log(`GUARD_REMOVAL ${mutations.filter((g) => matches(g.id)).length + expectationMutations.filter((g) => matches(g.id)).length} sites ${failed ? 'FAIL' : 'PASS'}`)
   } finally { rmSync(dir, { recursive: true, force: true }) }
   return failed ? 1 : 0
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = runMutations()
+if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = await runMutations()

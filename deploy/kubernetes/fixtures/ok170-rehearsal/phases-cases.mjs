@@ -1084,7 +1084,7 @@ export const phaseCallsites = [
   ['deployment-health', '      await checks.health(phase, signal)\n', ''],
   ['deployment-intermediate-q3', '      await checks.intermediateQ3(phase, name, signal)\n', ''],
   ['withdraw-probe', "    await probe(handle, 'withdrawn', signal)\n", ''],
-  ['q1-unawaited', '    await checks.checkQ1', '    void checks.checkQ1', 'q1'],
+  ['q1-unawaited', '\n    await checks.checkQ1', '\n    void checks.checkQ1', 'q1'],
   ['checkpoint-q3-unawaited', '    await checks.checkpointQ3', '    void checks.checkpointQ3', 'checkpoint-q3'],
   ['intermediate-q3-unawaited', '      await checks.intermediateQ3', '      void checks.intermediateQ3', 'intermediate-q3'],
   ['verified-console', '            if (!rollback) verifiedConsole = c1p1[0]\n', '', undefined,

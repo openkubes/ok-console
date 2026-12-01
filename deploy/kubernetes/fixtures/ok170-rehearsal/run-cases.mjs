@@ -1,20 +1,23 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as runApi from '../../rehearse-ok170/run.mjs'
 import * as session from '../../rehearse-ok170/session.mjs'
 import { provePreviousReadyReplicas } from './checks-cases.mjs'
+import { checkRollout } from '../../rehearse-ok170/phases.mjs'
 import * as procedure from '../../rehearse-ok170/procedure.mjs'
-import { verifySums } from '../../rehearse-ok170/binding.mjs'
-import { generateOverlay, validateRunSecrets } from '../../rehearse-ok170/packages.mjs'
-import { packageFixture } from './binding-cases.mjs'
+import { inputFiles, verifySums } from '../../rehearse-ok170/binding.mjs'
+import { generateOverlay, validateRunSecrets, writeSums } from '../../rehearse-ok170/packages.mjs'
+import { packageFixture, pipelineFixture as bindingPipelineFixture } from './binding-cases.mjs'
 import { deleteCreatedObjects } from '../../rehearse-ok170/target.mjs'
 import { fixture, modules, source, uniqueMutationSite } from './guards.mjs'
 import { procedureFixture } from './procedure-cases.mjs'
 
+const rolloutTimeout = readFileSync(new URL('./rollout-timeout-stderr-1.34.1.txt', import.meta.url), 'utf8')
 const cli = fileURLToPath(new URL('../../rehearse-ok170-disposable.sh', import.meta.url))
 const nonce = 'ab'.repeat(16)
 const breakglass = { manager: 'ok-173-breakglass', operation: 'Apply', fieldsV1: { 'f:spec': {} } }
@@ -100,17 +103,19 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
           workloads[objects[name].kind + '/' + objects[name].metadata.name] = structuredClone(objects[name])
         }
       }
-      await step.check?.('', signal)
+      await step.check?.('', signal, { remainingMs: 150_000 })
     }
   }
   engine.changeAttempted = () => fault !== 'no-attempt'
   engine.rebaseline = async (reason) => { events.push(['rebaseline', reason]) }
+  let now = 100
   const helpers = {
     openingService: original, emergencyAttempted: retry, attemptedEpochs: new Set(fault === 'attempted-epoch' ? [params.epoch] : []),
     write, input: (name) => write(name), recoveryAllowlist: () => write('post-upgrade inventory'), artifact, retryArtifact: () => artifact('re', 'EMERGENCY_C_RETRY'),
     release: () => (Object.fromEntries(['C0', 'C1', 'C1R'].map((role) => [role, { image: 'image-' + role, platforms: { arch: 'sha256:' + role } }]))),
     oldHandle: 'old-handle',
-    rollout: async () => {
+    rollout: async (_, __, ___, remainingMs) => {
+      assert.equal(remainingMs, 150_000)
       if (fault === 'emergency-read') throw new procedure.ProcedureStop('g1', 'read or gate failed')
     },
     withdrawRoute: async () => {
@@ -132,16 +137,28 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
       if (fault === 'old-context' && parkCount++ === 0) throw new Error('context unavailable')
       events.push(['park', ++parkCount]); return { handle: 'flow' + parkCount }
     },
-    resume: async (flow, _, control) => { events.push(['resume', flow?.handle, Boolean(control)]) },
-    probe: async (handle, expectation) => { events.push(['probe', handle, expectation]) },
+    resume: async (flow, _, control) => {
+      events.push(['resume', flow?.handle, Boolean(control)])
+      if (fault === 'stale-during-callback' && !control) now += 600_001
+      if (fault === 'callback-failed-after-window' && !control) {
+        now += 600_001
+        throw new Error('parked transaction expired')
+      }
+    },
+    probe: async (handle, expectation) => {
+      events.push(['probe', handle, expectation])
+      if (fault === 'expired-old-context' && expectation === 'withdrawn') throw new Error('session expired')
+      if (fault === 'slow-old-context-rejection' && expectation === 'rejected') now += 600_001
+    },
     restore: async (handle) => {
       events.push(['restore', handle])
       if (fault?.startsWith('re-withdraw')) throw new Error('fixture restore proof failed')
     },
-    now: () => 100,
+    now: () => now,
     emergencyChecks: async (stdout, name, prior, _, deferred) => {
       events.push(['identity', stdout, name, prior])
       if (fault === 'stuck' && name === 'EMERGENCY_P_MANIFEST') assert.equal(deferred, true, 'stuck Console pair proof must wait for the Console apply')
+      if (fault === 'stale-old-context' && name === 'EMERGENCY_C_MANIFEST') now += 600_001
       if (fault === 'pair' && name === 'EMERGENCY_C_MANIFEST') throw new Error('pair verification failed')
     },
   }
@@ -224,6 +241,11 @@ for (const [name, fault, retry, path, last] of [
   ['emergency-retry', null, true, 'emergency-restored', 'WITHDRAW_RESTORE'],
   ['emergency-oidc', 'oidc', false, 'emergency-withdrawn', 'EMERGENCY_C_MANIFEST'],
   ['run-old-context', 'old-context', false, 'emergency-withdrawn', 'EMERGENCY_C_MANIFEST'],
+  ['run-old-context-live', 'expired-old-context', false, 'emergency-withdrawn', 'EMERGENCY_C_MANIFEST'],
+  ['run-old-context-window', 'stale-old-context', false, 'emergency-withdrawn', 'EMERGENCY_C_MANIFEST'],
+  ['run-old-context-age', 'stale-during-callback', false, 'emergency-withdrawn', 'EMERGENCY_C_MANIFEST'],
+  ['run-old-context-failed-after-window', 'callback-failed-after-window', false, 'emergency-withdrawn', 'EMERGENCY_C_MANIFEST'],
+  ['run-old-context-completion', 'slow-old-context-rejection', false, 'emergency-withdrawn', 'EMERGENCY_C_MANIFEST'],
 ]) add(name, async (api, dir) => {
   const f = routing(dir, { fault, retry })
   await f.run(api)
@@ -240,10 +262,17 @@ for (const [name, fault, retry, path, last] of [
   assert.equal(f.events.filter(([event]) => event === 'q3-ownership').length, 2)
   assert.equal(f.events.filter(([event]) => event === 'q4').length, 1)
   assert.equal(f.events.filter(([event]) => event === 'q5-q6').length, 1)
+  const oldContextBlocked = ['expired-old-context', 'stale-old-context', 'stale-during-callback',
+    'callback-failed-after-window', 'slow-old-context-rejection'].includes(fault)
+  assert.equal(f.record.restoreBlocked, oldContextBlocked ? 'old-context-unverified' : undefined)
+  if (oldContextBlocked && fault !== 'slow-old-context-rejection') {
+    assert.ok(!f.events.some(([event, , expectation]) => event === 'probe' && expectation === 'rejected'))
+  }
+  if (fault === 'stale-old-context') assert.ok(!f.events.some(([event]) => event === 'resume'))
   if (path === 'emergency-restored') {
     assert.deepEqual(f.events.filter(([event]) => event === 'resume'), [['resume', 'flow2', true], ['resume', 'flow1', false]])
     assert.deepEqual(f.events.filter(([event]) => event === 'restore' || event === 'probe'),
-      [['probe', 'old-handle', 'rejected'], ['restore', 'oidc-1']])
+      [['probe', 'old-handle', 'withdrawn'], ['probe', 'old-handle', 'rejected'], ['restore', 'oidc-1']])
   }
 })
 for (const [name, fault, message, applies] of [
@@ -281,6 +310,7 @@ for (const [id, reason, expected] of [
   ['apply-conflict-withdraws', 'command failed initial-console', 'withdraw-only'],
   ['runner-invalid-withdraws', 'session-RUNNER_INVALID', 'withdraw-only'],
   ['rollout-timeout-recovers', 'Deployment rollout failed', 'emergency-restored'],
+  ['rollout-budget-recovers', 'rollout budget exhausted', 'emergency-restored'],
 ]) add(id, async (api, dir) => {
   const f = routing(dir, { failure: reason })
   await f.run(api)
@@ -375,6 +405,12 @@ for (const [id, fault, action] of [
     assert.equal(await io.inspect('g3-withdraw', 'withdrawn-ui'), true)
     assert.equal(await io.inspect('g3-withdraw', 'withdrawn-ui'), false)
   }],
+  ['old-context-api-only', null, async ({ io, sessionCalls }) => {
+    const session = await io.session()
+    await session.request('g3-rollback', { action: 'probe', expectation: 'withdrawn', verifyUi: false })
+    assert.equal(sessionCalls[0].verifyUi, false)
+    assert.equal(await io.inspect('g3-rollback', 'withdrawn-ui'), false)
+  }],
   ['ui-verification-failed', 'ui-failure', async ({ io }) => {
     const session = await io.session()
     await rejects(() => session.request('g3-withdraw', { action: 'probe', expectation: 'withdrawn' }), 'fixture UI failure')
@@ -388,22 +424,36 @@ for (const [id, fault, action] of [
   }],
 ]) add(id, (api, dir) => configured(dir, (f) => action(adapterFixture(api, f, fault))))
 
-add('run-rollout-check-timeout', async (api, dir) => {
+for (const [id, outcome] of [
+  ['run-rollout-check-timeout', 'read or gate failed'],
+  ['rollout-check-remaining-budget', 'Deployment rollout failed'],
+]) add(id, async (api, dir) => {
   const f = procedureFixture(api.procedure ?? procedure, dir)
-  let attempted = false, cancelled = false
+  let attempted = false, cancelled = false, timeoutSeconds
   const now = performance.now.bind(performance)
-  Object.defineProperty(performance, 'now', { configurable: true, value: () => now() + (attempted ? 28_000 : 0) })
+  const timer = globalThis.setTimeout
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => now() + (attempted ? 162_000 : 0) })
+  // Keep kubectl and the procedure timer on the same accelerated time scale.
+  globalThis.setTimeout = (callback, ms, ...args) => timer(callback, attempted && ms < 30_000 ? ms / 100 : ms, ...args)
   try {
-    await assert.rejects(() => f.runner('g3', [{
-      command: 'withdraw', rollout: true, onAttempt: () => { attempted = true },
-      check: (_, signal) => new Promise((resume) => signal.addEventListener('abort', () => {
-        cancelled = true
-        resume()
-      }, { once: true })),
-    }], { WITHDRAW: f.artifact('withdraw') }), { message: 'STOP g3 read or gate failed', code: 'OK170_PHASE_STOP' })
-    assert.equal(cancelled, true)
+    const rollout = api.checkRollout ?? checkRollout
+    const read = async (args, signal) => {
+      timeoutSeconds = Number(/^--timeout=(\d+)s$/.exec(args[3])?.[1])
+      signal.addEventListener('abort', () => { cancelled = true }, { once: true })
+      await delay((id === 'run-rollout-check-timeout' ? 30_000 : timeoutSeconds * 1000) / 100, undefined, { signal })
+      return { status: 1, stdout: '', stderr: rolloutTimeout }
+    }
+    await assert.rejects(() => f.runner('g1', [{
+      command: 'initial-producer', rollout: true, onAttempt: () => { attempted = true },
+      check: (_, signal, { remainingMs }) => rollout('g1', 'Deployment/observed-state-producer', remainingMs, read, signal),
+    }], { P1_MANIFEST: f.artifact('producer') }), { message: 'STOP g1 ' + outcome, code: 'OK170_PHASE_STOP' })
+    assert.ok(timeoutSeconds >= 1 && timeoutSeconds <= 3, 'kubectl receives the remaining budget less 15 seconds')
+    assert.equal(cancelled, id === 'run-rollout-check-timeout')
     assert.equal(f.calls().filter(({ op, flags }) => op === 'apply' && !flags.includes('--dry-run=server')).length, 1)
-  } finally { delete performance.now }
+  } finally {
+    globalThis.setTimeout = timer
+    delete performance.now
+  }
 })
 
 add('run-abort-command', async (api, dir) => {
@@ -483,13 +533,23 @@ add('run-public-inputs', (api, dir) => configured(dir, (f, output) => {
 
 add('run-exec-split-credential', (api, dir) => configured(dir, (f, output) => {
   evidenceConfig(f)
-  f.kube.users[0].user.exec.args = ['--use-token', 'x', '--access-token', 'planted-split-access-token-170', '--print-token']
+  f.kube.users[0].user.exec.args = [
+    '--use-token', 'fixture-public-token-mode', '--access-token', 'planted-split-access-token-170',
+    '--oidc-client-secret', 'planted-split-oidc-secret-170', '--key-reference-file', 'planted-key-reference-170',
+    '--oidc-client-secret-value=planted-inline-oidc-secret-170', '--print-token',
+  ]
   writeFileSync(f.config.kubeconfig, JSON.stringify(f.kube))
   const benign = join(output, 'benign')
   mkdirSync(benign)
+  writeFileSync(join(benign, 'public'), 'fixture-public-token-mode')
   assert.doesNotThrow(() => api.finishRecord(benign, f.config, { result: 'STOP' }))
-  writeFileSync(join(output, 'leak'), 'planted-split-access-token-170')
-  assert.throws(() => api.finishRecord(output, f.config, { result: 'STOP' }), { message: 'STOP secret output rejected' })
+  for (const [index, value] of ['planted-split-access-token-170', 'planted-split-oidc-secret-170',
+    'planted-key-reference-170', 'planted-inline-oidc-secret-170'].entries()) {
+    const leaked = join(output, 'leak-' + index)
+    mkdirSync(leaked)
+    writeFileSync(join(leaked, 'leak'), value)
+    assert.throws(() => api.finishRecord(leaked, f.config, { result: 'STOP' }), { message: 'STOP secret output rejected' })
+  }
 }))
 
 add('run-evidence-reviewed-segments', (api, dir) => configured(dir, (f, output) => {
@@ -540,6 +600,42 @@ add('run-credential-collision', (api, dir) => configured(dir, async (f, output) 
     assert.equal(readdirSync(target).includes('rehearsal-record.json'), label === 'distinct')
   }
 }))
+
+for (const tree of ['packages', 'expectations', 'first-expectations-path', 'second-expectations-path']) {
+  add('credential-collision-' + tree, (api, dir) => configured(dir, async (f, output) => {
+    const { steps } = bindingPipelineFixture({ inputFiles }, dir)
+    const build = steps.buildPackages
+    const expect = steps.serverExpectations
+    const kubeconfigName = { 'first-expectations-path': 'expectations-1', 'second-expectations-path': 'expectations-2' }[tree]
+    f.config.kubeconfig = f.put(kubeconfigName ?? 'fixture-final-collision', f.kube)
+    const plant = (root) => writeFileSync(join(root, 'fixture-artifact.json'), '{"path":"/generated/fixture-final-collision"}')
+    steps.buildPackages = (config, path, inputs) => {
+      build(config, path, inputs)
+      if (tree === 'packages' && path.endsWith('/packages')) plant(path)
+      writeFileSync(join(path, 'package-record.json'), '{"packages":{},"tools":{"ok170-gates.mjs":{"sha256":"approved"}}}')
+      writeFileSync(join(path, 'deviation-proof.json'), '{}')
+      writeSums(path)
+    }
+    steps.serverExpectations = (config, packs, path, options) => {
+      expect(config, packs, path, options)
+      if (tree === 'expectations') plant(path)
+    }
+    const target = join(output, 'run')
+    let prepared = false, phasesStarted = false, failure
+    try {
+      await api.runRehearsal(f.config, target, {
+        nonce, pipeline: steps, dependencies: () => ({ versions: async () => ({}) }),
+        makeProcedure: () => { prepared = true; return { latchStop: (error) => error } },
+        runPhases: async () => { phasesStarted = true; return { result: 'REHEARSAL PASS' } },
+      })
+    } catch (error) { failure = error }
+    assert.equal(failure?.message, 'STOP config credential filename collides with rendered artifacts')
+    assert.equal(failure?.code, undefined, 'the CLI classifies this as exit 2')
+    assert.equal(prepared, false)
+    assert.equal(phasesStarted, false)
+    assert.equal(JSON.parse(readFileSync(join(target, 'rehearsal-record.json'))).lastAttempt, null)
+  }))
+}
 
 export function proveRealisticRunEvidence(f, packages) {
   evidenceConfig(f)
@@ -875,7 +971,9 @@ add('mutation-empty-replacement', async (api) => {
     assert.doesNotThrow(() => requireCase(id, ''))
   }
   assert.doesNotThrow(() => requireCase('unlisted-mutation', 'replacement line'))
-  assert.throws(() => requireCase('unlisted-mutation', ''), { message: 'missing negative case unlisted-mutation' })
+  for (const id of ['unlisted-mutation', 'run-old-context', 'run-credential-collision']) {
+    assert.throws(() => requireCase(id, ''), { message: 'missing negative case ' + id })
+  }
 })
 
 add('stuck-withdraw-replicas', (api) => provePreviousReadyReplicas(api.session ?? session))
@@ -898,13 +996,22 @@ export const runCallsites = [
     "    if (id !== 're-withdraw') await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], budgetSignal)", 're-withdraw-verified'],
   ['record-route-proof', "    record.closingState.withdrawalProof = 'route-level'", '    void record', 'run-recovery-allowlist'],
   ['clear-stale-route-proof', '    delete record.closingState.withdrawalProof', '    void record', 're-withdraw-proof'],
-  ['verify-emergency-rollout', '    await helpers.rollout(artifact.id, command, signal)', '    void signal', 'emergency-rollout-read-failed'],
+  ['verify-emergency-rollout', '    await helpers.rollout(artifact.id, command, signal, remainingMs)', '    void remainingMs', 'emergency-rollout-read-failed'],
+  ['emergency-rollout-budget-handoff', 'helpers.rollout(artifact.id, command, signal, remainingMs)',
+    'helpers.rollout(artifact.id, command, signal, commandBound(command) * 1000)', 'emergency-restored'],
   ['credential-preflight-handoff', '        reviewed = validateRunSecrets(config, artifacts)', '        void artifacts', 'run-credential-collision'],
   ['withdraw-conflict-path', "    record.abortPath = 'withdraw-failed'", "    record.abortPath = 'withdraw-only'", 'withdraw-conflict'],
   ['no-apply-recovery', 'if (!imageProfileStops.has(reason)) return', "if (!imageProfileStops.has(reason) && reason !== 'command failed initial-console') return", 'apply-conflict-withdraws'],
   ['no-runner-invalid-recovery', 'if (!imageProfileStops.has(reason)) return', "if (!imageProfileStops.has(reason) && reason !== 'session-RUNNER_INVALID') return", 'runner-invalid-withdraws'],
-  ['rollout-recovery', "  'Deployment rollout failed', 'Deployment time bound exceeded', 'session login proof missing',",
-    "  'Deployment time bound exceeded', 'session login proof missing',", 'rollout-timeout-recovers'],
+  ['rollout-recovery', "'Deployment rollout failed', ", '', 'rollout-timeout-recovers'],
+  ['rollout-budget-recovery', "'rollout budget exhausted', ", '', 'rollout-budget-recovers'],
+  ['old-context-api-only', " && message.verifyUi !== false", '', 'old-context-api-only'],
+  ['old-context-reverify', "    await helpers.probe(oldHandle, 'withdrawn', AbortSignal.timeout(120_000), true, false)",
+    '    void oldHandle', 'run-old-context-live'],
+  ['credential-final-package', "          ...[...reviewedRunArtifacts(packages)].map(([name, bytes]) => ['packages/' + name, bytes]),", '          ...[],', 'credential-collision-packages'],
+  ['credential-first-expectations', "          ...[...regularTree(first, 'pipeline')].map(([name, bytes]) => ['expectations-1/' + name, bytes]),", '          ...[],', 'credential-collision-first-expectations-path'],
+  ['credential-second-expectations', "          ...[...regularTree(second, 'pipeline')].map(([name, bytes]) => ['expectations-2/' + name, bytes]),", '          ...[],', 'credential-collision-second-expectations-path'],
+  ['credential-final-validation', '        const validated = validateRunSecrets(config, artifacts)', '        const validated = new Map()', 'credential-collision-packages'],
   ['ui-handoff', '{ ...message, verifyUi: true }', 'message', 'ui-verification'],
   ['ui-consumed', '      uiVerified = false // Consume one successful browser proof.', '', 'ui-verification'],
   ['exec-timeout-margin', '((commandBound(command) ?? 30) + 30) * 1000', '(commandBound(command) ?? 30) * 1000', 'command-timeout-margin'],
@@ -923,10 +1030,18 @@ export const runCallsites = [
 runCallsites.push(
   { id: 'credential-segment-byte-binding', file: 'packages.mjs', from: 'artifact?.sha256 === sha256(bytes)',
     to: 'artifact', testId: 'run-evidence-reviewed-segments' },
-  { id: 'exec-boolean-token-option', file: 'packages.mjs', from: 'splitCredentialOptions.has(flag)',
-    to: "flag.startsWith('-') && secretKey.test(flag)", testId: 'run-exec-split-credential' },
+  { id: 'exec-inline-credential-option', file: 'packages.mjs', from: "arg.includes('=') && execSecretFlag.test(flag)",
+    to: "arg.includes('=') && flag.startsWith('-') && secretKey.test(flag)", testId: 'run-exec-split-credential' },
+  { id: 'exec-boolean-token-option', file: 'packages.mjs', from: ' && !booleanExecOptions.has(flag)',
+    to: '', testId: 'run-exec-split-credential' },
   { id: 'credential-preflight-order', file: 'binding.mjs', from: "    preflightPackages(at('bootstrap-packages'))",
     to: '    void preflightPackages', testId: 'run-credential-collision' },
+  { id: 'credential-final-preflight-order', file: 'binding.mjs', from: "  preflightFinal?.(at('packages'), at('expectations-1'), at('expectations-2'))",
+    to: '  void preflightFinal', testId: 'credential-collision-packages' },
+  { id: 'rollout-budget-handoff', file: 'procedure.mjs', from: 'remainingMs: remaining',
+    to: 'remainingMs: bound * 1000', testId: 'rollout-check-remaining-budget' },
+  { id: 'rollout-timeout-margin', file: 'phases.mjs', from: 'Math.floor(remainingMs / 1000) - 15',
+    to: 'Math.floor(remainingMs / 1000)', testId: 'rollout-check-remaining-budget' },
   { id: 'withdraw-previous-ready-replicas', file: 'session.mjs', from: 'allowPrevious && owned ? owned.map((rs) => rs.metadata?.uid).filter(Boolean)',
     to: 'false ? []', testId: 'stuck-withdraw-replicas' },
 )
@@ -938,7 +1053,7 @@ const emptyReplacementCallsite = {
 }
 const guardFiles = ['run.mjs', 'procedure.mjs', 'packages.mjs', 'target.mjs', 'rehearse-ok170-disposable.sh']
 const guardPath = (file) => join(source, file.endsWith('.sh') ? '../' + file : file)
-const caseForGuard = { 'run-cli-incomplete': 'cli-rb-incomplete', 'run-uncertain-stop': 'cli-uncertain' }
+const caseForGuard = { 'run-cli-incomplete': 'cli-rb-incomplete', 'run-uncertain-stop': 'cli-uncertain', 'run-preflight-stop-retained': 'credential-collision-packages' }
 async function campaign(mutations) {
   let failed = false
   for (const { file, id, testId = id, from, to } of mutations) {
@@ -958,7 +1073,7 @@ async function campaign(mutations) {
       writeFileSync(mutant, file === mutationHarness ? modified.replace(/from '\.\/(.+?\.mjs)'/g, (_, name) =>
         'from ' + JSON.stringify(new URL(name, import.meta.url).href)) : rewrite(modified))
       const runUrl = pathToFileURL(join(dir, 'run.mjs')).href
-      const api = { ...await import(runUrl), runUrl, cli: file.endsWith('.sh') ? mutant : cli, procedure: await import(pathToFileURL(join(dir, 'procedure.mjs'))), session: await import(pathToFileURL(join(dir, 'session.mjs'))) }
+      const api = { ...await import(runUrl), runUrl, cli: file.endsWith('.sh') ? mutant : cli, procedure: await import(pathToFileURL(join(dir, 'procedure.mjs'))), session: await import(pathToFileURL(join(dir, 'session.mjs'))), checkRollout: (await import(pathToFileURL(join(dir, 'phases.mjs')))).checkRollout }
       if (file === mutationHarness) api.requireNegativeCase = (await import(pathToFileURL(mutant))).requireNegativeCase
       await runRunCase(caseForGuard[testId] ?? testId)
       try { await runRunCase(caseForGuard[testId] ?? testId, api) }
@@ -975,6 +1090,8 @@ async function campaign(mutations) {
   if (failed) process.exitCode = 1
 }
 
+export const procedureCallsiteCampaign = () => campaign(runCallsites.filter(({ file }) => file === 'procedure.mjs'))
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--mutations') {
     const rows = guardFiles.flatMap((file) => readFileSync(guardPath(file), 'utf8').split('\n').flatMap((line) => {
@@ -983,7 +1100,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }))
     for (const id of runCases) await runRunCase(id)
     await campaign(rows)
-  } else if (process.argv[2] === '--callsites') await campaign([...runCallsites, emptyReplacementCallsite])
+  } else if (process.argv[2] === '--callsites') await campaign([...runCallsites.filter(({ file }) => file !== 'procedure.mjs'), emptyReplacementCallsite])
   else {
     const [id, directory] = process.argv.slice(2)
     try {
@@ -991,6 +1108,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         ...(await import(pathToFileURL(join(directory, 'run.mjs')))),
         procedure: await import(pathToFileURL(join(directory, 'procedure.mjs'))),
         session: await import(pathToFileURL(join(directory, 'session.mjs'))),
+        checkRollout: (await import(pathToFileURL(join(directory, 'phases.mjs')))).checkRollout,
         runUrl: pathToFileURL(join(directory, 'run.mjs')).href,
         cli: join(directory, 'rehearse-ok170-disposable.sh'),
       } : runApi

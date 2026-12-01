@@ -836,6 +836,25 @@ add('check-timeout', 'A check that never settles is cancelled at its convergence
   }
 })
 
+add('rollout-budget', 'A rollout with less than sixteen seconds remaining never starts its kubectl read', async (api, dir) => {
+  for (const spent of [15_000, 31_000]) {
+    const work = join(dir, String(spent))
+    mkdirSync(work)
+    const f = procedureFixture(api, work)
+    await offsetClock(async (advance) => {
+      let checked = false
+      const error = await outcome(() => f.runner('g3', [{
+        command: 'withdraw', rollout: true, onAttempt: () => advance(spent),
+        check: () => { checked = true },
+      }], { WITHDRAW: f.artifact('withdraw') }))
+      effect(() => assert.equal(error?.message, 'STOP g3 rollout budget exhausted'))
+      assert.equal(checked, false)
+      assert.equal(applies(f).length, 1)
+      assert.equal(evidence(f, 'g3')[0].after[serviceId].resourceVersion, '11')
+    })
+  }
+})
+
 add('rebaseline', 'An unlatched rebaseline absorbs no foreign state and writes no evidence', async (api, dir) => {
   const f = procedureFixture(api, dir)
   await f.snapshot('p0')
@@ -2034,4 +2053,13 @@ async function mutations() {
   if (failed) process.exitCode = 1
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--mutations') await mutations()
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === '--mutations') await mutations()
+  else if (process.argv[2] === '--callsites') {
+    // The run fixture imports this module for its real createProcedure harness.
+    import('./run-cases.mjs').then(({ procedureCallsiteCampaign }) => procedureCallsiteCampaign()).catch((error) => {
+      console.error(error)
+      process.exitCode = 1
+    })
+  }
+}

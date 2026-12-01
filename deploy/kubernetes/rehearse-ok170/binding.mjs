@@ -144,7 +144,7 @@ export function assertGeneratedInputs(expectationsDir, finalDir) {
  * preflight builds and inspects the reusable bootstrap packages before setup.
  * Steps are injected (production modules by default in run.mjs); each refusal stops before the next step.
  */
-export function prepareRun(config, output, steps, { nonce = randomBytes(16).toString('hex'), onOutput, preflightPackages, bootstrapInputs = join(config.reviewedCheckout, 'deploy/kubernetes/fixtures/ok170-rehearsal/inputs') } = {}) {
+export function prepareRun(config, output, steps, { nonce = randomBytes(16).toString('hex'), onOutput, preflightPackages, preflightFinal, bootstrapInputs = join(config.reviewedCheckout, 'deploy/kubernetes/fixtures/ok170-rehearsal/inputs') } = {}) {
   output = resolve(output)
   refuseSymlinkAncestors(output, 'pipeline')
   if (lstatSync(output, { throwIfNoEntry: false })) stop('pipeline', 'output exists') // guard: binding-output-new
@@ -177,6 +177,7 @@ export function prepareRun(config, output, steps, { nonce = randomBytes(16).toSt
   const stage = verifySums(at('packages'), 'pipeline')
   const packageRecord = stage.get('package-record.json')
   if (!packageRecord) stop('pipeline', 'package record absent') // guard: binding-package-record
+  preflightFinal?.(at('packages'), at('expectations-1'), at('expectations-2'))
   return {
     nonce, packages: at('packages'), expectations: at('expectations-1'), bindings,
     overlayRenderSha256: overlayRender?.sha256,

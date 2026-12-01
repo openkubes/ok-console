@@ -26,6 +26,8 @@ const sensitive = ['fixture-leak-cookie', 'fixture-leak-callback', 'fixture-raw-
 const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' })
 const valid = (fields = {}) => ({ ok: true, outcome: 'pass', ...fields })
 const nodesWarning = readFileSync(new URL('./cani-nodes-stderr-1.34.1.txt', import.meta.url), 'utf8')
+const rolloutTimeout = readFileSync(new URL('./rollout-timeout-stderr-1.34.1.txt', import.meta.url), 'utf8')
+const rolloutDeadline = readFileSync(new URL('./rollout-deadline-stderr-1.34.1.txt', import.meta.url), 'utf8')
 const release = JSON.parse(readFileSync(new URL('./release.json', import.meta.url)))
 const parseFile = (path) => JSON.parse(readFileSync(path))
 const change = {
@@ -195,6 +197,7 @@ function fixture(dir, fault, recovery = 'blocked') {
     spec: { clusterIP: '10.0.0.17', ports: [{ port: 8443 }], selector: withdrawn ? withdrawal : { app: producer } },
   })
   const consume = new AbortController().signal
+  const unauthenticatedStatus = () => ['overview', 'abort-failure', 'stop-evidence-write'].includes(fault) ? 200 : 403
   let procedure = async (_id, steps, env = {}) => {
     for (const step of steps) {
       const { command } = step
@@ -218,9 +221,15 @@ function fixture(dir, fault, recovery = 'blocked') {
         }
         if (changed === 'WITHDRAW') {
           withdrawn = true
-          if (routingAbort) abortWithdrawals++
+          if (routingAbort) {
+            abortWithdrawals++
+            hit('fixture-unauthenticated-overview', { status: unauthenticatedStatus() })
+          }
         }
-        if (routingAbort && ['EMERGENCY_C_MANIFEST', 'EMERGENCY_C_RETRY'].includes(changed)) emergencyConsoleApplied = true
+        if (routingAbort && ['EMERGENCY_C_MANIFEST', 'EMERGENCY_C_RETRY'].includes(changed)) {
+          emergencyConsoleApplied = true
+          if (fault === 'abort-seam-old-context-stale') now += 600_001
+        }
         if (changed === 'WITHDRAW_RESTORE') withdrawn = false
         if (['C1_UPGRADE', 'C1_FORWARD'].includes(changed)) consoleRole = 'C1'
         if (changed === 'C0_ROLLBACK') consoleRole = 'C0'
@@ -258,7 +267,7 @@ function fixture(dir, fault, recovery = 'blocked') {
         if (fault === 'abort-seam-emergency-producer' && changed === 'EMERGENCY_P_MANIFEST') throw new ProcedureStop('re', 'Deployment rollout failed')
         if (fault === 'abort-seam-apply-conflict' && changed === 'C0_ROLLBACK') throw new ProcedureStop('g3-rollback', 'command failed rollback-console')
       }
-      await step.check?.('fixture-command-output', consume, { stderrNonEmpty: fault === 'undo-warning' && command === 'g0-undo-dry-run' })
+      await step.check?.('fixture-command-output', consume, { stderrNonEmpty: fault === 'undo-warning' && command === 'g0-undo-dry-run', remainingMs: 90_000 })
       hit('closed', { command })
     }
   }
@@ -382,6 +391,7 @@ function fixture(dir, fault, recovery = 'blocked') {
           const wanted = args.includes('--forbid-manager') ? 'post-h-allowlist' : 'recovery-allowlist'
           assert.equal(parseFile(args[2]).fixture, wanted)
           hit(wanted)
+          if (fault === 'abort-seam-unverified' && wanted === 'post-h-allowlist' && abortWithdrawals === 1) throw new Error('ownership inventory rejected')
         } else {
           const artifact = args[args.indexOf('--artifact') + 1]
           admissions.set(parseFile(artifact).fixtureArtifact, artifact)
@@ -426,16 +436,17 @@ function fixture(dir, fault, recovery = 'blocked') {
     async read(phase, args) {
       if (phase === 'p0' && fault === 'read' && args[1] === 'Service/' + producer) return { status: 8, stdout: JSON.stringify(snapshot()), stderr: sensitive[0] }
       if (args[0] === 'rollout') {
-        hit('rollout', { phase, target: args[2] })
+        hit('rollout', { phase, target: args[2], ...(abortIntegration && { timeout: args[3] }) })
         if (!routingAbort && abortIntegration && phase === 'g3-rollback' && args[2] === 'Deployment/ok-console') {
           if (fault === 'abort-seam-transport') throw new Error('dial tcp: connection refused')
           if (fault === 'abort-seam-forbidden') return { status: 1, stdout: '', stderr: 'Error from server (Forbidden): deployments.apps is forbidden' }
           if (fault === 'abort-seam-other-stderr') return { status: 1, stdout: '', stderr: 'error: unable to watch deployment' }
           if (fault === 'abort-seam-warning') return { status: 0, stdout: '', stderr: 'Warning: deprecated' }
-          if (fault === 'abort-seam-warning-timeout') return { status: 1, stdout: '', stderr: 'Warning: deprecated\nerror: timed out waiting for the condition\n' }
-          if (fault === 'abort-seam-deadline') return { status: 1, stdout: '', stderr: 'error: deployment "ok-console" exceeded its progress deadline\n' }
+          if (fault === 'abort-seam-warning-timeout') return { status: 1, stdout: '', stderr: 'Warning: deprecated\n' + rolloutTimeout }
+          if (fault === 'abort-seam-deadline') return { status: 1, stdout: '', stderr: rolloutDeadline }
+          if (fault === 'abort-seam-truncated-timeout') return { status: 1, stdout: '', stderr: rolloutTimeout.trimEnd() }
           if (!['abort-seam-epoch', 'abort-seam-retry', 'abort-seam-emergency-producer', 'abort-seam-opening', 'abort-seam-broken-login'].includes(fault)) {
-            return { status: 1, stdout: '', stderr: 'error: timed out waiting for the condition' }
+            return { status: 1, stdout: '', stderr: rolloutTimeout }
           }
         }
         if (routingAbort && fault === 'abort-seam-emergency-read' && args[2] === 'Deployment/' + producer) {
@@ -483,7 +494,10 @@ function fixture(dir, fault, recovery = 'blocked') {
             status: { observedGeneration: 8, updatedReplicas: stuck ? 0 : 2 } }))
         }
         if (args[1] === 'Deployment/' + producer) {
-          if (withdrawn) hit('producer-ready', { phase })
+          if (withdrawn) {
+            hit('producer-ready', { phase })
+            if (fault === 'abort-seam-bound') now += 30001
+          }
           return ok(JSON.stringify({ ...deployment(producer), metadata: { generation: 8 }, status: { observedGeneration: 8, readyReplicas: 1 } }))
         }
       }
@@ -514,12 +528,7 @@ function fixture(dir, fault, recovery = 'blocked') {
     curl: async (phase, path) => {
       assert.equal(path, '/api/console/v0/overview')
       hit('unauthenticated-overview', { phase })
-      if (routingAbort && withdrawn) {
-        if (fault === 'abort-seam-bound') now += 30001
-        if (fault === 'abort-seam-unverified' || fault === 'abort-seam-re-withdraw-ingress' && abortWithdrawals === 2) return 200
-        return 503
-      }
-      return ['overview', 'abort-failure', 'stop-evidence-write'].includes(fault) ? 200 : 403
+      return unauthenticatedStatus()
     },
     async replicas(_checks, _phase, use) {
       return use([{ slot: 0, podName: 'pod-1', port: 41001 }, { slot: 1, podName: 'pod-2', port: 41002 }])
@@ -531,7 +540,7 @@ function fixture(dir, fault, recovery = 'blocked') {
       return {
         async request(phase, message) {
           const { action, expectation } = message
-          hit(action, { phase, expectation, now })
+          hit(action, { phase, expectation, now, ...(routingAbort && { handle: message.handle, verifyUi: message.verifyUi }) })
           if (['login', 'fresh-login', 'park'].includes(action)) {
             const id = 'handle-' + ++handle
             handles.set(id, action)
@@ -572,6 +581,10 @@ function fixture(dir, fault, recovery = 'blocked') {
             if (!withdrawn && expectation === 'valid' && !recoveryHandles.has(phase)) recoveryHandles.set(phase, message.handle)
             if (!routingAbort && expectation === 'rejected') assert.equal(message.handle, recoveryHandles.get(phase))
           }
+          if (routingAbort && expectation === 'rejected') {
+            const oldProbe = history.find((event) => event.name === 'probe' && event.expectation === 'withdrawn' && event.verifyUi === false)
+            assert.equal(message.handle, oldProbe?.handle, 'reject the same old handle verified before Emergency C')
+          }
           assert.deepEqual(message.routes, routes)
           if (expectation === 'rejected') assert.ok(verifiedProbeHandles.has(message.handle), 'runner requires prior probe proof')
           if (routingAbort && expectation === 'valid' && fault?.startsWith('abort-seam-re-withdraw')) {
@@ -580,8 +593,9 @@ function fixture(dir, fault, recovery = 'blocked') {
           if (fault === 'proxy' && expectation === 'withdrawn') return { ok: false, reason: 'TRANSPORT_OR_INPUT_FAILED', outcome: 'fail' }
           if (fault === 'callback-start' && phase === 'g3-rollback' && expectation === 'rejected') now += 300000
           const oldRecoveryHandle = expectation === 'valid' && revokedHandles.has(message.handle)
-          const protectedStatus = oldRecoveryHandle ? 403 : { withdrawn: 503, rejected: 403, valid: 200 }[expectation]
-          const status = expectation === 'rejected' || oldRecoveryHandle ? 401 : 200
+          const expired = routingAbort && fault === 'abort-seam-old-context-expired' && !emergencyConsoleApplied
+          const protectedStatus = oldRecoveryHandle || expired ? 403 : { withdrawn: 503, rejected: 403, valid: 200 }[expectation]
+          const status = expectation === 'rejected' || oldRecoveryHandle || expired ? 401 : 200
           const views = fault === 'three-views' && phase === 'g3-restore' && expectation === 'valid' ? 3 : 4
           const records = [['ingress-tls', null], ['port-forward-http', 0], ['port-forward-http', 1]].flatMap(([attribution, slot]) => [
             ...Array.from({ length: views }, () => ({ attribution, slot, route: 'protected', status: protectedStatus, cookieSent: true, elapsedMs: 1 })),
@@ -785,15 +799,16 @@ for (const [suffix, phase, reason, path, last, checks, guard] of [
   ['epoch', 're', 'recovery-failed', 'emergency-withdrawn', 'WITHDRAW', 0],
   ['emergency-producer', 're', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
   ['g3', 'g3-rollback', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
-  ['unverified', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0, 'phases-abort-withdraw-overview'],
+  ['unverified', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0, 'phases-abort-withdraw-inventory'],
   ['bound', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0, 'phases-abort-withdraw-bound'],
   ['ready-backend', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0],
-  ['re-withdraw-ingress', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 2],
   ['re-withdraw-backend', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 2],
   ['re-withdraw-verified', 'g3-rollback', 'recovery-failed', 'emergency-withdrawn', 'WITHDRAW', 2],
   ['broken-login', 'g3-forward', 'session login proof missing', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
+  ['old-context-expired', 'g3-rollback', 'Deployment rollout failed', 'emergency-withdrawn', 'EMERGENCY_C_MANIFEST', 2],
+  ['old-context-stale', 'g3-rollback', 'Deployment rollout failed', 'emergency-withdrawn', 'EMERGENCY_C_MANIFEST', 2],
   ['deadline', 'g3-rollback', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2, 'phases-rollout-outcome'],
-  ...['transport', 'forbidden', 'other-stderr', 'warning', 'warning-timeout'].map((failure) =>
+  ...['transport', 'forbidden', 'other-stderr', 'warning', 'warning-timeout', 'truncated-timeout'].map((failure) =>
     [failure, 'g3-rollback', 'read or gate failed', 'withdraw-only', 'WITHDRAW', 0]),
   ['stuck', 'g3-rollback', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 1, 'phases-abort-defer-pair'],
   ['wrong-producer', 'g3-rollback', 'recovery-failed', 'emergency-withdrawn', 'EMERGENCY_P_MANIFEST', 0],
@@ -821,15 +836,24 @@ for (const [suffix, phase, reason, path, last, checks, guard] of [
       [['initial-producer', true], ['initial-console', true], ['withdraw', false]])
     }
     if (suffix === 'g3' || suffix === 'broken-login') {
-      const proofStart = index('post-h-allowlist')
-      const proofEnd = index('unauthenticated-overview')
+      const withdraw = index('apply', 'WITHDRAW')
+      const inventory = routed.findIndex(({ name }, i) => i > withdraw && name === 'post-h-allowlist')
+      const proofEnd = index('producer-ready')
       const recoveryStart = index('apply', 'EMERGENCY_P_MANIFEST')
-      assert.ok(proofStart > 0 && proofStart < index('apply', 'WITHDRAW') && index('apply', 'WITHDRAW') < index('q4'))
-      assert.ok(index('q4') < index('producer-ready') && index('producer-ready') < proofEnd && proofEnd < recoveryStart)
-      assert.deepEqual(routed.slice(0, proofEnd).filter(({ name }) => ['probe', 'withdrawn-ui', 'fresh-login'].includes(name)), [])
+      assert.ok(index('post-h-allowlist') < withdraw && withdraw < inventory && inventory < index('q4'))
+      assert.ok(index('q4') < proofEnd && proofEnd < recoveryStart)
+      assert.deepEqual(routed.filter(({ name }) => name === 'fixture-unauthenticated-overview'),
+        [{ name: 'fixture-unauthenticated-overview', status: 403 }])
+      assert.deepEqual(routed.slice(0, proofEnd).filter(({ name }) =>
+        ['probe', 'withdrawn-ui', 'fresh-login', 'unauthenticated-overview'].includes(name)), [])
+      assert.ok(f.history.filter(({ name }) => name === 'rollout').every(({ timeout }) => timeout === '--timeout=75s'))
       const console = index('apply', 'EMERGENCY_C_MANIFEST')
-      const fourViews = routed.findIndex(({ name, expectation }) => name === 'probe' && expectation === 'withdrawn')
-      assert.ok(console < fourViews && fourViews < index('apply', 'WITHDRAW_RESTORE'))
+      const oldLive = routed.findIndex(({ name, expectation, verifyUi }) => name === 'probe' && expectation === 'withdrawn' && verifyUi === false)
+      const fourViews = routed.findIndex(({ name, expectation, verifyUi }) => name === 'probe' && expectation === 'withdrawn' && verifyUi === true)
+      assert.ok(index('park') < oldLive && oldLive < console && console < fourViews && fourViews < index('apply', 'WITHDRAW_RESTORE'))
+      const rejected = routed.find(({ name, expectation }) => name === 'probe' && expectation === 'rejected')
+      assert.equal(rejected?.handle, routed[oldLive].handle)
+      assert.ok(!routed.slice(oldLive, console).some(({ name }) => name === 'withdrawn-ui'))
       assert.ok(recoveryStart < index('park') && index('park') < console)
       assert.ok(console < index('resume-control') && index('resume-control') < index('resume'))
       if (suffix === 'broken-login') {
@@ -849,10 +873,14 @@ for (const [suffix, phase, reason, path, last, checks, guard] of [
         assert.ok(!second.includes('producer-ready'))
         assert.ok(!second.includes('unauthenticated-overview'))
       } else {
-        assert.deepEqual(second.filter((name) => ['q4', 'producer-ready', 'unauthenticated-overview'].includes(name)),
-          ['q4', 'producer-ready', 'unauthenticated-overview'])
+        assert.deepEqual(second.filter((name) => ['post-h-allowlist', 'q4', 'producer-ready', 'unauthenticated-overview'].includes(name)),
+          ['post-h-allowlist', 'q4', 'producer-ready'])
       }
       assert.ok(!second.some((name) => ['probe', 'withdrawn-ui', 'fresh-login'].includes(name)))
+    }
+    if (suffix.startsWith('old-context')) {
+      assert.equal(f.abortRecord.restoreBlocked, 'old-context-unverified')
+      assert.ok(!routed.some(({ name, expectation }) => name === 'probe' && expectation === 'rejected'))
     }
     if (suffix === 'wrong-producer') assert.deepEqual(routed.filter(({ name }) => name === 'abort-q1'),
       [{ name: 'abort-q1', applied: 'EMERGENCY_P_MANIFEST', producerOnly: true }])
@@ -1391,6 +1419,18 @@ export const phaseCallsites = [
 ].map(([id, from, to, testId, verifyMutant]) => ({ id, file: 'phases.mjs', from, to, testId, verifyMutant }))
 
 phaseCallsites.push(
+  { id: 'abort-withdraw-backends', file: 'phases.mjs',
+    from: '    await ownership(signal) // guard: phases-abort-withdraw-inventory\n    await withdrawalBackends(signal, until)',
+    to: '    await ownership(signal)', testId: 'abort-seam-ready-backend' },
+  { id: 'scheduled-rollout-budget-handoff', file: 'phases.mjs', from: 'checkRollout(phase, item.id, remainingMs,',
+    to: 'checkRollout(phase, item.id, 180_000,', testId: 'abort-seam-g3' },
+  { id: 'abort-withdraw-no-curl-status', file: 'phases.mjs',
+    from: "    if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-abort-withdraw-bound",
+    to: "    if (await curl(phase, overview, signal) !== 503) fail('withdrawal overview expected 503')", testId: 'abort-seam-g3' },
+  { id: 'old-context-withdrawn-ui', file: 'phases.mjs', from: "'withdrawn' && verifyUi && await inspectCheck",
+    to: "'withdrawn' && await inspectCheck", testId: 'abort-seam-g3' },
+  { id: 'rollout-stderr-byte-match', file: 'phases.mjs', from: "[timeout, deadline].includes(result.stderr)",
+    to: "[timeout, deadline].some((text) => text.trimEnd() === result.stderr?.trimEnd())", testId: 'abort-seam-truncated-timeout' },
   { id: 'retain-probed-handle', file: 'phases.mjs', from: "    if (expectation !== 'rejected') lastVerifiedHandle = handle",
     to: '', testId: 'abort-seam-broken-login' },
   { id: 'scheduled-phase-rollout-flag', file: 'phases.mjs', from: 'rollout: isDeployment(name), ',

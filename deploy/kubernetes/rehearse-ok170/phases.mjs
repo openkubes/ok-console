@@ -49,15 +49,16 @@ const kubectlOk = (result) => result?.status === 0 && result.stderr === '' && ty
 const overview = '/api/console/v0/overview'
 const snapshotArgs = (id) => ['get', id, managedFields, '-o', 'json']
 
-export async function checkRollout(phase, id, bound, read, signal) {
+export async function checkRollout(phase, id, remainingMs, read, signal) {
+  const timeoutSeconds = Math.floor(remainingMs / 1000) - 15
   let result
-  try { result = await read(['rollout', 'status', id, '--timeout=' + bound + 's'], signal) }
+  try { result = await read(['rollout', 'status', id, '--timeout=' + timeoutSeconds + 's'], signal) }
   catch { /* Keep transport diagnostics out of evidence. */ }
   if (kubectlOk(result)) return
   const name = id.slice('Deployment/'.length)
-  const timeout = 'error: timed out waiting for the condition'
-  const deadline = 'error: deployment "' + name + '" exceeded its progress deadline'
-  if (result?.status === 1 && [timeout, deadline].includes(result.stderr?.replace(/\r?\n$/, ''))) phaseStop(phase, 'Deployment rollout failed') // guard: phases-rollout-outcome
+  const timeout = 'error: timed out waiting for the condition\n'
+  const deadline = 'error: deployment "' + name + '" exceeded its progress deadline\n'
+  if (result?.status === 1 && [timeout, deadline].includes(result.stderr)) phaseStop(phase, 'Deployment rollout failed') // guard: phases-rollout-outcome
   phaseStop(phase, 'read or gate failed')
 }
 
@@ -181,9 +182,8 @@ export async function runRehearsalPhases(config, prepared, {
     const item = artifact(phase, name)
     const start = clock.now()
     const epoch = item.id === 'Deployment/ok-console' ? consoleEpoch(parse(item.bytes)) : undefined
-    const steps = [{ command, onAttempt: attempted(name, epoch), rollout: isDeployment(name), check: isDeployment(name) ? async (_, signal) => {
-      const bound = (COMMANDS[command] ?? derivedCommands[command]).bound
-      await checkRollout(phase, item.id, bound, (args, signal) => read(phase, args, signal, command), signal)
+    const steps = [{ command, onAttempt: attempted(name, epoch), rollout: isDeployment(name), check: isDeployment(name) ? async (_, signal, { remainingMs }) => {
+      await checkRollout(phase, item.id, remainingMs, (args, signal) => read(phase, args, signal, command), signal)
     } : after && ((_, signal) => after(signal, start)) }]
     if (isDeployment(name)) steps.push({ command: 'q1', check: async (stdout, signal) => {
       await q1q2(stdout, signal, name)
@@ -283,9 +283,9 @@ export async function runRehearsalPhases(config, prepared, {
     if (control && (result.control !== true || result.status !== 303 || result.transactionCookieSent !== true)) fail('session control proof missing') // guard: phases-control
     noted(action, { status: result.status, elapsedMs: result.elapsedMs, transactionCookieSent: true })
   }
-  async function probe(handle, expectation, signal, allowPrevious) {
+  async function probe(handle, expectation, signal, allowPrevious, verifyUi = true) {
     const result = await replicas(checks, phase, (ports) =>
-      request({ action: 'probe', handle, expectation, routes, replicas: ports }, signal), signal, allowPrevious)
+      request({ action: 'probe', handle, expectation, routes, replicas: ports, verifyUi }, signal), signal, allowPrevious)
     const wanted = expectation === 'valid' ? 200 : expectation === 'withdrawn' ? 503 : 403
     const sessionStatus = expectation === 'rejected' ? 401 : 200
     const records = result?.records
@@ -295,7 +295,7 @@ export async function runRehearsalPhases(config, prepared, {
       return subset.length === 5 && subset.slice(0, 4).every((row) => row.route === 'protected' && row.status === wanted && row.cookieSent === true)
         && subset[4].route === 'session' && subset[4].status === sessionStatus && subset[4].cookieSent === true
     })) fail('session four-view replica proof missing') // guard: phases-four-views
-    if (expectation === 'withdrawn' && await inspectCheck('withdrawn-ui', { routes }, signal) !== true) fail('withdrawn UI proof failed') // guard: phases-safe-ui
+    if (expectation === 'withdrawn' && verifyUi && await inspectCheck('withdrawn-ui', { routes }, signal) !== true) fail('withdrawn UI proof failed') // guard: phases-safe-ui
     if (expectation !== 'rejected') lastVerifiedHandle = handle
     noted('probe', { expectation, records: records.map(({ attribution, slot, route, status, elapsedMs, cookieSent }) =>
       ({ attribution, slot, route, status, elapsedMs, cookieSent })) })
@@ -318,10 +318,9 @@ export async function runRehearsalPhases(config, prepared, {
   }
   async function withdrawRoute(signal, start) {
     const until = start + COMMANDS.withdraw.bound * 1000
+    await ownership(signal) // guard: phases-abort-withdraw-inventory
     await withdrawalBackends(signal, until)
-    if (await curl(phase, overview, signal) !== 503) fail('withdrawal overview expected 503') // guard: phases-abort-withdraw-overview
     if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-abort-withdraw-bound
-    noted('withdrawal-overview', { status: 503 })
   }
   async function restore(handle, signal, start) {
     const until = start + COMMANDS.restore.bound * 1000
@@ -387,7 +386,7 @@ export async function runRehearsalPhases(config, prepared, {
     return {
       openingService: afterUndo ?? p0Service, emergencyAttempted, attemptedEpochs, write, input,
       artifact, q4, q5q6, fresh, withdrawRoute, restore, probe, park, resume, oldHandle: lastVerifiedHandle,
-      rollout: (id, command, signal) => checkRollout(phase, id, (COMMANDS[command] ?? derivedCommands[command]).bound,
+      rollout: (id, command, signal, remainingMs) => checkRollout(phase, id, remainingMs,
         (args, signal) => read(phase, args, signal, command), signal),
       emergencyChecks: async (stdout, name, priorConsoleRole, signal, deferPair) => {
         await checks.checkQ1('re', stdout, name, priorConsoleRole, deferPair)

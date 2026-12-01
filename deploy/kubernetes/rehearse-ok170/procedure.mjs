@@ -627,10 +627,13 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
               }
             }
             const remaining = budget()
-            if ((!text || result.status === 0) && check && remaining > 0) {
+            const checkAllowed = (!text || result.status === 0) && check
+            if (checkAllowed && rollout && remaining < 16_000) stop(id, 'rollout budget exhausted') // guard: procedure-rollout-budget
+            if (checkAllowed && remaining > 0) {
               let timeoutReason
               if (rollout) timeoutReason = 'read or gate failed' // guard: run-rollout-check-timeout
-              try { await runCheck((signal) => check(result.stdout, signal, { stderrNonEmpty, before: record.before }), remaining, id, timeoutReason) }
+              const metadata = { stderrNonEmpty, before: record.before, ...(rollout && { remainingMs: remaining }) }
+              try { await runCheck((signal) => check(result.stdout, signal, metadata), remaining, id, timeoutReason) }
               catch (error) {
                 callerCheckFailed = true
                 if (!(error instanceof ProcedureStop || error instanceof ProcedureRefusal)) stop(id, 'step check failed ' + commandId) // guard: procedure-caller-check-stop

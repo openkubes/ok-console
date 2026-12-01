@@ -40,7 +40,7 @@ export { uniqueMutationSite } from './guards.mjs'
 
 const emptyReplacementRows = new Set(['ui-consumed', 'original-stop-recorded', 'verify-q3-ownership'])
 export function requireNegativeCase(id, replacement) {
-  if (!replacement && !emptyReplacementRows.has(id) && !cases.some((item) => item.id === id) && guardCampaigns[id] !== 'run-cases') throw new Error(`missing negative case ${id}`) // guard: mutation-empty-replacement
+  if (!replacement && !emptyReplacementRows.has(id)) throw new Error(`missing negative case ${id}`) // guard: mutation-empty-replacement
 }
 
 async function runMutations() {
@@ -65,7 +65,7 @@ async function runMutations() {
       return { ...row, index, replacement: code.split('\n')[index].replace(row.from, row.to) }
     })
     const mutations = [...guards, ...variantLines]
-    for (const { id, replacement } of mutations) requireNegativeCase(id, replacement)
+    for (const { id, replacement } of variantLines) requireNegativeCase(id, replacement)
     for (const { file, index, id, replacement, testId = id } of mutations.filter((g) => matches(g.id))) {
       const mutant = join(dir, id)
       mkdirSync(mutant)

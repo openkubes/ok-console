@@ -34,7 +34,7 @@ const serviceAttempts = new Set(['HANDOVER_ARTIFACT', 'HANDOVER_UNDO_ARTIFACT'])
 const imageProfileStops = new Set([
   'Q1 image mismatch', 'Q1 generation not observed', 'Q1 replicas not converged',
   'runtime-identity release mismatch', 'gate runtime-identity failed',
-  'Deployment rollout failed', 'Deployment time bound exceeded', 'session login proof missing',
+  'Deployment rollout failed', 'rollout budget exhausted', 'Deployment time bound exceeded', 'session login proof missing',
   'health live expected 204', 'health ready expected 204',
 ])
 
@@ -176,7 +176,7 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
     await admitCurrent(item, readObject, callGate, helpers, budgetSignal)
     const applyStart = helpers.now()
     await run(id, [{ command, onAttempt: attempt(name), rollout,
-      check: (stdout, signal) => command === 'withdraw' ? check(stdout, AbortSignal.any([signal, budgetSignal]), start) : check(stdout, signal, applyStart),
+      check: (stdout, signal, proof) => command === 'withdraw' ? check(stdout, AbortSignal.any([signal, budgetSignal]), start) : check(stdout, signal, applyStart, proof),
     }], { [name]: item.path })
   }
   const withdraw = async (id) => {
@@ -217,8 +217,8 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
   const candidateEpoch = consoleEpoch(JSON.parse(item.bytes))
   if (typeof candidateEpoch !== 'string' || !candidateEpoch || consoleEpoch(before) === candidateEpoch || helpers.attemptedEpochs.has(candidateEpoch)) stop('abort', 'emergency epoch unavailable') // guard: run-unused-epoch
 
-  const deploy = (name, command, artifact, deferChecks = false) => apply(name, command, artifact, async (_, signal) => {
-    await helpers.rollout(artifact.id, command, signal)
+  const deploy = (name, command, artifact, deferChecks = false) => apply(name, command, artifact, async (_, signal, _start, { remainingMs }) => {
+    await helpers.rollout(artifact.id, command, signal, remainingMs)
     await helpers.emergencyChecks(await q1(phase, signal), name, priorConsoleRole, signal, deferChecks)
     await admitCurrent(artifact, readObject, callGate, helpers, signal)
     await callGate(['ownership-inventory', '--allowlist', helpers.recoveryAllowlist()], signal)
@@ -231,21 +231,36 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
   // Console. Its negative callback needs a same-epoch control after recovery.
   try { flow = await helpers.park(AbortSignal.timeout(120_000)) }
   catch { /* The pair can recover while the route remains withdrawn. */ }
+  const blockOldContext = () => { record.restoreBlocked = 'old-context-unverified' }
+  let oldVerifiedAt
+  try {
+    await helpers.probe(oldHandle, 'withdrawn', AbortSignal.timeout(120_000), true, false)
+    oldVerifiedAt = helpers.now()
+  } catch { blockOldContext() }
   await deploy(consoleArtifact, helpers.emergencyAttempted ? 'emergency-console-retry' : 'emergency-console', item)
   const checksSignal = AbortSignal.timeout(120_000)
   await helpers.q4(checksSignal, true)
   await helpers.q5q6(checksSignal)
   record.closingState.pair = ['C1', 'P1']
   record.closingState.epochRow = helpers.emergencyAttempted ? 'retry' : 'emergency'
-  let freshHandle
+  if (oldVerifiedAt === undefined) return // guard: run-old-context-live
+  const oldContextExpired = () => helpers.now() - oldVerifiedAt > 600_000
+  if (oldContextExpired()) return blockOldContext() // guard: run-old-context-window
+  let freshHandle, denialVerified = false
   try {
     const authSignal = AbortSignal.timeout(120_000)
-    if (!flow || !oldHandle) stop('abort', 'old context proof unavailable') // guard: run-old-context
+    if (!flow) stop('abort', 'old context proof unavailable') // guard: run-old-context
     await helpers.resume(await helpers.park(authSignal), authSignal, true)
     await helpers.resume(flow, authSignal)
+    if (oldContextExpired()) return blockOldContext() // guard: run-old-context-age
     await helpers.probe(oldHandle, 'rejected', authSignal)
+    if (oldContextExpired()) return blockOldContext() // guard: run-old-context-completion
+    denialVerified = true
     freshHandle = await helpers.fresh(authSignal, 'withdrawn')
-  } catch { return }
+  } catch {
+    if (!denialVerified && oldContextExpired()) blockOldContext() // guard: run-old-context-failed-after-window
+    return
+  }
   record.closingState.profile = 'oidc'
   try {
     await apply('WITHDRAW_RESTORE', 'restore', helpers.artifact('re', 'WITHDRAW_RESTORE'),
@@ -316,7 +331,7 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
     return {
       close: session.close,
       async request(phase, message, options) {
-        const withdrawn = message.action === 'probe' && message.expectation === 'withdrawn'
+        const withdrawn = message.action === 'probe' && message.expectation === 'withdrawn' && message.verifyUi !== false
         if (withdrawn) uiVerified = false
         const result = await session.request(phase, withdrawn ? { ...message, verifyUi: true } : message, options)
         if (withdrawn) uiVerified = true
@@ -447,6 +462,15 @@ export async function runRehearsal(config, directory, {
         const artifacts = new Map([...reviewedRunArtifacts(packages)].map(([name, bytes]) => ['bootstrap-packages/' + name, bytes]))
         reviewed = validateRunSecrets(config, artifacts)
       },
+      preflightFinal(packages, first, second) {
+        const artifacts = new Map([
+          ...[...reviewedRunArtifacts(packages)].map(([name, bytes]) => ['packages/' + name, bytes]),
+          ...[...regularTree(first, 'pipeline')].map(([name, bytes]) => ['expectations-1/' + name, bytes]),
+          ...[...regularTree(second, 'pipeline')].map(([name, bytes]) => ['expectations-2/' + name, bytes]),
+        ])
+        const validated = validateRunSecrets(config, artifacts)
+        reviewed = new Map([...reviewed, ...validated])
+      },
     })
     const pkg = readJson(join(prepared.packages, 'package-record.json'))
     record.packageHashes = pkg.packages
@@ -495,6 +519,7 @@ export async function runRehearsal(config, directory, {
           writeFileSync(join(output, 'rehearsal-record.json'), prettyJson(record), { flag: 'w', mode: 0o600 })
         } catch { /* Keep the original evidence failure. */ }
       }
+      if (!procedure && failure?.message === 'STOP config credential filename collides with rendered artifacts') throw failure // guard: run-preflight-stop-retained
       failure = new ProcedureStop('run', error.message === 'STOP secret output rejected' ? 'evidence rejected' : 'evidence finalization failed')
     }
   }

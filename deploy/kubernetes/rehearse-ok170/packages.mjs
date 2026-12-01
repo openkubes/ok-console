@@ -235,12 +235,8 @@ function providerSecrets(value) {
     secretKey.test(key) && typeof entry !== 'object' ? [entry] : providerSecrets(entry))
 }
 
-// Exec plugins define their own option grammars. For split arguments, only
-// recognize explicit credential option names. Other secret options use '='.
-const splitCredentialOptions = new Set([
-  '--token', '--access-token', '--refresh-token', '--id-token', '--identity-token', '--registry-token',
-  '--bearer-token', '--password', '--passwd', '--secret', '--client-secret', '--client-key', '--private-key', '--api-key',
-])
+const execSecretFlag = /^-+.*(?:secret|token|password|passwd|key)/i
+const booleanExecOptions = new Set(['--use-token', '--print-token', '--skip-token-cache'])
 
 function runNeedles(config) {
   const read = (path) => readFileSync(path, 'utf8').trim()
@@ -254,8 +250,8 @@ function runNeedles(config) {
       const args = user.exec?.args ?? []
       for (const [index, arg] of args.entries()) {
         const [flag] = arg.split('=', 1)
-        if (arg.includes('=') && flag.startsWith('-') && secretKey.test(flag)) secretValues.push(arg.slice(flag.length + 1))
-        else if (splitCredentialOptions.has(flag)) secretValues.push(args[index + 1]) // guard: run-exec-split-credential
+        if (arg.includes('=') && execSecretFlag.test(flag)) secretValues.push(arg.slice(flag.length + 1))
+        else if (execSecretFlag.test(flag) && !booleanExecOptions.has(flag)) secretValues.push(args[index + 1]) // guard: run-exec-split-credential
       }
     }
   }
@@ -307,8 +303,8 @@ function jsonEvidence(raw) {
   try { return JSON.parse(raw) } catch { return undefined }
 }
 
-// The bootstrap build is local and runs before seed or expectations can apply.
-// Reuse its checked bytes during finalization only at the same artifact path.
+// Include the rendered overlay in addition to the package tree. Finalization
+// can reuse checked bytes only at the same artifact path.
 export function reviewedRunArtifacts(packages) {
   const publicArtifacts = regularTree(packages, 'package')
   const overlay = renderOverlay(join(packages, 'overlay'), packageEnvironment())

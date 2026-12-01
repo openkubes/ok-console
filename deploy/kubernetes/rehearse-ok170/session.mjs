@@ -104,7 +104,7 @@ function ownedBy(object, kind, uid) {
   return owners?.length === 1 && owners[0].kind === kind && owners[0].uid === uid
 }
 
-async function readyConsolePods(checks, phase, signal) {
+async function readyConsolePods(checks, phase, signal, allowPrevious) {
   const get = async (...args) => {
     try { return JSON.parse(await checks.k(phase, ['get', ...args, '-o', 'json'], signal)) }
     catch { phaseStop(phase, 'session-console-inventory') } // guard: session-inventory
@@ -114,14 +114,18 @@ async function readyConsolePods(checks, phase, signal) {
   if (deployment?.kind !== 'Deployment' || deployment.metadata?.name !== 'ok-console' || deployment.metadata.namespace !== checks.namespace || !deployment.metadata.uid || !/^\d+$/.test(revision(deployment) ?? '') || !isRecord(selector?.matchLabels) || Object.keys(selector).length !== 1 || Object.keys(selector.matchLabels).length === 0) phaseStop(phase, 'session-console-deployment') // guard: session-deployment
   const labels = Object.entries(selector?.matchLabels ?? {}).map(([key, value]) => key + '=' + value).join(',')
   const sets = (await get('replicasets', '-l', labels))?.items
-  const current = Array.isArray(sets) && sets.filter((rs) => ownedBy(rs, 'Deployment', deployment?.metadata?.uid) && revision(rs) === revision(deployment))
+  const owned = Array.isArray(sets) && sets.filter((rs) => ownedBy(rs, 'Deployment', deployment?.metadata?.uid))
+  const current = owned && owned.filter((rs) => revision(rs) === revision(deployment))
   if (current?.length !== 1 || !current[0].metadata?.uid) phaseStop(phase, 'session-console-replicaset') // guard: session-replicaset
-  const pods = (await get('pods', '-l', labels))?.items
+  const candidates = (await get('pods', '-l', labels))?.items
+  const readySets = allowPrevious && owned ? owned.map((rs) => rs.metadata?.uid).filter(Boolean) : [current?.[0]?.metadata?.uid]
   const ready = (pod) => pod?.kind === 'Pod' && pod.metadata?.namespace === checks.namespace
     && typeof pod.metadata.name === 'string' && podName.test(pod.metadata.name) && typeof pod.metadata.uid === 'string' && pod.metadata.uid
-    && pod.metadata.deletionTimestamp === undefined && ownedBy(pod, 'ReplicaSet', current?.[0]?.metadata?.uid)
+    && pod.metadata.deletionTimestamp === undefined && readySets.some((uid) => uid && ownedBy(pod, 'ReplicaSet', uid))
     && pod.status?.phase === 'Running' && Array.isArray(pod.status.conditions)
     && pod.status.conditions.some((condition) => condition?.type === 'Ready' && condition.status === 'True')
+  // Abort withdrawal can prove the two Ready serving Pods during a stuck rollout.
+  const pods = allowPrevious && Array.isArray(candidates) ? candidates.filter(ready) : candidates
   if (!Array.isArray(pods) || pods.length !== 2 || !pods.every(ready)) phaseStop(phase, 'session-console-ready-pods') // guard: session-ready-pods
   const names = pods.map((pod) => pod.metadata.name).sort()
   if (new Set(names).size !== 2 || new Set(pods.map((pod) => pod.metadata.uid)).size !== 2) phaseStop(phase, 'session-duplicate-pod') // guard: session-duplicate-pod
@@ -130,14 +134,14 @@ async function readyConsolePods(checks, phase, signal) {
 
 // Scope the two forwards to a single operation. Each call rereads the current
 // Deployment/ReplicaSet/Pods. A replacement pair inherits slots in name order.
-export function withReplicas(checks, phase, use, signal) {
-  return observeProcedureStop(phase, checks.latchStop, () => useReplicas(checks, phase, use, signal))
+export function withReplicas(checks, phase, use, signal, allowPrevious = false) {
+  return observeProcedureStop(phase, checks.latchStop, () => useReplicas(checks, phase, use, signal, allowPrevious))
 }
 
-async function useReplicas(checks, phase, use, signal) {
+async function useReplicas(checks, phase, use, signal, allowPrevious) {
   const children = []
   try {
-    const pods = await readyConsolePods(checks, phase, signal)
+    const pods = await readyConsolePods(checks, phase, signal, allowPrevious)
     const replicas = []
     for (const [slot, podName] of pods.entries()) {
       const child = checks.startPortForward(podName)

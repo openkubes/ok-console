@@ -86,6 +86,8 @@ export class ProcedureStop extends Error {
   }
 }
 
+export class AbortRoutingStop extends ProcedureStop {}
+
 export function phaseStop(phase, reason) { throw new ProcedureStop(phase, reason) }
 const stop = phaseStop
 
@@ -154,11 +156,11 @@ function validateInputs(step, env, phase, changed, generated) {
 
 function planSteps(phase, steps, env, changed) {
   if (!Array.isArray(steps) || steps.length === 0) refusal(phase, 'steps required', changed) // guard: procedure-steps
-  const planned = steps.map(({ command: id, check, onAttempt }) => {
+  const planned = steps.map(({ command: id, check, onAttempt, rollout }) => {
     if (typeof id !== 'string' || (!Object.hasOwn(COMMANDS, id) && !Object.hasOwn(derivedCommands, id))) refusal(phase, 'unreviewed command', changed) // guard: procedure-command
     const entry = (Object.hasOwn(COMMANDS, id) ? COMMANDS : derivedCommands)[id]
     return {
-      id, entry, check, onAttempt, names: variableNames(entry.text),
+      id, entry, check, onAttempt, rollout, names: variableNames(entry.text),
       artifact: artifactInputName(entry.text), gateInputs: gateInputNames(entry.text),
     }
   })
@@ -435,7 +437,7 @@ async function verifyApplied(shell, phase, artifact, id, live, manager, record, 
 }
 
 // Checks must honour the AbortSignal (M5c); a check that ignores it can keep running.
-async function runCheck(check, timeout, phase) {
+async function runCheck(check, timeout, phase, timeoutReason = 'phase check timed out') {
   const controller = new AbortController()
   if (timeout === Infinity) return check(controller.signal)
   let timer
@@ -444,7 +446,7 @@ async function runCheck(check, timeout, phase) {
       Promise.resolve().then(() => check(controller.signal)),
       new Promise((_, reject) => {
         const expire = () => {
-          reject(new ProcedureStop(phase, 'phase check timed out'))
+          reject(new ProcedureStop(phase, timeoutReason))
           controller.abort()
         }
         timer = setTimeout(expire, timeout) // guard: procedure-check-timeout
@@ -572,7 +574,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
       const phaseEnvironment = { ...trustedEnv, ...env }
       if (planned.some(({ entry }) => shellCommand(entry).prefix)) phaseEnvironment.PROCEDURE_MANAGER = PROCEDURE_MANAGER
       for (const step of planned) {
-        const { id: commandId, entry, check, onAttempt, names, artifact } = step
+        const { id: commandId, entry, check, onAttempt, rollout, names, artifact } = step
         const stepStart = elapsed()
         const bound = entry.bound ?? timings.boundSeconds
         const budget = () => Math.min(phaseBudget(), bound === null ? Infinity : bound * 1000 - (elapsed() - stepStart))
@@ -626,7 +628,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
             }
             const remaining = budget()
             if ((!text || result.status === 0) && check && remaining > 0) {
-              try { await runCheck((signal) => check(result.stdout, signal, { stderrNonEmpty, before: record.before }), remaining, id) }
+              try { await runCheck((signal) => check(result.stdout, signal, { stderrNonEmpty, before: record.before }), remaining, id, rollout ? 'Deployment rollout failed' : undefined) }
               catch (error) {
                 callerCheckFailed = true
                 if (!(error instanceof ProcedureStop || error instanceof ProcedureRefusal)) stop(id, 'step check failed ' + commandId) // guard: procedure-caller-check-stop
@@ -694,7 +696,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
     latchedStop = true // guard: procedure-external-latch
     latchReason ??= error.message
     if (!changeAttempted) return new ProcedureRefusal(error.message) // guard: procedure-external-exit-class
-    return Object.assign(error, { code: 'OK170_PHASE_STOP' })
+    return error
   }
   runPhase.changeAttempted = () => changeAttempted
   runPhase.rebaseline = async (reason) => {

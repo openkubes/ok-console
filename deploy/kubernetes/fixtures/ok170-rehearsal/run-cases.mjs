@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as runApi from '../../rehearse-ok170/run.mjs'
+import * as session from '../../rehearse-ok170/session.mjs'
+import { provePreviousReadyReplicas } from './checks-cases.mjs'
 import * as procedure from '../../rehearse-ok170/procedure.mjs'
 import { verifySums } from '../../rehearse-ok170/binding.mjs'
+import { packageFixture } from './binding-cases.mjs'
 import { deleteCreatedObjects } from '../../rehearse-ok170/target.mjs'
 import { fixture, modules, source, uniqueMutationSite } from './guards.mjs'
 import { procedureFixture } from './procedure-cases.mjs'
@@ -32,7 +35,13 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
   if (fault === 'uid') live.metadata.uid = 'foreign'
   if (fault === 'generation') live.metadata.generation++
   if (fault === 'values') live.spec.ports = []
-  if (fault === 'shape') live.metadata.managedFields = null
+  if (fault === 'shape') { delete original.metadata.uid; delete live.metadata.uid }
+  if (fault === 'fields') {
+    const invalid = { ...active }
+    delete invalid.fieldsV1
+    original.metadata.managedFields = [breakglass, invalid]
+    live.metadata.managedFields = [breakglass, invalid]
+  }
   if (fault === 'owner') live.metadata.managedFields = [{ ...active, manager: 'other' }]
   const workloads = {
     'Deployment/ok-console': deployment('ok-console', 'console', retry ? 'image-C1' : 'image-C0', fault === 'epoch' ? 'unused' : 'old'),
@@ -43,7 +52,14 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
       containers: [{ name: app, image, ...(value ? { env: [epoch(value)] } : {}) }],
     } } } }
   }
-  if (fault === 'prior') workloads['Deployment/ok-console'].spec.template.spec.containers[0].image = 'foreign'
+  const console = workloads['Deployment/ok-console']
+  console.metadata.uid = 'console-uid'
+  if (fault === 'stuck') console.spec.template.spec.containers[0].image = 'image-C1'
+  const pods = (fault === 'mixed' ? ['C0', 'C1'] : [fault === 'prior' ? 'foreign' : retry ? 'C1' : 'C0']).map((role) => ({
+    metadata: { ownerReferences: [{ controller: true, kind: 'ReplicaSet', uid: 'fixture-rs' }] },
+    status: { phase: 'Running', conditions: [{ type: 'Ready', status: 'True' }],
+      containerStatuses: [{ name: 'console', ready: true, imageID: 'image-' + role + '@sha256:' + role }] },
+  }))
   const objects = {
     HANDOVER_UNDO_ARTIFACT: original,
     WITHDRAW: { ...opening(), spec: { selector: { 'openkubes.io/ok170-fault': 'unavailable' } } },
@@ -91,7 +107,13 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
   const helpers = {
     openingService: original, emergencyAttempted: retry, attemptedEpochs: new Set(fault === 'attempted-epoch' ? [params.epoch] : []),
     write, input: (name) => write(name), recoveryAllowlist: () => write('post-upgrade inventory'), artifact, retryArtifact: () => artifact('re', 'EMERGENCY_C_RETRY'),
-    release: () => ({ C0: { image: 'image-C0' }, C1: { image: 'image-C1' }, C1R: { image: 'image-C1R' } }),
+    release: () => (Object.fromEntries(['C0', 'C1', 'C1R'].map((role) => [role, { image: 'image-' + role, platforms: { arch: 'sha256:' + role } }]))),
+    withdraw: async (handle) => {
+      assert.equal(handle, undefined)
+      events.push(['withdraw-proof'])
+      const count = events.filter(([event]) => event === 'withdraw-proof').length
+      if (fault === 'withdraw-proof' || (fault === 're-withdraw-proof' && count === 2)) throw new Error('fixture withdrawal proof failed')
+    },
     q4: async (_, withdrawn) => { events.push(['q4', withdrawn]); assert.equal(withdrawn, true) },
     q5q6: async () => {
       events.push(['q5-q6'])
@@ -108,20 +130,29 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
     },
     resume: async (flow, _, control) => { events.push(['resume', flow?.handle, Boolean(control)]) },
     probe: async (handle, expectation) => { events.push(['probe', handle, expectation]) },
-    restore: async (handle) => { events.push(['restore', handle]) },
+    restore: async (handle) => {
+      events.push(['restore', handle])
+      if (fault?.startsWith('re-withdraw')) throw new Error('fixture restore proof failed')
+    },
     now: () => 100,
-    emergencyChecks: async (stdout, name, prior) => {
+    emergencyChecks: async (stdout, name, prior, _, deferred) => {
       events.push(['identity', stdout, name, prior])
+      if (fault === 'stuck' && name === 'EMERGENCY_P_MANIFEST') assert.equal(deferred, true, 'stuck Console pair proof must wait for the Console apply')
       if (fault === 'pair' && name === 'EMERGENCY_C_MANIFEST') throw new Error('pair verification failed')
     },
   }
   const read = async (_, [action, id]) => {
     if (action === 'rollout') return ''
+    if (id === 'replicasets') return { items: [{ metadata: { uid: 'fixture-rs', ownerReferences: [{ controller: true, kind: 'Deployment', uid: 'console-uid' }] } }] }
+    if (id === 'pods') return fault === 'prior-inventory' ? { items: null } : { items: pods }
     if (id === service && fault === 'read') throw new Error('child-secret')
     return structuredClone(id === service ? live : workloads[id])
   }
   const gate = async (_, args) => {
-    if (args[0] === 'ownership-inventory' && readFileSync(args[2], 'utf8') === 'post-upgrade inventory') events.push(['q3-ownership'])
+    if (args[0] === 'ownership-inventory') {
+      const recovery = readFileSync(args[2], 'utf8') === 'post-upgrade inventory'
+      events.push([recovery ? 'q3-ownership' : 'post-h-inventory'])
+    }
     if (args[0] !== 'admission') return
     const snapshot = JSON.parse(readFileSync(args[args.indexOf('--snapshot') + 1]))
     const delta = JSON.parse(readFileSync(args[args.indexOf('--delta') + 1]))
@@ -136,14 +167,19 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
 
 const cases = new Map()
 const add = (id, callback) => cases.set(id, callback)
-const rejects = async (fn, message) => assert.rejects(fn, (error) => error.message === message)
+const rejects = async (fn, message) => {
+  let failure
+  try { await fn() } catch (error) { failure = error }
+  if (failure instanceof TypeError) throw failure
+  assert.equal(failure?.message, message, message)
+}
 for (const [id, fault] of [
-  ['run-service-shape', 'shape'], ['run-service-uid', 'uid'], ['run-service-generation', 'generation'], ['run-service-values', 'values'],
-  ['read-lost', 'read'], ['unapproved-opening', 'unapproved-opening'], ['unexpected-owner', 'owner'], ['run-undo-fresh', 'undo-fresh'], ['run-undo-verified', 'undo-unverified'],
+  ['run-service-shape', 'shape'], ['run-service-fields', 'fields'], ['run-service-uid', 'uid'], ['run-service-generation', 'generation'], ['run-service-values', 'values'],
+  ['read-lost', 'read'], ['run-service-opening', 'unapproved-opening'], ['unexpected-owner', 'owner'], ['run-undo-fresh', 'undo-fresh'], ['run-undo-verified', 'undo-unverified'],
 ]) add(id, async (api, dir) => {
   const f = routing(dir, { before: true, fault })
-  await assert.doesNotReject(() => f.run(api))
-  assert.equal(f.record.abortPath, 'abort-state-uncertain')
+  await f.run(api)
+  assert.equal(f.record.abortPath, 'abort-state-uncertain', 'expected abort-state-uncertain classification')
   assert.equal(f.record.closingState.ownership, 'unknown')
   assert.deepEqual(f.applies, fault === 'undo-unverified' ? ['HANDOVER_UNDO_ARTIFACT'] : [])
   assert.equal(f.record.lastAttempt, fault === 'undo-unverified' ? 'HANDOVER_UNDO_ARTIFACT' : 'HANDOVER_ARTIFACT')
@@ -171,11 +207,14 @@ add('run-recovery-allowlist', async (api, dir) => {
   assert.deepEqual(f.applies, ['WITHDRAW'])
   assert.deepEqual(f.events, [
     ['rebaseline', 'abort after 1.2'],
+    ['post-h-inventory'],
     ['admission', '400', { app: 'producer' }, [{ path: '/spec/selector/app', deleted: true }, { path: '/spec/selector/openkubes.io~1ok170-fault', value: 'unavailable' }], false],
     ['commands', 'abort-withdraw', ['withdraw'], 'abort'],
+    ['withdraw-proof'],
   ])
 })
 for (const [name, fault, retry, path, last] of [
+  ['stuck-console-uses-running-role', 'stuck', false, 'emergency-restored', 'WITHDRAW_RESTORE'],
   ['emergency-restored', null, false, 'emergency-restored', 'WITHDRAW_RESTORE'],
   ['emergency-retry', null, true, 'emergency-restored', 'WITHDRAW_RESTORE'],
   ['emergency-oidc', 'oidc', false, 'emergency-withdrawn', 'EMERGENCY_C_MANIFEST'],
@@ -202,7 +241,6 @@ for (const [name, fault, retry, path, last] of [
   }
 })
 for (const [name, fault, message, applies] of [
-  ['run-prior-console', 'prior', 'STOP abort unknown prior Console role', ['WITHDRAW']],
   ['run-unused-epoch', 'epoch', 'STOP abort emergency epoch unavailable', ['WITHDRAW']],
   ['emergency-apply-failed', 'apply', 'lost response fixture', ['WITHDRAW', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST']],
   ['already-used-epoch', 'attempted-epoch', 'STOP abort emergency epoch unavailable', ['WITHDRAW']],
@@ -216,16 +254,131 @@ for (const [name, fault, message, applies] of [
   assert.deepEqual(f.applies, applies)
   assert.equal(f.record.closingState.route, fault === 'conflict' ? 'unknown' : 'withdrawn')
   assert.equal(f.record.closingState.pair, null)
+  if (fault === 'conflict') assert.equal(f.record.abortPath, 'withdraw-failed')
 })
 
-add('run-q6-argo-discovery', async (api) => {
-  const calls = []
-  const get = async (args) => { calls.push(args); return { items: [{ kind: 'Application' }] } }
-  assert.deepEqual(await api.reconciliationInventory(['deployments.apps'], get), [])
-  assert.deepEqual(calls, [])
-  assert.deepEqual(await api.reconciliationInventory(['deployments.apps', 'applications.argoproj.io'], get), [{ kind: 'Application' }])
-  assert.deepEqual(calls, [['applications.argoproj.io', '-A']])
+for (const [id, fault] of [['run-prior-console', 'prior'], ['run-prior-inventory', 'prior-inventory'], ['mixed-running-roles', 'mixed']]) {
+  add(id, async (api, dir) => {
+    const f = routing(dir, { fault })
+    let failure
+    try { await f.run(api) } catch (error) { failure = error }
+    assert.equal(f.record.abortReason, 'ambiguous prior role', 'expected fail-closed classification for prior Console role')
+    if (failure) throw failure
+    assert.equal(f.record.abortPath, 'withdraw-only')
+    assert.equal(f.record.abortReason, 'ambiguous prior role')
+    assert.deepEqual(f.applies, ['WITHDRAW'])
+  })
+}
+
+for (const [id, reason, expected] of [
+  ['apply-conflict-withdraws', 'command failed initial-console', 'withdraw-only'],
+  ['runner-invalid-withdraws', 'session-RUNNER_INVALID', 'withdraw-only'],
+  ['rollout-timeout-recovers', 'Deployment rollout failed', 'emergency-restored'],
+]) add(id, async (api, dir) => {
+  const f = routing(dir, { failure: reason })
+  await f.run(api)
+  assert.equal(f.record.abortPath, expected)
+  assert.equal(f.applies.at(-1), expected === 'withdraw-only' ? 'WITHDRAW' : 'WITHDRAW_RESTORE')
 })
+
+for (const [fault, expected, path, route, expectedApplies] of [
+  ['withdraw-proof', 'STOP g1 withdrawal-unverified', 'withdraw-unverified', 'unknown', ['WITHDRAW']],
+  ['re-withdraw-proof', 'STOP g1 withdrawal-unverified', 'withdraw-unverified', 'unknown', ['WITHDRAW', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', 'WITHDRAW_RESTORE', 'WITHDRAW']],
+  ['re-withdraw-verified', 'fixture restore proof failed', 'emergency-withdrawn', 'withdrawn', ['WITHDRAW', 'EMERGENCY_P_MANIFEST', 'EMERGENCY_C_MANIFEST', 'WITHDRAW_RESTORE', 'WITHDRAW']],
+]) add(fault, async (api, dir) => {
+  const f = routing(dir, { fault })
+  await rejects(() => f.run(api), expected)
+  assert.equal(f.record.abortPath, path)
+  assert.equal(f.record.closingState.route, route)
+  assert.deepEqual(f.applies, expectedApplies)
+  assert.equal(f.record.lastAttempt, 'WITHDRAW')
+  assert.equal(f.events.filter(([event]) => event === 'withdraw-proof').length, expectedApplies.length === 1 ? 1 : 2)
+  if (expectedApplies.length > 1) {
+    const restore = f.events.findIndex(([event]) => event === 'restore')
+    assert.deepEqual(f.events.slice(restore + 1).map(([event]) => event),
+      ['rebaseline', 'post-h-inventory', 'admission', 'commands', 'withdraw-proof'])
+  }
+})
+
+function adapterFixture(api, f, fault) {
+  const namespace = 'openkubes-console'
+  const ready = { conditions: [{ type: 'Ready', status: 'True' }] }
+  const calls = []
+  const sessionCalls = []
+  const items = (...objects) => ({ items: objects })
+  const good = (value) => ({ stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '' })
+  const io = api.adapters(f.config, 'approved', {
+    async exec(bin, argv, { timeout }) {
+      const [action, resource, ...args] = argv.slice(5)
+      calls.push({ bin, action, resource, args, timeout })
+      if (bin === 'curl') return good('204')
+      if (action === 'api-resources') {
+        if (fault === 'empty') return good('')
+        return good('deployments.apps pods pods.metrics.k8s.io' + (fault === 'argo' ? ' applications.argoproj.io' : ''))
+      }
+      if (action === 'rollout') return Promise.reject(Object.assign(new Error('fixture kubectl timeout'), { code: 1, stdout: '', stderr: 'fixture timeout' }))
+      if (action === 'get' && !resource) throw Object.assign(new Error('fixture missing resource type'), { code: 1, stdout: '{}', stderr: 'resource type required' })
+      if (action !== 'get') return good('')
+      switch (resource) {
+        case 'ingress': return good(items({ metadata: { name: fault === 'ingress' ? 'foreign' : 'ok-console', namespace },
+          spec: { rules: [{ host: 'console.ok-shared.internal' }] } }))
+        case 'service': return good({ spec: { ports: [{ port: 443, protocol: 'TCP' }] } })
+        case 'certificates,clusters.postgresql.cnpg.io,pvc':
+          return good(items({ kind: 'Certificate', status: ready }, { kind: 'Cluster', status: ready }, { kind: 'PersistentVolumeClaim', status: { phase: 'Bound' } }))
+        case 'resourcequota,limitrange,pdb,networkpolicy,ciliumnetworkpolicy':
+          return good(items({ kind: 'ResourceQuota', metadata: { uid: 'quota' }, spec: {}, status: { hard: { pods: 4 }, used: { pods: fault === 'quota' ? 4 : 3 } } }))
+        case 'applications.argoproj.io': return good(items({ kind: 'Application', spec: { destination: { namespace } } }))
+        case 'clusterrole,clusterrolebinding': return good(fault === 'rbac' ? items() : items(
+          { kind: 'ClusterRole', metadata: { uid: 'role' } }, { kind: 'ClusterRoleBinding', metadata: { uid: 'binding' } }))
+        case 'pods': return good('bare pod-uid <none> <none> <none>\nowned other-uid owner-uid StatefulSet set\n')
+        case 'nodes': return { ...good(items()), stderr: 'unexpected diagnostic' }
+        default: return good('')
+      }
+    },
+    async session() {
+      return { async request(_, message) { sessionCalls.push(message); if (fault === 'ui-failure') throw new Error('fixture UI failure') }, close() {} }
+    },
+  })
+  return { io, calls, sessionCalls }
+}
+
+for (const [id, fault, action] of [
+  ['run-q6-argo-discovery', null, async ({ io, calls }) => {
+    const result = await io.inspect('p0', 'q6').catch((error) => error.message)
+    assert.ok(!calls.some(({ action, resource }) => action === 'get' && !resource), 'absent Argo must skip the get')
+    assert.equal(result, true)
+  }],
+  ['q6-present-argo', 'argo', async ({ io }) => assert.equal(await io.inspect('p0', 'q6'), false)],
+  ['q6-quota', 'quota', async ({ io }) => assert.equal(await io.inspect('p0', 'q6'), false)],
+  ['q5-accepts-ingress', null, async ({ io }) => assert.equal(await io.inspect('p0', 'q5'), true)],
+  ['q5-refuses-ingress', 'ingress', async ({ io }) => assert.equal(await io.inspect('p0', 'q5'), false)],
+  ['run-command-status', null, async ({ io }) => rejects(() => io.readObject('p0', ['get', 'nodes']), 'STOP run read or gate failed')],
+  ['run-empty-discovery', 'empty', async ({ io }) => rejects(() => io.inspect('p0', 'q6'), 'STOP run empty inventory discovery')],
+  ['run-producer-inventory', 'rbac', async ({ io }) => rejects(() => io.inspect('p0', 'q7'), 'STOP run producer inventory missing')],
+  ...['run-inventory-metrics', 'run-inventory-owned-pods'].map((id) => [id, null, async ({ io }) => {
+    const inventory = await io.inspect('p0', 'q7')
+    assert.deepEqual(Object.keys(inventory).sort(), ['deployments.apps', 'pods', 'producer'])
+    assert.deepEqual(inventory.pods, [['bare', 'pod-uid', '<none>', '<none>', '<none>']])
+  }]),
+  ['ui-verification', null, async ({ io, sessionCalls }) => {
+    const session = await io.session()
+    await session.request('g3-withdraw', { action: 'probe', expectation: 'withdrawn' })
+    assert.equal(sessionCalls[0].verifyUi, true)
+    assert.equal(await io.inspect('g3-withdraw', 'withdrawn-ui'), true)
+    assert.equal(await io.inspect('g3-withdraw', 'withdrawn-ui'), false)
+  }],
+  ['ui-verification-failed', 'ui-failure', async ({ io }) => {
+    const session = await io.session()
+    await rejects(() => session.request('g3-withdraw', { action: 'probe', expectation: 'withdrawn' }), 'fixture UI failure')
+    assert.equal(await io.inspect('g3-withdraw', 'withdrawn-ui'), false)
+  }],
+  ['command-timeout-margin', null, async ({ io, calls }) => {
+    const result = await io.read('g1', ['rollout', 'status', 'Deployment/ok-console', '--timeout=300s'], undefined, 'initial-console')
+    assert.equal(result.status, 1)
+    await io.gate('g1', ['ownership-inventory'])
+    assert.deepEqual(calls.map(({ timeout }) => timeout), [330_000, 180_000])
+  }],
+]) add(id, (api, dir) => configured(dir, (f) => action(adapterFixture(api, f, fault))))
 
 add('run-abort-command', async (api, dir) => {
   const f = procedureFixture(api.procedure ?? procedure, dir)
@@ -240,32 +393,87 @@ async function configured(dir, callback) {
   try { return await callback(f, output) } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }
 
+const publicIdentity = { username: 'public-user-170', displayName: 'Public Operator', password: 'planted-password-170' }
+const mapping = { version: 'v1', subjects: [{ providerSubject: 'planted-provider-170', identityId: 'planted-identity-id-170',
+  displayName: 'Public Operator', tenantIds: ['public-tenant-170'], permissions: ['public-permission-170'], assurance: ['Federated'] }] }
+const caLines = ['Y2VydGlmaWNhdGUtc3RhcnQ=', 'Y2VydGlmaWNhdGUtZW5kaW5n']
+const caBody = caLines.join('')
+function evidenceConfig(f) {
+  writeFileSync(f.config.oidc.testIdentitiesFile, JSON.stringify([publicIdentity]))
+  f.config.oidc.subjectMappingsFile = f.put('subjects.json', mapping)
+  f.config.oidc.caFile = f.put('ca.crt', '-----BEGIN CERTIFICATE-----\n' + caLines.join('\n') + '\n-----END CERTIFICATE-----\n')
+  Object.assign(f.kube.users[0].user, {
+    'client-key-data': Buffer.from('planted-client-key-170').toString('base64'),
+    'client-certificate-data': 'public-client-certificate-170',
+    username: 'public-kube-user-170', password: 'planted-kube-password-170',
+    exec: { env: [{ name: 'AUTH_TOKEN', value: 'planted-exec-env-170' }], args: ['--token=planted-exec-arg-170'] },
+    'auth-provider': { config: { 'refresh-token': 'planted-auth-provider-170' } },
+  })
+  writeFileSync(f.config.kubeconfig, JSON.stringify(f.kube))
+}
+
 const scanCases = [
   ['run-final-scan', 'nested/unsafe', 'planted-client-secret-170'],
   ['run-evidence-name', 'nested/new line\nfile', 'sanitized'],
   ['run-evidence-session', 'nested/evidence', 'set-cookie: opaque'],
   ['callback', 'nested/trace', 'https://example.invalid/callback?code=opaque&state=opaque'],
   ['run-evidence-raw', 'nested/trace', '{"kind":"Service","metadata":{"resourceVersion":"25"}}'],
-  ['run-evidence-filename', 'nested/identities.json', 'sanitized'],
+  ['run-evidence-filename', 'nested/kube.json', 'sanitized'],
+  ['credential-path-segment', 'nested/trace', '/fixture/secret/data'],
   ['node-token', 'nested/trace', 'planted-kube-token-170'],
+  ['kube-password', 'nested/trace', 'planted-kube-password-170'],
+  ['kube-client-key', 'nested/trace', 'planted-client-key-170'],
+  ['kube-exec-env', 'nested/trace', 'planted-exec-env-170'],
+  ['kube-exec-arg', 'nested/trace', 'planted-exec-arg-170'],
+  ['kube-auth-provider', 'nested/trace', 'planted-auth-provider-170'],
   ['ingress-ca', 'nested/trace', 'planted-ingress-ca-170'],
-  ['oidc-ca', 'nested/trace', 'planted-oidc-ca-170'],
-  ['subject-mapping', 'nested/trace', 'planted-subject-mapping-170'],
-  ['test-identity', 'nested/trace', 'planted-identity-170'],
+  ['oidc-ca-body', 'nested/trace', caBody],
+  ['subject-provider', 'nested/trace', 'planted-provider-170'],
+  ['subject-identity', 'nested/trace', 'planted-identity-id-170'],
+  ['test-identity', 'nested/trace', 'planted-password-170'],
   ['pull-credential', 'nested/trace', 'planted-pull-secret-170'],
-  ['release-input', 'nested/trace', 'extra-release-fixture-170'],
-  ['ledger-input', 'nested/trace', 'extra-ledger-fixture-170'],
+  ...['kubeconfig', 'releaseJson', 'identifiersJson', 'testIdentitiesFile', 'subjectMappingsFile', 'caFile', 'pullSecretFile']
+    .map((key) => ['whole-' + key, 'nested/trace', (config) => readFileSync(config[key] ?? config.oidc[key], 'utf8').trim()]),
 ]
 for (const [id, filename, contents] of scanCases) add(id, (api, dir) => configured(dir, (f, output) => {
-  for (const [key, value] of [['releaseJson', 'extra-release-fixture-170'], ['identifiersJson', 'extra-ledger-fixture-170']]) {
-    f.config[key] = f.put(key + '.json', { ...JSON.parse(readFileSync(f.config[key])), extra: value })
-  }
+  evidenceConfig(f)
   mkdirSync(join(output, 'nested'))
-  writeFileSync(join(output, filename), contents)
+  writeFileSync(join(output, filename), typeof contents === 'function' ? contents(f.config) : contents)
   assert.throws(() => api.finishRecord(output, f.config, { nonce, result: 'STOP', abortPath: 'withdraw-only', lastAttempt: 'WITHDRAW' }),
     (error) => error.message === 'STOP secret output rejected')
   assert.deepEqual(readdirSync(output).sort(), ['nested', 'rehearsal-record.json'])
   assert.equal(JSON.parse(readFileSync(join(output, 'rehearsal-record.json'))).lastAttempt, 'WITHDRAW')
+}))
+
+export function proveRealisticRunEvidence(f, packages) {
+  evidenceConfig(f)
+  f.config.oidc.clientSecretFile = f.put('fixture-oidc-client-credential.txt', 'planted-client-secret-170')
+  const output = join(f.dir, 'run-evidence')
+  mkdirSync(output)
+  cpSync(packages, join(output, 'packages'), { recursive: true })
+  const fixtureDir = join(f.dir, 'expectations-fixture')
+  mkdirSync(fixtureDir)
+  const { expectations } = packageFixture({ inputFiles: [] }, fixtureDir)
+  const result = join(output, 'expectations-1')
+  cpSync(expectations, result, { recursive: true })
+  writeFileSync(join(output, 'public.log'), [
+    publicIdentity.username, publicIdentity.displayName, f.kube.users[0].user.username,
+    f.kube.users[0].user['client-certificate-data'], ...mapping.subjects[0].tenantIds,
+    ...mapping.subjects[0].permissions, ...mapping.subjects[0].assurance, caLines[1],
+    '/run/secrets/ok-console/oidc-ca/ca.crt', '/run/subjects.json', '/run/identities.json', '/run/fixture-oidc-client-credential.txt+backup',
+  ].join('\n'))
+  runApi.finishRecord(output, f.config, { nonce, versions: { kubelet: { observed: ['v1.34.1'] } } })
+  assert.ok(verifySums(output).has('expectations-1/expectations/package-bindings.json'))
+}
+
+add('run-secret-length', (api, dir) => configured(dir, async (f, output) => {
+  f.kube.users[0].user.token = 'short-token'
+  writeFileSync(f.config.kubeconfig, JSON.stringify(f.kube))
+  const target = join(output, 'run')
+  await rejects(() => api.runRehearsal(f.config, target, {
+    prepare() { throw new Error('STOP target fixture reached setup') },
+  }), 'STOP config secret input must be at least 12 characters')
+  assert.deepEqual(readdirSync(output), [])
 }))
 
 add('run-final-sums', (api, dir) => configured(dir, (f, output) => {
@@ -344,6 +552,60 @@ for (const [id, fault] of [['cleanup-valid', null], ['cleanup-mismatch', 'uid'],
   }))
 }
 
+add('run-cleanup-partial', (api, dir) => configured(dir, (f, output) => {
+  mkdirSync(join(output, 'seed'))
+  f.marker.data.runNonce = nonce
+  const ledger = [{ name: 'foreign', uid: 'original-uid' }, { name: 'owned', uid: 'owned-uid' }].map((entry) => ({
+    apiVersion: 'v1', kind: 'ConfigMap', namespace: 'openkubes-console', ...entry,
+  }))
+  writeFileSync(join(output, 'rehearsal-record.json'), JSON.stringify({ nonce }))
+  writeFileSync(join(output, 'seed/created-objects.json'), JSON.stringify(ledger))
+  function remove(config, path, value, _, processed) {
+    return deleteCreatedObjects(config, path, value, (cfg, argv, input) => {
+      if (argv[1] === 'ConfigMap/owned') return '{"metadata":{"uid":"owned-uid"}}'
+      if (argv[1] === 'ConfigMap/foreign') return '{"metadata":{"uid":"other-uid"}}'
+      return f.run(cfg, argv, input)
+    }, processed)
+  }
+  assert.throws(() => api.cleanupRehearsal(f.config, output, { remove }), {
+    code: 'OK170_PHASE_STOP', message: 'STOP cleanup partial delete (deleted=1 remaining=1)',
+  })
+  assert.deepEqual(f.calls.filter(({ args }) => args[0] === 'delete').map(({ args }) => args[2]),
+    ['/api/v1/namespaces/openkubes-console/configmaps/owned'])
+}))
+
+add('uncertain-stop-wet', (api, dir) => configured(dir, async (f, output) => {
+  const target = join(output, 'run')
+  const changed = { changeAttempted: () => true, latchStop: (error) => error }
+  let failure
+  try {
+    await api.runRehearsal(f.config, target, {
+      prepare: pipelineFixture, makeProcedure: () => changed,
+      dependencies: () => ({ versions: async () => ({}), readObject: async () => opening() }),
+      runPhases: async (_, __, { abort }) => {
+        const original = new procedure.ProcedureStop('g1-5', 'target recheck failed')
+        await abort({ phase: 'g1', failure: original, lastAttempt: 'HANDOVER_ARTIFACT',
+          helpers: { openingService: { ...opening(), metadata: { uid: 'foreign' } } } })
+        throw original
+      },
+    })
+  } catch (error) { failure = error }
+  assert.equal(failure?.message, 'STOP g1 abort-state-uncertain')
+  assert.equal(failure?.code, 'OK170_PHASE_STOP')
+  const record = JSON.parse(readFileSync(join(target, 'rehearsal-record.json')))
+  assert.equal(record.originalStop, 'STOP g1-5 target recheck failed')
+  assert.equal(record.lastAttempt, 'HANDOVER_ARTIFACT')
+  assert.equal(record.closingState.route, 'unknown')
+}))
+
+add('setup-stop-retained', (api, dir) => configured(dir, async (f, output) => {
+  const run = join(output, 'run')
+  await rejects(() => api.runRehearsal(f.config, run, {
+    pipeline: { checkTarget() { throw new Error('STOP target kube-system UID') } },
+  }), 'STOP target kube-system UID')
+  assert.equal(JSON.parse(readFileSync(join(run, 'rehearsal-record.json'))).abortPath, 'setup-refused')
+}))
+
 function invoke(cliPath, f, args, path = process.env.PATH) {
   return spawnSync('/bin/bash', [cliPath, ...args], {
     encoding: 'utf8', timeout: 30_000, env: { PATH: path, HOME: f.dir },
@@ -371,13 +633,25 @@ for (const [id, mode, code, expected] of [
   ['cli-pre-apply', 'pre', 2, 'STOP g1 fixture pre-apply refusal'],
   ['cli-wet-apply', 'wet', 1, 'STOP g1 command failed initial-producer'],
   ['cli-abort-failure', 'abort', 1, 'STOP g1 recovery-failed'],
+  ['cli-uncertain', 'uncertain', 2, 'STOP g1 abort-state-uncertain'],
+  ['cli-uncertain-after-h', 'uncertain-wet', 1, 'STOP ph1 abort-state-uncertain'],
   ['cli-leak', 'leak', 2, 'STOP run evidence rejected'],
   ['cli-pass', 'pass', 0, 'REHEARSAL PASS'],
-  ['cli-rb-incomplete', 'rb', 0, 'REHEARSAL INCOMPLETE: RB'],
+  ['cli-rb-incomplete', 'rb', 3, 'REHEARSAL INCOMPLETE: RB'],
 ]) add(id, (api, dir) => configured(dir, (f, output) => {
   const stub = procedureFixture({ ...procedure, url: new URL('../../rehearse-ok170/procedure.mjs', import.meta.url).href }, dir)
   const wet = code === 1
-  if (wet) stub.update((state) => { state.failAfterApply = 17 })
+  if (wet && mode !== 'uncertain-wet') stub.update((state) => { state.failAfterApply = 17 })
+  const releaseEnv = { PRE_H_SNAPSHOT: stub.input('h-snapshot'), RELEASE_SELECTED: stub.input('h-selected'), HANDOVER_ARTIFACT: stub.artifact('handover') }
+  if (mode === 'uncertain-wet') {
+    stub.update((state) => {
+      const service = opening()
+      service.metadata.namespace = 'openkubes-console'
+      state.objects[2] = service
+      state.phaseHandover = { lost: true }
+      writeFileSync(releaseEnv.PRE_H_SNAPSHOT, JSON.stringify(service))
+    })
+  }
   const bash = join(dir, 'cli.sh'), app = join(dir, 'rehearse-ok170')
   mkdirSync(app)
   symlinkSync(join(source, 'config.mjs'), join(app, 'config.mjs'))
@@ -387,7 +661,7 @@ for (const [id, mode, code, expected] of [
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { phaseStop, createProcedure } from ${JSON.stringify(new URL('../../rehearse-ok170/procedure.mjs', import.meta.url).href)}
-import { runRehearsal as run } from ${JSON.stringify(new URL('../../rehearse-ok170/run.mjs', import.meta.url).href)}
+import { runRehearsal as run } from ${JSON.stringify(api.runUrl ?? new URL('../../rehearse-ok170/run.mjs', import.meta.url).href)}
 import { pipelineFixture } from ${JSON.stringify(import.meta.url)}
 const mode = ${JSON.stringify(mode)}
 export const runRehearsal = (config, output) => run(config, output, {
@@ -404,12 +678,16 @@ export const runRehearsal = (config, output) => run(config, output, {
     const record = (events) => writeFileSync(join(output, 'phase-observations.json'), JSON.stringify({events}))
     try {
       if (mode === 'pre') await procedure('g1', [{ command: 'inspect', check: () => phaseStop('g1', 'fixture pre-apply refusal') }])
+      else if (mode === 'uncertain') await procedure('g1-5', [{ command: 'inspect', check: () => phaseStop('g1-5', 'fixture Service uncertain') }])
+      else if (mode === 'uncertain-wet') await procedure('ph1', [{
+        command: 'release', onAttempt: () => { lastAttempt = 'HANDOVER_ARTIFACT' },
+      }], ${JSON.stringify(releaseEnv)}, {kind: 'handover'})
       else if (mode === 'wet' || mode === 'abort') await procedure('g1', [{
         command: 'initial-producer', onAttempt: () => { lastAttempt = 'P1_MANIFEST' },
       }], { P1_MANIFEST: ${JSON.stringify(producer)} })
     } catch (error) {
       try {
-        if (mode !== 'pre') await abort({ phase: 'g1', failure: error, lastAttempt, helpers: {} })
+        if (mode !== 'pre') await abort({ phase: mode === 'uncertain-wet' ? 'ph1' : 'g1', failure: error, lastAttempt, helpers: {} })
       } catch {
         if (mode === 'abort') phaseStop('g1', 'recovery-failed')
       } finally {
@@ -426,16 +704,21 @@ export const runRehearsal = (config, output) => run(config, output, {
   const target = join(output, 'run')
   const result = invoke(bash, f, ['run', f.configPath, target], dir + ':' + process.env.PATH)
   assert.equal(result.status, code, result.stderr)
-  assert.equal(result.stderr, code ? expected + '\n' : '')
-  assert.equal(result.stdout, code ? '' : expected + '\n')
+  const stopped = code === 1 || code === 2
+  assert.equal(result.stderr, stopped ? expected + '\n' : '')
+  assert.equal(result.stdout, stopped ? '' : expected + '\n')
   assert.equal(stub.calls().filter(({ op, flags }) => op === 'apply' && !flags.includes('--dry-run=server')).length, wet ? 1 : 0)
   const record = JSON.parse(readFileSync(join(target, 'rehearsal-record.json')))
-  assert.equal(record.lastAttempt, wet ? 'P1_MANIFEST' : null)
-  assert.equal(record.result, code ? 'STOP' : expected)
+  assert.equal(record.lastAttempt, mode === 'uncertain-wet' ? 'HANDOVER_ARTIFACT' : wet ? 'P1_MANIFEST' : null)
+  assert.equal(record.result, stopped ? 'STOP' : expected)
+  if (mode === 'uncertain') assert.equal(record.originalStop, 'STOP g1-5 fixture Service uncertain')
+  if (mode === 'uncertain-wet') assert.equal(record.originalStop, 'STOP ph1 command failed release')
   assert.equal(readFileSync(join(target, 'seed', 'created-objects.json'), 'utf8'), '[]')
   if (mode === 'leak') assert.throws(() => verifySums(target), { message: 'STOP binding checksums absent' })
   else assert.ok(verifySums(target).has('phase-observations.json'))
 }))
+
+add('stuck-withdraw-replicas', (api) => provePreviousReadyReplicas(api.session ?? session))
 
 export const runCases = [...cases.keys()]
 export async function runRunCase(id, api = runApi) {
@@ -448,7 +731,21 @@ export const runCallsites = [
   ['fresh-undo', "      await procedure.rebaseline('abort before 1.2')", '      void procedure', 'response-lost-released'],
   ['admit-live', 'const live = await read(snapshot(item.id), signal)', "const live = { metadata: { resourceVersion: 'planned' }, spec: { selector: { app: 'producer' } } }", 'run-recovery-allowlist'],
   ['after-attempt', 'procedure.changeAttempted() && lastAttempt !== null && !serviceAttempts.has(lastAttempt)', 'procedure.changeAttempted() && lastAttempt !== null', 'response-lost-released'],
-  ['abort-prior-role', 'await helpers.emergencyChecks(await q1(phase, signal), name, priorConsoleRole, signal)', "await helpers.emergencyChecks(await q1(phase, signal), name, 'C1', signal)", 'emergency-restored'],
+  ['abort-prior-role', 'await helpers.emergencyChecks(await q1(phase, signal), name, priorConsoleRole, signal, deferChecks)', "await helpers.emergencyChecks(await q1(phase, signal), name, 'C1', signal, deferChecks)", 'stuck-console-uses-running-role'],
+  ['verify-abort-withdrawal', 'try { await helpers.withdraw(undefined, signal, start) }', 'try { void start }', 'withdraw-proof'],
+  ['verify-restore-failure-withdrawal', "      await withdraw('re-withdraw')", "      record.closingState.route = 'withdrawn'", 're-withdraw-proof'],
+  ['re-withdraw-ownership', "    await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], signal)",
+    "    if (id !== 're-withdraw') await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], signal)", 're-withdraw-verified'],
+  ['withdraw-conflict-path', "    record.abortPath = 'withdraw-failed'", "    record.abortPath = 'withdraw-only'", 'withdraw-conflict'],
+  ['no-apply-recovery', 'if (!imageProfileStops.has(reason)) return', "if (!imageProfileStops.has(reason) && reason !== 'command failed initial-console') return", 'apply-conflict-withdraws'],
+  ['no-runner-invalid-recovery', 'if (!imageProfileStops.has(reason)) return', "if (!imageProfileStops.has(reason) && reason !== 'session-RUNNER_INVALID') return", 'runner-invalid-withdraws'],
+  ['rollout-recovery', "  'Deployment rollout failed', 'Deployment time bound exceeded', 'session login proof missing',",
+    "  'Deployment time bound exceeded', 'session login proof missing',", 'rollout-timeout-recovers'],
+  ['ui-handoff', '{ ...message, verifyUi: true }', 'message', 'ui-verification'],
+  ['ui-consumed', '      uiVerified = false // Consume one successful browser proof.', '', 'ui-verification'],
+  ['exec-timeout-margin', '((commandBound(command) ?? 30) + 30) * 1000', '(commandBound(command) ?? 30) * 1000', 'command-timeout-margin'],
+  ['setup-stop-reason', "/^STOP [a-z][a-z0-9-]* [^\\r\\n]+$/.test(message) ? message : 'STOP run preparation failed'", "'STOP run preparation failed'", 'setup-stop-retained'],
+  ['original-stop-recorded', '      record.originalStop = details.failure.message', '', 'cli-uncertain'],
   ['epoch-history', ' || helpers.attemptedEpochs.has(candidateEpoch)', '', 'already-used-epoch'],
   ['abort-retry', "const consoleArtifact = helpers.emergencyAttempted ? 'EMERGENCY_C_RETRY' : 'EMERGENCY_C_MANIFEST'", "const consoleArtifact = 'EMERGENCY_C_MANIFEST'", 'emergency-retry'],
   ['verify-q3-ownership', "    await callGate(['ownership-inventory', '--allowlist', helpers.recoveryAllowlist()], signal)", '', 'emergency-restored'],
@@ -458,11 +755,17 @@ export const runCallsites = [
   ['preserve-withdrawal', "    freshHandle = await helpers.fresh(authSignal, 'withdrawn')", "    freshHandle = 'unverified'", 'emergency-oidc'],
 ].map(([id, from, to, testId]) => ({ id, from, to, testId, file: 'run.mjs' }))
 
-const guardFiles = ['run.mjs', 'procedure.mjs', 'packages.mjs']
+runCallsites.push(
+  { id: 'withdraw-previous-ready-replicas', file: 'session.mjs', from: 'allowPrevious && owned ? owned.map((rs) => rs.metadata?.uid).filter(Boolean)',
+    to: 'false ? []', testId: 'stuck-withdraw-replicas' },
+)
+const guardFiles = ['run.mjs', 'procedure.mjs', 'packages.mjs', 'rehearse-ok170-disposable.sh']
+const guardPath = (file) => join(source, file.endsWith('.sh') ? '../' + file : file)
+const caseForGuard = { 'run-cli-incomplete': 'cli-rb-incomplete', 'run-uncertain-stop': 'cli-uncertain' }
 async function campaign(mutations) {
   let failed = false
   for (const { file, id, testId = id, from, to } of mutations) {
-    const code = readFileSync(join(source, file), 'utf8')
+    const code = readFileSync(guardPath(file), 'utf8')
     const offset = uniqueMutationSite(code, { file, id, from })
     const dir = mkdtempSync(join(tmpdir(), 'ok170-run-mutant-'))
     const mutant = join(dir, file)
@@ -475,10 +778,15 @@ async function campaign(mutations) {
       const rewrite = (body) => body.replaceAll("'../recovery-image.mjs'", JSON.stringify(join(source, '../recovery-image.mjs')))
       if (file !== 'run.mjs') writeFileSync(join(dir, 'run.mjs'), readFileSync(join(source, 'run.mjs')))
       writeFileSync(mutant, rewrite(code.replace(from, to)))
-      const api = { ...await import(pathToFileURL(join(dir, 'run.mjs'))), procedure: await import(pathToFileURL(join(dir, 'procedure.mjs'))) }
-      await runRunCase(testId)
-      try { await runRunCase(testId, api) }
-      catch (error) { killed = error.code === 'ERR_ASSERTION'; failure = error }
+      const runUrl = pathToFileURL(join(dir, 'run.mjs')).href
+      const api = { ...await import(runUrl), runUrl, cli: file.endsWith('.sh') ? mutant : cli, procedure: await import(pathToFileURL(join(dir, 'procedure.mjs'))), session: await import(pathToFileURL(join(dir, 'session.mjs'))) }
+      await runRunCase(caseForGuard[testId] ?? testId)
+      try { await runRunCase(caseForGuard[testId] ?? testId, api) }
+      catch (error) {
+        killed = error.code === 'ERR_ASSERTION' && (!['run-service-shape', 'run-service-opening', 'run-service-fields'].includes(testId)
+          || error.message.startsWith('expected abort-state-uncertain classification'))
+        failure = error
+      }
     } finally { rmSync(dir, { recursive: true, force: true }) }
     failed ||= !killed
     console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${file}:${code.slice(0, offset).split('\n').length} test=${id}`)
@@ -489,7 +797,7 @@ async function campaign(mutations) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--mutations') {
-    const rows = guardFiles.flatMap((file) => readFileSync(join(source, file), 'utf8').split('\n').flatMap((line) => {
+    const rows = guardFiles.flatMap((file) => readFileSync(guardPath(file), 'utf8').split('\n').flatMap((line) => {
       const id = /\/\/ guard: (run-[\w-]+)$/.exec(line)?.[1]
       return id ? [{ id, file, from: line, to: '' }] : []
     }))
@@ -502,11 +810,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const api = directory ? {
         ...(await import(pathToFileURL(join(directory, 'run.mjs')))),
         procedure: await import(pathToFileURL(join(directory, 'procedure.mjs'))),
+        session: await import(pathToFileURL(join(directory, 'session.mjs'))),
+        runUrl: pathToFileURL(join(directory, 'run.mjs')).href,
+        cli: join(directory, 'rehearse-ok170-disposable.sh'),
       } : runApi
-      await runRunCase(id, api)
+      await runRunCase(caseForGuard[id] ?? id, api)
       console.log('PASS ' + id)
     } catch (error) {
-      console.error(`${error.name}: ${error.message}`)
+      console.error(`${error.name} [${error.code ?? 'unclassified'}]: ${error.message}`)
       process.exitCode = 1
     }
   }

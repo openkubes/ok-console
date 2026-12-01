@@ -742,6 +742,23 @@ regression('replicas are reread and retain slots across rollout, with only their
   assert.deepEqual(f.reads, ['deployment/ok-console', 'replicasets', 'pods', 'deployment/ok-console', 'replicasets', 'pods'])
   assert.ok(f.children.every(({ child }) => child.signalCode === 'SIGTERM'))
 })
+export async function provePreviousReadyReplicas(api) {
+  const f = replicasFixture()
+  f.sets.push({ metadata: { uid: 'replacement-rs', ownerReferences: f.sets[0].metadata.ownerReferences,
+    annotations: { 'deployment.kubernetes.io/revision': '2' } } })
+  f.deployment.metadata.annotations['deployment.kubernetes.io/revision'] = '2'
+  const pending = f.pod('pod-pending')
+  pending.metadata.ownerReferences[0].uid = 'replacement-rs'
+  pending.status.phase = 'Pending'
+  f.pods.push(pending)
+  await assert.rejects(api.withReplicas(f, phase, () => {}), fixedStop('session-console-ready-pods'))
+  let replicas, failure
+  try { replicas = await api.withReplicas(f, phase, (replicas) => replicas, undefined, true) }
+  catch (error) { if (error instanceof TypeError) throw error; failure = error }
+  assert.equal(failure?.message, undefined, 'abort withdrawal must retain previous Ready replicas')
+  assert.deepEqual(replicas.map(({ podName }) => podName), ['pod-a', 'pod-b'])
+}
+regression('abort withdrawal probes previous Ready replicas during a stuck rollout', provePreviousReadyReplicas)
 regression('socket negative resume passes with proof and writes only public fields', async (api, dir) => {
   const evidenceFile = join(dir, 'evidence.json')
   const client = await startStub(api, dir, JSON.stringify({ ...negativeProof, handle: 'memory-only' }))

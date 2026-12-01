@@ -12,9 +12,9 @@ import { isRecord, prettyJson, refuseSymlinkAncestors, regularTree, sha256, stop
 import { readJson } from './config.mjs'
 import { gateDelta } from './expectations.mjs'
 import { serverExpectations } from './expectations-server.mjs'
-import { buildPackages, scanSecrets, writeSums } from './packages.mjs'
+import { buildPackages, scanSecrets, validateRunSecrets, writeSums } from './packages.mjs'
 import { consoleEpoch, runRehearsalPhases } from './phases.mjs'
-import { COMMANDS, createProcedure, derivedCommands, loadWrapper, PROCEDURE_MANAGER, ProcedureStop, WRAPPER_SHA256 } from './procedure.mjs'
+import { AbortRoutingStop, COMMANDS, createProcedure, derivedCommands, loadWrapper, PROCEDURE_MANAGER, ProcedureStop, WRAPPER_SHA256 } from './procedure.mjs'
 import { q9 } from './q9.mjs'
 import { seed } from './seed.mjs'
 import { startSession } from './session.mjs'
@@ -36,22 +36,47 @@ const imageProfileStops = new Set([
   'runtime-identity release mismatch', 'gate runtime-identity failed',
   'Deployment rollout failed', 'Deployment time bound exceeded', 'session login proof missing',
   'health live expected 204', 'health ready expected 204',
-  'command failed initial-producer', 'command failed initial-console',
-  'command failed rollback-producer', 'command failed rollback-console',
-  'command failed forward-producer', 'command failed forward-console',
-  'command failed emergency-producer', 'command failed emergency-console',
-  'command failed recovery-bootstrap', 'command failed recovery-post',
 ])
+
+const commandBound = (command) => (COMMANDS[command] ?? derivedCommands[command])?.bound
+const controllerUid = (object, kind) =>
+  object?.metadata?.ownerReferences?.find((owner) => owner?.controller === true && owner.kind === kind)?.uid
+
+async function runningConsoleRole(deployment, release, read, signal) {
+  const uid = deployment.metadata?.uid
+  const sets = (await read(['get', 'replicasets', '-o', 'json'], signal))?.items
+  const pods = (await read(['get', 'pods', '-o', 'json'], signal))?.items
+  if (!Array.isArray(sets) || !Array.isArray(pods)) return undefined // guard: run-prior-inventory
+  const owned = new Set(sets.filter((set) => uid && controllerUid(set, 'Deployment') === uid).map((set) => set.metadata.uid).filter(Boolean))
+  const ready = pods.filter((pod) => owned.has(controllerUid(pod, 'ReplicaSet'))
+    && !pod.metadata.deletionTimestamp && pod.status?.phase === 'Running'
+    && pod.status.conditions?.some(({ type, status }) => type === 'Ready' && status === 'True'))
+  const matches = ready.map((pod) => {
+    const imageID = pod.status.containerStatuses?.find((entry) => entry?.name === 'console' && entry.ready === true)?.imageID
+    if (typeof imageID !== 'string') return []
+    return ['C0', 'C1', 'C1R'].filter((role) => {
+      const image = release[role]?.image
+      const reported = imageID.replace(/^docker-pullable:\/\//, '')
+      const repository = image?.split('@')[0]
+      return repository && (reported === image || Object.values(release[role].platforms ?? {}).some((digest) =>
+        reported === repository + '@' + digest))
+    })
+  })
+  return matches.length && matches.every((roles) => roles.length === 1 && roles[0] === matches[0][0])
+    ? matches[0][0] : undefined
+}
 
 function serviceState(opening, live) {
   const mainApply = (entry, manager) => entry.manager === manager && entry.operation === 'Apply' && !entry.subresource
   const valid = (obj) => typeof obj?.metadata?.uid === 'string' && obj.metadata.uid.length > 0
     && (obj.metadata.generation === undefined || (Number.isSafeInteger(obj.metadata.generation) && obj.metadata.generation > 0))
     && Array.isArray(obj.metadata.managedFields) && isRecord(obj.spec)
-    && obj.metadata.managedFields.every((entry) => isRecord(entry?.fieldsV1))
+  const validFields = (obj) => obj.metadata.managedFields.every((entry) => isRecord(entry?.fieldsV1))
   const approvedOpening = () => [breakglass, PROCEDURE_MANAGER].every((manager) =>
     opening.metadata.managedFields.filter((entry) => mainApply(entry, manager)).length === 1)
-  if (!valid(opening) || !valid(live) || !approvedOpening()) return 'uncertain' // guard: run-service-shape
+  if (!valid(opening) || !valid(live)) return 'uncertain' // guard: run-service-shape
+  if (!validFields(opening) || !validFields(live)) return 'uncertain' // guard: run-service-fields
+  if (!approvedOpening()) return 'uncertain' // guard: run-service-opening
   if (live.metadata.uid !== opening.metadata.uid) return 'uncertain' // guard: run-service-uid
   if (live.metadata.generation !== opening.metadata.generation) return 'uncertain' // guard: run-service-generation
   if (gateDelta(opening, live).length) return 'uncertain' // guard: run-service-values
@@ -144,43 +169,64 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
 
   record.abortPath = 'withdraw-only'
   record.closingState = closing('post-h')
-  const apply = async (name, command, item, check) => {
-    const signal = AbortSignal.timeout((COMMANDS[command] ?? derivedCommands[command]).bound * 1000)
+  const apply = async (name, command, item, check, { id = command, rollout = false } = {}) => {
+    const signal = AbortSignal.timeout(commandBound(command) * 1000)
     await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], signal)
     await admitCurrent(item, readObject, callGate, helpers, signal)
-    await run(command, [{ command, onAttempt: attempt(name), check }], { [name]: item.path })
+    const start = helpers.now()
+    await run(id, [{ command, onAttempt: attempt(name), check: (stdout, signal) => check(stdout, signal, start), rollout }], { [name]: item.path })
+  }
+  const withdraw = async (id) => {
+    record.abortPath = 'withdraw-failed'
+    record.closingState.route = 'unknown'
+    try {
+      await apply('WITHDRAW', 'withdraw', helpers.artifact('re', 'WITHDRAW'), async (_, signal, start) => {
+        try { await helpers.withdraw(undefined, signal, start) }
+        catch { throw new AbortRoutingStop(phase, 'withdrawal-unverified') }
+      }, { id })
+    } catch (error) {
+      if (error instanceof AbortRoutingStop || / (?:phase check timed out|time bound exceeded)$/.test(error.message)) {
+        record.abortPath = 'withdraw-unverified'
+        throw new AbortRoutingStop(phase, 'withdrawal-unverified')
+      }
+      throw error
+    }
+    record.abortPath = 'withdraw-only'
+    record.closingState.route = 'withdrawn'
   }
   await procedure.rebaseline('abort after 1.2')
-  await apply('WITHDRAW', 'withdraw', helpers.artifact('re', 'WITHDRAW'))
-  record.closingState.route = 'withdrawn'
+  await withdraw('withdraw')
   const reason = failure.message.split(' ').slice(2).join(' ')
-  if (!imageProfileStops.has(reason) && !(phase === 'g1' && reason === 'session-RUNNER_INVALID')) return // guard: run-recovery-allowlist
+  if (!imageProfileStops.has(reason)) return // guard: run-recovery-allowlist
 
-  record.abortPath = 'emergency-withdrawn'
   const readSignal = AbortSignal.timeout(30_000)
   const release = helpers.release()
   const before = await readObject(snapshot(consoleDeployment), readSignal)
-  const priorImage = before.spec?.template?.spec?.containers?.find(({ name }) => name === 'console')?.image
-  const priorConsoleRole = ['C0', 'C1', 'C1R'].find((role) => release[role]?.image === priorImage)
-  if (!priorConsoleRole) stop('abort', 'unknown prior Console role') // guard: run-prior-console
+  const priorConsoleRole = await runningConsoleRole(before, release, readObject, readSignal)
+  if (!priorConsoleRole) { record.abortReason = 'ambiguous prior role'; return } // guard: run-prior-console
+  record.abortPath = 'emergency-withdrawn'
+  const deferPair = before.spec?.template?.spec?.containers?.find(({ name }) => name === 'console')?.image !== release[priorConsoleRole]?.image
+    || before.status?.observedGeneration !== before.metadata.generation || before.status?.updatedReplicas !== before.spec?.replicas
   const consoleArtifact = helpers.emergencyAttempted ? 'EMERGENCY_C_RETRY' : 'EMERGENCY_C_MANIFEST'
   const item = helpers.emergencyAttempted ? helpers.retryArtifact() : helpers.artifact('re', consoleArtifact)
   const candidateEpoch = consoleEpoch(JSON.parse(item.bytes))
   if (typeof candidateEpoch !== 'string' || !candidateEpoch || consoleEpoch(before) === candidateEpoch || helpers.attemptedEpochs.has(candidateEpoch)) stop('abort', 'emergency epoch unavailable') // guard: run-unused-epoch
 
-  const deploy = (name, command, artifact) => apply(name, command, artifact, async (_, signal) => {
-    await read(phase, ['rollout', 'status', artifact.id, '--timeout=180s'], signal, false)
-    await helpers.emergencyChecks(await q1(phase, signal), name, priorConsoleRole, signal)
+  const deploy = (name, command, artifact, deferChecks = false) => apply(name, command, artifact, async (_, signal) => {
+    try {
+      await read(phase, ['rollout', 'status', artifact.id, '--timeout=' + commandBound(command) + 's'], signal, false, command)
+    } catch { throw new ProcedureStop(phase, 'Deployment rollout failed') }
+    await helpers.emergencyChecks(await q1(phase, signal), name, priorConsoleRole, signal, deferChecks)
     await admitCurrent(artifact, readObject, callGate, helpers, signal)
     await callGate(['ownership-inventory', '--allowlist', helpers.recoveryAllowlist()], signal)
-  })
-  await deploy('EMERGENCY_P_MANIFEST', 'emergency-producer', helpers.artifact('re', 'EMERGENCY_P_MANIFEST'))
+  }, { rollout: true })
+  await deploy('EMERGENCY_P_MANIFEST', 'emergency-producer', helpers.artifact('re', 'EMERGENCY_P_MANIFEST'), deferPair)
 
   let flow, oldHandle
   try {
     const setupSignal = AbortSignal.timeout(120_000)
     await helpers.resume(await helpers.park(setupSignal), setupSignal, true)
-    oldHandle = await helpers.fresh(setupSignal, 'withdrawn')
+    oldHandle = await helpers.fresh(setupSignal, 'withdrawn', true)
     flow = await helpers.park(setupSignal)
   } catch { /* The pair can recover while the route remains withdrawn. */ }
   await deploy(consoleArtifact, helpers.emergencyAttempted ? 'emergency-console-retry' : 'emergency-console', item)
@@ -198,18 +244,15 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
     freshHandle = await helpers.fresh(authSignal, 'withdrawn')
   } catch { return }
   record.closingState.profile = 'oidc'
-  const start = helpers.now()
   try {
     await apply('WITHDRAW_RESTORE', 'restore', helpers.artifact('re', 'WITHDRAW_RESTORE'),
-      (_, signal) => helpers.restore(freshHandle, signal, start))
+      (_, signal, start) => helpers.restore(freshHandle, signal, start))
   } catch (error) {
     if (record.lastAttempt === 'WITHDRAW_RESTORE') {
       record.closingState.route = 'unknown'
       await procedure.rebaseline('abort restoration did not verify')
-      const item = helpers.artifact('re', 'WITHDRAW')
-      await admitCurrent(item, readObject, callGate, helpers, AbortSignal.timeout(30_000))
-      await run('re-withdraw', [{ command: 'withdraw', onAttempt: attempt('WITHDRAW') }], { WITHDRAW: item.path })
-      record.closingState.route = 'withdrawn'
+      await withdraw('re-withdraw')
+      record.abortPath = 'emergency-withdrawn'
     }
     throw error
   }
@@ -232,33 +275,33 @@ export async function reconciliationInventory(resources, get) {
   return (await get([discovered.join(','), '-A'])).items
 }
 
-function adapters(config, gateSha256) {
+export function adapters(config, gateSha256, { exec = execute, session: openSession = startSession } = {}) {
   const env = targetEnvironment(config, { PATH: process.env.PATH, HOME: process.env.HOME })
   Object.assign(env, { REVIEWED_CHECKOUT: config.reviewedCheckout, GATE_SHA256: gateSha256 })
   const wrapper = loadWrapper(config.reviewedCheckout)
-  const shell = async (command, args, signal) => {
+  const shell = async (command, args, signal, timeout) => {
     try {
-      const result = await execute('bash', ['--noprofile', '--norc', '-c', wrapper + '\n' + command, 'ok170-run', ...args],
-        { env, signal, timeout: 180_000, maxBuffer: 32 * 1024 * 1024 })
+      const result = await exec('bash', ['--noprofile', '--norc', '-c', wrapper + '\n' + command, 'ok170-run', ...args],
+        { env, signal, timeout, maxBuffer: 32 * 1024 * 1024 })
       return { ...result, status: 0 }
     } catch (error) {
       return { status: typeof error.code === 'number' ? error.code : null, stdout: error.stdout, stderr: error.stderr }
     }
   }
   const requireSuccess = (result) => {
-    if (result.status !== 0 || result.stderr !== '') stop('run', 'read or gate failed')
+    if (result.status !== 0 || result.stderr !== '') stop('run', 'read or gate failed') // guard: run-command-status
     return result.stdout
   }
-  const read = (_, args, signal) => shell('k "$@"', args, signal)
-  const gate = async (_, args, signal) => { requireSuccess(await shell('gate "$@"', args, signal)) }
-  const readObject = async (phase, args, signal, json = true) => {
-    const stdout = requireSuccess(await read(phase, args, signal))
+  const read = (_, args, signal, command) => shell('k "$@"', args, signal, ((commandBound(command) ?? 30) + 30) * 1000)
+  const gate = async (_, args, signal) => { requireSuccess(await shell('gate "$@"', args, signal, 180_000)) }
+  const readObject = async (phase, args, signal, json = true, command) => {
+    const stdout = requireSuccess(await read(phase, args, signal, command))
     return json ? JSON.parse(stdout) : stdout
   }
-  const q1 = async (_, signal) => requireSuccess(await shell(COMMANDS.q1.text, [], signal))
+  const q1 = async (_, signal) => requireSuccess(await shell(COMMANDS.q1.text, [], signal, 60_000))
   const curl = async (_, path, signal) => {
     const address = isIP(config.ingressAddress) === 6 ? '[' + config.ingressAddress + ']' : config.ingressAddress
-    const result = await execute('curl', ['-q', '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}',
+    const result = await exec('curl', ['-q', '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}',
       '--resolve', host + ':443:' + address, '--cacert', config.ingressCaFile, 'https://' + host + path],
     { env, signal, timeout: 15_000 })
     return Number(result.stdout)
@@ -266,7 +309,7 @@ function adapters(config, gateSha256) {
 
   let uiVerified = false
   async function makeSession(...args) {
-    const session = await startSession(...args)
+    const session = await openSession(...args)
     return {
       close: session.close,
       async request(phase, message, options) {
@@ -284,13 +327,13 @@ function adapters(config, gateSha256) {
   async function inspect(phase, check, _, signal) {
     const get = (args) => readObject(phase, ['get', ...args, '-o', 'json'], signal)
     const discover = async (...flags) => {
-      const names = requireSuccess(await shell('k "$@"', ['api-resources', '--verbs=list', ...flags, '-o', 'name'], signal)).trim()
-      if (!names) stop('run', 'empty inventory discovery')
+      const names = requireSuccess(await shell('k "$@"', ['api-resources', '--verbs=list', ...flags, '-o', 'name'], signal, 60_000)).trim()
+      if (!names) stop('run', 'empty inventory discovery') // guard: run-empty-discovery
       return names.split(/\s+/)
     }
     if (check === 'withdrawn-ui') {
       const verified = uiVerified
-      uiVerified = false
+      uiVerified = false // Consume one successful browser proof.
       return verified
     }
     if (check === 'q5') {
@@ -321,6 +364,7 @@ function adapters(config, gateSha256) {
     const discovery = await discover('--namespaced')
     const inventory = {}
     for (const resource of discovery) {
+      if (resource.split('.').slice(1).join('.') === 'metrics.k8s.io') continue // guard: run-inventory-metrics
       const kind = resource.split('.')[0]
       if (['events', 'leases', 'endpointslices'].includes(kind)) continue
       if (kind === 'secrets') {
@@ -332,12 +376,14 @@ function adapters(config, gateSha256) {
       const cols = 'NAME:.metadata.name,UID:.metadata.uid,OWNER:.metadata.ownerReferences[*].uid,OWNER_KIND:.metadata.ownerReferences[*].kind,OWNER_NAME:.metadata.ownerReferences[*].name'
       const table = await readObject(phase, ['get', resource, '-o', 'custom-columns=' + cols, '--no-headers'], signal, false)
       inventory[resource] = table.trim().split('\n').filter(Boolean).map((line) => line.trim().split(/\s+/))
-        .filter(([, , , ownerKind, ownerName]) => !(kind === 'pods' && ownerKind === 'ReplicaSet')
-          && !(kind === 'replicasets' && ownerKind === 'Deployment' && ['ok-console', 'observed-state-producer'].includes(ownerName)))
+        .filter(([, , ownerUid, ownerKind, ownerName]) => {
+          if (kind === 'pods' && ownerUid !== '<none>') return false // guard: run-inventory-owned-pods
+          return !(kind === 'replicasets' && ownerKind === 'Deployment' && ['ok-console', 'observed-state-producer'].includes(ownerName))
+        })
         .sort()
     }
     const rbac = (await get(['clusterrole,clusterrolebinding', 'ok-shared-observed-state-producer'])).items
-    if (!Array.isArray(rbac) || rbac.length !== 2) stop('run', 'producer inventory missing')
+    if (!Array.isArray(rbac) || rbac.length !== 2) stop('run', 'producer inventory missing') // guard: run-producer-inventory
     inventory.producer = rbac.map(({ kind, metadata, rules, roleRef, subjects }) => ({ kind, uid: metadata.uid, rules, roleRef, subjects }))
       .sort((a, b) => a.kind.localeCompare(b.kind))
     return inventory
@@ -384,8 +430,9 @@ export async function runRehearsal(config, directory, {
   const record = { schemaVersion: 1, nonce, abortPath: 'setup-refused', lastAttempt: null, stoppedAtAttempt: null,
     closingState: closing(), versions: null, imageIDForms: [], phaseDurations: {}, packageHashes: null, toolHashes: null,
     deviationProofSha256: null, wrapperSha256: WRAPPER_SHA256, result: 'STOP' }
-  let started = false, procedure, failure
+  let started = false, procedure, failure, abortPhase
   try {
+    validateRunSecrets(config)
     const prepared = prepare(config, output, pipeline, { nonce, onOutput: () => { started = true } })
     const pkg = readJson(join(prepared.packages, 'package-record.json'))
     record.packageHashes = pkg.packages
@@ -401,6 +448,8 @@ export async function runRehearsal(config, directory, {
     procedure = makeProcedure({ reviewedCheckout: config.reviewedCheckout, gateSha256, kubeconfig: config.kubeconfig,
       outputDir: procedureDir, beforeApply: () => checkTarget(config, { nonce }) })
     const outcome = await runPhases(config, prepared, { ...io, procedure, abort: async (details) => {
+      abortPhase = details.phase
+      record.originalStop = details.failure.message
       record.stoppedAtAttempt = details.lastAttempt
       await routeAbort(details, { procedure, read: io.readObject, gate: io.gate, q1: io.q1, record })
     } })
@@ -414,10 +463,11 @@ export async function runRehearsal(config, directory, {
   } catch (error) {
     failure = error
     if (record.abortPath === 'abort-state-uncertain') {
-      const phase = /^STOP ([a-z][a-z0-9-]*) /.exec(error.message)?.[1] ?? 'run'
-      failure = new ProcedureStop(phase, 'abort-state-uncertain')
+      failure = new ProcedureStop(abortPhase, 'abort-state-uncertain') // guard: run-uncertain-stop
     } else if (error.code !== 'OK170_PHASE_STOP' && !procedure && started) {
-      failure = new Error('STOP run preparation failed')
+      const message = /^STOP package(?: [^\r\n]+)? staging=/.test(error.message)
+        ? 'STOP package preparation failed' : error.message.replace(/^(STOP target setup object exists) .*/, '$1')
+      failure = new Error(/^STOP [a-z][a-z0-9-]* [^\r\n]+$/.test(message) ? message : 'STOP run preparation failed')
     }
   }
   if (started) {
@@ -457,5 +507,15 @@ export function cleanupRehearsal(config, directory, { remove = deleteCreatedObje
     if (info && !info.isFile()) stop('cleanup', 'invalid UID record path') // guard: run-cleanup-ledger
     return Boolean(info)
   })
-  for (const path of existing) remove(config, path, nonce)
+  let deleted = 0
+  let remaining = existing.reduce((count, path) => count + (readJson(path)?.length ?? 0), 0)
+  try {
+    for (const path of existing) remove(config, path, nonce, undefined, (removed) => {
+      if (removed) deleted++
+      remaining--
+    })
+  } catch (error) {
+    if (deleted) throw new ProcedureStop('cleanup', `partial delete (deleted=${deleted} remaining=${remaining})`) // guard: run-cleanup-partial
+    throw error
+  }
 }

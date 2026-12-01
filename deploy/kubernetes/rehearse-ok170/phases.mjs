@@ -23,7 +23,7 @@ import { isRecord, sha256, writePrivateJson } from './common.mjs'
 import { bindingPlan, checkpointPlan, readmissionRequired, recoveryArtifacts } from './expectations.mjs'
 import { assertUndoDryRun } from './expectations-server.mjs'
 import { scanSecrets } from './packages.mjs'
-import { COMMANDS, derivedCommands, PROCEDURE_MANAGER, ProcedureRefusal, ProcedureStop, phaseStop } from './procedure.mjs'
+import { AbortRoutingStop, COMMANDS, derivedCommands, PROCEDURE_MANAGER, ProcedureRefusal, ProcedureStop, phaseStop } from './procedure.mjs'
 import { q9Roles } from './q9.mjs'
 import { checkSessionOutcome, startSession, withReplicas } from './session.mjs'
 
@@ -71,7 +71,7 @@ export async function runRehearsalPhases(config, prepared, {
   const attempted = (name, epoch) => () => {
     lastAttempt = name
     if (epoch) attemptedEpochs.add(epoch)
-    if (name === 'EMERGENCY_P_MANIFEST' || name === 'EMERGENCY_C_MANIFEST') emergencyAttempted = true
+    if (name === 'EMERGENCY_C_MANIFEST') emergencyAttempted = true
     noted('apply-attempt', { artifact: name })
   }
   const write = (value) => {
@@ -96,9 +96,9 @@ export async function runRehearsalPhases(config, prepared, {
   const input = (name) => write(inputs.get((name.endsWith('pre-h-allowlist') ? 'pre-h' : 'post-h') + '/' + name + '.json'))
   const run = (steps, env, id = phase + '-' + ++sequence) => procedure(id, steps, env)
   const readStep = (check) => run([{ command: 'inspect', check: (_, signal) => check(signal) }])
-  async function commandRead(args, signal, reason) {
+  async function commandRead(args, signal, reason, command) {
     let result
-    try { result = await read(phase, args, signal) } catch { /* Keep transport diagnostics out of evidence. */ }
+    try { result = await read(phase, args, signal, command) } catch { /* Keep transport diagnostics out of evidence. */ }
     if (!kubectlOk(result)) fail(reason) // guard: phases-read
     return result.stdout
   }
@@ -168,9 +168,9 @@ export async function runRehearsalPhases(config, prepared, {
     const item = artifact(phase, name)
     const start = clock.now()
     const epoch = item.id === 'Deployment/ok-console' ? consoleEpoch(parse(item.bytes)) : undefined
-    const steps = [{ command, onAttempt: attempted(name, epoch), check: isDeployment(name) ? async (_, signal) => {
+    const steps = [{ command, onAttempt: attempted(name, epoch), rollout: isDeployment(name), check: isDeployment(name) ? async (_, signal) => {
       const bound = (COMMANDS[command] ?? derivedCommands[command]).bound
-      await commandRead(['rollout', 'status', item.id, '--timeout=' + bound + 's'], signal, 'Deployment rollout failed')
+      await commandRead(['rollout', 'status', item.id, '--timeout=' + bound + 's'], signal, 'Deployment rollout failed', command)
     } : after && ((_, signal) => after(signal, start)) }]
     if (isDeployment(name)) steps.push({ command: 'q1', check: async (stdout, signal) => {
       await q1q2(stdout, signal, name)
@@ -270,9 +270,9 @@ export async function runRehearsalPhases(config, prepared, {
     if (control && (result.control !== true || result.status !== 303 || result.transactionCookieSent !== true)) fail('session control proof missing') // guard: phases-control
     noted(action, { status: result.status, elapsedMs: result.elapsedMs, transactionCookieSent: true })
   }
-  async function probe(handle, expectation, signal) {
+  async function probe(handle, expectation, signal, allowPrevious) {
     const result = await replicas(checks, phase, (ports) =>
-      request({ action: 'probe', handle, expectation, routes, replicas: ports }, signal), signal)
+      request({ action: 'probe', handle, expectation, routes, replicas: ports }, signal), signal, allowPrevious)
     const wanted = expectation === 'valid' ? 200 : expectation === 'withdrawn' ? 503 : 403
     const sessionStatus = expectation === 'rejected' ? 401 : 200
     const records = result?.records
@@ -286,9 +286,9 @@ export async function runRehearsalPhases(config, prepared, {
     noted('probe', { expectation, records: records.map(({ attribution, slot, route, status, elapsedMs, cookieSent }) =>
       ({ attribution, slot, route, status, elapsedMs, cookieSent })) })
   }
-  async function fresh(signal, expectation) {
+  async function fresh(signal, expectation, allowPrevious) {
     const handle = await login(signal, 'fresh-login')
-    await probe(handle, expectation, signal)
+    await probe(handle, expectation, signal, allowPrevious)
     return handle
   }
   async function withdraw(handle, signal, start) {
@@ -296,7 +296,7 @@ export async function runRehearsalPhases(config, prepared, {
     await q4(signal, true, until)
     const producer = await readJson(snapshotArgs('Deployment/observed-state-producer'), signal, 'withdrawal producer read failed')
     if (!Number.isSafeInteger(producer?.metadata?.generation) || producer.status?.observedGeneration !== producer.metadata.generation || producer.status.readyReplicas !== 1) fail('withdrawal producer not Ready') // guard: phases-withdraw-producer
-    await probe(handle, 'withdrawn', signal)
+    await probe(handle ?? await login(signal, 'fresh-login'), 'withdrawn', signal, handle === undefined)
     if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-withdraw-bound
   }
   async function restore(handle, signal, start) {
@@ -362,8 +362,9 @@ export async function runRehearsalPhases(config, prepared, {
   function abortHelpers() {
     return {
       openingService: afterUndo ?? p0Service, emergencyAttempted, attemptedEpochs, write, input,
-      artifact, q4, q5q6, fresh, restore, probe, park, resume,
-      emergencyChecks: async (stdout, name, priorConsoleRole, signal) => {
+      artifact, q4, q5q6, fresh, withdraw, restore, probe, park, resume,
+      emergencyChecks: async (stdout, name, priorConsoleRole, signal, deferPair) => {
+        if (deferPair) return
         await checks.checkQ1('re', stdout, name, priorConsoleRole)
         const roles = name === 'EMERGENCY_P_MANIFEST' ? undefined : c1p1
         await checks.runtimeIdentity('re', roles, signal, undefined, name, priorConsoleRole)
@@ -549,7 +550,7 @@ export async function runRehearsalPhases(config, prepared, {
     // authority for classification when a phase check fails outside the shell.
     let failure = latchStop(safe)
     try { await abort({ phase, failure, lastAttempt, helpers: abortHelpers() }) } // guard: phases-abort
-    catch { failure = latchStop(new ProcedureStop(phase, 'recovery-failed')) } // guard: phases-recovery-failure
+    catch (error) { failure = latchStop(error instanceof AbortRoutingStop ? error : new ProcedureStop(phase, 'recovery-failed')) } // guard: phases-recovery-failure
     finally {
       try { await session?.close(phase) } catch { /* Preserve the first STOP or recovery failure. */ }
     }

@@ -6,7 +6,7 @@ import { setImmediate } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import { cases, cliCases, r4Cases, modules, fixture, runCase } from './fixtures/ok170-rehearsal/guards.mjs'
 import { expectationMutations } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
-import { runCallsites } from './fixtures/ok170-rehearsal/run-cases.mjs'
+import { proveRealisticRunEvidence, runCallsites } from './fixtures/ok170-rehearsal/run-cases.mjs'
 import { phaseCallsites } from './fixtures/ok170-rehearsal/phases-cases.mjs'
 import { readSource, uniqueMutationSite, variants } from './fixtures/ok170-rehearsal/mutate.mjs'
 
@@ -146,6 +146,7 @@ it('unmodified builder creates all five bound packages, copies and a single-patc
     expect(render.stdout).toContain('value: rehearsal-170')
     expect(spawnSync('sha256sum', ['-c', 'SHA256SUMS'], { cwd: output }).status).toBe(0)
     m.scanSecrets(output, f.config)
+    proveRealisticRunEvidence(f, output)
     // A rejected release is passed to the real builder; refusal prevents publication.
     const release = JSON.parse(readFileSync(f.config.releaseJson, 'utf8')); release.C1.image = 'ghcr.io/openkubes/ok-console:latest'
     f.config.releaseJson = f.put('bad-release.json', release)

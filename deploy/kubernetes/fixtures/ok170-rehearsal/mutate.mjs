@@ -46,11 +46,11 @@ async function runMutations() {
   const matches = (id) => !selected.length || selected.includes(id)
   try {
     const guards = []
-    for (const file of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs', 'run.mjs', 'procedure.mjs']) {
-      const lines = readFileSync(join(source, file), 'utf8').split('\n')
+    for (const file of ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs', 'run.mjs', 'procedure.mjs', 'rehearse-ok170-disposable.sh']) {
+      const lines = readSource(file).split('\n')
       lines.forEach((line, index) => {
         const match = /\/\/ guard: ([\w-]+)/.exec(line)
-        if (match && (file !== 'procedure.mjs' || guardCampaigns[match[1]] === 'run-cases')) guards.push({ file, index, id: match[1] })
+        if (match && (!['procedure.mjs', 'rehearse-ok170-disposable.sh'].includes(file) || guardCampaigns[match[1]] === 'run-cases')) guards.push({ file, index, id: match[1] })
       })
     }
     const variantLines = [...variants, ...runCallsites].map((row) => {
@@ -61,7 +61,7 @@ async function runMutations() {
     })
     const mutations = [...guards, ...variantLines]
     for (const { file, index, id, replacement, testId = id } of mutations.filter((g) => matches(g.id))) {
-      if (replacement === undefined && !cases.some((item) => item.id === id) && guardCampaigns[id] !== 'run-cases') throw new Error(`missing negative case ${id}`)
+      if (!replacement && !variantLines.some((row) => row.id === id) && !cases.some((item) => item.id === id) && guardCampaigns[id] !== 'run-cases') throw new Error(`missing negative case ${id}`)
       const mutant = join(dir, id)
       mkdirSync(mutant)
       for (const name of sourceFiles) {
@@ -76,7 +76,9 @@ async function runMutations() {
       const harness = fileURLToPath(new URL(runCase ? './run-cases.mjs' : './guards.mjs', import.meta.url))
       const baseline = spawnSync(process.execPath, [harness, testId], { encoding: 'utf8', timeout: 20000 })
       const removed = spawnSync(process.execPath, [harness, testId, mutant], { encoding: 'utf8', timeout: 20000 })
-      const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes('AssertionError')
+      const expected = ['run-service-shape', 'run-service-opening', 'run-service-fields'].includes(id)
+        ? 'AssertionError [ERR_ASSERTION]: expected abort-state-uncertain classification' : 'AssertionError'
+      const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes(expected)
       console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${file}:${index + 1} test=${id} baseline_exit=${baseline.status} guard_removed_exit=${removed.status}`)
       if (!killed) { console.log(`BASELINE ${baseline.stderr.trim()}\nREMOVED ${removed.stderr.trim()}`); failed = true }
     }

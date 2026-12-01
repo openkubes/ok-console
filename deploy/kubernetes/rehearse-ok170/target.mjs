@@ -123,7 +123,7 @@ export function createMarker(config, nonce, recordPath, run = kubectl) {
 }
 // Kubernetes DeleteOptions carries the UID precondition atomically; a GET followed by
 // ordinary kubectl delete would allow a replacement object to be removed in the race.
-export function deleteCreatedObjects(config, recordPath, nonce, run = kubectl) {
+export function deleteCreatedObjects(config, recordPath, nonce, run = kubectl, onProcessed = () => {}) {
   checkTarget(config, { nonce, run }) // guard: target-delete-check
   const records = readJson(recordPath)
   if (!Array.isArray(records)) stop('target', 'created records') // guard: target-records
@@ -131,7 +131,7 @@ export function deleteCreatedObjects(config, recordPath, nonce, run = kubectl) {
     const id = identity({ apiVersion: entry.apiVersion, kind: entry.kind, metadata: entry })
     if (typeof entry.uid !== 'string' || !entry.uid) stop('target', 'record UID required') // guard: target-record-uid
     const raw = run(config, ['get', resource(id), ...scope(id), '--ignore-not-found', '-o', 'json'])
-    if (!raw.trim()) continue
+    if (!raw.trim()) { onProcessed(false); continue }
     const current = JSON.parse(raw)
     if (current.metadata?.uid !== entry.uid) stop('target', 'delete UID mismatch') // guard: target-delete-uid
     // Discovery supplies the plural resource rather than guessing English plurals.
@@ -141,5 +141,6 @@ export function deleteCreatedObjects(config, recordPath, nonce, run = kubectl) {
     if (matches.length !== 1) stop('target', 'delete discovery') // guard: target-discovery
     const url = `${api}${id.namespace ? `/namespaces/${id.namespace}` : ''}/${matches[0].name}/${id.name}`
     run(config, ['delete', '--raw', url, '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: entry.uid } }), process.env, { nonce })
+    onProcessed(true)
   }
 }

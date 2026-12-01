@@ -18,13 +18,13 @@ const m5Sources = {
   'checks-cases': ['checks.mjs', 'session.mjs'],
   'phases-cases': ['phases.mjs'],
   'procedure-cases': ['procedure.mjs', '../rehearse-ok170-disposable.sh'],
-  'run-cases': ['run.mjs', 'packages.mjs'],
+  'run-cases': ['run.mjs', 'packages.mjs', '../rehearse-ok170-disposable.sh'],
   'session-ui-vitest': ['session-runner/runner.mjs'],
 }
 export const guardCampaigns = Object.fromEntries(Object.entries(m5Sources).flatMap(([campaign, files]) =>
   files.flatMap((file) => [...readFileSync(join(source, file), 'utf8').matchAll(/\/\/ guard: ([\w-]+)/g)]
     .filter(([, id]) => file !== 'packages.mjs' || id.startsWith('run-'))
-    .filter(([, id]) => !file.endsWith('.sh') || id.startsWith('procedure-'))
+    .filter(([, id]) => !file.endsWith('.sh') || id.startsWith(campaign === 'run-cases' ? 'run-' : 'procedure-'))
     .map(([, id]) => [id, id.startsWith('run-') && campaign !== 'session-ui-vitest' ? 'run-cases' : campaign]))))
 
 export function uniqueMutationSite(code, { id, file, from }) {

@@ -220,30 +220,66 @@ function scanText(raw, config, needles = secretNeedles(config)) {
   try { representations.push(...leafStrings(JSON.parse(raw))) } catch { /* Non-JSON diagnostic or artifact. */ }
   if (needles.some((needle) => representations.some((value) => value.includes(needle))) || /-----BEGIN (?:[A-Z ]*PRIVATE KEY)-----|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\bBearer\s+\S+/i.test(raw)) stop('secret', 'output rejected') // guard: secret-output
 }
-function runNeedles(config) {
-  const files = suppliedFiles(config)
-  const publicInputs = new Set([config.releaseJson, config.identifiersJson])
-  const tokens = files.flatMap((path) => {
-    const raw = readFileSync(path, 'utf8').trim()
-    if (publicInputs.has(path)) {
-      // The reviewed release/ledger values are package inputs. The whole
-      // supplied file and any extra fields outside the public schema are not.
-      const document = JSON.parse(raw)
-      const known = path === config.releaseJson
-        ? /^(sourceRevision|C0|C1|C1R|P0|P1)$/
-        : /^(?:(?:transition|rollback|forward|emergency|retry|bootstrap|postRecovery)(?:Epoch|AuthorizationRevision)|rolloutControl)$/
-      const extra = Object.entries(document).filter(([key]) => !known.test(key)).flatMap(([, value]) => leafStrings(value))
-      return [...extra, Buffer.from(raw).toString('base64')]
-    }
-    if ([config.oidc.subjectMappingsFile, config.oidc.testIdentitiesFile].includes(path)) {
-      return [raw, ...suppliedDocument(raw).flatMap(leafStrings)]
-    }
-    if ([config.ingressCaFile, config.oidc.caFile].includes(path)) return [raw, ...raw.split(/\r?\n/).filter((line) => !line.startsWith('-----'))]
-    return [raw]
-  })
-  return [...secretNeedles(config), ...tokens.filter((value) => value.length >= 1)
-    .flatMap((value) => [value, JSON.stringify(value).slice(1, -1), Buffer.from(value).toString('base64')])]
+const encodings = (value) => [value, JSON.stringify(value).slice(1, -1), Buffer.from(value).toString('base64')]
+const secretKey = /(?:token|password|passwd|secret|(?:client|private|api)[-_]?key)(?:[-_]?data)?$/i
+
+function providerSecrets(value) {
+  if (Array.isArray(value)) return value.flatMap(providerSecrets)
+  if (!value || typeof value !== 'object') return []
+  return Object.entries(value).flatMap(([key, entry]) =>
+    secretKey.test(key) && typeof entry !== 'object' ? [entry] : providerSecrets(entry))
 }
+
+function runNeedles(config) {
+  const read = (path) => readFileSync(path, 'utf8').trim()
+  const secretValues = []
+  for (const doc of suppliedDocument(read(config.kubeconfig))) {
+    for (const { user = {} } of doc.users ?? []) {
+      secretValues.push(...['token', 'client-key-data', 'password'].filter((key) => Object.hasOwn(user, key)).map((key) => user[key]))
+      if (typeof user['client-key-data'] === 'string') secretValues.push(Buffer.from(user['client-key-data'], 'base64').toString('utf8'))
+      secretValues.push(...providerSecrets(user['auth-provider']), ...providerSecrets(user.exec))
+      for (const env of user.exec?.env ?? []) if (secretKey.test(env.name)) secretValues.push(env.value)
+      const args = user.exec?.args ?? []
+      for (const [index, arg] of args.entries()) {
+        const [flag] = arg.split('=', 1)
+        if (flag.startsWith('-') && secretKey.test(flag)) secretValues.push(arg.includes('=') ? arg.slice(flag.length + 1) : args[index + 1])
+      }
+    }
+  }
+  secretValues.push(read(config.oidc.clientSecretFile))
+  for (const identities of suppliedDocument(read(config.oidc.testIdentitiesFile))) {
+    if (Array.isArray(identities)) secretValues.push(...identities.map((entry) => entry?.password))
+  }
+  for (const doc of suppliedDocument(read(config.oidc.subjectMappingsFile))) {
+    if (Array.isArray(doc?.subjects)) {
+      for (const entry of doc.subjects) secretValues.push(entry?.providerSubject, entry?.identityId)
+    }
+  }
+  if (config.pullSecretFile) {
+    for (const doc of suppliedDocument(read(config.pullSecretFile))) {
+      for (const auth of Object.values(doc?.auths ?? {})) {
+        for (const key of ['password', 'auth', 'identitytoken', 'registrytoken']) {
+          if (Object.hasOwn(auth, key)) secretValues.push(auth[key])
+        }
+        if (typeof auth.auth === 'string') {
+          const decoded = Buffer.from(auth.auth, 'base64').toString('utf8')
+          if (decoded.includes(':')) secretValues.push(decoded.slice(decoded.indexOf(':') + 1))
+        }
+      }
+    }
+  }
+  for (const file of [config.ingressCaFile, config.oidc.caFile]) {
+    const raw = read(file)
+    const blocks = [...raw.matchAll(/-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----/g)]
+    secretValues.push(...(blocks.length ? blocks.map(([, body]) => body.replace(/\s/g, '')) : [raw]))
+  }
+  if (secretValues.some((value) => typeof value !== 'string' || value.trim().length < 12)) stop('config', 'secret input must be at least 12 characters') // guard: run-secret-length
+  const values = [...new Set(secretValues.flatMap((value) => [...encodings(value), ...encodings(value.trim())]))]
+  const wholeFiles = new Map(suppliedFiles(config).map((path) => [path, read(path)]))
+  return { values, wholeFiles }
+}
+
+export function validateRunSecrets(config) { runNeedles(config) }
 
 const rawObject = (obj) => obj && typeof obj === 'object'
   && ((typeof obj.kind === 'string' && (obj.metadata?.resourceVersion !== undefined || obj.metadata?.managedFields !== undefined))
@@ -252,16 +288,27 @@ const rawObject = (obj) => obj && typeof obj === 'object'
 
 export function scanSecrets(path, config, { sessionEvidence = false, runEvidence = false } = {}) {
   if (runEvidence) {
-    const needles = runNeedles(config)
-    const privateNames = new Set(suppliedFiles(config).filter((file) => file !== config.releaseJson && file !== config.identifiersJson).map((file) => basename(file)))
+    const { values, wholeFiles } = runNeedles(config)
+    const privateNames = new Set([config.kubeconfig, config.oidc.clientSecretFile].map((file) => basename(file)))
+    const includesPrivateSegment = (value) => value.split('/').some((part) => privateNames.has(part))
     for (const [name, bytes] of regularTree(path, 'secret')) {
       const raw = bytes.toString('utf8')
-      scanText(name + '\n' + raw, config, needles)
-      if ((name + '\n' + raw).split(/[^A-Za-z0-9_.-]+/).some((word) => privateNames.has(word))) stop('secret', 'output rejected') // guard: run-evidence-filename
+      const needles = [...values]
+      for (const [file, contents] of wholeFiles) {
+        // The reviewed builder emits the public ledger as identifiers.json.
+        const publicLedger = file === config.identifiersJson && raw.trim() === contents
+          && /^(?:bootstrap-packages|packages)\/(?:rehearsal-)?packages\/[a-z0-9-]+\/identifiers\.json$/.test(name)
+        if (!publicLedger && contents.length >= 12) needles.push(...encodings(contents))
+      }
+      scanText(name, config, needles)
+      scanText(raw, config, needles)
       if (!/^[A-Za-z0-9_.\/-]+$/.test(name)) stop('secret', 'output rejected') // guard: run-evidence-name
       if (/(?:^|[^\w])(?:set-cookie|cookies?|session_state)["']?\s*[:=]|(?:[?&]|%26|%3F)(?:code|state|session_state)(?:=|%3D)/i.test(raw)) stop('secret', 'output rejected') // guard: run-evidence-session
       let document
       try { document = JSON.parse(raw) } catch { /* Public non-JSON evidence is checked below. */ }
+      const candidatePaths = raw.split(/[\s"'<>()[\]{},=]+/).filter((word) => word.includes('/'))
+      const segments = [name, ...candidatePaths, ...leafStrings(document), ...raw.split(/\r?\n/).map((line) => line.trim())]
+      if (segments.some(includesPrivateSegment)) stop('secret', 'output rejected') // guard: run-evidence-filename
       if (rawObject(document) || /^\s*(?:managedFields|resourceVersion)\s*:/m.test(raw)) stop('secret', 'output rejected') // guard: run-evidence-raw
     }
     return

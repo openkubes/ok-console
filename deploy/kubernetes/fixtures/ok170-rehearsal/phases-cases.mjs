@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -10,8 +11,9 @@ import * as procedureApi from '../../rehearse-ok170/procedure.mjs'
 import { ProcedureRefusal, ProcedureStop } from '../../rehearse-ok170/procedure.mjs'
 import { runRehearsalPhases } from '../../rehearse-ok170/phases.mjs'
 import { checkTarget, context } from '../../rehearse-ok170/target.mjs'
-import { checkExpectedImages, expectedImages } from '../../rehearse-ok170/checks.mjs'
+import { checkExpectedImages, createChecks, expectedImages } from '../../rehearse-ok170/checks.mjs'
 import { procedureFixture } from './procedure-cases.mjs'
+import { routeAbort } from '../../rehearse-ok170/run.mjs'
 import { uniqueMutationSite } from './mutate.mjs'
 
 const source = fileURLToPath(new URL('../../rehearse-ok170/', import.meta.url))
@@ -33,11 +35,27 @@ const change = {
   withdraw: 'WITHDRAW', restore: 'WITHDRAW_RESTORE',
   'rollback-producer': 'P0_MANIFEST', 'rollback-console': 'C0_ROLLBACK',
   'forward-producer': 'P1_MANIFEST', 'forward-console': 'C1_FORWARD',
-  'emergency-producer': 'EMERGENCY_P_MANIFEST', 'emergency-console': 'EMERGENCY_C_MANIFEST',
+  'emergency-producer': 'EMERGENCY_P_MANIFEST', 'emergency-console': 'EMERGENCY_C_MANIFEST', 'emergency-console-retry': 'EMERGENCY_C_RETRY',
   'recovery-bootstrap': recoveryArtifacts[0], 'recovery-post': recoveryArtifacts[1],
 }
 function fixture(dir, fault, recovery = 'blocked') {
   const packages = join(dir, 'packages'), expectations = join(dir, 'oracle')
+  const abortIntegration = fault?.startsWith('abort-seam-')
+  const epochs = { C1_UPGRADE: 'transition', SAME_EPOCH_CONTROL: 'transition', SAME_EPOCH_RESTORE: 'transition',
+    C0_ROLLBACK: 'rollback', C1_FORWARD: 'forward', EMERGENCY_C_MANIFEST: 'emergency',
+    EMERGENCY_C_RETRY: fault === 'abort-seam-epoch' ? 'forward' : 'retry' }
+  const role = (name) => ({ P0_MANIFEST: 'P0', C0_ROLLBACK: 'C0' })[name] ?? (/P1_MANIFEST|EMERGENCY_P_MANIFEST/.test(name) ? 'P1' : 'C1')
+  const deployment = (name) => ({
+    spec: { replicas: name === producer ? 1 : 2, template: { metadata: {}, spec: { containers: [{
+      name: name === producer ? 'producer' : 'console', image: release[name === producer ? producerRole : consoleRole].image, env: [],
+    }] } } },
+  })
+  let routingAbort = false
+  let realChecks
+  let priorSnapshotGeneration = 1
+  let consoleArtifact = 'C1_UPGRADE'
+  const consoleUid = 'fixture-console-uid'
+  const owner = (kind, uid) => [{ kind, uid, controller: true }]
   const put = (path, data) => {
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, JSON.stringify(data))
@@ -62,12 +80,36 @@ function fixture(dir, fault, recovery = 'blocked') {
         metadata: { namespace: 'openkubes-console', name: isService || /P[01]_MANIFEST|EMERGENCY_P_MANIFEST/.test(name) ? producer : 'ok-console' },
         fixtureArtifact: name,
       }
+      if (abortIntegration) {
+        if (isService) obj.spec = { selector: name === 'WITHDRAW' ? withdrawal : { app: producer } }
+        else obj.spec = { template: { metadata: {}, spec: { containers: [{
+          name: obj.metadata.name === producer ? 'producer' : 'console', image: release[role(name)].image,
+          env: [{ name: 'OK_CONSOLE_SESSION_EPOCH', value: epochs[name] }],
+        }] } } }
+      }
       const path = put(join(packages, 'rehearsal-packages', pkg, name + '.json'), obj)
       paths[scope + '/' + name] = path
       bindings[scope][name] = { package: pkg, sha256: sha256(readFileSync(path)) }
     }
   }
-  put(join(packages, 'packages/g0-post-h/manifest.json'), { recovery: { status: recovery } })
+  put(join(packages, 'packages/g0-post-h/manifest.json'), { recovery: { status: recovery }, ...(abortIntegration ? { release } : {}) })
+  if (abortIntegration) {
+    const item = parseFile(paths['re/EMERGENCY_C_MANIFEST'])
+    item.fixtureArtifact = 'EMERGENCY_C_RETRY'
+    item.spec.template.spec.containers[0].env[0].value = epochs[item.fixtureArtifact]
+    put(join(packages, 'rehearsal-packages/post-upgrade/EMERGENCY_C_RETRY.json'), item)
+    put(join(packages, 'overlay/kustomization.yaml'), { resources: ['fixture.yaml'] })
+    put(join(packages, 'overlay/fixture.yaml'), { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'fixture' } })
+    const original = join(packages, 'packages/g0-post-h')
+    writeSums(original)
+    put(join(packages, 'package-record.json'), { packages: {
+      'g0-post-h': { sha256sums: sha256(readFileSync(join(original, 'SHA256SUMS'))),
+        manifestSha256: sha256(readFileSync(join(original, 'manifest.json'))) },
+    } })
+    config.reviewedCheckout = fileURLToPath(new URL('../../../..', import.meta.url))
+    config.ingressAddress = '192.0.2.2'
+    config.ingressCaFile = join(dir, 'ca.crt')
+  }
   const oracle = {}
   const expectationKey = (phase, file) => {
     oracle[phase] ??= {}
@@ -92,6 +134,7 @@ function fixture(dir, fault, recovery = 'blocked') {
     expectations: oracle,
     inputs: {
       'pre-h': { 'pre-h-allowlist': { fixture: 'pre-h-allowlist' } },
+      ...(abortIntegration ? { 'post-upgrade': { allowlist: { fixture: 'recovery-allowlist' } } } : {}),
       'post-h': Object.fromEntries(['release-selected', 'undo-selected', 'post-h-allowlist'].map((name) => [name, { fixture: name }])),
     },
   })
@@ -102,6 +145,10 @@ function fixture(dir, fault, recovery = 'blocked') {
     packageStageSha256: sum(packages),
     inputsSha256: sum(join(expectations, 'inputs')),
     expectationsSha256: sum(join(expectations, 'expectations')),
+    ...(abortIntegration ? {
+      overlayRenderSha256: sha256(execFileSync('kubectl', ['kustomize', join(packages, 'overlay')])),
+      packageRecordSha256: sha256(readFileSync(join(packages, 'package-record.json'))),
+    } : {}),
   }
   if (fault === 'pin') prepared.inputsSha256 = 'bad pin'
   if (fault === 'artifact') bindings.p0.P1_MANIFEST.sha256 = 'bad hash'
@@ -138,6 +185,7 @@ function fixture(dir, fault, recovery = 'blocked') {
     kind: 'Service', apiVersion: 'v1',
     metadata: {
       name: producer, namespace: 'openkubes-console', uid: 'service-uid', resourceVersion: String(rv),
+      ...(abortIntegration ? { generation: priorSnapshotGeneration } : {}),
       managedFields: [
         { manager: 'ok-172-live', operation: 'Apply', apiVersion: 'v1', fieldsV1: { 'f:spec': {} } },
         ...released ? [] : [{ manager, operation: 'Apply', apiVersion: 'v1', fieldsV1: { 'f:spec': {} } }],
@@ -162,12 +210,16 @@ function fixture(dir, fault, recovery = 'blocked') {
         hit('apply', { artifact: changed })
         rv++
         if (changed === h) released = true
-        if (changed === undo) released = false
+        if (changed === undo) {
+          released = false
+          if (abortIntegration && !routingAbort) priorSnapshotGeneration++
+        }
         if (changed === 'WITHDRAW') withdrawn = true
         if (changed === 'WITHDRAW_RESTORE') withdrawn = false
         if (['C1_UPGRADE', 'C1_FORWARD'].includes(changed)) consoleRole = 'C1'
         if (changed === 'C0_ROLLBACK') consoleRole = 'C0'
-        if (changed === 'EMERGENCY_C_MANIFEST') {
+        if (['C1_UPGRADE', 'C1_FORWARD', 'C0_ROLLBACK', 'EMERGENCY_C_MANIFEST', 'EMERGENCY_C_RETRY'].includes(changed)) consoleArtifact = changed
+        if (changed === 'EMERGENCY_C_MANIFEST' || changed === 'EMERGENCY_C_RETRY') {
           consoleRole = fault === 're-c1r' ? 'C1R' : 'C1'
           if (fault === 're-restore-fresh-handle') revokedHandles.add(recoveryHandles.get('re'))
         }
@@ -191,6 +243,12 @@ function fixture(dir, fault, recovery = 'blocked') {
         if (fault === 'h-changed' && name === 'PRE_H_SNAPSHOT') object.metadata.resourceVersion = '999'
         if (fault === 'undo-delta' && name === 'UNDO_DRY_RUN') object.metadata.labels = { foreign: 'change' }
         put(env[name], object)
+      }
+      if (!routingAbort && abortIntegration) {
+        if (fault === 'abort-seam-opening' && _id === 'ph2' && command === 'post-h-inventory') throw new ProcedureStop('ph2', 'fixture H failure')
+        if (['abort-seam-epoch', 'abort-seam-retry'].includes(fault) && changed === 'EMERGENCY_C_MANIFEST') throw new ProcedureStop('re', 'Deployment rollout failed')
+        if (fault === 'abort-seam-emergency-producer' && changed === 'EMERGENCY_P_MANIFEST') throw new ProcedureStop('re', 'Deployment rollout failed')
+        if (fault === 'abort-seam-apply-conflict' && changed === 'C0_ROLLBACK') throw new ProcedureStop('g3-rollback', 'command failed rollback-console')
       }
       await step.check?.('fixture-command-output', consume, { stderrNonEmpty: fault === 'undo-warning' && command === 'g0-undo-dry-run' })
       hit('closed', { command })
@@ -238,6 +296,10 @@ function fixture(dir, fault, recovery = 'blocked') {
       },
     })
   }
+  if (abortIntegration) {
+    procedure.changeAttempted = () => applies.length > 0
+    procedure.rebaseline = async () => {}
+  }
   const admissions = new Map()
   const dependencies = {
     procedure, routes: fault === 'routes' ? routes.slice(0, 3) : routes,
@@ -255,14 +317,23 @@ function fixture(dir, fault, recovery = 'blocked') {
     },
     checks(_config, _prepared, opts) {
       assert.equal(opts.latchStop, procedure.latchStop)
+      if (abortIntegration) realChecks = dependencies.actualChecks(config, prepared, { ...opts, run: async (bin, argv) => {
+        if (bin === 'curl') { hit('abort-health'); return ok('204') }
+        assert.equal(argv[5], 'runtime-identity')
+        assert.deepEqual(parseFile(argv.at(-1)), expectedImages(release, [consoleRole, producerRole]))
+        hit('abort-runtime')
+        return ok()
+      } })
       return {
         namespace: 'openkubes-console',
         checkQ1(phase, _stdout, applied, prior) {
+          if (routingAbort) return realChecks.checkQ1(phase, _stdout, applied, prior)
           checkPrior(phase, applied, prior)
           hit('q1', { phase, applied })
           if (fault === 'q1' && applied === 'P1_MANIFEST') return rejectCheck(phase, 'Q1 spec proof failed')
         },
         runtimeIdentity: async (phase, roles, _signal, _expected, applied, prior) => {
+          if (routingAbort) return realChecks.runtimeIdentity(phase, roles, _signal, _expected, applied, prior)
           if (roles) {
             hit('recovery-pair', { phase, applied, roles })
             checkExpectedImages(phase, expectedImages(release, roles), expectedImages(release, [consoleRole, producerRole]))
@@ -286,6 +357,7 @@ function fixture(dir, fault, recovery = 'blocked') {
           if (fault === 'intermediate-q3' && applied === 'P1_MANIFEST') return rejectCheck(phase, 'Q3 intermediate verification failed')
         },
         health: async (phase) => {
+          if (routingAbort) return realChecks.health(phase)
           hit('health', { phase })
           if (fault === 'health' && phase === 'g1') throw new ProcedureStop(phase, 'health ready expected 204')
           if (fault === 'rollout-bound' && phase === 'g1') now += 181000
@@ -294,6 +366,16 @@ function fixture(dir, fault, recovery = 'blocked') {
     },
     async gate(phase, args) {
       const [mode] = args
+      if (routingAbort) {
+        if (mode === 'ownership-inventory') {
+          const wanted = args.includes('--forbid-manager') ? 'post-h-allowlist' : 'recovery-allowlist'
+          assert.equal(parseFile(args[2]).fixture, wanted)
+        } else {
+          const artifact = args[args.indexOf('--artifact') + 1]
+          admissions.set(parseFile(artifact).fixtureArtifact, artifact)
+        }
+        return
+      }
       if (mode === 'ownership-inventory') {
         assert.deepEqual(args.slice(-2), ['--forbid-manager', manager])
         assert.equal(parseFile(args[2]).fixture, 'post-h-allowlist')
@@ -333,6 +415,9 @@ function fixture(dir, fault, recovery = 'blocked') {
       if (phase === 'p0' && fault === 'read' && args[1] === 'Service/' + producer) return { status: 8, stdout: JSON.stringify(snapshot()), stderr: sensitive[0] }
       if (args[0] === 'rollout') {
         hit('rollout', { phase, target: args[2] })
+        if (!routingAbort && ['abort-seam-g3', 'abort-seam-unverified'].includes(fault) && phase === 'g3-rollback' && args[2] === 'Deployment/ok-console') {
+          return { status: 1, stdout: '', stderr: 'error: timed out waiting for the condition' }
+        }
         return ok()
       }
       if (args[0] === 'auth') {
@@ -358,6 +443,23 @@ function fixture(dir, fault, recovery = 'blocked') {
         const targetRef = fault === 'backend-identity' ? null : { kind: 'Pod', namespace: 'openkubes-console', uid: 'producer-pod' }
         return ok(JSON.stringify({ items: [{ endpoints: [{ conditions: { ready }, targetRef }] }] }))
       }
+      if (routingAbort && args[0] === 'get') {
+        if (args[1] === 'replicasets') return ok(JSON.stringify({ items: [{ metadata: { uid: 'console-rs', ownerReferences: owner('Deployment', consoleUid) } }] }))
+        if (args[1] === 'pods' && !args.includes('-l')) {
+          return ok(JSON.stringify({ items: [{ metadata: { ownerReferences: owner('ReplicaSet', 'console-rs') },
+            status: { phase: 'Running', conditions: [{ type: 'Ready', status: 'True' }],
+              containerStatuses: [{ name: 'console', ready: true, imageID: release[consoleRole].image.split('@')[0] + '@' + Object.values(release[consoleRole].platforms)[0] }] } }] }))
+        }
+        if (args[1] === 'Deployment/ok-console') {
+          const object = deployment('ok-console')
+          object.spec.template.spec.containers[0].env = [{ name: 'OK_CONSOLE_SESSION_EPOCH', value: epochs[consoleArtifact] }]
+          return ok(JSON.stringify({ ...object, metadata: { uid: consoleUid, generation: 8 }, status: { observedGeneration: 8, updatedReplicas: 2 } }))
+        }
+        if (args[1] === 'Deployment/' + producer) {
+          if (withdrawn) hit('producer-ready', { phase })
+          return ok(JSON.stringify({ ...deployment(producer), metadata: { generation: 8 }, status: { observedGeneration: 8, readyReplicas: 1 } }))
+        }
+      }
       if (args[1] === 'pods') return ok(fault === 'matching-pods' ? 'pod/foreign' : '')
       if (args[1] === 'Deployment/' + producer && withdrawn) {
         hit('producer-ready', { phase })
@@ -378,7 +480,7 @@ function fixture(dir, fault, recovery = 'blocked') {
       }
       if (check === 'withdrawn-ui') {
         if (fault === 'withdraw-bound') now += 30001
-        if (fault === 'stale-ui') return false
+        if (fault === 'stale-ui' || (routingAbort && fault === 'abort-seam-unverified')) return false
       }
       return fault !== 'dependencies' && !(check === 'q5' && recoveryFault(phase, 'q5'))
     },
@@ -424,7 +526,7 @@ function fixture(dir, fault, recovery = 'blocked') {
           }
           if (['re', 'rb'].includes(phase)) {
             if (!withdrawn && expectation === 'valid' && !recoveryHandles.has(phase)) recoveryHandles.set(phase, message.handle)
-            if (expectation === 'rejected') assert.equal(message.handle, recoveryHandles.get(phase))
+            if (!routingAbort && expectation === 'rejected') assert.equal(message.handle, recoveryHandles.get(phase))
           }
           assert.deepEqual(message.routes, routes)
           if (fault === 'proxy' && expectation === 'withdrawn') return { ok: false, reason: 'TRANSPORT_OR_INPUT_FAILED', outcome: 'fail' }
@@ -450,17 +552,34 @@ function fixture(dir, fault, recovery = 'blocked') {
         async close() { hit('close') },
       }
     },
+    actualChecks: createChecks,
     async abort(details) {
       hit('abort')
       aborts.push(details)
       if (sessionOpened) assert.equal(history.some(({ name }) => name === 'close'), false)
       if (fault === 'abort-failure') throw new Error(sensitive[3])
+      if (abortIntegration) {
+        routingAbort = true
+        const read = async (phase, args, signal, json = true) => {
+          const { stdout, status } = await dependencies.read(phase, args, signal)
+          assert.equal(status, 0)
+          return json ? JSON.parse(stdout) : stdout
+        }
+        await routeAbort(details, { procedure, read, gate: dependencies.gate, record: abortRecord,
+          q1: async () => [
+            'NAME GEN OBS DESIRED UPDATED READY AVAILABLE IMAGE',
+            'ok-console 8 8 2 2 2 2 ' + release[consoleRole].image,
+            producer + ' 8 8 1 1 1 1 ' + release[producerRole].image,
+          ].join('\n'),
+        })
+      }
     },
   }
+  const abortRecord = {}
   if (fault === 'latch') delete procedure.latchStop
   if (fault === 'foreign-error') dependencies.checks = () => { throw new Error(sensitive.join(' ')) }
   return {
-    config, prepared, dependencies, history, aborts, real, retrySleeps,
+    config, prepared, dependencies, history, aborts, real, retrySleeps, abortRecord,
     get applies() {
       if (!real) return applies
       return real.calls().flatMap(({ op, flags, applied, artifact }) => {
@@ -608,6 +727,37 @@ for (const [fault, reason] of [['uid', 'kube-system UID'], ['nonce', 'marker non
     assert.equal(evidence.finish, null)
     assert.deepEqual(evidence.events.filter(({ check }) => check === 'apply-attempt').map(({ artifact }) => artifact), [h, undo, h])
     assert.deepEqual(evidence.events.at(-1), { phase: 'g1', check: 'stop', lastAttempt: h })
+  } })
+}
+
+for (const [suffix, phase, reason, path, last, checks] of [
+  ['retry', 're', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
+  ['epoch', 're', 'recovery-failed', 'emergency-withdrawn', 'WITHDRAW', 0],
+  ['emergency-producer', 're', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
+  ['g3', 'g3-rollback', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
+  ['unverified', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0],
+  ['apply-conflict', 'g3-rollback', 'command failed rollback-console', 'withdraw-only', 'WITHDRAW', 0],
+  ['opening', 're', 'fixture H failure', 'undo-h', undo, 0],
+]) {
+  const id = 'abort-seam-' + suffix
+  rows.push({ id, regression: true, async run(run, dir, actualChecks = createChecks) {
+    const f = fixture(dir, id)
+    f.dependencies.actualChecks = actualChecks
+    const wantedPhase = suffix === 'opening' ? 'ph2' : phase
+    await assert.rejects(() => run(f.config, f.prepared, f.dependencies), { message: 'STOP ' + wantedPhase + ' ' + reason })
+    assert.equal(f.abortRecord.abortPath, path)
+    assert.equal(f.applies.at(-1), last)
+    assert.equal(f.abortRecord.lastAttempt, last)
+    if (suffix === 'unverified') assert.equal(f.abortRecord.closingState.route, 'unknown')
+    if (suffix === 'g3') {
+      const routed = f.history.slice(f.history.findIndex(({ name }) => name === 'abort'))
+      for (const check of ['q4', 'producer-ready', 'withdrawn-ui']) assert.ok(routed.some(({ name }) => name === check))
+      assert.ok(routed.some(({ name, expectation }) => name === 'probe' && expectation === 'withdrawn'))
+    }
+    assert.equal(f.history.filter(({ name }) => name === 'abort-runtime').length, checks, 'abort runtime identity observations')
+    assert.equal(f.history.filter(({ name }) => name === 'abort-health').length, checks * 2, 'abort health observations')
+    assert.equal(f.applies.includes('EMERGENCY_C_RETRY'), suffix === 'retry')
+    if (suffix === 'emergency-producer') assert.equal(f.applies.filter((name) => name === 'EMERGENCY_C_MANIFEST').length, 1)
   } })
 }
 
@@ -1007,12 +1157,12 @@ async function isolated(fn) {
 export const phasesCases = rows
 export const runPhasesCase = (row) => isolated((dir) => row.run(runRehearsalPhases, dir))
 
-async function withMutant(code, fn) {
+async function withMutant(code, fn, file = 'phases.mjs') {
   return isolated(async (dir) => {
-    const path = join(dir, 'phases.mjs')
+    const path = join(dir, file)
     writeFileSync(path, code.replace(/from '\.\/(.+?\.mjs)'/g, (_match, name) => 'from ' + JSON.stringify(pathToFileURL(join(source, name)).href)))
     const mutant = await import(pathToFileURL(path))
-    return fn(mutant.runRehearsalPhases)
+    return file === 'checks.mjs' ? fn(runRehearsalPhases, mutant.createChecks) : fn(mutant.runRehearsalPhases)
   })
 }
 
@@ -1083,7 +1233,7 @@ export const phaseCallsites = [
   ['p0b-q3', '          await readStep(checkpointQ3)\n', ''],
   ['deployment-health', '      await checks.health(phase, signal)\n', ''],
   ['deployment-intermediate-q3', '      await checks.intermediateQ3(phase, name, signal)\n', ''],
-  ['withdraw-probe', "    await probe(handle, 'withdrawn', signal)\n", ''],
+  ['withdraw-probe', "    await probe(handle ?? await login(signal, 'fresh-login'), 'withdrawn', signal, handle === undefined)\n", ''],
   ['q1-unawaited', '\n    await checks.checkQ1', '\n    void checks.checkQ1', 'q1'],
   ['checkpoint-q3-unawaited', '    await checks.checkpointQ3', '    void checks.checkpointQ3', 'checkpoint-q3'],
   ['intermediate-q3-unawaited', '      await checks.intermediateQ3', '      void checks.intermediateQ3', 'intermediate-q3'],
@@ -1134,28 +1284,45 @@ export const phaseCallsites = [
   ['note-stop', "    noted('stop', { lastAttempt })\n", '', 'phases-overview'],
 ].map(([id, from, to, testId, verifyMutant]) => ({ id, file: 'phases.mjs', from, to, testId, verifyMutant }))
 
+phaseCallsites.push(
+  { id: 'rollout-stop-classification', file: 'phases.mjs', from: "'Deployment rollout failed', command)",
+    to: "'read or gate failed', command)", testId: 'abort-seam-g3' },
+  { id: 'preserve-withdrawal-stop', file: 'phases.mjs', from: "error instanceof AbortRoutingStop ? error : new ProcedureStop(phase, 'recovery-failed')",
+    to: "new ProcedureStop(phase, 'recovery-failed')", testId: 'abort-seam-unverified' },
+  { id: 'no-epoch-history', file: 'phases.mjs', from: '    if (epoch) attemptedEpochs.add(epoch)', to: '', testId: 'abort-seam-epoch' },
+  { id: 'no-emergency-flag', file: 'phases.mjs', from: "    if (name === 'EMERGENCY_C_MANIFEST') emergencyAttempted = true", to: '', testId: 'abort-seam-retry' },
+  { id: 'producer-is-not-console', file: 'phases.mjs', from: "    if (name === 'EMERGENCY_C_MANIFEST') emergencyAttempted = true",
+    to: "    if (name === 'EMERGENCY_P_MANIFEST' || name === 'EMERGENCY_C_MANIFEST') emergencyAttempted = true", testId: 'abort-seam-emergency-producer' },
+  { id: 'opening-ignores-undo', file: 'phases.mjs', from: 'openingService: afterUndo ?? p0Service,', to: 'openingService: p0Service,', testId: 'abort-seam-opening' },
+  { id: 'abort-runtime-identity', file: 'phases.mjs', from: "        await checks.runtimeIdentity('re', roles, signal, undefined, name, priorConsoleRole)", to: '', testId: 'abort-seam-g3' },
+  { id: 'abort-health', file: 'phases.mjs', from: "        await checks.health('re', signal)", to: '', testId: 'abort-seam-g3' },
+  { id: 'abort-retry-expected-images', file: 'checks.mjs', from: "['EMERGENCY_C_MANIFEST', 'EMERGENCY_C_RETRY'].includes(applied)",
+    to: "['EMERGENCY_C_MANIFEST'].includes(applied)", testId: 'abort-seam-retry' },
+)
+
 async function callsites() {
-  const code = readFileSync(join(source, 'phases.mjs'), 'utf8')
   let failed = false
-  for (const row of phaseCallsites) {
+  const selected = process.argv.slice(3)
+  for (const row of phaseCallsites.filter(({ id }) => !selected.length || selected.includes(id))) {
+    const code = readFileSync(join(source, row.file), 'utf8')
     const offset = uniqueMutationSite(code, row)
     if (row.testId) await runPhasesCase(rows.find(({ id }) => id === row.testId))
-    const killed = await withMutant(code.replace(row.from, row.to), async (run) => {
+    const killed = await withMutant(code.replace(row.from, row.to), async (run, actualChecks) => {
       if (row.verifyMutant) await isolated((dir) => row.verifyMutant(run, dir))
       const tests = row.testId
         ? [rows.find(({ id }) => id === row.testId).run]
         : [success, (run, dir) => success(run, dir, 'rendered')]
       for (const test of tests) {
-        try { await isolated((dir) => test(run, dir)) }
+        try { await isolated((dir) => test(run, dir, actualChecks)) }
         catch (error) {
           if (error.code === 'ERR_ASSERTION') return true
           throw error
         }
       }
       return false
-    })
+    }, row.file)
     failed ||= !killed
-    console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/phases.mjs:${code.slice(0, offset).split('\n').length} callsite=${row.id}`)
+    console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${row.file}:${code.slice(0, offset).split('\n').length} callsite=${row.id}`)
   }
   if (failed) process.exitCode = 1
 }

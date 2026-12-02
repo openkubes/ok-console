@@ -69,7 +69,8 @@ function scratchTree(name: string, bootstrapReleased = false) {
     const path = join(scripts, 'overlays', name, 'kustomization.yaml')
     const { image, platforms, provenance } = fixture[role]
     writeFileSync(path, readFileSync(path, 'utf8').replace(expected[name].platforms['linux/amd64'], platforms['linux/amd64']))
-    expected[name] = { image, platforms, ...(role === 'C1R' ? { provenance: { authMode: 'bootstrap', dataMode: 'bff', ...provenance } } : {}) }
+    const authMode = role === 'C1R' ? 'bootstrap' : 'breakglass'
+    expected[name] = { image, platforms, provenance: { authMode, dataMode: 'bff', ...provenance } }
   }
   writeFileSync(expectedPath, JSON.stringify(expected))
   return scripts
@@ -158,6 +159,7 @@ const cases: [string, (value: typeof fixture) => void, string][] = [
   ['rejected console release tag', (v) => { v.C1.provenance.releaseTag = rejected.consoleTag }, 'C1.provenance.releaseTag contains rejected'],
   ['rejected producer release tag', (v) => { v.P1.provenance.releaseTag = rejected.producerTag }, 'P1.provenance.releaseTag contains rejected'],
   ['rejected console SHA tag', (v) => { v.C1.provenance.releaseTag = rejected.consoleShaTag }, 'C1.provenance.releaseTag contains rejected'],
+  ['rejected producer revision', (v) => { v.P1.provenance.revision = rejected.producerShaTag.slice(4) }, 'P1.provenance.revision contains rejected'],
   ['rejected producer SHA tag', (v) => { v.P1.provenance.releaseTag = rejected.producerShaTag }, 'P1.provenance.releaseTag contains rejected'],
   ['rejected tag in image', (v) => { v.C1.image = `ghcr.io/openkubes/ok-console:${rejected.consoleTag}` }, 'C1.image contains rejected'],
   ['C1R child equals C1 child', (v) => { v.C1R.platforms['linux/amd64'] = v.C1.platforms['linux/amd64'] }, 'C1R.image and C1R.platforms must not overlap'],

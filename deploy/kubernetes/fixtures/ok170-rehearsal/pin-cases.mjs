@@ -133,8 +133,8 @@ function admission(root, ownership) {
   }
 }
 
-function verify(root, mode, requested, env = process.env) {
-  return spawnSync('bash', [join(root, 'deploy/kubernetes', verifier), mode, requested], { cwd: root, env, encoding: 'utf8' })
+function verify(root, args, env = process.env) {
+  return spawnSync('bash', [join(root, 'deploy/kubernetes', verifier), ...args], { cwd: root, env, encoding: 'utf8' })
 }
 
 function noOverwrite(root, deploy) {
@@ -198,49 +198,104 @@ function recoveryRefuses(root, deploy, field) {
   const reason = reasons[field] ?? 'contains rejected image identifier'
   blocked(root, run(root, renderer, [join(root, 'package')]), reason)
   const env = stageRecoveryBin(root, {}, {}, [])
-  for (const [mode, requested] of [['registry', entry.image], ['local', release.C1R.provenance.revision]]) {
-    const result = verify(root, mode, requested, env)
+  const role = name === bootstrap ? 'bootstrap' : 'breakglass'
+  for (const args of [['registry', role, entry.image], ['local', release.C1R.provenance.revision]]) {
+    const result = verify(root, args, env)
     assert.equal(result.status, 1, result.stderr)
     assert.ok(result.stderr.includes(reason), result.stderr)
   }
 }
 
-function breakglassRegistry(root, deploy, fault) {
-  const record = read(deploy, recordPath)
-  const { image: ref, platforms, provenance } = record[breakglass]
+function registryFixture(root, record, name, fault) {
+  const { platforms, provenance } = record[name]
   const manifest = Object.entries(platforms).map(([platform, digest]) => {
     const [os, architecture] = platform.split('/')
     return { digest, platform: { os, architecture } }
   })
   if (fault === 'registry-map') manifest[0].digest = 'sha256:' + '8'.repeat(64)
   const index = { mediaType: 'application/vnd.oci.image.index.v1+json', manifests: manifest }
-  const labels = { 'io.openkubes.console.auth-mode': 'breakglass', 'io.openkubes.console.data-mode': 'bff',
+  const labels = { 'io.openkubes.console.auth-mode': provenance.authMode, 'io.openkubes.console.data-mode': 'bff',
     'org.opencontainers.image.revision': provenance.revision }
   const metadata = Object.fromEntries(Object.keys(platforms).map((platform) => [platform, { config: { Labels: { ...labels } } }]))
   const unsafe = metadata['linux/arm64'].config.Labels
   if (fault === 'registry-auth-label') unsafe['io.openkubes.console.auth-mode'] = 'bootstrap'
   if (fault === 'registry-data-label') unsafe['io.openkubes.console.data-mode'] = 'fixture'
   if (fault === 'registry-revision-label') unsafe['org.opencontainers.image.revision'] = 'e'.repeat(40)
-  const tag = (fault === 'registry-attestation-binding' ? record[bootstrap] : record[breakglass]).provenance.releaseTag
+  const tag = fault === 'registry-attestation-binding' ? record[bootstrap].provenance.releaseTag : provenance.releaseTag
   const attestation = [{ verificationResult: { statement: { predicate: { buildDefinition: {
     externalParameters: { workflow: { repository: 'https://github.com/openkubes/ok-console', ref: 'refs/tags/' + tag } },
     resolvedDependencies: [{ digest: { gitCommit: provenance.revision } }],
   } } } } }]
-  if (fault === 'registry-breakglass-provenance') {
-    delete record[breakglass].provenance
-    put(deploy, recordPath, record)
-  }
-  const result = verify(root, 'registry', ref, stageRecoveryBin(root, index, metadata, attestation))
+  return stageRecoveryBin(root, index, metadata, attestation)
+}
+
+function breakglassRegistry(root, deploy, fault) {
+  const record = read(deploy, recordPath)
+  const env = registryFixture(root, record, breakglass, fault)
+  const result = verify(root, ['registry', 'breakglass', record[breakglass].image], env)
   const reasons = {
     'registry-map': 'index platform map does not equal',
     'registry-auth-label': 'auth-mode label is bootstrap',
     'registry-data-label': 'data-mode label is fixture',
     'registry-revision-label': 'revision label does not match',
     'registry-attestation-binding': 'no attestation binds',
-    'registry-breakglass-provenance': 'breakglass registry verification requires recorded provenance',
   }
   assert.equal(result.status, 1, result.stdout + result.stderr)
   assert.ok(result.stderr.includes(reasons[fault]), result.stderr)
+}
+
+function registryRoleReferences(root, deploy) {
+  const record = read(deploy, recordPath)
+  for (const [role, name, other] of [['bootstrap', bootstrap, breakglass], ['breakglass', breakglass, bootstrap]]) {
+    const env = registryFixture(root, record, name)
+    const result = verify(root, ['registry', role, record[other].image], env)
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /the reference does not match the provenance image and digest/)
+  }
+}
+
+function registryRoleSelection(root, deploy) {
+  const record = read(deploy, recordPath)
+  for (const [role, name] of [['bootstrap', bootstrap], ['breakglass', breakglass]]) {
+    const env = registryFixture(root, record, name)
+    const result = verify(root, ['registry', role, record[name].image], env)
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(result.stdout.startsWith('PASS: role=' + role + ' '), result.stdout)
+  }
+}
+
+function missingBreakglassProvenance(root, deploy) {
+  const record = read(deploy, recordPath)
+  delete record[breakglass].provenance
+  put(deploy, recordPath, record)
+  const reason = breakglass + ': entry must have exactly image and platforms and provenance'
+  blocked(root, run(root, renderer, [join(root, 'package')]), reason)
+  const local = verify(root, ['local', release.C1R.provenance.revision], stageRecoveryBin(root, {}, {}, []))
+  assert.equal(local.status, 1, local.stderr)
+  assert.ok(local.stderr.includes(reason), local.stderr)
+  blocked(root, build(root), reason)
+}
+
+function changedC1Provenance(root, deploy) {
+  const record = read(deploy, recordPath)
+  const original = { ...record[breakglass].provenance }
+  for (const change of [{ releaseTag: 'dev-breakglass-v9.99' }, { revision: 'f'.repeat(40) }]) {
+    record[breakglass].provenance = { ...original, ...change }
+    put(deploy, recordPath, record)
+    blocked(root, build(root), 'C1.provenance must match the reviewed ' + breakglass)
+  }
+}
+
+async function tagBoundaries(_root, deploy) {
+  const mod = await import(pathToFileURL(join(deploy, image)).href)
+  for (const tag of tagCases) {
+    assert.equal(mod.findRejectedImage('image: test:' + tag), tag)
+    assert.equal(mod.findRejectedImage('Rejected ' + tag + '.'), tag)
+    assert.equal(mod.findRejectedImage('Rejected ' + tag + '. Next sentence.'), tag)
+    for (const suffix of [...'0123456789', '.1', '-extra', '_extra']) {
+      assert.equal(mod.findRejectedImage('image: test:' + tag + suffix), undefined)
+    }
+  }
 }
 
 const cases = [
@@ -297,15 +352,31 @@ printf '%s\n' '---' 'kind: Pod' 'spec:' '  containers:' '  - name: extra' '    i
     }
   }],
   ['recovery-rejected-pin', image, /  rejectRecoveryImage\(JSON\.stringify\(pins\).*/, '', (root, deploy) => recoveryRefuses(root, deploy, 'rejected-pin')],
-  ['breakglass-release-tag', image, /        if \(!bootstrap.*\/\/ guard: breakglass-release-tag/, '', (root, deploy) => recoveryRefuses(root, deploy, 'breakglass-family')],
-  ['rejected-tag-boundaries', image, /  identifier, new RegExp\(.*\),/, "  identifier, new RegExp(identifier, 'i'),", async (_root, deploy) => {
-    const mod = await import(pathToFileURL(join(deploy, image)).href)
-    for (const tag of tagCases) {
-      assert.equal(mod.findRejectedImage('image: test:' + tag), tag)
-      for (const suffix of [...'0123456789', '.1', '-extra', '_extra']) assert.equal(mod.findRejectedImage('image: test:' + tag + suffix), undefined)
+  ['breakglass-release-tag', image, / +if \(!bootstrap.*\/\/ guard: breakglass-release-tag/, '', (root, deploy) => recoveryRefuses(root, deploy, 'breakglass-family')],
+  ['rejected-tag-boundaries', image, /  identifier, new RegExp\(.*\),/, "  identifier, new RegExp(identifier, 'i'),", tagBoundaries],
+  ['rejected-tag-sentence-end', image, String.raw`(?![0-9A-Za-z_-]|\\.[0-9A-Za-z])`, '(?![0-9A-Za-z_.-])', tagBoundaries],
+  ['entry-keys', image, /  +if \(!sameKeys\(entry, keys\)\).*\/\/ guard: entry-keys/, '    void keys', missingBreakglassProvenance],
+  ['builder-recovery-provenance', builder, /^.*\/\/ guard: builder-recovery-provenance$/m, '', changedC1Provenance],
+  ['builder-release-tag-rejected', builder, /^.*\/\/ guard: builder-release-tag-rejected$/m, '', (root) => {
+    const input = structuredClone(release)
+    input.P1.provenance.releaseTag = tagCases[3]
+    blocked(root, build(root, ['--artifacts-only'], put(root, 'release.json', input)), 'P1.provenance.releaseTag contains rejected')
+  }],
+  ['builder-release-revision-rejected', builder, /^.*\/\/ guard: builder-release-revision-rejected$/m, '', (root) => {
+    const input = structuredClone(release)
+    input.P1.provenance.revision = '96027be2d8eefd9a20d' + '13a96d021fde351ea43e9'
+    blocked(root, build(root, ['--artifacts-only'], put(root, 'release.json', input)), 'P1.provenance.revision contains rejected')
+  }],
+  ['registry-role-reference', verifier, /^.*\/\/ guard: registry-role-reference$/m, '', registryRoleReferences],
+  ['registry-role-selection', verifier, "role === 'bootstrap' ? overlays.bootstrap : overlays.postRecovery", 'overlays.bootstrap', registryRoleSelection],
+  ['registry-role-usage', verifier, /^.*# guard: registry-role-usage$/m, '', (root) => {
+    for (const args of [['registry', 'postRecovery', release.C1.image], ['registry', 'bootstrap', release.C1R.image, 'extra']]) {
+      const result = verify(root, args, stageRecoveryBin(root, {}, {}, []))
+      assert.equal(result.status, 2, result.stderr)
+      assert.match(result.stderr, /usage:/)
     }
   }],
-  ...['registry-map', 'registry-auth-label', 'registry-data-label', 'registry-revision-label', 'registry-attestation-binding', 'registry-breakglass-provenance']
+  ...['registry-map', 'registry-auth-label', 'registry-data-label', 'registry-revision-label', 'registry-attestation-binding']
     .map((id) => [id, verifier, new RegExp('^.*// guard: ' + id + '$', 'm'), '', (root, deploy) => breakglassRegistry(root, deploy, id)]),
 ]
 

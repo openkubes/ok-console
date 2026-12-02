@@ -20,12 +20,18 @@ not apply the template overlays directly. Do not reuse a generated manifest
 pair in a later recovery.
 
 The [bootstrap release verifier](../../../../docs/evidence/ok-170/maintenance-procedure.md#bootstrap-recovery-image-release)
-checks the C1 and C1-R indexes, platform mappings, build labels and provenance. The
+checks each recorded index, platform mapping, build labels and provenance. Use
+`verify-recovery-image.sh registry breakglass <C1-index-ref>` for C1. The
 renderer requires the released record and matching amd64 Deployments.
 
 `verify-recovery-image.sh local <rev>` validates the working tree’s record and overlay pins, then builds a clean archive of `<rev>`. This allows review of a staged release record before committing it; a released record must name that revision.
 
 Offline checks prove the record is well-formed, distinct from the recorded break-glass image and that the unreleased sentinel blocks rendering. They do not prove which build an image is.
+Bootstrap build identity (the `auth-mode=bootstrap` label, the GitHub build
+attestation from publish-dev-image and the exact platform map) is established
+only by `verify-recovery-image.sh registry bootstrap <C1-R-index-ref>` against
+the release record, and its output is attached to the reviewed release PR.
+The offline synthetic released fixture proves release-readiness of the tooling only.
 
 ## Rehearsal gate
 

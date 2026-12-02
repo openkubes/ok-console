@@ -12,8 +12,8 @@
 #     pushed. The labels record how the image was built; the bootstrap SPA's behaviour at a
 #     revision is proven by `pnpm test:e2e:oidc` (AC11), not by this script.
 #
-#   verify-recovery-image.sh registry <image@sha256:...>
-#     Release-time check of a published image: the reference must equal the provenance record;
+#   verify-recovery-image.sh registry {bootstrap|breakglass} <image@sha256:...>
+#     Release-time check of a published image: the reference must equal the chosen role's recorded index;
 #     every platform's configuration must carry the recorded auth-mode, data-mode=bff and the
 #     recorded revision; and the signed GitHub build-provenance attestation (publish-dev-image)
 #     must bind the digest to openkubes/ok-console at that revision and refs/tags/<releaseTag>.
@@ -29,7 +29,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$script_dir/../.." && pwd)
 
 usage() {
-  echo "usage: $0 local <git-revision> | registry <image@sha256:...>" >&2
+  echo "usage: $0 local <git-revision> | registry {bootstrap|breakglass} <image@sha256:...>" >&2
   exit 2
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -49,17 +49,16 @@ trap cleanup EXIT
 
 # Use the same strict schema, overlap check and overlay pins as the renderer.
 recovery_record() {
-  node --input-type=module - "$repo_root" "$script_dir/recovery-image.mjs" "$1" "$2" <<'EOF'
+  node --input-type=module - "$repo_root" "$script_dir/recovery-image.mjs" "$@" <<'EOF'
 import { pathToFileURL } from 'node:url'
-const [root, modulePath, mode, requested] = process.argv.slice(2)
+const [root, modulePath, mode, requested, role] = process.argv.slice(2)
 const { loadExpectedDigests, overlays, requireReleasedRecovery, validateOverlayPin } = await import(pathToFileURL(modulePath).href)
 const expected = await loadExpectedDigests(root)
 requireReleasedRecovery(expected)
 for (const name of Object.values(overlays)) await validateOverlayPin(name, expected, root)
 if (mode === 'registry') {
-  const entry = Object.values(expected).find(({ image }) => image === requested)
-  if (!entry) throw new Error('the reference does not match the provenance image and digest')
-  if (!entry.provenance) throw new Error('breakglass registry verification requires recorded provenance') // guard: registry-breakglass-provenance
+  const entry = expected[role === 'bootstrap' ? overlays.bootstrap : overlays.postRecovery]
+  if (requested !== entry.image) throw new Error('the reference does not match the provenance image and digest') // guard: registry-role-reference
   console.log(JSON.stringify(entry))
 } else {
   const { authMode, dataMode, revision } = expected[overlays.bootstrap].provenance
@@ -137,9 +136,9 @@ verify_local() {
 }
 
 verify_registry() {
-  local reference=$1 record metadata attestation index
+  local role=$1 reference=$2 record metadata attestation index
   [[ $reference =~ ^[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$ ]] || { echo "the image must be referenced by digest" >&2; exit 2; }
-  record=$(recovery_record registry "$reference") || fail "invalid recovery release reference or pins"
+  record=$(recovery_record registry "$reference" "$role") || fail "invalid $role release reference or recovery pins"
   command -v gh >/dev/null 2>&1 || { echo "gh is required for the attestation check" >&2; exit 2; }
   index=$(docker buildx imagetools inspect --raw "$reference") || fail "cannot read registry index for $reference"
   metadata=$(docker buildx imagetools inspect "$reference" --format '{{json .Image}}') || fail "cannot read registry metadata for $reference"
@@ -178,13 +177,16 @@ const bound = attested.some((build) => build?.externalParameters?.workflow?.repo
   && (build?.resolvedDependencies ?? []).some((dependency) => dependency?.digest?.gitCommit === provenance.revision))
 if (!bound) failures.push(`no attestation binds the digest to openkubes/ok-console ${provenance.revision} at refs/tags/${provenance.releaseTag}`) // guard: registry-attestation-binding
 if (failures.length) { for (const failure of failures) console.error(`FAIL: ${failure}`); process.exit(1) }
-console.log(`PASS: ${Object.keys(images).join(', ')} carry auth-mode=${provenance.authMode}, data-mode=bff, revision=${provenance.revision}; attested by publish-dev-image at refs/tags/${provenance.releaseTag}`)
+console.log(`PASS: role=${provenance.authMode} ${Object.keys(images).join(', ')} carry auth-mode=${provenance.authMode}, data-mode=bff, revision=${provenance.revision}; attested by publish-dev-image at refs/tags/${provenance.releaseTag}`)
 EOF
 }
 
 [ $# -ge 1 ] || usage
 case $1 in
   local) [ $# -eq 2 ] || usage; verify_local "$2" ;;
-  registry) [ $# -eq 2 ] || usage; verify_registry "$2" ;;
+  registry)
+    [[ $# -eq 3 && ( $2 == bootstrap || $2 == breakglass ) ]] || usage # guard: registry-role-usage
+    verify_registry "$2" "$3"
+    ;;
   *) usage ;;
 esac

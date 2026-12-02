@@ -345,19 +345,23 @@ index and child digests must be disjoint.
 
 `verify-recovery-image.sh local <rev>` validates the working tree’s record and overlay pins, then builds a clean archive of `<rev>`. This allows review of a staged release record before committing it; a released record must name that revision.
 
-
-C1-R rc.21 passed registry verification against its published index. The
-registry verifier also accepts the C1 breakglass index. For either image it
-requires the exact platform-to-child map, each platform's build labels, and
-the publish-dev-image attestation binding the index to the recorded revision
-and release tag.
+C1-R rc.21 passed registry verification against its published bootstrap index.
+The breakglass check verifies the published C1 index separately. Never
+substitute the break-glass image for the bootstrap recovery image.
 
 For later releases, obtain separate release approval and run
-`bash deploy/kubernetes/verify-recovery-image.sh registry <image@sha256:...>`
+`bash deploy/kubernetes/verify-recovery-image.sh registry bootstrap <C1-R-index-ref>`
 from the staged tree before accepting the coordinated record and overlay pin
-change. Re-run the recovery renderer and deployment tests and review the
+change. For the breakglass release, use
+`bash deploy/kubernetes/verify-recovery-image.sh registry breakglass <C1-index-ref>`.
+Re-run the recovery renderer and deployment tests and review the
 generated evidence. Keep the bootstrap overlay on a verified bootstrap release and
 retain the sentinel gate for unreleased bootstrap records. Existing maintenance
 and live execution gates still apply.
 
 Offline checks prove the record is well-formed, distinct from the recorded break-glass image and that the unreleased sentinel blocks rendering. They do not prove which build an image is.
+Bootstrap build identity (the `auth-mode=bootstrap` label, the GitHub build
+attestation from publish-dev-image and the exact platform map) is established
+only by `verify-recovery-image.sh registry bootstrap <C1-R-index-ref>` against
+the release record, and its output is attached to the reviewed release PR.
+The offline synthetic released fixture proves release-readiness of the tooling only.

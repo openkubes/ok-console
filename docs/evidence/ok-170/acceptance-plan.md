@@ -12,7 +12,7 @@
 | Rollback | The live C0/P0 pair recorded at G0, used only while the Console is withdrawn fail-closed (decision 3(b), OK-170 comment 15421) |
 | Gate tooling | ok-console #145, independent of C1 |
 
-Digests are unpublished: publication is a conditional, separate approval after the prerequisite PRs and build preflight. The upgrade keeps the current session epoch and authorization revision. The [maintenance procedure](maintenance-procedure.md) holds the candidate details, the [identifier ledger](maintenance-procedure.md#identifier-ledger) and the exact change inventory, and must be re-reviewed against the current candidate before use.
+The C1, C1-R and P1 digests are published. The upgrade keeps the current session epoch and authorization revision. The [maintenance procedure](maintenance-procedure.md) holds the candidate details, the [identifier ledger](maintenance-procedure.md#identifier-ledger) and the exact change inventory, and must be re-reviewed against the current candidate before use.
 
 ## One working day: 6 h
 

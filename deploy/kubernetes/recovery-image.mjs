@@ -1,5 +1,5 @@
 // Shared recovery image schema and strict JSON/YAML parser, extracted from the #171 renderer.
-// Offline checks prove the record is well-formed, distinct from the recorded break-glass image and that the unreleased sentinel blocks rendering. They do not prove which build an image is. Bootstrap build identity (auth-mode=bootstrap label, GitHub build attestation from publish-dev-image, exact platform map) is established only by `verify-recovery-image.sh registry` against the staged release tree, and its output is attached to the reviewed release PR.
+// Offline checks prove the record is well-formed, distinct from the recorded break-glass image and that the unreleased sentinel blocks rendering. They do not prove which build an image is. Bootstrap build identity (auth-mode=bootstrap label, GitHub build attestation from publish-dev-image, exact platform map) is established only by `verify-recovery-image.sh registry bootstrap <index-ref>` against the staged release tree, and its output is attached to the reviewed release PR.
 import { readFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { resolve } from 'node:path'
@@ -100,7 +100,7 @@ const rejectedTags = [
 ].map((parts) => parts.join(''))
 
 const rejectedTagPatterns = rejectedTags.map((identifier) => [
-  identifier, new RegExp(`(?:^|[^0-9A-Za-z_.-])${identifier.replaceAll('.', '\\.')}(?![0-9A-Za-z_.-])`, 'i'),
+  identifier, new RegExp(`(?:^|[^0-9A-Za-z_.-])${identifier.replaceAll('.', '\\.')}(?![0-9A-Za-z_-]|\\.[0-9A-Za-z])`, 'i'),
 ])
 export function findRejectedImage(text) {
   const normalized = text.toLowerCase()
@@ -119,23 +119,20 @@ export const validateExpectedDigests = (parsed) => {
   for (const name of names) {
     const entry = parsed[name]
     const bootstrap = name === overlays.bootstrap
-    const keys = bootstrap || (isRecord(entry) && Object.hasOwn(entry, 'provenance'))
-      ? ['image', 'platforms', 'provenance'] : ['image', 'platforms']
+    const keys = ['image', 'platforms', 'provenance']
     if (!sameKeys(entry, keys)) throw new Error(`${name}: entry must have exactly ${keys.join(' and ')}.`) // guard: entry-keys
     const sentinel = validateImageEntry(entry, name, CONSOLE_IMAGE, bootstrap)
-    if (keys.includes('provenance')) {
-      const provenance = entry.provenance
-      const authMode = bootstrap ? 'bootstrap' : 'breakglass'
-      if (!sameKeys(provenance, ['authMode', 'dataMode', 'releaseTag', 'revision'])) throw new Error(`${name}: provenance keys must be exactly authMode, dataMode, releaseTag, revision.`) // guard: provenance-keys
-      if (sentinel) {
-        if (Object.values(provenance).some((value) => value !== null)) throw new Error('Unreleased bootstrap provenance values must all be null.') // guard: sentinel-provenance
-      } else {
-        if (provenance.authMode !== authMode) throw new Error(`Released ${authMode} authMode must be ${authMode}.`) // guard: auth-mode
-        if (provenance.dataMode !== 'bff') throw new Error(`Released ${authMode} dataMode must be bff.`) // guard: data-mode
-        if (!commitRevision(provenance.revision)) throw new Error('revision must be a full 40-character commit SHA.') // guard: revision
-        if (bootstrap && !bootstrapReleaseTag(provenance.releaseTag)) throw new Error('releaseTag must be a dev-v* tag.') // guard: release-tag
-        if (!bootstrap && !(typeof provenance.releaseTag === 'string' && /^dev-breakglass-v[0-9][0-9A-Za-z.-]{0,63}$/.test(provenance.releaseTag))) throw new Error('releaseTag must be a dev-breakglass-v* tag.') // guard: breakglass-release-tag
-      }
+    const provenance = entry.provenance
+    const authMode = bootstrap ? 'bootstrap' : 'breakglass'
+    if (!sameKeys(provenance, ['authMode', 'dataMode', 'releaseTag', 'revision'])) throw new Error(`${name}: provenance keys must be exactly authMode, dataMode, releaseTag, revision.`) // guard: provenance-keys
+    if (sentinel) {
+      if (Object.values(provenance).some((value) => value !== null)) throw new Error('Unreleased bootstrap provenance values must all be null.') // guard: sentinel-provenance
+    } else {
+      if (provenance.authMode !== authMode) throw new Error(`Released ${authMode} authMode must be ${authMode}.`) // guard: auth-mode
+      if (provenance.dataMode !== 'bff') throw new Error(`Released ${authMode} dataMode must be bff.`) // guard: data-mode
+      if (!commitRevision(provenance.revision)) throw new Error('revision must be a full 40-character commit SHA.') // guard: revision
+      if (bootstrap && !bootstrapReleaseTag(provenance.releaseTag)) throw new Error('releaseTag must be a dev-v* tag.') // guard: release-tag
+      if (!bootstrap && !(typeof provenance.releaseTag === 'string' && /^dev-breakglass-v[0-9][0-9A-Za-z.-]{0,63}$/.test(provenance.releaseTag))) throw new Error('releaseTag must be a dev-breakglass-v* tag.') // guard: breakglass-release-tag
     }
   }
   const breakglass = new Set(imageDigests(parsed[overlays.postRecovery]))
@@ -155,10 +152,8 @@ export const requireReleasedRecovery = (expected) => {
   if (recoveryState(expected[overlays.bootstrap]) === 'unreleased') throw new Error('No bootstrap-built recovery image has been released. Complete the separately authorized bootstrap recovery image release step in docs/evidence/ok-170/maintenance-procedure.md before rendering.') // guard: sentinel-gate
   for (const [name, entry] of Object.entries(expected)) {
     for (const digest of imageDigests(entry)) rejectRecoveryImage(digest, name)
-    if (entry.provenance) {
-      rejectRecoveryImage(entry.provenance.releaseTag, `${name}.provenance.releaseTag`)
-      rejectRecoveryImage(`sha-${entry.provenance.revision}`, `${name}.provenance.revision`)
-    }
+    rejectRecoveryImage(entry.provenance.releaseTag, `${name}.provenance.releaseTag`)
+    rejectRecoveryImage(`sha-${entry.provenance.revision}`, `${name}.provenance.revision`)
   }
 }
 

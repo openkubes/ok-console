@@ -88,11 +88,12 @@ function validateRelease(release) {
     exactKeys(entry, ['image', 'platforms', 'provenance'], role)
     exactKeys(entry.provenance, ['releaseTag', 'revision'], `${role}.provenance`)
     rejectImage(entry.image, `${role}.image`)
-    rejectImage(entry.provenance.releaseTag, `${role}.provenance.releaseTag`)
+    rejectImage(entry.provenance.releaseTag, `${role}.provenance.releaseTag`) // guard: builder-release-tag-rejected
     validateImageEntry(entry, role, repository)
     for (const [platform, digest] of Object.entries(entry.platforms)) rejectImage(digest, `${role}.platforms.${platform}`)
     const { releaseTag, revision } = entry.provenance
     if (!commitRevision(revision)) throw new Error(`${role}.provenance.revision must be a full 40-character commit SHA.`)
+    rejectImage(`sha-${revision}`, `${role}.provenance.revision`) // guard: builder-release-revision-rejected
     if (typeof releaseTag !== 'string' || !/^[\w][\w.-]{0,127}$/.test(releaseTag)) {
       throw new Error(`${role}.provenance.releaseTag must be a valid image tag.`)
     }
@@ -308,10 +309,7 @@ function verifyRecoveryRecord(entry, role, name, { image, platforms, provenance 
   if (image !== entry.image || !isDeepStrictEqual(platforms, entry.platforms)) {
     throw new Error(`${role}.image and platforms must match the reviewed ${name} recovery record.`)
   }
-  if (provenance && (provenance.releaseTag !== entry.provenance.releaseTag
-    || provenance.revision !== entry.provenance.revision)) {
-    throw new Error(`${role}.provenance must match the reviewed ${name} recovery record.`)
-  }
+  if (provenance.releaseTag !== entry.provenance.releaseTag || provenance.revision !== entry.provenance.revision) throw new Error(`${role}.provenance must match the reviewed ${name} recovery record.`) // guard: builder-recovery-provenance
 }
 
 async function addRecovery(files, release, identifiers, expected) {

@@ -14,7 +14,13 @@ describe('OK-173 recovery image verifier', () => {
   const script = 'deploy/kubernetes/verify-recovery-image.sh'
   it('is valid bash and rejects bad usage before touching Docker', async () => {
     await exec('bash', ['-n', script])
-    for (const args of [[], ['publish', 'x'], ['local'], ['registry'], ['registry', releasedEntry.image, 'override.json'], ['registry', 'ghcr.io/openkubes/ok-console:dev-v1'], ['registry', 'ghcr.io/openkubes/ok-console@sha256:705edc32']]) {
+    for (const args of [
+      [], ['publish', 'x'], ['local'], ['registry'], ['registry', releasedEntry.image],
+      ['registry', 'postRecovery', releasedEntry.image],
+      ['registry', 'bootstrap', releasedEntry.image, 'override.json'],
+      ['registry', 'bootstrap', 'ghcr.io/openkubes/ok-console:dev-v1'],
+      ['registry', 'bootstrap', 'ghcr.io/openkubes/ok-console@sha256:705edc32'],
+    ]) {
       await expect(exec('bash', [script, ...args]), args.join(' ')).rejects.toMatchObject({ code: 2 })
     }
   })
@@ -41,7 +47,7 @@ describe('OK-173 recovery image verifier', () => {
     } } } },
   }]
   const reference = releasedEntry.image
-  const runRegistry = async ({ index = indexFor() as unknown, metadata = metadataFor() as unknown, attestation = attestationFor() as unknown, ghFails = false, ref = reference, stage = 'released' } = {}) => {
+  const runRegistry = async ({ index = indexFor() as unknown, metadata = metadataFor() as unknown, attestation = attestationFor() as unknown, ghFails = false, ref = reference, role = 'bootstrap', stage = 'released' } = {}) => {
     const dir = await mkdtemp(join(tmpdir(), 'ok-console-registry-verify-'))
     try {
       await mkdir(join(dir, 'bin'))
@@ -66,7 +72,7 @@ describe('OK-173 recovery image verifier', () => {
       await writeFile(join(dir, 'bin', 'gh'), ghFails ? '#!/bin/sh\nexit 1\n' : `#!/bin/sh\ncat '${join(dir, 'attestation.json')}'\n`)
       await chmod(join(dir, 'bin', 'docker'), 0o755)
       await chmod(join(dir, 'bin', 'gh'), 0o755)
-      return await exec('bash', [join(dir, script), 'registry', ref], { env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}` } })
+      return await exec('bash', [join(dir, script), 'registry', role, ref], { env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}` } })
         .then((r) => ({ code: 0, out: r.stdout + r.stderr }), (e) => ({ code: e.code, out: String(e.stdout) + String(e.stderr) }))
     } finally {
       await rm(dir, { recursive: true, force: true })
@@ -74,7 +80,7 @@ describe('OK-173 recovery image verifier', () => {
   }
 
   it('passes registry mode for an attested bootstrap release matching the record', async () => {
-    expect(await runRegistry()).toMatchObject({ code: 0, out: expect.stringContaining('PASS: linux/amd64, linux/arm64') })
+    expect(await runRegistry()).toMatchObject({ code: 0, out: expect.stringContaining('PASS: role=bootstrap linux/amd64, linux/arm64') })
   }, 60_000)
 
   it.each([
@@ -96,7 +102,7 @@ describe('OK-173 recovery image verifier', () => {
     ['an attestation from another repository', { attestation: attestationFor({ repository: 'https://github.com/example/ok-console' }) }, 'no attestation binds'],
     ['no attestation', { attestation: [] }, 'no attestation binds'],
     ['a failed attestation verification', { ghFails: true }, 'no valid publish-dev-image build-provenance attestation'],
-    ['a C1 record with missing provenance', { ref: expectedDigests['ok-shared-breakglass'].image, stage: 'missing-breakglass-provenance' }, 'breakglass registry verification requires recorded provenance'],
+    ['a C1 record with missing provenance', { stage: 'missing-breakglass-provenance' }, 'ok-shared-breakglass: entry must have exactly image and platforms and provenance'],
     ['the C1-R deploy child as the registry identity', { ref: 'ghcr.io/openkubes/ok-console@' + releasedEntry.platforms['linux/amd64'] }, 'does not match the provenance'],
     ['a reference to another digest', { ref: `ghcr.io/openkubes/ok-console@sha256:${'cd'.repeat(32)}` }, 'does not match the provenance'],
   ])('fails registry mode for %s', async (_case, options, message) => {
@@ -109,11 +115,23 @@ describe('OK-173 recovery image verifier', () => {
   const breakglassLabels = { ...labels, 'io.openkubes.console.auth-mode': 'breakglass', 'org.opencontainers.image.revision': breakglass.provenance.revision }
   const breakglassMetadata = (overrides = {}) => ({ 'linux/amd64': { config: { Labels: breakglassLabels } },
     'linux/arm64': { config: { Labels: { ...breakglassLabels, ...overrides } } } })
-  const c1 = { ref: breakglass.image, index: indexFor(breakglass.platforms), metadata: breakglassMetadata(),
+  const c1 = { role: 'breakglass', ref: breakglass.image, index: indexFor(breakglass.platforms), metadata: breakglassMetadata(),
     attestation: attestationFor({ ref: 'refs/tags/' + breakglass.provenance.releaseTag, commit: breakglass.provenance.revision }) }
 
   it('verifies the recorded C1 index and its breakglass build identity', async () => {
-    expect(await runRegistry(c1)).toMatchObject({ code: 0, out: expect.stringContaining('carry auth-mode=breakglass') })
+    expect(await runRegistry(c1)).toMatchObject({ code: 0, out: expect.stringContaining('PASS: role=breakglass linux/amd64, linux/arm64 carry auth-mode=breakglass') })
+  })
+
+  it('refuses the recorded C1 index in the bootstrap verifier', async () => {
+    expect(await runRegistry({ ...c1, role: 'bootstrap' })).toMatchObject({
+      code: 1, out: expect.stringContaining('invalid bootstrap release reference or recovery pins'),
+    })
+  })
+
+  it('refuses the recorded C1-R index in the breakglass verifier', async () => {
+    expect(await runRegistry({ role: 'breakglass' })).toMatchObject({
+      code: 1, out: expect.stringContaining('invalid breakglass release reference or recovery pins'),
+    })
   })
 
   it.each([
@@ -176,7 +194,7 @@ const recordHelper = async (root: string, mode: string, requested: string) => {
 repo_root=$1
 script_dir=$1/deploy/kubernetes
 ${helper}
-recovery_record "$2" "$3"`, 'record-helper', root, mode, requested])
+recovery_record "$2" "$3" bootstrap`, 'record-helper', root, mode, requested])
 }
 it('verifier-local-revision rejects a released record for another requested commit', async () => {
   const root = await recoveryTree()

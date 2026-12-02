@@ -188,11 +188,13 @@ The recovery overlays (`ok-shared-bootstrap-recovery`, `ok-shared-breakglass`)
 pin the linux/amd64 children in `overlays/expected-digests.json`. Both records
 retain the signed index and the platform-child digests. The renderer requires
 the overlay pin and rendered Console image to match the recorded amd64 child.
-The released bootstrap entry includes provenance (`authMode`, `dataMode`,
+Both entries include provenance (`authMode`, `dataMode`,
 `releaseTag`, `revision`). The renderer refuses an unreleased sentinel.
 `verify-recovery-image.sh local <commit>` checks two clean bootstrap builds without
 publishing; `RECOVERY_VERIFY_BUILD_AUTH_MODE=breakglass` must fail at the auth-mode
-label. Registry mode verifies a coordinated staged release tree against its record.
+label. Run `verify-recovery-image.sh registry bootstrap <C1-R-index-ref>` for
+bootstrap and `verify-recovery-image.sh registry breakglass <C1-index-ref>` for
+breakglass.
 
 ## Development image publication
 

@@ -51,6 +51,8 @@ it.each([
   'console-observer-dev-v0.1.0-' + 'rc.21',
 ])('matches %s as an entire tag', (tag) => {
   expect(findRejectedImage(`image: "registry/repo:${tag}"`)).toBe(tag)
+  expect(findRejectedImage(`Rejected ${tag}.`)).toBe(tag)
+  expect(findRejectedImage(`Rejected ${tag}. Next sentence.`)).toBe(tag)
   for (const suffix of [...'0123456789', '.1', '-extra', '_extra']) {
     expect(findRejectedImage(`image: registry/repo:${tag}${suffix}`)).toBeUndefined()
   }

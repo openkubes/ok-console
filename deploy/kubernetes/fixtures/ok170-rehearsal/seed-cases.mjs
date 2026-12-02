@@ -30,7 +30,7 @@ function addServerDefaults(o) {
 export function seedFixture(m, f) {
   delete f.config.pullSecretFile
   let clock = 0
-  const settings = { missing: '', notReady: false, badFidelity: false, badImage: '', badReplicas: false, badPods: false, keycloakFailure: false, ingressFailure: false }
+  const settings = { useIndex: false, missing: '', notReady: false, badFidelity: false, badImage: '', badReplicas: false, badPods: false, keycloakFailure: false, ingressFailure: false }
   const env = [ ['OK_CONSOLE_OIDC_CLIENT_ID', 'ok-console'], ['OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID', 'session-key-v1'], ['OK_CONSOLE_ENVIRONMENT_ID', 'ok-shared'], ['OK_CONSOLE_TENANT_ID', 'platform'], ['OK_CONSOLE_DRY_RUN_URL', 'https://dry.example.invalid'] ].map(([name, value]) => ({ name, value }))
   const deployment = (name, container) => object('Deployment', name, { spec: { replicas: name === 'ok-console' ? 2 : 1, template: { metadata: { labels: { 'app.kubernetes.io/name': name } }, spec: { containers: [{ name: container, image: 'unseeded', env: structuredClone(env) }], volumes: [{ name: 'oidc', secret: { secretName: 'ok-console-oidc' } }] } } } })
   const serviceFields = { ...nameField, 'f:spec': { 'f:selector': {}, 'f:ports': { 'k:{"port":8443,"protocol":"TCP"}': { '.': {}, 'f:appProtocol': {}, 'f:name': {}, 'f:port': {}, 'f:protocol': {}, 'f:targetPort': {} } } } }
@@ -134,7 +134,7 @@ export function seedFixture(m, f) {
         const pods = []
         for (const [name, container, role, count] of [['ok-console', 'console', 'C0', 2], ['observed-state-producer', 'producer', 'P0', 1]]) for (let i = 0; i < count; i++) {
           if (settings.badPods && name === 'ok-console' && i === 1) continue
-          pods.push(object('Pod', name + '-' + i, { metadata: { name: name + '-' + i, namespace: ns, labels: { 'app.kubernetes.io/name': name } }, spec: { nodeName: 'ok170-node-1', containers: [{ name: container, image: release[role].image }] }, status: { containerStatuses: [{ name: container, ready: true, imageID: settings.badImage || release[role].image.split('@')[0] + '@' + release[role].platforms['linux/amd64'] }] } }))
+          pods.push(object('Pod', name + '-' + i, { metadata: { name: name + '-' + i, namespace: ns, labels: { 'app.kubernetes.io/name': name } }, spec: { nodeName: 'ok170-node-1', containers: [{ name: container, image: release[role].image }] }, status: { containerStatuses: [{ name: container, ready: true, imageID: (settings.useIndex ? release[role].image : settings.badImage) || release[role].image.split('@')[0] + '@' + release[role].platforms['linux/amd64'] }] } }))
         }
         return JSON.stringify({ items: pods })
       }
@@ -199,6 +199,20 @@ add('seed-fidelity', (m) => {
 add('seed-image-id', (m, f) => {
   const release = JSON.parse(readFileSync(f.config.releaseJson)).C0
   for (const id of [release.image, release.platforms['linux/amd64'], 'sha256:' + 'f'.repeat(64), 'wrong/repository@' + release.platforms['linux/amd64'], undefined]) reject(() => m.assertImageID(m.imageIDForm(id, release, 'linux/amd64')), 'STOP seed imageID-form')
+})
+add('seed-live-index-form', (m, f) => {
+  const release = JSON.parse(readFileSync(f.config.releaseJson))
+  for (const role of ['C0', 'P0', 'C1', 'C1R', 'P1']) {
+    const entry = release[role]
+    const child = entry.image.split('@')[0] + '@' + entry.platforms['linux/amd64']
+    assert.deepEqual(m.imageIDForm(child, entry, 'linux/amd64', role), { form: 'platform-child', approved: true })
+    assert.deepEqual(m.imageIDForm(entry.image, entry, 'linux/amd64', role), { form: 'index', approved: ['C0', 'P0'].includes(role) })
+  }
+  const s = seedFixture(m, f)
+  s.settings.useIndex = true
+  const record = s.execute()
+  assert.ok(record.imageIDs.length > 0)
+  assert.ok(record.imageIDs.every((row) => row.form === 'index' && row.approved))
 })
 add('seed-marker-first', (m, f) => {
   const s = seedFixture(m, f); s.execute()
@@ -370,7 +384,7 @@ liveSeedCases.push({ id: 'seed-final-server-defaults', fn(m, f) {
 } })
 liveSeedCases.push({ id: 'seed-final-server-defaults-image', fn(m, f) {
   const s = seedFixture(m, f), release = JSON.parse(readFileSync(f.config.releaseJson, 'utf8'))
-  s.settings.serverDefaults = true; s.settings.badImage = release.C0.image
+  s.settings.serverDefaults = true; s.settings.badImage = release.C1.image
   reject(s.execute, 'STOP seed imageID-form')
   assert.equal(seedRecord(s).failedStep, 'runtime inventory')
 } })
@@ -383,14 +397,14 @@ liveSeedCases.push({ id: 'seed-final-server-defaults-owned', fn(m, f) {
 // Final values run before the runtime inventory (imageID) and the Ingress probe; the Namespace is checked first.
 liveSeedCases.push({ id: 'seed-final-before-runtime', fn(m, f) {
   const s = seedFixture(m, f), release = JSON.parse(readFileSync(f.config.releaseJson, 'utf8'))
-  s.settings.corruptValues = true; s.settings.badImage = release.C0.image
+  s.settings.corruptValues = true; s.settings.badImage = release.C1.image
   reject(s.execute, 'STOP seed final values ConfigMap/observed-state-producer-cluster-observations /data/observations.json')
   assert.equal(seedRecord(s).failedStep, 'final values')
   assert.equal(seedRecord(s).imageIDs.length, 0)
 } })
 liveSeedCases.push({ id: 'seed-final-namespace-before-runtime', fn(m, f) {
   const s = seedFixture(m, f), release = JSON.parse(readFileSync(f.config.releaseJson, 'utf8'))
-  s.settings.serverDefaults = true; s.settings.badNamespace = true; s.settings.badImage = release.C0.image
+  s.settings.serverDefaults = true; s.settings.badNamespace = true; s.settings.badImage = release.C1.image
   reject(s.execute, 'STOP seed final values Namespace/openkubes-console /metadata/labels/app.kubernetes.io~1name')
   assert.equal(seedRecord(s).failedStep, 'final values Namespace/openkubes-console')
   assert.equal(seedRecord(s).imageIDs.length, 0)

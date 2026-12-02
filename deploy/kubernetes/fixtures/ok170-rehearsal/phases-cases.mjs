@@ -29,6 +29,8 @@ const nodesWarning = readFileSync(new URL('./cani-nodes-stderr-1.34.1.txt', impo
 const rolloutTimeout = readFileSync(new URL('./rollout-timeout-stderr-1.34.1.txt', import.meta.url), 'utf8')
 const rolloutDeadline = readFileSync(new URL('./rollout-deadline-stderr-1.34.1.txt', import.meta.url), 'utf8')
 const release = JSON.parse(readFileSync(new URL('./release.json', import.meta.url)))
+const deployImage = (role) => ['C0', 'P0'].includes(role) ? release[role].image
+  : release[role].image.split('@')[0] + '@' + release[role].platforms['linux/amd64']
 const parseFile = (path) => JSON.parse(readFileSync(path))
 const change = {
   release: h, adopt: undo,
@@ -49,7 +51,7 @@ function fixture(dir, fault, recovery = 'blocked') {
   const role = (name) => ({ P0_MANIFEST: 'P0', C0_ROLLBACK: 'C0' })[name] ?? (/P1_MANIFEST|EMERGENCY_P_MANIFEST/.test(name) ? 'P1' : 'C1')
   const deployment = (name) => ({
     spec: { replicas: name === producer ? 1 : 2, template: { metadata: {}, spec: { containers: [{
-      name: name === producer ? 'producer' : 'console', image: release[name === producer ? producerRole : consoleRole].image, env: [],
+      name: name === producer ? 'producer' : 'console', image: deployImage(name === producer ? producerRole : consoleRole), env: [],
     }] } } },
   })
   let routingAbort = false
@@ -85,7 +87,7 @@ function fixture(dir, fault, recovery = 'blocked') {
       if (abortIntegration) {
         if (isService) obj.spec = { selector: name === 'WITHDRAW' ? withdrawal : { app: producer } }
         else obj.spec = { template: { metadata: {}, spec: { containers: [{
-          name: obj.metadata.name === producer ? 'producer' : 'console', image: release[role(name)].image,
+          name: obj.metadata.name === producer ? 'producer' : 'console', image: deployImage(role(name)),
           env: [{ name: 'OK_CONSOLE_SESSION_EPOCH', value: epochs[name] }],
         }] } } }
       }
@@ -489,7 +491,7 @@ function fixture(dir, fault, recovery = 'blocked') {
           const object = deployment('ok-console')
           object.spec.template.spec.containers[0].env = [{ name: 'OK_CONSOLE_SESSION_EPOCH', value: epochs[consoleArtifact] }]
           const stuck = ['abort-seam-stuck', 'abort-seam-wrong-producer'].includes(fault) && !emergencyConsoleApplied
-          if (stuck) object.spec.template.spec.containers[0].image = release.C1.image
+          if (stuck) object.spec.template.spec.containers[0].image = deployImage('C1')
           return ok(JSON.stringify({ ...object, metadata: { uid: consoleUid, generation: 8 },
             status: { observedGeneration: 8, updatedReplicas: stuck ? 0 : 2 } }))
         }
@@ -632,8 +634,8 @@ function fixture(dir, fault, recovery = 'blocked') {
           q1: async () => [
             'NAME GEN OBS DESIRED UPDATED READY AVAILABLE IMAGE',
             (['abort-seam-stuck', 'abort-seam-wrong-producer'].includes(fault) && !emergencyConsoleApplied
-              ? 'ok-console 8 7 2 0 2 2 ' + release.C1.image : 'ok-console 8 8 2 2 2 2 ' + release[consoleRole].image),
-            producer + ' 8 8 1 1 1 1 ' + release[producerRole].image,
+              ? 'ok-console 8 7 2 0 2 2 ' + deployImage('C1') : 'ok-console 8 8 2 2 2 2 ' + deployImage(consoleRole)),
+            producer + ' 8 8 1 1 1 1 ' + deployImage(producerRole),
           ].join('\n'),
         })
       }
@@ -1294,7 +1296,7 @@ export const runPhasesCase = (row) => isolated((dir) => row.run(runRehearsalPhas
 async function withMutant(code, fn, file = 'phases.mjs') {
   return isolated(async (dir) => {
     const path = join(dir, file)
-    writeFileSync(path, code.replace(/from '\.\/(.+?\.mjs)'/g, (_match, name) => 'from ' + JSON.stringify(pathToFileURL(join(source, name)).href)))
+    writeFileSync(path, code.replace(/from '(\.\.?\/.+?\.mjs)'/g, (_match, name) => 'from ' + JSON.stringify(pathToFileURL(join(source, name)).href)))
     const mutant = await import(pathToFileURL(path))
     return file === 'checks.mjs' ? fn(runRehearsalPhases, mutant.createChecks) : fn(mutant.runRehearsalPhases)
   })

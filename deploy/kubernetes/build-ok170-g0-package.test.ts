@@ -9,6 +9,8 @@ import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import fixture from './fixtures/ok170-release.json'
+import rehearsalRelease from './fixtures/ok170-rehearsal/release.json'
+import { sentinelEntry } from './fixtures/releasedRecovery'
 import { findRejectedImage, parse } from './recovery-image.mjs'
 
 const deploy = fileURLToPath(new URL('./', import.meta.url))
@@ -61,23 +63,24 @@ function scratchTree(name: string, bootstrapReleased = false) {
   cpSync(deploy, scripts, { recursive: true })
   const expectedPath = join(scripts, 'overlays/expected-digests.json')
   const expected = read(join(scripts, 'overlays'), 'expected-digests')
+  if (!bootstrapReleased) expected['ok-shared-bootstrap-recovery'] = sentinelEntry
   const records = [['ok-shared-breakglass', 'C1'], ['ok-shared-bootstrap-recovery', 'C1R']] as const
   for (const [name, role] of bootstrapReleased ? records : records.slice(0, 1)) {
     const path = join(scripts, 'overlays', name, 'kustomization.yaml')
     const { image, platforms, provenance } = fixture[role]
-    writeFileSync(path, readFileSync(path, 'utf8').replace(expected[name].image.split('@')[1], image.split('@')[1]))
+    writeFileSync(path, readFileSync(path, 'utf8').replace(expected[name].platforms['linux/amd64'], platforms['linux/amd64']))
     expected[name] = { image, platforms, ...(role === 'C1R' ? { provenance: { authMode: 'bootstrap', dataMode: 'bff', ...provenance } } : {}) }
   }
   writeFileSync(expectedPath, JSON.stringify(expected))
   return scripts
 }
 
-function build(input: string | object, args: string[] = [], scripts = baselineScripts, artifactsOnly = true, options = {}) {
+function build(input: string | object, args: string[] = [], scripts = baselineScripts, artifactsOnly = true, options = {}, identifiers = ledgerPath) {
   const run = mkdtempSync(join(dir, 'build-'))
   const path = join(run, 'release.json')
   const out = join(run, 'package')
   writeFileSync(path, typeof input === 'string' ? input : JSON.stringify(input))
-  const result = cli(['--release', path, '--out', out, '--identifiers', ledgerPath, ...(artifactsOnly ? ['--artifacts-only'] : []), ...args], scripts, options)
+  const result = cli(['--release', path, '--out', out, '--identifiers', identifiers, ...(artifactsOnly ? ['--artifacts-only'] : []), ...args], scripts, options)
   return { ...result, out }
 }
 
@@ -192,7 +195,7 @@ describe('OK-170 explicit identifier ledger', () => {
     const ledger = Object.fromEntries(Object.entries(first).map(([key, value]) => [key, value.slice(0, -36) + suffix]))
     const path = join(dir, 'duplicate-suffixes.json')
     writeFileSync(path, JSON.stringify(ledger))
-    refuse(build(fixture, ['--identifiers', path]), 'UUID suffixes must be distinct')
+    refuse(build(fixture, [], baselineScripts, true, {}, path), 'UUID suffixes must be distinct')
   })
 
   it.each([
@@ -206,7 +209,7 @@ describe('OK-170 explicit identifier ledger', () => {
     const ledger = { ...read(dir, 'ledger'), ...changes }
     const path = join(mkdtempSync(join(dir, 'invalid-ledger-')), 'identifiers.json')
     writeFileSync(path, JSON.stringify(ledger))
-    refuse(build(fixture, ['--identifiers', path]), message)
+    refuse(build(fixture, [], baselineScripts, true, {}, path), message)
   })
 
   it('requires a ledger for a build', () => {
@@ -217,10 +220,10 @@ describe('OK-170 explicit identifier ledger', () => {
 
 it('runs the recovery CLI through an absolute symlinked path and refuses the sentinel', () => {
   const link = join(dir, 'linked-deployment')
-  symlinkSync(deploy, link, 'dir')
+  symlinkSync(baselineScripts, link, 'dir')
   const out = join(dir, 'symlinked-recovery')
   const result = spawnSync(process.execPath, [join(link, 'render-ok-shared-recovery.mjs'), out], {
-    cwd: join(deploy, '../..'), encoding: 'utf8',
+    cwd: join(baselineScripts, '../..'), encoding: 'utf8',
   })
   refuse(result, 'No bootstrap-built recovery image has been released')
   expect(existsSync(out)).toBe(false)
@@ -247,6 +250,51 @@ describe('OK-170 release and verifier inputs', () => {
     const result = spawnSync(process.execPath, [join(deploy, builder), '--release', join(deploy, 'fixtures/ok170-release.json')], { encoding: 'utf8' })
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('Usage:')
+  })
+
+  it('rejects duplicate selected JSON keys that the gate collapses', () => {
+    const args = verifierArgs('pre-h', { 'undo-selected': selected([['f:spec', 'f:selector']], breakglassOwner.manager) })
+    const path = args[args.indexOf('--release-selected') + 1]
+    const fields = { 'f:spec': { 'f:selector': {} } }
+    const snapshot = {
+      apiVersion: 'v1', kind: 'Service', metadata: {
+        name: 'observed-state-producer', namespace: 'openkubes-console', uid: 'test-svc', resourceVersion: '1',
+        managedFields: [liveOwner, breakglassOwner].map(({ manager, operation }) =>
+          ({ manager, operation, apiVersion: 'v1', fieldsType: 'FieldsV1', fieldsV1: fields })),
+      },
+      spec: { selector: { app: 'producer' } },
+    }
+    const first = JSON.stringify(selected([['f:ignored']])).slice(0, -1)
+    const second = JSON.stringify(selected([['f:spec', 'f:selector']])).slice(1)
+    writeFileSync(path, `${first},${second}`)
+    const { out, ...result } = build(fixture, args, baselineScripts, false)
+    refuse(result, 'release-selected.json must be valid JSON without duplicate keys')
+    expect(existsSync(out)).toBe(false)
+    const bin = mkdtempSync(join(dir, 'gate-bin-'))
+    const snapshotPath = join(bin, 'snapshot.json')
+    const artifact = join(bin, 'artifact.json')
+    writeFileSync(snapshotPath, JSON.stringify(snapshot))
+    writeFileSync(artifact, JSON.stringify({ apiVersion: 'v1', kind: 'Service', metadata: { name: snapshot.metadata.name } }))
+    writeFileSync(join(bin, 'kubectl'), `#!${process.execPath}
+const { readFileSync } = require('node:fs')
+const args = process.argv.slice(2)
+const cmd = args[5]
+if (cmd === 'version') console.log(JSON.stringify({ clientVersion: { gitVersion: 'v1.34.1' } }))
+else {
+  const live = JSON.parse(readFileSync(process.env.TEST_SNAPSHOT))
+  if (cmd === 'apply' && args.includes('--dry-run=server') && args.includes('--field-manager=ok-173-breakglass')) {
+    live.metadata.managedFields = live.metadata.managedFields.slice(0, 1)
+  } else if (cmd !== 'get') process.exit(2)
+  console.log(JSON.stringify(live))
+}
+`, { mode: 0o700 })
+    const gate = spawnSync(process.execPath, [join(deploy, 'ok170-gates.mjs'), 'ownership-release',
+      '--context', 'stub', '--namespace', 'openkubes-console', '--snapshot', snapshotPath,
+      '--artifact', artifact, '--selected', path, '--manager', breakglassOwner.manager], {
+      encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_SNAPSHOT: snapshotPath, KUBECTL_KUBERC: 'false' },
+    })
+    expect(gate.status, gate.stderr).toBe(0)
+    expect(JSON.parse(gate.stdout.split('\n')[0])).toMatchObject([{ object: producerService, verdict: 'pass' }])
   })
 
   it('rejects duplicate release JSON keys', () => {
@@ -285,7 +333,9 @@ describe('OK-170 release and verifier inputs', () => {
   })
 
   it('rejects an unknown ownership phase', () => {
-    refuse(build(fixture, [...verifierArgs(), '--ownership', 'unknown'], baselineScripts, false), '--ownership must be pre-h or post-h')
+    const args = verifierArgs()
+    args[args.indexOf('--ownership') + 1] = 'unknown'
+    refuse(build(fixture, args, baselineScripts, false), '--ownership must be pre-h or post-h')
   })
 
   it.each([
@@ -446,7 +496,7 @@ describe('OK-170 package artifacts', () => {
 
   it('refuses to overwrite an existing output directory', () => {
     const old = readFileSync(join(out, 'SHA256SUMS'), 'utf8')
-    const result = build({ ...fixture, sourceRevision: 'e'.repeat(40) }, ['--out', out])
+    const result = cli(['--release', join(deploy, 'fixtures/ok170-release.json'), '--out', out, '--identifiers', ledgerPath, '--artifacts-only'], baselineScripts)
     expect(result.status).toBe(1)
     expect(result.stderr).toMatch(/EEXIST.*mkdir/)
     expect(readFileSync(join(out, 'SHA256SUMS'), 'utf8')).toBe(old)
@@ -462,7 +512,7 @@ describe('OK-170 package artifacts', () => {
       artifactsOnly: true, ...Object.fromEntries(verifierFlags.map((name) => [name, null])),
     })
     expect(manifest.ownership).toBeNull()
-    expect(manifest.c0p0Source).toBe('G0 live read; verified by runtime-identity at g0')
+    expect(manifest.c0p0Source).toBe('G0 live read; runtime-identity checks C0/P0 at G0.')
     expect(manifest.release.C0).toEqual(fixture.C0)
     expect(manifest.release.P0).toEqual(fixture.P0)
     expect(manifest.provisionalArtifacts['C1_UPGRADE_CONFIGMAP.json']).toContain('Pending the G0 delta')
@@ -476,11 +526,11 @@ describe('OK-170 package artifacts', () => {
     for (const name of verifierFlags) expect(readdirSync(out)).not.toContain(`${name}.json`)
   })
 
-  it('emits the G0 runtime-identity object keyed by Deployment with the child digests', () => {
+  it('emits the G0 runtime identities with the recorded live reference and child digests', () => {
     expect(read(out, 'manifest').checkpoint).toBe('g0')
     expect(read(out, 'expected-images')).toEqual({
-      'Deployment/ok-console': { container: 'console', image: fixture.C0.image, imageIDs: [fixture.C0.platforms['linux/amd64']] },
-      'Deployment/observed-state-producer': { container: 'producer', image: fixture.P0.image, imageIDs: [fixture.P0.platforms['linux/amd64']] },
+      'Deployment/ok-console': { container: 'console', image: fixture.C0.image, imageIDs: [fixture.C0.platforms['linux/amd64'], fixture.C0.image.split('@')[1]] },
+      'Deployment/observed-state-producer': { container: 'producer', image: fixture.P0.image, imageIDs: [fixture.P0.platforms['linux/amd64'], fixture.P0.image.split('@')[1]] },
     })
   })
 
@@ -497,11 +547,11 @@ describe('OK-170 package artifacts', () => {
   it('keeps both upgrades per object and preserves the other rendered fields', () => {
     const live = render('ok-shared-live')
     const console = live.find((o: { kind: string, metadata: { name: string } }) => o.kind === 'Deployment' && o.metadata.name === 'ok-console')
-    console.spec.template.spec.containers.find((c: { name: string }) => c.name === 'console').image = fixture.C1.image
+    console.spec.template.spec.containers.find((c: { name: string }) => c.name === 'console').image = consoleImage(fixture.C1.platforms['linux/amd64'])
     expect(read(out, 'C1_UPGRADE')).toEqual(console)
     const producer = live.find((o: { kind: string, metadata: { name: string } }) => o.kind === 'Deployment' && o.metadata.name === 'observed-state-producer')
     const app = producer.spec.template.spec.containers.find((c: { name: string }) => c.name === 'producer')
-    app.image = fixture.P1.image
+    app.image = producerImage(fixture.P1.platforms['linux/amd64'])
     expect(read(out, 'P1_MANIFEST')).toEqual(producer)
     expect(read(out, 'EMERGENCY_P_MANIFEST')).toEqual(producer)
     app.image = fixture.P0.image
@@ -525,9 +575,9 @@ describe('OK-170 package artifacts', () => {
     const epochs = new Set()
     const revisions = new Set()
     for (const [artifact, image, row] of [
-      ['C1_UPGRADE', fixture.C1.image, 'baseline'], ['C0_ROLLBACK', fixture.C0.image, 'rollback'],
-      ['C1_FORWARD', fixture.C1.image, 'forward'], ['EMERGENCY_C_MANIFEST', fixture.C1.image, 'emergency'],
-      ['EMERGENCY_C_RETRY', fixture.C1.image, 'retry'],
+      ['C1_UPGRADE', consoleImage(fixture.C1.platforms['linux/amd64']), 'baseline'], ['C0_ROLLBACK', fixture.C0.image, 'rollback'],
+      ['C1_FORWARD', consoleImage(fixture.C1.platforms['linux/amd64']), 'forward'], ['EMERGENCY_C_MANIFEST', consoleImage(fixture.C1.platforms['linux/amd64']), 'emergency'],
+      ['EMERGENCY_C_RETRY', consoleImage(fixture.C1.platforms['linux/amd64']), 'retry'],
     ]) {
       const deployment = read(out, artifact)
       const app = deployment.spec.template.spec.containers.find((c: { name: string }) => c.name === 'console')
@@ -538,7 +588,7 @@ describe('OK-170 package artifacts', () => {
       expect(env.OK_CONSOLE_AUTHORIZATION_REVISION).toBe(row === 'baseline' ? baseline.OK_CONSOLE_AUTHORIZATION_REVISION : ledger[`${row}AuthorizationRevision`])
       epochs.add(env.OK_CONSOLE_SESSION_EPOCH)
       revisions.add(env.OK_CONSOLE_AUTHORIZATION_REVISION)
-      app.image = fixture.C1.image
+      app.image = consoleImage(fixture.C1.platforms['linux/amd64'])
       app.env.find((e: { name: string }) => e.name === 'OK_CONSOLE_SESSION_EPOCH').value = 'ok-shared-phase-b1-1'
       app.env.find((e: { name: string }) => e.name === 'OK_CONSOLE_AUTHORIZATION_REVISION').value = 'ok-shared-bootstrap-v1'
       expect(deployment).toEqual(base)
@@ -555,16 +605,68 @@ describe('OK-170 package artifacts', () => {
 })
 
 it.each([
-  ['post-upgrade', 'C1', 'P1'],
-  ['rollback', 'C0', 'P0'],
-  ['forward', 'C1', 'P1'],
-] as const)('binds the %s checkpoint to %s/%s', (checkpoint, console, producer) => {
+  ['post-upgrade', 'C1', 'P1', 'G0 live read retained for restoration; runtime-identity checks C1/P1 after upgrade.'],
+  ['rollback', 'C0', 'P0', 'G0 live read; runtime-identity checks the restored C0/P0 pair.'],
+  ['forward', 'C1', 'P1', 'G0 live read retained for restoration; runtime-identity checks the restored C1/P1 pair.'],
+] as const)('binds the %s checkpoint to %s/%s', (checkpoint, console, producer, source) => {
   const result = build(fixture, ['--checkpoint', checkpoint])
   expect(result.status, result.stderr).toBe(0)
-  expect(read(result.out, 'manifest').checkpoint).toBe(checkpoint)
+  expect(read(result.out, 'manifest')).toMatchObject({ checkpoint, c0p0Source: source })
   const expected = read(result.out, 'expected-images')
-  expect(expected['Deployment/ok-console'].image).toBe(fixture[console].image)
-  expect(expected['Deployment/observed-state-producer'].image).toBe(fixture[producer].image)
+  const rollback = checkpoint === 'rollback'
+  for (const [id, role, imageRef] of [
+    ['Deployment/ok-console', console, consoleImage],
+    [`Deployment/${producerService.split('/')[1]}`, producer, producerImage],
+  ] as const) {
+    const { image, platforms } = fixture[role]
+    expect(expected[id].image).toBe(rollback ? image : imageRef(platforms['linux/amd64']))
+    expect(expected[id].imageIDs).toEqual(rollback ? [...Object.values(platforms), image.split('@')[1]] : Object.values(platforms))
+  }
+})
+
+it.each([
+  ['--checkpoint', ['--checkpoint', 'g0', '--checkpoint=rollback']],
+  ['--artifacts-only', ['--artifacts-only']],
+] as const)('rejects repeated %s options', (flag, args) => {
+  const result = build(fixture, [...args])
+  refuse(result, `Repeated option ${flag}`)
+  expect(existsSync(result.out)).toBe(false)
+})
+
+it.each(['post-upgrade', 'rollback', 'forward'])('refuses pre-H at the %s checkpoint', (checkpoint) => {
+  const result = build(fixture, [...verifierArgs('pre-h'), '--checkpoint', checkpoint], baselineScripts, false)
+  refuse(result, '--ownership pre-h requires --checkpoint g0')
+  expect(existsSync(result.out)).toBe(false)
+})
+
+it.each(['pre-h', 'post-h'] as const)('lists required admissions for %s and renders the reviewed pair', (ownership) => {
+  const result = build(rehearsalRelease, verifierArgs(ownership), deploy, false)
+  expect(result.status, result.stderr).toBe(0)
+  const manifest = read(result.out, 'manifest')
+  expect(manifest.release).toEqual(rehearsalRelease)
+  expect(manifest.recovery.status).toBe('rendered')
+  const planned = [
+    'P1_MANIFEST.json', 'P0_MANIFEST.json', 'C1_UPGRADE.json', 'C0_ROLLBACK.json', 'C1_FORWARD.json',
+    'SAME_EPOCH_CONTROL.json', 'SAME_EPOCH_RESTORE.json',
+  ]
+  expect(manifest.requiredAdmissions).toEqual({
+    checkpointObjects: Object.keys(renderedAllowlist).sort(),
+    artifacts: [...planned, ...(ownership === 'pre-h' ? ['HANDOVER_UNDO_ARTIFACT.json'] : [
+      'WITHDRAW.json', 'WITHDRAW_RESTORE.json', 'EMERGENCY_P_MANIFEST.json', 'EMERGENCY_C_MANIFEST.json',
+      'EMERGENCY_C_RETRY.json', 'recovery/bootstrap-deployment.json', 'recovery/post-recovery-deployment.json',
+    ])],
+  })
+  for (const file of manifest.requiredAdmissions.artifacts) expect(existsSync(join(result.out, file)), file).toBe(true)
+  for (const [role, names] of [
+    ['C1', ['C1_UPGRADE', 'C1_FORWARD', 'EMERGENCY_C_MANIFEST', 'EMERGENCY_C_RETRY',
+      'SAME_EPOCH_CONTROL', 'SAME_EPOCH_RESTORE', 'recovery/post-recovery-deployment']],
+    ['C1R', ['recovery/bootstrap-deployment']],
+    ['P1', ['P1_MANIFEST', 'EMERGENCY_P_MANIFEST']],
+  ] as const) {
+    const entry = rehearsalRelease[role]
+    const expected = entry.image.split('@')[0] + '@' + entry.platforms['linux/amd64']
+    for (const name of names) expect(read(result.out, name).spec.template.spec.containers[0].image, name).toBe(expected)
+  }
 })
 
 it('rejects an unknown checkpoint', () => {
@@ -602,7 +704,7 @@ it('rejects a fake P0 pin even when it matches the verifier overlay', () => {
   const source = readFileSync(path, 'utf8').replace('ok-shared-phase-b1-1', 'ok-shared-window-baseline')
   writeFileSync(join(target, 'window-config.yaml'), 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: window-config\n')
   writeFileSync(path, source.replace('resources:\n', 'resources:\n  - window-config.yaml\n'))
-  refuse(build(input, ['--overlay', 'window-overlay'], scripts), 'drift stops execution (procedure L72)')
+  refuse(build(input, ['--overlay', 'window-overlay'], scripts), `G0 live P0 ${actualP0} differs from the tracked ok-shared-live pin`)
   const deltas = { 'ConfigMap/window-config': [] }
   const allowlist = { ...renderedAllowlist, [producerService]: postH, 'ConfigMap/window-config': postH }
   const result = build(fixture, ['--overlay', 'window-overlay', ...verifierArgs('post-h', { deltas, allowlist })], scripts, false)
@@ -652,11 +754,11 @@ it('rejects a REPLACE_ placeholder in the breakglass undo Service before writing
 
 it.each([
   ['a rejected image', `sha256:${rejected.consoleIndex}`, 'ok-shared-breakglass contains rejected image identifier'],
-  ['an unreviewed image', digest('9'), 'ok-shared-breakglass/kustomization.yaml does not pin the image in'],
+  ['an unreviewed image', digest('9'), 'ok-shared-breakglass/kustomization.yaml does not pin the linux/amd64 child in'],
 ] as const)('rejects a breakglass pin with %s while bootstrap is unreleased', (_name, replacement, reason) => {
   const scripts = scratchTree('breakglass-pin')
   const path = join(scripts, 'overlays/ok-shared-breakglass/kustomization.yaml')
-  const pin = fixture.C1.image.split('@')[1]
+  const pin = fixture.C1.platforms['linux/amd64']
   const source = readFileSync(path, 'utf8')
   expect(source).toContain(pin)
   writeFileSync(path, source.replace(pin, replacement))
@@ -748,7 +850,7 @@ describe('OK-170 recovery in a scratch copy with reviewed pins', () => {
       const rendered = parse('yaml', bytes.toString(), 'invalid recovery YAML')
       expect(deployment).toEqual(rendered.find((o: { kind: string, metadata: { name: string } }) => o.kind === 'Deployment' && o.metadata.name === 'ok-console'))
       const app = deployment.spec.template.spec.containers[0]
-      expect(app.image).toBe(fixture[role].image)
+      expect(app.image).toBe(consoleImage(fixture[role].platforms['linux/amd64']))
       const prefix = name === 'bootstrap' ? 'bootstrap' : 'postRecovery'
       expect(app.env).toContainEqual({ name: 'OK_CONSOLE_SESSION_EPOCH', value: ledger[`${prefix}Epoch`] })
       expect(app.env).toContainEqual({ name: 'OK_CONSOLE_AUTHORIZATION_REVISION', value: ledger[`${prefix}AuthorizationRevision`] })

@@ -5,6 +5,7 @@ import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify, isDeepStrictEqual } from 'node:util'
+import { deploymentImage, runtimeImage } from '../recovery-image.mjs'
 import { verifySums } from './binding.mjs'
 import { bindingPlan, checkpointPlan, phasePackage } from './expectations.mjs'
 import { packagePlan } from './packages.mjs'
@@ -55,14 +56,12 @@ function regularBytes(path) {
   } finally { closeSync(fd) }
 }
 
-// Roles are ordered Console, producer. Like the settled builder, include every
-// release platform in imageIDs.
+// Roles are ordered Console, producer. Use the same deploy and runtime identities as the builder.
 export function expectedImages(release, [consoleRole, producerRole]) {
   return Object.fromEntries(workloads.map(([id, container, , roles], index) => {
     const role = [consoleRole, producerRole][index]
     if (!roles.includes(role)) stop('checks', 'release role') // guard: checks-release-role
-    const { image, platforms } = release[role] ?? {}
-    return [id, { container, image, imageIDs: Object.values(platforms ?? {}) }]
+    return [id, runtimeImage(container, release[role], role)]
   }))
 }
 
@@ -162,7 +161,7 @@ export function createChecks(config, prepared, { run = execute, latchStop, artif
     const [id, container, , roles] = workloads[index]
     const containers = artifact?.spec?.template?.spec?.containers
     const images = Array.isArray(containers) ? containers.filter((entry) => entry?.name === container) : []
-    const matching = roles.filter((role) => images[0]?.image && release[role]?.image === images[0].image)
+    const matching = roles.filter((role) => images[0]?.image && deploymentImage(release[role], role) === images[0].image)
     if (artifact?.kind + '/' + artifact?.metadata?.name !== id || images.length !== 1 || matching.length !== 1) phaseStop(phase, 'ambiguous runtime-identity artifact image') // guard: checks-recovery-role
     return matching[0]
   }

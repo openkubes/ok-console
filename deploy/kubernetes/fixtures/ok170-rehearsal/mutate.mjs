@@ -5,12 +5,15 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { cases, guardCampaigns, source, uniqueMutationSite } from './guards.mjs'
+import { pinMutations } from './pin-cases.mjs'
 import { expectationMutations } from './expectation-cases.mjs'
 const sourceFiles = ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs', 'common.mjs', 'q9.mjs', 'binding.mjs', 'procedure.mjs', 'checks.mjs', 'session.mjs', 'phases.mjs', 'run.mjs', 'rehearse-ok170-disposable.sh']
 export const readSource = (name) => readFileSync(join(source, name.endsWith('.sh') ? '../' + name : name), 'utf8')
 
 // Regressions that change a call argument or insertion position rather than remove a guard.
 export const variants = [
+  ['seed-live-index', 'seed.mjs', "form === 'index' ? liveImageRole(role) : match[2] === approved", "form === 'index' ? false : match[2] === approved", 'seed-live-index-form'],
+  ['seed-candidate-index', 'seed.mjs', "form === 'index' ? liveImageRole(role) : match[2] === approved", "form === 'index' ? true : match[2] === approved", 'seed-live-index-form'],
   ['seed-projection-roots', 'seed.mjs', "['spec', 'data', 'binaryData', 'immutable']", '[]', 'seed-gate-projection'],
   ['seed-projection-metadata', 'seed.mjs', "['labels', 'annotations', 'finalizers', 'ownerReferences']) if (Object.hasOwn(object.metadata, name))", "[]) if (Object.hasOwn(object.metadata, name))", 'seed-gate-projection'],
   ['seed-live-key-shapes', 'seed.mjs', "matches.length !== 1", 'false', 'seed-live-key-shapes'],
@@ -133,6 +136,7 @@ async function runMutations() {
     }
     // Detect orphaned test names as well as guards without tests.
     for (const row of [...guards, ...expectationMutations]) if (!cases.some((item) => item.id === row.id) && guardCampaigns[row.id] !== 'run-cases') throw new Error(`guard/case inventory mismatch ${row.id}`)
+    failed = await pinMutations(matches, uniqueMutationSite) || failed
     console.log(`GUARD_REMOVAL ${mutations.filter((g) => matches(g.id)).length + expectationMutations.filter((g) => matches(g.id)).length} sites ${failed ? 'FAIL' : 'PASS'}`)
   } finally { rmSync(dir, { recursive: true, force: true }) }
   return failed ? 1 : 0

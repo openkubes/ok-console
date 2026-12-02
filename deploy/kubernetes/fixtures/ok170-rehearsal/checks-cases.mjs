@@ -18,18 +18,24 @@ import * as session from '../../rehearse-ok170/session.mjs'
 
 const source = fileURLToPath(new URL('../../rehearse-ok170/', import.meta.url))
 const release = JSON.parse(readFileSync(new URL('./release.json', import.meta.url)))
+const child = (role) => release[role].image.split('@')[0] + '@' + release[role].platforms['linux/amd64']
+const deployImage = (role) => ['C0', 'P0'].includes(role) ? release[role].image : child(role)
+const runtimeIDs = (role) => [
+  ...Object.values(release[role].platforms),
+  ...(['C0', 'P0'].includes(role) ? [release[role].image.split('@')[1]] : []),
+]
 const roles = ['C0', 'P1']
 const consoleId = 'Deployment/ok-console', producerId = 'Deployment/observed-state-producer'
 const expected = {
-  [consoleId]: { container: 'console', image: release.C0.image, imageIDs: Object.values(release.C0.platforms) },
-  [producerId]: { container: 'producer', image: release.P1.image, imageIDs: Object.values(release.P1.platforms) },
+  [consoleId]: { container: 'console', image: release.C0.image, imageIDs: [...Object.values(release.C0.platforms), release.C0.image.split('@')[1]] },
+  [producerId]: { container: 'producer', image: child('P1'), imageIDs: Object.values(release.P1.platforms) },
 }
 const checkpointImages = {
-  ...expected, [consoleId]: { container: 'console', image: release.C1.image, imageIDs: Object.values(release.C1.platforms) },
+  ...expected, [consoleId]: { container: 'console', image: child('C1'), imageIDs: Object.values(release.C1.platforms) },
 }
 const password = 'planted-ok170-session-password'
 const q1Header = 'NAME GEN OBS DESIRED UPDATED READY AVAILABLE IMAGE'
-const q1 = () => [q1Header, 'ok-console 2 2 2 2 2 2 ' + release.C0.image, 'observed-state-producer 7 7 1 1 1 1 ' + release.P1.image].join('\n')
+const q1 = () => [q1Header, 'ok-console 2 2 2 2 2 2 ' + release.C0.image, 'observed-state-producer 7 7 1 1 1 1 ' + child('P1')].join('\n')
 const phase = 'g1'
 const fixedStop = (reason) => ({ message: `STOP ${phase} ${reason}`, code: 'OK170_PHASE_STOP' })
 const refusal = (message) => (error) => {
@@ -72,7 +78,7 @@ function fixture(api, dir, {
   mkdirFile(artifactPath, bytes)
   const deployment = (name, container, role) => ({
     kind: 'Deployment', metadata: { name },
-    spec: { template: { spec: { containers: [{ name: container, image: release[role].image }] } } },
+    spec: { template: { spec: { containers: [{ name: container, image: deployImage(role) }] } } },
   })
   const recovery = {
     EMERGENCY_P_MANIFEST: deployment('observed-state-producer', 'producer', 'P1'),
@@ -262,7 +268,7 @@ q1Stop('checks-q1-columns', 'NAME GEN', 'THING GEN', 'Q1 invalid columns or rows
 q1Stop('checks-q1-pair', 'ok-console 2', 'other 2', 'Q1 expected Deployments')
 q1Stop('checks-q1-generation', '2 2 2 2 2 2', '2 1 2 2 2 2', 'Q1 generation not observed')
 q1Stop('checks-q1-replicas', '2 2 2 2 2 2', '2 2 2 2 1 2', 'Q1 replicas not converged')
-q1Stop('checks-q1-image', release.C0.image, release.C1.image, 'Q1 image mismatch')
+q1Stop('checks-q1-image', release.C0.image, child('C1'), 'Q1 image mismatch')
 add('checks-release-role', (api) => assert.throws(() => api.expectedImages(release, ['P1', 'C0']), { message: 'STOP checks release role' }))
 add('checks-runtime-pair', async (api, dir) => {
   const f = fixture(api, dir)
@@ -324,8 +330,8 @@ for (const [id, tableKey, phase, applied, consoleRole, producerRole] of [
     const f = fixture(api, dir)
     await f.checks.runtimeIdentity(phase, undefined, undefined, undefined, applied)
     assert.deepEqual(f.runtime, {
-      [consoleId]: { container: 'console', image: release[consoleRole].image, imageIDs: Object.values(release[consoleRole].platforms) },
-      [producerId]: { container: 'producer', image: release[producerRole].image, imageIDs: Object.values(release[producerRole].platforms) },
+      [consoleId]: { container: 'console', image: deployImage(consoleRole), imageIDs: runtimeIDs(consoleRole) },
+      [producerId]: { container: 'producer', image: deployImage(producerRole), imageIDs: runtimeIDs(producerRole) },
     })
   }, `  ['${tableKey}', ['${wrongConsole}', '${producerRole}']],`)
 }
@@ -695,7 +701,7 @@ regression('checks pass the reviewed argv, check both health endpoints and isola
   const f = fixture(api, dir)
   await f.checks.checkQ1(phase, q1(), 'P1_MANIFEST')
   assert.equal(f.calls.length, 0)
-  await assert.rejects(f.checks.checkQ1(phase, q1().replace(release.C0.image, release.C1.image), 'P1_MANIFEST'), fixedStop('Q1 image mismatch'))
+  await assert.rejects(f.checks.checkQ1(phase, q1().replace(release.C0.image, child('C1')), 'P1_MANIFEST'), fixedStop('Q1 image mismatch'))
   assert.equal(f.calls.length, 0)
   await f.checks.health(phase)
   assert.deepEqual(f.calls.filter((c) => c.executable === 'curl').map((c) => c.args), ['live', 'ready'].map((endpoint) => [
@@ -709,7 +715,7 @@ regression('checks pass the reviewed argv, check both health endpoints and isola
   await f.checks.runtimeIdentity('re', undefined, undefined, undefined, 'EMERGENCY_P_MANIFEST', 'C0')
   assert.deepEqual(f.runtime, expected)
   await f.checks.runtimeIdentity('rb', ['C1R', 'P1'], undefined, undefined, 'recovery/bootstrap-deployment')
-  assert.deepEqual(f.runtime, { ...expected, [consoleId]: { container: 'console', image: release.C1R.image, imageIDs: Object.values(release.C1R.platforms) } })
+  assert.deepEqual(f.runtime, { ...expected, [consoleId]: { container: 'console', image: child('C1R'), imageIDs: Object.values(release.C1R.platforms) } })
   for (const [name, applied] of [['g1', 'checkpoint'], ['re', 'EMERGENCY_C_MANIFEST'], ['rb', 'recovery/post-recovery-deployment']]) {
     await f.checks.runtimeIdentity(name, ['C1', 'P1'], undefined, undefined, applied)
     assert.deepEqual(f.runtime, checkpointImages)
@@ -724,7 +730,7 @@ regression('Q1 judges the stdout of the command recorded by runPhase', async (ap
   mkdirSync(phaseDir)
   const f = procedureFixture(procedure, phaseDir)
   const { checks } = fixture(api, join(dir, 'checks'), { latchStop: f.runner.latchStop })
-  f.update((state) => { state.q1 = q1().replace(release.C0.image, release.C1.image) })
+  f.update((state) => { state.q1 = q1().replace(release.C0.image, child('C1')) })
   await assert.rejects(f.runner(phase, [{ command: 'q1', check: (stdout) => checks.checkQ1(phase, stdout, 'P1_MANIFEST') }]), refusal('STOP g1 Q1 image mismatch'))
   const reads = f.calls().filter(({ op, flags }) => op === 'get' && flags[0] === 'deployment')
   assert.equal(reads.length, 1)
@@ -825,7 +831,7 @@ async function mutations() {
       // Dependencies retain byte identity and use their normal import paths.
       const removed = [...lines]
       removed[index] = replacement ?? ''
-      const code = removed.join('\n').replace(/from '\.\/(.+?\.mjs)'/g, (_match, name) => 'from ' + JSON.stringify(pathToFileURL(join(source, name)).href))
+      const code = removed.join('\n').replace(/from '(\.\.?\/.+?\.mjs)'/g, (_match, name) => 'from ' + JSON.stringify(pathToFileURL(join(source, name)).href))
       writeFileSync(mutant, code)
       const changed = await import(pathToFileURL(mutant))
       try { await isolated((caseDir) => run({ ...api, ...changed }, caseDir)) }

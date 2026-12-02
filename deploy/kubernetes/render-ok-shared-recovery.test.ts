@@ -27,7 +27,7 @@ function tree() {
   const root = mkdtempSync(join(tmpdir(), 'ok170-recovery-digests-')); dirs.push(root)
   cpSync(source, join(root, 'deploy/kubernetes'), { recursive: true })
   writeFileSync(join(root, file), JSON.stringify(original()))
-  pin(root, 'ok-shared-bootstrap-recovery', releasedEntry.image.split('@')[1])
+  pin(root, 'ok-shared-bootstrap-recovery', releasedEntry.platforms['linux/amd64'])
   return root
 }
 const original = () => releaseRecord(JSON.parse(readFileSync(join(source, 'overlays/expected-digests.json'), 'utf8'))) as Record<string, { image: string; platforms: Record<string, string>; provenance?: unknown }>
@@ -53,11 +53,11 @@ describe('render-ok-shared-recovery.mjs reads its images from expected-digests.j
     const root = tree(); const e = original()
     const other = `ghcr.io/openkubes/ok-console@${index('a')}`
     e['ok-shared-bootstrap-recovery'] = { image: other, platforms: { 'linux/amd64': amd64, 'linux/arm64': arm64 }, provenance: releasedEntry.provenance }
-    write(root, e); pin(root, 'ok-shared-bootstrap-recovery', index('a'))
+    write(root, e); pin(root, 'ok-shared-bootstrap-recovery', amd64)
     const r = render(root)
     expect(r.stderr).toBe(''); expect(r.status).toBe(0)
-    expect(readFileSync(join(r.out, 'bootstrap.yaml'), 'utf8')).toContain(`image: ${other}`)
-    expect(readFileSync(join(r.out, 'post-recovery.yaml'), 'utf8')).toContain(`image: ${bg(e).image}`)
+    expect(readFileSync(join(r.out, 'bootstrap.yaml'), 'utf8')).toContain(`image: ghcr.io/openkubes/ok-console@${amd64}`)
+    expect(readFileSync(join(r.out, 'post-recovery.yaml'), 'utf8')).toContain(`image: ghcr.io/openkubes/ok-console@${bg(e).platforms['linux/amd64']}`)
     const evidence = JSON.parse(readFileSync(join(r.out, 'recovery-evidence.json'), 'utf8'))
     expect(evidence.imageDigests).toEqual({
       bootstrap: { overlay: 'ok-shared-bootstrap-recovery', image: other, platforms: { 'linux/amd64': amd64, 'linux/arm64': arm64 }, provenance: releasedEntry.provenance },
@@ -65,9 +65,22 @@ describe('render-ok-shared-recovery.mjs reads its images from expected-digests.j
     })
   })
 
-  it.each(['ok-shared-bootstrap-recovery', 'ok-shared-breakglass'])('refuses when the %s overlay pins another digest than the file', (overlay) => {
-    const root = tree(); pin(root, overlay, index('c'))
-    refused(root, `overlays/${overlay}/kustomization.yaml does not pin the image in ${file}`)
+  const wrongPins = (entry: { image: string; platforms: Record<string, string> }) =>
+    [entry.image.split('@')[1], entry.platforms['linux/arm64'], index('c'), index('0')]
+
+  it.each(['ok-shared-bootstrap-recovery', 'ok-shared-breakglass'])('refuses index, arm64, foreign and sentinel pins in %s', (overlay) => {
+    for (const digest of wrongPins(original()[overlay])) {
+      const root = tree(); pin(root, overlay, digest)
+      refused(root, `overlays/${overlay}/kustomization.yaml does not pin the linux/amd64 child in ${file}`)
+    }
+  })
+
+  it.each(wrongPins(releasedEntry))('refuses a rendered app image with digest %s despite a valid overlay pin', (digest) => {
+    const root = tree()
+    const child = releasedEntry.platforms['linux/amd64']
+    const env = wrapKubectl(root, `"$REAL" "$@" >"${root}/render.yaml" || exit $?
+sed 's@${child}@${digest}@g' "${root}/render.yaml"`)
+    refused(root, 'does not run exactly the linux/amd64 child', env)
   })
 
   it('refuses a foreign app image even when a sidecar carries the expected Console image', () => {
@@ -88,21 +101,21 @@ describe('render-ok-shared-recovery.mjs reads its images from expected-digests.j
           image: ghcr.io/openkubes/ok-console
 `)
     expect(after).not.toBe(before); writeFileSync(p, after)
-    refused(root, 'Rendered deploy/kubernetes/overlays/ok-shared-bootstrap-recovery does not run exactly the image')
+    refused(root, 'Rendered deploy/kubernetes/overlays/ok-shared-bootstrap-recovery does not run exactly the linux/amd64 child')
   })
 
   it('refuses a second ok-console Deployment in another namespace running a foreign image', () => {
     const root = tree()
     const env = wrapKubectl(root, `"$REAL" "$@" || exit $?
 printf -- '---\\napiVersion: apps/v1\\nkind: Deployment\\nmetadata:\\n  name: ok-console\\n  namespace: other\\nspec:\\n  template:\\n    spec:\\n      containers:\\n      - name: app\\n        image: ghcr.io/other/console@${index('8')}\\n'`)
-    refused(root, 'Rendered deploy/kubernetes/overlays/ok-shared-bootstrap-recovery does not run exactly the image', env)
+    refused(root, 'Rendered deploy/kubernetes/overlays/ok-shared-bootstrap-recovery does not run exactly the linux/amd64 child', env)
   })
 
   it('refuses a render that also carries a Console image with another digest', () => {
     const root = tree()
     const env = wrapKubectl(root, `"$REAL" "$@" || exit $?
 printf -- '---\\napiVersion: v1\\nkind: Pod\\nmetadata:\\n  name: extra\\nspec:\\n  initContainers:\\n  - name: extra\\n    image: ghcr.io/openkubes/ok-console@${index('c')}\\n'`)
-    refused(root, `Rendered deploy/kubernetes/overlays/ok-shared-bootstrap-recovery does not run exactly the image in ${file}`, env)
+    refused(root, `Rendered deploy/kubernetes/overlays/ok-shared-bootstrap-recovery does not run exactly the linux/amd64 child in ${file}`, env)
   })
 
   it('refuses when the file is absent', () => {
@@ -142,7 +155,7 @@ printf -- '---\\napiVersion: v1\\nkind: Pod\\nmetadata:\\n  name: extra\\nspec:\
     const root = tree(); const expected = original()['ok-shared-bootstrap-recovery'].image
     const env = wrapKubectl(root, `"$REAL" "$@" | sed 's#ghcr.io/openkubes/ok-console@#ghcr.io/openkubes/other@#' || exit 1
 printf -- '---\\napiVersion: v1\\nkind: ConfigMap\\nmetadata:\\n  name: decoy\\ndata:\\n  image: ${expected}\\n'`)
-    refused(root, 'Rendered deploy/kubernetes/overlays/ok-shared-bootstrap-recovery does not run exactly the image', env)
+    refused(root, 'Rendered deploy/kubernetes/overlays/ok-shared-bootstrap-recovery does not run exactly the linux/amd64 child', env)
   })
 
   it.each([
@@ -166,7 +179,7 @@ printf -- '---\\napiVersion: v1\\nkind: ConfigMap\\nmetadata:\\n  name: decoy\\n
     const root = tree()
     const p = join(root, 'deploy/kubernetes/overlays/ok-shared-breakglass/kustomization.yaml'); const before = readFileSync(p, 'utf8')
     const after = change(before); expect(after).not.toBe(before); writeFileSync(p, after)
-    refused(root, 'overlays/ok-shared-breakglass/kustomization.yaml does not pin the image')
+    refused(root, 'overlays/ok-shared-breakglass/kustomization.yaml does not pin the linux/amd64 child')
   })
 
   type Entry = { image: unknown; platforms: Record<string, string>; tag?: string }

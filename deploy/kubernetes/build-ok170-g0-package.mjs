@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import {
-  CONSOLE_IMAGE, bootstrapReleaseTag, commitRevision, findRejectedImage, imageDigests,
+  CONSOLE_IMAGE, bootstrapReleaseTag, commitRevision, deploymentImage, findRejectedImage, imageDigests, runtimeImage,
   isRecord, loadExpectedDigests, overlays, parse, recoveryState, sameKeys, validateImageEntry, validateOverlayPin,
 } from './recovery-image.mjs'
 import { renderRecovery } from './recovery-render.mjs'
@@ -147,9 +147,9 @@ function literalEnv(app, name) {
   return entries[0]
 }
 
-function withImage(deployment, container, { image }) {
+function withImage(deployment, container, entry, role) {
   const artifact = structuredClone(deployment)
-  appContainer(artifact, container).image = image
+  appContainer(artifact, container).image = deploymentImage(entry, role)
   return artifact
 }
 
@@ -177,10 +177,6 @@ function validateIdentifiers(identifiers, baseline) {
   }
   if (suffixes.size !== values.length) throw new Error('identifiers.json UUID suffixes must be distinct.')
   return sortedJson(identifiers)
-}
-
-function runtimeImage(container, { image, platforms }) {
-  return { container, image, imageIDs: Object.values(platforms) }
 }
 
 function validateDeltas(entries, id) {
@@ -341,6 +337,7 @@ async function build(flags) {
   const { overlay = liveOverlay, checkpoint = 'g0' } = flags
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(overlay)) throw new Error('--overlay must name a directory under deploy/kubernetes/overlays.')
   if (!Object.hasOwn(checkpoints, checkpoint)) throw new Error('--checkpoint must be g0, post-upgrade, rollback, or forward.')
+  if (flags.ownership === 'pre-h' && checkpoint !== 'g0') throw new Error('--ownership pre-h requires --checkpoint g0.') // guard: builder-pre-h-checkpoint
   const live = render(liveOverlay)
   const console = objectFrom(live, 'Deployment', 'ok-console')
   const producerDeployment = objectFrom(live, 'Deployment', producer)
@@ -368,14 +365,14 @@ async function build(flags) {
   template.annotations = { ...template.annotations, [rolloutControl]: identifiers.rolloutControl }
   const artifacts = {
     P1_MANIFEST: p1,
-    P0_MANIFEST: withImage(producerDeployment, 'producer', release.P0),
+    P0_MANIFEST: withImage(producerDeployment, 'producer', release.P0, 'P0'),
     C1_UPGRADE: c1,
     C1_UPGRADE_CONFIGMAP: objectFrom(live, 'ConfigMap', `${producer}-cluster-observations`),
     HANDOVER_ARTIFACT: { apiVersion: 'v1', kind: 'Service', metadata: { name: producer, namespace } },
     HANDOVER_UNDO_ARTIFACT: undoService,
     WITHDRAW: { ...service, spec: { ...service.spec, selector: { 'openkubes.io/ok170-fault': 'unavailable' } } },
     WITHDRAW_RESTORE: service,
-    C0_ROLLBACK: withTransition(withImage(console, 'console', release.C0), identifiers, 'rollback'),
+    C0_ROLLBACK: withTransition(withImage(console, 'console', release.C0, 'C0'), identifiers, 'rollback'),
     C1_FORWARD: withTransition(c1, identifiers, 'forward'),
     EMERGENCY_P_MANIFEST: p1,
     EMERGENCY_C_MANIFEST: withTransition(c1, identifiers, 'emergency'),
@@ -386,8 +383,8 @@ async function build(flags) {
   const files = new Map(Object.entries(artifacts).map(([name, artifact]) => [`${name}.json`, json(artifact)]))
   const [c, p] = checkpoints[checkpoint]
   const expectedImages = {
-    'Deployment/ok-console': runtimeImage('console', release[c]),
-    [`Deployment/${producer}`]: runtimeImage('producer', release[p]),
+    'Deployment/ok-console': runtimeImage('console', release[c], c),
+    [`Deployment/${producer}`]: runtimeImage('producer', release[p], p),
   }
   const admitted = admittedObjects(overlay === liveOverlay ? live : render(overlay))
   exactKeys(expectedImages, [...admitted].filter((id) => id.startsWith('Deployment/')), `expected-images.json for ${overlay}`)
@@ -399,13 +396,29 @@ async function build(flags) {
   if (!clientVersion?.gitVersion || !kustomizeVersion) {
     throw new Error('kubectl version --client must report both the kubectl client and kustomize versions.')
   }
+  const requiredAdmissions = [
+    'P1_MANIFEST.json', 'P0_MANIFEST.json', 'C1_UPGRADE.json', 'C0_ROLLBACK.json', 'C1_FORWARD.json',
+    'SAME_EPOCH_CONTROL.json', 'SAME_EPOCH_RESTORE.json',
+  ]
+  if (flags.ownership === 'pre-h') requiredAdmissions.push('HANDOVER_UNDO_ARTIFACT.json')
+  if (flags.ownership === 'post-h') {
+    requiredAdmissions.push('WITHDRAW.json', 'WITHDRAW_RESTORE.json', 'EMERGENCY_P_MANIFEST.json',
+      'EMERGENCY_C_MANIFEST.json', 'EMERGENCY_C_RETRY.json')
+    if (recovery.status === 'rendered') requiredAdmissions.push('recovery/bootstrap-deployment.json', 'recovery/post-recovery-deployment.json')
+  }
   files.set('manifest.json', json({
     sourceRevision: release.sourceRevision,
     sourceRevisionVerification: 'Claim from release.json. Verify against REVIEWED_CHECKOUT before approval.',
     renderVersions: { kubectl: clientVersion.gitVersion, kustomize: kustomizeVersion },
     checkpoint,
     ownership: flags.ownership ?? null,
-    c0p0Source: 'G0 live read; verified by runtime-identity at g0',
+    c0p0Source: {
+      g0: 'G0 live read; runtime-identity checks C0/P0 at G0.',
+      'post-upgrade': 'G0 live read retained for restoration; runtime-identity checks C1/P1 after upgrade.',
+      rollback: 'G0 live read; runtime-identity checks the restored C0/P0 pair.',
+      forward: 'G0 live read retained for restoration; runtime-identity checks the restored C1/P1 pair.',
+    }[checkpoint],
+    requiredAdmissions: flags['artifacts-only'] ? null : { checkpointObjects: [...admitted].sort(), artifacts: requiredAdmissions },
     overlay,
     artifactOverlay: liveOverlay,
     baseline,
@@ -438,6 +451,11 @@ try {
     ownership: { type: 'string' }, 'artifacts-only': { type: 'boolean', default: false },
     overlay: { type: 'string' }, checkpoint: { type: 'string' }, 'new-identifiers': { type: 'string' },
   } })
+  const options = new Set()
+  for (const { name } of tokens) {
+    if (options.has(name)) throw new Error(`Repeated option --${name}.`) // guard: builder-repeated-flag
+    options.add(name)
+  }
   if (values['new-identifiers'] !== undefined) {
     if (tokens.length !== 1) throw new Error('--new-identifiers must be used alone.')
     const identifiers = Object.fromEntries(Object.entries(identifierPrefixes).map(([key, prefix]) => [key, `${prefix}-${randomUUID()}`]))

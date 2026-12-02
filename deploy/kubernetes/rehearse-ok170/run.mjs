@@ -7,6 +7,7 @@ import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual as equal, promisify } from 'node:util'
+import { deploymentImage, runtimeImage } from '../recovery-image.mjs'
 import { prepareRun } from './binding.mjs'
 import { isRecord, prettyJson, refuseSymlinkAncestors, regularTree, sha256, stop, writePrivateJson } from './common.mjs'
 import { readJson } from './config.mjs'
@@ -54,12 +55,10 @@ async function runningConsoleRole(deployment, release, read, signal) {
   const matches = ready.map((pod) => {
     const imageID = pod.status.containerStatuses?.find((entry) => entry?.name === 'console' && entry.ready === true)?.imageID
     if (typeof imageID !== 'string') return []
+    const reported = imageID.replace(/^docker-pullable:\/\//, '')
     return ['C0', 'C1', 'C1R'].filter((role) => {
-      const image = release[role]?.image
-      const reported = imageID.replace(/^docker-pullable:\/\//, '')
-      const repository = image?.split('@')[0]
-      return repository && (reported === image || Object.values(release[role].platforms ?? {}).some((digest) =>
-        reported === repository + '@' + digest))
+      const { image, imageIDs } = runtimeImage('console', release[role], role)
+      return imageIDs.some((digest) => reported === `${image.split('@')[0]}@${digest}`)
     })
   })
   return matches.length && matches.every((roles) => roles.length === 1 && roles[0] === matches[0][0])
@@ -210,7 +209,7 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
   const priorConsoleRole = await runningConsoleRole(before, release, readObject, readSignal)
   if (!priorConsoleRole) { record.abortReason = 'ambiguous prior role'; return } // guard: run-prior-console
   record.abortPath = 'emergency-withdrawn'
-  const deferPair = before.spec?.template?.spec?.containers?.find(({ name }) => name === 'console')?.image !== release[priorConsoleRole]?.image
+  const deferPair = before.spec?.template?.spec?.containers?.find(({ name }) => name === 'console')?.image !== deploymentImage(release[priorConsoleRole], priorConsoleRole)
     || before.status?.observedGeneration !== before.metadata.generation || before.status?.updatedReplicas !== before.spec?.replicas
   const consoleArtifact = helpers.emergencyAttempted ? 'EMERGENCY_C_RETRY' : 'EMERGENCY_C_MANIFEST'
   const item = helpers.emergencyAttempted ? helpers.retryArtifact() : helpers.artifact('re', consoleArtifact)

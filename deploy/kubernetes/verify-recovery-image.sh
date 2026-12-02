@@ -52,17 +52,17 @@ recovery_record() {
   node --input-type=module - "$repo_root" "$script_dir/recovery-image.mjs" "$1" "$2" <<'EOF'
 import { pathToFileURL } from 'node:url'
 const [root, modulePath, mode, requested] = process.argv.slice(2)
-const { loadExpectedDigests, overlays, recoveryState, requireReleasedRecovery, validateOverlayPin } = await import(pathToFileURL(modulePath).href)
+const { loadExpectedDigests, overlays, requireReleasedRecovery, validateOverlayPin } = await import(pathToFileURL(modulePath).href)
 const expected = await loadExpectedDigests(root)
+requireReleasedRecovery(expected)
 for (const name of Object.values(overlays)) await validateOverlayPin(name, expected, root)
 const entry = expected[overlays.bootstrap]
 if (mode === 'registry') {
-  requireReleasedRecovery(expected)
   if (requested !== entry.image) throw new Error('the reference does not match the provenance image and digest')
-} else if (recoveryState(entry) === 'released' && requested !== entry.provenance.revision) {
+} else if (requested !== entry.provenance.revision) {
   throw new Error('requested commit does not match the recovery provenance revision') // guard: verifier-local-revision
 }
-console.log(recoveryState(entry) === 'unreleased' ? 'bootstrap bff' : `${entry.provenance.authMode} ${entry.provenance.dataMode}`)
+console.log(`${entry.provenance.authMode} ${entry.provenance.dataMode}`)
 EOF
 }
 
@@ -136,7 +136,7 @@ verify_local() {
 verify_registry() {
   local reference=$1 metadata attestation index
   [[ $reference =~ ^[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$ ]] || { echo "the image must be referenced by digest" >&2; exit 2; }
-  recovery_record registry "$reference" >/dev/null
+  recovery_record registry "$reference" >/dev/null || fail "invalid bootstrap release reference or recovery pins"
   command -v gh >/dev/null 2>&1 || { echo "gh is required for the attestation check" >&2; exit 2; }
   index=$(docker buildx imagetools inspect --raw "$reference") || fail "cannot read registry index for $reference"
   metadata=$(docker buildx imagetools inspect "$reference" --format '{{json .Image}}') || fail "cannot read registry metadata for $reference"

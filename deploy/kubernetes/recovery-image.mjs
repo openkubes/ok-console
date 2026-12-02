@@ -57,6 +57,19 @@ export function validateImageEntry(entry, name, repository, allowSentinel = fals
   return sentinel
 }
 
+// The live rollback pair reuses its recorded references. New releases deploy
+// the amd64 child while their index remains the signed release identity.
+export const liveImageRole = (role) => role === 'C0' || role === 'P0'
+export const deploymentImage = ({ image, platforms }, role) =>
+  liveImageRole(role) ? image : `${image.split('@')[0]}@${platforms['linux/amd64']}`
+
+export function runtimeImage(container, entry, role) {
+  const image = deploymentImage(entry, role)
+  const imageIDs = Object.values(entry.platforms)
+  if (liveImageRole(role)) imageIDs.push(image.split('@')[1])
+  return { container, image, imageIDs }
+}
+
 export const imageDigests = (entry) => [entry.image.split('@')[1], ...Object.values(entry.platforms)]
 export const commitRevision = (value) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
 export const bootstrapReleaseTag = (value) => typeof value === 'string' && /^dev-v[0-9][0-9A-Za-z.-]{0,63}$/.test(value)
@@ -65,9 +78,18 @@ export const bootstrapReleaseTag = (value) => typeof value === 'string' && /^dev
 const rejectedDigests = [
   ['5ddb683f54a41922dbe16a8817c59c4e05', '7e860c474895a18ae8c346f98cf903'],
   ['5c967e2b1e744cff9f6d5fdc290569d02', 'f5624cacee80527a748df020d5f035c'],
+  ['9049ce6a2a620471d2acdd2b7ddf7d6a', '599891cd1ec701ffd8d76d0b104f1e54'],
+  ['3700f53fa39f826d42948ed7a7420b5a', '7b9249676c11d2578fb3d1fced9785cf'],
+  ['2390f2b9c0d1d61caa8dcafce74caa4a', 'c0e6aadbb2286ce510cd7944d2dd2012'],
+  ['7fc4c605450a7841e52ea2ffbb1aebf4', 'dd6473740af64aa0d864abda9cf96a2a'],
+  ['e462147fb0d476b451bf21bcfa87ef8d', 'c4d476600cea869f03cd75f06130674e'],
+  ['8ec367fb6f51cf100864ce4da850499f', '5fade09535bd353b8f84547bdabd97d4'],
 ].map((parts) => parts.join(''))
 const rejectedTags = [
   ['dev-breakglass-v0.1.0-', 'rc.30'],
+  ['dev-breakglass-v0.1.0-', 'rc.31'],
+  ['dev-v0.1.0-', 'rc.20'],
+  ['sha-4dd41e7d2c8ab844655e', '63a748f7f2290c4355b9'],
   ['console-observer-dev-v0.1.0-', 'rc.21'],
   ['sha-93c99385426ea3a2f52e', '77aeda83b85301288d6c'],
   ['sha-96027be2d8eefd9a20d', '13a96d021fde351ea43e9'],
@@ -126,7 +148,7 @@ export const validateOverlayPin = async (name, expected, root = '.') => {
   const [kustomization] = parse('yaml', await readFile(resolve(root, overlay, 'kustomization.yaml'), 'utf8'), `${overlay}/kustomization.yaml is not valid YAML.`)
   const pins = (Array.isArray(kustomization?.images) ? kustomization.images : []).filter((entry) => entry?.name === CONSOLE_IMAGE)
   if (pins.length !== 1 || (pins[0].newName ?? CONSOLE_IMAGE) !== CONSOLE_IMAGE || pins[0].newTag !== undefined
-    || `${CONSOLE_IMAGE}@${pins[0].digest}` !== expected[name].image) {
-    throw new Error(`${overlay}/kustomization.yaml does not pin the image in ${expectedDigestsPath}.`) // guard: overlay-pin
+    || (pins[0].digest ?? null) !== expected[name].platforms['linux/amd64']) {
+    throw new Error(`${overlay}/kustomization.yaml does not pin the linux/amd64 child in ${expectedDigestsPath}.`) // guard: overlay-pin
   }
 }

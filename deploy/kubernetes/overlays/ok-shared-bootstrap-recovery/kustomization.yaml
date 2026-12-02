@@ -7,7 +7,7 @@ resources:
 images:
   - name: ghcr.io/openkubes/ok-console
     newName: ghcr.io/openkubes/ok-console
-    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    digest: sha256:5309e1e945056a3c399960f558c488d4bfcdb89276c673902707617307419e3a
 
 patches:
   - path: deployment-bootstrap-recovery.yaml

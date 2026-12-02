@@ -185,13 +185,11 @@ through `keycloak-openkubes`; break-glass local access additionally requires a
 audit Evidence to PostgreSQL.
 
 The recovery overlays (`ok-shared-bootstrap-recovery`, `ok-shared-breakglass`)
-take their Console image from `overlays/expected-digests.json`: the index digest
-and the platform-child digests per overlay. The recovery renderer refuses an
-overlay whose pin or rendered image differs from that file. Only the bootstrap entry
-contains provenance (`authMode`, `dataMode`, `releaseTag`, `revision`). Its all-zero
-digest is an unreleased sentinel with empty platforms and null provenance values;
-rendering refuses before output until the separately authorized
-[release step](../../docs/evidence/ok-170/maintenance-procedure.md#bootstrap-recovery-image-release).
+pin the linux/amd64 children in `overlays/expected-digests.json`. Both records
+retain the signed index and the platform-child digests. The renderer requires
+the overlay pin and rendered Console image to match the recorded amd64 child.
+The released bootstrap entry includes provenance (`authMode`, `dataMode`,
+`releaseTag`, `revision`). The renderer refuses an unreleased sentinel.
 `verify-recovery-image.sh local <commit>` checks two clean bootstrap builds without
 publishing; `RECOVERY_VERIFY_BUILD_AUTH_MODE=breakglass` must fail at the auth-mode
 label. Registry mode verifies a coordinated staged release tree against its record.
@@ -351,7 +349,9 @@ versions before approval. Compare `SHA256SUMS` with the verifier's pathname
 ordering using `LC_ALL=C`.
 
 Select `g0`, `post-upgrade`, `rollback` or `forward` for the checkpoint's
-runtime identity. Phase 3.1 expects C0/P0 during rollback. Pass the reviewed
+runtime identity. Phase 3.1 expects C0/P0 during rollback. The recorded live
+index is an accepted runtime identity for C0/P0. Candidate Deployments use the
+linux/amd64 child, while each release entry retains its index identity. Pass the reviewed
 baseline overlay's directory name with `--overlay` (default `ok-shared-live`),
 and point `OK170_OVERLAY` at that directory when running the verifier.
 The builder uses that overlay for verifier inputs and uses `ok-shared-live`

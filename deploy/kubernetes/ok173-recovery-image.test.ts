@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
-import { recoveryTree, releasedEntry, releasedProvenance as released } from './fixtures/releasedRecovery'
+import expectedDigests from './overlays/expected-digests.json'
+import { recoveryTree, stageSentinel, releasedEntry, releasedProvenance as released } from './fixtures/releasedRecovery'
 const exec = promisify(execFile)
 const read = (path: string) => readFile(new URL(path, import.meta.url), 'utf8')
 
@@ -51,9 +52,7 @@ describe('OK-173 recovery image verifier', () => {
       await cp(join(staged, 'deploy'), join(dir, 'deploy'), { recursive: true })
       await rm(staged, { recursive: true, force: true })
       if (stage === 'sentinel') {
-        for (const file of ['overlays/expected-digests.json', 'overlays/ok-shared-bootstrap-recovery/kustomization.yaml']) {
-          await writeFile(join(dir, 'deploy/kubernetes', file), await read('./' + file))
-        }
+        await stageSentinel(dir)
       } else if (stage === 'overlap') {
         const file = join(dir, 'deploy/kubernetes/overlays/expected-digests.json')
         const record = JSON.parse(await readFile(file, 'utf8'))
@@ -86,7 +85,7 @@ describe('OK-173 recovery image verifier', () => {
     ['registry-configs rejects missing configuration', { metadata: { 'linux/amd64': metadataFor()['linux/amd64'] } }, 'configuration platforms do not equal'],
     ['an unreleased staged tree', { stage: 'sentinel' }, 'No bootstrap-built recovery image has been released'],
     ['overlapping staged digests', { stage: 'overlap' }, 'must not overlap'],
-    ['a stale staged pin', { stage: 'stale' }, 'does not pin the image'],
+    ['a stale staged pin', { stage: 'stale' }, 'does not pin the linux/amd64 child'],
     ['a break-glass platform', { metadata: metadataFor({ 'io.openkubes.console.auth-mode': 'breakglass' }) }, 'auth-mode label is breakglass'],
     ['a fixture data mode', { metadata: metadataFor({ 'io.openkubes.console.data-mode': 'fixture' }) }, 'data-mode label'],
     ['another revision label', { metadata: metadataFor({ 'org.opencontainers.image.revision': 'd'.repeat(40) }) }, 'revision label does not match'],
@@ -96,6 +95,8 @@ describe('OK-173 recovery image verifier', () => {
     ['an attestation from another repository', { attestation: attestationFor({ repository: 'https://github.com/example/ok-console' }) }, 'no attestation binds'],
     ['no attestation', { attestation: [] }, 'no attestation binds'],
     ['a failed attestation verification', { ghFails: true }, 'no valid publish-dev-image build-provenance attestation'],
+    ['the recorded C1 index in the bootstrap verifier', { ref: expectedDigests['ok-shared-breakglass'].image }, 'does not match the provenance'],
+    ['the C1-R deploy child as the registry identity', { ref: 'ghcr.io/openkubes/ok-console@' + releasedEntry.platforms['linux/amd64'] }, 'does not match the provenance'],
     ['a reference to another digest', { ref: `ghcr.io/openkubes/ok-console@sha256:${'cd'.repeat(32)}` }, 'does not match the provenance'],
   ])('fails registry mode for %s', async (_case, options, message) => {
     const result = await runRegistry(options)
@@ -163,12 +164,26 @@ it('verifier-local-revision rejects a released record for another requested comm
     expect((await recordHelper(root, 'local', 'c'.repeat(40))).stdout).toBe('bootstrap bff\n')
   } finally { await rm(root, { recursive: true, force: true }) }
 }, 60_000)
-it('local sentinel expectations stay bootstrap bff with null provenance', async () => {
+it('local verification refuses a staged sentinel', async () => {
   const root = await recoveryTree()
   try {
-    for (const file of ['overlays/expected-digests.json', 'overlays/ok-shared-bootstrap-recovery/kustomization.yaml']) {
-      await writeFile(join(root, 'deploy/kubernetes', file), await read('./' + file))
+    await stageSentinel(root)
+    await expect(recordHelper(root, 'local', 'd'.repeat(40)))
+      .rejects.toMatchObject({ stderr: expect.stringContaining('No bootstrap-built recovery image has been released') })
+  } finally { await rm(root, { recursive: true, force: true }) }
+}, 60_000)
+
+it.each(['local', 'registry'] as const)('checks the deploy child independently of the index in %s mode', async (mode) => {
+  const root = await recoveryTree()
+  try {
+    const revision = mode === 'local' ? released.revision : releasedEntry.image
+    const path = join(root, 'deploy/kubernetes/overlays/ok-shared-bootstrap-recovery/kustomization.yaml')
+    const source = await readFile(path, 'utf8')
+    for (const wrong of [releasedEntry.image.split('@')[1], releasedEntry.platforms['linux/arm64'], 'sha256:' + '0'.repeat(64)]) {
+      await writeFile(path, source.replace(releasedEntry.platforms['linux/amd64'], wrong))
+      await expect(recordHelper(root, mode, revision)).rejects.toMatchObject({
+        stderr: expect.stringContaining('does not pin the linux/amd64 child'),
+      })
     }
-    expect((await recordHelper(root, 'local', 'd'.repeat(40))).stdout).toBe('bootstrap bff\n')
   } finally { await rm(root, { recursive: true, force: true }) }
 }, 60_000)

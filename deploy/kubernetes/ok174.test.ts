@@ -9,8 +9,8 @@ import { recoveryTree, runRenderer, releasedEntry } from './fixtures/releasedRec
 const read = (path: string) => readFile(new URL(path, import.meta.url), 'utf8')
 import expectedDigests from './overlays/expected-digests.json'
 
-const digest = expectedDigests['ok-shared-breakglass'].image.split('@')[1]
-const bootstrapDigest = expectedDigests['ok-shared-bootstrap-recovery'].image.split('@')[1]
+const digest = expectedDigests['ok-shared-breakglass'].platforms['linux/amd64']
+const bootstrapDigest = expectedDigests['ok-shared-bootstrap-recovery'].platforms['linux/amd64']
 const envValue = (manifest: string, name: string) => {
   const match = manifest.match(new RegExp(`- name: ${name}\\n\\s+value: ([^\\s]+)`))
   if (!match) throw new Error(`${name} is missing from the rendered Deployment.`)
@@ -37,7 +37,6 @@ describe('bootstrap recovery profile', () => {
 
     expect(bootstrapOverlay).toContain(bootstrapDigest)
     expect(bootstrapOverlay).not.toContain(digest)
-    expect(bootstrapDigest).toBe(`sha256:${'0'.repeat(64)}`)
     expect(bootstrapPatch).toContain('value: "false"')
     expect(bootstrapPatch).toContain('value: bootstrap')
     expect(bootstrapPatch).toContain('REPLACE_BOOTSTRAP_RECOVERY_EPOCH')
@@ -76,7 +75,7 @@ describe('bootstrap recovery profile', () => {
 
       expect(new Set(firstValues).size).toBe(4)
       expect(new Set([...firstValues, ...secondValues]).size).toBe(8)
-      expect(first.bootstrap).toContain(`image: ghcr.io/openkubes/ok-console@${releasedEntry.image.split('@')[1]}`)
+      expect(first.bootstrap).toContain(`image: ghcr.io/openkubes/ok-console@${releasedEntry.platforms['linux/amd64']}`)
       expect(first.bootstrap).not.toContain(digest)
       expect(first.restored).toContain(`image: ghcr.io/openkubes/ok-console@${digest}`)
       expect(`${first.bootstrap}${first.restored}`).not.toMatch(/REPLACE_(?:BOOTSTRAP|POST_RECOVERY)_/)

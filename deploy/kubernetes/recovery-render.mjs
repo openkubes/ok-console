@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { CONSOLE_IMAGE, expectedDigestsPath, isRecord, overlays, parse, requireReleasedRecovery, validateOverlayPin } from './recovery-image.mjs'
+import { CONSOLE_IMAGE, deploymentImage, expectedDigestsPath, isRecord, overlays, parse, requireReleasedRecovery, validateOverlayPin } from './recovery-image.mjs'
 
 const repository = CONSOLE_IMAGE
 
@@ -19,7 +19,7 @@ export async function renderRecovery(expectedDigests, values, root = '.') {
   requireReleasedRecovery(expectedDigests)
   const prepare = async (name, replacements) => {
     const overlay = `deploy/kubernetes/overlays/${name}`
-    const { image } = expectedDigests[name]
+    const image = deploymentImage(expectedDigests[name])
     await validateOverlayPin(name, expectedDigests, root)
     let manifest = render(overlay, root)
     for (const [placeholder, value] of Object.entries(replacements)) {
@@ -40,7 +40,7 @@ export async function renderRecovery(expectedDigests, values, root = '.') {
     const deployments = objects.filter((o) => o?.kind === 'Deployment' && o.metadata?.name === 'ok-console')
     const app = deployments.flatMap((o) => (o.spec?.template?.spec?.containers ?? []).filter((c) => c?.name === 'console'))
     if (deployments.length !== 1 || deployments[0].metadata?.namespace !== 'openkubes-console' || app.length !== 1 || app[0].image !== image || consoleImages.some((reference) => reference !== image)) {
-      throw new Error(`Rendered ${overlay} does not run exactly the image in ${expectedDigestsPath}.`)
+      throw new Error(`Rendered ${overlay} does not run exactly the linux/amd64 child in ${expectedDigestsPath}.`)
     }
     return manifest
   }

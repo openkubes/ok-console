@@ -44,6 +44,20 @@ function rejectedInRenders(root: string, paths: string[]) {
   })
 }
 
+it.each([
+  '9049ce6a2a620471d2ac' + 'dd2b7ddf7d6a599891cd1ec701ffd8d76d0b104f1e54',
+  '3700f53fa39f826d4294' + '8ed7a7420b5a7b9249676c11d2578fb3d1fced9785cf',
+  '2390f2b9c0d1d61caa8d' + 'cafce74caa4ac0e6aadbb2286ce510cd7944d2dd2012',
+  '7fc4c605450a7841e52e' + 'a2ffbb1aebf4dd6473740af64aa0d864abda9cf96a2a',
+  'e462147fb0d476b451bf' + '21bcfa87ef8dc4d476600cea869f03cd75f06130674e',
+  '8ec367fb6f51cf100864' + 'ce4da850499f5fade09535bd353b8f84547bdabd97d4',
+  'dev-breakglass-v0.1.' + '0-rc.31',
+  'dev-v0.1.0-r' + 'c.20',
+  'sha-4dd41e7d2c8ab844' + '655e63a748f7f2290c4355b9',
+])('blocks rejected release identifier %s', (identifier) => {
+  expect(findRejectedImage(`image: ghcr.io/openkubes/ok-console:${identifier}`)).toBe(identifier)
+})
+
 it('keeps rejected image digests and tags out of deploy files', () => {
   const paths = deployFiles(deploy)
   expect(paths).toContain('kubernetes/recovery-image.mjs')

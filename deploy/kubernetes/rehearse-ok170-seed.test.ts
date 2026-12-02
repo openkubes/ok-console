@@ -91,9 +91,9 @@ it('one extra path produces exact fidelity STOP and retained paths after the set
   const diff = JSON.parse(readFileSync(join(s.out, 'fidelity.json'), 'utf8'))['Service/observed-state-producer']
   expect(diff.entries[0].extra).toEqual(['["f:spec","f:selector","f:one-path"]'])
 }))
-for (const form of ['index', 'bare-digest']) it('records and refuses ' + form + ' imageID', () => withFixture((f) => {
+for (const form of ['platform-child', 'bare-digest']) it('records and refuses an unapproved ' + form + ' imageID', () => withFixture((f) => {
   const s = seedFixture(m, f), release = JSON.parse(readFileSync(f.config.releaseJson, 'utf8'))
-  s.settings.badImage = form === 'index' ? release.C0.image : release.C0.platforms['linux/amd64']
+  s.settings.badImage = form === 'platform-child' ? release.C1.image : release.C0.platforms['linux/amd64']
   expect(s.execute).toThrow('STOP seed imageID-form')
   const record = JSON.parse(readFileSync(join(s.out, 'seed-record.json'), 'utf8'))
   expect(record.imageIDs[0]).toMatchObject({ form, approved: false })

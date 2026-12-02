@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomBytes, scryptSync } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { parse } from '../recovery-image.mjs'
+import { liveImageRole, parse } from '../recovery-image.mjs'
 import { stop, readJson } from './config.mjs'
 import { kubectl, checkTarget, assertSetupAbsent, createMarker, recordCreatedObject } from './target.mjs'
 import { patchDeployment } from './packages.mjs'
@@ -142,13 +142,13 @@ export function loadReferences(config) {
   return refs.map((o) => ({ ...o, metadata: { ...o.metadata, name: o.metadata?.name ?? o.name, managedFields: o.metadata?.managedFields ?? o.managedFields } }))
 }
 
-export function imageIDForm(imageID, release, platform) {
+export function imageIDForm(imageID, release, platform, role) {
   const normalized = typeof imageID === 'string' ? imageID.replace(/^docker-pullable:\/\//, '') : ''
   const match = /^([^\s@]+)@(sha256:[a-f0-9]{64})$/.exec(normalized)
   const approved = release.platforms?.[platform]
   const repository = release.image.split('@')[0]
   const form = !match ? (/^sha256:[a-f0-9]{64}$/.test(normalized) ? 'bare-digest' : 'unrecognized') : match[2] === release.image.split('@')[1] ? 'index' : 'platform-child'
-  return { form, approved: Boolean(match && form === 'platform-child' && match[1] === repository && match[2] === approved) }
+  return { form, approved: Boolean(match && match[1] === repository && (form === 'index' ? liveImageRole(role) : match[2] === approved)) }
 }
 export function assertImageID(observed) {
   if (!observed.approved) stop('seed', 'imageID-form') // guard: seed-image-id
@@ -475,7 +475,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
             const status = pod.status?.containerStatuses?.find((s) => s.name === container.name)
             const node = nodes.find((n) => n.metadata.name === pod.spec.nodeName)
             const platform = `${node?.metadata.labels?.['kubernetes.io/os']}/${node?.metadata.labels?.['kubernetes.io/arch']}`
-            const result = imageIDForm(status?.imageID, release[role], platform)
+            const result = imageIDForm(status?.imageID, release[role], platform, role)
             record.imageIDs.push({ pod: pod.metadata.name, container: container.name, role, platform, ...result }); save()
             assertImageID({ ...result, approved: result.approved && container.name === containerName && status?.ready === true })
           }

@@ -1,6 +1,6 @@
 # OK-170 maintenance procedure — separate review required
 
-> **Prepared for candidate C1 / C1-R / P1 (same-epoch upgrade).** Revised after the founder decision in OK-170 comment 15421: bounded preparation only, no live execution. It must be re-reviewed against the current candidate, its published digests and the disposable rehearsal evidence before any use. Anything that changes after that review needs a new review.
+> **Prepared for the released C1 / C1-R / P1 candidates (same-epoch upgrade).** Revised after the founder decision in OK-170 comment 15421: bounded preparation only, no live execution. It must be re-reviewed against the current candidate, its published digests and the disposable rehearsal evidence before any use. Anything that changes after that review needs a new review.
 
 > **This document is not an execution approval.** Merging it authorizes no change on ok-shared. Image publication, tagging, signing, ok-shared live reads or changes, deployment, PKI or Keycloak changes, live fault drills and production rollout each need a separate, explicit approval. Every live step needs approval of the hashed G0 package and a dated UTC window.
 
@@ -20,19 +20,19 @@ Approved sequence (OK-170 comment 15421): (a) prerequisite PRs reviewed; (b) bui
 | Rollback | Decision 3(b): C0/P0 is used only while the Console is withdrawn fail-closed, so stale data is never served as Current. C0/P0 is not an authorized serving state. Return to verified C1/P1 on GO; otherwise remain withdrawn until an explicitly approved safe recovery. Proven on a disposable cluster first. |
 | Identifiers | Same-epoch upgrade: C1 keeps E0/A0. Every later transition takes an unused value from the [identifier ledger](#identifier-ledger). |
 | Identity/origin | Owner-attested mapped/unmapped test identities, exact HTTPS callback, PKCE, trusted issuer and working emergency access. Approve the browser origin/callback at G0; prove reachability at G1 before browser tests. No edits to the shared Keycloak realm, signing keys or client configuration. |
-| Recovery readiness | The bootstrap recovery overlay pins C1-R; the breakglass (post-recovery) overlay pins C1. `deploy/kubernetes/overlays/expected-digests.json` holds, per recovery overlay, the index digest and platform-child digests; `deploy/kubernetes/render-ok-shared-recovery.mjs` fails unless each overlay's pin and rendered image equal that file. The bootstrap entry is an unreleased all-zero sentinel; the breakglass entry currently retains rc.3 pending the separate reviewed C1 pin change below. Rendering refuses until the separately authorized bootstrap recovery image release step below updates its record and pin together. |
+| Recovery readiness | The bootstrap recovery overlay pins C1-R and the breakglass (post-recovery) overlay pins C1. Both use the recorded linux/amd64 child from `deploy/kubernetes/overlays/expected-digests.json`. For each overlay the renderer compares both the pin and the Deployment image against that child. The record retains the verified index and both platform children. |
 | Budgets | Proposed: initial Console rollout ≤300 s; other Deployments ≤180 s each; browser lifecycle ≤10 min; withdrawal convergence ≤30 s; individual source request ≤10 s. Pending-flow rejection must finish <300 s from flow start, including rollout. Approve an adequate total window. |
 
 ### Candidate pair
 
-| Role | Image | Source | Profile / tag | Digest |
-|---|---|---|---|---|
-| C1 Console | `ghcr.io/openkubes/ok-console` | ok-console main `9cb963e2c87c8eccc51a11dce302c92e45658dc4` | breakglass, `dev-breakglass-v0.1.0-rc.30` | Unpublished (set at publication) |
-| C1-R Console recovery | same repository | same source `9cb963e` | bootstrap, `dev-v0.1.0-rc.20`; bootstrap recovery overlay only | Unpublished (set at publication) |
-| P1 producer | `ghcr.io/openkubes/observed-state-producer` | openkubes `96027be` | `console-observer-dev-v0.1.0-rc.21` | Unpublished (set at publication) |
-| C0 / P0 | Live pair | Recorded at G0 | Recorded at G0 | Full index and platform-child digests recorded at G0 |
+| Role | Image | Source | Profile / tag | Index digest | linux/amd64 child | linux/arm64 child |
+|---|---|---|---|---|---|---|
+| C1 Console | `ghcr.io/openkubes/ok-console` | ok-console `928a2f102cd1bcb4034b8cf43e73ee5aa1305635` | breakglass/bff, `dev-breakglass-v0.1.0-rc.32` | `sha256:7246decae885b593121908d0cdb2b0d3702d162e8d047906affc7050a99b5ac2` | `sha256:b6f851f3277f14b5fcfc1bf538b935603b73b8c3effbfb14441f3525ba04d755` | `sha256:0aef3d84ff02b54a83469fd98b9c9f4335eda2085cafaa06b841429cb6653699` |
+| C1-R Console recovery | `ghcr.io/openkubes/ok-console` | ok-console `928a2f102cd1bcb4034b8cf43e73ee5aa1305635` | bootstrap/bff, `dev-v0.1.0-rc.21` | `sha256:9d4cd302d7ba52482150652373a61e35842664c4b4ce70907d2eacdd46f151bc` | `sha256:5309e1e945056a3c399960f558c488d4bfcdb89276c673902707617307419e3a` | `sha256:adc02590e443f57ba525eca9d2c3c1064f64ba4c2efdc2253dec0efc685b7250` |
+| P1 producer | `ghcr.io/openkubes/observed-state-producer` | openkubes `fe9d8c343df71f64ec283ba8e717f5a692bdce36` | `console-observer-dev-v0.1.0-rc.22` | `sha256:dd2d3b1907cc34524ab005669f6f5d64eb04e1b83a5bbdbbff69dbcf4d61b1c3` | `sha256:de83ba15a614bc9c6fd4a9046d4855450e4bef90c0e0a6851f841cf4fadf0c0c` | `sha256:622100bd235ba53fbcb232c5edef148abd8cfc1255fd6cf5471f9f7671a6edb5` |
+| C0 / P0 | Live pair | Recorded at G0 | Recorded at G0 | Full index recorded at G0 | Recorded at G0 | Recorded at G0 when present |
 
-Publication is conditional (decision 1): it is requested separately after the PRs and build preflight. C1-R exists because the bootstrap recovery overlay sets `OK_CONSOLE_LOCAL_ACCESS_MODE=bootstrap` with OIDC off, and a breakglass browser build rejects a Bootstrap session. P1 carries openkubes #452 (truthful observation times); the live producer revision `ad351c9` predates it. C1-R and C1 have different digests, so every digest file keeps one entry per overlay.
+The signed releases above are verified and pinned. The Console candidate source moved from `4dd41e7` to `928a2f1` after #186 re-pinned the runtime base for libzstd1 CVE-2026-124851. Trivy rejected the earlier breakglass rc.31 and bootstrap rc.20 builds. The two Console builds from `928a2f1` share a source-SHA tag, so use their recorded digests. C1-R supplies the bootstrap browser profile required by the recovery overlay with OIDC off. P1 carries openkubes #452 (truthful observation times).
 
 ### Identifier ledger
 
@@ -56,8 +56,8 @@ Namespace `openkubes-console`, overlay `overlays/ok-shared-live`. These deltas b
 
 | Object | Approved change |
 |---|---|
-| Deployment `ok-console` | Image C0 → C1 (pinned index digest). Env `OK_CONSOLE_DRY_RUN_URL` tracked in the overlay with its unchanged live value (D6). The live variable was added by `kubectl set env`, so the dry-run may show a position change: only the windowed dry-run decides, and an unapproved reorder stops. |
-| Deployment `observed-state-producer` | Image P0 → P1 (pinned index digest). |
+| Deployment `ok-console` | Image C0 → C1 (deploys by the linux/amd64 child, with the index retained as the verified identity). Env `OK_CONSOLE_DRY_RUN_URL` tracked in the overlay with its unchanged live value (D6). The live variable was added by `kubectl set env`, so the dry-run may show a position change: only the windowed dry-run decides, and an unapproved reorder stops. |
+| Deployment `observed-state-producer` | Image P0 → P1 (deploys by the linux/amd64 child, with the index retained as the verified identity). |
 | ConfigMap `observed-state-producer-cluster-observations` | Field deltas from the approved G0 read only. The proposal's render expected removal of `ok-mgmt.profile` and three `revision` fields; live content is unverified, so repository content is not assumed to equal live. (set at G0) |
 | Service `observed-state-producer` | Step H releases only `ok-173-breakglass` field ownership; the approved undo restores it before deploy on abort. The Service values and generation are preserved by both gates. |
 | Unchanged | Migrations ConfigMap (the live init container runs only `006_*`; `005_local_identity.sql` is not in this overlay, so C1's compatibility with the live schema is shown in rehearsal), Ingress, NetworkPolicies, RBAC, certificates. |
@@ -139,7 +139,7 @@ Stop on every unexpected command failure. No Secret values, value hashes, creden
 | ID | Read-only command / inspection | Required observation |
 |---|---|---|
 | Q1 | `k get deployment ok-console observed-state-producer -o custom-columns='NAME:.metadata.name,GEN:.metadata.generation,OBS:.status.observedGeneration,DESIRED:.spec.replicas,UPDATED:.status.updatedReplicas,READY:.status.readyReplicas,AVAILABLE:.status.availableReplicas,IMAGE:.spec.template.spec.containers[*].image'` | Expected pair; observedGeneration equals generation; Console 2/2, producer 1/1. |
-| Q2 | `runtime-identity` through the verifier; at G0 against the C0/P0 digests recorded in the same read, after 1.2 against C1/P1 | Every running app Pod is owned by the current-revision ReplicaSet, Ready, and its imageID equals the approved platform-child digest; the Deployment is reread to catch a rollout between reads. No old, foreign or terminating app Pods. Init containers, including postgres-migrations, keep their separate pinned image. |
+| Q2 | `runtime-identity` through the verifier; at G0 against the C0/P0 digests recorded in the same read, after 1.2 against C1/P1 | Every running app Pod is owned by the current-revision ReplicaSet, Ready, and its imageID equals an approved platform-child digest. For C0/P0 the exact recorded live index is also accepted, including on rollback. C1, C1-R and P1 deploy by their linux/amd64 child and require a recorded platform-child imageID; the Deployment is reread to catch a rollout between reads. No old, foreign or terminating app Pods. Init containers, including postgres-migrations, keep their separate pinned image. |
 | Q3 | Verifier dry-run, ownership inventory and drift check; Service and Ingress included. Use the allowlist for the checkpoint and follow the admission order below. | Delta equals the change inventory exactly; managers match the allowlist and all required entries are present; full env-name set below, no envFrom, mounts/security/strategy/initContainers preserved. Any other manager or path stops G0. |
 | Q4 | `k get service observed-state-producer -o jsonpath='{.spec.selector}{"\n"}{.spec.clusterIP}{"\n"}'`; `k get endpointslices -l kubernetes.io/service-name=observed-state-producer -o json`; `k get pods -l openkubes.io/ok170-fault=unavailable -o name` | Approved selector/IP, one ready producer backend; the withdrawal selector matches zero Pods. Endpointslices are inspected for routing only. |
 | Q5 | `kubectl --context ok-shared-admin@ok-shared get ingress -A`; `kubectl --context ok-shared-admin@ok-shared -n ingress get service traefik -o jsonpath='{.spec.ports}{"\n"}{.status.loadBalancer}{"\n"}'` | Only the expected Console Ingress; route stays available throughout the window. |
@@ -176,7 +176,7 @@ done <<< "$RESOURCES"
 
 Before H, confirm that C1/C1-R/P1 are published and verified, the gate script and the handover, undo, rollback, withdrawal and recovery artifacts match their approved hashes, and the Keycloak route and callback are reachable. Confirm all decisions are in force, the window is announced and the independent observer is active.
 
-**G0 order.** Obtain Arash's advance approval of both hashed verifier packages and the dated UTC window. First run the pre-H package, with both producer Service Apply managers required and an empty Service value delta. Pass Q1–Q9 and every non-forced admission unaffected by H: `P1_MANIFEST`, `C1_UPGRADE`, their restorations, all Recovery E Deployment artifacts (including the two Console recovery renders), and the Ingress and ConfigMap checks. The pre-H package excludes `WITHDRAW`, `WITHDRAW_RESTORE` and the Recovery E admission sequence that depends on them. For a conflict on either Deployment, the Ingress or the ConfigMap, including a field co-owned by `ok-173-breakglass`, STOP and report before H. H is scoped to the producer Service.
+**G0 order.** Obtain Arash's advance approval of both hashed verifier packages and the dated UTC window. First run the pre-H package, with both producer Service Apply managers required and an empty Service value delta. Pass Q1–Q9 and every non-forced admission unaffected by H: `P1_MANIFEST`, `C1_UPGRADE`, their restorations, and the Ingress and ConfigMap checks. The pre-H package excludes `WITHDRAW`, `WITHDRAW_RESTORE` and the Recovery E artifacts, including the two Console recovery renders. For a conflict on either Deployment, the Ingress or the ConfigMap, including a field co-owned by `ok-173-breakglass`, STOP and report before H. H is scoped to the producer Service.
 
 The live namespace sets PodSecurity `warn: restricted` in `deploy/kubernetes/overlays/ok-shared-live/namespace.yaml`. The gate fails closed on any admission warning. G0 admission of every Deployment artifact must be warning-free. On any warning, STOP and report.
 
@@ -324,41 +324,30 @@ Record UTC, step, approval, operator/observer, exact sanitized commands/status/e
 
 - **Applies to:** candidate C1/C1-R/P1, the producer Service ownership handover, the same-epoch upgrade, rollback under decision 3(b), and field manager ok-172-live under decision 5.
 - **Shown in** the earlier disposable Talos Kubernetes v1.34.1 rehearsal, which used Service field ownership identical to the 2026-11-23 live managedFields read. The non-forced handover released `ok-173-breakglass` ownership and left the Service unchanged. `WITHDRAW` and `WITHDRAW_RESTORE` then admitted on the same UID. Re-applying the breakglass Service brought the conflict back. For the exact gate commands, retain the output of the [repository gate-proof script](../../../deploy/kubernetes/verify-gates-kind.sh), run through a kind-compatible adapter against an existing disposable Talos Kubernetes v1.34.1 cluster with the fixture namespace's PodSecurity set to `privileged`. That proof uses a fixture Service and covers the complete H and undo sequence, the stale resourceVersion and the exclusive-field rejection. Require the recorded `KIND-PROOF PASS` before citing the gate proof. Live execution evidence belongs to the recorded phase observations of a separately approved window.
-- **Follow-ups:** publication approval, digest pins, disposable rehearsal of the remaining procedure, the G0 package, window and owners, and AC4/AC10 evidence with independent review. After the window, the OK-173 owner removes the producer Service from `overlays/ok-shared-breakglass` or accepts re-co-ownership and plans to re-run H in the next approved window.
+- **Follow-ups:** disposable rehearsal of the remaining procedure, the G0 package, window and owners, and AC4/AC10 evidence with independent review. After the window, the OK-173 owner removes the producer Service from `overlays/ok-shared-breakglass` or accepts re-co-ownership and plans to re-run H in the next approved window.
   Make the pre-H undo check mechanical by requiring the `UNDO_SELECTED` paths to equal both the `RELEASE_SELECTED` paths and the `ok-173-breakglass` field set in the undo dry-run output.
   The Deployment admission steps were shown with PodSecurity set to `privileged`. Verify them under the live namespace's `restricted` policy.
   Open items stay in the [acceptance plan](acceptance-plan.md).
 
 ## C1 break-glass pin change
 
-After separately authorized C1 publication (`dev-breakglass-v0.1.0-rc.30` above),
-prepare its own reviewed change: update the `ok-shared-breakglass` record entry
-(index and platform-child digests) and that overlay's pin together to C1. The
-currently tracked rc.3 entry is not C1. Review the coordinated C1 change before
-freezing the recovery artifacts in the G0 package. This is separate from the
-bootstrap release step below.
+The breakglass overlay now pins the C1 linux/amd64 child. Its record contains
+the verified index and both platform children. Review the pin and the record
+together before freezing the G0 recovery artifacts.
 
 ## Bootstrap recovery image release
 
-This is a separate, separately authorized change; this PR publishes no image and does
-not release the sentinel. After publication is authorized, use the existing trusted
-`dev-v*` workflow for a bootstrap/bff build. Retain the immutable index digest,
-platform-child digests, full source revision and release tag with the signed provenance.
-
-Stage the candidate release in a review tree: update only the bootstrap entry in
-`deploy/kubernetes/overlays/expected-digests.json` with the released image, platform
-children and provenance `{authMode: bootstrap, dataMode: bff, releaseTag, revision}`,
-and update its overlay pin to the same digest. State is derived from the digest;
-there is no stored state. Preserve the breakglass entry and overlay pin. No bootstrap
-index or child digest may overlap the recorded breakglass index or children.
-
-Offline checks prove the record is well-formed, distinct from the recorded break-glass image and that the unreleased sentinel blocks rendering. They do not prove which build an image is. Bootstrap build identity (auth-mode=bootstrap label, GitHub build attestation from publish-dev-image, exact platform map) is established only by `verify-recovery-image.sh registry` against the staged release tree, and its output is attached to the reviewed release PR.
+The published C1-R bootstrap/bff release replaced the all-zero sentinel. Its
+overlay pins the linux/amd64 child. The release record keeps the signed index,
+both platform children and provenance `{authMode, dataMode, releaseTag, revision}`.
+The renderer and verifier reject an unreleased record. Bootstrap and breakglass
+index and child digests must be disjoint.
 
 `verify-recovery-image.sh local <rev>` validates the working tree’s record and overlay pins, then builds a clean archive of `<rev>`. This allows review of a staged release record before committing it; a released record must name that revision.
 
 
 From that staged tree, run `bash deploy/kubernetes/verify-recovery-image.sh registry
-<image@sha256:...>` against the exact candidate. It validates the shared schema and
+<image@sha256:...>` against the exact C1-R index. It validates the shared schema and
 both pins, then requires the raw index platform-to-child map to equal the record exactly and checks every platform's labels and the publish-dev-image attestation
 binding the source revision and tag. Registry verification must pass before the
 coordinated record and overlay pin change is accepted. Re-run the recovery renderer

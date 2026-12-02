@@ -48,7 +48,7 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
   }
   if (fault === 'owner') live.metadata.managedFields = [{ ...active, manager: 'other' }]
   const workloads = {
-    'Deployment/ok-console': deployment('ok-console', 'console', retry ? 'image-C1' : 'image-C0', fault === 'epoch' ? 'unused' : 'old'),
+    'Deployment/ok-console': deployment('ok-console', 'console', retry ? 'image-C1@sha256:C1' : 'image-C0@sha256:C0-index', fault === 'epoch' ? 'unused' : 'old'),
     'Deployment/observed-state-producer': deployment('observed-state-producer', 'producer', 'image-P0'),
   }
   function deployment(name, app, image, value) {
@@ -58,19 +58,19 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
   }
   const console = workloads['Deployment/ok-console']
   console.metadata.uid = 'console-uid'
-  if (fault === 'stuck') console.spec.template.spec.containers[0].image = 'image-C1'
-  const pods = (fault === 'mixed' ? ['C0', 'C1'] : [fault === 'prior' ? 'foreign' : retry ? 'C1' : 'C0']).map((role) => ({
+  if (fault === 'stuck') console.spec.template.spec.containers[0].image = 'image-C1@sha256:C1'
+  const pods = (fault === 'mixed' ? ['C0', 'C1'] : [fault === 'prior' ? 'foreign' : retry || fault === 'candidate-index' ? 'C1' : 'C0']).map((role) => ({
     metadata: { ownerReferences: [{ controller: true, kind: 'ReplicaSet', uid: 'fixture-rs' }] },
     status: { phase: 'Running', conditions: [{ type: 'Ready', status: 'True' }],
-      containerStatuses: [{ name: 'console', ready: true, imageID: 'image-' + role + '@sha256:' + role }] },
+      containerStatuses: [{ name: 'console', ready: true, imageID: 'image-' + role + '@sha256:' + role + (fault === 'candidate-index' || role === 'C0' ? '-index' : '') }] },
   }))
   const objects = {
     HANDOVER_UNDO_ARTIFACT: original,
     WITHDRAW: { ...opening(), spec: { selector: { 'openkubes.io/ok170-fault': 'unavailable' } } },
     WITHDRAW_RESTORE: original,
     EMERGENCY_P_MANIFEST: deployment('observed-state-producer', 'producer', 'image-P1'),
-    EMERGENCY_C_MANIFEST: deployment('ok-console', 'console', 'image-C1', params.epoch),
-    EMERGENCY_C_RETRY: deployment('ok-console', 'console', 'image-C1', 'retry'),
+    EMERGENCY_C_MANIFEST: deployment('ok-console', 'console', 'image-C1@sha256:C1', params.epoch),
+    EMERGENCY_C_RETRY: deployment('ok-console', 'console', 'image-C1@sha256:C1', 'retry'),
   }
   const events = [], applies = [], record = {}
   let n = 0, parkCount = 0, loginCount = 0
@@ -112,7 +112,7 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
   const helpers = {
     openingService: original, emergencyAttempted: retry, attemptedEpochs: new Set(fault === 'attempted-epoch' ? [params.epoch] : []),
     write, input: (name) => write(name), recoveryAllowlist: () => write('post-upgrade inventory'), artifact, retryArtifact: () => artifact('re', 'EMERGENCY_C_RETRY'),
-    release: () => (Object.fromEntries(['C0', 'C1', 'C1R'].map((role) => [role, { image: 'image-' + role, platforms: { arch: 'sha256:' + role } }]))),
+    release: () => (Object.fromEntries(['C0', 'C1', 'C1R'].map((role) => [role, { image: 'image-' + role + '@sha256:' + role + '-index', platforms: { 'linux/amd64': 'sha256:' + role } }]))),
     oldHandle: 'old-handle',
     rollout: async (_, __, ___, remainingMs) => {
       assert.equal(remainingMs, 150_000)
@@ -158,6 +158,7 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
     emergencyChecks: async (stdout, name, prior, _, deferred) => {
       events.push(['identity', stdout, name, prior])
       if (fault === 'stuck' && name === 'EMERGENCY_P_MANIFEST') assert.equal(deferred, true, 'stuck Console pair proof must wait for the Console apply')
+      if (retry && name === 'EMERGENCY_P_MANIFEST') assert.equal(deferred, false, 'a converged C1 child must be checked with the producer')
       if (fault === 'stale-old-context' && name === 'EMERGENCY_C_MANIFEST') now += 600_001
       if (fault === 'pair' && name === 'EMERGENCY_C_MANIFEST') throw new Error('pair verification failed')
     },
@@ -293,7 +294,7 @@ for (const [name, fault, message, applies] of [
   if (fault === 'conflict') assert.equal(f.record.abortPath, 'withdraw-failed')
 })
 
-for (const [id, fault] of [['run-prior-console', 'prior'], ['run-prior-inventory', 'prior-inventory'], ['mixed-running-roles', 'mixed']]) {
+for (const [id, fault] of [['run-prior-console', 'prior'], ['run-prior-inventory', 'prior-inventory'], ['mixed-running-roles', 'mixed'], ['candidate-index-stays-withdrawn', 'candidate-index']]) {
   add(id, async (api, dir) => {
     const f = routing(dir, { fault })
     let failure
@@ -986,6 +987,8 @@ export async function runRunCase(id, api = runApi) {
 }
 
 export const runCallsites = [
+  ['abort-runtime-index', "return imageIDs.some((digest) => reported === `${image.split('@')[0]}@${digest}`)", "return reported === release[role].image || imageIDs.some((digest) => reported === `${image.split('@')[0]}@${digest}`)", 'candidate-index-stays-withdrawn'],
+  ['abort-deploy-form', '!== deploymentImage(release[priorConsoleRole], priorConsoleRole)', '!== release[priorConsoleRole].image', 'emergency-retry'],
   ['fresh-undo', "      await procedure.rebaseline('abort before 1.2')", '      void procedure', 'response-lost-released'],
   ['admit-live', 'const live = await read(snapshot(item.id), signal)', "const live = { metadata: { resourceVersion: 'planned' }, spec: { selector: { app: 'producer' } } }", 'run-recovery-allowlist'],
   ['after-attempt', 'procedure.changeAttempted() && lastAttempt !== null && !serviceAttempts.has(lastAttempt)', 'procedure.changeAttempted() && lastAttempt !== null', 'response-lost-released'],
@@ -1068,7 +1071,7 @@ async function campaign(mutations) {
       }
       symlinkSync(join(source, '../recovery-image.mjs'), join(dir, 'recovery-image.mjs'))
       const rewrite = (body) => body.replaceAll("'../recovery-image.mjs'", JSON.stringify(join(source, '../recovery-image.mjs')))
-      if (file !== 'run.mjs') writeFileSync(join(dir, 'run.mjs'), readFileSync(join(source, 'run.mjs')))
+      if (file !== 'run.mjs') writeFileSync(join(dir, 'run.mjs'), rewrite(readFileSync(join(source, 'run.mjs'), 'utf8')))
       const modified = code.replace(from, to)
       writeFileSync(mutant, file === mutationHarness ? modified.replace(/from '\.\/(.+?\.mjs)'/g, (_, name) =>
         'from ' + JSON.stringify(new URL(name, import.meta.url).href)) : rewrite(modified))

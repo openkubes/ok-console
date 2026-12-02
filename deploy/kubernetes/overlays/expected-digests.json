@@ -1,19 +1,22 @@
 {
   "ok-shared-bootstrap-recovery": {
-    "image": "ghcr.io/openkubes/ok-console@sha256:0000000000000000000000000000000000000000000000000000000000000000",
-    "platforms": {},
+    "image": "ghcr.io/openkubes/ok-console@sha256:9d4cd302d7ba52482150652373a61e35842664c4b4ce70907d2eacdd46f151bc",
+    "platforms": {
+      "linux/amd64": "sha256:5309e1e945056a3c399960f558c488d4bfcdb89276c673902707617307419e3a",
+      "linux/arm64": "sha256:adc02590e443f57ba525eca9d2c3c1064f64ba4c2efdc2253dec0efc685b7250"
+    },
     "provenance": {
-      "authMode": null,
-      "dataMode": null,
-      "releaseTag": null,
-      "revision": null
+      "authMode": "bootstrap",
+      "dataMode": "bff",
+      "releaseTag": "dev-v0.1.0-rc.21",
+      "revision": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635"
     }
   },
   "ok-shared-breakglass": {
-    "image": "ghcr.io/openkubes/ok-console@sha256:705edc32be35c935d25414c790cc648649ab3aa3ace24f42423510e3a9e8ccbc",
+    "image": "ghcr.io/openkubes/ok-console@sha256:7246decae885b593121908d0cdb2b0d3702d162e8d047906affc7050a99b5ac2",
     "platforms": {
-      "linux/amd64": "sha256:349eca29013daf4b087d94eda60c587268a50c1d2a0d78fab20479c1ff6600b1",
-      "linux/arm64": "sha256:cf1c2209ed9c27932de932a3188ad17bf81e37b3bba503d6c5f8297a28811f46"
+      "linux/amd64": "sha256:b6f851f3277f14b5fcfc1bf538b935603b73b8c3effbfb14441f3525ba04d755",
+      "linux/arm64": "sha256:0aef3d84ff02b54a83469fd98b9c9f4335eda2085cafaa06b841429cb6653699"
     }
   }
 }

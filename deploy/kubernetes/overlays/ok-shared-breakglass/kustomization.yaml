@@ -7,7 +7,7 @@ resources:
 images:
   - name: ghcr.io/openkubes/ok-console
     newName: ghcr.io/openkubes/ok-console
-    digest: sha256:705edc32be35c935d25414c790cc648649ab3aa3ace24f42423510e3a9e8ccbc
+    digest: sha256:b6f851f3277f14b5fcfc1bf538b935603b73b8c3effbfb14441f3525ba04d755
 
 patches:
   - path: deployment-breakglass.yaml

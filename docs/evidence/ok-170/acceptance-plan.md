@@ -1,6 +1,6 @@
 # OK-170 acceptance plan: Scope C
 
-> **Planning record, not an execution approval.** Step 4 as a whole, including its read-only inventory, runs only in a window Arash has explicitly approved. Each live write needs Arash's explicit approval: Service ownership handover H and its undo, deploy C1, deploy P1 and fail-closed abort. Steps 4 and 5 remain open; completed disposable-cluster work grants no ok-shared execution authority.
+> **Planning record, not an execution approval.** Step 4 as a whole, including its read-only inventory, runs only in a window Arash has explicitly approved. Each live write needs Arash's explicit approval: Service ownership handover H and its undo, deploy C1, deploy P1 and fail-closed abort. Steps 1, 4 and 5 remain open; completed disposable-cluster work grants no ok-shared execution authority.
 
 ## Candidate and rollback pairs
 
@@ -12,7 +12,7 @@
 | Rollback | The live C0/P0 pair recorded at G0, used only while the Console is withdrawn fail-closed (decision 3(b), OK-170 comment 15421) |
 | Gate tooling | ok-console #145, independent of C1 |
 
-The releases are signed and verified. Deployments use their linux/amd64 child digests and release verification uses the index digests. The upgrade keeps the current session epoch and authorization revision. The [maintenance procedure](maintenance-procedure.md) holds the candidate details, the [identifier ledger](maintenance-procedure.md#identifier-ledger) and the exact change inventory, and must be re-reviewed against the current candidate before use.
+Digests are unpublished: publication is a conditional, separate approval after the prerequisite PRs and build preflight. The upgrade keeps the current session epoch and authorization revision. The [maintenance procedure](maintenance-procedure.md) holds the candidate details, the [identifier ledger](maintenance-procedure.md#identifier-ledger) and the exact change inventory, and must be re-reviewed against the current candidate before use.
 
 ## One working day: 6 h
 
@@ -20,7 +20,7 @@ Caps exclude review time; at a cap or failed exit, stop and report. One review r
 
 | Step | Content | Cap | Exit | Status |
 | --- | --- | --- | --- | --- |
-| 1 | Build C1, C1-R and P1 once after the prerequisite PRs merge; record digests, platform-child digests and provenance | 20 min | Digests and source revisions recorded for all three | Published and verified for C1, C1-R and P1 |
+| 1 | Build C1, C1-R and P1 once after the prerequisite PRs merge; record digests, platform-child digests and provenance | 20 min | Digests and source revisions recorded for all three | Open: C1 PRs merged; publication needs separate approval (decision 1 of OK-170 comment 15421) |
 | 2 | Gate-tooling proof on disposable kind v1.34.1: ownership, permission, admission with real server-side apply adopt/release/conflict and one expected rejection | 60 min | Each check passes its positive and fails its invalid-input case | Done off-cluster, #145 |
 | 3 | Disposable C1/P1 drills: invalid trust, producer down, stale and partial data, rollback and forward, cleanup | 70 min | Baseline/fault/recovery per drill; stale items Unknown end to end | Done off-cluster on locally built C1/P1; results below |
 | 4 | ok-shared: pre-H read-only inventory and admission, recorded live GO for Service ownership handover H and its undo, H, post-H admission, deploy C1/P1, image ID check, four authenticated read-only views, mutations confirmed disabled; fail-closed abort withdraws the producer route and Console serves its bounded 503 | Within the ≤2 h window | Image IDs match; views show producer data with observation times | Needs Arash's explicit advance approval of the hashed packages and dated window, and recorded in-window GO after pre-H G0 passes and before the H dry-run |
@@ -114,4 +114,4 @@ Allowlist safe projections before persistence. Never record Secret values/hashes
 
 - **Applies to:** Scope C and the identified source pairs; live execution remains separately approved.
 - **Shown in:** #145 gate-tooling proof and the step 3 disposable-cluster results above. These are off-cluster results, not observations of deployed C1/P1 on ok-shared.
-- **Follow-ups:** Steps 4 and 5 remain open; deferred ACs and R1-R9 retain their stated disposition. No macOS access was available; Arash, please verify macOS-only behaviour. The drills ran on the heads #142 `43b6c28` and #143 `5319534`; C1 `928a2f1` is later, so the disposable rehearsal repeats the affected drills. Window and named owners are deferred until the PRs, digests, hashed manifests and rehearsal evidence are ready (decision 6).
+- **Follow-ups:** Steps 1, 4 and 5 remain open; deferred ACs and R1-R9 retain their stated disposition. No macOS access was available; Arash, please verify macOS-only behaviour. The drills ran on the heads #142 `43b6c28` and #143 `5319534`; C1 `928a2f1` is later, so the disposable rehearsal repeats the affected drills. Window and named owners are deferred until the PRs, digests, hashed manifests and rehearsal evidence are ready (decision 6).

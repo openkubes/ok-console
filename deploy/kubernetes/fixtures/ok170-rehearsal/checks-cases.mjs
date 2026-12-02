@@ -270,6 +270,10 @@ q1Stop('checks-q1-generation', '2 2 2 2 2 2', '2 1 2 2 2 2', 'Q1 generation not 
 q1Stop('checks-q1-replicas', '2 2 2 2 2 2', '2 2 2 2 1 2', 'Q1 replicas not converged')
 q1Stop('checks-q1-image', release.C0.image, child('C1'), 'Q1 image mismatch')
 add('checks-release-role', (api) => assert.throws(() => api.expectedImages(release, ['P1', 'C0']), { message: 'STOP checks release role' }))
+add('checks-release-entry', (api) => {
+  const incomplete = { ...release }; delete incomplete.C0
+  assert.throws(() => api.expectedImages(incomplete, ['C0', 'P0']), { message: 'STOP checks missing release role C0' })
+})
 add('checks-runtime-pair', async (api, dir) => {
   const f = fixture(api, dir)
   for (const id of [consoleId, producerId]) {

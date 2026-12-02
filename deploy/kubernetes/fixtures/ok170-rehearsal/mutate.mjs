@@ -14,6 +14,8 @@ export const readSource = (name) => readFileSync(join(source, name.endsWith('.sh
 export const variants = [
   ['seed-live-index', 'seed.mjs', "form === 'index' ? liveImageRole(role) : match[2] === approved", "form === 'index' ? false : match[2] === approved", 'seed-live-index-form'],
   ['seed-candidate-index', 'seed.mjs', "form === 'index' ? liveImageRole(role) : match[2] === approved", "form === 'index' ? true : match[2] === approved", 'seed-live-index-form'],
+  ['seed-wrong-platform-child', 'seed.mjs', 'match[2] === approved', 'Object.values(release.platforms).includes(match[2])', 'seed-wrong-platform-child'],
+  ['seed-foreign-child', 'seed.mjs', 'match[2] === approved', 'true', 'seed-foreign-child'],
   ['seed-projection-roots', 'seed.mjs', "['spec', 'data', 'binaryData', 'immutable']", '[]', 'seed-gate-projection'],
   ['seed-projection-metadata', 'seed.mjs', "['labels', 'annotations', 'finalizers', 'ownerReferences']) if (Object.hasOwn(object.metadata, name))", "[]) if (Object.hasOwn(object.metadata, name))", 'seed-gate-projection'],
   ['seed-live-key-shapes', 'seed.mjs', "matches.length !== 1", 'false', 'seed-live-key-shapes'],

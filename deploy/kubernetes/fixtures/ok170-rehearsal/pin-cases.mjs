@@ -1,7 +1,7 @@
 // The campaign uses fresh exports of the actual builder and recovery inputs.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -10,6 +10,9 @@ const here = fileURLToPath(new URL('./', import.meta.url))
 const source = fileURLToPath(new URL('../../', import.meta.url))
 const release = JSON.parse(readFileSync(join(here, 'release.json')))
 const bootstrap = 'ok-shared-bootstrap-recovery'
+const breakglass = 'ok-shared-breakglass'
+const recordPath = 'overlays/expected-digests.json'
+const verifier = 'verify-recovery-image.sh'
 const producer = 'Service/observed-state-producer'
 const parent = (role) => release[role].image.split('@')[1]
 const child = (role) => release[role].platforms['linux/amd64']
@@ -120,11 +123,124 @@ function liveBuild(root) {
 function admission(root, ownership) {
   const result = build(root, verifierFlags(root, ownership))
   assert.equal(result.status, 0, result.stderr)
-  const files = read(root, 'package/manifest.json').requiredAdmissions.artifacts
+  const { artifacts: files, checkpointObjects } = read(root, 'package/manifest.json').requiredAdmissions
   assert.equal(files.includes('HANDOVER_UNDO_ARTIFACT.json'), ownership === 'pre-h')
-  for (const file of ['WITHDRAW.json', 'WITHDRAW_RESTORE.json', 'EMERGENCY_C_MANIFEST.json', 'recovery/bootstrap-deployment.json']) {
-    assert.equal(files.includes(file), ownership === 'post-h', file)
+  for (const file of ['WITHDRAW.json', 'WITHDRAW_RESTORE.json']) assert.equal(files.includes(file), ownership === 'post-h', file)
+  for (const file of ['EMERGENCY_P_MANIFEST.json', 'EMERGENCY_C_MANIFEST.json', 'EMERGENCY_C_RETRY.json',
+    'recovery/bootstrap-deployment.json', 'recovery/post-recovery-deployment.json']) assert.ok(files.includes(file), file)
+  for (const object of ['Ingress/ok-console', 'ConfigMap/observed-state-producer-cluster-observations']) {
+    assert.ok(checkpointObjects.includes(object), object)
   }
+}
+
+function verify(root, mode, requested, env = process.env) {
+  return spawnSync('bash', [join(root, 'deploy/kubernetes', verifier), mode, requested], { cwd: root, env, encoding: 'utf8' })
+}
+
+function noOverwrite(root, deploy) {
+  const record = read(deploy, recordPath)
+  record[bootstrap] = { image: record[bootstrap].image.split('@')[0] + '@sha256:' + '0'.repeat(64), platforms: {},
+    provenance: { authMode: null, dataMode: null, releaseTag: null, revision: null } }
+  put(deploy, recordPath, record)
+  const result = build(root)
+  assert.equal(result.status, 0, result.stderr)
+  const sums = join(root, 'package', 'SHA256SUMS')
+  const before = readFileSync(sums, 'utf8')
+  const input = put(root, 'different-release.json', { ...release, sourceRevision: 'f'.repeat(40) })
+  const second = build(root, ['--artifacts-only'], input)
+  assert.equal(readFileSync(sums, 'utf8'), before)
+  assert.match(second.stderr, /EEXIST.*mkdir/)
+}
+
+const tagCases = [
+  'dev-breakglass-v0.1.0-' + 'rc.30',
+  'dev-breakglass-v0.1.0-' + 'rc.31',
+  'dev-v0.1.0-' + 'rc.20',
+  'console-observer-dev-v0.1.0-' + 'rc.21',
+]
+const rejectedIndex = 'sha256:' + '7fc4c605450a7841e52ea2ffbb1aebf4' + 'dd6473740af64aa0d864abda9cf96a2a'
+const rejectedChild = 'sha256:' + 'e462147fb0d476b451bf21bcfa87ef8d' + 'c4d476600cea869f03cd75f06130674e'
+const rejectedRevision = '4dd41e7d2c8ab844655e' + '63a748f7f2290c4355b9'
+
+function stageRecoveryBin(root, index, metadata, attestation) {
+  const bin = join(root, 'bin')
+  mkdirSync(bin, { recursive: true })
+  for (const [name, data] of Object.entries({ index, metadata, attestation })) put(bin, name + '.json', data)
+  for (const [name, script] of Object.entries({
+    docker: 'case "$*" in *--raw*) cat "$data/index.json" ;; *) cat "$data/metadata.json" ;; esac',
+    gh: 'cat "$data/attestation.json"',
+    git: 'echo ' + release.C1R.provenance.revision,
+  })) writeFileSync(join(bin, name), '#!/bin/bash\ndata=$(dirname "$0")\n' + script + '\n', { mode: 0o700 })
+  return { ...process.env, PATH: bin + ':' + process.env.PATH }
+}
+
+function recoveryRefuses(root, deploy, field) {
+  const record = read(deploy, recordPath)
+  const name = field === 'breakglass-tag' || field === 'breakglass-family' ? breakglass : bootstrap
+  const entry = record[name]
+  const overlay = join(deploy, 'overlays', name, 'kustomization.yaml')
+  const pin = readFileSync(overlay, 'utf8')
+  const reasons = {
+    'breakglass-family': 'releaseTag must be a dev-breakglass-v* tag',
+    'rejected-pin': 'kustomization.yaml contains rejected image identifier',
+  }
+  if (field === 'index') entry.image = entry.image.split('@')[0] + '@' + rejectedIndex
+  if (field === 'arm64') entry.platforms['linux/arm64'] = rejectedChild
+  if (field === 'amd64' || field === 'rejected-pin') {
+    writeFileSync(overlay, pin.replace(entry.platforms['linux/amd64'], rejectedChild))
+    if (field === 'amd64') entry.platforms['linux/amd64'] = rejectedChild
+  }
+  if (field === 'breakglass-tag') entry.provenance.releaseTag = tagCases[1]
+  if (field === 'breakglass-family') entry.provenance.releaseTag = 'dev-v1'
+  if (field === 'bootstrap-tag') entry.provenance.releaseTag = tagCases[2]
+  if (field === 'revision') entry.provenance.revision = rejectedRevision
+  put(deploy, recordPath, record)
+  const reason = reasons[field] ?? 'contains rejected image identifier'
+  blocked(root, run(root, renderer, [join(root, 'package')]), reason)
+  const env = stageRecoveryBin(root, {}, {}, [])
+  for (const [mode, requested] of [['registry', entry.image], ['local', release.C1R.provenance.revision]]) {
+    const result = verify(root, mode, requested, env)
+    assert.equal(result.status, 1, result.stderr)
+    assert.ok(result.stderr.includes(reason), result.stderr)
+  }
+}
+
+function breakglassRegistry(root, deploy, fault) {
+  const record = read(deploy, recordPath)
+  const { image: ref, platforms, provenance } = record[breakglass]
+  const manifest = Object.entries(platforms).map(([platform, digest]) => {
+    const [os, architecture] = platform.split('/')
+    return { digest, platform: { os, architecture } }
+  })
+  if (fault === 'registry-map') manifest[0].digest = 'sha256:' + '8'.repeat(64)
+  const index = { mediaType: 'application/vnd.oci.image.index.v1+json', manifests: manifest }
+  const labels = { 'io.openkubes.console.auth-mode': 'breakglass', 'io.openkubes.console.data-mode': 'bff',
+    'org.opencontainers.image.revision': provenance.revision }
+  const metadata = Object.fromEntries(Object.keys(platforms).map((platform) => [platform, { config: { Labels: { ...labels } } }]))
+  const unsafe = metadata['linux/arm64'].config.Labels
+  if (fault === 'registry-auth-label') unsafe['io.openkubes.console.auth-mode'] = 'bootstrap'
+  if (fault === 'registry-data-label') unsafe['io.openkubes.console.data-mode'] = 'fixture'
+  if (fault === 'registry-revision-label') unsafe['org.opencontainers.image.revision'] = 'e'.repeat(40)
+  const tag = (fault === 'registry-attestation-binding' ? record[bootstrap] : record[breakglass]).provenance.releaseTag
+  const attestation = [{ verificationResult: { statement: { predicate: { buildDefinition: {
+    externalParameters: { workflow: { repository: 'https://github.com/openkubes/ok-console', ref: 'refs/tags/' + tag } },
+    resolvedDependencies: [{ digest: { gitCommit: provenance.revision } }],
+  } } } } }]
+  if (fault === 'registry-breakglass-provenance') {
+    delete record[breakglass].provenance
+    put(deploy, recordPath, record)
+  }
+  const result = verify(root, 'registry', ref, stageRecoveryBin(root, index, metadata, attestation))
+  const reasons = {
+    'registry-map': 'index platform map does not equal',
+    'registry-auth-label': 'auth-mode label is bootstrap',
+    'registry-data-label': 'data-mode label is fixture',
+    'registry-revision-label': 'revision label does not match',
+    'registry-attestation-binding': 'no attestation binds',
+    'registry-breakglass-provenance': 'breakglass registry verification requires recorded provenance',
+  }
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.ok(result.stderr.includes(reasons[fault]), result.stderr)
 }
 
 const cases = [
@@ -166,14 +282,37 @@ printf '%s\n' '---' 'kind: Pod' 'spec:' '  containers:' '  - name: extra' '    i
     blocked(root, build(root, [...verifierFlags(root, 'pre-h'), '--checkpoint', 'post-upgrade']), '--ownership pre-h requires --checkpoint g0')
   }],
   ['builder-pre-h-undo-admission', builder, "  if (flags.ownership === 'pre-h') requiredAdmissions.push('HANDOVER_UNDO_ARTIFACT.json')", '', (root) => admission(root, 'pre-h')],
-  ['builder-post-h-admission', builder, "  if (flags.ownership === 'post-h') {", '  {', (root) => admission(root, 'pre-h')],
-  ['builder-rendered-admission', builder, "    if (recovery.status === 'rendered') requiredAdmissions.push('recovery/bootstrap-deployment.json', 'recovery/post-recovery-deployment.json')", '', (root) => admission(root, 'post-h')],
+  ['builder-post-h-admission', builder, /  if \(flags\.ownership === 'post-h'\).*\/\/ guard: builder-post-h-admission/, '', (root) => admission(root, 'post-h')],
+  ['builder-rendered-admission', builder, "  if (recovery.status === 'rendered') requiredAdmissions.push('recovery/bootstrap-deployment.json', 'recovery/post-recovery-deployment.json')", '', (root) => admission(root, 'pre-h')],
+  ['builder-emergency-admissions', builder, "  requiredAdmissions.push('EMERGENCY_P_MANIFEST.json', 'EMERGENCY_C_MANIFEST.json', 'EMERGENCY_C_RETRY.json')", '', (root) => admission(root, 'pre-h')],
+  ['builder-withdrawal-pre-h', builder, "if (flags.ownership === 'post-h') requiredAdmissions.push", 'requiredAdmissions.push', (root) => admission(root, 'pre-h')],
+  ['builder-no-overwrite', builder, 'await mkdir(flags.out, { mode: 0o700 })', 'await mkdir(flags.out, { mode: 0o700, recursive: true })', noOverwrite],
+  ['recovery-rejected-image', image, /  if \(rejected\).*\/\/ guard: recovery-rejected-image/, '  void rejected', (root, deploy) => {
+    for (const field of ['index', 'arm64', 'amd64', 'bootstrap-tag', 'breakglass-tag', 'revision']) {
+      const sub = join(root, field)
+      const staged = stage(sub)
+      // Keep the mutated module in each independent staged case.
+      cpSync(join(deploy, image), join(staged, image))
+      recoveryRefuses(sub, staged, field)
+    }
+  }],
+  ['recovery-rejected-pin', image, /  rejectRecoveryImage\(JSON\.stringify\(pins\).*/, '', (root, deploy) => recoveryRefuses(root, deploy, 'rejected-pin')],
+  ['breakglass-release-tag', image, /        if \(!bootstrap.*\/\/ guard: breakglass-release-tag/, '', (root, deploy) => recoveryRefuses(root, deploy, 'breakglass-family')],
+  ['rejected-tag-boundaries', image, /  identifier, new RegExp\(.*\),/, "  identifier, new RegExp(identifier, 'i'),", async (_root, deploy) => {
+    const mod = await import(pathToFileURL(join(deploy, image)).href)
+    for (const tag of tagCases) {
+      assert.equal(mod.findRejectedImage('image: test:' + tag), tag)
+      for (const suffix of [...'0123456789', '.1', '-extra', '_extra']) assert.equal(mod.findRejectedImage('image: test:' + tag + suffix), undefined)
+    }
+  }],
+  ...['registry-map', 'registry-auth-label', 'registry-data-label', 'registry-revision-label', 'registry-attestation-binding', 'registry-breakglass-provenance']
+    .map((id) => [id, verifier, new RegExp('^.*// guard: ' + id + '$', 'm'), '', (root, deploy) => breakglassRegistry(root, deploy, id)]),
 ]
 
 export async function pinMutations(matches, uniqueMutationSite) {
   let failed = false
   const deny = readFileSync(join(source, image), 'utf8').split('\n')
-    .filter((line) => /\['(?:9049ce6a|3700f53f|2390f2b9|7fc4c605|e462147f|8ec367fb|sha-4dd41e7)/.test(line)
+    .filter((line) => /\['(?:13ce8b64|9deb19ec|b704e612|0401ded4|9049ce6a|3700f53f|2390f2b9|7fc4c605|e462147f|8ec367fb|sha-4dd41e7)/.test(line)
       || line.includes("'rc.31']") || line.includes("'rc.20']"))
     .map((line) => {
       const identifier = [...line.matchAll(/'([^']+)'/g)].map(([, chunk]) => chunk).join('')

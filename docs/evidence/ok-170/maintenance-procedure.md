@@ -176,7 +176,7 @@ done <<< "$RESOURCES"
 
 Before H, confirm that C1/C1-R/P1 are published and verified, the gate script and the handover, undo, rollback, withdrawal and recovery artifacts match their approved hashes, and the Keycloak route and callback are reachable. Confirm all decisions are in force, the window is announced and the independent observer is active.
 
-**G0 order.** Obtain Arash's advance approval of both hashed verifier packages and the dated UTC window. First run the pre-H package, with both producer Service Apply managers required and an empty Service value delta. Pass Q1–Q9 and every non-forced admission unaffected by H: `P1_MANIFEST`, `C1_UPGRADE`, their restorations, and the Ingress and ConfigMap checks. The pre-H package excludes `WITHDRAW`, `WITHDRAW_RESTORE` and the Recovery E artifacts, including the two Console recovery renders. For a conflict on either Deployment, the Ingress or the ConfigMap, including a field co-owned by `ok-173-breakglass`, STOP and report before H. H is scoped to the producer Service.
+**G0 order.** Obtain Arash's advance approval of both hashed verifier packages and the dated UTC window. First run the pre-H package, with both producer Service Apply managers required and an empty Service value delta. Pass Q1–Q9 and every non-forced admission unaffected by H: `P1_MANIFEST`, `C1_UPGRADE`, their restorations, all Recovery E Deployment artifacts (including the two Console recovery renders), and the Ingress and ConfigMap checks. The pre-H package excludes `WITHDRAW`, `WITHDRAW_RESTORE` and the Recovery E admission sequence that depends on them. For a conflict on either Deployment, the Ingress or the ConfigMap, including a field co-owned by `ok-173-breakglass`, STOP and report before H. H is scoped to the producer Service.
 
 The live namespace sets PodSecurity `warn: restricted` in `deploy/kubernetes/overlays/ok-shared-live/namespace.yaml`. The gate fails closed on any admission warning. G0 admission of every Deployment artifact must be warning-free. On any warning, STOP and report.
 
@@ -346,13 +346,18 @@ index and child digests must be disjoint.
 `verify-recovery-image.sh local <rev>` validates the working tree’s record and overlay pins, then builds a clean archive of `<rev>`. This allows review of a staged release record before committing it; a released record must name that revision.
 
 
-From that staged tree, run `bash deploy/kubernetes/verify-recovery-image.sh registry
-<image@sha256:...>` against the exact C1-R index. It validates the shared schema and
-both pins, then requires the raw index platform-to-child map to equal the record exactly and checks every platform's labels and the publish-dev-image attestation
-binding the source revision and tag. Registry verification must pass before the
-coordinated record and overlay pin change is accepted. Re-run the recovery renderer
-and deployment tests and review the generated evidence, which includes bootstrap
-provenance. Obtain separate release approval for that change; never substitute the
-break-glass image or bypass the sentinel. The offline synthetic released fixture proves
-release-readiness of the tooling only. Existing maintenance and live execution gates
-still apply after release.
+C1-R rc.21 passed registry verification against its published index. The
+registry verifier also accepts the C1 breakglass index. For either image it
+requires the exact platform-to-child map, each platform's build labels, and
+the publish-dev-image attestation binding the index to the recorded revision
+and release tag.
+
+For later releases, obtain separate release approval and run
+`bash deploy/kubernetes/verify-recovery-image.sh registry <image@sha256:...>`
+from the staged tree before accepting the coordinated record and overlay pin
+change. Re-run the recovery renderer and deployment tests and review the
+generated evidence. Keep the bootstrap overlay on a verified bootstrap release and
+retain the sentinel gate for unreleased bootstrap records. Existing maintenance
+and live execution gates still apply.
+
+Offline checks prove the record is well-formed, distinct from the recorded break-glass image and that the unreleased sentinel blocks rendering. They do not prove which build an image is.

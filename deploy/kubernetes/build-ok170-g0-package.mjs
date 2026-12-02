@@ -401,11 +401,9 @@ async function build(flags) {
     'SAME_EPOCH_CONTROL.json', 'SAME_EPOCH_RESTORE.json',
   ]
   if (flags.ownership === 'pre-h') requiredAdmissions.push('HANDOVER_UNDO_ARTIFACT.json')
-  if (flags.ownership === 'post-h') {
-    requiredAdmissions.push('WITHDRAW.json', 'WITHDRAW_RESTORE.json', 'EMERGENCY_P_MANIFEST.json',
-      'EMERGENCY_C_MANIFEST.json', 'EMERGENCY_C_RETRY.json')
-    if (recovery.status === 'rendered') requiredAdmissions.push('recovery/bootstrap-deployment.json', 'recovery/post-recovery-deployment.json')
-  }
+  if (flags.ownership === 'post-h') requiredAdmissions.push('WITHDRAW.json', 'WITHDRAW_RESTORE.json') // guard: builder-post-h-admission
+  requiredAdmissions.push('EMERGENCY_P_MANIFEST.json', 'EMERGENCY_C_MANIFEST.json', 'EMERGENCY_C_RETRY.json')
+  if (recovery.status === 'rendered') requiredAdmissions.push('recovery/bootstrap-deployment.json', 'recovery/post-recovery-deployment.json')
   files.set('manifest.json', json({
     sourceRevision: release.sourceRevision,
     sourceRevisionVerification: 'Claim from release.json. Verify against REVIEWED_CHECKOUT before approval.',

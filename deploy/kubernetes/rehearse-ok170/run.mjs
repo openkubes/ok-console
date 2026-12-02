@@ -57,6 +57,7 @@ async function runningConsoleRole(deployment, release, read, signal) {
     if (typeof imageID !== 'string') return []
     const reported = imageID.replace(/^docker-pullable:\/\//, '')
     return ['C0', 'C1', 'C1R'].filter((role) => {
+      if (!isRecord(release[role])) stop('abort', 'missing release role ' + role) // guard: run-release-entry
       const { image, imageIDs } = runtimeImage('console', release[role], role)
       return imageIDs.some((digest) => reported === `${image.split('@')[0]}@${digest}`)
     })

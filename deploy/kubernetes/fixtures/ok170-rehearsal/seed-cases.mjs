@@ -196,10 +196,33 @@ add('seed-fidelity', (m) => {
   assert.deepEqual(diff.entries[0].extra, ['["f:spec","f:selector","f:one-path"]'])
   reject(() => m.assertFidelity('Service/observed-state-producer', diff), 'STOP seed fidelity Service/observed-state-producer')
 })
+export function seedReleaseWithArm64(f) {
+  const release = JSON.parse(readFileSync(f.config.releaseJson, 'utf8'))
+  release.C0.platforms['linux/arm64'] = 'sha256:' + '7'.repeat(64)
+  f.config.releaseJson = f.put('release-with-arm64.json', release)
+  return release
+}
+
+const invalidImageID = (m, f, id) => {
+  const { C0: release } = seedReleaseWithArm64(f)
+  const [repository] = release.image.split('@')
+  const refs = {
+    arm64: `${repository}@${release.platforms['linux/arm64']}`,
+    foreign: `${repository}@sha256:${'f'.repeat(64)}`,
+    bare: release.platforms['linux/amd64'],
+    wrongRepository: 'wrong/repository@' + release.platforms['linux/amd64'],
+    missing: undefined,
+  }
+  if (id === 'arm64') {
+    assert.deepEqual(m.imageIDForm(refs.arm64, release, 'linux/arm64', 'C0'), { form: 'platform-child', approved: true })
+  }
+  reject(() => m.assertImageID(m.imageIDForm(refs[id], release, 'linux/amd64', 'C0')), 'STOP seed imageID-form')
+}
 add('seed-image-id', (m, f) => {
-  const release = JSON.parse(readFileSync(f.config.releaseJson)).C0
-  for (const id of [release.image, release.platforms['linux/amd64'], 'sha256:' + 'f'.repeat(64), 'wrong/repository@' + release.platforms['linux/amd64'], undefined]) reject(() => m.assertImageID(m.imageIDForm(id, release, 'linux/amd64')), 'STOP seed imageID-form')
+  for (const id of ['arm64', 'foreign', 'bare', 'wrongRepository', 'missing']) invalidImageID(m, f, id)
 })
+add('seed-wrong-platform-child', (m, f) => invalidImageID(m, f, 'arm64'))
+add('seed-foreign-child', (m, f) => invalidImageID(m, f, 'foreign'))
 add('seed-live-index-form', (m, f) => {
   const release = JSON.parse(readFileSync(f.config.releaseJson))
   for (const role of ['C0', 'P0', 'C1', 'C1R', 'P1']) {

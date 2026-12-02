@@ -77,7 +77,11 @@ export const bootstrapReleaseTag = (value) => typeof value === 'string' && /^dev
 // Split literals so the source itself is covered by the deploy/ scan.
 const rejectedDigests = [
   ['5ddb683f54a41922dbe16a8817c59c4e05', '7e860c474895a18ae8c346f98cf903'],
+  ['13ce8b6413f633196e085d6d96e6c822', 'd8c474e52a10d15961d1c83f2562f327'],
+  ['9deb19eceb7b7f68955785194ac80c5c', '15cfbcdbdde4a21f738c67c0c91b86d5'],
   ['5c967e2b1e744cff9f6d5fdc290569d02', 'f5624cacee80527a748df020d5f035c'],
+  ['b704e612d261c8b5bc241bfe9f389326', 'e640c2380e8a1643e3c7168fc92c7a7a'],
+  ['0401ded404bab89a27c4c26dc4764017', '5f08da1489649d2ac0e83adb04c74f53'],
   ['9049ce6a2a620471d2acdd2b7ddf7d6a', '599891cd1ec701ffd8d76d0b104f1e54'],
   ['3700f53fa39f826d42948ed7a7420b5a', '7b9249676c11d2578fb3d1fced9785cf'],
   ['2390f2b9c0d1d61caa8dcafce74caa4a', 'c0e6aadbb2286ce510cd7944d2dd2012'],
@@ -96,12 +100,17 @@ const rejectedTags = [
 ].map((parts) => parts.join(''))
 
 const rejectedTagPatterns = rejectedTags.map((identifier) => [
-  identifier, new RegExp(`(?:^|[^0-9A-Za-z])${identifier.replaceAll('.', '\\.')}(?![0-9A-Za-z])`, 'i'),
+  identifier, new RegExp(`(?:^|[^0-9A-Za-z_.-])${identifier.replaceAll('.', '\\.')}(?![0-9A-Za-z_.-])`, 'i'),
 ])
 export function findRejectedImage(text) {
   const normalized = text.toLowerCase()
   return rejectedDigests.find((digest) => normalized.includes(digest))
     ?? rejectedTagPatterns.find(([, pattern]) => pattern.test(text))?.[0]
+}
+
+function rejectRecoveryImage(value, field) {
+  const rejected = findRejectedImage(value)
+  if (rejected) throw new Error(`${field} contains rejected image identifier ${rejected}.`) // guard: recovery-rejected-image
 }
 
 export const validateExpectedDigests = (parsed) => {
@@ -110,19 +119,22 @@ export const validateExpectedDigests = (parsed) => {
   for (const name of names) {
     const entry = parsed[name]
     const bootstrap = name === overlays.bootstrap
-    const keys = bootstrap ? ['image', 'platforms', 'provenance'] : ['image', 'platforms']
+    const keys = bootstrap || (isRecord(entry) && Object.hasOwn(entry, 'provenance'))
+      ? ['image', 'platforms', 'provenance'] : ['image', 'platforms']
     if (!sameKeys(entry, keys)) throw new Error(`${name}: entry must have exactly ${keys.join(' and ')}.`) // guard: entry-keys
     const sentinel = validateImageEntry(entry, name, CONSOLE_IMAGE, bootstrap)
-    if (bootstrap) {
+    if (keys.includes('provenance')) {
       const provenance = entry.provenance
+      const authMode = bootstrap ? 'bootstrap' : 'breakglass'
       if (!sameKeys(provenance, ['authMode', 'dataMode', 'releaseTag', 'revision'])) throw new Error(`${name}: provenance keys must be exactly authMode, dataMode, releaseTag, revision.`) // guard: provenance-keys
       if (sentinel) {
         if (Object.values(provenance).some((value) => value !== null)) throw new Error('Unreleased bootstrap provenance values must all be null.') // guard: sentinel-provenance
       } else {
-        if (provenance.authMode !== 'bootstrap') throw new Error('Released bootstrap authMode must be bootstrap.') // guard: auth-mode
-        if (provenance.dataMode !== 'bff') throw new Error('Released bootstrap dataMode must be bff.') // guard: data-mode
+        if (provenance.authMode !== authMode) throw new Error(`Released ${authMode} authMode must be ${authMode}.`) // guard: auth-mode
+        if (provenance.dataMode !== 'bff') throw new Error(`Released ${authMode} dataMode must be bff.`) // guard: data-mode
         if (!commitRevision(provenance.revision)) throw new Error('revision must be a full 40-character commit SHA.') // guard: revision
-        if (!bootstrapReleaseTag(provenance.releaseTag)) throw new Error('releaseTag must be a dev-v* tag.') // guard: release-tag
+        if (bootstrap && !bootstrapReleaseTag(provenance.releaseTag)) throw new Error('releaseTag must be a dev-v* tag.') // guard: release-tag
+        if (!bootstrap && !(typeof provenance.releaseTag === 'string' && /^dev-breakglass-v[0-9][0-9A-Za-z.-]{0,63}$/.test(provenance.releaseTag))) throw new Error('releaseTag must be a dev-breakglass-v* tag.') // guard: breakglass-release-tag
       }
     }
   }
@@ -141,12 +153,20 @@ export const loadExpectedDigests = async (root = '.') => {
 
 export const requireReleasedRecovery = (expected) => {
   if (recoveryState(expected[overlays.bootstrap]) === 'unreleased') throw new Error('No bootstrap-built recovery image has been released. Complete the separately authorized bootstrap recovery image release step in docs/evidence/ok-170/maintenance-procedure.md before rendering.') // guard: sentinel-gate
+  for (const [name, entry] of Object.entries(expected)) {
+    for (const digest of imageDigests(entry)) rejectRecoveryImage(digest, name)
+    if (entry.provenance) {
+      rejectRecoveryImage(entry.provenance.releaseTag, `${name}.provenance.releaseTag`)
+      rejectRecoveryImage(`sha-${entry.provenance.revision}`, `${name}.provenance.revision`)
+    }
+  }
 }
 
 export const validateOverlayPin = async (name, expected, root = '.') => {
   const overlay = `deploy/kubernetes/overlays/${name}`
   const [kustomization] = parse('yaml', await readFile(resolve(root, overlay, 'kustomization.yaml'), 'utf8'), `${overlay}/kustomization.yaml is not valid YAML.`)
   const pins = (Array.isArray(kustomization?.images) ? kustomization.images : []).filter((entry) => entry?.name === CONSOLE_IMAGE)
+  rejectRecoveryImage(JSON.stringify(pins), `${overlay}/kustomization.yaml`)
   if (pins.length !== 1 || (pins[0].newName ?? CONSOLE_IMAGE) !== CONSOLE_IMAGE || pins[0].newTag !== undefined
     || (pins[0].digest ?? null) !== expected[name].platforms['linux/amd64']) {
     throw new Error(`${overlay}/kustomization.yaml does not pin the linux/amd64 child in ${expectedDigestsPath}.`) // guard: overlay-pin

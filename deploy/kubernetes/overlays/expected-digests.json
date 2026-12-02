@@ -17,6 +17,12 @@
     "platforms": {
       "linux/amd64": "sha256:b6f851f3277f14b5fcfc1bf538b935603b73b8c3effbfb14441f3525ba04d755",
       "linux/arm64": "sha256:0aef3d84ff02b54a83469fd98b9c9f4335eda2085cafaa06b841429cb6653699"
+    },
+    "provenance": {
+      "authMode": "breakglass",
+      "dataMode": "bff",
+      "releaseTag": "dev-breakglass-v0.1.0-rc.32",
+      "revision": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635"
     }
   }
 }

@@ -45,6 +45,19 @@ function rejectedInRenders(root: string, paths: string[]) {
 }
 
 it.each([
+  rejectedTag,
+  'dev-breakglass-v0.1.0-' + 'rc.31',
+  'dev-v0.1.0-' + 'rc.20',
+  'console-observer-dev-v0.1.0-' + 'rc.21',
+])('matches %s as an entire tag', (tag) => {
+  expect(findRejectedImage(`image: "registry/repo:${tag}"`)).toBe(tag)
+  for (const suffix of [...'0123456789', '.1', '-extra', '_extra']) {
+    expect(findRejectedImage(`image: registry/repo:${tag}${suffix}`)).toBeUndefined()
+  }
+})
+
+it.each([
+  '13ce8b6413f633196e085d6d96e6c' + '822d8c474e52a10d15961d1c83f2562f327',
   '9049ce6a2a620471d2ac' + 'dd2b7ddf7d6a599891cd1ec701ffd8d76d0b104f1e54',
   '3700f53fa39f826d4294' + '8ed7a7420b5a7b9249676c11d2578fb3d1fced9785cf',
   '2390f2b9c0d1d61caa8d' + 'cafce74caa4ac0e6aadbb2286ce510cd7944d2dd2012',

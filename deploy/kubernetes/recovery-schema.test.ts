@@ -22,7 +22,7 @@ const cases: [string, string, (r: Row) => void, string][] = [
   ['entry-keys', 'null bootstrap', r => { r['ok-shared-bootstrap-recovery'] = null }, 'entry must have exactly'],
   ['entry-keys', 'extra digest key', r => { bootstrap(r).digest = 'sha256:' + 'a'.repeat(64) }, 'entry must have exactly'],
   ['entry-keys', 'stored state', r => { bootstrap(r).state = 'released' }, 'entry must have exactly'],
-  ['entry-keys', 'provenance on breakglass', r => { breakglass(r).provenance = releasedEntry.provenance }, 'entry must have exactly'],
+  ['auth-mode', 'bootstrap provenance on breakglass', r => { breakglass(r).provenance = releasedEntry.provenance }, 'authMode must be breakglass'],
   ['image', 'numeric image', r => { bootstrap(r).image = 42 }, 'image must be'],
   ['image', 'numeric digest', r => { bootstrap(r).image = 'ghcr.io/openkubes/ok-console@42' }, 'image must be'],
   ['image', 'foreign repository', r => { bootstrap(r).image = releasedEntry.image.replace('openkubes', 'foreign') }, 'image must be'],
@@ -93,7 +93,7 @@ describe('recovery schema negative matrix', () => {
       await runRenderer(root, output)
       const evidence = JSON.parse(await readFile(join(output, 'recovery-evidence.json'), 'utf8'))
       expect(evidence.imageDigests.bootstrap).toMatchObject(releasedEntry)
-      expect(evidence.imageDigests.postRecovery).not.toHaveProperty('provenance')
+      expect(evidence.imageDigests.postRecovery.provenance.authMode).toBe('breakglass')
       expect(await readFile(join(output, 'bootstrap.yaml'), 'utf8')).toContain(`ghcr.io/openkubes/ok-console@${releasedEntry.platforms['linux/amd64']}`)
     } finally { await rm(root, { recursive: true, force: true }) }
   }, 60_000)

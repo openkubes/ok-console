@@ -22,7 +22,7 @@ describe('OK-173 recovery image verifier', () => {
   // Registry mode against stubbed docker/gh: the release check reads only their output.
   const labels = { 'io.openkubes.console.auth-mode': 'bootstrap', 'io.openkubes.console.data-mode': 'bff', 'org.opencontainers.image.revision': released.revision }
   const metadataFor = (overrides = {}) => ({ 'linux/amd64': { config: { Labels: labels } }, 'linux/arm64': { config: { Labels: { ...labels, ...overrides } } } })
-  const indexFor = () => ({ mediaType: 'application/vnd.oci.image.index.v1+json', manifests: Object.entries(releasedEntry.platforms).map(([platform, digest]) => {
+  const indexFor = (platforms = releasedEntry.platforms) => ({ mediaType: 'application/vnd.oci.image.index.v1+json', manifests: Object.entries(platforms).map(([platform, digest]) => {
     const [os, architecture] = platform.split('/')
     return { digest, platform: { os, architecture } }
   }) })
@@ -53,10 +53,11 @@ describe('OK-173 recovery image verifier', () => {
       await rm(staged, { recursive: true, force: true })
       if (stage === 'sentinel') {
         await stageSentinel(dir)
-      } else if (stage === 'overlap') {
+      } else if (stage === 'overlap' || stage === 'missing-breakglass-provenance') {
         const file = join(dir, 'deploy/kubernetes/overlays/expected-digests.json')
         const record = JSON.parse(await readFile(file, 'utf8'))
-        record['ok-shared-bootstrap-recovery'].platforms['linux/amd64'] = record['ok-shared-breakglass'].platforms['linux/amd64']
+        if (stage === 'missing-breakglass-provenance') delete record['ok-shared-breakglass'].provenance
+        else record['ok-shared-bootstrap-recovery'].platforms['linux/amd64'] = record['ok-shared-breakglass'].platforms['linux/amd64']
         await writeFile(file, JSON.stringify(record))
       } else if (stage === 'stale') {
         await writeFile(join(dir, 'deploy/kubernetes/overlays/ok-shared-bootstrap-recovery/kustomization.yaml'), await read('./overlays/ok-shared-bootstrap-recovery/kustomization.yaml'))
@@ -72,7 +73,7 @@ describe('OK-173 recovery image verifier', () => {
     }
   }
 
-  it('passes registry mode only for an attested bootstrap release matching the record', async () => {
+  it('passes registry mode for an attested bootstrap release matching the record', async () => {
     expect(await runRegistry()).toMatchObject({ code: 0, out: expect.stringContaining('PASS: linux/amd64, linux/arm64') })
   }, 60_000)
 
@@ -95,7 +96,7 @@ describe('OK-173 recovery image verifier', () => {
     ['an attestation from another repository', { attestation: attestationFor({ repository: 'https://github.com/example/ok-console' }) }, 'no attestation binds'],
     ['no attestation', { attestation: [] }, 'no attestation binds'],
     ['a failed attestation verification', { ghFails: true }, 'no valid publish-dev-image build-provenance attestation'],
-    ['the recorded C1 index in the bootstrap verifier', { ref: expectedDigests['ok-shared-breakglass'].image }, 'does not match the provenance'],
+    ['a C1 record with missing provenance', { ref: expectedDigests['ok-shared-breakglass'].image, stage: 'missing-breakglass-provenance' }, 'breakglass registry verification requires recorded provenance'],
     ['the C1-R deploy child as the registry identity', { ref: 'ghcr.io/openkubes/ok-console@' + releasedEntry.platforms['linux/amd64'] }, 'does not match the provenance'],
     ['a reference to another digest', { ref: `ghcr.io/openkubes/ok-console@sha256:${'cd'.repeat(32)}` }, 'does not match the provenance'],
   ])('fails registry mode for %s', async (_case, options, message) => {
@@ -103,6 +104,27 @@ describe('OK-173 recovery image verifier', () => {
     expect(result.code).toBe(1)
     expect(result.out).toContain(message)
   }, 60_000)
+
+  const breakglass = expectedDigests['ok-shared-breakglass']
+  const breakglassLabels = { ...labels, 'io.openkubes.console.auth-mode': 'breakglass', 'org.opencontainers.image.revision': breakglass.provenance.revision }
+  const breakglassMetadata = (overrides = {}) => ({ 'linux/amd64': { config: { Labels: breakglassLabels } },
+    'linux/arm64': { config: { Labels: { ...breakglassLabels, ...overrides } } } })
+  const c1 = { ref: breakglass.image, index: indexFor(breakglass.platforms), metadata: breakglassMetadata(),
+    attestation: attestationFor({ ref: 'refs/tags/' + breakglass.provenance.releaseTag, commit: breakglass.provenance.revision }) }
+
+  it('verifies the recorded C1 index and its breakglass build identity', async () => {
+    expect(await runRegistry(c1)).toMatchObject({ code: 0, out: expect.stringContaining('carry auth-mode=breakglass') })
+  })
+
+  it.each([
+    ['wrong platform map', { index: { ...c1.index, manifests: c1.index.manifests.slice(0, 1) } }, 'index platform map does not equal'],
+    ['bootstrap auth label', { metadata: breakglassMetadata({ 'io.openkubes.console.auth-mode': 'bootstrap' }) }, 'auth-mode label is bootstrap'],
+    ['wrong data label', { metadata: breakglassMetadata({ 'io.openkubes.console.data-mode': 'fixture' }) }, 'data-mode label is fixture'],
+    ['wrong revision label', { metadata: breakglassMetadata({ 'org.opencontainers.image.revision': 'a'.repeat(40) }) }, 'revision label does not match'],
+    ['bootstrap tag', { attestation: attestationFor({ commit: breakglass.provenance.revision }) }, 'no attestation binds'],
+  ])('rejects C1 with %s', async (_case, overrides, message) => {
+    expect(await runRegistry({ ...c1, ...overrides })).toMatchObject({ code: 1, out: expect.stringContaining(message) })
+  })
 
   const descriptorFor = (os: string, architecture: string, annotated = true) => ({
     digest: `sha256:${'4'.repeat(64)}`, platform: { os, architecture },

@@ -112,7 +112,7 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
   const helpers = {
     openingService: original, emergencyAttempted: retry, attemptedEpochs: new Set(fault === 'attempted-epoch' ? [params.epoch] : []),
     write, input: (name) => write(name), recoveryAllowlist: () => write('post-upgrade inventory'), artifact, retryArtifact: () => artifact('re', 'EMERGENCY_C_RETRY'),
-    release: () => (Object.fromEntries(['C0', 'C1', 'C1R'].map((role) => [role, { image: 'image-' + role + '@sha256:' + role + '-index', platforms: { 'linux/amd64': 'sha256:' + role } }]))),
+    release: () => (Object.fromEntries(['C0', 'C1', 'C1R'].filter((role) => fault !== 'missing-release' || role !== 'C1R').map((role) => [role, { image: 'image-' + role + '@sha256:' + role + '-index', platforms: { 'linux/amd64': 'sha256:' + role } }]))),
     oldHandle: 'old-handle',
     rollout: async (_, __, ___, remainingMs) => {
       assert.equal(remainingMs, 150_000)
@@ -292,6 +292,13 @@ for (const [name, fault, message, applies] of [
   assert.equal(f.record.closingState.route, fault === 'conflict' ? 'unknown' : 'withdrawn')
   assert.equal(f.record.closingState.pair, null)
   if (fault === 'conflict') assert.equal(f.record.abortPath, 'withdraw-failed')
+})
+
+add('run-release-entry', async (api, dir) => {
+  const f = routing(dir, { fault: 'missing-release' })
+  await assert.rejects(() => f.run(api), { message: 'STOP abort missing release role C1R' })
+  assert.deepEqual(f.applies, ['WITHDRAW'])
+  assert.equal(f.record.closingState.route, 'withdrawn')
 })
 
 for (const [id, fault] of [['run-prior-console', 'prior'], ['run-prior-inventory', 'prior-inventory'], ['mixed-running-roles', 'mixed'], ['candidate-index-stays-withdrawn', 'candidate-index']]) {

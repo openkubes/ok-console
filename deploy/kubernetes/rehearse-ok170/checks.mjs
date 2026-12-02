@@ -61,6 +61,7 @@ export function expectedImages(release, [consoleRole, producerRole]) {
   return Object.fromEntries(workloads.map(([id, container, , roles], index) => {
     const role = [consoleRole, producerRole][index]
     if (!roles.includes(role)) stop('checks', 'release role') // guard: checks-release-role
+    if (!isRecord(release[role])) stop('checks', 'missing release role ' + role) // guard: checks-release-entry
     return [id, runtimeImage(container, release[role], role)]
   }))
 }

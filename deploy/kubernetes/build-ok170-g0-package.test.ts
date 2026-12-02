@@ -496,7 +496,9 @@ describe('OK-170 package artifacts', () => {
 
   it('refuses to overwrite an existing output directory', () => {
     const old = readFileSync(join(out, 'SHA256SUMS'), 'utf8')
-    const result = cli(['--release', join(deploy, 'fixtures/ok170-release.json'), '--out', out, '--identifiers', ledgerPath, '--artifacts-only'], baselineScripts)
+    const secondRelease = join(dir, 'overwrite-release.json')
+    writeFileSync(secondRelease, JSON.stringify({ ...fixture, sourceRevision: 'f'.repeat(40) }))
+    const result = cli(['--release', secondRelease, '--out', out, '--identifiers', ledgerPath, '--artifacts-only'], baselineScripts)
     expect(result.status).toBe(1)
     expect(result.stderr).toMatch(/EEXIST.*mkdir/)
     expect(readFileSync(join(out, 'SHA256SUMS'), 'utf8')).toBe(old)
@@ -651,10 +653,9 @@ it.each(['pre-h', 'post-h'] as const)('lists required admissions for %s and rend
   ]
   expect(manifest.requiredAdmissions).toEqual({
     checkpointObjects: Object.keys(renderedAllowlist).sort(),
-    artifacts: [...planned, ...(ownership === 'pre-h' ? ['HANDOVER_UNDO_ARTIFACT.json'] : [
-      'WITHDRAW.json', 'WITHDRAW_RESTORE.json', 'EMERGENCY_P_MANIFEST.json', 'EMERGENCY_C_MANIFEST.json',
-      'EMERGENCY_C_RETRY.json', 'recovery/bootstrap-deployment.json', 'recovery/post-recovery-deployment.json',
-    ])],
+    artifacts: [...planned, ...(ownership === 'pre-h' ? ['HANDOVER_UNDO_ARTIFACT.json'] : ['WITHDRAW.json', 'WITHDRAW_RESTORE.json']),
+      'EMERGENCY_P_MANIFEST.json', 'EMERGENCY_C_MANIFEST.json', 'EMERGENCY_C_RETRY.json',
+      'recovery/bootstrap-deployment.json', 'recovery/post-recovery-deployment.json'],
   })
   for (const file of manifest.requiredAdmissions.artifacts) expect(existsSync(join(result.out, file)), file).toBe(true)
   for (const [role, names] of [

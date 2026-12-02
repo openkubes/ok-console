@@ -308,7 +308,7 @@ export const liveSeedCases = [
 add('seed-final-values', (m) => {
   const expected = object('Deployment', 'ok-console', { spec: { env: [{ name: 'A', value: 'one' }, { name: 'B', value: 'two' }] } })
   m.assertFinalValues(expected, structuredClone(expected))
-  // Top-level user fields outside spec/data are values too (Codex B1 review blocker).
+  // Top-level user fields outside spec/data are values too.
   for (const [kind, field, a, b] of [['ServiceAccount', 'automountServiceAccountToken', false, true], ['Role', 'rules', [{ verbs: ['get'] }], [{ verbs: ['get', 'list'] }]], ['RoleBinding', 'roleRef', { name: 'a' }, { name: 'b' }], ['RoleBinding', 'subjects', [{ name: 'a' }], [{ name: 'b' }]]]) {
     reject(() => m.assertFinalValues(object(kind, 'x', { [field]: a }), object(kind, 'x', { [field]: b })), `STOP seed final values ${kind}/x /${field}`)
     reject(() => m.assertFinalValues(m.finalProjection(object(kind, 'x', { [field]: a })), m.finalProjection(object(kind, 'x', { [field]: b }))), `STOP seed final values ${kind}/x /${field}`)

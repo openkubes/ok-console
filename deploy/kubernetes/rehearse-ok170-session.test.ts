@@ -5,7 +5,7 @@ import http from 'node:http'
 import net from 'node:net'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtemp, readFile, writeFile, readdir, rm, stat, mkdir } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
@@ -731,7 +731,15 @@ it('UNIX socket survives clients; protocol and artifacts never disclose planted 
   const sandbox = await mkdtemp(join(tmpdir(), 'ok170-leak-'))
   const [sandboxTmp, sandboxHome, sandboxCwd] = ['tmp', 'home', 'cwd'].map((name) => join(sandbox, name))
   for (const path of [sandboxTmp, sandboxHome, sandboxCwd]) await mkdir(path)
-  const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs'), '--socket'], { cwd: sandboxCwd, env: { ...process.env, TMPDIR: sandboxTmp, HOME: sandboxHome }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [join(moduleDir, 'runner.mjs'), '--socket'], {
+    cwd: sandboxCwd,
+    env: {
+      ...process.env, TMPDIR: sandboxTmp, HOME: sandboxHome,
+      // Use the parent's browser cache because the runner has a sandboxed HOME.
+      PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), '.cache', 'ms-playwright'),
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
   let stderr = '', stdout = '', wire = ''
   child.stderr.on('data', (chunk) => { stderr += chunk })
   child.stdout.on('data', (chunk) => { stdout += chunk })

@@ -351,6 +351,10 @@ export function seedObjectSequence(rendered, refs, breakglass, {
   return plans
 }
 
+export function ingressProbeScript(ingressAddress, port = 443) {
+  return `const https=require('node:https');let ca='';process.stdin.on('data',x=>ca+=x);process.stdin.on('end',()=>{const r=https.get({host:${JSON.stringify(ingressAddress)},port:${JSON.stringify(port)},servername:'console.ok-shared.internal',headers:{Host:'console.ok-shared.internal'},path:'/health/live',ca,rejectUnauthorized:true,timeout:10000},s=>{s.resume();s.on('end',()=>process.exit(s.statusCode===204?0:2))});r.on('timeout',()=>r.destroy());r.on('error',()=>process.exit(2))})`
+}
+
 export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run = kubectl, inherited = process.env, now = () => Date.now(), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
   if (config.pullSecretFile) stop('seed', 'pull secret unsupported') // guard: seed-pull-secret
   if (typeof nonce !== 'string' || !nonce.trim()) stop('seed', 'marker nonce required') // guard: seed-nonce
@@ -483,7 +487,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
         // TLS/HTTP verification runs inside an existing Console Pod; CA goes over stdin.
         const pod = pods.find((p) => p.metadata?.labels?.['app.kubernetes.io/name'] === 'ok-console' && !p.metadata.deletionTimestamp)
         poll('Ingress admitted', budgets.ingress, () => {
-          const script = `const https=require('node:https');let ca='';process.stdin.on('data',x=>ca+=x);process.stdin.on('end',()=>{const r=https.get({host:${JSON.stringify(config.ingressAddress)},port:443,servername:'console.ok-shared.internal',headers:{Host:'console.ok-shared.internal'},path:'/health/live',ca,rejectUnauthorized:true,timeout:10000},s=>{s.resume();s.on('end',()=>process.exit(s.statusCode===200?0:2))});r.on('timeout',()=>r.destroy());r.on('error',()=>process.exit(2))})`
+          const script = ingressProbeScript(config.ingressAddress)
           try { command(['exec', '-i', '-n', namespace, pod.metadata.name, '-c', 'console', '--', '/nodejs/bin/node', '-e', script], readFileSync(config.ingressCaFile)); return true } catch { return false }
         })
       },

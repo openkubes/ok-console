@@ -27,6 +27,7 @@ export const variants = [
   ['seed-probe-command', 'seed.mjs', "command: ['/nodejs/bin/node'", "command: ['node'", 'seed-distroless'],
   ['seed-probe-exec', 'seed.mjs', "probe.metadata.name, '--', '/nodejs/bin/node'", "probe.metadata.name, '--', 'node'", 'seed-distroless'],
   ['seed-ingress-exec', 'seed.mjs', "'-c', 'console', '--', '/nodejs/bin/node'", "'-c', 'console', '--', 'node'", 'seed-distroless'],
+  ['seed-ingress-status', 'seed.mjs', 's.statusCode===204?0:2', 's.statusCode===200?0:2', 'Ingress probe requires HTTP 204 over verified TLS'],
   ['seed-patch-file-mode', 'seed.mjs', "mode: 0o600, flag: 'wx'", "mode: 0o644, flag: 'wx'", 'seed-patch-cleanup'],
   ['seed-patch-dir-mode', 'seed.mjs', 'chmodSync(dir, 0o700)', 'chmodSync(dir, 0o755)', 'seed-patch-cleanup'],
   ['seed-patch-cleanup', 'seed.mjs', 'rmSync(dir, { recursive: true, force: true })', 'void dir', 'seed-patch-cleanup'],
@@ -81,6 +82,16 @@ async function runMutations() {
         // Preserve imports from the immutable shared parser in this disposable tree.
         lines = lines.map((line) => line.replace("'../recovery-image.mjs'", JSON.stringify(fileURLToPath(new URL('../recovery-image.mjs', 'file://' + source + '/')))))
         writeFileSync(join(mutant, name), lines.join('\n'))
+      }
+      if (id === 'seed-ingress-status') {
+        const vitest = fileURLToPath(new URL('vitest.mjs', import.meta.resolve('vitest/package.json')))
+        const args = [vitest, 'run', '--maxWorkers=1', '--testTimeout=15000', 'deploy/kubernetes/rehearse-ok170-seed.test.ts', '-t', testId]
+        const baseline = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 20000 })
+        const removed = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 20000, env: { ...process.env, OK170_SEED_PROBE_MUTANT: mutant } })
+        const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes('Ingress probe exit for HTTP 204 with trusted.pem: expected 2 to be +0')
+        console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${file}:${index + 1} test=${id} baseline_exit=${baseline.status} mutated_exit=${removed.status}`)
+        if (!killed) { console.log(`BASELINE ${baseline.output.join('')}\nMUTATED ${removed.output.join('')}`); failed = true }
+        continue
       }
       const runCase = guardCampaigns[id] === 'run-cases' || runCallsites.some((row) => row.id === id)
       const harness = fileURLToPath(new URL(runCase ? './run-cases.mjs' : './guards.mjs', import.meta.url))

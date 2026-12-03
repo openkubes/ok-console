@@ -6,13 +6,13 @@
 
 | Pair / tooling | Source |
 | --- | --- |
-| C1 Console | ok-console main `9cb963e` (contains #139, #140, #142, #143); breakglass profile, tag `dev-breakglass-v0.1.0-rc.30` |
-| C1-R Console recovery | Same source `9cb963e`; bootstrap profile, tag `dev-v0.1.0-rc.20`; bootstrap recovery overlay only |
-| P1 producer | openkubes `96027be`, tag `console-observer-dev-v0.1.0-rc.21` |
+| C1 Console | ok-console `928a2f102cd1bcb4034b8cf43e73ee5aa1305635`; breakglass profile, tag `dev-breakglass-v0.1.0-rc.32` |
+| C1-R Console recovery | ok-console `928a2f102cd1bcb4034b8cf43e73ee5aa1305635`; bootstrap profile, tag `dev-v0.1.0-rc.21`; bootstrap recovery overlay only |
+| P1 producer | openkubes `fe9d8c343df71f64ec283ba8e717f5a692bdce36`, tag `console-observer-dev-v0.1.0-rc.22` |
 | Rollback | The live C0/P0 pair recorded at G0, used only while the Console is withdrawn fail-closed (decision 3(b), OK-170 comment 15421) |
 | Gate tooling | ok-console #145, independent of C1 |
 
-Digests are unpublished: publication is a conditional, separate approval after the prerequisite PRs and build preflight. The upgrade keeps the current session epoch and authorization revision. The [maintenance procedure](maintenance-procedure.md) holds the candidate details, the [identifier ledger](maintenance-procedure.md#identifier-ledger) and the exact change inventory, and must be re-reviewed against the current candidate before use.
+The C1, C1-R and P1 digests are published. The upgrade keeps the current session epoch and authorization revision. The [maintenance procedure](maintenance-procedure.md) holds the candidate details, the [identifier ledger](maintenance-procedure.md#identifier-ledger) and the exact change inventory, and must be re-reviewed against the current candidate before use.
 
 ## One working day: 6 h
 
@@ -114,4 +114,4 @@ Allowlist safe projections before persistence. Never record Secret values/hashes
 
 - **Applies to:** Scope C and the identified source pairs; live execution remains separately approved.
 - **Shown in:** #145 gate-tooling proof and the step 3 disposable-cluster results above. These are off-cluster results, not observations of deployed C1/P1 on ok-shared.
-- **Follow-ups:** Steps 1, 4 and 5 remain open; deferred ACs and R1-R9 retain their stated disposition. No macOS access was available; Arash, please verify macOS-only behaviour. The drills ran on the heads #142 `43b6c28` and #143 `5319534`; C1 `9cb963e` is later, so the disposable rehearsal repeats the affected drills. Window and named owners are deferred until the PRs, digests, hashed manifests and rehearsal evidence are ready (decision 6).
+- **Follow-ups:** Steps 1, 4 and 5 remain open; deferred ACs and R1-R9 retain their stated disposition. No macOS access was available; Arash, please verify macOS-only behaviour. The drills ran on the heads #142 `43b6c28` and #143 `5319534`; C1 `928a2f1` is later, so the disposable rehearsal repeats the affected drills. Window and named owners are deferred until the PRs, digests, hashed manifests and rehearsal evidence are ready (decision 6).

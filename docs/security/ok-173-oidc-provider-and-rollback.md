@@ -50,7 +50,8 @@ equal the environment the observed-state source serves, otherwise every projecti
    break-glass build keeps offering the identity provider even when the BFF runs bootstrap-only.
    For ok-shared, use the bootstrap entry and provenance in
    `deploy/kubernetes/overlays/expected-digests.json`, checked by
-   `deploy/kubernetes/verify-recovery-image.sh`. Its unreleased sentinel prevents rendering
+   `deploy/kubernetes/verify-recovery-image.sh registry bootstrap <C1-R-index-ref>`.
+   Its unreleased sentinel prevents rendering
    until the separately authorized bootstrap recovery image release step is complete.
 4. Verify: the sign-in page offers no identity provider; an unauthenticated
    `GET /api/console/v0/auth/oidc/start` returns `403` with no redirect to the issuer; a

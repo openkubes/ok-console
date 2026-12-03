@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# OK-173: verify the bootstrap-built recovery image without publishing anything.
+# OK-173: verify the Console recovery images without publishing anything.
 #
 #   verify-recovery-image.sh local <git-revision>
 #     Validates the working tree record and pins (released revision must match the argument).
@@ -12,9 +12,9 @@
 #     pushed. The labels record how the image was built; the bootstrap SPA's behaviour at a
 #     revision is proven by `pnpm test:e2e:oidc` (AC11), not by this script.
 #
-#   verify-recovery-image.sh registry <image@sha256:...>
-#     Release-time check of a published image: the reference must equal the provenance record;
-#     every platform's configuration must carry auth-mode=bootstrap, data-mode=bff and the
+#   verify-recovery-image.sh registry {bootstrap|breakglass} <image@sha256:...>
+#     Release-time check of a published image: the reference must equal the chosen role's recorded index;
+#     every platform's configuration must carry the recorded auth-mode, data-mode=bff and the
 #     recorded revision; and the signed GitHub build-provenance attestation (publish-dev-image)
 #     must bind the digest to openkubes/ok-console at that revision and refs/tags/<releaseTag>.
 #     Reads registry and attestation metadata only; requires `gh`.
@@ -29,7 +29,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$script_dir/../.." && pwd)
 
 usage() {
-  echo "usage: $0 local <git-revision> | registry <image@sha256:...>" >&2
+  echo "usage: $0 local <git-revision> | registry {bootstrap|breakglass} <image@sha256:...>" >&2
   exit 2
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -49,20 +49,22 @@ trap cleanup EXIT
 
 # Use the same strict schema, overlap check and overlay pins as the renderer.
 recovery_record() {
-  node --input-type=module - "$repo_root" "$script_dir/recovery-image.mjs" "$1" "$2" <<'EOF'
+  node --input-type=module - "$repo_root" "$script_dir/recovery-image.mjs" "$@" <<'EOF'
 import { pathToFileURL } from 'node:url'
-const [root, modulePath, mode, requested] = process.argv.slice(2)
-const { loadExpectedDigests, overlays, recoveryState, requireReleasedRecovery, validateOverlayPin } = await import(pathToFileURL(modulePath).href)
+const [root, modulePath, mode, requested, role] = process.argv.slice(2)
+const { loadExpectedDigests, overlays, requireReleasedRecovery, validateOverlayPin } = await import(pathToFileURL(modulePath).href)
 const expected = await loadExpectedDigests(root)
+requireReleasedRecovery(expected)
 for (const name of Object.values(overlays)) await validateOverlayPin(name, expected, root)
-const entry = expected[overlays.bootstrap]
 if (mode === 'registry') {
-  requireReleasedRecovery(expected)
-  if (requested !== entry.image) throw new Error('the reference does not match the provenance image and digest')
-} else if (recoveryState(entry) === 'released' && requested !== entry.provenance.revision) {
-  throw new Error('requested commit does not match the recovery provenance revision') // guard: verifier-local-revision
+  const entry = expected[role === 'bootstrap' ? overlays.bootstrap : overlays.postRecovery]
+  if (requested !== entry.image) throw new Error('the reference does not match the provenance image and digest') // guard: registry-role-reference
+  console.log(JSON.stringify(entry))
+} else {
+  const { authMode, dataMode, revision } = expected[overlays.bootstrap].provenance
+  if (requested !== revision) throw new Error('requested commit does not match the recovery provenance revision') // guard: verifier-local-revision
+  console.log(`${authMode} ${dataMode}`)
 }
-console.log(recoveryState(entry) === 'unreleased' ? 'bootstrap bff' : `${entry.provenance.authMode} ${entry.provenance.dataMode}`)
 EOF
 }
 
@@ -134,25 +136,19 @@ verify_local() {
 }
 
 verify_registry() {
-  local reference=$1 metadata attestation index
+  local role=$1 reference=$2 record metadata attestation index
   [[ $reference =~ ^[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$ ]] || { echo "the image must be referenced by digest" >&2; exit 2; }
-  recovery_record registry "$reference" >/dev/null
+  record=$(recovery_record registry "$reference" "$role") || fail "invalid $role release reference or recovery pins"
   command -v gh >/dev/null 2>&1 || { echo "gh is required for the attestation check" >&2; exit 2; }
   index=$(docker buildx imagetools inspect --raw "$reference") || fail "cannot read registry index for $reference"
   metadata=$(docker buildx imagetools inspect "$reference" --format '{{json .Image}}') || fail "cannot read registry metadata for $reference"
   attestation=$(gh attestation verify "oci://$reference" --repo openkubes/ok-console \
     --signer-workflow openkubes/ok-console/.github/workflows/publish-dev-image.yaml --format json) \
     || fail "no valid publish-dev-image build-provenance attestation for $reference"
-  RECOVERY_INDEX=$index RECOVERY_REFERENCE=$reference RECOVERY_METADATA=$metadata RECOVERY_ATTESTATION=$attestation node --input-type=module - "$repo_root" "$script_dir/recovery-image.mjs" <<'EOF'
-import { pathToFileURL } from 'node:url'
-const [root, modulePath] = process.argv.slice(2)
-const { loadExpectedDigests, overlays, requireReleasedRecovery } = await import(pathToFileURL(modulePath).href)
-const expected = await loadExpectedDigests(root)
-requireReleasedRecovery(expected)
-const entry = expected[overlays.bootstrap]
+  RECOVERY_INDEX=$index RECOVERY_RECORD=$record RECOVERY_METADATA=$metadata RECOVERY_ATTESTATION=$attestation node --input-type=module - <<'EOF'
+const entry = JSON.parse(process.env.RECOVERY_RECORD)
 const provenance = entry.provenance
 const failures = []
-if (process.env.RECOVERY_REFERENCE !== entry.image) failures.push('the reference does not match the provenance image and digest')
 const index = JSON.parse(process.env.RECOVERY_INDEX)
 if (!['application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json'].includes(index?.mediaType) || !Array.isArray(index.manifests)) throw new Error('index must be a manifest list') // guard: registry-index
 const actual = {}
@@ -171,23 +167,26 @@ if (Object.keys(images).length === 0) failures.push('no image configuration foun
 if (JSON.stringify(Object.keys(images).sort()) !== JSON.stringify(Object.keys(entry.platforms).sort())) throw new Error('configuration platforms do not equal recorded platforms') // guard: registry-configs
 for (const [platform, image] of Object.entries(images)) {
   const labels = image?.config?.Labels ?? {}
-  if (labels['io.openkubes.console.auth-mode'] !== 'bootstrap') failures.push(`${platform}: auth-mode label is ${labels['io.openkubes.console.auth-mode']}`)
-  if (labels['io.openkubes.console.data-mode'] !== 'bff') failures.push(`${platform}: data-mode label is ${labels['io.openkubes.console.data-mode']}`)
-  if (labels['org.opencontainers.image.revision'] !== provenance.revision) failures.push(`${platform}: revision label does not match the provenance`)
+  if (labels['io.openkubes.console.auth-mode'] !== provenance.authMode) failures.push(`${platform}: auth-mode label is ${labels['io.openkubes.console.auth-mode']}`) // guard: registry-auth-label
+  if (labels['io.openkubes.console.data-mode'] !== 'bff') failures.push(`${platform}: data-mode label is ${labels['io.openkubes.console.data-mode']}`) // guard: registry-data-label
+  if (labels['org.opencontainers.image.revision'] !== provenance.revision) failures.push(`${platform}: revision label does not match the provenance`) // guard: registry-revision-label
 }
 const attested = (JSON.parse(process.env.RECOVERY_ATTESTATION || '[]') ?? []).map((entry) => entry?.verificationResult?.statement?.predicate?.buildDefinition)
 const bound = attested.some((build) => build?.externalParameters?.workflow?.repository === 'https://github.com/openkubes/ok-console'
   && build?.externalParameters?.workflow?.ref === `refs/tags/${provenance.releaseTag}`
   && (build?.resolvedDependencies ?? []).some((dependency) => dependency?.digest?.gitCommit === provenance.revision))
-if (!bound) failures.push(`no attestation binds the digest to openkubes/ok-console ${provenance.revision} at refs/tags/${provenance.releaseTag}`)
+if (!bound) failures.push(`no attestation binds the digest to openkubes/ok-console ${provenance.revision} at refs/tags/${provenance.releaseTag}`) // guard: registry-attestation-binding
 if (failures.length) { for (const failure of failures) console.error(`FAIL: ${failure}`); process.exit(1) }
-console.log(`PASS: ${Object.keys(images).join(', ')} carry auth-mode=bootstrap, data-mode=bff, revision=${provenance.revision}; attested by publish-dev-image at refs/tags/${provenance.releaseTag}`)
+console.log(`PASS: role=${provenance.authMode} ${Object.keys(images).join(', ')} carry auth-mode=${provenance.authMode}, data-mode=bff, revision=${provenance.revision}; attested by publish-dev-image at refs/tags/${provenance.releaseTag}`)
 EOF
 }
 
 [ $# -ge 1 ] || usage
 case $1 in
   local) [ $# -eq 2 ] || usage; verify_local "$2" ;;
-  registry) [ $# -eq 2 ] || usage; verify_registry "$2" ;;
+  registry)
+    [[ $# -eq 3 && ( $2 == bootstrap || $2 == breakglass ) ]] || usage # guard: registry-role-usage
+    verify_registry "$2" "$3"
+    ;;
   *) usage ;;
 esac

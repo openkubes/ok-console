@@ -86,6 +86,11 @@ jobs:
         run: pnpm lint
       - name: Test non-PostgreSQL suites in parallel
         run: pnpm test:non-postgres
+      - name: Test the OK-170 rehearsal session runner
+        # Needs Chromium (installed above); excluded from test:non-postgres so the
+        # tagged publish gate, which installs Chromium later, is unaffected.
+        if: ${{ !cancelled() }}
+        run: pnpm test:rehearsal-session
       - name: Test PostgreSQL suites serially
         # Run even if another test fails; keep its failure visible without losing DB evidence.
         if: ${{ !cancelled() }}

@@ -1,0 +1,56 @@
+{
+  "sourceRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "C1": {
+    "image": "ghcr.io/openkubes/ok-console@sha256:7246decae885b593121908d0cdb2b0d3702d162e8d047906affc7050a99b5ac2",
+    "platforms": {
+      "linux/amd64": "sha256:b6f851f3277f14b5fcfc1bf538b935603b73b8c3effbfb14441f3525ba04d755",
+      "linux/arm64": "sha256:0aef3d84ff02b54a83469fd98b9c9f4335eda2085cafaa06b841429cb6653699"
+    },
+    "provenance": {
+      "releaseTag": "dev-breakglass-v0.1.0-rc.32",
+      "revision": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635"
+    }
+  },
+  "C1R": {
+    "image": "ghcr.io/openkubes/ok-console@sha256:9d4cd302d7ba52482150652373a61e35842664c4b4ce70907d2eacdd46f151bc",
+    "platforms": {
+      "linux/amd64": "sha256:5309e1e945056a3c399960f558c488d4bfcdb89276c673902707617307419e3a",
+      "linux/arm64": "sha256:adc02590e443f57ba525eca9d2c3c1064f64ba4c2efdc2253dec0efc685b7250"
+    },
+    "provenance": {
+      "releaseTag": "dev-v0.1.0-rc.21",
+      "revision": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635"
+    }
+  },
+  "P1": {
+    "image": "ghcr.io/openkubes/observed-state-producer@sha256:dd2d3b1907cc34524ab005669f6f5d64eb04e1b83a5bbdbbff69dbcf4d61b1c3",
+    "platforms": {
+      "linux/amd64": "sha256:de83ba15a614bc9c6fd4a9046d4855450e4bef90c0e0a6851f841cf4fadf0c0c",
+      "linux/arm64": "sha256:622100bd235ba53fbcb232c5edef148abd8cfc1255fd6cf5471f9f7671a6edb5"
+    },
+    "provenance": {
+      "releaseTag": "console-observer-dev-v0.1.0-rc.22",
+      "revision": "fe9d8c343df71f64ec283ba8e717f5a692bdce36"
+    }
+  },
+  "C0": {
+    "image": "ghcr.io/openkubes/ok-console@sha256:65b5f394278e34785347d2eafae3065a84de414d8266c6499db47e5b2b7c0dfc",
+    "platforms": {
+      "linux/amd64": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    },
+    "provenance": {
+      "releaseTag": "dev-breakglass-v0.1.0-rc.3",
+      "revision": "cccccccccccccccccccccccccccccccccccccccc"
+    }
+  },
+  "P0": {
+    "image": "ghcr.io/openkubes/observed-state-producer@sha256:6ee7ce8f26a436cf03f56dd5e9ff065c0e121183320cd68e1acaab7916646012",
+    "platforms": {
+      "linux/amd64": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "provenance": {
+      "releaseTag": "console-observer-dev-v0.1.0-rc.1",
+      "revision": "dddddddddddddddddddddddddddddddddddddddd"
+    }
+  }
+}

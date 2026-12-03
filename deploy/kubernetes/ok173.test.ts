@@ -8,7 +8,7 @@ import { recoveryTree, runRenderer } from './fixtures/releasedRecovery'
 const read = (path: string) => readFile(new URL(path, import.meta.url), 'utf8')
 import expectedDigests from './overlays/expected-digests.json'
 
-const digest = expectedDigests['ok-shared-breakglass'].image.split('@')[1]
+const digest = expectedDigests['ok-shared-breakglass'].platforms['linux/amd64']
 
 const generatedRecovery = async () => {
   const parent = await recoveryTree()

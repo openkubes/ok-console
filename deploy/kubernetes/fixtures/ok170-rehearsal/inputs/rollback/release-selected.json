@@ -1,0 +1,1 @@
+{"Service/observed-state-producer": {"manager": "ok-172-live", "paths": [["f:spec", "f:selector"], ["f:spec", "f:ports", "k:{\"protocol\":\"TCP\",\"port\":8080}"], ["f:metadata", "f:labels", "f:app"]]}}

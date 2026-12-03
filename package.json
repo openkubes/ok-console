@@ -11,7 +11,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:non-postgres": "vitest run --exclude bff/security/postgresSessionStore.integration.test.ts --exclude bff/security/localIdentity.integration.test.mjs",
+    "test:non-postgres": "vitest run --exclude bff/security/postgresSessionStore.integration.test.ts --exclude bff/security/localIdentity.integration.test.mjs --exclude deploy/kubernetes/rehearse-ok170-session.test.ts",
     "test:bff": "vitest run bff",
     "test:contract": "vitest run src/domain/presentationContract.test.ts",
     "test:deployment": "vitest run deploy/kubernetes",
@@ -22,6 +22,7 @@
     "test:e2e:oidc": "playwright test -c playwright.oidc.config.ts",
     "test:e2e:branding": "VITE_CONSOLE_DATA_MODE=fixture VITE_CONSOLE_AUTH_MODE=prototype pnpm build && playwright test -c playwright.branding.config.ts",
     "e2e:serve": "OK_CONSOLE_DEV_PROTOTYPE_ENABLED=true OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION=true OK_CONSOLE_BFF_HOST=127.0.0.1 OK_CONSOLE_BFF_PORT=8787 node bff/server.mjs",
+    "test:rehearsal-session": "vitest run deploy/kubernetes/rehearse-ok170-session.test.ts",
     "test:postgres": "vitest run --no-file-parallelism bff/security/postgresSessionStore.integration.test.ts bff/security/localIdentity.integration.test.mjs",
     "preview": "vite preview"
   },

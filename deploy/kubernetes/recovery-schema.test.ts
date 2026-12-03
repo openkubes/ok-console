@@ -2,13 +2,11 @@
 import { execFile } from 'node:child_process'
 import { readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
-import { recoveryTree, runRenderer, releasedEntry } from './fixtures/releasedRecovery'
+import { recoveryTree, runRenderer, releasedEntry, stageSentinel } from './fixtures/releasedRecovery'
 
 const exec = promisify(execFile)
-const sourceRoot = fileURLToPath(new URL('../../', import.meta.url))
 type Row = Record<string, unknown>
 const bootstrap = (r: Row) => r['ok-shared-bootstrap-recovery'] as Row
 const breakglass = (r: Row) => r['ok-shared-breakglass'] as Row
@@ -24,7 +22,7 @@ const cases: [string, string, (r: Row) => void, string][] = [
   ['entry-keys', 'null bootstrap', r => { r['ok-shared-bootstrap-recovery'] = null }, 'entry must have exactly'],
   ['entry-keys', 'extra digest key', r => { bootstrap(r).digest = 'sha256:' + 'a'.repeat(64) }, 'entry must have exactly'],
   ['entry-keys', 'stored state', r => { bootstrap(r).state = 'released' }, 'entry must have exactly'],
-  ['entry-keys', 'provenance on breakglass', r => { breakglass(r).provenance = releasedEntry.provenance }, 'entry must have exactly'],
+  ['auth-mode', 'bootstrap provenance on breakglass', r => { breakglass(r).provenance = releasedEntry.provenance }, 'authMode must be breakglass'],
   ['image', 'numeric image', r => { bootstrap(r).image = 42 }, 'image must be'],
   ['image', 'numeric digest', r => { bootstrap(r).image = 'ghcr.io/openkubes/ok-console@42' }, 'image must be'],
   ['image', 'foreign repository', r => { bootstrap(r).image = releasedEntry.image.replace('openkubes', 'foreign') }, 'image must be'],
@@ -65,10 +63,10 @@ describe('recovery schema negative matrix', () => {
       await writeFile(file, JSON.stringify(record))
       // Keep the pin coordinated for schema-only mutations, so a stale pin cannot mask them.
       for (const name of ['ok-shared-bootstrap-recovery', 'ok-shared-breakglass']) {
-        const image = (record[name] as Row | null)?.image
-        if (typeof image === 'string' && /@sha256:[a-f0-9]{64}$/.test(image)) {
+        const child = ((record[name] as Row | null)?.platforms as Row | undefined)?.['linux/amd64']
+        if (typeof child === 'string' && /^sha256:[a-f0-9]{64}$/.test(child)) {
           const pin = join(root, 'deploy/kubernetes/overlays', name, 'kustomization.yaml')
-          await writeFile(pin, (await readFile(pin, 'utf8')).replace(/digest: sha256:[a-f0-9]{64}/, `digest: ${image.split('@')[1]}`))
+          await writeFile(pin, (await readFile(pin, 'utf8')).replace(/digest: sha256:[a-f0-9]{64}/, `digest: ${child}`))
         }
       }
       const output = join(root, 'out')
@@ -77,11 +75,12 @@ describe('recovery schema negative matrix', () => {
     } finally { await rm(root, { recursive: true, force: true }) }
   }, 60_000)
 
-  it('sentinel-gate refuses tracked tree with an output argument and writes nothing', async () => {
+  it('sentinel-gate refuses a staged sentinel with an output argument and writes nothing', async () => {
     const root = await recoveryTree()
     try {
       const output = join(root, 'tracked-output')
-      await expect(exec('node', ['deploy/kubernetes/render-ok-shared-recovery.mjs', output], { cwd: sourceRoot }))
+      await stageSentinel(root)
+      await expect(runRenderer(root, output))
         .rejects.toMatchObject({ stderr: expect.stringContaining('No bootstrap-built recovery image has been released') })
       expect(await stat(output).then(() => true, () => false)).toBe(false)
     } finally { await rm(root, { recursive: true, force: true }) }
@@ -94,8 +93,8 @@ describe('recovery schema negative matrix', () => {
       await runRenderer(root, output)
       const evidence = JSON.parse(await readFile(join(output, 'recovery-evidence.json'), 'utf8'))
       expect(evidence.imageDigests.bootstrap).toMatchObject(releasedEntry)
-      expect(evidence.imageDigests.postRecovery).not.toHaveProperty('provenance')
-      expect(await readFile(join(output, 'bootstrap.yaml'), 'utf8')).toContain(releasedEntry.image)
+      expect(evidence.imageDigests.postRecovery.provenance.authMode).toBe('breakglass')
+      expect(await readFile(join(output, 'bootstrap.yaml'), 'utf8')).toContain(`ghcr.io/openkubes/ok-console@${releasedEntry.platforms['linux/amd64']}`)
     } finally { await rm(root, { recursive: true, force: true }) }
   }, 60_000)
 

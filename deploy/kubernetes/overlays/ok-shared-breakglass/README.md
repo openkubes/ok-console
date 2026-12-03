@@ -4,8 +4,8 @@ This overlay is a reviewed candidate template; it is not the default live
 profile and must not be applied directly. It inherits the bounded read-only
 `ok-shared-live` resources and defines this Console authentication boundary:
 
-- immutable Console image pinned by digest in `kustomization.yaml` and recorded,
-  with its platform-child digests, in `../expected-digests.json`;
+- immutable Console linux/amd64 child pinned in `kustomization.yaml`, with the
+  signed index and both child digests recorded in `../expected-digests.json`;
 - OIDC enabled with the `openkubes` Keycloak realm;
 - local access changed from Bootstrap to BreakGlass;
 - internal Keycloak CA mounted through `NODE_EXTRA_CA_CERTS`;
@@ -26,7 +26,7 @@ image, OIDC callback, subject mapping, and browser evidence have been checked.
 
 This is an operator-run recovery procedure, not an automatic runtime fallback.
 Before applying it, stop ingress exposure and verify custody of the approved
-bootstrap credential. The bootstrap record is an unreleased sentinel: complete the separately authorized [bootstrap recovery image release](../../../../docs/evidence/ok-170/maintenance-procedure.md#bootstrap-recovery-image-release) before rendering; the renderer refuses the sentinel. Generate a new single-use Bootstrap/post-recovery pair:
+bootstrap credential. The bootstrap overlay pins the released C1-R linux/amd64 child. Generate a new single-use Bootstrap/post-recovery pair:
 
 ```bash
 node deploy/kubernetes/render-ok-shared-recovery.mjs \

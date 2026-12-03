@@ -1,0 +1,17 @@
+{
+  "transitionEpoch": "ok-shared-ok170-transition-2da81361-d614-440e-849e-7d0c113ec146",
+  "transitionAuthorizationRevision": "ok-shared-ok170-auth-transition-07361d34-ea82-4ad7-959f-95b678e98af0",
+  "rollbackEpoch": "ok-shared-ok170-rollback-cd616b98-f96a-43ce-938a-907643e45c7a",
+  "rollbackAuthorizationRevision": "ok-shared-ok170-auth-rollback-b58f39e2-0cd5-414e-b3a7-c8e9e479b906",
+  "forwardEpoch": "ok-shared-ok170-forward-3a1354cf-4fd2-4fd7-b06a-a71fc3f40cab",
+  "forwardAuthorizationRevision": "ok-shared-ok170-auth-forward-729ca2b0-915c-46b4-a2f4-2f2c61918e28",
+  "emergencyEpoch": "ok-shared-ok170-emergency-63552ac9-9399-44f3-85d4-37c467586a10",
+  "emergencyAuthorizationRevision": "ok-shared-ok170-auth-emergency-13304738-353b-4d6a-80a6-bb070472db7b",
+  "retryEpoch": "ok-shared-ok170-retry-0ad8abf2-bf81-4412-a65c-46af11ede71c",
+  "retryAuthorizationRevision": "ok-shared-ok170-auth-retry-26c110e4-7772-4bec-bb64-f893b642c4d6",
+  "bootstrapEpoch": "ok-shared-bootstrap-c65d7165-f5fb-4963-b731-ea01937293b9",
+  "bootstrapAuthorizationRevision": "ok-shared-bootstrap-auth-f045b918-ea7e-4d00-8dd2-9cf74d7b9570",
+  "postRecoveryEpoch": "ok-shared-post-recovery-4ad32955-0f25-4f1c-b60e-8bb238137b2a",
+  "postRecoveryAuthorizationRevision": "ok-shared-breakglass-b9ba3926-8d53-4a48-a259-83fc099f6868",
+  "rolloutControl": "ok-shared-ok170-rollout-control-b25d7754-8d62-42e0-870b-a429d5f89d89"
+}

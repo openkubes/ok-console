@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:https'
 import { connect } from 'node:net'
 import { performance } from 'node:perf_hooks'
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { issueTestCertificate } from '../../../../bff/test-fixtures/certificates.mjs'
 const ns = 'openkubes-console'
 const object = (kind, name, content = {}) => ({ apiVersion: kind === 'Deployment' ? 'apps/v1' : kind === 'Ingress' ? 'networking.k8s.io/v1' : 'v1', kind, metadata: { name, ...(kind === 'Namespace' ? {} : { namespace: ns }) }, ...content })
@@ -601,24 +602,54 @@ seedProbeCases.push({ id: 'seed-ingress-proxy', timeout: 15_000, async fn(m, f) 
   })
 } })
 
-seedProbeCases.push({ id: 'seed-ingress-curl-argv', fn(m, f) {
-  const capture = join(f.dir, 'curl-capture.json')
-  const curl = join(f.dir, 'curl')
-  writeFileSync(curl, `#!${process.execPath}
+// Capture the directory inside the curl process, before the driver's cleanup runs.
+export function curlRecorder(dir, { reject = false } = {}) {
+  const capture = join(dir, 'curl-capture.jsonl')
+  writeFileSync(join(dir, 'curl'), `#!${process.execPath}
 const fs = require('node:fs')
 const path = require('node:path')
 const env = process.env
-const rc = path.join(env.CURL_HOME, '.curlrc')
-const stat = fs.statSync(rc, { throwIfNoEntry: false })
-fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({
-  argv: process.argv.slice(2), env, rc: stat && { size: stat.size, mode: stat.mode & 0o777 },
-}))
-process.stdout.write('204\\n')
+const rc = env.CURL_HOME && fs.statSync(path.join(env.CURL_HOME, '.curlrc'), { throwIfNoEntry: false })
+const argv = process.argv.slice(2)
+const index = argv.indexOf('--capath')
+const caPath = index === -1 ? undefined : argv[index + 1]
+const stat = caPath && fs.statSync(caPath, { throwIfNoEntry: false })
+fs.appendFileSync(${JSON.stringify(capture)}, JSON.stringify({
+  argv, envKeys: Object.keys(env).sort(),
+  env: { PATH: env.PATH, HOME: env.HOME, CURL_HOME: env.CURL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+  rc: rc && { size: rc.size, mode: rc.mode & 0o777 },
+  caPath, caMode: stat && (stat.mode & 0o777), caEntries: stat?.isDirectory() ? fs.readdirSync(caPath) : null,
+}) + '\\n')
+process.stdout.write(${JSON.stringify(reject ? '000\n' : '204\n')})
+process.exitCode = ${reject ? 60 : 0}
 `, { mode: 0o700, flag: 'wx' })
+  return {
+    calls: () => readFileSync(capture, 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line)),
+    exec(args, options) {
+      const result = spawnSync('curl', args, { env: { ...options.env, PATH: dir }, encoding: 'utf8' })
+      if (result.error) throw result.error
+      if (result.status !== 0) throw Object.assign(new Error('fixture curl rejected certificate'), { code: result.status })
+      return result
+    },
+  }
+}
+
+export function assertCurlCaPath(call, pinnedCa) {
+  assert.equal(call.argv[call.argv.indexOf('--cacert') + 1], pinnedCa)
+  assert.ok(call.argv.includes('--capath') && call.caPath, 'curl must have an explicit CApath')
+  assert.deepEqual(call.caEntries, [], 'curl CApath must be an existing empty directory at invocation')
+  assert.equal(call.caMode, 0o700, 'curl CApath must be private')
+  assert.equal(existsSync(call.caPath), false, 'curl CApath must be removed after use')
+}
+
+seedProbeCases.push({ id: 'seed-ingress-curl-argv', fn(m, f) {
+  const recorder = curlRecorder(f.dir)
   const config = { ingressAddress: '127.0.0.1', ingressCaFile: f.config.ingressCaFile }
   const inherited = { PATH: f.dir, HOME: f.dir, CURL_HOME: f.dir, XDG_CONFIG_HOME: f.dir, HTTPS_PROXY: 'http://127.0.0.1:1' }
   assert.equal(m.ingressAdmitted(config, inherited), true)
-  const { argv, env, rc } = JSON.parse(readFileSync(capture, 'utf8'))
+  const [call] = recorder.calls()
+  const { argv, env, envKeys, rc } = call
+  assert.deepEqual(envKeys, ['CURL_HOME', 'HOME', 'PATH', 'XDG_CONFIG_HOME'])
   assert.equal(argv[0], '-q')
   assert.ok(argv.includes('--noproxy'), '--noproxy must be present even with a minimal env')
   assert.equal(argv[argv.indexOf('--noproxy') + 1], '*')
@@ -626,6 +657,49 @@ process.stdout.write('204\\n')
   assert.deepEqual(rc, { size: 0, mode: 0o600 })
   assert.notEqual(env.CURL_HOME, f.dir)
   assert.deepEqual(env, { PATH: f.dir, HOME: env.CURL_HOME, CURL_HOME: env.CURL_HOME, XDG_CONFIG_HOME: env.CURL_HOME })
+  assertCurlCaPath(call, config.ingressCaFile)
+} })
+
+seedProbeCases.push({ id: 'seed-ingress-capath', fn(m, f) {
+  const recorder = curlRecorder(f.dir, { reject: true })
+  const observation = {}
+  assert.equal(m.ingressAdmitted(f.config, { PATH: f.dir }, 443, observation), false)
+  assert.deepEqual(observation, { curlExitCode: 60, http_code: '000' })
+  const [call] = recorder.calls()
+  assertCurlCaPath(call, f.config.ingressCaFile)
+} })
+
+seedProbeCases.push({ id: 'seed-ingress-system-ca', timeout: 15_000, async fn(_, f) {
+  const { caFile: pinnedCa, tls } = probeCertificates(f.dir, consoleHost, true)
+  const systemCa = join(f.dir, 'ca.crt')
+  const systemPath = join(f.dir, 'system-ca')
+  const emptyPath = join(f.dir, 'empty-ca')
+  mkdirSync(systemPath, { mode: 0o700 })
+  mkdirSync(emptyPath, { mode: 0o700 })
+  writeFileSync(join(systemPath, 'ca.crt'), readFileSync(systemCa))
+  execFileSync('openssl', ['rehash', systemPath])
+  execFileSync('openssl', ['verify', '-no-CAfile', '-CApath', systemPath, join(f.dir, 'server.crt')])
+  const curl = promisify(execFile)
+  await withProbeServer(tls, statusResponse(204), async (port, requests) => {
+    const args = ['-q', '-v', '--output', '/dev/null', '--write-out', '%{http_code}', '--noproxy', '*',
+      '--resolve', consoleHost + ':' + port + ':127.0.0.1', 'https://' + consoleHost + ':' + port + '/health/live']
+    const options = { env: { PATH: process.env.PATH, SSL_CERT_DIR: systemPath }, timeout: 5_000 }
+    const control = await curl('curl', [...args, '--cacert', systemCa], options)
+    assert.equal(control.stdout, '204')
+    const caPath = /^\*[ \t]+CApath:[ \t]+(?!none\b)(\S+)/im.exec(control.stderr)?.[1]
+    if (!caPath) {
+      console.log('SKIP seed-ingress-system-ca: curl -v reported no CApath')
+      return
+    }
+    await assert.rejects(curl('curl', [...args, '--cacert', pinnedCa, '--capath', emptyPath], options), (error) => {
+      assert.equal(error.code, 60)
+      assert.equal(error.stdout, '000')
+      assert.ok(error.stderr.includes('CApath: ' + emptyPath), 'curl must use the empty CApath')
+      return true
+    })
+    assert.equal(requests.length, 1, 'only the explicitly trusted control reaches HTTP')
+    console.log('PASS seed-ingress-system-ca: real curl control HTTP 204, pinned request exit 60 HTTP 000')
+  })
 } })
 
 seedProbeCases.push({ id: 'seed-ingress-curl-enoent', fn(m, f) {

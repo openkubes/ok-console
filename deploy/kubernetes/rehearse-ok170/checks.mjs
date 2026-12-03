@@ -213,10 +213,13 @@ export function createChecks(config, prepared, { run = execute, latchStop, artif
     health: (phase, signal) => observe(phase, () => privateScratch(async (dir) => {
       // An empty default config keeps the exact procedure argv and prevents local curl overrides.
       writeFileSync(join(dir, '.curlrc'), '', { flag: 'wx', mode: 0o600 })
+      const caPath = join(dir, 'ca')
+      mkdirSync(caPath, { mode: 0o700 })
       for (const endpoint of ['live', 'ready']) {
         const code = await capture(phase, 'health ' + endpoint + ' request failed', 'curl', [
           '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}\\n',
           '--resolve', host + ':443:' + address, '--cacert', config.ingressCaFile,
+          '--capath', caPath, // guard: checks-health-capath
           'https://' + host + '/health/' + endpoint,
         ], signal, { CURL_HOME: dir, HOME: dir })
         if (code.trim() !== '204') phaseStop(phase, 'health ' + endpoint + ' expected 204') // guard: checks-health-status

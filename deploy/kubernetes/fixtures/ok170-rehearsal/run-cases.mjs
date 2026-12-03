@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as runApi from '../../rehearse-ok170/run.mjs'
 import * as session from '../../rehearse-ok170/session.mjs'
+import { assertCurlCaPath, curlRecorder } from './seed-cases.mjs'
 import { provePreviousReadyReplicas } from './checks-cases.mjs'
 import { checkRollout } from '../../rehearse-ok170/phases.mjs'
 import * as procedure from '../../rehearse-ok170/procedure.mjs'
@@ -17,6 +18,7 @@ import { deleteCreatedObjects } from '../../rehearse-ok170/target.mjs'
 import { fixture, modules, source, uniqueMutationSite } from './guards.mjs'
 import { procedureFixture } from './procedure-cases.mjs'
 
+const endpointsWarning = readFileSync(new URL('./endpoints-stderr-1.34.1.txt', import.meta.url), 'utf8')
 const rolloutTimeout = readFileSync(new URL('./rollout-timeout-stderr-1.34.1.txt', import.meta.url), 'utf8')
 const cli = fileURLToPath(new URL('../../rehearse-ok170-disposable.sh', import.meta.url))
 const nonce = 'ab'.repeat(16)
@@ -346,7 +348,7 @@ for (const [fault, expected, path, route, expectedApplies] of [
   }
 })
 
-function adapterFixture(api, f, fault) {
+function adapterFixture(api, f, fault, { curl, inventory, inventoryStderr, inventoryExit } = {}) {
   const namespace = 'openkubes-console'
   const ready = { conditions: [{ type: 'Ready', status: 'True' }] }
   const calls = []
@@ -354,17 +356,24 @@ function adapterFixture(api, f, fault) {
   const items = (...objects) => ({ items: objects })
   const good = (value) => ({ stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '' })
   const io = api.adapters(f.config, 'approved', {
-    async exec(bin, argv, { timeout }) {
+    async exec(bin, argv, options) {
+      const { timeout } = options
       const [action, resource, ...args] = argv.slice(5)
       calls.push({ bin, action, resource, args, timeout })
-      if (bin === 'curl') return good('204')
+      if (bin === 'curl') return curl ? curl(argv, options) : good('204')
       if (action === 'api-resources') {
         if (fault === 'empty') return good('')
+        if (inventory) return good(inventory)
         return good('deployments.apps pods pods.metrics.k8s.io' + (fault === 'argo' ? ' applications.argoproj.io' : ''))
       }
       if (action === 'rollout') return Promise.reject(Object.assign(new Error('fixture kubectl timeout'), { code: 1, stdout: '', stderr: 'fixture timeout' }))
       if (action === 'get' && !resource) throw Object.assign(new Error('fixture missing resource type'), { code: 1, stdout: '{}', stderr: 'resource type required' })
       if (action !== 'get') return good('')
+      if (resource === inventory) {
+        const result = { stdout: 'fixture endpoint-uid <none> <none> <none>\n', stderr: inventoryStderr }
+        if (inventoryExit) throw Object.assign(new Error('fixture kubectl failure'), result, { code: inventoryExit })
+        return result
+      }
       switch (resource) {
         case 'ingress': return good(items({ metadata: { name: fault === 'ingress' ? 'foreign' : 'ok-console', namespace },
           spec: { rules: [{ host: 'console.ok-shared.internal' }] } }))
@@ -431,6 +440,31 @@ for (const [id, fault, action] of [
     assert.deepEqual(calls.map(({ timeout }) => timeout), [330_000, 180_000])
   }],
 ]) add(id, (api, dir) => configured(dir, (f) => action(adapterFixture(api, f, fault))))
+
+add('run-curl-capath', (api, dir) => configured(dir, async (f) => {
+  const recorder = curlRecorder(dir, { reject: true })
+  const { io } = adapterFixture(api, f, null, { curl: recorder.exec })
+  await assert.rejects(io.inspect('p0', 'q5'), { code: 60 })
+  const [call] = recorder.calls()
+  assertCurlCaPath(call, f.config.ingressCaFile)
+}))
+
+for (const [id, inventory, inventoryStderr, inventoryExit] of [
+  ['run-inventory-endpoints-warning', 'endpoints', endpointsWarning],
+  ['run-inventory-endpoints-exactness', 'endpoints', endpointsWarning + 'unexpected diagnostic\n'],
+  ['run-inventory-endpoints-other-stderr', 'endpoints', 'unexpected diagnostic\n'],
+  ['run-inventory-endpoints-scope', 'endpoints.example.org', endpointsWarning],
+  ['run-inventory-endpoints-exit', 'endpoints', endpointsWarning, 1],
+]) add(id, (api, dir) => configured(dir, async (f) => {
+  const { io } = adapterFixture(api, f, null, { inventory, inventoryStderr, inventoryExit })
+  if (id === 'run-inventory-endpoints-warning') {
+    const result = await io.inspect('p0', 'q7').catch((error) => error.message)
+    assert.deepEqual(result.endpoints, [['fixture', 'endpoint-uid', '<none>', '<none>', '<none>']], String(result))
+    await rejects(() => io.readObject('p0', ['get', 'endpoints']), 'STOP run read or gate failed')
+  } else {
+    await rejects(() => io.inspect('p0', 'q7'), 'STOP run read or gate failed')
+  }
+}))
 
 for (const [id, outcome] of [
   ['run-rollout-check-timeout', 'read or gate failed'],
@@ -994,6 +1028,10 @@ export async function runRunCase(id, api = runApi) {
 }
 
 export const runCallsites = [
+  ['run-inventory-endpoints-exactness', 'result.stderr === endpointsWarning', 'result.stderr.startsWith(endpointsWarning)', 'run-inventory-endpoints-exactness'],
+  ['run-inventory-endpoints-other-stderr', 'result.stderr === endpointsWarning', 'Boolean(endpointsWarning)', 'run-inventory-endpoints-other-stderr'],
+  ['run-inventory-endpoints-scope', "resource === 'endpoints' && ", '', 'run-inventory-endpoints-scope'],
+  ['run-inventory-endpoints-exit', "result.status !== 0 || result.stderr !== ''", "result.stderr !== ''", 'run-inventory-endpoints-exit'],
   ['abort-runtime-index', "return imageIDs.some((digest) => reported === `${image.split('@')[0]}@${digest}`)", "return reported === release[role].image || imageIDs.some((digest) => reported === `${image.split('@')[0]}@${digest}`)", 'candidate-index-stays-withdrawn'],
   ['abort-deploy-form', '!== deploymentImage(release[priorConsoleRole], priorConsoleRole)', '!== release[priorConsoleRole].image', 'emergency-retry'],
   ['fresh-undo', "      await procedure.rebaseline('abort before 1.2')", '      void procedure', 'response-lost-released'],

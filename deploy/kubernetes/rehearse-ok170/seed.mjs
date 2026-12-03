@@ -358,10 +358,12 @@ export function ingressAdmitted(config, inherited = process.env, port = 443, obs
   const curlHome = mkdtempSync(join(tmpdir(), 'ok170-seed-curl-'))
   try {
     writeFileSync(join(curlHome, '.curlrc'), '', { flag: 'wx', mode: 0o600 })
+    const caPath = join(curlHome, 'ca')
+    mkdirSync(caPath, { mode: 0o700 })
     const result = defaultRun('curl', [
       '-q', '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}\n',
       '--max-time', '10', '--noproxy', '*', '--resolve', host + ':' + port + ':' + config.ingressAddress,
-      '--cacert', config.ingressCaFile, 'https://' + authority + '/health/live',
+      '--cacert', config.ingressCaFile, '--capath', caPath, 'https://' + authority + '/health/live',
     ], { PATH: inherited.PATH, CURL_HOME: curlHome, XDG_CONFIG_HOME: curlHome, HOME: curlHome })
     const output = result.stdout?.toString()
     observation.curlExitCode = result.status

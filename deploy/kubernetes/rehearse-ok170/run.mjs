@@ -3,7 +3,8 @@
 // the scheduled recovery, and lets it reject pre-emergency contexts.
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { isIP } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual as equal, promisify } from 'node:util'
@@ -279,6 +280,7 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
 }
 
 const namespace = 'openkubes-console'
+const endpointsWarning = 'Warning: v1 Endpoints is deprecated in v1.33+; use discovery.k8s.io/v1 EndpointSlice\n'
 const routes = [
   '/api/console/v0/overview', '/api/console/v0/clusters',
   '/api/console/v0/clusters/cluster-ok-mgmt',
@@ -319,10 +321,15 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
   const q1 = async (_, signal) => requireSuccess(await shell(COMMANDS.q1.text, [], signal, 60_000))
   const curl = async (_, path, signal) => {
     const address = isIP(config.ingressAddress) === 6 ? '[' + config.ingressAddress + ']' : config.ingressAddress
-    const result = await exec('curl', ['-q', '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}',
-      '--resolve', host + ':443:' + address, '--cacert', config.ingressCaFile, 'https://' + host + path],
-    { env, signal, timeout: 15_000 })
-    return Number(result.stdout)
+    const caPath = mkdtempSync(join(tmpdir(), 'ok170-run-curl-'))
+    try {
+      const result = await exec('curl', ['-q', '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}',
+        '--resolve', host + ':443:' + address, '--cacert', config.ingressCaFile,
+        '--capath', caPath, // guard: run-curl-capath
+        'https://' + host + path],
+      { env, signal, timeout: 15_000 })
+      return Number(result.stdout)
+    } finally { rmSync(caPath, { recursive: true, force: true }) }
   }
 
   let uiVerified = false
@@ -392,7 +399,9 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
         continue
       }
       const cols = 'NAME:.metadata.name,UID:.metadata.uid,OWNER:.metadata.ownerReferences[*].uid,OWNER_KIND:.metadata.ownerReferences[*].kind,OWNER_NAME:.metadata.ownerReferences[*].name'
-      const table = await readObject(phase, ['get', resource, '-o', 'custom-columns=' + cols, '--no-headers'], signal, false)
+      const result = await read(phase, ['get', resource, '-o', 'custom-columns=' + cols, '--no-headers'], signal)
+      if (resource === 'endpoints' && result.stderr === endpointsWarning) result.stderr = '' // guard: run-inventory-endpoints-warning
+      const table = requireSuccess(result)
       inventory[resource] = table.trim().split('\n').filter(Boolean).map((line) => line.trim().split(/\s+/))
         .filter(([, , ownerUid, ownerKind, ownerName]) => {
           if (kind === 'pods' && ownerUid !== '<none>') return false // guard: run-inventory-owned-pods

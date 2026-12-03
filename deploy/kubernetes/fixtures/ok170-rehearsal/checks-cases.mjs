@@ -13,6 +13,7 @@ import { writeSums } from '../../rehearse-ok170/packages.mjs'
 import { sha256 } from '../../rehearse-ok170/common.mjs'
 import * as checks from '../../rehearse-ok170/checks.mjs'
 import * as procedure from '../../rehearse-ok170/procedure.mjs'
+import { assertCurlCaPath, curlRecorder } from './seed-cases.mjs'
 import { procedureFixture } from './procedure-cases.mjs'
 import * as session from '../../rehearse-ok170/session.mjs'
 
@@ -148,6 +149,7 @@ function fixture(api, dir, {
     calls.push({ executable, args, options })
     if (executable === 'curl') {
       assert.equal(readFileSync(join(options.env.CURL_HOME, '.curlrc'), 'utf8'), '')
+      if (f.runCurl) return f.runCurl(args, options)
       return { stdout: f.code + '\n', stderr: f.stderr }
     }
     if (args[0] === f.toolPath) {
@@ -701,16 +703,31 @@ add('session-transport', async (api, dir) => {
   finally { await client.close(phase) }
 }, '    } catch {}')
 
+add('checks-health-capath', async (api, dir) => {
+  const f = fixture(api, dir)
+  const recorder = curlRecorder(dir, { reject: true })
+  f.runCurl = recorder.exec
+  await assert.rejects(f.checks.health(phase), fixedStop('health live request failed'))
+  const [rejected] = recorder.calls()
+  assertCurlCaPath(rejected, f.config.ingressCaFile)
+})
+
 regression('checks pass the reviewed argv, check both health endpoints and isolate checkpoint verification', async (api, dir) => {
   const f = fixture(api, dir)
   await f.checks.checkQ1(phase, q1(), 'P1_MANIFEST')
   assert.equal(f.calls.length, 0)
   await assert.rejects(f.checks.checkQ1(phase, q1().replace(release.C0.image, child('C1')), 'P1_MANIFEST'), fixedStop('Q1 image mismatch'))
   assert.equal(f.calls.length, 0)
+  const recorder = curlRecorder(dir)
+  f.runCurl = recorder.exec
   await f.checks.health(phase)
-  assert.deepEqual(f.calls.filter((c) => c.executable === 'curl').map((c) => c.args), ['live', 'ready'].map((endpoint) => [
+  const healthCalls = recorder.calls()
+  assert.equal(healthCalls.length, 2)
+  for (const call of healthCalls) assertCurlCaPath(call, f.config.ingressCaFile)
+  assert.deepEqual(healthCalls.map((call) => call.argv), ['live', 'ready'].map((endpoint) => [
     '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}\\n',
     '--resolve', 'console.ok-shared.internal:443:192.0.2.17', '--cacert', f.config.ingressCaFile,
+    '--capath', join(healthCalls[0].env.CURL_HOME, 'ca'),
     'https://console.ok-shared.internal/health/' + endpoint,
   ]))
   await f.checks.runtimeIdentity(phase, roles, undefined, undefined, 'P1_MANIFEST')

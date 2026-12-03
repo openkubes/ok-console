@@ -26,8 +26,56 @@ export const variants = [
   ['seed-patch-test', 'seed.mjs', '[...tests, { op: remove', '[{ op: remove', 'seed-patch-test'],
   ['seed-probe-command', 'seed.mjs', "command: ['/nodejs/bin/node'", "command: ['node'", 'seed-distroless'],
   ['seed-probe-exec', 'seed.mjs', "probe.metadata.name, '--', '/nodejs/bin/node'", "probe.metadata.name, '--', 'node'", 'seed-distroless'],
-  ['seed-ingress-exec', 'seed.mjs', "'-c', 'console', '--', '/nodejs/bin/node'", "'-c', 'console', '--', 'node'", 'seed-distroless'],
-  ['seed-ingress-status', 'seed.mjs', 's.statusCode===204?0:2', 's.statusCode===200?0:2', 'Ingress probe requires HTTP 204 over verified TLS'],
+  ['seed-ingress-status', 'seed.mjs', "=== '204\\n'", "=== '200\\n'", 'seed-ingress-204'],
+  ['seed-ingress-accept-200', 'seed.mjs', "output === '204\\n'", 'true', 'seed-ingress-200'],
+  ['seed-ingress-accept-503', 'seed.mjs', "output === '204\\n'", 'true', 'seed-ingress-503'],
+  ['seed-ingress-curl-exit', 'seed.mjs', 'result.status === 0 && ', '', 'seed-ingress-aborted-204'],
+  ['seed-ingress-private-home', 'seed.mjs', '{ PATH: inherited.PATH, CURL_HOME: curlHome, XDG_CONFIG_HOME: curlHome, HOME: curlHome }', 'inherited', 'seed-ingress-curl-argv'],
+  ['seed-ingress-resolve', 'seed.mjs', "'--resolve', host + ':' + port + ':' + config.ingressAddress,", '', 'seed-ingress-204'],
+  ['seed-ingress-noproxy', 'seed.mjs', "'--noproxy', '*', ", '', 'seed-ingress-curl-argv'],
+  ['seed-ingress-minimal-env', 'seed.mjs', 'PATH: inherited.PATH, CURL_HOME: curlHome', '...inherited, CURL_HOME: curlHome', 'seed-ingress-curl-argv'],
+  ['seed-ingress-proxy', 'seed.mjs',
+    `'--noproxy', '*', '--resolve', host + ':' + port + ':' + config.ingressAddress,
+      '--cacert', config.ingressCaFile, 'https://' + authority + '/health/live',
+    ], { PATH: inherited.PATH,`,
+    `'--resolve', host + ':' + port + ':' + config.ingressAddress,
+      '--cacert', config.ingressCaFile, 'https://' + authority + '/health/live',
+    ], { ...inherited,`, 'seed-ingress-proxy'],
+  ['seed-ingress-curl-no-config', 'seed.mjs', "'-q', '--silent'", "'--silent'", 'seed-ingress-curl-argv'],
+  ['seed-ingress-curlrc', 'seed.mjs', "writeFileSync(join(curlHome, '.curlrc'), '', { flag: 'wx', mode: 0o600 })", 'void curlHome', 'seed-ingress-curl-argv'],
+  ['seed-ingress-curlrc-mode', 'seed.mjs', "join(curlHome, '.curlrc'), '', { flag: 'wx', mode: 0o600 }", "join(curlHome, '.curlrc'), '', { flag: 'wx', mode: 0o644 }", 'seed-ingress-curl-argv'],
+  ['seed-ingress-port-443', 'seed.mjs', "port === 443 ? host : host + ':' + port", "host + ':' + port", 'seed-ingress-curl-argv'],
+  ['seed-ingress-curl-enoent', 'seed.mjs', 'if (result.error) stop(', 'if (false) stop(', 'seed-ingress-curl-enoent'],
+  ['seed-ingress-curl-77', 'seed.mjs', 'if (result.status === 77) stop(', 'if (false) stop(', 'seed-ingress-curl-77'],
+  ['seed-ingress-wait-record', 'seed.mjs', '...observation }); save()', '}); save()', 'seed-retry-record'],
+  ['seed-ingress-record-exit', 'seed.mjs', 'observation.curlExitCode = result.status', 'void result.status', 'seed-ingress-proxy'],
+  ['seed-ingress-record-http', 'seed.mjs', 'observation.http_code = ', 'void ', 'seed-ingress-proxy'],
+  ['seed-ingress-ca', 'seed.mjs', "'--cacert', config.ingressCaFile", "'--insecure'", 'seed-ingress-wrong-ca'],
+  ['seed-ingress-hostname', 'seed.mjs', "'--cacert', config.ingressCaFile", "'--insecure'", 'seed-ingress-san-mismatch'],
+  ['seed-ingress-max-time', 'seed.mjs', "'--max-time', '10', ", '', 'seed-ingress-stall'],
+  ['seed-keycloak-valid-status', 'seed.mjs', 'response.statusCode === 200', 'response.statusCode === 204', 'seed-keycloak-valid'],
+  ['seed-keycloak-status', 'seed.mjs', 'response.statusCode === 200 && ', '', 'seed-keycloak-503'],
+  ['seed-keycloak-issuer', 'seed.mjs', "JSON.parse(body).issuer === 'https://keycloak.ok-shared.internal/realms/openkubes'", 'true', 'seed-keycloak-wrong-issuer'],
+  ['seed-keycloak-json', 'seed.mjs', '/* Keep the failure exit code for malformed discovery documents. */', 'process.exit(0)', 'seed-keycloak-malformed-json'],
+  ['seed-keycloak-failure-default', 'seed.mjs', 'process.exitCode = 2', 'void 0', 'seed-keycloak-truncated'],
+  ['seed-keycloak-stall-deadline', 'seed.mjs', 'setTimeout(() => process.exit(2), 10000)', 'undefined', 'seed-keycloak-stall'],
+  ['seed-keycloak-deadline', 'seed.mjs', 'setTimeout(() => process.exit(2), 10000)', 'undefined', 'seed-keycloak-drip'],
+  ['seed-keycloak-stdin-deadline', 'seed.mjs',
+    `return \`const deadline = setTimeout(() => process.exit(2), 10000)
+const https = require('node:https')
+let ca = ''
+process.stdin.on('data', (chunk) => { ca += chunk })
+process.stdin.on('end', () => {`,
+    `return \`const https = require('node:https')
+let ca = ''
+process.stdin.on('data', (chunk) => { ca += chunk })
+process.stdin.on('end', () => {
+  const deadline = setTimeout(() => process.exit(2), 10000)`, 'seed-keycloak-stdin-deadline'],
+  // Node derives SNI from Host when servername is omitted. An empty value disables it.
+  ['seed-keycloak-servername', 'seed.mjs', "servername: 'keycloak.ok-shared.internal', ", "servername: '', ", 'seed-keycloak-valid'],
+  ['seed-keycloak-host-header', 'seed.mjs', "headers: { Host: 'keycloak.ok-shared.internal' },", '', 'seed-keycloak-valid'],
+  ['seed-keycloak-ca', 'seed.mjs', 'rejectUnauthorized: true', 'rejectUnauthorized: false', 'seed-keycloak-wrong-ca'],
+  ['seed-keycloak-hostname', 'seed.mjs', 'rejectUnauthorized: true', 'rejectUnauthorized: false', 'seed-keycloak-san-mismatch'],
   ['seed-patch-file-mode', 'seed.mjs', "mode: 0o600, flag: 'wx'", "mode: 0o644, flag: 'wx'", 'seed-patch-cleanup'],
   ['seed-patch-dir-mode', 'seed.mjs', 'chmodSync(dir, 0o700)', 'chmodSync(dir, 0o755)', 'seed-patch-cleanup'],
   ['seed-patch-cleanup', 'seed.mjs', 'rmSync(dir, { recursive: true, force: true })', 'void dir', 'seed-patch-cleanup'],
@@ -53,6 +101,8 @@ async function runMutations() {
   const { runCallsites } = await import('./run-cases.mjs')
   const dir = mkdtempSync(join(tmpdir(), 'ok170-mutations-'))
   let failed = false
+  const env = { ...process.env }
+  delete env.OK170_SEED_PROBE_MUTANT
   const selected = process.argv.slice(2)
   const matches = (id) => !selected.length || selected.includes(id)
   try {
@@ -68,40 +118,33 @@ async function runMutations() {
       const code = readSource(row.file)
       const offset = uniqueMutationSite(code, row)
       const index = code.slice(0, offset).split('\n').length - 1
-      return { ...row, index, replacement: code.split('\n')[index].replace(row.from, row.to) }
+      const lineCount = row.from.split('\n').length
+      const original = code.split('\n').slice(index, index + lineCount).join('\n')
+      return { ...row, index, lineCount, replacement: original.replace(row.from, row.to) }
     })
     const mutations = [...guards, ...variantLines]
     for (const { id, replacement } of variantLines) requireNegativeCase(id, replacement)
-    for (const { file, index, id, replacement, testId = id } of mutations.filter((g) => matches(g.id))) {
+    for (const { file, index, id, replacement, lineCount = 1, testId = id } of mutations.filter((g) => matches(g.id))) {
       const mutant = join(dir, id)
       mkdirSync(mutant)
       for (const name of sourceFiles) {
         let lines = readSource(name).split('\n')
         // A closing brace belongs to the preceding block, not the removed guard.
-        if (name === file) lines[index] = replacement ?? (/^\s*} else if/.test(lines[index]) ? '    }' : '')
+        if (name === file) lines.splice(index, lineCount, replacement ?? (/^\s*} else if/.test(lines[index]) ? '    }' : ''))
         // Preserve imports from the immutable shared parser in this disposable tree.
         lines = lines.map((line) => line.replace("'../recovery-image.mjs'", JSON.stringify(fileURLToPath(new URL('../recovery-image.mjs', 'file://' + source + '/')))))
         writeFileSync(join(mutant, name), lines.join('\n'))
       }
-      if (id === 'seed-ingress-status') {
-        const vitest = fileURLToPath(new URL('vitest.mjs', import.meta.resolve('vitest/package.json')))
-        const args = [vitest, 'run', '--maxWorkers=1', '--testTimeout=15000', 'deploy/kubernetes/rehearse-ok170-seed.test.ts', '-t', testId]
-        const baseline = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 20000 })
-        const removed = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 20000, env: { ...process.env, OK170_SEED_PROBE_MUTANT: mutant } })
-        const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes('Ingress probe exit for HTTP 204 with trusted.pem: expected 2 to be +0')
-        console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${file}:${index + 1} test=${id} baseline_exit=${baseline.status} mutated_exit=${removed.status}`)
-        if (!killed) { console.log(`BASELINE ${baseline.output.join('')}\nMUTATED ${removed.output.join('')}`); failed = true }
-        continue
-      }
       const runCase = guardCampaigns[id] === 'run-cases' || runCallsites.some((row) => row.id === id)
       const harness = fileURLToPath(new URL(runCase ? './run-cases.mjs' : './guards.mjs', import.meta.url))
-      const baseline = spawnSync(process.execPath, [harness, testId], { encoding: 'utf8', timeout: 20000 })
-      const removed = spawnSync(process.execPath, [harness, testId, mutant], { encoding: 'utf8', timeout: 20000 })
+      const baseline = spawnSync(process.execPath, [harness, testId], { env, encoding: 'utf8', timeout: 20000 })
+      const removed = spawnSync(process.execPath, [harness, testId, mutant], { env, encoding: 'utf8', timeout: 20000 })
       const expected = ['run-service-shape', 'run-service-opening', 'run-service-fields'].includes(id)
         ? 'AssertionError [ERR_ASSERTION]: expected abort-state-uncertain classification' : 'AssertionError'
       const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes(expected)
       console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${file}:${index + 1} test=${id} baseline_exit=${baseline.status} guard_removed_exit=${removed.status}`)
       if (!killed) { console.log(`BASELINE ${baseline.stderr.trim()}\nREMOVED ${removed.stderr.trim()}`); failed = true }
+      else if (id.startsWith('seed-ingress-') || id.startsWith('seed-keycloak-')) console.log(removed.stderr.trim())
     }
     for (const row of expectationMutations.filter((r) => matches(r.id))) {
       const mutant = join(dir, row.id); mkdirSync(mutant)
@@ -117,8 +160,8 @@ async function runMutations() {
         writeFileSync(join(mutant, name), code)
       }
       const harness = fileURLToPath(new URL('./guards.mjs', import.meta.url))
-      const baseline = spawnSync(process.execPath, [harness, row.id], { encoding: 'utf8', timeout: 20000 })
-      const removed = spawnSync(process.execPath, [harness, row.id, mutant], { encoding: 'utf8', timeout: 20000 })
+      const baseline = spawnSync(process.execPath, [harness, row.id], { env, encoding: 'utf8', timeout: 20000 })
+      const removed = spawnSync(process.execPath, [harness, row.id, mutant], { env, encoding: 'utf8', timeout: 20000 })
       const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes('AssertionError')
       console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${site} test=${row.id} baseline_exit=${baseline.status} mutated_exit=${removed.status}`)
       if (!killed) { console.log(`BASELINE ${baseline.stderr.trim()}\nMUTATED ${removed.stderr.trim()}`); failed = true }

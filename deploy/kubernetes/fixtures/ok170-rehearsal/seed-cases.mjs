@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
+import { execFile, execFileSync } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer as createHttpServer } from 'node:http'
+import { createServer } from 'node:https'
+import { connect } from 'node:net'
+import { performance } from 'node:perf_hooks'
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { issueTestCertificate } from '../../../../bff/test-fixtures/certificates.mjs'
 const ns = 'openkubes-console'
 const object = (kind, name, content = {}) => ({ apiVersion: kind === 'Deployment' ? 'apps/v1' : kind === 'Ingress' ? 'networking.k8s.io/v1' : 'v1', kind, metadata: { name, ...(kind === 'Namespace' ? {} : { namespace: ns }) }, ...content })
 const apply = (manager, fieldsV1) => ({ manager, operation: 'Apply', fieldsType: 'FieldsV1', fieldsV1 })
@@ -119,9 +126,8 @@ export function seedFixture(m, f) {
     }
     if (a[0] === 'wait' || a[0] === 'rollout') return ''
     if (a[0] === 'exec') {
-      if (!a.includes('ok170-keycloak-probe') && settings.ingressFailures > 0) { settings.ingressFailures--; throw new Error('transport failure') }
-      if (a.includes('ok170-keycloak-probe') && settings.keycloakFailure) throw new Error('transport failure')
-      if (!a.includes('ok170-keycloak-probe') && settings.ingressFailure) throw new Error('transport failure')
+      assert.ok(a.includes('ok170-keycloak-probe'))
+      if (settings.keycloakFailure) throw new Error('transport failure')
       return ''
     }
     if (a[0] === 'get') {
@@ -175,8 +181,16 @@ export function seedFixture(m, f) {
     }
     throw new Error('unhandled stub command')
   }
-  const execute = () => m.seed(f.config, out, { nonce: 'nonce', run, inherited: {}, now: () => clock, sleep: (ms) => { clock += ms } })
-  return { settings, render, refs, state, calls, run, out, execute }
+  const ingressCalls = []
+  const probeIngress = (config, inherited, port, observation) => {
+    ingressCalls.push(config)
+    if (settings.probeIngress) return settings.probeIngress(config, inherited, port, observation)
+    const admitted = !settings.ingressFailure && ingressCalls.length > (settings.ingressFailures ?? 0)
+    Object.assign(observation, { curlExitCode: 0, http_code: admitted ? '204' : '503' })
+    return admitted
+  }
+  const execute = () => m.seed(f.config, out, { nonce: 'nonce', run, probeIngress, inherited: {}, now: () => clock, sleep: (ms) => { clock += ms } })
+  return { settings, render, refs, state, calls, ingressCalls, run, out, execute }
 }
 const reject = (fn, message) => assert.throws(fn, (e) => e.message.includes(message))
 export const seedCases = []
@@ -276,7 +290,16 @@ export function assertPrivateOutput(m, f, s) {
 }
 
 export const liveSeedCases = [
-  { id: 'seed-retry-record', fn(m, f) { const s = seedFixture(m, f); s.settings.ingressFailures = 1; const record = s.execute(); assert.ok(!Object.hasOwn(record, 'failedStep')) } },
+  { id: 'seed-retry-record', fn(m, f) {
+    const s = seedFixture(m, f)
+    s.settings.ingressFailures = 1
+    const record = s.execute()
+    assert.equal(s.ingressCalls.length, 2)
+    assert.ok(!Object.hasOwn(record, 'failedStep'))
+    assert.deepEqual(record.waits.at(-1), {
+      name: 'Ingress admitted', budgetSeconds: 180, durationMs: 1000, withinBudget: true, curlExitCode: 0, http_code: '204',
+    })
+  } },
   { id: 'seed-final-call', fn(m, f) { const s = seedFixture(m, f); s.settings.corruptValues = true; reject(s.execute, 'STOP seed final values ConfigMap/observed-state-producer-cluster-observations /data/observations.json'); const r = readFileSync(join(s.out, 'seed-record.json'), 'utf8'); assert.equal(JSON.parse(r).failedStep, 'final values'); assert.ok(!r.includes('value-must-not-be-logged')) } },
   { id: 'seed-restore-test', fn(m, f) { const s = seedFixture(m, f); s.settings.restoreRace = true; assert.throws(s.execute, /JSON patch test/); assert.equal(s.state.get('Deployment/ok-console').spec.template.spec.containers[0].env.length, 4) } },
   { id: 'seed-managed-fields', fn(m, f) {
@@ -300,7 +323,7 @@ export const liveSeedCases = [
     assert.equal(env.find((e) => e.name === 'OK_CONSOLE_TENANT_ID').value, 'platform')
   } },
   { id: 'seed-patch-test', fn(m, f) { const s = seedFixture(m, f); s.settings.race = true; assert.throws(s.execute, /JSON patch test/); assert.equal(s.state.get('Deployment/ok-console').spec.template.spec.containers[0].env.length, 5) } },
-  { id: 'seed-distroless', fn(m, f) { const s = seedFixture(m, f); s.execute(); const pod = JSON.parse(s.calls.find((c) => c.args[0] === 'apply' && JSON.parse(c.input).kind === 'Pod').input); assert.equal(pod.spec.containers[0].command[0], '/nodejs/bin/node'); const execs = s.calls.filter((c) => c.args[0] === 'exec'); assert.equal(execs.length, 2); for (const c of execs) assert.equal(c.args[c.args.indexOf('--') + 1], '/nodejs/bin/node') } },
+  { id: 'seed-distroless', fn(m, f) { const s = seedFixture(m, f); s.execute(); const pod = JSON.parse(s.calls.find((c) => c.args[0] === 'apply' && JSON.parse(c.input).kind === 'Pod').input); assert.equal(pod.spec.containers[0].command[0], '/nodejs/bin/node'); const execs = s.calls.filter((c) => c.args[0] === 'exec'); assert.equal(execs.length, 1); for (const c of execs) assert.equal(c.args[c.args.indexOf('--') + 1], '/nodejs/bin/node') } },
   { id: 'seed-patch-cleanup', fn(m, f) { const s = seedFixture(m, f); s.execute(); for (const c of s.calls.filter((c) => c.args[0] === 'patch')) { const file = c.args.find((a) => a.startsWith('--patch-file=')).slice(13); assert.equal(existsSync(file), false); assert.equal(existsSync(join(file, '..')), false) } } },
   { id: 'seed-failed-step', fn(m, f) { const s = seedFixture(m, f); s.settings.patchFailure = true; assert.throws(s.execute); const record = readFileSync(join(s.out, 'seed-record.json'), 'utf8'); assert.match(JSON.parse(record).failedStep, /^ownership patch kubectl-set /); assert.ok(!record.includes('planted-')); for (const c of s.calls.filter((c) => c.args[0] === 'patch')) { const file = c.args.find((a) => a.startsWith('--patch-file=')).slice(13); assert.equal(existsSync(file), false); assert.equal(existsSync(join(file, '..')), false) } } },
 ]
@@ -392,13 +415,12 @@ liveSeedCases.push({ id: 'seed-live-key-shapes', timeout: 15000, fn(m, f) {
 // Server defaults, allocated clusterIP, CNPG webhook defaults and the Namespace label/finalizer are unowned
 // server-only paths: the seed passes final values and reaches the runtime inventory and Ingress probe.
 const seedRecord = (s) => JSON.parse(readFileSync(join(s.out, 'seed-record.json'), 'utf8'))
-const runtimeExecs = (s) => s.calls.filter((c) => c.args[0] === 'exec' && !c.args.includes('ok170-keycloak-probe'))
 liveSeedCases.push({ id: 'seed-final-server-defaults', fn(m, f) {
   const s = seedFixture(m, f); s.settings.serverDefaults = true
   const record = s.execute()
   assert.ok(!Object.hasOwn(record, 'failedStep'))
   assert.equal(record.imageIDs.length, 3)
-  assert.equal(runtimeExecs(s).length, 1)
+  assert.deepEqual(s.ingressCalls, [f.config])
   const read = (r) => JSON.parse(s.run(f.config, ['get', r, '-n', ns, '--show-managed-fields', '-o', 'json'], undefined, {}, {}))
   assert.equal(read('Service/observed-state-producer').spec.clusterIP, '10.43.0.17')
   assert.equal(read('Deployment/ok-console').metadata.annotations['deployment.kubernetes.io/revision'], '2')
@@ -436,5 +458,236 @@ liveSeedCases.push({ id: 'seed-final-namespace-before-ingress', fn(m, f) {
   const s = seedFixture(m, f); s.settings.badNamespace = true
   reject(s.execute, 'STOP seed final values Namespace/openkubes-console /metadata/labels/app.kubernetes.io~1name')
   assert.equal(seedRecord(s).failedStep, 'final values Namespace/openkubes-console')
-  assert.equal(runtimeExecs(s).length, 0)
+  assert.equal(s.ingressCalls.length, 0)
+} })
+
+const consoleHost = 'console.ok-shared.internal'
+const keycloakHost = 'keycloak.ok-shared.internal'
+const issuer = 'https://keycloak.ok-shared.internal/realms/openkubes'
+const discovery = JSON.stringify({ issuer })
+const probeTimeout = 13_000
+
+function probeCertificates(dir, san, wrongCa) {
+  for (const name of ['ca', 'server', ...(wrongCa ? ['foreign-ca'] : [])]) {
+    execFileSync('openssl', ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+      '-nodes', '-keyout', name + '.key', '-out', name + '.csr', '-subj', '/CN=' + name],
+    { cwd: dir, stdio: 'ignore' })
+    const selfSigned = name !== 'server'
+    issueTestCertificate({
+      root: dir, name, issuer: selfSigned ? name : 'ca', selfSigned,
+      extensions: selfSigned ? 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n'
+        : 'basicConstraints=CA:FALSE\nsubjectAltName=DNS:' + san + '\nextendedKeyUsage=serverAuth\n',
+    })
+  }
+  return {
+    caFile: join(dir, wrongCa ? 'foreign-ca.crt' : 'ca.crt'),
+    tls: { key: readFileSync(join(dir, 'server.key')), cert: readFileSync(join(dir, 'server.crt')) },
+  }
+}
+
+async function withProbeServer(tls, respond, run) {
+  const sockets = new Set()
+  const requests = []
+  const server = createServer(tls, (req, res) => {
+    requests.push([req.method, req.url, req.headers.host, req.socket.servername])
+    respond(res, [...sockets].find((socket) => socket.remotePort === req.socket.remotePort))
+  })
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+  })
+  try {
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    await run(server.address().port, requests)
+  } finally {
+    for (const socket of sockets) socket.destroy()
+    await new Promise((resolve) => server.close(resolve))
+  }
+}
+
+function runProbe(args, env, input) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, args, { env, timeout: probeTimeout, killSignal: 'SIGKILL' },
+      (error, stdout) => {
+        if (error && !error.killed && typeof error.code !== 'number') reject(error)
+        else resolve({ status: error ? (error.killed ? null : error.code) : 0, stdout })
+      })
+    if (input !== undefined) {
+      child.stdin.on('error', reject)
+      child.stdin.end(input)
+    }
+  })
+}
+
+function runIngress(m, config, env, port) {
+  // The synchronous driver probe must run in a separate process from the HTTPS server.
+  const script = `import { ingressAdmitted } from ${JSON.stringify(m.seedModuleUrl)}
+const observation = {}
+let admitted, stop
+try { admitted = ingressAdmitted(${JSON.stringify(config)}, process.env, ${port}, observation) }
+catch (error) { stop = error.message }
+console.log(JSON.stringify({ admitted, stop, ...observation }))`
+  return runProbe(['--input-type=module', '-e', script], env)
+}
+
+export const seedProbeCases = []
+const ingressCase = (id, respond, admitted, { wrongCa = false, san = consoleHost, deadline = false } = {}) => {
+  seedProbeCases.push({ id, timeout: 15_000, async fn(m, f) {
+    const { caFile, tls } = probeCertificates(f.dir, san, wrongCa)
+    const env = { PATH: process.env.PATH }
+    const config = { ingressAddress: '127.0.0.1', ingressCaFile: caFile }
+    await withProbeServer(tls, respond, async (port, requests) => {
+      const start = performance.now()
+      const result = await runIngress(m, config, env, port)
+      assert.equal(result.status, 0, id + ' probe process must finish')
+      assert.equal(JSON.parse(result.stdout).admitted, admitted, id + ' admission')
+      if (deadline) assert.ok(performance.now() - start < 12_500, id + ' must honor curl max-time')
+      const request = ['GET', '/health/live', consoleHost + ':' + port, consoleHost]
+      assert.deepEqual(requests, wrongCa || san !== consoleHost ? [] : [request], id + ' request')
+    })
+  } })
+}
+const statusResponse = (status) => (res) => res.writeHead(status).end()
+const stall = (res) => { res.writeHead(200, { 'Content-Length': '100' }); res.flushHeaders() }
+ingressCase('seed-ingress-204', statusResponse(204), true)
+ingressCase('seed-ingress-200', statusResponse(200), false)
+ingressCase('seed-ingress-503', statusResponse(503), false)
+ingressCase('seed-ingress-aborted-204', (res, socket) => {
+  // curl treats a complete 204 as bodyless. Abort after it has parsed 204, during the header block.
+  res.socket.write('HTTP/1.1 204 No Content\r\nContent-Length: 100\r\n')
+  setTimeout(() => socket.resetAndDestroy(), 200)
+}, false)
+ingressCase('seed-ingress-wrong-ca', statusResponse(204), false, { wrongCa: true })
+ingressCase('seed-ingress-san-mismatch', statusResponse(204), false, { san: 'foreign.internal' })
+ingressCase('seed-ingress-stall', stall, false, { deadline: true })
+
+seedProbeCases.push({ id: 'seed-ingress-proxy', timeout: 15_000, async fn(m, f) {
+  const { caFile, tls } = probeCertificates(f.dir, consoleHost, false)
+  const config = { ingressAddress: '127.0.0.1', ingressCaFile: caFile }
+  await withProbeServer(tls, statusResponse(503), async (port, configured) => {
+    await withProbeServer(tls, statusResponse(204), async (decoyPort, decoy) => {
+      const proxy = createHttpServer()
+      const tunnels = new Set()
+      let connectCount = 0
+      proxy.on('connect', (_request, socket, head) => {
+        connectCount++
+        tunnels.add(socket)
+        const upstream = connect(decoyPort, '127.0.0.1', () => {
+          socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+          upstream.write(head)
+          upstream.pipe(socket)
+          socket.pipe(upstream)
+        })
+        socket.on('error', () => upstream.destroy())
+        upstream.on('error', () => socket.destroy())
+        socket.once('close', () => { tunnels.delete(socket); upstream.destroy() })
+      })
+      try {
+        proxy.listen(0, '127.0.0.1')
+        await once(proxy, 'listening')
+        const env = { PATH: process.env.PATH, HTTPS_PROXY: 'http://127.0.0.1:' + proxy.address().port }
+        const result = await runIngress(m, config, env, port)
+        assert.equal(result.status, 0)
+        assert.deepEqual(JSON.parse(result.stdout), { admitted: false, curlExitCode: 0, http_code: '503' })
+        assert.deepEqual(configured, [['GET', '/health/live', consoleHost + ':' + port, consoleHost]])
+        assert.equal(decoy.length, 0)
+        assert.equal(connectCount, 0)
+      } finally {
+        for (const socket of tunnels) socket.destroy()
+        await new Promise((resolve) => proxy.close(resolve))
+      }
+    })
+  })
+} })
+
+seedProbeCases.push({ id: 'seed-ingress-curl-argv', fn(m, f) {
+  const capture = join(f.dir, 'curl-capture.json')
+  const curl = join(f.dir, 'curl')
+  writeFileSync(curl, `#!${process.execPath}
+const fs = require('node:fs')
+const path = require('node:path')
+const env = process.env
+const rc = path.join(env.CURL_HOME, '.curlrc')
+const stat = fs.statSync(rc, { throwIfNoEntry: false })
+fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({
+  argv: process.argv.slice(2), env, rc: stat && { size: stat.size, mode: stat.mode & 0o777 },
+}))
+process.stdout.write('204\\n')
+`, { mode: 0o700, flag: 'wx' })
+  const config = { ingressAddress: '127.0.0.1', ingressCaFile: f.config.ingressCaFile }
+  const inherited = { PATH: f.dir, HOME: f.dir, CURL_HOME: f.dir, XDG_CONFIG_HOME: f.dir, HTTPS_PROXY: 'http://127.0.0.1:1' }
+  assert.equal(m.ingressAdmitted(config, inherited), true)
+  const { argv, env, rc } = JSON.parse(readFileSync(capture, 'utf8'))
+  assert.equal(argv[0], '-q')
+  assert.ok(argv.includes('--noproxy'), '--noproxy must be present even with a minimal env')
+  assert.equal(argv[argv.indexOf('--noproxy') + 1], '*')
+  assert.equal(argv.at(-1), 'https://' + consoleHost + '/health/live')
+  assert.deepEqual(rc, { size: 0, mode: 0o600 })
+  assert.notEqual(env.CURL_HOME, f.dir)
+  assert.deepEqual(env, { PATH: f.dir, HOME: env.CURL_HOME, CURL_HOME: env.CURL_HOME, XDG_CONFIG_HOME: env.CURL_HOME })
+} })
+
+seedProbeCases.push({ id: 'seed-ingress-curl-enoent', fn(m, f) {
+  const s = seedFixture(m, f)
+  s.settings.probeIngress = (config, _inherited, port, observation) => m.ingressAdmitted(config, { PATH: f.dir }, port, observation)
+  assert.throws(s.execute, { message: 'STOP seed Ingress probe curl ENOENT' })
+  assert.equal(s.ingressCalls.length, 1)
+  const record = seedRecord(s)
+  assert.equal(record.failedStep, 'Ingress admitted')
+  assert.deepEqual(record.waits.at(-1), {
+    name: 'Ingress admitted', budgetSeconds: 180, durationMs: 0, withinBudget: true, curlExitCode: null, http_code: null,
+  })
+} })
+
+seedProbeCases.push({ id: 'seed-ingress-curl-77', timeout: 15_000, async fn(m, f) {
+  const { tls } = probeCertificates(f.dir, consoleHost, false)
+  const config = { ingressAddress: '127.0.0.1', ingressCaFile: join(f.dir, 'absent-ca.pem') }
+  await withProbeServer(tls, statusResponse(204), async (port, requests) => {
+    const result = await runIngress(m, config, { PATH: process.env.PATH }, port)
+    assert.equal(result.status, 0)
+    assert.deepEqual(JSON.parse(result.stdout), { stop: 'STOP seed Ingress probe curl 77', curlExitCode: 77, http_code: '000' })
+    assert.deepEqual(requests, [])
+  })
+} })
+
+const keycloakCase = (id, respond, status, { wrongCa = false, san = keycloakHost, deadline = false } = {}) => {
+  seedProbeCases.push({ id, timeout: 15_000, async fn(m, f) {
+    const { caFile, tls } = probeCertificates(f.dir, san, wrongCa)
+    await withProbeServer(tls, respond, async (port, requests) => {
+      const start = performance.now()
+      const result = await runProbe(['-e', m.keycloakProbeScript('127.0.0.1', port)], process.env, readFileSync(caFile))
+      assert.equal(result.status, status, id + ' exit')
+      if (deadline) assert.ok(performance.now() - start < 12_500, id + ' must honor the overall deadline')
+      const request = ['GET', '/realms/openkubes/.well-known/openid-configuration', keycloakHost, keycloakHost]
+      assert.deepEqual(requests, wrongCa || san !== keycloakHost ? [] : [request], id + ' request')
+    })
+  } })
+}
+const discoveryResponse = (status, body = discovery) => (res) => res.writeHead(status).end(body)
+keycloakCase('seed-keycloak-valid', discoveryResponse(200), 0)
+keycloakCase('seed-keycloak-503', discoveryResponse(503), 2)
+keycloakCase('seed-keycloak-wrong-issuer', discoveryResponse(200, JSON.stringify({ issuer: 'https://foreign.internal' })), 2)
+keycloakCase('seed-keycloak-malformed-json', discoveryResponse(200, '{'), 2)
+keycloakCase('seed-keycloak-truncated', (res) => {
+  res.writeHead(503, { 'Content-Length': '100' })
+  res.write('abc')
+  setTimeout(() => res.destroy(), 200)
+}, 2)
+keycloakCase('seed-keycloak-stall', stall, 2, { deadline: true })
+keycloakCase('seed-keycloak-drip', (res) => {
+  res.writeHead(200)
+  res.write('{')
+  const drip = setInterval(() => res.write(' '), 500)
+  res.once('close', () => clearInterval(drip))
+}, 2, { deadline: true })
+keycloakCase('seed-keycloak-wrong-ca', discoveryResponse(200), 2, { wrongCa: true })
+keycloakCase('seed-keycloak-san-mismatch', discoveryResponse(200), 2, { san: 'foreign.internal' })
+
+seedProbeCases.push({ id: 'seed-keycloak-stdin-deadline', timeout: 15_000, async fn(m) {
+  const start = performance.now()
+  // No input argument keeps the child's stdin pipe open.
+  const result = await runProbe(['-e', m.keycloakProbeScript('127.0.0.1')], process.env)
+  assert.equal(result.status, 2, 'open stdin must exit 2 before the outer kill timeout')
+  assert.ok(performance.now() - start < 12_500, 'open stdin must honor the overall deadline')
 } })

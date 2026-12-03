@@ -1,15 +1,11 @@
 // @vitest-environment node
 import assert from 'node:assert/strict'
-import { execFile, execFileSync } from 'node:child_process'
-import { once } from 'node:events'
-import { readFileSync, rmSync, readdirSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:https'
+import { readFileSync, rmSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { scryptSync } from 'node:crypto'
-import type { TLSSocket } from 'node:tls'
 import { describe, it, expect } from 'vitest'
 import { modules, fixture } from './fixtures/ok170-rehearsal/guards.mjs'
-import { seedCases, liveSeedCases, seedFixture, seedReleaseWithArm64, assertPrivateOutput } from './fixtures/ok170-rehearsal/seed-cases.mjs'
+import { seedCases, liveSeedCases, seedProbeCases, seedFixture, seedReleaseWithArm64, assertPrivateOutput } from './fixtures/ok170-rehearsal/seed-cases.mjs'
 import { defaultSeedSetup, requestTimeoutCase } from './fixtures/ok170-rehearsal/default-runner.mjs'
 import { createSessionRuntime } from '../../bff/security/runtime.mjs'
 import { createLocalAccessVerifier } from '../../bff/security/localAccess.mjs'
@@ -20,7 +16,7 @@ const withFixture = async (fn: (f: ReturnType<typeof fixture>) => unknown) => {
   try { await fn(f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }
 describe('M3 seed guards', () => {
-  for (const row of [...seedCases, ...liveSeedCases]) it(row.id, () => withFixture((f) => row.fn(m, f)), row.timeout)
+  for (const row of [...seedCases, ...liveSeedCases, ...seedProbeCases]) it(row.id, () => withFixture((f) => row.fn(m, f)), row.timeout)
 })
 it('seeds in order; records every UID; cleans up the complete record with marker last; outputs contain no supplied values', () => withFixture((f) => {
   const s = seedFixture(m, f), record = s.execute()
@@ -34,7 +30,7 @@ it('seeds in order; records every UID; cleans up the complete record with marker
   expect(s.calls.some((c) => c.args.includes('--force-conflicts'))).toBe(false)
   for (const c of s.calls.filter((c) => c.args[0] === 'exec')) {
     expect(c.args.join(' ')).not.toContain('planted-')
-    expect(c.args.join(' ')).toContain('rejectUnauthorized:true')
+    expect(c.args.join(' ')).toContain('rejectUnauthorized: true')
   }
   const records = JSON.parse(readFileSync(join(s.out, 'created-objects.json'), 'utf8'))
   expect(records.every((r) => typeof r.uid === 'string' && r.uid.length)).toBe(true)
@@ -83,48 +79,11 @@ it('TCP/TLS probe failure names Keycloak and deletes the recorded Pod', () => wi
   expect(s.execute).toThrow('STOP seed prerequisite keycloak.ok-shared.internal 192.168.100.207:443 TLS oidc.caFile')
   expect(s.state.has('Pod/ok170-keycloak-probe')).toBe(false)
 }))
-it('Ingress timeout is recorded with its budget', () => withFixture((f) => {
+it('Ingress timeout records its budget and last probe result', () => withFixture((f) => {
   const s = seedFixture(m, f); s.settings.ingressFailure = true
   expect(s.execute).toThrow('STOP seed Ingress admitted')
   const record = JSON.parse(readFileSync(join(s.out, 'seed-record.json'), 'utf8'))
-  expect(record.waits.at(-1)).toMatchObject({ name: 'Ingress admitted', budgetSeconds: 180, durationMs: 180000, withinBudget: true })
-}))
-it('Ingress probe requires HTTP 204 over verified TLS', () => withFixture(async (f) => {
-  const { ingressProbeScript } = process.env.OK170_SEED_PROBE_MUTANT ? await modules(process.env.OK170_SEED_PROBE_MUTANT) : m
-  const host = 'console.ok-shared.internal'
-  const openssl = (...args: string[]) => execFileSync('openssl', args, { cwd: f.dir, stdio: 'ignore' })
-  for (const name of ['trusted', 'wrong']) {
-    openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${name}.key`, '-out', `${name}.pem`, '-days', '1', '-subj', `/CN=${name} rehearsal CA`)
-  }
-  openssl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'server.key', '-out', 'server.csr', '-subj', `/CN=${host}`)
-  writeFileSync(join(f.dir, 'extensions'), `subjectAltName=DNS:${host}\nextendedKeyUsage=serverAuth\n`)
-  openssl('x509', '-req', '-in', 'server.csr', '-CA', 'trusted.pem', '-CAkey', 'trusted.key', '-CAcreateserial', '-out', 'server.pem', '-days', '1', '-extfile', 'extensions')
-
-  let status = 204
-  const requests: unknown[] = []
-  const server = createServer({ key: readFileSync(join(f.dir, 'server.key')), cert: readFileSync(join(f.dir, 'server.pem')) }, (request, response) => {
-    requests.push([request.method, request.url, request.headers.host, (request.socket as TLSSocket).servername])
-    response.writeHead(status).end()
-  })
-  try {
-    server.listen(0, '127.0.0.1')
-    await once(server, 'listening')
-    const address = server.address()
-    assert(address && typeof address === 'object')
-    const script = ingressProbeScript('127.0.0.1', address.port)
-    const probe = (ca: string) => new Promise((resolve) => {
-      const child = execFile(process.execPath, ['-e', script], { timeout: 12000 }, (error) => resolve(error ? error.code : 0))
-      child.stdin!.end(readFileSync(join(f.dir, ca)))
-    })
-    for (const [responseStatus, ca, exitCode] of [[204, 'trusted.pem', 0], [200, 'trusted.pem', 2], [503, 'trusted.pem', 2], [204, 'wrong.pem', 2]] as const) {
-      status = responseStatus
-      expect(await probe(ca), `Ingress probe exit for HTTP ${status} with ${ca}`).toBe(exitCode)
-    }
-    const expectedRequest = ['GET', '/health/live', host, host]
-    expect(requests).toEqual([expectedRequest, expectedRequest, expectedRequest])
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()))
-  }
+  expect(record.waits.at(-1)).toMatchObject({ name: 'Ingress admitted', budgetSeconds: 180, durationMs: 180000, withinBudget: true, curlExitCode: 0, http_code: '503' })
 }))
 it('one extra path produces exact fidelity STOP and retained paths after the settle budget', () => withFixture((f) => {
   const s = seedFixture(m, f); s.settings.badFidelity = true

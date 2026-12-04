@@ -93,7 +93,10 @@ process.stdin.on('end', () => {
 
 export { uniqueMutationSite } from './guards.mjs'
 
-const emptyReplacementRows = new Set(['ui-consumed', 'original-stop-recorded', 'verify-q3-ownership'])
+const emptyReplacementRows = new Set([
+  'ui-consumed', 'original-stop-recorded', 'verify-q3-ownership',
+  'withdraw-diagnostic', 'withdraw-timing', 'endpoints-warning-record',
+])
 export function requireNegativeCase(id, replacement) {
   if (!replacement && !emptyReplacementRows.has(id)) throw new Error(`missing negative case ${id}`) // guard: mutation-empty-replacement
 }

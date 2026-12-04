@@ -16,7 +16,7 @@ import { isRecord, regularTree, refuseSymlinkAncestors, sha256, stop, writePriva
 const execute = promisify(execFile)
 const namespace = 'openkubes-console'
 const host = 'console.ok-shared.internal'
-const workloads = [
+export const workloads = [
   ['Deployment/ok-console', 'console', 2, ['C0', 'C1', 'C1R']],
   ['Deployment/observed-state-producer', 'producer', 1, ['P0', 'P1']],
 ]

@@ -18,7 +18,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { verifySums } from './binding.mjs'
-import { createChecks } from './checks.mjs'
+import { createChecks, workloads } from './checks.mjs'
 import { isRecord, sha256, writePrivateJson } from './common.mjs'
 import { bindingPlan, checkpointPlan, readmissionRequired, recoveryArtifacts } from './expectations.mjs'
 import { assertUndoDryRun } from './expectations-server.mjs'
@@ -46,6 +46,8 @@ const deploymentDelta = (name) => 'post-apply/deployment/' + delta(name)
 const isServiceChange = (name) => name === 'WITHDRAW' || name === 'WITHDRAW_RESTORE'
 const isDeployment = (name) => !isServiceChange(name)
 const kubectlOk = (result) => result?.status === 0 && result.stderr === '' && typeof result.stdout === 'string'
+const pollMs = 2000
+const deploymentRevision = (object) => object.metadata?.annotations?.['deployment.kubernetes.io/revision']
 const overview = '/api/console/v0/overview'
 const snapshotArgs = (id) => ['get', id, managedFields, '-o', 'json']
 
@@ -68,7 +70,7 @@ export function consoleEpoch(object) {
 }
 
 export async function runRehearsalPhases(config, prepared, {
-  procedure, gate, read, inspect, routes, abort, curl,
+  procedure, gate, read, inspect, routes, abort, curl, acceptedReadWarning = () => {},
   checks: makeChecks = createChecks, session: makeSession = startSession, replicas = withReplicas, clock = defaultClock,
 }) {
   const latchStop = procedure?.latchStop
@@ -77,6 +79,7 @@ export async function runRehearsalPhases(config, prepared, {
   const evidence = { finish: null, events: [] }
   let stopped = false
   let scratch, sequence = 0, fileNumber = 0, phase = 'p0', session, checks, lastAttempt = null, emergencyAttempted = false, h = false
+  let lastRolloutUntil
   let stage, oracle, inputs, pins, plan, recovery, p0Service, afterUndo, initialInventory, unscheduled, baseline, verifiedConsole, lastVerifiedHandle
   const copies = new Map()
   const attemptedEpochs = new Set()
@@ -169,8 +172,9 @@ export async function runRehearsalPhases(config, prepared, {
     await checks.checkpointQ3(phase, signal)
     noted('q3-checkpoint')
   }
-  async function q1q2(stdout, signal, applied) {
+  async function q1q2(stdout, signal, applied, until) {
     await checks.checkQ1(phase, stdout, applied, verifiedConsole)
+    if (applied) await settleRuntimeIdentity(phase, signal, until)
     await checks.runtimeIdentity(phase, undefined, signal, undefined, applied, verifiedConsole) // guard: phases-runtime-identity
     noted('q1-q2', applied ? { artifact: applied } : {})
   }
@@ -185,12 +189,13 @@ export async function runRehearsalPhases(config, prepared, {
     const steps = [{ command, onAttempt: attempted(name, epoch), rollout: isDeployment(name), check: isDeployment(name) ? async (_, signal, { remainingMs }) => {
       await checkRollout(phase, item.id, remainingMs, (args, signal) => read(phase, args, signal, command), signal)
     } : after && ((_, signal) => after(signal, start)) }]
+    const bound = (COMMANDS[command] ?? derivedCommands[command]).bound
     if (isDeployment(name)) steps.push({ command: 'q1', check: async (stdout, signal) => {
-      await q1q2(stdout, signal, name)
+      lastRolloutUntil = start + bound * 1000
+      await q1q2(stdout, signal, name, lastRolloutUntil)
       await ownership(signal)
       await checks.intermediateQ3(phase, name, signal)
       await checks.health(phase, signal)
-      const bound = (COMMANDS[command] ?? derivedCommands[command]).bound
       if (clock.now() - start > bound * 1000) fail('Deployment time bound exceeded') // guard: phases-rollout-bound
       noted('deployment-checks', { artifact: name })
     } })
@@ -199,6 +204,54 @@ export async function runRehearsalPhases(config, prepared, {
   const readJson = async (args, signal, reason) => {
     try { return parse(await commandRead(args, signal, reason)) }
     catch { fail(reason) }
+  }
+  async function settleRuntimeIdentity(checkPhase, signal, until) {
+    const expiry = AbortSignal.timeout(Math.max(0, Math.floor(until - clock.now())))
+    const bounded = AbortSignal.any([signal, expiry])
+    const expired = () => bounded.aborted || clock.now() >= until
+    const unsettled = () => phaseStop(checkPhase, 'runtime-identity rollout not settled')
+    const list = async (kind, selector) => {
+      const result = await readJson(['get', kind, '-l', selector, '-o', 'json'], bounded, 'runtime-identity rollout read failed')
+      if (!Array.isArray(result?.items) || !result.items.every(isRecord)) fail('runtime-identity rollout read failed')
+      return result.items
+    }
+    async function deploymentSettled(id) {
+      const deployment = await readJson(['get', id, '-o', 'json'], bounded, 'runtime-identity rollout read failed')
+      const replicas = deployment?.spec?.replicas
+      const generation = deployment?.metadata?.generation
+      if (!Number.isSafeInteger(generation) || !Number.isSafeInteger(replicas) || !deployment.metadata.uid) fail('runtime-identity rollout read failed')
+      const status = deployment.status
+      if (status?.observedGeneration !== generation || status.unavailableReplicas
+        || !['replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas'].every((key) => status[key] === replicas)) return false
+      const labels = deployment.spec.selector?.matchLabels
+      // The gate owns selector validation. Avoid issuing an unqualified list.
+      if (!isRecord(labels) || Object.keys(labels).length !== 1 || deployment.spec.selector.matchExpressions !== undefined) return true
+      const selector = Object.entries(labels).map(([key, value]) => key + '=' + value).join(',')
+      const sets = await list('replicasets', selector)
+      const revision = deploymentRevision(deployment)
+      const old = sets.filter((set) => {
+        const owners = (set.metadata?.ownerReferences ?? []).filter((owner) => owner?.controller === true)
+        return owners.length === 1 && owners[0].kind === 'Deployment' && owners[0].uid === deployment.metadata.uid
+          && deploymentRevision(set) !== revision
+      })
+      if (old.some((set) => set.spec?.replicas !== 0 || set.status?.replicas)) return false
+      return !(await list('pods', selector)).some((pod) => pod.metadata?.deletionTimestamp !== undefined)
+    }
+    try {
+      while (true) {
+        if (expired()) unsettled()
+        let settled = true
+        for (const [id] of workloads) {
+          if (!await deploymentSettled(id)) settled = false
+        }
+        if (expired()) unsettled()
+        if (settled) return
+        await clock.sleep(Math.min(pollMs, until - clock.now()), bounded)
+      }
+    } catch (error) {
+      if (bounded.aborted) unsettled()
+      throw error
+    }
   }
   function readPrivate(path, reason) {
     try { return parse(readFileSync(path)) } catch { fail(reason) }
@@ -248,8 +301,10 @@ export async function runRehearsalPhases(config, prepared, {
         const allow = name === 'observed-state-producer' && resource === 'nodes'
         let result
         try { result = await read(phase, ['auth', 'can-i', verb, resource, subject], signal) } catch { /* Refuse transport failures. */ }
-        const clean = result?.stderr === '' || (resource === 'nodes' && result?.stderr === nodesWarning)
+        const accepted = resource === 'nodes' && result?.stderr === nodesWarning
+        const clean = result?.stderr === '' || accepted
         if (result?.status !== (allow ? 0 : 1) || !clean || typeof result.stdout !== 'string' || result.stdout.trim() !== (allow ? 'yes' : 'no')) fail('Q8 permission differs') // guard: phases-q8
+        if (accepted) acceptedReadWarning({ phase, read: ['auth', 'can-i', verb, resource, subject], sha256: sha256(result.stderr) })
       }
     }
     noted('q8')
@@ -305,22 +360,48 @@ export async function runRehearsalPhases(config, prepared, {
     await probe(handle, expectation, signal, allowPrevious)
     return handle
   }
-  async function withdrawalBackends(signal, until) {
-    await q4(signal, true, until)
-    const producer = await readJson(snapshotArgs('Deployment/observed-state-producer'), signal, 'withdrawal producer read failed')
-    if (!Number.isSafeInteger(producer?.metadata?.generation) || producer.status?.observedGeneration !== producer.metadata.generation || producer.status.readyReplicas !== 1) fail('withdrawal producer not Ready') // guard: phases-withdraw-producer
+  async function withdrawalProducer(signal, until) {
+    while (true) {
+      signal.throwIfAborted()
+      const producer = await readJson(snapshotArgs('Deployment/observed-state-producer'), signal, 'withdrawal producer read failed')
+      if (Number.isSafeInteger(producer?.metadata?.generation) && producer.status?.observedGeneration === producer.metadata.generation
+        && producer.status.readyReplicas === 1 && Number.isSafeInteger(producer.spec?.replicas)
+        && producer.status.updatedReplicas === producer.spec.replicas) return
+      if (clock.now() >= until) fail('withdrawal producer not Ready') // guard: phases-withdraw-producer
+      await clock.sleep(Math.min(pollMs, until - clock.now()), signal)
+    }
   }
   async function withdraw(handle, signal, start) {
     const until = start + COMMANDS.withdraw.bound * 1000
-    await withdrawalBackends(signal, until)
+    await q4(signal, true, until)
+    await withdrawalProducer(signal, until)
     await probe(handle ?? await login(signal, 'fresh-login'), 'withdrawn', signal, handle === undefined)
     if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-withdraw-bound
   }
-  async function withdrawRoute(signal, start) {
+  async function withdrawRoute(signal, start, reportFailure) {
     const until = start + COMMANDS.withdraw.bound * 1000
-    await ownership(signal) // guard: phases-abort-withdraw-inventory
-    await withdrawalBackends(signal, until)
-    if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-abort-withdraw-bound
+    let check = 'signal'
+    const report = (error) => reportFailure(signal.aborted && clock.now() < until ? 'signal' : check, error)
+    const aborted = () => report(signal.reason)
+    signal.addEventListener('abort', aborted, { once: true })
+    try {
+      signal.throwIfAborted()
+      check = 'ownership'
+      await ownership(signal) // guard: phases-abort-withdraw-inventory
+      check = 'bound'
+      if (clock.now() >= until) fail('withdrawal time bound exceeded')
+      check = 'q4'
+      await q4(signal, true, until)
+      check = 'producer'
+      await withdrawalProducer(signal, until)
+      check = 'bound'
+      if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-abort-withdraw-bound
+      check = 'signal'
+      signal.throwIfAborted()
+    } catch (error) {
+      if (!signal.aborted || check === 'signal') report(error)
+      throw error
+    } finally { signal.removeEventListener('abort', aborted) }
   }
   async function restore(handle, signal, start) {
     const until = start + COMMANDS.restore.bound * 1000
@@ -347,6 +428,7 @@ export async function runRehearsalPhases(config, prepared, {
     return handle
   }
   async function verifyRecoveryPair(signal, applied) {
+    await settleRuntimeIdentity(phase, signal, lastRolloutUntil)
     await checks.runtimeIdentity(phase, c1p1, signal, undefined, applied) // guard: phases-recovery-pair
     noted('recovery-pair', { roles: c1p1 })
   }
@@ -388,9 +470,10 @@ export async function runRehearsalPhases(config, prepared, {
       artifact, q4, q5q6, fresh, withdrawRoute, restore, probe, park, resume, oldHandle: lastVerifiedHandle,
       rollout: (id, command, signal, remainingMs) => checkRollout(phase, id, remainingMs,
         (args, signal) => read(phase, args, signal, command), signal),
-      emergencyChecks: async (stdout, name, priorConsoleRole, signal, deferPair) => {
+      emergencyChecks: async (stdout, name, priorConsoleRole, signal, deferPair, until) => {
         await checks.checkQ1('re', stdout, name, priorConsoleRole, deferPair)
         if (deferPair) return // guard: phases-abort-defer-pair
+        await settleRuntimeIdentity('re', signal, until)
         const roles = name === 'EMERGENCY_P_MANIFEST' ? undefined : c1p1
         await checks.runtimeIdentity('re', roles, signal, undefined, name, priorConsoleRole)
         await checks.health('re', signal)

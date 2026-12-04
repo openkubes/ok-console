@@ -683,14 +683,10 @@ seedProbeCases.push({ id: 'seed-ingress-system-ca', timeout: 15_000, async fn(_,
   await withProbeServer(tls, statusResponse(204), async (port, requests) => {
     const args = ['-q', '-v', '--output', '/dev/null', '--write-out', '%{http_code}', '--noproxy', '*',
       '--resolve', consoleHost + ':' + port + ':127.0.0.1', 'https://' + consoleHost + ':' + port + '/health/live']
-    const options = { env: { PATH: process.env.PATH, SSL_CERT_DIR: systemPath }, timeout: 5_000 }
-    const control = await curl('curl', [...args, '--cacert', systemCa], options)
+    const options = { env: { PATH: process.env.PATH }, timeout: 5_000 }
+    const control = await curl('curl', [...args, '--cacert', pinnedCa, '--capath', systemPath], options)
     assert.equal(control.stdout, '204')
-    const caPath = /^\*[ \t]+CApath:[ \t]+(?!none\b)(\S+)/im.exec(control.stderr)?.[1]
-    if (!caPath) {
-      console.log('SKIP seed-ingress-system-ca: curl -v reported no CApath')
-      return
-    }
+    assert.ok(control.stderr.includes('CApath: ' + systemPath), 'curl must use the populated CApath')
     await assert.rejects(curl('curl', [...args, '--cacert', pinnedCa, '--capath', emptyPath], options), (error) => {
       assert.equal(error.code, 60)
       assert.equal(error.stdout, '000')
@@ -698,7 +694,7 @@ seedProbeCases.push({ id: 'seed-ingress-system-ca', timeout: 15_000, async fn(_,
       return true
     })
     assert.equal(requests.length, 1, 'only the explicitly trusted control reaches HTTP')
-    console.log('PASS seed-ingress-system-ca: real curl control HTTP 204, pinned request exit 60 HTTP 000')
+    console.log('PASS seed-ingress-system-ca: populated CApath HTTP 204, empty CApath exit 60 HTTP 000')
   })
 } })
 

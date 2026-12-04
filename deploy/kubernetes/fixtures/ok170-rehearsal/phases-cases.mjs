@@ -163,6 +163,9 @@ function fixture(dir, fault, recovery = 'blocked') {
   const target = { uid: 'fixture-cluster', nonce: 'fixture-run' }
   let withdrawn = false, released = false, rv = 10, now = 0, handle = 0, q7Reads = 0, sessionOpened = false
   let sleeps = 0, withdrawReads = 0, forwardVerified = false, abortWithdrawals = 0, emergencyConsoleApplied = false
+  const runtimeSleeps = [], warnings = []
+  let runtimePoll = 0, abortProducerReads = 0
+  const settleCase = fault?.startsWith('settle-')
   const retrySleeps = [], recoveryHandles = new Map(), parkedHandles = new Map()
   const revokedHandles = new Set(), verifiedProbeHandles = new Set(), flowEpochs = new Map()
   let callbackControlPassed = false
@@ -269,7 +272,9 @@ function fixture(dir, fault, recovery = 'blocked') {
         if (fault === 'abort-seam-emergency-producer' && changed === 'EMERGENCY_P_MANIFEST') throw new ProcedureStop('re', 'Deployment rollout failed')
         if (fault === 'abort-seam-apply-conflict' && changed === 'C0_ROLLBACK') throw new ProcedureStop('g3-rollback', 'command failed rollback-console')
       }
-      await step.check?.('fixture-command-output', consume, { stderrNonEmpty: fault === 'undo-warning' && command === 'g0-undo-dry-run', remainingMs: 90_000 })
+      const signal = routingAbort && changed === 'WITHDRAW' && fault === 'abort-seam-signal'
+        ? AbortSignal.abort(new Error('fixture withdrawal cancelled')) : consume
+      await step.check?.('fixture-command-output', signal, { stderrNonEmpty: fault === 'undo-warning' && command === 'g0-undo-dry-run', remainingMs: 90_000 })
       hit('closed', { command })
     }
   }
@@ -321,10 +326,17 @@ function fixture(dir, fault, recovery = 'blocked') {
   }
   const admissions = new Map()
   const dependencies = {
+    acceptedReadWarning: (warning) => warnings.push(warning),
     procedure, routes: fault === 'routes' ? routes.slice(0, 3) : routes,
     clock: {
       now: () => now,
       sleep: async (ms) => {
+        if (settleCase && applies.at(-1) === 'P1_MANIFEST') {
+          runtimeSleeps.push(ms)
+          if (runtimeSleeps.length > 91) throw new ProcedureStop('g1', 'fixture wait exceeded deadline')
+        }
+        if (fault === 'producer' && now >= 30_000) throw new ProcedureStop('g3-withdraw', 'fixture producer exceeded deadline')
+        if (fault === 'abort-seam-producer-never' && abortProducerReads > 16) throw new Error('fixture producer exceeded deadline')
         sleeps++
         if (withdrawn && ['backend-retry', 'backend-never'].includes(fault)) retrySleeps.push(ms)
         if (sleeps === 1 && fault === 'spacing') now--
@@ -362,6 +374,10 @@ function fixture(dir, fault, recovery = 'blocked') {
             return
           }
           checkPrior(phase, applied, prior)
+          if (fault === 'settle-foreign' && applied === 'P1_MANIFEST') {
+            hit('q2', { phase, applied })
+            throw new ProcedureStop(phase, 'gate runtime-identity failed')
+          }
           if (fault === 'q2' && applied === 'P1_MANIFEST') throw new ProcedureStop(phase, 'Q2 runtime identity failed')
           assert.deepEqual(history.at(-1), { name: 'q1', phase, applied })
           hit('q2', { phase, applied })
@@ -393,6 +409,7 @@ function fixture(dir, fault, recovery = 'blocked') {
           const wanted = args.includes('--forbid-manager') ? 'post-h-allowlist' : 'recovery-allowlist'
           assert.equal(parseFile(args[2]).fixture, wanted)
           hit(wanted)
+          if (fault === 'abort-seam-slow-inventory' && abortWithdrawals === 0) now += 29_000
           if (fault === 'abort-seam-unverified' && wanted === 'post-h-allowlist' && abortWithdrawals === 1) throw new Error('ownership inventory rejected')
         } else {
           const artifact = args[args.indexOf('--artifact') + 1]
@@ -480,6 +497,32 @@ function fixture(dir, fault, recovery = 'blocked') {
         const targetRef = fault === 'backend-identity' ? null : { kind: 'Pod', namespace: 'openkubes-console', uid: 'producer-pod' }
         return ok(JSON.stringify({ items: [{ endpoints: [{ conditions: { ready }, targetRef }] }] }))
       }
+      if (args[0] === 'get' && args[1].startsWith('Deployment/') && !args.includes('--show-managed-fields')) {
+        const name = args[1].split('/')[1]
+        const object = deployment(name)
+        const replicas = object.spec.replicas
+        if (phase === 'g1' && name === producer && settleCase && applies.at(-1) === 'P1_MANIFEST') {
+          runtimePoll++
+          if (fault === 'settle-read-error' && runtimePoll === 1) {
+            return { status: 1, stderr: sensitive[0], stdout: '{"status":{}}' }
+          }
+        }
+        return ok(JSON.stringify({ ...object, metadata: { uid: name === producer ? 'producer-uid' : consoleUid, generation: 8,
+          annotations: { 'deployment.kubernetes.io/revision': '2' } },
+          spec: { ...object.spec, selector: { matchLabels: { app: name } } },
+          status: { observedGeneration: 8, replicas, updatedReplicas: replicas, readyReplicas: replicas, availableReplicas: replicas } }))
+      }
+      if (['replicasets', 'pods'].includes(args[1]) && args.at(-1) === 'json' && args.includes('-l')) {
+        const active = phase === 'g1' && settleCase && applies.at(-1) === 'P1_MANIFEST' && args[3] === 'app=' + producer
+        const old = active && (fault === 'settle-foreign' || fault === 'settle-never' || fault === 'settle-old-rs' && runtimePoll <= 2)
+        const items = args[1] === 'replicasets' && old ? [{
+          metadata: { ownerReferences: owner('Deployment', fault === 'settle-foreign' ? 'foreign' : 'producer-uid'),
+            annotations: { 'deployment.kubernetes.io/revision': '1' } },
+          spec: { replicas: 0 }, status: { replicas: 1 },
+        }] : args[1] === 'pods' && active && fault === 'settle-terminating' && runtimePoll <= 2
+          ? [{ metadata: { deletionTimestamp: '2026-12-04T00:00:00Z' } }] : []
+        return ok(JSON.stringify({ items }))
+      }
       if (routingAbort && args[0] === 'get') {
         if (args[1] === 'replicasets') return ok(JSON.stringify({ items: [{ metadata: { uid: 'console-rs', ownerReferences: owner('Deployment', consoleUid) } }] }))
         if (args[1] === 'pods' && !args.includes('-l')) {
@@ -499,15 +542,21 @@ function fixture(dir, fault, recovery = 'blocked') {
           if (withdrawn) {
             hit('producer-ready', { phase })
             if (fault === 'abort-seam-bound') now += 30001
+            if (fault === 'abort-seam-producer-read') return { status: 1, stderr: sensitive[0], stdout: '' }
+            abortProducerReads++
           }
-          return ok(JSON.stringify({ ...deployment(producer), metadata: { generation: 8 }, status: { observedGeneration: 8, readyReplicas: 1 } }))
+          const surge = fault === 'abort-seam-producer-never'
+            || ['abort-seam-producer-retry', 'abort-seam-slow-inventory'].includes(fault) && abortWithdrawals === 1 && abortProducerReads < 2
+          return ok(JSON.stringify({ ...deployment(producer), metadata: { generation: 8 },
+            status: { observedGeneration: 8, readyReplicas: surge ? 2 : 1, updatedReplicas: 1 } }))
         }
       }
       if (args[1] === 'pods') return ok(fault === 'matching-pods' ? 'pod/foreign' : '')
       if (args[1] === 'Deployment/' + producer && withdrawn) {
         hit('producer-ready', { phase })
         const readyReplicas = fault === 'producer' ? 0 : 1
-        return ok(JSON.stringify({ metadata: { generation: 8, resourceVersion: String(rv) }, status: { observedGeneration: 8, readyReplicas } }))
+        return ok(JSON.stringify({ ...deployment(producer), metadata: { generation: 8, resourceVersion: String(rv) },
+          status: { observedGeneration: 8, readyReplicas, updatedReplicas: 1 } }))
       }
       const object = snapshot()
       if (fault === 'service-identity') object.spec.clusterIP = '10.0.0.19'
@@ -630,7 +679,7 @@ function fixture(dir, fault, recovery = 'blocked') {
           assert.equal(status, 0)
           return json ? JSON.parse(stdout) : stdout
         }
-        await routeAbort(details, { procedure, read, gate: dependencies.gate, record: abortRecord,
+        await routeAbort(details, { procedure, read, gate: dependencies.gate, record: abortRecord, config,
           q1: async () => [
             'NAME GEN OBS DESIRED UPDATED READY AVAILABLE IMAGE',
             (['abort-seam-stuck', 'abort-seam-wrong-producer'].includes(fault) && !emergencyConsoleApplied
@@ -645,7 +694,7 @@ function fixture(dir, fault, recovery = 'blocked') {
   if (fault === 'latch') delete procedure.latchStop
   if (fault === 'foreign-error') dependencies.checks = () => { throw new Error(sensitive.join(' ')) }
   return {
-    config, prepared, dependencies, history, aborts, real, retrySleeps, abortRecord,
+    config, prepared, dependencies, history, aborts, real, retrySleeps, abortRecord, runtimeSleeps, warnings, get runtimePoll() { return runtimePoll },
     get applies() {
       if (!real) return applies
       return real.calls().flatMap(({ op, flags, applied, artifact }) => {
@@ -740,7 +789,7 @@ reject('callback-elapsed', 'callback-elapsed', 'g3-rollback session-PARK_EXPIRED
 reject('control', 'control', 'g3-rollback session control proof missing', 'WITHDRAW')
 reject('four-views', 'three-views', 'g3-restore session four-view replica proof missing', 'WITHDRAW_RESTORE', undefined, "    })) void records")
 reject('safe-ui', 'stale-ui', 'g3-withdraw withdrawn UI proof failed', 'WITHDRAW')
-reject('withdraw-producer', 'producer', 'g3-withdraw withdrawal producer not Ready', 'WITHDRAW')
+reject('withdraw-producer', 'producer', 'g3-withdraw withdrawal producer not Ready', 'WITHDRAW', undefined, '      if (clock.now() >= until) return')
 reject('withdraw-bound', 'withdraw-bound', 'g3-withdraw withdrawal time bound exceeded', 'WITHDRAW')
 reject('restore-spacing', 'spacing', 'g3-restore restore probes less than 5 s apart', 'WITHDRAW_RESTORE')
 reject('restore-bound', 'restore-bound', 'g3-restore restore time bound exceeded', 'WITHDRAW_RESTORE')
@@ -796,12 +845,43 @@ for (const [fault, reason] of [['uid', 'kube-system UID'], ['nonce', 'marker non
   } })
 }
 
+for (const fault of ['settle-old-rs', 'settle-terminating']) rows.push({ id: fault, regression: true, async run(run, dir) {
+  const f = fixture(dir, fault)
+  assert.equal((await run(f.config, f.prepared, f.dependencies)).result, 'REHEARSAL INCOMPLETE: RB')
+  assert.equal(f.runtimePoll, 3)
+  assert.deepEqual(f.runtimeSleeps, [2000, 2000])
+  assert.equal(f.history.filter(({ name, phase, applied }) => name === 'q2' && phase === 'g1' && applied === 'P1_MANIFEST').length, 1)
+} })
+for (const [fault, reason, polls, calls] of [
+  ['settle-never', 'runtime-identity rollout not settled', 90, 0],
+  ['settle-read-error', 'runtime-identity rollout read failed', 1, 0],
+  ['settle-foreign', 'gate runtime-identity failed', 1, 1],
+]) rows.push({ id: fault, regression: true, run: stopCase(fault, 'STOP g1 ' + reason, 'P1_MANIFEST', (f) => {
+  assert.equal(f.runtimePoll, polls)
+  assert.equal(f.history.filter(({ name, phase, applied }) => name === 'q2' && phase === 'g1' && applied === 'P1_MANIFEST').length, calls)
+  assert.equal(f.runtimeSleeps.reduce((a, b) => a + b, 0), fault === 'settle-never' ? 180_000 : 0)
+}) })
+rows.push({ id: 'q8-warning-evidence', regression: true, async run(run, dir) {
+  const f = fixture(dir)
+  await run(f.config, f.prepared, f.dependencies)
+  const expected = ['p0', 'g1'].flatMap((phase) => ['ok-console', producer].flatMap((subject) => ['get', 'list'].map((verb) => ({
+    phase, read: ['auth', 'can-i', verb, 'nodes', '--as=system:serviceaccount:openkubes-console:' + subject],
+    sha256: sha256(nodesWarning),
+  }))))
+  assert.deepEqual(f.warnings, expected)
+} })
+
 for (const [suffix, phase, reason, path, last, checks, guard] of [
   ['retry', 're', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
   ['epoch', 're', 'recovery-failed', 'emergency-withdrawn', 'WITHDRAW', 0],
   ['emergency-producer', 're', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
   ['g3', 'g3-rollback', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
   ['unverified', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0, 'phases-abort-withdraw-inventory'],
+  ['producer-retry', 'g3-rollback', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
+  ['slow-inventory', 'g3-rollback', 'Deployment rollout failed', 'emergency-restored', 'WITHDRAW_RESTORE', 2],
+  ['producer-never', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0],
+  ['producer-read', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0],
+  ['signal', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0],
   ['bound', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0, 'phases-abort-withdraw-bound'],
   ['ready-backend', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 0],
   ['re-withdraw-backend', 'g3-rollback', 'withdrawal-unverified', 'withdraw-unverified', 'WITHDRAW', 2],
@@ -828,14 +908,35 @@ for (const [suffix, phase, reason, path, last, checks, guard] of [
     assert.equal(f.applies.at(-1), last)
     assert.equal(f.abortRecord.lastAttempt, last)
     assert.equal(f.abortRecord.closingState.withdrawalProof, ['undo-h', 'withdraw-unverified'].includes(path) ? undefined : 'route-level')
-    if (path === 'withdraw-unverified') assert.equal(f.abortRecord.closingState.route, 'unknown')
+    if (path === 'withdraw-unverified') {
+      assert.equal(f.abortRecord.closingState.route, 'unknown')
+      const [check, message, elapsedMs] = {
+        unverified: ['ownership', 'STOP g3-rollback post-H ownership inventory failed', 0],
+        bound: ['bound', 'STOP g3-rollback withdrawal time bound exceeded', 30_001],
+        'ready-backend': ['q4', 'STOP g3-rollback Q4 ready backend count', 30_000],
+        're-withdraw-backend': ['q4', 'STOP g3-rollback Q4 ready backend count', 30_000],
+        'producer-never': ['producer', 'STOP g3-rollback withdrawal producer not Ready', 30_000],
+        'producer-read': ['producer', 'STOP g3-rollback withdrawal producer read failed', 0],
+        signal: ['signal', 'fixture withdrawal cancelled', 0],
+      }[suffix]
+      assert.deepEqual(f.abortRecord.closingState.withdrawalProofFailure, { check, message, elapsedMs })
+    }
     const routed = f.history.slice(f.history.findIndex(({ name }) => name === 'abort'))
     const index = (name, artifact) => routed.findIndex((event) => event.name === name && (!artifact || event.artifact === artifact))
+    if (suffix === 'signal') {
+      assert.equal(routed.slice(index('apply', 'WITHDRAW') + 1).some(({ name }) =>
+        ['post-h-allowlist', 'q4', 'producer-ready'].includes(name)), false)
+    }
     if (suffix === 'g3') {
       const checked = ['initial-producer', 'initial-console', 'withdraw']
       assert.deepEqual(f.history.filter(({ name, command }) => name === 'rollout-plan' && checked.includes(command))
         .map(({ command, rollout }) => [command, rollout]),
       [['initial-producer', true], ['initial-console', true], ['withdraw', false]])
+    }
+    if (['producer-retry', 'slow-inventory'].includes(suffix)) {
+      const nextAdmission = routed.findIndex(({ name }, i) => i > index('producer-ready') && name === 'post-h-allowlist')
+      assert.ok(nextAdmission > 0)
+      assert.equal(routed.slice(0, nextAdmission).filter(({ name }) => name === 'producer-ready').length, 2)
     }
     if (suffix === 'g3' || suffix === 'broken-login') {
       const withdraw = index('apply', 'WITHDRAW')
@@ -1333,10 +1434,21 @@ async function mutations() {
 // Optional case IDs select the invalid input that distinguishes a mutation.
 // Other deletions are checked against both complete success schedules.
 export const phaseCallsites = [
+  ['runtime-no-wait', '    if (applied) await settleRuntimeIdentity(phase, signal, until)', '', 'settle-old-rs'],
+  ['runtime-old-rs', '      if (old.some((set) => set.spec?.replicas !== 0 || set.status?.replicas)) return false', '', 'settle-old-rs'],
+  ['runtime-terminating', 'pod.metadata?.deletionTimestamp !== undefined)', 'false)', 'settle-terminating'],
+  ['runtime-unbounded', 'bounded.aborted || clock.now() >= until', 'bounded.aborted', 'settle-never'],
+  ['runtime-read-error', "      const deployment = await readJson(['get', id, '-o', 'json'], bounded, 'runtime-identity rollout read failed')",
+    "      let deployment; try { deployment = await readJson(['get', id, '-o', 'json'], bounded, 'runtime-identity rollout read failed') } catch { return false }", 'settle-read-error'],
+  ['runtime-foreign-owner', " && owners[0].uid === deployment.metadata.uid", '', 'settle-foreign'],
+  ['withdrawal-producer-no-poll', '      await clock.sleep(Math.min(pollMs, until - clock.now()), signal)', "      fail('withdrawal producer not Ready')", 'abort-seam-producer-retry'],
+  ['withdrawal-producer-check', "      check = 'producer'\n      await withdrawalProducer(signal, until)", "      check = 'producer'", 'abort-seam-producer-read'],
+  ['withdrawal-preaborted', "    try {\n      signal.throwIfAborted()", "    try {", 'abort-seam-signal'],
+  ['q8-warning-record', "        if (accepted) acceptedReadWarning({ phase, read: ['auth', 'can-i', verb, resource, subject], sha256: sha256(result.stderr) })", '', 'q8-warning-evidence'],
   ['admission-ownership', '    await ownership(signal)\n    const snapshot', '    const snapshot'],
   ['intermediate-q3-ownership', '      await ownership(signal)\n      await checks.intermediateQ3', '      await checks.intermediateQ3'],
   ['checkpoint-q3-ownership', '    await ownership(signal)\n    await checks.checkpointQ3', '    await checks.checkpointQ3'],
-  ['withdraw-q4', '    await q4(signal, true, until)\n', ''],
+  ['withdraw-q4', '    await q4(signal, true, until)\n    await withdrawalProducer', '    await withdrawalProducer'],
   ['restore-q4', '    await q4(signal, false, until)\n', ''],
   ['restore-second-probe', "    }\n    await probe(handle, 'valid', signal)\n    if (clock.now() > until)", '    }\n    if (clock.now() > until)'],
   ['g1-baseline-probe', "            await probe(baseline, 'valid', signal)\n            await checkpointQ3(signal)", '            await checkpointQ3(signal)'],
@@ -1387,7 +1499,7 @@ export const phaseCallsites = [
     "Number.isFinite(row.elapsedMs) && row.elapsedMs >= 0).sort((a, b) => Number(a.route === 'session') - Number(b.route === 'session'))", 'session-order'],
   ['session-cookie-sent', ' && subset[4].cookieSent === true', '', 'session-no-cookie'],
   ['control-status', ' || result.status !== 303', '', 'control-200'],
-  ['legacy-nodes-warning', "result?.stderr === nodesWarning)", "result?.stderr === nodesWarning.slice(0, -1))", 'nodes-stderr-legacy'],
+  ['legacy-nodes-warning', "result?.stderr === nodesWarning", "result?.stderr === nodesWarning.slice(0, -1)", 'nodes-stderr-legacy'],
   ['q4-bounded-sleep', 'Math.min(250, until - clock.now())', '250', 'backend-retry'],
   ['q4-retry-sleep', '      await clock.sleep(Math.min(250, until - clock.now()), signal)\n', '', 'backend-retry'],
   ['evidence-write-original-stop', "catch { if (!stopped) throw latchStop(new ProcedureStop(phase, 'phase observations write failed')) }",
@@ -1422,12 +1534,12 @@ export const phaseCallsites = [
 
 phaseCallsites.push(
   { id: 'abort-withdraw-backends', file: 'phases.mjs',
-    from: '    await ownership(signal) // guard: phases-abort-withdraw-inventory\n    await withdrawalBackends(signal, until)',
-    to: '    await ownership(signal)', testId: 'abort-seam-ready-backend' },
+    from: "      check = 'q4'\n      await q4(signal, true, until)",
+    to: "      check = 'q4'", testId: 'abort-seam-ready-backend' },
   { id: 'scheduled-rollout-budget-handoff', file: 'phases.mjs', from: 'checkRollout(phase, item.id, remainingMs,',
     to: 'checkRollout(phase, item.id, 180_000,', testId: 'abort-seam-g3' },
   { id: 'abort-withdraw-no-curl-status', file: 'phases.mjs',
-    from: "    if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-abort-withdraw-bound",
+    from: "      if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-abort-withdraw-bound",
     to: "    if (await curl(phase, overview, signal) !== 503) fail('withdrawal overview expected 503')", testId: 'abort-seam-g3' },
   { id: 'old-context-withdrawn-ui', file: 'phases.mjs', from: "'withdrawn' && verifyUi && await inspectCheck",
     to: "'withdrawn' && await inspectCheck", testId: 'abort-seam-g3' },

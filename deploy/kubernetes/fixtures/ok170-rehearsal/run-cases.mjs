@@ -9,6 +9,7 @@ import * as runApi from '../../rehearse-ok170/run.mjs'
 import * as session from '../../rehearse-ok170/session.mjs'
 import { assertCurlCaPath, curlRecorder } from './seed-cases.mjs'
 import { provePreviousReadyReplicas } from './checks-cases.mjs'
+import { sha256 } from '../../rehearse-ok170/common.mjs'
 import { checkRollout } from '../../rehearse-ok170/phases.mjs'
 import * as procedure from '../../rehearse-ok170/procedure.mjs'
 import { inputFiles, verifySums } from '../../rehearse-ok170/binding.mjs'
@@ -32,7 +33,7 @@ const opening = () => ({
   spec: { clusterIP: '192.0.2.2', ports: [{ port: 443 }], selector: { app: 'producer' } },
 })
 
-function routing(dir, { before = false, fault, failure, retry = false } = {}) {
+function routing(dir, { before = false, fault, failure, retry = false, config, output } = {}) {
   const original = opening()
   let live = opening()
   if (fault !== 'intact') live.metadata.managedFields = [active]
@@ -105,7 +106,14 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
           workloads[objects[name].kind + '/' + objects[name].metadata.name] = structuredClone(objects[name])
         }
       }
-      await step.check?.('', signal, { remainingMs: 150_000 })
+      try { await step.check?.('', signal, { remainingMs: 150_000 }) }
+      finally {
+        if (output) {
+          const path = join(output, 'procedure', 'phase-' + id)
+          mkdirSync(path)
+          writeFileSync(join(path, 'timings.json'), JSON.stringify({ elapsedMs: 2500, boundSeconds: null, steps: [] }))
+        }
+      }
     }
   }
   engine.changeAttempted = () => fault !== 'no-attempt'
@@ -120,10 +128,18 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
       assert.equal(remainingMs, 150_000)
       if (fault === 'emergency-read') throw new procedure.ProcedureStop('g1', 'read or gate failed')
     },
-    withdrawRoute: async () => {
+    withdrawRoute: async (_signal, start, report) => {
       events.push(['withdraw-proof'])
       const count = events.filter(([event]) => event === 'withdraw-proof').length
-      if (fault === 'withdraw-proof' || (fault === 're-withdraw-proof' && count === 2)) throw new Error('fixture withdrawal proof failed')
+      if (fault === 'slow-pre-apply') {
+        now += 2000
+        if (now - start >= 30_000) throw new Error('fixture withdrawal budget exhausted')
+      }
+      if (['withdraw-proof', 'withdraw-secret', 'withdraw-timing'].includes(fault) || (fault === 're-withdraw-proof' && count === 2)) {
+        const error = new Error(fault === 'withdraw-secret' ? readFileSync(config.oidc.clientSecretFile, 'utf8') : 'fixture withdrawal proof failed')
+        report('producer', error)
+        throw error
+      }
     },
     q4: async (_, withdrawn) => { events.push(['q4', withdrawn]); assert.equal(withdrawn, true) },
     q5q6: async () => {
@@ -176,6 +192,7 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
     if (args[0] === 'ownership-inventory') {
       const recovery = readFileSync(args[2], 'utf8') === 'post-upgrade inventory'
       events.push([recovery ? 'q3-ownership' : 'post-h-inventory'])
+      if (fault === 'slow-pre-apply') now += 29_000
     }
     if (args[0] !== 'admission') return
     const snapshot = JSON.parse(readFileSync(args[args.indexOf('--snapshot') + 1]))
@@ -185,8 +202,8 @@ function routing(dir, { before = false, fault, failure, retry = false } = {}) {
   }
   const details = { phase: retry ? 're' : before ? 'ph1' : 'g1', failure: new procedure.ProcedureStop('g1', failure ?? 'Q1 image mismatch'),
     lastAttempt: before ? 'HANDOVER_ARTIFACT' : 'P1_MANIFEST', helpers }
-  const run = (api = runApi) => api.routeAbort(details, { procedure: engine, read, gate, q1: async () => 'fixture-q1', record })
-  return { run, record, events, applies, get live() { return live } }
+  const run = (api = runApi) => api.routeAbort(details, { procedure: engine, read, gate, q1: async () => 'fixture-q1', record, config })
+  return { run, record, events, applies, engine, details, read, gate, get live() { return live } }
 }
 
 const cases = new Map()
@@ -352,10 +369,11 @@ function adapterFixture(api, f, fault, { curl, inventory, inventoryStderr, inven
   const namespace = 'openkubes-console'
   const ready = { conditions: [{ type: 'Ready', status: 'True' }] }
   const calls = []
-  const sessionCalls = []
+  const sessionCalls = [], warnings = []
   const items = (...objects) => ({ items: objects })
   const good = (value) => ({ stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '' })
   const io = api.adapters(f.config, 'approved', {
+    acceptedReadWarning: (warning) => warnings.push(warning),
     async exec(bin, argv, options) {
       const { timeout } = options
       const [action, resource, ...args] = argv.slice(5)
@@ -394,7 +412,7 @@ function adapterFixture(api, f, fault, { curl, inventory, inventoryStderr, inven
       return { async request(_, message) { sessionCalls.push(message); if (fault === 'ui-failure') throw new Error('fixture UI failure') }, close() {} }
     },
   })
-  return { io, calls, sessionCalls }
+  return { io, calls, sessionCalls, warnings }
 }
 
 for (const [id, fault, action] of [
@@ -456,13 +474,15 @@ for (const [id, inventory, inventoryStderr, inventoryExit] of [
   ['run-inventory-endpoints-scope', 'endpoints.example.org', endpointsWarning],
   ['run-inventory-endpoints-exit', 'endpoints', endpointsWarning, 1],
 ]) add(id, (api, dir) => configured(dir, async (f) => {
-  const { io } = adapterFixture(api, f, null, { inventory, inventoryStderr, inventoryExit })
+  const { io, warnings } = adapterFixture(api, f, null, { inventory, inventoryStderr, inventoryExit })
   if (id === 'run-inventory-endpoints-warning') {
     const result = await io.inspect('p0', 'q7').catch((error) => error.message)
     assert.deepEqual(result.endpoints, [['fixture', 'endpoint-uid', '<none>', '<none>', '<none>']], String(result))
     await rejects(() => io.readObject('p0', ['get', 'endpoints']), 'STOP run read or gate failed')
+    assert.deepEqual(warnings, [{ phase: 'p0', read: ['get', 'endpoints'], sha256: sha256(endpointsWarning) }])
   } else {
     await rejects(() => io.inspect('p0', 'q7'), 'STOP run read or gate failed')
+    assert.deepEqual(warnings, [])
   }
 }))
 
@@ -731,6 +751,39 @@ export function pipelineFixture(_config, output, _, { onOutput }) {
   writeFileSync(join(output, 'seed', 'created-objects.json'), '[]')
   return { packages }
 }
+
+add('withdraw-apply-start', async (api, dir) => {
+  const f = routing(dir, { fault: 'slow-pre-apply', failure: 'Q8 permission differs' })
+  assert.equal(await f.run(api).then(() => 'passed', (error) => error.message), 'passed')
+  assert.equal(f.record.closingState.withdrawalProof, 'route-level')
+})
+add('runtime-not-settled-recovers', async (api, dir) => {
+  const f = routing(dir, { failure: 'runtime-identity rollout not settled' })
+  await f.run(api)
+  assert.equal(f.record.abortPath, 'emergency-restored')
+})
+for (const fault of ['withdraw-timing', 'withdraw-secret']) add(fault, (api, dir) => configured(dir, async (f, output) => {
+  const target = join(output, 'new')
+  const routed = routing(dir, { fault, config: f.config, output: target })
+  routed.engine.latchStop = (error) => error
+  await rejects(() => api.runRehearsal(f.config, target, {
+    nonce, prepare: pipelineFixture, makeProcedure: () => routed.engine,
+    dependencies: () => ({ versions: async () => ({}), readObject: routed.read, gate: routed.gate }),
+    runPhases: async (_config, _prepared, { abort, acceptedReadWarning }) => {
+      acceptedReadWarning({ phase: 'p0', read: ['get', 'endpoints'], sha256: sha256(endpointsWarning) })
+      await abort(routed.details)
+    },
+  }), 'STOP g1 withdrawal-unverified')
+  const record = JSON.parse(readFileSync(join(target, 'rehearsal-record.json')))
+  const timing = JSON.parse(readFileSync(join(target, 'procedure', 'phase-abort-withdraw', 'timings.json')))
+  const expected = { check: 'producer', elapsedMs: 0,
+    message: fault === 'withdraw-secret' ? 'withdrawal diagnostic rejected by secret scan' : 'fixture withdrawal proof failed' }
+  assert.deepEqual(record.closingState.withdrawalProofFailure, expected)
+  assert.deepEqual(record.phaseDurations['phase-abort-withdraw'].withdrawalProofFailure, expected)
+  assert.deepEqual(timing.withdrawalProofFailure, expected)
+  assert.deepEqual(record.acceptedReadWarnings, [{ phase: 'p0', read: ['get', 'endpoints'], sha256: sha256(endpointsWarning) }])
+  assert.ok(verifySums(target).has('procedure/phase-abort-withdraw/timings.json'))
+}))
 
 for (const [id, result] of [['result-pass', 'REHEARSAL PASS'], ['result-rb', 'REHEARSAL INCOMPLETE: RB'], ['run-outcome', 'OTHER']]) {
   add(id, (api, dir) => configured(dir, async (f, output) => {
@@ -1035,15 +1088,24 @@ export const runCallsites = [
   ['abort-runtime-index', "return imageIDs.some((digest) => reported === `${image.split('@')[0]}@${digest}`)", "return reported === release[role].image || imageIDs.some((digest) => reported === `${image.split('@')[0]}@${digest}`)", 'candidate-index-stays-withdrawn'],
   ['abort-deploy-form', '!== deploymentImage(release[priorConsoleRole], priorConsoleRole)', '!== release[priorConsoleRole].image', 'emergency-retry'],
   ['fresh-undo', "      await procedure.rebaseline('abort before 1.2')", '      void procedure', 'response-lost-released'],
+  ['withdraw-apply-start', "    await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], budgetSignal)\n    await admitCurrent(item, readObject, callGate, helpers, budgetSignal)\n    const applyStart = helpers.now()",
+    "    const applyStart = helpers.now()\n    await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], budgetSignal)\n    await admitCurrent(item, readObject, callGate, helpers, budgetSignal)", 'withdraw-apply-start'],
+  ['withdraw-diagnostic', '      record.closingState.withdrawalProofFailure = diagnostic', '', 'withdraw-timing'],
+  ['withdraw-timing', "      withdrawalTimings.set('phase-abort-' + id, diagnostic)", '', 'withdraw-timing'],
+  ['withdraw-diagnostic-secret-scan', 'try { scanSecrets(Buffer.from(message), config, { sessionEvidence: true }) }', 'try { void message }', 'withdraw-secret'],
+  ['runtime-not-settled-recovers', "'runtime-identity rollout not settled',", '', 'runtime-not-settled-recovers'],
+  ['endpoints-warning-record', '      if (accepted) acceptedReadWarning({ phase, read: args.slice(0, 2), sha256: sha256(result.stderr) })', '', 'run-inventory-endpoints-warning'],
+  ['accepted-warning-final-record', 'const acceptedReadWarning = (warning) => (record.acceptedReadWarnings ??= []).push(warning)',
+    'const acceptedReadWarning = () => {}', 'withdraw-timing'],
   ['admit-live', 'const live = await read(snapshot(item.id), signal)', "const live = { metadata: { resourceVersion: 'planned' }, spec: { selector: { app: 'producer' } } }", 'run-recovery-allowlist'],
   ['after-attempt', 'procedure.changeAttempted() && lastAttempt !== null && !serviceAttempts.has(lastAttempt)', 'procedure.changeAttempted() && lastAttempt !== null', 'response-lost-released'],
-  ['abort-prior-role', 'await helpers.emergencyChecks(await q1(phase, signal), name, priorConsoleRole, signal, deferChecks)', "await helpers.emergencyChecks(await q1(phase, signal), name, 'C1', signal, deferChecks)", 'stuck-console-uses-running-role'],
-  ['verify-abort-withdrawal', 'try { await helpers.withdrawRoute(signal, start) }', 'try { void start }', 'withdraw-proof'],
+  ['abort-prior-role', 'await helpers.emergencyChecks(await q1(phase, signal), name, priorConsoleRole, signal, deferChecks, until)', "await helpers.emergencyChecks(await q1(phase, signal), name, 'C1', signal, deferChecks, until)", 'stuck-console-uses-running-role'],
+  ['verify-abort-withdrawal', 'try { await helpers.withdrawRoute(signal, start, reportFailure) }', 'try { void start }', 'withdraw-proof'],
   ['verify-restore-failure-withdrawal', "      await withdraw('re-withdraw')", "      record.closingState.route = 'withdrawn'", 're-withdraw-proof'],
   ['re-withdraw-ownership', "    await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], budgetSignal)",
     "    if (id !== 're-withdraw') await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], budgetSignal)", 're-withdraw-verified'],
   ['record-route-proof', "    record.closingState.withdrawalProof = 'route-level'", '    void record', 'run-recovery-allowlist'],
-  ['clear-stale-route-proof', '    delete record.closingState.withdrawalProof', '    void record', 're-withdraw-proof'],
+  ['clear-stale-route-proof', '    delete record.closingState.withdrawalProof\n', '    void record\n', 're-withdraw-proof'],
   ['verify-emergency-rollout', '    await helpers.rollout(artifact.id, command, signal, remainingMs)', '    void remainingMs', 'emergency-rollout-read-failed'],
   ['emergency-rollout-budget-handoff', 'helpers.rollout(artifact.id, command, signal, remainingMs)',
     'helpers.rollout(artifact.id, command, signal, commandBound(command) * 1000)', 'emergency-restored'],

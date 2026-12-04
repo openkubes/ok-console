@@ -397,6 +397,7 @@ function fixture(dir, fault, recovery = 'blocked') {
           if (phase === 'g3-forward') {
             if (fault === 'checkpoint-q3') return rejectCheck(phase, 'Q3 checkpoint verification failed')
             forwardVerified = true
+            if (fault === 'g3-checkpoint-delay') now += 300000
           }
         },
         intermediateQ3(phase, applied) {
@@ -637,7 +638,8 @@ function fixture(dir, fault, recovery = 'blocked') {
             if (action === 'park') {
               parkedHandles.set(phase, id)
               flowEpochs.set(id, consoleArtifact)
-              if (fault === 'park-request-delay' && phase === 're') now += 300000
+              if (fault === 'park-request-delay' && phase === 're'
+                || fault === 'callback-start' && phase === 'g3-rollback' && callbackControlPassed) now += 300000
               return valid({ handle: id, parked: true, codeIssued: fault === 'park' })
             }
             const rejectedLogin = fault === 'login' || fault === 'abort-seam-broken-login' && phase === 'g3-forward' && !emergencyConsoleApplied
@@ -664,8 +666,11 @@ function fixture(dir, fault, recovery = 'blocked') {
               assert.notEqual(flowEpochs.get(message.handle), consoleArtifact)
             } else assert.equal(message.handle, parkedHandles.get(phase))
             if (fault === 'callback-response-delay' && phase === 're') now += 300001
+            const measured = fault === 'resume-ttl-measurements'
+            if (measured) now += { 'g3-rollback': 11, 'g3-forward': 22, re: 33, rb: 44 }[phase]
+            const elapsedMs = measured ? { 'g3-rollback': 15, 'g3-forward': 5, re: 52, rb: 10 }[phase] : 1
             const expired = fault === 'callback-elapsed' || recoveryFault(phase, 'callback-elapsed')
-            return valid({ status: 401, protectedStatus: 403, transactionCookieSent: true, newSession: false, elapsedMs: expired ? 300000 : 1 })
+            return valid({ status: 401, protectedStatus: 403, transactionCookieSent: true, newSession: false, elapsedMs: expired ? 300000 : elapsedMs })
           }
           if (['re', 'rb'].includes(phase)) {
             if (!withdrawn && expectation === 'valid' && !recoveryHandles.has(phase)) recoveryHandles.set(phase, message.handle)
@@ -681,7 +686,6 @@ function fixture(dir, fault, recovery = 'blocked') {
             return { ok: false, reason: 'TRANSPORT_OR_INPUT_FAILED', outcome: 'fail' }
           }
           if (fault === 'proxy' && expectation === 'withdrawn') return { ok: false, reason: 'TRANSPORT_OR_INPUT_FAILED', outcome: 'fail' }
-          if (fault === 'callback-start' && phase === 'g3-rollback' && expectation === 'rejected') now += 300000
           if (fault === 'recovery-late-pair' && expectation === 'rejected' && ['re', 'rb'].includes(phase)) {
             now += 180_001
             delayedRecovery.add(phase)
@@ -1098,7 +1102,7 @@ for (const [id, resumed] of [['park-request-delay', false], ['callback-response-
 
 // Independently transcribed admission owners and checkpoint order. Each
 // admission gets a distinct oracle value, including post-apply versions.
-function schedule(rendered, retry = false) {
+function schedule(rendered, retry = false, measured = false) {
   const checks = []
   const events = []
   const note = (check, details = {}) => events.push({ phase, check, ...details })
@@ -1166,7 +1170,13 @@ function schedule(rendered, retry = false) {
   function resumeFlow(control = false) {
     const action = control ? 'resume-control' : 'resume'
     event(action)
-    note(action, { status: control ? 303 : 401, elapsedMs: 1, transactionCookieSent: true })
+    const metrics = measured && !control ? {
+      'g3-rollback': { elapsedMs: 15, parkAgeMs: 11, marginMs: 299985 },
+      'g3-forward': { elapsedMs: 5, parkAgeMs: 22, marginMs: 299978 },
+      re: { elapsedMs: 52, parkAgeMs: 33, marginMs: 299948 },
+      rb: { elapsedMs: 10, parkAgeMs: 44, marginMs: 299956 },
+    }[phase] : { elapsedMs: 1, parkAgeMs: 0, marginMs: 299999 }
+    note(action, { status: control ? 303 : 401, ...metrics, transactionCookieSent: true })
   }
   function q4(withdrawn) {
     event('q4', withdrawn ? 'withdrawn' : 'restored')
@@ -1307,9 +1317,9 @@ function schedule(rendered, retry = false) {
   admit('g3-withdraw', [...common, 'C0_ROLLBACK', 'P1_MANIFEST', 'C1_FORWARD'], ['WITHDRAW'])
   deploy('P0_MANIFEST', producer, true)
   deploy('C0_ROLLBACK', 'ok-console')
+  resumeFlow()
   checkpoint()
   probe('rejected')
-  resumeFlow()
   fresh('withdrawn')
   admit('g3-rollback', ['P1_MANIFEST', 'C1_FORWARD', ...common])
   admit('g3-rollback', rollback.slice(0, 2), rollback.slice(0, 2))
@@ -1319,9 +1329,9 @@ function schedule(rendered, retry = false) {
   admit('g3-rollback', [...common, 'C1_FORWARD', 'P0_MANIFEST', 'C0_ROLLBACK'], rollback.slice(0, 2))
   deploy('P1_MANIFEST', producer, true)
   deploy('C1_FORWARD', 'ok-console')
+  resumeFlow()
   checkpoint()
   probe('rejected')
-  resumeFlow()
   fresh('withdrawn')
   admit('g3-forward', ['P0_MANIFEST', 'C0_ROLLBACK', ...common])
 
@@ -1391,7 +1401,7 @@ function orderedChecks(history) {
 async function success(run, dir, recovery = 'blocked', fault) {
   const f = fixture(dir, fault, recovery)
   const rendered = recovery === 'rendered'
-  const expected = schedule(rendered, fault === 'backend-retry')
+  const expected = schedule(rendered, fault === 'backend-retry', fault === 'resume-ttl-measurements')
   let result
   try { result = await run(f.config, f.prepared, f.dependencies) }
   catch (error) {
@@ -1414,6 +1424,9 @@ async function success(run, dir, recovery = 'blocked', fault) {
     const probes = f.history.filter((event) => event.phase === phase && event.name === 'probe' && event.expectation === 'valid').slice(-2)
     assert.equal(probes[1].now - probes[0].now, 5000)
   }
+}
+for (const id of ['resume-ttl-measurements', 'g3-checkpoint-delay']) {
+  rows.push({ id, regression: true, run: (run, dir) => success(run, dir, 'rendered', id) })
 }
 add('phases-evidence-write', async (run, dir) => {
   const f = fixture(dir, 'evidence-write')
@@ -1506,6 +1519,12 @@ async function mutations() {
 // Optional case IDs select the invalid input that distinguishes a mutation.
 // Other deletions are checked against both complete success schedules.
 export const phaseCallsites = [
+  ['runtime-terminal-unsettled', '      } while (!expired())\n      unsettled()', '      } while (!expired())', 'settle-never'],
+  ['g3-resume-after-checkpoint', '            await resume(flow, signal)\n            await checkpointQ3(signal)',
+    '            await checkpointQ3(signal)\n            await resume(flow, signal)', 'g3-checkpoint-delay'],
+  ['resume-runner-elapsed', 'elapsedMs: result.elapsedMs, parkAgeMs', 'elapsedMs: parkAgeMs, parkAgeMs', 'resume-ttl-measurements'],
+  ['resume-driver-age', 'elapsedMs: result.elapsedMs, parkAgeMs,', 'elapsedMs: result.elapsedMs, parkAgeMs: result.elapsedMs,', 'resume-ttl-measurements'],
+  ['resume-ttl-margin', '300000 - Math.max(result.elapsedMs, parkAgeMs)', '300000 - result.elapsedMs', 'resume-ttl-measurements'],
   ['runtime-no-wait', '    if (applied) await settleRuntimeIdentity(phase, signal, until)', '', 'settle-old-rs'],
   ['runtime-expiry-before-first-poll', '      do {\n        let settled', '      do {\n        if (expired()) unsettled()\n        let settled', 'settle-expired-unsettled'],
   ['runtime-expired-settled', 'initiallyExpired ? !bounded.aborted : !expired()', '!expired()', 'settle-expired-settled'],
@@ -1548,8 +1567,8 @@ export const phaseCallsites = [
   ['g2r-control-probe', "          await readStep((signal) => probe(baseline, 'valid', signal))\n          await apply('SAME_EPOCH_RESTORE'", "          await apply('SAME_EPOCH_RESTORE'"],
   ['g2r-restore-probe', "          await readStep((signal) => probe(baseline, 'valid', signal))\n          break", '          break'],
   ['g3-q3', '            await checkpointQ3(signal)\n            if (!rollback)', '            if (!rollback)'],
-  ['g3-prior-rejection', "            await probe(handle, 'rejected', signal)\n            await resume(flow, signal)\n            await fresh", '            await resume(flow, signal)\n            await fresh'],
-  ['g3-resume', "            await resume(flow, signal)\n            await fresh(signal, 'withdrawn')", "            await fresh(signal, 'withdrawn')"],
+  ['g3-prior-rejection', "            await probe(handle, 'rejected', signal)\n", ''],
+  ['g3-resume', '            await resume(flow, signal)\n            await checkpointQ3(signal)', '            await checkpointQ3(signal)'],
   ['g3-fresh', "            await fresh(signal, 'withdrawn')\n          })\n          break", '          })\n          break'],
   ['recovery-q4', '      await q4(signal, true)\n', ''],
   ['recovery-q5-q6', '      await q5q6(signal)\n      freshHandle', '      freshHandle'],
@@ -1582,7 +1601,7 @@ export const phaseCallsites = [
   ...['valid', 'withdrawn'].map((expectation) => [expectation + '-session-status',
     'subset[4].status === sessionStatus', "(expectation === '" + expectation + "' || subset[4].status === sessionStatus)",
     expectation + '-session-401']),
-  ['callback-response-time', ' || clock.now() - flow.started >= 300000) fail', ') fail', 'callback-response-delay'],
+  ['callback-response-time', ' || parkAgeMs >= 300000) fail', ') fail', 'callback-response-delay'],
   ['park-start-before-request', "    const started = clock.now()\n    const result = await request({ action: 'park' }, signal)\n",
     "    const result = await request({ action: 'park' }, signal)\n    const started = clock.now()\n", 'park-request-delay'],
   ['session-status', ' && subset[4].status === sessionStatus', '', 'session-200'],
@@ -1607,7 +1626,7 @@ export const phaseCallsites = [
   ['note-q8', "    noted('q8')\n", ''],
   ['note-login', '    noted(action, { status: 200 })\n', ''],
   ['note-park', "    noted('park', { codeIssued: false })\n", ''],
-  ['note-resume', '    noted(action, { status: result.status, elapsedMs: result.elapsedMs, transactionCookieSent: true })\n', ''],
+  ['note-resume', '    noted(action, { status: result.status, elapsedMs: result.elapsedMs, parkAgeMs, marginMs: 300000 - Math.max(result.elapsedMs, parkAgeMs), transactionCookieSent: true })\n', ''],
   ['note-probe', "    noted('probe', { expectation, records: records.map(({ attribution, slot, route, status, elapsedMs, cookieSent }) =>\n      ({ attribution, slot, route, status, elapsedMs, cookieSent })) })\n", ''],
   ['note-restored', "    noted('restored', { intervalMs: interval })\n", ''],
   ['note-recovery-pair', "    noted('recovery-pair', { roles: c1p1 })\n", ''],

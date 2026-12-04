@@ -84,7 +84,7 @@ export function seedFixture(m, f) {
       input = readFileSync(file, 'utf8')
       for (const value of ['planted-client-secret-170', 'planted-password-170', 'planted-oidc-ca-170']) assert.ok(!input.includes(value))
     }
-    calls.push({ args: [...args], input, options })
+    calls.push({ args: [...args], input, options, targetRemainingMs: options?.remainingMs?.() })
     const a = args.filter((v) => !v.startsWith('--request-timeout='))
     if (a[0] === 'config') return JSON.stringify(f.kube)
     if (a.includes('namespace') && a.includes('kube-system')) return 'expected-uid'
@@ -196,6 +196,14 @@ export function seedFixture(m, f) {
 const reject = (fn, message) => assert.throws(fn, (e) => e.message.includes(message))
 export const seedCases = []
 const add = (id, fn) => seedCases.push({ id, fn })
+add('seed-identity-budget', (m, f) => {
+  const seed = seedFixture(m, f)
+  seed.execute()
+  const commandBudget = (verb, flag) => seed.calls.find(({ args }) => args[0] === verb && args.includes(flag))?.targetRemainingMs
+  assert.equal(commandBudget('wait', '--timeout=120s'), 120000)
+  assert.equal(commandBudget('delete', '--timeout=60s'), 60000)
+  assert.equal(commandBudget('kustomize', join(f.config.reviewedCheckout, 'deploy/kubernetes/overlays/ok-shared-live')), Infinity)
+})
 add('seed-secret-reference', (m) => {
   const forms = [ { volumes: [{ secret: { secretName: 'unknown' } }] }, { volumes: [{ projected: { sources: [{ secret: { name: 'unknown' } }] } }] }, { containers: [{ env: [{ valueFrom: { secretKeyRef: { name: 'unknown' } } }] }] }, { initContainers: [{ envFrom: [{ secretRef: { name: 'unknown' } }] }] }, { imagePullSecrets: [{ name: 'unknown' }] } ]
   for (const spec of forms) reject(() => m.discoverSecrets([object('Pod', 'pod', { spec })]), 'unknown Secret reference')

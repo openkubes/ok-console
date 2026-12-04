@@ -8,7 +8,7 @@ import { stop, readJson } from './config.mjs'
 import { kubectl, checkTarget, assertSetupAbsent, createMarker, recordCreatedObject } from './target.mjs'
 import { patchDeployment } from './packages.mjs'
 import { defaultRun } from './q9.mjs'
-import { prettyJson, sha256 } from './common.mjs'
+import { prettyJson, sha256, sleepSync } from './common.mjs'
 
 const namespace = 'openkubes-console'
 const key = (o) => `${o.kind}/${o.metadata.name}`
@@ -407,7 +407,7 @@ process.stdin.on('end', () => {
 })`
 }
 
-export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run = kubectl, probeIngress = ingressAdmitted, inherited = process.env, now = () => Date.now(), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
+export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run = kubectl, probeIngress = ingressAdmitted, inherited = process.env, now = () => Date.now(), sleep = sleepSync } = {}) {
   if (config.pullSecretFile) stop('seed', 'pull secret unsupported') // guard: seed-pull-secret
   if (typeof nonce !== 'string' || !nonce.trim()) stop('seed', 'marker nonce required') // guard: seed-nonce
   output = resolve(output)
@@ -420,13 +420,19 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     writeFileSync(join(output, 'seed-inventory.txt'), inventory.join('\n') + '\n', { mode: 0o600 })
     writeFileSync(join(output, 'seed-record.json'), prettyJson(record), { mode: 0o600 })
   }
-  let setup = true, step = 'target check'
-  const command = (args, input) => run(config, args, input, inherited, { nonce, setup })
+  let setup = true, step = 'target check', targetUntil = Infinity
+  const command = (args, input) => run(config, args, input, inherited, { nonce, setup, sleep, remainingMs: () => targetUntil - now() })
   const get = (o) => JSON.parse(command(['get', resource(o), ...scope(o), '--show-managed-fields', '-o', 'json']))
   const timed = (name, budget, fn, observation) => {
-    const start = now()
+    const start = now(), previous = targetUntil
+    targetUntil = Math.min(previous, start + budget * 1000)
     step = name
-    try { return fn() } finally { const durationMs = now() - start; record.waits.push({ name, budgetSeconds: budget, durationMs, withinBudget: durationMs <= budget * 1000, ...observation }); save() }
+    try { return fn() } finally {
+      targetUntil = previous
+      const durationMs = now() - start
+      record.waits.push({ name, budgetSeconds: budget, durationMs, withinBudget: durationMs <= budget * 1000, ...observation })
+      save()
+    }
   }
   const wait = (name, budget, args) => timed(name, budget, () => command([...args, `--timeout=${budget}s`]))
   const poll = (name, budget, fn, observation) => timed(name, budget, () => {
@@ -444,7 +450,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     }
   }
   try {
-    checkTarget(config, { setup: true, run, inherited })
+    checkTarget(config, { setup: true, run, inherited, sleep })
     // Kustomize is local, but uses the same checked runner as every other kubectl invocation.
     const render = (overlay) => { step = 'render ' + overlay; return parse('yaml', command(['kustomize', join(config.reviewedCheckout, 'deploy/kubernetes/overlays', overlay)]), 'STOP seed render') }
     const rendered = render('ok-shared-live'), breakglass = render('ok-shared-breakglass')
@@ -460,9 +466,9 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     const ns = rendered.find((o) => o.kind === 'Namespace' && o.metadata.name === namespace)
     if (!ns) stop('seed', 'Namespace openkubes-console render') // guard: seed-namespace
     step = 'setup absence'
-    assertSetupAbsent(config, rendered, run)
+    assertSetupAbsent(config, rendered, run, { inherited, sleep })
     step = 'marker creation'
-    createMarker(config, nonce, recordPath, run)
+    createMarker(config, nonce, recordPath, run, { inherited, sleep })
     setup = false
     assertMarkerFirst(readJson(recordPath), nonce)
     apply(ns, 'ok-172-live', true)

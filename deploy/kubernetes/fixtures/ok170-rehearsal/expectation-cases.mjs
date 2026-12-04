@@ -110,7 +110,7 @@ mutation('server-overlay-render', 'expectations-server.mjs', 'sha256(overlayRend
 })
 mutation('server-fresh-read', 'expectations-server.mjs', 'const fresh = get(artifact)', 'const fresh = bases.find((o) => id(o) === id(artifact))', happy)
 mutation('server-real-apply', 'expectations-server.mjs', '          apply(rewrite(artifact))', '', happy)
-mutation('server-quota-order', 'expectations-server.mjs', "quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'])", "quota = { status: { hard: { pods: '0' } } }", happy)
+mutation('server-quota-order', 'expectations-server.mjs', "quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'], undefined, deadline)", "quota = { status: { hard: { pods: '0' } } }", happy)
 mutation('server-real-handover', 'expectations-server.mjs', "apply(bound('ph', 'HANDOVER_ARTIFACT'), bg)", '', happy)
 mutation('server-shared-ownership', 'seed.mjs', '      ownershipRound(plans, { command,', '      void (plans, { command,', happy)
 mutation('server-settle-call', 'expectations-server.mjs', '    settleDeployment(o)', '', happy)
@@ -238,7 +238,33 @@ mutation('server-scratch-separate', 'expectations-server.mjs', '`ok170-exp-${scr
   assert.equal(x.calls.find((c) => c.object?.kind === 'Namespace').object.metadata.name, 'ok170-exp-one')
   assert.equal(y.calls.find((c) => c.object?.kind === 'Namespace').object.metadata.name, 'ok170-exp-two')
 })
-mutation('server-cleanup-wait', 'expectations-server.mjs', 'remaining = read()', 'remaining = null', (m, f) => { const { o } = happy(m, f); const index = o.calls.findIndex((c) => c.args?.[0] === 'delete'); assert.equal(o.calls.slice(index + 1).filter((c) => c.args?.[0] === 'get').length, 3) })
+function collectServerBudgets(m, f, select) {
+  const o = serverFixture(m, f.dir), run = o.options.run, budgets = []
+  o.options.run = (config, args, input, inherited, options) => {
+    if (select(args)) budgets.push(options.remainingMs())
+    return run(config, args, input, inherited, options)
+  }
+  o.run()
+  return budgets
+}
+mutation('server-quota-identity-budget', 'expectations-server.mjs',
+  "quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'], undefined, deadline)",
+  "quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'])",
+  (m, f) => assert.deepEqual(collectServerBudgets(m, f, ([verb, id]) => verb === 'get' && id === 'ResourceQuota/no-pods'), [60000, 59000]))
+mutation('server-ownership-identity-budget', 'expectations-server.mjs',
+  'ownershipUntil = now() + budget * 1000', 'ownershipUntil = Infinity; void budget',
+  (m, f) => {
+    const budgets = collectServerBudgets(m, f, ([verb]) => verb === 'patch')
+    assert.ok(budgets.length > 0)
+    assert.ok(budgets.every((ms) => ms > 0 && ms <= 60000))
+  })
+mutation('server-cleanup-identity-budget', 'expectations-server.mjs',
+  'remaining = read(deadline)', 'remaining = read()',
+  (m, f) => {
+    const budgets = collectServerBudgets(m, f, ([verb, id]) => verb === 'get' && id === 'Namespace/ok170-exp-one')
+    assert.deepEqual(budgets, [Infinity, 120000, 119000, 118000])
+  })
+mutation('server-cleanup-wait', 'expectations-server.mjs', 'remaining = read(deadline)', 'remaining = null', (m, f) => { const { o } = happy(m, f); const index = o.calls.findIndex((c) => c.args?.[0] === 'delete'); assert.equal(o.calls.slice(index + 1).filter((c) => c.args?.[0] === 'get').length, 3) })
 mutation('server-label-filter', 'expectations-server.mjs', ".filter(([name]) => name.startsWith('pod-security.kubernetes.io/'))", '', (m, f) => { const { o } = happy(m, f); assert.deepEqual(o.calls.find((c) => c.object?.kind === 'Namespace').object.metadata.labels, { 'pod-security.kubernetes.io/enforce': 'restricted' }) })
 mutation('server-record-before-create', 'expectations-server.mjs', "    writeFileSync(output + '.scratch-namespace.json', JSON.stringify({ namespace }) + '\\n', { flag: 'wx', mode: 0o600 })", '', (m, f) => {
   const o = serverFixture(m, f.dir), run = o.options.run

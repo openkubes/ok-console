@@ -583,7 +583,7 @@ export function createProcedure({ reviewedCheckout, gateSha256, kubeconfig, outp
         try {
           checkConcurrentFailure()
           if (entry.changes.length) {
-            try { await runCheck((signal) => beforeApply?.(signal), budget(), id) } catch (error) {
+            try { await runCheck((signal) => beforeApply?.(signal, budget), budget(), id) } catch (error) {
               if (error instanceof ProcedureStop || error instanceof ProcedureRefusal) throw error
               const phase = changeAttempted ? id : 'target'
               const reason = changeAttempted ? 'target recheck failed' : 'phase recheck failed'

@@ -2,6 +2,7 @@
 // exactly the same assertions against the production modules.
 import assert from 'node:assert/strict'
 import { expectationCases } from './expectation-cases.mjs'
+import { targetReadCases } from './target-read-cases.mjs'
 import { requestTimeoutCase, processBoundCase, defaultSeedSetup } from './default-runner.mjs'
 import { seedCases, liveSeedCases, seedProbeCases } from './seed-cases.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, cpSync, existsSync } from 'node:fs'
@@ -41,7 +42,7 @@ export async function modules(directory = source) {
     seedModuleUrl: pathToFileURL(join(directory, 'seed.mjs')).href,
   }, ...await Promise.all(['config', 'target', 'packages', 'seed', 'expectations', 'expectations-server'].map((name) => import(pathToFileURL(join(directory, `${name}.mjs`))))))
 }
-export const cases = [...seedCases, ...liveSeedCases, ...expectationCases]
+export const cases = [...seedCases, ...liveSeedCases, ...expectationCases, ...targetReadCases]
 export const cliCases = []
 const add = (id, fn) => (id.startsWith('cli-') ? cliCases : cases).push({ id, fn })
 const reject = (fn, message) => assert.throws(fn, (error) => error.message.includes(message))

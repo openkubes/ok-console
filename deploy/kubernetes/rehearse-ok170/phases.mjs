@@ -334,9 +334,10 @@ export async function runRehearsalPhases(config, prepared, {
     const action = control ? 'resume-control' : 'resume'
     if (clock.now() - flow.started >= 300000) fail('session-PARK_EXPIRED') // guard: phases-callback-start
     const result = await request({ action, handle: flow.handle }, signal)
-    if (!Number.isFinite(result.elapsedMs) || result.elapsedMs < 0 || result.elapsedMs >= 300000 || clock.now() - flow.started >= 300000) fail('session-PARK_EXPIRED') // guard: phases-callback-elapsed
+    const parkAgeMs = clock.now() - flow.started
+    if (!Number.isFinite(result.elapsedMs) || result.elapsedMs < 0 || result.elapsedMs >= 300000 || parkAgeMs >= 300000) fail('session-PARK_EXPIRED') // guard: phases-callback-elapsed
     if (control && (result.control !== true || result.status !== 303 || result.transactionCookieSent !== true)) fail('session control proof missing') // guard: phases-control
-    noted(action, { status: result.status, elapsedMs: result.elapsedMs, transactionCookieSent: true })
+    noted(action, { status: result.status, elapsedMs: result.elapsedMs, parkAgeMs, marginMs: 300000 - Math.max(result.elapsedMs, parkAgeMs), transactionCookieSent: true })
   }
   async function probe(handle, expectation, signal, allowPrevious, verifyUi = true) {
     const result = await replicas(checks, phase, (ports) =>
@@ -607,10 +608,10 @@ export async function runRehearsalPhases(config, prepared, {
           await apply(rollback ? 'P0_MANIFEST' : 'P1_MANIFEST', rollback ? 'rollback-producer' : 'forward-producer', rollback ? 'P0_MANIFEST' : 'P1_MANIFEST', undefined, async (signal) => { flow = await park(signal) })
           await apply(rollback ? 'C0_ROLLBACK' : 'C1_FORWARD', rollback ? 'rollback-console' : 'forward-console', rollback ? 'C0_ROLLBACK' : 'C1_FORWARD')
           await readStep(async (signal) => {
+            await resume(flow, signal)
             await checkpointQ3(signal)
             if (!rollback) verifiedConsole = c1p1[0]
             await probe(handle, 'rejected', signal)
-            await resume(flow, signal)
             await fresh(signal, 'withdrawn')
           })
           break

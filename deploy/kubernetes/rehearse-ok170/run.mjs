@@ -186,6 +186,7 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
     delete record.closingState.withdrawalProof
     delete record.closingState.withdrawalProofFailure
     let applyStart
+    const exceeded = (start) => helpers.now() - start >= commandBound('withdraw') * 1000
     const reportFailure = (check, error) => {
       let message = error.message
       try { scanSecrets(Buffer.from(message), config, { sessionEvidence: true }) }
@@ -198,7 +199,9 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
       await apply('WITHDRAW', 'withdraw', helpers.artifact('re', 'WITHDRAW'), async (_, signal, start) => {
         try { await helpers.withdrawRoute(signal, start, reportFailure) }
         catch (error) {
-          if (!record.closingState.withdrawalProofFailure) reportFailure(signal.aborted ? 'signal' : 'bound', error)
+          if (!record.closingState.withdrawalProofFailure) {
+            reportFailure(signal.aborted ? 'signal' : exceeded(start) ? 'bound' : 'unknown', error)
+          }
           throw new AbortRoutingStop(phase, 'withdrawal-unverified')
         }
       }, { id, started: (start) => { applyStart = start } })

@@ -79,7 +79,6 @@ export async function runRehearsalPhases(config, prepared, {
   const evidence = { finish: null, events: [] }
   let stopped = false
   let scratch, sequence = 0, fileNumber = 0, phase = 'p0', session, checks, lastAttempt = null, emergencyAttempted = false, h = false
-  let lastRolloutUntil
   let stage, oracle, inputs, pins, plan, recovery, p0Service, afterUndo, initialInventory, unscheduled, baseline, verifiedConsole, lastVerifiedHandle
   const copies = new Map()
   const attemptedEpochs = new Set()
@@ -191,8 +190,7 @@ export async function runRehearsalPhases(config, prepared, {
     } : after && ((_, signal) => after(signal, start)) }]
     const bound = (COMMANDS[command] ?? derivedCommands[command]).bound
     if (isDeployment(name)) steps.push({ command: 'q1', check: async (stdout, signal) => {
-      lastRolloutUntil = start + bound * 1000
-      await q1q2(stdout, signal, name, lastRolloutUntil)
+      await q1q2(stdout, signal, name, start + bound * 1000)
       await ownership(signal)
       await checks.intermediateQ3(phase, name, signal)
       await checks.health(phase, signal)
@@ -206,8 +204,10 @@ export async function runRehearsalPhases(config, prepared, {
     catch { fail(reason) }
   }
   async function settleRuntimeIdentity(checkPhase, signal, until) {
-    const expiry = AbortSignal.timeout(Math.max(0, Math.floor(until - clock.now())))
-    const bounded = AbortSignal.any([signal, expiry])
+    const remaining = until - clock.now()
+    const initiallyExpired = remaining <= 0
+    // A late first poll still needs time to read, under the caller's signal.
+    const bounded = initiallyExpired ? signal : AbortSignal.any([signal, AbortSignal.timeout(Math.floor(remaining))])
     const expired = () => bounded.aborted || clock.now() >= until
     const unsettled = () => phaseStop(checkPhase, 'runtime-identity rollout not settled')
     const list = async (kind, selector) => {
@@ -225,7 +225,7 @@ export async function runRehearsalPhases(config, prepared, {
         || !['replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas'].every((key) => status[key] === replicas)) return false
       const labels = deployment.spec.selector?.matchLabels
       // The gate owns selector validation. Avoid issuing an unqualified list.
-      if (!isRecord(labels) || Object.keys(labels).length !== 1 || deployment.spec.selector.matchExpressions !== undefined) return true
+      if (!isRecord(labels) || Object.keys(labels).length === 0 || deployment.spec.selector.matchExpressions !== undefined) return true
       const selector = Object.entries(labels).map(([key, value]) => key + '=' + value).join(',')
       const sets = await list('replicasets', selector)
       const revision = deploymentRevision(deployment)
@@ -238,16 +238,16 @@ export async function runRehearsalPhases(config, prepared, {
       return !(await list('pods', selector)).some((pod) => pod.metadata?.deletionTimestamp !== undefined)
     }
     try {
-      while (true) {
-        if (expired()) unsettled()
+      do {
         let settled = true
         for (const [id] of workloads) {
           if (!await deploymentSettled(id)) settled = false
         }
+        if (settled && (initiallyExpired ? !bounded.aborted : !expired())) return
         if (expired()) unsettled()
-        if (settled) return
         await clock.sleep(Math.min(pollMs, until - clock.now()), bounded)
-      }
+      } while (!expired())
+      unsettled()
     } catch (error) {
       if (bounded.aborted) unsettled()
       throw error
@@ -428,7 +428,6 @@ export async function runRehearsalPhases(config, prepared, {
     return handle
   }
   async function verifyRecoveryPair(signal, applied) {
-    await settleRuntimeIdentity(phase, signal, lastRolloutUntil)
     await checks.runtimeIdentity(phase, c1p1, signal, undefined, applied) // guard: phases-recovery-pair
     noted('recovery-pair', { roles: c1p1 })
   }

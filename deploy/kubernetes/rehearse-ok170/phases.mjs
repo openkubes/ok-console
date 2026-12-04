@@ -263,8 +263,12 @@ export async function runRehearsalPhases(config, prepared, {
       const wantedSelector = withdrawn ? { 'openkubes.io/ok170-fault': 'unavailable' } : p0Service.spec.selector
       if (!isDeepStrictEqual(serviceIdentity(current), serviceIdentity(p0Service)) || !isDeepStrictEqual(current?.spec?.selector, wantedSelector)) fail('Q4 Service identity or selector changed') // guard: phases-q4-service
       const slices = await readJson(['get', 'endpointslices', '-l', 'kubernetes.io/service-name=observed-state-producer', '-o', 'json'], signal, 'Q4 EndpointSlice read failed')
-      if (!Array.isArray(slices?.items) || !slices.items.every((item) => Array.isArray(item?.endpoints) && item.endpoints.every((ep) => typeof ep?.conditions?.ready === 'boolean'))) fail('Q4 EndpointSlice shape') // guard: phases-q4-slices
-      const ready = slices.items.flatMap((item) => item.endpoints).filter((ep) => ep.conditions.ready)
+      if (!Array.isArray(slices?.items)) fail('Q4 EndpointSlice shape') // guard: phases-q4-slices
+      if (!slices.items.every(isRecord)) fail('Q4 EndpointSlice shape') // guard: phases-q4-slice-items
+      const endpoints = slices.items.map((item) => item.endpoints ?? [])
+      if (!endpoints.every(Array.isArray)) fail('Q4 EndpointSlice shape') // guard: phases-q4-endpoint-arrays
+      if (!endpoints.every((list) => list.every((ep) => typeof ep?.conditions?.ready === 'boolean'))) fail('Q4 EndpointSlice shape') // guard: phases-q4-endpoint-readiness
+      const ready = endpoints.flat().filter((ep) => ep.conditions.ready)
       const pods = await commandRead(['get', 'pods', '-l', selector, '-o', 'name'], signal, 'Q4 Pod lookup failed')
       if (pods.trim() !== '') fail('Q4 withdrawal selector matches Pods') // guard: phases-q4-pods
       if (ready.length === (withdrawn ? 0 : 1)) {

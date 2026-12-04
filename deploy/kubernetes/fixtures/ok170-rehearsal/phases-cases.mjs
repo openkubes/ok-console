@@ -22,6 +22,21 @@ const h = 'HANDOVER_ARTIFACT', undo = 'HANDOVER_UNDO_ARTIFACT'
 const producer = 'observed-state-producer', manager = 'ok-173-breakglass'
 const serviceNames = [h, undo, 'WITHDRAW', 'WITHDRAW_RESTORE']
 const withdrawal = { 'openkubes.io/ok170-fault': 'unavailable' }
+const producerPod = { kind: 'Pod', namespace: 'openkubes-console', uid: 'producer-pod' }
+// The EndpointSlice controller's empty reply captured after WITHDRAW.
+const emptySlice = {
+  addressType: 'IPv4', apiVersion: 'discovery.k8s.io/v1', kind: 'EndpointSlice',
+  metadata: {
+    name: producer + '-fixture', namespace: 'openkubes-console', uid: 'slice-uid',
+    labels: {
+      'app.kubernetes.io/name': producer,
+      'endpointslice.kubernetes.io/managed-by': 'endpointslice-controller.k8s.io',
+      'kubernetes.io/service-name': producer,
+    },
+    ownerReferences: [{ apiVersion: 'v1', blockOwnerDeletion: true, controller: true, kind: 'Service', name: producer, uid: 'service-uid' }],
+  },
+  endpoints: null, ports: null,
+}
 const routes = ['overview', 'clusters', 'clusters/fixture', 'evidence/fixture'].map((path) => '/api/console/v0/' + path)
 const sensitive = ['fixture-leak-cookie', 'fixture-leak-callback', 'fixture-raw-object', 'private-client.txt']
 const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' })
@@ -505,7 +520,6 @@ function fixture(dir, fault, recovery = 'blocked') {
       }
       if (args[1] === 'endpointslices') {
         hit('q4', { phase, withdrawn })
-        if (fault === 'slices') return ok('{}')
         let ready = fault === 'backend' && phase === 'p0' ? false : !withdrawn
         if (recoveryFault(phase, 'ready-backend')) ready = true
         if (routingAbort && (fault === 'abort-seam-ready-backend' || fault === 'abort-seam-re-withdraw-backend' && abortWithdrawals === 2)) ready = true
@@ -514,7 +528,8 @@ function fixture(dir, fault, recovery = 'blocked') {
           ready = fault === 'backend-never' || withdrawReads < 3
           if (ready && fault === 'backend-retry') hit('q4-retry', { phase })
         }
-        const targetRef = fault === 'backend-identity' ? null : { kind: 'Pod', namespace: 'openkubes-console', uid: 'producer-pod' }
+        if (withdrawn && !ready) return ok(JSON.stringify({ items: [emptySlice] }))
+        const targetRef = fault === 'backend-identity' ? null : producerPod
         return ok(JSON.stringify({ items: [{ endpoints: [{ conditions: { ready }, targetRef }] }] }))
       }
       if (args[0] === 'get' && args[1].startsWith('Deployment/') && !args.includes('--show-managed-fields')) {
@@ -791,9 +806,112 @@ reject('runtime-identity', 'q2', 'g1 Q2 runtime identity failed', 'P1_MANIFEST')
 reject('rollout-bound', 'rollout-bound', 'g1 Deployment time bound exceeded', 'P1_MANIFEST')
 reject('q4-service', 'service-identity', 'p0 Q4 Service identity or selector changed')
 reject('q4-backend-identity', 'backend-identity', 'p0 Q4 ready backend identity')
-reject('q4-slices', 'slices', 'p0 Q4 EndpointSlice shape')
 reject('q4-pods', 'matching-pods', 'p0 Q4 withdrawal selector matches Pods')
 reject('q4-backends', 'backend', 'p0 Q4 ready backend count', null, undefined, '      if (until === undefined) return')
+
+const readySlice = { endpoints: [{ conditions: { ready: true }, targetRef: producerPod }] }
+const emptySlices = { items: [emptySlice] }
+const mixedSlices = { items: [emptySlice, readySlice] }
+const q4Shape = 'Q4 EndpointSlice shape'
+const q4Count = 'Q4 ready backend count'
+
+function q4Case({ rounds, sleeps = [], withdrawn = true, ready, reason }) {
+  return async (run, dir) => {
+    const f = fixture(dir)
+    const { dependencies } = f
+    const { procedure, read } = dependencies
+    const start = 1000
+    let now = start
+    let current, ended, error, fixtureError
+    const replies = [], waited = []
+    const signal = new AbortController().signal
+    const serviceArgs = ['get', 'Service/' + producer, '--show-managed-fields', '-o', 'json']
+    const sliceArgs = ['get', 'endpointslices', '-l', 'kubernetes.io/service-name=' + producer, '-o', 'json']
+    const podArgs = ['get', 'pods', '-l', 'openkubes.io/ok170-fault=unavailable', '-o', 'name']
+    const reads = rounds.flatMap(([, reply]) => [
+      { args: serviceArgs }, { args: sliceArgs, reply }, ...(reason === q4Shape ? [] : [{ args: podArgs }]),
+    ])
+    const unexpected = (operation) => {
+      fixtureError = new Error('fixture unexpected Q4 ' + operation)
+      throw fixtureError
+    }
+    // Initialize the real P0 Service identity, then call the Q4 helper exposed to abort routing.
+    dependencies.procedure = Object.assign((id, steps, env) => procedure(id, steps.map((step) =>
+      step.command === 'q1' ? { ...step, check: () => { throw new ProcedureStop('p0', 'fixture Q4 entry') } } : step), env),
+    { latchStop: procedure.latchStop })
+    dependencies.read = async (phase, args, readSignal, command) => {
+      if (!current) return read(phase, args, readSignal, command)
+      const next = reads.shift()
+      if (readSignal !== signal || JSON.stringify(args) !== JSON.stringify(next?.args)) unexpected('read')
+      if (next.reply) {
+        const stdout = JSON.stringify(next.reply)
+        replies.push([now - start, JSON.parse(stdout)])
+        return ok(stdout)
+      }
+      return next.args === serviceArgs ? ok(JSON.stringify(current)) : ok()
+    }
+    dependencies.abort = async ({ helpers }) => {
+      current = JSON.parse((await read('p0', serviceArgs, signal)).stdout)
+      if (withdrawn) current.spec.selector = withdrawal
+      dependencies.clock.now = () => now
+      dependencies.clock.sleep = async (ms, sleepSignal) => {
+        if (sleepSignal !== signal || waited.length >= sleeps.length || ms !== sleeps[waited.length]) unexpected('sleep')
+        waited.push(ms)
+        now += ms
+      }
+      try { await helpers.q4(signal, withdrawn, start + 400) }
+      catch (failure) { error = failure }
+      ended = now - start
+    }
+    await assert.rejects(() => run(f.config, f.prepared, dependencies), { message: 'STOP p0 fixture Q4 entry' })
+    assert.equal(fixtureError, undefined)
+    assert.deepEqual(replies, rounds)
+    assert.deepEqual(waited, sleeps)
+    assert.equal(reads.length, 0)
+    assert.equal(ended, rounds.at(-1)[0])
+    if (reason) {
+      assert.ok(error instanceof ProcedureStop)
+      assert.equal(error.message, 'STOP p0 ' + reason)
+    } else assert.equal(error, undefined)
+    const { events } = parseFile(join(dir, 'phase-observations.json'))
+    assert.deepEqual(events.filter(({ check }) => check === 'q4'),
+      reason ? [] : [{ phase: 'p0', check: 'q4', withdrawn, ready }])
+  }
+}
+
+const { endpoints: _emptyEndpoints, ...absentEndpoints } = emptySlice
+const q4Cases = [
+  ['q4-null-endpoints', { rounds: [[0, emptySlices]], ready: 0 }],
+  ['q4-absent-endpoints', { rounds: [[0, { items: [absentEndpoints] }]], ready: 0 }],
+  ['phases-q4-endpoint-arrays', { rounds: [[0, { items: [{ endpoints: {} }] }]], reason: q4Shape }],
+  ['phases-q4-slice-items', { rounds: [[0, { items: [null] }]], reason: q4Shape }],
+  ['phases-q4-slices', { rounds: [[0, { items: {} }]], reason: q4Shape }],
+  ['phases-q4-endpoint-readiness', { rounds: [[0, { items: [{ endpoints: [{ conditions: { ready: 'true' } }] }] }]], reason: q4Shape }],
+  ['q4-mixed-restored', { rounds: [[0, mixedSlices]], withdrawn: false, ready: 1 }],
+  ['q4-mixed-withdrawn', { rounds: [[0, mixedSlices], [250, mixedSlices], [400, mixedSlices]], sleeps: [250, 150], reason: q4Count }],
+  ['q4-poll-ready', { rounds: [[0, emptySlices], [250, { items: [readySlice] }]], sleeps: [250], withdrawn: false, ready: 1 }],
+  ['q4-poll-expiry', { rounds: [[0, emptySlices], [250, emptySlices], [400, emptySlices]], sleeps: [250, 150], withdrawn: false, reason: q4Count }],
+]
+for (const [id, spec] of q4Cases) rows.push({ id, run: q4Case(spec), regression: !id.startsWith('phases-') })
+
+rows.push({ id: 'q4-withdraw-route-empty-slice', regression: true, async run(run, dir) {
+  const f = fixture(dir, 'abort-seam-g3')
+  const { read } = f.dependencies
+  const replies = []
+  f.dependencies.read = async (phase, args, signal, command) => {
+    const result = await read(phase, args, signal, command)
+    if (args[1] === 'endpointslices' && f.history.at(-1)?.withdrawn && f.aborts.length) replies.push(JSON.parse(result.stdout))
+    return result
+  }
+  await assert.rejects(() => run(f.config, f.prepared, f.dependencies), { message: 'STOP g3-rollback Deployment rollout failed' })
+  assert.deepEqual(replies, [emptySlices, emptySlices])
+  assert.equal(f.abortRecord.closingState.withdrawalProof, 'route-level')
+  assert.equal(f.abortRecord.abortPath, 'emergency-restored')
+  const { events } = parseFile(join(dir, 'phase-observations.json'))
+  assert.deepEqual(events.filter(({ phase, check, withdrawn }) => phase === 'g3-rollback' && check === 'q4' && withdrawn),
+    Array.from({ length: 2 }, () => ({ phase: 'g3-rollback', check: 'q4', withdrawn: true, ready: 0 })))
+} })
+
 reject('inspection', 'inspection', 'p0 q5 inspection failed', null, undefined, '    catch { return undefined }')
 reject('q5-q6', 'dependencies', 'p0 q5 did not pass')
 reject('q7-shape', 'inventory-shape', 'p0 Q7 inventory shape')
@@ -1643,6 +1761,15 @@ export const phaseCallsites = [
 ].map(([id, from, to, testId, verifyMutant]) => ({ id, file: 'phases.mjs', from, to, testId, verifyMutant }))
 
 phaseCallsites.push(
+  { id: 'q4-nullish-endpoints', file: 'phases.mjs',
+    from: 'slices.items.map((item) => item.endpoints ?? [])', to: 'slices.items.map((item) => item.endpoints)',
+    testIds: ['q4-null-endpoints', 'q4-absent-endpoints', 'q4-mixed-restored', 'q4-mixed-withdrawn', 'q4-withdraw-route-empty-slice'] },
+  { id: 'q4-poll-first-mismatch', file: 'phases.mjs',
+    from: 'until === undefined || clock.now() >= until) fail(\'Q4 ready backend count\')',
+    to: 'ready.length !== (withdrawn ? 0 : 1)) fail(\'Q4 ready backend count\')', testId: 'q4-poll-ready' },
+  { id: 'q4-poll-expiry', file: 'phases.mjs',
+    from: 'until === undefined || clock.now() >= until) fail(\'Q4 ready backend count\')',
+    to: 'until === undefined) fail(\'Q4 ready backend count\')', testId: 'q4-poll-expiry' },
   { id: 'abort-withdraw-backends', file: 'phases.mjs',
     from: "      check = 'q4'\n      await q4(signal, true, until)",
     to: "      check = 'q4'", testId: 'abort-seam-ready-backend' },
@@ -1684,20 +1811,27 @@ async function callsites() {
   for (const row of phaseCallsites.filter(({ id }) => !selected.length || selected.includes(id))) {
     const code = readFileSync(join(source, row.file), 'utf8')
     const offset = uniqueMutationSite(code, row)
-    if (row.testId) await runPhasesCase(rows.find(({ id }) => id === row.testId))
+    const caseIds = row.testIds ?? (row.testId ? [row.testId] : [])
+    const selectedCases = caseIds.map((caseId) => rows.find(({ id }) => id === caseId))
+    for (const test of selectedCases) await runPhasesCase(test)
     const killed = await withMutant(code.replace(row.from, row.to), async (run, actualChecks) => {
       if (row.verifyMutant) await isolated((dir) => row.verifyMutant(run, dir))
-      const tests = row.testId
-        ? [rows.find(({ id }) => id === row.testId).run]
+      const tests = selectedCases.length
+        ? selectedCases.map((row) => row.run)
         : [success, (run, dir) => success(run, dir, 'rendered')]
-      for (const test of tests) {
+      const results = []
+      for (const [index, test] of tests.entries()) {
+        let killed = false
         try { await isolated((dir) => test(run, dir, actualChecks)) }
         catch (error) {
-          if (error.code === 'ERR_ASSERTION') return true
-          throw error
+          if (error.code !== 'ERR_ASSERTION') throw error
+          killed = true
         }
+        if (row.testIds) console.log(`  ${killed ? 'KILLED' : 'SURVIVED'} case=${caseIds[index]}`)
+        results.push(killed)
+        if (killed && !selectedCases.length) return true
       }
-      return false
+      return results.every(Boolean)
     }, row.file)
     failed ||= !killed
     console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${row.file}:${code.slice(0, offset).split('\n').length} callsite=${row.id}`)

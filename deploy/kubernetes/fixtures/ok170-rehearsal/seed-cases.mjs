@@ -9,6 +9,8 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSy
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { issueTestCertificate } from '../../../../bff/test-fixtures/certificates.mjs'
+import { timedIdentityRead } from './target-read-cases.mjs'
+
 const ns = 'openkubes-console'
 const object = (kind, name, content = {}) => ({ apiVersion: kind === 'Deployment' ? 'apps/v1' : kind === 'Ingress' ? 'networking.k8s.io/v1' : 'v1', kind, metadata: { name, ...(kind === 'Namespace' ? {} : { namespace: ns }) }, ...content })
 const apply = (manager, fieldsV1) => ({ manager, operation: 'Apply', fieldsType: 'FieldsV1', fieldsV1 })
@@ -84,7 +86,7 @@ export function seedFixture(m, f) {
       input = readFileSync(file, 'utf8')
       for (const value of ['planted-client-secret-170', 'planted-password-170', 'planted-oidc-ca-170']) assert.ok(!input.includes(value))
     }
-    calls.push({ args: [...args], input, options, targetRemainingMs: options?.remainingMs?.() })
+    calls.push({ args: [...args], input, options })
     const a = args.filter((v) => !v.startsWith('--request-timeout='))
     if (a[0] === 'config') return JSON.stringify(f.kube)
     if (a.includes('namespace') && a.includes('kube-system')) return 'expected-uid'
@@ -197,12 +199,30 @@ const reject = (fn, message) => assert.throws(fn, (e) => e.message.includes(mess
 export const seedCases = []
 const add = (id, fn) => seedCases.push({ id, fn })
 add('seed-identity-budget', (m, f) => {
-  const seed = seedFixture(m, f)
-  seed.execute()
-  const commandBudget = (verb, flag) => seed.calls.find(({ args }) => args[0] === verb && args.includes(flag))?.targetRemainingMs
-  assert.equal(commandBudget('wait', '--timeout=120s'), 120000)
-  assert.equal(commandBudget('delete', '--timeout=60s'), 60000)
-  assert.equal(commandBudget('kustomize', join(f.config.reviewedCheckout, 'deploy/kubernetes/overlays/ok-shared-live')), Infinity)
+  let clock = 0
+  const waits = [], completed = []
+  const run = (config, args, _input, inherited, options) => {
+    m.checkTarget(config, { ...options, inherited, report: () => {},
+      run(c, argv, input, env, limits) {
+        const duration = argv[0] === 'config' ? 3400 : 0
+        return timedIdentityRead(argv, limits, duration, (ms) => { clock += ms }) ?? f.run(c, argv, input, env)
+      },
+    })
+    completed.push(clock)
+  }
+  const { command, timed } = m.seedTimedCommands(f.config, run, () => ({ nonce: 'nonce' }), {}, () => clock, {
+    start() {},
+    finish(wait) { waits.push(wait) },
+  })
+  assert.doesNotThrow(() => timed('outer', 60, () => timed('inner', 120, () => {
+    for (let i = 0; i < 25; i++) command(['wait'])
+  })))
+  assert.equal(completed[17], 61_200)
+  assert.equal(completed[24], 85_000)
+  assert.deepEqual(waits, [
+    { name: 'inner', budgetSeconds: 120, durationMs: 85_000, withinBudget: true },
+    { name: 'outer', budgetSeconds: 60, durationMs: 85_000, withinBudget: false },
+  ])
 })
 add('seed-secret-reference', (m) => {
   const forms = [ { volumes: [{ secret: { secretName: 'unknown' } }] }, { volumes: [{ projected: { sources: [{ secret: { name: 'unknown' } }] } }] }, { containers: [{ env: [{ valueFrom: { secretKeyRef: { name: 'unknown' } } }] }] }, { initContainers: [{ envFrom: [{ secretRef: { name: 'unknown' } }] }] }, { imagePullSecrets: [{ name: 'unknown' }] } ]

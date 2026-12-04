@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const targetReadCases = []
 const add = (id, fn) => targetReadCases.push({ id, fn })
@@ -11,6 +12,15 @@ const contextDeadline = 'Unable to connect to the server: context deadline excee
 const captured = JSON.parse(readFileSync(new URL('./transport-stderr-1.34.1.json', import.meta.url), 'utf8'))
 const atFixtureTarget = (stderr) => stderr.replaceAll(/127\.0\.0\.1:\d+/g, '192.0.2.1:6443')
 const uidArgs = ['get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}']
+
+export function timedIdentityRead(args, { timeout }, duration, advance) {
+  const flag = args.find((arg) => arg.startsWith('--request-timeout='))
+  const request = /^(\d+)(ms|s)$/.exec(flag?.split('=')[1])
+  assert.ok(request, 'identity request carries a timeout')
+  const budget = Math.min(timeout, Number(request[1]) * (request[2] === 's' ? 1000 : 1))
+  advance(Math.min(duration, budget))
+  return duration >= budget ? spawnTimeout : undefined
+}
 
 function readFixture(m, f, result, extra = {}) {
   const reads = [], sleeps = [], details = []
@@ -142,20 +152,27 @@ add('target-stderr-capped', (m, f) => {
   assert.equal(o.details[0].stderr, 'z' + 'é'.repeat(1023))
 })
 
-add('target-retry-deadline', (m, f) => {
-  let remaining = 2051
-  const o = readFixture(m, f, (args) => args[1] === 'namespace' ? spawnTimeout : undefined, {
+for (const [id, budget, oversleep, expectedSleeps, expectedTimeouts] of [
+  ['target-retry-gap-admission', 6900, 0, [], [6900]],
+  ['target-retry-deadline', 7100, 0, [2000], [7100, 5100]],
+  ['target-retry-gap-overrun', 7100, 200, [2000], [7100]],
+]) add(id, (m, f) => {
+  let remaining = budget, hits = 0
+  const sleeps = [], advance = (ms) => { remaining -= ms }
+  const o = readFixture(m, f, (args, options) => {
+    if (args[1] !== 'namespace') return
+    // The first transport timeout is reported while the budget is still live.
+    if (++hits === 1) return transport(contextDeadline)
+    return timedIdentityRead(args, options, 15_001, advance)
+  }, {
     remainingMs: () => remaining,
-    sleep: (ms) => { assert.equal(ms, 2000); remaining -= ms },
+    sleep: (ms) => { sleeps.push(ms); advance(ms + oversleep) },
   })
   assert.throws(o.check, { message: 'STOP target target command' })
-  assert.deepEqual(o.reads, [
-    { args: ['config', 'view', '--raw', '--minify', '-o', 'json', '--request-timeout=2051ms'], timeout: 2051 },
-    { args: [...uidArgs, '--request-timeout=2051ms'], timeout: 2051 },
-    { args: [...uidArgs, '--request-timeout=51ms'], timeout: 51 },
-  ])
-  assert.equal(o.details[0].attempts, 2)
-  assert.equal(remaining, 51, 'no backoff once the budget cannot cover it')
+  assert.deepEqual(sleeps, expectedSleeps)
+  assert.deepEqual(o.reads.filter(({ args }) => args[1] === 'namespace'),
+    expectedTimeouts.map((timeout) => ({ args: [...uidArgs, `--request-timeout=${timeout}ms`], timeout })))
+  assert.equal(o.details[0].attempts, expectedTimeouts.length)
 })
 
 add('target-retry-signal', (m, f) => {
@@ -224,3 +241,10 @@ add('server-identity-retry', (m, f) => {
   serverReadCase(m, f, 'exhausted')
 })
 add('server-guarded-command-once', (m, f) => serverReadCase(m, f))
+
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--mutations') {
+  import('./mutate.mjs').then(async ({ runMutations, variants }) => {
+    const cases = new Set(targetReadCases.map(({ id }) => id))
+    process.exitCode = await runMutations(variants.filter(({ testId }) => cases.has(testId)).map(({ id }) => id))
+  })
+}

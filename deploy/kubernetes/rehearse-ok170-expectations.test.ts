@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
+import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import * as expectations from './rehearse-ok170/expectations.mjs'
 import * as seed from './rehearse-ok170/seed.mjs'
@@ -21,7 +22,11 @@ const g3State = (f: ReturnType<typeof serverFixture>) => f.state.get(service)?.s
 const currentImage = (f: ReturnType<typeof serverFixture>, id: string) => f.state.get(id)?.spec.template.spec.containers[0].image
 const scratch: string[] = []
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'ok170-server-')); scratch.push(dir); return dir }
-afterEach(() => { vi.restoreAllMocks(); for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+afterEach(() => {
+  vi.restoreAllMocks()
+  for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true })
+  return setImmediate()
+})
 for (const item of expectationCases) it(item.id, () => item.fn(api, { dir: temp() }))
 it('the oracle binds every artifact it reads to its package and sha256 (b1)', () => {
   for (const recovery of ['rendered', 'blocked']) {

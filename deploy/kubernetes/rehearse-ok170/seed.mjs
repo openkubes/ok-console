@@ -407,6 +407,20 @@ process.stdin.on('end', () => {
 })`
 }
 
+// Timing is recorded independently of the checked command's identity reads.
+export function seedTimedCommands(config, run, options, inherited, now, observation) {
+  const command = (args, input) => run(config, args, input, inherited, options())
+  const timed = (name, budget, fn, details) => {
+    const start = now()
+    observation.start(name)
+    try { return fn() } finally {
+      const durationMs = now() - start
+      observation.finish({ name, budgetSeconds: budget, durationMs, withinBudget: durationMs <= budget * 1000, ...details })
+    }
+  }
+  return { command, timed }
+}
+
 export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run = kubectl, probeIngress = ingressAdmitted, inherited = process.env, now = () => Date.now(), sleep = sleepSync } = {}) {
   if (config.pullSecretFile) stop('seed', 'pull secret unsupported') // guard: seed-pull-secret
   if (typeof nonce !== 'string' || !nonce.trim()) stop('seed', 'marker nonce required') // guard: seed-nonce
@@ -420,20 +434,12 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     writeFileSync(join(output, 'seed-inventory.txt'), inventory.join('\n') + '\n', { mode: 0o600 })
     writeFileSync(join(output, 'seed-record.json'), prettyJson(record), { mode: 0o600 })
   }
-  let setup = true, step = 'target check', targetUntil = Infinity
-  const command = (args, input) => run(config, args, input, inherited, { nonce, setup, sleep, remainingMs: () => targetUntil - now() })
+  let setup = true, step = 'target check'
+  const { command, timed } = seedTimedCommands(config, run, () => ({ nonce, setup, sleep }), inherited, now, {
+    start(name) { step = name },
+    finish(wait) { record.waits.push(wait); save() },
+  })
   const get = (o) => JSON.parse(command(['get', resource(o), ...scope(o), '--show-managed-fields', '-o', 'json']))
-  const timed = (name, budget, fn, observation) => {
-    const start = now(), previous = targetUntil
-    targetUntil = Math.min(previous, start + budget * 1000)
-    step = name
-    try { return fn() } finally {
-      targetUntil = previous
-      const durationMs = now() - start
-      record.waits.push({ name, budgetSeconds: budget, durationMs, withinBudget: durationMs <= budget * 1000, ...observation })
-      save()
-    }
-  }
   const wait = (name, budget, args) => timed(name, budget, () => command([...args, `--timeout=${budget}s`]))
   const poll = (name, budget, fn, observation) => timed(name, budget, () => {
     const end = now() + budget * 1000

@@ -59,6 +59,7 @@ export function checkKubeconfig(config, document) {
   if (config.forbiddenServers.some((server) => serverUrl(server) === serverUrl(cluster.server))) stop('target', 'forbidden server') // guard: target-forbidden
 }
 const retryDelayMs = 2_000
+const minRetryAttemptMs = 5_000
 const transportTimeout = /^(?:context deadline exceeded(?: \(Client\.Timeout exceeded while awaiting headers\))?|net\/http: (?:request canceled(?: while waiting for connection)? \(Client\.Timeout exceeded while awaiting headers\)|TLS handshake timeout)|i\/o timeout)$/
 
 function retryableRead(result, server, addresses) {
@@ -108,7 +109,7 @@ function identityReadDetail(config, argv, attempts, result, report) {
 
 export function checkTarget(config, {
   nonce, setup = false, inherited = process.env, run = spawnIdentity, lookup = lookupHost,
-  sleep = sleepSync, remainingMs = () => Infinity, signal,
+  sleep = sleepSync, remainingMs = () => Infinity, retryBudget, retry = true, signal,
   report = console.error, scope = 'target', strict = false,
 } = {}) {
   if (run === kubectl) run = spawnIdentity // guard: target-default-reader
@@ -131,10 +132,17 @@ export function checkTarget(config, {
   if (!addresses.length || !forbidden.length || addresses.some((address) => forbidden.includes(address))) stop('target', 'forbidden server address') // guard: target-address
   // Only the fixed identity queries below reach this retry loop. Values are
   // parsed and checked by the caller after the read has returned.
+  // A polling deadline admits retries only. A procedure budget bounds the whole check.
+  const retryRemainingMs = retryBudget?.remainingMs ?? remainingMs
   const call = (args) => {
     let attempts = 0, result = {}, argv = args
+    let retryDeadlineReached = false
     while (!signal?.aborted) {
-      const remaining = Math.floor(remainingMs())
+      const remaining = Math.floor(attempts ? retryRemainingMs() : remainingMs())
+      if (attempts && remaining < minRetryAttemptMs) {
+        retryDeadlineReached = true
+        break
+      }
       if (remaining <= 0) break
       const timeout = Math.min(20_000, remaining)
       argv = [...args, remaining >= 15_000 ? '--request-timeout=15s' : `--request-timeout=${remaining}ms`]
@@ -148,10 +156,17 @@ export function checkTarget(config, {
         if (attempts > 1) identityReadDetail(config, argv, attempts, result, report)
         return result.stdout
       }
-      if (attempts >= 3 || !retryableRead(result, config.expectedServer, addresses) || signal?.aborted || remainingMs() <= retryDelayMs) break
+      if (!retry || !retryableRead(result, config.expectedServer, addresses) || signal?.aborted) break
+      const retryRemaining = retryRemainingMs()
+      if (retryRemaining <= 0 || (attempts < 3 && retryRemaining < retryDelayMs + minRetryAttemptMs)) {
+        retryDeadlineReached = true
+        break
+      }
+      if (attempts >= 3) break
       sleep(retryDelayMs, signal)
     }
     identityReadDetail(config, argv, attempts, result, report)
+    if (retryDeadlineReached) retryBudget?.onExhausted()
     stop(scope, 'target command')
   }
   const resolved = parse('json', call(['config', 'view', '--raw', '--minify', '-o', 'json']), 'STOP target kubectl config JSON')

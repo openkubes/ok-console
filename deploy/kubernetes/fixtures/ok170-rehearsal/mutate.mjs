@@ -48,7 +48,7 @@ export const variants = [
   ['seed-ingress-port-443', 'seed.mjs', "port === 443 ? host : host + ':' + port", "host + ':' + port", 'seed-ingress-curl-argv'],
   ['seed-ingress-curl-enoent', 'seed.mjs', 'if (result.error) stop(', 'if (false) stop(', 'seed-ingress-curl-enoent'],
   ['seed-ingress-curl-77', 'seed.mjs', 'if (result.status === 77) stop(', 'if (false) stop(', 'seed-ingress-curl-77'],
-  ['seed-ingress-wait-record', 'seed.mjs', '...observation })', '})', 'seed-retry-record'],
+  ['seed-ingress-wait-record', 'seed.mjs', '...details })', '})', 'seed-retry-record'],
   ['seed-ingress-record-exit', 'seed.mjs', 'observation.curlExitCode = result.status', 'void result.status', 'seed-ingress-proxy'],
   ['seed-ingress-record-http', 'seed.mjs', 'observation.http_code = ', 'void ', 'seed-ingress-proxy'],
   ['seed-ingress-ca', 'seed.mjs', "'--cacert', config.ingressCaFile", "'--insecure'", 'seed-ingress-wrong-ca'],
@@ -84,13 +84,25 @@ process.stdin.on('end', () => {
   ['seed-failed-step', 'seed.mjs', 'record.failedStep ??= step', "record.failedStep = 'unknown'", 'seed-failed-step'],
   ['seed-final-call', 'seed.mjs', "for (const base of rendered) {", "for (const base of []) {", 'seed-final-call'],
 
-  ['seed-identity-budget', 'seed.mjs', 'targetUntil = Math.min(previous, start + budget * 1000)',
-    'targetUntil = Infinity', 'seed-identity-budget'],
+  ['seed-identity-budget', 'seed.mjs',
+    `  const command = (args, input) => run(config, args, input, inherited, options())
+  const timed = (name, budget, fn, details) => {
+    const start = now()
+    observation.start(name)
+    try { return fn() } finally {`,
+    `  let targetUntil = Infinity
+  const command = (args, input) => run(config, args, input, inherited, { ...options(), remainingMs: () => targetUntil - now() })
+  const timed = (name, budget, fn, details) => {
+    const start = now(), previous = targetUntil
+    if (previous === Infinity) targetUntil = Math.min(previous, start + budget * 1000)
+    observation.start(name)
+    try { return fn() } finally {
+      targetUntil = previous`, 'seed-identity-budget'],
   ['seed-default-check', 'seed.mjs', 'checkTarget(config, { setup: true, run, inherited, sleep })', 'checkTarget(config, { setup: true, run: (...args) => run(...args), inherited, sleep })', 'r4-default-seed'],
   ['seed-default-absent', 'seed.mjs', 'assertSetupAbsent(config, rendered, run, { inherited, sleep })', 'assertSetupAbsent(config, rendered, (...args) => run(...args), { inherited, sleep })', 'r4-default-seed'],
   ['seed-default-marker', 'seed.mjs', 'createMarker(config, nonce, recordPath, run, { inherited, sleep })', 'createMarker(config, nonce, recordPath, (...args) => run(...args), { inherited, sleep })', 'r4-default-seed'],
-  ['target-retry-disabled', 'target.mjs', 'attempts >= 3 || !retryableRead', 'attempts >= 1 || !retryableRead', 'target-retry-read'],
-  ['target-retry-unbounded', 'target.mjs', 'attempts >= 3 || !retryableRead', 'attempts >= 4 || !retryableRead', 'target-retry-exhausted'],
+  ['target-retry-disabled', 'target.mjs', 'if (attempts >= 3) break', 'if (attempts >= 1) break', 'target-retry-read'],
+  ['target-retry-unbounded', 'target.mjs', 'if (attempts >= 3) break', 'if (attempts >= 4) break', 'target-retry-exhausted'],
   ['target-retry-on-mismatch', 'target.mjs',
     "  if (uid !== config.expectedKubeSystemUid) stop('target', 'kube-system UID')",
     "  if (uid !== config.expectedKubeSystemUid) { call(['get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}']); stop('target', 'kube-system UID') }",
@@ -98,7 +110,8 @@ process.stdin.on('end', () => {
   ['target-retry-unrecognised', 'target.mjs', '!retryableRead(result, config.expectedServer, addresses)', 'false', 'target-no-retry-unrecognised'],
   ['target-retry-mixed', 'target.mjs', "const line = result.stderr.replace(/\\r?\\n$/, '')",
     "const line = result.stderr.trim().split('\\n').at(-1)", 'target-no-retry-mixed'],
-  ['target-retry-outside-budget', 'target.mjs', 'remainingMs() <= retryDelayMs', 'false', 'target-retry-deadline'],
+  ['target-retry-gap-admission', 'target.mjs', '(attempts < 3 && retryRemaining < retryDelayMs + minRetryAttemptMs)', 'false', 'target-retry-gap-admission'],
+  ['target-retry-gap-overrun', 'target.mjs', 'if (attempts && remaining < minRetryAttemptMs)', 'if (false)', 'target-retry-gap-overrun'],
   ['target-budget-spawn-cap', 'target.mjs', 'Math.min(20_000, remaining)', '20_000', 'target-retry-deadline'],
   ['target-budget-request-cap', 'target.mjs',
     "remaining >= 15_000 ? '--request-timeout=15s' : `--request-timeout=${remaining}ms`", "'--request-timeout=15s'", 'target-retry-deadline'],
@@ -113,8 +126,8 @@ process.stdin.on('end', () => {
     'scanSecrets(bytes.subarray(0, 2048), config, { sessionEvidence: true })', 'target-stderr-omitted'],
   ['target-detail-byte-limit', 'target.mjs', 'bytes.subarray(0, 2048), { stream: true }', 'bytes, { stream: true }', 'target-stderr-capped'],
   ['server-identity-bypass', 'expectations-server.mjs', "checkTarget(config, { ...options, inherited, scope: 'expectations' })", 'void options', 'server-identity-retry'],
-  ['server-replay-guarded-command', 'expectations-server.mjs', "  return spawnSync('kubectl', ['--context', context, ...args],",
-    "  spawnSync('kubectl', ['--context', context, ...args], { input, env: targetEnvironment(config, inherited) }); return spawnSync('kubectl', ['--context', context, ...args],", 'server-guarded-command-once'],
+  ['server-replay-guarded-command', 'expectations-server.mjs', "  return dispatch('kubectl', ['--context', context, ...args],",
+    "  dispatch('kubectl', ['--context', context, ...args], { input, env: targetEnvironment(config, inherited) }); return dispatch('kubectl', ['--context', context, ...args],", 'server-guarded-command-once'],
   ['target-timeout-duplicate', 'target.mjs', "if (!bounded.slice(0, flagEnd).some((arg) => arg === '--request-timeout' || arg.startsWith('--request-timeout=')))", 'if (true)', 'target-request-timeout'],
   ['target-timeout-separator', 'target.mjs', 'const flagEnd = separator < 0 ? bounded.length : separator', 'const flagEnd = bounded.length', 'target-request-timeout'],
 ].map(([id, file, from, to, testId]) => ({ id, file, from, to, testId }))
@@ -129,13 +142,12 @@ export function requireNegativeCase(id, replacement) {
   if (!replacement && !emptyReplacementRows.has(id)) throw new Error(`missing negative case ${id}`) // guard: mutation-empty-replacement
 }
 
-async function runMutations() {
+export async function runMutations(selected = process.argv.slice(2)) {
   const { runCallsites } = await import('./run-cases.mjs')
   const dir = mkdtempSync(join(tmpdir(), 'ok170-mutations-'))
   let failed = false
   const env = { ...process.env }
   delete env.OK170_SEED_PROBE_MUTANT
-  const selected = process.argv.slice(2)
   const matches = (id) => !selected.length || selected.includes(id)
   try {
     const guards = []
@@ -176,7 +188,7 @@ async function runMutations() {
       const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes(expected)
       console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${file}:${index + 1} test=${id} baseline_exit=${baseline.status} guard_removed_exit=${removed.status}`)
       if (!killed) { console.log(`BASELINE ${baseline.stderr.trim()}\nREMOVED ${removed.stderr.trim()}`); failed = true }
-      else if (id.startsWith('seed-ingress-') || id.startsWith('seed-keycloak-')) console.log(removed.stderr.trim())
+      else if (/^(?:seed-(?:ingress-|keycloak-|identity-budget)|target-(?:retry-gap-|budget-)|pre-apply-)/.test(id)) console.log(removed.stderr.trim())
     }
     for (const row of expectationMutations.filter((r) => matches(r.id))) {
       const mutant = join(dir, row.id); mkdirSync(mutant)
@@ -187,6 +199,10 @@ async function runMutations() {
           const offset = uniqueMutationSite(code, row)
           site = `${name}:${code.slice(0, offset).split('\n').length}`
           code = code.replace(row.from, row.to)
+          for (const change of row.also) {
+            uniqueMutationSite(code, { ...row, ...change })
+            code = code.replace(change.from, change.to)
+          }
         }
         code = code.replaceAll("'../recovery-image.mjs'", JSON.stringify(fileURLToPath(new URL('../recovery-image.mjs', 'file://' + source + '/'))))
         writeFileSync(join(mutant, name), code)
@@ -197,6 +213,7 @@ async function runMutations() {
       const killed = baseline.status === 0 && removed.status === 1 && removed.stderr.includes('AssertionError')
       console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${site} test=${row.id} baseline_exit=${baseline.status} mutated_exit=${removed.status}`)
       if (!killed) { console.log(`BASELINE ${baseline.stderr.trim()}\nMUTATED ${removed.stderr.trim()}`); failed = true }
+      else if (/^server-(?:.*-identity-|ownership-identity-budget)/.test(row.id)) console.log(removed.stderr.trim())
     }
     const partials = [
       ...['clusters', 'users', 'contexts'].map((key) => ['target-counts', `document?.${key}?.length !== 1`]),

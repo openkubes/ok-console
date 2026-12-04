@@ -71,6 +71,14 @@ const targetArgs = args.filter((arg) => !arg.startsWith('--request-timeout=')).s
 if (args[0] === '--context' && args[1] === 'ok-shared-admin@ok-shared' && (targetArgs[0] === 'config' || targetArgs[0] === 'get')) {
   const target = targetState()
   if (target) {
+    if (target.identityTrace) {
+      const hadAttempt = fs.existsSync(target.identityTrace)
+      fs.appendFileSync(target.identityTrace, JSON.stringify(args) + '\\n')
+      if (!hadAttempt && target.firstError) {
+        process.stderr.write(target.firstError)
+        process.exit(1)
+      }
+    }
     if (targetArgs[0] === 'config') console.log(fs.readFileSync(process.env.KUBECONFIG, 'utf8'))
     else if (targetArgs[1] === 'namespace') console.log(target.uid)
     else if (targetArgs[1] === 'nodes') console.log(JSON.stringify({ items: [{ metadata: { name: 'fixture-1' } }] }))

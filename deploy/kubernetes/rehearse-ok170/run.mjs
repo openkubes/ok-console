@@ -523,7 +523,7 @@ export async function runRehearsal(config, directory, {
     const procedureDir = join(output, 'procedure')
     mkdirSync(procedureDir, { mode: 0o700 })
     procedure = makeProcedure({ reviewedCheckout: config.reviewedCheckout, gateSha256, kubeconfig: config.kubeconfig,
-      outputDir: procedureDir, beforeApply: (signal, remainingMs) => checkTarget(config, { nonce, signal, remainingMs }) })
+      outputDir: procedureDir, beforeApply: (signal, remainingMs) => checkTarget(config, { nonce, signal, remainingMs, retry: false }) })
     const outcome = await runPhases(config, prepared, { ...io, procedure, acceptedReadWarning, abort: async (details) => {
       abortPhase = details.phase
       record.originalStop = details.failure.message

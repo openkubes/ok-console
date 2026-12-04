@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync, rmSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { scryptSync } from 'node:crypto'
-import { describe, it, expect } from 'vitest'
+import { setImmediate } from 'node:timers/promises'
+import { afterEach, describe, it, expect } from 'vitest'
 import { modules, fixture } from './fixtures/ok170-rehearsal/guards.mjs'
 import { seedCases, liveSeedCases, seedProbeCases, seedFixture, seedReleaseWithArm64, assertPrivateOutput } from './fixtures/ok170-rehearsal/seed-cases.mjs'
 import { defaultSeedSetup, requestTimeoutCase } from './fixtures/ok170-rehearsal/default-runner.mjs'
@@ -11,6 +12,7 @@ import { createSessionRuntime } from '../../bff/security/runtime.mjs'
 import { createLocalAccessVerifier } from '../../bff/security/localAccess.mjs'
 import { createKdf } from '../../bff/security/kdf.mjs'
 const m = await modules()
+afterEach(() => setImmediate())
 const withFixture = async (fn: (f: ReturnType<typeof fixture>) => unknown) => {
   const f = fixture(m)
   try { await fn(f) } finally { rmSync(f.dir, { recursive: true, force: true }) }

@@ -23,9 +23,9 @@ const ownerList = (entries) => {
   return result.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0)
 }
 const bounded = (args) => [...args, '--request-timeout=15s']
-function serverKubectl(config, args, input, inherited, options) {
+export function serverKubectl(config, args, input, inherited, options, dispatch = spawnSync) {
   checkTarget(config, { ...options, inherited, scope: 'expectations' })
-  return spawnSync('kubectl', ['--context', context, ...args], { input, env: targetEnvironment(config, inherited), encoding: args[0] === 'kustomize' ? 'buffer' : 'utf8', timeout: 20000, maxBuffer: 32 * 1024 * 1024 })
+  return dispatch('kubectl', ['--context', context, ...args], { input, env: targetEnvironment(config, inherited), encoding: args[0] === 'kustomize' ? 'buffer' : 'utf8', timeout: 20000, maxBuffer: 32 * 1024 * 1024 })
 }
 
 function fieldPath(path) {
@@ -114,18 +114,26 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
   output = resolve(output)
   if (lstatSync(output, { throwIfNoEntry: false }) || lstatSync(output + '.created-objects.json', { throwIfNoEntry: false }) || lstatSync(output + '.scratch-namespace.json', { throwIfNoEntry: false })) stop('output exists') // guard: server-output
   refuseSymlinkAncestors(output, 'expectations') // guard: server-output-link
-  let ownershipUntil = Infinity
-  const call = (args, object, until = Infinity) => {
+  // A poll that cannot recheck identity never dispatches its command.
+  const loopRetryBudget = (deadline, reason) => ({
+    remainingMs: () => deadline - now(),
+    onExhausted() {
+      const remaining = deadline - now()
+      if (remaining > 0) sleep(remaining)
+      stop(reason)
+    },
+  })
+  const call = (args, object, retryBudget) => {
     const r = run(config, bounded(args), object === undefined ? undefined : JSON.stringify(object), inherited,
-      { nonce, sleep, remainingMs: () => Math.min(until, ownershipUntil) - now() })
+      { nonce, sleep, retryBudget })
     return typeof r === 'string' ? { status: 0, stdout: r, stderr: '' } : r
   }
   const success = (r) => {
     if (r.error || r.signal || r.status !== 0 || r.stderr?.length !== 0 || !r.stdout?.toString().trim()) stop('kubectl failed, stderr or empty stdout') // guard: server-success
     return r.stdout
   }
-  const command = (args, object, until) => success(call(args, object, until))
-  const object = (args, input, until) => JSON.parse(command(args, input, until))
+  const command = (args, object, retryBudget) => success(call(args, object, retryBudget))
+  const object = (args, input, retryBudget) => JSON.parse(command(args, input, retryBudget))
   if (check) check(config, { nonce, inherited })
   else checkTarget(config, { nonce, inherited, sleep, scope: 'expectations', strict: true, ...(run !== serverKubectl && { run }) })
   const namespace = `ok170-exp-${scratchLabel}`
@@ -133,19 +141,21 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
   const rewrite = (o) => o.kind === 'Ingress'
     ? inScratch({ ...o, spec: { ...o.spec, ingressClassName: scratchIngressClass } })
     : inScratch(o)
-  const get = (o, until) => object(['get', id(o), '-n', namespace, '--show-managed-fields', '-o', 'json'], undefined, until)
+  const get = (o, retryBudget) => object(['get', id(o), '-n', namespace, '--show-managed-fields', '-o', 'json'], undefined, retryBudget)
   const applyArgs = (manager, dry = false) => ['apply', '--server-side', '--force-conflicts=false', `--field-manager=${manager}`, ...(dry ? ['--dry-run=server'] : []), '--show-managed-fields', '-f', '-', '-o', 'json']
   const settleDeployment = (o) => {
     if (o.kind !== 'Deployment') return
     const deadline = now() + budgets.ownership * 1000
+    const reason = `Deployment settle ${id(o)}`
+    const retryBudget = loopRetryBudget(deadline, reason)
     let previous
     do {
-      const current = get(o, deadline), revision = current.metadata.annotations?.['deployment.kubernetes.io/revision']
+      const current = get(o, retryBudget), revision = current.metadata.annotations?.['deployment.kubernetes.io/revision']
       if (current.status?.observedGeneration === current.metadata.generation && typeof revision === 'string' && revision === previous) return
       previous = current.status?.observedGeneration === current.metadata.generation ? revision : undefined
       sleep(1000)
     } while (now() < deadline)
-    stop(`Deployment settle ${id(o)}`) // guard: server-deployment-settle
+    stop(reason) // guard: server-deployment-settle
   }
   const apply = (o, manager = live) => {
     // Ownership replay sends partial objects. Preserve their exact field sets.
@@ -209,13 +219,15 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     recordCreatedObject(output + '.created-objects.json', created)
     object(['create', '-f', '-', '-o', 'json'], { apiVersion: 'v1', kind: 'ResourceQuota', metadata: { name: 'no-pods', namespace }, spec: { hard: { pods: '0' } } })
     const deadline = now() + 60000
+    const quotaReason = 'quota not enforced'
+    const quotaRetryBudget = loopRetryBudget(deadline, quotaReason)
     let quota
     do {
-      quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'], undefined, deadline)
+      quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'], undefined, quotaRetryBudget)
       if (quota.status?.hard?.pods === '0') break
       sleep(1000)
     } while (now() < deadline)
-    if (quota.status?.hard?.pods !== '0') stop('quota not enforced') // guard: server-quota
+    if (quota.status?.hard?.pods !== '0') stop(quotaReason) // guard: server-quota
     const finalProjection = (o) => {
       const projected = structuredClone(seedProjection(o))
       const value = { kind: o.kind, ...projected, metadata: { name: o.metadata.name, ...projected.metadata } }
@@ -228,10 +240,6 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     const initialValues = new WeakMap()
     seedObjectSequence(bases.map(rewrite), refs, breakglass, {
       command: (a, o) => command(a, o === undefined ? undefined : JSON.parse(o)), get, apply, now, sleep,
-      timed: (_name, budget, runRound) => {
-        ownershipUntil = now() + budget * 1000
-        try { return runRound() } finally { ownershipUntil = Infinity }
-      },
       prepareBase: (o) => {
         const base = { apiVersion: o.apiVersion, ...finalProjection(get(o)) }
         initialValues.set(o, base)
@@ -358,8 +366,8 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     if (createAttempted) {
       try {
         log(`cleanup namespace ${namespace}`)
-        const read = (until) => {
-          const r = call(['get', 'Namespace/' + namespace, '--ignore-not-found', '-o', 'json'], undefined, until)
+        const read = (retryBudget) => {
+          const r = call(['get', 'Namespace/' + namespace, '--ignore-not-found', '-o', 'json'], undefined, retryBudget)
           if (r.error || r.signal || r.status !== 0 || r.stderr) stop(`cleanup read ${namespace}`) // guard: server-cleanup-read
           return r.stdout?.trim() ? JSON.parse(r.stdout) : null
         }
@@ -370,13 +378,15 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
         }
         if (uid) command(['delete', '--raw', `/api/v1/namespaces/${namespace}`, '-f', '-'], { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid } })
         const deadline = now() + 120000
+        const reason = `cleanup timeout namespace ${namespace}`
+        const retryBudget = loopRetryBudget(deadline, reason)
         let remaining
         do {
-          remaining = read(deadline)
+          remaining = read(retryBudget)
           if (!remaining) break
           sleep(1000)
         } while (now() < deadline)
-        if (remaining) stop(`cleanup timeout namespace ${namespace}`) // guard: server-cleanup-timeout
+        if (remaining) stop(reason) // guard: server-cleanup-timeout
         log(`cleanup namespace ${namespace} gone`)
       } catch (cleanup) { if (original) log(`cleanup namespace ${namespace}: ${cleanup.message}`); else throw cleanup }
     }

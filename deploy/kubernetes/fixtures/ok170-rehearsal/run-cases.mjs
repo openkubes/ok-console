@@ -535,6 +535,45 @@ for (const [id, outcome] of [
   }
 })
 
+add('bounded-pre-apply-identity', (api, dir) => configured(dir, async (f, output) => {
+  const stub = procedureFixture(api.procedure ?? procedure, dir)
+  const identityTrace = join(dir, 'identity-trace')
+  const { clientTimeout } = JSON.parse(readFileSync(new URL('./transport-stderr-1.34.1.json', import.meta.url), 'utf8'))
+  stub.update((state) => {
+    state.target = { uid: f.config.expectedKubeSystemUid, nonce, identityTrace, firstError: clientTimeout }
+  })
+  f.config.nodePrefix = 'fixture-'
+  let attempted = 0, refusal, signalWasLive
+  const now = performance.now.bind(performance)
+  let offset = 0
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => now() + offset })
+  try {
+    refusal = await api.runRehearsal(f.config, join(output, 'run'), {
+      nonce, prepare: pipelineFixture, dependencies: () => ({ versions: async () => ({}) }),
+      makeProcedure: ({ outputDir, beforeApply }) => stub.makeRunner({ outputDir, kubeconfig: f.config.kubeconfig,
+        beforeApply(signal, remainingMs) {
+          signalWasLive = !signal.aborted
+          offset = 20_000
+          return beforeApply(signal, remainingMs)
+        },
+      }),
+      runPhases: (_, __, { procedure: apply }) => apply('g3', [{
+        command: 'withdraw', onAttempt() { attempted++ },
+      }], { WITHDRAW: stub.artifact('withdraw') }),
+    }).catch((error) => error)
+  } finally { delete performance.now }
+  assert.equal(signalWasLive, true)
+  const attempts = readFileSync(identityTrace, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(attempts.length, 1, 'one identity attempt under the procedure deadline')
+  assert.equal(attempted, 0)
+  assert.equal(stub.calls().filter(({ op }) => op === 'apply').length, 0)
+  assert.ok(refusal instanceof (api.procedure ?? procedure).ProcedureRefusal)
+  assert.equal(refusal.message, 'STOP target phase recheck failed')
+  assert.equal(refusal.code, undefined)
+  const request = Number(/^--request-timeout=(\d+)ms$/.exec(attempts[0].at(-1))?.[1])
+  assert.ok(request >= 7000 && request <= 10_000, 'the read receives the remaining command budget and a retry would fit')
+}))
+
 add('run-abort-command', async (api, dir) => {
   const f = procedureFixture(api.procedure ?? procedure, dir)
   await rejects(() => f.runner('invalid', [{ command: 'q1' }], {}, { kind: 'abort' }), 'STOP invalid command forbidden in abort')
@@ -1190,6 +1229,12 @@ runCallsites.push(
     to: '    void preflightPackages', testId: 'run-credential-collision' },
   { id: 'credential-final-preflight-order', file: 'binding.mjs', from: "  preflightFinal?.(at('packages'), at('expectations-1'), at('expectations-2'))",
     to: '  void preflightFinal', testId: 'credential-collision-packages' },
+  { id: 'pre-apply-identity-one-attempt', file: 'run.mjs', from: 'remainingMs, retry: false',
+    to: 'remainingMs', testId: 'bounded-pre-apply-identity' },
+  { id: 'pre-apply-run-deadline', file: 'run.mjs', from: '{ nonce, signal, remainingMs, retry: false }',
+    to: '{ nonce, signal, retry: false }', testId: 'bounded-pre-apply-identity' },
+  { id: 'pre-apply-procedure-deadline', file: 'procedure.mjs', from: 'beforeApply?.(signal, budget)',
+    to: 'beforeApply?.(signal)', testId: 'bounded-pre-apply-identity' },
   { id: 'rollout-budget-handoff', file: 'procedure.mjs', from: 'remainingMs: remaining',
     to: 'remainingMs: bound * 1000', testId: 'rollout-check-remaining-budget' },
   { id: 'rollout-timeout-margin', file: 'phases.mjs', from: 'Math.floor(remainingMs / 1000) - 15',
@@ -1242,7 +1287,7 @@ async function campaign(mutations) {
   if (failed) process.exitCode = 1
 }
 
-export const procedureCallsiteCampaign = () => campaign(runCallsites.filter(({ file }) => file === 'procedure.mjs'))
+export const procedureCallsiteCampaign = () => campaign(runCallsites.filter(({ id }) => id === 'rollout-budget-handoff'))
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--mutations') {
@@ -1252,7 +1297,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }))
     for (const id of runCases) await runRunCase(id)
     await campaign(rows)
-  } else if (process.argv[2] === '--callsites') await campaign([...runCallsites.filter(({ file }) => file !== 'procedure.mjs'), emptyReplacementCallsite])
+  } else if (process.argv[2] === '--callsites') await campaign([...runCallsites.filter(({ id }) => id !== 'rollout-budget-handoff'), emptyReplacementCallsite])
   else {
     const [id, directory] = process.argv.slice(2)
     try {

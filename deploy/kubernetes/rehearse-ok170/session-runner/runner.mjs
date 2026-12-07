@@ -220,10 +220,13 @@ export class SessionRunner {
       const page = await context.newPage()
       await page.goto(ORIGIN + '/#/overview', { timeout: 15000 })
       mark('uiLoadDoneMs')
-      await page.getByText('Observation refresh failed', { exact: true }).waitFor({ timeout: 15000 })
+      // A fresh context has no prior data, so the Console renders its full-page LoadFailure (App.tsx
+      // `observation.error && !data`), never the "Observation refresh failed" banner shown over old data.
+      const failure = page.locator('main.load-failure[role="alert"]')
+      await failure.getByRole('heading', { name: 'Platform data is unavailable', exact: true }).waitFor({ timeout: 15000 })
       mark('uiTextFoundMs')
       try {
-        requireValue(unavailable && await page.getByText('Current', { exact: true }).count() === 0) // guard: run-withdrawn-ui
+        requireValue(unavailable && (await failure.textContent()).includes('SOURCE_UNAVAILABLE') && await page.getByText('Current', { exact: true }).count() === 0) // guard: run-withdrawn-ui
       } finally { mark('uiVerdictMs') }
     } finally { await context.close() }
   }

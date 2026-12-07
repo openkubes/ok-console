@@ -56,7 +56,7 @@ const mutations: Record<string, [string, string, string]> = {
   routesUnique: ['runner.mjs', ' && new Set(routes).size === routes.length)', ')'],
   freshWithdrawnIngress: ['runner.mjs', '{ freshConnection: freshIngress }', '{}'],
   probeProgress: ['runner.mjs', "if (message.reportProbeTiming === true && output.writable)", "if (false)"],
-  withdrawnUi: ['runner.mjs', "requireValue(unavailable && await page.getByText('Current', { exact: true }).count() === 0)", ''],
+  withdrawnUi: ['runner.mjs', "requireValue(unavailable && (await failure.textContent()).includes('SOURCE_UNAVAILABLE') && await page.getByText('Current', { exact: true }).count() === 0)", ''],
   withdrawnRoutes: ['runner.mjs', "if (expectation === 'withdrawn') requireValue(routes.length === 4 && new Set(routes.map(viewKind)).size === 4)", ''],
   replicas: ['runner.mjs', 'requireValue(Array.isArray(replicas) && replicas.length === 2)', ''],
   replica: ['runner.mjs', "replicas.forEach((replica, slot) => requireValue(replica?.slot === slot && typeof replica.podName === 'string' && POD.test(replica.podName) && validPort(replica.port)))", ''],
@@ -167,11 +167,12 @@ const serveConsole = (replica: string): https.RequestListener => (request, respo
     response.writeHead(valid ? (withdrawn ? 503 : 200) : denyProtected ? 403 : 200, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: probeCode ?? (valid && withdrawn ? 'SOURCE_UNAVAILABLE' : 'FORBIDDEN') } }))
   } else if (url.pathname === '/' && withdrawnUi !== undefined) {
     response.setHeader('content-type', 'text/html')
-    response.end(`<main>${withdrawnUi ? '<p>Current</p>' : ''}</main><script>
+    // Mirrors the Console's first-load LoadFailure (App.tsx: observation.error && !data).
+    response.end(`<div id="app">${withdrawnUi ? '<p>Current</p>' : ''}</div><script>
       fetch('${overview}').then(async (r) => {
-        if (r.status === 503 && (await r.json()).error.code === 'SOURCE_UNAVAILABLE') {
-          document.querySelector('main').append(Object.assign(document.createElement('p'), {textContent: 'Observation refresh failed'}))
-        }
+        const code = (await r.json()).error.code
+        if (r.status !== 200) document.getElementById('app').insertAdjacentHTML('beforeend',
+          '<main class="loading load-failure" role="alert"><h1>Platform data is unavailable</h1><p>Source unavailable.</p><small>' + code + '</small></main>')
       })
     </script>`)
   } else if (url.pathname === '/large.js') { response.end(' '.repeat(3 * 1024 * 1024)) }

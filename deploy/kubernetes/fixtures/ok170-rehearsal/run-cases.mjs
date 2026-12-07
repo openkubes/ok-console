@@ -399,7 +399,8 @@ function adapterFixture(api, f, fault, { curl, inventory, inventoryStderr, inven
       if (action === 'api-resources') {
         if (fault === 'empty') return good('')
         if (inventory) return good(inventory)
-        return good('deployments.apps pods pods.metrics.k8s.io' + (fault === 'argo' ? ' applications.argoproj.io' : ''))
+        return good('deployments.apps pods pods.metrics.k8s.io' + (fault === 'argo' ? ' applications.argoproj.io' : '')
+          + (fault === 'churn' ? ' ciliumendpoints.cilium.io certificaterequests.cert-manager.io' : ''))
       }
       if (action === 'rollout') return Promise.reject(Object.assign(new Error('fixture kubectl timeout'), { code: 1, stdout: '', stderr: 'fixture timeout' }))
       if (action === 'get' && !resource) throw Object.assign(new Error('fixture missing resource type'), { code: 1, stdout: '{}', stderr: 'resource type required' })
@@ -421,6 +422,8 @@ function adapterFixture(api, f, fault, { curl, inventory, inventoryStderr, inven
         case 'clusterrole,clusterrolebinding': return good(fault === 'rbac' ? items() : items(
           { kind: 'ClusterRole', metadata: { uid: 'role' } }, { kind: 'ClusterRoleBinding', metadata: { uid: 'binding' } }))
         case 'pods': return good('bare pod-uid <none> <none> <none>\nowned other-uid owner-uid StatefulSet set\n')
+        case 'ciliumendpoints.cilium.io': return good('pod-ep cep-uid pod-x-uid Pod pod-x\nloose-ep cep2-uid <none> <none> <none>\nset-ep cep3-uid set-uid StatefulSet set\n')
+        case 'certificaterequests.cert-manager.io': return good('cr-1 cr-uid cert-uid Certificate ok-console-tls\nstray-cr cr2-uid <none> <none> <none>\n')
         case 'nodes': return { ...good(items()), stderr: 'unexpected diagnostic' }
         default: return good('')
       }
@@ -449,6 +452,12 @@ for (const [id, fault, action] of [
     const inventory = await io.inspect('p0', 'q7')
     assert.deepEqual(Object.keys(inventory).sort(), ['deployments.apps', 'pods', 'producer'])
     assert.deepEqual(inventory.pods, [['bare', 'pod-uid', '<none>', '<none>', '<none>']])
+  }]),
+  ...['run-inventory-ciliumendpoint', 'run-inventory-certificaterequest'].map((id) => [id, 'churn', async ({ io }) => {
+    // Only owner-attributed churn is exempt (procedure 4.2); unowned or otherwise-owned objects stay in Q7.
+    const inventory = await io.inspect('p0', 'q7')
+    assert.deepEqual(inventory['ciliumendpoints.cilium.io'], [['loose-ep', 'cep2-uid', '<none>', '<none>', '<none>'], ['set-ep', 'cep3-uid', 'set-uid', 'StatefulSet', 'set']])
+    assert.deepEqual(inventory['certificaterequests.cert-manager.io'], [['stray-cr', 'cr2-uid', '<none>', '<none>', '<none>']])
   }]),
   ['ui-verification', null, async ({ io, sessionCalls }) => {
     const session = await io.session()

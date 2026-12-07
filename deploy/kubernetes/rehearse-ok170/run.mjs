@@ -426,6 +426,10 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
       inventory[resource] = table.trim().split('\n').filter(Boolean).map((line) => line.trim().split(/\s+/))
         .filter(([, , ownerUid, ownerKind, ownerName]) => {
           if (kind === 'pods' && ownerUid !== '<none>') return false // guard: run-inventory-owned-pods
+          // Procedure 4.2 attributed controller churn: a new Pod gets a new CiliumEndpoint, and a Certificate
+          // renewal a new CertificateRequest. Only these owner-attributed objects are exempt.
+          if (kind === 'ciliumendpoints' && ownerKind === 'Pod') return false // guard: run-inventory-ciliumendpoint
+          if (kind === 'certificaterequests' && ownerKind === 'Certificate') return false // guard: run-inventory-certificaterequest
           return !(kind === 'replicasets' && ownerKind === 'Deployment' && ['ok-console', 'observed-state-producer'].includes(ownerName))
         })
         .sort()

@@ -211,7 +211,8 @@ export class SessionRunner {
           const url = new URL(route.request().url())
           if (url.origin !== ORIGIN || route.request().method() !== 'GET') { await route.abort(); return }
           const response = await this.transport(url, { headers: { cookie: state.cookie }, freshConnection: freshIngress })
-          if (url.pathname === '/api/console/v0/overview' && response.status === 503) unavailable = errorCode(response.body) === 'SOURCE_UNAVAILABLE'
+          // The verdict follows the LAST overview response, so a later non-503 clears it.
+          if (url.pathname === '/api/console/v0/overview') unavailable = response.status === 503 && errorCode(response.body) === 'SOURCE_UNAVAILABLE'
           const headers = { ...response.headers }
           for (const name of ['content-length', 'content-encoding', 'transfer-encoding', 'set-cookie', 'location']) delete headers[name]
           await route.fulfill({ status: response.status, headers, body: response.body })
@@ -226,7 +227,9 @@ export class SessionRunner {
       await failure.getByRole('heading', { name: 'Platform data is unavailable', exact: true }).waitFor({ timeout: 15000 })
       mark('uiTextFoundMs')
       try {
-        requireValue(unavailable && (await failure.textContent()).includes('SOURCE_UNAVAILABLE') && await page.getByText('Current', { exact: true }).count() === 0) // guard: run-withdrawn-ui
+        const code = ((await failure.locator('small').first().textContent()) ?? '').split(' · ')[0].trim()
+        requireValue(unavailable && code === 'SOURCE_UNAVAILABLE' && await page.locator('#main-content').count() === 0
+          && await page.getByText('Current', { exact: true }).count() === 0) // guard: run-withdrawn-ui
       } finally { mark('uiVerdictMs') }
     } finally { await context.close() }
   }

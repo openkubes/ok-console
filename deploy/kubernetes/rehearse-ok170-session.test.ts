@@ -56,7 +56,9 @@ const mutations: Record<string, [string, string, string]> = {
   routesUnique: ['runner.mjs', ' && new Set(routes).size === routes.length)', ')'],
   freshWithdrawnIngress: ['runner.mjs', '{ freshConnection: freshIngress }', '{}'],
   probeProgress: ['runner.mjs', "if (message.reportProbeTiming === true && output.writable)", "if (false)"],
-  withdrawnUi: ['runner.mjs', "requireValue(unavailable && (await failure.textContent()).includes('SOURCE_UNAVAILABLE') && await page.getByText('Current', { exact: true }).count() === 0)", ''],
+  withdrawnUi: ['runner.mjs', "&& await page.getByText('Current', { exact: true }).count() === 0) // guard: run-withdrawn-ui", ') // guard: run-withdrawn-ui'],
+  withdrawnUiCode: ['runner.mjs', "code === 'SOURCE_UNAVAILABLE' && await", 'true && await'],
+  withdrawnUiShell: ['runner.mjs', "await page.locator('#main-content').count() === 0", 'true'],
   withdrawnRoutes: ['runner.mjs', "if (expectation === 'withdrawn') requireValue(routes.length === 4 && new Set(routes.map(viewKind)).size === 4)", ''],
   replicas: ['runner.mjs', 'requireValue(Array.isArray(replicas) && replicas.length === 2)', ''],
   replica: ['runner.mjs', "replicas.forEach((replica, slot) => requireValue(replica?.slot === slot && typeof replica.podName === 'string' && POD.test(replica.podName) && validPort(replica.port)))", ''],
@@ -133,7 +135,7 @@ let foreignRedirect = false
 let sessionAtStart = false
 let sessionAtLanding = false
 const goodCallback = 'code=FAKE_CODE_PRIVATE&state=FAKE_STATE_PRIVATE'
-let withdrawnUi: boolean | undefined
+let withdrawnUi: boolean | 'wrong-code' | 'shell' | undefined
 let withdrawn = false, startState = true, insecureSession = false, advanceOnLast = false, callbackQuery = goodCallback
 let sessionCode: string | undefined, loginCookieExpired = false, doubleSession = false
 let onCredentials: (() => Promise<void>) | undefined
@@ -168,11 +170,14 @@ const serveConsole = (replica: string): https.RequestListener => (request, respo
   } else if (url.pathname === '/' && withdrawnUi !== undefined) {
     response.setHeader('content-type', 'text/html')
     // Mirrors the Console's first-load LoadFailure (App.tsx: observation.error && !data).
-    response.end(`<div id="app">${withdrawnUi ? '<p>Current</p>' : ''}</div><script>
+    // Unsafe variants: exact Current, the data shell beside the alert, or another rendered code.
+    const before = withdrawnUi === true ? '<p>Current</p>' : withdrawnUi === 'shell' ? '<main id="main-content"><p>Current, freshness-bound observation</p></main>' : ''
+    const wrong = withdrawnUi === 'wrong-code'
+    response.end(`<div id="app">${before}</div><script>
       fetch('${overview}').then(async (r) => {
-        const code = (await r.json()).error.code
+        const code = ${wrong ? "'NETWORK_ERROR'" : '(await r.json()).error.code'}
         if (r.status !== 200) document.getElementById('app').insertAdjacentHTML('beforeend',
-          '<main class="loading load-failure" role="alert"><h1>Platform data is unavailable</h1><p>Source unavailable.</p><small>' + code + '</small></main>')
+          '<main class="loading load-failure" role="alert"><h1>Platform data is unavailable</h1><p>${wrong ? 'SOURCE_UNAVAILABLE upstream.' : 'Source unavailable.'}</p><small>' + code + '</small></main>')
       })
     </script>`)
   } else if (url.pathname === '/large.js') { response.end(' '.repeat(3 * 1024 * 1024)) }
@@ -502,7 +507,7 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
     epoch++
     expect(await probeWith(result.handle, 'rejected', fourViews, pods('pod-c', 'pod-d'))).toMatchObject({ outcome: 'pass' })
   }, 30000)
-  it.each([false, true])('withdrawn UI uses post-apply data with Current visible=%s', async (current) => {
+  it.each([false, true, 'wrong-code', 'shell'] as const)('withdrawn UI uses post-apply data with unsafe variant=%s', async (current) => {
     const result = await login()
     const replicaTargets = pods()
     const message = { action: 'probe', handle: result.handle, expectation: 'withdrawn',

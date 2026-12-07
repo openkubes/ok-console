@@ -673,18 +673,22 @@ describe('OK-200 verification preflight', () => {
       const recorder = join(fixtureDirectory, 'capture-recorder')
       const forwardLog = join(fixtureDirectory, `capture-forward-${execution}.log`)
       await writeFile(forwardLog, '')
+      // Unsetting Bash's special SECONDS variable makes it a fixed test clock.
       await exec('bash', [
         '-c',
-        'source "$1"; failure_capture_helper="$2"; created_cluster=true; cluster_name=test; local_port=18787; pod_name=current-pod; verification_started_seconds="${SECONDS}"; port_forward_log="$3"; netstat_baseline="TcpExt ListenOverflows=11 ListenDrops=7"; capture_failure',
+        'source "$1"; failure_capture_helper="$2"; created_cluster=true; cluster_name=test; local_port=18787; pod_name=current-pod; unset SECONDS; SECONDS=101; verification_started_seconds=100; port_forward_log="$3"; netstat_baseline="TcpExt ListenOverflows=11 ListenDrops=7"; capture_failure',
         '_',
         verifier,
         recorder,
         forwardLog,
       ], { env })
       const argv = await readFile(env.CAPTURE_HELPER_ARGV!, 'utf8')
-      expect(argv).toMatch(/^<capture>\n<.+>\n<test>\n<18787>\n<current-pod>\n<0>\n/)
-      expect(argv).toContain(`<${forwardLog}>\n<TcpExt ListenOverflows=11 ListenDrops=7>\n`)
-      const artifactDirectory = argv.split('\n')[1]?.slice(1, -1)
+      const args = argv.split('\n')
+      expect(args).toEqual([
+        '<capture>', expect.stringMatching(/^<.+>$/), '<test>', '<18787>', '<current-pod>',
+        '<1>', `<${forwardLog}>`, '<TcpExt ListenOverflows=11 ListenDrops=7>', '',
+      ])
+      const artifactDirectory = args[1]?.slice(1, -1)
       expect(artifactDirectory).toBeDefined()
       expect(artifactDirectory?.startsWith(`${temporaryDirectory}/`)).toBe(true)
       if (artifactDirectory) await rm(artifactDirectory, { recursive: true, force: true })

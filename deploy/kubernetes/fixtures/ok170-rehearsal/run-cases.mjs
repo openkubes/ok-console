@@ -808,6 +808,36 @@ export function pipelineFixture(_config, output, _, { onOutput }) {
   return { packages }
 }
 
+add('withdraw-partial-probe-timing', (api, dir) => configured(dir, async (f, output) => {
+  const target = join(output, 'run')
+  const procedureStep = 'phase-g3-withdraw-23'
+  const parentOffsetsMs = { applyEndMs: 120, q4DoneMs: 750, producerDoneMs: 900, replicasVerifiedMs: 1800, runnerSentMs: 1810 }
+  const forwardSetupMs = [2000, 2250]
+  const runnerOffsetsMs = { firstRecordMs: 310 }
+  const failure = new (api.procedure ?? procedure).ProcedureStop('g3-withdraw-23', 'phase check timed out')
+  await assert.rejects(() => api.runRehearsal(f.config, target, {
+    nonce, prepare: pipelineFixture, makeProcedure: () => ({ latchStop: (error) => error }),
+    dependencies: () => ({ versions: async () => ({}) }),
+    runPhases: async () => {
+      const stepDir = join(target, 'procedure', procedureStep)
+      mkdirSync(stepDir)
+      writeFileSync(join(stepDir, 'timings.json'), JSON.stringify({ elapsedMs: 30100, boundSeconds: null,
+        steps: [{ command: 'withdraw', elapsedMs: 30100, boundSeconds: 30 }] }))
+      writeFileSync(join(target, 'phase-observations.json'), JSON.stringify({ events: [
+        { phase: 'g3-withdraw', procedureStep, check: 'withdraw', parentOffsetsMs, forwardSetupMs },
+        { phase: 'g3-withdraw', procedureStep, check: 'probe-timing', expectation: 'withdrawn', forwardSetupMs, runnerOffsetsMs },
+      ] }))
+      throw failure
+    },
+  }), failure)
+  const record = JSON.parse(readFileSync(join(target, 'rehearsal-record.json')))
+  assert.deepEqual(record.phaseDurations[procedureStep], {
+    elapsedMs: 30100, boundSeconds: null, steps: [{ command: 'withdraw', elapsedMs: 30100, boundSeconds: 30 }],
+    withdrawals: [{ parentOffsetsMs, forwardSetupMs }], probes: [{ expectation: 'withdrawn', forwardSetupMs, runnerOffsetsMs }],
+  })
+  assert.ok(verifySums(target).has('phase-observations.json'))
+}))
+
 add('withdraw-apply-start', async (api, dir) => {
   const f = routing(dir, { fault: 'slow-pre-apply', failure: 'Q8 permission differs' })
   assert.equal(await f.run(api).then(() => 'passed', (error) => error.message), 'passed')
@@ -1219,6 +1249,9 @@ export const runCallsites = [
 ].map(([id, from, to, testId]) => ({ id, from, to, testId, file: 'run.mjs' }))
 
 runCallsites.push(
+  { id: 'withdraw-partial-timing-summary', file: 'run.mjs',
+    from: 'for (const [phase, summary] of Object.entries(summaries)) Object.assign(durations[phase] ??= {}, summary)',
+    to: 'void summaries', testId: 'withdraw-partial-probe-timing' },
   { id: 'credential-segment-byte-binding', file: 'packages.mjs', from: 'artifact?.sha256 === sha256(bytes)',
     to: 'artifact', testId: 'run-evidence-reviewed-segments' },
   { id: 'exec-inline-credential-option', file: 'packages.mjs', from: "arg.includes('=') && execSecretFlag.test(flag)",

@@ -67,7 +67,7 @@ export class SessionRunner {
     this.closed = false
   }
 
-  async transport(url, { method = 'GET', headers = {}, body, port } = {}) {
+  async transport(url, { method = 'GET', headers = {}, body, port, freshConnection = false } = {}) {
     requireValue(url.protocol === 'https:' && !url.username && !url.password)
     const consoleHost = url.hostname === 'console.ok-shared.internal'
     requireValue(consoleHost || url.hostname === 'keycloak.ok-shared.internal')
@@ -79,6 +79,7 @@ export class SessionRunner {
         method, headers: { ...headers, host: url.host, 'accept-encoding': 'identity' }, ca,
         rejectUnauthorized: true, servername: url.hostname,
         ...pinned,
+        ...(freshConnection && { agent: false }),
         timeout: 10000,
       }, (response) => {
         const chunks = []
@@ -160,8 +161,9 @@ export class SessionRunner {
     }
   }
 
-  async probe(state, message) {
+  async probe(state, message, mark) {
     const { expectation } = message
+    const freshIngress = expectation === 'withdrawn' && message.freshIngress === true
     requireValue(state.cookie && ['valid', 'withdrawn', 'rejected'].includes(expectation))
     const routes = message.routes ?? (expectation === 'withdrawn' ? undefined : DEFAULT_ROUTES)
     requireValue(Array.isArray(routes) && routes.length > 0 && routes.every((route) => typeof route === 'string' && VIEW.test(route)) && new Set(routes).size === routes.length)
@@ -182,9 +184,11 @@ export class SessionRunner {
       for (const channel of channels) {
         const elapsedMs = this.now() - state.started
         if (elapsedMs >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
-        const result = await this.transport(new URL(route, ORIGIN), { headers: { cookie: state.cookie }, ...(channel.port ? { port: channel.port } : {}) })
+        const result = await this.transport(new URL(route, ORIGIN), { headers: { cookie: state.cookie }, ...(channel.port ? { port: channel.port } : { freshConnection: freshIngress }) })
         const record = { slot: channel.slot, podName: channel.podName, route: session ? 'session' : 'protected', attribution: channel.attribution, status: result.status, cookieSent: true, elapsedMs: this.now() - state.started }
         records.push(record)
+        if (records.length === 1) mark('firstRecordMs')
+        if (records.length === (routes.length + 1) * channels.length) mark('lastRecordMs')
         this.records.push(record)
         if (record.elapsedMs >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
         requireValue(result.status === status)
@@ -192,20 +196,21 @@ export class SessionRunner {
         if (code) requireValue(errorCode(result.body) === code)
       }
     }
-    if (expectation === 'withdrawn' && message.verifyUi === true) await this.verifyWithdrawnUi(state)
+    if (expectation === 'withdrawn' && message.verifyUi === true) await this.verifyWithdrawnUi(state, mark, freshIngress)
     if (expectation !== 'rejected') for (const key of keys) state.valid.add(key)
     return { ok: true, outcome: 'pass', records }
   }
 
-  async verifyWithdrawnUi(state) {
+  async verifyWithdrawnUi(state, mark, freshIngress) {
     const context = await this.browser.newContext({ acceptDownloads: false, serviceWorkers: 'block' })
+    mark('uiContextOpenMs')
     let unavailable = false
     try {
       await context.route('**/*', async (route) => {
         try {
           const url = new URL(route.request().url())
           if (url.origin !== ORIGIN || route.request().method() !== 'GET') { await route.abort(); return }
-          const response = await this.transport(url, { headers: { cookie: state.cookie } })
+          const response = await this.transport(url, { headers: { cookie: state.cookie }, freshConnection: freshIngress })
           if (url.pathname === '/api/console/v0/overview' && response.status === 503) unavailable = errorCode(response.body) === 'SOURCE_UNAVAILABLE'
           const headers = { ...response.headers }
           for (const name of ['content-length', 'content-encoding', 'transfer-encoding', 'set-cookie', 'location']) delete headers[name]
@@ -214,8 +219,12 @@ export class SessionRunner {
       })
       const page = await context.newPage()
       await page.goto(ORIGIN + '/#/overview', { timeout: 15000 })
+      mark('uiLoadDoneMs')
       await page.getByText('Observation refresh failed', { exact: true }).waitFor({ timeout: 15000 })
-      requireValue(unavailable && await page.getByText('Current', { exact: true }).count() === 0) // guard: run-withdrawn-ui
+      mark('uiTextFoundMs')
+      try {
+        requireValue(unavailable && await page.getByText('Current', { exact: true }).count() === 0) // guard: run-withdrawn-ui
+      } finally { mark('uiVerdictMs') }
     } finally { await context.close() }
   }
 
@@ -280,11 +289,11 @@ export class SessionRunner {
     return { ok: false, outcome: 'fail', reason: REASONS.includes(error.message) ? error.message : 'TRANSPORT_OR_INPUT_FAILED', records: [...this.records] }
   }
 
-  async execute(message) {
-    try { return await this.run(message) } catch (error) { return this.failure(error) }
+  async execute(message, mark = () => {}) {
+    try { return await this.run(message, mark) } catch (error) { return this.failure(error) }
   }
 
-  async run(message) {
+  async run(message, mark) {
     // Close-all is terminal: no browser or flow may start afterwards; only teardown may be retried.
     const closeAll = message.action === 'close' && !message.handle
     if (this.closed && !closeAll) fail()
@@ -301,7 +310,7 @@ export class SessionRunner {
     if (['login', 'fresh-login', 'park'].includes(message.action)) return this.flow(message.action, message.identity ?? 0)
     const state = this.handles.get(message.handle)
     requireValue(state)
-    if (message.action === 'probe') return this.probe(state, message)
+    if (message.action === 'probe') return this.probe(state, message, mark)
     if (message.action === 'resume' || message.action === 'resume-control') return this.resume(state, message.action === 'resume-control')
     fail()
   }
@@ -332,6 +341,7 @@ export async function serve({ socket = false } = {}) {
     readers.add(lines)
     lines.once('close', () => readers.delete(lines))
     lines.on('line', (line) => {
+      const received = performance.now()
       queue = queue.then(async () => {
         // Work queued behind a close-all or a signal never runs.
         if (shuttingDown) {
@@ -344,7 +354,12 @@ export async function serve({ socket = false } = {}) {
           const message = JSON.parse(line)
           requireValue(message && typeof message === 'object')
           runner ??= new SessionRunner(message.config)
-          result = await runner.execute(message)
+          const report = (milestone) => {
+            if (message.reportProbeTiming === true && output.writable) {
+              output.write(JSON.stringify({ probeTiming: { milestone, elapsedMs: performance.now() - received } }) + '\n')
+            }
+          }
+          result = await runner.execute(message, report)
           closing = message.action === 'close' && !message.handle
         } catch (error) { result = { ok: false, outcome: 'fail', reason: REASONS.includes(error.message) ? error.message : 'TRANSPORT_OR_INPUT_FAILED', records: runner?.records ?? [] } }
         output.write(`${JSON.stringify(result)}\n`)
@@ -364,6 +379,7 @@ export async function serve({ socket = false } = {}) {
     const path = join(directory, 'runner.sock')
     server = net.createServer((connection) => {
       connections.add(connection)
+      connection.on('error', () => {})
       connection.once('close', () => connections.delete(connection))
       listen(connection, connection)
     })

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -11,6 +13,7 @@ import { writeSums } from '../../rehearse-ok170/packages.mjs'
 import * as procedureApi from '../../rehearse-ok170/procedure.mjs'
 import { ProcedureRefusal, ProcedureStop } from '../../rehearse-ok170/procedure.mjs'
 import { runRehearsalPhases } from '../../rehearse-ok170/phases.mjs'
+import { openReplicaForwards, withReplicas } from '../../rehearse-ok170/session.mjs'
 import { checkTarget, context } from '../../rehearse-ok170/target.mjs'
 import { checkExpectedImages, createChecks, expectedImages } from '../../rehearse-ok170/checks.mjs'
 import { procedureFixture } from './procedure-cases.mjs'
@@ -626,7 +629,6 @@ function fixture(dir, fault, recovery = 'blocked') {
         return { role: { uid: fault === 'inventory-change' ? q7Reads : 1 } }
       }
       if (check === 'withdrawn-ui') {
-        if (fault === 'withdraw-bound') now += 30001
         if (fault === 'stale-ui') return false
       }
       return fault !== 'dependencies' && !(check === 'q5' && recoveryFault(phase, 'q5'))
@@ -638,6 +640,9 @@ function fixture(dir, fault, recovery = 'blocked') {
     },
     async replicas(_checks, _phase, use) {
       return use([{ slot: 0, podName: 'pod-1', port: 41001 }, { slot: 1, podName: 'pod-2', port: 41002 }])
+    },
+    async openReplicas(checks, phase, signal) {
+      return { reverify: async () => {}, use: (use) => dependencies.replicas(checks, phase, use, signal), close: async () => {} }
     },
     async session(_config, phase, { latchStop }) {
       hit('session', { phase })
@@ -741,7 +746,7 @@ function fixture(dir, fault, recovery = 'blocked') {
           assert.equal(status, 0)
           return json ? JSON.parse(stdout) : stdout
         }
-        await routeAbort(details, { procedure, read, gate: dependencies.gate, record: abortRecord, config,
+        await routeAbort(details, { procedure: dependencies.procedure, read, gate: dependencies.gate, record: abortRecord, config,
           q1: async () => [
             'NAME GEN OBS DESIRED UPDATED READY AVAILABLE IMAGE',
             (['abort-seam-stuck', 'abort-seam-wrong-producer'].includes(fault) && !emergencyConsoleApplied
@@ -772,6 +777,7 @@ function fixture(dir, fault, recovery = 'blocked') {
   }
 }
 
+const timingChecks = new Set(['probe-timing', 'withdraw'])
 const rows = []
 const add = (id, run, replacement, fault = id) => rows.push({ id, run, replacement, fault })
 const stopCase = (fault, message, last = null, verify = () => {}) => async (run, dir) => {
@@ -955,7 +961,7 @@ reject('control', 'control', 'g3-rollback session control proof missing', 'WITHD
 reject('four-views', 'three-views', 'g3-restore session four-view replica proof missing', 'WITHDRAW_RESTORE', undefined, "    })) void records")
 reject('safe-ui', 'stale-ui', 'g3-withdraw withdrawn UI proof failed', 'WITHDRAW')
 reject('withdraw-producer', 'producer', 'g3-withdraw withdrawal producer not Ready', 'WITHDRAW', undefined, '      if (clock.now() >= until) return')
-reject('withdraw-bound', 'withdraw-bound', 'g3-withdraw withdrawal time bound exceeded', 'WITHDRAW')
+add('phases-withdraw-bound', async (run, dir) => heldWithdrawal(run, dir, 'late'))
 reject('restore-spacing', 'spacing', 'g3-restore restore probes less than 5 s apart', 'WITHDRAW_RESTORE')
 reject('restore-bound', 'restore-bound', 'g3-restore restore time bound exceeded', 'WITHDRAW_RESTORE')
 reject('h-snapshot', 'h-changed', 'ph1 pre-H Service snapshot changed')
@@ -1198,7 +1204,7 @@ for (const [phase, last] of [['re', 'EMERGENCY_C_MANIFEST'], ['rb', recoveryArti
   for (const [name, message, check] of recoveryFailures) {
     const id = phase + '-' + name
     rows.push({ id, regression: true, run: stopCase(id, `STOP ${phase} ${message}`, last, (f, dir) => {
-      const events = parseFile(join(dir, 'phase-observations.json')).events.filter((event) => event.phase === phase)
+      const events = parseFile(join(dir, 'phase-observations.json')).events.filter((event) => event.phase === phase && !timingChecks.has(event.check))
       const scheduled = schedule(phase === 'rb').events
       const expected = scheduled.filter((event) => event.phase === phase)
       const converged = expected.findIndex((event) => event.check === 'deployment-checks' && event.artifact === last)
@@ -1531,7 +1537,7 @@ async function success(run, dir, recovery = 'blocked', fault) {
   assert.equal(f.aborts.length, 0)
   const evidence = parseFile(join(dir, 'phase-observations.json'))
   assert.deepEqual(orderedChecks(f.history), expected.checks)
-  assert.deepEqual(evidence, { finish: result.result, events: expected.events })
+  assert.deepEqual({ ...evidence, events: evidence.events.filter(({ check }) => !timingChecks.has(check)) }, { finish: result.result, events: expected.events })
   assert.deepEqual(f.applies, expected.events.filter(({ check }) => check === 'apply-attempt').map(({ artifact }) => artifact))
   if (fault === 'backend-retry') assert.deepEqual(f.retrySleeps, [250, 125])
   if (fault === 'recovery-late-pair') {
@@ -1589,6 +1595,198 @@ rows.push({ id: 'concurrent procedure call during beforeApply', regression: true
   assert.equal(evidence.at(-1).reason, 'STOP procedure phase active')
 } })
 
+const withdrawalDrifts = ['resource-version', 'revision', 'replicaset', 'pod-uid', 'pod-unready', 'pod-deleting', 'child-before', 'child-after']
+async function heldWithdrawal(run, dir, scenario, open = openReplicaForwards) {
+  const f = fixture(dir, scenario === 'abort-route' ? 'abort-seam-g3' : undefined, 'rendered')
+  const io = f.dependencies
+  const trace = []
+  const started = []
+  let elapsed = 0, afterApply = false, scheduled = false, openKind = 'per-probe', controller
+  const abortRouteSteps = [], abortRouteRequests = []
+  const revisionKey = 'deployment.kubernetes.io/revision'
+  const stop = scenario === 'runner-timeout' ? new ProcedureStop('g3-withdraw', 'phase check timed out') : undefined
+  const scope = (phase) => phase === 'g3-withdraw' && scheduled
+  const checks = io.checks, procedure = io.procedure, makeSession = io.session
+  const now = io.clock.now
+  io.clock.now = () => now() + elapsed
+  io.checks = (...args) => ({
+    ...checks(...args), latchStop: procedure.latchStop,
+    async k(phase, argv) {
+      const drift = scope(phase) && afterApply ? scenario : undefined
+      const revision = drift === 'revision' ? '2' : '1'
+      const rs = drift === 'replicaset' ? 'replacement-rs' : 'console-rs'
+      if (scope(phase) && afterApply) {
+        trace.push(argv[1])
+        elapsed += 200
+        if (drift === 'child-before' && argv[1] === 'pods') started[0].child.kill('SIGTERM')
+      }
+      const ns = 'openkubes-console'
+      const owner = (kind, uid) => [{ controller: true, kind, uid }]
+      return JSON.stringify({
+        'deployment/ok-console': {
+          kind: 'Deployment', metadata: { name: 'ok-console', namespace: ns, uid: 'console',
+            resourceVersion: drift === 'resource-version' ? '101' : '100', annotations: { [revisionKey]: revision } },
+          spec: { selector: { matchLabels: { app: 'console' } } },
+        },
+        replicasets: { items: [{ metadata: {
+          name: rs, uid: rs, annotations: { [revisionKey]: revision }, ownerReferences: owner('Deployment', 'console'),
+        } }] },
+        pods: { items: [1, 0].map((slot) => ({
+          kind: 'Pod', metadata: { name: 'pod-' + slot, namespace: ns,
+            uid: 'uid-' + slot + (slot === 1 && drift === 'pod-uid' ? '-new' : ''),
+            ownerReferences: owner('ReplicaSet', rs),
+            ...(slot === 1 && drift === 'pod-deleting' && { deletionTimestamp: '2026-01-01T00:00:00Z' }) },
+          status: { phase: 'Running', conditions: [{ type: 'Ready', status: slot === 1 && drift === 'pod-unready' ? 'False' : 'True' }] },
+        })) },
+      }[argv[1]])
+    },
+    startPortForward(name) {
+      const slot = Number(name.at(-1))
+      const child = new EventEmitter()
+      const port = 41000 + f.history.length + slot
+      Object.assign(child, {
+        stdout: new PassThrough(), pid: 100 + slot, exitCode: null, signalCode: null,
+        kill(signal) {
+          child.signalCode = signal
+          child.stdout.end()
+          child.emit('exit')
+        },
+      })
+      f.history.push({ name: 'forward', kind: openKind, port })
+      if (openKind === 'held' && scope('g3-withdraw')) {
+        started.push({ child, port })
+        trace.push('forward-' + slot)
+        elapsed += 10000
+      }
+      queueMicrotask(() => {
+        if (scenario === 'partial-setup' && openKind === 'held' && started[1]?.child === child) child.kill('SIGTERM')
+        else child.stdout.write('Forwarding from 127.0.0.1:' + port + ' -> 8787\n')
+      })
+      return child
+    },
+  })
+  io.replicas = (...args) => withReplicas(...args)
+  io.openReplicas = async (...args) => {
+    if (args[1] === 'g3-withdraw') scheduled = true
+    openKind = 'held'
+    try { return await open(...args) } finally { openKind = 'per-probe' }
+  }
+  io.procedure = Object.assign(async (id, steps, env, opts) => {
+    if (id.startsWith('g3-withdraw-') && steps[0].command === 'withdraw') {
+      const [step] = steps
+      await procedure(id, [{
+        ...step,
+        onAttempt() { step.onAttempt(); trace.push('apply-attempt'); afterApply = true },
+        async check(stdout, signal, metadata) {
+          elapsed += 100
+          if (!stop) return step.check(stdout, signal, metadata)
+          controller = new AbortController()
+          const timeout = new Promise((_, reject) => {
+            controller.signal.addEventListener('abort', () => reject(stop), { once: true })
+          })
+          await Promise.race([step.check(stdout, controller.signal, metadata), timeout])
+        },
+      }], env, opts)
+      scheduled = false
+    } else {
+      const first = f.history.length
+      try { await procedure(id, steps, env, opts) }
+      finally {
+        if (id === 'abort-withdraw' || id === 'abort-re-withdraw') {
+          abortRouteSteps.push(id)
+          abortRouteRequests.push(...f.history.slice(first).filter(({ name }) => name === 'probe' || name === 'forward'))
+        }
+      }
+    }
+  }, procedure)
+  io.session = async (...args) => {
+    const session = await makeSession(...args)
+    return {
+      ...session,
+      async request(phase, message, timing) {
+        if (message.action !== 'probe') return session.request(phase, message, timing)
+        timing.onSent?.()
+        timing.onProgress?.('firstRecordMs', 10)
+        if (scope(phase) && afterApply && message.expectation === 'withdrawn') {
+          trace.push('runner')
+          trace.push(message.replicas.map(({ port }) => port))
+          if (scenario === 'runner-timeout') {
+            controller.abort()
+            return new Promise(() => {})
+          }
+          if (scenario === 'child-after') started[0].child.kill('SIGTERM')
+          elapsed += scenario === 'late' ? 29300 : 29100
+        }
+        const result = await session.request(phase, message, timing)
+        timing.onProgress?.('lastRecordMs', 20)
+        timing.onReturn?.()
+        return result
+      },
+    }
+  }
+  const read = io.read
+  io.read = (...args) => {
+    const [phase, argv] = args
+    if (scope(phase) && afterApply && argv[1] === 'Deployment/observed-state-producer') elapsed += 100
+    return read(...args)
+  }
+  let failure
+  try { await run(f.config, f.prepared, io) } catch (error) { failure = error }
+  assert.ok(started.every(({ child }) => child.signalCode === 'SIGTERM'), 'all setup children must be closed')
+  const { events } = parseFile(join(dir, 'phase-observations.json'))
+  const withdraw = events.find(({ phase, check }) => phase === 'g3-withdraw' && check === 'withdraw')
+  const probe = events.find(({ phase, check, expectation }) => phase === 'g3-withdraw' && check === 'probe-timing' && expectation === 'withdrawn')
+  const proved = events.some(({ phase, check, expectation }) => phase === 'g3-withdraw' && check === 'probe' && expectation === 'withdrawn')
+  if (withdrawalDrifts.includes(scenario)) {
+    assert.equal(failure?.message, 'STOP g3-withdraw session-withdraw-replica-drift')
+    assert.equal(failure.code, 'OK170_PHASE_STOP')
+    assert.equal(proved, false)
+    assert.equal(trace.includes('runner'), scenario === 'child-after')
+  } else if (scenario === 'partial-setup') {
+    assert.equal(failure?.message, 'STOP g3-withdraw session-port-forward-unavailable')
+    assert.deepEqual(trace, ['forward-0', 'forward-1'])
+    assert.equal(f.applies.includes('WITHDRAW'), false)
+    assert.equal(proved, false)
+  } else if (scenario === 'runner-timeout') {
+    assert.equal(failure, stop)
+    assert.deepEqual(withdraw.parentOffsetsMs, {
+      applyEndMs: 100, q4DoneMs: 100, producerDoneMs: 200, replicasVerifiedMs: 800, runnerSentMs: 800,
+    })
+    assert.deepEqual(probe.runnerOffsetsMs, { firstRecordMs: 10 })
+    assert.equal(proved, false)
+  } else if (scenario === 'late') {
+    assert.equal(failure?.message, 'STOP g3-withdraw withdrawal time bound exceeded')
+    assert.equal(withdraw.parentOffsetsMs.runnerReturnMs, 30100)
+    assert.equal(proved, false)
+  } else {
+    if (scenario === 'abort-route') {
+      assert.equal(failure?.message, 'STOP g3-rollback Deployment rollout failed')
+      assert.equal(f.abortRecord.closingState.withdrawalProof, 'route-level')
+      assert.deepEqual(abortRouteSteps, ['abort-withdraw'])
+      assert.deepEqual(abortRouteRequests, [])
+    } else assert.equal(failure?.message, undefined)
+    assert.equal(proved, true)
+    assert.deepEqual(trace, ['forward-0', 'forward-1', 'apply-attempt', 'deployment/ok-console', 'replicasets', 'pods', 'runner', started.map(({ port }) => port)])
+    assert.equal(withdraw.parentOffsetsMs.runnerReturnMs, 29900)
+    assert.deepEqual(withdraw.forwardSetupMs, [10000, 10000])
+    assert.deepEqual(probe.runnerOffsetsMs, { firstRecordMs: 10, lastRecordMs: 20 })
+    if (scenario !== 'abort-route') {
+      const probes = f.history.filter(({ name }) => name === 'probe')
+      const held = f.history.filter(({ name, kind }) => name === 'forward' && kind === 'held')
+      const others = f.history.filter(({ name, kind }) => name === 'forward' && kind === 'per-probe')
+      assert.equal(held.length, 6, 'G3, RE and RB each hold two forwards')
+      assert.equal(others.length, (probes.length - 3) * 2)
+      for (const { phase, expectation } of probes.filter(({ phase }) => phase === 'g3-restore')) {
+        assert.ok(['valid', 'withdrawn'].includes(expectation), phase)
+      }
+    }
+  }
+}
+
+for (const scenario of [...withdrawalDrifts, 'partial-setup', 'runner-timeout', 'happy', 'abort-route']) {
+  rows.push({ id: 'held-withdraw-' + scenario, regression: true, run: (run, dir, open) => heldWithdrawal(run, dir, scenario, open) })
+}
+
 async function isolated(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'ok170-d-'))
   try { return await fn(dir) } finally { rmSync(dir, { recursive: true, force: true }) }
@@ -1602,7 +1800,9 @@ async function withMutant(code, fn, file = 'phases.mjs') {
     const path = join(dir, file)
     writeFileSync(path, code.replace(/from '(\.\.?\/.+?\.mjs)'/g, (_match, name) => 'from ' + JSON.stringify(pathToFileURL(join(source, name)).href)))
     const mutant = await import(pathToFileURL(path))
-    return file === 'checks.mjs' ? fn(runRehearsalPhases, mutant.createChecks) : fn(mutant.runRehearsalPhases)
+    if (file === 'checks.mjs') return fn(runRehearsalPhases, mutant.createChecks)
+    if (file === 'session.mjs') return fn(runRehearsalPhases, mutant.openReplicaForwards)
+    return fn(mutant.runRehearsalPhases)
   })
 }
 
@@ -1676,7 +1876,7 @@ export const phaseCallsites = [
   ['admission-ownership', '    await ownership(signal)\n    const snapshot', '    const snapshot'],
   ['intermediate-q3-ownership', '      await ownership(signal)\n      await checks.intermediateQ3', '      await checks.intermediateQ3'],
   ['checkpoint-q3-ownership', '    await ownership(signal)\n    await checks.checkpointQ3', '    await checks.checkpointQ3'],
-  ['withdraw-q4', '    await q4(signal, true, until)\n    await withdrawalProducer', '    await withdrawalProducer'],
+  ['withdraw-q4', "        await q4(signal, true, until)\n        mark('q4DoneMs')", ''],
   ['restore-q4', '    await q4(signal, false, until)\n', ''],
   ['restore-second-probe', "    }\n    await probe(handle, 'valid', signal)\n    if (clock.now() > until)", '    }\n    if (clock.now() > until)'],
   ['g1-baseline-probe', "            await probe(baseline, 'valid', signal)\n            await checkpointQ3(signal)", '            await checkpointQ3(signal)'],
@@ -1709,7 +1909,15 @@ export const phaseCallsites = [
   ['p0b-q3', '          await readStep(checkpointQ3)\n', ''],
   ['deployment-health', '      await checks.health(phase, signal)\n', ''],
   ['deployment-intermediate-q3', '      await checks.intermediateQ3(phase, name, signal)\n', ''],
-  ['withdraw-probe', "    await probe(handle ?? await login(signal, 'fresh-login'), 'withdrawn', signal, handle === undefined)\n", ''],
+  ['withdraw-probe', `        await probe(probeHandle, 'withdrawn', signal, allowPrevious, true, {
+          forwards, timing,
+          onSent: () => mark('runnerSentMs'),
+          onReturn: () => mark('runnerReturnMs'),
+          checkBound: () => {
+            if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-withdraw-bound
+          },
+        })
+`, ''],
   ['q1-unawaited', '\n    await checks.checkQ1', '\n    void checks.checkQ1', 'q1'],
   ['checkpoint-q3-unawaited', '    await checks.checkpointQ3', '    void checks.checkpointQ3', 'checkpoint-q3'],
   ['intermediate-q3-unawaited', '      await checks.intermediateQ3', '      void checks.intermediateQ3', 'intermediate-q3'],
@@ -1803,6 +2011,33 @@ phaseCallsites.push(
   { id: 'abort-health', file: 'phases.mjs', from: "        await checks.health('re', signal)", to: '', testId: 'abort-seam-g3' },
   { id: 'abort-retry-expected-images', file: 'checks.mjs', from: "['EMERGENCY_C_MANIFEST', 'EMERGENCY_C_RETRY'].includes(applied)",
     to: "['EMERGENCY_C_MANIFEST'].includes(applied)", testId: 'abort-seam-retry' },
+)
+
+phaseCallsites.push(
+  { id: 'withdraw-reuse-forwards', file: 'phases.mjs', from: '? await withdrawal.forwards.use(use, signal)',
+    to: '? await replicas(checks, phase, use, signal, allowPrevious)', testId: 'held-withdraw-happy' },
+  { id: 'withdraw-close-forwards', file: 'phases.mjs', from: 'try { await forwards?.close() }',
+    to: 'try { void forwards }', testId: 'held-withdraw-happy' },
+  { id: 'withdraw-reverify-forwards', file: 'phases.mjs', from: '        await forwards.reverify(signal)',
+    to: '', testIds: ['resource-version', 'revision', 'replicaset', 'pod-uid', 'pod-unready', 'pod-deleting'].map((id) => 'held-withdraw-' + id) },
+  { id: 'withdraw-child-before', file: 'session.mjs',
+    from: '        requireAlive(reason)',
+    to: '        if (!holdForApply) requireAlive(reason)', testId: 'held-withdraw-child-before' },
+  { id: 'withdraw-child-after', file: 'session.mjs', from: 'if ((holdForApply || completed) && children.some',
+    to: 'if (!holdForApply && completed && children.some', testId: 'held-withdraw-child-after' },
+  { id: 'withdraw-partial-setup', file: 'session.mjs', from: '    await close()\n    throw error',
+    to: '    throw error', testId: 'held-withdraw-partial-setup' },
+  { id: 'withdraw-runner-request-milestone', file: 'phases.mjs', from: "          onSent: () => mark('runnerSentMs'),",
+    to: '', testId: 'held-withdraw-runner-timeout' },
+  { id: 'withdraw-start-clock-before-setup', file: 'phases.mjs', from: '    const start = clock.now()\n    const epoch',
+    to: '    const start = clock.now() - (name === "WITHDRAW" ? 20000 : 0)\n    const epoch', testId: 'held-withdraw-happy' },
+  { id: 'withdraw-per-probe-forwards', file: 'phases.mjs',
+    from: 'await replicas(checks, phase, use, signal, allowPrevious, { now: clock.now, forwardSetupMs })',
+    to: 'await use([{ slot: 0, podName: "pod-0", port: 41001 }, { slot: 1, podName: "pod-1", port: 41002 }])',
+    testId: 'held-withdraw-happy' },
+  { id: 'withdraw-abort-route-no-forwards', file: 'phases.mjs', from: "      check = 'signal'\n      signal.throwIfAborted()",
+    to: "      check = 'signal'\n      signal.throwIfAborted()\n      await replicas(checks, phase, () => {}, signal)",
+    testId: 'held-withdraw-abort-route' },
 )
 
 async function callsites() {

@@ -25,7 +25,7 @@ import { assertUndoDryRun } from './expectations-server.mjs'
 import { scanSecrets } from './packages.mjs'
 import { AbortRoutingStop, COMMANDS, derivedCommands, PROCEDURE_MANAGER, ProcedureRefusal, ProcedureStop, phaseStop } from './procedure.mjs'
 import { q9Roles } from './q9.mjs'
-import { checkSessionOutcome, startSession, withReplicas } from './session.mjs'
+import { checkSessionOutcome, openReplicaForwards, startSession, withReplicas } from './session.mjs'
 
 const service = 'Service/observed-state-producer'
 const manager = 'ok-173-breakglass'
@@ -71,7 +71,7 @@ export function consoleEpoch(object) {
 
 export async function runRehearsalPhases(config, prepared, {
   procedure, gate, read, inspect, routes, abort, curl, acceptedReadWarning = () => {},
-  checks: makeChecks = createChecks, session: makeSession = startSession, replicas = withReplicas, clock = defaultClock,
+  checks: makeChecks = createChecks, session: makeSession = startSession, replicas = withReplicas, openReplicas = openReplicaForwards, clock = defaultClock,
 }) {
   const latchStop = procedure?.latchStop
   if (typeof latchStop !== 'function') phaseStop('p0', 'procedure latch required') // guard: phases-latch
@@ -110,7 +110,12 @@ export async function runRehearsalPhases(config, prepared, {
     return copies.get(key)
   }
   const input = (name) => write(inputs.get((name.endsWith('pre-h-allowlist') ? 'pre-h' : 'post-h') + '/' + name + '.json'))
-  const run = (steps, env, id = phase + '-' + ++sequence) => procedure(id, steps, env)
+  let procedureStep
+  const run = async (steps, env, id = phase + '-' + ++sequence) => {
+    procedureStep = 'phase-' + id
+    try { return await procedure(id, steps, env) }
+    finally { procedureStep = undefined }
+  }
   const readStep = (check) => run([{ command: 'inspect', check: (_, signal) => check(signal) }])
   async function commandRead(args, signal, reason, command) {
     let result
@@ -313,8 +318,8 @@ export async function runRehearsalPhases(config, prepared, {
     }
     noted('q8')
   }
-  async function request(message, signal) {
-    const response = checkSessionOutcome(phase, message.action, await session.request(phase, message, { signal }))
+  async function request(message, signal, timing) {
+    const response = checkSessionOutcome(phase, message.action, await session.request(phase, message, { signal, ...timing }))
     const responseFields = ['ok', 'outcome', 'handle', 'elapsedMs', 'status', 'cookieSent', 'parked', 'codeIssued', 'control', 'transactionCookieSent', 'newSession', 'protectedStatus', 'records']
     if (Object.keys(response).some((key) => !responseFields.includes(key))) fail('session evidence shape') // guard: phases-response-shape
     try { scanSecrets(Buffer.from(JSON.stringify(response)), config, { sessionEvidence: true }) }
@@ -343,9 +348,21 @@ export async function runRehearsalPhases(config, prepared, {
     if (control && (result.control !== true || result.status !== 303 || result.transactionCookieSent !== true)) fail('session control proof missing') // guard: phases-control
     noted(action, { status: result.status, elapsedMs: result.elapsedMs, parkAgeMs, marginMs: 300000 - Math.max(result.elapsedMs, parkAgeMs), transactionCookieSent: true })
   }
-  async function probe(handle, expectation, signal, allowPrevious, verifyUi = true) {
-    const result = await replicas(checks, phase, (ports) =>
-      request({ action: 'probe', handle, expectation, routes, replicas: ports, verifyUi }, signal), signal, allowPrevious)
+  async function probe(handle, expectation, signal, allowPrevious, verifyUi = true, withdrawal) {
+    const forwardSetupMs = withdrawal?.timing.forwardSetupMs ?? []
+    const runnerOffsetsMs = {}
+    noted('probe-timing', { procedureStep, expectation, forwardSetupMs, runnerOffsetsMs })
+    const use = (ports) => request({
+      action: 'probe', handle, expectation, routes, replicas: ports, verifyUi, ...(withdrawal && { freshIngress: true }),
+    }, signal, {
+      onSent: withdrawal?.onSent,
+      onReturn: withdrawal?.onReturn,
+      onProgress: (milestone, ms) => { runnerOffsetsMs[milestone] = ms },
+    })
+    const result = withdrawal
+      ? await withdrawal.forwards.use(use, signal)
+      : await replicas(checks, phase, use, signal, allowPrevious, { now: clock.now, forwardSetupMs })
+    if (withdrawal) signal.throwIfAborted()
     const wanted = expectation === 'valid' ? 200 : expectation === 'withdrawn' ? 503 : 403
     const sessionStatus = expectation === 'rejected' ? 401 : 200
     const records = result?.records
@@ -356,6 +373,10 @@ export async function runRehearsalPhases(config, prepared, {
         && subset[4].route === 'session' && subset[4].status === sessionStatus && subset[4].cookieSent === true
     })) fail('session four-view replica proof missing') // guard: phases-four-views
     if (expectation === 'withdrawn' && verifyUi && await inspectCheck('withdrawn-ui', { routes }, signal) !== true) fail('withdrawn UI proof failed') // guard: phases-safe-ui
+    if (withdrawal) {
+      signal.throwIfAborted()
+      withdrawal.checkBound()
+    }
     if (expectation !== 'rejected') lastVerifiedHandle = handle
     noted('probe', { expectation, records: records.map(({ attribution, slot, route, status, elapsedMs, cookieSent }) =>
       ({ attribution, slot, route, status, elapsedMs, cookieSent })) })
@@ -376,12 +397,41 @@ export async function runRehearsalPhases(config, prepared, {
       await clock.sleep(Math.min(pollMs, until - clock.now()), signal)
     }
   }
-  async function withdraw(handle, signal, start) {
-    const until = start + COMMANDS.withdraw.bound * 1000
-    await q4(signal, true, until)
-    await withdrawalProducer(signal, until)
-    await probe(handle ?? await login(signal, 'fresh-login'), 'withdrawn', signal, handle === undefined)
-    if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-withdraw-bound
+  async function withdraw(handle) {
+    const allowPrevious = handle === undefined
+    let forwards
+    const timing = { forwardSetupMs: [], parentOffsetsMs: {} }
+    try {
+      await apply('WITHDRAW', 'withdraw', 'WITHDRAW', async (signal, start) => {
+        const until = start + COMMANDS.withdraw.bound * 1000
+        const mark = (name) => { timing.parentOffsetsMs[name] = clock.now() - start }
+        timing.procedureStep = procedureStep
+        // The procedure invokes the check after apply and its mandatory readback.
+        mark('applyEndMs')
+        await q4(signal, true, until)
+        mark('q4DoneMs')
+        await withdrawalProducer(signal, until)
+        mark('producerDoneMs')
+        const probeHandle = handle ?? await login(signal, 'fresh-login')
+        await forwards.reverify(signal)
+        mark('replicasVerifiedMs')
+        signal.throwIfAborted()
+        await probe(probeHandle, 'withdrawn', signal, allowPrevious, true, {
+          forwards, timing,
+          onSent: () => mark('runnerSentMs'),
+          onReturn: () => mark('runnerReturnMs'),
+          checkBound: () => {
+            if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-withdraw-bound
+          },
+        })
+      }, async (signal) => {
+        timing.procedureStep = procedureStep
+        forwards = await openReplicas(checks, phase, signal, allowPrevious, { now: clock.now, forwardSetupMs: timing.forwardSetupMs })
+      })
+    } finally {
+      try { await forwards?.close() }
+      finally { noted('withdraw', timing) }
+    }
   }
   async function withdrawRoute(signal, start, reportFailure) {
     const until = start + COMMANDS.withdraw.bound * 1000
@@ -599,7 +649,7 @@ export async function runRehearsalPhases(config, prepared, {
         case 'g3-withdraw': {
           const handle = await validBefore('valid', true)
           await enter()
-          await apply('WITHDRAW', 'withdraw', 'WITHDRAW', (signal, start) => withdraw(handle, signal, start))
+          await withdraw(handle)
           break
         }
         case 'g3-rollback':
@@ -630,7 +680,7 @@ export async function runRehearsalPhases(config, prepared, {
           let flow
           const handle = await validBefore('valid')
           await enter()
-          await apply('WITHDRAW', 'withdraw', 'WITHDRAW', (signal, start) => withdraw(handle, signal, start))
+          await withdraw(handle)
           await apply('EMERGENCY_P_MANIFEST', 'emergency-producer', 'EMERGENCY_P_MANIFEST', undefined, async (signal) => { flow = await park(signal) })
           await apply('EMERGENCY_C_MANIFEST', 'emergency-console', 'EMERGENCY_C_MANIFEST')
           await recoverService(handle, flow, 'EMERGENCY_C_MANIFEST')
@@ -640,7 +690,7 @@ export async function runRehearsalPhases(config, prepared, {
           let flow
           const handle = await validBefore('valid')
           await enter()
-          await apply('WITHDRAW', 'withdraw', 'WITHDRAW', (signal, start) => withdraw(handle, signal, start))
+          await withdraw(handle)
           await apply(recoveryArtifacts[0], 'recovery-bootstrap', 'ARTIFACT', undefined, async (signal) => { flow = await park(signal) })
           await apply(recoveryArtifacts[1], 'recovery-post', 'ARTIFACT')
           await recoverService(handle, flow, recoveryArtifacts[1])

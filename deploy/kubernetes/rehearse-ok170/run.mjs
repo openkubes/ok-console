@@ -448,7 +448,18 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
 }
 
 function phaseDurations(output, withdrawalTimings) {
-  return Object.fromEntries([...regularTree(output, 'run').entries()]
+  const files = regularTree(output, 'run')
+  const observations = files.get('phase-observations.json')
+  const events = observations ? JSON.parse(observations).events : []
+  const summaries = {}
+  for (const { check, phase, procedureStep, ...timing } of events) {
+    if (check !== 'withdraw' && check !== 'probe-timing') continue
+    const summary = summaries[procedureStep ?? 'phase-' + phase] ??= {}
+    const key = check === 'withdraw' ? 'withdrawals' : 'probes'
+    summary[key] ??= []
+    summary[key].push(timing)
+  }
+  const durations = Object.fromEntries([...files.entries()]
     .filter(([name]) => /^procedure\/phase-[a-z0-9-]+\/timings\.json$/.test(name))
     .map(([name, bytes]) => {
       const timing = JSON.parse(bytes)
@@ -464,6 +475,8 @@ function phaseDurations(output, withdrawalTimings) {
         steps: timing.steps.map(({ command, elapsedMs, boundSeconds }) => ({ command, elapsedMs, boundSeconds })),
       }]
     }))
+  for (const [phase, summary] of Object.entries(summaries)) Object.assign(durations[phase] ??= {}, summary)
+  return durations
 }
 
 export function finishRecord(output, config, record, reviewed) {

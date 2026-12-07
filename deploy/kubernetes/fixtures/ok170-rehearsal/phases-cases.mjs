@@ -1595,16 +1595,24 @@ rows.push({ id: 'concurrent procedure call during beforeApply', regression: true
   assert.equal(evidence.at(-1).reason, 'STOP procedure phase active')
 } })
 
-const withdrawalDrifts = ['resource-version', 'revision', 'replicaset', 'pod-uid', 'pod-unready', 'pod-deleting', 'child-before', 'child-after']
+const withdrawalDrifts = [
+  'deployment-uid', 'resource-version', 'revision', 'replicaset', 'pod-name', 'pod-uid', 'pod-owner',
+  'slots-swapped', 'pod-not-running', 'pod-unready', 'pod-deleting', 'child-before', 'child-after',
+]
 async function heldWithdrawal(run, dir, scenario, open = openReplicaForwards) {
   const f = fixture(dir, scenario === 'abort-route' ? 'abort-seam-g3' : undefined, 'rendered')
   const io = f.dependencies
   const trace = []
+  const afterApplyRecords = []
+  const afterApplyTargets = []
   const started = []
   let elapsed = 0, afterApply = false, scheduled = false, openKind = 'per-probe', controller
+  let applyAttemptAt, verdictConsumedAt
+  let releaseReply, pendingCheck, lateCheckFailure
   const abortRouteSteps = [], abortRouteRequests = []
   const revisionKey = 'deployment.kubernetes.io/revision'
-  const stop = scenario === 'runner-timeout' ? new ProcedureStop('g3-withdraw', 'phase check timed out') : undefined
+  const timeout = scenario === 'runner-timeout' ? new ProcedureStop('g3-withdraw', 'phase check timed out') : undefined
+  const applyAbort = scenario === 'apply-abort' ? new ProcedureStop('g3-withdraw', 'fixture apply aborted') : undefined
   const scope = (phase) => phase === 'g3-withdraw' && scheduled
   const checks = io.checks, procedure = io.procedure, makeSession = io.session
   const now = io.clock.now
@@ -1613,48 +1621,53 @@ async function heldWithdrawal(run, dir, scenario, open = openReplicaForwards) {
     ...checks(...args), latchStop: procedure.latchStop,
     async k(phase, argv) {
       const drift = scope(phase) && afterApply ? scenario : undefined
+      const uid = drift === 'deployment-uid' ? 'replacement-console' : 'console'
+      // A synthetic revision change with the identical resourceVersion isolates revision equality.
       const revision = drift === 'revision' ? '2' : '1'
-      const rs = drift === 'replicaset' ? 'replacement-rs' : 'console-rs'
+      const rs = 'console-rs'
       if (scope(phase) && afterApply) {
         trace.push(argv[1])
         elapsed += 200
         if (drift === 'child-before' && argv[1] === 'pods') started[0].child.kill('SIGTERM')
-      }
+      } else if (scope(phase) && openKind === 'held') elapsed += 100
       const ns = 'openkubes-console'
       const owner = (kind, uid) => [{ controller: true, kind, uid }]
       return JSON.stringify({
         'deployment/ok-console': {
-          kind: 'Deployment', metadata: { name: 'ok-console', namespace: ns, uid: 'console',
+          kind: 'Deployment', metadata: { name: 'ok-console', namespace: ns, uid,
             resourceVersion: drift === 'resource-version' ? '101' : '100', annotations: { [revisionKey]: revision } },
           spec: { selector: { matchLabels: { app: 'console' } } },
         },
         replicasets: { items: [{ metadata: {
-          name: rs, uid: rs, annotations: { [revisionKey]: revision }, ownerReferences: owner('Deployment', 'console'),
+          name: drift === 'replicaset' ? 'replacement-rs' : rs, uid: rs, annotations: { [revisionKey]: revision }, ownerReferences: owner('Deployment', uid),
         } }] },
         pods: { items: [1, 0].map((slot) => ({
-          kind: 'Pod', metadata: { name: 'pod-' + slot, namespace: ns,
-            uid: 'uid-' + slot + (slot === 1 && drift === 'pod-uid' ? '-new' : ''),
-            ownerReferences: owner('ReplicaSet', rs),
+          kind: 'Pod', metadata: { name: 'pod-' + slot + (slot === 1 && drift === 'pod-name' ? '-new' : ''), namespace: ns,
+            uid: 'uid-' + (drift === 'slots-swapped' ? 1 - slot : slot) + (slot === 1 && drift === 'pod-uid' ? '-new' : ''),
+            ownerReferences: [{ ...owner('ReplicaSet', rs)[0],
+              name: slot === 1 && drift === 'pod-owner' ? 'different-owner' : rs }],
             ...(slot === 1 && drift === 'pod-deleting' && { deletionTimestamp: '2026-01-01T00:00:00Z' }) },
-          status: { phase: 'Running', conditions: [{ type: 'Ready', status: slot === 1 && drift === 'pod-unready' ? 'False' : 'True' }] },
+          status: { phase: slot === 1 && drift === 'pod-not-running' ? 'Pending' : 'Running', conditions: [{ type: 'Ready', status: slot === 1 && drift === 'pod-unready' ? 'False' : 'True' }] },
         })) },
       }[argv[1]])
     },
     startPortForward(name) {
       const slot = Number(name.at(-1))
       const child = new EventEmitter()
-      const port = 41000 + f.history.length + slot
+      const held = openKind === 'held' && scope('g3-withdraw')
+      const port = held && scenario === 'duplicate-port' ? 41999 : 41000 + f.history.length + slot
       Object.assign(child, {
         stdout: new PassThrough(), pid: 100 + slot, exitCode: null, signalCode: null,
         kill(signal) {
+          if (held) elapsed += 25
           child.signalCode = signal
           child.stdout.end()
           child.emit('exit')
         },
       })
       f.history.push({ name: 'forward', kind: openKind, port })
-      if (openKind === 'held' && scope('g3-withdraw')) {
-        started.push({ child, port })
+      if (held) {
+        started.push({ child, port, podName: name, slot })
         trace.push('forward-' + slot)
         elapsed += 10000
       }
@@ -1676,15 +1689,23 @@ async function heldWithdrawal(run, dir, scenario, open = openReplicaForwards) {
       const [step] = steps
       await procedure(id, [{
         ...step,
-        onAttempt() { step.onAttempt(); trace.push('apply-attempt'); afterApply = true },
+        onAttempt() {
+          step.onAttempt()
+          trace.push('apply-attempt')
+          applyAttemptAt = elapsed
+          assert.equal(started.filter(({ child }) => child.signalCode === null).length, 2)
+          if (applyAbort) throw applyAbort
+          afterApply = true
+        },
         async check(stdout, signal, metadata) {
           elapsed += 100
-          if (!stop) return step.check(stdout, signal, metadata)
+          if (!timeout) return step.check(stdout, signal, metadata)
           controller = new AbortController()
-          const timeout = new Promise((_, reject) => {
-            controller.signal.addEventListener('abort', () => reject(stop), { once: true })
+          const expired = new Promise((_, reject) => {
+            controller.signal.addEventListener('abort', () => reject(timeout), { once: true })
           })
-          await Promise.race([step.check(stdout, controller.signal, metadata), timeout])
+          pendingCheck = step.check(stdout, controller.signal, metadata)
+          await Promise.race([pendingCheck, expired])
         },
       }], env, opts)
       scheduled = false
@@ -1706,23 +1727,55 @@ async function heldWithdrawal(run, dir, scenario, open = openReplicaForwards) {
       async request(phase, message, timing) {
         if (message.action !== 'probe') return session.request(phase, message, timing)
         timing.onSent?.()
-        timing.onProgress?.('firstRecordMs', 10)
-        if (scope(phase) && afterApply && message.expectation === 'withdrawn') {
+        const postApply = scope(phase) && afterApply && message.expectation === 'withdrawn'
+        if (postApply) {
           trace.push('runner')
-          trace.push(message.replicas.map(({ port }) => port))
-          if (scenario === 'runner-timeout') {
-            controller.abort()
-            return new Promise(() => {})
+          afterApplyTargets.push(...message.replicas)
+          assert.equal(message.freshIngress, true)
+          assert.equal(message.verifyUi, true)
+          if (timeout) {
+            await new Promise((resolve) => {
+              releaseReply = resolve
+              elapsed += 29200
+              controller.abort(timeout)
+            })
           }
           if (scenario === 'child-after') started[0].child.kill('SIGTERM')
-          elapsed += scenario === 'late' ? 29300 : 29100
+          if (!timeout) elapsed += scenario === 'late' ? 29300 : 29100
         }
         const result = await session.request(phase, message, timing)
+        if (postApply) afterApplyRecords.push(...result.records)
+        timing.onProgress?.('firstRecordMs', 10)
         timing.onProgress?.('lastRecordMs', 20)
         timing.onReturn?.()
         return result
       },
     }
+  }
+  const inspect = io.inspect
+  io.inspect = async (...args) => {
+    const [phase, check] = args
+    if (scope(phase) && check === 'withdrawn-ui') {
+      if (!afterApply) return true
+      trace.push('ui-verdict')
+      assert.equal(started.filter(({ child }) => child.signalCode === null).length, 2)
+      if (scenario === 'exact-bound') elapsed += 100
+      if (scenario === 'late-ui') elapsed += 200
+      verdictConsumedAt = elapsed
+      return scenario !== 'bad-ui'
+    }
+    return inspect(...args)
+  }
+  const abort = io.abort
+  io.abort = async (details) => {
+    if (timeout && details.phase === 'g3-withdraw') {
+      assert.equal(details.failure, timeout)
+      assert.ok(started.every(({ child }) => child.signalCode === 'SIGTERM'))
+      assert.equal(typeof releaseReply, 'function')
+      releaseReply()
+      try { await pendingCheck } catch (error) { lateCheckFailure = error }
+    }
+    return abort(details)
   }
   const read = io.read
   io.read = (...args) => {
@@ -1736,28 +1789,38 @@ async function heldWithdrawal(run, dir, scenario, open = openReplicaForwards) {
   const { events } = parseFile(join(dir, 'phase-observations.json'))
   const withdraw = events.find(({ phase, check }) => phase === 'g3-withdraw' && check === 'withdraw')
   const probe = events.find(({ phase, check, expectation }) => phase === 'g3-withdraw' && check === 'probe-timing' && expectation === 'withdrawn')
-  const proved = events.some(({ phase, check, expectation }) => phase === 'g3-withdraw' && check === 'probe' && expectation === 'withdrawn')
+  const proved = events.find(({ phase, check, expectation }) => phase === 'g3-withdraw' && check === 'probe' && expectation === 'withdrawn')
   if (withdrawalDrifts.includes(scenario)) {
     assert.equal(failure?.message, 'STOP g3-withdraw session-withdraw-replica-drift')
     assert.equal(failure.code, 'OK170_PHASE_STOP')
-    assert.equal(proved, false)
+    assert.equal(proved, undefined)
     assert.equal(trace.includes('runner'), scenario === 'child-after')
   } else if (scenario === 'partial-setup') {
     assert.equal(failure?.message, 'STOP g3-withdraw session-port-forward-unavailable')
     assert.deepEqual(trace, ['forward-0', 'forward-1'])
     assert.equal(f.applies.includes('WITHDRAW'), false)
-    assert.equal(proved, false)
-  } else if (scenario === 'runner-timeout') {
-    assert.equal(failure, stop)
+    assert.equal(proved, undefined)
+  } else if (scenario === 'duplicate-port' || scenario === 'apply-abort') {
+    assert.equal(failure?.message, 'STOP g3-withdraw ' + (applyAbort ? 'fixture apply aborted' : 'session-duplicate-port'))
+    assert.equal(started.length, 2)
+    assert.equal(trace.includes('apply-attempt'), Boolean(applyAbort))
+    assert.equal(trace.includes('runner'), false)
+    assert.equal(proved, undefined)
+  } else if (timeout) {
+    assert.equal(failure, timeout)
+    assert.equal(lateCheckFailure?.message, 'STOP g3-withdraw session-withdraw-replica-drift')
     assert.deepEqual(withdraw.parentOffsetsMs, {
       applyEndMs: 100, q4DoneMs: 100, producerDoneMs: 200, replicasVerifiedMs: 800, runnerSentMs: 800,
     })
-    assert.deepEqual(probe.runnerOffsetsMs, { firstRecordMs: 10 })
-    assert.equal(proved, false)
-  } else if (scenario === 'late') {
-    assert.equal(failure?.message, 'STOP g3-withdraw withdrawal time bound exceeded')
-    assert.equal(withdraw.parentOffsetsMs.runnerReturnMs, 30100)
-    assert.equal(proved, false)
+    assert.deepEqual(probe.runnerOffsetsMs, {})
+    assert.equal(trace.includes('ui-verdict'), false)
+    assert.equal(proved, undefined)
+  } else if (['late', 'late-ui', 'bad-ui'].includes(scenario)) {
+    const reason = scenario === 'bad-ui' ? 'withdrawn UI proof failed' : 'withdrawal time bound exceeded'
+    assert.equal(failure?.message, 'STOP g3-withdraw ' + reason)
+    assert.equal(withdraw.parentOffsetsMs.runnerReturnMs, scenario === 'late' ? 30100 : 29900)
+    assert.equal(trace.at(-1), 'ui-verdict')
+    assert.equal(proved, undefined)
   } else {
     if (scenario === 'abort-route') {
       assert.equal(failure?.message, 'STOP g3-rollback Deployment rollout failed')
@@ -1765,10 +1828,10 @@ async function heldWithdrawal(run, dir, scenario, open = openReplicaForwards) {
       assert.deepEqual(abortRouteSteps, ['abort-withdraw'])
       assert.deepEqual(abortRouteRequests, [])
     } else assert.equal(failure?.message, undefined)
-    assert.equal(proved, true)
-    assert.deepEqual(trace, ['forward-0', 'forward-1', 'apply-attempt', 'deployment/ok-console', 'replicasets', 'pods', 'runner', started.map(({ port }) => port)])
+    assert.ok(proved)
+    assert.deepEqual(trace, ['forward-0', 'forward-1', 'apply-attempt', 'deployment/ok-console', 'replicasets', 'pods', 'runner', 'ui-verdict'])
+    assert.equal(withdraw.parentOffsetsMs.applyEndMs, 100)
     assert.equal(withdraw.parentOffsetsMs.runnerReturnMs, 29900)
-    assert.deepEqual(withdraw.forwardSetupMs, [10000, 10000])
     assert.deepEqual(probe.runnerOffsetsMs, { firstRecordMs: 10, lastRecordMs: 20 })
     if (scenario !== 'abort-route') {
       const probes = f.history.filter(({ name }) => name === 'probe')
@@ -1781,9 +1844,25 @@ async function heldWithdrawal(run, dir, scenario, open = openReplicaForwards) {
       }
     }
   }
+  if (['happy', 'exact-bound', 'late-ui', 'bad-ui'].includes(scenario)) {
+    const expectedRecords = [['ingress-tls', null], ['port-forward-http', 0], ['port-forward-http', 1]].flatMap(([attribution, slot]) =>
+      [503, 503, 503, 503, 200].map((status, index) =>
+        ({ attribution, slot, route: index === 4 ? 'session' : 'protected', status, elapsedMs: 1, cookieSent: true })))
+    assert.deepEqual(afterApplyRecords, expectedRecords)
+    assert.deepEqual(afterApplyTargets, started.map(({ slot, podName, port }) => ({ slot, podName, port })))
+    assert.equal(verdictConsumedAt - applyAttemptAt, { 'exact-bound': 30000, 'late-ui': 30100 }[scenario] ?? 29900)
+    if (proved) assert.deepEqual(proved.records, expectedRecords)
+  }
+  if (['happy', 'exact-bound', 'late-ui', 'bad-ui', 'apply-abort', 'runner-timeout'].includes(scenario)) {
+    assert.equal(started.length, 2)
+    assert.equal(withdraw.preApplyInventoryMs, 300)
+    assert.deepEqual(withdraw.forwardSetupMs, [10000, 10000])
+    assert.equal(withdraw.forwardTeardownMs, 50)
+  }
 }
 
-for (const scenario of [...withdrawalDrifts, 'partial-setup', 'runner-timeout', 'happy', 'abort-route']) {
+for (const scenario of [...withdrawalDrifts, 'partial-setup', 'duplicate-port', 'apply-abort',
+  'runner-timeout', 'happy', 'exact-bound', 'late-ui', 'bad-ui', 'abort-route']) {
   rows.push({ id: 'held-withdraw-' + scenario, regression: true, run: (run, dir, open) => heldWithdrawal(run, dir, scenario, open) })
 }
 
@@ -1912,7 +1991,9 @@ export const phaseCallsites = [
   ['withdraw-probe', `        await probe(probeHandle, 'withdrawn', signal, allowPrevious, true, {
           forwards, timing,
           onSent: () => mark('runnerSentMs'),
-          onReturn: () => mark('runnerReturnMs'),
+          onReturn: () => {
+            if (!signal.aborted) mark('runnerReturnMs')
+          },
           checkBound: () => {
             if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-withdraw-bound
           },
@@ -2017,9 +2098,49 @@ phaseCallsites.push(
   { id: 'withdraw-reuse-forwards', file: 'phases.mjs', from: '? await withdrawal.forwards.use(use, signal)',
     to: '? await replicas(checks, phase, use, signal, allowPrevious)', testId: 'held-withdraw-happy' },
   { id: 'withdraw-close-forwards', file: 'phases.mjs', from: 'try { await forwards?.close() }',
-    to: 'try { void forwards }', testId: 'held-withdraw-happy' },
-  { id: 'withdraw-reverify-forwards', file: 'phases.mjs', from: '        await forwards.reverify(signal)',
-    to: '', testIds: ['resource-version', 'revision', 'replicaset', 'pod-uid', 'pod-unready', 'pod-deleting'].map((id) => 'held-withdraw-' + id) },
+    to: 'try { void forwards }', testIds: ['happy', 'runner-timeout', 'bad-ui', 'apply-abort'].map((id) => 'held-withdraw-' + id) },
+  ...[
+    ['deployment-uid', 'deployment.uid'], ['resource-version', 'deployment.resourceVersion'], ['revision', 'deployment.revision'],
+    ['pod-name', 'pods[1].name'], ['pod-uid', 'pods[1].uid'], ['pod-owner', 'pods[1].owner.name'], ['replicaset', 'replicaSet.name'],
+  ].map(([id, field]) => ({
+    id: 'withdraw-' + id, file: 'session.mjs', from: '        if (typeof resourceVersion',
+    to: `        if (current) current.${field} = inventory.${field}\n        if (typeof resourceVersion`,
+    testId: 'held-withdraw-' + id,
+  })),
+  { id: 'withdraw-slot-pod-uids', file: 'session.mjs', from: '        if (typeof resourceVersion',
+    to: '        if (current) current.pods.forEach((pod, slot) => { pod.uid = inventory.pods[slot].uid })\n        if (typeof resourceVersion',
+    testId: 'held-withdraw-slots-swapped' },
+  ...[
+    ['pod-not-running', "pod.status?.phase === 'Running'", 'true'],
+    ['pod-unready', "pod.status.conditions.some((condition) => condition?.type === 'Ready' && condition.status === 'True')", 'true'],
+    ['pod-deleting', 'pod.metadata.deletionTimestamp === undefined', 'true'],
+  ].map(([id, from, to]) => ({
+    id: 'withdraw-' + id, file: 'session.mjs', from, to, testId: 'held-withdraw-' + id,
+  })),
+  { id: 'withdraw-duplicate-port', file: 'session.mjs', from: "    if (replicas[0].port === replicas[1].port) phaseStop(phase, 'session-duplicate-port')",
+    to: '', testId: 'held-withdraw-duplicate-port' },
+  { id: 'withdraw-verdict-consumption-bound', file: 'phases.mjs',
+    from: "      withdrawal.checkBound()\n    }\n    if (expectation",
+    to: "    }\n    if (expectation",
+    testId: 'held-withdraw-late-ui' },
+  { id: 'withdraw-inclusive-bound', file: 'phases.mjs',
+    from: "if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-withdraw-bound",
+    to: "if (clock.now() >= until) fail('withdrawal time bound exceeded') // guard: phases-withdraw-bound",
+    testId: 'held-withdraw-exact-bound' },
+  { id: 'withdraw-inventory-timing', file: 'session.mjs',
+    from: 'if (withdrawalTiming) withdrawalTiming.preApplyInventoryMs = now() - started',
+    to: '', testId: 'held-withdraw-happy' },
+  { id: 'withdraw-teardown-timing', file: 'session.mjs',
+    from: 'if (withdrawalTiming) withdrawalTiming.forwardTeardownMs = now() - started',
+    to: '', testId: 'held-withdraw-happy' },
+  { id: 'withdraw-late-return-timing', file: 'phases.mjs', from: "            if (!signal.aborted) mark('runnerReturnMs')",
+    to: "            mark('runnerReturnMs')", testId: 'held-withdraw-runner-timeout' },
+  { id: 'withdraw-late-progress-timing', file: 'phases.mjs', from: '        if (!withdrawal || !signal.aborted) runnerOffsetsMs[milestone] = ms',
+    to: '        runnerOffsetsMs[milestone] = ms', testId: 'held-withdraw-runner-timeout' },
+  { id: 'withdraw-fresh-ui-wiring', file: 'phases.mjs',
+    from: "expectation === 'withdrawn' && verifyUi && await inspectCheck('withdrawn-ui', { routes }, signal) !== true",
+    to: "expectation === 'withdrawn' && verifyUi && !withdrawal && await inspectCheck('withdrawn-ui', { routes }, signal) !== true",
+    testId: 'held-withdraw-bad-ui' },
   { id: 'withdraw-child-before', file: 'session.mjs',
     from: '        requireAlive(reason)',
     to: '        if (!holdForApply) requireAlive(reason)', testId: 'held-withdraw-child-before' },

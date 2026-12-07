@@ -152,19 +152,24 @@ export function withReplicas(checks, phase, use, signal, allowPrevious = false, 
 }
 
 export async function openReplicaForwards(checks, phase, signal, allowPrevious = false, {
-  now = () => performance.now(), forwardSetupMs = [], holdForApply = true,
+  now = () => performance.now(), forwardSetupMs = [], withdrawalTiming, holdForApply = true,
 } = {}) {
   const children = []
   const requireAlive = (reason) => {
     if (children.some((child) => !alive(child))) phaseStop(phase, reason) // guard: session-forward-before-use
   }
   const close = async () => {
-    await Promise.all(children.map((child) => terminate(child)))
+    const started = now()
+    try { await Promise.all(children.map((child) => terminate(child))) }
+    finally { if (withdrawalTiming) withdrawalTiming.forwardTeardownMs = now() - started }
     const remaining = children.flatMap((child, slot) => alive(child) ? [slot] : [])
     if (holdForApply && remaining.length) phaseStop(phase, 'session-port-forward cleanup incomplete (slots=' + remaining.join(',') + ')') // guard: session-forward-cleanup
   }
   try {
-    const inventory = await readyConsolePods(checks, phase, signal, allowPrevious)
+    const started = now()
+    let inventory
+    try { inventory = await readyConsolePods(checks, phase, signal, allowPrevious) }
+    finally { if (withdrawalTiming) withdrawalTiming.preApplyInventoryMs = now() - started }
     const replicas = []
     for (const [slot, { name: podName }] of inventory.pods.entries()) {
       const started = now()

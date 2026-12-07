@@ -813,6 +813,7 @@ add('withdraw-partial-probe-timing', (api, dir) => configured(dir, async (f, out
   const procedureStep = 'phase-g3-withdraw-23'
   const parentOffsetsMs = { applyEndMs: 120, q4DoneMs: 750, producerDoneMs: 900, replicasVerifiedMs: 1800, runnerSentMs: 1810 }
   const forwardSetupMs = [2000, 2250]
+  const forwardTiming = { preApplyInventoryMs: 830, forwardSetupMs, forwardTeardownMs: 20 }
   const runnerOffsetsMs = { firstRecordMs: 310 }
   const failure = new (api.procedure ?? procedure).ProcedureStop('g3-withdraw-23', 'phase check timed out')
   await assert.rejects(() => api.runRehearsal(f.config, target, {
@@ -824,7 +825,7 @@ add('withdraw-partial-probe-timing', (api, dir) => configured(dir, async (f, out
       writeFileSync(join(stepDir, 'timings.json'), JSON.stringify({ elapsedMs: 30100, boundSeconds: null,
         steps: [{ command: 'withdraw', elapsedMs: 30100, boundSeconds: 30 }] }))
       writeFileSync(join(target, 'phase-observations.json'), JSON.stringify({ events: [
-        { phase: 'g3-withdraw', procedureStep, check: 'withdraw', parentOffsetsMs, forwardSetupMs },
+        { phase: 'g3-withdraw', procedureStep, check: 'withdraw', parentOffsetsMs, ...forwardTiming },
         { phase: 'g3-withdraw', procedureStep, check: 'probe-timing', expectation: 'withdrawn', forwardSetupMs, runnerOffsetsMs },
       ] }))
       throw failure
@@ -833,7 +834,7 @@ add('withdraw-partial-probe-timing', (api, dir) => configured(dir, async (f, out
   const record = JSON.parse(readFileSync(join(target, 'rehearsal-record.json')))
   assert.deepEqual(record.phaseDurations[procedureStep], {
     elapsedMs: 30100, boundSeconds: null, steps: [{ command: 'withdraw', elapsedMs: 30100, boundSeconds: 30 }],
-    withdrawals: [{ parentOffsetsMs, forwardSetupMs }], probes: [{ expectation: 'withdrawn', forwardSetupMs, runnerOffsetsMs }],
+    withdrawals: [{ parentOffsetsMs, ...forwardTiming }], probes: [{ expectation: 'withdrawn', forwardSetupMs, runnerOffsetsMs }],
   })
   assert.ok(verifySums(target).has('phase-observations.json'))
 }))

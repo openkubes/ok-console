@@ -357,7 +357,9 @@ export async function runRehearsalPhases(config, prepared, {
     }, signal, {
       onSent: withdrawal?.onSent,
       onReturn: withdrawal?.onReturn,
-      onProgress: (milestone, ms) => { runnerOffsetsMs[milestone] = ms },
+      onProgress: (milestone, ms) => {
+        if (!withdrawal || !signal.aborted) runnerOffsetsMs[milestone] = ms
+      },
     })
     const result = withdrawal
       ? await withdrawal.forwards.use(use, signal)
@@ -419,14 +421,18 @@ export async function runRehearsalPhases(config, prepared, {
         await probe(probeHandle, 'withdrawn', signal, allowPrevious, true, {
           forwards, timing,
           onSent: () => mark('runnerSentMs'),
-          onReturn: () => mark('runnerReturnMs'),
+          onReturn: () => {
+            if (!signal.aborted) mark('runnerReturnMs')
+          },
           checkBound: () => {
             if (clock.now() > until) fail('withdrawal time bound exceeded') // guard: phases-withdraw-bound
           },
         })
       }, async (signal) => {
         timing.procedureStep = procedureStep
-        forwards = await openReplicas(checks, phase, signal, allowPrevious, { now: clock.now, forwardSetupMs: timing.forwardSetupMs })
+        forwards = await openReplicas(checks, phase, signal, allowPrevious, {
+          now: clock.now, forwardSetupMs: timing.forwardSetupMs, withdrawalTiming: timing,
+        })
       })
     } finally {
       try { await forwards?.close() }

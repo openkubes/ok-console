@@ -248,7 +248,7 @@ afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true })
 })
 // Close browser processes even when an assertion fails.
-import { afterEach } from 'vitest'
+import { afterEach, vi } from 'vitest'
 afterEach(async () => { await runner?.execute({ action: 'close' }) })
 
 const login = () => runner.execute({ action: 'login' })
@@ -501,19 +501,61 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
     epoch++
     expect(await probeWith(result.handle, 'rejected', fourViews, pods('pod-c', 'pod-d'))).toMatchObject({ outcome: 'pass' })
   }, 30000)
-  it.each([false, true])('withdrawn UI with Current visible=%s', async (current) => {
+  it.each([false, true])('withdrawn UI uses post-apply data with Current visible=%s', async (current) => {
     const result = await login()
+    const replicaTargets = pods()
+    const message = { action: 'probe', handle: result.handle, expectation: 'withdrawn',
+      routes: fourViews, replicas: replicaTargets, verifyUi: true, freshIngress: true }
+    expect(await probeWith(result.handle, 'valid', fourViews, replicaTargets)).toMatchObject({
+      outcome: 'pass', records: Array.from({ length: 15 }, () => expect.objectContaining({ status: 200 })),
+    })
     withdrawn = true
+    withdrawnUi = false
+    // A successful earlier verdict must never satisfy the next request.
+    expect(await runner.execute(message)).toMatchObject({ outcome: 'pass' })
+    const browser = runner.browser
+    const openContext = vi.spyOn(browser, 'newContext')
+    requests.length = 0
     withdrawnUi = current
+    const previousRecordCount = runner.records.length
+    const postApplyElapsedMs = 400
+    now += postApplyElapsedMs
     const milestones: string[] = []
-    const outcome = await runner.execute({ action: 'probe', handle: result.handle, expectation: 'withdrawn',
-      routes: fourViews, replicas: pods(), verifyUi: true }, (name: string) => milestones.push(name))
-    expect(milestones).toEqual(['firstRecordMs', 'lastRecordMs', 'uiContextOpenMs', 'uiLoadDoneMs', 'uiTextFoundMs', 'uiVerdictMs'])
-    if (current) {
-      expect(outcome).toMatchObject(invalid)
-      expect(() => checkSessionOutcome('g3-withdraw', 'probe', outcome)).toThrow('STOP g3-withdraw session-RUNNER_INVALID')
-    } else expect(outcome).toMatchObject({ outcome: 'pass' })
-    expect(requests.some((request) => request.replica === 'ingress' && request.path === '/' && request.cookie === cookie)).toBe(true)
+    try {
+      const outcome = await runner.execute(message, (name: string) => milestones.push(name))
+      expect(openContext).toHaveBeenCalledTimes(1)
+      expect(openContext).toHaveBeenCalledWith({ acceptDownloads: false, serviceWorkers: 'block' })
+      expect(milestones).toEqual(['firstRecordMs', 'lastRecordMs', 'uiContextOpenMs', 'uiLoadDoneMs', 'uiTextFoundMs', 'uiVerdictMs'])
+      const targets = ['ingress', 'pod-a', 'pod-b']
+      expect(requests.slice(0, 15).map(({ replica, path }) => [replica, path])).toEqual(
+        [...fourViews, sessionPath].flatMap((path) => targets.map((target) => [target, path])))
+      expect(requests.slice(15)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ replica: 'ingress', path: '/', cookie }),
+        expect.objectContaining({ replica: 'ingress', path: overview, cookie }),
+      ]))
+      const records = current ? outcome.records.slice(previousRecordCount) : outcome.records
+      expect(records.map(({ attribution, slot, podName, route, status, cookieSent, elapsedMs }: Record<string, unknown>) =>
+        [attribution, slot, podName, route, status, cookieSent, elapsedMs])).toEqual(
+        [...fourViews, sessionPath].flatMap((path) => targets.map((target, index) =>
+          [index ? 'port-forward-http' : 'ingress-tls', index ? index - 1 : null, index ? target : null,
+            path === sessionPath ? 'session' : 'protected', path === sessionPath ? 200 : 503, true, postApplyElapsedMs])))
+      if (current) {
+        expect(outcome).toMatchObject(invalid)
+        expect(() => checkSessionOutcome('g3-withdraw', 'probe', outcome)).toThrow('STOP g3-withdraw session-RUNNER_INVALID')
+      } else expect(outcome).toMatchObject({ outcome: 'pass' })
+    } finally { openContext.mockRestore() }
+  }, 20000)
+  it.each(['swapped slot', 'duplicate port'])('withdrawn rejects %s with both targets serving', async (fault) => {
+    const result = await login()
+    const replicas = pods()
+    withdrawn = true
+    expect(await probeWith(result.handle, 'withdrawn', fourViews, replicas)).toMatchObject({ outcome: 'pass' })
+    const [left, right] = replicas
+    const invalidReplicas = fault === 'swapped slot' ? [right, left] : [left, { ...right, port: left.port }]
+    requests.length = 0
+    const outcome = await probeWith(result.handle, 'withdrawn', fourViews, invalidReplicas)
+    expect(() => checkSessionOutcome('g3-withdraw', 'probe', outcome)).toThrow('STOP g3-withdraw session-RUNNER_INVALID')
+    expect(requests).toEqual([])
   }, 20000)
   it('withdrawn needs the four views', async () => {
     const result = await login(); withdrawn = true

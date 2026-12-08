@@ -406,6 +406,11 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
     }
     const discovery = await discover('--namespaced')
     const inventory = {}
+    const kinds = {}
+    // Procedure 4.2 attributed controller churn: child resource -> the one owner it may be attributed to.
+    const children = new Map([['ciliumendpoints.cilium.io', { kind: 'Pod', api: (v) => v === 'v1', parent: 'pods' }],
+      ['certificaterequests.cert-manager.io', { kind: 'Certificate', api: (v) => /^cert-manager\.io\/v[0-9a-z]+$/.test(v), parent: 'certificates.cert-manager.io' }]])
+    const owners = new Map()
     for (const resource of discovery) {
       if (resource.split('.').slice(1).join('.') === 'metrics.k8s.io') continue // guard: run-inventory-metrics
       const kind = resource.split('.')[0]
@@ -416,6 +421,20 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
         inventory.secrets = table.trim().split('\n').filter(Boolean).map((line) => line.trim().split(/\s+/).slice(0, 3)).sort()
         continue
       }
+      if (children.has(resource)) {
+        // Owner references from JSON keep exact field values; the whitespace-split table below would not.
+        const listed = (await get([resource])).items
+        if (!Array.isArray(listed)) stop('run', 'inventory read without items') // guard: run-inventory-child-items
+        const objects = listed ?? [] // without the guard a missing list would silently empty this kind
+        const field = (refs, key) => refs.length ? refs.map((ref) => ref[key]).join(',') : '<none>'
+        inventory[resource] = objects.map(({ metadata: { name, uid, ownerReferences: refs = [] } }) => {
+          // A child without a name and UID is never attributed (no owners entry); its row stays in the comparison.
+          if (typeof name === 'string' && name && typeof uid === 'string' && uid) owners.set(uid, refs)
+          return [name, uid, field(refs, 'uid'), field(refs, 'kind'), field(refs, 'name')]
+        })
+        kinds[resource] = kind
+        continue
+      }
       const cols = 'NAME:.metadata.name,UID:.metadata.uid,OWNER:.metadata.ownerReferences[*].uid,OWNER_KIND:.metadata.ownerReferences[*].kind,OWNER_NAME:.metadata.ownerReferences[*].name'
       const args = ['get', resource, '-o', 'custom-columns=' + cols, '--no-headers']
       const result = await read(phase, args, signal)
@@ -424,15 +443,29 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
       const table = requireSuccess(accepted ? { ...result, stderr: '' } : result)
       if (accepted) acceptedReadWarning({ phase, read: args.slice(0, 2), sha256: sha256(result.stderr) })
       inventory[resource] = table.trim().split('\n').filter(Boolean).map((line) => line.trim().split(/\s+/))
-        .filter(([, , ownerUid, ownerKind, ownerName]) => {
-          if (kind === 'pods' && ownerUid !== '<none>') return false // guard: run-inventory-owned-pods
-          // Procedure 4.2 attributed controller churn: a new Pod gets a new CiliumEndpoint, and a Certificate
-          // renewal a new CertificateRequest. Only these owner-attributed objects are exempt.
-          if (kind === 'ciliumendpoints' && ownerKind === 'Pod') return false // guard: run-inventory-ciliumendpoint
-          if (kind === 'certificaterequests' && ownerKind === 'Certificate') return false // guard: run-inventory-certificaterequest
-          return !(kind === 'replicasets' && ownerKind === 'Deployment' && ['ok-console', 'observed-state-producer'].includes(ownerName))
-        })
-        .sort()
+      kinds[resource] = kind
+    }
+    // A new Pod gets a new CiliumEndpoint, and a Certificate renewal a new CertificateRequest. Exempt one only when it
+    // has exactly one owner reference whose kind, API version, name and UID name a parent present in this same read;
+    // a dangling, foreign, renamed, malformed or multi-owner reference stays in the comparison.
+    const parents = new Map([...children.values()].map(({ parent }) =>
+      [parent, new Map((inventory[parent] ?? []).map(([name, uid]) => [uid, name]))]))
+    const attributed = (resource, uid) => {
+      const child = children.get(resource)
+      const refs = owners.get(uid)
+      if (!child || !Array.isArray(refs) || refs.length !== 1) return false
+      const [ref] = refs
+      return ref?.kind === child.kind && typeof ref.apiVersion === 'string' && child.api(ref.apiVersion)
+        && typeof ref.uid === 'string' && typeof ref.name === 'string' && ref.name !== ''
+        && parents.get(child.parent).get(ref.uid) === ref.name
+    }
+    for (const [resource, rows] of Object.entries(inventory)) {
+      const kind = kinds[resource]
+      inventory[resource] = rows.filter(([, uid, ownerUid, ownerKind, ownerName]) => {
+        if (kind === 'pods' && ownerUid !== '<none>') return false // guard: run-inventory-owned-pods
+        if (attributed(resource, uid)) return false // guard: run-inventory-attributed-churn
+        return !(kind === 'replicasets' && ownerKind === 'Deployment' && ['ok-console', 'observed-state-producer'].includes(ownerName))
+      }).sort()
     }
     const rbac = (await get(['clusterrole,clusterrolebinding', 'ok-shared-observed-state-producer'])).items
     if (!Array.isArray(rbac) || rbac.length !== 2) stop('run', 'producer inventory missing') // guard: run-producer-inventory

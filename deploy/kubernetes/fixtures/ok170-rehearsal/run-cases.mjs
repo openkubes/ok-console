@@ -388,6 +388,8 @@ function adapterFixture(api, f, fault, { curl, inventory, inventoryStderr, inven
   const calls = []
   const sessionCalls = [], warnings = []
   const items = (...objects) => ({ items: objects })
+  const ref = (kind, name, uid, apiVersion) => ({ apiVersion, kind, name, uid })
+  const object = ([name, uid, ownerReferences]) => ({ metadata: { ...(name ? { name } : {}), ...(uid ? { uid } : {}), ...(ownerReferences ? { ownerReferences } : {}) } })
   const good = (value) => ({ stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '' })
   const io = api.adapters(f.config, 'approved', {
     acceptedReadWarning: (warning) => warnings.push(warning),
@@ -400,7 +402,7 @@ function adapterFixture(api, f, fault, { curl, inventory, inventoryStderr, inven
         if (fault === 'empty') return good('')
         if (inventory) return good(inventory)
         return good('deployments.apps pods pods.metrics.k8s.io' + (fault === 'argo' ? ' applications.argoproj.io' : '')
-          + (fault === 'churn' ? ' ciliumendpoints.cilium.io certificaterequests.cert-manager.io' : ''))
+          + (['churn', 'churn-items'].includes(fault) ? ' ciliumendpoints.cilium.io certificaterequests.cert-manager.io certificates.cert-manager.io' : ''))
       }
       if (action === 'rollout') return Promise.reject(Object.assign(new Error('fixture kubectl timeout'), { code: 1, stdout: '', stderr: 'fixture timeout' }))
       if (action === 'get' && !resource) throw Object.assign(new Error('fixture missing resource type'), { code: 1, stdout: '{}', stderr: 'resource type required' })
@@ -422,8 +424,24 @@ function adapterFixture(api, f, fault, { curl, inventory, inventoryStderr, inven
         case 'clusterrole,clusterrolebinding': return good(fault === 'rbac' ? items() : items(
           { kind: 'ClusterRole', metadata: { uid: 'role' } }, { kind: 'ClusterRoleBinding', metadata: { uid: 'binding' } }))
         case 'pods': return good('bare pod-uid <none> <none> <none>\nowned other-uid owner-uid StatefulSet set\n')
-        case 'ciliumendpoints.cilium.io': return good('pod-ep cep-uid pod-x-uid Pod pod-x\nloose-ep cep2-uid <none> <none> <none>\nset-ep cep3-uid set-uid StatefulSet set\n')
-        case 'certificaterequests.cert-manager.io': return good('cr-1 cr-uid cert-uid Certificate ok-console-tls\nstray-cr cr2-uid <none> <none> <none>\n')
+        // Attributed rows point at live owners (other-uid Pod, cert-uid Certificate); dangling ones do not.
+        // Attributed children point at live owners (other-uid Pod, cert-uid Certificate); the others must stay.
+        case 'ciliumendpoints.cilium.io': return fault === 'churn-items' ? good({}) : good(items(...[
+          ['pod-ep', 'cep-uid', [ref('Pod', 'owned', 'other-uid', 'v1')]], ['dangling-ep', 'cep4-uid', [ref('Pod', 'gone', 'gone-uid', 'v1')]],
+          ['renamed-ep', 'cep5-uid', [ref('Pod', 'other', 'other-uid', 'v1')]], ['foreign-ep', 'cep6-uid', [ref('Pod', 'owned', 'other-uid', 'example.io/v1')]],
+          ['spaced-ep', 'cep7-uid', [ref('Pod', 'owned', 'other-uid', 'v1 ')]], ['kind-ep', 'cep9-uid', [ref('Service', 'owned', 'other-uid', 'v1')]],
+          ['uidless-ep', undefined, [ref('Pod', 'owned', 'other-uid', 'v1')]], ['nameless-ref-ep', 'cep10-uid', [ref('Pod', undefined, 'absent-uid', 'v1')]],
+          ['multi-ep', 'cep8-uid', [ref('Pod', 'owned', 'other-uid', 'v1'), ref('Pod', 'owned', 'other-uid', 'v1')]],
+          ['loose-ep', 'cep2-uid', undefined], ['set-ep', 'cep3-uid', [ref('StatefulSet', 'set', 'set-uid', 'apps/v1')]]].map(object)))
+        case 'certificaterequests.cert-manager.io': return good(items(...[
+          ['cr-1', 'cr-uid', [ref('Certificate', 'ok-console-tls', 'cert-uid', 'cert-manager.io/v1')]],
+          ['dangling-cr', 'cr3-uid', [ref('Certificate', 'gone', 'gone-uid', 'cert-manager.io/v1')]],
+          ['renamed-cr', 'cr4-uid', [ref('Certificate', 'other', 'cert-uid', 'cert-manager.io/v1')]],
+          ['foreign-cr', 'cr5-uid', [ref('Certificate', 'ok-console-tls', 'cert-uid', 'example.io/v1')]],
+          ['spaced-cr', 'cr6-uid', [ref('Certificate', 'ok-console-tls', 'cert-uid', ' cert-manager.io/v1')]],
+          ['kind-cr', 'cr7-uid', [ref('Issuer', 'ok-console-tls', 'cert-uid', 'cert-manager.io/v1')]],
+          ['stray-cr', 'cr2-uid', undefined]].map(object)))
+        case 'certificates.cert-manager.io': return good('ok-console-tls cert-uid <none> <none> <none>\n')
         case 'nodes': return { ...good(items()), stderr: 'unexpected diagnostic' }
         default: return good('')
       }
@@ -453,11 +471,18 @@ for (const [id, fault, action] of [
     assert.deepEqual(Object.keys(inventory).sort(), ['deployments.apps', 'pods', 'producer'])
     assert.deepEqual(inventory.pods, [['bare', 'pod-uid', '<none>', '<none>', '<none>']])
   }]),
-  ...['run-inventory-ciliumendpoint', 'run-inventory-certificaterequest'].map((id) => [id, 'churn', async ({ io }) => {
+  ['run-inventory-child-items', 'churn-items', async ({ io }) => rejects(() => io.inspect('p0', 'q7'), 'STOP run inventory read without items')],
+  ...['run-inventory-attributed-churn'].map((id) => [id, 'churn', async ({ io }) => {
     // Only owner-attributed churn is exempt (procedure 4.2); unowned or otherwise-owned objects stay in Q7.
     const inventory = await io.inspect('p0', 'q7')
-    assert.deepEqual(inventory['ciliumendpoints.cilium.io'], [['loose-ep', 'cep2-uid', '<none>', '<none>', '<none>'], ['set-ep', 'cep3-uid', 'set-uid', 'StatefulSet', 'set']])
-    assert.deepEqual(inventory['certificaterequests.cert-manager.io'], [['stray-cr', 'cr2-uid', '<none>', '<none>', '<none>']])
+    assert.deepEqual(inventory['ciliumendpoints.cilium.io'], [['dangling-ep', 'cep4-uid', 'gone-uid', 'Pod', 'gone'],
+      ['foreign-ep', 'cep6-uid', 'other-uid', 'Pod', 'owned'], ['kind-ep', 'cep9-uid', 'other-uid', 'Service', 'owned'], ['loose-ep', 'cep2-uid', '<none>', '<none>', '<none>'],
+      ['multi-ep', 'cep8-uid', 'other-uid,other-uid', 'Pod,Pod', 'owned,owned'], ['nameless-ref-ep', 'cep10-uid', 'absent-uid', 'Pod', ''], ['renamed-ep', 'cep5-uid', 'other-uid', 'Pod', 'other'],
+      ['set-ep', 'cep3-uid', 'set-uid', 'StatefulSet', 'set'], ['spaced-ep', 'cep7-uid', 'other-uid', 'Pod', 'owned'],
+      ['uidless-ep', undefined, 'other-uid', 'Pod', 'owned']])
+    assert.deepEqual(inventory['certificaterequests.cert-manager.io'], [['dangling-cr', 'cr3-uid', 'gone-uid', 'Certificate', 'gone'],
+      ['foreign-cr', 'cr5-uid', 'cert-uid', 'Certificate', 'ok-console-tls'], ['kind-cr', 'cr7-uid', 'cert-uid', 'Issuer', 'ok-console-tls'], ['renamed-cr', 'cr4-uid', 'cert-uid', 'Certificate', 'other'],
+      ['spaced-cr', 'cr6-uid', 'cert-uid', 'Certificate', 'ok-console-tls'], ['stray-cr', 'cr2-uid', '<none>', '<none>', '<none>']])
   }]),
   ['ui-verification', null, async ({ io, sessionCalls }) => {
     const session = await io.session()

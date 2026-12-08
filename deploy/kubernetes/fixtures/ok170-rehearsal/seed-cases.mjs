@@ -740,7 +740,11 @@ seedProbeCases.push({ id: 'seed-ingress-curl-enoent', fn(m, f) {
 
 seedProbeCases.push({ id: 'seed-ingress-curl-77', timeout: 15_000, async fn(m, f) {
   const { tls } = probeCertificates(f.dir, consoleHost, false)
-  const config = { ingressAddress: '127.0.0.1', ingressCaFile: join(f.dir, 'absent-ca.pem') }
+  // An existing CA file with invalid content: curl reports it as exit 77 on both curl 8.5 and the ubuntu-26.04 CI curl. A missing file is a
+  // usage error (exit 2) on newer curl, which checks --cacert while parsing arguments.
+  const caFile = join(f.dir, 'invalid-ca.pem')
+  writeFileSync(caFile, 'not a certificate\n')
+  const config = { ingressAddress: '127.0.0.1', ingressCaFile: caFile }
   await withProbeServer(tls, statusResponse(204), async (port, requests) => {
     const result = await runIngress(m, config, { PATH: process.env.PATH }, port)
     assert.equal(result.status, 0)

@@ -13,6 +13,7 @@ import { writeSums } from '../../rehearse-ok170/packages.mjs'
 import { sha256 } from '../../rehearse-ok170/common.mjs'
 import * as checks from '../../rehearse-ok170/checks.mjs'
 import * as procedure from '../../rehearse-ok170/procedure.mjs'
+import { assertCurlCaPath, curlRecorder } from './seed-cases.mjs'
 import { procedureFixture } from './procedure-cases.mjs'
 import * as session from '../../rehearse-ok170/session.mjs'
 
@@ -148,6 +149,7 @@ function fixture(api, dir, {
     calls.push({ executable, args, options })
     if (executable === 'curl') {
       assert.equal(readFileSync(join(options.env.CURL_HOME, '.curlrc'), 'utf8'), '')
+      if (f.runCurl) return f.runCurl(args, options)
       return { stdout: f.code + '\n', stderr: f.stderr }
     }
     if (args[0] === f.toolPath) {
@@ -190,7 +192,7 @@ function replicasFixture() {
   const reads = []
   const f = {
     namespace, latchStop: keepStop, children, reads, pods: [pod('pod-b'), pod('pod-a')], pod,
-    deployment: { kind: 'Deployment', metadata: { namespace, uid: 'deployment-uid', name: 'ok-console', annotations: { [revision]: '1' } }, spec: { selector: { matchLabels: { app: 'console' } } } },
+    deployment: { kind: 'Deployment', metadata: { namespace, uid: 'deployment-uid', resourceVersion: '100', name: 'ok-console', annotations: { [revision]: '1' } }, spec: { selector: { matchLabels: { app: 'console' } } } },
     sets: [{ metadata: { uid: 'rs-uid', ownerReferences: owner('Deployment', 'deployment-uid'), annotations: { [revision]: '1' } } }],
     async k(_phase, args) {
       reads.push(args[1])
@@ -200,7 +202,7 @@ function replicasFixture() {
     startPortForward(name) {
       if (f.killFirst && children.length === 1) children[0].child.kill('SIGTERM')
       const port = 11000 + (f.duplicatePorts ? 1 : children.length)
-      const script = f.early ? 'process.exit(2)' : `console.log("Forwarding from 127.0.0.1:${port} -> 8787");setInterval(() => {}, 1000)`
+      const script = f.early || f.failSlot === children.length ? 'process.exit(2)' : `console.log("Forwarding from 127.0.0.1:${port} -> 8787");setInterval(() => {}, 1000)`
       const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] })
       children.push({ name, child, port })
       return child
@@ -234,11 +236,13 @@ async function startStub(api, dir, reply, signal, options = {}) {
       process.on('SIGTERM', () => process.exit(0))
     }
     const server = net.createServer(client => createInterface({input:client}).on('line', line => {
-      const {action, config} = JSON.parse(line)
+      const {action, config, reportProbeTiming} = JSON.parse(line)
       if ('clientSecretFile' in config.oidc) process.exit(5)
       if(action === 'close') {
         client.end(JSON.stringify({ok:true,outcome:'pass'})+'\\n')
         if (!ignoreTerm) server.close()
+      } else if (reportProbeTiming && ${Boolean(options.progress)}) {
+        client.write(JSON.stringify({probeTiming:{milestone:'firstRecordMs',elapsedMs:15}})+'\\n')
       } else client.end(${JSON.stringify(reply)}+'\\n')
     }))
     server.listen(${JSON.stringify(socket)}, () => console.log(JSON.stringify({socket:${JSON.stringify(socket)}})))
@@ -550,6 +554,38 @@ add('session-forward-exit', (api) => {
     child.kill('SIGTERM')
   })), fixedStop('session-port-forward-exited'))
 })
+add('session-withdraw-replica-drift', async (api) => {
+  const f = replicasFixture()
+  const forwards = await api.openReplicaForwards(f, phase)
+  try {
+    f.deployment.metadata.resourceVersion = '101'
+    await assert.rejects(forwards.reverify(), fixedStop('session-withdraw-replica-drift'))
+  } finally { await forwards.close() }
+})
+add('session-probe-progress', async (api, dir) => {
+  const client = await startStub(api, dir, '{}', undefined, { progress: true })
+  const controller = new AbortController()
+  const progress = []
+  let returned = false
+  try {
+    await assert.rejects(client.request(phase, { action: 'probe' }, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(500)]),
+      onProgress(name, ms) { progress.push([name, ms]); controller.abort() },
+      onReturn() { returned = true },
+    }), fixedStop('session-transport'))
+    assert.deepEqual(progress, [['firstRecordMs', 15]])
+    assert.equal(returned, false)
+  } finally { await client.close(phase) }
+})
+add('session-forward-cleanup', async (api) => {
+  const f = replicasFixture()
+  const forwards = await api.openReplicaForwards(f, phase)
+  const { child } = f.children[0]
+  const kill = child.kill.bind(child)
+  child.kill = () => { queueMicrotask(() => child.emit('exit')); return true }
+  try { await assert.rejects(forwards.close(), /cleanup incomplete \(slots=0\)/) }
+  finally { child.kill = kill; await forwards.close() }
+})
 add('session-not-ok', (api) => {
   for (const status of [503, 200]) {
     // M4 rejects a generic proxy error or a serving view during withdrawal.
@@ -701,16 +737,31 @@ add('session-transport', async (api, dir) => {
   finally { await client.close(phase) }
 }, '    } catch {}')
 
+add('checks-health-capath', async (api, dir) => {
+  const f = fixture(api, dir)
+  const recorder = curlRecorder(dir, { reject: true })
+  f.runCurl = recorder.exec
+  await assert.rejects(f.checks.health(phase), fixedStop('health live request failed'))
+  const [rejected] = recorder.calls()
+  assertCurlCaPath(rejected, f.config.ingressCaFile)
+})
+
 regression('checks pass the reviewed argv, check both health endpoints and isolate checkpoint verification', async (api, dir) => {
   const f = fixture(api, dir)
   await f.checks.checkQ1(phase, q1(), 'P1_MANIFEST')
   assert.equal(f.calls.length, 0)
   await assert.rejects(f.checks.checkQ1(phase, q1().replace(release.C0.image, child('C1')), 'P1_MANIFEST'), fixedStop('Q1 image mismatch'))
   assert.equal(f.calls.length, 0)
+  const recorder = curlRecorder(dir)
+  f.runCurl = recorder.exec
   await f.checks.health(phase)
-  assert.deepEqual(f.calls.filter((c) => c.executable === 'curl').map((c) => c.args), ['live', 'ready'].map((endpoint) => [
+  const healthCalls = recorder.calls()
+  assert.equal(healthCalls.length, 2)
+  for (const call of healthCalls) assertCurlCaPath(call, f.config.ingressCaFile)
+  assert.deepEqual(healthCalls.map((call) => call.argv), ['live', 'ready'].map((endpoint) => [
     '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}\\n',
     '--resolve', 'console.ok-shared.internal:443:192.0.2.17', '--cacert', f.config.ingressCaFile,
+    '--capath', join(healthCalls[0].env.CURL_HOME, 'ca'),
     'https://console.ok-shared.internal/health/' + endpoint,
   ]))
   await f.checks.runtimeIdentity(phase, roles, undefined, undefined, 'P1_MANIFEST')
@@ -739,6 +790,17 @@ regression('Q1 judges the stdout of the command recorded by runPhase', async (ap
   const reads = f.calls().filter(({ op, flags }) => op === 'get' && flags[0] === 'deployment')
   assert.equal(reads.length, 1)
   assert.deepEqual(JSON.parse(readFileSync(f.phase(phase, 'exit-codes.json'))), [{ command: 'q1', status: 0, stderrNonEmpty: false }])
+})
+regression('partial forward setup before any apply retains the procedure refusal class', async (api, dir) => {
+  const f = replicasFixture()
+  f.failSlot = 1
+  const { runner, calls } = procedureFixture(procedure, dir)
+  await assert.rejects(runner(phase, [{ command: 'inspect', check: (_, signal) => api.openReplicaForwards(f, phase, signal) }]),
+    refusal('STOP g1 session-port-forward-unavailable'))
+  assert.ok(calls().every(({ op }) => op !== 'apply'))
+  assert.equal(f.children.length, 2)
+  assert.equal(f.children[0].child.signalCode, 'SIGTERM')
+  assert.equal(f.children[1].child.exitCode, 2)
 })
 regression('replicas are reread and retain slots across rollout, with only their children killed', async (api) => {
   const f = replicasFixture()

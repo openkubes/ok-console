@@ -23,7 +23,7 @@ let port: number, secondPort: number, thirdPort: number, fourthPort: number, idp
 let epoch = 1, startedEpoch = 1, sessionEpoch = 1, issued = 0
 let rejectionStatus = 401, rejectionCode = 'OIDC_TRANSACTION_INVALID', mintOnReject = false, denyProtected = true
 let now = 0
-const requests: { path: string; cookie: string; host: string; replica: string }[] = []
+const requests: { path: string; cookie: string; host: string; replica: string; peerPort?: number }[] = []
 let config: { ingressAddress: string; ingressPort: number; ingressCaFile: string; oidc: { address: string; caFile: string; testIdentitiesFile: string; clientSecretFile: string; clientId: string } }
 // Dynamic imports keep the same executable harness usable for one-site guard removal.
 let Runner: typeof import('./rehearse-ok170/session-runner/runner.mjs').SessionRunner
@@ -54,7 +54,11 @@ const mutations: Record<string, [string, string, string]> = {
   probeState: ['runner.mjs', "requireValue(state.cookie && ['valid', 'withdrawn', 'rejected'].includes(expectation))", ''],
   routes: ['runner.mjs', "requireValue(Array.isArray(routes) && routes.length > 0 && routes.every((route) => typeof route === 'string' && VIEW.test(route)) && new Set(routes).size === routes.length)", ''],
   routesUnique: ['runner.mjs', ' && new Set(routes).size === routes.length)', ')'],
-  withdrawnUi: ['runner.mjs', "requireValue(unavailable && await page.getByText('Current', { exact: true }).count() === 0)", ''],
+  freshWithdrawnIngress: ['runner.mjs', '{ freshConnection: freshIngress }', '{}'],
+  probeProgress: ['runner.mjs', "if (message.reportProbeTiming === true && output.writable)", "if (false)"],
+  withdrawnUi: ['runner.mjs', "&& await page.getByText('Current', { exact: true }).count() === 0) // guard: run-withdrawn-ui", ') // guard: run-withdrawn-ui'],
+  withdrawnUiCode: ['runner.mjs', "code === 'SOURCE_UNAVAILABLE' && await", 'true && await'],
+  withdrawnUiShell: ['runner.mjs', "await page.locator('#main-content').count() === 0", 'true'],
   withdrawnRoutes: ['runner.mjs', "if (expectation === 'withdrawn') requireValue(routes.length === 4 && new Set(routes.map(viewKind)).size === 4)", ''],
   replicas: ['runner.mjs', 'requireValue(Array.isArray(replicas) && replicas.length === 2)', ''],
   replica: ['runner.mjs', "replicas.forEach((replica, slot) => requireValue(replica?.slot === slot && typeof replica.podName === 'string' && POD.test(replica.podName) && validPort(replica.port)))", ''],
@@ -131,13 +135,13 @@ let foreignRedirect = false
 let sessionAtStart = false
 let sessionAtLanding = false
 const goodCallback = 'code=FAKE_CODE_PRIVATE&state=FAKE_STATE_PRIVATE'
-let withdrawnUi: boolean | undefined
+let withdrawnUi: boolean | 'wrong-code' | 'shell' | undefined
 let withdrawn = false, startState = true, insecureSession = false, advanceOnLast = false, callbackQuery = goodCallback
 let sessionCode: string | undefined, loginCookieExpired = false, doubleSession = false
 let onCredentials: (() => Promise<void>) | undefined
 const serveConsole = (replica: string): https.RequestListener => (request, response) => {
   const url = new URL(request.url!, origin)
-  requests.push({ path: url.pathname, cookie: request.headers.cookie ?? '', host: request.headers.host!, replica })
+  requests.push({ path: url.pathname, cookie: request.headers.cookie ?? '', host: request.headers.host!, replica, peerPort: request.socket.remotePort })
   if (url.pathname.endsWith('/oidc/start')) {
     startedEpoch = epoch
     const startCookies = [...(omitTransaction ? [] : [`${transaction}; Path=/; Secure; HttpOnly; SameSite=Lax`]), ...(sessionAtStart ? [`${cookie}; Path=/; Secure; HttpOnly; SameSite=Lax`] : [])]
@@ -165,11 +169,15 @@ const serveConsole = (replica: string): https.RequestListener => (request, respo
     response.writeHead(valid ? (withdrawn ? 503 : 200) : denyProtected ? 403 : 200, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: probeCode ?? (valid && withdrawn ? 'SOURCE_UNAVAILABLE' : 'FORBIDDEN') } }))
   } else if (url.pathname === '/' && withdrawnUi !== undefined) {
     response.setHeader('content-type', 'text/html')
-    response.end(`<main>${withdrawnUi ? '<p>Current</p>' : ''}</main><script>
+    // Mirrors the Console's first-load LoadFailure (App.tsx: observation.error && !data).
+    // Unsafe variants: exact Current, the data shell beside the alert, or another rendered code.
+    const before = withdrawnUi === true ? '<p>Current</p>' : withdrawnUi === 'shell' ? '<main id="main-content"><p>Current, freshness-bound observation</p></main>' : ''
+    const wrong = withdrawnUi === 'wrong-code'
+    response.end(`<div id="app">${before}</div><script>
       fetch('${overview}').then(async (r) => {
-        if (r.status === 503 && (await r.json()).error.code === 'SOURCE_UNAVAILABLE') {
-          document.querySelector('main').append(Object.assign(document.createElement('p'), {textContent: 'Observation refresh failed'}))
-        }
+        const code = ${wrong ? "'NETWORK_ERROR'" : '(await r.json()).error.code'}
+        if (r.status !== 200) document.getElementById('app').insertAdjacentHTML('beforeend',
+          '<main class="loading load-failure" role="alert"><h1>Platform data is unavailable</h1><p>${wrong ? 'SOURCE_UNAVAILABLE upstream.' : 'Source unavailable.'}</p><small>' + code + '</small></main>')
       })
     </script>`)
   } else if (url.pathname === '/large.js') { response.end(' '.repeat(3 * 1024 * 1024)) }
@@ -246,7 +254,7 @@ afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true })
 })
 // Close browser processes even when an assertion fails.
-import { afterEach } from 'vitest'
+import { afterEach, vi } from 'vitest'
 afterEach(async () => { await runner?.execute({ action: 'close' }) })
 
 const login = () => runner.execute({ action: 'login' })
@@ -485,30 +493,75 @@ describe('M4 ingress TLS and Pod HTTP protocol', () => {
   }, 20000)
   // Round-3 review: rollover, withdrawal, replica identity, callback binding, key logging.
   const fourViews = [overview, clusters, `${clusters}/hosting`, '/api/console/v0/evidence/ev-1']
-  const probeWith = (handle: string, expectation: string, routes: string[], replicas = pods()) => runner.execute({ action: 'probe', handle, expectation, routes, replicas })
+  const probeWith = (handle: string, expectation: string, routes: string[], replicas = pods()) => runner.execute({ action: 'probe', handle, expectation, routes, replicas, freshIngress: true })
   it('withdrawn views are valid-before proof that survives replacement Pods', async () => {
     const result = await login(); withdrawn = true; requests.length = 0
     const probed = await probeWith(result.handle, 'withdrawn', fourViews)
     expect(probed).toMatchObject({ outcome: 'pass' })
     expect(probed.records.filter((r: { route: string }) => r.route === 'protected').every((r: { status: number }) => r.status === 503)).toBe(true)
     expect(probed.records.filter((r: { route: string }) => r.route === 'session').every((r: { status: number }) => r.status === 200)).toBe(true)
+    expect(new Set(requests.filter(({ replica }) => replica === 'ingress').map(({ peerPort }) => peerPort)).size).toBe(5)
     // Ingress observations carry no Pod attribution.
     expect(probed.records.filter((r: { attribution: string }) => r.attribution === 'ingress-tls')).toEqual(expect.arrayContaining([expect.objectContaining({ slot: null, podName: null })]))
     expect(probed.records.filter((r: { attribution: string }) => r.attribution === 'port-forward-http').map((r: { podName: string }) => r.podName)).toEqual(expect.arrayContaining(['pod-a', 'pod-b']))
     epoch++
     expect(await probeWith(result.handle, 'rejected', fourViews, pods('pod-c', 'pod-d'))).toMatchObject({ outcome: 'pass' })
   }, 30000)
-  it.each([false, true])('withdrawn UI with Current visible=%s', async (current) => {
+  it.each([false, true, 'wrong-code', 'shell'] as const)('withdrawn UI uses post-apply data with unsafe variant=%s', async (current) => {
     const result = await login()
+    const replicaTargets = pods()
+    const message = { action: 'probe', handle: result.handle, expectation: 'withdrawn',
+      routes: fourViews, replicas: replicaTargets, verifyUi: true, freshIngress: true }
+    expect(await probeWith(result.handle, 'valid', fourViews, replicaTargets)).toMatchObject({
+      outcome: 'pass', records: Array.from({ length: 15 }, () => expect.objectContaining({ status: 200 })),
+    })
     withdrawn = true
+    withdrawnUi = false
+    // A successful earlier verdict must never satisfy the next request.
+    expect(await runner.execute(message)).toMatchObject({ outcome: 'pass' })
+    const browser = runner.browser
+    const openContext = vi.spyOn(browser, 'newContext')
+    requests.length = 0
     withdrawnUi = current
-    const outcome = await runner.execute({ action: 'probe', handle: result.handle, expectation: 'withdrawn',
-      routes: fourViews, replicas: pods(), verifyUi: true })
-    if (current) {
-      expect(outcome).toMatchObject(invalid)
-      expect(() => checkSessionOutcome('g3-withdraw', 'probe', outcome)).toThrow('STOP g3-withdraw session-RUNNER_INVALID')
-    } else expect(outcome).toMatchObject({ outcome: 'pass' })
-    expect(requests.some((request) => request.replica === 'ingress' && request.path === '/' && request.cookie === cookie)).toBe(true)
+    const previousRecordCount = runner.records.length
+    const postApplyElapsedMs = 400
+    now += postApplyElapsedMs
+    const milestones: string[] = []
+    try {
+      const outcome = await runner.execute(message, (name: string) => milestones.push(name))
+      expect(openContext).toHaveBeenCalledTimes(1)
+      expect(openContext).toHaveBeenCalledWith({ acceptDownloads: false, serviceWorkers: 'block' })
+      expect(milestones).toEqual(['firstRecordMs', 'lastRecordMs', 'uiContextOpenMs', 'uiLoadDoneMs', 'uiTextFoundMs', 'uiVerdictMs'])
+      const targets = ['ingress', 'pod-a', 'pod-b']
+      expect(requests.slice(0, 15).map(({ replica, path }) => [replica, path])).toEqual(
+        [...fourViews, sessionPath].flatMap((path) => targets.map((target) => [target, path])))
+      expect(requests.slice(15)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ replica: 'ingress', path: '/', cookie }),
+        expect.objectContaining({ replica: 'ingress', path: overview, cookie }),
+      ]))
+      const records = current ? outcome.records.slice(previousRecordCount) : outcome.records
+      expect(records.map(({ attribution, slot, podName, route, status, cookieSent, elapsedMs }: Record<string, unknown>) =>
+        [attribution, slot, podName, route, status, cookieSent, elapsedMs])).toEqual(
+        [...fourViews, sessionPath].flatMap((path) => targets.map((target, index) =>
+          [index ? 'port-forward-http' : 'ingress-tls', index ? index - 1 : null, index ? target : null,
+            path === sessionPath ? 'session' : 'protected', path === sessionPath ? 200 : 503, true, postApplyElapsedMs])))
+      if (current) {
+        expect(outcome).toMatchObject(invalid)
+        expect(() => checkSessionOutcome('g3-withdraw', 'probe', outcome)).toThrow('STOP g3-withdraw session-RUNNER_INVALID')
+      } else expect(outcome).toMatchObject({ outcome: 'pass' })
+    } finally { openContext.mockRestore() }
+  }, 20000)
+  it.each(['swapped slot', 'duplicate port'])('withdrawn rejects %s with both targets serving', async (fault) => {
+    const result = await login()
+    const replicas = pods()
+    withdrawn = true
+    expect(await probeWith(result.handle, 'withdrawn', fourViews, replicas)).toMatchObject({ outcome: 'pass' })
+    const [left, right] = replicas
+    const invalidReplicas = fault === 'swapped slot' ? [right, left] : [left, { ...right, port: left.port }]
+    requests.length = 0
+    const outcome = await probeWith(result.handle, 'withdrawn', fourViews, invalidReplicas)
+    expect(() => checkSessionOutcome('g3-withdraw', 'probe', outcome)).toThrow('STOP g3-withdraw session-RUNNER_INVALID')
+    expect(requests).toEqual([])
   }, 20000)
   it('withdrawn needs the four views', async () => {
     const result = await login(); withdrawn = true
@@ -749,13 +802,19 @@ it('UNIX socket survives clients; protocol and artifacts never disclose planted 
     const timeout = setTimeout(() => reject(new Error('socket startup timed out')), 15000)
     lines.once('line', (line) => { clearTimeout(timeout); resolve(JSON.parse(line).socket) })
   })
-  const exchange = async (message: object) => {
+  const exchange = async (message: object, progress: {milestone: string; elapsedMs: number}[] = []) => {
     const connection = net.createConnection(announced)
     try {
       const result = await new Promise<string>((resolve, reject) => {
         const timeout = setTimeout(() => { connection.destroy(); reject(new Error('socket response timed out')) }, 20000)
         const input = createInterface({ input: connection })
-        input.once('line', (line) => { clearTimeout(timeout); wire += `${line}\n`; resolve(line) })
+        input.on('line', (line) => {
+          wire += `${line}\n`
+          const frame = JSON.parse(line)
+          if (frame.probeTiming) { progress.push(frame.probeTiming); return }
+          clearTimeout(timeout)
+          resolve(line)
+        })
         connection.on('error', reject)
         connection.once('connect', () => connection.write(`${JSON.stringify(message)}\n`))
       })
@@ -769,8 +828,12 @@ it('UNIX socket survives clients; protocol and artifacts never disclose planted 
     expect(loggedIn).toMatchObject({ outcome: 'pass', cookieSent: true })
     // A separate client gets only an opaque handle, while the first client's cookie
     // remains in the long-lived process. The IdP/session canary was never in config.
-    const probed = await exchange({ action: 'probe', handle: loggedIn.handle, expectation: 'valid', replicas: pods() })
+    const progress: { milestone: string; elapsedMs: number }[] = []
+    const probed = await exchange({ action: 'probe', handle: loggedIn.handle, expectation: 'valid', replicas: pods(), reportProbeTiming: true }, progress)
     expect(probed).toMatchObject({ outcome: 'pass' })
+    expect(progress.map(({ milestone }) => milestone)).toEqual(['firstRecordMs', 'lastRecordMs'])
+    expect(progress[0].elapsedMs).toBeGreaterThanOrEqual(0)
+    expect(progress[1].elapsedMs).toBeGreaterThanOrEqual(progress[0].elapsedMs)
     // Scan the live profile, not only after close deletes it. Files may vanish mid-walk (ENOENT); any other error fails.
     const scanLive = async () => {
       const live: string[] = []

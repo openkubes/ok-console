@@ -3,7 +3,8 @@
 // the scheduled recovery, and lets it reject pre-emergency contexts.
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { isIP } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual as equal, promisify } from 'node:util'
@@ -34,7 +35,7 @@ const serviceAttempts = new Set(['HANDOVER_ARTIFACT', 'HANDOVER_UNDO_ARTIFACT'])
 // TLS admission failures, and invalid contexts being accepted) withdraw only.
 const imageProfileStops = new Set([
   'Q1 image mismatch', 'Q1 generation not observed', 'Q1 replicas not converged',
-  'runtime-identity release mismatch', 'gate runtime-identity failed',
+  'runtime-identity release mismatch', 'gate runtime-identity failed', 'runtime-identity rollout not settled',
   'Deployment rollout failed', 'rollout budget exhausted', 'Deployment time bound exceeded', 'session login proof missing',
   'health live expected 204', 'health ready expected 204',
 ])
@@ -126,7 +127,7 @@ async function admitCurrent(item, read, gate, helpers, signal) {
   return live
 }
 
-export async function routeAbort({ phase, failure, lastAttempt, helpers }, { procedure, read, gate, q1, record }) {
+export async function routeAbort({ phase, failure, lastAttempt, helpers }, { procedure, read, gate, q1, record, config, withdrawalTimings = new Map() }) {
   const run = (id, steps, env) => procedure('abort-' + id, steps, env, { kind: 'abort' })
   const attempt = (artifact) => () => { record.lastAttempt = artifact }
   record.lastAttempt = lastAttempt
@@ -169,27 +170,44 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
 
   record.abortPath = 'withdraw-only'
   record.closingState = closing('post-h')
-  const apply = async (name, command, item, check, { id = command, rollout = false } = {}) => {
+  const apply = async (name, command, item, check, { id = command, rollout = false, started } = {}) => {
     const budgetSignal = AbortSignal.timeout(commandBound(command) * 1000)
-    const start = helpers.now()
     await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], budgetSignal)
     await admitCurrent(item, readObject, callGate, helpers, budgetSignal)
     const applyStart = helpers.now()
+    started?.(applyStart)
     await run(id, [{ command, onAttempt: attempt(name), rollout,
-      check: (stdout, signal, proof) => command === 'withdraw' ? check(stdout, AbortSignal.any([signal, budgetSignal]), start) : check(stdout, signal, applyStart, proof),
+      check: (stdout, signal, proof) => check(stdout, signal, applyStart, proof),
     }], { [name]: item.path })
   }
   const withdraw = async (id) => {
     record.abortPath = 'withdraw-failed'
     record.closingState.route = 'unknown'
     delete record.closingState.withdrawalProof
+    delete record.closingState.withdrawalProofFailure
+    let applyStart
+    const exceeded = (start) => helpers.now() - start >= commandBound('withdraw') * 1000
+    const reportFailure = (check, error) => {
+      let message = error.message
+      try { scanSecrets(Buffer.from(message), config, { sessionEvidence: true }) }
+      catch { message = 'withdrawal diagnostic rejected by secret scan' }
+      const diagnostic = { check, message, elapsedMs: Math.max(0, Math.ceil(helpers.now() - applyStart)) }
+      record.closingState.withdrawalProofFailure = diagnostic
+      withdrawalTimings.set('phase-abort-' + id, diagnostic)
+    }
     try {
       await apply('WITHDRAW', 'withdraw', helpers.artifact('re', 'WITHDRAW'), async (_, signal, start) => {
-        try { await helpers.withdrawRoute(signal, start) }
-        catch { throw new AbortRoutingStop(phase, 'withdrawal-unverified') }
-      }, { id })
+        try { await helpers.withdrawRoute(signal, start, reportFailure) }
+        catch (error) {
+          if (!record.closingState.withdrawalProofFailure) {
+            reportFailure(signal.aborted ? 'signal' : exceeded(start) ? 'bound' : 'unknown', error)
+          }
+          throw new AbortRoutingStop(phase, 'withdrawal-unverified')
+        }
+      }, { id, started: (start) => { applyStart = start } })
     } catch (error) {
       if (error instanceof AbortRoutingStop || / (?:phase check timed out|time bound exceeded)$/.test(error.message)) {
+        if (!record.closingState.withdrawalProofFailure) reportFailure('bound', error)
         record.abortPath = 'withdraw-unverified'
         throw new AbortRoutingStop(phase, 'withdrawal-unverified')
       }
@@ -218,8 +236,9 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
   if (typeof candidateEpoch !== 'string' || !candidateEpoch || consoleEpoch(before) === candidateEpoch || helpers.attemptedEpochs.has(candidateEpoch)) stop('abort', 'emergency epoch unavailable') // guard: run-unused-epoch
 
   const deploy = (name, command, artifact, deferChecks = false) => apply(name, command, artifact, async (_, signal, _start, { remainingMs }) => {
+    const until = helpers.now() + remainingMs
     await helpers.rollout(artifact.id, command, signal, remainingMs)
-    await helpers.emergencyChecks(await q1(phase, signal), name, priorConsoleRole, signal, deferChecks)
+    await helpers.emergencyChecks(await q1(phase, signal), name, priorConsoleRole, signal, deferChecks, until)
     await admitCurrent(artifact, readObject, callGate, helpers, signal)
     await callGate(['ownership-inventory', '--allowlist', helpers.recoveryAllowlist()], signal)
   }, { rollout: true })
@@ -279,6 +298,7 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
 }
 
 const namespace = 'openkubes-console'
+const endpointsWarning = 'Warning: v1 Endpoints is deprecated in v1.33+; use discovery.k8s.io/v1 EndpointSlice\n'
 const routes = [
   '/api/console/v0/overview', '/api/console/v0/clusters',
   '/api/console/v0/clusters/cluster-ok-mgmt',
@@ -293,7 +313,7 @@ export async function reconciliationInventory(resources, get) {
   return (await get([discovered.join(','), '-A'])).items
 }
 
-export function adapters(config, gateSha256, { exec = execute, session: openSession = startSession } = {}) {
+export function adapters(config, gateSha256, { exec = execute, session: openSession = startSession, acceptedReadWarning = () => {} } = {}) {
   const env = targetEnvironment(config, { PATH: process.env.PATH, HOME: process.env.HOME })
   Object.assign(env, { REVIEWED_CHECKOUT: config.reviewedCheckout, GATE_SHA256: gateSha256 })
   const wrapper = loadWrapper(config.reviewedCheckout)
@@ -319,10 +339,15 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
   const q1 = async (_, signal) => requireSuccess(await shell(COMMANDS.q1.text, [], signal, 60_000))
   const curl = async (_, path, signal) => {
     const address = isIP(config.ingressAddress) === 6 ? '[' + config.ingressAddress + ']' : config.ingressAddress
-    const result = await exec('curl', ['-q', '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}',
-      '--resolve', host + ':443:' + address, '--cacert', config.ingressCaFile, 'https://' + host + path],
-    { env, signal, timeout: 15_000 })
-    return Number(result.stdout)
+    const caPath = mkdtempSync(join(tmpdir(), 'ok170-run-curl-'))
+    try {
+      const result = await exec('curl', ['-q', '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}',
+        '--resolve', host + ':443:' + address, '--cacert', config.ingressCaFile,
+        '--capath', caPath, // guard: run-curl-capath
+        'https://' + host + path],
+      { env, signal, timeout: 15_000 })
+      return Number(result.stdout)
+    } finally { rmSync(caPath, { recursive: true, force: true }) }
   }
 
   let uiVerified = false
@@ -381,6 +406,11 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
     }
     const discovery = await discover('--namespaced')
     const inventory = {}
+    const kinds = {}
+    // Procedure 4.2 attributed controller churn: child resource -> the one owner it may be attributed to.
+    const children = new Map([['ciliumendpoints.cilium.io', { kind: 'Pod', api: (v) => v === 'v1', parent: 'pods' }],
+      ['certificaterequests.cert-manager.io', { kind: 'Certificate', api: (v) => /^cert-manager\.io\/v[0-9a-z]+$/.test(v), parent: 'certificates.cert-manager.io' }]])
+    const owners = new Map()
     for (const resource of discovery) {
       if (resource.split('.').slice(1).join('.') === 'metrics.k8s.io') continue // guard: run-inventory-metrics
       const kind = resource.split('.')[0]
@@ -391,14 +421,51 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
         inventory.secrets = table.trim().split('\n').filter(Boolean).map((line) => line.trim().split(/\s+/).slice(0, 3)).sort()
         continue
       }
-      const cols = 'NAME:.metadata.name,UID:.metadata.uid,OWNER:.metadata.ownerReferences[*].uid,OWNER_KIND:.metadata.ownerReferences[*].kind,OWNER_NAME:.metadata.ownerReferences[*].name'
-      const table = await readObject(phase, ['get', resource, '-o', 'custom-columns=' + cols, '--no-headers'], signal, false)
-      inventory[resource] = table.trim().split('\n').filter(Boolean).map((line) => line.trim().split(/\s+/))
-        .filter(([, , ownerUid, ownerKind, ownerName]) => {
-          if (kind === 'pods' && ownerUid !== '<none>') return false // guard: run-inventory-owned-pods
-          return !(kind === 'replicasets' && ownerKind === 'Deployment' && ['ok-console', 'observed-state-producer'].includes(ownerName))
+      if (children.has(resource)) {
+        // Owner references from JSON keep exact field values; the whitespace-split table below would not.
+        const listed = (await get([resource])).items
+        if (!Array.isArray(listed)) stop('run', 'inventory read without items') // guard: run-inventory-child-items
+        const objects = listed ?? [] // without the guard a missing list would silently empty this kind
+        const field = (refs, key) => refs.length ? refs.map((ref) => ref[key]).join(',') : '<none>'
+        inventory[resource] = objects.map(({ metadata: { name, uid, ownerReferences: refs = [] } }) => {
+          // A child without a name and UID is never attributed (no owners entry); its row stays in the comparison.
+          if (typeof name === 'string' && name && typeof uid === 'string' && uid) owners.set(uid, refs)
+          return [name, uid, field(refs, 'uid'), field(refs, 'kind'), field(refs, 'name')]
         })
-        .sort()
+        kinds[resource] = kind
+        continue
+      }
+      const cols = 'NAME:.metadata.name,UID:.metadata.uid,OWNER:.metadata.ownerReferences[*].uid,OWNER_KIND:.metadata.ownerReferences[*].kind,OWNER_NAME:.metadata.ownerReferences[*].name'
+      const args = ['get', resource, '-o', 'custom-columns=' + cols, '--no-headers']
+      const result = await read(phase, args, signal)
+      let accepted = false
+      if (resource === 'endpoints' && result.stderr === endpointsWarning) accepted = true // guard: run-inventory-endpoints-warning
+      const table = requireSuccess(accepted ? { ...result, stderr: '' } : result)
+      if (accepted) acceptedReadWarning({ phase, read: args.slice(0, 2), sha256: sha256(result.stderr) })
+      inventory[resource] = table.trim().split('\n').filter(Boolean).map((line) => line.trim().split(/\s+/))
+      kinds[resource] = kind
+    }
+    // A new Pod gets a new CiliumEndpoint, and a Certificate renewal a new CertificateRequest. Exempt one only when it
+    // has exactly one owner reference whose kind, API version, name and UID name a parent present in this same read;
+    // a dangling, foreign, renamed, malformed or multi-owner reference stays in the comparison.
+    const parents = new Map([...children.values()].map(({ parent }) =>
+      [parent, new Map((inventory[parent] ?? []).map(([name, uid]) => [uid, name]))]))
+    const attributed = (resource, uid) => {
+      const child = children.get(resource)
+      const refs = owners.get(uid)
+      if (!child || !Array.isArray(refs) || refs.length !== 1) return false
+      const [ref] = refs
+      return ref?.kind === child.kind && typeof ref.apiVersion === 'string' && child.api(ref.apiVersion)
+        && typeof ref.uid === 'string' && typeof ref.name === 'string' && ref.name !== ''
+        && parents.get(child.parent).get(ref.uid) === ref.name
+    }
+    for (const [resource, rows] of Object.entries(inventory)) {
+      const kind = kinds[resource]
+      inventory[resource] = rows.filter(([, uid, ownerUid, ownerKind, ownerName]) => {
+        if (kind === 'pods' && ownerUid !== '<none>') return false // guard: run-inventory-owned-pods
+        if (attributed(resource, uid)) return false // guard: run-inventory-attributed-churn
+        return !(kind === 'replicasets' && ownerKind === 'Deployment' && ['ok-console', 'observed-state-producer'].includes(ownerName))
+      }).sort()
     }
     const rbac = (await get(['clusterrole,clusterrolebinding', 'ok-shared-observed-state-producer'])).items
     if (!Array.isArray(rbac) || rbac.length !== 2) stop('run', 'producer inventory missing') // guard: run-producer-inventory
@@ -417,16 +484,36 @@ export function adapters(config, gateSha256, { exec = execute, session: openSess
   return { routes, read, gate, readObject, q1, curl, inspect, versions, session: makeSession }
 }
 
-function phaseDurations(output) {
-  return Object.fromEntries([...regularTree(output, 'run').entries()]
+function phaseDurations(output, withdrawalTimings) {
+  const files = regularTree(output, 'run')
+  const observations = files.get('phase-observations.json')
+  const events = observations ? JSON.parse(observations).events : []
+  const summaries = {}
+  for (const { check, phase, procedureStep, ...timing } of events) {
+    if (check !== 'withdraw' && check !== 'probe-timing') continue
+    const summary = summaries[procedureStep ?? 'phase-' + phase] ??= {}
+    const key = check === 'withdraw' ? 'withdrawals' : 'probes'
+    summary[key] ??= []
+    summary[key].push(timing)
+  }
+  const durations = Object.fromEntries([...files.entries()]
     .filter(([name]) => /^procedure\/phase-[a-z0-9-]+\/timings\.json$/.test(name))
     .map(([name, bytes]) => {
       const timing = JSON.parse(bytes)
-      return [name.split('/')[1], {
+      const phase = name.split('/')[1]
+      const withdrawalProofFailure = withdrawalTimings.get(phase)
+      if (withdrawalProofFailure) {
+        timing.withdrawalProofFailure = withdrawalProofFailure
+        writeFileSync(join(output, name), prettyJson(timing))
+      }
+      return [phase, {
+        ...(withdrawalProofFailure && { withdrawalProofFailure }),
         elapsedMs: timing.elapsedMs, boundSeconds: timing.boundSeconds,
         steps: timing.steps.map(({ command, elapsedMs, boundSeconds }) => ({ command, elapsedMs, boundSeconds })),
       }]
     }))
+  for (const [phase, summary] of Object.entries(summaries)) Object.assign(durations[phase] ??= {}, summary)
+  return durations
 }
 
 export function finishRecord(output, config, record, reviewed) {
@@ -453,6 +540,8 @@ export async function runRehearsal(config, directory, {
   const record = { schemaVersion: 1, nonce, abortPath: 'setup-refused', lastAttempt: null, stoppedAtAttempt: null,
     closingState: closing(), versions: null, imageIDForms: [], phaseDurations: {}, packageHashes: null, toolHashes: null,
     deviationProofSha256: null, wrapperSha256: WRAPPER_SHA256, result: 'STOP' }
+  const withdrawalTimings = new Map()
+  const acceptedReadWarning = (warning) => (record.acceptedReadWarnings ??= []).push(warning)
   let started = false, procedure, failure, abortPhase, reviewed
   try {
     validateRunSecrets(config)
@@ -477,19 +566,19 @@ export async function runRehearsal(config, directory, {
     record.toolHashes = Object.fromEntries(Object.entries(pkg.tools).map(([name, entry]) => [name, entry.sha256]))
     record.deviationProofSha256 = sha256(readFileSync(join(prepared.packages, 'deviation-proof.json')))
     const gateSha256 = record.toolHashes['ok170-gates.mjs']
-    const io = dependencies(config, gateSha256)
+    const io = dependencies(config, gateSha256, { acceptedReadWarning })
     record.versions = await io.versions()
     const seedRecord = readJson(join(output, 'seed', 'seed-record.json'))
     record.imageIDForms = seedRecord.imageIDs.map(({ role, form, approved }) => ({ role, form, approved }))
     const procedureDir = join(output, 'procedure')
     mkdirSync(procedureDir, { mode: 0o700 })
     procedure = makeProcedure({ reviewedCheckout: config.reviewedCheckout, gateSha256, kubeconfig: config.kubeconfig,
-      outputDir: procedureDir, beforeApply: () => checkTarget(config, { nonce }) })
-    const outcome = await runPhases(config, prepared, { ...io, procedure, abort: async (details) => {
+      outputDir: procedureDir, beforeApply: (signal, remainingMs) => checkTarget(config, { nonce, signal, remainingMs, retry: false }) })
+    const outcome = await runPhases(config, prepared, { ...io, procedure, acceptedReadWarning, abort: async (details) => {
       abortPhase = details.phase
       record.originalStop = details.failure.message
       record.stoppedAtAttempt = details.lastAttempt
-      await routeAbort(details, { procedure, read: io.readObject, gate: io.gate, q1: io.q1, record })
+      await routeAbort(details, { procedure, read: io.readObject, gate: io.gate, q1: io.q1, record, config, withdrawalTimings })
     } })
     if (!['REHEARSAL PASS', 'REHEARSAL INCOMPLETE: RB'].includes(outcome?.result)) stop('run', 'invalid phase result') // guard: run-outcome
     record.result = outcome.result
@@ -509,7 +598,7 @@ export async function runRehearsal(config, directory, {
   }
   if (started) {
     try {
-      record.phaseDurations = phaseDurations(output)
+      record.phaseDurations = phaseDurations(output, withdrawalTimings)
       finishRecord(output, config, record, reviewed)
     } catch (error) {
       if (record.result !== 'STOP') {

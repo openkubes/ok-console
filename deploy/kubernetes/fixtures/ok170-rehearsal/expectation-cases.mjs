@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync, readFileSync, symlinkSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { verifySums } from '../../rehearse-ok170/binding.mjs'
 import { serverFixture, conflictStderr, multiConflictStderr, selectorConflictStderr } from './expectation-server-fixture.mjs'
+import { timedIdentityRead } from './target-read-cases.mjs'
 const reject = (fn, text) => assert.throws(fn, (e) => e.message.includes(`STOP expectations ${text}`))
 export const expectationCases = []
 const add = (id, fn) => expectationCases.push({ id, fn })
@@ -70,7 +72,10 @@ negative('server-scheduled', (o) => { o.fault = 'scheduled' }, 'scheduled confli
 add('server-output-link', (m, f) => { const o = serverFixture(m, f.dir); const path = join(f.dir, 'link'); mkdirSync(join(f.dir, 'actual')); symlinkSync(join(f.dir, 'actual'), path); o.output = join(path, 'out'); reject(() => m.serverExpectations({}, f.dir, o.output, o.options), 'symlink output'); assert.equal(o.calls.length, 0) })
 
 export const expectationMutations = []
-const mutation = (id, file, from, to, fn) => { expectationMutations.push({ id, file, from, to }); add(id, fn) }
+const mutation = (id, file, from, to, fn, also = []) => {
+  expectationMutations.push({ id, file, from, to, also })
+  add(id, fn)
+}
 mutation('exp-writer-ancestor', 'expectations.mjs', "  refuseSymlinkAncestors(dir, 'expectations')", '', (m, f) => {
   const actual = join(f.dir, 'actual'), link = join(f.dir, 'link'), output = join(link, 'out')
   mkdirSync(actual)
@@ -110,7 +115,7 @@ mutation('server-overlay-render', 'expectations-server.mjs', 'sha256(overlayRend
 })
 mutation('server-fresh-read', 'expectations-server.mjs', 'const fresh = get(artifact)', 'const fresh = bases.find((o) => id(o) === id(artifact))', happy)
 mutation('server-real-apply', 'expectations-server.mjs', '          apply(rewrite(artifact))', '', happy)
-mutation('server-quota-order', 'expectations-server.mjs', "quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'])", "quota = { status: { hard: { pods: '0' } } }", happy)
+mutation('server-quota-order', 'expectations-server.mjs', "quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'], undefined, quotaRetryBudget)", "quota = { status: { hard: { pods: '0' } } }", happy)
 mutation('server-real-handover', 'expectations-server.mjs', "apply(bound('ph', 'HANDOVER_ARTIFACT'), bg)", '', happy)
 mutation('server-shared-ownership', 'seed.mjs', '      ownershipRound(plans, { command,', '      void (plans, { command,', happy)
 mutation('server-settle-call', 'expectations-server.mjs', '    settleDeployment(o)', '', happy)
@@ -238,7 +243,125 @@ mutation('server-scratch-separate', 'expectations-server.mjs', '`ok170-exp-${scr
   assert.equal(x.calls.find((c) => c.object?.kind === 'Namespace').object.metadata.name, 'ok170-exp-one')
   assert.equal(y.calls.find((c) => c.object?.kind === 'Namespace').object.metadata.name, 'ok170-exp-two')
 })
-mutation('server-cleanup-wait', 'expectations-server.mjs', 'remaining = read()', 'remaining = null', (m, f) => { const { o } = happy(m, f); const index = o.calls.findIndex((c) => c.args?.[0] === 'delete'); assert.equal(o.calls.slice(index + 1).filter((c) => c.args?.[0] === 'get').length, 3) })
+// Run the production wrapper at the calls under test. The fixture owns the rest of the API traffic.
+function checkedServer(m, f, { checkRead, read, after = () => {} }) {
+  const o = serverFixture(m, f.dir), run = o.options.run, sleeps = []
+  let clock = 0
+  const now = () => clock
+  const advance = (ms) => { clock += ms }
+  o.options.now = now
+  o.options.sleep = (ms) => { sleeps.push(ms); advance(ms) }
+  o.options.run = (config, args, input, inherited, options) => {
+    // The initial check calls the runner directly with an identity read timeout.
+    if (options.timeout !== undefined) return run(config, args, input, inherited)
+    const dispatch = () => {
+      const response = run(config, args, input, inherited)
+      after(args, input, now)
+      return response
+    }
+    if (!checkRead(args, advance)) return dispatch()
+    return m.serverKubectl(config, args, input, inherited, {
+      ...options, report: () => {},
+      run(c, argv, body, env, limits) {
+        return read(argv, limits, advance) ?? run(c, argv, body, env)
+      },
+    }, dispatch)
+  }
+  return { o, now, sleeps }
+}
+
+mutation('server-ownership-identity-budget', 'expectations-server.mjs',
+  '  const loopRetryBudget =', '  let ownershipUntil = Infinity\n  const loopRetryBudget =',
+  (m, f) => {
+    const service = 'Service/observed-state-producer'
+    let liveServiceApplies = 0, inRound = false, replayedBreakglass = false, patchCount = 0, roundStart
+    const completed = []
+    const { o, now } = checkedServer(m, f, {
+      checkRead: () => inRound,
+      read(argv, limits, advance) {
+        return timedIdentityRead(argv, limits, argv[0] === 'config' ? 3400 : 0, advance)
+      },
+      after(args, input, now) {
+        if (inRound) {
+          completed.push(now() - roundStart)
+          if (args[0] === 'patch') patchCount++
+          if (args[0] === 'get' && args[1] === service && replayedBreakglass) inRound = false
+        }
+        if (args[0] !== 'apply' || args.includes('--dry-run=server')) return
+        const object = JSON.parse(input)
+        if (`${object.kind}/${object.metadata.name}` !== service) return
+        if (inRound && args.includes('--field-manager=ok-173-breakglass')) replayedBreakglass = true
+        if (args.includes('--field-manager=ok-172-live') && ++liveServiceApplies === 2) {
+          inRound = true
+          roundStart = now()
+        }
+      },
+    })
+    const deployment = o.refs.find((ref) => ref.kind === 'Deployment')
+    const update = deployment.metadata.managedFields.find((entry) => entry.operation === 'Update')
+    update.fieldsV1['f:spec'] = { 'f:replicas': {}, 'f:revisionHistoryLimit': {} }
+    writeFileSync(join(f.dir, 'objects.json'), JSON.stringify(o.refs.slice(1)))
+    assert.doesNotThrow(o.run)
+    assert.equal(patchCount, 6)
+    assert.ok(replayedBreakglass && !inRound && now() > roundStart)
+    assert.ok(completed[17] > 60_000, 'call 18 completed past 60 s in the first round')
+    assert.ok(completed[24] >= 85_000, 'call 25 completed in the first round')
+    assert.equal(o.calls.filter(({ args }) => args?.[0] === 'patch').length, 6, 'only one round ran')
+  }, [
+    { from: '{ nonce, sleep, retryBudget }', to: '{ nonce, sleep, retryBudget, remainingMs: () => ownershipUntil - now() }' },
+    { from: '      prepareBase: (o) => {', to: `      timed: (_name, budget, runRound) => {
+        ownershipUntil = now() + budget * 1000
+        try { return runRound() } finally { ownershipUntil = Infinity }
+      },
+      prepareBase: (o) => {` },
+  ])
+
+const hardLoopCases = [
+  ['quota', 'quota not enforced', 60_000, 'quota',
+    "undefined, quotaRetryBudget)", "undefined)", ([verb, id]) => verb === 'get' && id === 'ResourceQuota/no-pods'],
+  ['settle', 'Deployment settle Deployment/ok-console', 60_000, 'deployment-settle',
+    'get(o, retryBudget), revision', 'get(o), revision', ([verb, id]) => verb === 'get' && id === 'Deployment/ok-console'],
+  ['cleanup', 'cleanup timeout namespace ok170-exp-one', 120_000, 'cleanup-timeout',
+    'remaining = read(retryBudget)', 'remaining = read()', ([verb, id]) => verb === 'get' && id === 'Namespace/ok170-exp-one'],
+]
+function loopDeadlineCase(m, f, [loop, reason, duration, fault, _from, _to, selects]) {
+  let seen = 0, hits = 0, expiredAt, injected = false, polled = false
+  const initialBounds = [], state = checkedServer(m, f, {
+    checkRead(args, advance) {
+      if (!selects(args) || ++seen !== (loop === 'cleanup' ? 2 : 1)) return false
+      injected = true
+      expiredAt = state.now() + duration
+      advance(duration - 6900)
+      return true
+    },
+    read(argv, limits, advance) {
+      initialBounds.push([limits.timeout, argv.at(-1)])
+      const failure = timedIdentityRead(argv, limits, 100, advance)
+      if (failure) return failure
+      if (argv[1] === 'namespace' && ++hits === 1) return { status: 1, stderr: 'Unable to connect to the server: context deadline exceeded\n' }
+    },
+    after(args) { if (injected && selects(args)) polled = true },
+  })
+  state.o.fault = fault
+  assert.throws(state.o.run, { message: 'STOP expectations ' + reason })
+  assert.equal(hits, 1, 'the remaining time cannot admit a retry')
+  assert.equal(polled, false, 'the failed identity read blocks the guarded command')
+  assert.deepEqual(initialBounds, Array.from({ length: 2 }, () => [20_000, '--request-timeout=15s']))
+  assert.equal(state.sleeps.filter((ms) => ms === 2000).length, 0)
+  assert.ok(state.sleeps.includes(6700), 'the loop waits out its remaining time')
+  assert.ok(state.now() >= expiredAt)
+}
+for (const row of hardLoopCases) {
+  mutation(`server-${row[0]}-identity-budget`, 'expectations-server.mjs', row[4], row[5],
+    (m, f) => loopDeadlineCase(m, f, row))
+}
+mutation('server-loop-identity-first-attempt', 'expectations-server.mjs',
+  '{ nonce, sleep, retryBudget }', '{ nonce, sleep, retryBudget, remainingMs: retryBudget?.remainingMs }',
+  (m, f) => loopDeadlineCase(m, f, hardLoopCases[0]))
+mutation('server-loop-identity-expiry-wait', 'expectations-server.mjs',
+  'if (remaining > 0) sleep(remaining)', 'void remaining',
+  (m, f) => loopDeadlineCase(m, f, hardLoopCases[2]))
+mutation('server-cleanup-wait', 'expectations-server.mjs', 'remaining = read(retryBudget)', 'remaining = null', (m, f) => { const { o } = happy(m, f); const index = o.calls.findIndex((c) => c.args?.[0] === 'delete'); assert.equal(o.calls.slice(index + 1).filter((c) => c.args?.[0] === 'get').length, 3) })
 mutation('server-label-filter', 'expectations-server.mjs', ".filter(([name]) => name.startsWith('pod-security.kubernetes.io/'))", '', (m, f) => { const { o } = happy(m, f); assert.deepEqual(o.calls.find((c) => c.object?.kind === 'Namespace').object.metadata.labels, { 'pod-security.kubernetes.io/enforce': 'restricted' }) })
 mutation('server-record-before-create', 'expectations-server.mjs', "    writeFileSync(output + '.scratch-namespace.json', JSON.stringify({ namespace }) + '\\n', { flag: 'wx', mode: 0o600 })", '', (m, f) => {
   const o = serverFixture(m, f.dir), run = o.options.run
@@ -501,3 +624,9 @@ mutation('exp-readmit-self-check', 'expectations.mjs', 'return assertReadmission
   assert.match(m.checkpointPlan.toString(), /assertReadmission\(plan, recoveryStatus\)/)
 })
 mutation('exp-writer-nest', 'expectations.mjs', "nest(Object.entries(v))", "Object.entries(v).reduce((o, [n, x]) => { if (n.startsWith('recovery/')) (o.recovery ??= {})[n.slice(9)] = x; else o[n] = x; return o }, {})", nestCase)
+
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--mutations') {
+  import('./mutate.mjs').then(async ({ runMutations }) => {
+    process.exitCode = await runMutations(expectationMutations.map(({ id }) => id))
+  })
+}

@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
+import { isDeepStrictEqual } from 'node:util'
 import { observeProcedureStop, phaseStop } from './procedure.mjs'
 import { isRecord, prettyJson, refuseSymlinkAncestors, stop, writePrivateJson } from './common.mjs'
 import { scanSecrets } from './packages.mjs'
@@ -129,21 +130,49 @@ async function readyConsolePods(checks, phase, signal, allowPrevious) {
   if (!Array.isArray(pods) || pods.length !== 2 || !pods.every(ready)) phaseStop(phase, 'session-console-ready-pods') // guard: session-ready-pods
   const names = pods.map((pod) => pod.metadata.name).sort()
   if (new Set(names).size !== 2 || new Set(pods.map((pod) => pod.metadata.uid)).size !== 2) phaseStop(phase, 'session-duplicate-pod') // guard: session-duplicate-pod
-  return names
+  return {
+    deployment: { uid: deployment.metadata.uid, resourceVersion: deployment.metadata.resourceVersion, revision: revision(deployment) },
+    replicaSet: { name: current[0].metadata.name, uid: current[0].metadata.uid },
+    pods: names.map((name) => {
+      const { uid, ownerReferences } = pods.find((pod) => pod.metadata.name === name).metadata
+      const { kind, name: ownerName, uid: ownerUid } = ownerReferences.find((owner) => owner?.controller === true)
+      return { name, uid, owner: { kind, name: ownerName, uid: ownerUid } }
+    }),
+  }
 }
 
 // Scope the two forwards to a single operation. Each call rereads the current
 // Deployment/ReplicaSet/Pods. A replacement pair inherits slots in name order.
-export function withReplicas(checks, phase, use, signal, allowPrevious = false) {
-  return observeProcedureStop(phase, checks.latchStop, () => useReplicas(checks, phase, use, signal, allowPrevious))
+export function withReplicas(checks, phase, use, signal, allowPrevious = false, timing) {
+  return observeProcedureStop(phase, checks.latchStop, async () => {
+    const forwards = await openReplicaForwards(checks, phase, signal, allowPrevious, { ...timing, holdForApply: false })
+    try { return await forwards.use(use, signal) }
+    finally { await forwards.close() }
+  })
 }
 
-async function useReplicas(checks, phase, use, signal, allowPrevious) {
+export async function openReplicaForwards(checks, phase, signal, allowPrevious = false, {
+  now = () => performance.now(), forwardSetupMs = [], withdrawalTiming, holdForApply = true,
+} = {}) {
   const children = []
+  const requireAlive = (reason) => {
+    if (children.some((child) => !alive(child))) phaseStop(phase, reason) // guard: session-forward-before-use
+  }
+  const close = async () => {
+    const started = now()
+    try { await Promise.all(children.map((child) => terminate(child))) }
+    finally { if (withdrawalTiming) withdrawalTiming.forwardTeardownMs = now() - started }
+    const remaining = children.flatMap((child, slot) => alive(child) ? [slot] : [])
+    if (holdForApply && remaining.length) phaseStop(phase, 'session-port-forward cleanup incomplete (slots=' + remaining.join(',') + ')') // guard: session-forward-cleanup
+  }
   try {
-    const pods = await readyConsolePods(checks, phase, signal, allowPrevious)
+    const started = now()
+    let inventory
+    try { inventory = await readyConsolePods(checks, phase, signal, allowPrevious) }
+    finally { if (withdrawalTiming) withdrawalTiming.preApplyInventoryMs = now() - started }
     const replicas = []
-    for (const [slot, podName] of pods.entries()) {
+    for (const [slot, { name: podName }] of inventory.pods.entries()) {
+      const started = now()
       const child = checks.startPortForward(podName)
       children.push(child)
       child.on('error', () => {})
@@ -154,17 +183,40 @@ async function useReplicas(checks, phase, use, signal, allowPrevious) {
           return match ? Number(match[1]) : undefined
         }, deadline(signal, 15000))
       } catch { /* A closed stream, missing announcement, or abort fails the readiness guard. */ }
+      finally { forwardSetupMs[slot] = now() - started }
       child.stdout.resume() // guard: session-forward-drain
       if (!alive(child) || !healthyPort(port)) phaseStop(phase, 'session-port-forward-unavailable') // guard: session-forward-ready
-      replicas.push({ slot, podName, port })
+      replicas.push(Object.freeze({ slot, podName, port }))
     }
     if (replicas[0].port === replicas[1].port) phaseStop(phase, 'session-duplicate-port') // guard: session-duplicate-port
-    if (children.some((child) => !alive(child))) phaseStop(phase, 'session-port-forward-exited') // guard: session-forward-before-use
-    const result = await use(replicas, signal)
-    if (children.some((child) => !alive(child))) phaseStop(phase, 'session-port-forward-exited') // guard: session-forward-exit
-    return result
-  } finally {
-    await Promise.all(children.map((child) => terminate(child)))
+    if (holdForApply) requireAlive('session-port-forward-exited')
+    Object.freeze(replicas)
+    const drift = 'session-withdraw-replica-drift'
+    return {
+      close,
+      async reverify(signal) {
+        let current
+        try { current = await readyConsolePods(checks, phase, signal, allowPrevious) }
+        catch { /* Invalid post-apply inventory cannot match the opening inventory. */ }
+        const resourceVersion = inventory.deployment.resourceVersion
+        if (typeof resourceVersion !== 'string' || !resourceVersion || !isDeepStrictEqual(inventory, current)) phaseStop(phase, drift) // guard: session-withdraw-replica-drift
+      },
+      async use(use, signal) {
+        const reason = holdForApply ? drift : 'session-port-forward-exited'
+        requireAlive(reason)
+        let completed = false
+        try {
+          const result = await use(replicas, signal)
+          completed = true
+          return result
+        } finally {
+          if ((holdForApply || completed) && children.some((child) => !alive(child))) phaseStop(phase, reason) // guard: session-forward-exit
+        }
+      },
+    }
+  } catch (error) {
+    await close()
+    throw error
   }
 }
 
@@ -177,6 +229,8 @@ export function checkSessionOutcome(phase, action, response) {
   if (action === 'resume' && (response.status !== 401 || response.protectedStatus !== 403 || response.newSession !== false || response.transactionCookieSent !== true || response.control === true)) phaseStop(phase, 'session-negative-resume-proof') // guard: session-negative-resume
   return response
 }
+
+const probeMilestones = new Set(['firstRecordMs', 'lastRecordMs', 'uiContextOpenMs', 'uiLoadDoneMs', 'uiTextFoundMs', 'uiVerdictMs'])
 
 const publicActions = ['login', 'fresh-login', 'park', 'probe', 'resume-control', 'resume', 'resume-protected', 'close']
 
@@ -238,16 +292,27 @@ async function openSession(config, phase, signal, launch, runnerGraceMs, observe
     ingressAddress: config.ingressAddress, ingressCaFile: config.ingressCaFile,
     oidc: { caFile: config.oidc.caFile, testIdentitiesFile: config.oidc.testIdentitiesFile },
   }
-  async function request(phase, message, { signal, evidenceFile } = {}) {
+  async function request(phase, message, { signal, evidenceFile, onSent, onProgress, onReturn } = {}) {
     const connection = createConnection(socket)
     // The firstLine listener covers pending reads. Keep late socket errors
     // silent as they may contain the local socket pathname.
     connection.on('error', () => {})
     let response
     try {
-      const line = firstLine(connection, (value) => value, deadline(signal, 120000))
-      connection.write(JSON.stringify({ ...message, config: runnerConfig }) + '\n')
-      response = JSON.parse(await line)
+      const line = firstLine(connection, (value) => {
+        if (!onProgress) return value
+        let frame
+        try { frame = JSON.parse(value) } catch { return value }
+        if (!Object.hasOwn(frame ?? {}, 'probeTiming')) return value
+        const { milestone, elapsedMs } = frame.probeTiming ?? {}
+        if (probeMilestones.has(milestone) && Number.isFinite(elapsedMs) && elapsedMs >= 0) onProgress(milestone, elapsedMs) // guard: session-probe-progress
+        return undefined
+      }, deadline(signal, 120000))
+      connection.write(JSON.stringify({ ...message, config: runnerConfig, ...(onProgress && { reportProbeTiming: true }) }) + '\n')
+      onSent?.()
+      const reply = await line
+      onReturn?.()
+      response = JSON.parse(reply)
     } catch { phaseStop(phase, 'session-transport') } // guard: session-transport
     finally { connection.destroy() }
     const result = checkSessionOutcome(phase, message.action, response)

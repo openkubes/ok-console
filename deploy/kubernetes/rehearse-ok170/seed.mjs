@@ -7,7 +7,8 @@ import { liveImageRole, parse } from '../recovery-image.mjs'
 import { stop, readJson } from './config.mjs'
 import { kubectl, checkTarget, assertSetupAbsent, createMarker, recordCreatedObject } from './target.mjs'
 import { patchDeployment } from './packages.mjs'
-import { prettyJson, sha256 } from './common.mjs'
+import { defaultRun } from './q9.mjs'
+import { prettyJson, sha256, sleepSync } from './common.mjs'
 
 const namespace = 'openkubes-console'
 const key = (o) => `${o.kind}/${o.metadata.name}`
@@ -351,7 +352,76 @@ export function seedObjectSequence(rendered, refs, breakglass, {
   return plans
 }
 
-export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run = kubectl, inherited = process.env, now = () => Date.now(), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
+export function ingressAdmitted(config, inherited = process.env, port = 443, observation = {}) {
+  const host = 'console.ok-shared.internal'
+  const authority = port === 443 ? host : host + ':' + port
+  const curlHome = mkdtempSync(join(tmpdir(), 'ok170-seed-curl-'))
+  try {
+    writeFileSync(join(curlHome, '.curlrc'), '', { flag: 'wx', mode: 0o600 })
+    const caPath = join(curlHome, 'ca')
+    mkdirSync(caPath, { mode: 0o700 })
+    const result = defaultRun('curl', [
+      '-q', '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code}\n',
+      '--max-time', '10', '--noproxy', '*', '--resolve', host + ':' + port + ':' + config.ingressAddress,
+      '--cacert', config.ingressCaFile, '--capath', caPath, 'https://' + authority + '/health/live',
+    ], { PATH: inherited.PATH, CURL_HOME: curlHome, XDG_CONFIG_HOME: curlHome, HOME: curlHome })
+    const output = result.stdout?.toString()
+    observation.curlExitCode = result.status
+    observation.http_code = /^([0-9]{3})\n$/.exec(output)?.[1] ?? null
+    if (result.error) stop('seed', 'Ingress probe curl ' + (result.error.code ?? 'unknown'))
+    if (result.status === 77) stop('seed', 'Ingress probe curl 77')
+    return result.status === 0 && output === '204\n'
+  } finally { rmSync(curlHome, { recursive: true, force: true }) }
+}
+
+export function keycloakProbeScript(host, port = 443) {
+  return `const deadline = setTimeout(() => process.exit(2), 10000)
+const https = require('node:https')
+let ca = ''
+process.stdin.on('data', (chunk) => { ca += chunk })
+process.stdin.on('end', () => {
+  process.exitCode = 2
+  const fail = () => {
+    clearTimeout(deadline)
+    request.destroy()
+  }
+  const request = https.get({
+    host: ${JSON.stringify(host)}, port: ${JSON.stringify(port)},
+    servername: 'keycloak.ok-shared.internal', headers: { Host: 'keycloak.ok-shared.internal' },
+    path: '/realms/openkubes/.well-known/openid-configuration', ca, rejectUnauthorized: true,
+  }, (response) => {
+    let body = ''
+    response.setEncoding('utf8')
+    response.on('data', (chunk) => { body += chunk })
+    response.on('aborted', fail)
+    response.on('error', fail)
+    response.on('close', fail)
+    response.on('end', () => {
+      clearTimeout(deadline)
+      try {
+        if (response.statusCode === 200 && JSON.parse(body).issuer === 'https://keycloak.ok-shared.internal/realms/openkubes') process.exit(0)
+      } catch { /* Keep the failure exit code for malformed discovery documents. */ }
+    })
+  })
+  request.on('error', fail)
+})`
+}
+
+// Timing is recorded independently of the checked command's identity reads.
+export function seedTimedCommands(config, run, options, inherited, now, observation) {
+  const command = (args, input) => run(config, args, input, inherited, options())
+  const timed = (name, budget, fn, details) => {
+    const start = now()
+    observation.start(name)
+    try { return fn() } finally {
+      const durationMs = now() - start
+      observation.finish({ name, budgetSeconds: budget, durationMs, withinBudget: durationMs <= budget * 1000, ...details })
+    }
+  }
+  return { command, timed }
+}
+
+export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run = kubectl, probeIngress = ingressAdmitted, inherited = process.env, now = () => Date.now(), sleep = sleepSync } = {}) {
   if (config.pullSecretFile) stop('seed', 'pull secret unsupported') // guard: seed-pull-secret
   if (typeof nonce !== 'string' || !nonce.trim()) stop('seed', 'marker nonce required') // guard: seed-nonce
   output = resolve(output)
@@ -365,19 +435,17 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     writeFileSync(join(output, 'seed-record.json'), prettyJson(record), { mode: 0o600 })
   }
   let setup = true, step = 'target check'
-  const command = (args, input) => run(config, args, input, inherited, { nonce, setup })
+  const { command, timed } = seedTimedCommands(config, run, () => ({ nonce, setup, sleep }), inherited, now, {
+    start(name) { step = name },
+    finish(wait) { record.waits.push(wait); save() },
+  })
   const get = (o) => JSON.parse(command(['get', resource(o), ...scope(o), '--show-managed-fields', '-o', 'json']))
-  const timed = (name, budget, fn) => {
-    const start = now()
-    step = name
-    try { return fn() } finally { const durationMs = now() - start; record.waits.push({ name, budgetSeconds: budget, durationMs, withinBudget: durationMs <= budget * 1000 }); save() }
-  }
   const wait = (name, budget, args) => timed(name, budget, () => command([...args, `--timeout=${budget}s`]))
-  const poll = (name, budget, fn) => timed(name, budget, () => {
+  const poll = (name, budget, fn, observation) => timed(name, budget, () => {
     const end = now() + budget * 1000
     do { if (fn()) return; sleep(1000) } while (now() < end)
     stop('seed', name)
-  })
+  }, observation)
   const apply = (object, manager = 'ok-172-live', track = false) => {
     step = 'apply ' + manager + ' ' + key(object)
     // Never request the returned Secret body. UIDs are obtained separately.
@@ -388,7 +456,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     }
   }
   try {
-    checkTarget(config, { setup: true, run, inherited })
+    checkTarget(config, { setup: true, run, inherited, sleep })
     // Kustomize is local, but uses the same checked runner as every other kubectl invocation.
     const render = (overlay) => { step = 'render ' + overlay; return parse('yaml', command(['kustomize', join(config.reviewedCheckout, 'deploy/kubernetes/overlays', overlay)]), 'STOP seed render') }
     const rendered = render('ok-shared-live'), breakglass = render('ok-shared-breakglass')
@@ -404,9 +472,9 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     const ns = rendered.find((o) => o.kind === 'Namespace' && o.metadata.name === namespace)
     if (!ns) stop('seed', 'Namespace openkubes-console render') // guard: seed-namespace
     step = 'setup absence'
-    assertSetupAbsent(config, rendered, run)
+    assertSetupAbsent(config, rendered, run, { inherited, sleep })
     step = 'marker creation'
-    createMarker(config, nonce, recordPath, run)
+    createMarker(config, nonce, recordPath, run, { inherited, sleep })
     setup = false
     assertMarkerFirst(readJson(recordPath), nonce)
     apply(ns, 'ok-172-live', true)
@@ -432,7 +500,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     try {
       wait('probe ready', budgets.probe, ['wait', '-n', namespace, 'pod/' + probe.metadata.name, '--for=condition=Ready'])
       // CA enters the Pod over stdin; no Secret, local credential file or argv value.
-      const script = `const https=require('node:https');let ca='';process.stdin.on('data',x=>ca+=x);process.stdin.on('end',()=>{const r=https.get({host:'192.168.100.207',port:443,servername:'keycloak.ok-shared.internal',headers:{Host:'keycloak.ok-shared.internal'},path:'/realms/openkubes/.well-known/openid-configuration',ca,rejectUnauthorized:true,timeout:10000},s=>{let b='';s.on('data',x=>b+=x);s.on('end',()=>{try{process.exit(s.statusCode===200&&JSON.parse(b).issuer==='https://keycloak.ok-shared.internal/realms/openkubes'?0:2)}catch{process.exit(2)}})});r.on('timeout',()=>r.destroy());r.on('error',()=>process.exit(2))})`
+      const script = keycloakProbeScript('192.168.100.207')
       try { timed('Keycloak TCP TLS issuer', budgets.probe, () => command(['exec', '-i', '-n', namespace, probe.metadata.name, '--', '/nodejs/bin/node', '-e', script], readFileSync(config.oidc.caFile))) } catch { stop('seed prerequisite', 'keycloak.ok-shared.internal 192.168.100.207:443 TLS oidc.caFile') }
     } finally {
       wait('probe deletion', budgets.deletion, ['delete', '-n', namespace, 'pod/' + probe.metadata.name, '--wait=true'])
@@ -480,12 +548,9 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
             assertImageID({ ...result, approved: result.approved && container.name === containerName && status?.ready === true })
           }
         }
-        // TLS/HTTP verification runs inside an existing Console Pod; CA goes over stdin.
-        const pod = pods.find((p) => p.metadata?.labels?.['app.kubernetes.io/name'] === 'ok-console' && !p.metadata.deletionTimestamp)
-        poll('Ingress admitted', budgets.ingress, () => {
-          const script = `const https=require('node:https');let ca='';process.stdin.on('data',x=>ca+=x);process.stdin.on('end',()=>{const r=https.get({host:${JSON.stringify(config.ingressAddress)},port:443,servername:'console.ok-shared.internal',headers:{Host:'console.ok-shared.internal'},path:'/health/live',ca,rejectUnauthorized:true,timeout:10000},s=>{s.resume();s.on('end',()=>process.exit(s.statusCode===200?0:2))});r.on('timeout',()=>r.destroy());r.on('error',()=>process.exit(2))})`
-          try { command(['exec', '-i', '-n', namespace, pod.metadata.name, '-c', 'console', '--', '/nodejs/bin/node', '-e', script], readFileSync(config.ingressCaFile)); return true } catch { return false }
-        })
+        // Admission is checked from the driver network, outside Console Pod egress policy.
+        const observation = {}
+        poll('Ingress admitted', budgets.ingress, () => probeIngress(config, inherited, 443, observation), observation)
       },
     })
     return record

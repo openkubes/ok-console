@@ -6,7 +6,7 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import { checkTarget, targetEnvironment, context, recordCreatedObject } from './target.mjs'
 import { loadReferences, seedObjectSequence, seedProjection, budgets, referenceNames } from './seed.mjs'
 import { parse } from '../recovery-image.mjs'
-import { isRecord, refuseSymlinkAncestors, sha256, stop as scopedStop } from './common.mjs'
+import { isRecord, refuseSymlinkAncestors, sha256, stop as scopedStop, sleepSync } from './common.mjs'
 import { gateDelta, checkpointPlan, bindingPlan, unscheduledArtifacts, recoveryArtifacts, writeExpectations } from './expectations.mjs'
 
 const stop = (reason) => scopedStop('expectations', reason)
@@ -23,14 +23,9 @@ const ownerList = (entries) => {
   return result.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0)
 }
 const bounded = (args) => [...args, '--request-timeout=15s']
-function serverKubectl(config, args, input, inherited, { nonce }) {
-  // The checks' own reads are bounded as well as the operation itself.
-  checkTarget(config, { nonce, inherited, run: (c, a, i, env) => {
-    const r = spawnSync('kubectl', ['--context', context, ...bounded(a)], { input: i, env: targetEnvironment(c, env), encoding: 'utf8', timeout: 20000 })
-    if (r.error || r.status !== 0) stop('target command')
-    return r.stdout
-  } })
-  return spawnSync('kubectl', ['--context', context, ...args], { input, env: targetEnvironment(config, inherited), encoding: args[0] === 'kustomize' ? 'buffer' : 'utf8', timeout: 20000, maxBuffer: 32 * 1024 * 1024 })
+export function serverKubectl(config, args, input, inherited, options, dispatch = spawnSync) {
+  checkTarget(config, { ...options, inherited, scope: 'expectations' })
+  return dispatch('kubectl', ['--context', context, ...args], { input, env: targetEnvironment(config, inherited), encoding: args[0] === 'kustomize' ? 'buffer' : 'utf8', timeout: 20000, maxBuffer: 32 * 1024 * 1024 })
 }
 
 function fieldPath(path) {
@@ -113,42 +108,54 @@ export function admissionDelta(before, after) {
 }
 
 /** Purely repository-sourced state, evaluated by the disposable API server. */
-export function serverExpectations(config, packagesDir, output, { nonce = process.env.OK170_RUN_NONCE, scratchLabel = randomBytes(8).toString('hex'), run = serverKubectl, check, inherited = process.env, now = () => Date.now(), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), log = console.error } = {}) {
+export function serverExpectations(config, packagesDir, output, { nonce = process.env.OK170_RUN_NONCE, scratchLabel = randomBytes(8).toString('hex'), run = serverKubectl, check, inherited = process.env, now = () => Date.now(), sleep = sleepSync, log = console.error } = {}) {
   if (typeof nonce !== 'string' || !nonce.trim()) stop('nonce') // guard: server-nonce
   if (typeof scratchLabel !== 'string' || !/^[a-z0-9][a-z0-9-]{0,24}$/.test(scratchLabel)) stop('scratch label') // guard: server-scratch-label
   output = resolve(output)
   if (lstatSync(output, { throwIfNoEntry: false }) || lstatSync(output + '.created-objects.json', { throwIfNoEntry: false }) || lstatSync(output + '.scratch-namespace.json', { throwIfNoEntry: false })) stop('output exists') // guard: server-output
   refuseSymlinkAncestors(output, 'expectations') // guard: server-output-link
-  const call = (args, object) => {
-    const r = run(config, bounded(args), object === undefined ? undefined : JSON.stringify(object), inherited, { nonce })
+  // A poll that cannot recheck identity never dispatches its command.
+  const loopRetryBudget = (deadline, reason) => ({
+    remainingMs: () => deadline - now(),
+    onExhausted() {
+      const remaining = deadline - now()
+      if (remaining > 0) sleep(remaining)
+      stop(reason)
+    },
+  })
+  const call = (args, object, retryBudget) => {
+    const r = run(config, bounded(args), object === undefined ? undefined : JSON.stringify(object), inherited,
+      { nonce, sleep, retryBudget })
     return typeof r === 'string' ? { status: 0, stdout: r, stderr: '' } : r
   }
   const success = (r) => {
     if (r.error || r.signal || r.status !== 0 || r.stderr?.length !== 0 || !r.stdout?.toString().trim()) stop('kubectl failed, stderr or empty stdout') // guard: server-success
     return r.stdout
   }
-  const command = (args, object) => success(call(args, object))
-  const object = (args, input) => JSON.parse(command(args, input))
+  const command = (args, object, retryBudget) => success(call(args, object, retryBudget))
+  const object = (args, input, retryBudget) => JSON.parse(command(args, input, retryBudget))
   if (check) check(config, { nonce, inherited })
-  else checkTarget(config, { nonce, inherited, run: (c, a) => command(a) })
+  else checkTarget(config, { nonce, inherited, sleep, scope: 'expectations', strict: true, ...(run !== serverKubectl && { run }) })
   const namespace = `ok170-exp-${scratchLabel}`
   const inScratch = (o) => ({ ...o, metadata: { ...o.metadata, namespace } })
   const rewrite = (o) => o.kind === 'Ingress'
     ? inScratch({ ...o, spec: { ...o.spec, ingressClassName: scratchIngressClass } })
     : inScratch(o)
-  const get = (o) => object(['get', id(o), '-n', namespace, '--show-managed-fields', '-o', 'json'])
+  const get = (o, retryBudget) => object(['get', id(o), '-n', namespace, '--show-managed-fields', '-o', 'json'], undefined, retryBudget)
   const applyArgs = (manager, dry = false) => ['apply', '--server-side', '--force-conflicts=false', `--field-manager=${manager}`, ...(dry ? ['--dry-run=server'] : []), '--show-managed-fields', '-f', '-', '-o', 'json']
   const settleDeployment = (o) => {
     if (o.kind !== 'Deployment') return
     const deadline = now() + budgets.ownership * 1000
+    const reason = `Deployment settle ${id(o)}`
+    const retryBudget = loopRetryBudget(deadline, reason)
     let previous
     do {
-      const current = get(o), revision = current.metadata.annotations?.['deployment.kubernetes.io/revision']
+      const current = get(o, retryBudget), revision = current.metadata.annotations?.['deployment.kubernetes.io/revision']
       if (current.status?.observedGeneration === current.metadata.generation && typeof revision === 'string' && revision === previous) return
       previous = current.status?.observedGeneration === current.metadata.generation ? revision : undefined
       sleep(1000)
     } while (now() < deadline)
-    stop(`Deployment settle ${id(o)}`) // guard: server-deployment-settle
+    stop(reason) // guard: server-deployment-settle
   }
   const apply = (o, manager = live) => {
     // Ownership replay sends partial objects. Preserve their exact field sets.
@@ -212,13 +219,15 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     recordCreatedObject(output + '.created-objects.json', created)
     object(['create', '-f', '-', '-o', 'json'], { apiVersion: 'v1', kind: 'ResourceQuota', metadata: { name: 'no-pods', namespace }, spec: { hard: { pods: '0' } } })
     const deadline = now() + 60000
+    const quotaReason = 'quota not enforced'
+    const quotaRetryBudget = loopRetryBudget(deadline, quotaReason)
     let quota
     do {
-      quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'])
+      quota = object(['get', 'ResourceQuota/no-pods', '-n', namespace, '-o', 'json'], undefined, quotaRetryBudget)
       if (quota.status?.hard?.pods === '0') break
       sleep(1000)
     } while (now() < deadline)
-    if (quota.status?.hard?.pods !== '0') stop('quota not enforced') // guard: server-quota
+    if (quota.status?.hard?.pods !== '0') stop(quotaReason) // guard: server-quota
     const finalProjection = (o) => {
       const projected = structuredClone(seedProjection(o))
       const value = { kind: o.kind, ...projected, metadata: { name: o.metadata.name, ...projected.metadata } }
@@ -357,8 +366,8 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
     if (createAttempted) {
       try {
         log(`cleanup namespace ${namespace}`)
-        const read = () => {
-          const r = call(['get', 'Namespace/' + namespace, '--ignore-not-found', '-o', 'json'])
+        const read = (retryBudget) => {
+          const r = call(['get', 'Namespace/' + namespace, '--ignore-not-found', '-o', 'json'], undefined, retryBudget)
           if (r.error || r.signal || r.status !== 0 || r.stderr) stop(`cleanup read ${namespace}`) // guard: server-cleanup-read
           return r.stdout?.trim() ? JSON.parse(r.stdout) : null
         }
@@ -369,13 +378,15 @@ export function serverExpectations(config, packagesDir, output, { nonce = proces
         }
         if (uid) command(['delete', '--raw', `/api/v1/namespaces/${namespace}`, '-f', '-'], { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid } })
         const deadline = now() + 120000
+        const reason = `cleanup timeout namespace ${namespace}`
+        const retryBudget = loopRetryBudget(deadline, reason)
         let remaining
         do {
-          remaining = read()
+          remaining = read(retryBudget)
           if (!remaining) break
           sleep(1000)
         } while (now() < deadline)
-        if (remaining) stop(`cleanup timeout namespace ${namespace}`) // guard: server-cleanup-timeout
+        if (remaining) stop(reason) // guard: server-cleanup-timeout
         log(`cleanup namespace ${namespace} gone`)
       } catch (cleanup) { if (original) log(`cleanup namespace ${namespace}: ${cleanup.message}`); else throw cleanup }
     }

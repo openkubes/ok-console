@@ -3,20 +3,22 @@ import assert from 'node:assert/strict'
 import { readFileSync, rmSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { scryptSync } from 'node:crypto'
-import { describe, it, expect } from 'vitest'
+import { setImmediate } from 'node:timers/promises'
+import { afterEach, describe, it, expect } from 'vitest'
 import { modules, fixture } from './fixtures/ok170-rehearsal/guards.mjs'
-import { seedCases, liveSeedCases, seedFixture, seedReleaseWithArm64, assertPrivateOutput } from './fixtures/ok170-rehearsal/seed-cases.mjs'
+import { seedCases, liveSeedCases, seedProbeCases, seedFixture, seedReleaseWithArm64, assertPrivateOutput } from './fixtures/ok170-rehearsal/seed-cases.mjs'
 import { defaultSeedSetup, requestTimeoutCase } from './fixtures/ok170-rehearsal/default-runner.mjs'
 import { createSessionRuntime } from '../../bff/security/runtime.mjs'
 import { createLocalAccessVerifier } from '../../bff/security/localAccess.mjs'
 import { createKdf } from '../../bff/security/kdf.mjs'
 const m = await modules()
+afterEach(() => setImmediate())
 const withFixture = async (fn: (f: ReturnType<typeof fixture>) => unknown) => {
   const f = fixture(m)
   try { await fn(f) } finally { rmSync(f.dir, { recursive: true, force: true }) }
 }
 describe('M3 seed guards', () => {
-  for (const row of [...seedCases, ...liveSeedCases]) it(row.id, () => withFixture((f) => row.fn(m, f)), row.timeout)
+  for (const row of [...seedCases, ...liveSeedCases, ...seedProbeCases]) it(row.id, () => withFixture((f) => row.fn(m, f)), row.timeout)
 })
 it('seeds in order; records every UID; cleans up the complete record with marker last; outputs contain no supplied values', () => withFixture((f) => {
   const s = seedFixture(m, f), record = s.execute()
@@ -30,7 +32,7 @@ it('seeds in order; records every UID; cleans up the complete record with marker
   expect(s.calls.some((c) => c.args.includes('--force-conflicts'))).toBe(false)
   for (const c of s.calls.filter((c) => c.args[0] === 'exec')) {
     expect(c.args.join(' ')).not.toContain('planted-')
-    expect(c.args.join(' ')).toContain('rejectUnauthorized:true')
+    expect(c.args.join(' ')).toContain('rejectUnauthorized: true')
   }
   const records = JSON.parse(readFileSync(join(s.out, 'created-objects.json'), 'utf8'))
   expect(records.every((r) => typeof r.uid === 'string' && r.uid.length)).toBe(true)
@@ -79,11 +81,11 @@ it('TCP/TLS probe failure names Keycloak and deletes the recorded Pod', () => wi
   expect(s.execute).toThrow('STOP seed prerequisite keycloak.ok-shared.internal 192.168.100.207:443 TLS oidc.caFile')
   expect(s.state.has('Pod/ok170-keycloak-probe')).toBe(false)
 }))
-it('Ingress timeout is recorded with its budget', () => withFixture((f) => {
+it('Ingress timeout records its budget and last probe result', () => withFixture((f) => {
   const s = seedFixture(m, f); s.settings.ingressFailure = true
   expect(s.execute).toThrow('STOP seed Ingress admitted')
   const record = JSON.parse(readFileSync(join(s.out, 'seed-record.json'), 'utf8'))
-  expect(record.waits.at(-1)).toMatchObject({ name: 'Ingress admitted', budgetSeconds: 180, durationMs: 180000, withinBudget: true })
+  expect(record.waits.at(-1)).toMatchObject({ name: 'Ingress admitted', budgetSeconds: 180, durationMs: 180000, withinBudget: true, curlExitCode: 0, http_code: '503' })
 }))
 it('one extra path produces exact fidelity STOP and retained paths after the settle budget', () => withFixture((f) => {
   const s = seedFixture(m, f); s.settings.badFidelity = true

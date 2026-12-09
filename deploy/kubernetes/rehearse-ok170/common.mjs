@@ -5,6 +5,7 @@ import { join, dirname } from 'node:path'
 
 /** Pre-change refusal: `STOP <scope> <reason>` (exit 2 at the CLI unless the error carries OK170_PHASE_STOP). */
 export function stop(scope, reason) { throw new Error(`STOP ${scope} ${reason}`) }
+export const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 export const isRecord = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 export const prettyJson = (value) => JSON.stringify(value, null, 2) + '\n'

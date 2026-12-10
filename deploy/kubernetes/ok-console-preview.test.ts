@@ -5,10 +5,9 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
+import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { beforeAll, expect, it } from 'vitest'
-import { createKdf } from '../../bff/security/kdf.mjs'
-import { createLocalAccessVerifier } from '../../bff/security/localAccess.mjs'
+import { beforeAll, expect, it, vi } from 'vitest'
 import { createSessionRuntime } from '../../bff/security/runtime.mjs'
 import { createObservedStateSource } from '../../bff/source.mjs'
 
@@ -831,31 +830,79 @@ const previewRuntime = (env: Record<string, string>, generatedFiles: Record<stri
       connect: () => { throw new Error('Configuration validation must not connect to PostgreSQL.') },
       end: async () => {},
     }),
+    storeFactory: () => ({
+      create: async (session: object) => ({ session, cookie: 'session', csrfCookie: 'csrf' }),
+    }),
+    throttleFactory: () => ({
+      reserve: async () => ({ blocked: false }),
+      success: async () => ({ refused: false }),
+    }),
+    auditFactory: () => ({ record: async () => {} }),
+    authenticationAuditFactory: () => ({ record: async () => {} }),
   })
 }
 
 const bootstrapSecretScript = () => {
   const readme = readFileSync(new URL('./README.md', import.meta.url), 'utf8')
-  const script = readme.split('## DEV preview (ok-console-preview)')[1]?.match(/node -e '\n([\s\S]*?)\n +' \|/)?.[1]
-  expect(script, 'preview README must contain the stdin-to-Secrets Node snippet').toBeDefined()
+  const script = readme.split('## DEV preview (ok-console-preview)')[1]?.match(/\n4\. Create[\s\S]*?```bash\n([\s\S]*?)\n *```/)?.[1]
+  expect(script, 'preview README must contain the bootstrap Secret shell snippet').toBeDefined()
   return script!
 }
 
-it.each([15, 257])('rejects a bootstrap password of length %i without emitting Secrets', length => {
-  const result = spawnSync(process.execPath, ['-e', bootstrapSecretScript()], {
-    input: 'x'.repeat(length), encoding: 'utf8', timeout: 5_000,
+const runBootstrap = (script: string, users: string, input: string) =>
+  spawnSync('bash', ['-c', `kubectl() { cat; }\n${script}`], {
+    env: { ...process.env, PREVIEW_USERS: users },
+    input, encoding: 'utf8', timeout: 10_000,
   })
+
+const samplePassword = ' sample preview \\password '
+const listError = 'Set PREVIEW_USERS to 1–32 usernames.'
+const usernameError = 'Invalid preview username.'
+const lengthError = 'Use a 16–256 character password.'
+const manyUsers = Array.from({ length: 33 }, (_, index) => `user-${index}`)
+
+it.each([
+  ['empty roster', ' \t ', samplePassword + '\n', listError],
+  ['more than 32 users', manyUsers.join(' '), (samplePassword + '\n').repeat(manyUsers.length), listError],
+  ['duplicate after normalization', 'Alice ＡＬＩＣＥ', (samplePassword + '\n').repeat(2), 'Duplicate preview username.'],
+  ['control character in a username', 'bad\x01name', samplePassword + '\n', usernameError],
+  ['username longer than 128 characters', 'x'.repeat(129), samplePassword + '\n', usernameError],
+  ['password shorter than 16 characters', 'alice', 'x'.repeat(15) + '\n', lengthError],
+  ['password longer than 256 characters', 'alice', 'x'.repeat(257) + '\n', lengthError],
+  // Keep both fragments long enough so only the separator guard can reject this input.
+  ['separator in a password', 'alice', samplePassword + '\x1f' + samplePassword + '\n', 'Passwords must not contain U+001F.'],
+  ['input ends before submission', 'alice', samplePassword, 'Password input ended before submission.'],
+])('rejects %s without emitting Secrets and detects removal of the guard', (name, users, input, message) => {
+  const script = bootstrapSecretScript()
+  const result = runBootstrap(script, users, input)
   expect(result.error).toBeUndefined()
   expect(result.status).toBe(1)
-  expect(result.stderr).toContain('Use a 16–256 character password.')
+  expect(result.stderr).toContain(message)
   expect(result.stdout).toBe('')
+
+  const mutant = message === 'Password input ended before submission.'
+    ? script.replace('exit 1', ':')
+    : script.replace(`throw new Error("${message}")`, 'void 0')
+  expect(mutant).not.toBe(script)
+  const withoutGuard = runBootstrap(mutant, users, input)
+  expect(withoutGuard.error).toBeUndefined()
+  expect(withoutGuard.status).toBe(0)
+  expect(JSON.parse(withoutGuard.stdout).kind).toBe('List')
+  console.info(`Guard removal detected for ${name}: original exit 1 with empty stdout, mutant exit 0 with Secrets.`)
 })
 
-it('generates valid bootstrap Secrets from the README and verifies the sample login', async () => {
-  const password = ' sample preview password '
-  const secrets = JSON.parse(execFileSync(process.execPath, ['-e', bootstrapSecretScript()], {
-    input: password, encoding: 'utf8', timeout: 5_000,
-  }))
+it('generates bootstrap Secrets from the README and verifies each named user through the runtime', async () => {
+  const credentials = [
+    { username: 'Alice', password: samplePassword },
+    { username: 'bob', password: 'é'.repeat(16) },
+    { username: 'carol', password: 'c'.repeat(256) },
+  ]
+  const users = credentials.map(({ username }) => username)
+  const result = runBootstrap(bootstrapSecretScript(), users.join(' \t'), credentials.map(({ password }) => password + '\n').join(''))
+  expect(result.error).toBeUndefined()
+  expect(result.status).toBe(0)
+  expect(result.stderr).toBe(users.map(username => `Preview password for ${username}: \n`).join(''))
+  const secrets = JSON.parse(result.stdout)
   expect(secrets.kind).toBe('List')
   const [{ data: localAccess }, { data: session }] = secrets.items
   expect(secrets.items.map(({ apiVersion, kind, type, metadata, data }: {
@@ -867,6 +914,10 @@ it('generates valid bootstrap Secrets from the README and verifies the sample lo
   ])
   const files = Object.fromEntries(Object.entries<string>({ ...localAccess, ...session })
     .map(([key, value]) => [key, Buffer.from(value, 'base64').toString('utf8')]))
+  const { accounts } = JSON.parse(files['accounts.json'])
+  expect(accounts.map(({ username }: { username: string }) => username)).toEqual(users)
+  expect(new Set(accounts.map(({ salt }: { salt: string }) => salt)).size).toBe(users.length)
+  expect(new Set(accounts.map(({ verifier }: { verifier: string }) => verifier)).size).toBe(users.length)
   const env = environment(consoleContainer(rendered))
   const invalid = { ...env }
   delete invalid.OK_CONSOLE_TENANT_ID
@@ -878,25 +929,36 @@ it('generates valid bootstrap Secrets from the README and verifies the sample lo
       mode: 'postgres', expectedOrigin: `https://${host}`, oidcHandler: null,
       localAccessHandler: expect.any(Function),
     })
+    const login = async (username: string, password: string) => {
+      const request = Object.assign(Readable.from([JSON.stringify({ username, password, reason: 'Preview bootstrap test' })]), {
+        method: 'POST', headers: { origin: `https://${host}`, 'content-type': 'application/json' },
+      })
+      const response = { writeHead: vi.fn(), end: vi.fn() }
+      await runtime.localAccessHandler!({
+        request, response, pathname: '/api/console/v0/auth/local',
+        correlationId: 'corr-00000000-0000-4000-8000-000000000001',
+      })
+      return { status: response.writeHead.mock.calls[0]?.[0], body: JSON.parse(response.end.mock.calls[0]?.[0]) }
+    }
+    for (const { username, password } of credentials) {
+      const issued = await login(username.toLowerCase(), password)
+      expect(issued).toMatchObject({
+        status: 200,
+        body: {
+          subject: { id: username, subjectId: username, displayName: username, method: 'Bootstrap' },
+          scope: { environmentId: 'ok-shared-preview', tenantIds: ['platform'] },
+          permissions: ['platform.read', 'clusters.read', 'evidence.read'],
+        },
+      })
+    }
+    await expect(login('alice', credentials[1].password)).resolves.toMatchObject({
+      status: 401, body: { error: { code: 'LOCAL_ACCESS_REJECTED' } },
+    })
+    await expect(login('alice', samplePassword.trim())).resolves.toMatchObject({
+      status: 401, body: { error: { code: 'LOCAL_ACCESS_REJECTED' } },
+    })
   } finally {
     await runtime.close()
-  }
-
-  const kdf = createKdf({ slots: 1 })
-  try {
-    const verify = createLocalAccessVerifier({
-      mode: 'Bootstrap',
-      accounts: JSON.parse(files['accounts.json']).accounts,
-      throttle: { reserve: async () => ({ blocked: false }), success: async () => ({ refused: false }) },
-      sessionStore: { create: async ({ subject }: { subject: { id: string } }) => subject },
-      authorizationRevision: env.OK_CONSOLE_AUTHORIZATION_REVISION,
-      kdf,
-    })
-    const login = { username: 'preview-user', password, reason: 'Preview bootstrap test' }
-    await expect(verify({ ...login, password: password.trim() })).rejects.toMatchObject({ code: 'LOCAL_ACCESS_REJECTED' })
-    await expect(verify(login)).resolves.toMatchObject({ id: 'preview-user', method: 'Bootstrap' })
-  } finally {
-    await kdf.close()
   }
 })
 

@@ -1,0 +1,963 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+  name: ok-console-preview
+---
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/name: observed-state-producer
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: observed-state-producer
+  namespace: ok-console-preview
+---
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/name: ok-console
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: ok-console
+  namespace: ok-console-preview
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: observed-state-producer
+  namespace: ok-console-preview
+rules:
+- apiGroups:
+  - apps
+  resourceNames:
+  - ok-console
+  - observed-state-producer
+  resources:
+  - deployments
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: ok-console-preview-observed-state-producer
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - nodes
+  verbs:
+  - get
+  - list
+- nonResourceURLs:
+  - /version
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: observed-state-producer
+  namespace: ok-console-preview
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: observed-state-producer
+subjects:
+- kind: ServiceAccount
+  name: observed-state-producer
+  namespace: ok-console-preview
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: ok-console-preview-observed-state-producer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ok-console-preview-observed-state-producer
+subjects:
+- kind: ServiceAccount
+  name: observed-state-producer
+  namespace: ok-console-preview
+---
+apiVersion: v1
+data:
+  ownership.json: |
+    {"tenants":{"management/ok-mgmt":"platform","hosting/ok-shared":"platform"}}
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/name: observed-state-producer
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: observed-state-producer-ownership
+  namespace: ok-console-preview
+---
+apiVersion: v1
+data:
+  001_console_sessions.sql: |
+    CREATE SCHEMA IF NOT EXISTS ok_console;
+    REVOKE ALL ON SCHEMA ok_console FROM PUBLIC;
+    GRANT USAGE, CREATE ON SCHEMA ok_console TO ok_console;
+
+    CREATE TABLE IF NOT EXISTS ok_console.sessions (
+      session_digest text PRIMARY KEY CHECK (session_digest ~ '^[A-Za-z0-9_-]{43}$'),
+      session_family_digest text NOT NULL CHECK (session_family_digest ~ '^[A-Za-z0-9_-]{43}$'),
+      context_envelope text NOT NULL CHECK (octet_length(context_envelope) BETWEEN 1 AND 524288),
+      key_id text NOT NULL CHECK (length(key_id) BETWEEN 1 AND 512),
+      csrf_digest text NOT NULL CHECK (csrf_digest ~ '^[A-Za-z0-9_-]{43}$'),
+      authentication_method text NOT NULL CHECK (authentication_method IN ('OIDC', 'BreakGlass', 'Bootstrap')),
+      authorization_revision text NOT NULL CHECK (length(authorization_revision) BETWEEN 1 AND 512),
+      deployment_epoch text NOT NULL CHECK (length(deployment_epoch) BETWEEN 1 AND 512),
+      schema_version smallint NOT NULL DEFAULT 1 CHECK (schema_version = 1),
+      idle_lifetime_ms bigint NOT NULL CHECK (idle_lifetime_ms > 0),
+      issued_at timestamptz NOT NULL,
+      idle_expires_at timestamptz NOT NULL,
+      absolute_expires_at timestamptz NOT NULL,
+      revoked_at timestamptz,
+      revoke_reason text CHECK (revoke_reason IS NULL OR length(revoke_reason) BETWEEN 1 AND 512),
+      CHECK (idle_expires_at <= absolute_expires_at),
+      CHECK (issued_at < absolute_expires_at),
+      CHECK ((revoked_at IS NULL AND revoke_reason IS NULL) OR revoked_at IS NOT NULL)
+    );
+
+    CREATE INDEX IF NOT EXISTS sessions_idle_expiry_idx ON ok_console.sessions (idle_expires_at);
+    CREATE INDEX IF NOT EXISTS sessions_absolute_expiry_idx ON ok_console.sessions (absolute_expires_at);
+    CREATE INDEX IF NOT EXISTS sessions_revoked_at_idx ON ok_console.sessions (revoked_at) WHERE revoked_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS sessions_family_idx ON ok_console.sessions (session_family_digest);
+
+    COMMENT ON TABLE ok_console.sessions IS
+      'Opaque OpenKubes Console sessions. Raw cookies, raw CSRF values and provider tokens are prohibited.';
+
+    REVOKE ALL ON TABLE ok_console.sessions FROM PUBLIC;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ok_console.sessions TO ok_console;
+  002_oidc_transactions.sql: |
+    CREATE TABLE IF NOT EXISTS ok_console.oidc_transactions (
+      transaction_digest text PRIMARY KEY CHECK (transaction_digest ~ '^[A-Za-z0-9_-]{43}$'),
+      payload_envelope text NOT NULL CHECK (octet_length(payload_envelope) BETWEEN 1 AND 524288),
+      key_id text NOT NULL CHECK (length(key_id) BETWEEN 1 AND 512),
+      deployment_epoch text NOT NULL CHECK (length(deployment_epoch) BETWEEN 1 AND 512),
+      created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+      expires_at timestamptz NOT NULL,
+      CONSTRAINT oidc_transactions_expiry_order CHECK (expires_at > created_at)
+    );
+
+    CREATE INDEX IF NOT EXISTS oidc_transactions_expiry_idx
+      ON ok_console.oidc_transactions (expires_at);
+
+    COMMENT ON TABLE ok_console.oidc_transactions IS
+      'One-time encrypted OIDC flow state. Authorization codes and provider tokens are prohibited.';
+
+    REVOKE ALL ON TABLE ok_console.oidc_transactions FROM PUBLIC;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ok_console.oidc_transactions TO ok_console;
+  003_local_access_throttle.sql: |
+    CREATE TABLE IF NOT EXISTS ok_console.local_access_throttle (
+      principal_digest text PRIMARY KEY CHECK (principal_digest ~ '^[A-Za-z0-9_-]{43}$'),
+      failures integer NOT NULL CHECK (failures BETWEEN 0 AND 100000),
+      window_started_at timestamptz NOT NULL,
+      blocked_until timestamptz,
+      updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+    );
+
+    CREATE INDEX IF NOT EXISTS local_access_throttle_updated_idx
+      ON ok_console.local_access_throttle (updated_at);
+
+    COMMENT ON TABLE ok_console.local_access_throttle IS
+      'Digest-only cross-replica throttle state for exceptional local Console access.';
+
+    REVOKE ALL ON TABLE ok_console.local_access_throttle FROM PUBLIC;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ok_console.local_access_throttle TO ok_console;
+  004_local_access_audit.sql: |
+    CREATE TABLE IF NOT EXISTS ok_console.local_access_audit (
+      event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      principal_digest text NOT NULL CHECK (principal_digest ~ '^[A-Za-z0-9_-]{43}$'),
+      authentication_method text NOT NULL CHECK (authentication_method IN ('Bootstrap', 'BreakGlass')),
+      outcome text NOT NULL CHECK (outcome IN ('Granted', 'Denied')),
+      cause text NOT NULL CHECK (length(cause) BETWEEN 1 AND 64),
+      operational_reason text NOT NULL CHECK (length(operational_reason) BETWEEN 12 AND 512),
+      correlation_id text NOT NULL CHECK (length(correlation_id) BETWEEN 1 AND 512),
+      occurred_at timestamptz NOT NULL DEFAULT clock_timestamp()
+    );
+
+    CREATE INDEX IF NOT EXISTS local_access_audit_occurred_idx
+      ON ok_console.local_access_audit (occurred_at);
+
+    COMMENT ON TABLE ok_console.local_access_audit IS
+      'Append-only exceptional-access authentication Evidence without credentials or raw usernames.';
+
+    REVOKE ALL ON TABLE ok_console.local_access_audit FROM PUBLIC;
+    GRANT INSERT ON TABLE ok_console.local_access_audit TO ok_console;
+    GRANT USAGE ON SEQUENCE ok_console.local_access_audit_event_id_seq TO ok_console;
+  005_authentication_audit.sql: |
+    CREATE TABLE IF NOT EXISTS ok_console.authentication_audit (
+      event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      correlation_id text NOT NULL CHECK (length(correlation_id) BETWEEN 1 AND 128),
+      authentication_method text NOT NULL CHECK (authentication_method IN ('OIDC', 'Bootstrap', 'BreakGlass')),
+      outcome text NOT NULL CHECK (outcome IN ('Started', 'Granted', 'Denied', 'Restored', 'Rotated', 'Revoked')),
+      cause text NOT NULL CHECK (length(cause) BETWEEN 1 AND 64),
+      principal_digest text CHECK (principal_digest IS NULL OR principal_digest ~ '^[A-Za-z0-9_-]{43}$'),
+      operational_reason text NOT NULL CHECK (length(operational_reason) BETWEEN 1 AND 512),
+      occurred_at timestamptz NOT NULL DEFAULT clock_timestamp()
+    );
+    CREATE INDEX IF NOT EXISTS authentication_audit_occurred_idx
+      ON ok_console.authentication_audit (occurred_at);
+    COMMENT ON TABLE ok_console.authentication_audit IS
+      'Append-only authentication audit Evidence without credentials, tokens, URLs or raw principals.';
+    REVOKE ALL ON TABLE ok_console.authentication_audit FROM PUBLIC;
+    GRANT INSERT ON TABLE ok_console.authentication_audit TO ok_console;
+    GRANT USAGE ON SEQUENCE ok_console.authentication_audit_event_id_seq TO ok_console;
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: ok-console-postgres-migrations
+  namespace: ok-console-preview
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/name: observed-state-producer
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: observed-state-producer
+  namespace: ok-console-preview
+spec:
+  ports:
+  - appProtocol: https
+    name: https
+    port: 8443
+    protocol: TCP
+    targetPort: https
+  selector:
+    app.kubernetes.io/name: observed-state-producer
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/name: ok-console
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: ok-console
+  namespace: ok-console-preview
+spec:
+  ports:
+  - appProtocol: http
+    name: http
+    port: 8787
+    targetPort: http
+  selector:
+    app.kubernetes.io/name: ok-console
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: observed-state-producer
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: observed-state-producer
+  namespace: ok-console-preview
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: observed-state-producer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: observed-state-producer
+        app.kubernetes.io/part-of: ok-console-preview
+        openkubes.io/environment: dev-preview
+    spec:
+      automountServiceAccountToken: true
+      containers:
+      - env:
+        - name: OK_OBSERVER_SOURCE_MODE
+          value: hosting-cluster
+        - name: OK_OBSERVER_MANAGEMENT_NAME
+          value: ok-mgmt
+        - name: OK_OBSERVER_ENVIRONMENT_ID
+          value: ok-shared-preview
+        - name: OK_OBSERVER_ENVIRONMENT_NAME
+          value: OpenKubes shared services DEV preview
+        - name: OK_OBSERVER_HOSTING_NAME
+          value: ok-shared
+        - name: OK_OBSERVER_HOSTING_NAMESPACE
+          value: ok-console-preview
+        - name: OK_OBSERVER_HOSTING_DEPLOYMENT
+          value: ok-console
+        - name: OK_OBSERVER_WORKLOAD_DEPLOYMENTS
+          value: ok-console,observed-state-producer
+        - name: OK_OBSERVER_HOSTING_REGION
+          value: shared
+        - name: OK_OBSERVER_PORT
+          value: "8443"
+        - name: OK_OBSERVER_TLS_CERT_FILE
+          value: /var/run/secrets/openkubes/producer/tls.crt
+        - name: OK_OBSERVER_TLS_KEY_FILE
+          value: /var/run/secrets/openkubes/producer/tls.key
+        - name: OK_OBSERVER_TLS_CLIENT_CA_FILE
+          value: /var/run/secrets/openkubes/producer/client-ca.crt
+        - name: OK_OBSERVER_TLS_CLIENT_IDENTITY
+          value: spiffe://openkubes.io/ns/ok-console-preview/sa/ok-console
+        - name: OK_OBSERVER_OWNERSHIP_FILE
+          value: /var/run/config/openkubes/ownership/ownership.json
+        image: ghcr.io/openkubes/observed-state-producer@sha256:de83ba15a614bc9c6fd4a9046d4855450e4bef90c0e0a6851f841cf4fadf0c0c
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /healthz
+            port: https
+            scheme: HTTPS
+          periodSeconds: 10
+          timeoutSeconds: 1
+        name: producer
+        ports:
+        - containerPort: 8443
+          name: https
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 2
+          httpGet:
+            path: /healthz
+            port: https
+            scheme: HTTPS
+          periodSeconds: 5
+          timeoutSeconds: 2
+        resources:
+          limits:
+            cpu: 200m
+            memory: 128Mi
+          requests:
+            cpu: 20m
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /healthz
+            port: https
+            scheme: HTTPS
+          periodSeconds: 2
+          timeoutSeconds: 1
+        volumeMounts:
+        - mountPath: /var/run/secrets/openkubes/producer
+          name: producer-tls
+          readOnly: true
+        - mountPath: /var/run/config/openkubes/ownership
+          name: ownership
+          readOnly: true
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: observed-state-producer
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - configMap:
+          defaultMode: 288
+          items:
+          - key: ownership.json
+            path: ownership.json
+          name: observed-state-producer-ownership
+        name: ownership
+      - name: producer-tls
+        projected:
+          defaultMode: 288
+          sources:
+          - secret:
+              items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+              name: observed-state-producer-server-tls
+          - secret:
+              items:
+              - key: ca.crt
+                path: client-ca.crt
+              name: ok-console-observed-state-client-tls
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: ok-console
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: ok-console
+  namespace: ok-console-preview
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ok-console
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ok-console
+        app.kubernetes.io/part-of: ok-console-preview
+        openkubes.io/environment: dev-preview
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: OK_CONSOLE_BFF_HOST
+          value: 0.0.0.0
+        - name: OK_CONSOLE_BFF_PORT
+          value: "8787"
+        - name: OK_CONSOLE_SESSION_STORE_MODE
+          value: postgres
+        - name: OK_CONSOLE_ORIGIN
+          value: https://console-preview.ok-shared.internal
+        - name: OK_CONSOLE_ENVIRONMENT_ID
+          value: ok-shared-preview
+        - name: OK_CONSOLE_SESSION_EPOCH
+          value: ok-shared-preview-1
+        - name: OK_CONSOLE_AUTHORIZATION_REVISION
+          value: ok-shared-preview-v1
+        - name: OK_CONSOLE_POSTGRES_URL_FILE
+          value: /run/secrets/ok-console/postgres/url
+        - name: OK_CONSOLE_POSTGRES_CA_FILE
+          value: /run/secrets/ok-console/postgres/ca.pem
+        - name: OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID
+          value: session-key-v1
+        - name: OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE
+          value: /run/secrets/ok-console/session/keys.json
+        - name: OK_CONSOLE_OIDC_ENABLED
+          value: "false"
+        - name: OK_CONSOLE_LOCAL_ACCESS_MODE
+          value: bootstrap
+        - name: OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE
+          value: /run/secrets/ok-console/local/accounts.json
+        - name: OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE
+          value: /run/secrets/ok-console/local/pepper
+        - name: OK_CONSOLE_OBSERVED_STATE_MODE
+          value: openkubes
+        - name: OK_CONSOLE_OBSERVED_STATE_URL
+          value: https://observed-state-producer.ok-console-preview.svc:8443/api/console-observed-state/v0alpha2
+        - name: OK_CONSOLE_OBSERVED_STATE_CA_FILE
+          value: /run/secrets/ok-console/observed-state/ca.crt
+        - name: OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE
+          value: /run/secrets/ok-console/observed-state/tls.crt
+        - name: OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE
+          value: /run/secrets/ok-console/observed-state/tls.key
+        - name: OK_CONSOLE_TENANT_ID
+          value: platform
+        - name: OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION
+          value: "false"
+        image: ghcr.io/openkubes/ok-console@sha256:5309e1e945056a3c399960f558c488d4bfcdb89276c673902707617307419e3a
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /health/live
+            port: http
+            scheme: HTTP
+          periodSeconds: 10
+          timeoutSeconds: 1
+        name: console
+        ports:
+        - containerPort: 8787
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 2
+          httpGet:
+            path: /health/ready
+            port: http
+            scheme: HTTP
+          periodSeconds: 5
+          timeoutSeconds: 2
+        resources:
+          limits:
+            cpu: "2"
+            memory: 768Mi
+          requests:
+            cpu: 250m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /health/live
+            port: http
+            scheme: HTTP
+          periodSeconds: 2
+          timeoutSeconds: 1
+        volumeMounts:
+        - mountPath: /run/secrets/ok-console/postgres
+          name: postgres
+          readOnly: true
+        - mountPath: /run/secrets/ok-console/session
+          name: session
+          readOnly: true
+        - mountPath: /run/secrets/ok-console/local
+          name: local-access
+          readOnly: true
+        - mountPath: /run/secrets/ok-console/observed-state
+          name: observed-state
+          readOnly: true
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: ok-console
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: ok-console
+        maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+      volumes:
+      - name: postgres
+        projected:
+          defaultMode: 288
+          sources:
+          - secret:
+              items:
+              - key: uri
+                path: url
+              name: ok-console-preview-db-app
+          - secret:
+              items:
+              - key: ca.crt
+                path: ca.pem
+              name: ok-console-preview-db-ca
+      - name: session
+        secret:
+          defaultMode: 288
+          items:
+          - key: keys.json
+            path: keys.json
+          secretName: ok-console-preview-session
+      - name: local-access
+        secret:
+          defaultMode: 288
+          items:
+          - key: accounts.json
+            path: accounts.json
+          - key: pepper
+            path: pepper
+          secretName: ok-console-preview-local-access
+      - name: observed-state
+        secret:
+          defaultMode: 288
+          items:
+          - key: ca.crt
+            path: ca.crt
+          - key: tls.crt
+            path: tls.crt
+          - key: tls.key
+            path: tls.key
+          secretName: ok-console-observed-state-client-tls
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: console-preview-ingress
+  namespace: ok-console-preview
+spec:
+  dnsNames:
+  - console-preview.ok-shared.internal
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: ok-shared-internal-ca
+  privateKey:
+    algorithm: ECDSA
+    rotationPolicy: Always
+    size: 256
+  secretName: console-preview-ingress-tls
+  secretTemplate:
+    labels:
+      app.kubernetes.io/part-of: ok-console-preview
+      openkubes.io/environment: dev-preview
+  usages:
+  - server auth
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: observed-state-producer-server
+  namespace: ok-console-preview
+spec:
+  dnsNames:
+  - observed-state-producer
+  - observed-state-producer.ok-console-preview
+  - observed-state-producer.ok-console-preview.svc
+  - observed-state-producer.ok-console-preview.svc.cluster.local
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: ok-shared-internal-ca
+  privateKey:
+    algorithm: ECDSA
+    rotationPolicy: Always
+    size: 256
+  secretName: observed-state-producer-server-tls
+  secretTemplate:
+    labels:
+      app.kubernetes.io/part-of: ok-console-preview
+      openkubes.io/environment: dev-preview
+  usages:
+  - server auth
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: ok-console-observed-state-client
+  namespace: ok-console-preview
+spec:
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: ok-shared-internal-ca
+  privateKey:
+    algorithm: ECDSA
+    rotationPolicy: Always
+    size: 256
+  secretName: ok-console-observed-state-client-tls
+  secretTemplate:
+    labels:
+      app.kubernetes.io/part-of: ok-console-preview
+      openkubes.io/environment: dev-preview
+  uris:
+  - spiffe://openkubes.io/ns/ok-console-preview/sa/ok-console
+  usages:
+  - client auth
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: observed-state-producer-api-egress
+  namespace: ok-console-preview
+spec:
+  egress:
+  - toEntities:
+    - kube-apiserver
+    toPorts:
+    - ports:
+      - port: "443"
+        protocol: TCP
+      - port: "6443"
+        protocol: TCP
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: observed-state-producer
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  labels:
+    app.kubernetes.io/name: ok-console
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: console-preview
+  namespace: ok-console-preview
+spec:
+  ingressClassName: ok-ingress
+  rules:
+  - host: console-preview.ok-shared.internal
+    http:
+      paths:
+      - backend:
+          service:
+            name: ok-console
+            port:
+              name: http
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - console-preview.ok-shared.internal
+    secretName: console-preview-ingress-tls
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: observed-state-producer
+  namespace: ok-console-preview
+spec:
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ok-console
+    ports:
+    - port: 8443
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: observed-state-producer
+  policyTypes:
+  - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: ok-console-preview-db
+  namespace: ok-console-preview
+spec:
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ok-console
+    ports:
+    - port: 5432
+      protocol: TCP
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: cnpg-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: cloudnative-pg
+    ports:
+    - port: 8000
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: ok-console-preview-db
+  policyTypes:
+  - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: ok-console-preview-egress
+  namespace: ok-console-preview
+spec:
+  egress:
+  - ports:
+    - port: 5432
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          cnpg.io/cluster: ok-console-preview-db
+  - ports:
+    - port: 8443
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: observed-state-producer
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ok-console
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: ok-console-preview-ingress
+  namespace: ok-console-preview
+spec:
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/instance: traefik-ingress
+          app.kubernetes.io/name: traefik
+    ports:
+    - port: 8787
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ok-console
+  policyTypes:
+  - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: preview-default-deny
+  namespace: ok-console-preview
+spec:
+  podSelector:
+    matchExpressions:
+    - key: app.kubernetes.io/name
+      operator: In
+      values:
+      - ok-console
+      - observed-state-producer
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: preview-dns
+  namespace: ok-console-preview
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  podSelector:
+    matchExpressions:
+    - key: app.kubernetes.io/name
+      operator: In
+      values:
+      - ok-console
+      - observed-state-producer
+  policyTypes:
+  - Egress
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  labels:
+    app.kubernetes.io/name: ok-console-preview-db
+    app.kubernetes.io/part-of: ok-console-preview
+    openkubes.io/environment: dev-preview
+  name: ok-console-preview-db
+  namespace: ok-console-preview
+spec:
+  bootstrap:
+    initdb:
+      dataChecksums: true
+      database: ok_console
+      encoding: UTF8
+      localeCType: C
+      localeCollate: C
+      owner: ok_console
+      postInitApplicationSQLRefs:
+        configMapRefs:
+        - key: 001_console_sessions.sql
+          name: ok-console-postgres-migrations
+        - key: 002_oidc_transactions.sql
+          name: ok-console-postgres-migrations
+        - key: 003_local_access_throttle.sql
+          name: ok-console-postgres-migrations
+        - key: 004_local_access_audit.sql
+          name: ok-console-postgres-migrations
+        - key: 005_authentication_audit.sql
+          name: ok-console-postgres-migrations
+  enablePDB: false
+  enableSuperuserAccess: false
+  imageName: ghcr.io/cloudnative-pg/postgresql:16.10-system-trixie@sha256:26e146bc71ebfc2a3937f729a15161a7fb6cd7c8a0b0007ad60cb53d2371b3fc
+  inheritedMetadata:
+    labels:
+      app.kubernetes.io/part-of: ok-console-preview
+      openkubes.io/environment: dev-preview
+  instances: 1
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 256Mi
+  storage:
+    size: 1Gi
+    storageClass: local-path

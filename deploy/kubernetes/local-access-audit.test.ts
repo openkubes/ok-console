@@ -119,6 +119,7 @@ it('every rendered local-access overlay permits its configured audit method in e
   }
   // Positive inventory: accidental failure to discover inherited migrations must fail.
   expect(checked.sort()).toEqual([
+    'ok-console-preview/005_authentication_audit.sql',
     'ok-shared-bootstrap-recovery/005_authentication_audit.sql',
     'ok-shared-bootstrap-recovery/006_live_authentication_audit.sql',
     'ok-shared-breakglass/005_authentication_audit.sql',

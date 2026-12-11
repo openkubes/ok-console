@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 const execute = promisify(execFile)
 const read = (path: string) => readFile(new URL(path, import.meta.url), 'utf8')
 const overlay = './overlays/ok-shared-live'
-type RenderedObject = { kind: string; metadata: { name: string }; spec: { template: { spec: { containers: Array<{ env: Array<{ name: string; value?: string }> }> } } } }
+type RenderedObject = { kind: string; metadata: { name: string }; spec: { template: { spec: { containers: Array<{ name: string; env: Array<{ name: string; value?: string }> }> } } } }
 
 const yamlToJson = (manifest: string) => JSON.parse(execFileSync('python3', [
   '-c',
@@ -16,6 +16,20 @@ const yamlToJson = (manifest: string) => JSON.parse(execFileSync('python3', [
 ], { input: manifest, encoding: 'utf8' }))
 
 describe('OK-172 ok-shared live slice invariants', () => {
+  it('matches the captured OK-170 live exit state for Console env and observations.json', async () => {
+    const { stdout } = await execute('kubectl', ['kustomize', new URL(overlay, import.meta.url).pathname])
+    const resources = yamlToJson(stdout) as Array<RenderedObject & { data?: Record<string, string> }>
+    const console = resources.find((o) => o.kind === 'Deployment' && o.metadata.name === 'ok-console')
+    const env = console?.spec.template.spec.containers.find((container) => container.name === 'console')?.env
+    const observations = resources.find((o) => o.kind === 'ConfigMap' && o.metadata.name === 'observed-state-producer-cluster-observations')?.data?.['observations.json']
+    // The fixtures project only these two fields from the 2026-12-09 live capture.
+    const liveEnv = JSON.parse(await read('./fixtures/ok170-live-exit/console-env.json'))
+    const liveObservations = await read('./fixtures/ok170-live-exit/observations.json')
+
+    expect.soft(env, 'ordered Console environment').toStrictEqual(liveEnv)
+    expect(observations, 'observations.json bytes').toBe(liveObservations)
+  }, 15_000)
+
   it('renders only immutable accepted candidates without credential objects or placeholders', async () => {
     const { stdout } = await execute('kubectl', ['kustomize', new URL(overlay, import.meta.url).pathname])
     expect(stdout).toContain('ghcr.io/openkubes/ok-console@sha256:65b5f394278e34785347d2eafae3065a84de414d8266c6499db47e5b2b7c0dfc')
@@ -28,14 +42,19 @@ describe('OK-172 ok-shared live slice invariants', () => {
     expect(stdout).toContain('value: openkubes')
   }, 15_000)
 
-  it.each(['ok-shared-live', 'ok-shared-breakglass', 'ok-shared-bootstrap-recovery'])('%s tracks the live dry-run runner URL as the last Console env entry and allows its egress (D6)', async (name) => {
+  // The recovery patches place their own env entries ahead of the inherited ones.
+  it.each([
+    ['ok-shared-live', 5],
+    ['ok-shared-breakglass', 15],
+    ['ok-shared-bootstrap-recovery', 9],
+  ] as const)('%s tracks the dry-run runner URL at Console env index %i and allows its egress (D6)', async (name, index) => {
     const { stdout } = await execute('kubectl', ['kustomize', new URL(`./overlays/${name}`, import.meta.url).pathname])
     const console = (yamlToJson(stdout) as RenderedObject[]).filter((o) => o.kind === 'Deployment' && o.metadata.name === 'ok-console')
     expect(console).toHaveLength(1)
     const env = console[0].spec.template.spec.containers[0].env
     expect(env.filter((e) => e.name === 'OK_CONSOLE_DRY_RUN_URL')).toEqual([
       { name: 'OK_CONSOLE_DRY_RUN_URL', value: 'http://ok147-console-dry-run.openkubes-system.svc.cluster.local:8790' }])
-    expect(env.at(-1)?.name).toBe('OK_CONSOLE_DRY_RUN_URL')
+    expect(env[index]?.name).toBe('OK_CONSOLE_DRY_RUN_URL')
     expect(env.some((e) => e.name === 'OK_CONSOLE_DEPLOYMENT_POLICY')).toBe(false)
     const egress = (yamlToJson(stdout) as Array<{ kind: string; metadata: { name: string }; spec: { egress?: Array<{ to?: Array<Record<string, { matchLabels?: Record<string, string> }>>; ports?: Array<{ protocol: string; port: number }> }> } }>)
       .filter((o) => o.kind === 'NetworkPolicy' && o.metadata.name === 'ok-console-live-egress')

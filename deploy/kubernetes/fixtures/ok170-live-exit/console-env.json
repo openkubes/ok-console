@@ -1,0 +1,118 @@
+[
+  {
+    "name": "OK_CONSOLE_BFF_HOST",
+    "value": "0.0.0.0"
+  },
+  {
+    "name": "OK_CONSOLE_BFF_PORT",
+    "value": "8787"
+  },
+  {
+    "name": "OK_CONSOLE_SESSION_STORE_MODE",
+    "value": "postgres"
+  },
+  {
+    "name": "OK_CONSOLE_ORIGIN",
+    "value": "https://console.ok-shared.internal"
+  },
+  {
+    "name": "OK_CONSOLE_ENVIRONMENT_ID",
+    "value": "ok-shared"
+  },
+  {
+    "name": "OK_CONSOLE_DRY_RUN_URL",
+    "value": "http://ok147-console-dry-run.openkubes-system.svc.cluster.local:8790"
+  },
+  {
+    "name": "OK_CONSOLE_TENANT_ID",
+    "value": "platform"
+  },
+  {
+    "name": "OK_CONSOLE_SESSION_EPOCH",
+    "value": "ok-shared-phase-b1-1"
+  },
+  {
+    "name": "OK_CONSOLE_AUTHORIZATION_REVISION",
+    "value": "ok-shared-bootstrap-v1"
+  },
+  {
+    "name": "OK_CONSOLE_POSTGRES_URL_FILE",
+    "value": "/run/secrets/ok-console/postgres/url"
+  },
+  {
+    "name": "OK_CONSOLE_POSTGRES_CA_FILE",
+    "value": "/run/secrets/ok-console/postgres/ca.pem"
+  },
+  {
+    "name": "OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID",
+    "value": "session-key-v1"
+  },
+  {
+    "name": "OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE",
+    "value": "/run/secrets/ok-console/session/keys.json"
+  },
+  {
+    "name": "OK_CONSOLE_OIDC_ENABLED",
+    "value": "true"
+  },
+  {
+    "name": "NODE_EXTRA_CA_CERTS",
+    "value": "/run/secrets/ok-console/oidc-ca/ca.crt"
+  },
+  {
+    "name": "OK_CONSOLE_OIDC_PROVIDER_ID",
+    "value": "keycloak-openkubes"
+  },
+  {
+    "name": "OK_CONSOLE_OIDC_ISSUER",
+    "value": "https://keycloak.ok-shared.internal/realms/openkubes"
+  },
+  {
+    "name": "OK_CONSOLE_OIDC_CLIENT_ID",
+    "value": "ok-console"
+  },
+  {
+    "name": "OK_CONSOLE_OIDC_CLIENT_SECRET_FILE",
+    "value": "/run/secrets/ok-console/oidc/client-secret"
+  },
+  {
+    "name": "OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE",
+    "value": "/run/secrets/ok-console/oidc/subjects.json"
+  },
+  {
+    "name": "OK_CONSOLE_LOCAL_ACCESS_MODE",
+    "value": "breakglass"
+  },
+  {
+    "name": "OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE",
+    "value": "/run/secrets/ok-console/local/accounts.json"
+  },
+  {
+    "name": "OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE",
+    "value": "/run/secrets/ok-console/local/pepper"
+  },
+  {
+    "name": "OK_CONSOLE_OBSERVED_STATE_MODE",
+    "value": "openkubes"
+  },
+  {
+    "name": "OK_CONSOLE_OBSERVED_STATE_URL",
+    "value": "https://observed-state-producer.openkubes-console.svc:8443/api/console-observed-state/v0alpha2"
+  },
+  {
+    "name": "OK_CONSOLE_OBSERVED_STATE_CA_FILE",
+    "value": "/run/secrets/ok-console/observed-state/ca.crt"
+  },
+  {
+    "name": "OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE",
+    "value": "/run/secrets/ok-console/observed-state/tls.crt"
+  },
+  {
+    "name": "OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE",
+    "value": "/run/secrets/ok-console/observed-state/tls.key"
+  },
+  {
+    "name": "OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION",
+    "value": "false"
+  }
+]

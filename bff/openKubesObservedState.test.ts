@@ -1032,12 +1032,28 @@ describe('typed producer output contract', () => {
     const envelope = await golden()
     const snapshot = normalizeOpenKubesObservedState(envelope, { now: () => new Date(envelope.metadata.observedAt), staleAfterMs: 30 * 86400000 })
     for (const item of observations.clusters) {
-      expect(item).not.toHaveProperty('revision')
       const cluster = snapshot.clusters.find((cluster: JsonRecord) => cluster.name === item.name)
       for (const field of ['provider', 'kubernetesVersion', 'region', 'readiness']) expect(cluster[field]).toBe(item[field])
-      if (item.name === 'ok-mgmt') expect(item).not.toHaveProperty('profile')
-      else expect(cluster.profile).toBe(item.profile)
+      if (item.name !== 'ok-mgmt') expect(cluster.profile).toBe(item.profile)
       expect(cluster.revision).toBe('external-observation')
+    }
+  })
+
+  // The overlay carries the live exit state (OK-170 procedure 4.4; the live ConfigMap is kept as is). The producer
+  // passes an operator-supplied revision through unchanged; the Console must withhold any value outside the closed
+  // grammar of the operator-provided observation bundle instead of displaying it.
+  it('withholds the live overlay revisions that are outside the observation-bundle grammar', async () => {
+    const yaml = await readFile(new URL('../deploy/kubernetes/overlays/ok-shared-live/producer-cluster-observations.yaml', import.meta.url), 'utf8')
+    const observations = JSON.parse(yaml.split('observations.json: |\n')[1])
+    const revisions = observations.clusters.map((item: JsonRecord) => item.revision)
+    expect(revisions.length).toBeGreaterThan(0)
+    for (const revision of revisions) {
+      expect(revision).not.toBe('external-observation')
+      const envelope = await golden()
+      const target = envelope.data.clusters.find((cluster: JsonRecord) => cluster.revision === 'external-observation')
+      target.revision = revision
+      const snapshot = normalizeOpenKubesObservedState(envelope, { now: () => new Date(envelope.metadata.observedAt), staleAfterMs: 30 * 86400000 })
+      expect(snapshot.clusters.find((cluster: JsonRecord) => cluster.name === target.name).revision).toBe(withheld)
     }
   })
 })

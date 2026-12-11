@@ -38,7 +38,8 @@ users=[dict(id=str(uuid.uuid4()),username=u,enabled=True,emailVerified=True,emai
 client=dict(clientId="ok-console-kubelogin-poc",protocol="openid-connect",publicClient=True,standardFlowEnabled=True,directAccessGrantsEnabled=False,redirectUris=["http://127.0.0.1:8000","http://127.0.0.1:8000/"],attributes={"pkce.code.challenge.method":"S256"})
 with open("realm.json","w") as f: json.dump(dict(realm=realm,enabled=True,sslRequired="all",accessTokenLifespan=300,clients=[client],users=users),f)
 PY
-chmod 644 ca.crt issuer.crt issuer.key realm.json
+chmod 644 ca.crt issuer.crt
+chmod 600 issuer.key realm.json
 cat > kind.yaml <<YAML
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -79,12 +80,36 @@ cleanup_failed() {
 trap cleanup_failed ERR
 trap 'cleanup_failed; exit 124' TERM INT
 kind create cluster --name "$lab" --config kind.yaml --image kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed --kubeconfig "$PWD/admin" --wait 120s
-docker run -d --name "$lab-idp" --network "container:$lab-control-plane" \
-  -v "$PWD/issuer.key:/lab/tls.key:ro" -v "$PWD/issuer.crt:/lab/tls.crt:ro" \
-  -v "$PWD/realm.json:/opt/keycloak/data/import/realm.json:ro" \
+# Keycloak runs as UID 1000. Copy the private inputs with matching ownership instead of widening host file permissions.
+docker create --name "$lab-idp" --network "container:$lab-control-plane" --user 1000:0 \
   quay.io/keycloak/keycloak:26.6.4@sha256:0aae0de7fca85525f727d3354df17896092de8bb26ae4c12d89c77e5df8cbce4 \
   start-dev --import-realm --hostname="https://127.0.0.1:$idp_port" --https-port="$idp_port" \
-  --https-certificate-file=/lab/tls.crt --https-certificate-key-file=/lab/tls.key --http-enabled=false >/dev/null
+  --https-certificate-file=/tmp/kubeconfig-issuer.crt --https-certificate-key-file=/tmp/kubeconfig-issuer.key \
+  --http-enabled=false >/dev/null
+python3 - <<'PYTAR' | docker cp --archive - "$lab-idp:/"
+import sys
+import tarfile
+from pathlib import Path
+
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
+    folder = tarfile.TarInfo("opt/keycloak/data/import")
+    folder.type = tarfile.DIRTYPE
+    folder.uid = 1000
+    folder.mode = 0o750
+    archive.addfile(folder)
+    for source, target in [
+        ("issuer.key", "tmp/kubeconfig-issuer.key"),
+        ("issuer.crt", "tmp/kubeconfig-issuer.crt"),
+        ("realm.json", "opt/keycloak/data/import/realm.json"),
+    ]:
+        info = tarfile.TarInfo(target)
+        info.uid = 1000
+        info.mode = 0o600
+        info.size = Path(source).stat().st_size
+        with open(source, "rb") as file:
+            archive.addfile(info, file)
+PYTAR
+docker start "$lab-idp" >/dev/null
 for attempt in $(seq 1 50); do
   if curl -fsS --max-time 2 --cacert ca.crt "https://127.0.0.1:$idp_port/realms/$realm/.well-known/openid-configuration" > discovery.json 2>/dev/null; then break; fi
   sleep 2

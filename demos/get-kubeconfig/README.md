@@ -6,7 +6,7 @@ This local Console action exports public connection metadata for one disposable 
 
 Use an isolated Docker context, kind, kubectl, OpenSSL, Python 3, Node, pnpm and [int128/kubelogin](https://github.com/int128/kubelogin/blob/v1.36.5/docs/setup.md). Use a test OS account or keyring for disposable logins. Keep port 8000 free for the loopback redirect. Review ADR-037 and ADR-046 before any other profile or privileged capability.
 
-1. Create a private disposable directory named `ok-kubeconfig-poc.<random>` on a path shared with the Docker VM. Set `DOCKER_CONTEXT` to an isolated Docker context containing no kind clusters. Run `demos/get-kubeconfig/setup.sh "$poc_dir"` with a five-minute deadline. The script pins kind and Keycloak images, generates a one-day issuer CA, checks the issuer's discovery and PKCE metadata over TLS, and checks the Kubernetes endpoint over TLS before creating the test RoleBinding. Its `admin`, private keys and `realm.json` stay in the private directory.
+1. Create a private disposable directory named `ok-kubeconfig-poc.<random>` on a path shared with the Docker VM. Set `DOCKER_CONTEXT` to an isolated Docker context containing no kind clusters. Run `demos/get-kubeconfig/setup.sh "$poc_dir"` with a five-minute deadline. The script pins kind and Keycloak images, generates a one-day issuer CA, checks the issuer's discovery and PKCE metadata over TLS, and checks the Kubernetes endpoint over TLS before creating the test RoleBinding. Its `admin`, private keys and `realm.json` use mode 0600 in the private directory. The disposable Keycloak container gets owner-only copies of the issuer key and realm.
 2. Run `pnpm install --frozen-lockfile`. Start Console with the verified descriptor and bind it to loopback:
 
    ```sh
@@ -16,7 +16,7 @@ Use an isolated Docker context, kind, kubectl, OpenSSL, Python 3, Node, pnpm and
    ```
 
 3. In Console use the simulated sign-in, choose **Clusters → ok-oidc-poc → Get Kubeconfig**, then Download. Copy produces the same file. The action is compiled out of production builds and is gated on an explicit local descriptor and the existing prototype fixture profile. The file contains loopback endpoints, public CA data, the namespace and fixed kubelogin arguments. It contains no secret material.
-4. Trust the one-day **test issuer CA** in the isolated browser profile used for the test. Verify its fingerprint from the setup directory. Keep certificate verification enabled. Install kubelogin with `kubectl krew install oidc-login` or the installation method listed in the UI.
+4. Trust the one-day **test issuer CA** in the isolated browser profile used for the test. Verify its fingerprint from the setup directory. Keep certificate verification enabled. Download the archive for your platform and its matching `.sha256` file from the [pinned kubelogin v1.36.5 release](https://github.com/int128/kubelogin/releases/tag/v1.36.5). Verify it before extraction with `shasum -a 256 -c <archive>.sha256` on macOS or `sha256sum -c <archive>.sha256` on Linux. Install the verified binary as `kubectl-oidc_login` in a trusted directory on `PATH`. Check `kubectl oidc-login version` reports v1.36.5 and `command -v kubectl kubectl-oidc_login` resolves the intended binaries.
 5. Against the downloaded file, run the following. Sign in as `reader` using the throwaway credentials in the private realm file. Confirm browser S256 PKCE and use the keyring-backed credential for subsequent requests.
 
    ```sh

@@ -1,0 +1,57 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: observed-state-producer
+  namespace: ok-console-preview
+  labels:
+    app.kubernetes.io/name: observed-state-producer
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ok-console-preview-observed-state-producer
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - nonResourceURLs: ["/version"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ok-console-preview-observed-state-producer
+subjects:
+  - kind: ServiceAccount
+    name: observed-state-producer
+    namespace: ok-console-preview
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ok-console-preview-observed-state-producer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: observed-state-producer
+  namespace: ok-console-preview
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["ok-console", "observed-state-producer"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: observed-state-producer
+  namespace: ok-console-preview
+subjects:
+  - kind: ServiceAccount
+    name: observed-state-producer
+    namespace: ok-console-preview
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: observed-state-producer

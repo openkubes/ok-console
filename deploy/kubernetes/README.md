@@ -196,6 +196,212 @@ label. Run `verify-recovery-image.sh registry bootstrap <C1-R-index-ref>` for
 bootstrap and `verify-recovery-image.sh registry breakglass <C1-index-ref>` for
 breakglass.
 
+## DEV preview (ok-console-preview)
+
+This unqualified DEV preview on ok-shared is for non-production, read-only
+use. The management cluster card is a configured identity with readiness
+Unknown. Its version and region come from configuration and default to
+unknown. The hosting cluster name and region also come from configuration.
+The producer observes nodes, the hosting cluster's Kubernetes version, and
+the two preview Deployments live. The preview has its own PostgreSQL database,
+bootstrap identities, and ingress. The preview tests compare its migrations
+with the `ok-shared-live` migrations ConfigMap. No GitOps controller may sync
+this directory.
+
+Use the dedicated field manager `ok-console-preview` for every apply and
+never use --force-conflicts.
+
+1. Create only the namespace with server-side apply.
+
+   ```bash
+   kubectl --context ok-shared-admin@ok-shared apply --server-side \
+     --field-manager=ok-console-preview -f deploy/kubernetes/overlays/ok-console-preview/namespace.yaml
+   ```
+
+2. Run a server-side dry-run of the entire overlay. Proceed only if it succeeds.
+
+   ```bash
+   kubectl --context ok-shared-admin@ok-shared apply --server-side --dry-run=server \
+     --field-manager=ok-console-preview -k deploy/kubernetes/overlays/ok-console-preview
+   ```
+
+3. Apply the overlay.
+
+   ```bash
+   kubectl --context ok-shared-admin@ok-shared apply --server-side \
+     --field-manager=ok-console-preview -k deploy/kubernetes/overlays/ok-console-preview
+   ```
+
+4. Create the two bootstrap Secrets using bash or zsh. Set `PREVIEW_USERS` to
+   the complete whitespace-separated list of 1–32 usernames, for example
+   `export PREVIEW_USERS="alice bob carol"`. Names must be
+   unique after the BFF applies NFKC normalization, trims, and folds to lowercase.
+   Choose a separate 16–256 character password for each user, save it in your
+   credential manager, and enter it at that user's hidden prompt. Each password
+   is entered on one line. The snippet sends passwords to Node over stdin
+   using ASCII Unit Separator (U+001F) as the delimiter and rejects passwords
+   containing that character. It derives each verifier with a separate raw salt
+   and streams both Secret manifests to kubectl over stdin. Passwords and
+   generated Secret material stay out of files, command arguments, and logs.
+   The shared-cluster `provision-ok-shared-bootstrap.mjs` script targets
+   `openkubes-console`.
+
+   ```bash
+   (
+     set +ax
+     set -euo pipefail
+     preview_users=$(node -e '
+   const users = (process.env.PREVIEW_USERS ?? "").split(/\s+/).filter(Boolean)
+   if (users.length < 1 || users.length > 32) throw new Error("Set PREVIEW_USERS to 1–32 usernames.")
+   const seen = new Set()
+   for (const username of users) {
+     const normalized = username.normalize("NFKC").trim().toLowerCase()
+     if (username.length > 512 || !normalized || normalized.length > 128 ||
+         [...normalized].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
+       throw new Error("Invalid preview username.")
+     }
+     if (seen.has(normalized)) throw new Error("Duplicate preview username.")
+     seen.add(normalized)
+   }
+   process.stdout.write(users.join("\n"))
+   ')
+     unset preview_password preview_passwords
+     preview_passwords=()
+     while IFS= read -r preview_user; do
+       printf 'Preview password for %s: ' "$preview_user" >&2
+       IFS= read -r -s preview_password <&3 || {
+         printf '\nPassword input ended before submission.\n' >&2
+         exit 1
+       }
+       printf '\n' >&2
+       preview_passwords+=("$preview_password")
+     done 3<&0 <<< "$preview_users"
+     printf '%s\037' "${preview_passwords[@]}" |
+       PREVIEW_USERS="$preview_users" node -e '
+   const { readFileSync } = require("node:fs")
+   const { randomBytes, scryptSync } = require("node:crypto")
+   const users = process.env.PREVIEW_USERS.split("\n")
+   const passwords = readFileSync(0, "utf8").split("\x1f").slice(0, -1)
+   if (passwords.length !== users.length) throw new Error("Passwords must not contain U+001F.")
+   if (passwords.some(password => password.length < 16 || password.length > 256)) {
+     throw new Error("Use a 16–256 character password.")
+   }
+   const accounts = { version: "v1", accounts: users.map((username, index) => {
+     const salt = randomBytes(16)
+     const verifier = scryptSync(passwords[index], salt, 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 })
+     return {
+       username, enabled: true, identityId: username, displayName: username,
+       environmentId: "ok-shared-preview", tenantIds: ["platform"],
+       permissions: ["platform.read", "clusters.read", "evidence.read"],
+       salt: salt.toString("base64"), verifier: verifier.toString("base64"),
+     }
+   }) }
+   const randomKey = () => randomBytes(32).toString("base64")
+   const secret = (name, files) => ({
+     apiVersion: "v1", kind: "Secret", type: "Opaque",
+     metadata: {
+       name, namespace: "ok-console-preview",
+       labels: {
+         "app.kubernetes.io/part-of": "ok-console-preview",
+         "openkubes.io/environment": "dev-preview",
+       },
+     },
+     data: Object.fromEntries(Object.entries(files).map(([key, value]) =>
+       [key, Buffer.from(value, "utf8").toString("base64")])),
+   })
+   process.stdout.write(JSON.stringify({ apiVersion: "v1", kind: "List", items: [
+     secret("ok-console-preview-local-access", { "accounts.json": JSON.stringify(accounts), pepper: randomKey() }),
+     secret("ok-console-preview-session", { "keys.json": JSON.stringify({ "session-key-v1": randomKey() }) }),
+   ] }))
+   ' |
+       kubectl --context ok-shared-admin@ok-shared -n ok-console-preview apply --server-side \
+         --field-manager=ok-console-preview -f -
+   )
+   ```
+
+   To add or remove a user, re-run step 4 with the complete roster and enter
+   passwords for every listed user. This replaces the local-access Secret and
+   rotates the session Secret. Restart the preview `ok-console` Deployment after
+   applying the Secrets so the BFF loads the new accounts. Until the restart,
+   running Pods still use their previous accounts and key. Existing sessions
+   can continue until restart or expiry (5 minutes idle, 15 minutes maximum).
+   After the restart, users must sign in again because the new key cannot
+   decrypt their previous sessions.
+
+5. Wait for the database, certificates, and both Deployments to become Ready.
+   CNPG creates the database Secrets `ok-console-preview-db-app` (key `uri`)
+   and `ok-console-preview-db-ca`
+   (key `ca.crt`). cert-manager issues the ingress and producer server
+   certificates and the Console client certificate using
+   `ClusterIssuer/ok-shared-internal-ca`.
+
+   ```bash
+   kubectl --context ok-shared-admin@ok-shared -n ok-console-preview \
+     wait --for=condition=Ready cluster.postgresql.cnpg.io/ok-console-preview-db --timeout=300s
+   kubectl --context ok-shared-admin@ok-shared -n ok-console-preview \
+     wait --for=condition=Ready certificate --all --timeout=300s
+   kubectl --context ok-shared-admin@ok-shared -n ok-console-preview \
+     rollout status deployment/observed-state-producer --timeout=300s
+   kubectl --context ok-shared-admin@ok-shared -n ok-console-preview \
+     rollout status deployment/ok-console --timeout=300s
+   kubectl --context ok-shared-admin@ok-shared -n ok-console-preview \
+     get deployment,ingress,certificate,cluster.postgresql.cnpg.io
+   ```
+
+   Add `<ok-shared external ingress IP> console-preview.ok-shared.internal`
+   to your hosts file, trust the internal CA, and open
+   `https://console-preview.ok-shared.internal`.
+
+Before removal, record the PV names bound to the preview database PVCs and
+confirm their `local-path` reclaim policy is `Delete`.
+
+```bash
+kubectl --context ok-shared-admin@ok-shared get pv -o json |
+  jq -r '.items[] | select(.spec.claimRef.namespace == "ok-console-preview") |
+    [.metadata.name, .spec.claimRef.name, .spec.storageClassName, .spec.persistentVolumeReclaimPolicy] | @tsv'
+```
+
+To remove the preview and its database data, delete the namespace and both
+cluster-scoped RBAC objects. No GitOps controller may sync this directory,
+including during removal and readback. The final readback should return no
+object names.
+
+```bash
+kubectl --context ok-shared-admin@ok-shared delete --ignore-not-found \
+  clusterrolebinding/ok-console-preview-observed-state-producer \
+  clusterrole/ok-console-preview-observed-state-producer
+kubectl --context ok-shared-admin@ok-shared delete namespace/ok-console-preview --ignore-not-found
+# Set pv_name to a PV name recorded before deletion and repeat this wait for each recorded PV.
+kubectl --context ok-shared-admin@ok-shared wait --for=delete "pv/${pv_name:?set a recorded PV name}" --timeout=120s
+kubectl --context ok-shared-admin@ok-shared get --ignore-not-found -o name \
+  namespace/ok-console-preview \
+  clusterrole/ok-console-preview-observed-state-producer \
+  clusterrolebinding/ok-console-preview-observed-state-producer
+kubectl --context ok-shared-admin@ok-shared -n ok-console-preview \
+  get certificates.cert-manager.io,certificaterequests.cert-manager.io -o name
+kubectl --context ok-shared-admin@ok-shared get pv -o json |
+  jq -r '.items[] | select(.spec.claimRef.namespace == "ok-console-preview") | .metadata.name'
+```
+
+When a preview change intentionally changes the render, regenerate both
+fixtures with `kubectl kustomize` and review the golden YAML diff with the
+overlay change. The test compares parsed documents with sorted mapping keys
+and preserves document and list order. It reports the kubectl client version
+on a mismatch.
+
+```bash
+kubectl kustomize deploy/kubernetes/overlays/ok-console-preview \
+  > deploy/kubernetes/fixtures/ok-console-preview/render.golden.yaml &&
+  (
+    cd deploy/kubernetes/fixtures/ok-console-preview || exit
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum render.golden.yaml
+    else
+      shasum -a 256 render.golden.yaml
+    fi > render.golden.sha256
+  )
+```
+
 ## Development image publication
 
 `.github/workflows/publish-dev-image.yaml` publishes only a `dev-v*` tag whose

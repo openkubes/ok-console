@@ -1,0 +1,46 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: ok-console-preview-db
+  namespace: ok-console-preview
+  labels:
+    app.kubernetes.io/name: ok-console-preview-db
+spec:
+  instances: 1
+  enablePDB: false
+  imageName: ghcr.io/cloudnative-pg/postgresql:16.10-system-trixie@sha256:26e146bc71ebfc2a3937f729a15161a7fb6cd7c8a0b0007ad60cb53d2371b3fc
+  inheritedMetadata:
+    labels:
+      app.kubernetes.io/part-of: ok-console-preview
+      openkubes.io/environment: dev-preview
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      database: ok_console
+      owner: ok_console
+      dataChecksums: true
+      encoding: UTF8
+      localeCType: C
+      localeCollate: C
+      postInitApplicationSQLRefs:
+        configMapRefs:
+          - name: ok-console-postgres-migrations
+            key: 001_console_sessions.sql
+          - name: ok-console-postgres-migrations
+            key: 002_oidc_transactions.sql
+          - name: ok-console-postgres-migrations
+            key: 003_local_access_throttle.sql
+          - name: ok-console-postgres-migrations
+            key: 004_local_access_audit.sql
+          - name: ok-console-postgres-migrations
+            key: 005_authentication_audit.sql
+  storage:
+    storageClass: local-path
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi

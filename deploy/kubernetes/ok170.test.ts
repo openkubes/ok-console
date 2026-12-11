@@ -66,6 +66,7 @@ describe('OK-173 deployable overlay authorization invariants', () => {
     })).then((overlays) => overlays.filter((overlay) => overlay !== undefined))
 
     expect(deployableOverlays.map(({ name }) => name).sort()).toEqual([
+      'ok-console-preview',
       'ok-shared-bootstrap-recovery',
       'ok-shared-breakglass',
       'ok-shared-live',

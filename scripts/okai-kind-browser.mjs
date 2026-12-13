@@ -24,7 +24,8 @@ try {
   }
   const login = JSON.parse(await readFile(join(directory, 'login.json'), 'utf8'))
   const status = await page.evaluate(async (body) => (await fetch('/api/console/v0/auth/local', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(6000),
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...body, reason: 'Read-only Kind integration lab review' }), signal: AbortSignal.timeout(6000),
   })).status, login)
   assert.equal(status, 200, 'Lab reader authentication failed')
   await page.reload({ timeout: 10_000 })
@@ -34,6 +35,7 @@ try {
   await expect(ready).toBeVisible({ timeout: 12_000 })
   await expect(failing).toBeVisible()
   if (mode === 'open') {
+    console.log('Authenticated Kind Lab Workloads are open.')
     const stop = () => { void context.close() }
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, stop)
     await once(context, 'close')

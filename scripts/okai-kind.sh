@@ -165,7 +165,7 @@ apply_secret() {
 }
 
 install() {
-  local revision image producer_image source base cert
+  local revision image producer_image source base cert deployment
   revision=$(git -C "$repo" rev-parse HEAD)
   [[ -z $(git -C "$repo" status --porcelain) ]] || die 'Use a clean checkout when building the lab Console.'
   image=okai-kind-console:$revision
@@ -181,6 +181,8 @@ install() {
     --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=bootstrap "$repo"
   [[ $(d image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}') = "$revision" ]] ||
     die 'Unexpected Console image revision.'
+  [[ $(d image inspect "$producer_image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}') = "$producer_rev" ]] ||
+    die 'Unexpected producer image revision.'
   owned
   bounded 240 kind load docker-image --name "$cluster" "$image" "$producer_image"
   owned
@@ -214,13 +216,19 @@ YAML
   k kustomize "$overlay" | sed \
     -e "s|ghcr.io/openkubes/ok-console@sha256:0000000000000000000000000000000000000000000000000000000000000000|$image|" \
     -e "s|okai-kind-observer:local|$producer_image|" | k apply --server-side -f -
-  bounded 210 "$kubectl" --kubeconfig "$KUBECONFIG" --context "$context" -n "$ns" wait \
-    --for=condition=Available deployment/ok-console deployment/okai-observer deployment/okai-postgres deployment/sample-ready --timeout=200s
+  for deployment in okai-postgres okai-observer ok-console sample-ready; do
+    bounded 190 "$kubectl" --kubeconfig "$KUBECONFIG" --context "$context" -n "$ns" rollout status \
+      "deployment/$deployment" --timeout=180s
+  done
 }
 
 cleanup() {
-  if [[ -n "${browser_pid:-}" ]]; then kill "$browser_pid" 2>/dev/null || true; wait "$browser_pid" 2>/dev/null || true; fi
-  if [[ -n "${forward_pid:-}" ]]; then kill "$forward_pid" 2>/dev/null || true; wait "$forward_pid" 2>/dev/null || true; fi
+  local pid
+  for pid in "${browser_pid:-}" "${forward_pid:-}"; do
+    [[ -n "$pid" ]] || continue
+    if jobs -pr | grep -Fxq "$pid"; then kill "$pid" 2>/dev/null || true; fi
+    wait "$pid" 2>/dev/null || true
+  done
   if [[ "${locked:-0}" = 1 ]]; then rmdir "$state/change.lock"; fi
 }
 
@@ -250,18 +258,32 @@ preflight
 case "${1:-}" in
   up)
     lock
+    node24 --input-type=module -e '
+      import { createServer } from "node:net"
+      const port = Number(process.argv[1])
+      const probe = createServer()
+      probe.once("error", () => { process.exitCode = 1 })
+      probe.listen(port, "127.0.0.1", () => probe.close())
+    ' "$port" || die 'The Console loopback port is already in use.'
     tooling
     if [[ -f "$owner" ]]; then owned; else bootstrap; fi
     install
     owned
     start_forward "$port"
-    curl --silent --show-error --fail --max-time 10 --cacert "$creds/web.crt" "https://127.0.0.1:$port/health/ready" >/dev/null
+    curl --noproxy '*' --silent --show-error --fail --max-time 10 --cacert "$creds/web.crt" "https://127.0.0.1:$port/health/ready" >/dev/null
     rmdir "$state/change.lock"
     locked=0
     printf 'OK AI Kind Console: https://127.0.0.1:%s/#/workloads\n' "$port"
     if [[ "${OKAI_KIND_OPEN_BROWSER:-1}" = 1 ]]; then
-      node24 "$repo/scripts/okai-kind-browser.mjs" "$creds" open &
+      sh "$node_runner" "$repo/scripts/okai-kind-browser.mjs" "$creds" open > "$state/browser.log" 2>&1 &
       browser_pid=$!
+      for ((attempt=0; attempt<35; attempt++)); do
+        kill -0 "$browser_pid" 2>/dev/null || die 'The managed Chromium session failed. See browser.log.'
+        if grep -Fxq 'Authenticated Kind Lab Workloads are open.' "$state/browser.log"; then break; fi
+        sleep 1
+      done
+      [[ "$attempt" -lt 35 ]] || die 'Timed out waiting for the authenticated Chromium session.'
+      printf 'Authenticated Kind Lab Workloads are open.\n'
     fi
     wait "$forward_pid"
     ;;
@@ -272,7 +294,7 @@ case "${1:-}" in
     owned
     k get nodes
     kn get deployments
-    if curl --silent --fail --max-time 3 --cacert "$creds/web.crt" "https://127.0.0.1:$port/health/ready" >/dev/null; then
+    if curl --noproxy '*' --silent --fail --max-time 3 --cacert "$creds/web.crt" "https://127.0.0.1:$port/health/ready" >/dev/null; then
       printf 'OK AI Kind Console: https://127.0.0.1:%s/#/workloads\n' "$port"
     else
       printf 'Console loopback forward is unavailable.\n'

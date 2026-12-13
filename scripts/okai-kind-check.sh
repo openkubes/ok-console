@@ -19,6 +19,16 @@ authz() { k auth can-i "$1" "$2" -n "$namespace" --as="system:serviceaccount:$na
 [[ $(authz get deployment/ok-console ok-console) = no ]] || fail 'Console Kubernetes API denial could not be verified.'
 [[ $(kn get deployment ok-console -o jsonpath='{.spec.template.spec.automountServiceAccountToken}') = false ]] || fail 'Console token mounting is enabled.'
 
+for check in 'okai-observer 8443' 'okai-postgres 5432'; do
+  read -r service port <<<"$check"
+  ip=$(kn get service "$service" -o jsonpath='{.spec.clusterIP}')
+  [[ "$ip" =~ ^[0-9.]+$ ]] || fail "No lab IPv4 Service address for $service."
+  # Distinguish a measured drop from a failed kubectl exec. Only the exact timeout is accepted.
+  probe=$(kn exec deploy/sample-ready -- nc -v -n -z -w 2 "$ip" "$port" 2>&1) || true
+  grep -Fxq "nc: $ip ($ip:$port): Connection timed out" <<<"$probe" || fail "Could not prove fixture isolation from $service."
+done
+printf 'Workload policy blocked fixture access to the producer and PostgreSQL.\n'
+
 forward_log=$(mktemp "${creds%/*}/observer-forward.XXXXXX")
 changed=0
 cleanup() {
@@ -63,3 +73,4 @@ node24 "$repo/scripts/okai-kind-browser.mjs" "$creds" test 2 "$(revision)"
 kn scale deployment/sample-ready --current-replicas=2 --replicas=1
 changed=0
 "$kubectl" --kubeconfig "$kubeconfig" --context "$context" -n "$namespace" rollout status deployment/sample-ready --timeout=45s
+node24 "$repo/scripts/okai-kind-browser.mjs" "$creds" test 1 "$(revision)"

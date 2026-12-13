@@ -5,7 +5,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
 
 export default tseslint.config(
-  { ignores: ['dist', 'dist-e2e-oidc', 'playwright-report-oidc'] },
+  { ignores: ['dist', 'dist-e2e-oidc', 'playwright-report-oidc', '.okai-dev/'] },
   {
     ...js.configs.recommended,
     files: ['bff/**/*.mjs', 'e2e/oidc/**/*.mjs'],

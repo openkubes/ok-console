@@ -446,11 +446,6 @@ describe('fixture investigation resource limits', () => {
   })
 })
 
-const deferred = <T>() => {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((finish) => { resolve = finish })
-  return { promise, resolve }
-}
 describe('isolated fixture entry point', () => {
   it.each([
     { NODE_ENV: 'production' }, { OK_CONSOLE_BFF_HOST: '0.0.0.0' },

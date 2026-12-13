@@ -12,6 +12,7 @@ import * as seed from './rehearse-ok170/seed.mjs'
 import * as server from './rehearse-ok170/expectations-server.mjs'
 import { expectationCases, treeBytes, assertPrivateTree, missingReadmissions, readmitSets } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
 import { serverFixture, conflictStderr, multiConflictStderr } from './fixtures/ok170-rehearsal/expectation-server-fixture.mjs'
+import { stageRehearsalBuilder } from './fixtures/ok170-rehearsal/pin-cases.mjs'
 const api = { ...expectations, ...server, ...seed }
 const service = 'Service/observed-state-producer'
 const consoleDeployment = 'Deployment/ok-console'
@@ -108,6 +109,7 @@ it('writes all eight scratch-derived verifier inputs at five checkpoints accepte
   f.run()
   const deployDir = fileURLToPath(new URL('./', import.meta.url))
   const fixtureDir = join(deployDir, 'fixtures/ok170-rehearsal')
+  const scripts = stageRehearsalBuilder(join(dir, 'checkout'))
   const checkpoints = [
     { dir: 'pre-h', checkpoint: 'g0', ownership: 'pre-h', console: [], producer: [], service: [] },
     { dir: 'post-h', checkpoint: 'g0', ownership: 'post-h', console: [], producer: [], service: [] },
@@ -138,7 +140,7 @@ it('writes all eight scratch-derived verifier inputs at five checkpoints accepte
     for (const flag of handover) expect(readFileSync(join(input, flag + '.json'))).toEqual(readFileSync(join(inputRoot, 'post-h', flag + '.json')))
     const out = join(dir, 'built-' + row.dir)
     const built = spawnSync(process.execPath, [
-      join(deployDir, 'build-ok170-g0-package.mjs'),
+      join(scripts, 'build-ok170-g0-package.mjs'),
       '--release', join(fixtureDir, 'release.json'), '--identifiers', join(fixtureDir, 'identifiers.json'),
       '--out', out, '--overlay', 'ok-shared-live', '--checkpoint', row.checkpoint, '--ownership', row.ownership,
       ...flags.flatMap((flag) => ['--' + flag, join(input, flag + '.json')]),

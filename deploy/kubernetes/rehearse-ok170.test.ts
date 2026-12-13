@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { cases, cliCases, r4Cases, modules, fixture, runCase } from './fixtures/ok170-rehearsal/guards.mjs'
 import { expectationMutations } from './fixtures/ok170-rehearsal/expectation-cases.mjs'
 import { proveRealisticRunEvidence, runCallsites } from './fixtures/ok170-rehearsal/run-cases.mjs'
+import { stageRehearsalBuilder } from './fixtures/ok170-rehearsal/pin-cases.mjs'
 import { phaseCallsites } from './fixtures/ok170-rehearsal/phases-cases.mjs'
 import { readSource, uniqueMutationSite, variants } from './fixtures/ok170-rehearsal/mutate.mjs'
 
@@ -122,6 +123,8 @@ it('dispatcher refuses unknown commands and config keys with exit 2; target CLI 
 it('unmodified builder creates all five bound packages, copies and a single-patch usable overlay', () => {
   const f = fixture(m)
   try {
+    f.config.reviewedCheckout = join(f.dir, 'checkout')
+    stageRehearsalBuilder(f.config.reviewedCheckout)
     const output = join(f.dir, 'output'), inputs = join(f.config.reviewedCheckout, 'deploy/kubernetes/fixtures/ok170-rehearsal/inputs')
     const result = m.buildPackages(f.config, output, inputs, { inherited: { PATH: process.env.PATH } })
     const routed = {
@@ -160,6 +163,8 @@ it('unmodified builder creates all five bound packages, copies and a single-patc
 it('refuses to publish packages when a checkpoint inputs directory is missing', () => {
   const f = fixture(m)
   try {
+    f.config.reviewedCheckout = join(f.dir, 'checkout')
+    stageRehearsalBuilder(f.config.reviewedCheckout)
     const output = join(f.dir, 'output'), inputs = join(f.dir, 'inputs')
     cpSync(join(f.config.reviewedCheckout, 'deploy/kubernetes/fixtures/ok170-rehearsal/inputs'), inputs, { recursive: true })
     rmSync(join(inputs, 'post-upgrade'), { recursive: true })

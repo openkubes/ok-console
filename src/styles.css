@@ -503,3 +503,29 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   .breadcrumbs { min-width: 0; }
   .breadcrumbs strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 }
+
+.cluster-toolbar { flex-wrap: wrap; gap: var(--ui-space-3); }
+.cluster-toolbar .search-field { display: flex; flex: 1 1 220px; min-width: 0; margin: 0; }
+.cluster-toolbar .filter-chip { min-height: 36px; font-size: 12px; }
+.cluster-filters { display: flex; flex-wrap: wrap; gap: var(--ui-space-2); }
+.cluster-sort { display: flex; align-items: center; gap: var(--ui-space-2); font-size: 12px; color: var(--ui-text-muted); }
+.cluster-sort select { min-height: 36px; padding: 4px 8px; border: 1px solid var(--ui-control-border); border-radius: var(--ui-radius); background: var(--ui-surface); color: var(--ui-text); }
+.cluster-list-summary { margin: 0 0 var(--ui-space-3); color: var(--ui-text-muted); font-size: 12px; }
+.cluster-table .cluster-columns { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, .7fr) minmax(0, .8fr) minmax(0, 1.1fr); }
+.cluster-table .cluster-columns > span { display: flex; min-width: 0; flex-direction: column; }
+.cluster-table .table-row { font-size: 13px; overflow-wrap: anywhere; }
+.cluster-table .table-row small { font-size: 11px; }
+.cluster-table .evidence-link { width: fit-content; max-width: 100%; padding-inline: 0; text-align: left; }
+.cluster-table .cluster-name-cell { min-height: 40px; }
+.cluster-table .cluster-name-cell > span:nth-child(2) { min-width: 0; display: flex; flex-direction: column; }
+.cluster-table .cluster-name-cell > .icon:last-child { margin-left: auto; }
+
+@media (max-width: 820px) {
+  .cluster-toolbar { overflow: visible; }
+  .cluster-toolbar .search-field { flex-basis: 100%; }
+  .cluster-table { margin-inline: 0; }
+  .cluster-table .table-head { display: grid; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); padding: 0; }
+  .cluster-table .table-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--ui-space-2) var(--ui-space-4); padding: var(--ui-space-3); }
+  .cluster-table .table-row > span:first-child, .cluster-table .table-row > span:last-child { grid-column: 1 / -1; }
+  .cluster-table .table-row > span:nth-child(4) { grid-column: 1 / -1; }
+}

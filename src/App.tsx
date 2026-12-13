@@ -26,7 +26,16 @@ const AskOkai = import.meta.env.MODE === 'okai-fixture' ? lazy(() => import('./i
 const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identity/UserProjectManagement')) : null
 
 type Page = 'ask-okai' | 'wjax' | 'users' | 'overview' | 'clusters' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'create' | 'register'
-type IconName = Exclude<Page, 'wjax' | 'ask-okai'> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark'
+type IconName = Exclude<Page, 'wjax' | 'ask-okai'> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise'
+
+const APPEARANCES = [
+  { id: 'light', label: 'Light (Ice Blue)', icon: 'sun' },
+  { id: 'dark', label: 'Midnight', icon: 'moon' },
+  { id: 'solar', label: 'Solarized Light', icon: 'sunrise' },
+] as const
+
+type Appearance = typeof APPEARANCES[number]['id']
+const DEFAULT_APPEARANCE: Appearance = 'solar'
 
 const publicDemoBuild = () => import.meta.env.VITE_CONSOLE_PUBLIC_DEMO === 'true'
 
@@ -70,6 +79,9 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     menu: <path d="M4 7h16M4 12h16M4 17h16"/>,
     x: <path d="m6 6 12 12M18 6 6 18"/>,
     check: <path d="m5 12 4 4L19 6"/>,
+    sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></>,
+    moon: <path d="M20 15.1A8.4 8.4 0 0 1 8.9 4a8.6 8.6 0 1 0 11.1 11.1Z"/>,
+    sunrise: <path d="M3 19h18M6 16h12m-10 0a4 4 0 0 1 8 0m-4-9v2M5 10l1.5 1.5m11 0L19 10"/>,
     clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
     external: <><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 13v6H5V6h6"/></>,
     code: <><path d="m8 9-4 3 4 3m8-6 4 3-4 3m-2-9-4 12"/></>,
@@ -77,6 +89,16 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     spark: <><path d="m12 3 1.4 4.1L17.5 8.5l-4.1 1.4L12 14l-1.4-4.1-4.1-1.4 4.1-1.4L12 3Z"/><path d="m18 15 .8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8L18 15Z"/></>,
   }
   return <svg aria-hidden="true" className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>
+}
+
+function AppearanceSelector({ value, onChange }: { value: Appearance; onChange: (value: Appearance) => void }) {
+  return <fieldset className="appearance-selector">
+    <legend className="sr-only">Appearance</legend>
+    {APPEARANCES.map(({ id, label, icon }) => <label key={id} title={label}>
+      <input className="sr-only" type="radio" name="appearance" checked={id === value} onChange={() => onChange(id)}/>
+      <span className="appearance-option"><Icon name={icon} size={16}/><span className="sr-only">{label}</span></span>
+    </label>)}
+  </fieldset>
 }
 
 function StatusBadge({ status }: { status: Readiness | 'Approved' | 'Denied' | 'Supported' | 'Read only' | 'Incompatible' }) {
@@ -670,6 +692,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const [shellCluster, setShellCluster] = useState<Cluster>()
   const [selectedEvidence, setSelectedEvidence] = useState<EvidenceRef>()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE)
 
   useEffect(() => {
     if (auth.mode === 'prototype') return
@@ -694,6 +717,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       setSelectedEvidence(undefined)
       setShellCluster(undefined)
       setSession(undefined)
+      setAppearance(DEFAULT_APPEARANCE)
       window.location.hash = '#/overview'
     } catch (error) {
       setSignOutError(error instanceof ConsoleAuthError ? error.message : 'Sign-out could not be completed safely.')
@@ -704,6 +728,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
 
   const endSession = useCallback(() => {
     setSelectedCluster(undefined); setSelectedEvidence(undefined); setShellCluster(undefined)
+    setAppearance(DEFAULT_APPEARANCE)
     setSession(undefined); setAuthError(demoAuthentication ? undefined : 'Your session ended. Sign in again.')
   }, [demoAuthentication])
   const checkDemoSession = useCallback(() => {
@@ -774,12 +799,12 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     : page === 'register' ? <RegisterCluster/>
     : <CreateCluster onSessionEnded={endSession}/>
 
-  return <div className="app-shell">
+  return <div className="app-shell" data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>
     <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable ? ' sidebar--okai' : ''}`}>
       <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button></div>
       <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>
-      <nav aria-label="Primary navigation">{NAV.map((item) => <a href={`#/${item.id}`} className={page === item.id && !selectedCluster ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}{import.meta.env.MODE === 'okai-fixture' && askOkaiAvailable && session.method === 'oidc' && <a href="#/ask-okai" aria-current={page === 'ask-okai' ? 'page' : undefined} className={page === 'ask-okai' ? 'active' : ''}><Icon name="spark"/><span><strong>Ask OKAI</strong><small>Fixture investigation</small></span></a>}{wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}</nav>
+      <nav aria-label="Primary navigation">{NAV.map((item) => <a href={`#/${item.id}`} aria-current={(selectedCluster ? item.id === 'clusters' : page === item.id) ? 'page' : undefined} className={(selectedCluster ? item.id === 'clusters' : page === item.id) ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}{import.meta.env.MODE === 'okai-fixture' && askOkaiAvailable && session.method === 'oidc' && <a href="#/ask-okai" aria-current={page === 'ask-okai' ? 'page' : undefined} className={page === 'ask-okai' ? 'active' : ''}><Icon name="spark"/><span><strong>Ask OKAI</strong><small>Fixture investigation</small></span></a>}{wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}</nav>
       <div className="sidebar-spacer"/>
       {policy.clusterLifecycleAvailable ? <div className="cluster-quick-actions"><a href="#/create" className={`create-nav ${page === 'create' ? 'active' : ''}`}><Icon name="create"/><span><strong>Create Cluster</strong><small>Draft a new contract</small></span></a><a href="#/register" className={`create-nav register-nav ${page === 'register' ? 'active' : ''}`}><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Connect external infrastructure</small></span></a></div> : <div className="cluster-quick-actions is-unavailable" role="group" aria-label="Cluster lifecycle: not available in this installation"><span className="create-nav" aria-disabled="true"><Icon name="create"/><span><strong>Create Cluster</strong><small>Not available · read-only</small></span></span><span className="create-nav register-nav" aria-disabled="true"><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Not available · read-only</small></span></span></div>}
       <PoweredBy className="sidebar-powered-by"/>
@@ -787,8 +812,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     </aside>
     {menuOpen && <button className="nav-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)}/>}
     <div className="main-column">
-      <header className="topbar"><button className="mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open navigation"><Icon name="menu"/></button><div className="breadcrumbs"><span>{branding.productShortName}</span><Icon name="chevron" size={13}/><strong>{title}</strong></div><div className="top-actions"><label className="global-search"><Icon name="search"/><span className="sr-only">Search platform</span><input placeholder="Search contracts, clusters, evidence…"/><kbd>⌘ K</kbd></label><button className="icon-button notification" aria-label="Notifications"><Icon name="bell"/><span/></button><div className="environment"><span><small>Environment</small><strong>Community preview</strong></span></div></div></header>
-      <main id="main-content" className="content" tabIndex={-1}>{publicDemo && <div role="note" aria-label="Simulated demo" style={{ padding: "12px 16px", marginBottom: 18, border: "1px solid #65a5d255", borderRadius: 10, background: "#e8f5ff", color: "#15375b", fontSize: 14 }}><strong>SIMULATED DEMO</strong> · Sample cluster data only. No live infrastructure or AI service is connected.</div>}{observation.error && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Observation refresh failed</strong><span>{observation.error.message.slice(0, 240)}{observation.error.correlationId ? ` · Correlation ID ${observation.error.correlationId.slice(0, 128)}` : ''}</span><button className="secondary-button" disabled={observation.loading} onClick={observation.retry}>Retry safely</button></div></div>}{view}<footer className="product-footer"><span>{terms.whiteLabel ? `${branding.productName} Prototype · Built on OpenKubes Console` : `${branding.productName} Prototype`}</span><span>{page === 'wjax' && wjaxLocalPreviewEnabled ? 'W-JAX local Reader · read-only Kubernetes observation' : <>{data.presentationVersion} · {consoleDataMode === 'bff' ? 'Console BFF' : 'deterministic fixtures'}</>}</span></footer></main>
+      <header className="topbar"><div className="compact-brand"><button className="mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open navigation"><Icon name="menu"/></button><img src={branding.logoUrl} alt={branding.logoAlt}/></div><div className="breadcrumbs"><span>{branding.productShortName}</span><Icon name="chevron" size={13}/><strong>{title}</strong></div><div className="top-actions"><label className="global-search"><Icon name="search"/><span className="sr-only">Search platform</span><input placeholder="Search contracts, clusters, evidence…"/><kbd>⌘ K</kbd></label><button className="icon-button notification" aria-label="Notifications"><Icon name="bell"/><span/></button><div className="environment"><span><small>Environment</small><strong>Community preview</strong></span></div><AppearanceSelector value={appearance} onChange={setAppearance}/></div></header>
+      <main id="main-content" className={page === 'clusters' || selectedCluster ? 'content content--clusters' : 'content'} tabIndex={-1}>{publicDemo && <div role="note" aria-label="Simulated demo" style={{ padding: "12px 16px", marginBottom: 18, border: "1px solid #65a5d255", borderRadius: 10, background: "#e8f5ff", color: "#15375b", fontSize: 14 }}><strong>SIMULATED DEMO</strong> · Sample cluster data only. No live infrastructure or AI service is connected.</div>}{observation.error && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Observation refresh failed</strong><span>{observation.error.message.slice(0, 240)}{observation.error.correlationId ? ` · Correlation ID ${observation.error.correlationId.slice(0, 128)}` : ''}</span><button className="secondary-button" disabled={observation.loading} onClick={observation.retry}>Retry safely</button></div></div>}{view}<footer className="product-footer"><span>{terms.whiteLabel ? `${branding.productName} Prototype · Built on OpenKubes Console` : `${branding.productName} Prototype`}</span><span>{page === 'wjax' && wjaxLocalPreviewEnabled ? 'W-JAX local Reader · read-only Kubernetes observation' : <>{data.presentationVersion} · {consoleDataMode === 'bff' ? 'Console BFF' : 'deterministic fixtures'}</>}</span></footer></main>
     </div>
     {(import.meta.env.MODE !== 'okai-fixture' || page !== 'ask-okai') && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}
     {selectedEvidence && <EvidenceDrawer observedStale={observation.originalEvidence?.some(item => item.id === selectedEvidence.id && item.freshness === 'Stale')} fixture={data.source !== 'bff'} item={data.evidence.find(item => item.id === selectedEvidence.id) ?? { ...selectedEvidence, freshness: 'Unknown' }} close={() => setSelectedEvidence(undefined)}/>}

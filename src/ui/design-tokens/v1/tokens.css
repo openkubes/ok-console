@@ -1,0 +1,89 @@
+/* OpenKubes UI tokens v1. The host chooses a theme with data-ui. */
+[data-ui] {
+  --ui-font: Inter, ui-sans-serif, system-ui, sans-serif;
+  --ui-font-heading: 'Space Grotesk', var(--ui-font);
+  --ui-font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --ui-space-1: 4px;
+  --ui-space-2: 8px;
+  --ui-space-3: 12px;
+  --ui-space-4: 16px;
+  --ui-space-6: 24px;
+  --ui-space-8: 32px;
+  --ui-radius: 8px;
+  --ui-panel-radius: 10px;
+}
+
+[data-ui='light'] {
+  color-scheme: light;
+  --ui-bg: #f0f5fb;
+  --ui-sidebar: #ffffff;
+  --ui-surface: #ffffff;
+  --ui-surface-raised: #eaf1f9;
+  --ui-text: #142440;
+  --ui-text-muted: #465873;
+  --ui-border: #d6e0ed;
+  --ui-control-border: #788ca7;
+  --ui-accent: #1c56ba;
+  --ui-on-accent: #ffffff;
+  --ui-link: #184fa8;
+  --ui-accent-soft: #dfeafa;
+  --ui-focus: #205abd;
+  --ui-success: #16653c;
+  --ui-success-bg: #e4f3e9;
+  --ui-warning: #774600;
+  --ui-warning-bg: #fff1d8;
+  --ui-danger: #9c2536;
+  --ui-danger-bg: #fbe8eb;
+  --ui-neutral: #48566c;
+  --ui-neutral-bg: #e8edf4;
+}
+
+[data-ui='dark'] {
+  color-scheme: dark;
+  --ui-bg: #0e1626;
+  --ui-sidebar: #0a1322;
+  --ui-surface: #152034;
+  --ui-surface-raised: #1d2b42;
+  --ui-text: #e8effa;
+  --ui-text-muted: #acbbd0;
+  --ui-border: #2b3b56;
+  --ui-control-border: #7188a5;
+  --ui-accent: #78d7eb;
+  --ui-on-accent: #062432;
+  --ui-link: #9ae5f5;
+  --ui-accent-soft: #213b50;
+  --ui-focus: #8ce2f2;
+  --ui-success: #83e6b2;
+  --ui-success-bg: #16392f;
+  --ui-warning: #ffd080;
+  --ui-warning-bg: #382d20;
+  --ui-danger: #ffafb7;
+  --ui-danger-bg: #3e2532;
+  --ui-neutral: #c1ccdf;
+  --ui-neutral-bg: #28354b;
+}
+
+[data-ui='solar'] {
+  color-scheme: light;
+  --ui-bg: #faf4e2;
+  --ui-sidebar: #eee8d6;
+  --ui-surface: #fffbef;
+  --ui-surface-raised: #f1ead6;
+  --ui-text: #163940;
+  --ui-text-muted: #4a6064;
+  --ui-border: #ded4b8;
+  --ui-control-border: #8d7e5d;
+  --ui-accent: #225d86;
+  --ui-on-accent: #ffffff;
+  --ui-link: #235d82;
+  --ui-accent-soft: #e3ebe3;
+  --ui-focus: #27628e;
+  --ui-success: #4d600e;
+  --ui-success-bg: #eef0d3;
+  --ui-warning: #735315;
+  --ui-warning-bg: #faedce;
+  --ui-danger: #a42e31;
+  --ui-danger-bg: #fae8de;
+  --ui-neutral: #4b6064;
+  --ui-neutral-bg: #eee9dc;
+}

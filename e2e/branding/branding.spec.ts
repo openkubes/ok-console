@@ -5,6 +5,7 @@ const signIn = async (page: Page) => {
   await page.getByRole('button', { name: /Continue with OpenKubes Identity/ }).click()
   await page.getByRole('button', { name: /Simulate identity provider return/i }).click()
   await page.getByRole('button', { name: /Enter Console/i }).click()
+  await expect(page.getByRole('radio', { name: 'Solarized Light', exact: true })).toBeChecked()
 }
 
 const watchConsole = (page: Page) => {
@@ -98,6 +99,18 @@ for (const target of brandingE2eTargets()) {
       await expect(page.getByText(/OK AI/)).toHaveCount(0)
       await expect(page.locator('.context-switcher')).toContainText('OpenKubes Platform')
       await expect(page.locator('.product-footer')).toContainText('Built on OpenKubes Console')
+
+      await page.goto(`${base}/#/clusters`)
+      const appearance = page.getByRole('group', { name: 'Appearance' })
+      for (const [name, id] of [['Midnight', 'dark'], ['Solarized Light', 'solar'], ['Light (Ice Blue)', 'light']]) {
+        const radio = appearance.getByRole('radio', { name, exact: true })
+        await radio.focus()
+        await page.keyboard.press('Space')
+        await expect(page.locator('.app-shell')).toHaveAttribute('data-ui', id)
+        await expect(page.locator('.brand')).toContainText(shortName)
+        await expect(page.locator('.brand img')).toHaveAttribute('src', `./branding/${brand.logo.file}`)
+        await expect(page.getByText('Read-only installation · cluster lifecycle unavailable', { exact: true })).toBeVisible()
+      }
 
       await expectLifecycle(page, request, base, target.policy)
       expect(problems).toEqual([])

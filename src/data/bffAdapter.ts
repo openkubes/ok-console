@@ -207,9 +207,19 @@ export class BffConsoleAdapter implements ConsoleDataPort {
     ])
     if (controller.signal.aborted) throw controller.signal.reason
     const detailResults = clusters.data.items.map((_, index) => initial[index * 2] as PromiseSettledResult<Cluster | undefined>)
+    const seenIds = new Set<string>()
+    const duplicateIds = new Set<string>()
+    for (const { id } of clusters.data.items) {
+      if (seenIds.has(id)) duplicateIds.add(id)
+      seenIds.add(id)
+    }
     const detailFailures: string[] = []
     const details = detailResults.map((result, index) => {
       const summary = clusters.data.items[index]
+      if (duplicateIds.has(summary.id)) {
+        detailFailures.push('CONTRACT_INCOMPATIBLE')
+        return undefined
+      }
       if (result.status === 'rejected') {
         detailFailures.push(result.reason instanceof ConsoleDataError ? result.reason.code : 'INTERNAL_ERROR')
         return undefined

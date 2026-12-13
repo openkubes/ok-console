@@ -39,8 +39,12 @@ const movedDetailWithCapability = {
   ...movedDetail, data: { ...movedDetail.data, capabilityCount: 1, capabilities: [capability] },
 }
 
-function observationRaceSnapshot(detail: typeof movedDetail, overviewOverrides: Partial<PlatformOverviewData> = {}) {
-  const list = { ...clusterList, meta: { ...clusterList.meta, freshness: 'Current' }, data: { items: [liveSummary, frozenSummary] } }
+function observationRaceSnapshot(
+  detail: typeof movedDetail,
+  overviewOverrides: Partial<PlatformOverviewData> = {},
+  items = [liveSummary, frozenSummary],
+) {
+  const list = { ...clusterList, meta: { ...clusterList.meta, freshness: 'Current' }, data: { items } }
   const overview = { ...platformOverview, data: { ...platformOverview.data, ...overviewOverrides } }
   const fetcher = vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input).replace('/api/console/v0', '')
@@ -109,6 +113,29 @@ it('rejects a moved revision with a self-inconsistent capability count', async (
   })
   expect(data.warnings).toContain('1 cluster detail could not be loaded (CONTRACT_INCOMPATIBLE).')
   expect(clusterPresentation(data.clusters[0], data).verdict).toBe('Unknown')
+})
+
+it.each(['id', 'name', 'evidenceId'] as const)('rejects a moved revision with a mismatched %s', async field => {
+  const data = await observationRaceSnapshot({
+    ...movedDetail, data: { ...movedDetail.data, [field]: 'foreign' },
+  })
+
+  expect(data.warnings).toContain('1 cluster detail could not be loaded (CONTRACT_INCOMPATIBLE).')
+  expect(data.clusters.map(cluster => clusterPresentation(cluster, data).verdict)).toEqual(['Unknown', 'Current'])
+})
+
+it('rejects detail for every row with a duplicate cluster id', async () => {
+  const matching = { ...liveSummary, revision: movedDetail.data.revision }
+  const duplicate = { ...liveSummary, revision: 'nodes:50;deployment:200', readiness: 'Failed' }
+  const data = await observationRaceSnapshot(movedDetail, {}, [matching, frozenSummary, duplicate])
+
+  expect(data.warnings).toContain('2 cluster details could not be loaded (CONTRACT_INCOMPATIBLE).')
+  expect(data.clusters.map(cluster => clusterPresentation(cluster, data).verdict)).toEqual(['Unknown', 'Current', 'Unknown'])
+  for (const [index, summary] of [[0, matching], [2, duplicate]] as const) {
+    expect(data.clusters[index]).toMatchObject({ id: summary.id, revision: summary.revision, readiness: summary.readiness })
+    expect(data.clusters[index].capabilityDetails).toBeUndefined()
+  }
+  expect(data.clusters[1].capabilityDetails).toEqual([])
 })
 
 it('keeps all Overview metric values and notes on the overview response after a detail revision moves', async () => {

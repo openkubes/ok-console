@@ -2,7 +2,7 @@ import { displayValues } from './displayValues'
 import { evidenceTitle, evidenceSummary } from './evidenceDisplay'
 import { operatorWarnings } from './operatorWarnings'
 import { formatObservedAt } from './formatObservedAt'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { capabilityPresentation, clusterPresentation, conservativeVerdict, evidencePresentation, observationPresentation, observedText, observationWarningTitle, overviewPresentation, placementPresentation } from './observationPresentation'
 import { useObservationSnapshot } from './useObservationSnapshot'
 import AuthEntry, { type PrototypeSession } from './auth/AuthEntry'
@@ -131,8 +131,8 @@ function Metric({ label, value, note, tone = 'blue' }: { label: string; value: s
   return <article className={`metric metric-${tone}`}><div className="metric-top"><span>{label}</span><span className="metric-mark"/></div><strong>{value}</strong><small>{note}</small></article>
 }
 
-function PageTitle({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: ReactNode }) {
-  return <header className="page-title"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{description}</p></div>{action}</header>
+function PageTitle({ eyebrow, title, description, action, headingRef }: { eyebrow: string; title: string; description: string; action?: ReactNode; headingRef?: Ref<HTMLHeadingElement> }) {
+  return <header className="page-title"><div><div className="eyebrow">{eyebrow}</div><h1 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h1><p>{description}</p></div>{action}</header>
 }
 
 function EvidenceLink({ id, evidence, onSelect }: { id: string; evidence: EvidenceRef[]; onSelect: (item: EvidenceRef) => void }) {
@@ -221,11 +221,54 @@ function Overview({ data, openCluster, openEvidence, publicDemo = false }: { dat
   </>
 }
 
-function Clusters({ data, openCluster, openEvidence }: { data: PlatformSnapshot; openCluster: (c: Cluster) => void; openEvidence: (e: EvidenceRef) => void }) {
+const CLUSTER_FILTERS = ['All', 'Ready', 'Attention'] as const
+const CLUSTER_SORTS = ['Name', 'Readiness', 'Freshness'] as const
+
+type ClusterListControls = {
+  query: string
+  filter: typeof CLUSTER_FILTERS[number]
+  sort: typeof CLUSTER_SORTS[number]
+}
+
+const initialClusterList: ClusterListControls = { query: '', filter: 'All', sort: 'Name' }
+const clusterNameOrder = new Intl.Collator('en', { sensitivity: 'base', numeric: true })
+const readinessOrder: Record<Readiness, number> = { Ready: 0, Pending: 1, Failed: 2, Unknown: 3 }
+const freshnessOrder = { Current: 0, Stale: 1, Unknown: 2 }
+
+function Clusters({ data, controls, onControlsChange, returnToClusterId, openCluster, openEvidence }: {
+  data: PlatformSnapshot
+  controls: ClusterListControls
+  onControlsChange: (controls: ClusterListControls) => void
+  returnToClusterId?: string
+  openCluster: (cluster: Cluster) => void
+  openEvidence: (item: EvidenceRef) => void
+}) {
   const { clusterLifecycleAvailable } = useDeploymentPolicy()
-  const ready = data.clusters.filter((cluster) => cluster.readiness === 'Ready' && (data.source !== 'bff' || clusterPresentation(cluster, data).current)).length
+  const search = useRef<HTMLInputElement>(null)
+  const returnTarget = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (returnToClusterId) (returnTarget.current ?? search.current)?.focus()
+  }, [returnToClusterId])
+
+  const query = controls.query.trim().toLowerCase()
+  const matches = data.clusters
+    .filter((cluster) => [cluster.name, cluster.region, cluster.provider].some((value) => value.toLowerCase().includes(query)))
+    .map((cluster) => {
+      const presentation = clusterPresentation(cluster, data)
+      const status: Readiness = data.source === 'bff' && !presentation.current ? 'Unknown' : cluster.readiness
+      return { cluster, presentation, status }
+    })
+  const ready = matches.filter(({ status }) => status === 'Ready').length
+  const counts = { All: matches.length, Ready: ready, Attention: matches.length - ready }
+  const rows = matches.filter(({ status }) => controls.filter === 'All' || (status === 'Ready') === (controls.filter === 'Ready'))
+  rows.sort((a, b) => {
+    const order = controls.sort === 'Readiness' ? readinessOrder[a.status] - readinessOrder[b.status]
+      : controls.sort === 'Freshness' ? freshnessOrder[a.presentation.verdict] - freshnessOrder[b.presentation.verdict] : 0
+    return order || clusterNameOrder.compare(a.cluster.name, b.cluster.name) || a.cluster.id.localeCompare(b.cluster.id, 'en')
+  })
+
   return <>
-    <PageTitle eyebrow="Contract inventory" title="Clusters" description="Lifecycle posture without the Kubernetes object noise." action={clusterLifecycleAvailable ? <div className="title-actions"><button className="secondary-button" onClick={() => window.location.hash = '#/register'}><Icon name="register"/>Register Existing Cluster</button><button className="primary-button" onClick={() => window.location.hash = '#/create'}><Icon name="create"/>Create Cluster</button></div> : <span className="lifecycle-unavailable-badge" role="note">Read-only installation · cluster lifecycle unavailable</span>}/>
+    <PageTitle eyebrow="Contract inventory" title="Clusters" description="Readiness, placement and evidence for the clusters visible to this session." action={clusterLifecycleAvailable ? <div className="title-actions"><button className="secondary-button" onClick={() => window.location.hash = '#/register'}><Icon name="register"/>Register Existing Cluster</button><button className="primary-button" onClick={() => window.location.hash = '#/create'}><Icon name="create"/>Create Cluster</button></div> : <span className="lifecycle-unavailable-badge" role="note">Read-only installation · cluster lifecycle unavailable</span>}/>
     <ObservationWarning data={data}/>
     {wjaxLocalPreviewEnabled && (
       <section aria-label="W-JAX local kind lab" style={{ padding: '18px 20px', marginBottom: 18, border: '1px solid #65a5d255', borderRadius: 12, background: '#e8f5ff' }}>
@@ -238,19 +281,37 @@ function Clusters({ data, openCluster, openEvidence }: { data: PlatformSnapshot;
         </div>
       </section>
     )}
-    <div className="filter-bar"><label className="search-field"><Icon name="search"/><span className="sr-only">Search clusters</span><input placeholder="Search clusters"/></label><button className="filter-chip active">All · {data.clusters.length}</button><button className="filter-chip">Ready · {ready}</button><button className="filter-chip">Attention · {data.clusters.length - ready}</button></div>
-    <section className="table-panel">
-      <div className="table-head cluster-columns"><span>Cluster</span><span>Role & profile</span><span>Provider</span><span>Readiness</span><span>Evidence</span><span/></div>
-      {data.clusters.length === 0 ? <EmptyState title="No clusters found" description="This is a valid empty contract response. Register and Create flows remain separate, guarded prototypes."/> : data.clusters.map((cluster) => <div className={`table-row cluster-columns ${cluster.role === 'Management plane' ? 'management-row' : ''}`} key={cluster.id}>
-        <button className="cluster-name-cell" onClick={() => openCluster(cluster)}><span className="cluster-symbol small"><Icon name={cluster.role === 'Management plane' ? 'shield' : 'cube'} size={18}/></span><span><strong>{cluster.name}</strong><small>{cluster.version} · {cluster.region}</small></span></button>
-        <span><strong>{cluster.role}</strong><small>{cluster.profile}</small></span><span>{cluster.provider}</span><span><StatusBadge status={data.source === 'bff' && !clusterPresentation(cluster, data).current ? 'Unknown' : cluster.readiness}/><ObservationLabel presentation={clusterPresentation(cluster, data)}/></span><EvidenceLink id={cluster.evidenceId} evidence={data.evidence} onSelect={openEvidence}/><button className="icon-button" aria-label={`Open ${cluster.name}`} onClick={() => openCluster(cluster)}><Icon name="chevron"/></button>
+    <div className="filter-bar cluster-toolbar">
+      <label className="search-field"><Icon name="search"/><span className="sr-only">Search clusters</span><input ref={search} placeholder="Search name, region or provider" value={controls.query} onChange={(event) => onControlsChange({ ...controls, query: event.target.value })}/></label>
+      <div className="cluster-filters" role="group" aria-label="Cluster status">
+        {CLUSTER_FILTERS.map((filter) => <button key={filter} type="button" className={`filter-chip${filter === controls.filter ? ' active' : ''}`} aria-pressed={filter === controls.filter} onClick={() => onControlsChange({ ...controls, filter })}>{filter} · {counts[filter]}</button>)}
+      </div>
+      <label className="cluster-sort"><span>Sort by</span><select value={controls.sort} onChange={(event) => onControlsChange({ ...controls, sort: event.target.value as ClusterListControls['sort'] })}>
+        {CLUSTER_SORTS.map((sort) => <option key={sort}>{sort}</option>)}
+      </select></label>
+    </div>
+    <p className="cluster-list-summary" role="status">{rows.length} {rows.length === 1 ? 'cluster' : 'clusters'} shown · {data.source === 'bff' ? 'Console BFF · Read only' : 'Fixture data'}</p>
+    {rows.length > 0 ? <section className="table-panel cluster-table" role="table" aria-label="Cluster inventory">
+      <div className="table-head cluster-columns" role="row">
+        <span role="columnheader" aria-sort={controls.sort === 'Name' ? 'ascending' : undefined}>Cluster</span><span role="columnheader">Role &amp; profile</span><span role="columnheader">Provider</span><span role="columnheader" aria-sort={controls.sort !== 'Name' ? 'other' : undefined}>Readiness</span><span role="columnheader">Evidence</span>
+      </div>
+      {rows.map(({ cluster, presentation, status }) => <div className={`table-row cluster-columns${cluster.role === 'Management plane' ? ' management-row' : ''}`} role="row" key={cluster.id}>
+        <span role="cell"><button ref={cluster.id === returnToClusterId ? returnTarget : undefined} className="cluster-name-cell" aria-label={`Open ${cluster.name}`} onClick={() => openCluster(cluster)}><span className="cluster-symbol small"><Icon name={cluster.role === 'Management plane' ? 'shield' : 'cube'} size={18}/></span><span><strong>{cluster.name}</strong><small>{cluster.version} · {cluster.region}</small></span><Icon name="chevron" size={14}/></button></span>
+        <span role="cell"><strong>{cluster.role}</strong><small>{cluster.profile}</small></span>
+        <span role="cell">{cluster.provider}</span>
+        <span role="cell"><StatusBadge status={status}/><ObservationLabel presentation={presentation}/></span>
+        <span role="cell"><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/></span>
       </div>)}
-    </section>
+    </section> : <section className="table-panel"><EmptyState title={data.clusters.length === 0 ? 'No clusters available' : 'No clusters match'} description={data.clusters.length === 0 ? 'The current source returned an empty cluster inventory.' : 'Try a different search or status filter.'}/></section>}
   </>
 }
 
+const CLUSTER_TABS = ['Overview', 'Lifecycle', 'Capabilities', 'Evidence', 'Changes'] as const
+
 function ClusterDetail({ cluster, data, detailError, close, openEvidence, openShell }: { cluster: Cluster; data: PlatformSnapshot; detailError?: ConsoleDataError; close: () => void; openEvidence: (e: EvidenceRef) => void; openShell: (cluster: Cluster) => void }) {
-  const [tab, setTab] = useState('Overview')
+  const [tab, setTab] = useState<typeof CLUSTER_TABS[number]>('Overview')
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => { heading.current?.focus() }, [cluster.id])
   const isKubeconfigLab = Boolean(localKubeconfig && data.source === 'fixture' && cluster.id === kubeconfigClusterId)
   const clusterCapabilities = data.capabilities.filter((capability) => cluster.capabilities.includes(capability.id))
   const presentation = clusterPresentation(cluster, data)
@@ -259,17 +320,31 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
   const clusterEvidence = data.evidence.filter((item) => item.cluster === cluster.name || item.cluster === cluster.id)
   return <>
     <button className="back-button" onClick={close}>← All clusters</button>
-    <PageTitle eyebrow={cluster.role} title={cluster.name} description={`${cluster.profile} · ${cluster.provider} · ${cluster.region}`} action={!isKubeconfigLab && <div className="title-actions"><StatusBadge status={data.source === 'bff' && !clusterPresentation(cluster, data).current ? 'Unknown' : cluster.readiness}/><button className="shell-button" onClick={() => openShell(cluster)}><Icon name="terminal"/>Open Shell</button><button className="secondary-button">Propose change</button></div>}/>
+    <PageTitle headingRef={heading} eyebrow={cluster.role} title={cluster.name} description={`${cluster.profile} · ${cluster.provider} · ${cluster.region}`} action={!isKubeconfigLab && <div className="title-actions"><StatusBadge status={data.source === 'bff' && !clusterPresentation(cluster, data).current ? 'Unknown' : cluster.readiness}/><button className="shell-button" onClick={() => openShell(cluster)}><Icon name="terminal"/>Open Shell</button><button className="secondary-button">Propose change</button></div>}/>
     {isKubeconfigLab ? localKubeconfig && GetKubeconfig && <Suspense fallback={<p role="status">Loading kubeconfig…</p>}><GetKubeconfig config={localKubeconfig}/></Suspense> : <>
     <FreshnessWarning data={data} freshness={cluster.freshness}/>
     {detailError && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Cluster detail is unavailable</strong><span>{detailError.message} · {detailError.code}. The last valid summary remains visible.</span></div></div>}
     <div className="contract-strip"><div><span>Domain contract</span><strong>{cluster.contractVersion}</strong></div><div><span>Observed revision</span><strong>{cluster.revision}</strong></div><div><span>Console compatibility</span><StatusBadge status={cluster.compatibility}/></div></div>
-    <div className="tabs" role="tablist">{['Overview', 'Lifecycle', 'Capabilities', 'Evidence', 'Changes'].map((item) => <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>{item}</button>)}</div>
+    <div className="tabs" role="tablist" aria-label="Cluster detail" onKeyDown={(event) => {
+      const index = CLUSTER_TABS.indexOf(tab)
+      const last = CLUSTER_TABS.length - 1
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? last
+        : event.key === 'ArrowRight' ? (index + 1) % CLUSTER_TABS.length
+        : event.key === 'ArrowLeft' ? (index + last) % CLUSTER_TABS.length : undefined
+      if (next === undefined) return
+      event.preventDefault()
+      setTab(CLUSTER_TABS[next])
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+    }}>
+      {CLUSTER_TABS.map((item) => <button key={item} id={`cluster-tab-${item}`} role="tab" aria-controls="cluster-tab-panel" aria-selected={tab === item} tabIndex={tab === item ? 0 : -1} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>{item}</button>)}
+    </div>
+    <div id="cluster-tab-panel" role="tabpanel" aria-labelledby={`cluster-tab-${tab}`} tabIndex={0}>
     {tab === 'Overview' && <section className="detail-grid"><article className="panel"><div className="panel-title"><div><span className="eyebrow">{presentation.stale ? 'Last observed posture' : presentation.label}</span><h2>Lifecycle posture</h2></div><span className="live-label">{presentation.current && <span className="live-dot"/>}{presentation.stale ? 'Last observed' : presentation.current ? 'Observed' : presentation.label}</span></div>{cluster.lifecycle.length === 0 ? <EmptyState title="Detail is loading" description="The summary remains visible while the read-only detail projection is requested."/> : <div className="lifecycle">{cluster.lifecycle.map((step, index) => <div className="lifecycle-step" key={step.label}><div className={`step-dot ${lifecycleStatus(step.state).toLowerCase()}`}>{lifecycleStatus(step.state) === 'Ready' ? '✓' : index + 1}</div><div><strong>{step.label}</strong><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, presentation.current)}</p></div><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div>}</article><article className="panel"><div className="panel-title"><div><span className="eyebrow">Evidence</span><h2>Readiness basis</h2></div><Icon name="evidence"/></div>{clusterEvidence.length === 0 ? <EmptyState title="No evidence reference" description="No readiness is inferred without a redaction-safe Evidence projection."/> : clusterEvidence.map((item) => <button className="evidence-card" key={item.id} onClick={() => openEvidence(item)}><div><span>{item.type}</span><EvidenceOutcome item={item} fixture={data.source !== 'bff'}/></div><strong>{evidenceTitle(item)}</strong><p>{observedText(evidenceSummary(item), evidencePresentation(item, data.source !== 'bff').current)}</p><small>{item.revision} · {formatObservedAt(item.observedAt)}</small></button>)}</article></section>}
     {tab === 'Lifecycle' && <article className="panel wide-panel"><div className="panel-title"><div><span className="eyebrow">{stale ? 'Intent → last observation' : 'Intent → observation'}</span><h2>Lifecycle contract</h2></div></div><div className="timeline">{cluster.lifecycle.map((step) => <div key={step.label}><span className={`timeline-marker ${lifecycleStatus(step.state).toLowerCase()}`}/><h3>{step.label}</h3><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, presentation.current)}</p><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div></article>}
     {tab === 'Capabilities' && (cluster.capabilityDetails ? <section className="table-panel">{cluster.capabilityDetails.map((capability) => <div className="table-row bff-capability-row" key={capability.id}><span><strong>{capability.name}</strong><small>{capability.id}</small></span><StatusBadge status={data.source === 'bff' && !capabilityPresentation(capability, cluster, data).current ? 'Unknown' : capability.readiness}/><EvidenceLink id={capability.evidenceId} evidence={data.evidence} onSelect={openEvidence}/></div>)}</section> : <CapabilityGrid capabilities={clusterCapabilities} data={data} openEvidence={openEvidence}/>)}
     {tab === 'Evidence' && (clusterEvidence.length === 0 ? <EmptyState title="No evidence references" description="The BFF returned no authorized, redaction-safe Evidence projections for this cluster."/> : <EvidenceList fixture={data.source !== 'bff'} evidence={clusterEvidence} onSelect={openEvidence}/>)}
     {tab === 'Changes' && <article className="empty-state panel"><Icon name="code" size={32}/><h2>No pending changes</h2><p>Changes remain proposals until review, authorization, and execution are independently recorded.</p><button className="secondary-button">Propose change</button></article>}
+    </div>
     </>}
   </>
 }
@@ -664,6 +739,13 @@ function ClusterShell({ cluster, source, presentation, generation = 0, observedA
 }
 
 function EvidenceDrawer({ item, close, fixture, observedStale = false }: { item: EvidenceRef; close: () => void; fixture: boolean; observedStale?: boolean }) {
+  const firstAction = useRef<HTMLButtonElement>(null)
+  const lastAction = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const opener = document.activeElement
+    firstAction.current?.focus()
+    return () => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus() }
+  }, [])
   const staleReason = Date.parse(item.observedAt) > Date.now() + 60_000
     ? 'dated in the future (clock fault)'
     : 'older than the freshness window'
@@ -671,7 +753,14 @@ function EvidenceDrawer({ item, close, fixture, observedStale = false }: { item:
   const durability = presentation.stale || observedStale
     ? `${item.immutable ? 'Immutable receipt · ' : ''}Stale observation: ${staleReason}`
     : item.immutable ? presentation.label : presentation.current ? 'Current, freshness-bound observation' : presentation.label
-  return <div className="drawer-layer" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && close()}><aside className="drawer" role="dialog" aria-modal="true" aria-labelledby="evidence-title"><header><div><span className="eyebrow">{item.type}</span><h2 id="evidence-title">{evidenceTitle(item)}</h2></div><button className="icon-button" onClick={close} aria-label="Close evidence"><Icon name="x"/></button></header><EvidenceOutcome item={item} fixture={fixture}/><p className="drawer-summary">{observedText(evidenceSummary(item), presentation.current)}</p><dl className="evidence-details"><div><dt>Cluster</dt><dd>{item.cluster}</dd></div><div><dt>Contract</dt><dd>{item.contract}</dd></div><div><dt>Revision / digest</dt><dd>{item.revision}</dd></div><div><dt>Source</dt><dd>{item.source}</dd></div><div><dt>Observed at</dt><dd>{formatObservedAt(item.observedAt)}</dd></div><div><dt>Durability</dt><dd>{durability}</dd></div></dl><div className="provenance-box"><Icon name="shield"/><div><strong>Provenance visible</strong><p>This projection is redaction-safe fixture data. It does not expose credentials, kubeconfigs, or raw private evidence.</p></div></div><button className="secondary-button full-button" onClick={close}>Close</button></aside></div>
+  return <div className="drawer-layer" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && close()}><aside className="drawer" role="dialog" aria-modal="true" aria-labelledby="evidence-title" onKeyDown={(event) => {
+    if (event.key !== 'Tab') return
+    const edge = event.shiftKey ? firstAction.current : lastAction.current
+    if (event.target !== edge) return
+    event.preventDefault()
+    const target = event.shiftKey ? lastAction.current : firstAction.current
+    target?.focus()
+  }}><header><div><span className="eyebrow">{item.type}</span><h2 id="evidence-title">{evidenceTitle(item)}</h2></div><button ref={firstAction} className="icon-button" onClick={close} aria-label="Close evidence"><Icon name="x"/></button></header><EvidenceOutcome item={item} fixture={fixture}/><p className="drawer-summary">{observedText(evidenceSummary(item), presentation.current)}</p><dl className="evidence-details"><div><dt>Cluster</dt><dd>{item.cluster}</dd></div><div><dt>Contract</dt><dd>{item.contract}</dd></div><div><dt>Revision / digest</dt><dd>{item.revision}</dd></div><div><dt>Source</dt><dd>{item.source}</dd></div><div><dt>Observed at</dt><dd>{formatObservedAt(item.observedAt)}</dd></div><div><dt>Durability</dt><dd>{durability}</dd></div></dl><div className="provenance-box"><Icon name="shield"/><div><strong>Provenance visible</strong><p>{fixture ? 'This evidence is from a recorded fixture.' : 'This evidence is a redacted projection from the Console BFF.'}</p></div></div><button ref={lastAction} className="secondary-button full-button" onClick={close}>Close</button></aside></div>
 }
 
 export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }) {
@@ -688,6 +777,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const [signOutError, setSignOutError] = useState<string>()
   const [page, setPage] = useState<Page>(pageFromHash)
   const [selectedCluster, setSelectedCluster] = useState<Cluster>()
+  const [clusterList, setClusterList] = useState(initialClusterList)
+  const [returnToClusterId, setReturnToClusterId] = useState<string>()
   const [shellCluster, setShellCluster] = useState<Cluster>()
   const [selectedEvidence, setSelectedEvidence] = useState<EvidenceRef>()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -713,6 +804,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     try {
       await auth.logout()
       setSelectedCluster(undefined)
+      setClusterList(initialClusterList)
+      setReturnToClusterId(undefined)
       setSelectedEvidence(undefined)
       setShellCluster(undefined)
       setSession(undefined)
@@ -726,6 +819,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
 
   const endSession = useCallback(() => {
     setSelectedCluster(undefined); setSelectedEvidence(undefined); setShellCluster(undefined)
+    setClusterList(initialClusterList); setReturnToClusterId(undefined)
     setSession(undefined); setAuthError(demoAuthentication ? undefined : 'Your session ended. Sign in again.')
   }, [demoAuthentication])
   const checkDemoSession = useCallback(() => {
@@ -751,6 +845,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     const onHash = () => {
       setPage(pageFromHash())
       setSelectedCluster(undefined)
+      setReturnToClusterId(undefined)
       setShellCluster(undefined)
       setMenuOpen(false)
       window.scrollTo({ top: 0, behavior: 'auto' })
@@ -775,8 +870,13 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   if (!data) return <EmptyLoading/>
   const latestShellCluster = shellCluster && (effectiveDetail?.id === shellCluster.id ? effectiveDetail : data.clusters.find(item => item.id === shellCluster.id) ?? { ...shellCluster, freshness: 'Unknown' as const })
   const publicDemo = publicDemoBuild() && auth.mode === 'prototype' && consoleDataMode === 'fixture'
+  const activePage = selectedCluster ? 'clusters' : page
   const view = selectedCluster
-    ? <ClusterDetail cluster={effectiveDetail ?? selectedCluster} data={data} detailError={clusterDetailError} close={() => { setSelectedCluster(undefined) }} openEvidence={setSelectedEvidence} openShell={(cluster) => { setSelectedEvidence(undefined); setShellCluster(cluster) }}/>
+    ? <ClusterDetail cluster={effectiveDetail ?? selectedCluster} data={data} detailError={clusterDetailError} close={() => {
+        setReturnToClusterId(selectedCluster.id)
+        setSelectedCluster(undefined)
+        if (page !== 'clusters') window.location.hash = '#/clusters'
+      }} openEvidence={setSelectedEvidence} openShell={(cluster) => { setSelectedEvidence(undefined); setShellCluster(cluster) }}/>
     : page === 'wjax' && wjaxLocalPreviewEnabled && WjaxClusterView
       ? <Suspense fallback={<p role="status">Loading local Kubernetes view…</p>}><WjaxClusterView/></Suspense>
     : page === 'users' && wjaxLocalPreviewEnabled && UserProjectManagement
@@ -786,7 +886,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         ? <Suspense fallback={<p role="status">Loading Ask OKAI…</p>}><AskOkai functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/></Suspense>
         : <p role="status">Fixture investigations are unavailable in this Console session.</p>
     : page === 'overview' ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
-    : page === 'clusters' ? <Clusters data={data} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
+    : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'workloads' ? <Workloads claims={data.claims} data={data} openEvidence={setSelectedEvidence}/>
     : page === 'workspaces' ? <DeveloperWorkspaces/>
     : page === 'agents' ? <Agents data={data} openEvidence={setSelectedEvidence}/>
@@ -801,7 +901,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable ? ' sidebar--okai' : ''}`}>
       <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button></div>
       <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>
-      <nav aria-label="Primary navigation">{NAV.map((item) => <a href={`#/${item.id}`} aria-current={(selectedCluster ? item.id === 'clusters' : page === item.id) ? 'page' : undefined} className={(selectedCluster ? item.id === 'clusters' : page === item.id) ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}{import.meta.env.MODE === 'okai-fixture' && askOkaiAvailable && session.method === 'oidc' && <a href="#/ask-okai" aria-current={page === 'ask-okai' ? 'page' : undefined} className={page === 'ask-okai' ? 'active' : ''}><Icon name="spark"/><span><strong>Ask OKAI</strong><small>Fixture investigation</small></span></a>}{wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}</nav>
+      <nav aria-label="Primary navigation">{NAV.map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}{import.meta.env.MODE === 'okai-fixture' && askOkaiAvailable && session.method === 'oidc' && <a href="#/ask-okai" aria-current={page === 'ask-okai' ? 'page' : undefined} className={page === 'ask-okai' ? 'active' : ''}><Icon name="spark"/><span><strong>Ask OKAI</strong><small>Fixture investigation</small></span></a>}{wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}</nav>
       <div className="sidebar-spacer"/>
       {policy.clusterLifecycleAvailable ? <div className="cluster-quick-actions"><a href="#/create" className={`create-nav ${page === 'create' ? 'active' : ''}`}><Icon name="create"/><span><strong>Create Cluster</strong><small>Draft a new contract</small></span></a><a href="#/register" className={`create-nav register-nav ${page === 'register' ? 'active' : ''}`}><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Connect external infrastructure</small></span></a></div> : <div className="cluster-quick-actions is-unavailable" role="group" aria-label="Cluster lifecycle: not available in this installation"><span className="create-nav" aria-disabled="true"><Icon name="create"/><span><strong>Create Cluster</strong><small>Not available · read-only</small></span></span><span className="create-nav register-nav" aria-disabled="true"><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Not available · read-only</small></span></span></div>}
       <PoweredBy className="sidebar-powered-by"/>
@@ -813,7 +913,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <main id="main-content" className={page === 'clusters' || selectedCluster ? 'content content--clusters' : 'content'} tabIndex={-1}>{publicDemo && <div role="note" aria-label="Simulated demo" style={{ padding: "12px 16px", marginBottom: 18, border: "1px solid #65a5d255", borderRadius: 10, background: "#e8f5ff", color: "#15375b", fontSize: 14 }}><strong>SIMULATED DEMO</strong> · Sample cluster data only. No live infrastructure or AI service is connected.</div>}{observation.error && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Observation refresh failed</strong><span>{observation.error.message.slice(0, 240)}{observation.error.correlationId ? ` · Correlation ID ${observation.error.correlationId.slice(0, 128)}` : ''}</span><button className="secondary-button" disabled={observation.loading} onClick={observation.retry}>Retry safely</button></div></div>}{view}<footer className="product-footer"><span>{terms.whiteLabel ? `${branding.productName} Prototype · Built on OpenKubes Console` : `${branding.productName} Prototype`}</span><span>{page === 'wjax' && wjaxLocalPreviewEnabled ? 'W-JAX local Reader · read-only Kubernetes observation' : <>{data.presentationVersion} · {consoleDataMode === 'bff' ? 'Console BFF' : 'deterministic fixtures'}</>}</span></footer></main>
     </div>
     {(import.meta.env.MODE !== 'okai-fixture' || page !== 'ask-okai') && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}
-    {selectedEvidence && <EvidenceDrawer observedStale={observation.originalEvidence?.some(item => item.id === selectedEvidence.id && item.freshness === 'Stale')} fixture={data.source !== 'bff'} item={data.evidence.find(item => item.id === selectedEvidence.id) ?? { ...selectedEvidence, freshness: 'Unknown' }} close={() => setSelectedEvidence(undefined)}/>}
+    {selectedEvidence && <EvidenceDrawer observedStale={observation.originalEvidence?.some(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster && item.freshness === 'Stale')} fixture={data.source !== 'bff'} item={data.evidence.find(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster) ?? { ...selectedEvidence, freshness: 'Unknown' }} close={() => setSelectedEvidence(undefined)}/>}
     {latestShellCluster && <ClusterShell generation={observation.generation} observedAt={data.generatedAt} cluster={latestShellCluster} source={data.source} presentation={consoleDataMode === 'bff' ? clusterPresentation(latestShellCluster, data) : undefined} close={() => setShellCluster(undefined)}/>}
   </div>
 }

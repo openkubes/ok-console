@@ -814,3 +814,50 @@ it('shows zero management plane for a Current BFF tenant fleet with available me
     expect(document.querySelector('.management-ribbon')).toBeNull()
   } finally { observation.mockRestore() }
 })
+
+it('filters and sorts the cluster inventory using the readiness visible to the user', async () => {
+  const snapshot = currentSnapshot()
+  snapshot.clusters[0].freshness = 'Stale'
+  snapshot.clusters[3].freshness = 'Unknown'
+  const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValueOnce(snapshot)
+  try {
+    window.location.hash = '#/clusters'
+    await renderSignedIn()
+    const search = screen.getByRole('textbox', { name: 'Search clusters' })
+    const rowActions = () => within(screen.getByRole('table', { name: 'Cluster inventory' }))
+      .getAllByRole('button', { name: /^Open / }).map(action => action.getAttribute('aria-label'))
+    expect(rowActions()).toEqual(['Open edge-07', 'Open ok-ai', 'Open ok-mgmt', 'Open ok-shared'])
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort by' }), { target: { value: 'Freshness' } })
+    expect(rowActions()).toEqual(['Open ok-ai', 'Open ok-shared', 'Open ok-mgmt', 'Open edge-07'])
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort by' }), { target: { value: 'Readiness' } })
+    expect(rowActions()).toEqual(['Open ok-ai', 'Open ok-shared', 'Open edge-07', 'Open ok-mgmt'])
+    fireEvent.click(screen.getByRole('button', { name: 'Ready · 2' }))
+    expect(rowActions()).toEqual(['Open ok-ai', 'Open ok-shared'])
+    fireEvent.change(search, { target: { value: '  FRA ' } })
+    expect(rowActions()).toEqual(['Open ok-ai'])
+    fireEvent.click(screen.getByRole('button', { name: 'Attention · 1' }))
+    expect(rowActions()).toEqual(['Open ok-mgmt'])
+    expect(screen.getByRole('table')).toHaveTextContent('Last observed')
+    expect(screen.getByRole('table')).toHaveTextContent('Unknown')
+    fireEvent.change(search, { target: { value: 'OPENstack' } })
+    expect(screen.getByRole('heading', { name: 'No clusters match' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'All · 1' }))
+    expect(rowActions()).toEqual(['Open ok-shared'])
+  } finally { observation.mockRestore() }
+})
+
+it('keeps the cluster controls and focus when returning from details in fixture mode', async () => {
+  window.location.hash = '#/clusters'
+  await renderSignedIn()
+  const search = screen.getByRole('textbox', { name: 'Search clusters' })
+  fireEvent.change(search, { target: { value: 'shared' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Attention · 1' }))
+  fireEvent.change(screen.getByRole('combobox', { name: 'Sort by' }), { target: { value: 'Freshness' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Open ok-shared' }))
+  expect(await screen.findByRole('heading', { name: 'ok-shared', level: 1 })).toHaveFocus()
+  fireEvent.click(screen.getByRole('button', { name: '← All clusters' }))
+  expect(screen.getByRole('textbox', { name: 'Search clusters' })).toHaveValue('shared')
+  expect(screen.getByRole('button', { name: 'Attention · 1' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('combobox', { name: 'Sort by' })).toHaveValue('Freshness')
+  expect(screen.getByRole('button', { name: 'Open ok-shared' })).toHaveFocus()
+})

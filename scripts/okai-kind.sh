@@ -10,7 +10,7 @@ ns=openkubes-console
 port=58776
 node_image=kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a
 cilium_digest=6974e74dcc01eab39385b8b8840df483ae314062c60a9e1b290df4cd38281fe0
-producer_rev=a5066a95a5466b495690e8c2037101ef3a7eac17
+producer_rev=46bf39a95f5303318677e0d9a1337eb92f351486
 overlay=$repo/deploy/kubernetes/labs/okai-kind
 node_runner=$repo/scripts/okai-functional/node24.sh
 owner=$state/owner.json
@@ -80,6 +80,24 @@ checked_file() {
     mv "$path.download" "$path"
   fi
   [[ ! -L "$path" && -f "$path" && $(sha256 "$path") = "$hash" ]] || die "Checksum mismatch for ${path##*/}."
+}
+
+producer_file() {
+  local destination=$1 hash=$2
+  local path=platform/console/observed-state-producer/${destination##*/}
+  local checkout=${OKAI_KIND_OBSERVER_CHECKOUT:-}
+  if [[ -z "$checkout" ]]; then
+    checked_file "$destination" "https://raw.githubusercontent.com/openkubes/openkubes/$producer_rev/$path" "$hash"
+    return
+  fi
+  [[ "$checkout" = /* ]] || die 'Use an absolute Observed-State Producer checkout path.'
+  if [[ ! -f "$destination" ]]; then
+    git -C "$checkout" show "$producer_rev:$path" > "$destination.download" ||
+      die "Producer source revision $producer_rev is unavailable in the selected checkout."
+    [[ $(sha256 "$destination.download") = "$hash" ]] || die "Checksum mismatch for ${destination##*/}."
+    mv "$destination.download" "$destination"
+  fi
+  [[ ! -L "$destination" && $(sha256 "$destination") = "$hash" ]] || die "Checksum mismatch for ${destination##*/}."
 }
 
 tooling() {
@@ -165,17 +183,17 @@ apply_secret() {
 }
 
 install() {
-  local revision image producer_image source base cert deployment
+  local revision image producer_image source cert deployment
   revision=$(git -C "$repo" rev-parse HEAD)
   [[ -z $(git -C "$repo" status --porcelain) ]] || die 'Use a clean checkout when building the lab Console.'
   image=okai-kind-console:$revision
   producer_image=okai-kind-observer:$producer_rev-${revision:0:12}
   source=$state/assets/producer-$producer_rev
-  base=https://raw.githubusercontent.com/openkubes/openkubes/$producer_rev/platform/console/observed-state-producer
   mkdir -p "$source"
-  checked_file "$source/app.py" "$base/app.py" e798f2dca87405ef9dfc93dd81c519396d5252f2ff678602304788261c8ccf39
-  checked_file "$source/Containerfile" "$base/Containerfile" b5e41e929a2543e2afaa46397b6926cde0b9a6f760c0b68f2f8fa8f1ebfc1084
-  chmod 644 "$source/app.py"
+  producer_file "$source/app.py" ede589fad8b8d8e41ac54e3faf8a8d3dc546a6b3b463f09a7c70a3e940f8d839
+  producer_file "$source/Containerfile" 0f72ce0b2951c21ea01e4533de07834b8474438408510e46c19b98d361fb80f4
+  producer_file "$source/workload_inventory.py" 55db26a1cbb3e7db8eaf2a3cb37a817a2cfc9dbd9fb53b2c2866edbea8e36b79
+  chmod 644 "$source/app.py" "$source/workload_inventory.py"
   bounded 600 docker --context "$DOCKER_CONTEXT" build -t "$producer_image" --build-arg "VCS_REF=$producer_rev" -f "$source/Containerfile" "$source"
   bounded 600 docker --context "$DOCKER_CONTEXT" build -t "$image" --build-arg "VCS_REF=$revision" \
     --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=bootstrap "$repo"

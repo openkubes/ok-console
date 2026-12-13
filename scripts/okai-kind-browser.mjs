@@ -57,6 +57,21 @@ try {
     } finally { await cdp.detach() }
     await expect(ready.getByText(`${replicas}/${replicas}`, { exact: true })).toBeVisible()
     await expect(failing.getByText('0/1', { exact: true })).toBeVisible()
+    await expect(page.getByText(/Management-plane readiness remains Unknown/)).toBeVisible()
+    await page.getByLabel('Namespace', { exact: true }).selectOption('openkubes-console')
+    await ready.getByRole('button', { name: /View Pods/ }).click()
+    const readyPodRows = page.getByRole('region', { name: 'Deployment details' }).getByRole('row').filter({ hasText: 'Ready' })
+    await expect.poll(() => readyPodRows.count()).toBeGreaterThanOrEqual(Number(replicas))
+    await failing.getByRole('button', { name: /View Pods/ }).click()
+    await page.getByRole('button', { name: /^sample-failing-/ }).click()
+    const pod = page.getByRole('region', { name: 'Pod details' })
+    await expect(pod.getByRole('columnheader', { name: 'Restarts' })).toBeVisible()
+    const container = pod.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'fixture', exact: true }) })
+    await expect(container.getByRole('cell').last()).toHaveText(/^[1-9][0-9]*$/)
+    const events = pod.getByRole('region', { name: 'Kubernetes events' })
+    await expect(events.getByRole('cell', { name: 'BackOff', exact: true })).toBeVisible()
+    await pod.getByText('Ask OK AI about this Pod', { exact: true }).click()
+    await expect(pod.getByText(/Live investigations are unavailable/)).toBeVisible()
     const checks = await page.evaluate(async () => {
       const base = '/api/console/v0'
       const result = await fetch(base + '/evidence/ev-observed-deployment-openkubes-console-sample-ready')

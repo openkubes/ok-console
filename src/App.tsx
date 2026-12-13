@@ -5,6 +5,7 @@ import { formatObservedAt } from './formatObservedAt'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { capabilityPresentation, clusterPresentation, conservativeVerdict, evidencePresentation, observationPresentation, observedText, observationWarningTitle, overviewPresentation, placementPresentation } from './observationPresentation'
 import { useObservationSnapshot } from './useObservationSnapshot'
+import { KubernetesWorkloadInventory } from './workloadInventory'
 import AuthEntry, { type PrototypeSession } from './auth/AuthEntry'
 import DiagnosticWidget from './DiagnosticWidget'
 import { PoweredBy, useBrandTerms, useBranding } from './branding/BrandingContext'
@@ -120,14 +121,18 @@ function EvidenceOutcome({ item, fixture = false }: { item: EvidenceRef; fixture
     : <StatusBadge status={presentation.verdict === 'Unknown' ? 'Unknown' : item.outcome}/>}</span>
 }
 
-function FreshnessWarning({ data, freshness, title }: { data: PlatformSnapshot; freshness?: PlatformSnapshot['freshness']; title?: string }) {
+function FreshnessWarning({ data, freshness, title, explanation }: { data: PlatformSnapshot; freshness?: PlatformSnapshot['freshness']; title?: string; explanation?: string }) {
   if (!title && freshness === 'Current' && !(data.warnings?.length)) return null
-  return <div className="data-warning" role="status"><Icon name="clock"/><div><strong>{title ?? (freshness === 'Stale' ? 'Some observations are stale' : freshness !== 'Current' ? 'Observation unavailable - readiness Unknown' : 'Platform data is partially degraded')}</strong><span>{operatorWarnings(data.warnings) || 'Readiness is limited to available observations.'}</span></div></div>
+  return <div className="data-warning" role="status"><Icon name="clock"/><div><strong>{title ?? (freshness === 'Stale' ? 'Some observations are stale' : freshness !== 'Current' ? 'Observation unavailable - readiness Unknown' : 'Platform data is partially degraded')}</strong><span>{operatorWarnings(data.warnings) || 'Readiness is limited to available observations.'}</span>{explanation && <span>{explanation}</span>}</div></div>
 }
 
 function ObservationWarning({ data }: { data: PlatformSnapshot }) {
   const presentation = overviewPresentation(data)
-  return <FreshnessWarning data={data} freshness={presentation.verdict} title={observationWarningTitle(data)}/>
+  const management = data.overview?.managementPlane
+  const explanation = management?.readiness === 'Unknown' && management.revision === 'not-observed-by-hosting-source'
+    ? 'This source observes the hosting cluster. Management-plane readiness remains Unknown.'
+    : undefined
+  return <FreshnessWarning data={data} freshness={presentation.verdict} title={observationWarningTitle(data)} explanation={explanation}/>
 }
 
 function Metric({ label, value, note, tone = 'blue' }: { label: string; value: string | number; note: string; tone?: string }) {
@@ -353,16 +358,34 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
 }
 
 function Workloads({ claims, data, openEvidence }: { claims: WorkloadClaim[]; data: PlatformSnapshot; openEvidence: (e: EvidenceRef) => void }) {
+  const { policy } = useDeploymentPolicy()
   const [clusterFilter, setClusterFilter] = useState('all')
-  const clusterNames = [...new Set([...data.clusters.map((cluster) => cluster.name), ...claims.map((claim) => claim.targetCluster)])]
+  const inventory = data.overview?.workloadInventory
+  const liveInventory = inventory?.status === 'observed' && data.freshness !== 'Stale' ? inventory : undefined
+  const hostingCluster = data.clusters.find(cluster => cluster.id === liveInventory?.clusterId)
+  const liveNames = new Set(liveInventory?.deployments.map(deployment => `${deployment.namespace}/${deployment.name}`))
+  const matchesLiveInventory = (claim: WorkloadClaim) => claim.kind === 'Observed Deployment' &&
+    (claim.targetCluster === hostingCluster?.name || claim.targetCluster === hostingCluster?.id) && liveNames.has(claim.name)
+  const remainingClaims = claims.filter(claim => !matchesLiveInventory(claim))
+  const clusterNames = [...new Set([...data.clusters.map((cluster) => cluster.name), ...remainingClaims.map((claim) => claim.targetCluster)])]
   const counts = new Map<string, number>()
-  for (const claim of claims) counts.set(claim.targetCluster, (counts.get(claim.targetCluster) ?? 0) + 1)
-  const visibleClaims = clusterFilter === 'all' ? claims : claims.filter((claim) => claim.targetCluster === clusterFilter)
+  for (const claim of remainingClaims) counts.set(claim.targetCluster, (counts.get(claim.targetCluster) ?? 0) + 1)
+  const visibleClaims = clusterFilter === 'all' ? remainingClaims : remainingClaims.filter((claim) => claim.targetCluster === clusterFilter)
+  const title = <PageTitle eyebrow="Intent & observation" title="Workloads" description="Inspect observed workloads, their placement, readiness, and evidence."/>
 
-  return <><PageTitle eyebrow="Intent & observation" title="Workloads" description="Inspect observed workloads, their placement, readiness, and evidence."/>
-    <ObservationWarning data={data}/><div className="workload-toolbar">
+  return <>{title}
+    <ObservationWarning data={data}/>
+    {liveInventory && <KubernetesWorkloadInventory inventory={liveInventory} evidenceFor={deployment => {
+      const claim = claims.find(item => matchesLiveInventory(item) && item.name === `${deployment.namespace}/${deployment.name}`)
+      const evidence = data.evidence.filter(item => (item.cluster === hostingCluster?.id || item.cluster === hostingCluster?.name) &&
+        item.revision.split(';')[0] === `resourceVersion:${deployment.resourceVersion}`)
+      return claim && <EvidenceLink id={claim.evidenceId} evidence={evidence} onSelect={openEvidence}/>
+    }}/>}
+    {!liveInventory && (inventory || policy === 'observed-read-only') && <p role="status">Live Pod inventory is unavailable. Deployment placements are shown when their observations are available.</p>}
+    {(!liveInventory || remainingClaims.length > 0) && <>
+    <div className="workload-toolbar">
       <label className="workload-filter"><span>Cluster</span><select aria-label="Filter workloads by cluster" value={clusterFilter} onChange={(event) => setClusterFilter(event.target.value)}>
-        <option value="all">All clusters ({claims.length})</option>
+        <option value="all">All clusters ({remainingClaims.length})</option>
         {clusterNames.map((name) => <option key={name} value={name}>{name} ({counts.get(name) ?? 0})</option>)}
       </select></label>
       <span className="workload-count" aria-live="polite">{visibleClaims.length} {visibleClaims.length === 1 ? 'workload' : 'workloads'}</span>
@@ -382,7 +405,7 @@ function Workloads({ claims, data, openEvidence }: { claims: WorkloadClaim[]; da
         <div className="decision"><Icon name="shield"/><div><span>{observed ? (presentation?.current || data.source !== 'bff' ? 'Available / desired replicas' : presentation?.stale ? 'Last observed' : 'Observation unavailable - readiness Unknown') : 'Placement decision'}</span><strong>{observed ? (data.source !== 'bff' || presentation?.current || presentation?.stale ? replicas ?? 'Unknown' : 'Unknown') : claim.decision}</strong></div></div>
         <EvidenceLink id={claim.evidenceId} evidence={data.evidence} onSelect={openEvidence}/>
       </article>
-    })}</section></>
+    })}</section></>}</>
 }
 
 const agentFitsCluster = (agent: AgentDefinition, cluster: Cluster, data: PlatformSnapshot) => clusterPresentation(cluster, data).current && agent.requiredCapabilities.every((capability) => cluster.capabilities.includes(capability)) && cluster.compatibility === 'Supported'

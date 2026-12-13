@@ -1,3 +1,5 @@
+import { normalizeWorkloadInventory, type WorkloadInventory } from '../../bff/workloadInventory.mjs'
+
 export const PRESENTATION_CONTRACT_VERSION = 'console.openkubes.io/v0alpha1' as const
 
 export const PRESENTATION_KINDS = [
@@ -118,6 +120,7 @@ export interface PlatformOverviewData {
     critical: number | null
   }
   managementPlane: ClusterSummaryData | null
+  workloadInventory?: WorkloadInventory
   recentPlacements: Array<{
     id: string
     name: string
@@ -320,6 +323,10 @@ const validateData = (kind: PresentationKind, value: unknown, errors: string[]) 
         errors.push('data.openFindings values must be integers')
       }
       if (value.managementPlane !== null) validateClusterSummary(value.managementPlane, errors, 'data.managementPlane')
+      if (value.workloadInventory !== undefined) {
+        try { normalizeWorkloadInventory(value.workloadInventory) }
+        catch { errors.push('data.workloadInventory is invalid') }
+      }
       if (!Array.isArray(value.recentPlacements)) {
         errors.push('data.recentPlacements must be an array')
       } else {

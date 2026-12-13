@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { csrfToken } from '../auth/authClient'
 import { formatObservedAt } from '../formatObservedAt'
 import { PRESENTATION_CONTRACT_VERSION } from '../domain/presentationContract'
@@ -86,6 +86,17 @@ function validRecordedResult(result: Result, scenario: Scenario) {
 class InvestigationMessage extends Error {}
 
 const label = (value: string) => value.replaceAll('_', ' ')
+const STATUS_TONES = new Map([
+  ['fully_supported', 'success'], ['consistent', 'success'], ['supported', 'success'], ['verified', 'success'],
+  ['partially_supported', 'warning'], ['unsupported', 'warning'], ['unverifiable', 'warning'], ['withheld', 'warning'],
+  ['check_failed', 'danger'], ['inconsistent', 'danger'], ['contradicted', 'danger'], ['invalid', 'danger'],
+  ['rejected', 'danger'], ['mismatch', 'danger'],
+])
+
+function InvestigationStatus({ status, children }: { status: string; children?: ReactNode }) {
+  return <span className="okai-status" data-tone={STATUS_TONES.get(status)}>{children ?? label(status)}</span>
+}
+
 const evidencePath = (investigationId: string, evidenceId: string) =>
   RESULT_ID.test(investigationId) && EVIDENCE_ID.test(evidenceId)
     ? `${INVESTIGATIONS}/${investigationId}/evidence/${evidenceId}`
@@ -158,7 +169,7 @@ function InvestigationResult({ result, notice }: { result: Result; notice: strin
             ? (functional ? 'Repeated container restarts' : 'Investigation complete')
             : (functional ? 'Insufficient evidence' : 'Investigation inconclusive')}</h2>
           <p>{result.scenario.title}</p></div>
-        <span className="okai-status">{label(result.verification.assessment)}</span>
+        <InvestigationStatus status={result.verification.assessment}/>
       </div>
       <div className="okai-notice" role="note">{notice}</div>
       <dl className="okai-metadata">
@@ -183,7 +194,7 @@ function InvestigationResult({ result, notice }: { result: Result; notice: strin
     <section className="panel" aria-labelledby="okai-claims">
       <h2 id="okai-claims">Investigation claims</h2>
       {result.hypotheses.map((hypothesis) => <div className="okai-hypothesis" key={hypothesis.id}>
-        <h3>{hypothesis.statement}</h3><span className="okai-status">{label(hypothesis.status)}</span>
+        <h3>{hypothesis.statement}</h3><InvestigationStatus status={hypothesis.status}/>
         <ul>{hypothesis.claims.map((claim) => {
           const evidenceId = typeof claim.factRef === 'string' ? claim.factRef.split('#')[0] : ''
           const link = linkFor(evidenceId)
@@ -192,7 +203,7 @@ function InvestigationResult({ result, notice }: { result: Result; notice: strin
               {functional && claim.status === 'supported' && (claim.observed === 'CRASH_LOOP_BACK_OFF' || Number.isSafeInteger(claim.observed))
                 && <small>Fixture value: {claim.observed === 'CRASH_LOOP_BACK_OFF' ? 'CrashLoopBackOff' : String(claim.observed)}</small>}
               {link && <a href={link}>Evidence {evidenceId}</a>}</div>
-            <span className="okai-status">{label(claim.status)}</span>
+            <InvestigationStatus status={claim.status}/>
           </li>
         })}</ul>
       </div>)}
@@ -203,7 +214,9 @@ function InvestigationResult({ result, notice }: { result: Result; notice: strin
         const link = linkFor(item.id)
         return <li key={item.id}>
           <div>{link ? <a href={link}>{item.id}</a> : <strong>{item.id}</strong>}<small>{item.type}</small></div>
-          <span className="okai-status">{label(item.integrity)} · {label(item.clusterBinding)}</span>
+          <InvestigationStatus status={item.clusterBinding === 'bound' ? item.integrity : item.clusterBinding}>
+            {label(item.integrity)} · {label(item.clusterBinding)}
+          </InvestigationStatus>
         </li>
       })}</ul>
     </section>

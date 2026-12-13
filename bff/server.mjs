@@ -9,7 +9,7 @@ import { createSessionRuntime } from './security/runtime.mjs'
 import { createRuntimeHttpHandler } from './runtimeHttp.mjs'
 import { createClusterDryRunHttpAdapter } from './adapters/createClusterDryRun.mjs'
 import { loadBrandingDirectory } from './brandingRuntime.mjs'
-import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
+import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, DEPLOYMENT_POLICY_OBSERVED_READ_ONLY, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
 import { loadInvestigationPacks } from './investigations/pack.mjs'
 import { createInvestigationService } from './investigations/service.mjs'
 
@@ -95,7 +95,7 @@ export const createConsoleServer = async ({
     },
   })
   let factory = serverFactory ?? createServer
-  if (env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true') {
+  if (env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || basePolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
     const tlsFile = async (name) => {
       if (!env[name]?.startsWith('/')) throw new Error('Local HTTPS requires absolute certificate/key paths.')
       const bytes = await readFile(env[name])

@@ -99,3 +99,7 @@ okai-stop:
 
 okai-recover:
 	@sh scripts/okai-functional/node24.sh scripts/okai-functional/demo.mjs recover
+
+.PHONY: okai-kind-up okai-kind-status okai-kind-test okai-kind-down
+okai-kind-up okai-kind-status okai-kind-test okai-kind-down:
+	@bash scripts/okai-kind.sh $(@:okai-kind-%=%)

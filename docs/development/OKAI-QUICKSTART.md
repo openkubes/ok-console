@@ -30,7 +30,7 @@ make okai-setup
 make okai-demo
 ```
 
-The launcher opens authenticated Chromium with synthetic fixture data and no model. Run `make` to list the available commands. For Linux browser library installation, see the Playwright documentation. [Ask OKAI](https://127.0.0.1:58676/#/ask-okai) · [Playwright browser dependencies](https://playwright.dev/docs/browsers#install-system-dependencies)
+The launcher opens authenticated Chromium with synthetic fixture data and no model. In either demo profile, choose **OK AI** in the Console navigation to open the Hub, then select **Open Ask OKAI** to investigate. Run `make` to list the available commands. For Linux browser library installation, see the Playwright documentation. [OK AI Hub](https://127.0.0.1:58676/#/ok-ai) · [Playwright browser dependencies](https://playwright.dev/docs/browsers#install-system-dependencies)
 
 Run the status, test and stop commands from a second terminal in the Console checkout.
 

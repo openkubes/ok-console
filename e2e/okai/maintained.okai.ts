@@ -211,12 +211,74 @@ test('public mock uses Console status, notice and alert tokens in all three them
   } finally { try { await browser.close() } finally { await close(runtime) } }
 })
 
+test('OK AI Hub links only the available capability and uses Console themes', async ({ viewport }) => {
+  const { runtime, page, browser } = await setup(viewport)
+  try {
+    const scenario = page.getByRole('combobox', { name: 'Investigation scenario' })
+    await expect(scenario).toBeVisible()
+    const menu = page.getByRole('button', { name: 'Open navigation' })
+    if (await menu.isVisible()) await menu.click()
+    const hubLink = page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /^OK AI\b/ })
+    await hubLink.click()
+    await expect(hubLink).toHaveAttribute('aria-current', 'page')
+    const hub = page.getByRole('region', { name: 'OK AI Hub' })
+    const cards = hub.getByRole('article')
+    const available = cards.first()
+    await expect(available).toHaveAccessibleName('Ask OKAI')
+    await expect(cards).toHaveCount(4)
+    for (const name of ['AI Coding', 'AI Operations', 'MCP Toolkit']) {
+      await expect(hub.getByRole('article', { name }).getByText('Planned', { exact: true })).toBeVisible()
+    }
+    await expect(hub.getByRole('button')).toHaveCount(0)
+    await expect(hub.getByRole('link')).toHaveCount(1)
+    const investigate = available.getByRole('link', { name: 'Open Ask OKAI' })
+
+    const stacked = await menu.isVisible()
+    const askCard = await available.boundingBox()
+    const codingCard = await cards.nth(1).boundingBox()
+    if (!askCard || !codingCard) throw new Error('Expected visible Hub cards.')
+    if (stacked) {
+      expect(codingCard.y).toBeGreaterThanOrEqual(askCard.y + askCard.height)
+      expect(codingCard.x).toBe(askCard.x)
+    } else {
+      expect(codingCard.y).toBe(askCard.y)
+      expect(codingCard.x).toBeGreaterThanOrEqual(askCard.x + askCard.width)
+    }
+
+    for (const [id, name] of [['solar', 'Solarized Light'], ['dark', 'Midnight'], ['light', 'Light (Ice Blue)']]) {
+      const radio = page.getByRole('group', { name: 'Appearance' }).getByRole('radio', { name, exact: true })
+      await radio.focus()
+      await page.keyboard.press('Space')
+      await expect(page.locator('.app-shell')).toHaveAttribute('data-ui', id)
+      await expectTokenColors(available.getByText('Available', { exact: true }), '--ui-success', '--ui-success-bg')
+      await expectTokenColors(hub.getByText('Planned', { exact: true }).first(), '--ui-neutral', '--ui-neutral-bg')
+      const result = await new AxeBuilder({ page }).include('.okai-hub').withRules(['color-contrast']).analyze()
+      expect(result.violations).toEqual([])
+    }
+
+    await investigate.focus()
+    await page.keyboard.press('Enter')
+    await expect(scenario).toBeVisible()
+    await expect(hubLink).toHaveAttribute('aria-current', 'location')
+    if (await menu.isVisible()) await menu.click()
+    await hubLink.click()
+    await expect(hub).toBeVisible()
+
+    if (await menu.isVisible()) await menu.click()
+    await page.getByRole('button', { name: /sign out of/i }).click()
+    await expect(page.getByRole('heading', { name: 'Demo-Sitzung beendet' })).toBeVisible()
+    await expect(hub).toHaveCount(0)
+  } finally { try { await browser.close() } finally { await close(runtime) } }
+})
+
 test('private local profile verifies a recorded restart and session end', async ({ viewport }, info) => {
   test.skip(process.env.OKAI_TEST_LOCAL !== '1' || info.project.name !== 'desktop', 'The private probe is explicit and runs once.')
   test.setTimeout(155_000)
   const fixture = await setup(viewport, true)
   const { runtime, page, browser, provider } = fixture
   try {
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /^OK AI\b/ }).click()
+    await page.getByRole('link', { name: 'Open Ask OKAI' }).click()
     await page.getByRole('combobox', { name: 'Investigation scenario' }).selectOption('recorded-restarts')
     await page.getByRole('button', { name: 'Ask OKAI', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Repeated container restarts' })).toBeVisible({ timeout: 100_000 })

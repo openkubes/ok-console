@@ -9,7 +9,8 @@ const origin = 'https://127.0.0.1:58776'
 const [directory, mode, replicas, revision] = process.argv.slice(2)
 assert.ok(['open', 'test'].includes(mode))
 const browser = await launchTrustedChromium(chromium, await readFile(join(directory, 'web.crt')), {
-  headless: mode === 'test', timeout: 12_000,
+  headless: mode === 'test', viewport: null, timeout: 12_000,
+  ...(mode === 'test' ? { args: ['--window-size=1120,700'] } : {}),
 })
 try {
   const { context } = browser
@@ -40,6 +41,20 @@ try {
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, stop)
     await once(context, 'close')
   } else {
+    assert.equal(page.viewportSize(), null)
+    const height = await page.evaluate(() => window.innerHeight)
+    const cdp = await context.newCDPSession(page)
+    try {
+      const { windowId } = await cdp.send('Browser.getWindowForTarget')
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { width: 1280, height: 950 } })
+      await page.waitForFunction((previous) => window.innerHeight >= previous + 200, height, { timeout: 4000 })
+      const { fillsWindow, resizedHeight } = await page.evaluate(() => ({
+        fillsWindow: Boolean(document.elementFromPoint(window.innerWidth - 2, window.innerHeight - 2)?.closest('.main-column')),
+        resizedHeight: window.innerHeight,
+      }))
+      assert.equal(fillsWindow, true, 'The Console should fill the resized browser viewport.')
+      console.log(`Console fills the resized Chromium viewport (${height} → ${resizedHeight} px high).`)
+    } finally { await cdp.detach() }
     await expect(ready.getByText(`${replicas}/${replicas}`, { exact: true })).toBeVisible()
     await expect(failing.getByText('0/1', { exact: true })).toBeVisible()
     const checks = await page.evaluate(async () => {

@@ -2,19 +2,37 @@
 
 **OK Console First. Kubernautic Portal Second.** Console owns the UI, sessions, result ownership and BFF. Reusable reasoning and optional adapters live in the private ok-ai repository.
 
-## Set up the public mock
+## Install prerequisites
 
-Use Git, Make, Node.js 24 (verified on 24.22.3), pnpm 10.17.1, OpenSSL and native PostgreSQL 17. On macOS, the launcher recognizes Homebrew PostgreSQL 17. On Debian-based Linux it also checks the PostgreSQL 17 system binary directory. Playwright downloads Chromium during setup. The maintained workflow was exercised on macOS ARM64.
+The public mock needs Git, Make, Node.js 24, pnpm 10.17.1, the OpenSSL command-line tool, native PostgreSQL 17 and a graphical session for Chromium. `make okai-setup` installs the locked JavaScript dependencies and the matching Playwright Chromium. First-time setup requires access to the package registry and browser downloads. The launcher manages its own fixture database.
+
+**macOS.** The mock and optional Ollama profile were tested on Apple Silicon. Install the Command Line Tools with `xcode-select --install` if Git or Make is missing. With [Homebrew](https://brew.sh) installed, install the remaining prerequisites in a development shell.
+
+```sh
+brew install node@24 postgresql@17 openssl@4
+export PATH="$(brew --prefix node@24)/bin:$(brew --prefix openssl@4)/bin:$PATH"
+npm install --global pnpm@10.17.1
+```
+
+The verified macOS setup used Git 2.56.0, GNU Make 3.81, Node.js 24.22.3, pnpm 10.17.1, PostgreSQL 17.12, OpenSSL 4.1.0, Playwright 1.62.1 and Chromium 151.0.7922.34. The optional profile used system Python 3.9.6.
+
+**Debian/Ubuntu Linux.** These steps describe the expected public mock setup. The interactive launcher was verified on macOS only. Install Git, Make and OpenSSL with `sudo apt install git make openssl`. Install `postgresql-17`, using the official PostgreSQL APT repository if your distribution does not provide it. The launcher checks `/usr/lib/postgresql/17/bin`. Install [Node.js 24](https://nodejs.org/en/download) for your architecture, put it on `PATH`, then run `npm install --global pnpm@10.17.1` with a user-writable npm prefix. [PostgreSQL for Debian](https://www.postgresql.org/download/linux/debian/) · [PostgreSQL for Ubuntu](https://www.postgresql.org/download/linux/ubuntu/)
+
+## Set up the public mock
 
 ```sh
 git clone https://github.com/openkubes/ok-console.git
 cd ok-console
 git switch main
 make okai-setup
+# Debian/Ubuntu only, if Chromium's system libraries are missing:
+# pnpm exec playwright install-deps chromium
 make okai-demo
 ```
 
-The launcher opens authenticated Chromium at [Ask OKAI](https://127.0.0.1:58676/#/ask-okai) with synthetic fixture data and no model. From a second terminal in the Console checkout:
+The launcher opens authenticated Chromium with synthetic fixture data and no model. Run `make` to list the available commands. For Linux browser library installation, see the Playwright documentation. [Ask OKAI](https://127.0.0.1:58676/#/ask-okai) · [Playwright browser dependencies](https://playwright.dev/docs/browsers#install-system-dependencies)
+
+Run the status, test and stop commands from a second terminal in the Console checkout.
 
 ```sh
 make okai-status
@@ -26,7 +44,7 @@ The tests use disposable PostgreSQL and desktop and mobile Chromium. The interac
 
 ## Enable the optional private runtime
 
-You need read access to private `openkubes/ok-ai`. Clone it beside Console and select the agreed main-branch baseline. Use the reviewed macOS Ollama 0.40.19 executable and pinned local GPT-OSS 20B MXFP4 model documented in ok-ai. The managed provider checks the executable and model before use.
+This profile uses the macOS Ollama app. You need read access to private `openkubes/ok-ai`, the reviewed Ollama 0.40.19 app in `/Applications`, the pinned GPT-OSS 20B MXFP4 model in `~/.ollama/models` and macOS `/usr/bin/python3`. Keep the model store and fixture workspace on the same APFS volume so the launcher can clone the model locally. Use the exact reviewed artifacts. The provider verifies the executable and model files before use. [Private runtime prerequisites and artifact pins](https://github.com/openkubes/ok-ai/blob/main/integration/console/README.md)
 
 ```sh
 # Run from the Console checkout.

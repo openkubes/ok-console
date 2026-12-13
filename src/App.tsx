@@ -23,10 +23,12 @@ import { wjaxLocalPreviewEnabled } from './wjax/localPreview'
 const GetKubeconfig = import.meta.env.DEV ? lazy(() => import('./kubeconfig/GetKubeconfig')) : null
 const WjaxClusterView = import.meta.env.DEV ? lazy(() => import('./wjax/WjaxClusterView')) : null
 const AskOkai = import.meta.env.MODE === 'okai-fixture' ? lazy(() => import('./investigations/AskOkai')) : null
+const OkAiHub = import.meta.env.MODE === 'okai-fixture' ? lazy(() => import('./investigations/OkAiHub')) : null
 const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identity/UserProjectManagement')) : null
 
-type Page = 'ask-okai' | 'wjax' | 'users' | 'overview' | 'clusters' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'create' | 'register'
-type IconName = Exclude<Page, 'wjax' | 'ask-okai'> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise'
+type OkAiPage = 'ok-ai' | 'ask-okai'
+type Page = OkAiPage | 'wjax' | 'users' | 'overview' | 'clusters' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'create' | 'register'
+type IconName = Exclude<Page, 'wjax' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise'
 
 const APPEARANCES = [
   { id: 'light', label: 'Light (Ice Blue)', icon: 'sun' },
@@ -39,7 +41,7 @@ const DEFAULT_APPEARANCE: Appearance = 'solar'
 
 const publicDemoBuild = () => import.meta.env.VITE_CONSOLE_PUBLIC_DEMO === 'true'
 
-const NAV: Array<{ id: Exclude<Page, 'wjax' | 'ask-okai'>; label: string; caption: string }> = [
+const NAV: Array<{ id: Exclude<Page, 'wjax' | OkAiPage>; label: string; caption: string }> = [
   { id: 'overview', label: 'Platform Overview', caption: 'Fleet & posture' },
   { id: 'clusters', label: 'Clusters', caption: 'Lifecycle contracts' },
   { id: 'workloads', label: 'Workloads', caption: 'Claims & placement' },
@@ -51,7 +53,7 @@ const NAV: Array<{ id: Exclude<Page, 'wjax' | 'ask-okai'>; label: string; captio
 
 const pageFromHash = (): Page => {
   const value = window.location.hash.replace('#/', '').split('/')[0] as Page
-  if (import.meta.env.MODE === 'okai-fixture' && value === 'ask-okai' && AskOkai) return 'ask-okai'
+  if (import.meta.env.MODE === 'okai-fixture' && (value === 'ok-ai' || value === 'ask-okai')) return value
   if (value === 'wjax' && wjaxLocalPreviewEnabled) return 'wjax'
   if (value === 'users' && wjaxLocalPreviewEnabled) return 'users'
   return [...NAV.map((item) => item.id), 'create', 'register'].includes(value) ? value : 'overview'
@@ -863,7 +865,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   }, [])
 
   const entryTitle = demoAuthentication ? (authError ? 'Demo-Sitzung nicht verfügbar' : 'Demo-Sitzung beendet') : 'Sign in'
-  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? (import.meta.env.MODE === 'okai-fixture' && page === 'ask-okai' ? 'Ask OKAI' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'create' ? 'Create Cluster' : page === 'register' ? 'Register Existing Cluster' : NAV.find((item) => item.id === page)?.label), [entryTitle, page, selectedCluster, session])
+  const okAiPageTitle = import.meta.env.MODE === 'okai-fixture'
+    ? page === 'ok-ai' ? 'OK AI Hub' : page === 'ask-okai' ? 'Ask OKAI' : undefined
+    : undefined
+  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'create' ? 'Create Cluster' : page === 'register' ? 'Register Existing Cluster' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
   if (authStatus === 'checking') return <AuthLoading/>
@@ -874,6 +879,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const latestShellCluster = shellCluster && (effectiveDetail?.id === shellCluster.id ? effectiveDetail : data.clusters.find(item => item.id === shellCluster.id) ?? { ...shellCluster, freshness: 'Unknown' as const })
   const publicDemo = publicDemoBuild() && auth.mode === 'prototype' && consoleDataMode === 'fixture'
   const activePage = selectedCluster ? 'clusters' : page
+  const okAiAccessible = askOkaiAvailable && session.method === 'oidc'
   const view = selectedCluster
     ? <ClusterDetail cluster={effectiveDetail ?? selectedCluster} data={data} detailError={clusterDetailError} close={() => {
         setReturnToClusterId(selectedCluster.id)
@@ -884,9 +890,9 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? <Suspense fallback={<p role="status">Loading local Kubernetes view…</p>}><WjaxClusterView/></Suspense>
     : page === 'users' && wjaxLocalPreviewEnabled && UserProjectManagement
       ? <Suspense fallback={<p role="status">Loading identity & access preview…</p>}><UserProjectManagement/></Suspense>
-    : import.meta.env.MODE === 'okai-fixture' && page === 'ask-okai'
-      ? askOkaiAvailable && session.method === 'oidc'
-        ? <Suspense fallback={<p role="status">Loading Ask OKAI…</p>}><AskOkai functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/></Suspense>
+    : import.meta.env.MODE === 'okai-fixture' && okAiPageTitle
+      ? okAiAccessible && OkAiHub
+        ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub/> : <AskOkai functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
         : <p role="status">Fixture investigations are unavailable in this Console session.</p>
     : page === 'overview' ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
@@ -904,7 +910,11 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable ? ' sidebar--okai' : ''}`}>
       <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button></div>
       <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>
-      <nav aria-label="Primary navigation">{NAV.map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}{import.meta.env.MODE === 'okai-fixture' && askOkaiAvailable && session.method === 'oidc' && <a href="#/ask-okai" aria-current={page === 'ask-okai' ? 'page' : undefined} className={page === 'ask-okai' ? 'active' : ''}><Icon name="spark"/><span><strong>Ask OKAI</strong><small>Fixture investigation</small></span></a>}{wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}</nav>
+      <nav aria-label="Primary navigation">
+        {NAV.map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
+        {import.meta.env.MODE === 'okai-fixture' && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>AI capabilities</small></span></a>}
+        {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}
+      </nav>
       <div className="sidebar-spacer"/>
       {policy.clusterLifecycleAvailable ? <div className="cluster-quick-actions"><a href="#/create" className={`create-nav ${page === 'create' ? 'active' : ''}`}><Icon name="create"/><span><strong>Create Cluster</strong><small>Draft a new contract</small></span></a><a href="#/register" className={`create-nav register-nav ${page === 'register' ? 'active' : ''}`}><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Connect external infrastructure</small></span></a></div> : <div className="cluster-quick-actions is-unavailable" role="group" aria-label="Cluster lifecycle: not available in this installation"><span className="create-nav" aria-disabled="true"><Icon name="create"/><span><strong>Create Cluster</strong><small>Not available · read-only</small></span></span><span className="create-nav register-nav" aria-disabled="true"><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Not available · read-only</small></span></span></div>}
       <PoweredBy className="sidebar-powered-by"/>
@@ -915,7 +925,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <header className="topbar"><div className="compact-brand"><button className="mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open navigation"><Icon name="menu"/></button><img src={branding.logoUrl} alt={branding.logoAlt}/></div><div className="breadcrumbs"><span>{branding.productShortName}</span><Icon name="chevron" size={13}/><strong>{title}</strong></div><div className="top-actions"><label className="global-search"><Icon name="search"/><span className="sr-only">Search platform</span><input placeholder="Search contracts, clusters, evidence…"/><kbd>⌘ K</kbd></label><button className="icon-button notification" aria-label="Notifications"><Icon name="bell"/><span/></button><div className="environment"><span><small>Environment</small><strong>Community preview</strong></span></div><AppearanceSelector value={appearance} onChange={setAppearance}/></div></header>
       <main id="main-content" className={page === 'clusters' || selectedCluster ? 'content content--clusters' : 'content'} tabIndex={-1}>{publicDemo && <div role="note" aria-label="Simulated demo" style={{ padding: "12px 16px", marginBottom: 18, border: "1px solid #65a5d255", borderRadius: 10, background: "#e8f5ff", color: "#15375b", fontSize: 14 }}><strong>SIMULATED DEMO</strong> · Sample cluster data only. No live infrastructure or AI service is connected.</div>}{observation.error && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Observation refresh failed</strong><span>{observation.error.message.slice(0, 240)}{observation.error.correlationId ? ` · Correlation ID ${observation.error.correlationId.slice(0, 128)}` : ''}</span><button className="secondary-button" disabled={observation.loading} onClick={observation.retry}>Retry safely</button></div></div>}{view}<footer className="product-footer"><span>{terms.whiteLabel ? `${branding.productName} Prototype · Built on OpenKubes Console` : `${branding.productName} Prototype`}</span><span>{page === 'wjax' && wjaxLocalPreviewEnabled ? 'W-JAX local Reader · read-only Kubernetes observation' : <>{data.presentationVersion} · {consoleDataMode === 'bff' ? 'Console BFF' : 'deterministic fixtures'}</>}</span></footer></main>
     </div>
-    {(import.meta.env.MODE !== 'okai-fixture' || page !== 'ask-okai') && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}
+    {!okAiPageTitle && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}
     {selectedEvidence && <EvidenceDrawer observedStale={observation.originalEvidence?.some(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster && item.freshness === 'Stale')} fixture={data.source !== 'bff'} item={data.evidence.find(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster) ?? { ...selectedEvidence, freshness: 'Unknown' }} close={() => setSelectedEvidence(undefined)}/>}
     {latestShellCluster && <ClusterShell generation={observation.generation} observedAt={data.generatedAt} cluster={latestShellCluster} source={data.source} presentation={consoleDataMode === 'bff' ? clusterPresentation(latestShellCluster, data) : undefined} close={() => setShellCluster(undefined)}/>}
   </div>

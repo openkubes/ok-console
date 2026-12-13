@@ -10,7 +10,7 @@ import { expect, it } from 'vitest'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const vite = join(dirname(createRequire(import.meta.url).resolve('vite/package.json')), 'bin', 'vite.js')
-const excluded = /askokai|ask[- ]okai|fixture investigations?|mock.provider|okai-direct-mock-dev|okai-local-llama-qualification|okai-functional-local-development|ollama-chat|investigation-result\/v1alpha[234567]|recorded-pod-evidence\/v2|recorded-synthetic-pod|okai-synthetic-pod-collector|\/api\/console\/v0\/investigations|okai-static-fixture-v1|\/okai-mock\/v1\/chat\/completions|okai-qwen2\.5-1\.5b-q4-k-m|local model-assisted|demo-sitzung|58474/i
+const excluded = /askokai|ask[- ]okai|okaihub|okai-hub|ok ai hub|#\/ok-ai|fixture investigations?|mock.provider|okai-direct-mock-dev|okai-local-llama-qualification|okai-functional-local-development|ollama-chat|investigation-result\/v1alpha[234567]|recorded-pod-evidence\/v2|recorded-synthetic-pod|okai-synthetic-pod-collector|\/api\/console\/v0\/investigations|okai-static-fixture-v1|\/okai-mock\/v1\/chat\/completions|okai-qwen2\.5-1\.5b-q4-k-m|local model-assisted|demo-sitzung|58474/i
 
 async function scanBuild(mode: string, data: string, auth: string, publicDemo = false) {
   const output = await mkdtemp(join(tmpdir(), 'okai-build-'))
@@ -44,6 +44,7 @@ it('checks the scanner against an isolated build and excludes real release confi
   const { textAssets } = await scanBuild('okai-fixture', 'bff', 'oidc')
   const js = textAssets.filter(([file]) => file.endsWith('.js')).map(([, contents]) => contents).join('\n')
   expect(js).toContain('Ask OKAI')
+  expect(js).toContain('OK AI Hub')
   expect(js).toContain('investigation-result/v1alpha5')
   expect(js).toContain('investigation-result/v1alpha7')
   expect(js).toContain('okai-synthetic-pod-collector')

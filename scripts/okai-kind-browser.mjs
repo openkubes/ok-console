@@ -66,7 +66,7 @@ try {
     await page.getByRole('button', { name: /^sample-failing-/ }).click()
     const pod = page.getByRole('region', { name: 'Pod details' })
     await expect(pod.getByRole('columnheader', { name: 'Restarts' })).toBeVisible()
-    const container = pod.getByRole('row').filter({ has: pod.getByRole('rowheader', { name: 'fixture', exact: true }) })
+    const container = pod.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'fixture', exact: true }) })
     await expect(container.getByRole('cell').last()).toHaveText(/^[1-9][0-9]*$/)
     const events = pod.getByRole('region', { name: 'Kubernetes events' })
     await expect(events.getByRole('cell', { name: 'BackOff', exact: true })).toBeVisible()

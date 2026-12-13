@@ -418,7 +418,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .brand span, .context-switcher small, .sidebar-footer small, .sidebar nav small, .create-nav small { color: var(--ui-text-muted); }
 .context-switcher { margin-bottom: 16px; border-color: var(--ui-border); background: var(--ui-surface-raised); }
 .sidebar nav { gap: 2px; }
-.sidebar nav a, .create-nav { padding: 6px 10px; min-height: 40px; border-radius: var(--ui-radius); color: var(--ui-text-muted); }
+.sidebar nav a, .create-nav { padding: 6px 10px; min-height: 40px; border-radius: var(--ui-radius); color: var(--ui-text-muted); transition: none; }
 .sidebar nav a:hover, .create-nav:hover { color: var(--ui-text); background: var(--ui-surface-raised); }
 .sidebar nav a.active, .create-nav.active { color: var(--ui-link); background: var(--ui-accent-soft); box-shadow: none; }
 .create-nav, .register-nav, .sidebar-footer { border-color: var(--ui-border); }

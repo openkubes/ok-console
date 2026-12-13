@@ -99,6 +99,18 @@ for (const target of brandingE2eTargets()) {
       await expect(page.locator('.context-switcher')).toContainText('OpenKubes Platform')
       await expect(page.locator('.product-footer')).toContainText('Built on OpenKubes Console')
 
+      await page.goto(`${base}/#/clusters`)
+      const appearance = page.getByRole('group', { name: 'Appearance' })
+      for (const [name, id] of [['Midnight', 'dark'], ['Solarized Light', 'solar'], ['Light (Ice Blue)', 'light']]) {
+        const radio = appearance.getByRole('radio', { name, exact: true })
+        await radio.focus()
+        await page.keyboard.press('Space')
+        await expect(page.locator('.app-shell')).toHaveAttribute('data-ui', id)
+        await expect(page.locator('.brand')).toContainText(shortName)
+        await expect(page.locator('.brand img')).toHaveAttribute('src', `./branding/${brand.logo.file}`)
+        await expect(page.getByText('Read-only installation · cluster lifecycle unavailable', { exact: true })).toBeVisible()
+      }
+
       await expectLifecycle(page, request, base, target.policy)
       expect(problems).toEqual([])
     })

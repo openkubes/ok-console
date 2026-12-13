@@ -549,7 +549,7 @@ function LifecycleUnavailable({ action }: { action: 'create' | 'register' }) {
   return <section className="panel lifecycle-unavailable" role="note" aria-label="Cluster lifecycle not available">
     <span className="eyebrow">Not available in this installation</span>
     <h2>{action === 'register' ? 'Registering clusters' : 'Creating clusters'} is not part of this installation</h2>
-    <p>{import.meta.env.MODE === 'okai-fixture' && policy === 'okai-functional-local-development' ? 'Ask OKAI uses a local model and synthetic fixtures. Cluster access is disabled.' : policy === 'fixture-read-only' ? 'This installation runs under the fixture-read-only deployment policy. It shows simulated fixture data and cannot create, register, or contact any cluster; the server refuses such requests.' : 'The deployment policy of this installation could not be confirmed, so cluster lifecycle actions stay unavailable.'}</p>
+    <p>{import.meta.env.MODE === 'okai-fixture' && policy === 'okai-functional-local-development' ? 'Ask OKAI uses a local model and synthetic fixtures. Cluster access is disabled.' : policy === 'fixture-read-only' ? 'This installation runs under the fixture-read-only deployment policy. It shows simulated fixture data and cannot create, register, or contact any cluster; the server refuses such requests.' : policy === 'observed-read-only' ? 'This Console shows read-only observations from its configured source. Cluster lifecycle actions are disabled.' : 'The deployment policy of this installation could not be confirmed, so cluster lifecycle actions stay unavailable.'}</p>
   </section>
 }
 

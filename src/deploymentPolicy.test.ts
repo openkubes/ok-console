@@ -7,6 +7,7 @@ describe('Console view of the deployment policy', () => {
   it('reads the default and the fixture-read-only policy', () => {
     expect(resolveDeploymentPolicyValue({ schema, policy: 'default', clusterLifecycle: true })).toBe(DEFAULT_DEPLOYMENT_POLICY)
     expect(resolveDeploymentPolicyValue({ schema, policy: 'fixture-read-only', clusterLifecycle: false })).toEqual({ policy: 'fixture-read-only', clusterLifecycleAvailable: false })
+    expect(resolveDeploymentPolicyValue({ schema, policy: 'observed-read-only', clusterLifecycle: false })).toEqual({ policy: 'observed-read-only', clusterLifecycleAvailable: false })
   })
 
   it.each([

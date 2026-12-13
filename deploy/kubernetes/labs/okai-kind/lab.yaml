@@ -1,0 +1,196 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openkubes-console
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.34
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: okai-observer
+  namespace: openkubes-console
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: okai-kind-observer}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+  - nonResourceURLs: [/version]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: okai-kind-observer}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: okai-kind-observer}
+subjects:
+  - {kind: ServiceAccount, name: okai-observer, namespace: openkubes-console}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: okai-observer, namespace: openkubes-console}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [ok-console, sample-ready, sample-failing]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: okai-observer, namespace: openkubes-console}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: okai-observer}
+subjects:
+  - {kind: ServiceAccount, name: okai-observer, namespace: openkubes-console}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: okai-observer-ownership, namespace: openkubes-console}
+data:
+  ownership.json: '{"tenants":{"hosting/okai-integration":"okai-lab","management/okai-lab-management":"okai-lab"}}'
+---
+apiVersion: v1
+kind: Service
+metadata: {name: okai-observer, namespace: openkubes-console}
+spec:
+  selector: {app.kubernetes.io/name: okai-observer}
+  ports:
+    - {name: https, port: 8443, targetPort: https}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: okai-observer, namespace: openkubes-console}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: okai-observer}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: okai-observer}
+    spec:
+      serviceAccountName: okai-observer
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: producer
+          image: okai-kind-observer:local
+          imagePullPolicy: Never
+          ports:
+            - {name: https, containerPort: 8443}
+          env:
+            - {name: OK_OBSERVER_SOURCE_MODE, value: hosting-cluster}
+            - {name: OK_OBSERVER_ENVIRONMENT_ID, value: okai-integration}
+            - {name: OK_OBSERVER_ENVIRONMENT_NAME, value: OK AI Kind Lab}
+            - {name: OK_OBSERVER_MANAGEMENT_NAME, value: okai-lab-management}
+            - {name: OK_OBSERVER_HOSTING_NAME, value: okai-integration}
+            - {name: OK_OBSERVER_HOSTING_NAMESPACE, value: openkubes-console}
+            - {name: OK_OBSERVER_HOSTING_DEPLOYMENT, value: ok-console}
+            - {name: OK_OBSERVER_WORKLOAD_DEPLOYMENTS, value: "sample-ready,sample-failing"}
+            - {name: OK_OBSERVER_OWNERSHIP_FILE, value: /run/ownership/ownership.json}
+            - {name: OK_OBSERVER_TLS_CERT_FILE, value: /run/tls/observer.crt}
+            - {name: OK_OBSERVER_TLS_KEY_FILE, value: /run/tls/observer.key}
+            - {name: OK_OBSERVER_TLS_CLIENT_CA_FILE, value: /run/tls/ca.crt}
+            - {name: OK_OBSERVER_TLS_CLIENT_IDENTITY, value: "spiffe://okai-integration/console"}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 96Mi}
+          readinessProbe:
+            httpGet: {path: /healthz, port: https, scheme: HTTPS}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tls, mountPath: /run/tls, readOnly: true}
+            - {name: ownership, mountPath: /run/ownership, readOnly: true}
+            - {name: api, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      volumes:
+        - name: tls
+          secret: {secretName: okai-kind-observer, defaultMode: 288}
+        - name: ownership
+          configMap: {name: okai-observer-ownership}
+        - name: api
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: okai-postgres, namespace: openkubes-console}
+spec:
+  selector: {app.kubernetes.io/name: okai-postgres}
+  ports:
+    - {name: postgres, port: 5432, targetPort: postgres}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: okai-postgres, namespace: openkubes-console}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: okai-postgres}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: okai-postgres}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: postgres
+          image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              umask 077
+              cp /run/lab/db.key /tmp/db.key
+              cp /run/lab/db.crt /tmp/db.crt
+              exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/db.crt -c ssl_key_file=/tmp/db.key
+          env:
+            - {name: POSTGRES_DB, value: okai_lab}
+            - {name: POSTGRES_PASSWORD_FILE, value: /run/lab/postgres-admin}
+            - {name: PGDATA, value: /var/lib/postgresql/data/lab}
+          ports:
+            - {name: postgres, containerPort: 5432}
+          readinessProbe:
+            exec: {command: [pg_isready, -h, "127.0.0.1", -d, okai_lab]}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: "1", memory: 384Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: lab, mountPath: /run/lab, readOnly: true}
+            - {name: migrations, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: socket, mountPath: /var/run/postgresql}
+            - {name: temp, mountPath: /tmp}
+      volumes:
+        - name: lab
+          secret: {secretName: okai-kind-db, defaultMode: 288}
+        - name: migrations
+          configMap: {name: okai-kind-migrations, defaultMode: 365}
+        - name: data
+          emptyDir: {sizeLimit: 512Mi}
+        - name: socket
+          emptyDir: {}
+        - name: temp
+          emptyDir: {}

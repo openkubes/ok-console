@@ -71,7 +71,11 @@ help:
 	  '  make okai-status             Check the managed launcher' \
 	  '  make okai-test               Run synthetic Console tests' \
 	  '  make okai-stop               Stop the managed local demo' \
-	  '  make okai-recover            Recover an interrupted local demo'
+	  '  make okai-recover            Recover an interrupted local demo' \
+	  '  make okai-kind-up            Start the read-only local Kind lab' \
+	  '  make okai-kind-status        Check the owned Kind lab' \
+	  '  make okai-kind-test          Verify live lab observations' \
+	  '  make okai-kind-down          Remove the owned Kind lab'
 .PHONY: wjax-demo-reset-session
 wjax-demo-reset-session: wjax-demo-stop
 	@python3 "$(WJAX_CONSOLE_DIR)/scripts/wjax_reset_session.py" \
@@ -99,3 +103,7 @@ okai-stop:
 
 okai-recover:
 	@sh scripts/okai-functional/node24.sh scripts/okai-functional/demo.mjs recover
+
+.PHONY: okai-kind-up okai-kind-status okai-kind-test okai-kind-down
+okai-kind-up okai-kind-status okai-kind-test okai-kind-down:
+	@bash scripts/okai-kind.sh $(@:okai-kind-%=%)

@@ -13,7 +13,7 @@
     "test": "vitest run",
     "test:non-postgres": "vitest run --exclude bff/security/postgresSessionStore.integration.test.ts --exclude bff/security/localIdentity.integration.test.mjs --exclude deploy/kubernetes/rehearse-ok170-session.test.ts",
     "test:bff": "vitest run bff",
-    "test:contract": "vitest run src/domain/presentationContract.test.ts",
+    "test:contract": "node --test contracts/presentation/v0alpha1/conformance.mjs && vitest run src/domain/presentationContract.test.ts",
     "test:deployment": "vitest run deploy/kubernetes",
     "verify:gates-kind": "./deploy/kubernetes/verify-gates-kind.sh",
     "verify:kind": "./deploy/kubernetes/verify-local-kind.sh",

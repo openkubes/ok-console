@@ -84,6 +84,8 @@ jobs:
           pnpm exec playwright install --with-deps chromium
       - name: Lint
         run: pnpm lint
+      - name: Verify the shared Presentation Contract pin and fixtures
+        run: node --test contracts/presentation/v0alpha1/conformance.mjs
       - name: Test non-PostgreSQL suites in parallel
         run: pnpm test:non-postgres
       - name: Test the OK-170 rehearsal session runner

@@ -124,3 +124,13 @@ read-only slice is proven.
 The paired provider/consumer add the closed assurance value `Local development` for
 ordinary local sessions; they must never render them as Break glass or MFA. Existing
 values retain their semantics. Older consumers fail closed on the new variant.
+
+## Shared conformance baseline
+
+`baseline.json` pins the existing wire schema and examples to their public
+source revision and records SHA-256 digests for every shared input and the
+conformance suite. `pnpm test:contract` exercises the strict JSON Schema and the
+Console's tolerant browser validator as separate checks. Downstream consumers
+copy the suite and pin from one reviewed revision and run them against their
+local files. Release incompatible wire changes under a new contract version.
+Version downstream resource profiles separately from this base.

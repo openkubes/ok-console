@@ -121,7 +121,7 @@ describe('deployment policy enforcement', () => {
     expect(FIXTURE_EVALUATION_WRITES.map(({ method, path }) => `${method} ${path}`)).toEqual(['POST /api/console/v0/investigations'])
     const http = readFileSync(new URL('./investigations/http.mjs', import.meta.url), 'utf8')
     expect(http).toContain("export const INVESTIGATIONS_PATH = '/api/console/v0/investigations'")
-    expect(http).toContain("if (request.method !== 'POST') throw new ConsoleBffError(405")
+    expect(http).toContain("if (request.method !== (starting ? 'POST' : 'GET'))")
     expect(Object.isFrozen(FIXTURE_EVALUATION_WRITES)).toBe(true)
   })
 

@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openkubes.io/contracts/console/investigation/recorded-pod-evidence/v2/envelope.schema.json",
+  "title": "Offline synthetic Pod evidence envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "canonicalization",
+    "manifest",
+    "payload",
+    "signature"
+  ],
+  "properties": {
+    "schema": {
+      "const": "openkubes.console.recorded-pod-evidence/v2"
+    },
+    "canonicalization": {
+      "const": "okai-canonical-json/v1"
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recordId",
+        "source",
+        "environment",
+        "tenant",
+        "target",
+        "resourceVersion",
+        "capturedAt",
+        "importedAt",
+        "inputDigest",
+        "payloadDigest",
+        "collector"
+      ],
+      "properties": {
+        "recordId": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "source": {
+          "const": "synthetic"
+        },
+        "environment": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "tenant": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cluster",
+            "clusterUid",
+            "namespace",
+            "namespaceUid",
+            "workload"
+          ],
+          "properties": {
+            "cluster": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+            },
+            "clusterUid": {
+              "type": "string",
+              "pattern": "^syn-[a-z0-9][a-z0-9-]{0,58}$"
+            },
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+            },
+            "namespaceUid": {
+              "type": "string",
+              "pattern": "^syn-[a-z0-9][a-z0-9-]{0,58}$"
+            },
+            "workload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "name",
+                "uid"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "Pod"
+                },
+                "name": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+                },
+                "uid": {
+                  "type": "string",
+                  "pattern": "^syn-[a-z0-9][a-z0-9-]{0,58}$"
+                }
+              }
+            }
+          }
+        },
+        "resourceVersion": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]{1,64}$"
+        },
+        "capturedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "importedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "inputDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "payloadDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "collector": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "buildDigest",
+            "policy",
+            "keyId"
+          ],
+          "properties": {
+            "id": {
+              "const": "okai-synthetic-pod-collector"
+            },
+            "buildDigest": {
+              "type": "string",
+              "pattern": "^sha256:[a-f0-9]{64}$"
+            },
+            "policy": {
+              "const": "synthetic-pod-status/v1"
+            },
+            "keyId": {
+              "type": "string",
+              "pattern": "^sha256:[a-f0-9]{64}$"
+            }
+          }
+        }
+      }
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "containers"
+      ],
+      "properties": {
+        "target": {
+          "$ref": "#/properties/manifest/properties/target"
+        },
+        "phase": {
+          "enum": [
+            "PENDING",
+            "RUNNING",
+            "SUCCEEDED",
+            "FAILED",
+            "UNKNOWN",
+            "OTHER"
+          ]
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "containers": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "waitingReason": {
+                "enum": [
+                  "CRASH_LOOP_BACK_OFF",
+                  "IMAGE_PULL_BACK_OFF",
+                  "ERR_IMAGE_PULL",
+                  "CONTAINER_CREATING",
+                  "OTHER"
+                ]
+              },
+              "restartCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              }
+            }
+          }
+        }
+      }
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{86}$"
+    }
+  }
+}

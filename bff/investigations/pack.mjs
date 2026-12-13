@@ -137,7 +137,7 @@ export const validateInvestigationPack = (pack) => {
 
 // Loads every *.json pack from OK_CONSOLE_INVESTIGATION_PACKS_DIR once at startup (fail closed). Files must
 // resolve inside the directory. Returns null when not configured (the investigation routes then answer 404).
-export const loadInvestigationPacks = async (dir, io = { readdir, readFile, realpath, stat }) => {
+export const loadInvestigationPacks = async (dir, io = { readdir, readFile, realpath, stat }, validateTyped) => {
   if (dir === undefined || dir === '') return null
   if (!isAbsolute(dir)) throw new InvestigationPackError(['OK_CONSOLE_INVESTIGATION_PACKS_DIR must be an absolute path'])
   let realDir
@@ -155,7 +155,7 @@ export const loadInvestigationPacks = async (dir, io = { readdir, readFile, real
     if (!metadata.isFile() || metadata.size < 2 || metadata.size > MAX_PACK_BYTES) { problems.push(`${name}: must be a regular file of at most ${MAX_PACK_BYTES} bytes`); continue }
     let pack
     try { pack = JSON.parse((await io.readFile(real)).toString('utf8')) } catch { problems.push(`${name}: not valid JSON`); continue }
-    const result = validateInvestigationPack(pack)
+    const result = pack?.schema === 'openkubes.console.investigation-pack/v1alpha2' && validateTyped ? validateTyped(pack) : validateInvestigationPack(pack)
     if (!result.ok) { problems.push(...result.problems.map((problem) => `${name}: ${problem}`)); continue }
     if (packs.has(pack.scenario.id)) { problems.push(`${name}: duplicate scenario id "${pack.scenario.id}"`); continue }
     packs.set(pack.scenario.id, Object.freeze({ pack: structuredClone(pack), packDigest: sha256Digest(pack), file: name }))

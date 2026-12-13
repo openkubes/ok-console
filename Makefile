@@ -62,8 +62,40 @@ help:
 	  '  make ai-thinkers-hotl-once   Run one bounded HOTL recovery (explicit consent)' \
 	  '  make ai-thinkers-hotl-always Run foreground HOTL supervisor (explicit consent)' \
 	  '' \
-	  'URLs: Console http://127.0.0.1:8790/#/wjax | Agentic http://127.0.0.1:8788/'
+	  'URLs: Console http://127.0.0.1:8790/#/wjax | Agentic http://127.0.0.1:8788/' \
+	  '' \
+	  'OK AI developer commands' \
+	  '  make okai-setup              Install pinned dependencies and Chromium' \
+	  '  make okai-demo               Open the synthetic mock Console' \
+	  '  make okai-demo-local         Open the optional private Ollama profile' \
+	  '  make okai-status             Check the managed launcher' \
+	  '  make okai-test               Run synthetic Console tests' \
+	  '  make okai-stop               Stop the managed local demo' \
+	  '  make okai-recover            Recover an interrupted local demo'
 .PHONY: wjax-demo-reset-session
 wjax-demo-reset-session: wjax-demo-stop
 	@python3 "$(WJAX_CONSOLE_DIR)/scripts/wjax_reset_session.py" \
 	  --runtime-dir "$(WJAX_DEMO_RUNTIME_DIR)"
+
+.PHONY: okai-setup okai-demo okai-demo-local okai-status okai-test okai-stop okai-recover
+okai-setup:
+	@sh scripts/okai-functional/node24.sh scripts/okai-functional/setup.mjs
+
+okai-demo:
+	@sh scripts/okai-functional/node24.sh scripts/okai-functional/demo.mjs start-mock
+
+okai-demo-local:
+	@sh scripts/okai-functional/node24.sh scripts/okai-functional/demo.mjs start-recorded
+
+okai-status:
+	@sh scripts/okai-functional/node24.sh scripts/okai-functional/demo.mjs status
+
+okai-test:
+	@sh scripts/okai-functional/node24.sh node_modules/vitest/vitest.mjs run bff/investigations bff/deploymentPolicy.test.ts --maxWorkers=2
+	@sh scripts/okai-functional/node24.sh scripts/okai-functional/test-integration.mjs
+
+okai-stop:
+	@sh scripts/okai-functional/node24.sh scripts/okai-functional/demo.mjs stop
+
+okai-recover:
+	@sh scripts/okai-functional/node24.sh scripts/okai-functional/demo.mjs recover

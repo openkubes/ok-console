@@ -1,0 +1,52 @@
+{
+  "schema": "openkubes.console.investigation-pack/v1alpha2",
+  "scenario": {
+    "id": "typed-pod-restarts",
+    "title": "Pod repeated restarts",
+    "description": "Deterministic analysis of a synthetic, typed Pod status view.",
+    "fixture": "typed-pod-restarts@1",
+    "synthetic": true
+  },
+  "target": {
+    "cluster": "fixture-cluster",
+    "clusterUid": "fixture-cluster-uid",
+    "namespace": "demo",
+    "namespaceUid": "fixture-namespace-uid",
+    "workload": {
+      "kind": "Pod",
+      "name": "demo-pod",
+      "uid": "fixture-pod-uid"
+    }
+  },
+  "evidence": [
+    {
+      "id": "ev-pod-status",
+      "collectedAt": "2026-11-20T10:00:00Z",
+      "digest": "sha256:d7d02733358affb27be46b3ce9bac3372200f349ff3725ea14804f1e73ec256f",
+      "target": {
+        "cluster": "fixture-cluster",
+        "clusterUid": "fixture-cluster-uid",
+        "namespace": "demo",
+        "namespaceUid": "fixture-namespace-uid",
+        "workload": {
+          "kind": "Pod",
+          "name": "demo-pod",
+          "uid": "fixture-pod-uid"
+        }
+      },
+      "data": {
+        "phase": "Running",
+        "ready": false,
+        "containers": [
+          {
+            "waitingReason": "CrashLoopBackOff",
+            "restartCount": 4
+          }
+        ]
+      }
+    }
+  ],
+  "analysis": {
+    "kind": "port-produced"
+  }
+}

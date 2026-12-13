@@ -58,7 +58,7 @@ const sessionProjection = (value: unknown): PrototypeSession => {
   }
 }
 
-const csrfToken = (cookieHeader: string) => {
+export const csrfToken = (cookieHeader: string) => {
   const values = cookieHeader.split(';').map((item) => item.trim()).filter((item) => item.startsWith(`${CSRF_COOKIE}=`))
   if (values.length !== 1) return null
   const value = values[0].slice(CSRF_COOKIE.length + 1)

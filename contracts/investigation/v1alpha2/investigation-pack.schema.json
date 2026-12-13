@@ -1,0 +1,252 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openkubes.io/contracts/console/investigation/v1alpha2/investigation-pack.schema.json",
+  "title": "Typed synthetic investigation fixture pack",
+  "description": "Console-only fixture view. The evidence digest covers the canonical normalized status, including its target.",
+  "$defs": {
+    "slug": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-pack.schema.json#/$defs/slug"
+    },
+    "uid": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cluster",
+        "namespace",
+        "workload"
+      ],
+      "properties": {
+        "cluster": {
+          "$ref": "#/$defs/slug"
+        },
+        "namespace": {
+          "$ref": "#/$defs/slug"
+        },
+        "clusterUid": {
+          "$ref": "#/$defs/uid"
+        },
+        "namespaceUid": {
+          "$ref": "#/$defs/uid"
+        },
+        "workload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "Deployment",
+                "StatefulSet",
+                "DaemonSet",
+                "Job",
+                "Pod"
+              ]
+            },
+            "name": {
+              "$ref": "#/$defs/slug"
+            },
+            "uid": {
+              "$ref": "#/$defs/uid"
+            }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "clusterUid"
+                ]
+              },
+              {
+                "required": [
+                  "namespaceUid"
+                ]
+              },
+              {
+                "properties": {
+                  "workload": {
+                    "required": [
+                      "uid"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "clusterUid",
+            "namespaceUid"
+          ],
+          "properties": {
+            "workload": {
+              "required": [
+                "uid"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "containers"
+      ],
+      "properties": {
+        "phase": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S",
+          "not": {
+            "pattern": "[\\u0000-\\u001f\\u007f]"
+          }
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "containers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [],
+            "properties": {
+              "waitingReason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S",
+                "not": {
+                  "pattern": "[\\u0000-\\u001f\\u007f]"
+                }
+              },
+              "restartCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              }
+            }
+          },
+          "maxItems": 8
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "scenario",
+    "target",
+    "evidence",
+    "analysis"
+  ],
+  "properties": {
+    "schema": {
+      "const": "openkubes.console.investigation-pack/v1alpha2"
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "description",
+        "fixture",
+        "synthetic"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/slug"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "\\S",
+          "not": {
+            "pattern": "[\\u0000-\\u001f\\u007f]"
+          }
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "pattern": "\\S",
+          "not": {
+            "pattern": "[\\u0000-\\u001f\\u007f]"
+          }
+        },
+        "fixture": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,30}$"
+        },
+        "synthetic": {
+          "const": true
+        }
+      }
+    },
+    "target": {
+      "$ref": "#/$defs/target"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "collectedAt",
+          "digest",
+          "target",
+          "data"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/slug"
+          },
+          "collectedAt": {
+            "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/$defs/time"
+          },
+          "digest": {
+            "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/$defs/digest"
+          },
+          "target": {
+            "$ref": "#/$defs/target"
+          },
+          "data": {
+            "$ref": "#/$defs/status"
+          }
+        }
+      },
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "analysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "const": "port-produced"
+        }
+      }
+    }
+  }
+}

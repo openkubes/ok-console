@@ -5,9 +5,6 @@
 //       fixture data only, always read-only: no cluster create/register, no live cluster access,
 //       no dry-run runner, no write APIs except signing in and out.
 //
-// Not a feature-flag system: there is exactly one non-default value. Anything else, and any setting that
-// contradicts the policy, stops the BFF before it listens (fail closed).
-
 export const DEPLOYMENT_POLICY_FIXTURE_READ_ONLY = 'fixture-read-only'
 const API_ROOT = '/api/console/v0'
 // The only state-changing requests allowed under fixture-read-only: signing in, refreshing and ending a
@@ -35,7 +32,7 @@ export class DeploymentPolicyError extends Error {
   }
 }
 
-// Returns null for the default, or the frozen fixture-read-only policy. Throws DeploymentPolicyError.
+// Returns null for the default, or a frozen fixture policy. Throws DeploymentPolicyError.
 export const resolveDeploymentPolicy = (env = {}) => {
   const value = env.OK_CONSOLE_DEPLOYMENT_POLICY
   if (value === undefined) return null
@@ -46,7 +43,7 @@ export const resolveDeploymentPolicy = (env = {}) => {
   if ((env.OK_CONSOLE_OBSERVED_STATE_MODE ?? 'fixture') !== 'fixture') problems.push('OK_CONSOLE_OBSERVED_STATE_MODE must be "fixture": the policy forbids live cluster access')
   if (env.OK_CONSOLE_DRY_RUN_URL !== undefined) problems.push('OK_CONSOLE_DRY_RUN_URL must not be set: the policy forbids a dry-run runner')
   if (problems.length) throw new DeploymentPolicyError(problems)
-  return Object.freeze({ name: DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, clusterLifecycle: false, liveClusterAccess: false, writeApis: false })
+  return Object.freeze({ name: value, clusterLifecycle: false, liveClusterAccess: false, writeApis: false })
 }
 
 // Server-side enforcement for API requests. Cluster operations are refused for every method. GET and

@@ -357,10 +357,17 @@ export class PostgresSessionStore {
   }
 
   async authorize(cookieHeader, request) {
+    const { decision } = await this.authorizeContext(cookieHeader, request, { touch: true })
+    return decision
+  }
+
+  // Internal consumers can bind work to the exact validated session without exposing it to clients.
+  async authorizeContext(cookieHeader, request, { touch = false, additionalPermissions = [] } = {}) {
+    const denied = (reason) => ({ decision: { allowed: false, reason, identity: null } })
     const context = await this.resolve(cookieHeader, { touch: false })
-    if (!context) return { allowed: false, reason: 'INVALID_CONTEXT', identity: null }
+    if (!context) return denied('INVALID_CONTEXT')
     if (typeof this.authorizationRevisionValidator !== 'function') {
-      return { allowed: false, reason: 'AUTHORIZATION_REVISION_UNVERIFIED', identity: null }
+      return denied('AUTHORIZATION_REVISION_UNVERIFIED')
     }
     let revisionCurrent = false
     try {
@@ -370,15 +377,20 @@ export class PostgresSessionStore {
         environmentId: context.scope.environmentId,
       })
     } catch {
-      return { allowed: false, reason: 'AUTHORIZATION_REVISION_UNAVAILABLE', identity: null }
+      return denied('AUTHORIZATION_REVISION_UNAVAILABLE')
     }
     if (revisionCurrent !== true) {
-      return { allowed: false, reason: 'AUTHORIZATION_REVISION_STALE', identity: null }
+      return denied('AUTHORIZATION_REVISION_STALE')
     }
     const result = authorizeSecurityContext(context, request, this.now)
-    if (!result.allowed) return result
+    if (!result.allowed) return { decision: result }
+    for (const permission of additionalPermissions) {
+      const check = authorizeSecurityContext(context, { ...request, permission }, this.now)
+      if (!check.allowed) return { decision: check }
+    }
+    if (!touch) return { decision: result, context }
     const touched = await this.resolve(cookieHeader)
-    return touched ? result : { allowed: false, reason: 'SESSION_CHANGED', identity: null }
+    return touched ? { decision: result, context: touched } : denied('SESSION_CHANGED')
   }
 
   async purgeExpired(limit = 500) {

@@ -1,0 +1,39 @@
+.okai-view { max-width: 940px; }
+.okai-view h2 { margin: 0; font-size: 18px; }
+.okai-view h3 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.okai-view p { color: var(--muted); }
+.okai-view a { color: var(--blue-dark); overflow-wrap: anywhere; text-decoration: underline; }
+.okai-picker label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 700; }
+.okai-picker-actions { display: flex; gap: 12px; align-items: stretch; }
+.okai-picker select { min-width: 0; max-width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
+.okai-picker .primary-button { font-size: 13px; white-space: nowrap; }
+.okai-picker p { margin: 12px 0 0; }
+.okai-picker p[role="alert"] { color: #9c2929; }
+.okai-results { display: grid; gap: 16px; margin-top: 20px; }
+.okai-summary-heading, .okai-results li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px 16px; }
+.okai-summary-heading p { margin: 6px 0 0; }
+.okai-notice { margin-top: 16px; padding: 10px 12px; border-inline-start: 3px solid var(--blue); border-radius: 4px; background: #edf2fa; color: #243950; font-size: 13px; font-weight: 600; line-height: 1.5; }
+.okai-metadata { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); }
+.okai-metadata dt { color: var(--muted); font-size: 12px; }
+.okai-metadata dd { margin: 4px 0 0; font-weight: 700; }
+.okai-status { display: inline-block; padding: 4px 8px; border-radius: 5px; background: #edf2fa; color: #30476a; font-size: 11px; font-weight: 700; }
+.okai-hypothesis { margin-top: 16px; }
+.okai-hypothesis > .okai-status { margin-top: 6px; }
+.okai-results ul { margin: 10px 0 0; padding: 0; list-style: none; }
+.okai-results li { padding: 9px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.okai-results li > div { display: grid; gap: 4px; min-width: 0; }
+.okai-results li small { color: var(--muted); }
+@media (max-width: 540px) {
+  .okai-picker-actions { flex-direction: column; }
+  .okai-picker .primary-button { align-self: flex-start; }
+}
+
+.okai-fixture-label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 16px; font-size: 13px; color: var(--muted); }
+.okai-context { margin-top: 16px; }
+.okai-metadata > div { min-width: 0; overflow-wrap: anywhere; }
+.okai-progress { display: flex; align-items: center; gap: 8px; }
+.okai-progress::before { content: ''; width: 14px; height: 14px; flex: 0 0 14px; border: 2px solid var(--line); border-top-color: var(--blue-dark); border-radius: 50%; animation: okai-spin 700ms linear infinite; }
+@keyframes okai-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .okai-progress::before { animation: none; }
+}

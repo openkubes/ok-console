@@ -1,0 +1,74 @@
+{
+  "schema": "openkubes.console.investigation-pack/v1alpha1",
+  "scenario": {
+    "id": "example-inconclusive",
+    "title": "Example: restart cause remains uncertain",
+    "description": "Synthetic record with a contradicted leading hypothesis and no evidence-backed recommendation.",
+    "fixture": "example-inconclusive@1",
+    "synthetic": true
+  },
+  "target": {
+    "cluster": "example-cluster",
+    "namespace": "example",
+    "workload": {
+      "kind": "Deployment",
+      "name": "example-api"
+    }
+  },
+  "evidence": [
+    {
+      "id": "ev-status",
+      "type": "pod-status",
+      "source": "k8s_get_resources",
+      "uri": "k8s://example-cluster/namespaces/example/pods/example-api-5d8f9-abcde/status",
+      "collectedAt": "2026-01-01T00:00:00Z",
+      "digest": "sha256:ed41abbf4ee44eed5356815a9d84b183e430022f190b87e9e9457b36f6e86442",
+      "data": {
+        "containerStatuses": [
+          {
+            "name": "api",
+            "ready": false,
+            "restartCount": 3,
+            "state": {
+              "waiting": {
+                "reason": "CrashLoopBackOff"
+              }
+            },
+            "lastState": {
+              "terminated": {
+                "reason": "Error",
+                "exitCode": 2
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "analysis": {
+    "kind": "recorded",
+    "producer": "recorded-fixture example-inconclusive@1",
+    "hypotheses": [
+      {
+        "id": "h1-image-pull",
+        "statement": "The container cannot pull its image.",
+        "evidenceRefs": [
+          "ev-status"
+        ],
+        "claims": [
+          {
+            "id": "c1-image-pull",
+            "statement": "The last observed waiting reason was ImagePullBackOff.",
+            "factRef": "ev-status#/containerStatuses/0/state/waiting/reason",
+            "assertion": {
+              "kind": "container.state.waiting.reason",
+              "op": "equals",
+              "value": "ImagePullBackOff"
+            }
+          }
+        ]
+      }
+    ],
+    "recommendations": []
+  }
+}

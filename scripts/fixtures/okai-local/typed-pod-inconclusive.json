@@ -1,0 +1,52 @@
+{
+  "schema": "openkubes.console.investigation-pack/v1alpha2",
+  "scenario": {
+    "id": "typed-pod-inconclusive",
+    "title": "Pod status with limited evidence",
+    "description": "Deterministic analysis of a synthetic, typed Pod status view.",
+    "fixture": "typed-pod-inconclusive@1",
+    "synthetic": true
+  },
+  "target": {
+    "cluster": "fixture-cluster",
+    "clusterUid": "fixture-cluster-uid",
+    "namespace": "demo",
+    "namespaceUid": "fixture-namespace-uid",
+    "workload": {
+      "kind": "Pod",
+      "name": "demo-pod",
+      "uid": "fixture-pod-uid"
+    }
+  },
+  "evidence": [
+    {
+      "id": "ev-pod-status",
+      "collectedAt": "2026-11-20T10:00:00Z",
+      "digest": "sha256:db82c902e4efedc99a0799c7e7ebd2c4276a321a96cc7979f1c6341f28025fca",
+      "target": {
+        "cluster": "fixture-cluster",
+        "clusterUid": "fixture-cluster-uid",
+        "namespace": "demo",
+        "namespaceUid": "fixture-namespace-uid",
+        "workload": {
+          "kind": "Pod",
+          "name": "demo-pod",
+          "uid": "fixture-pod-uid"
+        }
+      },
+      "data": {
+        "phase": "Running",
+        "ready": false,
+        "containers": [
+          {
+            "waitingReason": "UnrecognizedFixtureReason",
+            "restartCount": 1
+          }
+        ]
+      }
+    }
+  ],
+  "analysis": {
+    "kind": "port-produced"
+  }
+}

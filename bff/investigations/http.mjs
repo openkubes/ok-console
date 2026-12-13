@@ -1,14 +1,26 @@
 import { ConsoleBffError, responseMeta, successResponse } from '../contract.mjs'
+import { validateCsrf } from '../security/session.mjs'
 
 export const INVESTIGATIONS_PATH = '/api/console/v0/investigations'
 const SCENARIOS_PATH = `${INVESTIGATIONS_PATH}/scenarios`
 const RESULT_PATH = /^\/api\/console\/v0\/investigations\/(inv-[0-9a-f-]{36})$/
 const EVIDENCE_PATH = /^\/api\/console\/v0\/investigations\/(inv-[0-9a-f-]{36})\/evidence\/([a-z0-9][a-z0-9-]{0,62})$/
 const MAX_START_BODY_BYTES = 4 * 1024
+const MAX_RESPONSE_BYTES = 1024 * 1024
+const REQUEST_TIMEOUT_MS = 5_000
 
 export const isInvestigationPath = (pathname) => pathname === INVESTIGATIONS_PATH || pathname.startsWith(`${INVESTIGATIONS_PATH}/`)
 
 const FIXTURE_WARNING = Object.freeze({ code: 'SYNTHETIC_FIXTURE', message: 'Synthetic fixture investigation with recorded analysis. No cluster or model was contacted; observedAt is the fixture time, not a live observation.' })
+
+const TYPED_RESULT_SCHEMA = 'openkubes.console.investigation-result/v1alpha2'
+const DIRECT_RESULT_SCHEMA = 'openkubes.console.investigation-result/v1alpha3'
+
+const TYPED_WARNING = Object.freeze({ code: 'SYNTHETIC_FIXTURE', message: 'Synthetic fixture investigation with deterministic analysis. No cluster or model was contacted; observedAt is the fixture time, not a live observation.' })
+
+const MOCK_WARNING = Object.freeze({ code: 'SYNTHETIC_FIXTURE', message: 'Synthetic fixture with mock-provider analysis. The Console verified the proposed claims. No cluster or real model was contacted.' })
+const LOCAL_WARNING = Object.freeze({ code: 'SYNTHETIC_FIXTURE', message: 'Synthetic fixture with local model-assisted analysis. The Console verified the proposed claims. No cluster was contacted.' })
+const LIST_WARNING = Object.freeze({ code: 'SYNTHETIC_FIXTURE', message: 'Only synthetic investigation fixtures are available.' })
 
 const readStartRequest = async (request) => {
   if (request.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
@@ -16,7 +28,7 @@ const readStartRequest = async (request) => {
   }
   const chunks = []
   let size = 0
-  for await (const chunk of request) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length
     if (size > MAX_START_BODY_BYTES) throw new ConsoleBffError(413, 'VALIDATION_FAILED', 'The investigation start request is too large.')
     chunks.push(chunk)
@@ -29,50 +41,132 @@ const readStartRequest = async (request) => {
   return input
 }
 
-// Investigation routes. Reads need evidence.read; a start needs clusters.read like the dry-run, plus a
-// same-origin request when the BFF runs with sessions. A start only evaluates a loaded synthetic pack.
-export const handleInvestigationHttp = async ({ request, pathname, correlationId, service, authorizer, expectedOrigin, send, markAuthorized }) => {
-  // observedAt is the fixture's recorded collection time, never the response time; freshness is Unknown
-  // because a fixture is not a live observation (presentation contract values Current | Stale | Unknown).
-  const meta = (observedAt) => responseMeta({ correlationId, observedAt, freshness: 'Unknown', warnings: [FIXTURE_WARNING] })
-  const authorize = async (permission) => {
-    const authorization = await authorizer({ request, pathname, permission })
+const unavailable = (detail) => new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The fixture investigation is unavailable.',
+  !detail, detail ? { details: [{ reason: 'REASONING_UNAVAILABLE', ...detail }] } : {})
+const forbidden = () => new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot use fixture investigations.')
+
+const ownerFor = ({ context, decision }) => {
+  const subject = context?.subject
+  const scope = decision?.scope
+  if (decision?.allowed !== true || subject?.method !== 'OIDC' || !Array.isArray(scope?.tenantIds) || !scope.tenantIds.length) throw forbidden()
+  const fields = [subject.id, subject.providerId, subject.subjectId, subject.method, context.sessionId, context.deploymentEpoch, scope.environmentId]
+  if (!fields.every((field) => typeof field === 'string' && field.length > 0)) throw forbidden()
+  return JSON.stringify([...fields, [...scope.tenantIds].sort()])
+}
+
+export const handleInvestigationHttp = async ({
+  request, response, pathname, correlationId, service, authorizeContext, expectedOrigin,
+  send, markAuthorized, timeoutMs,
+}) => {
+  const starting = pathname === INVESTIGATIONS_PATH
+  if (request.method !== (starting ? 'POST' : 'GET')) {
+    throw new ConsoleBffError(405, 'FORBIDDEN', 'This investigation method is not supported.')
+  }
+
+  const presentation = service.presentation
+  const failure = (state) => starting ? presentation?.failureDetail?.(state) : undefined
+  const budget = (starting ? presentation?.startTimeoutMs : undefined) ?? timeoutMs ?? REQUEST_TIMEOUT_MS
+  const release = service.begin()
+  if (!release) throw unavailable(failure('busy'))
+  const deadline = performance.now() + budget
+  const controller = new AbortController()
+  const { signal } = controller
+  const checkActive = () => {
+    if (signal.aborted || response.destroyed) throw unavailable()
+    if (performance.now() >= deadline) throw unavailable(failure('timeout'))
+  }
+  let timer, closed
+  const limit = new Promise((_, reject) => {
+    const stop = (error) => {
+      reject(error)
+      controller.abort(error)
+    }
+    closed = () => stop(unavailable())
+    timer = setTimeout(() => {
+      if (!request.complete) response.once('finish', () => request.destroy())
+      stop(unavailable(failure('timeout')))
+    }, budget)
+    response.once('close', closed)
+  })
+  const boundedResponse = (kind, data, observedAt, schema = data.schema) => {
+    const warning = kind === 'InvestigationScenarioList' ? LIST_WARNING
+      : presentation?.noticeBySchema?.[schema] ?? (schema === 'openkubes.console.investigation-result/v1alpha4' ? LOCAL_WARNING
+        : schema === DIRECT_RESULT_SCHEMA ? MOCK_WARNING
+        : schema === TYPED_RESULT_SCHEMA ? TYPED_WARNING : FIXTURE_WARNING)
+    const payload = successResponse(kind, data, responseMeta({ correlationId, observedAt, freshness: 'Unknown', warnings: [warning] }))
+    if (Buffer.byteLength(JSON.stringify(payload)) > MAX_RESPONSE_BYTES) throw unavailable()
+    checkActive()
+    return payload
+  }
+  const authorize = async () => {
+    checkActive()
+    const validation = await authorizeContext({ request, starting })
+    checkActive()
     markAuthorized()
-    if (!authorization.allowed) throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot use fixture investigations.')
+    const owner = ownerFor(validation)
+    const { environmentId, tenantIds } = validation.decision.scope
+    const { providerId, subjectId } = validation.context.subject
+    return { owner, context: validation.context, scope: JSON.stringify([environmentId, [...tenantIds].sort()]),
+      subject: JSON.stringify([providerId, subjectId]) }
   }
 
-  if (pathname === INVESTIGATIONS_PATH) {
-    if (request.method !== 'POST') throw new ConsoleBffError(405, 'FORBIDDEN', 'Investigations are started with POST.')
-    if (expectedOrigin && request.headers.origin !== expectedOrigin) throw new ConsoleBffError(403, 'FORBIDDEN', 'An investigation start must come from the Console origin.')
-    await authorize('clusters.read')
-    const { scenarioId } = await readStartRequest(request)
-    const result = service.start({ scenarioId, correlationId })
-    if (!result) throw new ConsoleBffError(404, 'NOT_FOUND', 'No synthetic investigation scenario exists with this id.')
-    send(201, successResponse('InvestigationResult', result, meta(result.source.observedAt)))
-    return
+  const run = async () => {
+    const admitted = await authorize()
+    if (starting) {
+      if (!validateCsrf({
+        method: request.method,
+        origin: request.headers.origin,
+        expectedOrigin,
+        token: request.headers['x-csrf-token'],
+        context: admitted.context,
+      })) throw forbidden()
+
+      const { scenarioId } = await readStartRequest(request)
+      const ready = await authorize()
+      if (ready.owner !== admitted.owner) throw forbidden()
+      if (service.admitStart && !service.admitStart(scenarioId, ready.context)) throw forbidden()
+      checkActive()
+      const evaluated = await service.evaluate({ scenarioId, correlationId, scope: admitted.scope, subject: admitted.subject, deadline, signal })
+      if (!evaluated) throw new ConsoleBffError(404, 'NOT_FOUND', 'No synthetic investigation scenario exists with this id.')
+      const current = await authorize()
+      if (current.owner !== admitted.owner) throw forbidden()
+
+      const { result } = evaluated
+      const payload = boundedResponse('InvestigationResult', result, result.source.observedAt)
+      if (!service.commit(evaluated, current.owner, current.context.session.absoluteExpiresAt, current.scope)) throw unavailable()
+      send(201, payload)
+      return
+    }
+
+    if (pathname === SCENARIOS_PATH) {
+      const scenarios = service.listScenarios(admitted.scope)
+      send(200, boundedResponse('InvestigationScenarioList', { scenarios }, scenarios.map((scenario) => scenario.fixtureObservedAt).sort().at(-1)))
+      return
+    }
+    const resultMatch = RESULT_PATH.exec(pathname)
+    if (resultMatch) {
+      const result = service.get(resultMatch[1], admitted.owner, admitted.scope)
+      if (!result) throw new ConsoleBffError(404, 'NOT_FOUND', 'The requested investigation was not found.')
+      send(200, boundedResponse('InvestigationResult', result, result.source.observedAt))
+      return
+    }
+    const evidenceMatch = EVIDENCE_PATH.exec(pathname)
+    if (evidenceMatch) {
+      const evidence = service.evidence(evidenceMatch[1], evidenceMatch[2], admitted.owner, true, admitted.scope)
+      if (!evidence) throw new ConsoleBffError(404, 'NOT_FOUND', 'The requested investigation evidence was not found.')
+      send(200, boundedResponse('InvestigationEvidence', evidence.data, evidence.data.collectedAt, evidence.resultSchema))
+      return
+    }
+    throw new ConsoleBffError(404, 'NOT_FOUND', 'No investigation resource exists at this path.')
   }
 
-  if (request.method !== 'GET') throw new ConsoleBffError(405, 'FORBIDDEN', 'This investigation resource is read-only.')
-  await authorize('evidence.read')
-
-  if (pathname === SCENARIOS_PATH) {
-    const scenarios = service.listScenarios()
-    send(200, successResponse('InvestigationScenarioList', { scenarios }, meta(scenarios.map((scenario) => scenario.fixtureObservedAt).sort().at(-1))))
-    return
+  // A timed-out request frees its HTTP slot. The reasoning budget still counts unfinished adapter work.
+  try {
+    await Promise.race([run(), limit])
+  } finally {
+    clearTimeout(timer)
+    response.removeListener('close', closed)
+    controller.abort()
+    release()
   }
-  const resultMatch = RESULT_PATH.exec(pathname)
-  if (resultMatch) {
-    const result = service.get(resultMatch[1])
-    if (!result) throw new ConsoleBffError(404, 'NOT_FOUND', 'The requested investigation was not found.')
-    send(200, successResponse('InvestigationResult', result, meta(result.source.observedAt)))
-    return
-  }
-  const evidenceMatch = EVIDENCE_PATH.exec(pathname)
-  if (evidenceMatch) {
-    const evidence = service.evidence(evidenceMatch[1], evidenceMatch[2])
-    if (!evidence) throw new ConsoleBffError(404, 'NOT_FOUND', 'The requested investigation evidence was not found.')
-    send(200, successResponse('InvestigationEvidence', evidence, meta(evidence.collectedAt)))
-    return
-  }
-  throw new ConsoleBffError(404, 'NOT_FOUND', 'No investigation resource exists at this path.')
 }

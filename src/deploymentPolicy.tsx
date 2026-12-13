@@ -3,7 +3,7 @@ import { createContext, useContext, type ReactNode } from 'react'
 // Client view of the server's deployment policy (bff/deploymentPolicy.mjs). Independent of branding.
 // The server enforces the policy; the Console only labels the UI accordingly. Anything unclear makes
 // the Console more restrictive, never less.
-export type ConsoleDeploymentPolicy = { policy: 'default' | 'fixture-read-only' | 'unknown'; clusterLifecycleAvailable: boolean }
+export type ConsoleDeploymentPolicy = { policy: 'default' | 'fixture-read-only' | 'okai-functional-local-development' | 'unknown'; clusterLifecycleAvailable: boolean }
 
 // eslint-disable-next-line react-refresh/only-export-components
 export const DEFAULT_DEPLOYMENT_POLICY: ConsoleDeploymentPolicy = Object.freeze({ policy: 'default', clusterLifecycleAvailable: true })
@@ -17,7 +17,9 @@ export function resolveDeploymentPolicyValue(value: unknown): ConsoleDeploymentP
   const document = value as { schema?: unknown; policy?: unknown; clusterLifecycle?: unknown }
   if (document.schema !== 'openkubes.console.deployment-policy/v1') return READ_ONLY_UNKNOWN
   if (document.policy === 'default' && document.clusterLifecycle === true) return DEFAULT_DEPLOYMENT_POLICY
-  if (document.policy === 'fixture-read-only' && document.clusterLifecycle === false) return { policy: 'fixture-read-only', clusterLifecycleAvailable: false }
+  if ((document.policy === 'fixture-read-only' || (import.meta.env.MODE === 'okai-fixture' && (document.policy === 'okai-functional-local-development'))) && document.clusterLifecycle === false) {
+    return { policy: document.policy, clusterLifecycleAvailable: false }
+  }
   return READ_ONLY_UNKNOWN
 }
 

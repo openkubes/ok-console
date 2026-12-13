@@ -17,7 +17,7 @@ addFormats(ajv)
 const validPack = ajv.compile(packSchema)
 const validResult = ajv.compile(resultSchema)
 
-type Result = NonNullable<ReturnType<ReturnType<typeof createInvestigationService>['start']>>
+type Result = NonNullable<ReturnType<ReturnType<typeof createInvestigationService>['evaluate']>>['result']
 
 // Invariants that must hold for every result, valid or manipulated: no contradictory success statement,
 // eligibility only for human review, nothing executed, fixture time never presented as a live observation.
@@ -41,7 +41,7 @@ const expectCoherent = (result: Result, label: string) => {
 
 const run = (pack: unknown) => {
   const packs = new Map([[(pack as typeof examplePack).scenario.id, { pack, packDigest: sha256Digest(pack) }]])
-  const result = createInvestigationService({ packs: packs as never, now: () => new Date('2026-11-14T14:35:00Z') }).start({ scenarioId: (pack as typeof examplePack).scenario.id, correlationId: 'corr-contract' })!
+  const result = createInvestigationService({ packs: packs as never, now: () => new Date('2026-11-14T14:35:00Z') }).evaluate({ scenarioId: (pack as typeof examplePack).scenario.id, correlationId: 'corr-contract' })!.result
   expectCoherent(result, (pack as typeof examplePack).scenario.id)
   return result
 }

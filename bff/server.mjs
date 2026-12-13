@@ -9,7 +9,7 @@ import { createSessionRuntime } from './security/runtime.mjs'
 import { createRuntimeHttpHandler } from './runtimeHttp.mjs'
 import { createClusterDryRunHttpAdapter } from './adapters/createClusterDryRun.mjs'
 import { loadBrandingDirectory } from './brandingRuntime.mjs'
-import { resolveDeploymentPolicy } from './deploymentPolicy.mjs'
+import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
 import { loadInvestigationPacks } from './investigations/pack.mjs'
 import { createInvestigationService } from './investigations/service.mjs'
 
@@ -22,6 +22,8 @@ export const createConsoleServer = async ({
   dryRunFactory = createClusterDryRunHttpAdapter,
   brandingLoader = loadBrandingDirectory,
   investigationPackLoader = loadInvestigationPacks,
+  fixtureInvestigations = false,
+  isolatedInvestigationTrial,
   sourceFailureLog = (line) => console.log(line),
 } = {}) => {
   const host = env.OK_CONSOLE_BFF_HOST ?? '127.0.0.1'
@@ -31,12 +33,45 @@ export const createConsoleServer = async ({
   }
 
   // Both fail closed before anything listens. They are independent: branding never decides permissions.
-  const deploymentPolicy = resolveDeploymentPolicy(env)
+  const basePolicy = resolveDeploymentPolicy(env)
+  if (isolatedInvestigationTrial && (!fixtureInvestigations || basePolicy?.name !== DEPLOYMENT_POLICY_FIXTURE_READ_ONLY
+    || env.OK_CONSOLE_OBSERVED_STATE_URL !== undefined)) {
+    throw new Error('A local investigation composition requires the isolated fixture entry point.')
+  }
+  const deploymentPolicy = isolatedInvestigationTrial
+    ? Object.freeze({ ...basePolicy, name: isolatedInvestigationTrial.policy })
+    : basePolicy
+  const packsDir = env.OK_CONSOLE_INVESTIGATION_PACKS_DIR
+  if (fixtureInvestigations) {
+    if (!['development', 'test'].includes(env.NODE_ENV) || host !== '127.0.0.1'
+      || env.OK_CONSOLE_ORIGIN !== new URL(`https://127.0.0.1:${port}`).origin
+      || basePolicy?.name !== DEPLOYMENT_POLICY_FIXTURE_READ_ONLY
+      || env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'fixture' || env.OK_CONSOLE_SESSION_STORE_MODE !== 'postgres'
+      || env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true' || env.OK_CONSOLE_OIDC_ENABLED === 'true'
+      || env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true'
+      || (env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled') !== 'disabled'
+      || env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true'
+      || env.OK_CONSOLE_DISPOSABLE_LOCAL_CLUSTER_ACKNOWLEDGED === 'true'
+      || !packsDir || !serverFactory) {
+      throw new Error('Fixture investigations require the isolated HTTPS loopback development entry point, a compatible fixture policy and local PostgreSQL sessions.')
+    }
+  } else if (packsDir !== undefined) {
+    throw new Error('Fixture investigations are unavailable from the standard Console entry point.')
+  }
+  const direct = isolatedInvestigationTrial?.direct
   const branding = await brandingLoader(env.OK_CONSOLE_BRANDING_DIR)
-  // Synthetic fixture investigations; unset means the investigation routes do not exist.
-  const investigationPacks = await investigationPackLoader(env.OK_CONSOLE_INVESTIGATION_PACKS_DIR)
-  const investigationService = investigationPacks ? createInvestigationService({ packs: investigationPacks }) : null
-  const sessionRuntime = await sessionRuntimeFactory({ env })
+  const loadedPacks = fixtureInvestigations ? await investigationPackLoader(packsDir, undefined, isolatedInvestigationTrial?.core?.validateTypedFixturePack) : null
+  const investigationPacks = isolatedInvestigationTrial ? isolatedInvestigationTrial.selectPack(loadedPacks) : loadedPacks
+  const investigationService = investigationPacks ? createInvestigationService({ packs: investigationPacks, direct, admitStart: isolatedInvestigationTrial?.admitStart,
+    presentation: isolatedInvestigationTrial?.presentation, recordedSource: isolatedInvestigationTrial?.recordedSource,
+    core: isolatedInvestigationTrial?.core }) : null
+  const sessionRuntime = await sessionRuntimeFactory({ env, fixtureOidcSessions: fixtureInvestigations })
+  if (fixtureInvestigations && (!investigationService || sessionRuntime.mode !== 'postgres'
+    || sessionRuntime.prototypeEnabled || typeof sessionRuntime.investigationAuthorizer !== 'function'
+    || sessionRuntime.expectedOrigin !== env.OK_CONSOLE_ORIGIN)) {
+    await sessionRuntime.close?.()
+    throw new Error('Fixture investigations require the validated development session runtime.')
+  }
   const dryRunExecutor = env.OK_CONSOLE_DRY_RUN_URL
     ? dryRunFactory({ url: env.OK_CONSOLE_DRY_RUN_URL })
     : null
@@ -53,6 +88,7 @@ export const createConsoleServer = async ({
     enableFailureInjection: env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true',
     dryRunExecutor,
     investigationService,
+    investigationAuthorizer: sessionRuntime.investigationAuthorizer,
     sourceFailureObserver: sourceFailureLog,
     requestObserver: ({ stage, method, pathname, correlationId }) => {
       console.log(`${method} ${pathname} · ${correlationId} stage=${stage}`)
@@ -69,7 +105,9 @@ export const createConsoleServer = async ({
     const tls = { cert: await tlsFile('OK_CONSOLE_LOCAL_TLS_CERT_FILE'), key: await tlsFile('OK_CONSOLE_LOCAL_TLS_KEY_FILE'), minVersion: 'TLSv1.2' }
     factory = serverFactory ?? ((handler) => createHttpsServer(tls, handler))
   }
-  const server = factory(runtimeHttpFactory({ apiHandler, readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy }))
+  const server = factory(runtimeHttpFactory({ apiHandler,
+    staticRoot: isolatedInvestigationTrial?.presentation?.staticRoot,
+    readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy }))
   return { server, sessionRuntime, host, port, branding: branding?.branding ?? null, deploymentPolicy, investigationScenarios: investigationPacks ? [...investigationPacks.keys()] : [], sourceMode: env.OK_CONSOLE_OBSERVED_STATE_MODE ?? 'fixture' }
 }
 

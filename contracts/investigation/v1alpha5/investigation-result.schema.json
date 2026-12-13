@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openkubes.io/contracts/console/investigation/v1alpha5/investigation-result.schema.json",
+  "title": "Synthetic functional investigation result",
+  "description": "Fixture-backed functional model assistance with a versioned reasoning policy and deterministic evidence verification.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "investigationId",
+    "correlationId",
+    "startedAt",
+    "completedAt",
+    "scenario",
+    "target",
+    "source",
+    "analysis",
+    "evidence",
+    "hypotheses",
+    "verification",
+    "recommendations",
+    "outcome",
+    "reproducibility"
+  ],
+  "properties": {
+    "investigationId": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/investigationId"
+    },
+    "correlationId": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/correlationId"
+    },
+    "startedAt": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/startedAt"
+    },
+    "completedAt": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/completedAt"
+    },
+    "scenario": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/scenario"
+    },
+    "target": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/target"
+    },
+    "source": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/source"
+    },
+    "analysis": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "liveModel",
+            "diagnosisCode",
+            "evidenceRefs",
+            "producer"
+          ],
+          "properties": {
+            "kind": {
+              "const": "port-produced"
+            },
+            "liveModel": {
+              "const": true
+            },
+            "diagnosisCode": {
+              "const": "INSUFFICIENT_EVIDENCE"
+            },
+            "evidenceRefs": {
+              "type": "array",
+              "maxItems": 0
+            },
+            "producer": {
+              "$ref": "#/$defs/localProducer"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "liveModel",
+            "diagnosisCode",
+            "evidenceRefs",
+            "producer"
+          ],
+          "properties": {
+            "kind": {
+              "const": "port-produced"
+            },
+            "liveModel": {
+              "const": true
+            },
+            "diagnosisCode": {
+              "const": "REPEATED_CONTAINER_RESTARTS"
+            },
+            "evidenceRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,62}#/containers/[0-7]/(waitingReason|restartCount)$"
+              },
+              "minItems": 2,
+              "maxItems": 2,
+              "uniqueItems": true
+            },
+            "suggestionCategory": {
+              "const": "REVIEW_STARTUP_CONFIGURATION"
+            },
+            "producer": {
+              "$ref": "#/$defs/localProducer"
+            }
+          }
+        }
+      ]
+    },
+    "evidence": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/evidence"
+    },
+    "hypotheses": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/hypotheses"
+    },
+    "verification": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/verification"
+    },
+    "recommendations": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/recommendations"
+    },
+    "outcome": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/outcome"
+    },
+    "reproducibility": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha3/investigation-result.schema.json#/properties/reproducibility"
+    },
+    "schema": {
+      "const": "openkubes.console.investigation-result/v1alpha5"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "analysis": {
+            "properties": {
+              "diagnosisCode": {
+                "const": "INSUFFICIENT_EVIDENCE"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "outcome": {
+            "const": "inconclusive"
+          },
+          "recommendations": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "outcome": {
+            "const": "completed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "analysis": {
+            "required": [
+              "suggestionCategory"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "recommendations": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "recommendations": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "localProducer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transport",
+        "model",
+        "version",
+        "modelDigest",
+        "quantization",
+        "reasoningPolicy"
+      ],
+      "properties": {
+        "kind": {
+          "const": "local-model"
+        },
+        "transport": {
+          "const": "ollama-chat"
+        },
+        "model": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.:-]{0,79}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,79}$"
+        },
+        "modelDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "quantization": {
+          "type": "string",
+          "pattern": "^[A-Z0-9_]{1,24}$"
+        },
+        "reasoningPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "sha256"
+          ],
+          "properties": {
+            "id": {
+              "const": "openkubes.okai.reasoning-policy/pod-status/v1"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        }
+      }
+    }
+  }
+}

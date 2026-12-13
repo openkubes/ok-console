@@ -325,6 +325,95 @@ suite('ADR-038 PostgreSQL Session Store conformance', () => {
     expect(after.rows[0].idle_expires_at.getTime()).toBeGreaterThan(before.rows[0].idle_expires_at.getTime())
   })
 
+  describe('authorizeContext', () => {
+    const read = { permission: 'evidence.read', environmentId: scope.environmentId, tenantId: scope.tenantIds[0] }
+    const start = { additionalPermissions: ['clusters.read'] }
+    const denied = (reason: string) => ({ decision: { allowed: false, reason, identity: null } })
+
+    beforeEach(() => {
+      store = storeFor(['OIDC'])
+    })
+
+    it('returns the validated session and scoped decision without extending idle expiry by default', async () => {
+      const issued = await issue()
+      await pool.query("UPDATE ok_console.sessions SET idle_expires_at = clock_timestamp() + interval '1 minute'")
+      const before = await store.resolve(issued.cookie, { touch: false })
+      const result = await store.authorizeContext(issued.cookie, read, start)
+      expect(result.decision).toMatchObject({ allowed: true, scope })
+      expect(result.context).toEqual(before)
+      expect(result.context).toMatchObject({
+        kind: 'AuthorizationContext', subject, scope, permissions,
+        sessionId: expect.stringMatching(/^sha256:/), deploymentEpoch: 'epoch-test-1',
+        authorizationRevision: 'mapping-revision-7',
+      })
+      expect(await store.resolve(issued.cookie, { touch: false })).toEqual(before)
+    })
+
+    it.each(['evidence.read', 'clusters.read'])('requires both start permissions when only %s is granted', async (permission) => {
+      const partial = await store.create({
+        subject, scope, permissions: [permission], authorizationRevision: 'mapping-revision-7',
+      })
+      expect(await store.authorizeContext(partial.cookie, read, start)).toEqual(denied('PERMISSION_DENIED'))
+    })
+
+    it('withholds context for missing, malformed or out-of-scope sessions', async () => {
+      const issued = await issue()
+      expect(await store.authorizeContext(undefined, read)).toEqual(denied('INVALID_CONTEXT'))
+      expect(await store.authorizeContext('__Host-ok_console_session=malformed', read)).toEqual(denied('INVALID_CONTEXT'))
+      expect(await store.authorizeContext(issued.cookie, { ...read, tenantId: 'other-tenant' })).toEqual(denied('CROSS_TENANT'))
+    })
+
+    it('withholds context for a revoked session', async () => {
+      const issued = await issue()
+      expect(await store.revoke(issued.cookie)).toBe(true)
+      expect(await store.authorizeContext(issued.cookie, read)).toEqual(denied('INVALID_CONTEXT'))
+    })
+
+    it.each(['idle', 'absolute'])('withholds context after %s expiry at the database', async (expiry) => {
+      const issued = await issue()
+      if (expiry === 'idle') {
+        await pool.query("UPDATE ok_console.sessions SET idle_expires_at = clock_timestamp() - interval '1 second'")
+      } else {
+        await pool.query(`UPDATE ok_console.sessions
+          SET issued_at = clock_timestamp() - interval '3 seconds',
+              idle_expires_at = clock_timestamp() - interval '2 seconds',
+              absolute_expires_at = clock_timestamp() - interval '1 second'`)
+      }
+      expect(await store.authorizeContext(issued.cookie, read)).toEqual(denied('INVALID_CONTEXT'))
+    })
+
+    it('rejects the retired cookie after rotation and returns the replacement session identity', async () => {
+      const issued = await issue()
+      const original = await store.authorizeContext(issued.cookie, read)
+      const rotated = await store.rotate(issued.cookie)
+      expect(rotated).not.toBeNull()
+      expect(await store.authorizeContext(issued.cookie, read)).toEqual(denied('INVALID_CONTEXT'))
+      const replacement = await store.authorizeContext(rotated!.cookie, read)
+      expect(replacement.decision.allowed).toBe(true)
+      expect(replacement.context?.sessionId).not.toBe(original.context?.sessionId)
+      expect(replacement.context?.subject).toEqual(subject)
+    })
+
+    it.each([
+      ['AUTHORIZATION_REVISION_UNVERIFIED', null],
+      ['AUTHORIZATION_REVISION_STALE', async () => false],
+      ['AUTHORIZATION_REVISION_UNAVAILABLE', async () => { throw new Error('validator unavailable') }],
+    ] as const)('returns %s without releasing context or touching the session', async (reason, validator) => {
+      const issued = await issue()
+      await pool.query("UPDATE ok_console.sessions SET idle_expires_at = clock_timestamp() + interval '1 minute'")
+      const before = await store.resolve(issued.cookie, { touch: false })
+      store.authorizationRevisionValidator = validator
+      expect(await store.authorizeContext(issued.cookie, read, { touch: true })).toEqual(denied(reason))
+      expect(await store.resolve(issued.cookie, { touch: false })).toEqual(before)
+    })
+
+    it('withholds context when the session changes before an explicitly requested touch', async () => {
+      const issued = await issue()
+      store.authorizationRevisionValidator = () => store.revoke(issued.cookie)
+      expect(await store.authorizeContext(issued.cookie, read, { touch: true })).toEqual(denied('SESSION_CHANGED'))
+    })
+  })
+
   it('consumes encrypted OIDC transaction state exactly once across replicas', async () => {
     const firstReplica = new PostgresOidcTransactionStore({ pool, codec, deploymentEpoch: 'epoch-test-1' })
     const secondReplica = new PostgresOidcTransactionStore({ pool, codec, deploymentEpoch: 'epoch-test-1' })

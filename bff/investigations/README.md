@@ -1,9 +1,12 @@
 # Fixture investigations
 
-Deterministic investigations over **synthetic** packs. No cluster, model or network access; results live in a
-bounded in-memory map. Enabled only when `OK_CONSOLE_INVESTIGATION_PACKS_DIR` points to a directory of pack files
-(`*.json`, contract `contracts/investigation/v1alpha1/investigation-pack.schema.json`). The BFF validates every pack
-at startup and refuses to start if one is invalid.
+The [local Ask OKAI launcher](../../docs/development/OKAI-QUICKSTART.md) evaluates **synthetic** packs. The default mock
+uses deterministic reasoning. The optional profile uses a local model. Both profiles store results in a bounded
+in-memory map, avoid live cluster access and bind results and evidence to the exact authenticated session.
+
+The isolated launcher sets `OK_CONSOLE_INVESTIGATION_PACKS_DIR` to the bundled packs. The BFF validates each pack
+before it starts. The standard Console entry point now rejects this variable. To run the fixture demo, remove any
+standard-server override and use `make okai-demo` from the Console checkout.
 
 ## API (`/api/console/v0`)
 
@@ -14,9 +17,9 @@ at startup and refuses to start if one is invalid.
 | GET | `/investigations/{investigationId}` | `InvestigationResult` |
 | GET | `/investigations/{investigationId}/evidence/{evidenceId}` | `InvestigationEvidence` (content, digest, integrity) |
 
-Under `OK_CONSOLE_DEPLOYMENT_POLICY=fixture-read-only` exactly `POST /investigations` is allowed besides reads
-(`FIXTURE_EVALUATION_WRITES`); every other non-GET request on these paths is refused with 403. A start only evaluates
-the loaded pack. With sessions, a start must come from the Console origin.
+Under `OK_CONSOLE_DEPLOYMENT_POLICY=fixture-read-only` the only investigation write is `POST /investigations`
+(`FIXTURE_EVALUATION_WRITES`). A start evaluates the selected synthetic pack and requires an authorized session,
+a matching Console origin and CSRF verification.
 
 ## Verification
 

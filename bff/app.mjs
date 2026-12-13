@@ -229,6 +229,8 @@ export const createConsoleBffHandler = ({
   authenticationAudit = null,
   dryRunExecutor = null,
   investigationService = null,
+  investigationTimeoutMs,
+  investigationAuthorizer = null,
 }) => {
   if (typeof authorizer !== 'function') {
     throw new TypeError('createConsoleBffHandler requires an explicit callable authorizer.')
@@ -256,13 +258,20 @@ export const createConsoleBffHandler = ({
         audit: authenticationAudit ? (event) => authenticationAudit.record(event) : undefined,
       })) return
 
-      if (investigationService && isInvestigationPath(url.pathname)) {
+      if (isInvestigationPath(url.pathname)) {
+        if (!investigationService || !investigationAuthorizer) {
+          if (request.method === 'GET') throw new ConsoleBffError(404, 'NOT_FOUND', 'No read-only Console resource exists at this path.')
+          throw new ConsoleBffError(405, 'FORBIDDEN', 'The Console BFF exposes read-only GET resources only.')
+        }
+        if (url.search) throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'Investigation requests do not accept query parameters.')
         await handleInvestigationHttp({
           request,
           pathname: url.pathname,
           correlationId: requestCorrelationId,
           service: investigationService,
-          authorizer,
+          timeoutMs: investigationTimeoutMs,
+          authorizeContext: investigationAuthorizer,
+          response,
           expectedOrigin,
           markAuthorized: () => lifecycle.mark('AUTHZ_CHECKED'),
           send: (status, payload) => sendJson(response, status, payload, requestCorrelationId),
@@ -338,6 +347,7 @@ export const createConsoleBffHandler = ({
       })
       sendJson(response, 200, payload, requestCorrelationId)
     } catch (error) {
+      if (response.destroyed) return
       if (error instanceof ConsoleBffError) {
         sendJson(
           response,

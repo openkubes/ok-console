@@ -240,6 +240,7 @@ export const allowedSessionMethods = (env, ordinaryLocal) => {
 
 export const createSessionRuntime = async ({
   env = process.env,
+  fixtureOidcSessions = false,
   fileReader = readFile,
   poolFactory = (configuration) => new Pool(configuration),
   storeFactory = (configuration) => new PostgresSessionStore(configuration),
@@ -282,6 +283,12 @@ export const createSessionRuntime = async ({
     await secretFile(required(env, 'OK_CONSOLE_POSTGRES_URL_FILE'), 'OK_CONSOLE_POSTGRES_URL_FILE', fileReader),
     env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true',
   )
+  if (fixtureOidcSessions) {
+    const database = new URL(connectionString)
+    if (database.hostname !== '127.0.0.1' || database.search || !database.port) {
+      throw new SessionRuntimeConfigurationError('Fixture investigations require a literal loopback PostgreSQL URL with an explicit port and no query options.')
+    }
+  }
   const allowInsecureLoopback = env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true'
   const ssl = allowInsecureLoopback
     ? false
@@ -312,7 +319,7 @@ export const createSessionRuntime = async ({
   pool.on?.('error', error => {
     console.error(JSON.stringify({ event: 'PG_POOL_FAILED', errorCode: startErrorCode(classifyPgError(error)) }))
   })
-  const allowedMethods = allowedSessionMethods(env, ordinaryLocal)
+  const allowedMethods = fixtureOidcSessions ? ['OIDC'] : allowedSessionMethods(env, ordinaryLocal)
   let sessionStore
   try {
     sessionStore = storeFactory({
@@ -332,11 +339,13 @@ export const createSessionRuntime = async ({
     await pool.end().catch(() => {})
     throw error
   }
-  const authorizer = ({ request, permission }) => sessionStore.authorize(request.headers.cookie, {
-    permission,
-    environmentId,
-    tenantId,
-  })
+  const authorizationRequest = (permission) => ({ permission, environmentId, tenantId })
+  const authorizer = ({ request, permission }) => sessionStore.authorize(request.headers.cookie, authorizationRequest(permission))
+  const investigationAuthorizer = ({ request, starting }) => sessionStore.authorizeContext(
+    request.headers.cookie,
+    authorizationRequest('evidence.read'),
+    { additionalPermissions: starting ? ['clusters.read'] : [] },
+  )
   let oidcHandler = null
   let authenticationAudit = null
   if (env.OK_CONSOLE_OIDC_ENABLED === 'true') {
@@ -467,6 +476,7 @@ export const createSessionRuntime = async ({
     sessionStore,
     expectedOrigin,
     authorizer,
+    investigationAuthorizer,
     oidcHandler,
     localAccessHandler,
     authenticationAudit,

@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openkubes.io/contracts/console/investigation/v1alpha2/investigation-result.schema.json",
+  "title": "Typed synthetic investigation result",
+  "description": "Server-selected version marker for typed fixture projection and deterministic, coded analysis. The presentation envelope is unchanged.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "investigationId",
+    "correlationId",
+    "startedAt",
+    "completedAt",
+    "scenario",
+    "target",
+    "source",
+    "analysis",
+    "evidence",
+    "hypotheses",
+    "verification",
+    "recommendations",
+    "outcome",
+    "reproducibility"
+  ],
+  "properties": {
+    "investigationId": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/properties/investigationId"
+    },
+    "correlationId": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/properties/correlationId"
+    },
+    "startedAt": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/properties/startedAt"
+    },
+    "completedAt": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/properties/completedAt"
+    },
+    "scenario": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/properties/scenario"
+    },
+    "target": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha2/investigation-pack.schema.json#/$defs/target"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "liveClusterAccess",
+        "packDigest",
+        "observedAt",
+        "freshness"
+      ],
+      "properties": {
+        "kind": {
+          "const": "typed-fixture-projection"
+        },
+        "liveClusterAccess": {
+          "const": false
+        },
+        "packDigest": {
+          "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/$defs/digest"
+        },
+        "observedAt": {
+          "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/$defs/time"
+        },
+        "freshness": {
+          "const": "Unknown"
+        }
+      }
+    },
+    "analysis": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "liveModel",
+            "diagnosisCode",
+            "evidenceRefs"
+          ],
+          "properties": {
+            "kind": {
+              "const": "port-produced"
+            },
+            "liveModel": {
+              "const": false
+            },
+            "diagnosisCode": {
+              "const": "INSUFFICIENT_EVIDENCE"
+            },
+            "evidenceRefs": {
+              "type": "array",
+              "maxItems": 0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "liveModel",
+            "diagnosisCode",
+            "evidenceRefs"
+          ],
+          "properties": {
+            "kind": {
+              "const": "port-produced"
+            },
+            "liveModel": {
+              "const": false
+            },
+            "diagnosisCode": {
+              "const": "REPEATED_CONTAINER_RESTARTS"
+            },
+            "evidenceRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,62}#/containers/[0-7]/(waitingReason|restartCount)$"
+              },
+              "minItems": 2,
+              "maxItems": 2,
+              "uniqueItems": true
+            },
+            "suggestionCategory": {
+              "const": "REVIEW_STARTUP_CONFIGURATION"
+            }
+          }
+        }
+      ]
+    },
+    "evidence": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/properties/evidence"
+    },
+    "hypotheses": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/properties/hypotheses"
+    },
+    "verification": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/properties/verification"
+    },
+    "recommendations": {
+      "allOf": [
+        {
+          "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/properties/recommendations"
+        },
+        {
+          "maxItems": 1
+        }
+      ]
+    },
+    "outcome": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/properties/outcome"
+    },
+    "reproducibility": {
+      "$ref": "https://openkubes.io/contracts/console/investigation/v1alpha1/investigation-result.schema.json#/properties/reproducibility"
+    },
+    "schema": {
+      "const": "openkubes.console.investigation-result/v1alpha2"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "analysis": {
+            "properties": {
+              "diagnosisCode": {
+                "const": "INSUFFICIENT_EVIDENCE"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "outcome": {
+            "const": "inconclusive"
+          },
+          "recommendations": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "outcome": {
+            "const": "completed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "analysis": {
+            "required": [
+              "suggestionCategory"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "recommendations": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "recommendations": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
+}

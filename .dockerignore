@@ -8,5 +8,10 @@ test-results
 blob-report
 dist
 node_modules
+.okai-dev
 *.local
 .DS_Store
+
+# Local provider release metadata and qualification scripts stay outside both image contexts.
+scripts/okai-local
+scripts/okai-linux

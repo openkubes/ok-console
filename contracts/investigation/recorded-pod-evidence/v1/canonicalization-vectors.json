@@ -1,0 +1,29 @@
+[
+  {
+    "input": {
+      "z": 2,
+      "a": {
+        "y": false,
+        "x": "ä"
+      },
+      "list": [
+        3,
+        1,
+        null
+      ]
+    },
+    "canonical": "{\"a\":{\"x\":\"ä\",\"y\":false},\"list\":[3,1,null],\"z\":2}",
+    "sha256": "8e627ba1abab584ae960fd657756ef8893b23ccea8f89bc0cd9254948a9a07cd"
+  },
+  {
+    "input": {
+      "resourceVersion": "00042",
+      "status": {
+        "ready": false,
+        "containers": []
+      }
+    },
+    "canonical": "{\"resourceVersion\":\"00042\",\"status\":{\"containers\":[],\"ready\":false}}",
+    "sha256": "167e538a3ea7b92b57d21849e422ba32232f147523dd85cf4837b542afc2350d"
+  }
+]

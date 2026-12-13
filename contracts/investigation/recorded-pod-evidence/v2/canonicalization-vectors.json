@@ -1,0 +1,16 @@
+[
+  {
+    "input": {
+      "schema": "openkubes.console.recorded-pod-evidence/v2",
+      "canonicalization": "okai-canonical-json/v1",
+      "manifest": {
+        "recordId": "recorded-restarts",
+        "capturedAt": "2026-11-01T10:00:01.000Z",
+        "importedAt": "2026-11-30T10:00:00.000Z",
+        "resourceVersion": "00042"
+      }
+    },
+    "canonical": "{\"canonicalization\":\"okai-canonical-json/v1\",\"manifest\":{\"capturedAt\":\"2026-11-01T10:00:01.000Z\",\"importedAt\":\"2026-11-30T10:00:00.000Z\",\"recordId\":\"recorded-restarts\",\"resourceVersion\":\"00042\"},\"schema\":\"openkubes.console.recorded-pod-evidence/v2\"}",
+    "sha256": "9723cdd60f76303198050440ac598de85d0ed9f6047c82313ce262dde72e0f3d"
+  }
+]

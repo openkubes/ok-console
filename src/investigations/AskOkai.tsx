@@ -1,0 +1,329 @@
+import { useEffect, useRef, useState } from 'react'
+import { csrfToken } from '../auth/authClient'
+import { formatObservedAt } from '../formatObservedAt'
+import { PRESENTATION_CONTRACT_VERSION } from '../domain/presentationContract'
+import './askOkai.css'
+
+const INVESTIGATIONS = '/api/console/v0/investigations'
+const TYPED_SCHEMA = 'openkubes.console.investigation-result/v1alpha2'
+const RECORDED_SCHEMA = 'openkubes.console.investigation-result/v1alpha7'
+const FUNCTIONAL_SCHEMA = 'openkubes.console.investigation-result/v1alpha5'
+const RESULT_ID = /^inv-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const EVIDENCE_ID = /^[a-z0-9][a-z0-9-]{0,62}$/
+
+type Target = { cluster: string; namespace: string; clusterUid?: string; namespaceUid?: string; workload: { kind: string; name: string; uid?: string } }
+type Scenario = { id: string; title: string; synthetic: true; target: Target; evidenceMode?: 'recorded' }
+type InvestigationEnvelope<T> = { data: T; meta?: { warnings?: { code: string; message: string }[] } }
+type Claim = { id: string; statement: string; status: string; factRef: string | null; observed?: unknown }
+type OllamaProducer = { kind: 'local-model'; transport: 'ollama-chat'; model: string; version: string
+  modelDigest: string; quantization: string; reasoningPolicy: { id: string; sha256: string } }
+type RecordedProvenance = {
+  recordId: string; source: 'synthetic'; resourceVersion: string; capturedAt: string; importedAt: string
+  target: Target; inputDigest: string; payloadDigest: string
+  collector: { id: string; keyId: string; buildDigest: string; policy: string }
+}
+type Result = {
+  investigationId: string
+  scenario: Scenario
+  target: Target
+  schema?: typeof TYPED_SCHEMA | typeof FUNCTIONAL_SCHEMA | typeof RECORDED_SCHEMA
+  source: { kind: 'fixture' | 'typed-fixture-projection' | 'recorded-synthetic-pod'; liveClusterAccess: false; freshness: 'Unknown'
+    observedAt: string; envelopeSchema?: string; canonicalization?: string; signerTrust?: string; provenance?: RecordedProvenance; provenanceVerification?: 'verified'; envelopeDigest?: string }
+  analysis: { diagnosisCode?: string; kind: 'recorded' | 'port-produced'; liveModel: boolean; producer?: string | OllamaProducer }
+  outcome: 'completed' | 'inconclusive'
+  verification: { basis: string; assessment: string }
+  hypotheses: { id: string; statement: string; status: string; claims: Claim[] }[]
+  evidence: { id: string; type: string; integrity: string; clusterBinding: string }[]
+  recommendations: { id: string; text: string; actionClass: string; eligible: boolean; executionStatus: 'not_executed' }[]
+}
+
+const ollamaProducer = (producer: Result['analysis']['producer']): producer is OllamaProducer =>
+  typeof producer === 'object' && producer?.kind === 'local-model' && producer.transport === 'ollama-chat'
+  && typeof producer.model === 'string' && /^[a-z0-9][a-z0-9.:-]{0,79}$/.test(producer.model)
+  && typeof producer.version === 'string' && /^[a-z0-9][a-z0-9.-]{0,79}$/.test(producer.version)
+  && typeof producer.modelDigest === 'string' && /^[a-f0-9]{64}$/.test(producer.modelDigest)
+  && typeof producer.quantization === 'string' && /^[A-Z0-9_]{1,24}$/.test(producer.quantization)
+  && producer.reasoningPolicy?.id === 'openkubes.okai.reasoning-policy/pod-status/v1'
+  && typeof producer.reasoningPolicy.sha256 === 'string' && /^[a-f0-9]{64}$/.test(producer.reasoningPolicy.sha256)
+  && producer.reasoningPolicy.sha256 === import.meta.env.VITE_OKAI_POLICY_SHA256
+
+const FAILURE_MESSAGES = new Map([
+  ['provider_unavailable', 'The local model is unavailable. Check the local Ollama profile before trying again.'],
+  ['busy', 'Ask OKAI is busy. Wait for the current investigation to finish before trying again.'],
+  ['restart_required', 'The provider did not confirm that the previous request ended. Confirm Ollama is idle, then restart the demo.'],
+  ['timeout', 'The investigation timed out and no result was produced. If the provider is still busy, wait before restarting the demo.'],
+  ['rejected', 'The proposed result failed validation and was withheld.'],
+])
+const CLIENT_DEADLINE_MS = 98_000
+const REJECTED_RESULT = 'The Console returned an incompatible fixture result.'
+const validTarget = (target: Target | undefined): target is Target => Boolean(target
+  && [target.cluster, target.namespace, target.workload?.kind, target.workload?.name]
+    .every((value) => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/.test(value)))
+const sameTarget = (left: Target, right: Target) => left.cluster === right.cluster && left.namespace === right.namespace
+  && left.workload.kind === right.workload.kind && left.workload.name === right.workload.name
+
+const isFunctionalResult = (schema: Result['schema']) => schema === FUNCTIONAL_SCHEMA || schema === RECORDED_SCHEMA
+const sameRecordedTarget = (left: Target, right: Target) => validTarget(left) && validTarget(right) && sameTarget(left, right)
+  && [left.clusterUid, left.namespaceUid, left.workload.uid].every((uid) => typeof uid === 'string' && /^syn-[a-z0-9-]+$/.test(uid))
+  && left.clusterUid === right.clusterUid && left.namespaceUid === right.namespaceUid && left.workload.uid === right.workload.uid
+
+function validRecordedResult(result: Result, scenario: Scenario) {
+  const { provenance, provenanceVerification, envelopeDigest } = result.source
+  const validDigest = (value: unknown) => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value)
+  return result.scenario.evidenceMode === 'recorded' && provenance?.source === 'synthetic'
+    && result.source.envelopeSchema === 'openkubes.console.recorded-pod-evidence/v2'
+    && result.source.canonicalization === 'okai-canonical-json/v1'
+    && result.source.signerTrust === 'launch-scoped-synthetic'
+    && provenance.recordId === scenario.id && provenanceVerification === 'verified'
+    && sameRecordedTarget(provenance.target, result.target) && sameRecordedTarget(result.target, scenario.target)
+    && provenance.capturedAt === result.source.observedAt && Number.isFinite(Date.parse(provenance.capturedAt))
+    && Number.isFinite(Date.parse(provenance.importedAt)) && Date.parse(provenance.importedAt) >= Date.parse(provenance.capturedAt)
+    && typeof provenance.resourceVersion === 'string' && /^[a-zA-Z0-9._-]{1,64}$/.test(provenance.resourceVersion)
+    && provenance.collector?.id === 'okai-synthetic-pod-collector' && provenance.collector.policy === 'synthetic-pod-status/v1'
+    && [provenance.collector.keyId, provenance.collector.buildDigest, provenance.inputDigest, provenance.payloadDigest, envelopeDigest].every(validDigest)
+}
+
+class InvestigationMessage extends Error {}
+
+const label = (value: string) => value.replaceAll('_', ' ')
+const evidencePath = (investigationId: string, evidenceId: string) =>
+  RESULT_ID.test(investigationId) && EVIDENCE_ID.test(evidenceId)
+    ? `${INVESTIGATIONS}/${investigationId}/evidence/${evidenceId}`
+    : undefined
+
+function validFunctionalResult(result: Result, target: Target) {
+  const { hypotheses, evidence, recommendations, verification } = result
+  if (!validTarget(result.target) || !sameTarget(result.target, target)
+    || !verification || typeof verification.basis !== 'string' || typeof verification.assessment !== 'string'
+    || !Array.isArray(evidence) || !evidence.every((item) => item && EVIDENCE_ID.test(item.id)
+      && [item.type, item.integrity, item.clusterBinding].every((value) => typeof value === 'string'))
+    || !Array.isArray(recommendations) || !recommendations.every((item) => item && typeof item.text === 'string')
+    || !Array.isArray(hypotheses) || !hypotheses.length) return false
+  if (!hypotheses.every((item) => item && typeof item.statement === 'string' && typeof item.status === 'string'
+    && Array.isArray(item.claims) && item.claims.length && item.claims.every((claim) => claim
+      && typeof claim.statement === 'string' && typeof claim.status === 'string'
+      && (claim.factRef === null || typeof claim.factRef === 'string')))) return false
+  const claims = hypotheses.flatMap((hypothesis) => hypothesis.claims)
+  if (result.outcome === 'inconclusive') {
+    return result.analysis.diagnosisCode === 'INSUFFICIENT_EVIDENCE' && claims.every((claim) => claim.status !== 'supported')
+  }
+  return result.analysis.diagnosisCode === 'REPEATED_CONTAINER_RESTARTS'
+    && verification.basis === 'established' && verification.assessment === 'fully_supported'
+    && claims.every(({ status, factRef }) => status === 'supported' && evidence.some((item) =>
+      item.id === factRef?.split('#')[0] && item.integrity === 'verified' && item.clusterBinding === 'bound'))
+}
+
+async function request<T>(path: string, kind: string, init: RequestInit): Promise<InvestigationEnvelope<T>> {
+  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', ...init }).catch(() => {
+    init.signal?.throwIfAborted()
+    throw new InvestigationMessage('The Console could not be reached. Check the local BFF and try again.')
+  })
+  if (response.status === 401 || response.status === 403) throw new InvestigationMessage('Your session cannot use fixture investigations. Sign in again or check your access.')
+  if (!response.ok) {
+    if (response.status === 503) {
+      const fault = await response.json().catch(() => null)
+      if (fault?.apiVersion === PRESENTATION_CONTRACT_VERSION && fault.kind === 'Error'
+        && fault.error?.code === 'SOURCE_UNAVAILABLE'
+        && Array.isArray(fault.error.details)
+        && fault.error.details.some((detail: { reason?: string } | null) => detail?.reason === 'REASONING_UNAVAILABLE')) {
+        const detail = fault.error.details.find((entry: { reason?: string } | null) => entry?.reason === 'REASONING_UNAVAILABLE')
+        throw new InvestigationMessage(FAILURE_MESSAGES.get(detail?.investigationState)
+          ?? 'Fixture reasoning is unavailable. No result was produced.')
+      }
+    }
+    throw new InvestigationMessage('The fixture investigation is unavailable. Try again.')
+  }
+  const payload = await response.json()
+  if (payload?.apiVersion !== PRESENTATION_CONTRACT_VERSION || payload.kind !== kind || !payload.data) {
+    throw new InvestigationMessage('The Console returned an incompatible investigation response.')
+  }
+  return payload
+}
+
+function InvestigationResult({ result, notice }: { result: Result; notice: string }) {
+  const linkFor = (id: string) => result.evidence.some((item) => item.id === id) ? evidencePath(result.investigationId, id) : undefined
+  const producer = result.analysis.producer
+  const functional = ollamaProducer(producer)
+  const recorded = result.schema === RECORDED_SCHEMA ? result.source.provenance : undefined
+  const recommendations = result.recommendations.filter((item) => item.eligible && item.executionStatus === 'not_executed'
+    && (!functional || (result.verification.assessment === 'fully_supported' && item.actionClass === 'read_only_check')))
+  return <div className="okai-results">
+    <section className="panel okai-summary" aria-label="Investigation result">
+      <div className="okai-summary-heading">
+        <div><h2>{result.outcome === 'completed'
+            ? (functional ? 'Repeated container restarts' : 'Investigation complete')
+            : (functional ? 'Insufficient evidence' : 'Investigation inconclusive')}</h2>
+          <p>{result.scenario.title}</p></div>
+        <span className="okai-status">{label(result.verification.assessment)}</span>
+      </div>
+      <div className="okai-notice" role="note">{notice}</div>
+      <dl className="okai-metadata">
+        <div><dt>Evidence basis</dt><dd>{label(result.verification.basis)}</dd></div>
+        <div><dt>{recorded ? 'Capture time' : 'Fixture collected'}</dt><dd><time dateTime={result.source.observedAt}>{formatObservedAt(result.source.observedAt)}</time></dd></div>
+        <div><dt>Freshness</dt><dd>{result.source.freshness}</dd></div>
+        {isFunctionalResult(result.schema) && ollamaProducer(producer) && <>
+          <div><dt>Local model</dt><dd>{producer.model} · {producer.quantization}</dd></div>
+          <div><dt>Provider</dt><dd>Ollama {producer.version}</dd></div>
+        </>}
+        {recorded && <>
+          <div><dt>Recorded source</dt><dd>{recorded.target.cluster} / {recorded.target.namespace} / {recorded.target.workload.name}</dd></div>
+          <div><dt>Pod UID</dt><dd>{recorded.target.workload.uid}</dd></div>
+          <div><dt>Resource version</dt><dd>{recorded.resourceVersion}</dd></div>
+          <div><dt>Imported at</dt><dd><time dateTime={recorded.importedAt}>{formatObservedAt(recorded.importedAt)}</time></dd></div>
+          <div><dt>Collector</dt><dd>{recorded.collector.id}</dd></div>
+          <div><dt>Signer trust</dt><dd>Launch-scoped synthetic signer</dd></div>
+          <div><dt>Provenance verification</dt><dd>Signature and evidence digest verified</dd></div>
+        </>}
+      </dl>
+    </section>
+    <section className="panel" aria-labelledby="okai-claims">
+      <h2 id="okai-claims">Investigation claims</h2>
+      {result.hypotheses.map((hypothesis) => <div className="okai-hypothesis" key={hypothesis.id}>
+        <h3>{hypothesis.statement}</h3><span className="okai-status">{label(hypothesis.status)}</span>
+        <ul>{hypothesis.claims.map((claim) => {
+          const evidenceId = typeof claim.factRef === 'string' ? claim.factRef.split('#')[0] : ''
+          const link = linkFor(evidenceId)
+          return <li key={claim.id}>
+            <div><strong>{claim.statement}</strong>
+              {functional && claim.status === 'supported' && (claim.observed === 'CRASH_LOOP_BACK_OFF' || Number.isSafeInteger(claim.observed))
+                && <small>Fixture value: {claim.observed === 'CRASH_LOOP_BACK_OFF' ? 'CrashLoopBackOff' : String(claim.observed)}</small>}
+              {link && <a href={link}>Evidence {evidenceId}</a>}</div>
+            <span className="okai-status">{label(claim.status)}</span>
+          </li>
+        })}</ul>
+      </div>)}
+    </section>
+    <section className="panel" aria-labelledby="okai-evidence">
+      <h2 id="okai-evidence">Evidence</h2>
+      <ul>{result.evidence.map((item) => {
+        const link = linkFor(item.id)
+        return <li key={item.id}>
+          <div>{link ? <a href={link}>{item.id}</a> : <strong>{item.id}</strong>}<small>{item.type}</small></div>
+          <span className="okai-status">{label(item.integrity)} · {label(item.clusterBinding)}</span>
+        </li>
+      })}</ul>
+    </section>
+    <section className="panel" aria-labelledby="okai-guidance">
+      <h2 id="okai-guidance">Recommendations</h2>
+      {recommendations.length > 0
+        ? <ul>{recommendations.map((item) => <li key={item.id}>
+          <strong>{item.text}</strong><span className="okai-status">Not executed</span>
+        </li>)}</ul>
+        : <p>No evidence-backed recommendation is available for this result.</p>}
+    </section>
+  </div>
+}
+
+export default function AskOkai({ functional = false }: { functional?: boolean }) {
+  const [scenarios, setScenarios] = useState<Scenario[]>([])
+  const [selected, setSelected] = useState('')
+  const [result, setResult] = useState<{ data: Result; notice: string }>()
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [pending, setPending] = useState(false)
+  const running = useRef<AbortController | null>(null)
+  const scenario = scenarios.find(({ id }) => id === selected)
+  useEffect(() => {
+    const controller = new AbortController()
+    request<{ scenarios: Scenario[] }>(`${INVESTIGATIONS}/scenarios`, 'InvestigationScenarioList', { signal: controller.signal })
+      .then(({ data: { scenarios: items } }) => {
+        if (controller.signal.aborted) return
+        const curated = items.filter(({ id, synthetic }) => synthetic === true && EVIDENCE_ID.test(id))
+          .filter((item) => !functional || validTarget(item.target))
+        setScenarios(curated)
+        setSelected(curated[0]?.id ?? '')
+      })
+      .catch((problem: Error) => { if (!controller.signal.aborted) setError(problem instanceof InvestigationMessage ? problem.message : 'Fixture scenarios could not be loaded.') })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => {
+      controller.abort()
+      running.current?.abort()
+    }
+  }, [functional])
+
+  async function investigate() {
+    if (running.current || !scenario) return
+    const token = csrfToken(document.cookie)
+    setError('')
+    setResult(undefined)
+    if (!token) {
+      setError('The session is missing its request verification token. Sign in again.')
+      return
+    }
+    const controller = new AbortController()
+    running.current = controller
+    const deadline = AbortSignal.timeout(CLIENT_DEADLINE_MS)
+    const signal = AbortSignal.any([controller.signal, deadline])
+    setPending(true)
+    try {
+      const { data: recorded, meta } = await request<Result>(INVESTIGATIONS, 'InvestigationResult', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+        body: JSON.stringify({ scenarioId: selected }), signal,
+      })
+      const supported = (recorded.schema === undefined && recorded.source.kind === 'fixture' && recorded.analysis.kind === 'recorded')
+        || (recorded.schema === TYPED_SCHEMA && recorded.source.kind === 'typed-fixture-projection' && recorded.analysis.kind === 'port-produced')
+        || (recorded.schema === FUNCTIONAL_SCHEMA && recorded.source.kind === 'typed-fixture-projection'
+          && recorded.analysis.kind === 'port-produced' && ollamaProducer(recorded.analysis.producer))
+        || (recorded.schema === RECORDED_SCHEMA && recorded.source.kind === 'recorded-synthetic-pod'
+          && recorded.analysis.kind === 'port-produced' && ollamaProducer(recorded.analysis.producer))
+      if (!supported || (functional !== isFunctionalResult(recorded.schema))
+        || recorded.scenario.synthetic !== true || recorded.scenario.id !== selected
+        || recorded.source.freshness !== 'Unknown' || recorded.source.liveClusterAccess !== false
+        || recorded.analysis.liveModel !== isFunctionalResult(recorded.schema)
+        || !RESULT_ID.test(recorded.investigationId)
+        || !['completed', 'inconclusive'].includes(recorded.outcome)) {
+        throw new InvestigationMessage(REJECTED_RESULT)
+      }
+      if (functional && !validFunctionalResult(recorded, scenario.target)) throw new InvestigationMessage(REJECTED_RESULT)
+      if ((recorded.schema === RECORDED_SCHEMA) !== (scenario.evidenceMode === 'recorded')
+        || (recorded.schema === RECORDED_SCHEMA && !validRecordedResult(recorded, scenario))) throw new InvestigationMessage(REJECTED_RESULT)
+      const notice = Array.isArray(meta?.warnings)
+        ? meta.warnings.find((warning) => warning?.code === 'SYNTHETIC_FIXTURE')?.message
+        : undefined
+      if (typeof notice !== 'string' || !notice.trim()) {
+        throw new InvestigationMessage('The Console returned a fixture result without its synthetic analysis notice.')
+      }
+      signal.throwIfAborted()
+      if (!controller.signal.aborted) setResult({ data: recorded, notice })
+    } catch (problem) {
+      if (!controller.signal.aborted) setError(deadline.aborted ? FAILURE_MESSAGES.get('timeout')!
+        : problem instanceof InvestigationMessage ? problem.message : REJECTED_RESULT)
+    } finally {
+      running.current = null
+      if (!controller.signal.aborted) setPending(false)
+    }
+  }
+
+  const subtitle = result?.data.schema === RECORDED_SCHEMA ? 'Recorded synthetic Pod evidence · Local model-assisted analysis'
+    : (result?.data.schema === FUNCTIONAL_SCHEMA) ? 'Synthetic fixture · Local model-assisted analysis'
+    : result?.data.schema === TYPED_SCHEMA ? 'Synthetic fixture · Deterministic analysis'
+      : result ? 'Synthetic fixture · Recorded analysis' : functional ? 'Investigate a synthetic Pod status snapshot using the local model.' : 'Synthetic fixture analysis'
+  return <div className="okai-view">
+    <div className="page-title"><div>
+      <h1>Ask OKAI</h1>
+      <p>{subtitle}</p>
+    </div></div>
+    <section className="panel okai-picker" aria-label="Fixture scenario">
+      {functional && <div className="okai-fixture-label"><span className="okai-status">{scenario?.evidenceMode === 'recorded' ? 'Recorded synthetic evidence' : 'Synthetic fixture mode'}</span><span>Read-only · No cluster access</span></div>}
+      {loading ? <p role="status">Loading fixture scenarios…</p> : <>
+        <label htmlFor="okai-scenario">Investigation scenario</label>
+        <div className="okai-picker-actions">
+          <select id="okai-scenario" value={selected} disabled={pending || !scenarios.length}
+            onChange={(event) => { setSelected(event.target.value); setResult(undefined); setError('') }}>
+            {!scenarios.length && <option value="">No scenarios available</option>}
+            {scenarios.map(({ id, title }) => <option value={id} key={id}>{title}</option>)}
+          </select>
+          <button type="button" className="primary-button" onClick={() => void investigate()} disabled={pending || !selected}>Ask OKAI</button>
+        </div>
+        {functional && validTarget(scenario?.target) && <dl className="okai-metadata okai-context" aria-label="Selected workload context">
+          <div><dt>Workload</dt><dd>{scenario.target.workload.kind} / {scenario.target.workload.name}</dd></div>
+          <div><dt>Namespace</dt><dd>{scenario.target.namespace}</dd></div>
+          <div><dt>Fixture cluster</dt><dd>{scenario.target.cluster}</dd></div>
+        </dl>}
+      </>}
+      {pending && <p className="okai-progress" role="status">{functional ? 'Evaluating the fixture and verifying evidence…' : 'Evaluating the synthetic fixture…'}</p>}
+      {error && <p role="alert">{error}</p>}
+    </section>
+    {result && <InvestigationResult result={result.data} notice={result.notice}/>}
+  </div>
+}

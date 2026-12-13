@@ -19,6 +19,8 @@ designed for sovereign fleets._
 
 ## Run locally
 
+For the synthetic Ask OKAI demo and its optional private local runtime, see the [OK AI developer quickstart](docs/development/OKAI-QUICKSTART.md). Run `make help` for the maintained developer commands.
+
 Prerequisites: Node.js 20 or newer and pnpm 9 or newer.
 
 ```bash

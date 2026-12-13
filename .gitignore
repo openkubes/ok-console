@@ -1,5 +1,7 @@
 node_modules
+/.okai-dev/
 dist/
+dist-okai-functional/
 coverage/
 playwright-report/
 test-results/

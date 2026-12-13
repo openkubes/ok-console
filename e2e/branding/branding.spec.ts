@@ -5,6 +5,7 @@ const signIn = async (page: Page) => {
   await page.getByRole('button', { name: /Continue with OpenKubes Identity/ }).click()
   await page.getByRole('button', { name: /Simulate identity provider return/i }).click()
   await page.getByRole('button', { name: /Enter Console/i }).click()
+  await expect(page.getByRole('radio', { name: 'Solarized Light', exact: true })).toBeChecked()
 }
 
 const watchConsole = (page: Page) => {

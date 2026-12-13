@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import fixture from './fixtures/ok170-release.json'
 import rehearsalRelease from './fixtures/ok170-rehearsal/release.json'
+import { stageRehearsalBuilder } from './fixtures/ok170-rehearsal/pin-cases.mjs'
 import { sentinelEntry } from './fixtures/releasedRecovery'
 import { findRejectedImage, parse } from './recovery-image.mjs'
 
@@ -644,7 +645,8 @@ it.each(['post-upgrade', 'rollback', 'forward'])('refuses pre-H at the %s checkp
 })
 
 it.each(['pre-h', 'post-h'] as const)('lists required admissions for %s and renders the reviewed pair', (ownership) => {
-  const result = build(rehearsalRelease, verifierArgs(ownership), deploy, false)
+  const scripts = stageRehearsalBuilder(mkdtempSync(join(dir, 'rehearsal-')))
+  const result = build(rehearsalRelease, verifierArgs(ownership), scripts, false)
   expect(result.status, result.stderr).toBe(0)
   const manifest = read(result.out, 'manifest')
   expect(manifest.release).toEqual(rehearsalRelease)

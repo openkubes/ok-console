@@ -20,10 +20,6 @@
     "value": "ok-shared"
   },
   {
-    "name": "OK_CONSOLE_DRY_RUN_URL",
-    "value": "http://ok147-console-dry-run.openkubes-system.svc.cluster.local:8790"
-  },
-  {
     "name": "OK_CONSOLE_TENANT_ID",
     "value": "platform"
   },
@@ -114,5 +110,9 @@
   {
     "name": "OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION",
     "value": "false"
+  },
+  {
+    "name": "OK_CONSOLE_DRY_RUN_URL",
+    "value": "http://ok147-console-dry-run.openkubes-system.svc.cluster.local:8790"
   }
 ]

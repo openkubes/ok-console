@@ -19,12 +19,31 @@ const child = (role) => release[role].platforms['linux/amd64']
 const reference = (role) => release[role].image.split('@')[0] + '@' + child(role)
 const deployImage = (obj) => obj.spec.template.spec.containers[0].image
 
-function stage(root) {
+// The committed rehearsal (fixtures/ok170-rehearsal/release.json) replays the pre-window state.
+// Its C0/P0 differ from the tracked pins, and its C1/P1 children equal them. The builder refuses
+// C0/C1 overlap, so the staged copy restores the pre-window pins.
+export function stageRehearsalBuilder(root) {
   const deploy = join(root, 'deploy/kubernetes')
-  for (const name of ['overlays', 'base', 'build-ok170-g0-package.mjs', 'ok170-gates.mjs', 'verify-recovery-image.sh',
-    'recovery-image.mjs', 'recovery-render.mjs', 'render-ok-shared-recovery.mjs']) {
-    cpSync(join(source, name), join(deploy, name), { recursive: true })
+  for (const entry of [
+    'overlays', 'base', 'build-ok170-g0-package.mjs', 'ok170-gates.mjs', 'verify-recovery-image.sh',
+    'recovery-image.mjs', 'recovery-render.mjs', 'render-ok-shared-recovery.mjs',
+    'verify-ok-shared-readonly.sh', 'fixtures/ok170-rehearsal/inputs',
+  ]) {
+    cpSync(join(source, entry), join(deploy, entry), { recursive: true })
   }
+  const live = join(deploy, 'overlays/ok-shared-live')
+  const consolePin = join(live, 'kustomization.yaml')
+  const producerPin = join(live, 'producer-deployment.yaml')
+  const consoleText = readFileSync(consolePin, 'utf8')
+  const stagedConsole = consoleText.replace(/digest: sha256:[a-f0-9]{64}/, `digest: ${parent('C0')}`)
+  assert(stagedConsole !== consoleText, 'Staging the Console C0 pin did not change the live overlay')
+  const producerText = readFileSync(producerPin, 'utf8')
+  const stagedProducer = producerText.replace(
+    /image: ghcr\.io\/openkubes\/observed-state-producer@sha256:[a-f0-9]{64}/, `image: ${release.P0.image}`,
+  )
+  assert(stagedProducer !== producerText, 'Staging the producer P0 pin did not change the live overlay')
+  writeFileSync(consolePin, stagedConsole)
+  writeFileSync(producerPin, stagedProducer)
   return deploy
 }
 
@@ -345,7 +364,7 @@ printf '%s\n' '---' 'kind: Pod' 'spec:' '  containers:' '  - name: extra' '    i
   ['recovery-rejected-image', image, /  if \(rejected\).*\/\/ guard: recovery-rejected-image/, '  void rejected', (root, deploy) => {
     for (const field of ['index', 'arm64', 'amd64', 'bootstrap-tag', 'breakglass-tag', 'revision']) {
       const sub = join(root, field)
-      const staged = stage(sub)
+      const staged = stageRehearsalBuilder(sub)
       // Keep the mutated module in each independent staged case.
       cpSync(join(deploy, image), join(staged, image))
       recoveryRefuses(sub, staged, field)
@@ -395,7 +414,7 @@ export async function pinMutations(matches, uniqueMutationSite) {
   for (const [id, file, search, replacement, check] of [...cases, ...deny]) {
     if (!matches(id)) continue
     const root = mkdtempSync(join(tmpdir(), 'ok170-pin-mutation-'))
-    const deploy = stage(root)
+    const deploy = stageRehearsalBuilder(root)
     const path = join(deploy, file)
     try {
       const text = readFileSync(path, 'utf8')
@@ -404,7 +423,7 @@ export async function pinMutations(matches, uniqueMutationSite) {
       const line = text.slice(0, offset).split('\n').length
       await check(root, deploy)
       const mutated = join(root, 'mutated')
-      const mutantDeploy = stage(mutated)
+      const mutantDeploy = stageRehearsalBuilder(mutated)
       writeFileSync(join(mutantDeploy, file), text.replace(from, replacement))
       let error
       try { await check(mutated, mutantDeploy) } catch (failure) { error = failure }

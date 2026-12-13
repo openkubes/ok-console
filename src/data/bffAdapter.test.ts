@@ -1,17 +1,156 @@
 import { describe, expect, it, vi } from 'vitest'
+import { createElement } from 'react'
+import { render, screen, within } from '@testing-library/react'
 import platformOverview from '../../contracts/presentation/v0alpha1/examples/platform-overview.json'
 import clusterList from '../../contracts/presentation/v0alpha1/examples/cluster-list.json'
 import clusterDetail from '../../contracts/presentation/v0alpha1/examples/cluster-detail.json'
 import evidenceReference from '../../contracts/presentation/v0alpha1/examples/evidence-reference.json'
 import sourceUnavailable from '../../contracts/presentation/v0alpha1/examples/error-source-unavailable.json'
+import App from '../App'
+import type { ConsoleAuthClient } from '../auth/authClient'
+import type { PlatformOverviewData } from '../domain/presentationContract'
 import { clusterPresentation } from '../observationPresentation'
 import { BffConsoleAdapter } from './bffAdapter'
+import { consoleData } from './consoleData'
+
+vi.mock('./consoleData', async importOriginal => ({
+  ...await importOriginal<typeof import('./consoleData')>(), consoleDataMode: 'bff',
+}))
 
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json' },
   })
+
+const liveSummary = {
+  ...clusterList.data.items[1], id: 'cluster-ok-shared', name: 'ok-shared', evidenceId: 'ev-ok-shared',
+  revision: 'nodes:100;deployment:200', readiness: 'Ready', capabilityCount: 0,
+}
+const frozenSummary = {
+  ...clusterList.data.items[1], revision: 'external-observation', readiness: 'Ready', capabilityCount: 0,
+}
+const movedDetail = {
+  ...clusterDetail, meta: { ...clusterDetail.meta, freshness: 'Current' },
+  data: { ...clusterDetail.data, ...liveSummary, revision: 'nodes:101;deployment:200', capabilities: [] as typeof clusterDetail.data.capabilities },
+}
+const capability = { ...clusterDetail.data.capabilities[0], evidenceId: liveSummary.evidenceId }
+const movedDetailWithCapability = {
+  ...movedDetail, data: { ...movedDetail.data, capabilityCount: 1, capabilities: [capability] },
+}
+
+function observationRaceSnapshot(detail: typeof movedDetail, overviewOverrides: Partial<PlatformOverviewData> = {}) {
+  const list = { ...clusterList, meta: { ...clusterList.meta, freshness: 'Current' }, data: { items: [liveSummary, frozenSummary] } }
+  const overview = { ...platformOverview, data: { ...platformOverview.data, ...overviewOverrides } }
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const path = String(input).replace('/api/console/v0', '')
+    if (path === '/overview') return jsonResponse(overview)
+    if (path === '/clusters') return jsonResponse(list)
+    if (path === '/clusters/cluster-ok-shared') return jsonResponse(detail)
+    if (path === '/clusters/cluster-edge-07') return jsonResponse({ ...movedDetail, data: { ...movedDetail.data, ...frozenSummary } })
+    const cluster = list.data.items.find(item => path === `/evidence/${item.evidenceId}`)
+    const placement = overview.data.recentPlacements.find(item => path === `/evidence/${item.evidenceId}`)
+    if (cluster || placement) {
+      return jsonResponse({
+        ...evidenceReference, meta: { ...evidenceReference.meta, freshness: 'Current' },
+        data: {
+          ...evidenceReference.data, id: cluster?.evidenceId ?? placement?.evidenceId,
+          clusterId: cluster?.id ?? placement?.targetCluster, classification: 'Current', outcome: 'Ready',
+        },
+      })
+    }
+    throw new Error(`Unexpected request: ${path}`)
+  }) as typeof fetch
+  return new BffConsoleAdapter('/api/console/v0', fetcher).getSnapshot()
+}
+
+it('accepts a same-cluster detail whose observation revision moved after the list read', async () => {
+  const data = await observationRaceSnapshot(movedDetail)
+  const [live, frozen] = data.clusters
+
+  expect.soft(data.warnings?.filter(warning => warning.includes('cluster detail'))).toEqual([])
+  expect.soft(clusterPresentation(live, data).verdict).toBe('Current')
+  expect.soft(live.revision).toBe('nodes:101;deployment:200')
+  const { kubernetesVersion: version, ...frozenFields } = frozenSummary
+  expect(frozen).toEqual({ ...frozenFields, version, capabilities: [], capabilityDetails: [], lifecycle: [], freshness: 'Current' })
+})
+
+it('uses the moved detail observation for row fields when the capability count changes', async () => {
+  const data = await observationRaceSnapshot({
+    ...movedDetailWithCapability, data: {
+      ...movedDetailWithCapability.data, role: 'Infrastructure plane', provider: 'KubeVirt', profile: 'Infrastructure host',
+      kubernetesVersion: 'v1.33.0', region: 'fra-gpu1', readiness: 'Pending', compatibility: 'Supported',
+      contractVersion: 'platform.openkubes.io/v1alpha1',
+    },
+  })
+  const [live] = data.clusters
+  expect(data.warnings?.filter(warning => warning.includes('cluster detail'))).toEqual([])
+  expect(clusterPresentation(live, data).verdict).toBe('Current')
+  expect(live).toEqual({
+    id: liveSummary.id, name: liveSummary.name, evidenceId: liveSummary.evidenceId,
+    role: 'Infrastructure plane', provider: 'KubeVirt', profile: 'Infrastructure host', version: 'v1.33.0',
+    region: 'fra-gpu1', readiness: 'Pending', compatibility: 'Supported', contractVersion: 'platform.openkubes.io/v1alpha1',
+    revision: 'nodes:101;deployment:200', capabilityCount: 1, capabilityDetails: [capability],
+    capabilities: [], lifecycle: [], freshness: 'Current',
+  })
+})
+
+it('keeps matching identity and equal revision with a different summary capabilityCount CONTRACT_INCOMPATIBLE', async () => {
+  const data = await observationRaceSnapshot({
+    ...movedDetailWithCapability, data: { ...movedDetailWithCapability.data, revision: liveSummary.revision },
+  })
+  expect(data.warnings).toContain('1 cluster detail could not be loaded (CONTRACT_INCOMPATIBLE).')
+  expect(clusterPresentation(data.clusters[0], data).verdict).toBe('Unknown')
+})
+
+it('rejects a moved revision with a self-inconsistent capability count', async () => {
+  const data = await observationRaceSnapshot({
+    ...movedDetailWithCapability, data: { ...movedDetailWithCapability.data, capabilityCount: 0 },
+  })
+  expect(data.warnings).toContain('1 cluster detail could not be loaded (CONTRACT_INCOMPATIBLE).')
+  expect(clusterPresentation(data.clusters[0], data).verdict).toBe('Unknown')
+})
+
+it('keeps all Overview metric values and notes on the overview response after a detail revision moves', async () => {
+  const snapshot = await observationRaceSnapshot({
+    ...movedDetailWithCapability, data: { ...movedDetailWithCapability.data, role: 'Management plane', readiness: 'Pending' },
+  }, {
+    managementPlane: null,
+    clusters: { total: 9, ready: 6, pending: 1, failed: 1, unknown: 1 },
+    capabilities: { total: 13, ready: 9, pending: 3, failed: 1, unknown: 0 },
+    workloadClaims: { total: 11, ready: 7, pending: 4, failed: 0, unknown: 0 },
+    openFindings: { total: 8, critical: 3 },
+  })
+  expect(snapshot.clusters[0]).toMatchObject({ revision: 'nodes:101;deployment:200', readiness: 'Pending', capabilityCount: 1 })
+  const auth: ConsoleAuthClient = {
+    mode: 'oidc',
+    restoreSession: vi.fn(async () => ({ method: 'oidc' as const, identity: 'Metrics Viewer', source: 'test', assurance: 'Federated', expiresIn: '1h' })),
+    startOidc: vi.fn(), authenticateLocal: vi.fn(), logout: vi.fn(),
+  }
+  const getSnapshot = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+  const originalUrl = window.location.href
+  window.history.replaceState(null, '', '#/overview')
+  const view = render(createElement(App, { auth }))
+  try {
+    const metrics = within(await screen.findByRole('region', { name: 'Platform metrics' }))
+    const cards = metrics.getAllByRole('article')
+    const expected = [
+      ['Clusters', '9', '6 ready · 0 management plane'],
+      ['Capabilities', '13', '9 conformant · 3 converging'],
+      ['Workload claims', '11', '7 ready · 4 in progress'],
+      ['Open findings', '8', '3 critical policy violations'],
+    ]
+    expect(cards).toHaveLength(expected.length)
+    for (const [index, [label, value, note]] of expected.entries()) {
+      const card = within(cards[index])
+      for (const text of [label, value, note]) expect(card.getByText(text, { exact: true })).toBeVisible()
+    }
+  } finally {
+    view.unmount()
+    window.history.replaceState(null, '', originalUrl)
+    getSnapshot.mockRestore()
+  }
+})
 
 describe('BffConsoleAdapter', () => {
   it.each(['Current', 'Stale', 'Unknown'] as const)('maps Evidence freshness %s into the browser model', async freshness => {
@@ -274,14 +413,19 @@ it.each(['Current', 'Stale', 'Unknown', 'missing', 'foreign', 'detail-unavailabl
   if (scenario === '401') { await expect(pending).rejects.toMatchObject({ code: 'UNAUTHENTICATED' }); return }
   const data = await pending
   await selected
+  const failedDetail = scenario.startsWith('detail-') && scenario !== 'detail-conflicting'
   expect(clusterPresentation(data.clusters[0], data)).toMatchObject({
-    current: false, verdict: scenario.startsWith('detail-') || scenario === 'Unknown' ? 'Unknown' : 'Stale',
+    current: false, verdict: failedDetail || scenario === 'Unknown' ? 'Unknown' : 'Stale',
   })
-  if (!scenario.startsWith('detail-')) expect(fetcher).toHaveBeenCalledWith('/api/console/v0/evidence/ev-capability', expect.anything())
+  if (!failedDetail) expect(fetcher).toHaveBeenCalledWith('/api/console/v0/evidence/ev-capability', expect.anything())
+  if (scenario === 'detail-conflicting') {
+    expect(data.clusters[0].revision).toBe('different-revision')
+    expect(data.warnings?.filter(item => item.includes('cluster detail'))).toEqual([])
+  }
 })
 
 // Zero capabilities is the hosting-cluster case from the real-BFF regressions.
-it.each(['Current', 'Stale', 'Unknown', 'absent', 'failed', 'wrong-kind', 'count', 'id', 'name', 'revision', 'reference', 'missing-verdict', 'null-verdict'] as const)('zero-capability detail verdict: %s', async scenario => {
+it.each(['Current', 'Stale', 'Unknown', 'absent', 'failed', 'wrong-kind', 'unreadable', 'count', 'id', 'name', 'revision', 'reference', 'missing-verdict', 'null-verdict'] as const)('zero-capability detail verdict: %s', async scenario => {
   const list = structuredClone(clusterList)
   list.meta.freshness = 'Stale'
   list.data.items = ['affected', 'sibling'].map(name => ({ ...list.data.items[0], id: `cluster-${name}`, name, evidenceId: `ev-${name}`, capabilityCount: 0, readiness: 'Ready' }))
@@ -295,6 +439,7 @@ it.each(['Current', 'Stale', 'Unknown', 'absent', 'failed', 'wrong-kind', 'count
       if (affected && scenario === 'failed') throw new TypeError('unavailable')
       if (affected && scenario === 'absent') return jsonResponse({ ...sourceUnavailable, error: { ...sourceUnavailable.error, code: 'NOT_FOUND' } }, 404)
       if (affected && scenario === 'wrong-kind') return jsonResponse(evidenceReference)
+      if (affected && scenario === 'unreadable') return new Response('not json')
       const detail = { ...structuredClone(clusterDetail), data: { ...structuredClone(clusterDetail.data), ...summary, capabilities: [] as typeof clusterDetail.data.capabilities } }
       detail.meta.freshness = affected && ['Stale', 'Unknown'].includes(scenario) ? scenario : 'Current'
       if (affected) {
@@ -311,13 +456,13 @@ it.each(['Current', 'Stale', 'Unknown', 'absent', 'failed', 'wrong-kind', 'count
     return jsonResponse({ ...evidenceReference, meta: { ...evidenceReference.meta, freshness: 'Current' }, data: { ...evidenceReference.data, id: summary.evidenceId, clusterId: summary.id } })
   }) as typeof fetch
   const data = await new BffConsoleAdapter('/api/console/v0', fetcher).getSnapshot()
-  const verdict = scenario === 'Current' || scenario === 'Stale' ? scenario : 'Unknown'
+  const verdict = scenario === 'revision' ? 'Current' : scenario === 'Current' || scenario === 'Stale' ? scenario : 'Unknown'
   expect(data.clusters.map(cluster => clusterPresentation(cluster, data).verdict)).toEqual([verdict, 'Current'])
   expect(data.clusters.map(cluster => cluster.freshness)).toEqual([verdict, 'Current'])
   expect(fetcher).toHaveBeenCalledWith('/api/console/v0/clusters/cluster-affected', expect.anything())
   const code = scenario === 'absent' ? 'NOT_FOUND' : scenario === 'failed' ? 'NETWORK_ERROR' : 'CONTRACT_INCOMPATIBLE'
-  if (!['Current', 'Stale', 'Unknown'].includes(scenario)) expect(data.warnings).toContain(`1 cluster detail could not be loaded (${code}).`)
-  if (['Current', 'Stale', 'Unknown'].includes(scenario)) expect(data.warnings?.filter(item => item.includes('cluster detail'))).toEqual([])
+  if (['Current', 'Stale', 'Unknown', 'revision'].includes(scenario)) expect(data.warnings?.filter(item => item.includes('cluster detail'))).toEqual([])
+  else expect(data.warnings).toContain(`1 cluster detail could not be loaded (${code}).`)
 })
 
 it.each(['http', 'contract'] as const)('detail %s UNAUTHENTICATED aborts hanging siblings and queued requests', async mode => {

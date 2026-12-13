@@ -216,8 +216,10 @@ export class BffConsoleAdapter implements ConsoleDataPort {
       }
       const detail = result.value
       if (!detail) { detailFailures.push('NOT_FOUND'); return undefined }
+      // List and detail are independent observations. Matching revisions must agree on the count.
       if (detail.id !== summary.id || detail.name !== summary.name || detail.evidenceId !== summary.evidenceId ||
-          detail.revision !== summary.revision || detail.capabilityDetails?.length !== summary.capabilityCount) {
+          detail.capabilityDetails?.length !== detail.capabilityCount ||
+          (detail.revision === summary.revision && detail.capabilityCount !== summary.capabilityCount)) {
         detailFailures.push('CONTRACT_INCOMPATIBLE')
         return undefined
       }
@@ -253,8 +255,10 @@ export class BffConsoleAdapter implements ConsoleDataPort {
       ],
       overview: overview.data,
       clusters: clusters.data.items.map((cluster, index) => ({
-        ...clusterFromSummary(cluster),
+        ...(details[index] ?? clusterFromSummary(cluster)),
+        capabilities: [],
         capabilityDetails: details[index]?.capabilityDetails,
+        lifecycle: [],
         // The BFF detail verdict covers all of this cluster's Evidence, including
         // placements and unreferenced items that the browser never loads.
         freshness: conservativeVerdict(details[index]?.freshness,

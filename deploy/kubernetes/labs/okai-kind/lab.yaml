@@ -38,6 +38,12 @@ rules:
     resources: [deployments]
     resourceNames: [ok-console, sample-ready, sample-failing]
     verbs: [get]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -94,6 +100,7 @@ spec:
             - {name: OK_OBSERVER_HOSTING_NAMESPACE, value: openkubes-console}
             - {name: OK_OBSERVER_HOSTING_DEPLOYMENT, value: ok-console}
             - {name: OK_OBSERVER_WORKLOAD_DEPLOYMENTS, value: "sample-ready,sample-failing"}
+            - {name: OK_OBSERVER_WORKLOAD_INVENTORY, value: '{"openkubes-console":["sample-ready","sample-failing"]}'}
             - {name: OK_OBSERVER_OWNERSHIP_FILE, value: /run/ownership/ownership.json}
             - {name: OK_OBSERVER_TLS_CERT_FILE, value: /run/tls/observer.crt}
             - {name: OK_OBSERVER_TLS_KEY_FILE, value: /run/tls/observer.key}

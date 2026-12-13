@@ -14,6 +14,7 @@ import {
 import type { Cluster, ConsoleDataPort, EvidenceRef, PlatformSnapshot } from '../domain/contracts'
 import { curatedAgents } from './agentCatalog'
 import { conservativeVerdict } from '../observationPresentation'
+import { WORKLOAD_INVENTORY_HEADER } from '../../bff/workloadInventory.mjs'
 
 export const BFF_REQUEST_TIMEOUT_MS = 15_000
 
@@ -117,7 +118,10 @@ export class BffConsoleAdapter implements ConsoleDataPort {
         }),
         (async () => {
           response = await this.fetcher(`${this.baseUrl}${path}`, {
-            headers: { Accept: `application/json; profile="${PRESENTATION_CONTRACT_VERSION}"` },
+            headers: {
+              Accept: `application/json; profile="${PRESENTATION_CONTRACT_VERSION}"`,
+              ...(path === '/overview' ? { [WORKLOAD_INVENTORY_HEADER]: 'v1' } : {}),
+            },
             credentials: 'same-origin', signal: controller.signal,
           })
           // Authentication is an HTTP boundary, even for an empty or malformed body.

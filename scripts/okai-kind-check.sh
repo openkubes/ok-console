@@ -16,6 +16,13 @@ authz() { k auth can-i "$1" "$2" -n "$namespace" --as="system:serviceaccount:$na
 [[ $(authz list secrets okai-observer) = no ]] || fail 'Producer Secret denial could not be verified.'
 [[ $(authz patch deployment/sample-ready okai-observer) = no ]] || fail 'Producer write denial could not be verified.'
 [[ $(authz get deployment/sample-ready okai-observer) = yes ]] || fail 'Producer cannot read the selected Deployment.'
+for resource in replicasets.apps pods events; do
+  [[ $(authz list "$resource" okai-observer) = yes ]] || fail "Producer cannot read $resource in the scoped namespace."
+  [[ $(k auth can-i list "$resource" -n default --as="system:serviceaccount:$namespace:okai-observer") = no ]] ||
+    fail "Producer can read $resource outside the scoped namespace."
+done
+[[ $(k auth can-i get pods --subresource=log -n "$namespace" --as="system:serviceaccount:$namespace:okai-observer") = no ]] ||
+  fail 'Producer can read Pod logs.'
 [[ $(authz get deployment/ok-console ok-console) = no ]] || fail 'Console Kubernetes API denial could not be verified.'
 [[ $(kn get deployment ok-console -o jsonpath='{.spec.template.spec.automountServiceAccountToken}') = false ]] || fail 'Console token mounting is enabled.'
 
@@ -61,7 +68,13 @@ observe() {
 }
 [[ $(observe -o /dev/null -w '%{http_code}') = 403 ]] || fail 'Producer did not reject a request without the BFF client certificate.'
 observe --fail --cert "$creds/client.crt" --key "$creds/client.key" | jq -e \
-  '.data.placements | any(.name == "openkubes-console/sample-ready")' >/dev/null
+  '.data | (has("workloadInventory") | not) and (.placements | any(.name == "openkubes-console/sample-ready"))' >/dev/null
+observe --fail --cert "$creds/client.crt" --key "$creds/client.key" -H 'X-OpenKubes-Workload-Inventory: v1' | jq -e \
+  '.data.workloadInventory | .schema == "openkubes.workload-inventory/v1" and .status == "observed" and
+    (.deployments | length == 2 and all(
+      .namespace == "openkubes-console" and (.pods | length >= 1) and
+      (.replicaSets as $parents | all(.pods[]; . as $pod |
+        any($parents[]; .name == $pod.replicaSet and .uid == $pod.replicaSetUid)))))' >/dev/null
 printf 'Producer mTLS verified. Unauthenticated query returned 403.\n'
 
 [[ $(kn get deployment sample-ready -o jsonpath='{.spec.replicas}') = 1 ]] || fail 'Expected the ready fixture at one replica.'

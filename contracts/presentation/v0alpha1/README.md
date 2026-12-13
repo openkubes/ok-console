@@ -34,6 +34,15 @@ it is deliberately not a Kubernetes API, provider API, or generic object proxy.
 Endpoint paths remain candidate implementation details. The resource semantics,
 envelopes and compatibility behavior are the shared contract.
 
+An authenticated `GET /overview` can request `X-OpenKubes-Workload-Inventory: v1`.
+When supported by the configured source, `data.workloadInventory` carries a
+bounded `openkubes.workload-inventory/v1` projection for the authorized hosting
+cluster. `unavailable` means the inventory could not be established. An
+`observed` inventory contains Deployment, owned ReplicaSet and Pod, and UID-scoped Event
+summaries. Each Pod's ReplicaSet name and UID must match an entry in the same Deployment.
+The scope is server-configured. Other endpoints and requests without
+the header retain the existing payload.
+
 ## Envelope decisions
 
 Every successful response contains:

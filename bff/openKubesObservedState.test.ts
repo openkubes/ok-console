@@ -4,6 +4,8 @@ import { createServer, type Server } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import Ajv2020 from 'ajv/dist/2020.js'
+import addFormats from 'ajv-formats'
 import { afterEach, describe, expect, it } from 'vitest'
 import { validateConsoleResponse } from '../src/domain/presentationContract'
 import {
@@ -806,6 +808,99 @@ const golden = async (mode = 'hosting-external') => {
   expect(fixtures.producerSha256).toBe('e798f2dca87405ef9dfc93dd81c519396d5252f2ff678602304788261c8ccf39')
   return structuredClone(fixtures.snapshots[mode])
 }
+
+describe('negotiated workload inventory', () => {
+  const header = 'x-openkubes-workload-inventory'
+  const now = () => new Date('2026-10-22T12:00:10Z')
+  async function inventoryEnvelope() {
+    const envelope = await golden('hosting-cluster')
+    envelope.data.workloadInventory = {
+      schema: 'openkubes.workload-inventory/v1', clusterId: 'cluster-ok-shared', status: 'observed',
+      observedAt: '2026-10-22T12:00:04Z', deployments: [{
+        namespace: 'openkubes-console', name: 'ok-console', uid: 'deployment-uid', resourceVersion: '31452633',
+        readiness: 'Ready', desiredReplicas: 2, availableReplicas: 2, events: [],
+        replicaSets: [{ uid: 'rs-uid', name: 'app.test-rs', resourceVersion: '319', readiness: 'Ready' }],
+        pods: [{
+          name: 'app.test-pod', uid: 'pod-uid', resourceVersion: '321', replicaSet: 'app.test-rs', replicaSetUid: 'rs-uid', phase: 'Running',
+          readiness: 'Unknown', spec: { value: 'private-test-marker' },
+          containers: [{ name: 'app', state: 'running', ready: null, restartCount: 0, reason: null }],
+          events: [{ uid: 'event', type: 'Warning', reason: 'BackOff', count: 1, observedAt: null, message: 'private-test-marker' }],
+        }],
+      }],
+    }
+    return envelope
+  }
+
+  it('passes the opt-in only on overview and applies authorized tenant scope before presentation', async () => {
+    const envelope = await inventoryEnvelope()
+    // Both endpoints are authenticated. Only the hosting owner may view the inventory.
+    assignClusterTenant(envelope, 'cluster-ok-shared', 'hosting-team')
+    expect(normalizeOpenKubesObservedState(envelope, { now }).workloadInventory).toBeDefined()
+    const requests: (string | undefined)[] = []
+    const url = await listen(createServer((request, response) => {
+      requests.push(request.headers[header] as string | undefined)
+      response.writeHead(200, { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' })
+      response.end(JSON.stringify(envelope))
+    }))
+    const source = new OpenKubesObservedStateAdapter({ url, now })
+    const server = await listen(createServer(createConsoleBffHandler({
+      source, now,
+      authorizer: async (input: Parameters<typeof prototypeAuthorizer>[0] & { request: import('node:http').IncomingMessage }) => ({
+        ...await prototypeAuthorizer(input),
+        scope: { environmentId: envelope.data.environment.id, tenantIds: input.request.headers['x-test-owner'] ? ['hosting-team'] : ['platform'] },
+      }),
+    })))
+    const read = async (route: string, headers: HeadersInit = {}) => {
+      const response = await fetch(`${server}/api/console/v0/${route}`, { headers })
+      const body = await response.json()
+      expect(response.status, JSON.stringify(body)).toBe(200)
+      return body
+    }
+    expect((await read('overview', { 'x-test-owner': 'yes' })).data).not.toHaveProperty('workloadInventory')
+    expect((await read('overview', { [header]: 'v1' })).data).not.toHaveProperty('workloadInventory')
+    const response = await read('overview', { [header]: 'v1', 'x-test-owner': 'yes' })
+    expect(validateConsoleResponse(response)).toEqual({ valid: true, errors: [] })
+    const schema = JSON.parse(await readFile(new URL('../contracts/presentation/v0alpha1/schema.json', import.meta.url), 'utf8'))
+    const ajv = new Ajv2020({ strict: false })
+    addFormats(ajv)
+    const validate = ajv.compile(schema)
+    expect(validate(response), JSON.stringify(validate.errors)).toBe(true)
+    expect(response).toMatchObject({
+      data: { workloadInventory: { status: 'observed', deployments: [{ pods: [{ uid: 'pod-uid', readiness: 'Unknown' }] }] } },
+    })
+    expect(JSON.stringify(response)).not.toContain('private-test-marker')
+    expect((await read('clusters', { [header]: 'v1' })).data).not.toHaveProperty('workloadInventory')
+    expect(requests).toEqual([undefined, 'v1', 'v1', undefined])
+  })
+
+  it('withholds stale or malformed inventory and keeps the existing cluster projection', async () => {
+    const envelope = await inventoryEnvelope()
+    envelope.data.workloadInventory.observedAt = '2026-10-22T10:00:00Z'
+    expect(normalizeOpenKubesObservedState(envelope, { now }).workloadInventory).toEqual({
+      schema: 'openkubes.workload-inventory/v1', clusterId: 'cluster-ok-shared', status: 'unavailable',
+    })
+    envelope.data.workloadInventory.deployments[0].pods[0].events[0].reason = 'not-a-bounded-reason'
+    const snapshot = normalizeOpenKubesObservedState(envelope, { now })
+    expect(snapshot).not.toHaveProperty('workloadInventory')
+    expect(snapshot.clusters).toHaveLength(2)
+    expect(snapshot.sourceHealth.warnings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'PARTIAL_DATA' })]))
+  })
+
+  it('withholds a projected identity that resembles a credential', async () => {
+    const envelope = await inventoryEnvelope()
+    envelope.data.workloadInventory.deployments[0].pods[0].uid = 'eyJexample.eyJprivate.testSignature'
+    expect(normalizeOpenKubesObservedState(envelope, { now })).not.toHaveProperty('workloadInventory')
+  })
+
+  it.each([{ replicaSetUid: 'replaced-uid' }, { replicaSet: 'different-name' }])(
+    'withholds Pods with an unverified ReplicaSet link %j',
+    async (foreignReference) => {
+      const envelope = await inventoryEnvelope()
+      Object.assign(envelope.data.workloadInventory.deployments[0].pods[0], foreignReference)
+      expect(normalizeOpenKubesObservedState(envelope, { now })).not.toHaveProperty('workloadInventory')
+    },
+  )
+})
 const parentAt = (object: JsonRecord, path: string) => {
   const keys = path.split('.')
   let parent = object

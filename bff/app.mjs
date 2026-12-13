@@ -21,6 +21,7 @@ import { ObservedStateContractError, observedStateDiagnostics } from './adapters
 
 import { authorizedSnapshot } from './authorizedSnapshot.mjs'
 import { handleInvestigationHttp, isInvestigationPath } from './investigations/http.mjs'
+import { WORKLOAD_INVENTORY_HEADER } from './workloadInventory.mjs'
 
 const ROUTE_PREFIX = '/api/console/v0'
 const ROUTE_PATTERN_PREFIX = ROUTE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -322,8 +323,10 @@ export const createConsoleBffHandler = ({
       failureResponse(failure)
 
       let sourceSnapshot
+      const includeWorkloadInventory = url.pathname === `${ROUTE_PREFIX}/overview` &&
+        request.headers[WORKLOAD_INVENTORY_HEADER] === 'v1'
       try {
-        sourceSnapshot = await source.readSnapshot()
+        sourceSnapshot = includeWorkloadInventory ? await source.readSnapshot({ includeWorkloadInventory }) : await source.readSnapshot()
       } catch (error) {
         const diagnostic = error instanceof ObservedStateContractError ? contractFailure() : classifySourceFailure(error)
         try { Promise.resolve(sourceFailureObserver(sourceFailureLogLine(url.pathname, diagnostic, requestCorrelationId, error))).catch(() => {}) } catch { /* Telemetry cannot change the response. */ }
@@ -336,7 +339,7 @@ export const createConsoleBffHandler = ({
       if (diagnostic?.withheldClusterCount > 0) {
         try { Promise.resolve(sourceFailureObserver(JSON.stringify({ event: 'observed_state_clusters_withheld', time: now().toISOString(), correlationId: boundedCorrelation(requestCorrelationId), withheldClusterCount: diagnostic.withheldClusterCount }))).catch(() => {}) } catch { /* Telemetry cannot change the response. */ }
       }
-      const snapshot = authorizedSnapshot(sourceSnapshot, authorization.scope)
+      const snapshot = authorizedSnapshot(sourceSnapshot, authorization.scope, { includeWorkloadInventory })
       const payload = routeResponse({
         pathname: url.pathname,
         snapshot,

@@ -175,7 +175,7 @@ async function run(root, { recorded = false, mock = false }, signal, stop) {
     hint = 'Check Chromium. Install it with pnpm exec playwright install chromium if needed.'
     const { chromium } = await import('@playwright/test')
     browser = await launchTrustedChromium(chromium, runtime.certificate, {
-      headless: false, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
+      headless: false, viewport: null, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
     })
     const { context } = browser
     context.once('close', stop)

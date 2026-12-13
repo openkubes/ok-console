@@ -14,9 +14,9 @@ test('searches and filters the responsive cluster list, then returns from Eviden
   await expect(page.getByRole('heading', { name: 'Clusters', exact: true })).toBeVisible()
   const appearance = page.getByRole('group', { name: 'Appearance' })
   const shell = page.locator('.app-shell')
-  await expect(appearance.getByRole('radio', { name: 'Light (Ice Blue)' })).toBeChecked()
-  await appearance.getByRole('radio', { name: 'Light (Ice Blue)' }).focus()
-  await page.keyboard.press('ArrowRight')
+  await expect(appearance.getByRole('radio', { name: 'Solarized Light' })).toBeChecked()
+  await appearance.getByRole('radio', { name: 'Solarized Light' }).focus()
+  await page.keyboard.press('ArrowLeft')
   await expect(appearance.getByRole('radio', { name: 'Midnight' })).toBeChecked()
 
   const search = page.getByRole('textbox', { name: 'Search clusters' })

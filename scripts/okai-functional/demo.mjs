@@ -119,22 +119,35 @@ async function build(signal, policySHA256 = '') {
 
 let hint = 'See scripts/okai-functional/README.md.'
 
-async function run(root, { recorded = false, mock = false } = {}) {
+export async function withShutdownSignal(action) {
+  const controller = new AbortController()
+  const stop = () => controller.abort()
+  // The terminal can interrupt again while Chromium, PostgreSQL and Ollama exit.
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+  try {
+    await action(controller.signal, stop)
+  } finally {
+    process.removeListener('SIGINT', stop)
+    process.removeListener('SIGTERM', stop)
+  }
+}
+
+async function run(root, { recorded = false, mock = false }, signal, stop) {
   hint = 'Use a development shell for the functional demo.'
   if (process.env.NODE_ENV === 'production') throw new Error('Functional demo requires development.')
-  hint = 'Install the local repository dependencies with Node 24.'
-  const { close, createFunctionalBff, listen } = await import('./server.mjs')
-  hint = 'Run make okai-setup with OKAI_CHECKOUT before selecting the local profile.'
-  const privateRuntime = mock ? undefined : await loadPrivateRuntime()
-  const controller = new AbortController()
-  const { signal } = controller
-  const stop = () => controller.abort()
-  let release, postgres, runtime, browser, provider, clean = false
-  process.once('SIGINT', stop)
-  process.once('SIGTERM', stop)
+  const stopped = once(signal, 'abort')
+  let bff, release, postgres, runtime, browser, provider, clean = false
   try {
+    hint = 'Install the local repository dependencies with Node 24.'
+    bff = await import('./server.mjs')
+    signal.throwIfAborted()
+    hint = 'Run make okai-setup with OKAI_CHECKOUT before selecting the local profile.'
+    const privateRuntime = mock ? undefined : await loadPrivateRuntime()
+    signal.throwIfAborted()
     hint = 'Check the private demo workspace. Use make okai-stop for an active demo or make okai-recover after an interruption.'
     await privateDirectory(root, { create: true })
+    signal.throwIfAborted()
     release = await ownControl(root, stop)
     signal.throwIfAborted()
     hint = 'Check the installed Ollama app and pinned model files. The demo starts its own verified instance.'
@@ -149,13 +162,14 @@ async function run(root, { recorded = false, mock = false } = {}) {
     signal.throwIfAborted()
     hint = `Check fixture PostgreSQL on loopback port ${pgPort}. See the private postgres.log.`
     postgres = await startSupervisedDatabase(root, fixture)
-    const stopped = once(signal, 'abort')
     await prepareDatabase(root, fixture, postgres, signal)
+    signal.throwIfAborted()
     hint = `Check the fixture session database and that loopback port ${bffPort} is free.`
-    runtime = await createFunctionalBff({ directory: fixture.directory, port: bffPort,
+    runtime = await bff.createFunctionalBff({ directory: fixture.directory, port: bffPort,
       privateRuntime, transport: provider?.transport, recorded })
     if (!await runtime.sessionRuntime.ready()) throw new Error('Fixture database unavailable.')
-    await listen(runtime)
+    signal.throwIfAborted()
+    await bff.listen(runtime)
     const session = await runtime.issueFixtureSession()
     signal.throwIfAborted()
     hint = 'Check Chromium. Install it with pnpm exec playwright install chromium if needed.'
@@ -182,40 +196,39 @@ async function run(root, { recorded = false, mock = false } = {}) {
   } finally {
     try {
       try {
-        try { await browser?.close() } finally { if (runtime) await close(runtime) }
+        try { await browser?.close() } finally { if (runtime) await bff.close(runtime) }
       } finally {
         try { await postgres?.stop() } finally { await provider?.stop() }
       }
       clean = true
     } finally {
-      try { await release?.(clean) } finally {
-        process.removeListener('SIGINT', stop)
-        process.removeListener('SIGTERM', stop)
-      }
+      await release?.(clean)
     }
   }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   process.umask(0o077)
+  const action = process.argv[2]
   try {
-    if (process.argv[2] === 'stop') {
+    if (action === 'stop') {
       hint = 'The private demo control socket could not confirm shutdown. No PID-based stop was attempted.'
       await stopDemo(workspacePath())
-    } else if (process.argv[2] === 'status') {
+    } else if (action === 'status') {
       await demoStatus(workspacePath())
-    } else if (process.argv[2] === 'recover') {
+    } else if (action === 'recover') {
       hint = 'Recovery refused. An active or ambiguous socket or database must be reconciled before retrying. No process was signaled.'
       console.log(await recoverDemo(workspacePath(), controlPath(workspacePath()))
         ? 'Archived the interrupted demo control socket.'
         : 'No interrupted demo socket to recover.')
-    } else if (process.argv[2] === 'build') {
+    } else if (action === 'build') {
       hint = 'Run pnpm install --frozen-lockfile with Node 24 and verify the fixture build.'
       await build()
-    } else if (process.argv[2] === 'start-mock') await run(workspacePath(), { mock: true })
-    else if (process.argv[2] === 'start') await run(workspacePath())
-    else if (process.argv[2] === 'start-recorded') await run(workspacePath(), { recorded: true })
-    else throw new Error('Unsupported action.')
+    } else if (['start-mock', 'start', 'start-recorded'].includes(action)) {
+      await withShutdownSignal((signal, stop) => run(workspacePath(), {
+        mock: action === 'start-mock', recorded: action === 'start-recorded',
+      }, signal, stop))
+    } else throw new Error('Unsupported action.')
   } catch {
     console.error('Ask OKAI: ' + hint)
     process.exitCode = 1

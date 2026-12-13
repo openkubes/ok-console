@@ -40,7 +40,7 @@ make okai-test
 make okai-stop
 ```
 
-The tests use disposable PostgreSQL and desktop and mobile Chromium. The interactive launcher keeps its private state at `~/.okai-console-dev` and uses loopback TCP ports 58676 and 58677. After an interrupted exit, use `make okai-recover`. It refuses an active or ambiguous workspace.
+The tests use disposable PostgreSQL and desktop and mobile Chromium. The interactive launcher keeps its private state at `~/.okai-console-dev` and uses loopback TCP ports 58676 and 58677. Ctrl+C shuts down the foreground demo. Once the prompt returns, start the demo again with the same Make target. If `make okai-status` reports an interrupted launcher, use `make okai-recover`. It refuses an active or ambiguous workspace.
 
 ## Enable the optional private runtime
 

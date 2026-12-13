@@ -6,7 +6,7 @@ import { normalizeWorkloadInventory } from '../bff/workloadInventory.mjs'
 it('filters namespaces and shows scoped Pod states, restarts, Events and investigation context', () => {
   const failingApp = {
     name: 'app', uid: 'deployment-a', resourceVersion: '19', namespace: 'team-a', readiness: 'Pending',
-    desiredReplicas: 1, availableReplicas: 0, events: [],
+    desiredReplicas: 1, availableReplicas: 0, events: null,
     replicaSets: [{ name: 'app-rs', uid: 'replicaset-a', resourceVersion: '22', readiness: 'Pending' }],
     pods: [{
       name: 'app-a', uid: 'pod-a', resourceVersion: '23', replicaSet: 'app-rs', replicaSetUid: 'replicaset-a', phase: 'Running', readiness: 'Unknown',
@@ -26,6 +26,7 @@ it('filters namespaces and shows scoped Pod states, restarts, Events and investi
   expect(screen.queryByRole('heading', { name: 'team-b/app' })).toBeNull()
   expect(screen.getByText('Evidence for deployment-a')).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'View Pods (1)' }))
+  expect(screen.getByText('Kubernetes events are unavailable for this resource.')).toBeVisible()
   expect(screen.getByText('Running')).toBeVisible()
   expect(screen.getByText('Unknown')).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'app-a' }))

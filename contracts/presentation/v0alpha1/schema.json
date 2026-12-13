@@ -200,7 +200,7 @@
         "CreateContainerConfigError", "OOMKilled", "Completed", "Error", "PodInitializing"]
     },
     "inventoryEvents": {
-      "type": "array", "maxItems": 80,
+      "type": ["array", "null"], "maxItems": 20,
       "items": {
         "type": "object", "additionalProperties": false,
         "required": ["uid", "type", "reason", "observedAt", "count"],

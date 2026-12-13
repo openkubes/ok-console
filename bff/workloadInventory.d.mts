@@ -25,7 +25,7 @@ export interface WorkloadPod extends ResourceIdentity {
     restartCount: number | null
     ready: boolean | null
   }>
-  events: WorkloadEvent[]
+  events: WorkloadEvent[] | null
 }
 export interface WorkloadReplicaSet extends ResourceIdentity {
   readiness: Readiness
@@ -37,7 +37,7 @@ export interface WorkloadDeployment extends ResourceIdentity {
   availableReplicas: number | null
   replicaSets: WorkloadReplicaSet[]
   pods: WorkloadPod[]
-  events: WorkloadEvent[]
+  events: WorkloadEvent[] | null
 }
 export type WorkloadInventory = { schema: typeof WORKLOAD_INVENTORY_SCHEMA; clusterId: string } & (
   | { status: 'unavailable' }

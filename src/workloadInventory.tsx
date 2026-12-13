@@ -5,10 +5,10 @@ import './workloadInventory.css'
 const label = (value: string | number | null) => value ?? 'Unknown'
 const readiness = (status: WorkloadDeployment['readiness']) => <span className={`status status-${status.toLowerCase()}`}>{status}</span>
 
-function Events({ events }: { events: WorkloadEvent[] }) {
+function Events({ events }: { events: WorkloadEvent[] | null }) {
   return <section aria-label="Kubernetes events">
     <h3>Kubernetes events</h3>
-    {events.length ? <div className="workload-detail-table">
+    {events === null ? <p>Kubernetes events are unavailable for this resource.</p> : events.length ? <div className="workload-detail-table">
       <table>
         <thead><tr><th>Type</th><th>Reason</th><th>Observed</th><th>Count</th></tr></thead>
         <tbody>{events.map(event => <tr key={event.uid}>

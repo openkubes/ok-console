@@ -10,7 +10,7 @@ ns=openkubes-console
 port=58776
 node_image=kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a
 cilium_digest=6974e74dcc01eab39385b8b8840df483ae314062c60a9e1b290df4cd38281fe0
-producer_rev=a7ba55d3d7eac93debfb91d7f4b522ab5091b52f
+producer_rev=46bf39a95f5303318677e0d9a1337eb92f351486
 overlay=$repo/deploy/kubernetes/labs/okai-kind
 node_runner=$repo/scripts/okai-functional/node24.sh
 owner=$state/owner.json
@@ -190,9 +190,9 @@ install() {
   producer_image=okai-kind-observer:$producer_rev-${revision:0:12}
   source=$state/assets/producer-$producer_rev
   mkdir -p "$source"
-  producer_file "$source/app.py" ef3a468502caa2b1661bc69d554c60562283073b2ba31a6b79202a39680bf09e
+  producer_file "$source/app.py" ede589fad8b8d8e41ac54e3faf8a8d3dc546a6b3b463f09a7c70a3e940f8d839
   producer_file "$source/Containerfile" 0f72ce0b2951c21ea01e4533de07834b8474438408510e46c19b98d361fb80f4
-  producer_file "$source/workload_inventory.py" e203a0309046e18a1b1c6c307d66b8e0679d60698d80d125f58d8b447cf01631
+  producer_file "$source/workload_inventory.py" 55db26a1cbb3e7db8eaf2a3cb37a817a2cfc9dbd9fb53b2c2866edbea8e36b79
   chmod 644 "$source/app.py" "$source/workload_inventory.py"
   bounded 600 docker --context "$DOCKER_CONTEXT" build -t "$producer_image" --build-arg "VCS_REF=$producer_rev" -f "$source/Containerfile" "$source"
   bounded 600 docker --context "$DOCKER_CONTEXT" build -t "$image" --build-arg "VCS_REF=$revision" \

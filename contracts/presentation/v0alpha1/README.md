@@ -40,6 +40,8 @@ bounded `openkubes.workload-inventory/v1` projection for the authorized hosting
 cluster. `unavailable` means the inventory could not be established. An
 `observed` inventory contains Deployment, owned ReplicaSet and Pod, and UID-scoped Event
 summaries. Each Pod's ReplicaSet name and UID must match an entry in the same Deployment.
+An empty Events array indicates a completed UID-scoped read with no matching Events.
+`events: null` signals unavailable Events for that resource.
 The scope is server-configured. Other endpoints and requests without
 the header retain the existing payload.
 

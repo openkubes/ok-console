@@ -32,7 +32,7 @@ const resource = item => ({
   uid: matched(identifier, item.uid),
   resourceVersion: matched(identifier, item.resourceVersion),
 })
-const eventList = value => list(value, 80, event => ({
+const eventList = value => value === null ? null : list(value, 20, event => ({
   uid: matched(identifier, event.uid), type: choice(['Normal', 'Warning'], event.type),
   reason: reason(event.reason), count: count(event.count),
   observedAt: event.observedAt === null ? null : timestamp(event.observedAt),

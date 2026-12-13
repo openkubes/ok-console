@@ -207,17 +207,29 @@ export class BffConsoleAdapter implements ConsoleDataPort {
     ])
     if (controller.signal.aborted) throw controller.signal.reason
     const detailResults = clusters.data.items.map((_, index) => initial[index * 2] as PromiseSettledResult<Cluster | undefined>)
+    const seenIds = new Set<string>()
+    const duplicateIds = new Set<string>()
+    for (const { id } of clusters.data.items) {
+      if (seenIds.has(id)) duplicateIds.add(id)
+      seenIds.add(id)
+    }
     const detailFailures: string[] = []
     const details = detailResults.map((result, index) => {
       const summary = clusters.data.items[index]
+      if (duplicateIds.has(summary.id)) {
+        detailFailures.push('CONTRACT_INCOMPATIBLE')
+        return undefined
+      }
       if (result.status === 'rejected') {
         detailFailures.push(result.reason instanceof ConsoleDataError ? result.reason.code : 'INTERNAL_ERROR')
         return undefined
       }
       const detail = result.value
       if (!detail) { detailFailures.push('NOT_FOUND'); return undefined }
+      // List and detail are independent observations. Matching revisions must agree on the count.
       if (detail.id !== summary.id || detail.name !== summary.name || detail.evidenceId !== summary.evidenceId ||
-          detail.revision !== summary.revision || detail.capabilityDetails?.length !== summary.capabilityCount) {
+          detail.capabilityDetails?.length !== detail.capabilityCount ||
+          (detail.revision === summary.revision && detail.capabilityCount !== summary.capabilityCount)) {
         detailFailures.push('CONTRACT_INCOMPATIBLE')
         return undefined
       }
@@ -253,8 +265,10 @@ export class BffConsoleAdapter implements ConsoleDataPort {
       ],
       overview: overview.data,
       clusters: clusters.data.items.map((cluster, index) => ({
-        ...clusterFromSummary(cluster),
+        ...(details[index] ?? clusterFromSummary(cluster)),
+        capabilities: [],
         capabilityDetails: details[index]?.capabilityDetails,
+        lifecycle: [],
         // The BFF detail verdict covers all of this cluster's Evidence, including
         // placements and unreferenced items that the browser never loads.
         freshness: conservativeVerdict(details[index]?.freshness,

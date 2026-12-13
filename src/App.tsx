@@ -35,6 +35,7 @@ const APPEARANCES = [
 ] as const
 
 type Appearance = typeof APPEARANCES[number]['id']
+const DEFAULT_APPEARANCE: Appearance = 'solar'
 
 const publicDemoBuild = () => import.meta.env.VITE_CONSOLE_PUBLIC_DEMO === 'true'
 
@@ -782,7 +783,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const [shellCluster, setShellCluster] = useState<Cluster>()
   const [selectedEvidence, setSelectedEvidence] = useState<EvidenceRef>()
   const [menuOpen, setMenuOpen] = useState(false)
-  const [appearance, setAppearance] = useState<Appearance>('light')
+  const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE)
 
   useEffect(() => {
     if (auth.mode === 'prototype') return
@@ -809,6 +810,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       setSelectedEvidence(undefined)
       setShellCluster(undefined)
       setSession(undefined)
+      setAppearance(DEFAULT_APPEARANCE)
       window.location.hash = '#/overview'
     } catch (error) {
       setSignOutError(error instanceof ConsoleAuthError ? error.message : 'Sign-out could not be completed safely.')
@@ -820,6 +822,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const endSession = useCallback(() => {
     setSelectedCluster(undefined); setSelectedEvidence(undefined); setShellCluster(undefined)
     setClusterList(initialClusterList); setReturnToClusterId(undefined)
+    setAppearance(DEFAULT_APPEARANCE)
     setSession(undefined); setAuthError(demoAuthentication ? undefined : 'Your session ended. Sign in again.')
   }, [demoAuthentication])
   const checkDemoSession = useCallback(() => {

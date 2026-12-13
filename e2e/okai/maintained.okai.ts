@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { chromium, expect, test } from '@playwright/test'
+import AxeBuilder from '@axe-core/playwright'
+import { chromium, expect, test, type Locator } from '@playwright/test'
 import pg from 'pg'
 import { digestSessionValue, readSessionCookie } from '../../bff/security/session.mjs'
 import { launchTrustedChromium } from '../../scripts/okai-functional/browser-trust.mjs'
@@ -123,6 +124,90 @@ test('public mock verifies recorded fixture claims, ownership and session end', 
     const url = '/api/console/v0/investigations/' + data.investigationId
     expect(await page.evaluate(async (path) => (await fetch(path)).status, url)).toBe(404)
     await verifySessionEnd(fixture)
+  } finally { try { await browser.close() } finally { await close(runtime) } }
+})
+
+async function expectTokenColors(element: Locator, foreground: string, background: string) {
+  await expect(element).toBeVisible()
+  const { actual, expected } = await element.evaluate((node, [foregroundToken, backgroundToken]) => {
+    const probe = document.createElement('span')
+    probe.hidden = true
+    probe.style.color = `var(${foregroundToken})`
+    probe.style.backgroundColor = `var(${backgroundToken})`
+    node.append(probe)
+    const colors = (target: Element) => {
+      const style = getComputedStyle(target)
+      return { color: style.color, background: style.backgroundColor }
+    }
+    try { return { actual: colors(node), expected: colors(probe) } } finally { probe.remove() }
+  }, [foreground, background])
+  expect(expected.background).not.toBe('rgba(0, 0, 0, 0)')
+  expect(actual).toEqual(expected)
+}
+
+test('public mock uses Console status, notice and alert tokens in all three themes', async ({ viewport }) => {
+  const { runtime, page, browser } = await setup(viewport)
+  try {
+    const shell = page.locator('.app-shell')
+    const themes = [
+      { id: 'solar', name: 'Solarized Light' },
+      { id: 'dark', name: 'Midnight' },
+      { id: 'light', name: 'Light (Ice Blue)' },
+    ]
+    const selectTheme = async ({ id, name }: typeof themes[number]) => {
+      const radio = page.getByRole('group', { name: 'Appearance' }).getByRole('radio', { name, exact: true })
+      await radio.focus()
+      await page.keyboard.press('Space')
+      await expect(radio).toBeFocused()
+      await expect(shell).toHaveAttribute('data-ui', id)
+    }
+    const expectContrast = async (selector: string) => {
+      const analysis = await new AxeBuilder({ page }).include(selector).withRules(['color-contrast']).analyze()
+      expect(analysis.violations).toEqual([])
+    }
+
+    await expect(shell).toHaveAttribute('data-ui', 'solar')
+    await page.getByRole('combobox', { name: 'Investigation scenario' }).selectOption('example-crashloop')
+    const investigate = page.getByRole('button', { name: 'Ask OKAI', exact: true })
+    const investigationRoute = '**/api/console/v0/investigations'
+    const realResult = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/console/v0/investigations' && response.request().method() === 'POST')
+    await investigate.click()
+    const reply = await realResult
+    expect(reply.status()).toBe(201)
+    const fixture = await reply.json()
+    await expect(page.getByText('fully supported', { exact: true })).toBeVisible()
+
+    // Exercise the existing partial-assessment display with a synthetic browser response.
+    const partial = { ...fixture, data: { ...fixture.data,
+      verification: { ...fixture.data.verification, assessment: 'partially_supported' },
+    } }
+    await page.route(investigationRoute, (route) => route.fulfill({ status: 201, json: partial }), { times: 1 })
+    await investigate.click()
+    const result = page.getByRole('region', { name: 'Investigation result' })
+    for (const theme of themes) {
+      await test.step(`${theme.name} result colors`, async () => {
+        await selectTheme(theme)
+        await expectTokenColors(result.getByText('partially supported', { exact: true }), '--ui-warning', '--ui-warning-bg')
+        await expectTokenColors(page.getByText('supported', { exact: true }).first(), '--ui-success', '--ui-success-bg')
+        await expectTokenColors(page.getByText('contradicted', { exact: true }), '--ui-danger', '--ui-danger-bg')
+        await expectTokenColors(page.getByText('Not executed', { exact: true }), '--ui-neutral', '--ui-neutral-bg')
+        await expectTokenColors(result.getByRole('note'), '--ui-link', '--ui-accent-soft')
+        await expectContrast('.okai-results')
+      })
+    }
+
+    await page.route(investigationRoute, (route) => route.fulfill({ status: 503, json: {} }), { times: 1 })
+    await investigate.click()
+    for (const theme of themes) {
+      await test.step(`${theme.name} error colors`, async () => {
+        await selectTheme(theme)
+        const alert = page.getByRole('region', { name: 'Fixture scenario' }).getByRole('alert')
+        await expect(alert).toHaveText('The fixture investigation is unavailable. Try again.')
+        await expectTokenColors(alert, '--ui-danger', '--ui-danger-bg')
+        await expectContrast('.okai-picker [role="alert"]')
+      })
+    }
   } finally { try { await browser.close() } finally { await close(runtime) } }
 })
 

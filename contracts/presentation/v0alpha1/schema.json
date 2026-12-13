@@ -280,7 +280,10 @@
         "deployments": { "type": "array", "maxItems": 24, "items": { "$ref": "#/$defs/inventoryDeployment" } }
       },
       "if": { "properties": { "status": { "const": "observed" } } },
-      "then": { "required": ["observedAt", "deployments"] },
+      "then": {
+        "properties": { "observedAt": true, "deployments": true },
+        "required": ["observedAt", "deployments"]
+      },
       "else": { "properties": { "observedAt": false, "deployments": false } }
     },
     "clusterDetailData": {

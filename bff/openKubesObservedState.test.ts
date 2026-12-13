@@ -861,10 +861,15 @@ describe('negotiated workload inventory', () => {
     const response = await read('overview', { [header]: 'v1', 'x-test-owner': 'yes' })
     expect(validateConsoleResponse(response)).toEqual({ valid: true, errors: [] })
     const schema = JSON.parse(await readFile(new URL('../contracts/presentation/v0alpha1/schema.json', import.meta.url), 'utf8'))
-    const ajv = new Ajv2020({ strict: false })
+    const ajv = new Ajv2020({ strict: true, strictTypes: false })
     addFormats(ajv)
     const validate = ajv.compile(schema)
     expect(validate(response), JSON.stringify(validate.errors)).toBe(true)
+    const observed = response.data.workloadInventory
+    const incomplete = { ...observed }
+    delete incomplete.observedAt
+    expect(validate({ ...response, data: { ...response.data, workloadInventory: incomplete } })).toBe(false)
+    expect(validate({ ...response, data: { ...response.data, workloadInventory: { ...observed, status: 'unavailable' } } })).toBe(false)
     expect(response).toMatchObject({
       data: { workloadInventory: { status: 'observed', deployments: [{ pods: [{ uid: 'pod-uid', readiness: 'Unknown' }] }] } },
     })

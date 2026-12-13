@@ -114,8 +114,9 @@ export const createConsoleServer = async ({
 const startConsoleServer = async () => {
   const runtime = await createConsoleServer()
   const { server, sessionRuntime, host, port, sourceMode, branding, deploymentPolicy } = runtime
+  const https = process.env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || deploymentPolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY
   server.listen(port, host, () => {
-    console.log(`OpenKubes Console runtime listening on ${process.env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' ? 'https' : 'http'}://${host}:${port}`)
+    console.log(`OpenKubes Console runtime listening on ${https ? 'https' : 'http'}://${host}:${port}`)
     console.log(`Observed-state source: ${sourceMode}`)
     console.log(`Failure injection: ${process.env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true' ? 'enabled' : 'disabled'}`)
     console.log(`Session store: ${sessionRuntime.mode}`)

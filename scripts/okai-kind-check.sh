@@ -12,10 +12,11 @@ revision() {
   kn get deployment sample-ready -o json | jq -er --arg uid "$uid" 'select(.metadata.uid == $uid) | .metadata.resourceVersion'
 }
 
-if k auth can-i list secrets -n "$namespace" --as="system:serviceaccount:$namespace:okai-observer" --quiet; then fail 'Producer can read Secrets.'; fi
-if k auth can-i patch deployment/sample-ready -n "$namespace" --as="system:serviceaccount:$namespace:okai-observer" --quiet; then fail 'Producer can modify a deployment.'; fi
-k auth can-i get deployment/sample-ready -n "$namespace" --as="system:serviceaccount:$namespace:okai-observer" --quiet
-if k auth can-i get deployment/ok-console -n "$namespace" --as="system:serviceaccount:$namespace:ok-console" --quiet; then fail 'Console has an unexpected Kubernetes API permission.'; fi
+authz() { k auth can-i "$1" "$2" -n "$namespace" --as="system:serviceaccount:$namespace:$3"; }
+[[ $(authz list secrets okai-observer) = no ]] || fail 'Producer Secret denial could not be verified.'
+[[ $(authz patch deployment/sample-ready okai-observer) = no ]] || fail 'Producer write denial could not be verified.'
+[[ $(authz get deployment/sample-ready okai-observer) = yes ]] || fail 'Producer cannot read the selected Deployment.'
+[[ $(authz get deployment/ok-console ok-console) = no ]] || fail 'Console Kubernetes API denial could not be verified.'
 [[ $(kn get deployment ok-console -o jsonpath='{.spec.template.spec.automountServiceAccountToken}') = false ]] || fail 'Console token mounting is enabled.'
 
 forward_log=$(mktemp "${creds%/*}/observer-forward.XXXXXX")

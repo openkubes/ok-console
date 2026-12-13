@@ -11,7 +11,6 @@ port=58776
 node_image=kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a
 cilium_digest=6974e74dcc01eab39385b8b8840df483ae314062c60a9e1b290df4cd38281fe0
 producer_rev=a5066a95a5466b495690e8c2037101ef3a7eac17
-producer_image=okai-kind-observer:$producer_rev
 overlay=$repo/deploy/kubernetes/overlays/okai-kind
 node_runner=$repo/scripts/okai-functional/node24.sh
 owner=$state/owner.json
@@ -128,6 +127,7 @@ identity() {
 
 owned() {
   [[ -f "$owner" && ! -L "$owner" && -x "$kubectl" ]] || die 'Missing lab ownership or tools.'
+  [[ $(sha256 "$kubectl") = "$(cat "$state/tools/kubectl.sha256")" ]] || die 'Kubectl checksum mismatch.'
   local measured
   measured=$(identity) || die 'The lab identity could not be verified.'
   [[ "$measured" = "$(cat "$owner")" ]] || die 'The lab identity changed.'
@@ -165,15 +165,17 @@ apply_secret() {
 }
 
 install() {
-  local revision image source base
+  local revision image producer_image source base cert
   revision=$(git -C "$repo" rev-parse HEAD)
   [[ -z $(git -C "$repo" status --porcelain) ]] || die 'Use a clean checkout when building the lab Console.'
   image=okai-kind-console:$revision
+  producer_image=okai-kind-observer:$producer_rev-${revision:0:12}
   source=$state/assets/producer-$producer_rev
   base=https://raw.githubusercontent.com/openkubes/openkubes/$producer_rev/platform/console/observed-state-producer
   mkdir -p "$source"
   checked_file "$source/app.py" "$base/app.py" e798f2dca87405ef9dfc93dd81c519396d5252f2ff678602304788261c8ccf39
   checked_file "$source/Containerfile" "$base/Containerfile" b5e41e929a2543e2afaa46397b6926cde0b9a6f760c0b68f2f8fa8f1ebfc1084
+  chmod 644 "$source/app.py"
   bounded 600 docker --context "$DOCKER_CONTEXT" build -t "$producer_image" --build-arg "VCS_REF=$producer_rev" -f "$source/Containerfile" "$source"
   bounded 600 docker --context "$DOCKER_CONTEXT" build -t "$image" --build-arg "VCS_REF=$revision" \
     --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=bootstrap "$repo"

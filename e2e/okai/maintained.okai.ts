@@ -4,6 +4,8 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromium, expect, test } from '@playwright/test'
+import pg from 'pg'
+import { digestSessionValue, readSessionCookie } from '../../bff/security/session.mjs'
 import { launchTrustedChromium } from '../../scripts/okai-functional/browser-trust.mjs'
 import { demoCookies } from '../../scripts/okai-functional/demo.mjs'
 import { loadPrivateRuntime } from '../../scripts/okai-functional/private-runtime.mjs'
@@ -41,8 +43,71 @@ async function setup(viewport: { width: number; height: number } | null, local =
   }
 }
 
-test('public mock verifies recorded fixture claims and denies a second session', async ({ viewport }) => {
-  const { runtime, page, browser } = await setup(viewport)
+async function verifySessionEnd({ runtime, page, browser }: Awaited<ReturnType<typeof setup>>) {
+  const oidcRequests: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/console/v0/auth/oidc/start') oidcRequests.push(request.method())
+  })
+  const notice = page.getByRole('heading', { name: 'Demo-Sitzung beendet' })
+  const assertEnded = async () => {
+    await expect(notice).toBeVisible()
+    await expect(page.getByText('make okai-stop', { exact: true })).toBeVisible()
+    await expect(page.getByText('make okai-demo', { exact: true })).toBeVisible()
+    await expect(page.getByText('make okai-demo-local', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: /sign in|oidc/i })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Ask OKAI', exact: true })).toHaveCount(0)
+  }
+  const nav = page.getByRole('button', { name: 'Open navigation' })
+  if (await nav.isVisible()) await nav.click()
+  const logout = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/console/v0/auth/session' && response.request().method() === 'DELETE')
+  await page.getByRole('button', { name: /sign out of/i }).click()
+  expect((await logout).status()).toBe(204)
+  await assertEnded()
+  await page.reload()
+  await assertEnded()
+
+  const session = await runtime.issueFixtureSession()
+  await browser.context.addCookies(demoCookies(session))
+  await page.goto(runtime.origin + '/#/ask-okai')
+  await page.reload()
+  const investigate = page.getByRole('button', { name: 'Ask OKAI', exact: true })
+  await expect(investigate).toBeEnabled()
+  await page.route('**/api/console/v0/investigations', (route) => route.continue({
+    headers: { ...route.request().headers(), 'x-csrf-token': 'invalid' },
+  }), { times: 1 })
+  const stillAuthenticated = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/console/v0/auth/session' && response.request().method() === 'GET')
+  await investigate.click()
+  expect((await stillAuthenticated).status()).toBe(200)
+  await expect(page.getByText('Access to this fixture investigation was denied.')).toBeVisible()
+  await expect(notice).toHaveCount(0)
+  await expect(investigate).toBeEnabled()
+
+  const connectionString = (await readFile(join(directory!, 'postgres-url'), 'utf8')).trim()
+  const db = new pg.Client({ connectionString, connectionTimeoutMillis: 2_000, query_timeout: 2_000 })
+  const sessionId = readSessionCookie(session.cookie)
+  if (!sessionId) throw new Error('Expected the disposable browser session.')
+  await db.connect()
+  try {
+    const expired = await db.query(`UPDATE ok_console.sessions SET idle_expires_at = clock_timestamp() - interval '1 second'
+      WHERE session_digest = $1 AND revoked_at IS NULL`, [digestSessionValue(sessionId)])
+    expect(expired.rowCount).toBe(1)
+  } finally { await db.end() }
+
+  const rejected = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/console/v0/investigations' && response.request().method() === 'POST')
+  await investigate.click()
+  expect((await rejected).status()).toBe(403)
+  await assertEnded()
+  await page.reload()
+  await assertEnded()
+  expect(oidcRequests).toEqual([])
+}
+
+test('public mock verifies recorded fixture claims, ownership and session end', async ({ viewport }) => {
+  const fixture = await setup(viewport)
+  const { runtime, page, browser } = fixture
   try {
     await page.getByRole('combobox', { name: 'Investigation scenario' }).selectOption('example-crashloop')
     const result = page.waitForResponse((response) =>
@@ -57,18 +122,21 @@ test('public mock verifies recorded fixture claims and denies a second session',
     await browser.context.addCookies(demoCookies(await runtime.issueFixtureSession()))
     const url = '/api/console/v0/investigations/' + data.investigationId
     expect(await page.evaluate(async (path) => (await fetch(path)).status, url)).toBe(404)
+    await verifySessionEnd(fixture)
   } finally { try { await browser.close() } finally { await close(runtime) } }
 })
 
-test('private local profile verifies a recorded restart through the admitted runtime', async ({ viewport }, info) => {
+test('private local profile verifies a recorded restart and session end', async ({ viewport }, info) => {
   test.skip(process.env.OKAI_TEST_LOCAL !== '1' || info.project.name !== 'desktop', 'The private probe is explicit and runs once.')
   test.setTimeout(155_000)
-  const { runtime, page, browser, provider } = await setup(viewport, true)
+  const fixture = await setup(viewport, true)
+  const { runtime, page, browser, provider } = fixture
   try {
     await page.getByRole('combobox', { name: 'Investigation scenario' }).selectOption('recorded-restarts')
     await page.getByRole('button', { name: 'Ask OKAI', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Repeated container restarts' })).toBeVisible({ timeout: 100_000 })
     await expect(page.getByText('Signature and evidence digest verified')).toBeVisible()
+    await verifySessionEnd(fixture)
   } finally {
     try { await browser.close() } finally { try { await close(runtime) } finally { await provider?.stop() } }
   }

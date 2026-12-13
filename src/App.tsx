@@ -2,7 +2,7 @@ import { displayValues } from './displayValues'
 import { evidenceTitle, evidenceSummary } from './evidenceDisplay'
 import { operatorWarnings } from './operatorWarnings'
 import { formatObservedAt } from './formatObservedAt'
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { capabilityPresentation, clusterPresentation, conservativeVerdict, evidencePresentation, observationPresentation, observedText, observationWarningTitle, overviewPresentation, placementPresentation } from './observationPresentation'
 import { useObservationSnapshot } from './useObservationSnapshot'
 import AuthEntry, { type PrototypeSession } from './auth/AuthEntry'
@@ -131,6 +131,15 @@ function EmptyLoading() {
 
 function AuthLoading() {
   return <main className="loading"><BrandMark/><p>Checking secure Console session…</p></main>
+}
+
+function DemoSessionNotice({ title }: { title: string }) {
+  return <main className="loading load-failure" lang="de" aria-labelledby="demo-session-title">
+    <BrandMark/>
+    <h1 id="demo-session-title">{title}</h1>
+    <p>Starte die lokale Demo im Console-Checkout neu. Der Launcher öffnet ein Chromium-Fenster mit einer frischen Demo-Sitzung.</p>
+    <p>Beende die laufende Demo mit <code>make okai-stop</code>. Starte dann <code>make okai-demo</code> für den Mock oder <code>make okai-demo-local</code> für Ollama.</p>
+  </main>
 }
 
 function LoadFailure({ error, retry }: { error: ConsoleDataError; retry: () => void }) {
@@ -648,7 +657,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const branding = useBranding()
   const terms = useBrandTerms()
   const policy = useDeploymentPolicy()
-  const askOkaiAvailable = import.meta.env.MODE === 'okai-fixture' && AskOkai && (policy.policy === 'fixture-read-only' || policy.policy === 'okai-functional-local-development') && auth.mode === 'oidc'
+  const demoAuthentication = import.meta.env.MODE === 'okai-fixture' && auth.mode === 'oidc'
+  const askOkaiAvailable = demoAuthentication && AskOkai && (policy.policy === 'fixture-read-only' || policy.policy === 'okai-functional-local-development')
   const [session, setSession] = useState<PrototypeSession>()
   const [authStatus, setAuthStatus] = useState<'checking' | 'ready'>(auth.mode === 'prototype' ? 'ready' : 'checking')
   const [authError, setAuthError] = useState<string>()
@@ -692,10 +702,14 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     }
   }
 
-  const endSession = () => {
+  const endSession = useCallback(() => {
     setSelectedCluster(undefined); setSelectedEvidence(undefined); setShellCluster(undefined)
-    setSession(undefined); setAuthError('Your session ended. Sign in again.')
-  }
+    setSession(undefined); setAuthError(demoAuthentication ? undefined : 'Your session ended. Sign in again.')
+  }, [demoAuthentication])
+  const checkDemoSession = useCallback(() => {
+    // Investigation responses use 403 for both invalid sessions and denied access. Only the session endpoint can distinguish them.
+    void auth.restoreSession().then((restored) => { if (!restored) endSession() }).catch(() => {})
+  }, [auth, endSession])
   const observation = useObservationSnapshot(Boolean(session), selectedCluster, endSession)
   const clusterDetailError = observation.detailError
   const rawDetail = observation.detail
@@ -728,10 +742,12 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const title = useMemo(() => !session ? 'Sign in' : selectedCluster?.name ?? (import.meta.env.MODE === 'okai-fixture' && page === 'ask-okai' ? 'Ask OKAI' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'create' ? 'Create Cluster' : page === 'register' ? 'Register Existing Cluster' : NAV.find((item) => item.id === page)?.label), [page, selectedCluster, session])
+  const entryTitle = demoAuthentication ? (authError ? 'Demo-Sitzung nicht verfügbar' : 'Demo-Sitzung beendet') : 'Sign in'
+  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? (import.meta.env.MODE === 'okai-fixture' && page === 'ask-okai' ? 'Ask OKAI' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'create' ? 'Create Cluster' : page === 'register' ? 'Register Existing Cluster' : NAV.find((item) => item.id === page)?.label), [entryTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
   if (authStatus === 'checking') return <AuthLoading/>
+  if (!session && demoAuthentication) return <DemoSessionNotice title={entryTitle}/>
   if (!session) return <AuthEntry onAuthenticated={setSession} authMode={auth.mode} onStartOidc={auth.startOidc} onAuthenticateLocal={auth.authenticateLocal} serviceError={authError} onRetry={() => setAuthAttempt((attempt) => attempt + 1)}/>
   if (observation.error && !data) return <LoadFailure error={observation.error} retry={observation.retry}/>
   if (!data) return <EmptyLoading/>
@@ -745,7 +761,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? <Suspense fallback={<p role="status">Loading identity & access preview…</p>}><UserProjectManagement/></Suspense>
     : import.meta.env.MODE === 'okai-fixture' && page === 'ask-okai'
       ? askOkaiAvailable && session.method === 'oidc'
-        ? <Suspense fallback={<p role="status">Loading Ask OKAI…</p>}><AskOkai functional={policy.policy === 'okai-functional-local-development'}/></Suspense>
+        ? <Suspense fallback={<p role="status">Loading Ask OKAI…</p>}><AskOkai functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/></Suspense>
         : <p role="status">Fixture investigations are unavailable in this Console session.</p>
     : page === 'overview' ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} openCluster={openCluster} openEvidence={setSelectedEvidence}/>

@@ -113,12 +113,16 @@ function validFunctionalResult(result: Result, target: Target) {
       item.id === factRef?.split('#')[0] && item.integrity === 'verified' && item.clusterBinding === 'bound'))
 }
 
-async function request<T>(path: string, kind: string, init: RequestInit): Promise<InvestigationEnvelope<T>> {
+async function request<T>(path: string, kind: string, init: RequestInit, onAccessDenied: () => void): Promise<InvestigationEnvelope<T>> {
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', ...init }).catch(() => {
     init.signal?.throwIfAborted()
     throw new InvestigationMessage('The Console could not be reached. Check the local BFF and try again.')
   })
-  if (response.status === 401 || response.status === 403) throw new InvestigationMessage('Your session cannot use fixture investigations. Sign in again or check your access.')
+  if (response.status === 401 || response.status === 403) {
+    init.signal?.throwIfAborted()
+    onAccessDenied()
+    throw new InvestigationMessage('Access to this fixture investigation was denied.')
+  }
   if (!response.ok) {
     if (response.status === 503) {
       const fault = await response.json().catch(() => null)
@@ -214,7 +218,7 @@ function InvestigationResult({ result, notice }: { result: Result; notice: strin
   </div>
 }
 
-export default function AskOkai({ functional = false }: { functional?: boolean }) {
+export default function AskOkai({ functional = false, onAccessDenied }: { functional?: boolean; onAccessDenied: () => void }) {
   const [scenarios, setScenarios] = useState<Scenario[]>([])
   const [selected, setSelected] = useState('')
   const [result, setResult] = useState<{ data: Result; notice: string }>()
@@ -225,7 +229,7 @@ export default function AskOkai({ functional = false }: { functional?: boolean }
   const scenario = scenarios.find(({ id }) => id === selected)
   useEffect(() => {
     const controller = new AbortController()
-    request<{ scenarios: Scenario[] }>(`${INVESTIGATIONS}/scenarios`, 'InvestigationScenarioList', { signal: controller.signal })
+    request<{ scenarios: Scenario[] }>(`${INVESTIGATIONS}/scenarios`, 'InvestigationScenarioList', { signal: controller.signal }, onAccessDenied)
       .then(({ data: { scenarios: items } }) => {
         if (controller.signal.aborted) return
         const curated = items.filter(({ id, synthetic }) => synthetic === true && EVIDENCE_ID.test(id))
@@ -239,7 +243,7 @@ export default function AskOkai({ functional = false }: { functional?: boolean }
       controller.abort()
       running.current?.abort()
     }
-  }, [functional])
+  }, [functional, onAccessDenied])
 
   async function investigate() {
     if (running.current || !scenario) return
@@ -247,7 +251,8 @@ export default function AskOkai({ functional = false }: { functional?: boolean }
     setError('')
     setResult(undefined)
     if (!token) {
-      setError('The session is missing its request verification token. Sign in again.')
+      onAccessDenied()
+      setError('The session is missing its request verification token. Restart the local demo.')
       return
     }
     const controller = new AbortController()
@@ -259,7 +264,7 @@ export default function AskOkai({ functional = false }: { functional?: boolean }
       const { data: recorded, meta } = await request<Result>(INVESTIGATIONS, 'InvestigationResult', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
         body: JSON.stringify({ scenarioId: selected }), signal,
-      })
+      }, onAccessDenied)
       const supported = (recorded.schema === undefined && recorded.source.kind === 'fixture' && recorded.analysis.kind === 'recorded')
         || (recorded.schema === TYPED_SCHEMA && recorded.source.kind === 'typed-fixture-projection' && recorded.analysis.kind === 'port-produced')
         || (recorded.schema === FUNCTIONAL_SCHEMA && recorded.source.kind === 'typed-fixture-projection'

@@ -422,6 +422,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .sidebar nav a:hover, .create-nav:hover { color: var(--ui-text); background: var(--ui-surface-raised); }
 .sidebar nav a.active, .create-nav.active { color: var(--ui-link); background: var(--ui-accent-soft); box-shadow: none; }
 .create-nav, .register-nav, .sidebar-footer { border-color: var(--ui-border); }
+.register-nav { background: var(--ui-surface-raised); }
+.cluster-quick-actions.is-unavailable .create-nav { opacity: 1; }
+.cluster-quick-actions.is-unavailable .create-nav small { color: var(--ui-warning); }
 .signout-button { color: var(--ui-link); }
 .signout-button:hover { color: var(--ui-link); background: var(--ui-accent-soft); }
 .main-column { width: calc(100% - 240px); margin-left: 240px; }

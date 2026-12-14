@@ -1,4 +1,5 @@
 import { createAttempt, attachAttempt } from '../diagnostics.mjs'
+import { normalizeVirtualMachineInventory, VM_INVENTORY_HEADER } from '../virtualMachineInventory.mjs'
 import { normalizeWorkloadInventory, WORKLOAD_INVENTORY_HEADER } from '../workloadInventory.mjs'
 import { classifySourceFailure, sourceTransportError, sourceDeadlineError, sourceHttpError } from './sourceFailure.mjs'
 
@@ -527,6 +528,19 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
       }
     } catch { /* An invalid inventory conveys no authority or observations. */ }
   }
+  let virtualMachineInventory
+  if (data.virtualMachineInventory !== undefined) {
+    try {
+      const inventory = normalizeVirtualMachineInventory(data.virtualMachineInventory)
+      const cluster = clusters.find(item => item.id === inventory.clusterId)
+      if (cluster && !hasCredentialValue(JSON.stringify(inventory))) {
+        const age = inventory.status === 'observed' ? nowMs - Date.parse(inventory.observedAt) : 0
+        virtualMachineInventory = stale || age > staleAfterMs || age < -MAX_FUTURE_SKEW_MS
+          ? { schema: inventory.schema, clusterId: inventory.clusterId, status: 'unavailable' }
+          : inventory
+      }
+    } catch { /* An invalid inventory conveys no authority or observations. */ }
+  }
   const snapshot = {
     observedAt,
     sourceRevision: displayString(metadata.sourceRevision, '$.metadata.sourceRevision', sourceRevision),
@@ -538,6 +552,7 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
     clusters,
     placements,
     ...(workloadInventory ? { workloadInventory } : {}),
+    ...(virtualMachineInventory ? { virtualMachineInventory } : {}),
     // Validate the complete identity/ownership graph above, then make only invalid
     // Evidence unavailable. Existing references resolve to 404, never fabricated time.
     evidence: validEvidence,
@@ -569,7 +584,7 @@ export class OpenKubesObservedStateAdapter {
     this.now = now
   }
 
-  async readSnapshot({ includeWorkloadInventory = false } = {}) {
+  async readSnapshot({ includeWorkloadInventory = false, includeVMInventory = false } = {}) {
     const attempt = createAttempt()
     const controller = new AbortController()
     const deadline = Symbol('adapter deadline')
@@ -583,6 +598,7 @@ export class OpenKubesObservedStateAdapter {
         headers: {
           Accept: `application/json; profile="${QUERY_VERSION}"`,
           ...(includeWorkloadInventory ? { [WORKLOAD_INVENTORY_HEADER]: 'v1' } : {}),
+          ...(includeVMInventory ? { [VM_INVENTORY_HEADER]: 'v1' } : {}),
         },
         redirect: 'error',
         signal: controller.signal,

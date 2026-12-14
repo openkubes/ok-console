@@ -132,7 +132,7 @@ export interface PlatformSnapshot {
 }
 
 export interface ConsoleDataPort {
-  getSnapshot(controller?: AbortController): Promise<PlatformSnapshot>
+  getSnapshot(controller?: AbortController, options?: { includeVMInventory?: boolean }): Promise<PlatformSnapshot>
   getCluster(id: string, controller?: AbortController): Promise<Cluster | undefined>
   getEvidence(id: string, controller?: AbortController): Promise<EvidenceRef | undefined>
 }

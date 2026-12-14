@@ -14,6 +14,7 @@ import {
 import type { Cluster, ConsoleDataPort, EvidenceRef, PlatformSnapshot } from '../domain/contracts'
 import { curatedAgents } from './agentCatalog'
 import { conservativeVerdict } from '../observationPresentation'
+import { VM_INVENTORY_HEADER } from '../../bff/virtualMachineInventory.mjs'
 import { WORKLOAD_INVENTORY_HEADER } from '../../bff/workloadInventory.mjs'
 
 export const BFF_REQUEST_TIMEOUT_MS = 15_000
@@ -89,14 +90,14 @@ export class BffConsoleAdapter implements ConsoleDataPort {
   ) {}
 
   // Include the selected detail in the same refresh budget as snapshot requests.
-  private async request<T>(path: string, expectedKind: string, controller = new AbortController()): Promise<T> {
+  private async request<T>(path: string, expectedKind: string, controller = new AbortController(), headers?: Record<string, string>): Promise<T> {
     let scope = this.requestScopes.get(controller)
     if (!scope) { scope = { active: 0, waiting: [] }; this.requestScopes.set(controller, scope) }
     if (scope.active < 4) scope.active++
     else await new Promise<void>(resolve => scope.waiting.push(resolve))
     try {
       if (controller.signal.aborted) throw controller.signal.reason
-      return await this.performRequest<T>(path, expectedKind, controller)
+      return await this.performRequest<T>(path, expectedKind, controller, headers)
     } finally {
       const next = scope.waiting.shift()
       if (next) next()
@@ -104,7 +105,7 @@ export class BffConsoleAdapter implements ConsoleDataPort {
     }
   }
 
-  private async performRequest<T>(path: string, expectedKind: string, controller = new AbortController()): Promise<T> {
+  private async performRequest<T>(path: string, expectedKind: string, controller: AbortController, headers?: Record<string, string>): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined
     let abortListener: (() => void) | undefined
     let payload: unknown
@@ -121,6 +122,7 @@ export class BffConsoleAdapter implements ConsoleDataPort {
             headers: {
               Accept: `application/json; profile="${PRESENTATION_CONTRACT_VERSION}"`,
               ...(path === '/overview' ? { [WORKLOAD_INVENTORY_HEADER]: 'v1' } : {}),
+              ...headers,
             },
             credentials: 'same-origin', signal: controller.signal,
           })
@@ -179,9 +181,10 @@ export class BffConsoleAdapter implements ConsoleDataPort {
     return payload as T
   }
 
-  async getSnapshot(controller = new AbortController()): Promise<PlatformSnapshot> {
+  async getSnapshot(controller = new AbortController(), { includeVMInventory = false } = {}): Promise<PlatformSnapshot> {
+    const headers = includeVMInventory ? { [VM_INVENTORY_HEADER]: 'v1' } : undefined
     const results = await Promise.allSettled([
-      this.request<PlatformOverviewResponse>('/overview', 'PlatformOverview', controller),
+      this.request<PlatformOverviewResponse>('/overview', 'PlatformOverview', controller, headers),
       this.request<ClusterListResponse>('/clusters', 'ClusterList', controller),
     ])
     const denied = results.find(result => result.status === 'rejected' && result.reason instanceof ConsoleDataError && result.reason.code === 'UNAUTHENTICATED')

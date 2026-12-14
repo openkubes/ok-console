@@ -242,7 +242,7 @@ describe('OpenKubes Console', () => {
 
   it('exposes all curated product areas in navigation', async () => {
     await renderSignedIn()
-    for (const label of ['Platform Overview', 'Clusters', 'Workloads', 'AI Agents', 'Capabilities', 'Evidence & Audit', 'Create Cluster', 'Register Existing Cluster']) {
+    for (const label of ['Platform Overview', 'Clusters', 'Virtual Machines', 'Workloads', 'AI Agents', 'Capabilities', 'Evidence & Audit', 'Create Cluster', 'Register Existing Cluster']) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0)
     }
   })

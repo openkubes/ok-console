@@ -12,7 +12,7 @@ type Observation<T> = { data: T; startedAt: number; wallStart: number; generatio
 type Cap = { generation: number; verdict: Cluster['freshness']; released?: string[] }
 const failure = (cause: unknown) => cause instanceof ConsoleDataError ? cause : new ConsoleDataError('Platform data could not be loaded.', 'INTERNAL_ERROR', true)
 
-export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onSessionEnded?: () => void) {
+export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onSessionEnded?: () => void, includeVMInventory = false) {
   const [result, setResult] = useState<Observation<PlatformSnapshot>>()
   const [detail, setDetail] = useState<Observation<Cluster>>()
   const [caps, setCaps] = useState<Record<string, Cap>>({})
@@ -24,6 +24,9 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
   const [tick, setTick] = useState(0)
   const [wallAged, setWallAged] = useState(false)
   const [detailWallAged, setDetailWallAged] = useState(false)
+  const vmInventoryRef = useRef(includeVMInventory)
+  const requestedVMInventory = useRef(false)
+  vmInventoryRef.current = includeVMInventory
   const selectedRef = useRef(selected)
   const selectionEpoch = useRef({ id: selected?.id, value: 0 })
   if (selectionEpoch.current.id !== selected?.id) selectionEpoch.current = { id: selected?.id, value: selectionEpoch.current.value + 1 }
@@ -81,7 +84,11 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       const selection = selectionEpoch.current.value
       const scope = controller = new AbortController()
       setLoading(true); setError(undefined)
-      const snapshotRequest = consoleData.getSnapshot(scope).then(data => {
+      requestedVMInventory.current = vmInventoryRef.current
+      const snapshot = vmInventoryRef.current && consoleDataMode === 'bff'
+        ? consoleData.getSnapshot(scope, { includeVMInventory: true })
+        : consoleData.getSnapshot(scope)
+      const snapshotRequest = snapshot.then(data => {
         if (!active) return
         lastSuccess = startedAt; lastWallStart = wallStart
         setResult({ data, startedAt, wallStart, generation: request })
@@ -159,6 +166,9 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       document.removeEventListener('visibilitychange', visibleRefresh)
     }
   }, [enabled])
+  useEffect(() => {
+    if (includeVMInventory && enabled && consoleDataMode === 'bff' && !requestedVMInventory.current) refreshRef.current()
+  }, [includeVMInventory, enabled])
   useEffect(() => {
     setDetail(undefined); setDetailFailed(false); setDetailError(undefined)
     if (selected && enabled && consoleDataMode === 'bff') refreshRef.current()

@@ -1759,3 +1759,68 @@ describe('tenant cluster isolation', () => {
     await expectContractFailure(envelope)
   })
 })
+
+describe('negotiated VM inventory', () => {
+  const header = 'x-openkubes-virtual-machine-inventory'
+  const now = () => new Date('2026-10-22T12:00:10Z')
+  const inventoryEnvelope = async () => {
+    const envelope = await golden('hosting-cluster')
+    envelope.data.virtualMachineInventory = JSON.parse(await readFile(
+      new URL('../contracts/presentation/v0alpha1/examples/virtual-machine-inventory.json', import.meta.url), 'utf8',
+    ))
+    return envelope
+  }
+
+  it('scopes opt-in to overview and protects inventory beyond the hosting tenant and cluster read boundaries', async () => {
+    const envelope = await inventoryEnvelope()
+    assignClusterTenant(envelope, 'cluster-ok-shared', 'hosting-team')
+    envelope.data.virtualMachineInventory.virtualMachines[0].spec = { configuration: 'withhold-me' }
+    const requests: (string | undefined)[] = []
+    const url = await listen(createServer((request, response) => {
+      requests.push(request.headers[header] as string | undefined)
+      response.writeHead(200, { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' })
+      response.end(JSON.stringify(envelope))
+    }))
+    const server = await listen(createServer(createConsoleBffHandler({
+      source: new OpenKubesObservedStateAdapter({ url, now }), now,
+      authorizer: async (input: Parameters<typeof prototypeAuthorizer>[0] & { request: import('node:http').IncomingMessage }) => {
+        const authorization = await prototypeAuthorizer(input)
+        const permissions = input.request.headers['x-test-no-cluster-read'] ? ['platform.read'] : authorization.identity.permissions
+        return {
+          ...authorization, identity: { ...authorization.identity, permissions },
+          scope: { environmentId: envelope.data.environment.id, tenantIds: input.request.headers['x-test-owner'] ? ['hosting-team'] : ['platform'] },
+        }
+      },
+    })))
+    const read = async (path: string, headers: HeadersInit) => {
+      const response = await fetch(`${server}/api/console/v0/${path}`, { headers })
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+    const owner = { 'x-test-owner': 'yes' }
+    expect((await read('overview', owner)).data).not.toHaveProperty('virtualMachineInventory')
+    expect((await read('overview', { ...owner, [header]: 'v1', 'x-test-no-cluster-read': 'yes' })).data).not.toHaveProperty('virtualMachineInventory')
+    expect((await read('overview', { [header]: 'v1' })).data).not.toHaveProperty('virtualMachineInventory')
+    expect((await read('clusters', { ...owner, [header]: 'v1' })).data).not.toHaveProperty('virtualMachineInventory')
+    const response = await read('overview', { ...owner, [header]: 'v1' })
+    expect(response.data.virtualMachineInventory.virtualMachines.map((vm: { management: string }) => vm.management)).toEqual(['OpenKubes', 'KubeVirt'])
+    expect(JSON.stringify(response)).not.toContain('withhold-me')
+    expect(validateConsoleResponse(response)).toEqual({ valid: true, errors: [] })
+    const schema = JSON.parse(await readFile(new URL('../contracts/presentation/v0alpha1/schema.json', import.meta.url), 'utf8'))
+    const ajv = new Ajv2020({ strict: true, strictTypes: false })
+    addFormats(ajv)
+    const validate = ajv.compile(schema)
+    expect(validate(response), JSON.stringify(validate.errors)).toBe(true)
+    expect(requests).toEqual([undefined, undefined, 'v1', undefined, 'v1'])
+  })
+
+  it('withholds stale or invalid VM fields without withholding the cluster projection', async () => {
+    const envelope = await inventoryEnvelope()
+    envelope.data.virtualMachineInventory.observedAt = '2026-10-22T10:00:00Z'
+    expect(normalizeOpenKubesObservedState(envelope, { now }).virtualMachineInventory).toMatchObject({ status: 'unavailable' })
+    envelope.data.virtualMachineInventory.virtualMachines[0].ipAddresses = ['invalid']
+    const snapshot = normalizeOpenKubesObservedState(envelope, { now })
+    expect(snapshot).not.toHaveProperty('virtualMachineInventory')
+    expect(snapshot.clusters.length).toBeGreaterThan(0)
+  })
+})

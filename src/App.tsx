@@ -5,6 +5,7 @@ import { formatObservedAt } from './formatObservedAt'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { capabilityPresentation, clusterPresentation, conservativeVerdict, evidencePresentation, observationPresentation, observedText, observationWarningTitle, overviewPresentation, placementPresentation } from './observationPresentation'
 import { useObservationSnapshot } from './useObservationSnapshot'
+import { VirtualMachineInventoryView } from './virtualMachineInventory'
 import { KubernetesWorkloadInventory } from './workloadInventory'
 import AuthEntry, { type PrototypeSession } from './auth/AuthEntry'
 import DiagnosticWidget from './DiagnosticWidget'
@@ -28,7 +29,7 @@ const OkAiHub = import.meta.env.MODE === 'okai-fixture' ? lazy(() => import('./i
 const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identity/UserProjectManagement')) : null
 
 type OkAiPage = 'ok-ai' | 'ask-okai'
-type Page = OkAiPage | 'wjax' | 'users' | 'overview' | 'clusters' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'create' | 'register'
+type Page = OkAiPage | 'wjax' | 'users' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'create' | 'register'
 type IconName = Exclude<Page, 'wjax' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise'
 
 const APPEARANCES = [
@@ -45,6 +46,7 @@ const publicDemoBuild = () => import.meta.env.VITE_CONSOLE_PUBLIC_DEMO === 'true
 const NAV: Array<{ id: Exclude<Page, 'wjax' | OkAiPage>; label: string; caption: string }> = [
   { id: 'overview', label: 'Platform Overview', caption: 'Fleet & posture' },
   { id: 'clusters', label: 'Clusters', caption: 'Lifecycle contracts' },
+  { id: 'virtual-machines', label: 'Virtual Machines', caption: 'Infrastructure inventory' },
   { id: 'workloads', label: 'Workloads', caption: 'Claims & placement' },
   { id: 'agents', label: 'AI Agents', caption: 'Catalog & deployments' },
   { id: 'workspaces', label: 'Developer Workspaces', caption: 'Preview · code & evidence' },
@@ -66,6 +68,7 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
 
     overview: <><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></>,
     clusters: <><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></>,
+    'virtual-machines': <><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4M7 8h10m-10 4h3"/></>,
     workloads: <><path d="M4 5h16v14H4z"/><path d="M4 9h16M8 3v4M16 3v4"/></>,
     agents: <><circle cx="12" cy="8" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2M8 8H5m14 0h-3M12 4V2"/><circle cx="10.5" cy="8" r=".5" fill="currentColor"/><circle cx="13.5" cy="8" r=".5" fill="currentColor"/></>,
     workspaces: <><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m8 8-3 3 3 3m8-6 3 3-3 3M9 21h6m-3-3v3"/></>,
@@ -854,7 +857,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     // Investigation responses use 403 for both invalid sessions and denied access. Only the session endpoint can distinguish them.
     void auth.restoreSession().then((restored) => { if (!restored) endSession() }).catch(() => {})
   }, [auth, endSession])
-  const observation = useObservationSnapshot(Boolean(session), selectedCluster, endSession)
+  const observation = useObservationSnapshot(Boolean(session), selectedCluster, endSession, page === 'virtual-machines')
   const clusterDetailError = observation.detailError
   const rawDetail = observation.detail
   const effectiveDetail = displayValues(rawDetail)
@@ -919,6 +922,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         : <p role="status">Fixture investigations are unavailable in this Console session.</p>
     : page === 'overview' ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
+    : page === 'virtual-machines' ? <>
+      <PageTitle eyebrow="Infrastructure inventory" title="Virtual Machines" description="Inspect virtual machines on the infrastructure cluster."/>
+      <VirtualMachineInventoryView data={data}/>
+    </>
     : page === 'workloads' ? <Workloads claims={data.claims} data={data} openEvidence={setSelectedEvidence}/>
     : page === 'workspaces' ? <DeveloperWorkspaces/>
     : page === 'agents' ? <Agents data={data} openEvidence={setSelectedEvidence}/>

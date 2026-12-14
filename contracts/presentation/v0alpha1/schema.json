@@ -153,6 +153,60 @@
         "expiresAt": { "$ref": "#/$defs/timestamp" }
       }
     },
+    "virtualMachineInventory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "clusterId", "status"],
+      "properties": {
+        "schema": { "const": "openkubes.virtual-machine-inventory/v1" },
+        "clusterId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" },
+        "status": { "enum": ["observed", "unavailable"] },
+        "observedAt": { "$ref": "#/$defs/timestamp" },
+        "virtualMachines": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/virtualMachineObservation" } }
+      },
+      "if": { "properties": { "status": { "const": "observed" } } },
+      "then": {
+        "properties": { "observedAt": true, "virtualMachines": true },
+        "required": ["observedAt", "virtualMachines"]
+      },
+      "else": { "properties": { "observedAt": false, "virtualMachines": false } }
+    },
+    "virtualMachineObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "management", "status", "conditions", "vcpu", "memory", "operatingSystem", "storage", "ipAddresses"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "namespace": { "type": "string", "minLength": 1, "maxLength": 63 },
+        "management": { "enum": ["OpenKubes", "KubeVirt", "Unverified"] },
+        "status": { "enum": ["Running", "Stopped", "Starting", "Stopping", "Provisioning", "Migrating", "Paused", "Warning", "Unknown"] },
+        "conditions": {
+          "type": "array", "maxItems": 16,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["type", "status"],
+            "properties": {
+              "type": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$" },
+              "status": { "enum": ["True", "False", "Unknown"] }
+            }
+          }
+        },
+        "vcpu": { "type": ["integer", "null"], "minimum": 1, "maximum": 4096 },
+        "memory": { "type": ["string", "null"], "maxLength": 32 },
+        "operatingSystem": { "type": ["string", "null"], "maxLength": 63 },
+        "storage": {
+          "type": "array", "maxItems": 16,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["claim", "size", "storageClass"],
+            "properties": {
+              "claim": { "type": "string", "minLength": 1, "maxLength": 253 },
+              "size": { "type": ["string", "null"], "maxLength": 32 },
+              "storageClass": { "type": ["string", "null"], "maxLength": 253 }
+            }
+          }
+        },
+        "ipAddresses": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "minLength": 2, "maxLength": 45 } }
+      }
+    },
     "platformOverviewData": {
       "type": "object",
       "additionalProperties": false,
@@ -172,6 +226,7 @@
         },
         "managementPlane": { "anyOf": [{ "$ref": "#/$defs/clusterSummary" }, { "type": "null" }] },
         "workloadInventory": { "$ref": "#/$defs/workloadInventory" },
+        "virtualMachineInventory": { "$ref": "#/$defs/virtualMachineInventory" },
         "recentPlacements": {
           "type": "array",
           "items": {

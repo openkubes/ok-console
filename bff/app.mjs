@@ -21,6 +21,7 @@ import { ObservedStateContractError, observedStateDiagnostics } from './adapters
 
 import { authorizedSnapshot } from './authorizedSnapshot.mjs'
 import { handleInvestigationHttp, isInvestigationPath } from './investigations/http.mjs'
+import { VM_INVENTORY_HEADER } from './virtualMachineInventory.mjs'
 import { WORKLOAD_INVENTORY_HEADER } from './workloadInventory.mjs'
 
 const ROUTE_PREFIX = '/api/console/v0'
@@ -323,10 +324,16 @@ export const createConsoleBffHandler = ({
       failureResponse(failure)
 
       let sourceSnapshot
-      const includeWorkloadInventory = url.pathname === `${ROUTE_PREFIX}/overview` &&
-        request.headers[WORKLOAD_INVENTORY_HEADER] === 'v1'
+      const overview = url.pathname === `${ROUTE_PREFIX}/overview`
+      const includeWorkloadInventory = overview && request.headers[WORKLOAD_INVENTORY_HEADER] === 'v1'
+      const includeVMInventory = overview && request.headers[VM_INVENTORY_HEADER] === 'v1' &&
+        authorization.identity.permissions.includes('clusters.read')
       try {
-        sourceSnapshot = includeWorkloadInventory ? await source.readSnapshot({ includeWorkloadInventory }) : await source.readSnapshot()
+        const options = {
+          ...(includeWorkloadInventory ? { includeWorkloadInventory } : {}),
+          ...(includeVMInventory ? { includeVMInventory } : {}),
+        }
+        sourceSnapshot = includeWorkloadInventory || includeVMInventory ? await source.readSnapshot(options) : await source.readSnapshot()
       } catch (error) {
         const diagnostic = error instanceof ObservedStateContractError ? contractFailure() : classifySourceFailure(error)
         try { Promise.resolve(sourceFailureObserver(sourceFailureLogLine(url.pathname, diagnostic, requestCorrelationId, error))).catch(() => {}) } catch { /* Telemetry cannot change the response. */ }
@@ -339,7 +346,7 @@ export const createConsoleBffHandler = ({
       if (diagnostic?.withheldClusterCount > 0) {
         try { Promise.resolve(sourceFailureObserver(JSON.stringify({ event: 'observed_state_clusters_withheld', time: now().toISOString(), correlationId: boundedCorrelation(requestCorrelationId), withheldClusterCount: diagnostic.withheldClusterCount }))).catch(() => {}) } catch { /* Telemetry cannot change the response. */ }
       }
-      const snapshot = authorizedSnapshot(sourceSnapshot, authorization.scope, { includeWorkloadInventory })
+      const snapshot = authorizedSnapshot(sourceSnapshot, authorization.scope, { includeWorkloadInventory, includeVMInventory })
       const payload = routeResponse({
         pathname: url.pathname,
         snapshot,

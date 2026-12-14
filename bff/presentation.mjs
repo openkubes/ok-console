@@ -47,6 +47,7 @@ export const overviewProjection = (snapshot) => ({
   openFindings: { ...snapshot.metrics.openFindings },
   managementPlane: optionalClusterSummary(snapshot.clusters.find((cluster) => cluster.role === 'Management plane')),
   ...(snapshot.workloadInventory ? { workloadInventory: snapshot.workloadInventory } : {}),
+  ...(snapshot.virtualMachineInventory ? { virtualMachineInventory: snapshot.virtualMachineInventory } : {}),
   recentPlacements: snapshot.placements.filter((placement) => snapshot.clusters.some((cluster) => cluster.id === placement.targetClusterId)).map((placement) => ({
     id: placement.id,
     name: placement.name,

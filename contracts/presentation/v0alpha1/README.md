@@ -135,3 +135,16 @@ read-only slice is proven.
 The paired provider/consumer add the closed assurance value `Local development` for
 ordinary local sessions; they must never render them as Break glass or MFA. Existing
 values retain their semantics. Older consumers fail closed on the new variant.
+
+## Virtual Machine Inventory
+
+An authenticated `GET /overview` can request `X-OpenKubes-Virtual-Machine-Inventory: v1`.
+The BFF also requires `clusters.read` and visibility of the hosting cluster in the
+existing tenant scope. When enabled on the source, `data.virtualMachineInventory`
+carries a bounded `openkubes.virtual-machine-inventory/v1` projection.
+The source reports `unavailable` for incomplete reads. An observed inventory may
+contain zero VMs. The BFF and the browser suppress stale VM observations.
+
+VM entries contain name, namespace, management classification, status,
+conditions, compute, OS, storage, and addresses. Storage, compute and OS values
+can be unknown when the corresponding observations are unavailable.

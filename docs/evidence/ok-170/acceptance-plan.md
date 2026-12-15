@@ -6,8 +6,8 @@
 
 | Pair / tooling | Source |
 | --- | --- |
-| C1 Console | ok-console `928a2f102cd1bcb4034b8cf43e73ee5aa1305635`; breakglass profile, tag `dev-breakglass-v0.1.0-rc.32` |
-| C1-R Console recovery | ok-console `928a2f102cd1bcb4034b8cf43e73ee5aa1305635`; bootstrap profile, tag `dev-v0.1.0-rc.21`; bootstrap recovery overlay only |
+| C1 Console | ok-console `1535f1d9f30e2e6d768900ce4e5876f5e32cacc0`; breakglass profile, tag `dev-breakglass-v0.1.0-rc.34` |
+| C1-R Console recovery | ok-console `1535f1d9f30e2e6d768900ce4e5876f5e32cacc0`; bootstrap profile, tag `dev-v0.1.0-rc.22`; bootstrap recovery overlay only |
 | P1 producer | openkubes `fe9d8c343df71f64ec283ba8e717f5a692bdce36`, tag `console-observer-dev-v0.1.0-rc.22` |
 | Rollback | The live C0/P0 pair recorded at G0, used only while the Console is withdrawn fail-closed (decision 3(b), OK-170 comment 15421) |
 | Gate tooling | ok-console #145, independent of C1 |
@@ -76,7 +76,7 @@ R1-R10 here are the Scope C register; the R-numbered sections of the maintenance
 
 | Risk | Current state | Revisit |
 | --- | --- | --- |
-| R1 | Live rollback to the freshness-unaware C0/P0 would show stale data as Current (Drill 5); decision 3(b) allows it only while withdrawn fail-closed | Disposable-cluster proof first; any other serving pair needs freshness qualification |
+| R1 | Rollback to the pre-#140/#143 C0/P0 recorded on 2026-10-22 would have shown stale data as Current (Drill 5). The current C0/P0 contains both changes. Decision 3(b) still allows rollback only while withdrawn fail-closed | Disposable-cluster proof first; any other serving pair needs freshness qualification |
 | R2 | Live trust/outage drills are not run on ok-shared; AC5/AC8 negatives shown on disposable clusters | Separate live drill window |
 | R3 | decision D8 breakglass not executed | Its own approval |
 | R4 | The DRI approved Option A, the producer Service ownership handover H, as the approach in OK-170 comment 15439. Live execution requires separate approval. D10 uses `ok-172-live` for deployment and recovery. The [maintenance procedure](maintenance-procedure.md#phase-0--read-only-pre-flight-and-ownership-handover-g0) defines the scoped Service handover before withdrawal admission. #145 supplies the gates. | STOP and report if the non-forced dry-run or ownership inventory is not clean |
@@ -114,4 +114,4 @@ Allowlist safe projections before persistence. Never record Secret values/hashes
 
 - **Applies to:** Scope C and the identified source pairs; live execution remains separately approved.
 - **Shown in:** #145 gate-tooling proof and the step 3 disposable-cluster results above. These are off-cluster results, not observations of deployed C1/P1 on ok-shared.
-- **Follow-ups:** Steps 1, 4 and 5 remain open; deferred ACs and R1-R9 retain their stated disposition. No macOS access was available; Arash, please verify macOS-only behaviour. The drills ran on the heads #142 `43b6c28` and #143 `5319534`; C1 `928a2f1` is later, so the disposable rehearsal repeats the affected drills. Window and named owners are deferred until the PRs, digests, hashed manifests and rehearsal evidence are ready (decision 6).
+- **Follow-ups:** Steps 1, 4 and 5 remain open; deferred ACs and R1-R9 retain their stated disposition. No macOS access was available; Arash, please verify macOS-only behaviour. The drills ran on the heads #142 `43b6c28` and #143 `5319534`; C1 `1535f1d` is later, so the disposable rehearsal repeats the affected drills. Window and named owners are deferred until the PRs, digests, hashed manifests and rehearsal evidence are ready (decision 6).

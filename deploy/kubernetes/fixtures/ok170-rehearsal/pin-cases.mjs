@@ -19,9 +19,8 @@ const child = (role) => release[role].platforms['linux/amd64']
 const reference = (role) => release[role].image.split('@')[0] + '@' + child(role)
 const deployImage = (obj) => obj.spec.template.spec.containers[0].image
 
-// The committed rehearsal (fixtures/ok170-rehearsal/release.json) replays the pre-window state.
-// Its C0/P0 differ from the tracked pins, and its C1/P1 children equal them. The builder refuses
-// C0/C1 overlap, so the staged copy restores the pre-window pins.
+// The builder requires C1/C1R to match the tracked record, which has moved on.
+// The staged copy restores this release’s record, pins, and C0/P0 baseline.
 export function stageRehearsalBuilder(root) {
   const deploy = join(root, 'deploy/kubernetes')
   for (const entry of [
@@ -31,6 +30,16 @@ export function stageRehearsalBuilder(root) {
   ]) {
     cpSync(join(source, entry), join(deploy, entry), { recursive: true })
   }
+  const record = read(deploy, recordPath)
+  for (const [name, role, authMode] of [[breakglass, 'C1', 'breakglass'], [bootstrap, 'C1R', 'bootstrap']]) {
+    const path = join(deploy, 'overlays', name, 'kustomization.yaml')
+    const pin = readFileSync(path, 'utf8')
+    const trackedChild = record[name].platforms['linux/amd64']
+    assert(pin.includes(trackedChild), `Staging ${name} requires its tracked linux/amd64 pin`)
+    writeFileSync(path, pin.replace(trackedChild, child(role)))
+    record[name] = { ...release[role], provenance: { authMode, dataMode: 'bff', ...release[role].provenance } }
+  }
+  put(deploy, recordPath, record)
   const live = join(deploy, 'overlays/ok-shared-live')
   const consolePin = join(live, 'kustomization.yaml')
   const producerPin = join(live, 'producer-deployment.yaml')

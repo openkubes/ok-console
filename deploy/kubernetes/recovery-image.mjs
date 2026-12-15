@@ -83,6 +83,9 @@ const rejectedDigests = [
   ['7fc4c605450a7841e52ea2ffbb1aebf4', 'dd6473740af64aa0d864abda9cf96a2a'],
   ['e462147fb0d476b451bf21bcfa87ef8d', 'c4d476600cea869f03cd75f06130674e'],
   ['8ec367fb6f51cf100864ce4da850499f', '5fade09535bd353b8f84547bdabd97d4'],
+  ['f9d1dbe6ccfe6d882ab0059cd6bf5ee6', '66cbd9fcdf11a1a531fc0ca4e5a6dc8e'],
+  ['dfcaf7b8e5c5d13a3e8de37fd25ce9a9', 'dfa39146a461529a3f531617108007d5'],
+  ['efa769763dd2ed63e452d05a5007e63a', '010cfeadf651d44b257f78b706b18a52'],
 ].map((parts) => parts.join(''))
 const rejectedTags = [
   ['dev-breakglass-v0.1.0-', 'rc.30'],
@@ -92,6 +95,8 @@ const rejectedTags = [
   ['console-observer-dev-v0.1.0-', 'rc.21'],
   ['sha-93c99385426ea3a2f52e', '77aeda83b85301288d6c'],
   ['sha-96027be2d8eefd9a20d', '13a96d021fde351ea43e9'],
+  ['dev-breakglass-v0.1.0-', 'rc.33'],
+  ['sha-6b61b72ea686e4d7168e', 'd190059f5ec18c144214'],
 ].map((parts) => parts.join(''))
 
 const rejectedTagPatterns = rejectedTags.map((identifier) => [

@@ -39,6 +39,8 @@ const rejected = {
 const digest = (c: string) => `sha256:${c.repeat(64)}`
 const consoleImage = (d: string) => `ghcr.io/openkubes/ok-console@${d}`
 const producerImage = (d: string) => `ghcr.io/openkubes/observed-state-producer@${d}`
+const childImage = (entry: typeof fixture.C0 | typeof fixture.P0 | typeof fixture.C1 | typeof fixture.P1 | typeof fixture.C1R) =>
+  entry.image.split('@')[0] + '@' + entry.platforms['linux/amd64']
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -150,7 +152,8 @@ const cases: [string, (value: typeof fixture) => void, string][] = [
   ['P1 tag with a version longer than 64 characters', (v) => { v.P1.provenance.releaseTag = 'console-observer-dev-v' + '1'.repeat(65) }, 'P1.provenance.releaseTag'],
   ['wrong producer tag family', (v) => { v.P1.provenance.releaseTag = 'dev-v0.1.0' }, 'P1.provenance.releaseTag'],
   ['C1 index equals C0 index', (v) => { v.C1.image = v.C0.image }, 'C1.image and C1.platforms must not overlap C0'],
-  ['P1 index equals P0 index', (v) => { v.P1.image = v.P0.image }, 'P1.image and P1.platforms must not overlap P0'],
+  ['P1 index equals P0 index with different platforms', (v) => { v.P1 = { ...v.P0, platforms: v.P1.platforms } }, 'P1.image and P1.platforms must not overlap P0'],
+  ['P1 and P0 differ only in provenance', (v) => { v.P1 = { ...v.P0, provenance: { ...v.P0.provenance, revision: '9'.repeat(40) } } }, 'P1.image and P1.platforms must not overlap P0'],
   ['C1R child equals C0 index', (v) => { v.C1R.platforms['linux/amd64'] = v.C0.image.split('@')[1] }, 'C1R.image and C1R.platforms must not overlap C0'],
   ['P1 child equals P0 child', (v) => { v.P1.platforms['linux/amd64'] = v.P0.platforms['linux/amd64'] }, 'P1.image and P1.platforms must not overlap P0'],
   ['wrong bootstrap tag family', (v) => { v.C1R.provenance.releaseTag = 'unrelated' }, 'C1R.provenance.releaseTag'],
@@ -242,10 +245,20 @@ describe('OK-170 release and verifier inputs', () => {
     console.log(`${name}: exit=${result.status} ${result.stderr.trim()}`)
   })
 
-  it.each([['C0', consoleImage(digest('4'))], ['P0', producerImage(digest('5'))]] as const)('stops on G0 live %s drift', (role, image) => {
-    const input = { ...fixture, [role]: { ...fixture[role], image } }
-    const result = build(input)
-    refuse(result, `G0 live ${role} ${image} differs from the tracked ok-shared-live pin ${fixture[role].image}: drift stops execution (procedure L72); reconcile the tracked pin in a reviewed change first`)
+  it.each(['index', 'arm64', 'foreign-repository'] as const)('stops on a tracked C0 pin using %s', (variant) => {
+    const scripts = scratchTree('live-pin-' + variant)
+    const path = join(scripts, 'overlays/ok-shared-live/kustomization.yaml')
+    const source = readFileSync(path, 'utf8')
+    const entry = fixture.C0
+    const amd64 = entry.platforms['linux/amd64']
+    const pin = variant === 'index' ? entry.image.split('@')[1] : entry.platforms['linux/arm64']
+    const changed = variant === 'foreign-repository'
+      ? source.replace('digest: ' + amd64, 'newName: ghcr.io/example/foreign-console\n    digest: ' + amd64)
+      : source.replace('digest: ' + amd64, 'digest: ' + pin)
+    expect(changed).not.toBe(source)
+    writeFileSync(path, changed)
+    const result = build(fixture, [], scripts)
+    refuse(result, `G0 live C0 ${childImage(entry)} differs from the tracked ok-shared-live pin`)
     expect(existsSync(result.out)).toBe(false)
   })
 
@@ -534,8 +547,8 @@ describe('OK-170 package artifacts', () => {
   it('emits the G0 runtime identities with the recorded live reference and child digests', () => {
     expect(read(out, 'manifest').checkpoint).toBe('g0')
     expect(read(out, 'expected-images')).toEqual({
-      'Deployment/ok-console': { container: 'console', image: fixture.C0.image, imageIDs: [fixture.C0.platforms['linux/amd64'], fixture.C0.image.split('@')[1]] },
-      'Deployment/observed-state-producer': { container: 'producer', image: fixture.P0.image, imageIDs: [fixture.P0.platforms['linux/amd64'], fixture.P0.image.split('@')[1]] },
+      'Deployment/ok-console': { container: 'console', image: childImage(fixture.C0), imageIDs: Object.values(fixture.C0.platforms) },
+      'Deployment/observed-state-producer': { container: 'producer', image: childImage(fixture.P0), imageIDs: Object.values(fixture.P0.platforms) },
     })
   })
 
@@ -559,7 +572,7 @@ describe('OK-170 package artifacts', () => {
     app.image = producerImage(fixture.P1.platforms['linux/amd64'])
     expect(read(out, 'P1_MANIFEST')).toEqual(producer)
     expect(read(out, 'EMERGENCY_P_MANIFEST')).toEqual(producer)
-    app.image = fixture.P0.image
+    app.image = childImage(fixture.P0)
     expect(read(out, 'P0_MANIFEST')).toEqual(producer)
     expect(read(out, 'C1_UPGRADE_CONFIGMAP')).toEqual(live.find((o: { metadata: { name: string } }) => o.metadata.name === 'observed-state-producer-cluster-observations'))
   })
@@ -580,7 +593,7 @@ describe('OK-170 package artifacts', () => {
     const epochs = new Set()
     const revisions = new Set()
     for (const [artifact, image, row] of [
-      ['C1_UPGRADE', consoleImage(fixture.C1.platforms['linux/amd64']), 'baseline'], ['C0_ROLLBACK', fixture.C0.image, 'rollback'],
+      ['C1_UPGRADE', consoleImage(fixture.C1.platforms['linux/amd64']), 'baseline'], ['C0_ROLLBACK', childImage(fixture.C0), 'rollback'],
       ['C1_FORWARD', consoleImage(fixture.C1.platforms['linux/amd64']), 'forward'], ['EMERGENCY_C_MANIFEST', consoleImage(fixture.C1.platforms['linux/amd64']), 'emergency'],
       ['EMERGENCY_C_RETRY', consoleImage(fixture.C1.platforms['linux/amd64']), 'retry'],
     ]) {
@@ -618,14 +631,13 @@ it.each([
   expect(result.status, result.stderr).toBe(0)
   expect(read(result.out, 'manifest')).toMatchObject({ checkpoint, c0p0Source: source })
   const expected = read(result.out, 'expected-images')
-  const rollback = checkpoint === 'rollback'
   for (const [id, role, imageRef] of [
     ['Deployment/ok-console', console, consoleImage],
     [`Deployment/${producerService.split('/')[1]}`, producer, producerImage],
   ] as const) {
-    const { image, platforms } = fixture[role]
-    expect(expected[id].image).toBe(rollback ? image : imageRef(platforms['linux/amd64']))
-    expect(expected[id].imageIDs).toEqual(rollback ? [...Object.values(platforms), image.split('@')[1]] : Object.values(platforms))
+    const { platforms } = fixture[role]
+    expect(expected[id].image).toBe(imageRef(platforms['linux/amd64']))
+    expect(expected[id].imageIDs).toEqual(Object.values(platforms))
   }
 })
 
@@ -674,6 +686,16 @@ it.each(['pre-h', 'post-h'] as const)('lists required admissions for %s and rend
   }
 })
 
+it('builds byte-identical producer manifests for an unchanged release', () => {
+  const result = build({ ...fixture, P1: structuredClone(fixture.P0) })
+  expect(result.status, result.stderr).toBe(0)
+  const p1 = readFileSync(join(result.out, 'P1_MANIFEST.json'))
+  for (const name of ['P0_MANIFEST', 'EMERGENCY_P_MANIFEST']) {
+    expect(readFileSync(join(result.out, name + '.json')).equals(p1), name).toBe(true)
+  }
+  expect(read(result.out, 'P1_MANIFEST').spec.template.spec.containers[0].image).toBe(childImage(fixture.P0))
+})
+
 it('rejects an unknown checkpoint', () => {
   refuse(build(fixture, ['--checkpoint', 'unknown']), '--checkpoint must be')
 })
@@ -704,8 +726,8 @@ it('rejects a fake P0 pin even when it matches the verifier overlay', () => {
   const path = join(target, 'kustomization.yaml')
   const actualP0 = producerImage(digest('7'))
   const producerPath = join(target, 'producer-deployment.yaml')
-  writeFileSync(producerPath, readFileSync(producerPath, 'utf8').replace(fixture.P0.image, actualP0))
-  const input = { ...fixture, P0: { ...fixture.P0, image: actualP0 } }
+  writeFileSync(producerPath, readFileSync(producerPath, 'utf8').replace(childImage(fixture.P0), actualP0))
+  const input = { ...fixture, P0: { ...fixture.P0, platforms: { ...fixture.P0.platforms, 'linux/amd64': digest('7') } } }
   const source = readFileSync(path, 'utf8').replace('ok-shared-phase-b1-1', 'ok-shared-window-baseline')
   writeFileSync(join(target, 'window-config.yaml'), 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: window-config\n')
   writeFileSync(path, source.replace('resources:\n', 'resources:\n  - window-config.yaml\n'))
@@ -718,7 +740,7 @@ it('rejects a fake P0 pin even when it matches the verifier overlay', () => {
   expect(manifest.overlay).toBe('window-overlay')
   expect(manifest.artifactOverlay).toBe('ok-shared-live')
   expect(manifest.baseline.OK_CONSOLE_SESSION_EPOCH).toBe('ok-shared-phase-b1-1')
-  expect(read(result.out, 'P0_MANIFEST').spec.template.spec.containers[0].image).toBe(fixture.P0.image)
+  expect(read(result.out, 'P0_MANIFEST').spec.template.spec.containers[0].image).toBe(childImage(fixture.P0))
   expect(read(result.out, 'deltas')).toEqual({ 'ConfigMap/window-config': [] })
 })
 

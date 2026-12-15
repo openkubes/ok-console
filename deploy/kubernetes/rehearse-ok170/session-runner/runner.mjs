@@ -30,6 +30,7 @@ import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 import { chromium } from '@playwright/test'
 import { openFlow, submitFlow } from './flows.mjs'
+import { executeLiveAction, liveActions } from './live-actions.mjs'
 
 const ORIGIN = 'https://console.ok-shared.internal'
 const SESSION = '__Host-ok_console_session'
@@ -110,7 +111,7 @@ export class SessionRunner {
     requireValue(callback.transactionValue === state.transactionValue)
   }
 
-  async flow(action, index) {
+  async flow(action, index, negative, retainBrowser = false) {
     if (!this.browser) {
       this.directory = await mkdtemp(join(tmpdir(), 'ok170-browser-'))
       await chmod(this.directory, 0o700)
@@ -127,16 +128,19 @@ export class SessionRunner {
     let state
     try {
       const started = this.now()
-      state = await openFlow(this.browser, this.transport.bind(this), ORIGIN)
+      state = await openFlow(this.browser, this.transport.bind(this), ORIGIN, negative)
       state.started = started
       state.identityIndex = index
       const cookies = await state.context.cookies(ORIGIN)
       state.transactionValue = cookies.find((cookie) => cookie.name === TRANSACTION)?.value
       requireValue(state.transactionValue)
+      if (negative) return await this.isolatedFlow(state, index, negative)
       if (action !== 'park') {
         // The jar may hold only a session this callback sets.
         await state.context.clearCookies({ name: SESSION })
-        const callback = await submitFlow(state, await this.identity(index))
+        const identity = await this.identity(index)
+        if (this.config.live === true) state.sessionCreatedAt = this.now()
+        const callback = await submitFlow(state, identity)
         this.verifyCallback(state, callback)
         requireValue(callback.status === 303)
         requireValue(callback.headers.location === '/')
@@ -146,10 +150,13 @@ export class SessionRunner {
         requireValue(session?.value === minted)
         state.cookie = `${SESSION}=${session.value}`
         state.valid = new Set()
+        if (this.config.live === true) state.csrf = (await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === '__Host-ok_console_csrf')?.value
         // Freeze the header before any session endpoint can clear the browser jar.
         const check = await this.transport(new URL(SESSION_PATH, ORIGIN), { headers: { cookie: state.cookie } })
         requireValue(check.status === 200)
-        await state.context.close()
+        if (this.config.live === true) state.lastUsed = this.now()
+        if (retainBrowser && this.config.live === true) state.browserRetained = true
+        else await state.context.close()
       }
       const handle = randomUUID()
       this.handles.set(handle, state)
@@ -161,9 +168,75 @@ export class SessionRunner {
     }
   }
 
+  async isolatedFlow(state, index, scenario) {
+    try {
+      let callback = await submitFlow(state, await this.identity(index))
+      // guard: live-isolated-callback-unavailable
+      if (callback.status === 503) throw new Error('LIVE_UNAVAILABLE')
+      // guard: live-isolated-callback-proof
+      requireValue(state.callbackRequests === 1 && callback.code && !callback.error && callback.transactionValue === state.transactionValue)
+      // guard: live-isolated-callback-state
+      requireValue(callback.stateMatches === (scenario !== 'state-mismatch'))
+      if (scenario === 'transaction-replay') {
+        this.verifyCallback(state, callback)
+        // guard: live-isolated-positive-status
+        requireValue(callback.status === 303 && callback.headers.location === '/')
+        const minted = mintedSession(callback)
+        // guard: live-isolated-positive-cookie
+        requireValue(minted)
+        const csrf = (await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === '__Host-ok_console_csrf')?.value
+        // guard: live-isolated-positive-csrf
+        requireValue(csrf)
+        await state.context.clearCookies({ name: SESSION })
+        // Retry the same browser navigation with its original transaction cookie.
+        // Revoke the positive control's session even if the retry is inconclusive.
+        state.replaying = true
+        try {
+          const replayPage = await state.context.newPage()
+          await replayPage.goto(state.callbackUrl, { timeout: 15000 })
+          callback = state.callback
+          // guard: live-isolated-replay-proof
+          requireValue(!state.failed && state.callbackRequests === 2 && callback.code && callback.stateMatches
+            && callback.transactionValue === state.transactionValue)
+        } finally {
+          const closed = await this.transport(new URL(SESSION_PATH, ORIGIN), {
+            method: 'DELETE', headers: { cookie: `${SESSION}=${minted}`, origin: ORIGIN, 'x-csrf-token': csrf },
+          })
+          // guard: live-isolated-logout-status
+          requireValue(closed.status === 204)
+          const revoked = await this.transport(new URL(SESSION_PATH, ORIGIN), { headers: { cookie: `${SESSION}=${minted}` } })
+          // guard: live-isolated-logout-unavailable
+          if (revoked.status === 503) throw new Error('LIVE_UNAVAILABLE')
+          requireValue(revoked.status === 401 && errorCode(revoked.body) === 'UNAUTHENTICATED') // guard: live-isolated-revocation
+        }
+      }
+      // guard: live-isolated-replay-unavailable
+      if (callback.status === 503) throw new Error('LIVE_UNAVAILABLE')
+      const [status, code] = {
+        'unmapped': [403, 'OIDC_SUBJECT_UNMAPPED'],
+        'state-mismatch': [401, 'OIDC_CALLBACK_REJECTED'],
+        'transaction-replay': [401, 'OIDC_TRANSACTION_INVALID'],
+      }[scenario]
+      // guard: live-isolated-denial-status
+      // guard: live-isolated-no-minted-cookie
+      requireValue(callback.status === status && errorCode(callback.body) === code && !mintedSession(callback))
+      // guard: live-isolated-no-browser-cookie
+      requireValue(!(await state.context.cookies(ORIGIN)).some((cookie) => cookie.name === SESSION && cookie.value))
+      const denial = await this.transport(new URL(SESSION_PATH, ORIGIN))
+      // guard: live-isolated-session-unavailable
+      if (denial.status === 503) throw new Error('LIVE_UNAVAILABLE')
+      // guard: live-isolated-session-denied
+      requireValue(denial.status === 401 && errorCode(denial.body) === 'UNAUTHENTICATED')
+      return { ok: true, outcome: 'pass', status, records: [{ status: 401, cookieSent: false }], transactionCookieSent: true, newSession: false, elapsedMs: this.now() - state.started }
+    } finally {
+      await state.context.close()
+    }
+  }
+
   async probe(state, message, mark) {
     const { expectation } = message
     const freshIngress = expectation === 'withdrawn' && message.freshIngress === true
+    const lastUsed = this.config.live === true ? state.lastUsed : state.started
     requireValue(state.cookie && ['valid', 'withdrawn', 'rejected'].includes(expectation))
     const routes = message.routes ?? (expectation === 'withdrawn' ? undefined : DEFAULT_ROUTES)
     requireValue(Array.isArray(routes) && routes.length > 0 && routes.every((route) => typeof route === 'string' && VIEW.test(route)) && new Set(routes).size === routes.length)
@@ -182,21 +255,22 @@ export class SessionRunner {
       const [status, code] = expectation === 'rejected' ? (session ? [401, 'UNAUTHENTICATED'] : [403, 'FORBIDDEN'])
         : expectation === 'withdrawn' && !session ? [503, 'SOURCE_UNAVAILABLE'] : [200, undefined]
       for (const channel of channels) {
-        const elapsedMs = this.now() - state.started
-        if (elapsedMs >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
+        if (this.now() - lastUsed >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
         const result = await this.transport(new URL(route, ORIGIN), { headers: { cookie: state.cookie }, ...(channel.port ? { port: channel.port } : { freshConnection: freshIngress }) })
-        const record = { slot: channel.slot, podName: channel.podName, route: session ? 'session' : 'protected', attribution: channel.attribution, status: result.status, cookieSent: true, elapsedMs: this.now() - state.started }
+        const finishedAt = this.now()
+        const record = { slot: channel.slot, podName: channel.podName, route: session ? 'session' : 'protected', attribution: channel.attribution, status: result.status, cookieSent: true, elapsedMs: finishedAt - state.started }
         records.push(record)
         if (records.length === 1) mark('firstRecordMs')
         if (records.length === (routes.length + 1) * channels.length) mark('lastRecordMs')
         this.records.push(record)
-        if (record.elapsedMs >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
+        if (finishedAt - lastUsed >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }
         requireValue(result.status === status)
         // httpSession.mjs:37-40 => 401 UNAUTHENTICATED; app.mjs:309 => 403 FORBIDDEN; app.mjs:322 => 503 SOURCE_UNAVAILABLE.
         if (code) requireValue(errorCode(result.body) === code)
       }
     }
     if (expectation === 'withdrawn' && message.verifyUi === true) await this.verifyWithdrawnUi(state, mark, freshIngress)
+    if (this.config.live === true && expectation !== 'rejected') state.lastUsed = this.now()
     if (expectation !== 'rejected') for (const key of keys) state.valid.add(key)
     return { ok: true, outcome: 'pass', records }
   }
@@ -234,7 +308,7 @@ export class SessionRunner {
     } finally { await context.close() }
   }
 
-  async resume(state, control = false) {
+  async resume(state, control = false, retainSession = false) {
     requireValue(!state.cookie && !state.consumed)
     // The negative resume is evidence only after a same-epoch control passed on this runner.
     requireValue(control || this.controlPassed)
@@ -256,6 +330,12 @@ export class SessionRunner {
         requireValue((await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === SESSION)?.value === minted)
         const sessionCheck = await this.transport(new URL(SESSION_PATH, ORIGIN), { headers: { cookie: `${SESSION}=${minted}` } })
         requireValue(sessionCheck.status === 200)
+        if (retainSession && this.config.live === true) {
+          state.cookie = `${SESSION}=${minted}`
+          state.csrf = (await state.context.cookies(ORIGIN)).find((cookie) => cookie.name === '__Host-ok_console_csrf')?.value
+          state.lastUsed = this.now()
+          state.valid = new Set()
+        }
         armed = true
         return { ok: true, outcome: 'pass', control: true, status: callback.status, transactionCookieSent, elapsedMs }
       }
@@ -292,6 +372,7 @@ export class SessionRunner {
   }
 
   failure(error) {
+    if (error.message === 'LIVE_UNAVAILABLE') return { ok: false, outcome: 'inconclusive', reason: error.message, status: 503 }
     return { ok: false, outcome: 'fail', reason: REASONS.includes(error.message) ? error.message : 'TRANSPORT_OR_INPUT_FAILED', records: [...this.records] }
   }
 
@@ -303,6 +384,7 @@ export class SessionRunner {
     // Close-all is terminal: no browser or flow may start afterwards; only teardown may be retried.
     const closeAll = message.action === 'close' && !message.handle
     if (this.closed && !closeAll) fail()
+    if (liveActions.has(message.action)) return executeLiveAction(this, message)
     if (closeAll) return this.teardown()
     if (message.action === 'close') {
       if (message.handle) {
@@ -313,11 +395,11 @@ export class SessionRunner {
       }
       return { ok: true, outcome: 'pass', closed: true }
     }
-    if (['login', 'fresh-login', 'park'].includes(message.action)) return this.flow(message.action, message.identity ?? 0)
+    if (['login', 'fresh-login', 'park'].includes(message.action)) return this.flow(message.action, message.identity ?? 0, undefined, message.retainBrowser === true)
     const state = this.handles.get(message.handle)
     requireValue(state)
     if (message.action === 'probe') return this.probe(state, message, mark)
-    if (message.action === 'resume' || message.action === 'resume-control') return this.resume(state, message.action === 'resume-control')
+    if (message.action === 'resume' || message.action === 'resume-control') return this.resume(state, message.action === 'resume-control', message.retainSession)
     fail()
   }
 }

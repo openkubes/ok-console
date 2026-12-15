@@ -20,15 +20,12 @@ import * as session from '../../rehearse-ok170/session.mjs'
 const source = fileURLToPath(new URL('../../rehearse-ok170/', import.meta.url))
 const release = JSON.parse(readFileSync(new URL('./release.json', import.meta.url)))
 const child = (role) => release[role].image.split('@')[0] + '@' + release[role].platforms['linux/amd64']
-const deployImage = (role) => ['C0', 'P0'].includes(role) ? release[role].image : child(role)
-const runtimeIDs = (role) => [
-  ...Object.values(release[role].platforms),
-  ...(['C0', 'P0'].includes(role) ? [release[role].image.split('@')[1]] : []),
-]
+const deployImage = child
+const runtimeIDs = (role) => Object.values(release[role].platforms)
 const roles = ['C0', 'P1']
 const consoleId = 'Deployment/ok-console', producerId = 'Deployment/observed-state-producer'
 const expected = {
-  [consoleId]: { container: 'console', image: release.C0.image, imageIDs: [...Object.values(release.C0.platforms), release.C0.image.split('@')[1]] },
+  [consoleId]: { container: 'console', image: child('C0'), imageIDs: runtimeIDs('C0') },
   [producerId]: { container: 'producer', image: child('P1'), imageIDs: Object.values(release.P1.platforms) },
 }
 const checkpointImages = {
@@ -36,7 +33,7 @@ const checkpointImages = {
 }
 const password = 'planted-ok170-session-password'
 const q1Header = 'NAME GEN OBS DESIRED UPDATED READY AVAILABLE IMAGE'
-const q1 = () => [q1Header, 'ok-console 2 2 2 2 2 2 ' + release.C0.image, 'observed-state-producer 7 7 1 1 1 1 ' + child('P1')].join('\n')
+const q1 = () => [q1Header, 'ok-console 2 2 2 2 2 2 ' + child('C0'), 'observed-state-producer 7 7 1 1 1 1 ' + child('P1')].join('\n')
 const phase = 'g1'
 const fixedStop = (reason) => ({ message: `STOP ${phase} ${reason}`, code: 'OK170_PHASE_STOP' })
 const refusal = (message) => (error) => {
@@ -93,7 +90,7 @@ function fixture(api, dir, {
     mkdirFile(join(packages, 'rehearsal-packages/post-upgrade', name + '.json'), bytes)
     return [name, { package: 'post-upgrade', sha256: sha256(bytes) }]
   }))
-  const manifest = JSON.stringify({ release, recovery: { status: 'rendered' }, GATE_SHA256: sha256('fixture gate') })
+  const manifest = JSON.stringify({ release: options.releaseEntries ?? release, recovery: { status: 'rendered' }, GATE_SHA256: sha256('fixture gate') })
   mkdirFile(join(packages, 'packages/g0-post-h/manifest.json'), manifest)
 
   const allowlist = { [producerId]: [{ manager: 'ok-172-live', operation: 'Apply', required: true }] }
@@ -272,7 +269,7 @@ q1Stop('checks-q1-columns', 'NAME GEN', 'THING GEN', 'Q1 invalid columns or rows
 q1Stop('checks-q1-pair', 'ok-console 2', 'other 2', 'Q1 expected Deployments')
 q1Stop('checks-q1-generation', '2 2 2 2 2 2', '2 1 2 2 2 2', 'Q1 generation not observed')
 q1Stop('checks-q1-replicas', '2 2 2 2 2 2', '2 2 2 2 1 2', 'Q1 replicas not converged')
-q1Stop('checks-q1-image', release.C0.image, child('C1'), 'Q1 image mismatch')
+q1Stop('checks-q1-image', child('C0'), child('C1'), 'Q1 image mismatch')
 add('checks-release-role', (api) => assert.throws(() => api.expectedImages(release, ['P1', 'C0']), { message: 'STOP checks release role' }))
 add('checks-release-entry', (api) => {
   const incomplete = { ...release }; delete incomplete.C0
@@ -418,6 +415,19 @@ add('checks-recovery-role', async (api, dir) => {
     message: 'STOP rb ambiguous runtime-identity artifact image', code: 'OK170_PHASE_STOP',
   })
 })
+const equalRoleEntries = async (api, dir) => {
+  const same = { ...release, P0: structuredClone(release.P1) }
+  const f = fixture(api, join(dir, 'equal'), { releaseEntries: same })
+  await f.checks.runtimeIdentity('re', undefined, undefined, undefined, 'EMERGENCY_P_MANIFEST', 'C0')
+  assert.deepEqual(f.runtime, expected)
+  const different = { ...same, P0: { ...same.P0, provenance: { ...same.P0.provenance, revision: release.P0.provenance.revision } } }
+  const other = fixture(api, join(dir, 'different'), { releaseEntries: different })
+  await assert.rejects(other.checks.runtimeIdentity('re', undefined, undefined, undefined, 'EMERGENCY_P_MANIFEST', 'C0'), {
+    message: 'STOP re ambiguous runtime-identity artifact image', code: 'OK170_PHASE_STOP',
+  })
+  assert.equal(other.calls.length, 0)
+}
+regression('checks matching producer roles require identical release entries', equalRoleEntries)
 add('checks-stage-sums', (api, dir) => {
   assert.throws(() => fixture(api, dir, { badStage: true }), { message: 'STOP checks package stage checksum mismatch' })
 })
@@ -750,7 +760,7 @@ regression('checks pass the reviewed argv, check both health endpoints and isola
   const f = fixture(api, dir)
   await f.checks.checkQ1(phase, q1(), 'P1_MANIFEST')
   assert.equal(f.calls.length, 0)
-  await assert.rejects(f.checks.checkQ1(phase, q1().replace(release.C0.image, child('C1')), 'P1_MANIFEST'), fixedStop('Q1 image mismatch'))
+  await assert.rejects(f.checks.checkQ1(phase, q1().replace(child('C0'), child('C1')), 'P1_MANIFEST'), fixedStop('Q1 image mismatch'))
   assert.equal(f.calls.length, 0)
   const recorder = curlRecorder(dir)
   f.runCurl = recorder.exec
@@ -785,7 +795,7 @@ regression('Q1 judges the stdout of the command recorded by runPhase', async (ap
   mkdirSync(phaseDir)
   const f = procedureFixture(procedure, phaseDir)
   const { checks } = fixture(api, join(dir, 'checks'), { latchStop: f.runner.latchStop })
-  f.update((state) => { state.q1 = q1().replace(release.C0.image, child('C1')) })
+  f.update((state) => { state.q1 = q1().replace(child('C0'), child('C1')) })
   await assert.rejects(f.runner(phase, [{ command: 'q1', check: (stdout) => checks.checkQ1(phase, stdout, 'P1_MANIFEST') }]), refusal('STOP g1 Q1 image mismatch'))
   const reads = f.calls().filter(({ op, flags }) => op === 'get' && flags[0] === 'deployment')
   assert.equal(reads.length, 1)
@@ -908,6 +918,19 @@ async function mutations() {
     console.log(`${killed ? 'KILLED' : 'SURVIVED'} rehearse-ok170/${file}:${index + 1} test=${id}`)
     if (!killed && result) console.error(result)
   }
+  const checks = readFileSync(join(source, 'checks.mjs'), 'utf8')
+  const anchor = 'matching.every((role) => isDeepStrictEqual(release[role], release[matching[0]]))'
+  const line = checks.slice(0, checks.indexOf(anchor)).split('\n').length
+  assert.equal(checks.split(anchor).length, 2)
+  await isolated(async (dir) => {
+    const mutant = join(dir, 'checks.mjs')
+    const changed = checks.replace(anchor, 'true').replace(/from '(\.\.?\/.+?\.mjs)'/g,
+      (_match, name) => 'from ' + JSON.stringify(pathToFileURL(join(source, name)).href))
+    writeFileSync(mutant, changed)
+    const apiMutant = { ...api, ...await import(pathToFileURL(mutant)) }
+    await isolated((caseDir) => assert.rejects(equalRoleEntries(apiMutant, caseDir), assert.AssertionError))
+  })
+  console.log(`KILLED rehearse-ok170/checks.mjs:${line} test=equal-release-provenance`)
   if (failed) process.exitCode = 1
 }
 

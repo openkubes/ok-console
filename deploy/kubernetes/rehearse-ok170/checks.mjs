@@ -62,7 +62,7 @@ export function expectedImages(release, [consoleRole, producerRole]) {
     const role = [consoleRole, producerRole][index]
     if (!roles.includes(role)) stop('checks', 'release role') // guard: checks-release-role
     if (!isRecord(release[role])) stop('checks', 'missing release role ' + role) // guard: checks-release-entry
-    return [id, runtimeImage(container, release[role], role)]
+    return [id, runtimeImage(container, release[role])]
   }))
 }
 
@@ -162,8 +162,9 @@ export function createChecks(config, prepared, { run = execute, latchStop, artif
     const [id, container, , roles] = workloads[index]
     const containers = artifact?.spec?.template?.spec?.containers
     const images = Array.isArray(containers) ? containers.filter((entry) => entry?.name === container) : []
-    const matching = roles.filter((role) => images[0]?.image && deploymentImage(release[role], role) === images[0].image)
-    if (artifact?.kind + '/' + artifact?.metadata?.name !== id || images.length !== 1 || matching.length !== 1) phaseStop(phase, 'ambiguous runtime-identity artifact image') // guard: checks-recovery-role
+    const matching = roles.filter((role) => images[0]?.image && deploymentImage(release[role]) === images[0].image)
+    const sameRelease = matching.every((role) => isDeepStrictEqual(release[role], release[matching[0]]))
+    if (artifact?.kind + '/' + artifact?.metadata?.name !== id || images.length !== 1 || !matching.length || !sameRelease) phaseStop(phase, 'ambiguous runtime-identity artifact image') // guard: checks-recovery-role
     return matching[0]
   }
 

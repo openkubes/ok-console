@@ -545,10 +545,10 @@ node deploy/kubernetes/build-ok170-g0-package.mjs --release release.json \
 ```
 
 Use [the release fixture](fixtures/ok170-release.json) for the input shape. Its
-C0/P0 image references match the tracked pins. Its candidate digests and
-platform child digests are synthetic. For a window, record the G0 live pair
-in `release.json` as C0 and P0, with their full index and platform-child
-digests. These entries supply the images for `C0_ROLLBACK` and
+C0/P0 linux/amd64 child image references match the tracked pins. The fixture
+uses synthetic candidate digests. For a window, record the G0 live pair in
+`release.json` as C0 and P0 with their index and platform-child digests.
+The builder uses their linux/amd64 children for `C0_ROLLBACK` and
 `P0_MANIFEST`. The manifest records their G0 source. The runtime-identity
 gate at `g0` verifies the live pair. If the G0 read differs from the tracked
 `ok-shared-live` pins, stop and reconcile the pins in a reviewed change. Check the manifest's claimed
@@ -557,9 +557,11 @@ versions before approval. Compare `SHA256SUMS` with the verifier's pathname
 ordering using `LC_ALL=C`.
 
 Select `g0`, `post-upgrade`, `rollback` or `forward` for the checkpoint's
-runtime identity. Phase 3.1 expects C0/P0 during rollback. The recorded live
-index is an accepted runtime identity for C0/P0. Candidate Deployments use the
-linux/amd64 child, while each release entry retains its index identity. Pass the reviewed
+runtime identity. Phase 3.1 expects C0/P0 during rollback. All Deployments use
+the linux/amd64 child, and each release entry retains its index for provenance.
+If the producer is unchanged, P1 may equal P0 when the image, platform map and
+provenance entries agree. The producer steps still run, and the admission matrix
+requires empty producer deltas for this case. Pass the reviewed
 baseline overlay's directory name with `--overlay` (default `ok-shared-live`),
 and point `OK170_OVERLAY` at that directory when running the verifier.
 The builder uses that overlay for verifier inputs and uses `ok-shared-live`
@@ -584,3 +586,5 @@ require fresh values and reapproval. The separate per-object
 procedure decision on its apply step. Build against the reviewed checkout
 after the C1 break-glass pin change updates `overlays/expected-digests.json`.
 Recovery rendering also requires the matching released bootstrap pin.
+
+After an unresolved apply attempt, only Recovery E can continue the window.

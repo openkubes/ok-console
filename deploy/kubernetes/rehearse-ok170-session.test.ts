@@ -9,7 +9,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
-import { checkSessionOutcome } from './rehearse-ok170/session.mjs'
+import { checkSessionOutcome, startSession } from './rehearse-ok170/session.mjs'
 
 const sourceDir = fileURLToPath(new URL('./rehearse-ok170/session-runner/', import.meta.url))
 const planted = { cookie: 'FAKE_COOKIE_170_PRIVATE', password: 'FAKE_PASSWORD_170_PRIVATE', secret: 'FAKE_CLIENT_SECRET_170_PRIVATE', transaction: 'FAKE_TRANSACTION_170_PRIVATE' }
@@ -65,8 +65,8 @@ const mutations: Record<string, [string, string, string]> = {
   replicasDistinct: ['runner.mjs', 'requireValue(replicas[0].podName !== replicas[1].podName && replicas[0].port !== replicas[1].port)', ''],
   replicasDistinctPort: ['runner.mjs', ' && replicas[0].port !== replicas[1].port)', ')'],
   replicaPortMax: ['runner.mjs', 'port > 0 && port <= 65535', 'port > 0'],
-  lifetime: ['runner.mjs', "if (elapsedMs >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }", ''],
-  lifetimeAfter: ['runner.mjs', "if (record.elapsedMs >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }", ''],
+  lifetime: ['runner.mjs', "if (this.now() - lastUsed >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }\n        const result", 'const result'],
+  lifetimeAfter: ['runner.mjs', "if (finishedAt - lastUsed >= IDLE_MS) return { ok: false, outcome: 'inconclusive', reason: 'IDLE_MARGIN', records }\n        requireValue(result.status === status)", 'requireValue(result.status === status)'],
   status: ['runner.mjs', 'requireValue(result.status === status)', ''],
   resumeState: ['runner.mjs', 'requireValue(!state.cookie && !state.consumed)', ''],
   expired: ['runner.mjs', "if (this.now() - state.started >= 300000) return { ok: false, outcome: 'inconclusive', reason: 'PARK_EXPIRED', elapsedMs: this.now() - state.started }", ''],
@@ -101,7 +101,7 @@ const mutations: Record<string, [string, string, string]> = {
   startupQueue: ['runner.mjs', 'await (queue = queue.then(startup).catch(', 'await (startup().catch('],
   controlArmAfterClose: ['runner.mjs', 'await state.context.close()\n      if (armed) this.controlPassed = true', 'if (armed) this.controlPassed = true\n      await state.context.close()'],
   controlSingleClose: ['runner.mjs', 'armed = true\n', 'armed = true\n        await state.context.close()\n'],
-  afterCallback: ['flows.mjs', "if (state.callback) { await route.abort('blockedbyclient'); return }", ''],
+  afterCallback: ['flows.mjs', "if (state.callback && !state.replaying) { await route.abort('blockedbyclient'); return }", ''],
   cleanupExit: ['runner.mjs', 'if (!closed) process.exitCode = 1', ''],
   cleanupRetry: ['runner.mjs', '!closed && attempt < 3', '!closed && attempt < 1'],
   sighup: ['runner.mjs', "process.once('SIGHUP', shutdown)", ''],
@@ -139,9 +139,56 @@ let withdrawnUi: boolean | 'wrong-code' | 'shell' | undefined
 let withdrawn = false, startState = true, insecureSession = false, advanceOnLast = false, callbackQuery = goodCallback
 let sessionCode: string | undefined, loginCookieExpired = false, doubleSession = false
 let onCredentials: (() => Promise<void>) | undefined
+const testCsrf = 'FIXTURE_PRIVATE_CSRF'
+let liveFixture: { consumed: boolean; revoked: boolean; expired: boolean; callback503?: boolean; permitForbidden?: boolean } | undefined
 const serveConsole = (replica: string): https.RequestListener => (request, response) => {
   const url = new URL(request.url!, origin)
   requests.push({ path: url.pathname, cookie: request.headers.cookie ?? '', host: request.headers.host!, replica, peerPort: request.socket.remotePort })
+  if (liveFixture && url.pathname.endsWith('/oidc/start')) liveFixture.consumed = false
+  if (liveFixture && url.pathname.endsWith('/oidc/callback')) {
+    const error = (status: number, code: string) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code } }))
+    const consumed = liveFixture.consumed
+    liveFixture.consumed = true
+    if (liveFixture.callback503) { error(503, 'OIDC_UNAVAILABLE'); return }
+    if (consumed || request.headers.cookie !== transaction) { error(401, 'OIDC_TRANSACTION_INVALID'); return }
+    if (url.searchParams.get('state') !== 'FAKE_STATE_PRIVATE') { error(401, 'OIDC_CALLBACK_REJECTED'); return }
+    if (url.searchParams.get('code') === 'FAKE_UNMAPPED') { error(403, 'OIDC_SUBJECT_UNMAPPED'); return }
+    liveFixture.revoked = false
+    response.writeHead(303, { location: '/', 'set-cookie': [cookie + '; Path=/; Secure; HttpOnly', '__Host-ok_console_csrf=' + testCsrf + '; Path=/; Secure'] }).end()
+    return
+  }
+  if (liveFixture && url.pathname === '/') {
+    response.setHeader('content-type', 'text/html')
+    response.end(`<nav aria-label="Primary navigation"><a href="#/clusters">Clusters</a></nav>
+      <script>
+        Promise.all(['${sessionPath}', '${overview}', '${clusters}'].map(path => fetch(path))).then(async replies => {
+          if (replies.every(reply => reply.status === 200)) {
+            const main = document.createElement('main');
+            main.id = 'main-content';
+            function show() { main.innerHTML = '<h1>' + (location.hash === '#/clusters' ? 'Clusters' : 'Overview') + '</h1>'; }
+            addEventListener('hashchange', show);
+            show(); document.body.append(main);
+          }
+        });
+      </script>`)
+    return
+  }
+  if (liveFixture && [sessionPath, overview, clusters].includes(url.pathname)) {
+    if (request.method === 'DELETE' && url.pathname === sessionPath) {
+      const refused = request.headers.origin !== origin || request.headers['x-csrf-token'] !== testCsrf
+      if (refused && !liveFixture.permitForbidden) {
+        response.writeHead(403).end(JSON.stringify({ error: { code: 'CSRF_REJECTED' } }))
+      } else {
+        liveFixture.revoked = true
+        response.writeHead(204).end()
+      }
+      return
+    }
+    const valid = request.headers.cookie?.split(/;\s*/).includes(cookie) && !liveFixture.revoked && !liveFixture.expired
+    const denied = url.pathname === sessionPath ? [401, 'UNAUTHENTICATED'] : [403, 'FORBIDDEN']
+    response.writeHead(valid ? 200 : Number(denied[0])).end(JSON.stringify(valid ? { data: { subject: { id: 'fixed-identity', method: 'OIDC' }, scope: { tenantIds: ['fixture'] }, session: { issuedAt: '2026-12-10T00:00:00Z' } } } : { error: { code: denied[1] } }))
+    return
+  }
   if (url.pathname.endsWith('/oidc/start')) {
     startedEpoch = epoch
     const startCookies = [...(omitTransaction ? [] : [`${transaction}; Path=/; Secure; HttpOnly; SameSite=Lax`]), ...(sessionAtStart ? [`${cookie}; Path=/; Secure; HttpOnly; SameSite=Lax`] : [])]
@@ -193,7 +240,7 @@ beforeAll(async () => {
   moduleDir = await mkdtemp(join(sourceDir, '.guard-'))
   const mutate = process.env.OK170_SESSION_MUTATION
   if (mutate && !mutations[mutate]) throw new Error('Unknown mutation')
-  for (const file of ['runner.mjs', 'flows.mjs']) {
+  for (const file of ['runner.mjs', 'flows.mjs', 'live-actions.mjs']) {
     let source = await readFile(join(sourceDir, file), 'utf8')
     if (mutate && mutations[mutate][0] === file) {
       const [, before, after] = mutations[mutate]
@@ -224,7 +271,7 @@ beforeAll(async () => {
         issued++
         // Lets a test inspect the runner's files while credentials are being submitted.
         await onCredentials?.()
-        response.writeHead(302, { location: foreignRedirect ? 'https://foreign.internal/landing' : `${origin}/api/console/v0/auth/oidc/callback?${callbackQuery}` }).end()
+        response.writeHead(302, { location: foreignRedirect ? 'https://foreign.internal/landing' : `${origin}/api/console/v0/auth/oidc/callback?${liveFixture && body.includes('username=unmapped') ? 'code=FAKE_UNMAPPED&state=FAKE_STATE_PRIVATE' : callbackQuery}` }).end()
       })
     } else { response.setHeader('content-type', 'text/html'); response.end('<form method="post"><input id="username" name="username"><input type="password" id="password" name="password"><button id="kc-login">Login</button></form>') }
   })
@@ -238,6 +285,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   epoch = 1; sessionEpoch = 1; now = 0; issued = 0; requests.length = 0
+  liveFixture = undefined
   rejectionStatus = 401; rejectionCode = 'OIDC_TRANSACTION_INVALID'; mintOnReject = false; denyProtected = true
   omitTransaction = false; loginStatus = 303; omitSession = false; sessionStatus = 200
   formOnConsole = false; rejectCookieExpired = false; advanceDuring = false
@@ -1035,3 +1083,97 @@ it('a startup failure after listen releases the socket and exits 1 on its own', 
     await rm(sandbox, { recursive: true, force: true })
   }
 }, 20000)
+
+describe('live-only session checks on the pinned loopback TLS fixture', () => {
+  async function makeLive() {
+    liveFixture = { consumed: false, revoked: false, expired: false }
+    const identities = join(directory, 'live-identities.json')
+    await writeFile(identities, JSON.stringify([
+      { kind: 'mapped', username: 'mapped', password: planted.password },
+      { kind: 'unmapped', username: 'unmapped', password: planted.password },
+    ]), { mode: 0o600 })
+    const settings = { ...config, live: true, oidc: { ...config.oidc, testIdentitiesFile: identities } }
+    await runner.teardown()
+    runner = new Runner(settings, { now: () => now })
+  }
+
+  it('drives a live action through the real session socket and outcome validator', async () => {
+    await makeLive()
+    const session = await startSession({ ...config, live: true }, 'G1', { latchStop: (error: Error) => error })
+    try {
+      expect(await session.request('G1', { action: 'live-unauthenticated' })).toMatchObject({
+        ok: true, outcome: 'pass', records: [{ status: 403, cookieSent: false }, { status: 401, cookieSent: false }],
+      })
+      expect(requests.map(({ path, replica }) => [path, replica])).toEqual([[overview, 'ingress'], [sessionPath, 'ingress']])
+      await expect(session.request('G1', { action: 'live-unauthenticated', url: 'https://foreign.internal' })).rejects.toThrow(/^STOP G1 session-/)
+    } finally { await session.close('G1') }
+  })
+
+  it('reloads and navigates on the same browser context without a second sign-in', async () => {
+    await makeLive()
+    const login = await runner.execute({ action: 'fresh-login', retainBrowser: true })
+    expect(login.ok).toBe(true)
+    const probe = await runner.execute({ action: 'live-browser', handle: login.handle })
+    expect(probe.ok).toBe(true)
+    expect(issued).toBe(1)
+    expect(probe.records.filter((record: { cookieSent: boolean }) => record.cookieSent)).toHaveLength(6)
+  })
+
+  it('rejects bad Origin and missing or wrong CSRF without revocation, then rejects the fixed header after logout', async () => {
+    await makeLive()
+    const login = await runner.execute({ action: 'fresh-login' })
+    expect(login.ok).toBe(true)
+    requests.length = 0
+    const reply = await runner.execute({ action: 'live-logout', handle: login.handle, negatives: true })
+    expect(reply.ok).toBe(true)
+    expect(reply.records.map((record: { status: number }) => record.status)).toEqual([403, 200, 403, 200, 403, 200, 204, 403, 401])
+    expect(requests.slice(-2).map(({ path, cookie: sent }) => [path, sent === cookie])).toEqual([[overview, true], [sessionPath, true]])
+    expect(JSON.stringify(reply)).not.toContain(testCsrf)
+    expect((await runner.execute({ action: 'fresh-login' })).ok).toBe(true)
+  })
+
+  it('stops if an invalid delete revokes the session', async () => {
+    await makeLive()
+    const login = await runner.execute({ action: 'fresh-login' })
+    liveFixture!.permitForbidden = true
+    expect((await runner.execute({ action: 'live-logout', handle: login.handle, negatives: true })).ok).toBe(false)
+  })
+
+  it.each([
+    ['unmapped', 403], ['state-mismatch', 401], ['transaction-replay', 401],
+  ])('rejects the isolated %s flow without exposing callback data', async (scenario, status) => {
+    await makeLive()
+    const result = await runner.execute({ action: 'live-isolated', scenario })
+    expect(result).toMatchObject({ ok: true, status, transactionCookieSent: true, newSession: false })
+    expect(JSON.stringify(result)).not.toMatch(/FAKE_CODE|FAKE_STATE|FAKE_TRANSACTION|PRIVATE_CSRF/)
+  })
+
+  it('records a 503 as inconclusive for an isolated check', async () => {
+    await makeLive()
+    liveFixture!.callback503 = true
+    expect(await runner.execute({ action: 'live-isolated', scenario: 'state-mismatch' })).toMatchObject({ ok: false, outcome: 'inconclusive', status: 503 })
+  })
+
+  it('uses an untouched cookie and requires strictly more than 15 minutes for expiry', async () => {
+    await makeLive()
+    const login = await runner.execute({ action: 'fresh-login' })
+    expect(login.ok).toBe(true)
+    const message = { action: 'live-expired', handle: login.handle }
+    now = 900000
+    expect((await runner.execute(message)).ok).toBe(false)
+    liveFixture!.expired = true
+    now++
+    expect(await runner.execute(message)).toMatchObject({ ok: true, records: [
+      { status: 403, cookieSent: true }, { status: 401, cookieSent: true, elapsedMs: 900001 },
+    ] })
+  })
+
+  it.each([
+    {}, { scenario: null }, { scenario: 5 }, { scenario: 'state-mismatch', url: 'https://foreign.internal' },
+    { scenario: 'https://foreign.internal' },
+  ])('refuses malformed action input before browser requests: %j', async (input) => {
+    await makeLive()
+    expect((await runner.execute({ action: 'live-isolated', ...input })).ok).toBe(false)
+    expect(requests).toEqual([])
+  })
+})

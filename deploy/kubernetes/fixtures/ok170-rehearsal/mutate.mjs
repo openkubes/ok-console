@@ -7,13 +7,12 @@ import { fileURLToPath } from 'node:url'
 import { cases, guardCampaigns, source, uniqueMutationSite } from './guards.mjs'
 import { pinMutations } from './pin-cases.mjs'
 import { expectationMutations } from './expectation-cases.mjs'
-const sourceFiles = ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs', 'common.mjs', 'q9.mjs', 'binding.mjs', 'procedure.mjs', 'checks.mjs', 'session.mjs', 'phases.mjs', 'run.mjs', 'rehearse-ok170-disposable.sh']
+const sourceFiles = ['config.mjs', 'target.mjs', 'packages.mjs', 'seed.mjs', 'expectations.mjs', 'expectations-server.mjs', 'common.mjs', 'q9.mjs', 'binding.mjs', 'procedure.mjs', 'procedure-observe.mjs', 'checks.mjs', 'session.mjs', 'phases.mjs', 'run.mjs', 'rehearse-ok170-disposable.sh']
 export const readSource = (name) => readFileSync(join(source, name.endsWith('.sh') ? '../' + name : name), 'utf8')
 
 // Regressions that change a call argument or insertion position rather than remove a guard.
 export const variants = [
-  ['seed-live-index', 'seed.mjs', "form === 'index' ? liveImageRole(role) : match[2] === approved", "form === 'index' ? false : match[2] === approved", 'seed-live-index-form'],
-  ['seed-candidate-index', 'seed.mjs', "form === 'index' ? liveImageRole(role) : match[2] === approved", "form === 'index' ? true : match[2] === approved", 'seed-live-index-form'],
+  ['seed-live-index', 'seed.mjs', "form === 'platform-child' && match[2] === approved", "(form === 'index' || match[2] === approved)", 'seed-live-index-form'],
   ['seed-wrong-platform-child', 'seed.mjs', 'match[2] === approved', 'Object.values(release.platforms).includes(match[2])', 'seed-wrong-platform-child'],
   ['seed-foreign-child', 'seed.mjs', 'match[2] === approved', 'true', 'seed-foreign-child'],
   ['seed-projection-roots', 'seed.mjs', "['spec', 'data', 'binaryData', 'immutable']", '[]', 'seed-gate-projection'],

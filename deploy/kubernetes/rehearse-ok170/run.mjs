@@ -59,7 +59,7 @@ async function runningConsoleRole(deployment, release, read, signal) {
     const reported = imageID.replace(/^docker-pullable:\/\//, '')
     return ['C0', 'C1', 'C1R'].filter((role) => {
       if (!isRecord(release[role])) stop('abort', 'missing release role ' + role) // guard: run-release-entry
-      const { image, imageIDs } = runtimeImage('console', release[role], role)
+      const { image, imageIDs } = runtimeImage('console', release[role])
       return imageIDs.some((digest) => reported === `${image.split('@')[0]}@${digest}`)
     })
   })
@@ -228,7 +228,7 @@ export async function routeAbort({ phase, failure, lastAttempt, helpers }, { pro
   const priorConsoleRole = await runningConsoleRole(before, release, readObject, readSignal)
   if (!priorConsoleRole) { record.abortReason = 'ambiguous prior role'; return } // guard: run-prior-console
   record.abortPath = 'emergency-withdrawn'
-  const deferPair = before.spec?.template?.spec?.containers?.find(({ name }) => name === 'console')?.image !== deploymentImage(release[priorConsoleRole], priorConsoleRole)
+  const deferPair = before.spec?.template?.spec?.containers?.find(({ name }) => name === 'console')?.image !== deploymentImage(release[priorConsoleRole])
     || before.status?.observedGeneration !== before.metadata.generation || before.status?.updatedReplicas !== before.spec?.replicas
   const consoleArtifact = helpers.emergencyAttempted ? 'EMERGENCY_C_RETRY' : 'EMERGENCY_C_MANIFEST'
   const item = helpers.emergencyAttempted ? helpers.retryArtifact() : helpers.artifact('re', consoleArtifact)

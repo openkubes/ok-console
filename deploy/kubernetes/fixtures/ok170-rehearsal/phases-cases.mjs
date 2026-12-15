@@ -48,8 +48,7 @@ const nodesWarning = readFileSync(new URL('./cani-nodes-stderr-1.34.1.txt', impo
 const rolloutTimeout = readFileSync(new URL('./rollout-timeout-stderr-1.34.1.txt', import.meta.url), 'utf8')
 const rolloutDeadline = readFileSync(new URL('./rollout-deadline-stderr-1.34.1.txt', import.meta.url), 'utf8')
 const release = JSON.parse(readFileSync(new URL('./release.json', import.meta.url)))
-const deployImage = (role) => ['C0', 'P0'].includes(role) ? release[role].image
-  : release[role].image.split('@')[0] + '@' + release[role].platforms['linux/amd64']
+const deployImage = (role) => release[role].image.split('@')[0] + '@' + release[role].platforms['linux/amd64']
 const parseFile = (path) => JSON.parse(readFileSync(path))
 const unsettledStatus = {
   observedGeneration: 7, replicas: 0, updatedReplicas: 0, readyReplicas: 0, availableReplicas: 0, unavailableReplicas: 1,
@@ -340,7 +339,7 @@ function fixture(dir, fault, recovery = 'blocked') {
       kubeconfig: config.kubeconfig,
       beforeApply() {
         try {
-          checkTarget(config, { nonce, lookup: (host) => [host === 'fixture.invalid' ? '192.0.2.1' : '192.0.2.2'] })
+          checkTarget(config, { nonce, inherited: { ...process.env, PATH: dir + ':' + process.env.PATH }, lookup: (host) => [host === 'fixture.invalid' ? '192.0.2.1' : '192.0.2.2'] })
         } catch (error) {
           hit('target-refused', { message: error.message })
           throw error

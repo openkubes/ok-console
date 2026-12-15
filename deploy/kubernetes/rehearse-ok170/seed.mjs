@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomBytes, scryptSync } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { liveImageRole, parse } from '../recovery-image.mjs'
+import { deploymentImage, parse } from '../recovery-image.mjs'
 import { stop, readJson } from './config.mjs'
 import { kubectl, checkTarget, assertSetupAbsent, createMarker, recordCreatedObject } from './target.mjs'
 import { patchDeployment } from './packages.mjs'
@@ -143,13 +143,13 @@ export function loadReferences(config) {
   return refs.map((o) => ({ ...o, metadata: { ...o.metadata, name: o.metadata?.name ?? o.name, managedFields: o.metadata?.managedFields ?? o.managedFields } }))
 }
 
-export function imageIDForm(imageID, release, platform, role) {
+export function imageIDForm(imageID, release, platform) {
   const normalized = typeof imageID === 'string' ? imageID.replace(/^docker-pullable:\/\//, '') : ''
   const match = /^([^\s@]+)@(sha256:[a-f0-9]{64})$/.exec(normalized)
   const approved = release.platforms?.[platform]
   const repository = release.image.split('@')[0]
   const form = !match ? (/^sha256:[a-f0-9]{64}$/.test(normalized) ? 'bare-digest' : 'unrecognized') : match[2] === release.image.split('@')[1] ? 'index' : 'platform-child'
-  return { form, approved: Boolean(match && match[1] === repository && (form === 'index' ? liveImageRole(role) : match[2] === approved)) }
+  return { form, approved: Boolean(match && match[1] === repository && form === 'platform-child' && match[2] === approved) }
 }
 export function assertImageID(observed) {
   if (!observed.approved) stop('seed', 'imageID-form') // guard: seed-image-id
@@ -465,8 +465,8 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     for (const o of rendered) {
       patchDeployment(o, config.oidc.clientId)
       if (o.kind === 'Deployment') for (const container of o.spec.template.spec.containers) {
-        if (o.metadata.name === 'ok-console' && container.name === 'console') container.image = release.C0.image
-        if (o.metadata.name === 'observed-state-producer' && container.name === 'producer') container.image = release.P0.image
+        if (o.metadata.name === 'ok-console' && container.name === 'console') container.image = deploymentImage(release.C0)
+        if (o.metadata.name === 'observed-state-producer' && container.name === 'producer') container.image = deploymentImage(release.P0)
       }
     }
     const ns = rendered.find((o) => o.kind === 'Namespace' && o.metadata.name === namespace)
@@ -494,7 +494,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
     const consoleEnv = Object.fromEntries(consoleSpec.containers.find((c) => c.name === 'console').env.filter((e) => e.value !== undefined).map((e) => [e.name, e.value]))
     const probe = { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'ok170-keycloak-probe', namespace }, spec: {
       restartPolicy: 'Never', activeDeadlineSeconds: budgets.probe, securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: { type: 'RuntimeDefault' } },
-      containers: [{ name: 'probe', image: release.C0.image, securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } }, resources: { requests: { cpu: '10m', memory: '32Mi' }, limits: { cpu: '100m', memory: '128Mi' } }, command: ['/nodejs/bin/node', '-e', 'setTimeout(()=>{},120000)'] }],
+      containers: [{ name: 'probe', image: deploymentImage(release.C0), securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } }, resources: { requests: { cpu: '10m', memory: '32Mi' }, limits: { cpu: '100m', memory: '128Mi' } }, command: ['/nodejs/bin/node', '-e', 'setTimeout(()=>{},120000)'] }],
     } }
     apply(probe, 'ok-172-live', true)
     try {
@@ -543,7 +543,7 @@ export function seed(config, output, { nonce = process.env.OK170_RUN_NONCE, run 
             const status = pod.status?.containerStatuses?.find((s) => s.name === container.name)
             const node = nodes.find((n) => n.metadata.name === pod.spec.nodeName)
             const platform = `${node?.metadata.labels?.['kubernetes.io/os']}/${node?.metadata.labels?.['kubernetes.io/arch']}`
-            const result = imageIDForm(status?.imageID, release[role], platform, role)
+            const result = imageIDForm(status?.imageID, release[role], platform)
             record.imageIDs.push({ pod: pod.metadata.name, container: container.name, role, platform, ...result }); save()
             assertImageID({ ...result, approved: result.approved && container.name === containerName && status?.ready === true })
           }

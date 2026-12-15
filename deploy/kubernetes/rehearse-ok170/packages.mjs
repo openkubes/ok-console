@@ -329,7 +329,7 @@ const rawObject = (obj) => obj && typeof obj === 'object'
     || (obj.kind === 'Secret' && (obj.data !== undefined || obj.stringData !== undefined))
     || Object.values(obj).some(rawObject))
 
-export function scanSecrets(path, config, { sessionEvidence = false, runEvidence = false, reviewed } = {}) {
+export function scanSecrets(path, config, { sessionEvidence = false, liveIdentityEvidence = false, runEvidence = false, reviewed } = {}) {
   if (runEvidence) {
     const needles = runNeedles(config)
     const names = credentialNames(config)
@@ -347,6 +347,14 @@ export function scanSecrets(path, config, { sessionEvidence = false, runEvidence
       if (pathSegments(name, raw, document).some((part) => names.has(part))) stop('secret', 'output rejected') // guard: run-evidence-filename
     }
     return skippedSegments
+  }
+  if (liveIdentityEvidence) {
+    const identities = JSON.parse(readFileSync(config.oidc.testIdentitiesFile, 'utf8'))
+    const needles = identities.flatMap(({ password }) => encodings(password))
+    const raw = path.toString('utf8')
+    scanText(raw, config, needles)
+    if (rawObject(jsonEvidence(raw)) || /(?:^|[^\w])(?:set-cookie|cookies?|code|state|session_state|csrfToken)["']?\s*[:=]|__Host-ok_console_(?:session|oidc|csrf)=|[?&](?:code|state|session_state)=/i.test(raw)) stop('secret', 'output rejected')
+    return
   }
   if (sessionEvidence) {
     // Check in memory for both credential values and supplied-file basenames.

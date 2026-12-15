@@ -39,3 +39,20 @@ export function writePrivateJson(path, value) {
   writeFileSync(path, prettyJson(value), { flag: 'wx', mode: 0o600 })
   chmodSync(path, 0o600)
 }
+
+export class ProcedureStop extends Error {
+  constructor(phase, reason) {
+    super(`STOP ${phase} ${reason}`)
+    this.code = 'OK170_PHASE_STOP'
+  }
+}
+
+export class AbortRoutingStop extends ProcedureStop {}
+
+export function phaseStop(phase, reason) { throw new ProcedureStop(phase, reason) }
+
+export class ProcedureRefusal extends Error {}
+export function refusal(phase, reason, changed = false) {
+  if (changed) phaseStop(phase, reason)
+  throw new ProcedureRefusal(`STOP ${phase} ${reason}`)
+}

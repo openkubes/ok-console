@@ -105,6 +105,7 @@ function validateRelease(release) {
     throw new Error('C1R.provenance.revision must equal C1.provenance.revision.')
   }
   for (const [left, right] of [['C1', 'C0'], ['C1R', 'C0'], ['C1R', 'C1'], ['P1', 'P0']]) {
+    if (left === 'P1' && isDeepStrictEqual(release.P1, release.P0)) continue // guard: builder-identical-producer
     const other = new Set(imageDigests(release[right]))
     if (imageDigests(release[left]).some((digest) => other.has(digest))) {
       throw new Error(`${left}.image and ${left}.platforms must not overlap ${right} index or child digests.`)
@@ -148,9 +149,9 @@ function literalEnv(app, name) {
   return entries[0]
 }
 
-function withImage(deployment, container, entry, role) {
+function withImage(deployment, container, entry) {
   const artifact = structuredClone(deployment)
-  appContainer(artifact, container).image = deploymentImage(entry, role)
+  appContainer(artifact, container).image = deploymentImage(entry)
   return artifact
 }
 
@@ -351,7 +352,7 @@ async function build(flags) {
   }
   const consoleApp = appContainer(console, 'console')
   for (const [role, app] of [['C0', consoleApp], ['P0', appContainer(producerDeployment, 'producer')]]) {
-    const { image } = release[role]
+    const image = deploymentImage(release[role])
     if (image !== app.image) throw new Error(`G0 live ${role} ${image} differs from the tracked ok-shared-live pin ${app.image}: drift stops execution (procedure L72); reconcile the tracked pin in a reviewed change first`)
   }
   const baseline = { [epoch]: literalEnv(consoleApp, epoch).value, [authorizationRevision]: literalEnv(consoleApp, authorizationRevision).value }
@@ -363,14 +364,14 @@ async function build(flags) {
   template.annotations = { ...template.annotations, [rolloutControl]: identifiers.rolloutControl }
   const artifacts = {
     P1_MANIFEST: p1,
-    P0_MANIFEST: withImage(producerDeployment, 'producer', release.P0, 'P0'),
+    P0_MANIFEST: withImage(producerDeployment, 'producer', release.P0),
     C1_UPGRADE: c1,
     C1_UPGRADE_CONFIGMAP: objectFrom(live, 'ConfigMap', `${producer}-cluster-observations`),
     HANDOVER_ARTIFACT: { apiVersion: 'v1', kind: 'Service', metadata: { name: producer, namespace } },
     HANDOVER_UNDO_ARTIFACT: undoService,
     WITHDRAW: { ...service, spec: { ...service.spec, selector: { 'openkubes.io/ok170-fault': 'unavailable' } } },
     WITHDRAW_RESTORE: service,
-    C0_ROLLBACK: withTransition(withImage(console, 'console', release.C0, 'C0'), identifiers, 'rollback'),
+    C0_ROLLBACK: withTransition(withImage(console, 'console', release.C0), identifiers, 'rollback'),
     C1_FORWARD: withTransition(c1, identifiers, 'forward'),
     EMERGENCY_P_MANIFEST: p1,
     EMERGENCY_C_MANIFEST: withTransition(c1, identifiers, 'emergency'),
@@ -381,8 +382,8 @@ async function build(flags) {
   const files = new Map(Object.entries(artifacts).map(([name, artifact]) => [`${name}.json`, json(artifact)]))
   const [c, p] = checkpoints[checkpoint]
   const expectedImages = {
-    'Deployment/ok-console': runtimeImage('console', release[c], c),
-    [`Deployment/${producer}`]: runtimeImage('producer', release[p], p),
+    'Deployment/ok-console': runtimeImage('console', release[c]),
+    [`Deployment/${producer}`]: runtimeImage('producer', release[p]),
   }
   const admitted = admittedObjects(overlay === liveOverlay ? live : render(overlay))
   exactKeys(expectedImages, [...admitted].filter((id) => id.startsWith('Deployment/')), `expected-images.json for ${overlay}`)

@@ -18,12 +18,16 @@ const m5Sources = {
   'binding-cases': ['binding.mjs', 'q9.mjs', 'common.mjs'],
   'checks-cases': ['checks.mjs', 'session.mjs'],
   'phases-cases': ['phases.mjs'],
-  'procedure-cases': ['procedure.mjs', '../rehearse-ok170-disposable.sh'],
+  'procedure-cases': ['procedure.mjs', 'procedure-observe.mjs', '../rehearse-ok170-disposable.sh'],
   'run-cases': ['run.mjs', 'packages.mjs', 'target.mjs', '../rehearse-ok170-disposable.sh', '../fixtures/ok170-rehearsal/mutate.mjs'],
   'session-ui-vitest': ['session-runner/runner.mjs'],
+  'live-cases': ['live.mjs', 'live-config.mjs', 'session-runner/runner.mjs', 'session-runner/flows.mjs', 'session-runner/live-actions.mjs'],
 }
+// runner.mjs contains one inherited UI guard that is still exercised in Vitest.
 export const guardCampaigns = Object.fromEntries(Object.entries(m5Sources).flatMap(([campaign, files]) =>
   files.flatMap((file) => [...readFileSync(join(source, file), 'utf8').matchAll(/\/\/ guard: ([\w-]+)/g)]
+    .filter(([, id]) => file !== 'session-runner/runner.mjs'
+      || (id === 'run-withdrawn-ui') === (campaign === 'session-ui-vitest'))
     .filter(([, id]) => !['packages.mjs', 'target.mjs'].includes(file) || id.startsWith('run-'))
     .filter(([, id]) => !file.endsWith('.sh') || id.startsWith(campaign === 'run-cases' ? 'run-' : 'procedure-'))
     .map(([, id]) => [id, id.startsWith('run-') && campaign !== 'session-ui-vitest' ? 'run-cases' : campaign]))))

@@ -57,17 +57,12 @@ export function validateImageEntry(entry, name, repository, allowSentinel = fals
   return sentinel
 }
 
-// The live rollback pair reuses its recorded references. New releases deploy
-// the amd64 child while their index remains the signed release identity.
-export const liveImageRole = (role) => role === 'C0' || role === 'P0'
-export const deploymentImage = ({ image, platforms }, role) =>
-  liveImageRole(role) ? image : `${image.split('@')[0]}@${platforms['linux/amd64']}`
+// Deploy the amd64 child and retain the index as the signed release identity.
+export const deploymentImage = ({ image, platforms }) =>
+  `${image.split('@')[0]}@${platforms['linux/amd64']}`
 
-export function runtimeImage(container, entry, role) {
-  const image = deploymentImage(entry, role)
-  const imageIDs = Object.values(entry.platforms)
-  if (liveImageRole(role)) imageIDs.push(image.split('@')[1])
-  return { container, image, imageIDs }
+export function runtimeImage(container, entry) {
+  return { container, image: deploymentImage(entry), imageIDs: Object.values(entry.platforms) }
 }
 
 export const imageDigests = (entry) => [entry.image.split('@')[1], ...Object.values(entry.platforms)]

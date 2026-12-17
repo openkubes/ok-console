@@ -352,6 +352,7 @@ export const createSessionRuntime = async ({
   )
   let oidcHandler = null
   let enrollment = null
+  let enrollmentOidc
   let authenticationAudit = null
   if (env.OK_CONSOLE_OIDC_ENABLED === 'true') {
     try {
@@ -382,24 +383,7 @@ export const createSessionRuntime = async ({
         authorizationRevision,
         subjects,
       })
-      if (env.OK_CONSOLE_ENROLLMENT_FILE) {
-        if (!protocol || env.OK_CONSOLE_DEPLOYMENT_POLICY !== 'observed-read-only') {
-          throw new SessionRuntimeConfigurationError('Enrollment requires live PostgreSQL/OIDC and the observed read-only policy.')
-        }
-        const settings = await enrollmentSettings(env.OK_CONSOLE_ENROLLMENT_FILE, { issuer, environmentId, tenantId })
-        if (env.OK_CONSOLE_OK162_SECONDARY_URL && [...settings.routes.values()].some(route => route.clusterName === 'ok-ai')) {
-          throw new SessionRuntimeConfigurationError('Enrollment cannot replace the configured OK-162 secondary source.')
-        }
-        const installer = await readFile(new URL('../enrollment/install.mjs', import.meta.url), 'utf8')
-        const store = createEnrollmentStore(pool)
-        const relation = await pool.query("SELECT to_regclass('ok_console.cluster_enrollments') AS enrollment")
-        if (!relation.rows[0]?.enrollment) throw new SessionRuntimeConfigurationError('The cluster enrollment migration is required.')
-        enrollment = {
-          http: createEnrollmentHttp({ settings, store, identityMapper, installer, origin: expectedOrigin,
-            authorize: request => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(REGISTRATION_PERMISSION)) }),
-          project: createEnrollmentProjection({ store, routes: settings.routes }),
-        }
-      }
+      if (protocol) enrollmentOidc = { issuer, identityMapper }
       oidcHandler = protocol ? createOidcHttpHandler({
         protocol,
         transactionStore,
@@ -493,9 +477,31 @@ export const createSessionRuntime = async ({
     }
   }
 
-  if (env.OK_CONSOLE_ENROLLMENT_FILE && !enrollment) {
-    await pool.end()
-    throw new SessionRuntimeConfigurationError('Enrollment requires the federated OIDC runtime.')
+  if (env.OK_CONSOLE_ENROLLMENT_FILE !== undefined) {
+    try {
+      if ((!enrollmentOidc && !ordinaryLocal) || env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes') {
+        throw new SessionRuntimeConfigurationError('Enrollment requires a live source and ordinary local or federated authentication.')
+      }
+      const settings = await enrollmentSettings(env.OK_CONSOLE_ENROLLMENT_FILE, { issuer: enrollmentOidc?.issuer, environmentId, tenantId })
+      const transport = await readFile(new URL('../cli/localIdentityTransport.mjs', import.meta.url))
+      const installerSource = await readFile(new URL('../enrollment/install.mjs', import.meta.url), 'utf8')
+      const installer = installerSource.replace('../cli/localIdentityTransport.mjs', `data:text/javascript;base64,${transport.toString('base64')}`)
+      await pool.query('SELECT authentication_method FROM ok_console.cluster_enrollments LIMIT 0')
+      const store = createEnrollmentStore(pool)
+      enrollment = {
+        migratesPilot: [...settings.routes.values()].some(route => route.clusterName === 'ok-ai'),
+        http: createEnrollmentHttp({ settings, store, identityMapper: enrollmentOidc?.identityMapper, installer,
+          origin: expectedOrigin, localAuth: ordinaryLocal, primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL,
+          authorize: request => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(REGISTRATION_PERMISSION)) }),
+        project: createEnrollmentProjection({ store, routes: settings.routes,
+          primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID }),
+      }
+      requiredRelations.push('ok_console.cluster_enrollments')
+    } catch (error) {
+      await Promise.all(kdfs.map(kdf => kdf.close()))
+      await pool.end().catch(() => {})
+      throw error
+    }
   }
   return {
     mode,

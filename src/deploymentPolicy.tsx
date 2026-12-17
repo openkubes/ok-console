@@ -16,7 +16,9 @@ export function resolveDeploymentPolicyValue(value: unknown): ConsoleDeploymentP
   if (!value || typeof value !== 'object' || Array.isArray(value)) return READ_ONLY_UNKNOWN
   const document = value as { schema?: unknown; policy?: unknown; clusterLifecycle?: unknown; enrollment?: unknown }
   if (document.schema !== 'openkubes.console.deployment-policy/v1') return READ_ONLY_UNKNOWN
-  if (document.policy === 'default' && document.clusterLifecycle === true) return DEFAULT_DEPLOYMENT_POLICY
+  if (document.policy === 'default' && document.clusterLifecycle === true) {
+    return document.enrollment === true ? { ...DEFAULT_DEPLOYMENT_POLICY, enrollmentAvailable: true } : DEFAULT_DEPLOYMENT_POLICY
+  }
   if ((document.policy === 'fixture-read-only' || document.policy === 'observed-read-only' ||
     (import.meta.env.MODE === 'okai-fixture' && document.policy === 'okai-functional-local-development')) && document.clusterLifecycle === false) {
     return { policy: document.policy, clusterLifecycleAvailable: false, ...(document.policy === 'observed-read-only' && document.enrollment === true ? { enrollmentAvailable: true } : {}) }

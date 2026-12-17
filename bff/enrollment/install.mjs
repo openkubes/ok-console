@@ -7,6 +7,7 @@ import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
+import { LocalIdentityClient, protectedPrompt } from '../cli/localIdentityTransport.mjs'
 
 class InstallError extends Error {}
 
@@ -93,7 +94,8 @@ const terminalIdentity = async (plan, nonce) => {
 async function install() {
   const plan = await terminalRequest({})
   const clusterUid = k('get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}').trim()
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(clusterUid) || !/^[A-Za-z0-9.-]{1,253}$/.test(plan.hostname)) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(clusterUid) || !/^[A-Za-z0-9.-]{1,253}$/.test(plan.hostname) ||
+    (plan.expectedClusterUid && plan.expectedClusterUid !== clusterUid)) {
     throw new InstallError('The Kubernetes context or enrollment route has an invalid identity.')
   }
   process.stdout.write(`Installing read-only observations for ${plan.clusterName} in Kubernetes context ${args.context}.\n`)
@@ -103,6 +105,7 @@ async function install() {
   const cert = join(root, 'tls.crt')
   const ca = join(root, 'client-ca.crt')
   const secretName = `${name}-${args.intent.slice(0, 12)}`
+  let localClient
   try {
     const existing = k('-n', plan.namespace, 'get', 'secret', secretName, '--ignore-not-found', '-o', 'json')
     if (existing) {
@@ -110,18 +113,22 @@ async function install() {
       await writeFile(key, Buffer.from(data['tls.key'], 'base64'), { mode: 0o600 })
       await writeFile(cert, Buffer.from(data['tls.crt'], 'base64'), { mode: 0o600 })
     } else {
-      run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '30',
+      run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-pkeyopt', 'ec_param_enc:named_curve', '-sha256', '-nodes', '-days', '30',
         '-keyout', key, '-out', cert, '-subj', '/CN=OpenKubes Observer', '-addext', 'basicConstraints=critical,CA:FALSE',
         '-addext', 'extendedKeyUsage=serverAuth', '-addext', 'keyUsage=critical,digitalSignature',
         '-addext', `subjectAltName=${isIP(plan.hostname) ? 'IP' : 'DNS'}:${plan.hostname}`])
     }
     const certificate = new X509Certificate(await readFile(cert))
     const nonce = digest(JSON.stringify(['openkubes.cluster-connection/v0alpha1', args.intent, clusterUid, certificate.fingerprint256])).digest('base64url')
-    const assertion = await terminalIdentity(plan, nonce)
+    const proof = { clusterUid, certificate: certificate.toString() }
+    if (plan.authentication === 'Local') {
+      localClient = new LocalIdentityClient({ origin: origin.origin })
+      const username = await protectedPrompt('Local administrator username')
+      await localClient.request('/api/console/v0/local-identity/login', { username, password: await protectedPrompt('Local administrator password') })
+    } else {
+      proof.assertion = await terminalIdentity(plan, nonce)
+    }
     await writeFile(ca, plan.clientCa, { mode: 0o600 })
-    if (!k('get', 'namespace', plan.namespace, '--ignore-not-found', '-o', 'name').trim()) k('create', 'namespace', plan.namespace)
-    if (!existing) k('-n', plan.namespace, 'create', 'secret', 'generic', secretName, '--type=kubernetes.io/tls',
-      `--from-file=tls.crt=${cert}`, `--from-file=tls.key=${key}`, `--from-file=client-ca.crt=${ca}`)
     const chart = join(root, 'producer.tgz')
     const archive = await fetch(https(plan.chart.archive), { signal: AbortSignal.timeout(20_000), redirect: 'follow' })
     if (!archive.ok || new URL(archive.url).protocol !== "https:") throw new InstallError('The approved chart archive could not be downloaded.')
@@ -139,12 +146,17 @@ async function install() {
     await writeFile(values, JSON.stringify({ image: plan.chart.image,
       clusterName: plan.clusterName, environmentId: plan.environmentId, tenantId: plan.tenantId,
       tls: { existingSecret: secretName, clientIdentity: plan.clientIdentity }, ingress: { from: plan.ingressPeers },
-      workloadInventory: plan.workloadInventory }), { mode: 0o600 })
+      workloadInventory: plan.workloadInventory, hosting: plan.hosting }), { mode: 0o600 })
+    if (localClient) await localClient.request('/api/console/v0/enrollment/terminal', { intent: args.intent, ...proof })
+    else await terminalRequest(proof)
+    if (!k('get', 'namespace', plan.namespace, '--ignore-not-found', '-o', 'name').trim()) k('create', 'namespace', plan.namespace)
+    if (!existing) k('-n', plan.namespace, 'create', 'secret', 'generic', secretName, '--type=kubernetes.io/tls',
+      `--from-file=tls.crt=${cert}`, `--from-file=tls.key=${key}`, `--from-file=client-ca.crt=${ca}`)
     run('helm', ['upgrade', '--install', name, chart, '--kube-context', args.context, '--namespace', plan.namespace,
       '--values', values, '--wait', '--timeout', '90s'])
-    await terminalRequest({ clusterUid, certificate: certificate.toString(), assertion })
     process.stdout.write('Producer enrolled. The Console will show the cluster after its first verified observation.\n')
   } finally {
+    if (localClient) await localClient.close().catch(() => process.stderr.write('Terminal sign-out could not be confirmed.\n'))
     await rm(root, { recursive: true, force: true })
   }
 }

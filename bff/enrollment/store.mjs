@@ -1,19 +1,19 @@
 import { randomUUID } from 'node:crypto'
 
 export const createEnrollmentStore = (pool) => ({
-  async begin({ routeId, subjectId, revision, environmentId, tenantId }) {
+  async begin({ routeId, subjectId, method, revision, environmentId, tenantId }) {
     const result = await pool.query(`
       INSERT INTO ok_console.cluster_enrollments AS enrolled
-        (route_id, intent_id, subject_id, authorization_revision, environment_id, tenant_id, expires_at)
-      VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp() + interval '10 minutes')
+        (route_id, intent_id, subject_id, authorization_revision, environment_id, tenant_id, expires_at, authentication_method)
+      VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp() + interval '10 minutes', $7)
       ON CONFLICT (environment_id, tenant_id, route_id) DO UPDATE SET
         intent_id = EXCLUDED.intent_id, subject_id = EXCLUDED.subject_id,
         authorization_revision = EXCLUDED.authorization_revision, environment_id = EXCLUDED.environment_id,
         tenant_id = EXCLUDED.tenant_id, created_at = clock_timestamp(), expires_at = EXCLUDED.expires_at,
-        cluster_uid = NULL, server_certificate = NULL, activated_at = NULL, revoked_at = NULL
+        cluster_uid = NULL, server_certificate = NULL, activated_at = NULL, revoked_at = NULL, authentication_method = EXCLUDED.authentication_method
       WHERE enrolled.environment_id = EXCLUDED.environment_id AND enrolled.tenant_id = EXCLUDED.tenant_id
         AND (enrolled.revoked_at IS NOT NULL OR (enrolled.activated_at IS NULL AND enrolled.expires_at <= clock_timestamp()))
-      RETURNING intent_id, expires_at`, [routeId, randomUUID(), subjectId, revision, environmentId, tenantId])
+      RETURNING intent_id, expires_at`, [routeId, randomUUID(), subjectId, revision, environmentId, tenantId, method])
     return result.rows[0]
   },
   async pending(intentId) {

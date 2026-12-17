@@ -5,6 +5,7 @@ import { createKdf } from './kdf.mjs'
 const HASH = { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
 const READER = ['platform.read', 'clusters.read', 'evidence.read']
 const ADMIN = 'local.users.admin'
+const REGISTER = 'clusters.register'
 const INITIALIZE = 'local.users.initialize'
 const RECOVER = 'local.users.recover'
 export class IdentityError extends Error {
@@ -168,7 +169,7 @@ export class LocalIdentity {
       if (!current?.enabled || current.revision !== row.revision) throw new IdentityError(401)
       const issued = await this.sessions.create({
         subject: { id: row.id, providerId: 'installation-local', subjectId: row.id, displayName: row.username, method: 'Local', assurance: ['Password','LocalDevelopment'] },
-        scope: this.scope, permissions: row.administrator ? [...READER, ADMIN] : [...READER], authorizationRevision: revisionFor(row),
+        scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER] : [...READER], authorizationRevision: revisionFor(row),
       }, db)
       await this.audit(db, row.id, row.id, 'LoginGranted', correlationId)
       return issued

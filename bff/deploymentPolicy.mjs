@@ -36,15 +36,16 @@ export class DeploymentPolicyError extends Error {
 // Returns null for the default, or a frozen read-only policy. Throws DeploymentPolicyError.
 export const resolveDeploymentPolicy = (env = {}) => {
   const value = env.OK_CONSOLE_DEPLOYMENT_POLICY
-  if (env.OK_CONSOLE_ENROLLMENT_FILE !== undefined && value !== DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
-    throw new DeploymentPolicyError(['Enrollment is available only under the observed-read-only policy.'])
+  const enroll = env.OK_CONSOLE_ENROLLMENT_FILE !== undefined
+  if (enroll && value === DEPLOYMENT_POLICY_FIXTURE_READ_ONLY) {
+    throw new DeploymentPolicyError(['Enrollment requires a live installation.'])
   }
-  if (value === undefined) return null
-  if (value !== DEPLOYMENT_POLICY_FIXTURE_READ_ONLY && value !== DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
+  if (value === undefined && !enroll) return null
+  if (value !== undefined && value !== DEPLOYMENT_POLICY_FIXTURE_READ_ONLY && value !== DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
     throw new DeploymentPolicyError([`OK_CONSOLE_DEPLOYMENT_POLICY must be unset or "fixture-read-only" or "observed-read-only" (is "${value}")`])
   }
   const problems = []
-  const observed = value === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY
+  const observed = value === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY || enroll
   if (observed) {
     const url = URL.parse(env.OK_CONSOLE_OBSERVED_STATE_URL ?? '')
     if (env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes' || url?.protocol !== 'https:' ||
@@ -59,9 +60,10 @@ export const resolveDeploymentPolicy = (env = {}) => {
   } else if ((env.OK_CONSOLE_OBSERVED_STATE_MODE ?? 'fixture') !== 'fixture') {
     problems.push('OK_CONSOLE_OBSERVED_STATE_MODE must be "fixture": the policy forbids live cluster access')
   }
-  if (env.OK_CONSOLE_DRY_RUN_URL !== undefined) problems.push('OK_CONSOLE_DRY_RUN_URL must not be set: the policy forbids a dry-run runner')
+  if (value !== undefined && env.OK_CONSOLE_DRY_RUN_URL !== undefined) problems.push('OK_CONSOLE_DRY_RUN_URL must not be set: the policy forbids a dry-run runner')
   if (problems.length) throw new DeploymentPolicyError(problems)
-  return Object.freeze({ name: value, clusterLifecycle: false, liveClusterAccess: observed, writeApis: false, ...(env.OK_CONSOLE_ENROLLMENT_FILE ? { enrollment: true } : {}) })
+  return Object.freeze({ name: value ?? 'default', clusterLifecycle: value === undefined, liveClusterAccess: observed,
+    writeApis: value === undefined, ...(enroll ? { enrollment: true } : {}) })
 }
 
 // Server-side enforcement for API requests. Cluster operations are refused for every method. GET and
@@ -69,7 +71,7 @@ export const resolveDeploymentPolicy = (env = {}) => {
 // deploymentPolicy.test.ts against the real BFF). Any other method needs an exact allowlist entry; the raw
 // path must match, so encoded or differently spelled variants are refused too.
 export const deploymentPolicyAllows = (policy, method, pathname) => {
-  if (!policy) return true
+  if (!policy || policy.name === 'default') return true
   let path
   try { path = decodeURIComponent(pathname).toLowerCase() } catch { return false }
   if (/\/operations(?:\/|$)/.test(path)) return false

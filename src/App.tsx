@@ -31,8 +31,8 @@ const OkAiHub = import.meta.env.MODE === 'okai-fixture' ? lazy(() => import('./i
 const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identity/UserProjectManagement')) : null
 
 type OkAiPage = 'ok-ai' | 'ask-okai'
-type Page = OkAiPage | 'wjax' | 'users' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'create' | 'register'
-type IconName = Exclude<Page, 'wjax' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise'
+type Page = OkAiPage | 'wjax' | 'users' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'create' | 'register' | 'register-lifecycle'
+type IconName = Exclude<Page, 'wjax' | 'register-lifecycle' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise'
 
 const APPEARANCES = [
   { id: 'light', label: 'Light (Ice Blue)', icon: 'sun' },
@@ -45,7 +45,7 @@ const DEFAULT_APPEARANCE: Appearance = 'solar'
 
 const publicDemoBuild = () => import.meta.env.VITE_CONSOLE_PUBLIC_DEMO === 'true'
 
-const NAV: Array<{ id: Exclude<Page, 'wjax' | OkAiPage>; label: string; caption: string }> = [
+const NAV: Array<{ id: Exclude<Page, 'wjax' | 'register-lifecycle' | OkAiPage>; label: string; caption: string }> = [
   { id: 'overview', label: 'Platform Overview', caption: 'Fleet & posture' },
   { id: 'clusters', label: 'Clusters', caption: 'Lifecycle contracts' },
   { id: 'virtual-machines', label: 'Virtual Machines', caption: 'Infrastructure inventory' },
@@ -61,7 +61,7 @@ const pageFromHash = (): Page => {
   if (import.meta.env.MODE === 'okai-fixture' && (value === 'ok-ai' || value === 'ask-okai')) return value
   if (value === 'wjax' && wjaxLocalPreviewEnabled) return 'wjax'
   if (value === 'users' && wjaxLocalPreviewEnabled) return 'users'
-  return [...NAV.map((item) => item.id), 'create', 'register'].includes(value) ? value : 'overview'
+  return [...NAV.map((item) => item.id), 'create', 'register', 'register-lifecycle'].includes(value) ? value : 'overview'
 }
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
@@ -370,8 +370,8 @@ function Workloads({ claims, data, openEvidence, onSessionEnded }: {
   const [remote, setRemote] = useState<{ key: string; inventory?: WorkloadInventory }>()
   const primaryInventory = data.overview?.workloadInventory
   const selected = data.clusters.find(cluster => cluster.name === clusterFilter)
-  const remoteId = data.source === 'bff' && selected?.id !== primaryInventory?.clusterId &&
-    (enrollmentAvailable || selected?.id === 'cluster-ok-ai') ? selected?.id : undefined
+  const remoteId = data.source === 'bff' && (enrollmentAvailable ||
+    (selected?.id === 'cluster-ok-ai' && selected.id !== primaryInventory?.clusterId)) ? selected?.id : undefined
   const snapshotKey = remoteId && selected?.freshness === 'Current' ? `${remoteId}:${data.generatedAt}` : undefined
   useEffect(() => {
     if (!remoteId || !snapshotKey || !consoleData.getWorkloadInventory) return
@@ -921,7 +921,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const okAiPageTitle = import.meta.env.MODE === 'okai-fixture'
     ? page === 'ok-ai' ? 'OK AI Hub' : page === 'ask-okai' ? 'Ask OKAI' : undefined
     : undefined
-  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'create' ? 'Create Cluster' : page === 'register' ? 'Register Existing Cluster' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
+  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'create' ? 'Create Cluster' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
   if (authStatus === 'checking') return <AuthLoading/>
@@ -958,9 +958,9 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     : page === 'agents' ? <Agents data={data} openEvidence={setSelectedEvidence}/>
     : page === 'capabilities' ? <Capabilities data={data} openEvidence={setSelectedEvidence}/>
     : page === 'evidence' ? <Evidence data={data} openEvidence={setSelectedEvidence}/>
-    : page === 'register' && policy.enrollmentAvailable ? <RegisterObservedCluster/>
-    : !policy.clusterLifecycleAvailable ? <LifecycleUnavailable action={page === 'register' ? 'register' : 'create'}/>
-    : page === 'register' ? <RegisterCluster/>
+    : page === 'register' && policy.enrollmentAvailable ? <RegisterObservedCluster lifecycleAvailable={policy.clusterLifecycleAvailable}/>
+    : !policy.clusterLifecycleAvailable ? <LifecycleUnavailable action={page === 'create' ? 'create' : 'register'}/>
+    : page === 'register' || page === 'register-lifecycle' ? <RegisterCluster/>
     : <CreateCluster onSessionEnded={endSession}/>
 
   return <div className="app-shell" data-ui={appearance}>

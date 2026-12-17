@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
+import { csrfToken } from '../auth/authClient'
 
 type Route = { id: string; clusterName: string }
 type Enrollment = { intent: string; expiresAt: string; installerSha256: string }
 const path = '/api/console/v0/enrollment'
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 
-export function RegisterObservedCluster() {
+export function RegisterObservedCluster({ lifecycleAvailable }: { lifecycleAvailable: boolean }) {
   const [routes, setRoutes] = useState<Route[]>([])
   const [routeId, setRouteId] = useState('')
   const [enrollment, setEnrollment] = useState<Enrollment>()
@@ -31,8 +32,12 @@ export function RegisterObservedCluster() {
     setStatus('')
     setEnrollment(undefined)
     try {
-      const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ routeId }) })
-      if (!response.ok) throw new Error(response.status === 409 ? 'This route already has an enrollment.' : 'The Console refused this change.')
+      const csrf = csrfToken(document.cookie)
+      if (!csrf) throw new Error('Sign in again before changing a cluster connection.')
+      const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ routeId }) })
+      if (response.status === 409 && method === 'POST') throw new Error('This route already has an enrollment.')
+      if (response.status === 409) throw new Error('Move the primary catalogue to a different source before revoking this connection.')
+      if (!response.ok) throw new Error('The Console refused this change.')
       if (method === 'POST') setEnrollment(await response.json() as Enrollment)
       else setStatus('The cluster connection was revoked.')
     } catch (error) {
@@ -41,16 +46,17 @@ export function RegisterObservedCluster() {
   }
 
   const command = enrollment && [
-    '(umask 077; installer=$(mktemp); trap \'rm -f "$installer"\' EXIT;',
-    `curl --fail --silent --show-error ${quote(`${window.location.origin}${path}/installer`)} -o "$installer" &&`,
-    `printf '%s  %s\\n' ${quote(enrollment.installerSha256)} "$installer" | shasum -a 256 -c - &&`,
-    'node --input-type=module -',
-    `--origin ${quote(window.location.origin)} --intent ${quote(enrollment.intent)} --context "$(kubectl config current-context)" < "$installer")`,
+    '(umask 077; installer=$(mktemp -d) || exit 1; trap \'rm -f "$installer/enroll.mjs"; rmdir "$installer"\' EXIT;',
+    `curl --fail --silent --show-error ${quote(`${window.location.origin}${path}/installer`)} -o "$installer/enroll.mjs" &&`,
+    `printf '%s  %s\\n' ${quote(enrollment.installerSha256)} "$installer/enroll.mjs" | shasum -a 256 -c - &&`,
+    'node "$installer/enroll.mjs"',
+    `--origin ${quote(window.location.origin)} --intent ${quote(enrollment.intent)} --context "$(kubectl config current-context)")`,
   ].join(' ')
 
   return <section className="panel" aria-labelledby="register-observed-cluster">
     <h1 id="register-observed-cluster">Register Existing Cluster</h1>
     <p>Install the read-only producer in your selected Kubernetes context.</p>
+    {lifecycleAvailable && <p><a href="#/register-lifecycle">Draft a lifecycle registration</a></p>}
     {routes.length > 0 && <form onSubmit={event => { event.preventDefault(); void mutate('POST') }}>
       <label>Private cluster route <select value={routeId} onChange={event => { setRouteId(event.target.value); setEnrollment(undefined) }}>
         {routes.map(route => <option key={route.id} value={route.id}>{route.clusterName}</option>)}

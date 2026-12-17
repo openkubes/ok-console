@@ -30,7 +30,10 @@ export const createEnrollmentProjection = ({ store, routes, createSource = sourc
       previous.ownership?.tenantId !== route.tenantId)) return null
     const managed = previous && (previous.role === 'Management plane' || previous.compatibility === 'Supported')
     if (previous && route.stableEvidenceId && previous.evidenceId !== route.stableEvidenceId) return null
-    const reference = managed ? evidenceId : previous?.evidenceId ?? route.stableEvidenceId ?? evidenceId
+    // An explicitly pinned catalogue observation can be refreshed without taking over lifecycle authority.
+    const pinnedObservation = route.stableEvidenceId && primary.evidence.some(item => item.id === route.stableEvidenceId &&
+      item.clusterId === clusterId && item.type === 'Observation' && item.classification !== 'Immutable')
+    const reference = managed && !pinnedObservation ? evidenceId : previous?.evidenceId ?? route.stableEvidenceId ?? evidenceId
     if (primary.evidence.some(item => item.id === reference && (item.clusterId !== clusterId ||
       item.classification === 'Immutable' || item.type !== 'Observation'))) return null
     if (!list && detail !== clusterId && inventoryClusterId !== clusterId && evidence !== reference) return null

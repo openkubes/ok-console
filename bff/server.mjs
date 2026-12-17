@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:http'
 import { createConsoleBffHandler, prototypeAuthorizer } from './app.mjs'
-import { createObservedStateSource } from './source.mjs'
+import { createObservedStateSource, createOk162SecondarySource } from './source.mjs'
 import { createSessionRuntime } from './security/runtime.mjs'
 import { createRuntimeHttpHandler } from './runtimeHttp.mjs'
 import { createClusterDryRunHttpAdapter } from './adapters/createClusterDryRun.mjs'
@@ -65,6 +65,7 @@ export const createConsoleServer = async ({
   const investigationService = investigationPacks ? createInvestigationService({ packs: investigationPacks, direct, admitStart: isolatedInvestigationTrial?.admitStart,
     presentation: isolatedInvestigationTrial?.presentation, recordedSource: isolatedInvestigationTrial?.recordedSource,
     core: isolatedInvestigationTrial?.core }) : null
+  const ok162Source = createOk162SecondarySource(env)
   const sessionRuntime = await sessionRuntimeFactory({ env, fixtureOidcSessions: fixtureInvestigations })
   if (fixtureInvestigations && (!investigationService || sessionRuntime.mode !== 'postgres'
     || sessionRuntime.prototypeEnabled || typeof sessionRuntime.investigationAuthorizer !== 'function'
@@ -77,6 +78,7 @@ export const createConsoleServer = async ({
     : null
   const apiHandler = createConsoleBffHandler({
     source: sourceFactory(env),
+    ok162Source,
     ...(sessionRuntime.prototypeEnabled ? { authorizer: prototypeAuthorizer } : {}),
     ...(sessionRuntime.authorizer ? { authorizer: sessionRuntime.authorizer } : {}),
     sessionStore: sessionRuntime.sessionStore,

@@ -77,6 +77,13 @@ describe('Console enrollment boundary', () => {
     expect(store.bind).toHaveBeenCalledWith(intent, uid, certificate)
   })
 
+  it('does not accept an assertion issued to a different authorized client', async () => {
+    const { request, store } = createHttp({ verifyAssertion: async () => ({ sub: 'operator', iat: Math.floor(row.created_at.getTime() / 1000),
+      aud: 'terminal', azp: 'foreign-client', nonce: enrollmentNonce(intent, uid, new X509Certificate(certificate).fingerprint256) }) })
+    await expect(request('POST', '/terminal', { intent, certificate, clusterUid: uid, assertion: 'fixture' })).rejects.toMatchObject({ status: 403 })
+    expect(store.bind).not.toHaveBeenCalled()
+  })
+
   it('denies a foreign session and never returns application credentials', async () => {
     const { request, store, send } = createHttp({ authorize: async () => ({ decision: { allowed: true }, context: { ...context, scope: { ...scope, tenantIds: ['foreign'] } } }) })
     await expect(request('POST', '', { routeId: 'target' })).rejects.toMatchObject({ status: 403 })

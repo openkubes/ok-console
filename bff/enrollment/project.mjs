@@ -36,9 +36,9 @@ export const createEnrollmentProjection = ({ store, routes, createSource = sourc
       id: clusterId, name: route.clusterName, role: previous?.role ?? 'Workload cluster',
       profile: previous?.profile ?? 'Kubernetes observation', provider: previous?.provider ?? 'Kubernetes',
       region: previous?.region ?? 'unknown', kubernetesVersion: observed?.cluster.kubernetesVersion ?? previous?.kubernetesVersion ?? 'unknown',
-      readiness: current && previous?.role !== 'Management plane' ? observed.cluster.readiness : 'Unknown',
+      readiness: previous?.role === 'Management plane' ? previous.readiness : current ? observed.cluster.readiness : 'Unknown',
       compatibility: 'Read only', contractVersion: observed?.cluster.contractVersion ?? 'unknown',
-      revision: observed?.cluster.revision ?? 'unknown', evidenceId: reference, capabilities: [],
+      revision: observed?.cluster.revision ?? 'unknown', evidenceId: reference, capabilities: previous?.capabilities ?? [],
       lifecycle: current ? observed.cluster.lifecycle : [],
     }
     return { cluster, observed, current }
@@ -52,11 +52,12 @@ export const createEnrollmentProjection = ({ store, routes, createSource = sourc
   if (list) {
     const byId = new Map(allowed.map(view => [view.cluster.id, view]))
     const known = new Set(primary.clusters.map(item => item.id))
+    const replacedEvidence = new Set(allowed.map(view => view.cluster.evidenceId))
     return {
       ...primary,
       clusters: [...primary.clusters.map(item => byId.get(item.id)?.cluster ?? item),
         ...allowed.filter(view => !known.has(view.cluster.id)).map(view => view.cluster)],
-      evidence: [...primary.evidence.filter(item => !byId.has(item.clusterId)),
+      evidence: [...primary.evidence.filter(item => !replacedEvidence.has(item.id)),
         ...allowed.flatMap(view => view.observed ? [view.observed.evidence] : [])],
     }
   }
@@ -64,7 +65,10 @@ export const createEnrollmentProjection = ({ store, routes, createSource = sourc
   if (!view) return primary
   if (evidence && !view.observed) throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The cluster Evidence source is unavailable.', true)
   return {
-    ...primary, clusters: [view.cluster], evidence: view.observed ? [view.observed.evidence] : [],
+    ...primary, clusters: [view.cluster], evidence: [
+      ...primary.evidence.filter(item => item.clusterId === view.cluster.id && item.id !== view.cluster.evidenceId),
+      ...(view.observed ? [view.observed.evidence] : []),
+    ],
     observedAt: view.observed?.observedAt ?? primary.observedAt, sourceRevision: view.observed?.sourceRevision ?? primary.sourceRevision,
     sourceHealth: { freshness: view.observed?.freshness ?? 'Unknown', warnings: [] },
   }

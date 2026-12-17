@@ -84,7 +84,8 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
     const mapped = await identityMapper(claims)
     if (claims.sub !== row.subject_id || claims.nonce !== enrollmentNonce(input.intent, input.clusterUid, certificate.fingerprint256) ||
       claims.iat < Math.floor(row.created_at.getTime() / 1000) ||
-      (Array.isArray(claims.aud) && claims.aud.length !== 1 && claims.azp !== terminal.clientId) ||
+      (Array.isArray(claims.aud) && claims.aud.length !== 1) ||
+      (claims.azp !== undefined && claims.azp !== terminal.clientId) ||
       !mapped?.permissions.includes(REGISTRATION_PERMISSION) || !scopedRoute(route, mapped.scope) ||
       mapped.authorizationRevision !== row.authorization_revision) throw denied()
     if (!await store.bind(input.intent, input.clusterUid, certificate.toString())) throw conflict()

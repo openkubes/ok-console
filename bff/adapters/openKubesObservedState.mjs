@@ -570,7 +570,7 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
 }
 
 export class OpenKubesObservedStateAdapter {
-  constructor({ url, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, staleAfterMs = DEFAULT_STALE_AFTER_MS, now = () => new Date() }) {
+  constructor({ url, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, staleAfterMs = DEFAULT_STALE_AFTER_MS, now = () => new Date(), expectedClusterUid }) {
     this.url = new URL(url)
     if (this.url.username || this.url.password) throw new Error('OpenKubes observed-state URL must not contain credentials.')
     if (this.url.protocol !== 'https:' && !(this.url.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1'].includes(this.url.hostname))) {
@@ -582,6 +582,7 @@ export class OpenKubesObservedStateAdapter {
     this.timeoutMs = timeoutMs
     this.staleAfterMs = staleAfterMs
     this.now = now
+    this.expectedClusterUid = expectedClusterUid
   }
 
   async readSnapshot({ includeWorkloadInventory = false, includeVMInventory = false } = {}) {
@@ -597,6 +598,7 @@ export class OpenKubesObservedStateAdapter {
         method: 'GET',
         headers: {
           Accept: `application/json; profile="${QUERY_VERSION}"`,
+          ...(this.expectedClusterUid ? { 'X-OpenKubes-Cluster-Identity': 'v1' } : {}),
           ...(includeWorkloadInventory ? { [WORKLOAD_INVENTORY_HEADER]: 'v1' } : {}),
           ...(includeVMInventory ? { [VM_INVENTORY_HEADER]: 'v1' } : {}),
         },
@@ -626,7 +628,12 @@ export class OpenKubesObservedStateAdapter {
       const body = await readBoundedBody(response)
       attempt.complete(null, 'BODY_COMPLETE', 'VALIDATION')
       try {
-        const snapshot = normalizeOpenKubesObservedState(JSON.parse(body), { now: this.now, staleAfterMs: this.staleAfterMs })
+        const parsed = JSON.parse(body)
+        if (this.expectedClusterUid && (parsed?.data?.clusterIdentity?.schema !== 'openkubes.cluster-identity/v1' ||
+          parsed.data.clusterIdentity.kubeSystemUid !== this.expectedClusterUid)) {
+          throw new ObservedStateContractError('Observed-state cluster identity does not match the authorized connection.')
+        }
+        const snapshot = normalizeOpenKubesObservedState(parsed, { now: this.now, staleAfterMs: this.staleAfterMs })
         attempt.complete(null, 'CONTRACT_VALIDATED', 'OTHER')
         return snapshot
       } catch (error) {

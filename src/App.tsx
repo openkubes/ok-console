@@ -1,3 +1,4 @@
+import { RegisterObservedCluster } from './enrollment/RegisterObservedCluster'
 import { displayValues } from './displayValues'
 import { evidenceTitle, evidenceSummary } from './evidenceDisplay'
 import { operatorWarnings } from './operatorWarnings'
@@ -255,7 +256,7 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
   openCluster: (cluster: Cluster) => void
   openEvidence: (item: EvidenceRef) => void
 }) {
-  const { clusterLifecycleAvailable } = useDeploymentPolicy()
+  const { clusterLifecycleAvailable, enrollmentAvailable } = useDeploymentPolicy()
   const search = useRef<HTMLInputElement>(null)
   const returnTarget = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -280,7 +281,7 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
   })
 
   return <>
-    <PageTitle eyebrow="Contract inventory" title="Clusters" description="Readiness, placement and evidence for the clusters visible to this session." action={clusterLifecycleAvailable ? <div className="title-actions"><button className="secondary-button" onClick={() => window.location.hash = '#/register'}><Icon name="register"/>Register Existing Cluster</button><button className="primary-button" onClick={() => window.location.hash = '#/create'}><Icon name="create"/>Create Cluster</button></div> : <span className="lifecycle-unavailable-badge" role="note">Read-only installation · cluster lifecycle unavailable</span>}/>
+    <PageTitle eyebrow="Contract inventory" title="Clusters" description="Readiness, placement and evidence for the clusters visible to this session." action={clusterLifecycleAvailable ? <div className="title-actions"><button className="secondary-button" onClick={() => window.location.hash = '#/register'}><Icon name="register"/>Register Existing Cluster</button><button className="primary-button" onClick={() => window.location.hash = '#/create'}><Icon name="create"/>Create Cluster</button></div> : enrollmentAvailable ? <a className="secondary-button" href="#/register">Register Existing Cluster</a> : <span className="lifecycle-unavailable-badge" role="note">Read-only installation · cluster lifecycle unavailable</span>}/>
     <ObservationWarning data={data}/>
     {wjaxLocalPreviewEnabled && (
       <section aria-label="W-JAX local kind lab" style={{ padding: '18px 20px', marginBottom: 18, border: '1px solid #65a5d255', borderRadius: 12, background: '#e8f5ff' }}>
@@ -364,28 +365,29 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
 function Workloads({ claims, data, openEvidence, onSessionEnded }: {
   claims: WorkloadClaim[]; data: PlatformSnapshot; openEvidence: (e: EvidenceRef) => void; onSessionEnded: () => void
 }) {
-  const { policy } = useDeploymentPolicy()
+  const { policy, enrollmentAvailable } = useDeploymentPolicy()
   const [clusterFilter, setClusterFilter] = useState('all')
-  const [pilot, setPilot] = useState<{ snapshot: string; inventory?: WorkloadInventory }>()
+  const [remote, setRemote] = useState<{ key: string; inventory?: WorkloadInventory }>()
   const primaryInventory = data.overview?.workloadInventory
-  const pilotSelected = data.source === 'bff' && clusterFilter === 'ok-ai' && primaryInventory?.clusterId !== 'cluster-ok-ai'
-  const pilotSnapshot = pilotSelected && data.clusters.some(cluster => cluster.id === 'cluster-ok-ai' && cluster.freshness === 'Current')
-    ? data.generatedAt : undefined
+  const selected = data.clusters.find(cluster => cluster.name === clusterFilter)
+  const remoteId = data.source === 'bff' && selected?.id !== primaryInventory?.clusterId &&
+    (enrollmentAvailable || selected?.id === 'cluster-ok-ai') ? selected?.id : undefined
+  const snapshotKey = remoteId && selected?.freshness === 'Current' ? `${remoteId}:${data.generatedAt}` : undefined
   useEffect(() => {
-    if (!pilotSnapshot || !consoleData.getWorkloadInventory) return
+    if (!remoteId || !snapshotKey || !consoleData.getWorkloadInventory) return
     const controller = new AbortController()
-    void consoleData.getWorkloadInventory('cluster-ok-ai', controller).then((inventory) => {
-      if (!controller.signal.aborted) setPilot({ snapshot: pilotSnapshot, inventory })
+    void consoleData.getWorkloadInventory(remoteId, controller).then((inventory) => {
+      if (!controller.signal.aborted) setRemote({ key: snapshotKey, inventory })
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) {
         if (error instanceof ConsoleDataError && error.code === 'UNAUTHENTICATED') onSessionEnded()
-        else setPilot({ snapshot: pilotSnapshot })
+        else setRemote({ key: snapshotKey })
       }
     })
     return () => controller.abort()
-  }, [pilotSnapshot, onSessionEnded])
-  const inventory = pilotSelected ? (pilot?.snapshot === pilotSnapshot ? pilot?.inventory : undefined) : primaryInventory
-  const liveInventory = inventory?.status === 'observed' && (pilotSelected || data.freshness !== 'Stale') ? inventory : undefined
+  }, [remoteId, snapshotKey, onSessionEnded])
+  const inventory = remoteId ? (remote?.key === snapshotKey ? remote?.inventory : undefined) : primaryInventory
+  const liveInventory = inventory?.status === 'observed' && (remoteId || data.freshness !== 'Stale') ? inventory : undefined
   const hostingCluster = data.clusters.find(cluster => cluster.id === liveInventory?.clusterId)
   const liveNames = new Set(liveInventory?.deployments.map(deployment => `${deployment.namespace}/${deployment.name}`))
   const matchesLiveInventory = (claim: WorkloadClaim) => claim.kind === 'Observed Deployment' &&
@@ -406,10 +408,10 @@ function Workloads({ claims, data, openEvidence, onSessionEnded }: {
         item.revision.split(';')[0] === `resourceVersion:${deployment.resourceVersion}`)
       return claim && <EvidenceLink id={claim.evidenceId} evidence={evidence} onSelect={openEvidence}/>
     }}/>}
-    {!liveInventory && (pilotSelected || inventory || policy === 'observed-read-only') && <p role="status">Live Pod inventory is unavailable. Deployment placements are shown when their observations are available.</p>}
+    {!liveInventory && (remoteId || inventory || policy === 'observed-read-only') && <p role="status">Live Pod inventory is unavailable. Deployment placements are shown when their observations are available.</p>}
     <div className="workload-toolbar">
       <label className="workload-filter"><span>Cluster</span><select aria-label="Filter workloads by cluster" value={clusterFilter} onChange={(event) => {
-        setPilot(undefined)
+        setRemote(undefined)
         setClusterFilter(event.target.value)
       }}>
         <option value="all">All clusters ({remainingClaims.length})</option>
@@ -956,6 +958,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     : page === 'agents' ? <Agents data={data} openEvidence={setSelectedEvidence}/>
     : page === 'capabilities' ? <Capabilities data={data} openEvidence={setSelectedEvidence}/>
     : page === 'evidence' ? <Evidence data={data} openEvidence={setSelectedEvidence}/>
+    : page === 'register' && policy.enrollmentAvailable ? <RegisterObservedCluster/>
     : !policy.clusterLifecycleAvailable ? <LifecycleUnavailable action={page === 'register' ? 'register' : 'create'}/>
     : page === 'register' ? <RegisterCluster/>
     : <CreateCluster onSessionEnded={endSession}/>

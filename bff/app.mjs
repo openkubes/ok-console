@@ -219,6 +219,7 @@ const routeResponse = ({ pathname, snapshot, identity, now, correlationId, failu
 export const createConsoleBffHandler = ({
   source,
   ok162Source,
+  enrollment,
   authorizer,
   enableFailureInjection = false,
   now = () => new Date(),
@@ -261,6 +262,12 @@ export const createConsoleBffHandler = ({
         expectedOrigin,
         audit: authenticationAudit ? (event) => authenticationAudit.record(event) : undefined,
       })) return
+
+      if (enrollment && /^\/api\/console\/v0\/enrollment(?:\/|$)/.test(url.pathname)) {
+        if (url.search) throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'Enrollment does not accept query parameters.')
+        if (await enrollment.http({ request, response, pathname: url.pathname, readJson: readJsonBody,
+          send: (status, payload) => sendJson(response, status, payload, requestCorrelationId) })) return
+      }
 
       if (isInvestigationPath(url.pathname)) {
         if (!investigationService || !investigationAuthorizer) {
@@ -330,8 +337,11 @@ export const createConsoleBffHandler = ({
       const wantsWorkloadInventory = overview && request.headers[WORKLOAD_INVENTORY_HEADER] === 'v1'
       const selectedClusters = url.searchParams.getAll('workloadClusterId')
       const selectInventory = overview && selectedClusters.length > 0
+      const inventoryClusterId = selectInventory ? selectedClusters[0] : undefined
+      const pilotInventory = selectInventory && inventoryClusterId === PILOT_CLUSTER_ID && Boolean(ok162Source)
       if (selectInventory) {
-        if (!wantsWorkloadInventory || selectedClusters.length !== 1 || selectedClusters[0] !== PILOT_CLUSTER_ID) {
+        if (!wantsWorkloadInventory || selectedClusters.length !== 1 || !/^cluster-[a-z0-9][a-z0-9-]{0,62}$/.test(inventoryClusterId) ||
+          (!enrollment && inventoryClusterId !== PILOT_CLUSTER_ID)) {
           throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'The workload inventory selector is invalid.')
         }
         if (!authorization.identity.permissions.includes('clusters.read')) {
@@ -360,9 +370,19 @@ export const createConsoleBffHandler = ({
         try { Promise.resolve(sourceFailureObserver(JSON.stringify({ event: 'observed_state_clusters_withheld', time: now().toISOString(), correlationId: boundedCorrelation(requestCorrelationId), withheldClusterCount: diagnostic.withheldClusterCount }))).catch(() => {}) } catch { /* Telemetry cannot change the response. */ }
       }
       const primary = authorizedSnapshot(sourceSnapshot, authorization.scope, { includeWorkloadInventory, includeVMInventory })
-      const snapshot = ok162Source
-        ? await projectOk162Pilot({ primary, source: ok162Source, resource: url.pathname.slice(ROUTE_PREFIX.length), selectInventory })
+      const resource = url.pathname.slice(ROUTE_PREFIX.length)
+      let snapshot = ok162Source
+        ? await projectOk162Pilot({ primary, source: ok162Source, resource, selectInventory: pilotInventory })
         : primary
+      if (enrollment && !pilotInventory) {
+        try {
+          snapshot = await enrollment.project({ primary: snapshot, scope: authorization.scope, resource, inventoryClusterId })
+        } catch (error) {
+          if (error instanceof ConsoleBffError) throw error
+          // A separate catalogue failure must not make the primary source unavailable.
+          if (selectInventory) throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The cluster inventory source is unavailable.', true)
+        }
+      }
       const payload = routeResponse({
         pathname: url.pathname,
         snapshot,

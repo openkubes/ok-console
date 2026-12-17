@@ -79,6 +79,7 @@ export const createConsoleServer = async ({
   const apiHandler = createConsoleBffHandler({
     source: sourceFactory(env),
     ok162Source,
+    enrollment: sessionRuntime.enrollment,
     ...(sessionRuntime.prototypeEnabled ? { authorizer: prototypeAuthorizer } : {}),
     ...(sessionRuntime.authorizer ? { authorizer: sessionRuntime.authorizer } : {}),
     sessionStore: sessionRuntime.sessionStore,

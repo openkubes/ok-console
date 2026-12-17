@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/openkubes/openkubes",
+  "revision": "d9493a08d2bc7c054837c504e70771168d339eeb",
+  "path": "contracts/cluster-connection/v0alpha1/observation-identity.schema.json",
+  "sha256": "2039ae748eb51e098e9cfb7aa8c3440f82ab98d55e83a633d927ee4db1f0410a"
+}

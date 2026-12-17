@@ -36,6 +36,9 @@ export class DeploymentPolicyError extends Error {
 // Returns null for the default, or a frozen read-only policy. Throws DeploymentPolicyError.
 export const resolveDeploymentPolicy = (env = {}) => {
   const value = env.OK_CONSOLE_DEPLOYMENT_POLICY
+  if (env.OK_CONSOLE_ENROLLMENT_FILE !== undefined && value !== DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
+    throw new DeploymentPolicyError(['Enrollment is available only under the observed-read-only policy.'])
+  }
   if (value === undefined) return null
   if (value !== DEPLOYMENT_POLICY_FIXTURE_READ_ONLY && value !== DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
     throw new DeploymentPolicyError([`OK_CONSOLE_DEPLOYMENT_POLICY must be unset or "fixture-read-only" or "observed-read-only" (is "${value}")`])
@@ -58,7 +61,7 @@ export const resolveDeploymentPolicy = (env = {}) => {
   }
   if (env.OK_CONSOLE_DRY_RUN_URL !== undefined) problems.push('OK_CONSOLE_DRY_RUN_URL must not be set: the policy forbids a dry-run runner')
   if (problems.length) throw new DeploymentPolicyError(problems)
-  return Object.freeze({ name: value, clusterLifecycle: false, liveClusterAccess: observed, writeApis: false })
+  return Object.freeze({ name: value, clusterLifecycle: false, liveClusterAccess: observed, writeApis: false, ...(env.OK_CONSOLE_ENROLLMENT_FILE ? { enrollment: true } : {}) })
 }
 
 // Server-side enforcement for API requests. Cluster operations are refused for every method. GET and
@@ -72,6 +75,8 @@ export const deploymentPolicyAllows = (policy, method, pathname) => {
   if (/\/operations(?:\/|$)/.test(path)) return false
   if (policy.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY && /\/investigations(?:\/|$)/.test(path)) return false
   if (method === 'GET' || method === 'HEAD') return true
+  if (policy.enrollment === true && ((method === 'POST' && pathname === `${API_ROOT}/enrollment/terminal`) ||
+    (['POST', 'DELETE'].includes(method) && pathname === `${API_ROOT}/enrollment`))) return true
   return [...AUTHENTICATION_WRITES, ...FIXTURE_EVALUATION_WRITES].some((entry) => entry.method === method && entry.path === pathname)
 }
 
@@ -80,4 +85,5 @@ export const deploymentPolicyDocument = (policy) => ({
   schema: 'openkubes.console.deployment-policy/v1',
   policy: policy?.name ?? 'default',
   clusterLifecycle: policy ? policy.clusterLifecycle : true,
+  ...(policy?.enrollment ? { enrollment: true } : {}),
 })

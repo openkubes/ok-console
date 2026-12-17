@@ -529,3 +529,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   .cluster-table .table-row > span:first-child, .cluster-table .table-row > span:last-child { grid-column: 1 / -1; }
   .cluster-table .table-row > span:nth-child(4) { grid-column: 1 / -1; }
 }
+.registration-observation .registration-main { min-height: 0; }
+.registration-observation .connection-options label { grid-template-columns: 18px minmax(0, 1fr); }
+.registration-observation .connection-options label > span { display: flex; flex-direction: column; }
+.registration-observation .contract-preview { width: 100%; min-width: 0; box-sizing: border-box; resize: vertical; border: 1px solid var(--line); }

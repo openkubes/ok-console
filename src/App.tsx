@@ -4,7 +4,7 @@ import { evidenceTitle, evidenceSummary } from './evidenceDisplay'
 import { operatorWarnings } from './operatorWarnings'
 import { formatObservedAt } from './formatObservedAt'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
-import { capabilityPresentation, clusterPresentation, conservativeVerdict, evidencePresentation, observationPresentation, observedText, observationWarningTitle, overviewPresentation, placementPresentation } from './observationPresentation'
+import { capabilityPresentation, clusterPresentation, conservativeVerdict, evidencePresentation, lifecycleObservationVerdict, observationPresentation, observedText, observationWarningTitle, overviewPresentation, placementPresentation } from './observationPresentation'
 import { useObservationSnapshot } from './useObservationSnapshot'
 import { VirtualMachineInventoryView } from './virtualMachineInventory'
 import { KubernetesWorkloadInventory } from './workloadInventory'
@@ -606,7 +606,7 @@ function LifecycleUnavailable({ action }: { action: 'create' | 'register' }) {
   </section>
 }
 
-function RegisterCluster() {
+function LifecycleRegistrationDraft({ prototype = false }: { prototype?: boolean }) {
   const [step, setStep] = useState(0)
   const [name, setName] = useState('external-production-eu')
   const [externalEngine, setExternalEngine] = useState('Generic Kubernetes')
@@ -629,7 +629,7 @@ function RegisterCluster() {
   const next = () => setStep((current) => Math.min(current + 1, registrationSteps.length - 1))
   const reset = () => { setStep(0); setConfirmed(false); setManagementMode('ObserveOnly') }
   return <>
-    <PageTitle eyebrow="External fleet" title="Register Existing Cluster" description="Discover an existing Kubernetes cluster without silently taking lifecycle ownership." action={<span className="prototype-badge">Prototype · no connection</span>}/>
+    <PageTitle eyebrow="External fleet" title={prototype ? 'Register Existing Cluster' : 'Lifecycle Registration Draft'} description="Discover an existing Kubernetes cluster without silently taking lifecycle ownership." action={<span className="prototype-badge">Prototype · no connection</span>}/>
     <ol className="stepper registration-stepper">{registrationSteps.map((item, index) => <li className={index === step ? 'active' : index < step ? 'done' : ''} key={item}><span>{index < step ? '✓' : index + 1}</span><strong>{item}</strong></li>)}</ol>
     <div className="create-layout registration-layout">
       <section className="panel create-main registration-main">
@@ -894,7 +894,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? [...observation.data.clusters, localKubeconfigCluster] : observation.data.clusters,
     evidence: observation.data.evidence.map(item => ({
       ...(rawDetail && (item.cluster === rawDetail.id || item.cluster === rawDetail.name)
-        ? { ...item, freshness: conservativeVerdict(item.freshness, rawDetail.freshness, rawDetail.readiness === 'Unknown' ? 'Unknown' : 'Current') } : item),
+        ? { ...item, freshness: conservativeVerdict(item.freshness, rawDetail.freshness, lifecycleObservationVerdict(rawDetail)) } : item),
       title: evidenceTitle(item),
     })),
   })
@@ -958,9 +958,14 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     : page === 'agents' ? <Agents data={data} openEvidence={setSelectedEvidence}/>
     : page === 'capabilities' ? <Capabilities data={data} openEvidence={setSelectedEvidence}/>
     : page === 'evidence' ? <Evidence data={data} openEvidence={setSelectedEvidence}/>
-    : page === 'register' && policy.enrollmentAvailable ? <RegisterObservedCluster lifecycleAvailable={policy.clusterLifecycleAvailable}/>
+    : page === 'register' && policy.enrollmentAvailable ? <RegisterObservedCluster lifecycleAvailable={policy.clusterLifecycleAvailable}
+      openRegisteredCluster={async name => {
+        const cluster = await consoleData.getCluster(`cluster-${name}`, new AbortController())
+        if (!cluster) throw new Error('The cluster detail is not available yet.')
+        openCluster(cluster)
+      }}/>
     : !policy.clusterLifecycleAvailable ? <LifecycleUnavailable action={page === 'create' ? 'create' : 'register'}/>
-    : page === 'register' || page === 'register-lifecycle' ? <RegisterCluster/>
+    : page === 'register' || page === 'register-lifecycle' ? <LifecycleRegistrationDraft prototype={page === 'register'}/>
     : <CreateCluster onSessionEnded={endSession}/>
 
   return <div className="app-shell" data-ui={appearance}>

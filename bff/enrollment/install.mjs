@@ -115,8 +115,8 @@ async function install() {
     } else {
       run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-pkeyopt', 'ec_param_enc:named_curve', '-sha256', '-nodes', '-days', '30',
         '-keyout', key, '-out', cert, '-subj', '/CN=OpenKubes Observer', '-addext', 'basicConstraints=critical,CA:FALSE',
-        '-addext', 'extendedKeyUsage=serverAuth', '-addext', 'keyUsage=critical,digitalSignature',
-        '-addext', `subjectAltName=${isIP(plan.hostname) ? 'IP' : 'DNS'}:${plan.hostname}`])
+        '-addext', `extendedKeyUsage=${plan.outboundUrl ? 'clientAuth' : 'serverAuth'}`, '-addext', 'keyUsage=critical,digitalSignature',
+        ...(plan.outboundUrl ? [] : ['-addext', `subjectAltName=${isIP(plan.hostname) ? 'IP' : 'DNS'}:${plan.hostname}`])])
     }
     const certificate = new X509Certificate(await readFile(cert))
     const nonce = digest(JSON.stringify(['openkubes.cluster-connection/v0alpha1', args.intent, clusterUid, certificate.fingerprint256])).digest('base64url')
@@ -128,7 +128,7 @@ async function install() {
     } else {
       proof.assertion = await terminalIdentity(plan, nonce)
     }
-    await writeFile(ca, plan.clientCa, { mode: 0o600 })
+    await writeFile(ca, plan.outboundUrl ? plan.receiverCa : plan.clientCa, { mode: 0o600 })
     const chart = join(root, 'producer.tgz')
     const archive = await fetch(https(plan.chart.archive), { signal: AbortSignal.timeout(20_000), redirect: 'follow' })
     if (!archive.ok || new URL(archive.url).protocol !== "https:") throw new InstallError('The approved chart archive could not be downloaded.')
@@ -146,6 +146,7 @@ async function install() {
     await writeFile(values, JSON.stringify({ image: plan.chart.image,
       clusterName: plan.clusterName, environmentId: plan.environmentId, tenantId: plan.tenantId,
       tls: { existingSecret: secretName, clientIdentity: plan.clientIdentity }, ingress: { from: plan.ingressPeers },
+      ...(plan.outboundUrl ? { outbound: { url: https(plan.outboundUrl).href } } : {}),
       workloadInventory: plan.workloadInventory, hosting: plan.hosting }), { mode: 0o600 })
     if (localClient) await localClient.request('/api/console/v0/enrollment/terminal', { intent: args.intent, ...proof })
     else await terminalRequest(proof)

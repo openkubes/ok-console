@@ -3,7 +3,9 @@ import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { isIP } from 'node:net'
 import { ConsoleBffError } from '../contract.mjs'
 import { validateCsrf } from '../security/session.mjs'
-import { CLUSTER_UID, ENROLLMENT_PATH, PROOF_ORIGIN, REGISTRATION_PERMISSION } from './settings.mjs'
+import { CLUSTER_UID, ENROLLMENT_PATH, LABEL, PROOF_ORIGIN, REGISTRATION_PERMISSION, outboundRoute } from './settings.mjs'
+import { liveCertificate, outboundClientCertificate } from './outbound.mjs'
+import { DEFAULT_STALE_AFTER_MS } from '../adapters/openKubesObservedState.mjs'
 
 const denied = () => new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot enroll the selected cluster.')
 const missing = () => new ConsoleBffError(404, 'NOT_FOUND', 'Enrollment is unavailable.')
@@ -12,8 +14,9 @@ const conflict = () => new ConsoleBffError(409, 'VALIDATION_FAILED', 'The enroll
 export const enrollmentNonce = (intent, uid, fingerprint) => createHash('sha256')
   .update(JSON.stringify([PROOF_ORIGIN, intent, uid, fingerprint])).digest('base64url')
 
-export const createEnrollmentHttp = ({ settings, store, identityMapper, authorize, origin, installer, primaryEndpoint, localAuth = false, verifyAssertion }) => {
-  const { issuer, terminal, chart, routes } = settings
+export const createEnrollmentHttp = ({ settings, store, identityMapper, authorize, origin, installer, primaryEndpoint, localAuth = false,
+  verifyAssertion, readCatalogue }) => {
+  const { issuer, terminal, chart, routes, outbound } = settings
   const jwks = !terminal || verifyAssertion ? null : createRemoteJWKSet(terminal.jwks, { timeoutDuration: 4_000 })
   const verify = verifyAssertion ?? ((assertion) => jwtVerify(assertion, jwks, {
     issuer, audience: terminal.clientId, maxTokenAge: '5m', algorithms: ['RS256', 'ES256'],
@@ -31,6 +34,7 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
   }
   const scopedRoute = (route, scope) => route && route.environmentId === scope.environmentId && scope.tenantIds.includes(route.tenantId)
   const boundRoute = (route, row) => route?.environmentId === row.environment_id && route.tenantId === row.tenant_id
+  const report = (row) => ({ intent: row.intent_id, expiresAt: row.expires_at.toISOString(), installerSha256: hash })
 
   return async ({ request, response, pathname, readJson, send }) => {
     if (pathname === `${ENROLLMENT_PATH}/installer` && request.method === 'GET') {
@@ -40,12 +44,39 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
     }
     if (pathname === ENROLLMENT_PATH && request.method === 'GET') {
       const { scope } = await operator(request)
-      send(200, { routes: [...routes.values()].filter(route => scopedRoute(route, scope)).map(({ id, clusterName }) => ({ id, clusterName })) })
+      const body = { routes: [...routes.values()].filter(route => scopedRoute(route, scope)).map(({ id, clusterName }) => ({ id, clusterName })) }
+      if (outbound && scopedRoute(outbound, scope)) {
+        body.outbound = { environmentId: outbound.environmentId, connections: (await store.outboundStatus(scope)).map(row => ({
+          clusterName: row.route_id, expiresAt: row.expires_at.toISOString(), state: row.activated_at
+            ? Date.now() - row.outbound_observed_at.getTime() <= DEFAULT_STALE_AFTER_MS ? 'Current' : 'Stale'
+            : row.expires_at.getTime() <= Date.now() ? 'Expired' : row.bound ? 'WaitingForObservation' : 'WaitingForInstallation',
+        })) }
+      }
+      send(200, body)
       return true
     }
     if (pathname === ENROLLMENT_PATH && (request.method === 'POST' || request.method === 'DELETE')) {
       const context = await operator(request, true)
       const input = await readJson(request, 1024)
+      if (input?.method === 'Outbound') {
+        if (!scopedRoute(outbound, context.scope) || input.environmentId !== outbound.environmentId || !LABEL.test(input.clusterName ?? '') ||
+          input.clusterName === 'unobserved-management' || [...routes.values()].some(route =>
+            route.clusterName === input.clusterName || route.id === input.clusterName)) throw denied()
+        const fields = { routeId: input.clusterName, environmentId: outbound.environmentId, tenantId: outbound.tenantId }
+        if (request.method === 'DELETE') {
+          if (!await store.revoke(fields, true)) throw missing()
+          send(200, { revoked: true })
+          return true
+        }
+        let catalogue
+        try { catalogue = await readCatalogue() } catch { throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The existing cluster catalogue is unavailable.', true) }
+        if (catalogue.clusters.some(cluster => cluster.name === input.clusterName)) throw conflict()
+        const row = await store.beginOutbound({ ...fields, subjectId: context.subject.subjectId,
+          method: context.subject.method, revision: context.authorizationRevision })
+        if (!row) throw conflict()
+        send(201, report(row))
+        return true
+      }
       const route = routes.get(input?.routeId)
       if (!scopedRoute(route, context.scope)) throw denied()
       const fields = { routeId: route.id, environmentId: route.environmentId, tenantId: route.tenantId }
@@ -60,7 +91,7 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
       const row = await store.begin({ ...fields, subjectId: context.subject.subjectId,
         method: context.subject.method, revision: context.authorizationRevision })
       if (!row) throw conflict()
-      send(201, { intent: row.intent_id, expiresAt: row.expires_at.toISOString(), installerSha256: hash })
+      send(201, report(row))
       return true
     }
     if (pathname !== `${ENROLLMENT_PATH}/terminal`) return false
@@ -68,7 +99,8 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
     const input = await readJson(request, 24 * 1024)
     if (!CLUSTER_UID.test(input?.intent ?? '')) throw missing()
     const row = await store.pending(input.intent)
-    const route = row && routes.get(row.route_id)
+    const pushes = row?.connection_method === 'Outbound'
+    const route = row && (pushes ? outbound && outboundRoute(outbound, row) : routes.get(row.route_id))
     if (!row || !boundRoute(route, row)) throw missing()
     const local = row.authentication_method === 'Local'
     if (!(local ? localAuth : terminal)) throw denied()
@@ -78,7 +110,7 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
         chart, hostname, clusterName: route.clusterName, expectedClusterUid: route.expectedClusterUid, hosting: route.hosting,
         namespace: route.namespace, environmentId: route.environmentId, tenantId: route.tenantId,
         clientIdentity: route.clientIdentity, clientCa: route.clientCa, workloadInventory: route.scopes,
-        ingressPeers: route.ingressPeers })
+        ingressPeers: route.ingressPeers, ...(pushes ? { outboundUrl: outbound.url.href, receiverCa: outbound.serverCa } : {}) })
       return true
     }
     if (!CLUSTER_UID.test(input.clusterUid ?? '') || (route.expectedClusterUid && input.clusterUid !== route.expectedClusterUid) ||
@@ -87,9 +119,10 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
     let certificate
     try {
       certificate = new X509Certificate(input.certificate)
-      if (certificate.ca || !(isIP(hostname) ? certificate.checkIP(hostname) : certificate.checkHost(hostname, { subject: 'never', wildcards: false })) ||
-        !certificate.verify(certificate.publicKey) || Date.parse(certificate.validFrom) > Date.now() ||
-        Date.parse(certificate.validTo) <= Date.now() || Date.parse(certificate.validTo) > Date.now() + 31 * 86400_000) throw denied()
+      if (pushes ? !outboundClientCertificate(certificate) : certificate.ca ||
+        !(isIP(hostname) ? certificate.checkIP(hostname) : certificate.checkHost(hostname, { subject: 'never', wildcards: false })) ||
+        !certificate.verify(certificate.publicKey) || !liveCertificate(certificate) ||
+        Date.parse(certificate.validTo) > Date.now() + 31 * 86400_000) throw denied()
     } catch { throw denied() }
     let mapped
     if (local) {
@@ -106,7 +139,8 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
     }
     if (!mapped?.permissions.includes(REGISTRATION_PERMISSION) || !scopedRoute(route, mapped.scope) ||
       mapped.authorizationRevision !== row.authorization_revision) throw denied()
-    if (!await store.bind(input.intent, input.clusterUid, certificate.toString())) throw conflict()
+    const binding = [input.intent, input.clusterUid, certificate.toString(), ...(pushes ? [certificate.fingerprint256] : [])]
+    if (!await store.bind(...binding)) throw conflict()
     send(200, { registered: true })
     return true
   }

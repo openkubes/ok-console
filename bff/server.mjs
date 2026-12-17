@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises'
+import { X509Certificate } from 'node:crypto'
+import { isIP } from 'node:net'
 import { createServer as createHttpsServer } from 'node:https'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -66,7 +68,8 @@ export const createConsoleServer = async ({
     presentation: isolatedInvestigationTrial?.presentation, recordedSource: isolatedInvestigationTrial?.recordedSource,
     core: isolatedInvestigationTrial?.core }) : null
   const ok162Source = createOk162SecondarySource(env)
-  const sessionRuntime = await sessionRuntimeFactory({ env, fixtureOidcSessions: fixtureInvestigations })
+  const observedStateSource = sourceFactory(env)
+  const sessionRuntime = await sessionRuntimeFactory({ env, fixtureOidcSessions: fixtureInvestigations, observedStateSource })
   if (fixtureInvestigations && (!investigationService || sessionRuntime.mode !== 'postgres'
     || sessionRuntime.prototypeEnabled || typeof sessionRuntime.investigationAuthorizer !== 'function'
     || sessionRuntime.expectedOrigin !== env.OK_CONSOLE_ORIGIN)) {
@@ -77,7 +80,7 @@ export const createConsoleServer = async ({
     ? dryRunFactory({ url: env.OK_CONSOLE_DRY_RUN_URL })
     : null
   const apiHandler = createConsoleBffHandler({
-    source: sourceFactory(env),
+    source: observedStateSource,
     ok162Source,
     enrollment: sessionRuntime.enrollment,
     ...(sessionRuntime.prototypeEnabled ? { authorizer: prototypeAuthorizer } : {}),
@@ -98,6 +101,8 @@ export const createConsoleServer = async ({
     },
   })
   let factory = serverFactory ?? createServer
+  let outboundServer
+  const outbound = sessionRuntime.enrollment?.outbound
   if (env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || basePolicy?.enrollment || basePolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
     const tlsFile = async (name) => {
       if (!env[name]?.startsWith('/')) throw new Error('Local HTTPS requires absolute certificate/key paths.')
@@ -106,17 +111,31 @@ export const createConsoleServer = async ({
       return bytes
     }
     const tls = { cert: await tlsFile('OK_CONSOLE_LOCAL_TLS_CERT_FILE'), key: await tlsFile('OK_CONSOLE_LOCAL_TLS_KEY_FILE'), minVersion: 'TLSv1.2' }
+    if (outbound) {
+      const leaf = new X509Certificate(tls.cert)
+      const hostname = outbound.url.hostname
+      if (outbound.listenPort === port || !(isIP(hostname) ? leaf.checkIP(hostname) : leaf.checkHost(hostname, { subject: 'never', wildcards: false }))) {
+        await sessionRuntime.close?.()
+        throw new Error('The outbound observation receiver requires a separate TLS port and an exact server certificate identity.')
+      }
+      // The receiver checks the peer's TLS-proven key against the Console enrollment, never forwarding headers.
+      outboundServer = createHttpsServer({ ...tls, minVersion: 'TLSv1.3', requestCert: true, rejectUnauthorized: false,
+        requestTimeout: 10_000, headersTimeout: 5_000 }, outbound.receive)
+      outboundServer.maxConnections = 64
+    }
     factory = serverFactory ?? ((handler) => createHttpsServer(tls, handler))
   }
+  if (outbound && !outboundServer) throw new Error('Outbound observations require TLS.')
   const server = factory(runtimeHttpFactory({ apiHandler,
     staticRoot: isolatedInvestigationTrial?.presentation?.staticRoot,
     readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy }))
-  return { server, sessionRuntime, host, port, branding: branding?.branding ?? null, deploymentPolicy, investigationScenarios: investigationPacks ? [...investigationPacks.keys()] : [], sourceMode: env.OK_CONSOLE_OBSERVED_STATE_MODE ?? 'fixture' }
+  return { server, outboundServer, outboundPort: outbound?.listenPort, sessionRuntime, host, port, branding: branding?.branding ?? null, deploymentPolicy, investigationScenarios: investigationPacks ? [...investigationPacks.keys()] : [], sourceMode: env.OK_CONSOLE_OBSERVED_STATE_MODE ?? 'fixture' }
 }
 
 const startConsoleServer = async () => {
   const runtime = await createConsoleServer()
-  const { server, sessionRuntime, host, port, sourceMode, branding, deploymentPolicy } = runtime
+  const { server, outboundServer, outboundPort, sessionRuntime, host, port, sourceMode, branding, deploymentPolicy } = runtime
+  outboundServer?.listen(outboundPort, host)
   const https = process.env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || deploymentPolicy?.enrollment || deploymentPolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY
   server.listen(port, host, () => {
     console.log(`OpenKubes Console runtime listening on ${https ? 'https' : 'http'}://${host}:${port}`)
@@ -132,6 +151,7 @@ const startConsoleServer = async () => {
   const shutdown = (signal) => {
     if (shuttingDown) return
     shuttingDown = true
+    outboundServer?.close()
     server.close((error) => {
       if (error) {
         console.error(error)

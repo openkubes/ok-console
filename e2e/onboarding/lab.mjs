@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, scryptSync, sign } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { createServer as httpsServer } from 'node:https'
+import { createServer as httpsServer, request as httpsRequest } from 'node:https'
 import { createServer as netServer } from 'node:net'
 import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -18,11 +18,13 @@ const root = resolve(process.env.OK223_LAB_DIR ?? '')
 assert.ok(root.includes('/ok223-onboarding.') && process.env.OK223_LAB_IMAGE && process.env.OK223_LAB_CHART, 'Use the dedicated OK-223 lab directory and an exact image and chart.')
 const runId = randomBytes(4).toString('hex')
 const localAuth = process.env.OK223_LAB_AUTH === 'local'
+const outboundLab = process.env.OK223_LAB_TRANSPORT === 'outbound'
 const command = promisify(execFile)
 const commands = []
 const listeners = []
 const startedContainers = []
-const owned = { a: join(root, 'ok223-onboard-a.kubeconfig'), b: join(root, 'ok223-onboard-b.kubeconfig') }
+const owned = { a: join(root, 'ok223-onboard-a.kubeconfig'), b: join(root, 'ok223-onboard-b.kubeconfig'),
+  ...(outboundLab ? { p: join(root, 'ok223-onboard-p.kubeconfig') } : {}) }
 const image = process.env.OK223_LAB_IMAGE
 const digest = value => createHash('sha256').update(value)
 const pgImage = 'postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685'
@@ -138,9 +140,9 @@ async function qualify() {
   }
   await run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-pkeyopt', 'ec_param_enc:named_curve', '-sha256', '-nodes', '-days', '1',
     '-keyout', join(root, 'ca.key'), '-out', join(root, 'ca.crt'), '-subj', '/CN=Disposable OK-223 CA',
-    '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'subjectKeyIdentifier=hash'])
+    '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-addext', 'subjectKeyIdentifier=hash'])
   const identity = 'spiffe://lab.openkubes.test/enrollment/reader'
-  await certify('server', 'serverAuth', 'IP:127.0.0.1')
+  await certify('server', 'serverAuth', 'IP:127.0.0.1,DNS:host.docker.internal')
   await certify('client', 'clientAuth', `URI:${identity}`)
   const tls = { cert: await readFile(join(root, 'server.crt')), key: await readFile(join(root, 'server.key')) }
   const chart = await readFile(process.env.OK223_LAB_CHART)
@@ -185,14 +187,15 @@ async function qualify() {
     await k(target, '-n', namespace, 'create', 'secret', 'generic', 'legacy-tls', `--from-file=tls.crt=${join(root, 'server.crt')}`,
       `--from-file=tls.key=${join(root, 'server.key')}`, `--from-file=client-ca.crt=${join(root, 'ca.crt')}`)
   }
-  await createTlsNamespace('a', primaryNs)
-  await k('a', '-n', primaryNs, 'create', 'deployment', 'hosting-application', `--image=${image}`, '--',
+  const primaryTarget = outboundLab ? 'p' : 'a'
+  await createTlsNamespace(primaryTarget, primaryNs)
+  await k(primaryTarget, '-n', primaryNs, 'create', 'deployment', 'hosting-application', `--image=${image}`, '--',
     'python3', '-c', 'from time import sleep; sleep(600)')
-  await k('a', '-n', primaryNs, 'rollout', 'status', 'deployment/hosting-application', '--timeout=90s')
-  await k('a', '-n', primaryNs, 'create', 'configmap', 'catalog-ownership', '--from-literal=ownership.json=' + JSON.stringify({ tenants: {
+  await k(primaryTarget, '-n', primaryNs, 'rollout', 'status', 'deployment/hosting-application', '--timeout=90s')
+  await k(primaryTarget, '-n', primaryNs, 'create', 'configmap', 'catalog-ownership', '--from-literal=ownership.json=' + JSON.stringify({ tenants: {
     'hosting/lab-primary': 'platform', 'management/lab-mgmt': 'platform', 'external/ok-ai': 'platform',
   } }))
-  await k('a', '-n', primaryNs, 'create', 'configmap', 'legacy-catalog', '--from-literal=observations.json=' + JSON.stringify({ clusters: [
+  await k(primaryTarget, '-n', primaryNs, 'create', 'configmap', 'legacy-catalog', '--from-literal=observations.json=' + JSON.stringify({ clusters: [
     { name: 'ok-ai', profile: 'Console hosting cluster', readiness: 'Unknown', observedAt: '2020-01-01T00:00:00Z' },
   ] }))
   const hosting = { deployment: 'hosting-application', managementName: 'lab-mgmt', ownershipConfigMap: 'catalog-ownership',
@@ -205,16 +208,22 @@ async function qualify() {
     await k(target, '-n', namespace, 'set', 'env', `deployment/${name}`, 'OK_OBSERVER_HOSTING_PROFILE=Console hosting cluster')
     await k(target, '-n', namespace, 'rollout', 'status', `deployment/${name}`, '--timeout=90s')
   }
-  await deployLegacy('a', primaryNs, 'primary-producer', primaryName, { hosting })
+  await deployLegacy(primaryTarget, primaryNs, 'primary-producer', primaryName, { hosting })
   const primaryPort = await port()
-  let primaryForward = await forwarding('a', primaryNs, 'primary-producer', primaryPort)
+  let primaryForward = await forwarding(primaryTarget, primaryNs, 'primary-producer', primaryPort)
   const oldNamespace = `ok223-legacy-${runId}`
-  await createTlsNamespace('b', oldNamespace)
-  await deployLegacy('b', oldNamespace, 'legacy-observer', 'ok-ai', { workloadInventory: { [oldNamespace]: ['legacy-observer'] } })
   const oldPort = await port()
-  let oldForward = await forwarding('b', oldNamespace, 'legacy-observer', oldPort)
+  let oldForward
+  if (!outboundLab) {
+    await createTlsNamespace('b', oldNamespace)
+    await deployLegacy('b', oldNamespace, 'legacy-observer', 'ok-ai', { workloadInventory: { [oldNamespace]: ['legacy-observer'] } })
+    oldForward = await forwarding('b', oldNamespace, 'legacy-observer', oldPort)
+  }
   const routes = []
-  for (const id of ['a', 'b']) {
+  const outboundNamespace = `ok223-outbound-${runId}`
+  const receiverPort = await port()
+  const observationPath = '/api/cluster-connection/v0alpha1/observations'
+  for (const id of outboundLab ? [] : ['a', 'b']) {
     const targetPort = await port()
     const namespace = id === 'a' ? primaryNs : `ok223-${id}-${runId}`
     routes.push({ id, namespace, clusterName: id === 'a' ? primaryName : 'ok-ai',
@@ -225,7 +234,9 @@ async function qualify() {
       clientKeyFile: join(root, 'client.key'), ingressPeers: [], workloadInventory: { [namespace]: ['openkubes-observer'] } })
   }
   const settings = { terminal: localAuth ? undefined : { clientId: 'lab-installer', jwks: `${issuer}/jwks` },
-    chart: { archive, image, sha256: digest(chart).digest('hex') }, routes }
+    chart: { archive, image, sha256: digest(chart).digest('hex') }, routes,
+    ...(outboundLab ? { outbound: { url: `https://host.docker.internal:${receiverPort}${observationPath}`,
+      listenPort: receiverPort, namespace: outboundNamespace, caFile: join(root, 'ca.crt') } } : {}) }
   const readPermissions = ['platform.read', 'clusters.read', 'evidence.read', 'clusters.register']
   const subjects = { version: 'v1', subjects: [
     { providerSubject: 'lab-operator', identityId: 'lab-operator', displayName: 'Lab Operator', tenantIds: ['platform'], permissions: readPermissions, assurance: ['Federated'] },
@@ -264,13 +275,14 @@ async function qualify() {
     OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes', OK_CONSOLE_OBSERVED_STATE_URL: `https://127.0.0.1:${primaryPort}/api/console-observed-state/v0alpha2`,
     OK_CONSOLE_OBSERVED_STATE_CA_FILE: join(root, 'ca.crt'), OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE: join(root, 'client.crt'),
     OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE: join(root, 'client.key'), OK_CONSOLE_ENROLLMENT_FILE: await tempFile('settings.json', JSON.stringify(settings)),
-    OK_CONSOLE_OK162_SECONDARY_URL: `https://127.0.0.1:${oldPort}/api/console-observed-state/v0alpha2`,
-    OK_CONSOLE_OK162_SECONDARY_CA_FILE: join(root, 'ca.crt'), OK_CONSOLE_OK162_SECONDARY_CLIENT_CERT_FILE: join(root, 'client.crt'),
-    OK_CONSOLE_OK162_SECONDARY_CLIENT_KEY_FILE: join(root, 'client.key'),
+    ...(!outboundLab ? { OK_CONSOLE_OK162_SECONDARY_URL: `https://127.0.0.1:${oldPort}/api/console-observed-state/v0alpha2`,
+      OK_CONSOLE_OK162_SECONDARY_CA_FILE: join(root, 'ca.crt'), OK_CONSOLE_OK162_SECONDARY_CLIENT_CERT_FILE: join(root, 'client.crt'),
+      OK_CONSOLE_OK162_SECONDARY_CLIENT_KEY_FILE: join(root, 'client.key') } : {}),
     OK_CONSOLE_DRY_RUN_URL: `${dryRun}/dry-run`,
   }
   browser = await chromium.launch({ headless: true })
   const session = await browser.newContext({ ignoreHTTPSErrors: true })
+  if (outboundLab) await session.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: consoleOrigin })
   let bff
   const startBff = async (overrides = {}) => {
     if (bff) {
@@ -305,23 +317,36 @@ async function qualify() {
     'X-CSRF-Token': (await session.cookies()).find(cookie => cookie.name === '__Host-ok_console_csrf').value })
   const inventory = async cluster => (await (await session.request.get(`${consoleOrigin}/api/console/v0/overview?workloadClusterId=cluster-${cluster}`,
     { headers: { 'X-OpenKubes-Workload-Inventory': 'v1' } })).json()).data.workloadInventory
-  assert.ok((await inventory('ok-ai')).deployments.some(item => item.name === 'legacy-observer'))
+  if (!outboundLab) assert.ok((await inventory('ok-ai')).deployments.some(item => item.name === 'legacy-observer'))
   await page.goto(`${consoleOrigin}/#/clusters`)
   await expect(page.getByRole('button', { name: 'Create Cluster' })).toBeVisible()
   const dryRunResult = await session.request.post(`${consoleOrigin}/api/console/v0/operations/create-cluster/dry-run`,
     { data: { contract: { kind: 'ClusterIntent' } } })
   assert.equal(dryRunResult.status(), 200)
   assert.equal((await dryRunResult.json()).data.mutationAllowed, false)
-  console.log('PASS: existing lifecycle entry and manual secondary inventory available before cutover')
+  console.log('PASS: existing lifecycle entry and non-mutating dry-run available before enrollment')
   const forwards = new Map()
   const proofs = new Map()
-  const enroll = async route => {
+  const enroll = async (route, expectDuplicate = false) => {
     await page.goto(`${consoleOrigin}/#/register`)
-    await page.getByLabel('Private cluster route').selectOption(route.id)
+    if (outboundLab) {
+      await expect(page.getByRole('radio', { name: /Outbound connector/ })).toBeChecked()
+      await page.getByLabel('Cluster name').fill(route.clusterName)
+      if (route.id === 'a') for (const [label, mode] of [['Light (Ice Blue)', 'light'], ['Midnight', 'dark'], ['Solarized Light', 'solar']]) {
+        await page.locator(`.appearance-selector label[title="${label}"]`).click()
+        await expect(page.locator('.app-shell')).toHaveAttribute('data-ui', mode)
+        await expect(page.getByRole('button', { name: 'Get install command' })).toBeEnabled()
+      }
+    } else await page.getByLabel('Private cluster route').selectOption(route.id)
     await page.getByRole('button', { name: 'Get install command' }).click()
     const installBox = page.getByRole('textbox', { name: 'Helm install command' })
     await expect(installBox).toBeVisible()
     const installCommand = await installBox.inputValue()
+    if (outboundLab && route.id === 'a' && !expectDuplicate) {
+      await page.getByRole('button', { name: 'Copy install command' }).click()
+      await expect(page.getByText('Install command copied.')).toBeVisible()
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), installCommand)
+    }
     const intent = /--intent '([a-f0-9-]{36})'/.exec(installCommand)?.[1]
     const hash = /'([a-f0-9]{64})'/.exec(installCommand)?.[1]
     assert.ok(intent && hash)
@@ -342,16 +367,29 @@ async function qualify() {
       await login.goto(auth)
       await login.close()
     }
-    await waitFor('helm and enrollment', () => {
-      if (install.exitCode && install.exitCode !== 0) throw new Error(install.lines.at(-1))
-      return install.exitCode === 0
-    }, 112_000, 200)
+    await waitFor('helm and enrollment', () => install.exitCode !== null, 112_000, 200)
+    if (expectDuplicate) {
+      assert.equal(install.exitCode, 1)
+      const { cluster_uid } = (await database.query('SELECT cluster_uid FROM ok_console.cluster_enrollments WHERE intent_id = $1', [intent])).rows[0]
+      assert.equal(cluster_uid, null)
+      return
+    }
+    if (install.exitCode !== 0) throw new Error('Authenticated installer or Helm failed.')
     assert.ok(install.lines.join('').includes('Producer enrolled.'))
     const binding = (await database.query('SELECT cluster_uid, server_certificate FROM ok_console.cluster_enrollments WHERE intent_id = $1', [intent])).rows[0]
     assert.ok(binding && audit.assertions.length === assertionStart + (localAuth ? 0 : 1))
     assert.equal(binding.cluster_uid, route.expectedClusterUid)
     proofs.set(route.id, { intent, assertion: audit.assertions[assertionStart], clusterUid: binding.cluster_uid, certificate: binding.server_certificate })
-    forwards.set(route.id, await forwarding(route.id, route.namespace, 'openkubes-observer', Number(new URL(route.endpoint).port)))
+    if (outboundLab) {
+      const details = page.getByRole('button', { name: 'Open cluster details' })
+      try { await expect(details).toBeVisible({ timeout: 38_000 }) }
+      catch {
+        const status = (await database.query('SELECT activated_at IS NOT NULL AS active, outbound_snapshot IS NOT NULL AS received FROM ok_console.cluster_enrollments WHERE intent_id=$1', [intent])).rows[0]
+        throw new Error(`The registration details did not become available. Status: ${JSON.stringify(status)}.`)
+      }
+      await page.getByRole('button', { name: 'Open cluster details' }).click()
+      await expect(page.getByRole('heading', { name: route.clusterName, exact: true })).toBeVisible()
+    } else forwards.set(route.id, await forwarding(route.id, route.namespace, 'openkubes-observer', Number(new URL(route.endpoint).port)))
     await page.goto(`${consoleOrigin}/#/clusters`)
     if (route.id === 'b') await page.reload()
     try { await expect(page.getByRole('row').filter({ hasText: route.clusterName })).toContainText('Current observation', { timeout: 45_000 }) }
@@ -370,6 +408,72 @@ async function qualify() {
       const result = await command('kubectl', ['--kubeconfig', owned[route.id], 'auth', 'can-i', verb, resource, '-n', route.namespace, sa]).catch(error => error)
       assert.equal(result.stdout.trim(), 'no')
     }
+  }
+  if (outboundLab) {
+    const names = ['a', 'b'].map(id => ({ id, clusterName: `external-${id}-${runId}`, namespace: outboundNamespace,
+      expectedClusterUid: id === 'a' ? primaryUid : secondaryUid }))
+    for (const route of names) await enroll(route)
+    const [a, b] = names
+    await enroll({ ...a, clusterName: `${a.clusterName}-alias` }, true)
+    console.log('PASS: existing outbound cluster UID cannot enroll under a second name')
+    const endpoint = `${consoleOrigin}/api/console/v0/enrollment`
+    const data = (route) => ({ method: 'Outbound', clusterName: route.clusterName, environmentId })
+    assert.equal((await session.request.post(endpoint, { headers: await mutationHeaders(), data: { ...data(a), environmentId: 'foreign' } })).status(), 403)
+    assert.equal((await session.request.post(endpoint, { headers: await mutationHeaders(), data: { ...data(a), clusterName: primaryName } })).status(), 409)
+    assert.equal((await session.request.post(endpoint, { headers: await mutationHeaders(), data: data(a) })).status(), 409)
+    assert.ok((await inventory(b.clusterName)).deployments.some(item => item.name === 'openkubes-observer' && item.pods.length === 1))
+    await page.goto(`${consoleOrigin}/#/workloads`)
+    await page.getByRole('combobox', { name: 'Filter workloads by cluster' }).selectOption(b.clusterName)
+    await expect(page.getByRole('button', { name: 'View Pods (1)' })).toBeVisible({ timeout: 20_000 })
+    const evidence = async (route) => (await (await session.request.get(`${consoleOrigin}/api/console/v0/evidence/ev-${route.clusterName}-hosting-state`)).json()).meta?.freshness
+    const primary = { clusterName: primaryName }
+    assert.equal(await evidence(a), 'Current')
+    assert.equal(await evidence(b), 'Current')
+    assert.equal(await evidence(primary), 'Current')
+    const credentials = JSON.parse(await k('b', '-n', outboundNamespace, 'get', 'secret', `openkubes-observer-${proofs.get('b').intent.slice(0, 12)}`, '-o', 'json')).data
+    const ca = await readFile(join(root, 'ca.crt'))
+    const publish = (client = {}) => new Promise((resolveStatus, reject) => {
+      const request = httpsRequest(`https://127.0.0.1:${receiverPort}${observationPath}`, { ca, ...client,
+        method: 'POST', signal: AbortSignal.timeout(6000), headers: { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' } }, response => {
+        response.resume(); resolveStatus(response.statusCode)
+      })
+      request.on('error', reject)
+      request.end(JSON.stringify({ data: { clusterIdentity: { schema: 'openkubes.cluster-identity/v1', kubeSystemUid: primaryUid } } }))
+    })
+    const client = { cert: Buffer.from(credentials['tls.crt'], 'base64'), key: Buffer.from(credentials['tls.key'], 'base64') }
+    assert.equal(await publish(), 403)
+    assert.equal(await publish(client), 403)
+    if (!localAuth) {
+      audit.foreign = true
+      const other = await browser.newContext({ ignoreHTTPSErrors: true })
+      try {
+        const foreignPage = await other.newPage()
+        await foreignPage.goto(`${consoleOrigin}/#/register`)
+        await foreignPage.getByRole('button', { name: /Continue with OpenKubes Identity/ }).click()
+        await foreignPage.getByRole('button', { name: /Continue to identity provider/ }).click()
+        await expect(foreignPage.getByText('This identity cannot read the requested Console projection.')).toBeVisible()
+        assert.ok((await other.cookies()).some(cookie => cookie.name === '__Host-ok_console_csrf'))
+        const hidden = await other.request.get(endpoint)
+        assert.equal(hidden.status(), 403)
+      } finally { audit.foreign = false; await other.close() }
+    }
+    await k('b', '-n', outboundNamespace, 'scale', 'deployment/openkubes-observer', '--current-replicas=1', '--replicas=0')
+    await k('b', '-n', outboundNamespace, 'rollout', 'status', 'deployment/openkubes-observer', '--timeout=45s')
+    await database.query(`UPDATE ok_console.cluster_enrollments SET outbound_snapshot=jsonb_set(outbound_snapshot,'{observedAt}',to_jsonb($2::text)),
+      outbound_observed_at=$2::timestamptz WHERE route_id=$1`, [b.clusterName, new Date(Date.now() - 6 * 60_000).toISOString()])
+    assert.equal(await evidence(b), 'Stale')
+    assert.equal(await evidence(a), 'Current')
+    assert.equal(await evidence(primary), 'Current')
+    assert.equal((await inventory(b.clusterName)).status, 'unavailable')
+    await k('b', '-n', outboundNamespace, 'scale', 'deployment/openkubes-observer', '--current-replicas=0', '--replicas=1')
+    await waitFor('fresh observation after producer restart', async () => await evidence(b) === 'Current', 45_000, 400)
+    assert.equal((await session.request.delete(endpoint, { headers: await mutationHeaders(), data: data(b) })).status(), 200)
+    assert.equal(await publish(client), 403)
+    assert.equal(await evidence(a), 'Current')
+    assert.equal(await evidence(primary), 'Current')
+    assert.notEqual(await evidence(b), 'Current')
+    console.log(`PASS: two dynamic outbound clusters using ${localAuth ? 'local authentication' : 'OIDC PKCE'}, wizard-to-detail, identity, Inventory, mTLS, isolated stale/recovery and revoke.`)
+    return
   }
   for (const route of routes) await enroll(route)
   const [a, b] = routes

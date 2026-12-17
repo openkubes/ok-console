@@ -3,6 +3,8 @@ import { OpenKubesObservedStateAdapter } from '../adapters/openKubesObservedStat
 import { ConsoleBffError } from '../contract.mjs'
 import { readHostingObservation } from '../ok162Pilot.mjs'
 import { WORKLOAD_INVENTORY_SCHEMA } from '../workloadInventory.mjs'
+import { outboundSource } from './outbound.mjs'
+import { outboundRoute } from './settings.mjs'
 
 const unavailableInventory = (clusterId) => ({ schema: WORKLOAD_INVENTORY_SCHEMA, clusterId, status: 'unavailable' })
 const sourceFor = (route, row) => new OpenKubesObservedStateAdapter({
@@ -10,20 +12,22 @@ const sourceFor = (route, row) => new OpenKubesObservedStateAdapter({
   fetchImpl: createObservedStateMtlsFetch({ ca: row.server_certificate, certificate: route.clientCertificate, privateKey: route.clientKey }),
 })
 
-export const createEnrollmentProjection = ({ store, routes, createSource = sourceFor, primaryEndpoint, primaryClusterUid }) => async ({ primary, scope, resource, inventoryClusterId }) => {
+export const createEnrollmentProjection = ({ store, routes, outbound, createSource = sourceFor, primaryEndpoint, primaryClusterUid }) => async ({ primary, scope, resource, inventoryClusterId }) => {
   const list = resource === '/clusters' || resource === '/overview'
   const detail = /^\/clusters\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
   const evidence = /^\/evidence\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
   if (!list && !detail && !evidence && !inventoryClusterId) return primary
   const rows = await store.eligible(scope)
   const views = await Promise.all(rows.map(async (row) => {
-    const route = routes.get(row.route_id)
+    const pushes = row.connection_method === 'Outbound'
+    const route = pushes ? outbound && outboundRoute(outbound, row) : routes.get(row.route_id)
     if (!route || route.environmentId !== row.environment_id || route.tenantId !== row.tenant_id) return null
     // The promoted hosting producer is already queried as the primary catalogue.
     if (primaryClusterUid === row.cluster_uid && primaryEndpoint === route.endpoint.href) return null
     const clusterId = `cluster-${route.clusterName}`
     const evidenceId = `ev-${route.clusterName}-hosting-state`
     const previous = primary.clusters.find(item => item.id === clusterId)
+    if (pushes && previous) return null
     if ((inventoryClusterId && inventoryClusterId !== clusterId) ||
       (route.expectedClusterUid && row.cluster_uid !== route.expectedClusterUid)) return null
     if (previous && (!route.expectedClusterUid || previous.ownership?.environmentId !== route.environmentId ||
@@ -37,12 +41,12 @@ export const createEnrollmentProjection = ({ store, routes, createSource = sourc
     if (primary.evidence.some(item => item.id === reference && (item.clusterId !== clusterId ||
       item.classification === 'Immutable' || item.type !== 'Observation'))) return null
     if (!list && detail !== clusterId && inventoryClusterId !== clusterId && evidence !== reference) return null
-    const observed = await readHostingObservation(createSource(route, row), primary, { evidenceId: reference }, Boolean(inventoryClusterId), {
+    const observed = await readHostingObservation(pushes ? outboundSource(row) : createSource(route, row), primary, { evidenceId: reference }, Boolean(inventoryClusterId), {
       clusterId, clusterName: route.clusterName, environment: route.environmentId, tenant: route.tenantId, evidenceId,
       profile: 'Kubernetes observation',
     })
     const current = observed?.freshness === 'Current'
-    if (current && !await store.activate(row.intent_id)) return null
+    if (current && !pushes && !await store.activate(row.intent_id)) return null
     if (!current && !row.activated_at) return null
     const cluster = managed ? previous : {
       id: clusterId, name: route.clusterName, role: previous?.role ?? 'Workload cluster',

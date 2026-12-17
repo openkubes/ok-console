@@ -1,5 +1,6 @@
 import { createEnrollmentHttp } from '../enrollment/http.mjs'
 import { createEnrollmentProjection } from '../enrollment/project.mjs'
+import { createOutboundReceiver } from '../enrollment/outbound.mjs'
 import { enrollmentSettings, REGISTRATION_PERMISSION } from '../enrollment/settings.mjs'
 import { createEnrollmentStore } from '../enrollment/store.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
@@ -245,6 +246,7 @@ export const allowedSessionMethods = (env, ordinaryLocal) => {
 export const createSessionRuntime = async ({
   env = process.env,
   fixtureOidcSessions = false,
+  observedStateSource,
   fileReader = readFile,
   poolFactory = (configuration) => new Pool(configuration),
   storeFactory = (configuration) => new PostgresSessionStore(configuration),
@@ -488,13 +490,16 @@ export const createSessionRuntime = async ({
       const installer = installerSource.replace('../cli/localIdentityTransport.mjs', `data:text/javascript;base64,${transport.toString('base64')}`)
       await pool.query('SELECT authentication_method FROM ok_console.cluster_enrollments LIMIT 0')
       const store = createEnrollmentStore(pool)
+      if (settings.outbound) await pool.query('SELECT connection_method, peer_fingerprint, outbound_snapshot FROM ok_console.cluster_enrollments LIMIT 0')
       enrollment = {
         migratesPilot: [...settings.routes.values()].some(route => route.clusterName === 'ok-ai'),
         http: createEnrollmentHttp({ settings, store, identityMapper: enrollmentOidc?.identityMapper, installer,
           origin: expectedOrigin, localAuth: ordinaryLocal, primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL,
+          readCatalogue: () => observedStateSource.readSnapshot(),
           authorize: request => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(REGISTRATION_PERMISSION)) }),
-        project: createEnrollmentProjection({ store, routes: settings.routes,
+        project: createEnrollmentProjection({ store, routes: settings.routes, outbound: settings.outbound,
           primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID }),
+        ...(settings.outbound ? { outbound: { ...settings.outbound, receive: createOutboundReceiver({ store, settings: settings.outbound }) } } : {}),
       }
       requiredRelations.push('ok_console.cluster_enrollments')
     } catch (error) {

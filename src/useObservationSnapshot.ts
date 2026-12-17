@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { consoleData, consoleDataMode } from './data/consoleData'
 import { ConsoleDataError } from './data/bffAdapter'
 import type { Cluster, PlatformSnapshot } from './domain/contracts'
-import { conservativeVerdict } from './observationPresentation'
+import { conservativeVerdict, lifecycleObservationVerdict } from './observationPresentation'
 
 export const BROWSER_OBSERVATION_CEILING_MS = 60_000
 export const SNAPSHOT_POLL_MS = 30_000
@@ -103,7 +103,7 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
         lastDetailWallStart = detailWallStart
         setDetail({ data: value, startedAt: detailStart, wallStart: detailWallStart, generation: request })
         setDetailWallAged(false); setDetailFailed(false); setDetailError(undefined)
-        const verdict = conservativeVerdict(value.freshness, value.readiness === 'Unknown' ? 'Unknown' : 'Current')
+        const verdict = conservativeVerdict(value.freshness, lifecycleObservationVerdict(value))
         setCaps(previous => ({ ...previous, [cluster.id]: { generation: request, verdict }, [cluster.name]: { generation: request, verdict } }))
       }).catch(cause => {
         // A 401 ends this epoch even if the user has switched clusters.
@@ -216,7 +216,8 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
   const effectiveDetail = basis && data && {
     ...basis,
     readiness: loadedDetail && result && loadedDetail.startedAt >= result.startedAt ? basis.readiness : summary?.readiness ?? basis.readiness,
-    freshness: conservativeVerdict(basis.freshness, loadedDetail?.data.freshness ?? basis.freshness, summary?.freshness, basis.readiness === 'Unknown' || loadedDetail?.data.readiness === 'Unknown' || summary?.readiness === 'Unknown' ? 'Unknown' : 'Current', detailAged ? 'Stale' : 'Current'),
+    freshness: conservativeVerdict(basis.freshness, loadedDetail?.data.freshness ?? basis.freshness, summary?.freshness,
+      lifecycleObservationVerdict(basis), lifecycleObservationVerdict(loadedDetail?.data), lifecycleObservationVerdict(summary), detailAged ? 'Stale' : 'Current'),
   }
   const snapshotCurrent = !!data && [data.freshness, data.clusterListFreshness, ...data.clusters.map(item => item.freshness), ...data.evidence.map(item => item.freshness)].includes('Current')
   const detailCurrent = effectiveDetail?.freshness === 'Current'

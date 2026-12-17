@@ -189,11 +189,11 @@ describe('Console enrollment boundary', () => {
   })
 
   it('keeps the lifecycle authority and immutable receipt while exposing the independent Kubernetes observation', async () => {
-    const managedRoute = { ...route, expectedClusterUid: uid }
     const ownership = { environmentId: 'lab', tenantId: 'team' }
     const managed = { id: 'cluster-target', name: 'target', role: 'Workload cluster', profile: 'Managed',
       evidenceId: 'ev-lifecycle-receipt', readiness: 'Pending', compatibility: 'Supported', ownership }
     const receipt = { id: managed.evidenceId, clusterId: managed.id, type: 'Transition', classification: 'Immutable' }
+    const managedRoute = { ...route, expectedClusterUid: uid, stableEvidenceId: receipt.id }
     const primary = { environment: { id: 'lab' }, clusters: [managed], evidence: [receipt], sourceHealth: { freshness: 'Current' } }
     const observation = {
       ...primary,
@@ -206,5 +206,35 @@ describe('Console enrollment boundary', () => {
     const result = await project({ primary, scope, resource: '/clusters' })
     expect(result.clusters).toEqual([managed])
     expect(result.evidence).toMatchObject([receipt, { id: 'ev-target-hosting-state', freshness: 'Current' }])
+  })
+
+  it('updates the pinned management observation without changing the catalogue or lifecycle', async () => {
+    const ownership = { environmentId: 'lab', tenantId: 'team' }
+    const managed = { id: 'cluster-target', name: 'target', role: 'Management plane', profile: 'Management plane',
+      evidenceId: 'ev-management-external-observation', readiness: 'Unknown', compatibility: 'Read only', ownership,
+      lifecycle: [{ label: 'Management capabilities', state: 'Unknown' }] }
+    const fallback = { id: managed.evidenceId, clusterId: managed.id, type: 'Observation', classification: 'Current',
+      freshness: 'Stale', ownership }
+    const primary = { environment: { id: 'lab' }, clusters: [managed], evidence: [fallback], sourceHealth: { freshness: 'Current' } }
+    const managedRoute = { ...route, expectedClusterUid: uid, stableEvidenceId: fallback.id }
+    const freshEvidence = { ...fallback, id: 'ev-target-hosting-state', freshness: 'Current' }
+    const inventory = { clusterId: managed.id, status: 'observed' }
+    const observation = {
+      ...primary,
+      clusters: [{ ...managed, role: 'Workload cluster', profile: 'Kubernetes observation', evidenceId: freshEvidence.id, readiness: 'Ready' }],
+      evidence: [freshEvidence],
+      workloadInventory: inventory,
+    }
+    const store = { eligible: async () => [row], activate: async () => true }
+    const project = createEnrollmentProjection({ store, routes: new Map([[route.id, managedRoute]]),
+      createSource: () => ({ readSnapshot: async () => observation }) })
+
+    for (const resource of ['/clusters', `/clusters/${managed.id}`, `/evidence/${fallback.id}`]) {
+      const result = await project({ primary, scope, resource })
+      expect(result.clusters).toEqual([managed])
+      expect(result.evidence).toEqual([{ ...freshEvidence, id: fallback.id }])
+    }
+    const result = await project({ primary, scope, resource: '/overview', inventoryClusterId: managed.id })
+    expect(result.workloadInventory).toEqual(inventory)
   })
 })

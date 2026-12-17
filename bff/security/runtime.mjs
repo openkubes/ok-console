@@ -1,3 +1,7 @@
+import { createEnrollmentHttp } from '../enrollment/http.mjs'
+import { createEnrollmentProjection } from '../enrollment/project.mjs'
+import { enrollmentSettings, REGISTRATION_PERMISSION } from '../enrollment/settings.mjs'
+import { createEnrollmentStore } from '../enrollment/store.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
@@ -347,6 +351,7 @@ export const createSessionRuntime = async ({
     { additionalPermissions: starting ? ['clusters.read'] : [] },
   )
   let oidcHandler = null
+  let enrollment = null
   let authenticationAudit = null
   if (env.OK_CONSOLE_OIDC_ENABLED === 'true') {
     try {
@@ -377,6 +382,24 @@ export const createSessionRuntime = async ({
         authorizationRevision,
         subjects,
       })
+      if (env.OK_CONSOLE_ENROLLMENT_FILE) {
+        if (!protocol || env.OK_CONSOLE_DEPLOYMENT_POLICY !== 'observed-read-only') {
+          throw new SessionRuntimeConfigurationError('Enrollment requires live PostgreSQL/OIDC and the observed read-only policy.')
+        }
+        const settings = await enrollmentSettings(env.OK_CONSOLE_ENROLLMENT_FILE, { issuer, environmentId, tenantId })
+        if (env.OK_CONSOLE_OK162_SECONDARY_URL && [...settings.routes.values()].some(route => route.clusterName === 'ok-ai')) {
+          throw new SessionRuntimeConfigurationError('Enrollment cannot replace the configured OK-162 secondary source.')
+        }
+        const installer = await readFile(new URL('../enrollment/install.mjs', import.meta.url), 'utf8')
+        const store = createEnrollmentStore(pool)
+        const relation = await pool.query("SELECT to_regclass('ok_console.cluster_enrollments') AS enrollment")
+        if (!relation.rows[0]?.enrollment) throw new SessionRuntimeConfigurationError('The cluster enrollment migration is required.')
+        enrollment = {
+          http: createEnrollmentHttp({ settings, store, identityMapper, installer, origin: expectedOrigin,
+            authorize: request => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(REGISTRATION_PERMISSION)) }),
+          project: createEnrollmentProjection({ store, routes: settings.routes }),
+        }
+      }
       oidcHandler = protocol ? createOidcHttpHandler({
         protocol,
         transactionStore,
@@ -470,8 +493,13 @@ export const createSessionRuntime = async ({
     }
   }
 
+  if (env.OK_CONSOLE_ENROLLMENT_FILE && !enrollment) {
+    await pool.end()
+    throw new SessionRuntimeConfigurationError('Enrollment requires the federated OIDC runtime.')
+  }
   return {
     mode,
+    enrollment,
     prototypeEnabled: false,
     sessionStore,
     expectedOrigin,

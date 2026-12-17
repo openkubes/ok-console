@@ -810,3 +810,11 @@ principal limit remains five attempts per 15 minutes; username spraying cannot
 activate an installation-wide ordinary-login lockout. Exceptional access retains
 the shared global budget of 50 and its independent table. Disabled Bootstrap
 access is checked before any reservation.
+
+### Read-only cluster enrollment
+
+Enrollment is opt-in under `observed-read-only`, with PostgreSQL and the existing federated identity mapping. Apply migration `006_cluster_enrollments.sql` to the installation's store before enabling it. Set `OK_CONSOLE_ENROLLMENT_FILE` to a mounted configuration that defines `terminal` (`clientId` and `jwks`), `chart` (`archive`, `sha256` and immutable `image`), and `routes`. The terminal client belongs to the existing OIDC issuer and uses Authorization Code plus PKCE with a literal loopback callback. It must return the same stable operator subject as the web client. Authorize the installation's existing SRE and administrator identities for `clusters.register` in the subject mapping.
+
+Each route defines `id`, `clusterName`, `namespace`, the already privately reachable HTTPS v0alpha2 `endpoint`, `clientIdentity`, mounted `clientCaFile`, `clientCertificateFile` and `clientKeyFile`, an `ingressPeers` NetworkPolicy source list and optional `workloadInventory` scopes. The URL and tenant membership are server-controlled. The operator's copyable terminal command receives an intent reference and downloads a digest-checked helper. The helper uses the selected Kubernetes context and provisions the server TLS Secret directly in the target namespace. Helm consumes its reference only. The terminal OIDC assertion binds the intent, Kubernetes UID and server certificate. The BFF checks those bindings again on observation reads. Existing mTLS client credentials stay in their configured trust domain.
+
+The supported first slice covers a private route per target and explicit operator-approved observation scopes. The live-connection row appears after the first UID-bound current observation. The owning operator can revoke a route without uninstalling the Kubernetes release. The portal can consume the same chart, wire contract and BFF enrollment code in a later product increment. The legacy observed-state request continues to omit the optional identity field.

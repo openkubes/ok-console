@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process'
+import { createHash, randomBytes, X509Certificate } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { isIP } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { parseArgs } from 'node:util'
+
+class InstallError extends Error {}
+
+process.umask(0o077)
+const digest = value => createHash('sha256').update(value)
+const args = parseArgs({ options: { origin: { type: 'string' }, intent: { type: 'string' }, context: { type: 'string' } } }).values
+const https = (value) => {
+  const url = new URL(value)
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new InstallError('Expected a trusted HTTPS endpoint.')
+  return url
+}
+const origin = https(args.origin)
+if (origin.pathname !== '/' || !/^[0-9a-f-]{36}$/.test(args.intent ?? '') || !args.context) {
+  throw new InstallError('Provide the Console HTTPS origin, enrollment reference and Kubernetes context.')
+}
+const run = (binary, parameters, options = {}) => {
+  try { return execFileSync(binary, parameters, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 125_000, ...options }) }
+  catch { throw new InstallError(`${binary} could not complete its authorized installation step. Check the target context and access.`) }
+}
+const k = (...parameters) => run('kubectl', ['--context', args.context, '--request-timeout=12s', ...parameters])
+const terminalRequest = async (data) => {
+  const response = await fetch(new URL('/api/console/v0/enrollment/terminal', origin), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ intent: args.intent, ...data }),
+    redirect: 'error', signal: AbortSignal.timeout(8_000),
+  })
+  if (!response.ok) throw new InstallError('The enrollment request was refused. Check the signed-in identity and request lifetime.')
+  return response.json()
+}
+
+const terminalIdentity = async (plan, nonce) => {
+  const issuer = https(plan.issuer)
+  const discovery = await fetch(`${issuer.href.replace(/\/$/, '')}/.well-known/openid-configuration`, {
+    redirect: 'error', signal: AbortSignal.timeout(8_000),
+  })
+  if (!discovery.ok) throw new InstallError('The Console identity provider is unavailable.')
+  const metadata = await discovery.json()
+  const auth = https(metadata.authorization_endpoint)
+  const exchange = https(metadata.token_endpoint)
+  if (metadata.issuer !== plan.issuer || auth.origin !== issuer.origin || exchange.origin !== issuer.origin) {
+    throw new InstallError('The identity issuer returned endpoints outside its trust domain.')
+  }
+  const verifier = randomBytes(32).toString('base64url')
+  const state = randomBytes(32).toString('base64url')
+  const callback = createServer()
+  await new Promise((resolve, reject) => callback.once('error', reject).listen(0, '127.0.0.1', resolve))
+  const redirect = `http://127.0.0.1:${callback.address().port}/callback`
+  const params = {
+    client_id: plan.clientId, response_type: 'code', scope: 'openid', redirect_uri: redirect, state, nonce,
+    code_challenge_method: 'S256', code_challenge: digest(verifier).digest('base64url'),
+  }
+  auth.search = new URLSearchParams(params).toString()
+  let timer
+  let code
+  try {
+    code = await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new InstallError('Terminal sign-in expired.')), 120_000)
+      callback.on('request', (request, response) => {
+        const url = new URL(request.url, redirect)
+        const received = url.searchParams.get('code')
+        if (request.method !== 'GET' || url.pathname !== '/callback' || url.searchParams.get('state') !== state || !received) {
+          response.writeHead(400, { 'Cache-Control': 'no-store' }).end('Invalid sign-in callback.')
+          return
+        }
+        response.writeHead(200, { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Content-Type': 'text/plain' })
+          .end('Sign-in received. Continue in your terminal.')
+        resolve(received)
+      })
+      process.stdout.write(`Sign in with the same account that requested enrollment. Open this URL in your browser:\n${auth.href}\n`)
+    })
+  } finally {
+    clearTimeout(timer)
+    callback.close()
+    callback.closeAllConnections()
+  }
+  const tokenResponse = await fetch(exchange, { method: 'POST', body: new URLSearchParams({
+    grant_type: 'authorization_code', client_id: plan.clientId, code, redirect_uri: redirect, code_verifier: verifier,
+  }), redirect: 'error', signal: AbortSignal.timeout(8_000) })
+  if (!tokenResponse.ok) throw new InstallError('Terminal sign-in could not be completed.')
+  const { id_token: assertion } = await tokenResponse.json()
+  if (typeof assertion !== 'string' || assertion.length > 12_288) throw new InstallError('Terminal sign-in returned an invalid assertion.')
+  return assertion
+}
+
+async function install() {
+  const plan = await terminalRequest({})
+  const clusterUid = k('get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}').trim()
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(clusterUid) || !/^[A-Za-z0-9.-]{1,253}$/.test(plan.hostname)) {
+    throw new InstallError('The Kubernetes context or enrollment route has an invalid identity.')
+  }
+  process.stdout.write(`Installing read-only observations for ${plan.clusterName} in Kubernetes context ${args.context}.\n`)
+  const root = await mkdtemp(join(tmpdir(), 'openkubes-enrollment-'))
+  const name = 'openkubes-observer'
+  const key = join(root, 'tls.key')
+  const cert = join(root, 'tls.crt')
+  const ca = join(root, 'client-ca.crt')
+  const secretName = `${name}-${args.intent.slice(0, 12)}`
+  try {
+    const existing = k('-n', plan.namespace, 'get', 'secret', secretName, '--ignore-not-found', '-o', 'json')
+    if (existing) {
+      const data = JSON.parse(existing).data
+      await writeFile(key, Buffer.from(data['tls.key'], 'base64'), { mode: 0o600 })
+      await writeFile(cert, Buffer.from(data['tls.crt'], 'base64'), { mode: 0o600 })
+    } else {
+      run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '30',
+        '-keyout', key, '-out', cert, '-subj', '/CN=OpenKubes Observer', '-addext', 'basicConstraints=critical,CA:FALSE',
+        '-addext', 'extendedKeyUsage=serverAuth', '-addext', 'keyUsage=critical,digitalSignature',
+        '-addext', `subjectAltName=${isIP(plan.hostname) ? 'IP' : 'DNS'}:${plan.hostname}`])
+    }
+    const certificate = new X509Certificate(await readFile(cert))
+    const nonce = digest(JSON.stringify(['openkubes.cluster-connection/v0alpha1', args.intent, clusterUid, certificate.fingerprint256])).digest('base64url')
+    const assertion = await terminalIdentity(plan, nonce)
+    await writeFile(ca, plan.clientCa, { mode: 0o600 })
+    if (!k('get', 'namespace', plan.namespace, '--ignore-not-found', '-o', 'name').trim()) k('create', 'namespace', plan.namespace)
+    if (!existing) k('-n', plan.namespace, 'create', 'secret', 'generic', secretName, '--type=kubernetes.io/tls',
+      `--from-file=tls.crt=${cert}`, `--from-file=tls.key=${key}`, `--from-file=client-ca.crt=${ca}`)
+    const chart = join(root, 'producer.tgz')
+    const archive = await fetch(https(plan.chart.archive), { signal: AbortSignal.timeout(20_000), redirect: 'follow' })
+    if (!archive.ok || new URL(archive.url).protocol !== "https:") throw new InstallError('The approved chart archive could not be downloaded.')
+    const chunks = []
+    let size = 0
+    for await (const chunk of archive.body) {
+      size += chunk.length
+      if (size > 2 * 1024 * 1024) throw new InstallError('Chart archive exceeds the expected size.')
+      chunks.push(chunk)
+    }
+    const bytes = Buffer.concat(chunks)
+    if (digest(bytes).digest('hex') !== plan.chart.sha256) throw new InstallError('Chart digest verification failed.')
+    await writeFile(chart, bytes, { mode: 0o600 })
+    const values = join(root, 'values.json')
+    await writeFile(values, JSON.stringify({ image: plan.chart.image,
+      clusterName: plan.clusterName, environmentId: plan.environmentId, tenantId: plan.tenantId,
+      tls: { existingSecret: secretName, clientIdentity: plan.clientIdentity }, ingress: { from: plan.ingressPeers },
+      workloadInventory: plan.workloadInventory }), { mode: 0o600 })
+    run('helm', ['upgrade', '--install', name, chart, '--kube-context', args.context, '--namespace', plan.namespace,
+      '--values', values, '--wait', '--timeout', '90s'])
+    await terminalRequest({ clusterUid, certificate: certificate.toString(), assertion })
+    process.stdout.write('Producer enrolled. The Console will show the cluster after its first verified observation.\n')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+try { await install() } catch (error) {
+  process.stderr.write(`${error instanceof InstallError ? error.message : 'Enrollment failed during installation or authentication.'}\n`)
+  process.exitCode = 1
+}

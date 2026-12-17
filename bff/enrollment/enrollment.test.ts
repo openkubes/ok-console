@@ -1,0 +1,132 @@
+// @vitest-environment node
+import Ajv from 'ajv/dist/2020'
+import schema from '../../contracts/cluster-connection/v0alpha1/observation-identity.schema.json'
+import upstream from '../../contracts/cluster-connection/v0alpha1/UPSTREAM.json'
+import { createHash, X509Certificate } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { createEnrollmentHttp, enrollmentNonce } from './http.mjs'
+import { createEnrollmentProjection } from './project.mjs'
+import { OpenKubesObservedStateAdapter } from '../adapters/openKubesObservedState.mjs'
+import { deploymentPolicyAllows, resolveDeploymentPolicy } from '../deploymentPolicy.mjs'
+
+const origin = 'https://console.example.test'
+const endpoint = new URL('https://localhost:8443/api/console-observed-state/v0alpha2')
+const uid = '86710122-dc59-44a8-a9f9-5b94956bdc4e'
+const intent = '26398037-ace5-4731-a1d4-43c06ff90af4'
+const scope = { environmentId: 'lab', tenantIds: ['team'] }
+const context = { authorizationRevision: 'rev-1', permissions: ['clusters.register'],
+  subject: { subjectId: 'operator', method: 'OIDC' }, scope }
+const route = { id: 'target', clusterName: 'target', endpoint, tenantId: 'team', environmentId: 'lab' }
+const row = { intent_id: intent, route_id: 'target', created_at: new Date(), expires_at: new Date(Date.now() + 600_000),
+  subject_id: 'operator', authorization_revision: 'rev-1', tenant_id: 'team', environment_id: 'lab', cluster_uid: uid,
+  activated_at: new Date() }
+let root: string, certificate: string
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), 'openkubes-enroll-test-'))
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1',
+    '-keyout', join(root, 'key.pem'), '-out', join(root, 'cert.pem'), '-subj', '/CN=observer',
+    '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'subjectAltName=DNS:localhost'], { stdio: 'ignore' })
+  certificate = readFileSync(join(root, 'cert.pem'), 'utf8')
+})
+afterAll(() => { if (root) rmSync(root, { recursive: true, force: true }) })
+
+const createHttp = (changes = {}) => {
+  const store = { begin: vi.fn(async () => row), pending: vi.fn(async () => row), bind: vi.fn(async () => true), revoke: vi.fn(async () => true) }
+  const verifyAssertion = vi.fn(async () => ({ sub: 'operator', iat: Math.floor(row.created_at.getTime() / 1000), aud: 'terminal',
+    nonce: enrollmentNonce(intent, uid, new X509Certificate(certificate).fingerprint256) }))
+  const http = createEnrollmentHttp({ settings: { issuer: 'https://identity.example.test', terminal: { clientId: 'terminal' },
+    chart: {}, routes: new Map([[route.id, route]]) }, store, identityMapper: async () => context,
+    authorize: async () => ({ decision: { allowed: true }, context }), installer: 'installer source', origin, verifyAssertion, ...changes })
+  const send = vi.fn()
+  async function request(method: string, suffix: string, input: unknown, requestOrigin = origin) {
+    await http({ request: { method, headers: { origin: requestOrigin } }, response: {}, pathname: `/api/console/v0/enrollment${suffix}`,
+      readJson: async () => input, send })
+  }
+  return { request, store, send, verifyAssertion }
+}
+
+describe('Console enrollment boundary', () => {
+  it('pins the upstream identity schema and keeps legacy consumers opt-in', () => {
+    const stable = readFileSync(new URL('../../contracts/cluster-connection/v0alpha1/observation-identity.schema.json', import.meta.url))
+    expect(createHash('sha256').update(stable).digest('hex')).toBe(upstream.sha256)
+    const validate = new Ajv().compile(schema)
+    expect(validate({ schema: 'openkubes.cluster-identity/v1', kubeSystemUid: uid })).toBe(true)
+    expect(validate({ schema: 'openkubes.cluster-identity/v1', kubeSystemUid: 'wrong tenant' })).toBe(false)
+    expect(validate({ schema: 'openkubes.cluster-identity/v1', kubeSystemUid: uid, token: 'unexpected' })).toBe(false)
+  })
+
+  it('creates a public reference only under the existing operator session and exact origin', async () => {
+    const { request, store, send } = createHttp()
+    await expect(request('POST', '', { routeId: 'target' }, 'https://foreign.test')).rejects.toMatchObject({ status: 403 })
+    expect(store.begin).not.toHaveBeenCalled()
+    await request('POST', '', { routeId: 'target', tenantId: 'tampered' })
+    expect(store.begin).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'team', subjectId: 'operator' }))
+    expect(send).toHaveBeenCalledWith(201, { intent, expiresAt: row.expires_at.toISOString(),
+      installerSha256: createHash('sha256').update('installer source').digest('hex') })
+  })
+
+  it('rejects a proof for a substituted UID, then binds the original certificate and scope', async () => {
+    const { request, store } = createHttp()
+    await expect(request('POST', '/terminal', { intent, certificate, clusterUid: intent, assertion: 'fixture' })).rejects.toMatchObject({ status: 403 })
+    expect(store.bind).not.toHaveBeenCalled()
+    await request('POST', '/terminal', { intent, certificate, clusterUid: uid, assertion: 'fixture' })
+    expect(store.bind).toHaveBeenCalledWith(intent, uid, certificate)
+  })
+
+  it('does not accept an assertion issued to a different authorized client', async () => {
+    const { request, store } = createHttp({ verifyAssertion: async () => ({ sub: 'operator', iat: Math.floor(row.created_at.getTime() / 1000),
+      aud: 'terminal', azp: 'foreign-client', nonce: enrollmentNonce(intent, uid, new X509Certificate(certificate).fingerprint256) }) })
+    await expect(request('POST', '/terminal', { intent, certificate, clusterUid: uid, assertion: 'fixture' })).rejects.toMatchObject({ status: 403 })
+    expect(store.bind).not.toHaveBeenCalled()
+  })
+
+  it('denies a foreign session and never returns application credentials', async () => {
+    const { request, store, send } = createHttp({ authorize: async () => ({ decision: { allowed: true }, context: { ...context, scope: { ...scope, tenantIds: ['foreign'] } } }) })
+    await expect(request('POST', '', { routeId: 'target' })).rejects.toMatchObject({ status: 403 })
+    expect(store.begin).not.toHaveBeenCalled()
+    await request('GET', '', {})
+    expect(send).toHaveBeenCalledWith(200, { routes: [] })
+  })
+
+  it('allows only enrollment writes in an explicitly opted-in live installation', () => {
+    const env = { OK_CONSOLE_DEPLOYMENT_POLICY: 'observed-read-only', OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes',
+      OK_CONSOLE_OBSERVED_STATE_URL: endpoint.href, OK_CONSOLE_SESSION_STORE_MODE: 'postgres',
+      OK_CONSOLE_OBSERVED_STATE_CA_FILE: '/ca', OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE: '/cert', OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE: '/key' }
+    expect(deploymentPolicyAllows(resolveDeploymentPolicy(env), 'POST', '/api/console/v0/enrollment')).toBe(false)
+    const policy = resolveDeploymentPolicy({ ...env, OK_CONSOLE_ENROLLMENT_FILE: '/settings' })
+    expect(deploymentPolicyAllows(policy, 'POST', '/api/console/v0/enrollment')).toBe(true)
+    expect(deploymentPolicyAllows(policy, 'POST', '/api/console/v0/enrollment/terminal')).toBe(true)
+    expect(deploymentPolicyAllows(policy, 'POST', '/api/console/v0/clusters')).toBe(false)
+    expect(deploymentPolicyAllows(policy, 'POST', '/api/console/v0/operations/create-cluster/dry-run')).toBe(false)
+  })
+
+  it('requests cluster identity opt-in and rejects a different UID before presenting anything', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ data: { clusterIdentity: {
+      schema: 'openkubes.cluster-identity/v1', kubeSystemUid: intent,
+    } } }), { headers: { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' } }))
+    const adapter = new OpenKubesObservedStateAdapter({ url: endpoint, expectedClusterUid: uid, fetchImpl })
+    await expect(adapter.readSnapshot()).rejects.toThrow('cluster identity does not match')
+    expect(fetchImpl).toHaveBeenCalledWith(endpoint, expect.objectContaining({ headers: expect.objectContaining({ 'X-OpenKubes-Cluster-Identity': 'v1' }) }))
+  })
+
+  it('keeps an activated target Unknown on timeout while preserving the original primary', async () => {
+    const primaryCluster = { id: 'cluster-primary', readiness: 'Ready' }
+    const primary = { clusters: [primaryCluster], evidence: [], sourceHealth: { freshness: 'Current' } }
+    const createSource = vi.fn(() => ({ readSnapshot: async () => { throw new Error('test timeout') } }))
+    const pending = { ...row, activated_at: null }
+    const store = { eligible: vi.fn().mockResolvedValueOnce([pending]).mockResolvedValueOnce([row]).mockResolvedValueOnce([]), activate: vi.fn() }
+    const project = createEnrollmentProjection({ store, routes: new Map([[route.id, route]]), createSource })
+    await expect(project({ primary, scope, resource: '/clusters' })).resolves.toEqual(primary)
+    const result = await project({ primary, scope, resource: '/clusters' })
+    expect(result.clusters[0]).toBe(primaryCluster)
+    expect(result.clusters[1]).toMatchObject({ id: 'cluster-target', readiness: 'Unknown' })
+    expect(result.sourceHealth.freshness).toBe('Current')
+    await expect(project({ primary, scope, resource: '/clusters' })).resolves.toEqual(primary)
+    expect(createSource).toHaveBeenCalledTimes(2)
+    expect(store.activate).not.toHaveBeenCalled()
+  })
+})

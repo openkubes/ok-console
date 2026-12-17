@@ -246,7 +246,7 @@ export const allowedSessionMethods = (env, ordinaryLocal) => {
 export const createSessionRuntime = async ({
   env = process.env,
   fixtureOidcSessions = false,
-  observedStateSource,
+  readCatalogue,
   fileReader = readFile,
   poolFactory = (configuration) => new Pool(configuration),
   storeFactory = (configuration) => new PostgresSessionStore(configuration),
@@ -495,7 +495,7 @@ export const createSessionRuntime = async ({
         migratesPilot: [...settings.routes.values()].some(route => route.clusterName === 'ok-ai'),
         http: createEnrollmentHttp({ settings, store, identityMapper: enrollmentOidc?.identityMapper, installer,
           origin: expectedOrigin, localAuth: ordinaryLocal, primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL,
-          readCatalogue: () => observedStateSource.readSnapshot(),
+          readCatalogue,
           authorize: request => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(REGISTRATION_PERMISSION)) }),
         project: createEnrollmentProjection({ store, routes: settings.routes, outbound: settings.outbound,
           primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID }),

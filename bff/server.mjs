@@ -68,8 +68,9 @@ export const createConsoleServer = async ({
     presentation: isolatedInvestigationTrial?.presentation, recordedSource: isolatedInvestigationTrial?.recordedSource,
     core: isolatedInvestigationTrial?.core }) : null
   const ok162Source = createOk162SecondarySource(env)
-  const observedStateSource = sourceFactory(env)
-  const sessionRuntime = await sessionRuntimeFactory({ env, fixtureOidcSessions: fixtureInvestigations, observedStateSource })
+  let observedStateSource
+  const sessionRuntime = await sessionRuntimeFactory({ env, fixtureOidcSessions: fixtureInvestigations,
+    readCatalogue: () => observedStateSource.readSnapshot() })
   if (fixtureInvestigations && (!investigationService || sessionRuntime.mode !== 'postgres'
     || sessionRuntime.prototypeEnabled || typeof sessionRuntime.investigationAuthorizer !== 'function'
     || sessionRuntime.expectedOrigin !== env.OK_CONSOLE_ORIGIN)) {
@@ -79,6 +80,11 @@ export const createConsoleServer = async ({
   const dryRunExecutor = env.OK_CONSOLE_DRY_RUN_URL
     ? dryRunFactory({ url: env.OK_CONSOLE_DRY_RUN_URL })
     : null
+  try { observedStateSource = sourceFactory(env) }
+  catch (error) {
+    await sessionRuntime.close?.()
+    throw error
+  }
   const apiHandler = createConsoleBffHandler({
     source: observedStateSource,
     ok162Source,
@@ -113,7 +119,7 @@ export const createConsoleServer = async ({
     const tls = { cert: await tlsFile('OK_CONSOLE_LOCAL_TLS_CERT_FILE'), key: await tlsFile('OK_CONSOLE_LOCAL_TLS_KEY_FILE'), minVersion: 'TLSv1.2' }
     if (outbound) {
       const leaf = new X509Certificate(tls.cert)
-      const hostname = outbound.url.hostname
+      const hostname = outbound.url.hostname.replace(/^\[|\]$/g, '')
       if (outbound.listenPort === port || !(isIP(hostname) ? leaf.checkIP(hostname) : leaf.checkHost(hostname, { subject: 'never', wildcards: false }))) {
         await sessionRuntime.close?.()
         throw new Error('The outbound observation receiver requires a separate TLS port and an exact server certificate identity.')

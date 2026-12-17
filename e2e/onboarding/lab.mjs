@@ -310,6 +310,7 @@ async function qualify() {
   await new Promise((resolveListen, reject) => staleServer.once('error', reject).listen(fixturePort, '127.0.0.1', resolveListen))
   try {
     await page.goto(`${consoleOrigin}/#/clusters`)
+    await page.reload()
     await expect(focus(b.clusterName)).toContainText('Unknown', { timeout: 20_000 })
     await expect(focus(a.clusterName)).toContainText('Current observation')
     replay = structuredClone(snapshot)

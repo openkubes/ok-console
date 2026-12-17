@@ -6,7 +6,7 @@ import { classifySourceFailure, sourceTransportError, sourceDeadlineError, sourc
 const QUERY_VERSION = 'observed.openkubes.io/v0alpha2'
 const QUERY_KIND = 'ConsoleObservedState'
 const DEFAULT_TIMEOUT_MS = 5_000
-const DEFAULT_STALE_AFTER_MS = 5 * 60 * 1_000
+export const DEFAULT_STALE_AFTER_MS = 5 * 60 * 1_000
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 const MAX_FUTURE_SKEW_MS = 60 * 1_000
 

@@ -5,6 +5,7 @@ export const CLUSTER_UID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 export const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 export const REGISTRATION_PERMISSION = 'clusters.register'
 export const ENROLLMENT_PATH = '/api/console/v0/enrollment'
+export const OUTBOUND_OBSERVATION_PATH = '/api/cluster-connection/v0alpha1/observations'
 export const PROOF_ORIGIN = 'openkubes.cluster-connection/v0alpha1'
 
 const https = (value) => {
@@ -28,7 +29,7 @@ const boundedFile = async (path) => {
 
 export async function enrollmentSettings(file, { issuer, environmentId, tenantId }) {
   const document = JSON.parse(await boundedFile(file))
-  const { terminal, chart, routes } = document
+  const { terminal, chart, routes = [], outbound } = document
   let terminalSettings
   if (issuer || terminal !== undefined) {
     const jwks = https(terminal?.jwks)
@@ -39,10 +40,20 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
   }
   if (!chart || !/^[0-9a-f]{64}$/.test(chart.sha256) ||
     !/^[A-Za-z0-9./:_-]+@sha256:[a-f0-9]{64}$/.test(chart.image) ||
-    !Array.isArray(routes) || !routes.length || routes.length > 16) {
+    !Array.isArray(routes) || (!routes.length && outbound === undefined) || routes.length > 16) {
     throw new Error('Invalid enrollment issuer, chart or routes.')
   }
   https(chart.archive)
+  let outboundSettings
+  if (outbound !== undefined) {
+    const url = https(outbound?.url)
+    if (url.pathname !== OUTBOUND_OBSERVATION_PATH || !LABEL.test(outbound.namespace ?? '') ||
+      !Number.isInteger(outbound.listenPort) || outbound.listenPort < 1024 || outbound.listenPort > 65535) {
+      throw new Error('Invalid outbound observation receiver or install namespace.')
+    }
+    outboundSettings = { url, listenPort: outbound.listenPort, namespace: outbound.namespace, environmentId, tenantId,
+      serverCa: (await boundedFile(outbound.caFile)).toString('utf8') }
+  }
   const bound = new Map()
   const names = new Set()
   const endpoints = new Set()
@@ -71,5 +82,11 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
     bound.set(route.id, { id: route.id, clusterName: route.clusterName, namespace, expectedClusterUid, hosting, stableEvidenceId, environmentId, tenantId,
       endpoint, clientIdentity: route.clientIdentity, scopes, ingressPeers: route.ingressPeers, clientCa, clientCertificate, clientKey })
   }
-  return { issuer, terminal: terminalSettings, chart, routes: bound }
+  return { issuer, terminal: terminalSettings, chart, routes: bound, outbound: outboundSettings }
 }
+
+export const outboundRoute = (settings, row) => ({
+  id: row.route_id, clusterName: row.route_id, environmentId: row.environment_id, tenantId: row.tenant_id,
+  namespace: settings.namespace, outbound: settings.url, endpoint: settings.url, expectedClusterUid: row.cluster_uid ?? undefined,
+  scopes: { [settings.namespace]: ['openkubes-observer'] }, ingressPeers: [],
+})

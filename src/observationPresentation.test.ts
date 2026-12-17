@@ -88,6 +88,18 @@ it('R4 historical wording avoids last observed observation', () => {
   expect(observedText('Current observation; currently Ready', false)).toBe('last observation; previously Ready')
 })
 
+it('shows current Kubernetes evidence for read-only management without granting lifecycle readiness', () => {
+  const data = structuredClone(platformFixture)
+  data.source = 'bff'
+  const cluster = { ...data.clusters[0], role: 'Management plane' as const, compatibility: 'Read only' as const,
+    freshness: 'Current' as const, readiness: 'Unknown' as const, evidenceId: 'ev-management-external-observation' }
+  data.evidence = [{ ...data.evidence[0], id: cluster.evidenceId, cluster: cluster.id, immutable: false, outcome: 'Ready', freshness: 'Current' }]
+  expect(clusterPresentation(cluster, data)).toMatchObject({ current: true, label: 'Current observation' })
+  expect(cluster.readiness).toBe('Unknown')
+  data.evidence[0].freshness = 'Stale'
+  expect(clusterPresentation(cluster, data)).toMatchObject({ current: false, stale: true })
+})
+
 it.each(['Current', 'Stale', 'Unknown', 'missing', 'foreign', 'outcome'] as const)('per-cluster loaded capability Evidence %s constrains its parent; unloaded labels stay Unknown', verdict => {
   const data = structuredClone(platformFixture)
   Object.assign(data, { source: 'bff', freshness: 'Stale', clusterListFreshness: 'Stale' })

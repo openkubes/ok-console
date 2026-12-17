@@ -23,6 +23,12 @@ export function evidencePresentation(item: EvidenceRef, fixture = false) {
   return observationPresentation({ freshness: item.freshness, state: item.outcome, immutable: item.immutable, observedAt: item.observedAt, fixture })
 }
 
+export function lifecycleObservationVerdict(cluster: Pick<Cluster, 'role' | 'readiness' | 'compatibility' | 'evidenceId'> | undefined): Freshness {
+  const externalManagement = cluster?.role === 'Management plane' && cluster.compatibility === 'Read only' &&
+    cluster.evidenceId.endsWith('-external-observation')
+  return cluster?.readiness === 'Unknown' && !externalManagement ? 'Unknown' : 'Current'
+}
+
 export function clusterPresentation(cluster: Cluster, data: PlatformSnapshot) {
   const evidence = data.evidence.find(item => item.id === cluster.evidenceId && (item.cluster === cluster.id || item.cluster === cluster.name))
   // The detail route covers unloaded capability and placement Evidence. Only
@@ -31,7 +37,8 @@ export function clusterPresentation(cluster: Cluster, data: PlatformSnapshot) {
   return observationPresentation({
     // cluster.freshness retains the detail-route verdict and browser ageing cap.
     freshness: conservativeVerdict(cluster.freshness, evidence?.freshness, ...observations.map(item => item.freshness)),
-    state: observations.some(item => item?.outcome === 'Unknown') ? 'Unknown' : cluster.readiness,
+    state: observations.some(item => item?.outcome === 'Unknown') || lifecycleObservationVerdict(cluster) === 'Unknown'
+      ? 'Unknown' : evidence?.outcome,
     hasEvidence: Boolean(evidence), immutable: evidence?.immutable, observedAt: evidence?.observedAt,
     fixture: data.source !== 'bff',
   })

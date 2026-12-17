@@ -216,8 +216,9 @@ overlay, because that claims field ownership on objects the update does not chan
      --field-manager=ok-172-live -f "$render/apps_v1_deployment_ok-console.yaml"
    ```
 
-2. Check that the target worker keeps more than 15 % of its image filesystem free after the pull;
-   below that, kubelet evicts workloads. The overlay places both replicas on the worker that also
+2. Check that the target worker has room for one extra Console Pod during the rollout (250m CPU,
+   256 MiB memory) and keeps more than 15 % of its image filesystem free after the pull; below
+   that, kubelet evicts workloads. The overlay places both replicas on the worker that also
    runs the single PostgreSQL instance, because the other workers lack the space. While that
    worker is down, the DEV Console is unavailable.
 
@@ -234,8 +235,7 @@ overlay, because that claims field ownership on objects the update does not chan
 4. Check that both Ready Pods report the pinned digest. Sign in as a named user, check the
    Overview, Clusters and Evidence views, then sign out.
 
-To recover, check out the commit that pinned the previous digest and repeat the steps with its
-overlay. A conflict means another writer has taken the image field: stop and resolve the ownership
+To recover, set the previous digest in the overlay, keep the placement, and repeat the steps. A conflict means another writer has taken the image field: stop and resolve the ownership
 first. Keep the session epoch and authorization revision unchanged, or every user must sign in
 again. Do not use `kubectl rollout undo`: it changes the Deployment under another field manager.
 

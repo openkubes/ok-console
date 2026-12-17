@@ -1,0 +1,40 @@
+import { expect, test } from '@playwright/test'
+import { assertWcagAa, openPrimaryNavigation, signInPrototype } from './support'
+
+test.use({ baseURL: 'http://127.0.0.1:8789' })
+
+test('places the cluster selector before live inventory and switches the inventory scope', async ({ page }, testInfo) => {
+  await page.route(/\/api\/console\/v0\/overview(?:\?|$)/, async route => {
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({ response })
+    const body = await response.json()
+    const clusterId = new URL(route.request().url()).searchParams.get('workloadClusterId') ?? 'cluster-ok-shared'
+    const name = clusterId === 'cluster-ok-ai' ? 'ai-observer' : 'console-host'
+    body.data.workloadInventory = {
+      schema: 'openkubes.workload-inventory/v1', clusterId, status: 'observed', observedAt: body.meta.observedAt,
+      deployments: [{
+        name, uid: name, namespace: 'observations', resourceVersion: '19', readiness: 'Ready',
+        desiredReplicas: 1, availableReplicas: 1, replicaSets: [], pods: [], events: null,
+      }],
+    }
+    await route.fulfill({ response, json: body })
+  })
+  await signInPrototype(page)
+  await openPrimaryNavigation(page)
+  await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /^Workloads / }).click()
+
+  const filter = page.getByRole('combobox', { name: 'Filter workloads by cluster' })
+  const inventory = page.getByRole('region', { name: 'Live Kubernetes workload inventory' })
+  await expect(page.getByRole('option', { name: 'All clusters', exact: true })).toBeAttached()
+  await expect(inventory.getByRole('heading', { name: 'Live Kubernetes inventory on ok-shared' })).toBeVisible()
+  await expect(inventory.getByRole('heading', { name: 'observations/console-host' })).toBeVisible()
+  const above = await filter.boundingBox()
+  const below = await inventory.boundingBox()
+  expect(above!.y + above!.height).toBeLessThan(below!.y)
+
+  await filter.selectOption('ok-ai')
+  await expect(inventory.getByRole('heading', { name: 'Live Kubernetes inventory on ok-ai' })).toBeVisible()
+  await expect(inventory.getByRole('heading', { name: 'observations/ai-observer' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'observations/console-host' })).toHaveCount(0)
+  await assertWcagAa(page, testInfo, 'workload-filter')
+})

@@ -846,6 +846,62 @@ it('filters and sorts the cluster inventory using the readiness visible to the u
   } finally { observation.mockRestore() }
 })
 
+it('explains unverified management lifecycle alongside current Kubernetes evidence', async () => {
+  const snapshot = currentSnapshot()
+  const management = snapshot.clusters.find(cluster => cluster.name === 'ok-mgmt')!
+  const evidence = snapshot.evidence.find(item => item.id === management.evidenceId)!
+  Object.assign(management, { compatibility: 'Read only', readiness: 'Unknown', evidenceId: 'ev-ok-mgmt-external-observation' })
+  evidence.id = management.evidenceId
+  const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+  try {
+    window.location.hash = '#/clusters'
+    await renderSignedIn()
+    const row = screen.getByRole('button', { name: 'Open ok-mgmt' }).closest('[role="row"]')!
+    expect(within(row as HTMLElement).getByText('Unknown', { exact: true })).toBeVisible()
+    expect(within(row as HTMLElement).getByText('Lifecycle unverified')).toBeVisible()
+    expect(within(row as HTMLElement).getByText('Current observation')).toBeVisible()
+  } finally { observation.mockRestore() }
+})
+
+it('puts the cluster filter before live workloads and keeps cards and counts in the selected scope', async () => {
+  const snapshot = currentSnapshot()
+  const shared = snapshot.clusters.find(cluster => cluster.name === 'ok-shared')!
+  const management = snapshot.clusters.find(cluster => cluster.name === 'ok-mgmt')!
+  snapshot.overview!.workloadInventory = {
+    schema: 'openkubes.workload-inventory/v1', clusterId: shared.id, status: 'observed', observedAt: snapshot.generatedAt,
+    deployments: [{
+      name: 'ok-console', namespace: 'openkubes-console', uid: 'console-deployment', resourceVersion: '19',
+      desiredReplicas: 2, availableReplicas: 2, readiness: 'Ready', replicaSets: [], pods: [], events: null,
+    }],
+  }
+  snapshot.claims = [
+    { ...snapshot.claims[0], id: 'shared-placement', kind: 'Observed Deployment', name: 'openkubes-console/ok-console', targetCluster: shared.id },
+    { ...snapshot.claims[0], id: 'management-placement', name: 'management-placement', targetCluster: management.id },
+  ]
+  const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+  try {
+    window.location.hash = '#/workloads'
+    await renderSignedIn()
+    const filter = screen.getByRole('combobox', { name: 'Filter workloads by cluster' })
+    const inventory = screen.getByRole('region', { name: 'Live Kubernetes workload inventory' })
+    expect(filter.compareDocumentPosition(inventory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(filter).getAllByRole('option').map(option => option.textContent))
+      .toEqual(['All clusters', 'edge-07', 'ok-ai', 'ok-mgmt', 'ok-shared'])
+    expect(screen.getByText('2 workloads shown')).toBeVisible()
+    expect(within(inventory).getByRole('heading', { name: 'Live Kubernetes inventory on ok-shared' })).toBeVisible()
+
+    fireEvent.change(filter, { target: { value: 'ok-mgmt' } })
+    expect(screen.queryByRole('region', { name: 'Live Kubernetes workload inventory' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'management-placement' })).toBeVisible()
+    expect(screen.getByText('1 workload shown')).toBeVisible()
+
+    fireEvent.change(filter, { target: { value: 'ok-shared' } })
+    expect(screen.getAllByRole('heading', { name: 'openkubes-console/ok-console' })).toHaveLength(1)
+    expect(screen.queryByRole('heading', { name: 'management-placement' })).not.toBeInTheDocument()
+    expect(screen.getByText('1 workload shown')).toBeVisible()
+  } finally { observation.mockRestore() }
+})
+
 it('keeps the cluster controls and focus when returning from details in fixture mode', async () => {
   window.location.hash = '#/clusters'
   await renderSignedIn()

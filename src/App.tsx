@@ -114,6 +114,10 @@ function StatusBadge({ status }: { status: Readiness | 'Approved' | 'Denied' | '
   return <span className={`status status-${status.toLowerCase().replace(' ', '-')}`}><Icon name={icon} size={13}/>{status}</span>
 }
 
+function hasUnverifiedManagementLifecycle(cluster: Cluster, current: boolean) {
+  return current && cluster.role === 'Management plane' && cluster.compatibility === 'Read only' && cluster.readiness === 'Unknown'
+}
+
 function ObservationLabel({ presentation }: { presentation: ReturnType<typeof observationPresentation> }) {
   return <span className="observation-label">{presentation.current && <span className="live-dot"/>}{presentation.label}</span>
 }
@@ -312,7 +316,10 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
         <span role="cell"><button ref={cluster.id === returnToClusterId ? returnTarget : undefined} className="cluster-name-cell" aria-label={`Open ${cluster.name}`} onClick={() => openCluster(cluster)}><span className="cluster-symbol small"><Icon name={cluster.role === 'Management plane' ? 'shield' : 'cube'} size={18}/></span><span><strong>{cluster.name}</strong><small>{cluster.version} · {cluster.region}</small></span><Icon name="chevron" size={14}/></button></span>
         <span role="cell"><strong>{cluster.role}</strong><small>{cluster.profile}</small></span>
         <span role="cell">{cluster.provider}</span>
-        <span role="cell"><StatusBadge status={status}/><ObservationLabel presentation={presentation}/></span>
+        <span role="cell"><StatusBadge status={status}/>
+          {hasUnverifiedManagementLifecycle(cluster, presentation.current) && <small>Lifecycle unverified</small>}
+          <ObservationLabel presentation={presentation}/>
+        </span>
         <span role="cell"><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/></span>
       </div>)}
     </section> : <section className="table-panel"><EmptyState title={data.clusters.length === 0 ? 'No clusters available' : 'No clusters match'} description={data.clusters.length === 0 ? 'The current source returned an empty cluster inventory.' : 'Try a different search or status filter.'}/></section>}
@@ -336,6 +343,8 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
     <PageTitle headingRef={heading} eyebrow={cluster.role} title={cluster.name} description={`${cluster.profile} · ${cluster.provider} · ${cluster.region}`} action={!isKubeconfigLab && <div className="title-actions"><StatusBadge status={data.source === 'bff' && !clusterPresentation(cluster, data).current ? 'Unknown' : cluster.readiness}/><button className="shell-button" onClick={() => openShell(cluster)}><Icon name="terminal"/>Open Shell</button><button className="secondary-button">Propose change</button></div>}/>
     {isKubeconfigLab ? localKubeconfig && GetKubeconfig && <Suspense fallback={<p role="status">Loading kubeconfig…</p>}><GetKubeconfig config={localKubeconfig}/></Suspense> : <>
     <FreshnessWarning data={data} freshness={cluster.freshness}/>
+    {hasUnverifiedManagementLifecycle(cluster, presentation.current) &&
+      <p className="cluster-list-summary">Kubernetes evidence is current. Management lifecycle readiness requires a verified lifecycle observation.</p>}
     {detailError && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Cluster detail is unavailable</strong><span>{detailError.message} · {detailError.code}. The last valid summary remains visible.</span></div></div>}
     <div className="contract-strip"><div><span>Domain contract</span><strong>{cluster.contractVersion}</strong></div><div><span>Observed revision</span><strong>{cluster.revision}</strong></div><div><span>Console compatibility</span><StatusBadge status={cluster.compatibility}/></div></div>
     <div className="tabs" role="tablist" aria-label="Cluster detail" onKeyDown={(event) => {
@@ -386,42 +395,45 @@ function Workloads({ claims, data, openEvidence, onSessionEnded }: {
     })
     return () => controller.abort()
   }, [remoteId, snapshotKey, onSessionEnded])
-  const inventory = remoteId ? (remote?.key === snapshotKey ? remote?.inventory : undefined) : primaryInventory
+  const namesById = new Map(data.clusters.map(cluster => [cluster.id, cluster.name]))
+  const targetName = (claim: WorkloadClaim) => namesById.get(claim.targetCluster) ?? claim.targetCluster
+  const inventory = remoteId
+    ? (remote?.key === snapshotKey ? remote?.inventory : undefined)
+    : (clusterFilter === 'all' || selected?.id === primaryInventory?.clusterId ? primaryInventory : undefined)
+  const loadingInventory = Boolean(snapshotKey && remote?.key !== snapshotKey && consoleData.getWorkloadInventory)
   const liveInventory = inventory?.status === 'observed' && (remoteId || data.freshness !== 'Stale') ? inventory : undefined
-  const hostingCluster = data.clusters.find(cluster => cluster.id === liveInventory?.clusterId)
+  const hostingCluster = liveInventory && namesById.get(liveInventory.clusterId)
   const liveNames = new Set(liveInventory?.deployments.map(deployment => `${deployment.namespace}/${deployment.name}`))
   const matchesLiveInventory = (claim: WorkloadClaim) => claim.kind === 'Observed Deployment' &&
-    (claim.targetCluster === hostingCluster?.name || claim.targetCluster === hostingCluster?.id) && liveNames.has(claim.name)
-  const remainingClaims = claims.filter(claim => !matchesLiveInventory(claim))
-  const clusterNames = [...new Set([...data.clusters.map((cluster) => cluster.name), ...remainingClaims.map((claim) => claim.targetCluster)])]
-  const counts = new Map<string, number>()
-  for (const claim of remainingClaims) counts.set(claim.targetCluster, (counts.get(claim.targetCluster) ?? 0) + 1)
-  const visibleClaims = clusterFilter === 'all' ? remainingClaims : remainingClaims.filter((claim) => claim.targetCluster === clusterFilter)
+    targetName(claim) === hostingCluster && liveNames.has(claim.name)
+  const clusterNames = [...new Set([...namesById.values(), ...claims.map(targetName)])].sort(clusterNameOrder.compare)
+  const visibleClaims = claims.filter(claim =>
+    (clusterFilter === 'all' || targetName(claim) === clusterFilter) && !matchesLiveInventory(claim))
   const workloadCount = visibleClaims.length + (liveInventory?.deployments.length ?? 0)
-  const title = <PageTitle eyebrow="Intent & observation" title="Workloads" description="Inspect observed workloads, their placement, readiness, and evidence."/>
 
-  return <>{title}
+  return <>
+    <PageTitle eyebrow="Intent & observation" title="Workloads" description="Inspect observed workloads, their placement, readiness, and evidence."/>
     <ObservationWarning data={data}/>
-    {liveInventory && <KubernetesWorkloadInventory inventory={liveInventory} evidenceFor={deployment => {
-      const claim = claims.find(item => matchesLiveInventory(item) && item.name === `${deployment.namespace}/${deployment.name}`)
-      const evidence = data.evidence.filter(item => (item.cluster === hostingCluster?.id || item.cluster === hostingCluster?.name) &&
-        item.revision.split(';')[0] === `resourceVersion:${deployment.resourceVersion}`)
-      return claim && <EvidenceLink id={claim.evidenceId} evidence={evidence} onSelect={openEvidence}/>
-    }}/>}
-    {!liveInventory && (remoteId || inventory || policy === 'observed-read-only') && <p role="status">Live Pod inventory is unavailable. Deployment placements are shown when their observations are available.</p>}
-    <div className="workload-toolbar">
+    <div className="workload-toolbar workload-cluster-toolbar">
       <label className="workload-filter"><span>Cluster</span><select aria-label="Filter workloads by cluster" value={clusterFilter} onChange={(event) => {
         setRemote(undefined)
         setClusterFilter(event.target.value)
       }}>
-        <option value="all">All clusters ({remainingClaims.length})</option>
-        {clusterNames.map((name) => <option key={name} value={name}>{name} ({counts.get(name) ?? 0})</option>)}
+        <option value="all">All clusters</option>
+        {clusterNames.map((name) => <option key={name}>{name}</option>)}
       </select></label>
-      <span className="workload-count" aria-live="polite">{workloadCount} {workloadCount === 1 ? 'workload' : 'workloads'}</span>
+      <span className="workload-count" aria-live="polite">{workloadCount} {workloadCount === 1 ? 'workload shown' : 'workloads shown'}</span>
     </div>
-    {(!liveInventory || remainingClaims.length > 0) && <>
-    {!liveInventory && visibleClaims.length === 0 && <EmptyState title={clusterFilter === 'all' ? 'No workloads observed' : `No workloads on ${clusterFilter}`} description={clusterFilter === 'all' ? 'Workloads appear when the configured source provides placement observations.' : 'No observed workload placements are available for this cluster yet.'}/>}
-    <section className="claims-grid">{visibleClaims.map((claim) => {
+    {liveInventory && <KubernetesWorkloadInventory key={liveInventory.clusterId} clusterName={hostingCluster} inventory={liveInventory} evidenceFor={deployment => {
+      const claim = claims.find(item => matchesLiveInventory(item) && item.name === `${deployment.namespace}/${deployment.name}`)
+      const evidence = data.evidence.filter(item => (item.cluster === liveInventory.clusterId || item.cluster === hostingCluster) &&
+        item.revision.split(';')[0] === `resourceVersion:${deployment.resourceVersion}`)
+      return claim && <EvidenceLink id={claim.evidenceId} evidence={evidence} onSelect={openEvidence}/>
+    }}/>}
+    {loadingInventory ? <p role="status">Loading live Pod inventory…</p>
+      : !liveInventory && (remoteId || inventory || policy === 'observed-read-only') && <p role="status">Live Pod inventory is unavailable. Deployment placements are shown when their observations are available.</p>}
+    {!loadingInventory && !liveInventory && visibleClaims.length === 0 && <EmptyState title={clusterFilter === 'all' ? 'No workloads observed' : `No workloads on ${clusterFilter}`} description={clusterFilter === 'all' ? 'Workloads appear when the configured source provides placement observations.' : 'No observed workload placements are available for this cluster yet.'}/>}
+    {visibleClaims.length > 0 && <section className="claims-grid">{visibleClaims.map((claim) => {
       const observed = claim.kind === 'Observed Deployment'
       const cluster = data.clusters.find(item => item.id === claim.targetCluster || item.name === claim.targetCluster)
       const evidence = data.evidence.find(item => item.id === claim.evidenceId && (item.cluster === claim.targetCluster || item.cluster === cluster?.id || item.cluster === cluster?.name))
@@ -435,7 +447,8 @@ function Workloads({ claims, data, openEvidence, onSessionEnded }: {
         <div className="decision"><Icon name="shield"/><div><span>{observed ? (presentation?.current || data.source !== 'bff' ? 'Available / desired replicas' : presentation?.stale ? 'Last observed' : 'Observation unavailable - readiness Unknown') : 'Placement decision'}</span><strong>{observed ? (data.source !== 'bff' || presentation?.current || presentation?.stale ? replicas ?? 'Unknown' : 'Unknown') : claim.decision}</strong></div></div>
         <EvidenceLink id={claim.evidenceId} evidence={data.evidence} onSelect={openEvidence}/>
       </article>
-    })}</section></>}</>
+    })}</section>}
+  </>
 }
 
 const agentFitsCluster = (agent: AgentDefinition, cluster: Cluster, data: PlatformSnapshot) => clusterPresentation(cluster, data).current && agent.requiredCapabilities.every((capability) => cluster.capabilities.includes(capability)) && cluster.compatibility === 'Supported'

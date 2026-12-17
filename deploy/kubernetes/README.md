@@ -165,10 +165,11 @@ OK_CONSOLE_APPLY_BOOTSTRAP=true \
 ```
 
 Store the entered password immediately in the approved credential manager.
-Any change to ok-shared follows the reviewed maintenance procedure
-(`docs/evidence/ok-170/maintenance-procedure.md`) in a separately approved
-window. Do not run `verify-ok-shared-live.sh` with `OK_CONSOLE_APPLY_LIVE=true`
-for such a change: its apply forces conflicts.
+Routine DEV Console updates follow [the steps below](#updating-the-dev-console-on-ok-shared).
+A future production qualification of the Console follows the
+[maintenance procedure](../../docs/evidence/ok-170/maintenance-procedure.md) in a separately
+approved window. Do not run `verify-ok-shared-live.sh` with `OK_CONSOLE_APPLY_LIVE=true`
+for either: its apply forces conflicts.
 
 For the historical Phase B1 transition, that verifier waits for all certificates, the CNPG database, the producer and
 the Console; checks both immutable images and producer allow/deny RBAC; and
@@ -196,7 +197,52 @@ label. Run `verify-recovery-image.sh registry bootstrap <C1-R-index-ref>` for
 bootstrap and `verify-recovery-image.sh registry breakglass <C1-index-ref>` for
 breakglass.
 
+## Updating the DEV Console on ok-shared
+
+The Console in `openkubes-console` is a DEV environment. A routine update changes the pinned
+digest in `overlays/ok-shared-live` in a reviewed PR, then applies only the Console Deployment
+from that overlay, as field manager `ok-172-live`. Never use `--force-conflicts`. Do not use
+`verify-ok-shared-live.sh` for the apply, because it forces conflicts, and do not apply the whole
+overlay, because that claims field ownership on objects the update does not change.
+
+1. Render the overlay and compare the Deployment with the live one. Continue only if the diff
+   shows the intended change and nothing else. `kubectl diff` exits 1 when there is a difference.
+
+   ```bash
+   export KUBECTL_KUBERC=false
+   render="$(mktemp -d)"
+   kubectl kustomize deploy/kubernetes/overlays/ok-shared-live -o "$render"
+   kubectl --context ok-shared-admin@ok-shared diff --server-side \
+     --field-manager=ok-172-live -f "$render/apps_v1_deployment_ok-console.yaml"
+   ```
+
+2. Check that the target worker has room for one extra Console Pod during the rollout (250m CPU,
+   256 MiB memory) and keeps more than 15 % of its image filesystem free after the pull; below
+   that, kubelet evicts workloads. The overlay places both replicas on the worker that also
+   runs the single PostgreSQL instance, because the other workers lack the space. While that
+   worker is down, the DEV Console is unavailable.
+
+3. Apply the Deployment and wait. Stop on a conflict. The rollout strategy starts a new Pod before
+   it stops an old one (surge 1, unavailable 0).
+
+   ```bash
+   kubectl --context ok-shared-admin@ok-shared apply --server-side \
+     --field-manager=ok-172-live -f "$render/apps_v1_deployment_ok-console.yaml"
+   kubectl --context ok-shared-admin@ok-shared -n openkubes-console \
+     rollout status deployment/ok-console --timeout=300s
+   ```
+
+4. Check that both Ready Pods report the pinned digest. Sign in as a named user, check the
+   Overview, Clusters and Evidence views, then sign out.
+
+To recover, set the previous digest in the overlay, keep the placement, and repeat the steps. A conflict means another writer has taken the image field: stop and resolve the ownership
+first. Keep the session epoch and authorization revision unchanged, or every user must sign in
+again. Do not use `kubectl rollout undo`: it changes the Deployment under another field manager.
+
 ## DEV preview (ok-console-preview)
+
+The DEV Console in `openkubes-console` replaces this preview. Keep the overlay only to recreate
+an isolated preview; step 4 creates its accounts from scratch.
 
 This unqualified DEV preview on ok-shared is for non-production, read-only
 use. The management cluster card is a configured identity with readiness

@@ -13,7 +13,8 @@ import { PoweredBy, useBrandTerms, useBranding } from './branding/BrandingContex
 import { useDeploymentPolicy } from './deploymentPolicy'
 import DeveloperWorkspaces from './workspaces/DeveloperWorkspaces'
 import { consoleAuth, ConsoleAuthError, type ConsoleAuthClient } from './auth/authClient'
-import { consoleDataMode } from './data/consoleData'
+import { consoleData, consoleDataMode } from './data/consoleData'
+import type { WorkloadInventory } from '../bff/workloadInventory.mjs'
 import { platformFixture } from './data/fixtures'
 import { ConsoleDataError } from './data/bffAdapter'
 import type { AgentDefinition, Capability, Cluster, EvidenceRef, ExternalClusterConnection, ExternalClusterManagementMode, ExternalClusterRegistrationDraft, PlatformSnapshot, Readiness, WorkloadClaim } from './domain/contracts'
@@ -360,11 +361,31 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
   </>
 }
 
-function Workloads({ claims, data, openEvidence }: { claims: WorkloadClaim[]; data: PlatformSnapshot; openEvidence: (e: EvidenceRef) => void }) {
+function Workloads({ claims, data, openEvidence, onSessionEnded }: {
+  claims: WorkloadClaim[]; data: PlatformSnapshot; openEvidence: (e: EvidenceRef) => void; onSessionEnded: () => void
+}) {
   const { policy } = useDeploymentPolicy()
   const [clusterFilter, setClusterFilter] = useState('all')
-  const inventory = data.overview?.workloadInventory
-  const liveInventory = inventory?.status === 'observed' && data.freshness !== 'Stale' ? inventory : undefined
+  const [pilot, setPilot] = useState<{ snapshot: string; inventory?: WorkloadInventory }>()
+  const primaryInventory = data.overview?.workloadInventory
+  const pilotSelected = data.source === 'bff' && clusterFilter === 'ok-ai' && primaryInventory?.clusterId !== 'cluster-ok-ai'
+  const pilotSnapshot = pilotSelected && data.clusters.some(cluster => cluster.id === 'cluster-ok-ai' && cluster.freshness === 'Current')
+    ? data.generatedAt : undefined
+  useEffect(() => {
+    if (!pilotSnapshot || !consoleData.getWorkloadInventory) return
+    const controller = new AbortController()
+    void consoleData.getWorkloadInventory('cluster-ok-ai', controller).then((inventory) => {
+      if (!controller.signal.aborted) setPilot({ snapshot: pilotSnapshot, inventory })
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        if (error instanceof ConsoleDataError && error.code === 'UNAUTHENTICATED') onSessionEnded()
+        else setPilot({ snapshot: pilotSnapshot })
+      }
+    })
+    return () => controller.abort()
+  }, [pilotSnapshot, onSessionEnded])
+  const inventory = pilotSelected ? (pilot?.snapshot === pilotSnapshot ? pilot?.inventory : undefined) : primaryInventory
+  const liveInventory = inventory?.status === 'observed' && (pilotSelected || data.freshness !== 'Stale') ? inventory : undefined
   const hostingCluster = data.clusters.find(cluster => cluster.id === liveInventory?.clusterId)
   const liveNames = new Set(liveInventory?.deployments.map(deployment => `${deployment.namespace}/${deployment.name}`))
   const matchesLiveInventory = (claim: WorkloadClaim) => claim.kind === 'Observed Deployment' &&
@@ -374,6 +395,7 @@ function Workloads({ claims, data, openEvidence }: { claims: WorkloadClaim[]; da
   const counts = new Map<string, number>()
   for (const claim of remainingClaims) counts.set(claim.targetCluster, (counts.get(claim.targetCluster) ?? 0) + 1)
   const visibleClaims = clusterFilter === 'all' ? remainingClaims : remainingClaims.filter((claim) => claim.targetCluster === clusterFilter)
+  const workloadCount = visibleClaims.length + (liveInventory?.deployments.length ?? 0)
   const title = <PageTitle eyebrow="Intent & observation" title="Workloads" description="Inspect observed workloads, their placement, readiness, and evidence."/>
 
   return <>{title}
@@ -384,16 +406,19 @@ function Workloads({ claims, data, openEvidence }: { claims: WorkloadClaim[]; da
         item.revision.split(';')[0] === `resourceVersion:${deployment.resourceVersion}`)
       return claim && <EvidenceLink id={claim.evidenceId} evidence={evidence} onSelect={openEvidence}/>
     }}/>}
-    {!liveInventory && (inventory || policy === 'observed-read-only') && <p role="status">Live Pod inventory is unavailable. Deployment placements are shown when their observations are available.</p>}
-    {(!liveInventory || remainingClaims.length > 0) && <>
+    {!liveInventory && (pilotSelected || inventory || policy === 'observed-read-only') && <p role="status">Live Pod inventory is unavailable. Deployment placements are shown when their observations are available.</p>}
     <div className="workload-toolbar">
-      <label className="workload-filter"><span>Cluster</span><select aria-label="Filter workloads by cluster" value={clusterFilter} onChange={(event) => setClusterFilter(event.target.value)}>
+      <label className="workload-filter"><span>Cluster</span><select aria-label="Filter workloads by cluster" value={clusterFilter} onChange={(event) => {
+        setPilot(undefined)
+        setClusterFilter(event.target.value)
+      }}>
         <option value="all">All clusters ({remainingClaims.length})</option>
         {clusterNames.map((name) => <option key={name} value={name}>{name} ({counts.get(name) ?? 0})</option>)}
       </select></label>
-      <span className="workload-count" aria-live="polite">{visibleClaims.length} {visibleClaims.length === 1 ? 'workload' : 'workloads'}</span>
+      <span className="workload-count" aria-live="polite">{workloadCount} {workloadCount === 1 ? 'workload' : 'workloads'}</span>
     </div>
-    {visibleClaims.length === 0 && <EmptyState title={clusterFilter === 'all' ? 'No workloads observed' : `No workloads on ${clusterFilter}`} description={clusterFilter === 'all' ? 'Workloads appear when the configured source provides placement observations.' : 'No observed workload placements are available for this cluster yet.'}/>}
+    {(!liveInventory || remainingClaims.length > 0) && <>
+    {!liveInventory && visibleClaims.length === 0 && <EmptyState title={clusterFilter === 'all' ? 'No workloads observed' : `No workloads on ${clusterFilter}`} description={clusterFilter === 'all' ? 'Workloads appear when the configured source provides placement observations.' : 'No observed workload placements are available for this cluster yet.'}/>}
     <section className="claims-grid">{visibleClaims.map((claim) => {
       const observed = claim.kind === 'Observed Deployment'
       const cluster = data.clusters.find(item => item.id === claim.targetCluster || item.name === claim.targetCluster)
@@ -926,7 +951,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <PageTitle eyebrow="Infrastructure inventory" title="Virtual Machines" description="Inspect virtual machines on the infrastructure cluster."/>
       <VirtualMachineInventoryView data={data}/>
     </>
-    : page === 'workloads' ? <Workloads claims={data.claims} data={data} openEvidence={setSelectedEvidence}/>
+    : page === 'workloads' ? <Workloads claims={data.claims} data={data} openEvidence={setSelectedEvidence} onSessionEnded={endSession}/>
     : page === 'workspaces' ? <DeveloperWorkspaces/>
     : page === 'agents' ? <Agents data={data} openEvidence={setSelectedEvidence}/>
     : page === 'capabilities' ? <Capabilities data={data} openEvidence={setSelectedEvidence}/>

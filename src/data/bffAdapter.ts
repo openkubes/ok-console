@@ -297,6 +297,14 @@ export class BffConsoleAdapter implements ConsoleDataPort {
     }
   }
 
+  async getWorkloadInventory(clusterId: string, controller: AbortController) {
+    const overview = await this.request<PlatformOverviewResponse>(
+      `/overview?workloadClusterId=${encodeURIComponent(clusterId)}`, 'PlatformOverview', controller, { [WORKLOAD_INVENTORY_HEADER]: 'v1' },
+    )
+    const inventory = overview.data.workloadInventory
+    return inventory?.clusterId === clusterId ? inventory : undefined
+  }
+
   getCluster(id: string, controller = new AbortController()): Promise<Cluster | undefined> {
     let visible = this.visibleDetails.get(controller)
     if (!visible) { visible = new Set(); this.visibleDetails.set(controller, visible) }

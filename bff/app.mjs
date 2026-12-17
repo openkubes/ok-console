@@ -23,6 +23,7 @@ import { authorizedSnapshot } from './authorizedSnapshot.mjs'
 import { handleInvestigationHttp, isInvestigationPath } from './investigations/http.mjs'
 import { VM_INVENTORY_HEADER } from './virtualMachineInventory.mjs'
 import { WORKLOAD_INVENTORY_HEADER } from './workloadInventory.mjs'
+import { PILOT_CLUSTER_ID, projectOk162Pilot } from './ok162Pilot.mjs'
 
 const ROUTE_PREFIX = '/api/console/v0'
 const ROUTE_PATTERN_PREFIX = ROUTE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -217,6 +218,7 @@ const routeResponse = ({ pathname, snapshot, identity, now, correlationId, failu
 
 export const createConsoleBffHandler = ({
   source,
+  ok162Source,
   authorizer,
   enableFailureInjection = false,
   now = () => new Date(),
@@ -325,7 +327,18 @@ export const createConsoleBffHandler = ({
 
       let sourceSnapshot
       const overview = url.pathname === `${ROUTE_PREFIX}/overview`
-      const includeWorkloadInventory = overview && request.headers[WORKLOAD_INVENTORY_HEADER] === 'v1'
+      const wantsWorkloadInventory = overview && request.headers[WORKLOAD_INVENTORY_HEADER] === 'v1'
+      const selectedClusters = url.searchParams.getAll('workloadClusterId')
+      const selectInventory = overview && selectedClusters.length > 0
+      if (selectInventory) {
+        if (!wantsWorkloadInventory || selectedClusters.length !== 1 || selectedClusters[0] !== PILOT_CLUSTER_ID) {
+          throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'The workload inventory selector is invalid.')
+        }
+        if (!authorization.identity.permissions.includes('clusters.read')) {
+          throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot read the requested inventory.')
+        }
+      }
+      const includeWorkloadInventory = wantsWorkloadInventory && !selectInventory
       const includeVMInventory = overview && request.headers[VM_INVENTORY_HEADER] === 'v1' &&
         authorization.identity.permissions.includes('clusters.read')
       try {
@@ -346,7 +359,10 @@ export const createConsoleBffHandler = ({
       if (diagnostic?.withheldClusterCount > 0) {
         try { Promise.resolve(sourceFailureObserver(JSON.stringify({ event: 'observed_state_clusters_withheld', time: now().toISOString(), correlationId: boundedCorrelation(requestCorrelationId), withheldClusterCount: diagnostic.withheldClusterCount }))).catch(() => {}) } catch { /* Telemetry cannot change the response. */ }
       }
-      const snapshot = authorizedSnapshot(sourceSnapshot, authorization.scope, { includeWorkloadInventory, includeVMInventory })
+      const primary = authorizedSnapshot(sourceSnapshot, authorization.scope, { includeWorkloadInventory, includeVMInventory })
+      const snapshot = ok162Source
+        ? await projectOk162Pilot({ primary, source: ok162Source, resource: url.pathname.slice(ROUTE_PREFIX.length), selectInventory })
+        : primary
       const payload = routeResponse({
         pathname: url.pathname,
         snapshot,

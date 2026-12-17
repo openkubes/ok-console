@@ -12,7 +12,7 @@ const conflict = () => new ConsoleBffError(409, 'VALIDATION_FAILED', 'The enroll
 export const enrollmentNonce = (intent, uid, fingerprint) => createHash('sha256')
   .update(JSON.stringify([PROOF_ORIGIN, intent, uid, fingerprint])).digest('base64url')
 
-export const createEnrollmentHttp = ({ settings, store, identityMapper, authorize, origin, installer, localAuth = false, verifyAssertion }) => {
+export const createEnrollmentHttp = ({ settings, store, identityMapper, authorize, origin, installer, primaryEndpoint, localAuth = false, verifyAssertion }) => {
   const { issuer, terminal, chart, routes } = settings
   const jwks = !terminal || verifyAssertion ? null : createRemoteJWKSet(terminal.jwks, { timeoutDuration: 4_000 })
   const verify = verifyAssertion ?? ((assertion) => jwtVerify(assertion, jwks, {
@@ -50,6 +50,9 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
       if (!scopedRoute(route, context.scope)) throw denied()
       const fields = { routeId: route.id, environmentId: route.environmentId, tenantId: route.tenantId }
       if (request.method === 'DELETE') {
+        if (route.endpoint.href === primaryEndpoint) {
+          throw new ConsoleBffError(409, 'VALIDATION_FAILED', 'Move the primary catalogue to a different source before revoking this connection.')
+        }
         if (!await store.revoke(fields)) throw missing()
         send(200, { revoked: true })
         return true

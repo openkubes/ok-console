@@ -491,7 +491,7 @@ export const createSessionRuntime = async ({
       enrollment = {
         migratesPilot: [...settings.routes.values()].some(route => route.clusterName === 'ok-ai'),
         http: createEnrollmentHttp({ settings, store, identityMapper: enrollmentOidc?.identityMapper, installer,
-          origin: expectedOrigin, localAuth: ordinaryLocal,
+          origin: expectedOrigin, localAuth: ordinaryLocal, primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL,
           authorize: request => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(REGISTRATION_PERMISSION)) }),
         project: createEnrollmentProjection({ store, routes: settings.routes,
           primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID }),

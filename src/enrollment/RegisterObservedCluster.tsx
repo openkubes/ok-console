@@ -35,7 +35,9 @@ export function RegisterObservedCluster({ lifecycleAvailable }: { lifecycleAvail
       const csrf = csrfToken(document.cookie)
       if (!csrf) throw new Error('Sign in again before changing a cluster connection.')
       const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ routeId }) })
-      if (!response.ok) throw new Error(response.status === 409 ? 'This route already has an enrollment.' : 'The Console refused this change.')
+      if (response.status === 409 && method === 'POST') throw new Error('This route already has an enrollment.')
+      if (response.status === 409) throw new Error('Move the primary catalogue to a different source before revoking this connection.')
+      if (!response.ok) throw new Error('The Console refused this change.')
       if (method === 'POST') setEnrollment(await response.json() as Enrollment)
       else setStatus('The cluster connection was revoked.')
     } catch (error) {

@@ -119,6 +119,15 @@ describe('Console enrollment boundary', () => {
     expect(send).toHaveBeenCalledWith(200, { routes: [] })
   })
 
+  it('only revokes the promoted hosting connection after the primary endpoint has moved', async () => {
+    const active = createHttp({ primaryEndpoint: endpoint.href })
+    await expect(active.request('DELETE', '', { routeId: route.id })).rejects.toMatchObject({ status: 409 })
+    expect(active.store.revoke).not.toHaveBeenCalled()
+    const standby = createHttp()
+    await standby.request('DELETE', '', { routeId: route.id })
+    expect(standby.store.revoke).toHaveBeenCalledOnce()
+  })
+
   it('allows only enrollment writes in an explicitly opted-in live installation', () => {
     const env = { OK_CONSOLE_DEPLOYMENT_POLICY: 'observed-read-only', OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes',
       OK_CONSOLE_OBSERVED_STATE_URL: endpoint.href, OK_CONSOLE_SESSION_STORE_MODE: 'postgres',
@@ -177,5 +186,25 @@ describe('Console enrollment boundary', () => {
     const result = await project({ primary, scope, resource: '/evidence/ev-original-address' })
     expect(result.clusters).toMatchObject([{ id: 'cluster-target', evidenceId: 'ev-original-address' }])
     expect(result.evidence).toMatchObject([{ id: 'ev-original-address', freshness: 'Current' }])
+  })
+
+  it('keeps the lifecycle authority and immutable receipt while exposing the independent Kubernetes observation', async () => {
+    const managedRoute = { ...route, expectedClusterUid: uid }
+    const ownership = { environmentId: 'lab', tenantId: 'team' }
+    const managed = { id: 'cluster-target', name: 'target', role: 'Workload cluster', profile: 'Managed',
+      evidenceId: 'ev-lifecycle-receipt', readiness: 'Pending', compatibility: 'Supported', ownership }
+    const receipt = { id: managed.evidenceId, clusterId: managed.id, type: 'Transition', classification: 'Immutable' }
+    const primary = { environment: { id: 'lab' }, clusters: [managed], evidence: [receipt], sourceHealth: { freshness: 'Current' } }
+    const observation = {
+      ...primary,
+      clusters: [{ ...managed, profile: 'Kubernetes observation', evidenceId: 'ev-target-hosting-state', readiness: 'Ready' }],
+      evidence: [{ id: 'ev-target-hosting-state', clusterId: managed.id, freshness: 'Current', ownership }],
+    }
+    const store = { eligible: async () => [row], activate: async () => true }
+    const project = createEnrollmentProjection({ store, routes: new Map([[route.id, managedRoute]]),
+      createSource: () => ({ readSnapshot: async () => observation }) })
+    const result = await project({ primary, scope, resource: '/clusters' })
+    expect(result.clusters).toEqual([managed])
+    expect(result.evidence).toMatchObject([receipt, { id: 'ev-target-hosting-state', freshness: 'Current' }])
   })
 })

@@ -492,6 +492,7 @@ async function qualify() {
   await expect(focus(b.clusterName)).toContainText('Current observation')
   await expect(focus('lab-mgmt')).toHaveCount(1)
   assert.ok((await inventory(a.clusterName)).deployments.some(item => item.name === 'openkubes-observer'))
+  assert.equal(await revoke(a.id), 409)
   const ownedRole = JSON.parse(await k('a', '-n', primaryNs, 'get', 'role', 'openkubes-observer', '-o', 'json'))
   assert.deepEqual(ownedRole.rules[0].resourceNames, ['hosting-application'])
   const previousPrimary = primaryForward

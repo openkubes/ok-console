@@ -15,7 +15,7 @@ resources:
 images:
   - name: ghcr.io/openkubes/ok-console
     newName: ghcr.io/openkubes/ok-console
-    digest: sha256:b6f851f3277f14b5fcfc1bf538b935603b73b8c3effbfb14441f3525ba04d755
+    digest: sha256:3cbeba75b7e070109fe18d0b2a73609d08b0bb5b7a7b3ee72e43c9ba1154e632
 patches:
   - target:
       group: apps
@@ -45,7 +45,6 @@ patches:
                     - key: kubernetes.io/hostname
                       operator: In
                       values:
-                        - ok-shared-workers-tkrlw-9c2dx
                         - ok-shared-workers-tkrlw-9gs5z
       - op: replace
         path: /spec/template/spec/containers/0/env

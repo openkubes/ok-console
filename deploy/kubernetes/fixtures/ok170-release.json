@@ -31,14 +31,14 @@
     }
   },
   "C0": {
-    "image": "ghcr.io/openkubes/ok-console@sha256:7246decae885b593121908d0cdb2b0d3702d162e8d047906affc7050a99b5ac2",
+    "image": "ghcr.io/openkubes/ok-console@sha256:98c23762f17f4cbd6383fda6c14035e36207bb345234aa10376ac04dc50fcb74",
     "platforms": {
-      "linux/amd64": "sha256:b6f851f3277f14b5fcfc1bf538b935603b73b8c3effbfb14441f3525ba04d755",
-      "linux/arm64": "sha256:0aef3d84ff02b54a83469fd98b9c9f4335eda2085cafaa06b841429cb6653699"
+      "linux/amd64": "sha256:3cbeba75b7e070109fe18d0b2a73609d08b0bb5b7a7b3ee72e43c9ba1154e632",
+      "linux/arm64": "sha256:0cdc7e62fe828cd99bb2417424a037ede53909982cce618c27e3507e11d29967"
     },
     "provenance": {
-      "releaseTag": "dev-breakglass-v0.1.0-rc.32",
-      "revision": "928a2f102cd1bcb4034b8cf43e73ee5aa1305635"
+      "releaseTag": "dev-breakglass-v0.1.0-rc.34",
+      "revision": "1535f1d9f30e2e6d768900ce4e5876f5e32cacc0"
     }
   },
   "P0": {

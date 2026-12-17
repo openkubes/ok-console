@@ -1,6 +1,7 @@
 import { FixtureObservedStateAdapter } from './adapters/fixtureObservedState.mjs'
 import { OpenKubesObservedStateAdapter } from './adapters/openKubesObservedState.mjs'
 import { createObservedStateMtlsFetchFromFiles } from './adapters/mtlsFetch.mjs'
+import { CLUSTER_UID } from './enrollment/settings.mjs'
 
 const positiveInteger = (value, fallback, name) => {
   const text = value ?? String(fallback)
@@ -16,6 +17,10 @@ export const createObservedStateSource = (environment = process.env, options = {
   if (mode !== 'openkubes') throw new Error('OK_CONSOLE_OBSERVED_STATE_MODE must be fixture or openkubes.')
   if (!environment.OK_CONSOLE_OBSERVED_STATE_URL) throw new Error('OK_CONSOLE_OBSERVED_STATE_URL is required in openkubes mode.')
   const sourceUrl = new URL(environment.OK_CONSOLE_OBSERVED_STATE_URL)
+  const expectedClusterUid = environment.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID
+  if (expectedClusterUid !== undefined && (sourceUrl.protocol !== 'https:' || !CLUSTER_UID.test(expectedClusterUid))) {
+    throw new Error('The primary cluster identity pin requires HTTPS and a Kubernetes namespace UID.')
+  }
   const loopbackHttp = sourceUrl.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1'].includes(sourceUrl.hostname)
   const fetchImpl = options.fetchImpl ?? (loopbackHttp ? fetch : createObservedStateMtlsFetchFromFiles({
     caFile: environment.OK_CONSOLE_OBSERVED_STATE_CA_FILE,
@@ -25,6 +30,7 @@ export const createObservedStateSource = (environment = process.env, options = {
 
   return new OpenKubesObservedStateAdapter({
     url: sourceUrl,
+    expectedClusterUid,
     timeoutMs: positiveInteger(environment.OK_CONSOLE_OBSERVED_STATE_TIMEOUT_MS, 5_000, 'OK_CONSOLE_OBSERVED_STATE_TIMEOUT_MS'),
     staleAfterMs: positiveInteger(environment.OK_CONSOLE_OBSERVED_STATE_STALE_AFTER_MS, 300_000, 'OK_CONSOLE_OBSERVED_STATE_STALE_AFTER_MS'),
     fetchImpl,

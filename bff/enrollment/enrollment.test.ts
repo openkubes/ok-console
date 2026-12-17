@@ -12,17 +12,19 @@ import { createEnrollmentHttp, enrollmentNonce } from './http.mjs'
 import { createEnrollmentProjection } from './project.mjs'
 import { OpenKubesObservedStateAdapter } from '../adapters/openKubesObservedState.mjs'
 import { deploymentPolicyAllows, resolveDeploymentPolicy } from '../deploymentPolicy.mjs'
+import { digestSessionValue } from '../security/session.mjs'
 
 const origin = 'https://console.example.test'
 const endpoint = new URL('https://localhost:8443/api/console-observed-state/v0alpha2')
 const uid = '86710122-dc59-44a8-a9f9-5b94956bdc4e'
 const intent = '26398037-ace5-4731-a1d4-43c06ff90af4'
 const scope = { environmentId: 'lab', tenantIds: ['team'] }
-const context = { authorizationRevision: 'rev-1', permissions: ['clusters.register'],
+const csrf = 'unit-csrf-token'
+const context = { authorizationRevision: 'rev-1', permissions: ['clusters.register'], csrfDigest: digestSessionValue(csrf),
   subject: { subjectId: 'operator', method: 'OIDC' }, scope }
 const route = { id: 'target', clusterName: 'target', endpoint, tenantId: 'team', environmentId: 'lab' }
 const row = { intent_id: intent, route_id: 'target', created_at: new Date(), expires_at: new Date(Date.now() + 600_000),
-  subject_id: 'operator', authorization_revision: 'rev-1', tenant_id: 'team', environment_id: 'lab', cluster_uid: uid,
+  subject_id: 'operator', authorization_revision: 'rev-1', authentication_method: 'OIDC', tenant_id: 'team', environment_id: 'lab', cluster_uid: uid,
   activated_at: new Date() }
 let root: string, certificate: string
 beforeAll(() => {
@@ -42,8 +44,8 @@ const createHttp = (changes = {}) => {
     chart: {}, routes: new Map([[route.id, route]]) }, store, identityMapper: async () => context,
     authorize: async () => ({ decision: { allowed: true }, context }), installer: 'installer source', origin, verifyAssertion, ...changes })
   const send = vi.fn()
-  async function request(method: string, suffix: string, input: unknown, requestOrigin = origin) {
-    await http({ request: { method, headers: { origin: requestOrigin } }, response: {}, pathname: `/api/console/v0/enrollment${suffix}`,
+  async function request(method: string, suffix: string, input: unknown, requestOrigin = origin, token = csrf) {
+    await http({ request: { method, headers: { origin: requestOrigin, 'x-csrf-token': token } }, response: {}, pathname: `/api/console/v0/enrollment${suffix}`,
       readJson: async () => input, send })
   }
   return { request, store, send, verifyAssertion }
@@ -62,11 +64,36 @@ describe('Console enrollment boundary', () => {
   it('creates a public reference only under the existing operator session and exact origin', async () => {
     const { request, store, send } = createHttp()
     await expect(request('POST', '', { routeId: 'target' }, 'https://foreign.test')).rejects.toMatchObject({ status: 403 })
+    await expect(request('POST', '', { routeId: 'target' }, origin, 'wrong-csrf')).rejects.toMatchObject({ status: 403 })
     expect(store.begin).not.toHaveBeenCalled()
     await request('POST', '', { routeId: 'target', tenantId: 'tampered' })
     expect(store.begin).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'team', subjectId: 'operator' }))
     expect(send).toHaveBeenCalledWith(201, { intent, expiresAt: row.expires_at.toISOString(),
       installerSha256: createHash('sha256').update('installer source').digest('hex') })
+  })
+
+  it('uses the existing local session and refuses a different issuer, subject or pinned Kubernetes UID', async () => {
+    const local = { ...context, subject: { ...context.subject, method: 'Local' } }
+    let operator = local
+    const pending = { ...row, authentication_method: 'Local' }
+    const bind = vi.fn(async () => true)
+    const { request } = createHttp({
+      settings: { chart: {}, routes: new Map([[route.id, { ...route, expectedClusterUid: uid }]]) },
+      localAuth: true,
+      store: { pending: async () => pending, bind },
+      authorize: async () => ({ decision: { allowed: true }, context: operator }),
+    })
+    const proof = { intent, certificate, clusterUid: uid }
+    await expect(request('POST', '/terminal', { ...proof, clusterUid: intent })).rejects.toMatchObject({ status: 403 })
+    await expect(request('POST', '/terminal', proof, origin, 'wrong-csrf')).rejects.toMatchObject({ status: 403 })
+    operator = { ...local, subject: { ...local.subject, subjectId: 'different-operator' } }
+    await expect(request('POST', '/terminal', proof)).rejects.toMatchObject({ status: 403 })
+    operator = { ...local, subject: { ...local.subject, method: 'OIDC' } }
+    await expect(request('POST', '/terminal', proof)).rejects.toMatchObject({ status: 403 })
+    expect(bind).not.toHaveBeenCalled()
+    operator = local
+    await request('POST', '/terminal', proof)
+    expect(bind).toHaveBeenCalledExactlyOnceWith(intent, uid, certificate)
   })
 
   it('rejects a proof for a substituted UID, then binds the original certificate and scope', async () => {
@@ -102,6 +129,10 @@ describe('Console enrollment boundary', () => {
     expect(deploymentPolicyAllows(policy, 'POST', '/api/console/v0/enrollment/terminal')).toBe(true)
     expect(deploymentPolicyAllows(policy, 'POST', '/api/console/v0/clusters')).toBe(false)
     expect(deploymentPolicyAllows(policy, 'POST', '/api/console/v0/operations/create-cluster/dry-run')).toBe(false)
+    const mixed = resolveDeploymentPolicy({ ...env, OK_CONSOLE_DEPLOYMENT_POLICY: undefined,
+      OK_CONSOLE_ENROLLMENT_FILE: '/settings', OK_CONSOLE_DRY_RUN_URL: 'https://runner.invalid/dry-run' })
+    expect(mixed).toMatchObject({ name: 'default', enrollment: true, clusterLifecycle: true })
+    expect(deploymentPolicyAllows(mixed, 'POST', '/api/console/v0/operations/create-cluster/dry-run')).toBe(true)
   })
 
   it('requests cluster identity opt-in and rejects a different UID before presenting anything', async () => {

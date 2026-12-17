@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, scryptSync, sign } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { createServer as httpsServer } from 'node:https'
@@ -10,12 +10,14 @@ import assert from 'node:assert/strict'
 import pg from 'pg'
 import { chromium, expect } from '@playwright/test'
 import { waitFor } from '../oidc/harness.mjs'
+import { LocalIdentityClient } from '../../bff/cli/localIdentityTransport.mjs'
 import { createObservedStateMtlsFetch } from '../../bff/adapters/mtlsFetch.mjs'
 
 process.umask(0o077)
 const root = resolve(process.env.OK223_LAB_DIR ?? '')
 assert.ok(root.includes('/ok223-onboarding.') && process.env.OK223_LAB_IMAGE && process.env.OK223_LAB_CHART, 'Use the dedicated OK-223 lab directory and an exact image and chart.')
 const runId = randomBytes(4).toString('hex')
+const localAuth = process.env.OK223_LAB_AUTH === 'local'
 const command = promisify(execFile)
 const commands = []
 const listeners = []
@@ -42,8 +44,10 @@ const listen = async (tls, handler) => {
   listeners.push(server)
   return `https://127.0.0.1:${server.address().port}`
 }
-const child = (binary, args, env = process.env) => {
-  const worker = spawn(binary, args, { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+const child = (binary, args, env = process.env, input) => {
+  const worker = spawn(binary, args, { env, detached: true, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
+  if (input) worker.stdin.end(JSON.stringify(input))
+  worker.pythonPty = binary === 'python3'
   commands.push(worker)
   const lines = []
   worker.stdout.on('data', chunk => lines.push(chunk.toString()))
@@ -53,7 +57,7 @@ const child = (binary, args, env = process.env) => {
 }
 const kill = (worker) => {
   if (!worker?.pid || worker.exitCode !== null || worker.signalCode) return
-  try { process.kill(-worker.pid, 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
+  try { process.kill(-worker.pid, worker.pythonPty ? 'SIGTERM' : 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
 }
 const forwarding = async (target, namespace, service, localPort) => {
   const worker = child('kubectl', ['--kubeconfig', owned[target], '--context', `kind-ok223-onboard-${target}`,
@@ -144,7 +148,7 @@ async function qualify() {
   const consolePort = await port()
   const consoleOrigin = `https://127.0.0.1:${consolePort}`
   const audit = { assertions: [], foreign: false, exchange: null }
-  const { issuer, clientSecret } = await oidcFixture(tls, consoleOrigin, audit)
+  const { issuer, clientSecret } = localAuth ? {} : await oidcFixture(tls, consoleOrigin, audit)
   const postgres = `ok223-postgres-${runId}`
   const password = randomBytes(24).toString('hex')
   const envFile = await tempFile('pg.env', `POSTGRES_PASSWORD=${password}\nPOSTGRES_DB=ok_console\n`)
@@ -160,57 +164,142 @@ async function qualify() {
   const migrations = 'bff/security/postgres'
   for (const name of (await readdir(migrations)).filter(name => name.endsWith('.sql')).sort()) await database.query(await readFile(join(migrations, name), 'utf8'))
   const primaryNs = `ok223-primary-${runId}`
-  await k('a', 'create', 'namespace', primaryNs)
-  await k('a', '-n', primaryNs, 'create', 'secret', 'generic', 'primary-tls', `--from-file=tls.crt=${join(root, 'server.crt')}`,
-    `--from-file=tls.key=${join(root, 'server.key')}`, `--from-file=client-ca.crt=${join(root, 'ca.crt')}`)
-  await run('helm', ['upgrade', '--install', 'primary-producer', process.env.OK223_LAB_CHART,
-    '--kubeconfig', owned.a, '--kube-context', 'kind-ok223-onboard-a', '-n', primaryNs, '--wait', '--timeout', '90s',
-    ...[ `image=${image}`, 'clusterName=lab-primary', 'tenantId=platform', 'environmentId=lab', 'tls.existingSecret=primary-tls', `tls.clientIdentity=${identity}` ].flatMap(value => ['--set-string', value])])
+  const environmentId = 'ok-shared'
+  const primaryName = 'lab-primary'
+  const primaryUid = (await k('a', 'get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}')).trim()
+  const secondaryUid = (await k('b', 'get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}')).trim()
+  assert.notEqual(primaryUid, secondaryUid)
+  const createTlsNamespace = async (target, namespace) => {
+    await k(target, 'create', 'namespace', namespace)
+    await k(target, '-n', namespace, 'create', 'secret', 'generic', 'legacy-tls', `--from-file=tls.crt=${join(root, 'server.crt')}`,
+      `--from-file=tls.key=${join(root, 'server.key')}`, `--from-file=client-ca.crt=${join(root, 'ca.crt')}`)
+  }
+  await createTlsNamespace('a', primaryNs)
+  await k('a', '-n', primaryNs, 'create', 'deployment', 'hosting-application', `--image=${image}`, '--',
+    'python3', '-c', 'from time import sleep; sleep(600)')
+  await k('a', '-n', primaryNs, 'rollout', 'status', 'deployment/hosting-application', '--timeout=90s')
+  await k('a', '-n', primaryNs, 'create', 'configmap', 'catalog-ownership', '--from-literal=ownership.json=' + JSON.stringify({ tenants: {
+    'hosting/lab-primary': 'platform', 'management/lab-mgmt': 'platform', 'external/ok-ai': 'platform',
+  } }))
+  await k('a', '-n', primaryNs, 'create', 'configmap', 'legacy-catalog', '--from-literal=observations.json=' + JSON.stringify({ clusters: [
+    { name: 'ok-ai', profile: 'Console hosting cluster', readiness: 'Unknown', observedAt: '2020-01-01T00:00:00Z' },
+  ] }))
+  const hosting = { deployment: 'hosting-application', managementName: 'lab-mgmt', ownershipConfigMap: 'catalog-ownership',
+    observationsConfigMap: 'legacy-catalog', placementDeployments: ['hosting-application'], environmentName: 'Qualification catalogue' }
+  const deployLegacy = async (target, namespace, name, clusterName, additions = {}) => {
+    const values = await tempFile(`${name}.json`, JSON.stringify({ image, clusterName, environmentId, tenantId: 'platform',
+      tls: { existingSecret: 'legacy-tls', clientIdentity: identity }, ...additions }))
+    const rendered = await run('helm', ['template', name, process.env.OK223_LAB_CHART, '-n', namespace, '-f', values])
+    await k(target, '-n', namespace, 'apply', '-f', await tempFile(`${name}.yaml`, rendered))
+    await k(target, '-n', namespace, 'set', 'env', `deployment/${name}`, 'OK_OBSERVER_HOSTING_PROFILE=Console hosting cluster')
+    await k(target, '-n', namespace, 'rollout', 'status', `deployment/${name}`, '--timeout=90s')
+  }
+  await deployLegacy('a', primaryNs, 'primary-producer', primaryName, { hosting })
   const primaryPort = await port()
-  await forwarding('a', primaryNs, 'primary-producer', primaryPort)
+  let primaryForward = await forwarding('a', primaryNs, 'primary-producer', primaryPort)
+  const oldNamespace = `ok223-legacy-${runId}`
+  await createTlsNamespace('b', oldNamespace)
+  await deployLegacy('b', oldNamespace, 'legacy-observer', 'ok-ai', { workloadInventory: { [oldNamespace]: ['legacy-observer'] } })
+  const oldPort = await port()
+  let oldForward = await forwarding('b', oldNamespace, 'legacy-observer', oldPort)
   const routes = []
   for (const id of ['a', 'b']) {
     const targetPort = await port()
-    const namespace = `ok223-${id}-${runId}`
-    routes.push({ id, namespace, clusterName: `lab-${id}`, endpoint: `https://127.0.0.1:${targetPort}/api/console-observed-state/v0alpha2`,
+    const namespace = id === 'a' ? primaryNs : `ok223-${id}-${runId}`
+    routes.push({ id, namespace, clusterName: id === 'a' ? primaryName : 'ok-ai',
+      expectedClusterUid: id === 'a' ? primaryUid : secondaryUid, ...(id === 'a' ? { hosting } : {}),
+      endpoint: `https://127.0.0.1:${targetPort}/api/console-observed-state/v0alpha2`,
       clientIdentity: identity, clientCaFile: join(root, 'ca.crt'), clientCertificateFile: join(root, 'client.crt'),
       clientKeyFile: join(root, 'client.key'), ingressPeers: [], workloadInventory: { [namespace]: ['openkubes-observer'] } })
   }
-  const settings = { terminal: { clientId: 'lab-installer', jwks: `${issuer}/jwks` },
+  const settings = { terminal: localAuth ? undefined : { clientId: 'lab-installer', jwks: `${issuer}/jwks` },
     chart: { archive, image, sha256: digest(chart).digest('hex') }, routes }
   const readPermissions = ['platform.read', 'clusters.read', 'evidence.read', 'clusters.register']
   const subjects = { version: 'v1', subjects: [
     { providerSubject: 'lab-operator', identityId: 'lab-operator', displayName: 'Lab Operator', tenantIds: ['platform'], permissions: readPermissions, assurance: ['Federated'] },
     { providerSubject: 'foreign-operator', identityId: 'foreign-operator', displayName: 'Foreign Operator', tenantIds: ['foreign'], permissions: readPermissions, assurance: ['Federated'] },
   ] }
-  const env = { ...process.env, NODE_EXTRA_CA_CERTS: join(root, 'ca.crt'), OK_CONSOLE_DEPLOYMENT_POLICY: 'observed-read-only',
+  const operatorPassword = randomBytes(24).toString('hex')
+  const dryRun = await listen(tls, async (request, response) => {
+    let body = ''
+    for await (const chunk of request) body += chunk
+    const input = JSON.parse(body)
+    response.writeHead(input.dryRun === true ? 200 : 400, { 'Content-Type': 'application/json' })
+    response.end(JSON.stringify({ operation: 'CreateCluster', mutationAllowed: false }))
+  })
+  const bootstrapSalt = randomBytes(16)
+  const bootstrap = await tempFile('bootstrap.json', JSON.stringify({ version: 'v1', accounts: [{
+    username: 'lab-bootstrap', enabled: true, salt: bootstrapSalt.toString('base64'),
+    verifier: scryptSync(operatorPassword, bootstrapSalt, 32, { N:32768, r:8, p:1, maxmem:67108864 }).toString('base64'),
+    identityId: 'lab-bootstrap', displayName: 'Lab Bootstrap', environmentId, tenantIds: ['platform'],
+    permissions: ['local.users.initialize'],
+  }] }))
+  const env = { ...process.env, NODE_EXTRA_CA_CERTS: join(root, 'ca.crt'),
     OK_CONSOLE_BFF_HOST: '127.0.0.1', OK_CONSOLE_BFF_PORT: String(consolePort), OK_CONSOLE_ORIGIN: consoleOrigin,
     OK_CONSOLE_LOCAL_TLS_CERT_FILE: join(root, 'server.crt'), OK_CONSOLE_LOCAL_TLS_KEY_FILE: join(root, 'server.key'),
     OK_CONSOLE_SESSION_STORE_MODE: 'postgres', OK_CONSOLE_POSTGRES_URL_FILE: await tempFile('pg.url', url),
     OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK: 'true', OK_CONSOLE_SESSION_EPOCH: runId, OK_CONSOLE_AUTHORIZATION_REVISION: runId,
     OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID: 'lab', OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE: await tempFile('session-keys',
       JSON.stringify({ lab: randomBytes(32).toString('base64') })),
-    OK_CONSOLE_ENVIRONMENT_ID: 'lab', OK_CONSOLE_TENANT_ID: 'platform', OK_CONSOLE_LOCAL_ACCESS_MODE: 'disabled',
-    OK_CONSOLE_OIDC_ENABLED: 'true', OK_CONSOLE_OIDC_PROVIDER_ID: 'lab-oidc', OK_CONSOLE_OIDC_ISSUER: issuer,
-    OK_CONSOLE_OIDC_CLIENT_ID: 'lab-console', OK_CONSOLE_OIDC_CLIENT_SECRET_FILE: await tempFile('oidc-secret', clientSecret),
-    OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE: await tempFile('subjects.json', JSON.stringify(subjects)),
+    OK_CONSOLE_ENVIRONMENT_ID: environmentId, OK_CONSOLE_TENANT_ID: 'platform', OK_CONSOLE_LOCAL_ACCESS_MODE: 'disabled',
+    ...(localAuth ? { NODE_ENV: 'development', OK_CONSOLE_PROFILE: 'ok-local', OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true',
+      OK_CONSOLE_OIDC_ENABLED: 'false', OK_CONSOLE_LOCAL_ACCESS_MODE: 'bootstrap', OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE: bootstrap,
+    } : { OK_CONSOLE_OIDC_ENABLED: 'true', OK_CONSOLE_OIDC_PROVIDER_ID: 'lab-oidc', OK_CONSOLE_OIDC_ISSUER: issuer,
+      OK_CONSOLE_OIDC_CLIENT_ID: 'lab-console', OK_CONSOLE_OIDC_CLIENT_SECRET_FILE: await tempFile('oidc-secret', clientSecret),
+      OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE: await tempFile('subjects.json', JSON.stringify(subjects)),
+    }),
     OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE: await tempFile('pepper', randomBytes(32).toString('base64')),
     OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes', OK_CONSOLE_OBSERVED_STATE_URL: `https://127.0.0.1:${primaryPort}/api/console-observed-state/v0alpha2`,
     OK_CONSOLE_OBSERVED_STATE_CA_FILE: join(root, 'ca.crt'), OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE: join(root, 'client.crt'),
-    OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE: join(root, 'client.key'), OK_CONSOLE_ENROLLMENT_FILE: await tempFile('settings.json', JSON.stringify(settings)) }
-  const bff = child(process.execPath, ['bff/server.mjs'], env)
+    OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE: join(root, 'client.key'), OK_CONSOLE_ENROLLMENT_FILE: await tempFile('settings.json', JSON.stringify(settings)),
+    OK_CONSOLE_OK162_SECONDARY_URL: `https://127.0.0.1:${oldPort}/api/console-observed-state/v0alpha2`,
+    OK_CONSOLE_OK162_SECONDARY_CA_FILE: join(root, 'ca.crt'), OK_CONSOLE_OK162_SECONDARY_CLIENT_CERT_FILE: join(root, 'client.crt'),
+    OK_CONSOLE_OK162_SECONDARY_CLIENT_KEY_FILE: join(root, 'client.key'),
+    OK_CONSOLE_DRY_RUN_URL: `${dryRun}/dry-run`,
+  }
   browser = await chromium.launch({ headless: true })
   const session = await browser.newContext({ ignoreHTTPSErrors: true })
-  await waitFor('Console HTTPS', async () => {
-    if (bff.exitCode !== null) throw new Error(`Console failed to start: ${bff.lines.join('').slice(0, 1000)}`)
-    return (await session.request.get(`${consoleOrigin}/health/ready`)).status() === 204
-  }, 20_000, 200)
+  let bff
+  const startBff = async (overrides = {}) => {
+    if (bff) {
+      kill(bff)
+      await waitFor('BFF release of listener', () => bff.exitCode !== null || bff.signalCode, 5000, 100)
+    }
+    bff = child(process.execPath, ['bff/server.mjs'], { ...env, ...overrides })
+    await waitFor('Console HTTPS', async () => {
+      if (bff.exitCode !== null) throw new Error(`Console failed to start: ${bff.lines.join('').slice(0, 1500)}`)
+      return (await session.request.get(`${consoleOrigin}/health/ready`).catch(() => undefined))?.status() === 204
+    }, 20_000, 200)
+  }
+  await startBff()
   const page = await session.newPage()
+  if (localAuth) {
+    const bootstrapClient = new LocalIdentityClient({ origin: consoleOrigin, ca: await readFile(join(root, 'ca.crt')) })
+    try {
+      await bootstrapClient.request('/api/console/v0/auth/local', { username: 'lab-bootstrap', password: operatorPassword, reason: 'Disposable onboarding lab' })
+      await bootstrapClient.request('/api/console/v0/local-identity/initialize', { username: 'lab-admin', password: operatorPassword })
+    } finally { await bootstrapClient.close() }
+    const auth = await session.request.post(`${consoleOrigin}/api/console/v0/local-identity/login`,
+      { headers: { Origin: consoleOrigin }, data: { username: 'lab-admin', password: operatorPassword } })
+    assert.equal(auth.status(), 200)
+  }
   await page.goto(`${consoleOrigin}/#/clusters`)
-  await page.getByRole('button', { name: /Continue with OpenKubes Identity/ }).click()
-  await page.getByRole('button', { name: /Continue to identity provider/ }).click()
-  try { await expect(page.getByText('Lab Operator', { exact: true })).toBeVisible() }
-  catch (error) { console.error(JSON.stringify({ exchange: audit.exchange, assertionCount: audit.assertions.length, diagnostics: bff.lines.filter(line => line.includes('OIDC_CALLBACK_FAILED')).slice(-3) })); throw error }
+  if (!localAuth) {
+    await page.getByRole('button', { name: /Continue with OpenKubes Identity/ }).click()
+    await page.getByRole('button', { name: /Continue to identity provider/ }).click()
+    await expect(page.getByText('Lab Operator', { exact: true })).toBeVisible()
+  }
+  const mutationHeaders = async () => ({ Origin: consoleOrigin,
+    'X-CSRF-Token': (await session.cookies()).find(cookie => cookie.name === '__Host-ok_console_csrf').value })
+  const inventory = async cluster => (await (await session.request.get(`${consoleOrigin}/api/console/v0/overview?workloadClusterId=cluster-${cluster}`,
+    { headers: { 'X-OpenKubes-Workload-Inventory': 'v1' } })).json()).data.workloadInventory
+  assert.ok((await inventory('ok-ai')).deployments.some(item => item.name === 'legacy-observer'))
+  await expect(page.getByRole('button', { name: 'Create Cluster' })).toBeVisible()
+  const dryRunResult = await session.request.post(`${consoleOrigin}/api/console/v0/operations/create-cluster/dry-run`,
+    { data: { contract: { kind: 'ClusterIntent' } } })
+  assert.equal(dryRunResult.status(), 200)
+  assert.equal((await dryRunResult.json()).data.mutationAllowed, false)
+  console.log('PASS: existing lifecycle entry and manual secondary inventory available before cutover')
   const forwards = new Map()
   const proofs = new Map()
   const enroll = async route => {
@@ -226,20 +315,28 @@ async function qualify() {
     const installer = await session.request.get(`${consoleOrigin}/api/console/v0/enrollment/installer`)
     assert.equal(digest(await installer.body()).digest('hex'), hash)
     const path = await tempFile(`installer-${route.id}.mjs`, await installer.body())
-    const install = child(process.execPath, [path, '--origin', consoleOrigin, '--intent', intent, '--context', `kind-ok223-onboard-${route.id}`],
-      { ...process.env, NODE_EXTRA_CA_CERTS: join(root, 'ca.crt'), KUBECONFIG: owned[route.id] })
-    const auth = await waitFor('terminal authorization URL', () => install.lines.join('').match(/https:\/\/[^\s]+\/authorize\?[^\s]+/)?.[0], 15_000, 100)
-    const login = await session.newPage()
+    const args = ['--origin', consoleOrigin, '--intent', intent, '--context', `kind-ok223-onboard-${route.id}`]
+    const installerEnv = { ...process.env, NODE_EXTRA_CA_CERTS: join(root, 'ca.crt'), KUBECONFIG: owned[route.id] }
     const assertionStart = audit.assertions.length
-    await login.goto(auth)
-    await login.close()
+    const install = localAuth
+      ? child('python3', ['bff/fixtures/ok214_cli_pty.py'], installerEnv,
+        { node: process.execPath, cli: path, args, password: operatorPassword, answers: ['lab-admin', operatorPassword],
+          prompts: ['Local administrator username: ', 'Local administrator password: '], timeout: 125 })
+      : child(process.execPath, [path, ...args], installerEnv)
+    if (!localAuth) {
+      const auth = await waitFor('terminal authorization URL', () => install.lines.join('').match(/https:\/\/[^\s]+\/authorize\?[^\s]+/)?.[0], 15_000, 100)
+      const login = await session.newPage()
+      await login.goto(auth)
+      await login.close()
+    }
     await waitFor('helm and enrollment', () => {
       if (install.exitCode && install.exitCode !== 0) throw new Error(install.lines.at(-1))
       return install.exitCode === 0
     }, 112_000, 200)
     assert.ok(install.lines.join('').includes('Producer enrolled.'))
     const binding = (await database.query('SELECT cluster_uid, server_certificate FROM ok_console.cluster_enrollments WHERE intent_id = $1', [intent])).rows[0]
-    assert.ok(binding && audit.assertions.length === assertionStart + 1)
+    assert.ok(binding && audit.assertions.length === assertionStart + (localAuth ? 0 : 1))
+    assert.equal(binding.cluster_uid, route.expectedClusterUid)
     proofs.set(route.id, { intent, assertion: audit.assertions[assertionStart], clusterUid: binding.cluster_uid, certificate: binding.server_certificate })
     forwards.set(route.id, await forwarding(route.id, route.namespace, 'openkubes-observer', Number(new URL(route.endpoint).port)))
     await page.goto(`${consoleOrigin}/#/clusters`)
@@ -252,6 +349,7 @@ async function qualify() {
     }
     const release = await run('helm', ['get', 'all', 'openkubes-observer', '--kubeconfig', owned[route.id], '-n', route.namespace])
     assert.doesNotMatch(release, /PRIVATE KEY|tls\.key:|id_token|access_token/)
+    assert.ok(!release.includes(operatorPassword) && !bff.lines.join('').includes(operatorPassword) && !install.lines.join('').includes(operatorPassword))
     assert.ok(audit.assertions.every(assertion => !release.includes(assertion) && !installCommand.includes(assertion) && !bff.lines.join('').includes(assertion)))
     const sa = `--as=system:serviceaccount:${route.namespace}:openkubes-observer`
     assert.equal((await k(route.id, 'auth', 'can-i', 'get', 'namespace/kube-system', sa)).trim(), 'yes')
@@ -265,8 +363,8 @@ async function qualify() {
   const proof = proofs.get('b')
   const terminalEndpoint = `${consoleOrigin}/api/console/v0/enrollment/terminal`
   assert.notEqual(proofs.get('a').clusterUid, proof.clusterUid)
-  assert.equal((await session.request.post(terminalEndpoint, { data: { ...proof, clusterUid: proofs.get('a').clusterUid } })).status(), 403)
-  assert.equal((await session.request.post(terminalEndpoint, { data: proof })).status(), 200)
+  assert.equal((await session.request.post(terminalEndpoint, { headers: await mutationHeaders(), data: { ...proof, clusterUid: proofs.get('a').clusterUid } })).status(), 403)
+  assert.equal((await session.request.post(terminalEndpoint, { headers: await mutationHeaders(), data: proof })).status(), 200)
   assert.equal((await database.query('SELECT count(*)::int AS total FROM ok_console.cluster_enrollments')).rows[0].total, 2)
   const browserState = JSON.stringify(await session.storageState())
   assert.ok(audit.assertions.every(assertion => !browserState.includes(assertion)))
@@ -274,12 +372,25 @@ async function qualify() {
   await page.goto(`${consoleOrigin}/#/workloads`)
   await page.getByRole('combobox', { name: 'Filter workloads by cluster' }).selectOption(b.clusterName)
   await expect(page.getByRole('button', { name: 'View Pods (1)' })).toBeVisible({ timeout: 20_000 })
-  const evidenceUrl = `${consoleOrigin}/api/console/v0/evidence/ev-${b.clusterName}-hosting-state`
+  const evidenceUrl = `${consoleOrigin}/api/console/v0/evidence/ev-${b.clusterName}-external-observation`
   const evidenceBefore = await (await session.request.get(evidenceUrl)).json()
   assert.equal(evidenceBefore.meta.freshness, 'Current')
   assert.equal(evidenceBefore.data.clusterId, `cluster-${b.clusterName}`)
   console.log('PASS: live Deployment and Pod inventory in the existing Workloads view and current Evidence through the Console BFF')
   const focus = name => page.getByRole('row').filter({ hasText: name })
+  await page.goto(`${consoleOrigin}/#/clusters`)
+  await expect(focus(b.clusterName)).toHaveCount(1)
+  await expect(focus(a.clusterName)).toHaveCount(1)
+  await k('b', '-n', oldNamespace, 'scale', 'deployment/legacy-observer', '--current-replicas=1', '--replicas=0')
+  assert.ok((await inventory('ok-ai')).deployments.some(item => item.name === 'openkubes-observer'))
+  console.log('PASS: Helm secondary serves inventory with the old deployment stopped and preserves one cluster ID and the existing Evidence address')
+  const retiredForward = oldForward
+  kill(retiredForward)
+  await waitFor('legacy secondary forward exit', () => retiredForward.exitCode !== null || retiredForward.signalCode, 5000, 100)
+  await k('b', '-n', oldNamespace, 'scale', 'deployment/legacy-observer', '--current-replicas=0', '--replicas=1')
+  await k('b', '-n', oldNamespace, 'rollout', 'status', 'deployment/legacy-observer', '--timeout=90s')
+  oldForward = await forwarding('b', oldNamespace, 'legacy-observer', oldPort)
+
   const liveFetch = createObservedStateMtlsFetch({ ca: proof.certificate,
     certificate: await readFile(join(root, 'client.crt')), privateKey: await readFile(join(root, 'client.key')) })
   const live = await liveFetch(new URL(b.endpoint), { headers: { 'X-OpenKubes-Cluster-Identity': 'v1' }, signal: AbortSignal.timeout(5000) })
@@ -336,7 +447,6 @@ async function qualify() {
     await page.goto(`${consoleOrigin}/#/clusters`)
     await expect(focus(b.clusterName)).toContainText('Unknown', { timeout: 45_000 })
     await expect(focus(a.clusterName)).toContainText('Current observation')
-    await expect(focus('lab-primary')).toContainText('Current observation')
   } finally {
     const stoppedForward = forwards.get('b')
     kill(stoppedForward)
@@ -349,18 +459,59 @@ async function qualify() {
   const evidenceAfter = await (await session.request.get(evidenceUrl)).json()
   assert.equal(evidenceAfter.meta.freshness, 'Current')
   assert.ok(evidenceAfter.meta.observedAt > evidenceBefore.meta.observedAt)
-  const revoked = await session.request.delete(`${consoleOrigin}/api/console/v0/enrollment`, { data: { routeId: b.id }, headers: { Origin: consoleOrigin } })
-  assert.equal(revoked.status(), 200)
+  const revoke = async routeId => (await session.request.delete(`${consoleOrigin}/api/console/v0/enrollment`,
+    { data: { routeId }, headers: await mutationHeaders() })).status()
+  assert.equal(await revoke(b.id), 200)
   await page.reload()
-  await expect(focus(b.clusterName)).toHaveCount(0, { timeout: 20_000 })
+  await expect(focus(b.clusterName)).toHaveCount(1)
+  await expect(focus(b.clusterName)).toContainText('Current observation')
+  assert.ok((await inventory('ok-ai')).deployments.some(item => item.name === 'legacy-observer'))
+  console.log('PASS: explicit secondary rollback restores the original legacy observation, inventory and stable catalogue slot')
+
+  const primaryProof = proofs.get('a')
+  const primaryCert = await tempFile('promoted-primary.crt', primaryProof.certificate)
+  await startBff({ OK_CONSOLE_OBSERVED_STATE_URL: a.endpoint, OK_CONSOLE_OBSERVED_STATE_CA_FILE: primaryCert,
+    OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID: primaryUid })
+  await k('a', '-n', primaryNs, 'scale', 'deployment/primary-producer', '--current-replicas=1', '--replicas=0')
+  await page.reload()
+  await expect(focus(a.clusterName)).toHaveCount(1)
   await expect(focus(a.clusterName)).toContainText('Current observation')
-  audit.foreign = true
-  const foreign = await browser.newContext({ ignoreHTTPSErrors: true })
-  const foreignPage = await foreign.newPage()
-  await foreignPage.goto(`${consoleOrigin}/api/console/v0/auth/oidc/start`)
-  assert.equal((await foreign.request.get(`${consoleOrigin}/api/console/v0/enrollment`)).status(), 403)
-  await foreign.close()
-  console.log('PASS: two real Kubernetes clusters enrolled through the Console UI and terminal OIDC/PKCE installer. Inventory, outage isolation, recovery, revocation and foreign-tenant denial verified.')
+  await expect(focus(b.clusterName)).toContainText('Current observation')
+  await expect(focus('lab-mgmt')).toHaveCount(1)
+  assert.ok((await inventory(a.clusterName)).deployments.some(item => item.name === 'openkubes-observer'))
+  const ownedRole = JSON.parse(await k('a', '-n', primaryNs, 'get', 'role', 'openkubes-observer', '-o', 'json'))
+  assert.deepEqual(ownedRole.rules[0].resourceNames, ['hosting-application'])
+  const previousPrimary = primaryForward
+  kill(previousPrimary)
+  await waitFor('legacy primary forward exit', () => previousPrimary.exitCode !== null || previousPrimary.signalCode, 5000, 100)
+  await k('a', '-n', primaryNs, 'scale', 'deployment/primary-producer', '--current-replicas=0', '--replicas=1')
+  await k('a', '-n', primaryNs, 'rollout', 'status', 'deployment/primary-producer', '--timeout=90s')
+  primaryForward = await forwarding('a', primaryNs, 'primary-producer', primaryPort)
+  await startBff()
+  assert.equal(await revoke(a.id), 200)
+  await page.reload()
+  await expect(focus(a.clusterName)).toContainText('Current observation')
+  await expect(focus(b.clusterName)).toContainText('Current observation')
+  console.log('PASS: promoted Helm hosting producer serves its own health, management catalogue and inventory with the old primary stopped, then restores the old primary')
+  const other = await browser.newContext({ ignoreHTTPSErrors: true })
+  if (localAuth) {
+    const admin = new LocalIdentityClient({ origin: consoleOrigin, ca: await readFile(join(root, 'ca.crt')) })
+    try {
+      await admin.request('/api/console/v0/local-identity/login', { username: 'lab-admin', password: operatorPassword })
+      await admin.request('/api/console/v0/local-identity/create', { username: 'lab-reader', password: operatorPassword, consoleReader: true })
+    } finally { await admin.close() }
+    const reader = await other.request.post(`${consoleOrigin}/api/console/v0/local-identity/login`,
+      { headers: { Origin: consoleOrigin }, data: { username: 'lab-reader', password: operatorPassword } })
+    assert.equal(reader.status(), 200)
+  } else {
+    audit.foreign = true
+    const otherPage = await other.newPage()
+    await otherPage.goto(`${consoleOrigin}/api/console/v0/auth/oidc/start`)
+  }
+  assert.equal((await other.request.get(`${consoleOrigin}/api/console/v0/enrollment`)).status(), 403)
+  await other.close()
+  console.log(`PASS: two real Kubernetes clusters qualified with ${localAuth ? 'local administrator authentication and no IdP' : 'OIDC and terminal PKCE'}.`)
+
 }
 
 const timer = setTimeout(() => { for (const worker of commands) kill(worker); process.exitCode = 1 }, 385_000)

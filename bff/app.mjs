@@ -348,7 +348,7 @@ export const createConsoleBffHandler = ({
           throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot read the requested inventory.')
         }
       }
-      const includeWorkloadInventory = wantsWorkloadInventory && !selectInventory
+      const includeWorkloadInventory = wantsWorkloadInventory && (!selectInventory || inventoryClusterId !== PILOT_CLUSTER_ID)
       const includeVMInventory = overview && request.headers[VM_INVENTORY_HEADER] === 'v1' &&
         authorization.identity.permissions.includes('clusters.read')
       try {
@@ -371,17 +371,24 @@ export const createConsoleBffHandler = ({
       }
       const primary = authorizedSnapshot(sourceSnapshot, authorization.scope, { includeWorkloadInventory, includeVMInventory })
       const resource = url.pathname.slice(ROUTE_PREFIX.length)
-      let snapshot = ok162Source
-        ? await projectOk162Pilot({ primary, source: ok162Source, resource, selectInventory: pilotInventory })
-        : primary
-      if (enrollment && !pilotInventory) {
+      let snapshot = primary
+      let enrollmentUnavailable = false
+      if (enrollment) {
         try {
-          snapshot = await enrollment.project({ primary: snapshot, scope: authorization.scope, resource, inventoryClusterId })
+          snapshot = await enrollment.project({ primary, scope: authorization.scope, resource, inventoryClusterId })
         } catch (error) {
           if (error instanceof ConsoleBffError) throw error
           // A separate catalogue failure must not make the primary source unavailable.
           if (selectInventory) throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The cluster inventory source is unavailable.', true)
+          enrollmentUnavailable = true
         }
+      }
+      if (ok162Source && !snapshot.enrolledClusterIds?.includes(PILOT_CLUSTER_ID) &&
+        !(enrollmentUnavailable && enrollment.migratesPilot)) {
+        snapshot = await projectOk162Pilot({ primary: snapshot, source: ok162Source, resource, selectInventory: pilotInventory })
+      }
+      if (selectInventory && snapshot.workloadInventory?.clusterId !== inventoryClusterId) {
+        snapshot = { ...snapshot, workloadInventory: undefined }
       }
       const payload = routeResponse({
         pathname: url.pathname,

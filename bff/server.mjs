@@ -98,7 +98,7 @@ export const createConsoleServer = async ({
     },
   })
   let factory = serverFactory ?? createServer
-  if (env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || basePolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
+  if (env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || basePolicy?.enrollment || basePolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
     const tlsFile = async (name) => {
       if (!env[name]?.startsWith('/')) throw new Error('Local HTTPS requires absolute certificate/key paths.')
       const bytes = await readFile(env[name])
@@ -117,7 +117,7 @@ export const createConsoleServer = async ({
 const startConsoleServer = async () => {
   const runtime = await createConsoleServer()
   const { server, sessionRuntime, host, port, sourceMode, branding, deploymentPolicy } = runtime
-  const https = process.env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || deploymentPolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY
+  const https = process.env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || deploymentPolicy?.enrollment || deploymentPolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY
   server.listen(port, host, () => {
     console.log(`OpenKubes Console runtime listening on ${https ? 'https' : 'http'}://${host}:${port}`)
     console.log(`Observed-state source: ${sourceMode}`)

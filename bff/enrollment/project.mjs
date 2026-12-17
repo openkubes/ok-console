@@ -10,8 +10,8 @@ const sourceFor = (route, row) => new OpenKubesObservedStateAdapter({
   fetchImpl: createObservedStateMtlsFetch({ ca: row.server_certificate, certificate: route.clientCertificate, privateKey: route.clientKey }),
 })
 
-export const createEnrollmentProjection = ({ store, routes, createSource = sourceFor }) => async ({ primary, scope, resource, inventoryClusterId }) => {
-  const list = resource === '/clusters'
+export const createEnrollmentProjection = ({ store, routes, createSource = sourceFor, primaryEndpoint, primaryClusterUid }) => async ({ primary, scope, resource, inventoryClusterId }) => {
+  const list = resource === '/clusters' || resource === '/overview'
   const detail = /^\/clusters\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
   const evidence = /^\/evidence\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
   if (!list && !detail && !evidence && !inventoryClusterId) return primary
@@ -19,11 +19,19 @@ export const createEnrollmentProjection = ({ store, routes, createSource = sourc
   const views = await Promise.all(rows.map(async (row) => {
     const route = routes.get(row.route_id)
     if (!route || route.environmentId !== row.environment_id || route.tenantId !== row.tenant_id) return null
+    // The promoted hosting producer is already queried as the primary catalogue.
+    if (primaryClusterUid === row.cluster_uid && primaryEndpoint === route.endpoint.href) return null
     const clusterId = `cluster-${route.clusterName}`
     const evidenceId = `ev-${route.clusterName}-hosting-state`
     const previous = primary.clusters.find(item => item.id === clusterId)
-    if (previous && (previous.ownership?.environmentId !== route.environmentId || previous.ownership?.tenantId !== route.tenantId)) return null
-    const reference = previous?.evidenceId ?? evidenceId
+    if ((inventoryClusterId && inventoryClusterId !== clusterId) ||
+      (route.expectedClusterUid && row.cluster_uid !== route.expectedClusterUid)) return null
+    if (previous && (!route.expectedClusterUid || previous.ownership?.environmentId !== route.environmentId ||
+      previous.ownership?.tenantId !== route.tenantId)) return null
+    const managed = previous && (previous.role === 'Management plane' || previous.compatibility === 'Supported')
+    const reference = managed ? evidenceId : previous?.evidenceId ?? evidenceId
+    if (primary.evidence.some(item => item.id === reference && (item.clusterId !== clusterId ||
+      item.classification === 'Immutable' || item.type !== 'Observation'))) return null
     if (!list && detail !== clusterId && inventoryClusterId !== clusterId && evidence !== reference) return null
     const observed = await readHostingObservation(createSource(route, row), primary, { evidenceId: reference }, Boolean(inventoryClusterId), {
       clusterId, clusterName: route.clusterName, environment: route.environmentId, tenant: route.tenantId, evidenceId,
@@ -32,29 +40,31 @@ export const createEnrollmentProjection = ({ store, routes, createSource = sourc
     const current = observed?.freshness === 'Current'
     if (current && !await store.activate(row.intent_id)) return null
     if (!current && !row.activated_at) return null
-    const cluster = {
+    const cluster = managed ? previous : {
       id: clusterId, name: route.clusterName, role: previous?.role ?? 'Workload cluster',
       profile: previous?.profile ?? 'Kubernetes observation', provider: previous?.provider ?? 'Kubernetes',
       region: previous?.region ?? 'unknown', kubernetesVersion: observed?.cluster.kubernetesVersion ?? previous?.kubernetesVersion ?? 'unknown',
-      readiness: previous?.role === 'Management plane' ? previous.readiness : current ? observed.cluster.readiness : 'Unknown',
+      readiness: current ? observed.cluster.readiness : 'Unknown',
       compatibility: 'Read only', contractVersion: observed?.cluster.contractVersion ?? 'unknown',
       revision: observed?.cluster.revision ?? 'unknown', evidenceId: reference, capabilities: previous?.capabilities ?? [],
       lifecycle: current ? observed.cluster.lifecycle : [],
     }
-    return { cluster, observed, current }
+    return { cluster, reference, observed, current }
   }))
   const allowed = views.filter(Boolean)
+  if (!allowed.length) return primary
+  const enrolledClusterIds = allowed.map(view => view.cluster.id)
   if (inventoryClusterId) {
     const selected = allowed[0]
-    return { ...primary, workloadInventory: selected?.current && selected.observed.workloadInventory
+    return { ...primary, enrolledClusterIds, workloadInventory: selected.current && selected.observed.workloadInventory
       ? selected.observed.workloadInventory : unavailableInventory(inventoryClusterId) }
   }
   if (list) {
     const byId = new Map(allowed.map(view => [view.cluster.id, view]))
     const known = new Set(primary.clusters.map(item => item.id))
-    const replacedEvidence = new Set(allowed.map(view => view.cluster.evidenceId))
+    const replacedEvidence = new Set(allowed.map(view => view.reference))
     return {
-      ...primary,
+      ...primary, enrolledClusterIds,
       clusters: [...primary.clusters.map(item => byId.get(item.id)?.cluster ?? item),
         ...allowed.filter(view => !known.has(view.cluster.id)).map(view => view.cluster)],
       evidence: [...primary.evidence.filter(item => !replacedEvidence.has(item.id)),
@@ -62,11 +72,10 @@ export const createEnrollmentProjection = ({ store, routes, createSource = sourc
     }
   }
   const view = allowed[0]
-  if (!view) return primary
   if (evidence && !view.observed) throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The cluster Evidence source is unavailable.', true)
   return {
-    ...primary, clusters: [view.cluster], evidence: [
-      ...primary.evidence.filter(item => item.clusterId === view.cluster.id && item.id !== view.cluster.evidenceId),
+    ...primary, enrolledClusterIds, clusters: [view.cluster], evidence: [
+      ...primary.evidence.filter(item => item.clusterId === view.cluster.id && item.id !== view.reference),
       ...(view.observed ? [view.observed.evidence] : []),
     ],
     observedAt: view.observed?.observedAt ?? primary.observedAt, sourceRevision: view.observed?.sourceRevision ?? primary.sourceRevision,

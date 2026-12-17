@@ -319,7 +319,9 @@ async function qualify() {
     for (const evidence of replay.data.evidence) evidence.observedAt = old
     await page.reload()
     await expect(focus(b.clusterName)).toContainText('Unknown', { timeout: 20_000 })
-    await expect(focus(b.clusterName)).toContainText(/stale|last observed/i)
+    await expect(focus(b.clusterName)).not.toContainText('Current observation')
+    const staleEvidence = await (await session.request.get(evidenceUrl)).json()
+    assert.equal(staleEvidence.meta.freshness, 'Stale')
     await expect(focus(a.clusterName)).toContainText('Current observation')
     console.log('PASS: swapped Kubernetes identity and stale Evidence on the authenticated transport preserve the other source')
   } finally {

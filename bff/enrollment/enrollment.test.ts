@@ -160,4 +160,22 @@ describe('Console enrollment boundary', () => {
     expect(createSource).toHaveBeenCalledTimes(2)
     expect(store.activate).not.toHaveBeenCalled()
   })
+
+  it('keeps a pinned Evidence address after removing the migrated catalogue placeholder', async () => {
+    const migrated = { ...route, expectedClusterUid: uid, stableEvidenceId: 'ev-original-address' }
+    const ownership = { environmentId: 'lab', tenantId: 'team' }
+    const primary = { environment: { id: 'lab' }, clusters: [], evidence: [], sourceHealth: { freshness: 'Current' } }
+    const observation = {
+      ...primary,
+      clusters: [{ id: 'cluster-target', name: 'target', role: 'Workload cluster', profile: 'Kubernetes observation',
+        evidenceId: 'ev-target-hosting-state', readiness: 'Ready', ownership }],
+      evidence: [{ id: 'ev-target-hosting-state', clusterId: 'cluster-target', freshness: 'Current', ownership }],
+    }
+    const store = { eligible: async () => [row], activate: async () => true }
+    const project = createEnrollmentProjection({ store, routes: new Map([[route.id, migrated]]),
+      createSource: () => ({ readSnapshot: async () => observation }) })
+    const result = await project({ primary, scope, resource: '/evidence/ev-original-address' })
+    expect(result.clusters).toMatchObject([{ id: 'cluster-target', evidenceId: 'ev-original-address' }])
+    expect(result.evidence).toMatchObject([{ id: 'ev-original-address', freshness: 'Current' }])
+  })
 })

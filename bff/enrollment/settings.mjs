@@ -29,11 +29,13 @@ const boundedFile = async (path) => {
 export async function enrollmentSettings(file, { issuer, environmentId, tenantId }) {
   const document = JSON.parse(await boundedFile(file))
   const { terminal, chart, routes } = document
+  let terminalSettings
   if (issuer || terminal !== undefined) {
     const jwks = https(terminal?.jwks)
     if (jwks.origin !== https(issuer).origin || !/^[A-Za-z0-9._-]{1,80}$/.test(terminal.clientId ?? '')) {
       throw new Error('Invalid enrollment issuer or terminal client.')
     }
+    terminalSettings = { clientId: terminal.clientId, jwks }
   }
   if (!chart || !/^[0-9a-f]{64}$/.test(chart.sha256) ||
     !/^[A-Za-z0-9./:_-]+@sha256:[a-f0-9]{64}$/.test(chart.image) ||
@@ -46,12 +48,13 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
   const endpoints = new Set()
   for (const route of routes) {
     const endpoint = https(route.endpoint)
-    const { namespace, expectedClusterUid, hosting } = route
+    const { namespace, expectedClusterUid, hosting, stableEvidenceId } = route
     const scopes = route.workloadInventory ?? {}
     if (!LABEL.test(route.id ?? '') || !LABEL.test(route.clusterName ?? '') || route.clusterName === 'unobserved-management' ||
       !LABEL.test(namespace ?? '') || bound.has(route.id) || names.has(route.clusterName) || endpoints.has(endpoint.href) ||
       (expectedClusterUid !== undefined && !CLUSTER_UID.test(expectedClusterUid)) ||
       (hosting !== undefined && (!expectedClusterUid || !hosting || typeof hosting !== 'object' || Array.isArray(hosting))) ||
+      (stableEvidenceId !== undefined && (!expectedClusterUid || !LABEL.test(stableEvidenceId))) ||
       endpoint.pathname !== '/api/console-observed-state/v0alpha2' || isIP(endpoint.hostname) === 6 ||
       !/^spiffe:\/\/[A-Za-z0-9._/-]{1,240}$/.test(route.clientIdentity ?? '') ||
       Array.isArray(scopes) || typeof scopes !== 'object' || Object.keys(scopes).length > 3 ||
@@ -65,8 +68,8 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
     const clientKey = await boundedFile(route.clientKeyFile)
     names.add(route.clusterName)
     endpoints.add(endpoint.href)
-    bound.set(route.id, { id: route.id, clusterName: route.clusterName, namespace, expectedClusterUid, hosting, environmentId, tenantId,
+    bound.set(route.id, { id: route.id, clusterName: route.clusterName, namespace, expectedClusterUid, hosting, stableEvidenceId, environmentId, tenantId,
       endpoint, clientIdentity: route.clientIdentity, scopes, ingressPeers: route.ingressPeers, clientCa, clientCertificate, clientKey })
   }
-  return { issuer, terminal, chart, routes: bound }
+  return { issuer, terminal: terminalSettings, chart, routes: bound }
 }

@@ -67,10 +67,10 @@ const forwarding = async (target, namespace, service, localPort) => {
 }
 
 const certify = async (name, purpose, san) => {
-  await run('openssl', ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+  await run('openssl', ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-pkeyopt', 'ec_param_enc:named_curve', '-sha256', '-nodes',
     '-keyout', join(root, `${name}.key`), '-out', join(root, `${name}.csr`), '-subj', `/CN=${name}`])
   const extension = await tempFile(`${name}.ext`, `basicConstraints=critical,CA:FALSE\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\nextendedKeyUsage=${purpose}\nsubjectAltName=${san}\n`)
-  await run('openssl', ['x509', '-req', '-in', join(root, `${name}.csr`), '-CA', join(root, 'ca.crt'), '-CAkey', join(root, 'ca.key'),
+  await run('openssl', ['x509', '-req', '-sha256', '-in', join(root, `${name}.csr`), '-CA', join(root, 'ca.crt'), '-CAkey', join(root, 'ca.key'),
     '-CAcreateserial', '-out', join(root, `${name}.crt`), '-extfile', extension, '-days', '1'])
 }
 
@@ -136,7 +136,7 @@ async function qualify() {
     assert.equal(nodes[0].metadata.name, `ok223-onboard-${label}-control-plane`)
     assert.ok(file.startsWith(root))
   }
-  await run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1',
+  await run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-pkeyopt', 'ec_param_enc:named_curve', '-sha256', '-nodes', '-days', '1',
     '-keyout', join(root, 'ca.key'), '-out', join(root, 'ca.crt'), '-subj', '/CN=Disposable OK-223 CA',
     '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'subjectKeyIdentifier=hash'])
   const identity = 'spiffe://lab.openkubes.test/enrollment/reader'
@@ -163,6 +163,17 @@ async function qualify() {
   }, 50_000)
   const migrations = 'bff/security/postgres'
   for (const name of (await readdir(migrations)).filter(name => name.endsWith('.sql')).sort()) await database.query(await readFile(join(migrations, name), 'utf8'))
+  const runtimePassword = randomBytes(24).toString('hex')
+  await database.query(`CREATE ROLE ok223_runtime LOGIN PASSWORD '${runtimePassword}';
+    GRANT USAGE ON SCHEMA ok_console,ok_identity TO ok223_runtime;
+    GRANT SELECT,INSERT,UPDATE,DELETE ON ok_console.sessions,ok_console.oidc_transactions,ok_console.local_access_throttle,ok_identity.login_throttle TO ok223_runtime;
+    GRANT SELECT,INSERT,UPDATE ON ok_console.cluster_enrollments,ok_identity.accounts TO ok223_runtime;
+    GRANT SELECT,UPDATE ON ok_identity.state TO ok223_runtime;
+    GRANT INSERT ON ok_identity.audit,ok_console.authentication_audit,ok_console.local_access_audit TO ok223_runtime;
+    GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console,ok_identity TO ok223_runtime;`)
+  const runtimeUrl = new URL(url)
+  runtimeUrl.username = 'ok223_runtime'
+  runtimeUrl.password = runtimePassword
   const primaryNs = `ok223-primary-${runId}`
   const environmentId = 'ok-shared'
   const primaryName = 'lab-primary'
@@ -207,7 +218,8 @@ async function qualify() {
     const targetPort = await port()
     const namespace = id === 'a' ? primaryNs : `ok223-${id}-${runId}`
     routes.push({ id, namespace, clusterName: id === 'a' ? primaryName : 'ok-ai',
-      expectedClusterUid: id === 'a' ? primaryUid : secondaryUid, ...(id === 'a' ? { hosting } : {}),
+      expectedClusterUid: id === 'a' ? primaryUid : secondaryUid,
+      ...(id === 'a' ? { hosting } : { stableEvidenceId: 'ev-ok-ai-external-observation' }),
       endpoint: `https://127.0.0.1:${targetPort}/api/console-observed-state/v0alpha2`,
       clientIdentity: identity, clientCaFile: join(root, 'ca.crt'), clientCertificateFile: join(root, 'client.crt'),
       clientKeyFile: join(root, 'client.key'), ingressPeers: [], workloadInventory: { [namespace]: ['openkubes-observer'] } })
@@ -237,7 +249,7 @@ async function qualify() {
   const env = { ...process.env, NODE_EXTRA_CA_CERTS: join(root, 'ca.crt'),
     OK_CONSOLE_BFF_HOST: '127.0.0.1', OK_CONSOLE_BFF_PORT: String(consolePort), OK_CONSOLE_ORIGIN: consoleOrigin,
     OK_CONSOLE_LOCAL_TLS_CERT_FILE: join(root, 'server.crt'), OK_CONSOLE_LOCAL_TLS_KEY_FILE: join(root, 'server.key'),
-    OK_CONSOLE_SESSION_STORE_MODE: 'postgres', OK_CONSOLE_POSTGRES_URL_FILE: await tempFile('pg.url', url),
+    OK_CONSOLE_SESSION_STORE_MODE: 'postgres', OK_CONSOLE_POSTGRES_URL_FILE: await tempFile('pg.url', runtimeUrl.toString()),
     OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK: 'true', OK_CONSOLE_SESSION_EPOCH: runId, OK_CONSOLE_AUTHORIZATION_REVISION: runId,
     OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID: 'lab', OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE: await tempFile('session-keys',
       JSON.stringify({ lab: randomBytes(32).toString('base64') })),
@@ -294,6 +306,7 @@ async function qualify() {
   const inventory = async cluster => (await (await session.request.get(`${consoleOrigin}/api/console/v0/overview?workloadClusterId=cluster-${cluster}`,
     { headers: { 'X-OpenKubes-Workload-Inventory': 'v1' } })).json()).data.workloadInventory
   assert.ok((await inventory('ok-ai')).deployments.some(item => item.name === 'legacy-observer'))
+  await page.goto(`${consoleOrigin}/#/clusters`)
   await expect(page.getByRole('button', { name: 'Create Cluster' })).toBeVisible()
   const dryRunResult = await session.request.post(`${consoleOrigin}/api/console/v0/operations/create-cluster/dry-run`,
     { data: { contract: { kind: 'ClusterIntent' } } })

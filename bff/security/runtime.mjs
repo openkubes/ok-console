@@ -485,7 +485,7 @@ export const createSessionRuntime = async ({
       const settings = await enrollmentSettings(env.OK_CONSOLE_ENROLLMENT_FILE, { issuer: enrollmentOidc?.issuer, environmentId, tenantId })
       const transport = await readFile(new URL('../cli/localIdentityTransport.mjs', import.meta.url))
       const installerSource = await readFile(new URL('../enrollment/install.mjs', import.meta.url), 'utf8')
-      const installer = installerSource.replace('./localIdentityTransport.mjs', `data:text/javascript;base64,${transport.toString('base64')}`)
+      const installer = installerSource.replace('../cli/localIdentityTransport.mjs', `data:text/javascript;base64,${transport.toString('base64')}`)
       await pool.query('SELECT authentication_method FROM ok_console.cluster_enrollments LIMIT 0')
       const store = createEnrollmentStore(pool)
       enrollment = {

@@ -29,7 +29,8 @@ export const createEnrollmentProjection = ({ store, routes, createSource = sourc
     if (previous && (!route.expectedClusterUid || previous.ownership?.environmentId !== route.environmentId ||
       previous.ownership?.tenantId !== route.tenantId)) return null
     const managed = previous && (previous.role === 'Management plane' || previous.compatibility === 'Supported')
-    const reference = managed ? evidenceId : previous?.evidenceId ?? evidenceId
+    if (previous && route.stableEvidenceId && previous.evidenceId !== route.stableEvidenceId) return null
+    const reference = managed ? evidenceId : previous?.evidenceId ?? route.stableEvidenceId ?? evidenceId
     if (primary.evidence.some(item => item.id === reference && (item.clusterId !== clusterId ||
       item.classification === 'Immutable' || item.type !== 'Observation'))) return null
     if (!list && detail !== clusterId && inventoryClusterId !== clusterId && evidence !== reference) return null

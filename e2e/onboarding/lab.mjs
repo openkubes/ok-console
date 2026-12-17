@@ -149,7 +149,7 @@ async function qualify() {
   const password = randomBytes(24).toString('hex')
   const envFile = await tempFile('pg.env', `POSTGRES_PASSWORD=${password}\nPOSTGRES_DB=ok_console\n`)
   startedContainers.push(postgres)
-  await run('docker', ['run', '-d', '--name', postgres, '--env-file', envFile, '-p', '127.0.0.1::5432', pgImage])
+  await run('docker', ['run', '-d', '--name', postgres, '--env-file', envFile, '--tmpfs', '/var/lib/postgresql/data', '-p', '127.0.0.1::5432', pgImage])
   const pgPort = Number((await run('docker', ['port', postgres, '5432/tcp'])).trim().split(':').at(-1))
   const url = `postgresql://postgres:${password}@127.0.0.1:${pgPort}/ok_console`
   database = await waitFor('PostgreSQL', async () => {
@@ -370,5 +370,5 @@ try { await qualify() } finally {
   for (const worker of commands.reverse()) kill(worker)
   for (const listener of listeners) { listener.closeAllConnections(); await new Promise(resolveClose => listener.close(resolveClose)) }
   if (database) await database.end()
-  for (const container of startedContainers) await run('docker', ['rm', '-f', container]).catch(() => {})
+  for (const container of startedContainers) await run('docker', ['rm', '-f', '-v', container]).catch(() => {})
 }

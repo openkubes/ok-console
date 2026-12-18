@@ -332,7 +332,7 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
 
 const CLUSTER_TABS = ['Overview', 'Lifecycle', 'Capabilities', 'Evidence', 'Changes'] as const
 
-function ClusterDetail({ cluster, data, detailError, close, openEvidence, openShell, connectionActions, kubeconfigEnabled }: { cluster: Cluster; data: PlatformSnapshot; detailError?: ConsoleDataError; close: () => void; openEvidence: (e: EvidenceRef) => void; openShell: (cluster: Cluster) => void; connectionActions: ReactNode; kubeconfigEnabled: boolean }) {
+function ClusterDetail({ cluster, data, detailError, close, openEvidence, openShell, connectionActions, kubeconfigEnabled, preferLocalKubeconfig }: { cluster: Cluster; data: PlatformSnapshot; detailError?: ConsoleDataError; close: () => void; openEvidence: (e: EvidenceRef) => void; openShell: (cluster: Cluster) => void; connectionActions: ReactNode; kubeconfigEnabled: boolean; preferLocalKubeconfig: boolean }) {
   const [tab, setTab] = useState<typeof CLUSTER_TABS[number]>('Overview')
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [cluster.id])
@@ -346,7 +346,7 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
     (cluster.lifecycleEvidenceId && observedClusterReadiness(cluster, data) === 'Unknown') ? 'Unknown' : state
   return <>
     <button className="back-button" onClick={close}>← All clusters</button>
-    <PageTitle headingRef={heading} eyebrow={cluster.role} title={cluster.name} description={`${cluster.profile} · ${cluster.provider} · ${cluster.region}`} action={!isKubeconfigLab && <div className="title-actions"><StatusBadge status={observedClusterReadiness(cluster, data)}/><button className="shell-button" onClick={() => openShell(cluster)}><Icon name="terminal"/>Open Shell</button><button className="secondary-button">Propose change</button>{connectionActions}{kubeconfigEnabled && <ClusterKubeconfigDownload key={cluster.id} clusterId={cluster.id}/>}</div>}/>
+    <PageTitle headingRef={heading} eyebrow={cluster.role} title={cluster.name} description={`${cluster.profile} · ${cluster.provider} · ${cluster.region}`} action={!isKubeconfigLab && <div className="title-actions"><StatusBadge status={observedClusterReadiness(cluster, data)}/><button className="shell-button" onClick={() => openShell(cluster)}><Icon name="terminal"/>Open Shell</button><button className="secondary-button">Propose change</button>{connectionActions}{kubeconfigEnabled && <ClusterKubeconfigDownload key={cluster.id} clusterId={cluster.id} preferLocal={preferLocalKubeconfig}/>}</div>}/>
     {isKubeconfigLab ? localKubeconfig && GetKubeconfig && <Suspense fallback={<p role="status">Loading kubeconfig…</p>}><GetKubeconfig config={localKubeconfig}/></Suspense> : <>
     <FreshnessWarning data={data} freshness={cluster.freshness}/>
     {cluster.lifecycleEvidenceId && <p className="cluster-list-summary">Lifecycle readiness is based on Cluster API availability. Kubernetes health is observed separately.</p>}
@@ -974,7 +974,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const activePage = selectedCluster ? 'clusters' : page
   const okAiAccessible = askOkaiAvailable && session.method === 'oidc'
   const view = selectedCluster
-    ? <ClusterDetail cluster={effectiveDetail ?? selectedCluster} data={data} detailError={clusterDetailError} kubeconfigEnabled={data.source === 'bff' && auth.mode !== 'prototype'} connectionActions={connectionActions(selectedCluster)} close={() => {
+    ? <ClusterDetail cluster={effectiveDetail ?? selectedCluster} data={data} detailError={clusterDetailError} kubeconfigEnabled={data.source === 'bff' && auth.mode !== 'prototype'} preferLocalKubeconfig={session.method === 'local' && !session.exceptionalMethod} connectionActions={connectionActions(selectedCluster)} close={() => {
         setReturnToClusterId(selectedCluster.id)
         setSelectedCluster(undefined)
         if (page !== 'clusters') window.location.hash = '#/clusters'

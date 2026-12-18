@@ -180,7 +180,11 @@ export class PostgresSessionStore {
   async resolve(cookieHeader, { touch = true } = {}) {
     const sessionId = readSessionCookie(cookieHeader)
     if (!sessionId) return null
-    const digest = digestSessionValue(sessionId)
+    return this.resolveDigest(digestSessionValue(sessionId), { touch })
+  }
+
+  async resolveDigest(digest, { touch = false } = {}) {
+    if (typeof digest !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(digest)) return null
     try {
       const result = touch
         ? await pgQuery(this.pool, `

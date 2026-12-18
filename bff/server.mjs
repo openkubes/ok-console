@@ -1,3 +1,5 @@
+import { createAccessGateway } from '../access-gateway/http.mjs'
+import { startTargetWorker } from '../access-gateway/worker.mjs'
 import { writeSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { X509Certificate } from 'node:crypto'
@@ -114,6 +116,7 @@ export const createConsoleServer = async ({
   })
   let factory = serverFactory ?? createServer
   let outboundServer
+  let gatewayRuntime
   const outbound = sessionRuntime.enrollment?.outbound
   if (env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || basePolicy?.enrollment || basePolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
     const tlsFile = async (name) => {
@@ -135,18 +138,58 @@ export const createConsoleServer = async ({
         requestTimeout: 10_000, headersTimeout: 5_000 }, outbound.receive)
       outboundServer.maxConnections = 64
     }
+    const gateway = sessionRuntime.localGateway
+    if (gateway) {
+      try {
+        const configuredPort = env.OK_CONSOLE_LOCAL_GATEWAY_PORT
+        const listenPort = Number(configuredPort)
+        if (!/^[1-9][0-9]{3,4}$/.test(configuredPort ?? '') || listenPort < 1024 || listenPort > 65535 ||
+            listenPort === port || listenPort === outbound?.listenPort) throw new Error('The Local access gateway requires a distinct TLS port.')
+        const publicUrl = new URL(sessionRuntime.expectedOrigin)
+        publicUrl.port = String(listenPort)
+        const serverCa = await tlsFile('OK_CONSOLE_LOCAL_GATEWAY_CA_FILE')
+        for (const pem of serverCa.toString().trim().split(/(?<=-----END CERTIFICATE-----)\s+(?=-----BEGIN CERTIFICATE-----)/)) {
+          if (!new X509Certificate(pem).ca || !/^-----BEGIN CERTIFICATE-----\r?\n(?:[a-zA-Z0-9+/=]+\r?\n)+-----END CERTIFICATE-----$/.test(pem)) {
+            throw new Error('The Local access gateway requires public CA certificates.')
+          }
+        }
+        const target = await startTargetWorker(gateway.file, gateway.profile.revision)
+        const listener = createHttpsServer({ ...tls, requestTimeout: 5000, headersTimeout: 3500, maxHeaderSize: 8192 },
+          createAccessGateway({ profile: gateway.profile, authorize: gateway.authorize, audit: gateway.audit, target }))
+        listener.maxConnections = 32
+        listener.on('close', () => { void target.close() })
+        gatewayRuntime = { listener, port: listenPort, close: target.close,
+          browser: (request, response) => gateway.browserHandler({ request, response, publicOrigin: publicUrl.origin, serverCa: serverCa.toString('base64') }),
+        }
+      } catch (error) {
+        await sessionRuntime.close?.()
+        throw error
+      }
+    }
     factory = serverFactory ?? ((handler) => createHttpsServer(tls, handler))
   }
   if (outbound && !outboundServer) throw new Error('Outbound observations require TLS.')
   const server = factory(runtimeHttpFactory({ apiHandler,
     staticRoot: isolatedInvestigationTrial?.presentation?.staticRoot,
-    kubeconfigEnabled: Boolean(sessionRuntime.kubeconfig), readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy }))
-  return { server, outboundServer, outboundPort: outbound?.listenPort, sessionRuntime, host, port, branding: branding?.branding ?? null, deploymentPolicy, investigationScenarios: investigationPacks ? [...investigationPacks.keys()] : [], sourceMode: env.OK_CONSOLE_OBSERVED_STATE_MODE ?? 'fixture' }
+    localGatewayBrowser: gatewayRuntime?.browser, kubeconfigEnabled: Boolean(sessionRuntime.kubeconfig), readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy }))
+  return { server, outboundServer, gatewayRuntime, outboundPort: outbound?.listenPort, sessionRuntime, host, port, branding: branding?.branding ?? null, deploymentPolicy, investigationScenarios: investigationPacks ? [...investigationPacks.keys()] : [], sourceMode: env.OK_CONSOLE_OBSERVED_STATE_MODE ?? 'fixture' }
 }
 
 const startConsoleServer = async () => {
   const runtime = await createConsoleServer()
-  const { server, outboundServer, outboundPort, sessionRuntime, host, port, sourceMode, branding, deploymentPolicy } = runtime
+  const { server, outboundServer, gatewayRuntime, outboundPort, sessionRuntime, host, port, sourceMode, branding, deploymentPolicy } = runtime
+  if (gatewayRuntime) {
+    try {
+      await new Promise((resolveListen, rejectListen) => {
+        gatewayRuntime.listener.once('error', rejectListen)
+        gatewayRuntime.listener.listen(gatewayRuntime.port, host, resolveListen)
+      })
+    } catch (error) {
+      await gatewayRuntime.close()
+      await sessionRuntime.close()
+      throw error
+    }
+  }
   outboundServer?.listen(outboundPort, host)
   const https = process.env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || deploymentPolicy?.enrollment || deploymentPolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY
   server.listen(port, host, () => {
@@ -164,6 +207,8 @@ const startConsoleServer = async () => {
     if (shuttingDown) return
     shuttingDown = true
     outboundServer?.close()
+    gatewayRuntime?.listener.close()
+    void gatewayRuntime?.close()
     server.close((error) => {
       if (error) {
         console.error(error)

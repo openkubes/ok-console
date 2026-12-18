@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { csrfToken } from '../auth/authClient'
 
 const requestOptions = { cache: 'no-store', credentials: 'same-origin', redirect: 'error' } as const
 const objectUrlLifetimeMs = 60_000
 
-export function ClusterKubeconfigDownload({ clusterId }: { clusterId: string }) {
+export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { clusterId: string; preferLocal?: boolean }) {
   const [availableFor, setAvailableFor] = useState<string>()
   const [downloading, setDownloading] = useState(false)
   const [notice, setNotice] = useState('')
@@ -14,14 +15,24 @@ export function ClusterKubeconfigDownload({ clusterId }: { clusterId: string }) 
   useEffect(() => {
     const controller = new AbortController()
     request.current = controller
-    void fetch(`${endpoint}-availability`, { ...requestOptions, signal: controller.signal })
-      .then(async response => response.ok && (await response.json())?.available === true)
-      .then(available => {
-        if (available && !controller.signal.aborted) setAvailableFor(endpoint)
-      })
-      .catch(() => {})
+    const check = async (target: string) => {
+      const response = await fetch(`${target}-availability`, { ...requestOptions, signal: controller.signal })
+      return response.ok && (await response.json())?.available === true
+    }
+    const choose = async () => {
+      const local = endpoint.replace(/kubeconfig$/, 'local-kubeconfig')
+      if (preferLocal) {
+        try {
+          if (await check(local)) return local
+        } catch { /* Leave the existing federated option available if Local is unavailable. */ }
+      }
+      if (!controller.signal.aborted && await check(endpoint)) return endpoint
+    }
+    void choose().then(available => {
+      if (!controller.signal.aborted) setAvailableFor(available)
+    }).catch(() => {})
     return () => controller.abort()
-  }, [endpoint])
+  }, [endpoint, preferLocal])
 
   useEffect(() => {
     const urls = pendingUrls.current
@@ -34,14 +45,20 @@ export function ClusterKubeconfigDownload({ clusterId }: { clusterId: string }) 
     }
   }, [])
 
-  if (availableFor !== endpoint) return null
+  const localEndpoint = endpoint.replace(/kubeconfig$/, 'local-kubeconfig')
+  if (availableFor !== endpoint && (!preferLocal || availableFor !== localEndpoint)) return null
 
   const download = async () => {
     const signal = request.current?.signal
     setNotice('')
     setDownloading(true)
     try {
-      const response = await fetch(endpoint, { ...requestOptions, signal })
+      const local = availableFor === localEndpoint
+      const csrf = local ? csrfToken(document.cookie) : null
+      if (local && !csrf) throw new Error()
+      const response = await fetch(availableFor, { ...requestOptions, signal,
+        ...(local ? { method: 'POST', headers: { 'X-CSRF-Token': csrf! } } : {}),
+      })
       const filename = /^attachment; filename="([a-z0-9-]{1,63}\.kubeconfig)"$/.exec(response.headers.get('Content-Disposition') ?? '')?.[1]
       if (!response.ok || response.headers.get('Content-Type') !== 'application/yaml' || !filename) throw new Error()
       const blob = await response.blob()

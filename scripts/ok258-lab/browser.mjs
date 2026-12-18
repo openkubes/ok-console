@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict'
+import { chmod, readFile, writeFile } from 'node:fs/promises'
+import { chromium } from '@playwright/test'
+
+const root = process.env.LAB_ROOT
+const origin = process.env.OK_CONSOLE_ORIGIN
+const password = (await readFile(root + '/operator-password', 'utf8')).trim()
+const browser = await chromium.launch({ args: ['--ignore-certificate-errors-spki-list=' + process.env.LAB_SERVER_SPKI] })
+try {
+  const page = await browser.newPage({ acceptDownloads: true })
+  const unauthorized = await page.request.post(origin + '/api/console/v0/clusters/cluster-ok258-target/local-kubeconfig')
+  assert.equal(unauthorized.status(), 403)
+  await page.goto(origin + '/#/clusters')
+  await page.getByLabel('Username').fill('lab-operator')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByRole('button', { name: 'Open ok258-target', exact: true }).click({ timeout: 55_000 })
+  const downloadButton = page.getByRole('button', { name: 'Get kubeconfig', exact: true })
+  await downloadButton.waitFor({ timeout: 8000 })
+  const endpoint = origin + '/api/console/v0/clusters/cluster-ok258-target/local-kubeconfig'
+  assert.equal((await page.request.post(endpoint)).status(), 403)
+  assert.equal((await page.request.post(endpoint.replace('ok258-target', 'unknown'))).status(), 404)
+  for (const filename of ['first.kubeconfig', 'operator.kubeconfig']) {
+    const [download, response] = await Promise.all([
+      page.waitForEvent('download'), page.waitForResponse(item => item.url() === endpoint && item.request().method() === 'POST'),
+      downloadButton.click(),
+    ])
+    assert.equal(response.status(), 200)
+    assert.equal(response.headers()['cache-control'], 'no-store')
+    assert.equal(response.headers()['x-content-type-options'], 'nosniff')
+    assert.equal(download.suggestedFilename(), 'ok258-target.kubeconfig')
+    await download.saveAs(root + '/' + filename)
+    await chmod(root + '/' + filename, 0o600)
+  }
+  const values = JSON.parse(await readFile(root + '/operator.kubeconfig', 'utf8'))
+  assert.match(values.users[0].user.token, /^okg_v1_/)
+  assert.deepEqual(Object.keys(values.users[0].user), ['token'])
+  assert.equal(values.contexts[0].context.namespace, 'ok258-lab')
+  assert.equal(values.clusters[0].cluster.server, process.env.LAB_GATEWAY_ORIGIN)
+  const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))
+  assert.ok(!stored.includes(values.users[0].user.token))
+  const cookies = await page.context().cookies()
+  await writeFile(root + '/logout.json', JSON.stringify(cookies), { mode: 0o600 })
+  console.log('PASS real Local login, cluster selection, missing CSRF and unknown-route denial, two browser downloads and response hygiene')
+} finally { await browser.close() }

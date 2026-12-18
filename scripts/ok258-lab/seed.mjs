@@ -39,7 +39,7 @@ try {
     const literal = value => "'" + value.replaceAll("'", "''") + "'"
     await database.query(grants.replaceAll(':"runtime_role"', '"candidate"').replaceAll(":'runtime_role'", "'candidate'")
       .replaceAll(":'runtime_epoch'", literal(process.env.LAB_RUN_NAME)).replaceAll(":'operator_id'", literal(profile.operator.subject))
-      .replaceAll(":'canonical_epoch'", literal(process.env.LAB_RUN_NAME + '-canonical')))
+      .replaceAll(":'canonical_epoch'", literal(`\u00a0${process.env.LAB_RUN_NAME}-canonical\ufeff`)))
   }
   await database.query('UPDATE ok_identity.state SET initialized=true')
   const peer = new X509Certificate(await file('peer.pem'))

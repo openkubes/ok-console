@@ -11,7 +11,7 @@ import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
-import { createLocalIdentityHttp, localIdentityPeer, validateLocalIdentityProfile } from './localIdentityHttp.mjs'
+import { createLocalIdentityHttp, localIdentityPeer, validateLocalIdentityProfile, localIdentityAssurance, LOCAL_IDENTITY_ASSURANCE } from './localIdentityHttp.mjs'
 import { KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
 import { timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -499,7 +499,9 @@ export const createSessionRuntime = async ({
       identity = new LocalIdentity({ pool, sessions: sessionStore, kdf: identityKdf,
         throttle: throttleFactory({ pool: ordinaryThrottlePool(pool, { kubernetesLocal }), pepper }),
         recoveryEnabled: env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true',
-        ...(kubernetesLocal ? { assurance: ['Password', 'ClientCertificate', 'KubernetesDevelopment'] } : {}),
+        ...(kubernetesLocal ? { assurance: localIdentityAssurance(env) === LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator
+          ? ['Password', 'KubernetesDevelopment']
+          : ['Password', 'ClientCertificate', 'KubernetesDevelopment'] } : {}),
         scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision })
       localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, allowPeer: allowLocalPeer, management: !kubernetesLocal,
         audit: (event) => authenticationAudit.record(event) })

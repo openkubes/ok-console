@@ -85,4 +85,47 @@ describe('Kubernetes Local DEV candidate', () => {
     expect(localIdentityPeer(env, { ...socket, getPeerCertificate: () => ({ fingerprint256: 'BB' }) })).toBe(false)
     expect(localIdentityPeer(env, undefined)).toBe(false)
   })
+
+  it('accepts password-single-operator assurance only with the explicit single-operator opt-in and no client-certificate material', () => {
+    const base = {
+      NODE_ENV: 'production', KUBERNETES_SERVICE_HOST: '10.0.0.1', OK_CONSOLE_PROFILE: 'ok-kubernetes-dev',
+      OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true', OK_CONSOLE_ORIGIN: settings.consoleOrigin,
+      OK_CONSOLE_SESSION_STORE_MODE: 'postgres', OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes',
+      OK_CONSOLE_ENROLLMENT_FILE: '/enrollment/config.json',
+      OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE: 'password-single-operator', OK_CONSOLE_LOCAL_SINGLE_OPERATOR: 'true',
+    }
+    expect(validateLocalIdentityProfile(base)).toBe(true)
+    // Default-off: the opt-in is mandatory and an unknown assurance value is rejected.
+    expect(() => validateLocalIdentityProfile({ ...base, OK_CONSOLE_LOCAL_SINGLE_OPERATOR: undefined })).toThrow()
+    expect(() => validateLocalIdentityProfile({ ...base, OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE: 'none' })).toThrow()
+    // Client-certificate material must be absent so the two modes can never be confused.
+    expect(() => validateLocalIdentityProfile({ ...base, OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE: '/ca.pem' })).toThrow()
+    expect(() => validateLocalIdentityProfile({ ...base, OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256: settings.operatorPin })).toThrow()
+    // Break-glass and failure injection remain forbidden on the in-cluster profile.
+    expect(() => validateLocalIdentityProfile({ ...base, OK_CONSOLE_LOCAL_ACCESS_MODE: 'breakglass' })).toThrow()
+    // No browser client certificate is required: the peer check is waived for this mode only.
+    expect(localIdentityPeer(base, undefined)).toBe(true)
+    expect(localIdentityPeer(base, { encrypted: true, authorized: false })).toBe(true)
+    // The default client-cert mode is unaffected and still demands the pinned peer certificate.
+    expect(localIdentityPeer({ ...base, OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE: undefined }, undefined)).toBe(false)
+  })
+
+  it('renders the password-single-operator candidate without browser client-certificate material, keeping worker mTLS isolation', () => {
+    const objects = renderDevCandidate(baseline, { ...settings, operatorPin: undefined, assurance: 'password-single-operator', gatewayEnabled: true })
+    const console = objects.find(o => o.kind === 'Deployment' && o.metadata.name === 'ok258-console')
+    const worker = objects.find(o => o.kind === 'Deployment' && o.metadata.name === 'ok258-target-worker')
+    const consoleEnv = console.spec.template.spec.containers[0].env
+    expect(consoleEnv).toEqual(expect.arrayContaining([
+      { name: 'OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE', value: 'password-single-operator' },
+      { name: 'OK_CONSOLE_LOCAL_SINGLE_OPERATOR', value: 'true' },
+    ]))
+    // No browser client certificate anywhere in the console: env var, pin or operator CA volume.
+    expect(JSON.stringify(console)).not.toMatch(/OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE|OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256|ok258-operator/)
+    // The gateway and the isolated worker credential path are retained unchanged.
+    expect(JSON.stringify(console)).toContain('OK_CONSOLE_LOCAL_GATEWAY_ORIGIN')
+    expect(JSON.stringify(worker)).toContain('ok258-target-credential')
+    expect(JSON.stringify(worker)).toContain('OK_GATEWAY_WORKER_CLIENT_SHA256')
+    expect(console.spec.template.spec.volumes.some(volume => volume.name === 'ok258-operator')).toBe(false)
+    expect(console.spec.template.spec.volumes.some(volume => volume.name === 'ok258-console-tls')).toBe(true)
+  })
 })

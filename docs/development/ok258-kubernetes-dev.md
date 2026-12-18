@@ -4,6 +4,15 @@ The opt-in candidate runs one read-only Console replica and one isolated target 
 
 The worker has its own Pod, ClusterIP and mTLS identity. Only its Pod mounts the target token. Console sends an allowlisted operation and the reviewed profile revision to the worker. The worker verifies the Console client certificate and uses the existing bounded Kubernetes forwarding and exact-user impersonation. Restarting or replacing the worker retires the gateway activation and its old grants. The worker and the gateway-only Secret mounts are excluded from Console readiness. Missing gateway files keep issuance and forwarding closed.
 
+## Authentication assurance modes
+
+The in-cluster profile selects its authentication assurance with `OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE`:
+
+- **`client-cert` (default).** Local password plus a pinned browser client certificate, verified by Console at TLS. This is the original possession-factor profile and is unchanged.
+- **`password-single-operator` (opt-in, OK-258 D-i).** The Local password together with the server-side PostgreSQL session, CSRF and same-origin check authenticates the one pinned operator; no browser client certificate is required. It is default-off and additionally requires `OK_CONSOLE_LOCAL_SINGLE_OPERATOR=true`, and the client-certificate settings must be absent. Everything downstream of sign-in — the short-lived (≤15 min) revocable grant, scoped impersonation, native target RBAC, worker-only credential custody and durable insert-only audit — is identical to the default mode.
+
+`password-single-operator` is for a **trusted single-operator DEV installation on a private endpoint only**. Serve it from a dedicated read-only Local-access Console behind a private host such as `https://console-local.ok-shared.internal`, kept separate from the canonical Console that owns OIDC, exceptional sign-in and the Outbound receiver. A possession factor (browser client certificate, WebAuthn or cluster OIDC) is required before widening to more than one operator, to production, or to any publicly reachable endpoint. The disposable-cluster qualification harness is unchanged by the assurance mode: it still proves the gateway, worker, RBAC, token lifecycle and audit; only the Console sign-in step differs (password instead of client certificate).
+
 ## Owner gates before applying anything
 
 1. Re-capture the shared DEV Console Deployment and active Service selectors. Confirm the rollback baseline is still revision 77, with image `sha256:13b494bf11ac8787b587add5c139a625bc817dac8f1d59c49efa0e47ae16b64b`, or have the owner record a newer baseline. Preserve its exact Deployment and referenced config. The candidate uses a distinct selector and must never become an endpoint of a canonical Service. Do not apply a historical shared overlay.
@@ -35,6 +44,8 @@ Build the merged candidate with `VITE_CONSOLE_DATA_MODE=bff` and `VITE_CONSOLE_A
 }
 ```
 
+For the `password-single-operator` variant (OK-258 D-i), omit `operatorPin`, add `"assurance": "password-single-operator"`, and set `consoleOrigin` to the private Local-access host (for example `https://console-local.ok-shared.internal`). The render then drops the browser client-certificate settings and the operator client-CA mount (`ok258-operator-ca` is not needed in this variant), and keeps the Console TLS identity, the gateway listener and the worker mTLS path unchanged.
+
 For a federated candidate, add the approved private OIDC egress rule as `oidcEgress`. It has the same shape as one NetworkPolicy egress rule. By default the candidate has no direct ingress allowance. Review protocol, port, namespace and selector for every generated policy. The candidate uses the existing Console PSA posture and dedicated database and authentication credentials. The migration owner runs migration before rollout. Canonical serving, receiver and authentication keys stay in the canonical Deployment.
 
 If the existing PostgreSQL or observed-state service already has an ingress policy, review a separate ingress allowance restricted to same-namespace Pods labelled `app.kubernetes.io/name: ok258-console` and the existing destination port. DEV preflight found `ok-console-postgres` and `openkubes-observer` ingress policies. Verify their current selectors and the exact endpoints before approving any allowance. Never introduce an ingress policy on a shared workload that was previously unrestricted, as this would isolate its current callers. Retain the candidate Console's database and observed-state allowances until the Console itself is removed.
@@ -63,6 +74,8 @@ kubectl --context "$OK258_HOST_CONTEXT" --namespace "$OK258_NAMESPACE" \
 ```
 
 Attach the owner client certificate to the browser Console origin, sign in, select ok-ai and download the kubeconfig. Use that exact file with `kubectl --kubeconfig "$OK258_DOWNLOAD" get pods`. Check that listing pods in a second namespace and reading Secrets are denied. Verify OIDC with a separate session and correlate the gateway audit reference with the Kubernetes audit record. Log out and confirm the downloaded file stops working.
+
+In the `password-single-operator` variant the sign-in step is simpler: open the private Local-access host, enter the ordinary Local username and password (no client certificate, no special browser), then select ok-ai and download as above. The namespace/Secret denial, revocation (redownload and logout), OIDC/Outbound regression and rollback checks are identical.
 
 ## Disable and rollback
 

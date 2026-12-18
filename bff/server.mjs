@@ -144,7 +144,9 @@ export const createConsoleServer = async ({
       gatewayRuntime = createLocalGatewayRuntime({ load: sessionRuntime.localGateway, tls, host, port,
         outboundPort: outbound?.listenPort, expectedOrigin: sessionRuntime.expectedOrigin, env })
     }
-    const consoleTls = kubernetesLocal
+    // The browser client certificate is requested only under client-cert assurance. The password-single-operator
+    // mode authenticates with the Local password + server-side session, so the console serves plain server TLS.
+    const consoleTls = (kubernetesLocal && env.OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE !== 'password-single-operator')
       ? { ...tls, requestCert: true,
           rejectUnauthorized: false, ca: await tlsFile('OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE') }
       : tls

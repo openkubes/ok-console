@@ -4,7 +4,22 @@ import { boundedCorrelation, startErrorCode } from '../diagnostics.mjs'
 import { deliverIssuedSession, RESPONSE_FAILED, WITHDRAWN_REASON } from './issuedSession.mjs'
 import { KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
 
+// Authentication-assurance mode for the in-cluster Local profile (ok-kubernetes-dev).
+//   client-cert (default): Local password + a pinned browser client certificate (a possession factor).
+//   password-single-operator: Local password + server-side session only, for a trusted single-operator DEV
+//     installation on a private endpoint. Default-off; a single-operator assertion is mandatory. A possession
+//     factor (browser client certificate, WebAuthn or cluster OIDC) is required for any broader scope.
+export const LOCAL_IDENTITY_ASSURANCE = Object.freeze({ clientCert: 'client-cert', passwordSingleOperator: 'password-single-operator' })
+
+export const localIdentityAssurance = (env) => {
+  const value = env.OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE ?? LOCAL_IDENTITY_ASSURANCE.clientCert
+  if (value !== LOCAL_IDENTITY_ASSURANCE.clientCert && value !== LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator) throw new IdentityError()
+  return value
+}
+
 export const localIdentityPeer = (env, socket) => env.OK_CONSOLE_PROFILE !== KUBERNETES_LOCAL_PROFILE ||
+  // Fail closed: only the exact password-single-operator mode waives the client-certificate peer check.
+  env.OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE === LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator ||
   (socket?.encrypted === true && socket.authorized === true &&
     socket.getPeerCertificate?.()?.fingerprint256?.replaceAll(':', '').toLowerCase() ===
       env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256)
@@ -89,8 +104,17 @@ export const validateLocalIdentityProfile = (env) => {
       origin.origin !== env.OK_CONSOLE_ORIGIN || env.OK_CONSOLE_SESSION_STORE_MODE !== 'postgres' ||
       env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes' || !env.OK_CONSOLE_ENROLLMENT_FILE ||
       env.OK_CONSOLE_DEPLOYMENT_POLICY !== undefined || env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true' ||
-      env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true' || (env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled') !== 'disabled' ||
-      !env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE?.startsWith('/') ||
+      env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true' || (env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled') !== 'disabled') throw new IdentityError()
+    if (localIdentityAssurance(env) === LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator) {
+      // Trusted single-operator DEV: no browser client certificate. Default-off; the single-operator
+      // assertion is mandatory and client-certificate material must be absent so this mode can never be
+      // mistaken for the possession-factor profile.
+      if (env.OK_CONSOLE_LOCAL_SINGLE_OPERATOR !== 'true' ||
+        env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE !== undefined ||
+        env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256 !== undefined) throw new IdentityError()
+      return true
+    }
+    if (!env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE?.startsWith('/') ||
       !/^[a-f0-9]{64}$/.test(env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256 ?? '')) throw new IdentityError()
     return true
   }

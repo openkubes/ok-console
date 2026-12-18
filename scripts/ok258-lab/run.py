@@ -71,7 +71,7 @@ def port():
         return sock.getsockname()[1]
 
 
-def api(path, *, token=None, method="GET", headers=None, raw=None):
+def api(path, *, token=None, method="GET", headers=None, raw=None, capture_id=False):
     tls = ssl.create_default_context(cafile=str(ROOT / "ca.pem"))
     fields = dict(headers or {})
     if token:
@@ -79,9 +79,9 @@ def api(path, *, token=None, method="GET", headers=None, raw=None):
     try:
         opener = request.build_opener(request.ProxyHandler({}), request.HTTPSHandler(context=tls))
         with opener.open(request.Request(path, headers=fields, method=method, data=raw), timeout=5) as response:
-            return response.status
+            return (response.status, response.headers["X-Request-ID"]) if capture_id else response.status
     except error.HTTPError as response:
-        return response.code
+        return (response.code, response.headers["X-Request-ID"]) if capture_id else response.code
 
 
 def status(path, **options):
@@ -279,6 +279,7 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
     write("admin-db", f"postgresql://postgres:{pg_password}@127.0.0.1:{pg_port}/console")
     write("app-url", f"postgresql://console:{app_password}@127.0.0.1:{pg_port}/console")
     write("operator-password", secrets.token_hex(24))
+    write("other-password", secrets.token_hex(24))
     write("pepper", base64.b64encode(secrets.token_bytes(32)).decode())
     write("keys.json", {"lab": base64.b64encode(secrets.token_bytes(32)).decode()})
     origin = f"https://127.0.0.1:{console_port}"
@@ -349,9 +350,24 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
     assert api(endpoint + "-availability", headers=headers) == 503
     assert api(endpoint, method="POST", headers=headers) == 503
     healthy_during_failure()
+    # Put only this disposable session beyond the gateway's own lifetime cap.
+    session = next(item["value"] for item in cookies if item["name"] == "__Host-ok_console_session")
+    session_digest = base64.urlsafe_b64encode(hashlib.sha256(session.encode()).digest()).decode().rstrip("=")
+    sql(f"""UPDATE ok_console.sessions
+        SET idle_lifetime_ms=1800000, idle_expires_at=clock_timestamp()+interval '30 minutes',
+            absolute_expires_at=clock_timestamp()+interval '40 minutes'
+        WHERE session_digest='{session_digest}';""")
     occupied.close()
     wait_for(lambda: (ROOT / "browser-downloaded").exists(), "Browser did not download from the recovered gateway.")
     print("PASS port conflict isolated from Console and Outbound, gateway recovered on the same core process", flush=True)
+    assert sql("""SELECT count(*) FROM ok_console.local_gateway_audit AS audit
+        JOIN ok_console.local_gateway_tokens AS token USING (grant_id)
+        JOIN ok_console.sessions AS issuing_session USING (session_digest)
+        WHERE audit.outcome='issued' AND audit.grant_expires_at=token.expires_at
+          AND token.expires_at <= LEAST(issuing_session.idle_expires_at,issuing_session.absolute_expires_at)
+          AND audit.recorded_at + interval '15 minutes' < LEAST(issuing_session.idle_expires_at,issuing_session.absolute_expires_at)
+          AND token.expires_at BETWEEN audit.recorded_at + interval '899 seconds' AND audit.recorded_at + interval '15 minutes';""") == "1"
+    print("PASS PostgreSQL persisted the 15-minute gateway cap with both session deadlines later", flush=True)
     old = json.loads((ROOT / "first.kubeconfig").read_text())["users"][0]["user"]["token"]
     token = json.loads((ROOT / "operator.kubeconfig").read_text())["users"][0]["user"]["token"]
     pods_path = "/api/v1/namespaces/ok258-lab/pods"
@@ -359,8 +375,11 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
     assert api(gateway + pods_path) == 401
     assert api(gateway + pods_path, token=token, headers={"Impersonate-User": "other-user"}) == 403
     assert api(gateway + pods_path + "?watch=true", token=token) == 403
-    assert api(gateway + "/api/v1/namespaces/ok258-other/pods", token=token) == 403
-    assert api(gateway + "/api/v1/namespaces/ok258-lab/secrets", token=token) == 403
+    for forbidden in ["/api/v1/namespaces/ok258-other/pods", "/api/v1/namespaces/ok258-lab/secrets"]:
+        denial_status, request_id = api(gateway + forbidden, token=token, capture_id=True)
+        assert denial_status == 403
+        assert sql(f"""SELECT count(*) FROM ok_console.local_gateway_audit WHERE request_id='{uuid.UUID(request_id)}'
+            AND outcome='denied' AND http_status=403 AND grant_id IS NULL AND upstream_audit_id IS NULL;""") == "1"
     assert api(gateway + pods_path, token=token, method="DELETE") == 403
     assert api(gateway + pods_path + "/example/exec", token=token) == 403
     operator = ["kubectl", "--kubeconfig", str(ROOT / "operator.kubeconfig"), "--request-timeout=8s"]
@@ -372,11 +391,15 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
 
     run(scoped + ["delete", "rolebinding", binding["metadata"]["name"]])
     for _ in range(15):
-        if api(gateway + pods_path, token=token) == 403:
+        rbac_status, rbac_request_id = api(gateway + pods_path, token=token, capture_id=True)
+        if rbac_status == 403:
             break
         time.sleep(0.3)
     else:
         raise RuntimeError("Native RBAC denial did not converge.")
+    rbac_upstream_id = sql(f"""SELECT upstream_audit_id FROM ok_console.local_gateway_audit
+        WHERE request_id='{uuid.UUID(rbac_request_id)}' AND outcome='completed' AND http_status=403;""")
+    assert uuid.UUID(rbac_upstream_id)
     run(scoped + ["apply", "-f", "-"], content=json.dumps(binding))
     for _ in range(15):
         if api(gateway + pods_path, token=token) == 200:
@@ -499,16 +522,20 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
         impersonated = event.get("impersonatedUser", {}).get("username")
         if user == profile["credentialSubject"] and impersonated == prefixed_user:
             audit.append({"auditId": event["auditID"], "caller": user, "effectiveUser": impersonated, "verb": event.get("verb"),
-                          "resource": event.get("objectRef", {}).get("resource"), "status": event.get("responseStatus", {}).get("code")})
+                          "resource": event.get("objectRef", {}).get("resource"),
+                          "namespace": event.get("objectRef", {}).get("namespace"),
+                          "status": event.get("responseStatus", {}).get("code")})
     assert any(item["resource"] == "pods" and item["status"] == 200 for item in audit)
-    assert any(item["resource"] == "pods" and item["status"] == 403 for item in audit)
+    assert any(item["auditId"] == rbac_upstream_id and item["resource"] == "pods" and
+               item["namespace"] == "ok258-lab" and item["status"] == 403 for item in audit)
+    assert not any(item["namespace"] == "ok258-other" or item["resource"] == "secrets" for item in audit)
     (EVIDENCE / "kubernetes-audit.json").write_text(json.dumps(audit, indent=2) + "\n")
     log = sql("""SELECT operation || ' ' || outcome || ' ' || COALESCE(http_status::text, '-') || ' ' || count(*)
         FROM ok_console.local_gateway_audit GROUP BY operation,outcome,http_status ORDER BY 1;""")
     (EVIDENCE / "console-audit.txt").write_text(log + "\n")
     linked = set(sql("SELECT upstream_audit_id FROM ok_console.local_gateway_audit WHERE upstream_audit_id IS NOT NULL;").splitlines())
     assert any(item["auditId"] in linked and item["resource"] == "pods" for item in audit)
-    print("PASS upstream audit records gateway and impersonated identities for allow and deny", flush=True)
+    print("PASS exact native RBAC denial correlated across audits, with no upstream event for other namespace or Secrets", flush=True)
 
 
 def cleanup():

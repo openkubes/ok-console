@@ -24,6 +24,22 @@ try {
   await signedOut.close()
   assert.equal((await page.request.post(endpoint)).status(), 403)
   assert.equal((await page.request.post(endpoint.replace('ok258-target', 'unknown'))).status(), 404)
+  const otherReader = await browser.newContext()
+  try {
+    const login = await otherReader.request.post(origin + '/api/console/v0/local-identity/login', {
+      headers: { Origin: origin },
+      data: { username: 'lab-other-reader', password: (await readFile(root + '/other-password', 'utf8')).trim() },
+    })
+    assert.equal(login.status(), 200)
+    assert.equal((await otherReader.request.get(endpoint.replace('/local-kubeconfig', ''))).status(), 200)
+    const csrf = (await otherReader.cookies()).find(cookie => cookie.name === '__Host-ok_console_csrf')?.value
+    assert.ok(csrf)
+    const headers = { Origin: origin, 'X-CSRF-Token': csrf }
+    assert.equal((await otherReader.request.get(endpoint + '-availability')).status(), 403)
+    assert.equal((await otherReader.request.post(endpoint, { headers })).status(), 403)
+    assert.equal((await otherReader.request.delete(origin + '/api/console/v0/auth/session', { headers })).status(), 204)
+    console.log('PASS another authenticated Local cluster reader with valid CSRF cannot download or see Local availability')
+  } finally { await otherReader.close() }
   for (const filename of ['first.kubeconfig', 'operator.kubeconfig']) {
     const [download, response] = await Promise.all([
       page.waitForEvent('download'), page.waitForResponse(item => item.url() === endpoint && item.request().method() === 'POST'),

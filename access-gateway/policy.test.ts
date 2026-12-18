@@ -25,10 +25,13 @@ describe('Kubernetes access operation policy', () => {
   ])('rejects unsupported access to %s', raw => expect(readOperation(raw, namespace)).toBeNull())
 })
 
-const setup = (outcome = { revision: profile.revision, username: profile.username, grantId: 'bound' }) => {
-  const authorize = vi.fn(async () => outcome)
+type Grant = { revision: string; username: string; grantId: string }
+type UpstreamResponse = { status: number; body: { kind: string; items: unknown[] }; upstreamAuditId?: string }
+
+const setup = (outcome: Grant = { revision: profile.revision, username: profile.username, grantId: 'bound' }) => {
+  const authorize = vi.fn(async (): Promise<Grant | null> => outcome)
   const audit = vi.fn(async () => {})
-  const target = { read: vi.fn(async () => ({ status: 200, body: { kind: 'PodList', items: [] } })) }
+  const target = { read: vi.fn(async (): Promise<UpstreamResponse> => ({ status: 200, body: { kind: 'PodList', items: [] } })) }
   const handler = createAccessGateway({ profile, authorize, audit, target })
   const response = { writeHead: vi.fn(), end: vi.fn(), destroyed: false }
   const request = { url: pods, method: 'GET', headers: { authorization: `Bearer ${token}` } as Record<string, string> }
@@ -60,6 +63,22 @@ describe('Kubernetes access credential and audit boundary', () => {
     await handler(request, response)
     expect(response.writeHead).toHaveBeenCalledWith(403, expect.anything())
     expect(target.read).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['revoked', null],
+    ['replaced', { revision: profile.revision, username: profile.username, grantId: 'replacement' }],
+  ] as const)('withholds the upstream body when the grant is %s during a read', async (_case, confirmation) => {
+    const { handler, request, response, authorize, audit, target } = setup()
+    const upstreamAuditId = 'c3b2613e-3863-41bd-babb-cc672898b53d'
+    authorize.mockResolvedValueOnce({ revision: profile.revision, username: profile.username, grantId: 'bound' })
+      .mockResolvedValueOnce(confirmation)
+    target.read.mockResolvedValueOnce({ status: 200, body: { kind: 'PodList', items: [] }, upstreamAuditId })
+    await handler(request, response)
+    expect(target.read).toHaveBeenCalledOnce()
+    expect(response.writeHead).toHaveBeenCalledWith(403, expect.anything())
+    expect(response.end.mock.calls.flat().join('')).not.toContain('PodList')
+    expect(audit).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'denied', status: 403, upstreamAuditId }))
   })
 
   it('returns no upstream data when authorization expires during a read', async () => {

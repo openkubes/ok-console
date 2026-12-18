@@ -1,5 +1,5 @@
 import { readFile, readdir } from 'node:fs/promises'
-import { randomBytes, scryptSync, X509Certificate } from 'node:crypto'
+import { randomBytes, randomUUID, scryptSync, X509Certificate } from 'node:crypto'
 import pg from 'pg'
 
 const root = process.env.LAB_ROOT
@@ -20,11 +20,16 @@ try {
     REVOKE ALL ON ok_console.local_gateway_audit FROM console;
     GRANT INSERT ON ok_console.local_gateway_audit TO console;
     GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console, ok_identity TO console`)
-  const salt = randomBytes(32)
-  const password = (await file('operator-password')).trim()
-  const verifier = scryptSync(password, salt, 32, { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 })
-  await database.query(`INSERT INTO ok_identity.accounts (id, username, salt, verifier, hash_profile)
-    VALUES ($1, 'lab-operator', $2, $3, 'scrypt-v1')`, [profile.operator.subject, salt.toString('base64'), verifier.toString('base64')])
+  for (const [id, username, passwordFile] of [
+    [profile.operator.subject, 'lab-operator', 'operator-password'],
+    [randomUUID(), 'lab-other-reader', 'other-password'],
+  ]) {
+    const salt = randomBytes(32)
+    const password = (await file(passwordFile)).trim()
+    const verifier = scryptSync(password, salt, 32, { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 })
+    await database.query(`INSERT INTO ok_identity.accounts (id, username, salt, verifier, hash_profile)
+      VALUES ($1, $2, $3, $4, 'scrypt-v1')`, [id, username, salt.toString('base64'), verifier.toString('base64')])
+  }
   await database.query('UPDATE ok_identity.state SET initialized=true')
   const peer = new X509Certificate(await file('peer.pem'))
   // Seed the independently authorized binding. The production mTLS receiver performs first observation activation.

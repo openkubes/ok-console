@@ -20,14 +20,18 @@ export function renderDevCandidate(baseline, settings) {
   const { namespace } = baseline.metadata
   const { image, consoleOrigin, gatewayOrigin, operatorPin, consoleClientPin, targetCidr, targetPort,
     ingressSelector, databaseSelector, databasePort = 5432, producerSelector, producerPort = 8443, oidcEgress, oidcClientId,
-    epoch, gatewayEnabled = false } = settings
+    epoch, gatewayEnabled = false, assurance = 'client-cert' } = settings
+  // password-single-operator drops the browser client certificate (operatorPin / operator CA); the
+  // Console-to-worker mTLS pin (consoleClientPin) is a separate identity and is kept in both modes.
+  const passwordAssurance = assurance === 'password-single-operator'
   const [targetIp, prefix] = (targetCidr ?? '').split('/')
   const exactCidr = isIP(targetIp) === 4 ? prefix === '32' : isIP(targetIp) === 6 && prefix === '128'
   const console = structuredClone(baseline.spec.template.spec.containers.find(container => container.name === 'console'))
   const pod = structuredClone(baseline.spec.template.spec)
   if (!namespace || !console || !image || !epoch || !databaseSelector || !producerSelector || typeof gatewayEnabled !== 'boolean' ||
+      (assurance !== 'client-cert' && assurance !== 'password-single-operator') ||
       !/^https:\/\//.test(consoleOrigin) || !/^https:\/\//.test(gatewayOrigin) || consoleOrigin === gatewayOrigin ||
-      !/^[a-f0-9]{64}$/.test(operatorPin) || (gatewayEnabled &&
+      (!passwordAssurance && !/^[a-f0-9]{64}$/.test(operatorPin)) || (gatewayEnabled &&
       (!/^[a-f0-9]{64}$/.test(consoleClientPin) || !exactCidr ||
        !Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535))) {
     throw new Error('Provide a private candidate origin, pinned peer identities and a single target IPv4 or IPv6 host.')
@@ -64,10 +68,11 @@ export function renderDevCandidate(baseline, settings) {
     OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE: root + '/auth/pepper',
     OK_CONSOLE_POSTGRES_URL_FILE: root + '/postgres/url',
     OK_CONSOLE_POSTGRES_CA_FILE: root + '/postgres/ca.crt',
-    OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE: root + '/operator/ca.crt',
     OK_CONSOLE_K8S_DEV_CONSOLE_TLS_CERT_FILE: root + '/console-tls/tls.crt',
     OK_CONSOLE_K8S_DEV_CONSOLE_TLS_KEY_FILE: root + '/console-tls/tls.key',
-    OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256: operatorPin,
+    ...(passwordAssurance
+      ? { OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE: 'password-single-operator', OK_CONSOLE_LOCAL_SINGLE_OPERATOR: 'true' }
+      : { OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE: root + '/operator/ca.crt', OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256: operatorPin }),
     ...(oidcClientId ? {
       OK_CONSOLE_OIDC_CLIENT_ID: oidcClientId,
       OK_CONSOLE_OIDC_CLIENT_SECRET_FILE: root + '/auth/oidc-client-secret',
@@ -98,7 +103,7 @@ export function renderDevCandidate(baseline, settings) {
     ...(gatewayEnabled ? [{ name: 'gateway', containerPort: 8791 }] : [])]
   console.volumeMounts = [...mounts.filter(item => !canonicalMounts.has(item.name)), mount('ok258-postgres', root + '/postgres'),
     mount('ok258-console-auth', root + '/auth'),
-    mount('ok258-operator', root + '/operator'), mount('ok258-console-tls', root + '/console-tls'),
+    ...(passwordAssurance ? [] : [mount('ok258-operator', root + '/operator')]), mount('ok258-console-tls', root + '/console-tls'),
     ...(gatewayEnabled ? [mount('ok258-profile', root + '/profile'), mount('ok258-browser-tls', root + '/browser-tls'),
       mount('ok258-worker-client', root + '/worker-client')] : [])]
   pod.containers = [console]
@@ -106,7 +111,8 @@ export function renderDevCandidate(baseline, settings) {
   delete pod.initContainers // Run the existing owner-run migration step before admitting the candidate.
   const usedVolumes = new Set(console.volumeMounts.map(item => item.name))
   pod.volumes = [...(pod.volumes ?? []).filter(item => usedVolumes.has(item.name)),
-    volume('ok258-postgres', 'ok258-postgres'), volume('ok258-console-auth', 'ok258-console-auth'), volume('ok258-operator', 'ok258-operator-ca'),
+    volume('ok258-postgres', 'ok258-postgres'), volume('ok258-console-auth', 'ok258-console-auth'),
+    ...(passwordAssurance ? [] : [volume('ok258-operator', 'ok258-operator-ca')]),
     volume('ok258-console-tls', 'ok258-console-tls'), ...(gatewayEnabled ? [volume('ok258-profile', 'ok258-access-profile', true),
       volume('ok258-browser-tls', 'ok258-browser-tls', true), volume('ok258-worker-client', 'ok258-worker-client', true)] : [])]
   const consoleResources = [

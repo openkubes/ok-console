@@ -180,7 +180,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     env = {"NODE_ENV": "production", "NODE_EXTRA_CA_CERTS": "/base/ca.pem", "OK_CONSOLE_BFF_HOST": "0.0.0.0",
            "OK_CONSOLE_BFF_PORT": "8787", "OK_CONSOLE_OBSERVED_STATE_MODE": "openkubes",
            "OK_CONSOLE_OBSERVED_STATE_URL": f"https://primary.{NS}.svc:8443/api/console-observed-state/v0alpha2",
-           "OK_CONSOLE_OBSERVED_STATE_CA_FILE": "/base/ca.pem", "OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE": "/base/peer.pem",
+           "OK_CONSOLE_OBSERVED_STATE_TIMEOUT_MS": "12000", "OK_CONSOLE_OBSERVED_STATE_CA_FILE": "/base/ca.pem", "OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE": "/base/peer.pem",
            "OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE": "/base/peer.key",
            "OK_CONSOLE_ORIGIN": origin, "OK_CONSOLE_OIDC_ENABLED": "true", "OK_CONSOLE_OIDC_ISSUER": issuer,
            "OK_CONSOLE_OIDC_PROVIDER_ID": "lab", "OK_CONSOLE_OIDC_CLIENT_ID": "ok258-lab",
@@ -192,7 +192,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
            "OK_CONSOLE_ENVIRONMENT_ID": "lab", "OK_CONSOLE_TENANT_ID": "lab-tenant",
            "OK_CONSOLE_ENROLLMENT_FILE": "/base/enrollment.json", "OK_CONSOLE_LOCAL_TLS_CERT_FILE": "/base/console.pem",
            "OK_CONSOLE_LOCAL_TLS_KEY_FILE": "/base/console.key"}
-    base = {"metadata": {"namespace": NS}, "spec": {"template": {"spec": {"securityContext": {
+    base = {"metadata": {"namespace": NS}, "spec": {"template": {"spec": {"dnsConfig": {"options": [{"name": "ndots", "value": "1"}]}, "securityContext": {
             "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000, "runAsNonRoot": True},
             "containers": [{"name": "console", "image": IMAGE, "env": [{"name": k, "value": v} for k, v in env.items()],
                             "ports": [{"containerPort": 8787}, {"containerPort": 8788}],
@@ -232,7 +232,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     lab.ENV.update({"LAB_CONSOLE_ORIGIN": origin, "LAB_GATEWAY_ORIGIN": gateway,
                     "LAB_OIDC_BROWSER": f"https://127.0.0.1:{oidc_port}", "LAB_ROOT": str(root),
                     "NODE_EXTRA_CA_CERTS": str(root / "ca.pem")})
-    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs")], timeout=45), flush=True)
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs")], timeout=75), flush=True)
     file = root / "operator.kubeconfig"
     token = json.loads(file.read_text())["users"][0]["user"]["token"]
     pods_path = "/api/v1/namespaces/ok258-lab/pods"

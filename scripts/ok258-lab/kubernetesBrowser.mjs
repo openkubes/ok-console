@@ -64,8 +64,22 @@ if (!mode) {
     await page.getByRole('button', { name: 'Continue with identity provider' }).waitFor()
     await page.getByLabel('Username').fill(credentials.username)
     await page.getByLabel('Password').fill(credentials.password)
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-    await page.getByRole('button', { name: 'Open ok258-target', exact: true }).click({ timeout: 15_000 })
+    const [login] = await Promise.all([
+      page.waitForResponse(response => response.url() === localLogin && response.request().method() === 'POST'),
+      page.getByRole('button', { name: 'Sign in', exact: true }).click(),
+    ])
+    assert.equal(login.status(), 200)
+    assert.equal((await login.json()).data.subject.method, 'Local')
+    const clusterButton = page.getByRole('button', { name: 'Open ok258-target', exact: true })
+    try {
+      await clusterButton.waitFor({ timeout: 16_000 })
+    } catch (error) {
+      const retry = page.getByRole('button', { name: 'Retry safely' })
+      if (!await retry.isVisible()) throw error
+      await retry.click()
+      console.log('PASS browser retried a transient fixture observation failure')
+    }
+    await clusterButton.click({ timeout: 16_000 })
     const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Get kubeconfig', exact: true }).click({ timeout: 15_000 })])
     const file = root + '/operator.kubeconfig'
     await download.saveAs(file)

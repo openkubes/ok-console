@@ -3,6 +3,8 @@ import { createEnrollmentProjection } from '../enrollment/project.mjs'
 import { createOutboundReceiver } from '../enrollment/outbound.mjs'
 import { enrollmentSettings, REGISTRATION_PERMISSION } from '../enrollment/settings.mjs'
 import { createEnrollmentStore } from '../enrollment/store.mjs'
+import { createKubeconfigService } from '../kubeconfig/http.mjs'
+import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
@@ -260,6 +262,11 @@ export const createSessionRuntime = async ({
   let identity
   const kdfs = []
   const mode = env.OK_CONSOLE_SESSION_STORE_MODE ?? 'disabled'
+  const profileFile = env.OK_CONSOLE_KUBECONFIG_PROFILES_FILE
+  if (profileFile !== undefined && (mode !== 'postgres' || env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes' ||
+      env.OK_CONSOLE_ENROLLMENT_FILE === undefined || env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true' || fixtureOidcSessions)) {
+    throw new SessionRuntimeConfigurationError('Kubeconfig access profiles require live enrollment and PostgreSQL sessions.')
+  }
   if (mode === 'disabled') {
     if ((env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled') !== 'disabled') {
       throw new SessionRuntimeConfigurationError('Exceptional local access requires the PostgreSQL session runtime.')
@@ -346,7 +353,13 @@ export const createSessionRuntime = async ({
     throw error
   }
   const authorizationRequest = (permission) => ({ permission, environmentId, tenantId })
-  const authorizer = ({ request, permission }) => sessionStore.authorize(request.headers.cookie, authorizationRequest(permission))
+  const authorizer = async ({ request, permission, touch }) => {
+    const cookie = request.headers.cookie
+    const input = authorizationRequest(permission)
+    if (touch === undefined) return sessionStore.authorize(cookie, input)
+    const { decision, context } = await sessionStore.authorizeContext(cookie, input, { touch })
+    return { ...decision, sessionId: context?.sessionId }
+  }
   const investigationAuthorizer = ({ request, starting }) => sessionStore.authorizeContext(
     request.headers.cookie,
     authorizationRequest('evidence.read'),
@@ -354,8 +367,10 @@ export const createSessionRuntime = async ({
   )
   let oidcHandler = null
   let enrollment = null
+  let kubeconfig = null
   let enrollmentOidc
   let authenticationAudit = null
+  let authenticationAuditPepper
   if (env.OK_CONSOLE_OIDC_ENABLED === 'true') {
     try {
       const providerId = required(env, 'OK_CONSOLE_OIDC_PROVIDER_ID')
@@ -377,7 +392,8 @@ export const createSessionRuntime = async ({
       }).catch((error) => { if (!ordinaryLocal) throw error; return null })
       const auditPepper = await secretFile(required(env, 'OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE'), 'OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE', fileReader)
       if (!BASE64_32_BYTE_KEY_PATTERN.test(auditPepper)) throw new SessionRuntimeConfigurationError('The authentication audit pepper file is invalid.')
-      authenticationAudit = authenticationAuditFactory({ pool, pepper: Buffer.from(auditPepper, 'base64') })
+      authenticationAuditPepper = Buffer.from(auditPepper, 'base64')
+      authenticationAudit = authenticationAuditFactory({ pool, pepper: authenticationAuditPepper })
       const transactionStore = transactionStoreFactory({ pool, codec, deploymentEpoch })
       const identityMapper = createStaticOidcIdentityMapper({
         providerId,
@@ -449,16 +465,24 @@ export const createSessionRuntime = async ({
   }
   let localIdentityHandler = null
   if (ordinaryLocal) {
-    const pepperValue = await secretFile(required(env, 'OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE'), 'OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE', fileReader)
-    if (!BASE64_32_BYTE_KEY_PATTERN.test(pepperValue)) throw new SessionRuntimeConfigurationError('Invalid local throttle configuration.')
-    const identityKdf = createKdf({ slots: 2 })
-    kdfs.push(identityKdf)
-    identity = new LocalIdentity({ pool, sessions: sessionStore, kdf: identityKdf,
-      throttle: throttleFactory({ pool: ordinaryThrottlePool(pool), pepper: Buffer.from(pepperValue, 'base64') }),
-      recoveryEnabled: env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true',
-      scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision })
-    localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, audit: (event) => authenticationAudit.record(event) })
-    if (!authenticationAudit) authenticationAudit = authenticationAuditFactory({ pool, pepper: Buffer.from(pepperValue, 'base64') })
+    try {
+      const pepperValue = await secretFile(required(env, 'OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE'), 'OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE', fileReader)
+      if (!BASE64_32_BYTE_KEY_PATTERN.test(pepperValue)) throw new SessionRuntimeConfigurationError('Invalid local throttle configuration.')
+      const identityKdf = createKdf({ slots: 2 })
+      kdfs.push(identityKdf)
+      const pepper = Buffer.from(pepperValue, 'base64')
+      authenticationAuditPepper ??= pepper
+      identity = new LocalIdentity({ pool, sessions: sessionStore, kdf: identityKdf,
+        throttle: throttleFactory({ pool: ordinaryThrottlePool(pool), pepper }),
+        recoveryEnabled: env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true',
+        scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision })
+      localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, audit: (event) => authenticationAudit.record(event) })
+      if (!authenticationAudit) authenticationAudit = authenticationAuditFactory({ pool, pepper: authenticationAuditPepper })
+    } catch (error) {
+      await Promise.all(kdfs.map(kdf => kdf.close()))
+      await pool.end().catch(() => {})
+      throw error
+    }
   }
   let closed = false
   const requiredRelations = [
@@ -485,11 +509,16 @@ export const createSessionRuntime = async ({
         throw new SessionRuntimeConfigurationError('Enrollment requires a live source and ordinary local or federated authentication.')
       }
       const settings = await enrollmentSettings(env.OK_CONSOLE_ENROLLMENT_FILE, { issuer: enrollmentOidc?.issuer, environmentId, tenantId })
+      const store = createEnrollmentStore(pool)
+      const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader)
+      if (profiles.size) kubeconfig = createKubeconfigService({
+        profiles, routes: settings.routes, store, pepper: authenticationAuditPepper,
+        primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
+      })
       const transport = await readFile(new URL('../cli/localIdentityTransport.mjs', import.meta.url))
       const installerSource = await readFile(new URL('../enrollment/install.mjs', import.meta.url), 'utf8')
       const installer = installerSource.replace('../cli/localIdentityTransport.mjs', `data:text/javascript;base64,${transport.toString('base64')}`)
       await pool.query('SELECT authentication_method FROM ok_console.cluster_enrollments LIMIT 0')
-      const store = createEnrollmentStore(pool)
       await pool.query('SELECT connection_method, peer_fingerprint, outbound_snapshot, enrollment_session_id, terminal_grant_digest, outbound_cluster_name FROM ok_console.cluster_enrollments LIMIT 0')
       await pool.query("SELECT has_table_privilege('ok_console.cluster_deregistration_audit', 'INSERT') AS allowed")
         .then(({ rows }) => { if (!rows[0]?.allowed) throw new Error('Deregistration audit requires append permission.') })
@@ -513,6 +542,7 @@ export const createSessionRuntime = async ({
   return {
     mode,
     enrollment,
+    kubeconfig,
     prototypeEnabled: false,
     sessionStore,
     expectedOrigin,

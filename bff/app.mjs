@@ -115,7 +115,8 @@ const failureResponse = (failure) => {
 const coveredFreshness = (snapshot, clusterId, includePlacements) => {
   const clusters = snapshot.clusters.filter((cluster) => clusterId === null || cluster.id === clusterId)
   const clusterIds = new Set(clusters.map((cluster) => cluster.id))
-  const evidence = snapshot.evidence.filter((item) => clusterIds.has(item.clusterId))
+  const lifecycleReferences = new Set(clusters.map(cluster => cluster.lifecycleEvidenceId).filter(Boolean))
+  const evidence = snapshot.evidence.filter((item) => clusterIds.has(item.clusterId) && !lifecycleReferences.has(item.id))
   const byId = new Map(snapshot.evidence.map((item) => [item.id, item]))
   const references = [
     ...clusters.flatMap((cluster) => [cluster.evidenceId, ...cluster.capabilities.map((item) => item.evidenceId)]),

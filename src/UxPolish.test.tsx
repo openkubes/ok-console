@@ -295,7 +295,7 @@ it.each(['overview', 'capabilities', 'agents', 'workloads'])('U7 R4 %s explains 
   vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(data)
   render(<App auth={auth}/> )
   await screen.findByRole('button', { name: 'Sign out of OpenKubes Console' })
-  expect(document.querySelector('.data-warning strong')).toHaveTextContent('Observation unavailable - readiness Unknown')
+  expect(document.querySelector('.data-warning strong')).toHaveTextContent('Some platform observations are unavailable')
   const suppressed = page === 'overview' ? '.metrics-grid .metric small' : page === 'agents' ? '.agent-metrics .metric:last-child small' : page === 'capabilities' ? '.capability-card dl div:last-child dd' : null
   if (suppressed) document.querySelectorAll(suppressed).forEach(el => expect(el).toHaveTextContent('Not available while observations are incomplete'))
   if (page === 'capabilities' || page === 'agents') {
@@ -326,7 +326,7 @@ it.each(['immutable basis', 'null metric', 'Current fixture'])('U7 suppression a
   render(<App auth={auth}/> )
   await screen.findByRole('heading', { name: 'Welcome to OpenKubes' })
   await screen.findByRole('button', { name: /Sign out of/ })
-  expect(document.querySelector('.data-warning strong')).toHaveTextContent(cause === 'immutable basis' ? 'Some readiness is based on retained receipts' : 'Observation unavailable - readiness Unknown')
+  expect(document.querySelector('.data-warning strong')).toHaveTextContent(cause === 'immutable basis' ? 'Some readiness is based on retained receipts' : cause === 'null metric' ? 'Some platform observations are unavailable' : 'Observation unavailable - readiness Unknown')
   document.querySelectorAll('.metric > strong').forEach(el => expect(el).toHaveTextContent(/^Unavailable$/))
 })
 
@@ -353,7 +353,7 @@ it.each(['current', 'stale', 'stale-item', 'stale-cluster', 'stale-list', 'unkno
     }
     const title = document.querySelector('.data-warning strong')
     if (cause === 'current') expect(title).toBeNull()
-    else expect(title?.textContent).toBe(cause.startsWith('stale') ? 'Some observations are stale' : cause.startsWith('unknown') ? 'Observation unavailable - readiness Unknown' : 'Some readiness is based on retained receipts')
+    else expect(title?.textContent).toBe(cause.startsWith('stale') ? 'Some observations are stale' : cause.startsWith('unknown') ? 'Some platform observations are unavailable' : 'Some readiness is based on retained receipts')
   }
 })
 
@@ -422,4 +422,26 @@ it('U3 exact BFF diagnostic input uses evidence labels in answer and links', () 
   expect(document.querySelector('.diagnostic-message.assistant:last-child p')).not.toHaveTextContent('redaction boundary')
   expect(document.querySelector('.diagnostic-evidence')).not.toHaveTextContent('redaction boundary')
   expect(document.querySelector('.diagnostic-evidence')).toHaveTextContent('evidence ·')
+})
+
+
+it.each(['Current', 'Stale'] as const)('shows Cluster API readiness independently of Kubernetes evidence (%s)', async freshness => {
+  const data = structuredClone(platformFixture)
+  data.source = 'bff'; data.freshness = 'Current'; data.clusterListFreshness = 'Current'; data.warnings = []; data.claims = []
+  data.clusters.forEach(cluster => { cluster.freshness = 'Current'; cluster.readiness = 'Ready' })
+  data.evidence.forEach(item => { item.freshness = 'Current'; item.outcome = 'Ready'; item.immutable = false })
+  const cluster = data.clusters[0]
+  cluster.lifecycleEvidenceId = 'ev-management-cluster-api-lifecycle'
+  const health = data.evidence.find(item => item.id === cluster.evidenceId)!
+  data.evidence.push({ ...health, id: cluster.lifecycleEvidenceId, title: 'Cluster API lifecycle availability',
+    type: 'Observation', contract: 'cluster.x-k8s.io/v1beta2', cluster: cluster.id, freshness })
+  window.history.replaceState(null, '', '#/clusters')
+  vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(data)
+  render(<App auth={auth}/>)
+  const row = (await screen.findByRole('button', { name: `Open ${cluster.name}` })).closest('[role="row"]')!
+  expect(row).toHaveTextContent('Lifecycle readiness')
+  expect(row.querySelector('.status')).toHaveTextContent(freshness === 'Current' ? 'Ready' : 'Unknown')
+  expect(row).toHaveTextContent('Kubernetes health · Ready')
+  expect(row).toHaveTextContent('Current observation')
+  expect(row).toHaveTextContent('Cluster API lifecycle availability')
 })

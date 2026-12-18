@@ -31,3 +31,21 @@ dot -Tpng -Gdpi=180 \
 
 Architecture changes should update the editable source, regenerate the PNG and
 link the corresponding Jira decision or ADR in the same pull request.
+
+## Authoritative Cluster API availability
+
+The Console can bind the optional Cluster API observation in the existing
+`observed.openkubes.io/v0alpha2` response to a managed cluster. Set the server-side
+enrollment file's `lifecycleBindings` to an array of objects with
+`sourceRouteId`, `targetRouteId`, `namespace`, `name` and `uid`. The two existing
+private Pull routes must pin distinct Kubernetes UIDs in the same scope. The
+target must already have a stable Kubernetes Evidence reference. The resource
+`uid` identifies the Cluster API object and is distinct from the target's
+Kubernetes UID. Verify the mapping against the authoritative API endpoint when
+configuring the binding.
+
+The optional `lifecycleEvidenceId` in the Presentation Contract identifies the
+availability Evidence. The original `evidenceId` still identifies Kubernetes
+health. A fresh `Available=True` gives Ready, a fresh `False` gives Pending and
+unverified availability gives Unknown. The binding is read-only and carries no
+lifecycle authority to change resources.

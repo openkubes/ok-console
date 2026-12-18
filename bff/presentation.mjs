@@ -19,6 +19,7 @@ export const clusterSummary = (cluster) => ({
   contractVersion: cluster.contractVersion,
   revision: cluster.revision,
   evidenceId: cluster.evidenceId,
+  ...(cluster.lifecycleEvidenceId ? { lifecycleEvidenceId: cluster.lifecycleEvidenceId } : {}),
   capabilityCount: cluster.capabilities.length,
 })
 

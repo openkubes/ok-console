@@ -230,7 +230,8 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     print("PASS Kubernetes candidate ready and actual mTLS Outbound observation active", flush=True)
 
     lab.ENV.update({"LAB_CONSOLE_ORIGIN": origin, "LAB_GATEWAY_ORIGIN": gateway,
-                    "LAB_OIDC_BROWSER": f"https://127.0.0.1:{oidc_port}", "LAB_ROOT": str(root)})
+                    "LAB_OIDC_BROWSER": f"https://127.0.0.1:{oidc_port}", "LAB_ROOT": str(root),
+                    "NODE_EXTRA_CA_CERTS": str(root / "ca.pem")})
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs")], timeout=45), flush=True)
     file = root / "operator.kubeconfig"
     token = json.loads(file.read_text())["users"][0]["user"]["token"]

@@ -58,7 +58,9 @@ if (!mode) {
   try {
     const context = await browser.newContext({ ...options(), acceptDownloads: true })
     const page = await context.newPage()
-    await page.goto(origin + '/#/clusters')
+    page.on('pageerror', error => console.error('Browser error:', error.message))
+    const entry = await page.goto(origin + '/#/clusters')
+    assert.equal(entry?.status(), 200, 'The fixture browser must reach the Console through its client-certificate TLS proxy.')
     await page.getByRole('button', { name: 'Continue with identity provider' }).waitFor()
     await page.getByLabel('Username').fill(credentials.username)
     await page.getByLabel('Password').fill(credentials.password)

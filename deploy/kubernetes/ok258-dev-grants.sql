@@ -1,7 +1,7 @@
 -- Apply 005_local_identity.sql and 011_local_gateway.sql first as the migration owner.
 -- Set runtime_role to a dedicated candidate login with no inherited application or ownership role.
 -- Set runtime_epoch to the candidate-only session epoch and operator_id to the ordinary Local account UUID.
--- Set canonical_epoch to the trimmed epoch recorded from the current canonical Console Deployment.
+-- Use the installation's UTF-8 database. Set canonical_epoch from the current canonical Console Deployment.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SELECT set_config('ok258.runtime_role', :'runtime_role', true);
@@ -11,11 +11,16 @@ DO $ok258$
 DECLARE
   epoch text := current_setting('ok258.runtime_epoch');
   -- Match the JavaScript String.trim() used when reading the Console epoch.
-  canonical text := btrim(current_setting('ok258.canonical_epoch'),
-    U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF');
+  canonical text;
   installed text;
   candidate oid := (SELECT oid FROM pg_roles WHERE rolname = current_setting('ok258.runtime_role'));
 BEGIN
+  IF getdatabaseencoding() <> 'UTF8' THEN
+    RAISE EXCEPTION 'The OK-258 candidate requires the installation UTF-8 database';
+  END IF;
+  canonical := btrim(current_setting('ok258.canonical_epoch'), array_to_string(ARRAY(
+    SELECT chr(codepoint) FROM unnest(ARRAY[9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,
+      8200,8201,8202,8232,8233,8239,8287,12288,65279]) AS points(codepoint)), ''));
   IF epoch !~ '^[A-Za-z0-9._-]{1,128}$' OR canonical !~ '^[A-Za-z0-9._-]{1,128}$' OR epoch = canonical THEN
     RAISE EXCEPTION 'Choose a session epoch different from the canonical Console epoch';
   END IF;

@@ -37,7 +37,8 @@ try {
     await database.query(`CREATE ROLE candidate LOGIN PASSWORD '${candidatePassword}'`)
     const grants = await readFile(new URL('../../deploy/kubernetes/ok258-dev-grants.sql', import.meta.url), 'utf8')
     const literal = value => "'" + value.replaceAll("'", "''") + "'"
-    await database.query(grants.replaceAll(':"runtime_role"', '"candidate"').replaceAll(":'runtime_role'", "'candidate'")
+    await database.query(grants.replace('BEGIN;', 'BEGIN; SET LOCAL standard_conforming_strings = off;')
+      .replaceAll(':"runtime_role"', '"candidate"').replaceAll(":'runtime_role'", "'candidate'")
       .replaceAll(":'runtime_epoch'", literal(process.env.LAB_RUN_NAME)).replaceAll(":'operator_id'", literal(profile.operator.subject))
       .replaceAll(":'canonical_epoch'", literal(`\u00a0${process.env.LAB_RUN_NAME}-canonical\ufeff`)))
   }

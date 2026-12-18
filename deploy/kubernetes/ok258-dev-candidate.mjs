@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 
 const workerName = 'ok258-target-worker'
 const consoleName = 'ok258-console'
-const volume = (name, secretName) => ({ name, secret: { secretName, defaultMode: 288 } })
+const volume = (name, secretName, optional = false) => ({ name, secret: { secretName, defaultMode: 288, optional } })
 const mount = (name, mountPath) => ({ name, mountPath, readOnly: true })
 const envList = values => Object.entries(values).map(([name,value]) => ({ name, value }))
 const match = name => ({ 'app.kubernetes.io/name': name })
@@ -70,8 +70,8 @@ export function renderDevCandidate(baseline, settings) {
   delete pod.initContainers // Run the existing owner-run migration step before admitting the candidate.
   const usedVolumes = new Set(console.volumeMounts.map(item => item.name))
   pod.volumes = [...(pod.volumes ?? []).filter(item => usedVolumes.has(item.name)),
-    volume('ok258-operator', 'ok258-operator-ca'), volume('ok258-console-tls', 'ok258-console-tls'), ...(gatewayEnabled ? [volume('ok258-profile', 'ok258-access-profile'),
-      volume('ok258-browser-tls', 'ok258-browser-tls'), volume('ok258-worker-client', 'ok258-worker-client')] : [])]
+    volume('ok258-operator', 'ok258-operator-ca'), volume('ok258-console-tls', 'ok258-console-tls'), ...(gatewayEnabled ? [volume('ok258-profile', 'ok258-access-profile', true),
+      volume('ok258-browser-tls', 'ok258-browser-tls', true), volume('ok258-worker-client', 'ok258-worker-client', true)] : [])]
   const consoleResources = [
     { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { namespace, name: consoleName },
       spec: { replicas: 1, strategy: { type: 'Recreate' }, selector: { matchLabels: match(consoleName) },

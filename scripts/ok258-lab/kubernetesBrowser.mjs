@@ -91,7 +91,7 @@ if (!mode) {
     console.log('PASS Chromium signed in with password and approved client certificate and downloaded the original kubeconfig')
   } finally { await browser.close() }
 } else {
-  const freshLogin = mode === 'fresh-session' || mode === 'no-oidc'
+  const freshLogin = mode === 'fresh-session' || mode === 'no-oidc' || mode === 'startup-outage'
   const client = await playwrightRequest.newContext({
     ignoreHTTPSErrors: true, ...options(), ...(freshLogin ? {} : { storageState: savedState }),
   })
@@ -109,15 +109,15 @@ if (!mode) {
       console.log('PASS normal logout revoked the issuing Local session')
     } else {
       assert.equal((await client.get(session)).status(), 200)
-      if (mode === 'outage' || mode === 'disabled') {
-        const expected = mode === 'outage' ? 503 : 404
+      if (['outage', 'startup-outage', 'disabled'].includes(mode)) {
+        const expected = mode === 'disabled' ? 404 : 503
         for (let attempt = 0; attempt < 20; attempt++) {
           const availability = await client.get(endpoint + '-availability')
           if (availability.status() === expected) break
           assert.notEqual(attempt, 19, 'Kubeconfig availability was not withdrawn')
           await new Promise(resolve => setTimeout(resolve, 300))
         }
-        assert.equal((await client.post(endpoint, { headers: fields })).status(), mode === 'outage' ? 503 : 405)
+        assert.equal((await client.post(endpoint, { headers: fields })).status(), mode === 'disabled' ? 405 : 503)
         console.log('PASS active Console session and denied kubeconfig download when gateway is ' + mode)
       } else {
         const response = await client.post(endpoint, { headers: fields })

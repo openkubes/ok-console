@@ -87,8 +87,8 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     def activations():
         return k("logs", "deployment/ok258-console").splitlines().count("Local access gateway available")
 
-    def forward_gateway(label, previous=0):
-        lab.wait_for(lambda: activations() > previous, "The mTLS worker and gateway listener did not become ready.")
+    def forward_gateway(label, previous=0, timeout=25):
+        lab.wait_for(lambda: activations() > previous, "The mTLS worker and gateway listener did not become ready.", timeout=timeout)
         process = forward(label, "ok258-console", gateway_port, 8791)
         wait_forward(label)
         return process
@@ -172,7 +172,6 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
           "subjects.json", "console.pem", "console.key", "peer.pem", "peer.key", "enrollment.json"]}),
           secret("ok258-operator-ca", {"ca.crt": "ca.pem"}),
           secret("ok258-console-tls", {"tls.crt": "console.pem", "tls.key": "console.key"}), secret("ok258-access-profile", {"profile.json": "deployed-profile.json", "api-ca.pem": "api-ca.pem"}),
-          secret("ok258-browser-tls", {"ca.crt": "ca.pem", "tls.crt": "gateway.pem", "tls.key": "gateway.key"}),
           secret("ok258-worker-client", {"ca.crt": "ca.pem", "tls.crt": "worker-client.pem", "tls.key": "worker-client.key"}),
           secret("ok258-worker-server", {"ca.crt": "ca.pem", "tls.crt": "worker.pem", "tls.key": "worker.key"}),
           secret("ok258-target-credential", {"token": "gateway-target-token"}))
@@ -227,15 +226,16 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     console = forward("console-forward", "ok258-console", console_port, 8787)
     wait_forward("console-forward")
     lab.wait_ready(origin, console)
-    gateway_proc = forward_gateway("gateway-forward")
-    assert lab.api(gateway + "/api") == 401
     lab.wait_for(lambda: sql("SELECT activated_at IS NOT NULL AND outbound_observed_at IS NOT NULL FROM ok_console.cluster_enrollments;") == "t",
                  "Actual Outbound observation was not recorded.")
-    print("PASS Kubernetes candidate ready and actual mTLS Outbound observation active", flush=True)
-
     lab.ENV.update({"LAB_CONSOLE_ORIGIN": origin, "LAB_GATEWAY_ORIGIN": gateway,
                     "LAB_OIDC_BROWSER": f"https://127.0.0.1:{oidc_port}", "LAB_ROOT": str(root),
                     "NODE_EXTRA_CA_CERTS": str(root / "ca.pem")})
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "startup-outage"], timeout=25), flush=True)
+    print("PASS Console and actual mTLS Outbound started while the gateway TLS Secret was absent", flush=True)
+    apply(secret("ok258-browser-tls", {"ca.crt": "ca.pem", "tls.crt": "gateway.pem", "tls.key": "gateway.key"}))
+    gateway_proc = forward_gateway("gateway-forward", timeout=95)
+    assert lab.api(gateway + "/api") == 401
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs")], timeout=75), flush=True)
     file = root / "operator.kubeconfig"
     token = json.loads(file.read_text())["users"][0]["user"]["token"]

@@ -24,6 +24,9 @@ describe('Kubernetes Local DEV candidate', () => {
     expect(JSON.stringify(console)).not.toContain('ok258-target-credential')
     expect(JSON.stringify(worker)).toContain('ok258-target-credential')
     expect(JSON.stringify(worker)).not.toContain('enrollment/config.json')
+    expect(console.spec.template.spec.volumes.filter(volume => volume.secret?.optional).map(volume => volume.name))
+      .toEqual(['ok258-profile', 'ok258-browser-tls', 'ok258-worker-client'])
+    expect(worker.spec.template.spec.volumes.every(volume => !volume.secret.optional)).toBe(true)
     expect(objects.find(o => o.kind === 'NetworkPolicy' && o.metadata.name === 'ok258-target-worker-egress' &&
       o.spec.policyTypes.includes('Egress')).spec.egress).toEqual([
       { to: [{ ipBlock: { cidr: '10.70.0.12/32' } }], ports: [{ protocol: 'TCP', port: 6443 }] },

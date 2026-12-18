@@ -2,7 +2,7 @@
 
 The opt-in candidate runs one Console replica and one isolated target worker. Local sign-in requires the pinned owner client certificate, verified by Console at TLS, and the ordinary Local password. OIDC keeps its existing client, PKCE flow, account mapping and session method. Canonical Console, Outbound enrollment and the read-only Producer stay in place. The candidate reads the installation's existing PostgreSQL and verified Outbound observations. It never uses the Producer's credentials to reach Kubernetes.
 
-The worker has its own Pod, ClusterIP and mTLS identity. Only its Pod mounts the target token. Console signs and authorizes no Kubernetes identities from client input. It sends its already allowlisted operation and reviewed profile revision to the worker. The worker verifies the Console client certificate and uses the existing bounded Kubernetes forwarding and exact-user impersonation. Restarting or replacing the worker retires the gateway activation and its old grants. The worker is excluded from Console readiness.
+The worker has its own Pod, ClusterIP and mTLS identity. Only its Pod mounts the target token. Console sends an allowlisted operation and the reviewed profile revision to the worker. The worker verifies the Console client certificate and uses the existing bounded Kubernetes forwarding and exact-user impersonation. Restarting or replacing the worker retires the gateway activation and its old grants. The worker and the gateway-only Secret mounts are excluded from Console readiness. Missing gateway files keep issuance and forwarding closed.
 
 ## Owner gates before applying anything
 

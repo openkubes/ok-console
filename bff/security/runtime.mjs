@@ -560,7 +560,8 @@ export const createSessionRuntime = async ({
       enrollment = {
         migratesPilot: [...settings.routes.values()].some(route => route.clusterName === 'ok-ai'),
         project: createEnrollmentProjection({ store, routes: settings.routes, outbound: settings.outbound, lifecycleBindings: settings.lifecycleBindings,
-          primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID }),
+          primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
+          activatePull: !kubernetesLocal }),
       }
       requiredRelations.push('ok_console.cluster_enrollments')
       if (kubernetesLocal) {

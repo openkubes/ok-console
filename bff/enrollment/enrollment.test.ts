@@ -230,7 +230,7 @@ describe('Console enrollment boundary', () => {
     expect(store.activate).not.toHaveBeenCalled()
   })
 
-  it('keeps a pinned Evidence address after removing the migrated catalogue placeholder', async () => {
+  it.each([true, false])('keeps a pinned Evidence address with Pull activation enabled %s', async (activatePull) => {
     const migrated = { ...route, expectedClusterUid: uid, stableEvidenceId: 'ev-original-address' }
     const ownership = { environmentId: 'lab', tenantId: 'team' }
     const primary = { environment: { id: 'lab' }, clusters: [], evidence: [], sourceHealth: { freshness: 'Current' } }
@@ -240,12 +240,20 @@ describe('Console enrollment boundary', () => {
         evidenceId: 'ev-target-hosting-state', readiness: 'Ready', ownership }],
       evidence: [{ id: 'ev-target-hosting-state', clusterId: 'cluster-target', freshness: 'Current', ownership }],
     }
-    const store = { eligible: async () => [row], activate: async () => true }
+    const store = { eligible: vi.fn().mockResolvedValueOnce([row]), activate: vi.fn().mockResolvedValue(true) }
+    const createSource = vi.fn(() => ({ readSnapshot: async () => observation }))
     const project = createEnrollmentProjection({ store, routes: new Map([[route.id, migrated]]),
-      createSource: () => ({ readSnapshot: async () => observation }) })
+      createSource, activatePull })
     const result = await project({ primary, scope, resource: '/evidence/ev-original-address' })
     expect(result.clusters).toMatchObject([{ id: 'cluster-target', evidenceId: 'ev-original-address' }])
     expect(result.evidence).toMatchObject([{ id: 'ev-original-address', freshness: 'Current' }])
+    expect(store.activate).toHaveBeenCalledTimes(activatePull ? 1 : 0)
+    if (!activatePull) {
+      store.eligible.mockResolvedValueOnce([{ ...row, activated_at: null }])
+      await expect(project({ primary, scope, resource: '/clusters' })).resolves.toBe(primary)
+      expect(createSource).toHaveBeenCalledOnce()
+      expect(store.activate).not.toHaveBeenCalled()
+    }
   })
 
   it('projects the verified Outbound source at the original Pull Evidence address after the catalogue placeholder is removed', async () => {

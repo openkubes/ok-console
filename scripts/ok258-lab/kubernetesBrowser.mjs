@@ -43,7 +43,7 @@ if (!mode) {
     const authorize = await negative.get(process.env.LAB_OIDC_BROWSER + authorization.pathname + authorization.search, { maxRedirects: 0 })
     assert.equal(authorize.status(), 302)
     const callback = await negative.get(authorize.headers().location, { maxRedirects: 0 })
-    assert.equal(callback.status(), 302)
+    assert.equal(callback.status(), 303)
     const oidcSession = await negative.get(session)
     assert.equal(oidcSession.status(), 200)
     assert.equal((await oidcSession.json()).data.subject.method, 'OIDC')

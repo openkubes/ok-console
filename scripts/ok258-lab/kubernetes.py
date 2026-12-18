@@ -330,7 +330,7 @@ def qualify(*args):
         for arguments in [
             ["get", "pods", "-o", "wide"], ["get", "events", "--sort-by=.lastTimestamp"],
             ["logs", "deploy/ok258-console", "--tail=30"], ["logs", "deploy/ok258-target-worker", "--tail=30"],
-            ["logs", "deploy/primary", "--tail=20"], ["logs", "deploy/postgres", "--tail=20"],
+            ["logs", "deploy/primary", "--tail=20"], ["logs", "deploy/oidc", "--tail=20"], ["logs", "deploy/postgres", "--tail=20"],
         ]:
             try:
                 print(lab.run(scoped + arguments, timeout=5), flush=True)

@@ -31,19 +31,25 @@ createServer({ cert, key }, async (req, res) => {
     callback.searchParams.set('code', code)
     return res.writeHead(302, { Location: callback.href }).end()
   }
-  if (url.pathname === issuerPath + '/token' && req.headers.authorization === 'Basic ' + Buffer.from(client + ':' + secret).toString('base64')) {
+  if (url.pathname === issuerPath + '/token') {
+    const basic = /^Basic (.+)$/.exec(req.headers.authorization ?? '')
+    const fields = basic ? Buffer.from(basic[1], 'base64').toString('utf8').split(':') : []
+    const decoded = fields.map(field => decodeURIComponent(field.replaceAll('+', ' ')))
     let body = ''
     for await (const chunk of req) body += chunk
     const params = new URLSearchParams(body)
     const code = codes.get(params.get('code'))
     codes.delete(params.get('code'))
-    if (code && params.get('redirect_uri') === redirect &&
-        createHash('sha256').update(params.get('code_verifier') ?? '').digest('base64url') === code.challenge) {
+    const authenticated = decoded.length === 2 && decoded[0] === client && decoded[1] === secret
+    const matchedRedirect = params.get('redirect_uri') === redirect
+    const validChallenge = !!code && createHash('sha256').update(params.get('code_verifier') ?? '').digest('base64url') === code.challenge
+    if (authenticated && matchedRedirect && validChallenge) {
       const idToken = await new SignJWT({ nonce: code.nonce, auth_time: Math.floor(Date.now() / 1000) })
         .setProtectedHeader({ alg: 'RS256', kid: 'fixture' }).setIssuer(issuer).setAudience(client)
         .setSubject('federated-reader').setIssuedAt().setExpirationTime('1m').sign(privateKey)
       return send(res, 200, { token_type: 'Bearer', access_token: randomUUID(), id_token: idToken, expires_in: 60 })
     }
+    console.error(JSON.stringify({ authenticated, matchedRedirect, validChallenge }))
   }
   send(res, 400, { error: 'invalid_request' })
 }).listen(9443, '0.0.0.0')

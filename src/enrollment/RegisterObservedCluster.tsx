@@ -121,7 +121,7 @@ export function RegisterObservedCluster({ lifecycleAvailable, openRegisteredClus
             <div className="form-grid">{method === 'Outbound' && outbound ? <>
               <label><span>Cluster name</span><input value={clusterName} required maxLength={63} pattern={dnsLabel}
                 onChange={event => setClusterName(event.target.value)} /><small>Use a unique, lowercase Kubernetes-compatible name.</small></label>
-              <label><span>Environment</span><select value={outbound.environmentId}><option>{outbound.environmentId}</option></select></label>
+              <label><span>Environment</span><input value={outbound.environmentId} readOnly /></label>
             </> : options.routes.length > 0 && <label><span>Private cluster route</span><select value={routeId} onChange={event => setRouteId(event.target.value)}>
               {options.routes.map(route => <option key={route.id} value={route.id}>{route.clusterName}</option>)}
             </select></label>}</div>

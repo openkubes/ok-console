@@ -12,6 +12,7 @@ export const createEnrollmentStore = (pool) => ({
         tenant_id = EXCLUDED.tenant_id, created_at = clock_timestamp(), expires_at = EXCLUDED.expires_at,
         cluster_uid = NULL, server_certificate = NULL, activated_at = NULL, revoked_at = NULL, inventory_retired=false, authentication_method = EXCLUDED.authentication_method
       WHERE enrolled.environment_id = EXCLUDED.environment_id AND enrolled.tenant_id = EXCLUDED.tenant_id
+        AND enrolled.connection_method='Pull'
         AND (enrolled.revoked_at IS NOT NULL OR (enrolled.activated_at IS NULL AND enrolled.expires_at <= clock_timestamp()))
       RETURNING intent_id, expires_at`, [routeId, randomUUID(), subjectId, revision, environmentId, tenantId, method])
     return result.rows[0]
@@ -21,31 +22,51 @@ export const createEnrollmentStore = (pool) => ({
       AND revoked_at IS NULL AND expires_at > clock_timestamp()`, [intentId])
     return result.rows[0]
   },
-  async beginOutbound({ routeId, subjectId, method, revision, environmentId, tenantId, sessionId }) {
-    const fields = [routeId, randomUUID(), subjectId, revision, environmentId, tenantId, method, sessionId]
-    const result = await pool.query(`INSERT INTO ok_console.cluster_enrollments AS enrolled
-      (route_id, intent_id, subject_id, authorization_revision, environment_id, tenant_id, expires_at, authentication_method, connection_method, enrollment_session_id)
-      VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp() + interval '10 minutes', $7, 'Outbound', $8)
-      ON CONFLICT (environment_id, tenant_id, route_id) DO UPDATE SET
-        intent_id=EXCLUDED.intent_id, subject_id=EXCLUDED.subject_id, authorization_revision=EXCLUDED.authorization_revision,
-        authentication_method=EXCLUDED.authentication_method, enrollment_session_id=EXCLUDED.enrollment_session_id,
-        expires_at=EXCLUDED.expires_at, created_at=clock_timestamp(), inventory_retired=false,
-        cluster_uid=NULL, server_certificate=NULL, peer_fingerprint=NULL, outbound_snapshot=NULL, outbound_observed_at=NULL,
-        terminal_grant_digest=NULL, terminal_grant_challenge=NULL, terminal_grant_uid=NULL,
-        terminal_grant_peer=NULL, terminal_grant_expires_at=NULL, activated_at=NULL, revoked_at=NULL
-      WHERE enrolled.connection_method='Outbound' AND
-        (enrolled.revoked_at IS NOT NULL OR (enrolled.activated_at IS NULL AND enrolled.expires_at <= clock_timestamp()))
-      RETURNING intent_id, expires_at`, fields)
-    if (result.rows[0]) return result.rows[0]
+  async beginOutbound({ routeId, subjectId, method, revision, environmentId, tenantId, sessionId, pullRoute, primaryClusterUid }) {
+    const fields = [routeId, randomUUID(), subjectId, revision, environmentId, tenantId, method, sessionId,
+      pullRoute?.id ?? null, pullRoute?.expectedClusterUid ?? null, primaryClusterUid ?? null]
+    try {
+      const renewed = await pool.query(`UPDATE ok_console.cluster_enrollments
+        SET intent_id=$2, subject_id=$3, authorization_revision=$4, authentication_method=$7,
+            enrollment_session_id=$8, expires_at=clock_timestamp()+interval '10 minutes', created_at=clock_timestamp(),
+            outbound_cluster_name=CASE WHEN connection_method='Pull' THEN $1 ELSE outbound_cluster_name END,
+            cluster_uid=CASE WHEN connection_method='Pull' OR outbound_cluster_name IS NOT NULL THEN cluster_uid END,
+            server_certificate=CASE WHEN connection_method='Pull' OR outbound_cluster_name IS NOT NULL THEN server_certificate END,
+            inventory_retired=(connection_method='Pull' OR outbound_cluster_name IS NOT NULL),
+            connection_method='Outbound', peer_fingerprint=NULL, outbound_snapshot=NULL, outbound_observed_at=NULL,
+            terminal_grant_digest=NULL, terminal_grant_challenge=NULL, terminal_grant_uid=NULL,
+            terminal_grant_peer=NULL, terminal_grant_expires_at=NULL, activated_at=NULL, revoked_at=NULL
+        WHERE environment_id=$5 AND tenant_id=$6 AND (
+          (connection_method='Pull' AND route_id=$9 AND inventory_retired AND revoked_at IS NOT NULL AND activated_at IS NOT NULL)
+          OR (connection_method='Outbound' AND COALESCE(outbound_cluster_name,route_id)=$1
+            AND ($9::text IS NULL OR (route_id=$9 AND outbound_cluster_name=$1))
+            AND (revoked_at IS NOT NULL OR (activated_at IS NULL AND expires_at <= clock_timestamp())))
+        ) AND ((connection_method='Outbound' AND outbound_cluster_name IS NULL) OR
+          (cluster_uid IS NOT NULL AND ($10::uuid IS NULL OR cluster_uid=$10) AND cluster_uid IS DISTINCT FROM $11::uuid))
+        RETURNING intent_id, expires_at`, fields)
+      if (renewed.rows[0]) return renewed.rows[0]
+      if (!pullRoute) {
+        const inserted = await pool.query(`INSERT INTO ok_console.cluster_enrollments
+          (route_id, intent_id, subject_id, authorization_revision, environment_id, tenant_id, expires_at, authentication_method, connection_method, enrollment_session_id)
+          VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp()+interval '10 minutes', $7, 'Outbound', $8)
+          ON CONFLICT DO NOTHING RETURNING intent_id, expires_at`, fields.slice(0, 8))
+        if (inserted.rows[0]) return inserted.rows[0]
+      }
+    } catch (error) {
+      if (error.code === '23505') return undefined
+      throw error
+    }
     return (await pool.query(`SELECT intent_id, expires_at FROM ok_console.cluster_enrollments
-      WHERE route_id=$1 AND environment_id=$2 AND tenant_id=$3 AND subject_id=$4 AND authorization_revision=$5
-        AND authentication_method=$6 AND connection_method='Outbound' AND revoked_at IS NULL
-        AND activated_at IS NULL AND expires_at > clock_timestamp() AND enrollment_session_id=$7`,
-    [routeId, environmentId, tenantId, subjectId, revision, method, sessionId])).rows[0]
+      WHERE COALESCE(outbound_cluster_name,route_id)=$1 AND environment_id=$2 AND tenant_id=$3
+        AND subject_id=$4 AND authorization_revision=$5 AND authentication_method=$6 AND enrollment_session_id=$7
+        AND connection_method='Outbound' AND revoked_at IS NULL AND activated_at IS NULL AND expires_at > clock_timestamp()
+        AND ($8::text IS NULL OR (route_id=$8 AND outbound_cluster_name=$1))
+        AND (outbound_cluster_name IS NULL OR (($9::uuid IS NULL OR cluster_uid=$9) AND cluster_uid IS DISTINCT FROM $10::uuid))`,
+    [routeId, environmentId, tenantId, subjectId, revision, method, sessionId, ...fields.slice(8)])).rows[0]
   },
   async outboundStatus({ environmentId, tenantIds }) {
-    return (await pool.query(`SELECT route_id, expires_at, activated_at, outbound_observed_at,
-      cluster_uid IS NOT NULL AS bound FROM ok_console.cluster_enrollments WHERE environment_id=$1 AND tenant_id=ANY($2::text[])
+    return (await pool.query(`SELECT COALESCE(outbound_cluster_name,route_id) AS route_id, expires_at, activated_at, outbound_observed_at,
+      peer_fingerprint IS NOT NULL AS bound FROM ok_console.cluster_enrollments WHERE environment_id=$1 AND tenant_id=ANY($2::text[])
         AND connection_method='Outbound' AND revoked_at IS NULL ORDER BY route_id`, [environmentId, tenantIds])).rows
   },
   async bind(intentId, clusterUid, certificate, peerFingerprint) {
@@ -73,7 +94,7 @@ export const createEnrollmentStore = (pool) => ({
     }
   },
   async outboundPeer(fingerprint) {
-    return (await pool.query(`SELECT intent_id, route_id, environment_id, tenant_id, cluster_uid, server_certificate
+    return (await pool.query(`SELECT intent_id, route_id, outbound_cluster_name, environment_id, tenant_id, cluster_uid, server_certificate
       FROM ok_console.cluster_enrollments WHERE connection_method='Outbound' AND peer_fingerprint=$1 AND revoked_at IS NULL
       AND (activated_at IS NOT NULL OR expires_at > clock_timestamp())`, [fingerprint])).rows[0]
   },
@@ -98,8 +119,9 @@ export const createEnrollmentStore = (pool) => ({
     return result.rowCount === 1
   },
   async revokedPullRoutes({ environmentId, tenantIds }) {
-    return (await pool.query(`SELECT route_id, tenant_id FROM ok_console.cluster_enrollments
-      WHERE environment_id=$1 AND tenant_id=ANY($2::text[]) AND connection_method='Pull' AND revoked_at IS NOT NULL AND inventory_retired`,
+    return (await pool.query(`SELECT route_id, tenant_id, cluster_uid, outbound_cluster_name FROM ok_console.cluster_enrollments
+      WHERE environment_id=$1 AND tenant_id=ANY($2::text[]) AND inventory_retired
+        AND ((connection_method='Pull' AND revoked_at IS NOT NULL) OR outbound_cluster_name IS NOT NULL)`,
     [environmentId, tenantIds])).rows
   },
   async issueTerminalGrant({ intent, subjectId, method, revision, environmentId, tenantId, digest, challenge, clusterUid, peer, sessionId }) {
@@ -109,7 +131,7 @@ export const createEnrollmentStore = (pool) => ({
       WHERE intent_id=$1 AND subject_id=$2 AND authentication_method=$3 AND authorization_revision=$4
         AND environment_id=$5 AND tenant_id=$6 AND connection_method='Outbound' AND revoked_at IS NULL
         AND enrollment_session_id=$11 AND activated_at IS NULL
-        AND (cluster_uid IS NULL OR (cluster_uid=$9 AND peer_fingerprint=$10)) AND expires_at > clock_timestamp()
+        AND (cluster_uid IS NULL OR (cluster_uid=$9 AND (peer_fingerprint=$10 OR outbound_cluster_name IS NOT NULL AND peer_fingerprint IS NULL))) AND expires_at > clock_timestamp()
         AND (terminal_grant_expires_at IS NULL OR terminal_grant_expires_at <= clock_timestamp())`,
     [intent, subjectId, method, revision, environmentId, tenantId, digest, challenge, clusterUid, peer, sessionId])
     return result.rowCount === 1
@@ -131,7 +153,7 @@ export const createEnrollmentStore = (pool) => ({
           terminal_grant_digest=NULL, terminal_grant_challenge=NULL, terminal_grant_uid=NULL,
           terminal_grant_peer=NULL, terminal_grant_expires_at=NULL
       WHERE intent_id=$1 AND connection_method='Outbound' AND revoked_at IS NULL
-        AND (cluster_uid IS NULL OR (cluster_uid=$2 AND peer_fingerprint=$4))
+        AND (cluster_uid IS NULL OR (cluster_uid=$2 AND (peer_fingerprint=$4 OR outbound_cluster_name IS NOT NULL AND peer_fingerprint IS NULL)))
         AND expires_at > clock_timestamp() AND terminal_grant_expires_at > clock_timestamp()
         AND terminal_grant_digest=$5 AND terminal_grant_challenge=$6
         AND terminal_grant_uid=$2 AND terminal_grant_peer=$4`, [intent, clusterUid, certificate, peer, digest, challenge])
@@ -141,14 +163,15 @@ export const createEnrollmentStore = (pool) => ({
       throw error
     }
   },
-  async revoke({ routeId, environmentId, tenantId, subjectId, intent }, outboundOnly = false) {
+  async revoke({ routeId, environmentId, tenantId, subjectId, intent, primaryClusterUid }, outboundOnly = false) {
     const result = await pool.query(`WITH revoked AS (
         UPDATE ok_console.cluster_enrollments
-        SET revoked_at=clock_timestamp(), outbound_snapshot=NULL, inventory_retired=($6::uuid IS NOT NULL),
+        SET revoked_at=clock_timestamp(), outbound_snapshot=NULL, inventory_retired=($6::uuid IS NOT NULL OR outbound_cluster_name IS NOT NULL),
             terminal_grant_digest=NULL, terminal_grant_challenge=NULL, terminal_grant_uid=NULL,
             terminal_grant_peer=NULL, terminal_grant_expires_at=NULL
-        WHERE route_id=$1 AND environment_id=$2 AND tenant_id=$3 AND revoked_at IS NULL
-          AND connection_method=$4 AND ($6::uuid IS NULL OR intent_id=$6)
+        WHERE (CASE WHEN $4='Outbound' THEN COALESCE(outbound_cluster_name,route_id) ELSE route_id END)=$1
+          AND environment_id=$2 AND tenant_id=$3 AND revoked_at IS NULL AND connection_method=$4 AND ($6::uuid IS NULL OR intent_id=$6)
+          AND ($7::uuid IS NULL OR cluster_uid IS DISTINCT FROM $7)
         RETURNING intent_id, environment_id, tenant_id, route_id, connection_method, cluster_uid,
                   subject_id, created_at, activated_at, outbound_observed_at, revoked_at
       )
@@ -157,7 +180,7 @@ export const createEnrollmentStore = (pool) => ({
          registered_by, requested_at, activated_at, last_observed_at, revoked_by, revoked_at)
       SELECT intent_id, environment_id, tenant_id, route_id, connection_method, cluster_uid,
              subject_id, created_at, activated_at, outbound_observed_at, $5, revoked_at FROM revoked`,
-    [routeId, environmentId, tenantId, outboundOnly ? 'Outbound' : 'Pull', subjectId, intent ?? null])
+    [routeId, environmentId, tenantId, outboundOnly ? 'Outbound' : 'Pull', subjectId, intent ?? null, primaryClusterUid ?? null])
     return result.rowCount === 1
   },
 })

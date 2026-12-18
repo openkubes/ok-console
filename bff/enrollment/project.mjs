@@ -17,15 +17,17 @@ export const createEnrollmentProjection = ({ store, routes, outbound, createSour
   const detail = /^\/clusters\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
   const evidence = /^\/evidence\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
   if (!list && !detail && !evidence && !inventoryClusterId) return primary
-  const revoked = await store.revokedPullRoutes?.(scope) ?? []
-  const hidden = new Set(revoked.flatMap(row => {
+  const catalogue = primary.clusters
+  const retired = await store.revokedPullRoutes?.(scope) ?? []
+  const hidden = new Set(retired.flatMap(row => {
     const route = routes.get(row.route_id)
-    if (!route || route.environmentId !== scope.environmentId || route.tenantId !== row.tenant_id ||
-      !scope.tenantIds.includes(route.tenantId) || primaryEndpoint === route.endpoint.href) return []
-    const id = `cluster-${route.clusterName}`
-    const cluster = primary.clusters.find(item => item.id === id)
-    return cluster && cluster.ownership?.tenantId === route.tenantId &&
-      cluster.ownership?.environmentId === route.environmentId && !hasManagedLifecycle(cluster) ? [id] : []
+    const name = row.outbound_cluster_name ?? route?.clusterName
+    if (!name || !scope.tenantIds.includes(row.tenant_id) ||
+      (primaryClusterUid && primaryClusterUid === row.cluster_uid) ||
+      (route && (route.environmentId !== scope.environmentId || route.tenantId !== row.tenant_id || primaryEndpoint === route.endpoint.href))) return []
+    const cluster = catalogue.find(item => item.id === `cluster-${name}`)
+    return cluster && cluster.ownership?.tenantId === row.tenant_id &&
+      cluster.ownership?.environmentId === scope.environmentId && !hasManagedLifecycle(cluster) ? [cluster.id] : []
   }))
   if (hidden.size) primary = { ...primary, clusters: primary.clusters.filter(cluster => !hidden.has(cluster.id)),
     placements: primary.placements.filter(item => !hidden.has(item.targetClusterId)) }
@@ -35,11 +37,11 @@ export const createEnrollmentProjection = ({ store, routes, outbound, createSour
     const route = pushes ? outbound && outboundRoute(outbound, row) : routes.get(row.route_id)
     if (!route || route.environmentId !== row.environment_id || route.tenantId !== row.tenant_id) return null
     // The promoted hosting producer is already queried as the primary catalogue.
-    if (primaryClusterUid === row.cluster_uid && primaryEndpoint === route.endpoint.href) return null
+    if (primaryClusterUid === row.cluster_uid && (pushes || primaryEndpoint === route.endpoint.href)) return null
     const clusterId = `cluster-${route.clusterName}`
     const evidenceId = `ev-${route.clusterName}-hosting-state`
-    const previous = primary.clusters.find(item => item.id === clusterId)
-    if (pushes && previous) return null
+    const previous = catalogue.find(item => item.id === clusterId)
+    if (pushes && previous && (!row.outbound_cluster_name || !hidden.has(clusterId))) return null
     if ((inventoryClusterId && inventoryClusterId !== clusterId) ||
       (route.expectedClusterUid && row.cluster_uid !== route.expectedClusterUid)) return null
     if (previous && (!route.expectedClusterUid || previous.ownership?.environmentId !== route.environmentId ||

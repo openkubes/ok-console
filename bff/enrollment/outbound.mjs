@@ -53,10 +53,11 @@ export const createOutboundReceiver = ({ store, settings }) => async (request, r
     if (payload.data?.clusterIdentity?.schema !== 'openkubes.cluster-identity/v1' ||
       payload.data.clusterIdentity.kubeSystemUid !== row.cluster_uid) return end(403)
     candidate = normalizeOpenKubesObservedState(payload)
-    const clusterId = `cluster-${row.route_id}`
-    const evidenceId = `ev-${row.route_id}-hosting-state`
+    const clusterName = row.outbound_cluster_name ?? row.route_id
+    const clusterId = `cluster-${clusterName}`
+    const evidenceId = `ev-${clusterName}-hosting-state`
     proof = await readHostingObservation({ readSnapshot: async () => candidate }, { evidence: [] }, { evidenceId }, true, {
-      clusterId, clusterName: row.route_id, environment: row.environment_id, tenant: row.tenant_id, evidenceId,
+      clusterId, clusterName, environment: row.environment_id, tenant: row.tenant_id, evidenceId,
       profile: 'Kubernetes observation',
     })
     if (proof?.freshness !== 'Current' || proof.workloadInventory?.deployments?.some(item =>

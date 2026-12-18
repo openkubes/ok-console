@@ -143,6 +143,30 @@ describe('Console enrollment boundary', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  it('passes a scoped Pull route to Outbound enrollment and preserves its public alias and pinned UID', async () => {
+    const pull = { ...route, id: 'legacy-route', expectedClusterUid: uid }
+    const settings = { terminal: { clientId: 'terminal' }, chart: {}, routes: new Map([[pull.id, pull]]),
+      outbound: { environmentId: 'lab', tenantId: 'team', namespace: 'observations', url: new URL('https://receiver.example.test') } }
+    const migrated = { ...row, route_id: pull.id, outbound_cluster_name: pull.clusterName, connection_method: 'Outbound' }
+    const ownership = { environmentId: 'lab', tenantId: 'team' }
+    const cluster = { id: 'cluster-target', name: 'target', role: 'Workload cluster', ownership }
+    const beginOutbound = vi.fn(async () => migrated)
+    const configured = createHttp({ settings, primaryClusterUid: intent, store: { beginOutbound, pending: async () => migrated },
+      readCatalogue: async () => ({ clusters: [cluster] }) })
+    const input = { method: 'Outbound', clusterName: pull.clusterName, environmentId: 'lab' }
+    await configured.request('POST', '', input)
+    expect(beginOutbound).toHaveBeenCalledWith(expect.objectContaining({ routeId: pull.clusterName, pullRoute: pull, primaryClusterUid: intent }))
+    await configured.request('POST', '/terminal', { intent })
+    expect(configured.send).toHaveBeenLastCalledWith(200, expect.objectContaining({ expectedClusterUid: uid, clusterName: pull.clusterName }))
+    const rejected = createHttp({ settings, primaryClusterUid: uid, store: { beginOutbound },
+      readCatalogue: async () => ({ clusters: [cluster] }) })
+    await expect(rejected.request('POST', '', input)).rejects.toMatchObject({ status: 403 })
+    const foreign = createHttp({ settings, store: { beginOutbound },
+      readCatalogue: async () => ({ clusters: [{ ...cluster, ownership: { ...ownership, tenantId: 'foreign' } }] }) })
+    await expect(foreign.request('POST', '', input)).rejects.toMatchObject({ status: 403 })
+    expect(beginOutbound).toHaveBeenCalledOnce()
+  })
+
   it('issues a short terminal grant through the same scoped operator session and CSRF boundary', async () => {
     const issueTerminalGrant = vi.fn(async () => true)
     const challenge = createHash('sha256').update('ephemeral-verifier').digest('base64url')

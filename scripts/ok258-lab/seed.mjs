@@ -5,7 +5,8 @@ import pg from 'pg'
 const root = process.env.LAB_ROOT
 const file = async name => readFile(root + '/' + name, 'utf8')
 const profile = JSON.parse(await file('gateway.json'))
-const database = new pg.Client({ connectionString: (await file('admin-db')).trim() })
+const database = new pg.Client({ connectionString: (await file('admin-db')).trim(),
+  ...(process.env.LAB_DB_TLS === 'true' ? { ssl: { ca: await file('ca.pem'), rejectUnauthorized: true } } : {}) })
 await database.connect()
 try {
   const migrations = new URL('../../bff/security/postgres/', import.meta.url)
@@ -29,6 +30,17 @@ try {
     const verifier = scryptSync(password, salt, 32, { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 })
     await database.query(`INSERT INTO ok_identity.accounts (id, username, salt, verifier, hash_profile)
       VALUES ($1, $2, $3, $4, 'scrypt-v1')`, [id, username, salt.toString('base64'), verifier.toString('base64')])
+  }
+  if (process.env.LAB_DB_TLS === 'true') {
+    const candidatePassword = (await file('candidate-db')).trim()
+    if (!/^[a-f0-9]+$/.test(candidatePassword)) throw new Error('Invalid generated candidate database password.')
+    await database.query(`CREATE ROLE candidate LOGIN PASSWORD '${candidatePassword}'`)
+    const grants = await readFile(new URL('../../deploy/kubernetes/ok258-dev-grants.sql', import.meta.url), 'utf8')
+    const literal = value => "'" + value.replaceAll("'", "''") + "'"
+    await database.query(grants.replace('BEGIN;', 'BEGIN; SET LOCAL standard_conforming_strings = off;')
+      .replaceAll(':"runtime_role"', '"candidate"').replaceAll(":'runtime_role'", "'candidate'")
+      .replaceAll(":'runtime_epoch'", literal(process.env.LAB_RUN_NAME)).replaceAll(":'operator_id'", literal(profile.operator.subject))
+      .replaceAll(":'canonical_epoch'", literal(`\u00a0${process.env.LAB_RUN_NAME}-canonical\ufeff`)))
   }
   await database.query('UPDATE ok_identity.state SET initialized=true')
   const peer = new X509Certificate(await file('peer.pem'))

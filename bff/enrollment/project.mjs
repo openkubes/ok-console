@@ -55,7 +55,7 @@ export function resolveCatalogueConnection({ primary, catalogue = primary.cluste
   return { pushes, route, clusterId, evidenceId, previous, managed, reference }
 }
 
-export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleBindings = new Map(), createSource = sourceFor, primaryEndpoint, primaryClusterUid }) => async ({ primary, scope, resource, inventoryClusterId }) => {
+export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleBindings = new Map(), createSource = sourceFor, primaryEndpoint, primaryClusterUid, activatePull = true }) => async ({ primary, scope, resource, inventoryClusterId }) => {
   const list = resource === '/clusters' || resource === '/overview'
   const detail = /^\/clusters\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
   const evidence = /^\/evidence\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
@@ -73,6 +73,7 @@ export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleB
     const resolved = resolveCatalogueConnection({ primary, catalogue, hidden, routes, outbound, row, primaryEndpoint, primaryClusterUid })
     if (!resolved) return null
     const { pushes, route, clusterId, evidenceId, previous, managed, reference } = resolved
+    if (!pushes && !activatePull && !row.activated_at) return null
     if (inventoryClusterId && inventoryClusterId !== clusterId) return null
     if (!list && detail !== clusterId && inventoryClusterId !== clusterId && evidence !== reference &&
       (pushes || (!authorityRoutes.has(row.route_id) && row.route_id !== lifecycleTarget))) return null
@@ -81,7 +82,7 @@ export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleB
       profile: 'Kubernetes observation',
     })
     const current = observed?.freshness === 'Current'
-    if (current && !pushes && !await store.activate(row.intent_id)) return null
+    if (current && !pushes && activatePull && !await store.activate(row.intent_id)) return null
     if (!current && !row.activated_at) return null
     const cluster = managed ? previous : {
       id: clusterId, name: route.clusterName, role: previous?.role ?? 'Workload cluster',

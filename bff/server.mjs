@@ -13,7 +13,7 @@ import { createSessionRuntime } from './security/runtime.mjs'
 import { createRuntimeHttpHandler } from './runtimeHttp.mjs'
 import { createClusterDryRunHttpAdapter } from './adapters/createClusterDryRun.mjs'
 import { loadBrandingDirectory } from './brandingRuntime.mjs'
-import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, DEPLOYMENT_POLICY_OBSERVED_READ_ONLY, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
+import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, DEPLOYMENT_POLICY_OBSERVED_READ_ONLY, KUBERNETES_LOCAL_PROFILE, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
 import { loadInvestigationPacks } from './investigations/pack.mjs'
 import { createInvestigationService } from './investigations/service.mjs'
 
@@ -117,6 +117,7 @@ export const createConsoleServer = async ({
   let outboundServer
   let gatewayRuntime
   const outbound = sessionRuntime.enrollment?.outbound
+  const kubernetesLocal = env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' && env.OK_CONSOLE_PROFILE === KUBERNETES_LOCAL_PROFILE
   if (env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || basePolicy?.enrollment || basePolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
     const tlsFile = async (name) => {
       if (!env[name]?.startsWith('/')) throw new Error('Local HTTPS requires absolute certificate/key paths.')
@@ -124,7 +125,9 @@ export const createConsoleServer = async ({
       if (!bytes.length || bytes.length > 65536) throw new Error('Invalid local HTTPS material.')
       return bytes
     }
-    const tls = { cert: await tlsFile('OK_CONSOLE_LOCAL_TLS_CERT_FILE'), key: await tlsFile('OK_CONSOLE_LOCAL_TLS_KEY_FILE'), minVersion: 'TLSv1.2' }
+    const tls = kubernetesLocal ? { cert: await tlsFile('OK_CONSOLE_K8S_DEV_CONSOLE_TLS_CERT_FILE'),
+      key: await tlsFile('OK_CONSOLE_K8S_DEV_CONSOLE_TLS_KEY_FILE'), minVersion: 'TLSv1.2' }
+      : { cert: await tlsFile('OK_CONSOLE_LOCAL_TLS_CERT_FILE'), key: await tlsFile('OK_CONSOLE_LOCAL_TLS_KEY_FILE'), minVersion: 'TLSv1.2' }
     if (outbound) {
       const leaf = new X509Certificate(tls.cert)
       const hostname = outbound.url.hostname.replace(/^\[|\]$/g, '')
@@ -141,7 +144,11 @@ export const createConsoleServer = async ({
       gatewayRuntime = createLocalGatewayRuntime({ load: sessionRuntime.localGateway, tls, host, port,
         outboundPort: outbound?.listenPort, expectedOrigin: sessionRuntime.expectedOrigin, env })
     }
-    factory = serverFactory ?? ((handler) => createHttpsServer(tls, handler))
+    const consoleTls = kubernetesLocal
+      ? { ...tls, requestCert: true,
+          rejectUnauthorized: false, ca: await tlsFile('OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE') }
+      : tls
+    factory = serverFactory ?? ((handler) => createHttpsServer(consoleTls, handler))
   }
   if (outbound && !outboundServer) throw new Error('Outbound observations require TLS.')
   const server = factory(runtimeHttpFactory({ apiHandler,

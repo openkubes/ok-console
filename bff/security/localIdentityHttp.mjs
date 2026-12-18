@@ -2,16 +2,24 @@ import { IdentityError } from './localIdentity.mjs'
 import { validateCsrf } from './session.mjs'
 import { boundedCorrelation, startErrorCode } from '../diagnostics.mjs'
 import { deliverIssuedSession, RESPONSE_FAILED, WITHDRAWN_REASON } from './issuedSession.mjs'
+import { KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
+
+export const localIdentityPeer = (env, socket) => env.OK_CONSOLE_PROFILE !== KUBERNETES_LOCAL_PROFILE ||
+  (socket?.encrypted === true && socket.authorized === true &&
+    socket.getPeerCertificate?.()?.fingerprint256?.replaceAll(':', '').toLowerCase() ===
+      env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256)
 
 const ROOT = '/api/console/v0/local-identity'
 const REJECTION = JSON.stringify({ error: { code: 'LOCAL_IDENTITY_REJECTED', message: 'Local identity request could not be completed.' } })
 
-export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, audit = async () => {} }) => async ({ request, response, pathname, correlationId }) => {
+export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, audit = async () => {}, allowPeer = () => true, management = true }) => async ({ request, response, pathname, correlationId }) => {
   if (pathname !== ROOT && !pathname.startsWith(`${ROOT}/`)) return false
   const operation = pathname.slice(ROOT.length + 1)
   const method = operation === 'list' ? 'GET' : 'POST'
   const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }
   try {
+    if (!allowPeer(request.socket)) throw new IdentityError(403)
+    if (!management && operation !== 'login') throw new IdentityError(404)
     if (!['login','initialize','create','list','disable','recover'].includes(operation)) throw new IdentityError(404)
     if (request.method !== method) throw new IdentityError(405)
     if (method === 'POST' && request.headers.origin !== expectedOrigin) throw new IdentityError(403)
@@ -76,6 +84,16 @@ export const validateLocalIdentityProfile = (env) => {
   if (env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true' && env.OK_CONSOLE_LOCAL_ACCESS_MODE !== 'bootstrap') throw new IdentityError()
   let origin
   try { origin = new URL(env.OK_CONSOLE_ORIGIN) } catch { throw new IdentityError() }
+  if (env.OK_CONSOLE_PROFILE === KUBERNETES_LOCAL_PROFILE) {
+    if (env.NODE_ENV !== 'production' || !env.KUBERNETES_SERVICE_HOST || origin.protocol !== 'https:' ||
+      origin.origin !== env.OK_CONSOLE_ORIGIN || env.OK_CONSOLE_SESSION_STORE_MODE !== 'postgres' ||
+      env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes' || !env.OK_CONSOLE_ENROLLMENT_FILE ||
+      env.OK_CONSOLE_DEPLOYMENT_POLICY !== undefined || env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true' ||
+      env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true' || (env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled') !== 'disabled' ||
+      !env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE?.startsWith('/') ||
+      !/^[a-f0-9]{64}$/.test(env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256 ?? '')) throw new IdentityError()
+    return true
+  }
   if (env.OK_CONSOLE_PROFILE !== 'ok-local' || env.NODE_ENV !== 'development'
     || env.OK_CONSOLE_SESSION_STORE_MODE !== 'postgres' || env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true'
     || env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true'

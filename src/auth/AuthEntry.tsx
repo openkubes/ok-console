@@ -205,9 +205,10 @@ function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStart
   </>
 }
 
-function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError, onRetry }: {
+function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError, onRetry, federated }: {
   onAuthenticated: (session: PrototypeSession) => void
   onAuthenticateLocal?: (credentials: LocalAccessCredentials) => Promise<PrototypeSession>
+  federated?: () => void
   serviceError?: string
   onRetry?: () => void
 }) {
@@ -229,8 +230,9 @@ function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError
     finally { setPassword(''); setPending(false) }
   }
   return <>
-    <div className="auth-heading"><span className="auth-kicker">Local sign-in</span><h1>Sign in to <BrandShortName/></h1><p>Local development · ok-local · password authentication without MFA. No external identity provider is required.</p></div>
+    <div className="auth-heading"><span className="auth-kicker">Local sign-in</span><h1>Sign in to <BrandShortName/></h1><p>{federated ? 'Local sign-in requires your approved client certificate and password.' : 'Local development · ok-local · password authentication without MFA. No external identity provider is required.'}</p></div>
     {serviceError && <div className="auth-error" role="alert">{serviceError}{onRetry && <button type="button" className="auth-text-button" onClick={onRetry}>Retry session check</button>}</div>}
+    {federated && <button className="auth-primary" type="button" onClick={federated}>Continue with identity provider</button>}
     <form className="auth-local-form" onSubmit={submit}>
       <label><span>Username</span><input required value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" maxLength={32}/></label>
       <label><span>Password</span><input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" maxLength={256}/></label>
@@ -242,6 +244,6 @@ function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError
 
 export default function AuthEntry(props: Parameters<typeof ExceptionalAuthEntry>[0]) {
   return <BrandedLoginShell authMode={props.authMode ?? 'prototype'}>
-    {props.authMode === 'local' ? <OrdinaryLocalLogin {...props}/> : <ExceptionalAuthEntry {...props}/>}
+    {props.authMode === 'local' || props.authMode === 'local-oidc' ? <OrdinaryLocalLogin {...props} federated={props.authMode === 'local-oidc' ? props.onStartOidc : undefined}/> : <ExceptionalAuthEntry {...props}/>}
   </BrandedLoginShell>
 }

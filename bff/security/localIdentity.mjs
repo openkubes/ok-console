@@ -2,7 +2,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { classifyPgError } from './pgFailure.mjs'
 import { createKdf } from './kdf.mjs'
 
-const HASH = { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
+export const LOCAL_IDENTITY_HASH = { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
 const READER = ['platform.read', 'clusters.read', 'evidence.read']
 const ADMIN = 'local.users.admin'
 const REGISTER = 'clusters.register'
@@ -18,8 +18,8 @@ const revisionFor = (row) => `local:${row.id}:${row.revision}`
 const publicAccount = (row) => ({ id: row.id, username: row.username, enabled: row.enabled, administrator: row.administrator })
 
 export class LocalIdentity {
-  constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, kdf = createKdf({ slots: 2 }) }) {
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, kdf })
+  constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }) }) {
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf })
   }
   // Slots held by derivations, including timed-out ones whose worker has not exited yet.
   get hashing() { return this.kdf.held }
@@ -27,7 +27,7 @@ export class LocalIdentity {
     try { return this.kdf.acquire() } catch { throw new IdentityError() }
   }
   async hash(password, salt, lease = this.hashSlot()) {
-    try { return await lease.derive(password, salt, 32, HASH) } catch { throw new IdentityError() } finally { lease.release() }
+    try { return await lease.derive(password, salt, 32, LOCAL_IDENTITY_HASH) } catch { throw new IdentityError() } finally { lease.release() }
   }
   async audit(db, actor, target, action, correlationId) {
     await db.query('INSERT INTO ok_identity.audit(actor_id,target_id,action,correlation_id) VALUES($1,$2,$3,$4)', [actor, target, action, correlationId])
@@ -168,7 +168,7 @@ export class LocalIdentity {
       const current = checked.rows[0]
       if (!current?.enabled || current.revision !== row.revision) throw new IdentityError(401)
       const issued = await this.sessions.create({
-        subject: { id: row.id, providerId: 'installation-local', subjectId: row.id, displayName: row.username, method: 'Local', assurance: ['Password','LocalDevelopment'] },
+        subject: { id: row.id, providerId: 'installation-local', subjectId: row.id, displayName: row.username, method: 'Local', assurance: this.assurance },
         scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER] : [...READER], authorizationRevision: revisionFor(row),
       }, db)
       await this.audit(db, row.id, row.id, 'LoginGranted', correlationId)
@@ -187,9 +187,10 @@ const throttleError = (error) => {
   if (typeof code === 'string') safe.code = code
   return safe
 }
-export const ordinaryThrottlePool = (pool) => {
+export const ordinaryThrottlePool = (pool, { kubernetesLocal = false } = {}) => {
+  const throttleTable = kubernetesLocal ? 'ok_identity.ok258_login_throttle' : 'ok_identity.login_throttle'
   const query = (target) => async (sql, ...args) => {
-    try { return await target.query(sql.replaceAll('ok_console.local_access_throttle', 'ok_identity.login_throttle'), ...args) }
+    try { return await target.query(sql.replaceAll('ok_console.local_access_throttle', throttleTable), ...args) }
     catch (error) { throw throttleError(error) }
   }
   return {

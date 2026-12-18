@@ -6,7 +6,7 @@ import { readHostingObservation } from '../ok162Pilot.mjs'
 import { retiredCatalogueIds, resolveCatalogueConnection } from '../enrollment/project.mjs'
 import { DEFAULT_STALE_AFTER_MS, observedStateDiagnostics } from '../adapters/openKubesObservedState.mjs'
 
-export function createGatewayConsoleAdapter({ profile, store, enrollment, sessions, expectedOrigin, readCatalogue, routes, outbound, primaryEndpoint, primaryClusterUid }) {
+export function createGatewayConsoleAdapter({ profile, store, enrollment, sessions, expectedOrigin, readCatalogue, routes, outbound, primaryEndpoint, primaryClusterUid, allowPeer = () => true }) {
   const request = { permission: 'clusters.read', environmentId: profile.environmentId, tenantId: profile.tenantId }
   const eligibleUser = context => profile.operator.issuer === 'installation-local' &&
     context?.subject?.method === 'Local' && context.subject.providerId === profile.operator.issuer &&
@@ -62,7 +62,7 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
       return { revision: profile.revision, username: profile.username, grantId: row.grant_id }
     },
     audit: store.audit,
-    async browserHandler({ request, response, publicOrigin, serverCa, generation, verify, isActive }) {
+    async browserHandler({ request, response, publicOrigin, serverCa, generation, verify, isActive, onStorageFailure = () => {} }) {
       const requestId = randomUUID()
       const raw = request.url
       const download = '/api/console/v0/clusters/' + profile.clusterId + '/local-kubeconfig'
@@ -74,11 +74,12 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
         response.end(body)
       }
       const deny = async status => {
-        await store.audit({ requestId, operation, outcome: 'denied', status })
+        await store.audit({ requestId, operation, outcome: 'denied', status }).catch(error => { onStorageFailure(); throw error })
         send(status)
       }
       try {
         if ((!availability && raw !== download) || request.method !== (availability ? 'GET' : 'POST')) return await deny(404)
+        if (!allowPeer(request.socket)) return await deny(403)
         const context = await sessions.resolve(request.headers.cookie, { touch: false })
         if (!eligibleUser(context)) return await deny(403)
         if (!availability && (!validateCsrf({ method: request.method, origin: request.headers.origin, expectedOrigin,
@@ -87,7 +88,7 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
         if (!await activeConnection()) return await deny(404)
         if (!await verify() || !isActive()) return await deny(503)
         if (availability) return send(200, '{"available":true}', { 'Content-Type': 'application/json' })
-        const token = await store.issue(context, requestId, generation)
+        const token = await store.issue(context, requestId, generation).catch(error => { onStorageFailure(); throw error })
         if (!token) return await deny(403)
         if (!isActive()) return send(503)
         const config = JSON.stringify({

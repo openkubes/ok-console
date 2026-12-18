@@ -20,7 +20,7 @@ const uid = '86710122-dc59-44a8-a9f9-5b94956bdc4e'
 const intent = '26398037-ace5-4731-a1d4-43c06ff90af4'
 const scope = { environmentId: 'lab', tenantIds: ['team'] }
 const csrf = 'unit-csrf-token'
-const context = { authorizationRevision: 'rev-1', permissions: ['clusters.register'], csrfDigest: digestSessionValue(csrf),
+const context = { authorizationRevision: 'rev-1', sessionId: 'sha256:requesting-browser', permissions: ['clusters.register'], csrfDigest: digestSessionValue(csrf),
   subject: { subjectId: 'operator', method: 'OIDC' }, scope }
 const route = { id: 'target', clusterName: 'target', endpoint, tenantId: 'team', environmentId: 'lab' }
 const row = { intent_id: intent, route_id: 'target', created_at: new Date(), expires_at: new Date(Date.now() + 600_000),
@@ -40,7 +40,7 @@ const createHttp = (changes = {}) => {
   const store = { begin: vi.fn(async () => row), pending: vi.fn(async () => row), bind: vi.fn(async () => true), revoke: vi.fn(async () => true) }
   const verifyAssertion = vi.fn(async () => ({ sub: 'operator', iat: Math.floor(row.created_at.getTime() / 1000), aud: 'terminal',
     nonce: enrollmentNonce(intent, uid, new X509Certificate(certificate).fingerprint256) }))
-  const http = createEnrollmentHttp({ settings: { issuer: 'https://identity.example.test', terminal: { clientId: 'terminal' },
+  const http = createEnrollmentHttp({ readCatalogue: async () => ({ clusters: [] }), settings: { issuer: 'https://identity.example.test', terminal: { clientId: 'terminal' },
     chart: {}, routes: new Map([[route.id, route]]) }, store, identityMapper: async () => context,
     authorize: async () => ({ decision: { allowed: true }, context }), installer: 'installer source', origin, verifyAssertion, ...changes })
   const send = vi.fn()
@@ -126,6 +126,42 @@ describe('Console enrollment boundary', () => {
     const standby = createHttp()
     await standby.request('DELETE', '', { routeId: route.id })
     expect(standby.store.revoke).toHaveBeenCalledOnce()
+  })
+
+  it('exposes and revokes only scoped connections outside authoritative lifecycle management', async () => {
+    const { request, send, store } = createHttp({
+      readCatalogue: async () => ({ clusters: [{ name: 'target', role: 'Management plane' }] }),
+    })
+    await expect(request('DELETE', '', { routeId: 'target', intent })).rejects.toMatchObject({ status: 409 })
+    expect(store.revoke).not.toHaveBeenCalled()
+    const revoke = vi.fn(async () => true)
+    const listed = createHttp({ store: { eligible: async () => [row, { ...row, tenant_id: 'foreign' }], revoke } })
+    await listed.request('GET', '/connections', undefined)
+    expect(listed.send).toHaveBeenCalledWith(200, { connections: [{ clusterId: 'cluster-target', intent, routeId: 'target' }] })
+    await listed.request('DELETE', '', { routeId: 'target', intent })
+    expect(revoke).toHaveBeenCalledWith({ routeId: 'target', environmentId: 'lab', tenantId: 'team', subjectId: 'operator', intent }, false)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('issues a short terminal grant through the same scoped operator session and CSRF boundary', async () => {
+    const issueTerminalGrant = vi.fn(async () => true)
+    const challenge = createHash('sha256').update('ephemeral-verifier').digest('base64url')
+    const peer = new X509Certificate(certificate).fingerprint256
+    const input = { intent, clusterUid: uid, peer, challenge }
+    const environment = { environmentId: 'lab', tenantId: 'team', namespace: 'observations', url: endpoint }
+    const settings = { terminal: { clientId: 'terminal' }, chart: {}, routes: new Map(), outbound: environment }
+    const grant = createHttp({ settings, primaryClusterUid: intent, store: { issueTerminalGrant } })
+    await expect(grant.request('POST', '/terminal-grant', { ...input, clusterUid: intent })).rejects.toMatchObject({ status: 403 })
+    await expect(grant.request('POST', '/terminal-grant', input, 'https://other.invalid')).rejects.toMatchObject({ status: 403 })
+    await expect(grant.request('POST', '/terminal-grant', input, origin, 'wrong-csrf')).rejects.toMatchObject({ status: 403 })
+    await grant.request('POST', '/terminal-grant', input)
+    const [{ code }] = grant.send.mock.calls.at(-1)!.slice(1)
+    expect(code).toMatch(/^[a-zA-Z0-9_-]{43}$/)
+    expect(issueTerminalGrant).toHaveBeenCalledExactlyOnceWith({
+      intent, subjectId: 'operator', method: 'OIDC', revision: 'rev-1', environmentId: 'lab', tenantId: 'team', sessionId: context.sessionId,
+      clusterUid: uid, peer, challenge, digest: createHash('sha256').update(code).digest('base64url'),
+    })
+    expect(issueTerminalGrant.mock.calls[0][0]).not.toHaveProperty('code')
   })
 
   it('allows only enrollment writes in an explicitly opted-in live installation', () => {

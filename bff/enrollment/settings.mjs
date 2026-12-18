@@ -47,11 +47,16 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
   let outboundSettings
   if (outbound !== undefined) {
     const url = https(outbound?.url)
+    const { receiverAddress } = outbound
+    if (receiverAddress !== undefined && (isIP(receiverAddress) !== 4 || isIP(url.hostname) ||
+      !/^([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])(?:\.([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9]))*\.[a-z][a-z0-9-]*[a-z0-9]$/.test(url.hostname))) {
+      throw new Error('A private receiver address requires IPv4 and a DNS name in the receiver URL.')
+    }
     if (url.pathname !== OUTBOUND_OBSERVATION_PATH || !LABEL.test(outbound.namespace ?? '') ||
       !Number.isInteger(outbound.listenPort) || outbound.listenPort < 1024 || outbound.listenPort > 65535) {
       throw new Error('Invalid outbound observation receiver or install namespace.')
     }
-    outboundSettings = { url, listenPort: outbound.listenPort, namespace: outbound.namespace, environmentId, tenantId,
+    outboundSettings = { url, receiverAddress, listenPort: outbound.listenPort, namespace: outbound.namespace, environmentId, tenantId,
       serverCa: (await boundedFile(outbound.caFile)).toString('utf8') }
   }
   const bound = new Map()
@@ -84,6 +89,8 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
   }
   return { issuer, terminal: terminalSettings, chart, routes: bound, outbound: outboundSettings }
 }
+
+export const hasManagedLifecycle = cluster => cluster?.role === 'Management plane' || cluster?.compatibility === 'Supported'
 
 export const outboundRoute = (settings, row) => ({
   id: row.route_id, clusterName: row.route_id, environmentId: row.environment_id, tenantId: row.tenant_id,

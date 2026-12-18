@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, randomBytes, scryptSync, sign } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { createServer as httpsServer, request as httpsRequest } from 'node:https'
 import { createServer as netServer } from 'node:net'
 import { resolve, join } from 'node:path'
@@ -19,6 +19,7 @@ assert.ok(root.includes('/ok223-onboarding.') && process.env.OK223_LAB_IMAGE && 
 const runId = randomBytes(4).toString('hex')
 const localAuth = process.env.OK223_LAB_AUTH === 'local'
 const outboundLab = process.env.OK223_LAB_TRANSPORT === 'outbound'
+const receiverHost = 'receiver.ok223.invalid'
 const command = promisify(execFile)
 const commands = []
 const listeners = []
@@ -142,7 +143,7 @@ async function qualify() {
     '-keyout', join(root, 'ca.key'), '-out', join(root, 'ca.crt'), '-subj', '/CN=Disposable OK-223 CA',
     '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-addext', 'subjectKeyIdentifier=hash'])
   const identity = 'spiffe://lab.openkubes.test/enrollment/reader'
-  await certify('server', 'serverAuth', 'IP:127.0.0.1,DNS:host.docker.internal')
+  await certify('server', 'serverAuth', `IP:127.0.0.1,DNS:host.docker.internal,DNS:${receiverHost}`)
   await certify('client', 'clientAuth', `URI:${identity}`)
   const tls = { cert: await readFile(join(root, 'server.crt')), key: await readFile(join(root, 'server.key')) }
   const chart = await readFile(process.env.OK223_LAB_CHART)
@@ -170,6 +171,7 @@ async function qualify() {
     GRANT USAGE ON SCHEMA ok_console,ok_identity TO ok223_runtime;
     GRANT SELECT,INSERT,UPDATE,DELETE ON ok_console.sessions,ok_console.oidc_transactions,ok_console.local_access_throttle,ok_identity.login_throttle TO ok223_runtime;
     GRANT SELECT,INSERT,UPDATE ON ok_console.cluster_enrollments,ok_identity.accounts TO ok223_runtime;
+    GRANT INSERT ON ok_console.cluster_deregistration_audit TO ok223_runtime;
     GRANT SELECT,UPDATE ON ok_identity.state TO ok223_runtime;
     GRANT INSERT ON ok_identity.audit,ok_console.authentication_audit,ok_console.local_access_audit TO ok223_runtime;
     GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console,ok_identity TO ok223_runtime;`)
@@ -221,6 +223,9 @@ async function qualify() {
   }
   const routes = []
   const outboundNamespace = `ok223-outbound-${runId}`
+  const receiverAddress = outboundLab
+    ? (await run('docker', ['exec', 'ok223-onboard-p-control-plane', 'getent', 'ahostsv4', 'host.docker.internal'])).trim().split(/\s+/)[0]
+    : undefined
   const receiverPort = await port()
   const observationPath = '/api/cluster-connection/v0alpha1/observations'
   for (const id of outboundLab ? [] : ['a', 'b']) {
@@ -235,7 +240,7 @@ async function qualify() {
   }
   const settings = { terminal: localAuth ? undefined : { clientId: 'lab-installer', jwks: `${issuer}/jwks` },
     chart: { archive, image, sha256: digest(chart).digest('hex') }, routes,
-    ...(outboundLab ? { outbound: { url: `https://host.docker.internal:${receiverPort}${observationPath}`,
+    ...(outboundLab ? { outbound: { url: `https://${receiverHost}:${receiverPort}${observationPath}`, receiverAddress,
       listenPort: receiverPort, namespace: outboundNamespace, caFile: join(root, 'ca.crt') } } : {}) }
   const readPermissions = ['platform.read', 'clusters.read', 'evidence.read', 'clusters.register']
   const subjects = { version: 'v1', subjects: [
@@ -327,6 +332,15 @@ async function qualify() {
   console.log('PASS: existing lifecycle entry and non-mutating dry-run available before enrollment')
   const forwards = new Map()
   const proofs = new Map()
+  const browserBin = join(root, 'browser-launcher')
+  if (outboundLab) {
+    await mkdir(browserBin, { recursive: true })
+    for (const name of ['open', 'xdg-open']) {
+      const file = join(browserBin, name)
+      await writeFile(file, '#!/bin/sh\numask 077\nprintf "%s" "$1" > "$OK223_LAB_BROWSER_LAUNCH"\n')
+      await chmod(file, 0o700)
+    }
+  }
   const enroll = async (route, expectDuplicate = false) => {
     await page.goto(`${consoleOrigin}/#/register`)
     if (outboundLab) {
@@ -356,12 +370,25 @@ async function qualify() {
     const args = ['--origin', consoleOrigin, '--intent', intent, '--context', `kind-ok223-onboard-${route.id}`]
     const installerEnv = { ...process.env, NODE_EXTRA_CA_CERTS: join(root, 'ca.crt'), KUBECONFIG: owned[route.id] }
     const assertionStart = audit.assertions.length
-    const install = localAuth
-      ? child('python3', ['bff/fixtures/ok214_cli_pty.py'], installerEnv,
-        { node: process.execPath, cli: path, args, password: operatorPassword, answers: ['lab-admin', operatorPassword],
-          prompts: ['Local administrator username: ', 'Local administrator password: '], timeout: 125 })
-      : child(process.execPath, [path, ...args], installerEnv)
-    if (!localAuth) {
+    const browserTarget = join(root, `browser-${intent}`)
+    const install = outboundLab
+      ? child('/bin/bash', ['-c', installCommand], { ...installerEnv, CURL_CA_BUNDLE: join(root, 'ca.crt'),
+        PATH: `${browserBin}:${installerEnv.PATH}`, OK223_LAB_BROWSER_LAUNCH: browserTarget })
+      : localAuth
+        ? child('python3', ['bff/fixtures/ok214_cli_pty.py'], installerEnv,
+          { node: process.execPath, cli: path, args, password: operatorPassword, answers: ['lab-admin', operatorPassword],
+            prompts: ['Local administrator username: ', 'Local administrator password: '], timeout: 125 })
+        : child(process.execPath, [path, ...args], installerEnv)
+    if (outboundLab) {
+      const bridge = await waitFor('installer opens the authenticated Console browser',
+        () => readFile(browserTarget, 'utf8').catch(() => undefined), 18_000, 100)
+      assert.ok(bridge.startsWith(consoleOrigin + '/#/terminal-enrollment?'))
+      const existingSession = await session.newPage()
+      await existingSession.goto(bridge)
+      await expect(existingSession.getByText('Authorization received. Continue in your terminal.')).toBeVisible()
+      await existingSession.close()
+      assert.doesNotMatch(install.lines.join(''), /Open this URL|administrator password|code_verifier/)
+    } else if (!localAuth) {
       const auth = await waitFor('terminal authorization URL', () => install.lines.join('').match(/https:\/\/[^\s]+\/authorize\?[^\s]+/)?.[0], 15_000, 100)
       const login = await session.newPage()
       await login.goto(auth)
@@ -376,8 +403,10 @@ async function qualify() {
     }
     if (install.exitCode !== 0) throw new Error('Authenticated installer or Helm failed.')
     assert.ok(install.lines.join('').includes('Producer enrolled.'))
-    const binding = (await database.query('SELECT cluster_uid, server_certificate FROM ok_console.cluster_enrollments WHERE intent_id = $1', [intent])).rows[0]
-    assert.ok(binding && audit.assertions.length === assertionStart + (localAuth ? 0 : 1))
+    const binding = (await database.query(`SELECT cluster_uid, server_certificate, terminal_grant_digest IS NULL AS grant_consumed
+      FROM ok_console.cluster_enrollments WHERE intent_id = $1`, [intent])).rows[0]
+    if (outboundLab) assert.equal(binding?.grant_consumed, true)
+    assert.ok(binding && audit.assertions.length === assertionStart + (outboundLab || localAuth ? 0 : 1))
     assert.equal(binding.cluster_uid, route.expectedClusterUid)
     proofs.set(route.id, { intent, assertion: audit.assertions[assertionStart], clusterUid: binding.cluster_uid, certificate: binding.server_certificate })
     if (outboundLab) {
@@ -414,6 +443,8 @@ async function qualify() {
       expectedClusterUid: id === 'a' ? primaryUid : secondaryUid }))
     for (const route of names) await enroll(route)
     const [a, b] = names
+    const observer = JSON.parse(await k('b', '-n', outboundNamespace, 'get', 'deployment/openkubes-observer', '-o', 'json'))
+    assert.deepEqual(observer.spec.template.spec.hostAliases, [{ ip: receiverAddress, hostnames: [receiverHost] }])
     await enroll({ ...a, clusterName: `${a.clusterName}-alias` }, true)
     console.log('PASS: existing outbound cluster UID cannot enroll under a second name')
     const endpoint = `${consoleOrigin}/api/console/v0/enrollment`
@@ -432,13 +463,13 @@ async function qualify() {
     assert.equal(await evidence(primary), 'Current')
     const credentials = JSON.parse(await k('b', '-n', outboundNamespace, 'get', 'secret', `openkubes-observer-${proofs.get('b').intent.slice(0, 12)}`, '-o', 'json')).data
     const ca = await readFile(join(root, 'ca.crt'))
-    const publish = (client = {}) => new Promise((resolveStatus, reject) => {
+    const publish = (client = {}, kubeSystemUid = primaryUid) => new Promise((resolveStatus, reject) => {
       const request = httpsRequest(`https://127.0.0.1:${receiverPort}${observationPath}`, { ca, ...client,
         method: 'POST', signal: AbortSignal.timeout(6000), headers: { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' } }, response => {
         response.resume(); resolveStatus(response.statusCode)
       })
       request.on('error', reject)
-      request.end(JSON.stringify({ data: { clusterIdentity: { schema: 'openkubes.cluster-identity/v1', kubeSystemUid: primaryUid } } }))
+      request.end(JSON.stringify({ data: { clusterIdentity: { schema: 'openkubes.cluster-identity/v1', kubeSystemUid } } }))
     })
     const client = { cert: Buffer.from(credentials['tls.crt'], 'base64'), key: Buffer.from(credentials['tls.key'], 'base64') }
     assert.equal(await publish(), 403)
@@ -467,12 +498,37 @@ async function qualify() {
     assert.equal((await inventory(b.clusterName)).status, 'unavailable')
     await k('b', '-n', outboundNamespace, 'scale', 'deployment/openkubes-observer', '--current-replicas=0', '--replicas=1')
     await waitFor('fresh observation after producer restart', async () => await evidence(b) === 'Current', 45_000, 400)
-    assert.equal((await session.request.delete(endpoint, { headers: await mutationHeaders(), data: data(b) })).status(), 200)
-    assert.equal(await publish(client), 403)
+    await page.goto(`${consoleOrigin}/#/clusters`)
+    const row = page.getByRole('row').filter({ hasText: b.clusterName })
+    await expect(row.getByLabel(`Actions for ${b.clusterName}`)).toBeVisible()
+    await row.getByRole('button', { name: `Open ${b.clusterName}` }).click()
+    await page.getByLabel(`Actions for ${b.clusterName}`).click()
+    page.once('dialog', dialog => dialog.accept())
+    const revoked = page.waitForResponse(response => response.url() === endpoint && response.request().method() === 'DELETE')
+    await page.getByRole('button', { name: 'Deregister Cluster' }).click()
+    assert.equal((await revoked).status(), 200)
+    await expect(page.getByText(`${b.clusterName} was deregistered from Console observation.`)).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Clusters', exact: true })).toBeVisible()
+    const list = await session.request.get(`${consoleOrigin}/api/console/v0/clusters`)
+    assert.equal(list.status(), 200)
+    assert.ok(!(await list.json()).data.items.some(cluster => cluster.name === b.clusterName))
+    await expect(row).toHaveCount(0, { timeout: 15_000 })
+    assert.equal(await publish(client, secondaryUid), 403)
     assert.equal(await evidence(a), 'Current')
     assert.equal(await evidence(primary), 'Current')
     assert.notEqual(await evidence(b), 'Current')
-    console.log(`PASS: two dynamic outbound clusters using ${localAuth ? 'local authentication' : 'OIDC PKCE'}, wizard-to-detail, identity, Inventory, mTLS, isolated stale/recovery and revoke.`)
+    assert.equal((await k('b', '-n', outboundNamespace, 'get', 'deployment/openkubes-observer', '-o', 'name')).trim(), 'deployment.apps/openkubes-observer')
+    const previousIntent = proofs.get('b').intent
+    let history = await database.query('SELECT cluster_uid, revoked_at FROM ok_console.cluster_deregistration_audit WHERE intent_id=$1', [previousIntent])
+    assert.equal(history.rows[0].cluster_uid, secondaryUid)
+    assert.ok(history.rows[0].revoked_at)
+    await enroll(b)
+    assert.notEqual(proofs.get('b').intent, previousIntent)
+    assert.equal(await evidence(b), 'Current')
+    assert.equal(await publish(client, secondaryUid), 403)
+    history = await database.query('SELECT cluster_uid FROM ok_console.cluster_deregistration_audit WHERE intent_id=$1', [previousIntent])
+    assert.equal(history.rows[0].cluster_uid, secondaryUid)
+    console.log(`PASS: one copied command reuses the authenticated ${localAuth ? 'local' : 'OIDC'} Console browser, deregisters in the cluster actions, preserves the audit and re-registers the same UID with a new peer.`)
     return
   }
   for (const route of routes) await enroll(route)

@@ -533,3 +533,14 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .registration-observation .connection-options label { grid-template-columns: 18px minmax(0, 1fr); }
 .registration-observation .connection-options label > span { display: flex; flex-direction: column; }
 .registration-observation .contract-preview { width: 100%; min-width: 0; box-sizing: border-box; resize: vertical; border: 1px solid var(--line); }
+
+.cluster-connection-actions { position: relative; width: fit-content; margin-block-start: 4px; }
+.cluster-connection-actions > summary { cursor: pointer; }
+.cluster-connection-actions > div {
+  margin-block-start: 4px;
+  padding: 6px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius);
+  background: var(--ui-surface);
+}
+.cluster-connection-actions > div p { margin: 4px 0 0; color: var(--ui-text); }

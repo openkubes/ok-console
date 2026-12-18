@@ -37,6 +37,56 @@ const terminalRequest = async (data) => {
   return response.json()
 }
 
+const loopbackCode = async (authorize) => {
+  const verifier = randomBytes(32).toString('base64url')
+  const state = randomBytes(32).toString('base64url')
+  const challenge = digest(verifier).digest('base64url')
+  const callback = createServer()
+  await new Promise((resolve, reject) => callback.once('error', reject).listen(0, '127.0.0.1', resolve))
+  const redirect = `http://127.0.0.1:${callback.address().port}/callback`
+  let timer
+  try {
+    const code = await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new InstallError('Terminal authorization expired. Check your signed-in Console browser.')), 120_000)
+      callback.on('request', (request, response) => {
+        const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Content-Type': 'text/plain' }
+        const url = new URL(request.url, redirect)
+        const received = url.searchParams.get('code')
+        if (request.method !== 'GET' || request.headers.host !== new URL(redirect).host || url.pathname !== '/callback' ||
+          url.searchParams.get('state') !== state || !received || received.length > 4096) {
+          response.writeHead(400, headers).end('Invalid authorization callback.')
+          return
+        }
+        const scriptNonce = randomBytes(18).toString('base64url')
+        response.writeHead(200, {
+          ...headers, 'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${scriptNonce}'; frame-ancestors 'none'`,
+        }).end(`<!doctype html><meta charset="utf-8"><title>OpenKubes authorization</title><p>Authorization received. Continue in your terminal.</p><script nonce="${scriptNonce}">history.replaceState(null, '', '/complete')</script>`, () => resolve(received))
+      })
+      authorize({ redirect, state, challenge })
+    })
+    return { code, verifier, redirect }
+  } finally {
+    clearTimeout(timer)
+    callback.close()
+    callback.closeAllConnections()
+  }
+}
+
+const consoleProof = async (clusterUid, certificate) => {
+  const launch = process.platform === 'darwin' ? 'open' : process.platform === 'linux' ? 'xdg-open' : null
+  if (!launch) throw new InstallError('Run the installer on a workstation with the signed-in Console browser.')
+  const { code, verifier } = await loopbackCode(({ redirect, state, challenge }) => {
+    const browser = new URL('/', origin)
+    browser.hash = `/terminal-enrollment?${new URLSearchParams({
+      intent: args.intent, clusterUid, peer: certificate.fingerprint256, challenge, redirect, state,
+    })}`
+    process.stdout.write('Confirming enrollment through the signed-in Console browser.\n')
+    run(launch, [browser.href], { timeout: 8000 })
+  })
+  return { grant: code, verifier }
+}
+
 const terminalIdentity = async (plan, nonce) => {
   const issuer = https(plan.issuer)
   const discovery = await fetch(`${issuer.href.replace(/\/$/, '')}/.well-known/openid-configuration`, {
@@ -49,39 +99,13 @@ const terminalIdentity = async (plan, nonce) => {
   if (metadata.issuer !== plan.issuer || auth.origin !== issuer.origin || exchange.origin !== issuer.origin) {
     throw new InstallError('The identity issuer returned endpoints outside its trust domain.')
   }
-  const verifier = randomBytes(32).toString('base64url')
-  const state = randomBytes(32).toString('base64url')
-  const callback = createServer()
-  await new Promise((resolve, reject) => callback.once('error', reject).listen(0, '127.0.0.1', resolve))
-  const redirect = `http://127.0.0.1:${callback.address().port}/callback`
-  const params = {
-    client_id: plan.clientId, response_type: 'code', scope: 'openid', redirect_uri: redirect, state, nonce,
-    code_challenge_method: 'S256', code_challenge: digest(verifier).digest('base64url'),
-  }
-  auth.search = new URLSearchParams(params).toString()
-  let timer
-  let code
-  try {
-    code = await new Promise((resolve, reject) => {
-      timer = setTimeout(() => reject(new InstallError('Terminal sign-in expired.')), 120_000)
-      callback.on('request', (request, response) => {
-        const url = new URL(request.url, redirect)
-        const received = url.searchParams.get('code')
-        if (request.method !== 'GET' || url.pathname !== '/callback' || url.searchParams.get('state') !== state || !received) {
-          response.writeHead(400, { 'Cache-Control': 'no-store' }).end('Invalid sign-in callback.')
-          return
-        }
-        response.writeHead(200, { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Content-Type': 'text/plain' })
-          .end('Sign-in received. Continue in your terminal.')
-        resolve(received)
-      })
-      process.stdout.write(`Sign in with the same account that requested enrollment. Open this URL in your browser:\n${auth.href}\n`)
-    })
-  } finally {
-    clearTimeout(timer)
-    callback.close()
-    callback.closeAllConnections()
-  }
+  const { code, verifier, redirect } = await loopbackCode(({ redirect, state, challenge }) => {
+    auth.search = new URLSearchParams({
+      client_id: plan.clientId, response_type: 'code', scope: 'openid', redirect_uri: redirect, state, nonce,
+      code_challenge_method: 'S256', code_challenge: challenge,
+    }).toString()
+    process.stdout.write(`Sign in with the same account that requested enrollment. Open this URL in your browser:\n${auth.href}\n`)
+  })
   const tokenResponse = await fetch(exchange, { method: 'POST', body: new URLSearchParams({
     grant_type: 'authorization_code', client_id: plan.clientId, code, redirect_uri: redirect, code_verifier: verifier,
   }), redirect: 'error', signal: AbortSignal.timeout(8_000) })
@@ -121,7 +145,8 @@ async function install() {
     const certificate = new X509Certificate(await readFile(cert))
     const nonce = digest(JSON.stringify(['openkubes.cluster-connection/v0alpha1', args.intent, clusterUid, certificate.fingerprint256])).digest('base64url')
     const proof = { clusterUid, certificate: certificate.toString() }
-    if (plan.authentication === 'Local') {
+    if (plan.outboundUrl) Object.assign(proof, await consoleProof(clusterUid, certificate))
+    else if (plan.authentication === 'Local') {
       localClient = new LocalIdentityClient({ origin: origin.origin })
       const username = await protectedPrompt('Local administrator username')
       await localClient.request('/api/console/v0/local-identity/login', { username, password: await protectedPrompt('Local administrator password') })
@@ -146,7 +171,8 @@ async function install() {
     await writeFile(values, JSON.stringify({ image: plan.chart.image,
       clusterName: plan.clusterName, environmentId: plan.environmentId, tenantId: plan.tenantId,
       tls: { existingSecret: secretName, clientIdentity: plan.clientIdentity }, ingress: { from: plan.ingressPeers },
-      ...(plan.outboundUrl ? { outbound: { url: https(plan.outboundUrl).href } } : {}),
+      ...(plan.outboundUrl ? { outbound: { url: https(plan.outboundUrl).href,
+        ...(plan.receiverAddress ? { receiverAddress: plan.receiverAddress } : {}) } } : {}),
       workloadInventory: plan.workloadInventory, hosting: plan.hosting }), { mode: 0o600 })
     if (localClient) await localClient.request('/api/console/v0/enrollment/terminal', { intent: args.intent, ...proof })
     else await terminalRequest(proof)

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { chmod, readFile, writeFile } from 'node:fs/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from '@playwright/test'
 
 const root = process.env.LAB_ROOT
@@ -15,7 +16,7 @@ try {
   await page.getByRole('button', { name: 'Open ok258-target', exact: true }).click({ timeout: 55_000 })
   const downloadButton = page.getByRole('button', { name: 'Get kubeconfig', exact: true })
   console.log('PASS real Local login and cluster selection while the gateway cannot start')
-  await writeFile(root + '/browser-signed-in', '', { mode: 0o600 })
+  await writeFile(root + '/session.json', JSON.stringify(await page.context().cookies()), { mode: 0o600 })
   await downloadButton.waitFor({ timeout: 55_000 })
   const endpoint = origin + '/api/console/v0/clusters/cluster-ok258-target/local-kubeconfig'
   const signedOut = await browser.newContext()
@@ -42,11 +43,17 @@ try {
   assert.equal(values.clusters[0].cluster.server, process.env.LAB_GATEWAY_ORIGIN)
   const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))
   assert.ok(!stored.includes(values.users[0].user.token))
-  const cookies = await page.context().cookies()
-  await writeFile(root + '/logout.json', JSON.stringify(cookies), { mode: 0o600 })
+  await writeFile(root + '/browser-downloaded', '', { mode: 0o600 })
   console.log('PASS missing CSRF and unknown-route denial, two browser downloads and response hygiene')
-  await downloadButton.waitFor({ state: 'hidden', timeout: 140_000 })
+  const deadline = Date.now() + 90_000
+  while (!(await readFile(root + '/credential-loss-start', 'utf8').catch(() => undefined))) {
+    assert.ok(Date.now() < deadline, 'Timed out before the credential-loss check.')
+    await delay(200)
+  }
+  await downloadButton.waitFor({ timeout: 12_000 })
+  await writeFile(root + '/browser-watching', '', { mode: 0o600 })
+  await downloadButton.waitFor({ state: 'hidden', timeout: 20_000 })
   await writeFile(root + '/browser-withdrawn', '', { mode: 0o600 })
-  await downloadButton.waitFor({ timeout: 45_000 })
+  await downloadButton.waitFor({ timeout: 65_000 })
   console.log('PASS open cluster screen withdrew Get Kubeconfig during the outage and restored it after recovery')
 } finally { await browser.close() }

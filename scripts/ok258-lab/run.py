@@ -327,7 +327,11 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
     console_log = EVIDENCE / "console.log"
     wait_for(lambda: "unavailable (target worker)" in console_log.read_text(), "Missing credentials did not fail worker startup.")
     browser = launch("browser", ["node", str(SCRIPTS / "browser.mjs")])
-    wait_for(lambda: (ROOT / "browser-signed-in").exists(), "Could not log in while the worker failed to start.")
+    wait_for(lambda: (ROOT / "session.json").exists(), "Could not log in while the worker failed to start.")
+    cookies = json.loads((ROOT / "session.json").read_text())
+    csrf = next(item["value"] for item in cookies if item["name"] == "__Host-ok_console_csrf")
+    headers = {"Cookie": "; ".join(item["name"] + "=" + item["value"] for item in cookies),
+               "Origin": origin, "X-CSRF-Token": csrf}
     latest_observation = "SELECT outbound_observed_at FROM ok_console.cluster_enrollments;"
     def healthy_during_failure():
         stamp = sql(latest_observation)
@@ -336,15 +340,17 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
         wait_for(lambda: sql(latest_observation) != stamp, "Outbound did not advance while the gateway was down.")
 
     endpoint = origin + "/api/console/v0/clusters/cluster-ok258-target/local-kubeconfig"
-    assert api(endpoint + "-availability") == 503
+    assert api(endpoint + "-availability", headers=headers) == 503
+    assert api(endpoint, method="POST", headers=headers) == 503
     healthy_during_failure()
     print("PASS missing credential prevented worker startup while Console login and live Outbound observation continued", flush=True)
     write("gateway.token", credential)
     wait_for(lambda: "unavailable (listener)" in console_log.read_text(), "Reserved gateway port did not fail gateway startup.")
-    assert api(endpoint + "-availability") == 503
+    assert api(endpoint + "-availability", headers=headers) == 503
+    assert api(endpoint, method="POST", headers=headers) == 503
     healthy_during_failure()
     occupied.close()
-    wait_for(lambda: (ROOT / "logout.json").exists(), "Browser did not download from the recovered gateway.")
+    wait_for(lambda: (ROOT / "browser-downloaded").exists(), "Browser did not download from the recovered gateway.")
     print("PASS port conflict isolated from Console and Outbound, gateway recovered on the same core process", flush=True)
     old = json.loads((ROOT / "first.kubeconfig").read_text())["users"][0]["user"]["token"]
     token = json.loads((ROOT / "operator.kubeconfig").read_text())["users"][0]["user"]["token"]
@@ -378,10 +384,6 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
         time.sleep(0.3)
     else:
         raise RuntimeError("Restored native RBAC did not converge.")
-    cookie = json.loads((ROOT / "logout.json").read_text())
-    csrf = next(item["value"] for item in cookie if item["name"] == "__Host-ok_console_csrf")
-    headers = {"Cookie": "; ".join(item["name"] + "=" + item["value"] for item in cookie),
-               "Origin": origin, "X-CSRF-Token": csrf}
     expires_at = int(sql("SELECT floor(extract(epoch from expires_at)) FROM ok_console.local_gateway_tokens;"))
     sql("UPDATE ok_console.local_gateway_tokens SET expires_at=clock_timestamp()-interval '1 second';")
     assert api(gateway + pods_path, token=token) == 403
@@ -418,6 +420,8 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
         sql(f"UPDATE ok_console.cluster_enrollments SET {field}={original};")
     assert api(gateway + pods_path, token=token) == 200
 
+    write("credential-loss-start", "ready")
+    wait_for(lambda: (ROOT / "browser-watching").exists(), "Browser did not confirm availability before credential loss.")
     token_file = ROOT / "gateway.token"
     token_file.unlink()
     wait_for(lambda: api(endpoint + "-availability", headers=headers) == 503, "Credential loss did not withdraw availability.")

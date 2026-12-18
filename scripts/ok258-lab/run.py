@@ -476,7 +476,7 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
     wait_ready(origin, producer, disabled)
     assert api(origin + "/api/console/v0/auth/session", headers=headers) == 200
     assert api(endpoint + "-availability", headers=headers) == 404
-    assert api(endpoint, method="POST", headers=headers) == 404
+    assert api(endpoint, method="POST", headers=headers) == 405
     assert status(gateway + pods_path, token=fresh) is None
     disabled.terminate()
     assert disabled.wait(timeout=10) == 0

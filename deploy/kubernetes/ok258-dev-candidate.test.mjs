@@ -7,6 +7,7 @@ const baseline = { metadata: { namespace: 'console' }, spec: { template: { spec:
     { name: 'OK_CONSOLE_OIDC_ENABLED', value: 'true' },
     { name: 'OK_CONSOLE_ENROLLMENT_FILE', value: '/enrollment/config.json' },
     { name: 'OK_CONSOLE_OIDC_CLIENT_ID', value: 'canonical' },
+    { name: 'OK_CONSOLE_SESSION_EPOCH', value: 'canonical-epoch' },
     { name: 'OK_CONSOLE_POSTGRES_URL_FILE', value: '/db/url' },
     { name: 'OK_CONSOLE_LOCAL_ACCESS_MODE', value: 'breakglass' },
     { name: 'OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE', value: '/local/accounts.json' },
@@ -60,6 +61,10 @@ describe('Kubernetes Local DEV candidate', () => {
     const objects = renderDevCandidate(baseline, settings)
     expect(JSON.stringify(objects)).not.toMatch(/ok258-target-worker|OK_CONSOLE_LOCAL_GATEWAY_|ok258-access-profile/)
     expect(objects.filter(o => o.kind === 'Deployment')).toHaveLength(1)
+  })
+
+  it('refuses to share the canonical authentication epoch', () => {
+    expect(() => renderDevCandidate(baseline, { ...settings, epoch: 'canonical-epoch' })).toThrow(/distinct session epoch/)
   })
 
   it('admits only an explicit Kubernetes opt-in and accepts a verified, pinned client certificate', () => {

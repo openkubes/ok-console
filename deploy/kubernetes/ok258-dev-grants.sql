@@ -1,11 +1,33 @@
 -- Apply 005_local_identity.sql and 011_local_gateway.sql first as the migration owner.
 -- Set runtime_role to a dedicated candidate login with no inherited application or ownership role.
 -- Set runtime_epoch to the candidate-only session epoch and operator_id to the ordinary Local account UUID.
+-- Set canonical_epoch to the epoch recorded from the current canonical Console Deployment.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SELECT set_config('ok258.runtime_role', :'runtime_role', true);
+SELECT set_config('ok258.runtime_epoch', :'runtime_epoch', true);
+SELECT set_config('ok258.canonical_epoch', :'canonical_epoch', true);
 DO $ok258$
+DECLARE
+  epoch text := current_setting('ok258.runtime_epoch');
+  canonical text := current_setting('ok258.canonical_epoch');
+  installed text;
 BEGIN
+  IF epoch = '' OR canonical = '' OR epoch = canonical THEN
+    RAISE EXCEPTION 'Choose a session epoch different from the canonical Console epoch';
+  END IF;
+  IF to_regprocedure('ok_console.ok258_epoch()') IS NULL THEN
+    IF EXISTS (SELECT 1 FROM ok_console.sessions WHERE deployment_epoch = epoch)
+      OR EXISTS (SELECT 1 FROM ok_console.oidc_transactions WHERE deployment_epoch = epoch) THEN
+      RAISE EXCEPTION 'The candidate session epoch already has authentication rows';
+    END IF;
+    EXECUTE format('CREATE FUNCTION ok_console.ok258_epoch() RETURNS text LANGUAGE sql IMMUTABLE AS %L', format('SELECT %L::text', epoch));
+  ELSE
+    EXECUTE 'SELECT ok_console.ok258_epoch()' INTO installed;
+    IF installed IS DISTINCT FROM epoch THEN
+      RAISE EXCEPTION 'Review the installed OK-258 authentication policy before changing its epoch';
+    END IF;
+  END IF;
   IF EXISTS (SELECT 1 FROM pg_policy WHERE polrelid IN (
      'ok_console.sessions'::regclass, 'ok_console.oidc_transactions'::regclass,
      'ok_console.local_gateway_tokens'::regclass, 'ok_identity.accounts'::regclass)
@@ -20,19 +42,19 @@ $ok258$;
 DROP POLICY IF EXISTS ok258_existing_roles ON ok_console.sessions;
 DROP POLICY IF EXISTS ok258_candidate ON ok_console.sessions;
 CREATE POLICY ok258_existing_roles ON ok_console.sessions USING (current_user <> :'runtime_role');
-CREATE POLICY ok258_candidate ON ok_console.sessions TO :"runtime_role" USING (deployment_epoch = :'runtime_epoch');
+CREATE POLICY ok258_candidate ON ok_console.sessions TO :"runtime_role" USING (deployment_epoch = ok_console.ok258_epoch());
 ALTER TABLE ok_console.sessions ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS ok258_existing_roles ON ok_console.oidc_transactions;
 DROP POLICY IF EXISTS ok258_candidate ON ok_console.oidc_transactions;
 CREATE POLICY ok258_existing_roles ON ok_console.oidc_transactions USING (current_user <> :'runtime_role');
-CREATE POLICY ok258_candidate ON ok_console.oidc_transactions TO :"runtime_role" USING (deployment_epoch = :'runtime_epoch');
+CREATE POLICY ok258_candidate ON ok_console.oidc_transactions TO :"runtime_role" USING (deployment_epoch = ok_console.ok258_epoch());
 ALTER TABLE ok_console.oidc_transactions ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS ok258_existing_roles ON ok_identity.accounts;
 DROP POLICY IF EXISTS ok258_candidate ON ok_identity.accounts;
 CREATE POLICY ok258_existing_roles ON ok_identity.accounts USING (current_user <> :'runtime_role');
-CREATE POLICY ok258_candidate ON ok_identity.accounts TO :"runtime_role" USING (id = :'operator_id'::uuid AND NOT administrator);
+CREATE POLICY ok258_candidate ON ok_identity.accounts TO :"runtime_role" USING (id = :'operator_id'::uuid AND NOT administrator) WITH CHECK (false);
 ALTER TABLE ok_identity.accounts ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS ok258_existing_roles ON ok_console.local_gateway_tokens;
@@ -40,7 +62,7 @@ DROP POLICY IF EXISTS ok258_candidate ON ok_console.local_gateway_tokens;
 CREATE POLICY ok258_existing_roles ON ok_console.local_gateway_tokens USING (current_user <> :'runtime_role');
 CREATE POLICY ok258_candidate ON ok_console.local_gateway_tokens TO :"runtime_role" USING (EXISTS (
   SELECT 1 FROM ok_console.sessions WHERE sessions.session_digest = local_gateway_tokens.session_digest
-    AND sessions.deployment_epoch = :'runtime_epoch' AND sessions.authentication_method = 'Local'
+    AND sessions.deployment_epoch = ok_console.ok258_epoch() AND sessions.authentication_method = 'Local'
 ));
 ALTER TABLE ok_console.local_gateway_tokens ENABLE ROW LEVEL SECURITY;
 

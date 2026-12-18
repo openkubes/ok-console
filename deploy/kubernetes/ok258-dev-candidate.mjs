@@ -36,6 +36,9 @@ export function renderDevCandidate(baseline, settings) {
   const root = '/run/ok258'
   const workerUrl = `https://${workerName}.${namespace}.svc:8792`
   const inherited = name => console.env?.find(entry => entry.name === name)?.value
+  if (!inherited('OK_CONSOLE_SESSION_EPOCH') || epoch === inherited('OK_CONSOLE_SESSION_EPOCH')) {
+    throw new Error('Review a distinct session epoch for the Kubernetes DEV candidate.')
+  }
   if (inherited('OK_CONSOLE_OIDC_ENABLED') === 'true' &&
       (!/^[a-zA-Z0-9._-]{1,128}$/.test(oidcClientId ?? '') || oidcClientId === inherited('OK_CONSOLE_OIDC_CLIENT_ID'))) {
     throw new Error('Review a distinct OIDC client for the Kubernetes DEV candidate.')

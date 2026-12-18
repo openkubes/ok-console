@@ -38,7 +38,8 @@ try {
     const grants = await readFile(new URL('../../deploy/kubernetes/ok258-dev-grants.sql', import.meta.url), 'utf8')
     const literal = value => "'" + value.replaceAll("'", "''") + "'"
     await database.query(grants.replaceAll(':"runtime_role"', '"candidate"').replaceAll(":'runtime_role'", "'candidate'")
-      .replaceAll(":'runtime_epoch'", literal(process.env.LAB_RUN_NAME)).replaceAll(":'operator_id'", literal(profile.operator.subject)))
+      .replaceAll(":'runtime_epoch'", literal(process.env.LAB_RUN_NAME)).replaceAll(":'operator_id'", literal(profile.operator.subject))
+      .replaceAll(":'canonical_epoch'", literal(process.env.LAB_RUN_NAME + '-canonical')))
   }
   await database.query('UPDATE ok_identity.state SET initialized=true')
   const peer = new X509Certificate(await file('peer.pem'))

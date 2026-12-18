@@ -532,9 +532,11 @@ export const createSessionRuntime = async ({
   if (kubernetesLocal) {
     requiredRelations.push('ok_identity.ok258_login_throttle')
     try {
-      const { rows } = await pgQuery(pool, `SELECT bool_and(row_security_active(oid) AND NOT pg_has_role(relowner, 'MEMBER')) AS allowed
+      const { rows } = await pgQuery(pool, `SELECT ok_console.ok258_epoch() = $1
+          AND bool_and(row_security_active(oid) AND NOT pg_has_role(relowner, 'MEMBER')
+            AND NOT has_table_privilege(oid, 'TRUNCATE, REFERENCES, TRIGGER')) AS allowed
         FROM pg_class WHERE oid IN ('ok_console.sessions'::regclass, 'ok_console.oidc_transactions'::regclass,
-          'ok_console.local_gateway_tokens'::regclass, 'ok_identity.accounts'::regclass)`)
+          'ok_console.local_gateway_tokens'::regclass, 'ok_identity.accounts'::regclass)`, [deploymentEpoch])
       if (!rows[0]?.allowed) throw new Error('The Kubernetes Local Console role requires scoped authentication row security.')
     } catch (error) {
       await Promise.all(kdfs.map(kdf => kdf.close()))

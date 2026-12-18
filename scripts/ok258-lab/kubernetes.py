@@ -204,7 +204,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
            "OK_CONSOLE_OIDC_PROVIDER_ID": "lab", "OK_CONSOLE_OIDC_CLIENT_ID": "ok258-lab",
            "OK_CONSOLE_OIDC_CLIENT_SECRET_FILE": "/canonical-auth/oidc-secret", "OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE": "/canonical-auth/subjects.json",
            "OK_CONSOLE_SESSION_STORE_MODE": "postgres", "OK_CONSOLE_POSTGRES_URL_FILE": "/database/url",
-           "OK_CONSOLE_POSTGRES_CA_FILE": "/base/ca.pem", "OK_CONSOLE_SESSION_EPOCH": lab.NAME,
+           "OK_CONSOLE_POSTGRES_CA_FILE": "/base/ca.pem", "OK_CONSOLE_SESSION_EPOCH": lab.NAME + "-canonical",
            "OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID": "lab", "OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE": "/canonical-auth/keys.json",
            "OK_CONSOLE_AUTHORIZATION_REVISION": "lab-base", "OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE": "/local/pepper",
            "OK_CONSOLE_LOCAL_ACCESS_MODE": "breakglass", "OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE": "/local/accounts.json",
@@ -288,6 +288,12 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     assert sql(f"""SET ROLE console; SELECT EXISTS (SELECT FROM ok_console.sessions WHERE deployment_epoch='{canonical_epoch}' AND revoked_at IS NULL)
            AND EXISTS (SELECT FROM ok_console.oidc_transactions WHERE deployment_epoch='{canonical_epoch}')
            AND EXISTS (SELECT FROM ok_identity.accounts WHERE username='lab-other-reader');""") == "t"
+    try:
+        sql("SET ROLE candidate; UPDATE ok_identity.accounts SET revision=revision WHERE username='lab-operator';")
+        raise AssertionError("Candidate role could update the approved account revision.")
+    except RuntimeError as error:
+        assert "row-level security policy" in str(error)
+    assert sql("SET ROLE console; UPDATE ok_identity.accounts SET revision=revision WHERE username='lab-operator' RETURNING username;") == "lab-operator"
     print("PASS PostgreSQL separated canonical sessions, OIDC transactions and the unapproved Local account from the candidate", flush=True)
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "startup-outage"], timeout=25), flush=True)
     print("PASS Console and actual mTLS Outbound started while the gateway TLS Secret was absent", flush=True)
@@ -372,14 +378,22 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     # Keep the canonical receiver and the candidate's read-only Console through feature rollback.
     access_resources = json.loads(run(node + ["deploy/kubernetes/ok258-access-rbac.mjs", str(root / "gateway.json")]))["items"]
     impersonation_binding = next(entry for entry in access_resources if entry["kind"] == "ClusterRoleBinding")
+    service_account = next(entry for entry in access_resources if entry["kind"] == "ServiceAccount")
 
     def impersonation_allowed():
         review = {"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
                   "spec": {"resourceAttributes": {"verb": "impersonate", "group": "", "resource": "users", "name": prefixed_user}}}
-        result = k("create", "--as=" + profile["credentialSubject"], "-f", "-", "-o", "json", content=json.dumps(review))
+        result = k("create", "--as=" + profile["credentialSubject"], "--raw", "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
+                   "-f", "-", content=json.dumps(review))
         return json.loads(result)["status"]["allowed"]
 
-    assert impersonation_allowed()
+    def target_credential_valid(token):
+        review = {"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview",
+                  "spec": {"token": token, "audiences": [profile["credentialAudience"]]}}
+        result = k("create", "--raw", "/apis/authentication.k8s.io/v1/tokenreviews", "-f", "-", content=json.dumps(review))
+        return json.loads(result)["status"].get("authenticated", False)
+
+    assert impersonation_allowed() and target_credential_valid(credential)
     settings["gatewayEnabled"] = False
     write("settings.json", settings)
     stop(console)
@@ -387,8 +401,10 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     apply(*candidate())
     k("delete", "deployment/ok258-target-worker", "service/ok258-target-worker",
       "networkpolicy/ok258-target-worker-ingress", "networkpolicy/ok258-target-worker-egress", "--timeout=45s", timeout=50)
-    k("delete", "clusterrolebinding/" + impersonation_binding["metadata"]["name"], "secret/ok258-target-credential", "--timeout=25s", timeout=30)
+    k("delete", "clusterrolebinding/" + impersonation_binding["metadata"]["name"],
+      "serviceaccount/" + service_account["metadata"]["name"], "secret/ok258-target-credential", "--timeout=25s", timeout=30)
     assert not impersonation_allowed()
+    lab.wait_for(lambda: not target_credential_valid(credential), "The previous target credential still authenticates.")
     k("rollout", "status", "deployment/ok258-console", "--timeout=45s", timeout=50)
     console = forward("rollback-console-forward", "ok258-console", console_port, 8787)
     wait_forward("rollback-console-forward")
@@ -413,10 +429,10 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     k("scale", "deployment/oidc", "--replicas=0")
     lab.wait_for(lambda: not k("get", "pods", "-l", "fixture=oidc", "-o", "name"),
                  "The OIDC fixture was still running after its Kubernetes termination grace period.", timeout=50)
-    apply(impersonation_binding)
+    apply(service_account, impersonation_binding)
     assert impersonation_allowed()
     fresh_credential = k("create", "token", "gateway", "--duration=2400s", "--audience=" + profile["credentialAudience"])
-    assert fresh_credential != credential
+    assert target_credential_valid(fresh_credential) and not target_credential_valid(credential)
     write("gateway-target-token", fresh_credential)
     apply(secret("ok258-target-credential", {"token": "gateway-target-token"}))
     apply(*items)

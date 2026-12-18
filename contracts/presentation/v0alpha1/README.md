@@ -148,3 +148,15 @@ contain zero VMs. The BFF and the browser suppress stale VM observations.
 VM entries contain name, namespace, management classification, status,
 conditions, compute, OS, storage, and addresses. Storage, compute and OS values
 can be unknown when the corresponding observations are unavailable.
+
+## Shared conformance baseline
+
+[`baseline.json`](baseline.json) records the source commit for the schema and
+examples and pins their SHA-256 digests alongside the conformance suite's digest.
+`pnpm test:contract` checks the pins and runs the strict JSON Schema suite
+and the Console's tolerant browser validator tests. The suite validates the VM
+fixture at the inventory field in `PlatformOverview`. Downstream consumers copy
+the schema, examples, suite and pin from one reviewed revision and run the
+suite against their local copies. Release incompatible wire changes under
+a new contract version. Version downstream resource profiles separately
+from this base.

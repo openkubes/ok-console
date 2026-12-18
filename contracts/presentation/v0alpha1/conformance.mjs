@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFileSync, readdirSync } from 'node:fs'
+import { test } from 'node:test'
+import Ajv2020 from 'ajv/dist/2020.js'
+import addFormats from 'ajv-formats'
+
+const read = (file) => readFileSync(new URL(file, import.meta.url))
+const json = (file) => JSON.parse(read(file))
+const pin = json('baseline.json')
+const schema = json('schema.json')
+const ajv = addFormats(new Ajv2020({ allErrors: true, strictTypes: false }))
+const validate = ajv.compile(schema)
+const vmInventoryExample = 'examples/virtual-machine-inventory.json'
+const examples = readdirSync(new URL('examples/', import.meta.url))
+  .filter((name) => name.endsWith('.json')).sort().map((name) => `examples/${name}`)
+
+const accepts = (payload) => assert.equal(validate(payload), true, JSON.stringify(validate.errors))
+const rejects = (payload, keyword, path) => {
+  assert.equal(validate(payload), false)
+  assert.ok(validate.errors?.some((error) => error.keyword === keyword && error.instancePath === path), JSON.stringify(validate.errors))
+}
+
+test('matches the pinned upstream Presentation schema, examples and suite', () => {
+  assert.equal(pin.repository, 'https://github.com/openkubes/ok-console')
+  assert.match(pin.revision, /^[0-9a-f]{40}$/)
+  const files = ['schema.json', 'conformance.mjs', ...examples].sort()
+  assert.deepEqual(Object.keys(pin.sha256).sort(), files)
+  for (const file of files) {
+    assert.equal(createHash('sha256').update(read(file)).digest('hex'), pin.sha256[file], file)
+  }
+})
+
+for (const example of examples.filter((file) => file !== vmInventoryExample)) {
+  test(`accepts ${example}`, () => accepts(json(example)))
+}
+
+test(`accepts ${vmInventoryExample} as a PlatformOverview projection`, () => {
+  const validateInventory = ajv.compile({
+    $ref: `${schema.$id}#/$defs/platformOverviewData/properties/virtualMachineInventory`,
+  })
+  assert.equal(validateInventory(json(vmInventoryExample)), true, JSON.stringify(validateInventory.errors))
+})
+
+test('rejects unknown API and metadata versions', () => {
+  const example = json('examples/cluster-list.json')
+  rejects({ ...example, apiVersion: 'console.openkubes.io/v99' }, 'const', '/apiVersion')
+  rejects({ ...example, meta: { ...example.meta, contractVersion: 'console.openkubes.io/v99' } }, 'const', '/meta/contractVersion')
+})
+
+test('rejects an unknown freshness and missing correlation ID', () => {
+  const example = json('examples/cluster-list.json')
+  rejects({ ...example, meta: { ...example.meta, freshness: 'Expired' } }, 'enum', '/meta/freshness')
+  delete example.meta.correlationId
+  rejects(example, 'required', '/meta')
+})
+
+for (const [field, value] of Object.entries({
+  workloadStatus: { replicaSets: [], pods: [] },
+  nodeInventory: [],
+  kubeconfig: 'synthetic-forbidden-value',
+})) {
+  test(`rejects ${field} in the shared EvidenceReference`, () => {
+    const example = json('examples/evidence-reference.json')
+    const payload = { ...example, data: { ...example.data, [field]: value } }
+    rejects(payload, 'additionalProperties', '/data')
+    assert.ok(validate.errors.some((error) => error.params.additionalProperty === field))
+  })
+}

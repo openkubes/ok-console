@@ -130,7 +130,7 @@ if (mode === 'oidc-recovered') {
           assert.notEqual(attempt, 19, 'Kubeconfig availability was not withdrawn')
           await new Promise(resolve => setTimeout(resolve, 300))
         }
-        assert.equal((await client.post(endpoint, { headers: fields })).status(), mode === 'disabled' ? 405 : 503)
+        assert.equal((await client.post(endpoint, { headers: fields })).status(), mode === 'disabled' ? 403 : 503)
         console.log('PASS active Console session and denied kubeconfig download when gateway is ' + mode)
       } else {
         const response = await client.post(endpoint, { headers: fields })

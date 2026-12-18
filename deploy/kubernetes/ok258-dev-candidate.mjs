@@ -38,6 +38,12 @@ export function renderDevCandidate(baseline, settings) {
   const inherited = name => console.env?.find(entry => entry.name === name)?.value
   const mounts = console.volumeMounts ?? []
   const mountFor = path => mounts.find(item => path === item.mountPath || path?.startsWith(item.mountPath + '/'))
+  const receiverTls = ['OK_CONSOLE_LOCAL_TLS_CERT_FILE', 'OK_CONSOLE_LOCAL_TLS_KEY_FILE']
+  const unusedEnv = ['OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE', 'OK_CONSOLE_DRY_RUN_URL', ...receiverTls]
+  const receiverMounts = new Set(receiverTls.map(name => mountFor(inherited(name))?.name).filter(Boolean))
+  if (console.env?.some(entry => !unusedEnv.includes(entry.name) && receiverMounts.has(mountFor(entry.value)?.name))) {
+    throw new Error('Review the baseline receiver TLS mount before rendering the candidate.')
+  }
   const database = mountFor(inherited('OK_CONSOLE_POSTGRES_URL_FILE'))
   if (!database) throw new Error('Review the baseline PostgreSQL credential mount before rendering the candidate.')
   const accounts = mountFor(inherited('OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE'))
@@ -79,11 +85,11 @@ export function renderDevCandidate(baseline, settings) {
   }
   console.image = image
   console.env = [...(console.env ?? []).filter(entry => !Object.hasOwn(consoleEnv, entry.name) &&
-    !['OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE', 'OK_CONSOLE_DRY_RUN_URL', 'OK_CONSOLE_LOCAL_TLS_CERT_FILE', 'OK_CONSOLE_LOCAL_TLS_KEY_FILE'].includes(entry.name) &&
+    !unusedEnv.includes(entry.name) &&
     !entry.name.startsWith('OK_CONSOLE_LOCAL_GATEWAY_') && !entry.name.startsWith('OK_CONSOLE_GATEWAY_WORKER_')), ...envList(consoleEnv)]
   console.ports = [...(console.ports ?? []).filter(port => port.containerPort !== 8791),
     ...(gatewayEnabled ? [{ name: 'gateway', containerPort: 8791 }] : [])]
-  console.volumeMounts = [...mounts.filter(item => item.name !== database.name &&
+  console.volumeMounts = [...mounts.filter(item => item.name !== database.name && !receiverMounts.has(item.name) &&
     (accounts === pepper || item.name !== accounts?.name)), mount('ok258-postgres', root + '/postgres'),
     mount('ok258-operator', root + '/operator'), mount('ok258-console-tls', root + '/console-tls'),
     ...(gatewayEnabled ? [mount('ok258-profile', root + '/profile'), mount('ok258-browser-tls', root + '/browser-tls'),

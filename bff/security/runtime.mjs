@@ -412,9 +412,7 @@ export const createSessionRuntime = async ({
         authorizationRevision,
         subjects,
       })
-      // Terminal assertions use the pinned enrollment JWKS independently of discovery.
-      // Keep that static binding when Local is serving through an OIDC discovery outage.
-      if (protocol || kubernetesLocal) enrollmentOidc = { issuer, identityMapper }
+      if (protocol) enrollmentOidc = { issuer, identityMapper }
       const createHandler = protocol => createOidcHttpHandler({
         protocol,
         transactionStore,
@@ -533,7 +531,8 @@ export const createSessionRuntime = async ({
       if ((!enrollmentOidc && !ordinaryLocal) || env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes') {
         throw new SessionRuntimeConfigurationError('Enrollment requires a live source and ordinary local or federated authentication.')
       }
-      const settings = await enrollmentSettings(env.OK_CONSOLE_ENROLLMENT_FILE, { issuer: enrollmentOidc?.issuer, environmentId, tenantId })
+      const settings = await enrollmentSettings(env.OK_CONSOLE_ENROLLMENT_FILE, { issuer: enrollmentOidc?.issuer, environmentId, tenantId,
+        readOnly: kubernetesLocal })
       const store = createEnrollmentStore(pool)
       if (accessEnabled && settings.outbound) {
         localGateway = async () => {

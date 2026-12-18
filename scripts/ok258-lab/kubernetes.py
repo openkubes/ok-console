@@ -50,7 +50,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     def pin(name):
         return hashlib.sha256(ssl.PEM_cert_to_DER_cert((root / (name + ".pem")).read_text())).hexdigest()
 
-    def pod(name, image, port, files, *, env=None, command=None, args=None, configs=None):
+    def pod(name, image, port, files, *, env=None, command=None, args=None, configs=None, mount_path="/fixture"):
         labels = {"fixture": name}
         container = {"name": name, "image": image, "imagePullPolicy": "IfNotPresent",
                      "ports": [{"containerPort": port}],
@@ -59,7 +59,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
             container["command"] = command
         if args:
             container["args"] = args
-        container["volumeMounts"] = [{"name": "fixture", "mountPath": "/fixture", "readOnly": True}]
+        container["volumeMounts"] = [{"name": "fixture", "mountPath": mount_path, "readOnly": True}]
         volumes = [{"name": "fixture", "secret": {"secretName": name}}]
         if configs:
             container["volumeMounts"].append({"name": "code", "mountPath": "/code", "readOnly": True})
@@ -176,6 +176,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     base_files = {name: name for name in ["ca.pem", "keys.json", "oidc-secret", "subjects.json", "peer.pem", "peer.key", "enrollment.json"]}
     write("excluded-accounts.json", {})
     apply(secret("ok258-base", base_files), secret("baseline-postgres", {"url": "app-url"}),
+          secret("baseline-receiver-tls", {"tls.crt": "canonical.pem", "tls.key": "canonical.key"}),
           secret("baseline-local-access", {"accounts.json": "excluded-accounts.json", "pepper": "pepper"}),
           secret("ok258-postgres", {"url": "candidate-url", "ca.crt": "ca.pem"}),
           secret("ok258-operator-ca", {"ca.crt": "ca.pem"}),
@@ -198,13 +199,13 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
            "OK_CONSOLE_AUTHORIZATION_REVISION": "lab-base", "OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE": "/local/pepper",
            "OK_CONSOLE_LOCAL_ACCESS_MODE": "breakglass", "OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE": "/local/accounts.json",
            "OK_CONSOLE_ENVIRONMENT_ID": "lab", "OK_CONSOLE_TENANT_ID": "lab-tenant",
-           "OK_CONSOLE_ENROLLMENT_FILE": "/base/enrollment.json", "OK_CONSOLE_LOCAL_TLS_CERT_FILE": "/base/console.pem",
-           "OK_CONSOLE_LOCAL_TLS_KEY_FILE": "/base/console.key"}
-    canonical_env = {key: value.replace("/base/", "/fixture/") for key, value in env.items()}
-    canonical_env.update({"OK_CONSOLE_SESSION_EPOCH": lab.NAME + "-canonical", "OK_CONSOLE_LOCAL_ACCESS_MODE": "disabled",
-                          "OK_CONSOLE_POSTGRES_URL_FILE": "/fixture/app-url", "OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE": "/fixture/pepper",
-                          "OK_CONSOLE_LOCAL_TLS_CERT_FILE": "/fixture/canonical.pem", "OK_CONSOLE_LOCAL_TLS_KEY_FILE": "/fixture/canonical.key"})
-    pod("canonical", IMAGE, 8788, {**base_files, **{name: name for name in ["app-url", "pepper", "canonical.pem", "canonical.key"]}}, env=canonical_env)
+           "OK_CONSOLE_ENROLLMENT_FILE": "/base/enrollment.json", "OK_CONSOLE_LOCAL_TLS_CERT_FILE": "/receiver/tls.crt",
+           "OK_CONSOLE_LOCAL_TLS_KEY_FILE": "/receiver/tls.key"}
+    canonical_env = {**env, "OK_CONSOLE_SESSION_EPOCH": lab.NAME + "-canonical", "OK_CONSOLE_LOCAL_ACCESS_MODE": "disabled",
+                     "OK_CONSOLE_POSTGRES_URL_FILE": "/base/app-url", "OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE": "/base/pepper",
+                     "OK_CONSOLE_LOCAL_TLS_CERT_FILE": "/base/canonical.pem", "OK_CONSOLE_LOCAL_TLS_KEY_FILE": "/base/canonical.key"}
+    pod("canonical", IMAGE, 8788, {**base_files, **{name: name for name in ["app-url", "pepper", "canonical.pem", "canonical.key"]}},
+        env=canonical_env, mount_path="/base")
     for service_name, port in [("postgres", 5432), ("primary", 8443)]:
         apply({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
                "metadata": {"name": service_name + "-ingress", "namespace": NS},
@@ -219,9 +220,11 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
                             "readinessProbe": {"httpGet": {"scheme": "HTTPS", "path": "/health/ready", "port": 8787}},
                             "volumeMounts": [{"name": "base", "mountPath": "/base", "readOnly": True},
                                              {"name": "db", "mountPath": "/database", "readOnly": True},
+                                             {"name": "receiver-tls", "mountPath": "/receiver", "readOnly": True},
                                              {"name": "local-access", "mountPath": "/local", "readOnly": True}]}],
             "volumes": [{"name": "base", "secret": {"secretName": "ok258-base", "defaultMode": 288}},
                         {"name": "db", "secret": {"secretName": "baseline-postgres", "defaultMode": 288}},
+                        {"name": "receiver-tls", "secret": {"secretName": "baseline-receiver-tls", "defaultMode": 288}},
                         {"name": "local-access", "secret": {"secretName": "baseline-local-access", "defaultMode": 288}}]}}}}
     settings = {"image": IMAGE, "consoleOrigin": origin, "gatewayOrigin": gateway, "operatorPin": pin("operator"),
                 "consoleClientPin": pin("worker-client"), "epoch": lab.NAME, "targetCidr": target_ip + "/32", "targetPort": 6443,
@@ -314,6 +317,20 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     lab.wait_for(lambda: lab.status(gateway + pods_path, token=before_audit_failure) == 403, "Audit recovery revived the old grant.")
     print("PASS unavailable gateway audit blocked issuance while Console stayed ready", flush=True)
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "fresh-session"], timeout=25), flush=True)
+    before_audit_error = json.loads(file.read_text())["users"][0]["user"]["token"]
+    assert lab.api(gateway + pods_path, token=before_audit_error) == 200
+    previous_activation = activations()
+    sql("""CREATE FUNCTION ok_console.reject_test_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'disposable audit failure'; END; $$;
+           CREATE TRIGGER reject_test_audit BEFORE INSERT ON ok_console.local_gateway_audit
+           FOR EACH ROW WHEN (NEW.outcome = 'authorized') EXECUTE FUNCTION ok_console.reject_test_audit();""")
+    assert lab.status(gateway + pods_path, token=before_audit_error) in (None, 503)
+    sql("DROP TRIGGER reject_test_audit ON ok_console.local_gateway_audit; DROP FUNCTION ok_console.reject_test_audit();")
+    stop(gateway_proc)
+    gateway_proc = forward_gateway("after-single-audit-error-forward", previous_activation)
+    assert lab.api(gateway + pods_path, token=before_audit_error) == 403
+    print("PASS a single audit statement failure retired grants even though audit permissions stayed valid", flush=True)
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "recover"], timeout=25), flush=True)
     restored = json.loads(file.read_text())["users"][0]["user"]["token"]
     assert lab.api(gateway + pods_path, token=restored) == 200
 
@@ -365,6 +382,24 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
                                  "jsonpath={.items[0].metadata.uid}:{.items[0].status.containerStatuses[0].restartCount}")
     print("PASS rollback removed the serving port and worker while canonical Outbound continued; re-enable rejected the old grant", flush=True)
 
+    before_rotation = json.loads(file.read_text())["users"][0]["user"]["token"]
+    profile["ownerApproval"] = "ok258/disposable/rotated"
+    write("deployed-profile.json", profile)
+    apply(secret("ok258-access-profile", {"profile.json": "deployed-profile.json", "api-ca.pem": "api-ca.pem"}))
+    stop(console)
+    stop(gateway_proc)
+    for deployment in ("ok258-console", "ok258-target-worker"):
+        k("rollout", "restart", "deployment/" + deployment)
+    for deployment in ("ok258-console", "ok258-target-worker"):
+        k("rollout", "status", "deployment/" + deployment, "--timeout=50s", timeout=55)
+    console = forward("rotated-console-forward", "ok258-console", console_port, 8787)
+    wait_forward("rotated-console-forward")
+    forward_gateway("rotated-gateway-forward")
+    assert lab.api(gateway + pods_path, token=before_rotation) == 403
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "fresh-session"], timeout=25), flush=True)
+    assert lab.api(gateway + pods_path, token=json.loads(file.read_text())["users"][0]["user"]["token"]) == 200
+    print("PASS coordinated profile rotation recovered with a new grant and rejected the previous grant", flush=True)
+
 
 def ready_postgres(k):
     try:
@@ -381,6 +416,7 @@ def qualify(*args):
         for arguments in [
             ["get", "pods", "-o", "wide"], ["get", "events", "--sort-by=.lastTimestamp"],
             ["logs", "deploy/ok258-console", "--tail=30"], ["logs", "deploy/ok258-target-worker", "--tail=30"],
+            ["logs", "deploy/canonical", "--tail=20"],
             ["logs", "deploy/primary", "--tail=20"], ["logs", "deploy/oidc", "--tail=20"], ["logs", "deploy/postgres", "--tail=20"],
         ]:
             try:

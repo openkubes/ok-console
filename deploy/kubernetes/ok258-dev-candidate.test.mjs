@@ -10,9 +10,12 @@ const baseline = { metadata: { namespace: 'console' }, spec: { template: { spec:
     { name: 'OK_CONSOLE_LOCAL_ACCESS_MODE', value: 'breakglass' },
     { name: 'OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE', value: '/local/accounts.json' },
     { name: 'OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE', value: '/local/pepper' },
+    { name: 'OK_CONSOLE_LOCAL_TLS_CERT_FILE', value: '/receiver/tls.crt' },
+    { name: 'OK_CONSOLE_LOCAL_TLS_KEY_FILE', value: '/receiver/tls.key' },
   ], volumeMounts: [{ name: 'enrollment', mountPath: '/enrollment' }, { name: 'database', mountPath: '/db' },
-    { name: 'local-access', mountPath: '/local' }] }],
+    { name: 'local-access', mountPath: '/local' }, { name: 'receiver', mountPath: '/receiver' }] }],
   volumes: [{ name: 'enrollment', configMap: { name: 'active-enrollment' } }, { name: 'database', secret: { secretName: 'canonical-db' } },
+    { name: 'receiver', secret: { secretName: 'canonical-receiver-tls' } },
     { name: 'local-access', secret: { secretName: 'canonical-local', items: [{ key: 'accounts.json', path: 'accounts.json' }, { key: 'pepper', path: 'pepper' }] } }],
 } } } }
 const settings = { image: 'candidate', consoleOrigin: 'https://127.0.0.1:58676', gatewayOrigin: 'https://127.0.0.1:58679',
@@ -33,7 +36,7 @@ describe('Kubernetes Local DEV candidate', () => {
     ]))
     expect(console.spec.template.spec.volumes.find(volume => volume.name === 'local-access').secret.items)
       .toEqual([{ key: 'pepper', path: 'pepper' }])
-    expect(JSON.stringify(console)).not.toMatch(/canonical-db|accounts\.json|breakglass/)
+    expect(JSON.stringify(console)).not.toMatch(/canonical-db|canonical-receiver-tls|accounts\.json|breakglass/)
     expect(JSON.stringify(console)).not.toContain('ok258-target-credential')
     expect(JSON.stringify(worker)).toContain('ok258-target-credential')
     expect(JSON.stringify(worker)).not.toContain('enrollment/config.json')

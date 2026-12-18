@@ -27,11 +27,11 @@ const boundedFile = async (path) => {
   return bytes.toString('utf8')
 }
 
-export async function enrollmentSettings(file, { issuer, environmentId, tenantId }) {
+export async function enrollmentSettings(file, { issuer, environmentId, tenantId, readOnly = false }) {
   const document = JSON.parse(await boundedFile(file))
   const { terminal, chart, routes = [], outbound } = document
   let terminalSettings
-  if (issuer || terminal !== undefined) {
+  if (!readOnly && (issuer || terminal !== undefined)) {
     const jwks = https(terminal?.jwks)
     if (jwks.origin !== https(issuer).origin || !/^[A-Za-z0-9._-]{1,80}$/.test(terminal.clientId ?? '')) {
       throw new Error('Invalid enrollment issuer or terminal client.')
@@ -57,7 +57,7 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
       throw new Error('Invalid outbound observation receiver or install namespace.')
     }
     outboundSettings = { url, receiverAddress, listenPort: outbound.listenPort, namespace: outbound.namespace, environmentId, tenantId,
-      serverCa: (await boundedFile(outbound.caFile)).toString('utf8') }
+      ...(readOnly ? {} : { serverCa: await boundedFile(outbound.caFile) }) }
   }
   const bound = new Map()
   const names = new Set()

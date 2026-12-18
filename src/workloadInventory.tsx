@@ -40,8 +40,9 @@ function InvestigationContext({ deployment, pod, observedAt, clusterId }: {
   </details>
 }
 
-export function KubernetesWorkloadInventory({ inventory, evidenceFor }: {
+export function KubernetesWorkloadInventory({ inventory, clusterName, evidenceFor }: {
   inventory: Extract<WorkloadInventory, { status: 'observed' }>
+  clusterName?: string
   evidenceFor: (deployment: WorkloadDeployment) => ReactNode
 }) {
   const [namespace, setNamespace] = useState('')
@@ -53,6 +54,7 @@ export function KubernetesWorkloadInventory({ inventory, evidenceFor }: {
   const pod = deployment?.pods.find(item => item.uid === podUid)
 
   return <section aria-label="Live Kubernetes workload inventory" className="workload-inventory">
+    {clusterName && <h2 className="workload-inventory-heading">Live Kubernetes inventory on {clusterName}</h2>}
     <div className="workload-toolbar">
       <label className="workload-filter"><span>Namespace</span>
         <select aria-label="Namespace" value={namespace} onChange={(event) => {

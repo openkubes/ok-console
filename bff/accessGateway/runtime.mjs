@@ -1,0 +1,130 @@
+import { randomUUID, X509Certificate } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:https'
+import { createAccessGateway } from '../../access-gateway/http.mjs'
+import { startTargetWorker } from '../../access-gateway/worker.mjs'
+
+const CHECK_INTERVAL_MS = 2000
+
+async function readPublicCa(file) {
+  if (!file?.startsWith('/')) throw new Error('The Local access gateway requires an absolute CA path.')
+  const bytes = await readFile(file)
+  if (!bytes.length || bytes.length > 65_536) throw new Error('Invalid Local access gateway CA.')
+  for (const pem of bytes.toString().trim().split(/(?<=-----END CERTIFICATE-----)\s+(?=-----BEGIN CERTIFICATE-----)/)) {
+    if (!/^-----BEGIN CERTIFICATE-----\r?\n(?:[a-zA-Z0-9+/=]+\r?\n)+-----END CERTIFICATE-----$/.test(pem) ||
+        !new X509Certificate(pem).ca) throw new Error('The Local access gateway requires public CA certificates.')
+  }
+  return bytes.toString('base64')
+}
+
+export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort, expectedOrigin, env }) {
+  let gateway
+  let active
+  let running = false
+  let timer
+  let pending
+  let lastStatus
+  const report = status => {
+    if (status !== lastStatus) console.log('Local access gateway ' + status)
+    lastStatus = status
+  }
+  const isActive = state => active === state && state.listener.listening && state.target.alive()
+  const retire = state => {
+    if (active === state) {
+      active = undefined
+      if (running) report('unavailable')
+    }
+    state.listener?.close()
+    state.listener?.closeAllConnections()
+    void state.target?.close()
+  }
+  const verify = state => {
+    state.probe ??= (async () => {
+      try {
+        if (state.target.alive() && (await state.target.probe()).status === 200) return true
+      } catch { /* Credential and transport failures retire the whole activation. */ }
+      retire(state)
+      return false
+    })().finally(() => { state.probe = undefined })
+    return state.probe
+  }
+  const activate = async () => {
+    const state = { generation: randomUUID() }
+    let stage = 'configuration'
+    try {
+      const configured = env.OK_CONSOLE_LOCAL_GATEWAY_PORT
+      const listenPort = Number(configured)
+      if (!/^[1-9][0-9]{3,4}$/.test(configured ?? '') || listenPort < 1024 || listenPort > 65535 ||
+          listenPort === port || listenPort === outboundPort) throw new Error('Invalid Local access gateway port.')
+      const origin = new URL(expectedOrigin)
+      origin.port = configured
+      state.publicOrigin = origin.origin
+      state.serverCa = await readPublicCa(env.OK_CONSOLE_LOCAL_GATEWAY_CA_FILE)
+      gateway ??= await load()
+      stage = 'storage'
+      if (!await gateway.ready()) throw new Error('Local access gateway storage is unavailable.')
+      if (!running) return
+      stage = 'target worker'
+      state.target = await startTargetWorker(gateway.file, gateway.profile.revision, () => retire(state))
+      stage = 'target health'
+      if (!running || !await verify(state) || !state.target.alive()) throw new Error('Local access gateway target is unavailable.')
+      const authorize = async token => {
+        if (!isActive(state)) return null
+        const grant = await gateway.authorize(token, state.generation)
+        return isActive(state) ? grant : null
+      }
+      const target = { read: async operation => {
+        if (!isActive(state)) throw new Error('Local access gateway is unavailable.')
+        const result = await state.target.read(operation)
+        if (result.status === 401) retire(state)
+        return result
+      } }
+      state.listener = createServer({ ...tls, requestTimeout: 5000, headersTimeout: 3500, maxHeaderSize: 8192 },
+        createAccessGateway({ profile: gateway.profile, authorize, audit: gateway.audit, target }))
+      state.listener.maxConnections = 32
+      stage = 'listener'
+      await new Promise((resolve, reject) => {
+        state.listener.once('error', reject)
+        state.listener.listen(listenPort, host, resolve)
+      })
+      state.listener.on('error', () => retire(state))
+      state.listener.once('close', () => {
+        if (active === state) retire(state)
+      })
+      if (!running || !state.target.alive()) throw new Error('Local access gateway activation ended.')
+      active = state
+      report('available')
+    } catch {
+      retire(state)
+      if (running) report('unavailable (' + stage + ')')
+    }
+  }
+  const check = () => {
+    if (!running) return
+    pending = (active ? verify(active) : activate()).finally(() => {
+      if (running) timer = setTimeout(check, CHECK_INTERVAL_MS)
+    })
+  }
+  return {
+    start() {
+      if (running) return
+      running = true
+      check()
+    },
+    async close() {
+      running = false
+      clearTimeout(timer)
+      if (active) retire(active)
+      await pending
+    },
+    async browser(request, response) {
+      const state = active
+      if (!state || !isActive(state)) {
+        response.writeHead(503, { 'Cache-Control': 'no-store' }).end()
+        return
+      }
+      await gateway.browserHandler({ request, response, publicOrigin: state.publicOrigin, serverCa: state.serverCa,
+        generation: state.generation, verify: () => verify(state), isActive: () => isActive(state) })
+    },
+  }
+}

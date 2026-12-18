@@ -61,6 +61,7 @@ const assetFor = (pathname) => {
 export const createRuntimeHttpHandler = ({
   apiHandler,
   kubeconfigEnabled = false,
+  localGatewayBrowser,
   readiness = async () => true,
   staticRoot = DEFAULT_STATIC_ROOT,
   brandingAssets = null,
@@ -74,6 +75,10 @@ export const createRuntimeHttpHandler = ({
     // Send these targets to the BFF before normalization so all operation denials are audited.
     if (kubeconfigEnabled && classifyKubeconfigTarget(request.url)) {
       await apiHandler(request, response)
+      return
+    }
+    if (localGatewayBrowser && /^\/api\/console\/v0\/clusters\/[^/?#]+\/local-kubeconfig(?:[/?#-]|$)/.test(request.url ?? '')) {
+      await localGatewayBrowser(request, response)
       return
     }
     const url = new URL(request.url ?? '/', 'http://console.local')

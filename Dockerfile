@@ -13,6 +13,7 @@ COPY index.html vite.config.ts tsconfig.json tsconfig.app.json tsconfig.node.jso
 COPY public ./public
 COPY src ./src
 COPY bff ./bff
+COPY access-gateway ./access-gateway
 COPY contracts ./contracts
 RUN pnpm build \
     && pnpm prune --prod \
@@ -37,6 +38,7 @@ WORKDIR /app
 COPY --chown=1000:1000 --from=build /workspace/package.json ./package.json
 COPY --chown=1000:1000 --from=build /workspace/node_modules ./node_modules
 COPY --chown=1000:1000 --from=build /workspace/bff ./bff
+COPY --chown=1000:1000 --from=build /workspace/access-gateway ./access-gateway
 COPY --chown=1000:1000 --from=build /workspace/dist ./dist
 
 USER 1000:1000

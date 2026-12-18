@@ -91,7 +91,7 @@ type Row = Omit<typeof initialRow, 'activated_at'> & { activated_at: Date | null
 type ResponseResult = { status: number; headers: ServerResponseHeaders; body: string }
 type ServerResponseHeaders = import('node:http').IncomingHttpHeaders
 
-const setup = async ({ enabled = true, systemTrust = false, noProfile = false, primary = false, useObservationFlags = false } = {}) => {
+const setup = async ({ enabled = true, systemTrust = false, noProfile = false, primary = false, useObservationFlags = false, localGatewayUnavailable = false } = {}) => {
   envelope = observation()
   mode = 'normal'
   beforeObservation = () => {}
@@ -162,6 +162,9 @@ const setup = async ({ enabled = true, systemTrust = false, noProfile = false, p
   })
   const server = createServer(createRuntimeHttpHandler({
     apiHandler: handler, kubeconfigEnabled: enabled, deploymentPolicy: { name: 'observed-read-only', enrollment: true },
+    localGatewayBrowser: localGatewayUnavailable
+      ? (_request: import('node:http').IncomingMessage, response: import('node:http').ServerResponse) => response.writeHead(503).end()
+      : undefined,
   }))
   const port = await listen(server)
   const get = (target = path, { signedIn = true, method = 'GET' } = {}) =>
@@ -208,6 +211,15 @@ const expectAuthorizationDenial = (result: ResponseResult, audit: ReturnType<typ
 }
 
 describe('DEV kubeconfig HTTP surface', () => {
+  it('still serves the federated kubeconfig while Local gateway access is unavailable', () => run(async ({ get }) => {
+    expect((await get(path.replace(/kubeconfig$/, 'local-kubeconfig') + '-availability')).status).toBe(503)
+    expect(await get(path + '-availability')).toMatchObject({ status: 200, body: '{"available":true}' })
+    const download = await get()
+    expect(download.status).toBe(200)
+    expect(parseYaml(download.body)).toMatchObject({
+      users: [{ user: { exec: { command: 'kubectl', args: expect.arrayContaining(['oidc-login', 'get-token']) } } }],
+    })
+  }, { localGatewayUnavailable: true }))
   it('rejects a missing audit key at service construction', () => {
     expect(() => createKubeconfigService({ profiles: new Map(), routes: new Map(), store: {}, pepper: undefined }))
       .toThrow('Kubeconfig auditing requires a configured pepper.')

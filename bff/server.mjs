@@ -1,3 +1,4 @@
+import { createLocalGatewayRuntime } from './accessGateway/runtime.mjs'
 import { writeSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { X509Certificate } from 'node:crypto'
@@ -114,6 +115,7 @@ export const createConsoleServer = async ({
   })
   let factory = serverFactory ?? createServer
   let outboundServer
+  let gatewayRuntime
   const outbound = sessionRuntime.enrollment?.outbound
   if (env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || basePolicy?.enrollment || basePolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {
     const tlsFile = async (name) => {
@@ -135,18 +137,22 @@ export const createConsoleServer = async ({
         requestTimeout: 10_000, headersTimeout: 5_000 }, outbound.receive)
       outboundServer.maxConnections = 64
     }
+    if (sessionRuntime.localGateway) {
+      gatewayRuntime = createLocalGatewayRuntime({ load: sessionRuntime.localGateway, tls, host, port,
+        outboundPort: outbound?.listenPort, expectedOrigin: sessionRuntime.expectedOrigin, env })
+    }
     factory = serverFactory ?? ((handler) => createHttpsServer(tls, handler))
   }
   if (outbound && !outboundServer) throw new Error('Outbound observations require TLS.')
   const server = factory(runtimeHttpFactory({ apiHandler,
     staticRoot: isolatedInvestigationTrial?.presentation?.staticRoot,
-    kubeconfigEnabled: Boolean(sessionRuntime.kubeconfig), readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy }))
-  return { server, outboundServer, outboundPort: outbound?.listenPort, sessionRuntime, host, port, branding: branding?.branding ?? null, deploymentPolicy, investigationScenarios: investigationPacks ? [...investigationPacks.keys()] : [], sourceMode: env.OK_CONSOLE_OBSERVED_STATE_MODE ?? 'fixture' }
+    localGatewayBrowser: gatewayRuntime?.browser, kubeconfigEnabled: Boolean(sessionRuntime.kubeconfig), readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy }))
+  return { server, outboundServer, gatewayRuntime, outboundPort: outbound?.listenPort, sessionRuntime, host, port, branding: branding?.branding ?? null, deploymentPolicy, investigationScenarios: investigationPacks ? [...investigationPacks.keys()] : [], sourceMode: env.OK_CONSOLE_OBSERVED_STATE_MODE ?? 'fixture' }
 }
 
 const startConsoleServer = async () => {
   const runtime = await createConsoleServer()
-  const { server, outboundServer, outboundPort, sessionRuntime, host, port, sourceMode, branding, deploymentPolicy } = runtime
+  const { server, outboundServer, gatewayRuntime, outboundPort, sessionRuntime, host, port, sourceMode, branding, deploymentPolicy } = runtime
   outboundServer?.listen(outboundPort, host)
   const https = process.env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || deploymentPolicy?.enrollment || deploymentPolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY
   server.listen(port, host, () => {
@@ -159,11 +165,14 @@ const startConsoleServer = async () => {
     console.log(`Branding: ${branding ? `${branding.productName} (OK_CONSOLE_BRANDING_DIR)` : 'built-in default'}`)
   })
 
+  gatewayRuntime?.start()
+
   let shuttingDown = false
   const shutdown = (signal) => {
     if (shuttingDown) return
     shuttingDown = true
     outboundServer?.close()
+    void gatewayRuntime?.close()
     server.close((error) => {
       if (error) {
         console.error(error)

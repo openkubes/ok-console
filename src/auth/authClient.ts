@@ -19,7 +19,7 @@ export type ConsoleAuthClient = {
   mode: AuthMode
   restoreSession: () => Promise<PrototypeSession | null>
   startOidc: () => void
-  authenticateLocal: (credentials: LocalAccessCredentials) => Promise<PrototypeSession>
+  authenticateLocal: (credentials: LocalAccessCredentials, method?: 'Local') => Promise<PrototypeSession>
   logout: () => Promise<void>
 }
 
@@ -100,8 +100,8 @@ export const createConsoleAuthClient = ({
     if (mode !== 'oidc' && mode !== 'breakglass' && mode !== 'local-oidc') return
     navigate(`${API_ROOT}/auth/oidc/start`)
   },
-  authenticateLocal: async (credentials) => {
-    const ordinary = mode === 'local' || mode === 'local-oidc'
+  authenticateLocal: async (credentials, method) => {
+    const ordinary = mode === 'local' || mode === 'local-oidc' || (mode === 'breakglass' && method === 'Local')
     if (mode !== 'bootstrap' && mode !== 'breakglass' && !ordinary) {
       throw new ConsoleAuthError('Exceptional local access is not enabled.', false)
     }
@@ -149,9 +149,12 @@ export const createConsoleAuthClient = ({
     } catch {
       throw new ConsoleAuthError('Sign-out could not reach the authentication service.', true)
     }
-    if (response.status !== 204 && response.status !== 401) {
-      throw new ConsoleAuthError('The authentication service did not confirm sign-out.', response.status >= 500)
+    if (response.status === 204 || response.status === 401) return
+    if (response.status === 503) {
+      const body = await response.json().catch(() => null)
+      if (body?.kind === 'SecurityError' && body.error?.code === 'SESSION_REVOKED_AUDIT_FAILED') return
     }
+    throw new ConsoleAuthError('The authentication service did not confirm sign-out.', response.status >= 500)
   },
 })
 

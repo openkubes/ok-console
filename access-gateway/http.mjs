@@ -13,7 +13,7 @@ const send = (response, status, body, requestId) => {
 }
 
 // The shared listener accepts only gateway tokens. It knows neither Console sessions nor Portal authentication.
-export function createAccessGateway({ profile, authorize, audit, target }) {
+export function createAccessGateway({ profile, authorize, audit, target, pathPrefix = '' }) {
   return async (request, response) => {
     const requestId = randomUUID()
     let grant
@@ -22,7 +22,9 @@ export function createAccessGateway({ profile, authorize, audit, target }) {
       audit({ requestId, grant, operation: operation?.kind, outcome, status, upstreamAuditId })
     try {
       const raw = request.url ?? ''
-      operation = raw.length <= 5000 ? readOperation(raw, profile.namespace) : null
+      // Traefik preserves the URI. Only the canonical listener accepts this exact prefix.
+      const path = !pathPrefix || raw.startsWith(pathPrefix + '/') ? raw.slice(pathPrefix.length) : ''
+      operation = path && raw.length <= 5000 ? readOperation(path, profile.namespace) : null
       const authorization = request.headers.authorization
       const token = typeof authorization === 'string' && authorization.startsWith('Bearer ') && authorization.slice(7)
       const hasUntrustedHeaders = Object.keys(request.headers).some(header =>

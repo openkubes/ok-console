@@ -1,9 +1,10 @@
 // @vitest-environment node
 
 import { createServer, type Server } from 'node:http'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FixtureObservedStateAdapter } from '../adapters/fixtureObservedState.mjs'
 import { createConsoleBffHandler, prototypeAuthorizer } from '../app.mjs'
+import { handleSessionHttp } from './httpSession.mjs'
 import { CSRF_COOKIE, InMemorySessionStore, SESSION_COOKIE } from './session.mjs'
 
 const subject = {
@@ -106,6 +107,21 @@ describe('OK-163 Console session HTTP boundary', () => {
 
     expect(response.status).toBe(204)
     expect(response.headers.getSetCookie()).toHaveLength(2)
+    expect(store.resolve(issued.cookie, { touch: false })).toBeNull()
+  })
+
+  it('clears both cookies after confirmed revocation even when authentication audit is unavailable', async () => {
+    const issued = store.create({ subject: { ...subject, method: 'Local' }, scope, permissions })
+    const writeHead = vi.fn()
+    await handleSessionHttp({
+      pathname: '/api/console/v0/auth/session', correlationId: 'corr-session-http',
+      request: { method: 'DELETE', headers: { cookie: issued.cookie, origin: expectedOrigin, 'x-csrf-token': issued.csrfToken } },
+      response: { writeHead, end: vi.fn() }, sessionStore: store, expectedOrigin,
+      audit: async () => { throw new Error('test audit unavailable') },
+    })
+    expect(writeHead).toHaveBeenCalledWith(503, expect.objectContaining({ 'Set-Cookie': expect.arrayContaining([
+      expect.stringContaining(SESSION_COOKIE), expect.stringContaining(CSRF_COOKIE),
+    ]) }))
     expect(store.resolve(issued.cookie, { touch: false })).toBeNull()
   })
 

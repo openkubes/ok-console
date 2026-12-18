@@ -4,7 +4,7 @@ import { isIP } from 'node:net'
 import { createServer } from 'node:https'
 import { createAccessGateway } from '../../access-gateway/http.mjs'
 import { connectDelegatedWorker } from '../../access-gateway/delegatedWorker.mjs'
-import { KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
+import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
 import { startTargetWorker } from '../../access-gateway/worker.mjs'
 
 const CHECK_INTERVAL_MS = 2000
@@ -26,6 +26,7 @@ async function readPublicCa(file) {
 }
 
 export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort, expectedOrigin, env }) {
+  const canonical = canonicalLocalAccess(env)
   const delegated = env.OK_CONSOLE_PROFILE === KUBERNETES_LOCAL_PROFILE
   let gateway
   let active
@@ -66,10 +67,15 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
       if (!/^[1-9][0-9]{3,4}$/.test(configured ?? '') || listenPort < 1024 || listenPort > 65535 ||
           listenPort === port || listenPort === outboundPort) throw new Error('Invalid Local access gateway port.')
       const origin = new URL(delegated ? env.OK_CONSOLE_LOCAL_GATEWAY_ORIGIN : expectedOrigin)
-      if (delegated && (origin.protocol !== 'https:' || origin.origin !== env.OK_CONSOLE_LOCAL_GATEWAY_ORIGIN ||
+      if (canonical) {
+        if (env.OK_CONSOLE_LOCAL_GATEWAY_ORIGIN !== expectedOrigin || origin.protocol !== 'https:') {
+          throw new Error('Canonical Local access requires the existing Console HTTPS origin.')
+        }
+      } else if (delegated && (origin.protocol !== 'https:' || origin.origin !== env.OK_CONSOLE_LOCAL_GATEWAY_ORIGIN ||
           origin.origin === expectedOrigin)) throw new Error('The delegated gateway requires a distinct HTTPS origin.')
       if (!delegated) origin.port = configured
-      state.publicOrigin = origin.origin
+      const pathPrefix = canonical ? '/ok258-kubernetes' : ''
+      state.publicOrigin = origin.origin + pathPrefix
       state.serverCa = await readPublicCa(env.OK_CONSOLE_LOCAL_GATEWAY_CA_FILE)
       const listenerTls = delegated ? { ...tls, cert: await readGatewayPem(env.OK_CONSOLE_LOCAL_GATEWAY_TLS_CERT_FILE),
         key: await readGatewayPem(env.OK_CONSOLE_LOCAL_GATEWAY_TLS_KEY_FILE) } : tls
@@ -107,7 +113,7 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
         catch (error) { retire(state); throw error }
       } : gateway.audit
       state.listener = createServer({ ...listenerTls, requestTimeout: 5000, headersTimeout: 3500, maxHeaderSize: 8192 },
-        createAccessGateway({ profile: gateway.profile, authorize, audit, target }))
+        createAccessGateway({ profile: gateway.profile, authorize, audit, target, pathPrefix }))
       state.listener.maxConnections = 32
       stage = 'listener'
       await new Promise((resolve, reject) => {

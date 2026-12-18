@@ -13,7 +13,7 @@ import { createSessionRuntime } from './security/runtime.mjs'
 import { createRuntimeHttpHandler } from './runtimeHttp.mjs'
 import { createClusterDryRunHttpAdapter } from './adapters/createClusterDryRun.mjs'
 import { loadBrandingDirectory } from './brandingRuntime.mjs'
-import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, DEPLOYMENT_POLICY_OBSERVED_READ_ONLY, KUBERNETES_LOCAL_PROFILE, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
+import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, DEPLOYMENT_POLICY_OBSERVED_READ_ONLY, canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
 import { loadInvestigationPacks } from './investigations/pack.mjs'
 import { createInvestigationService } from './investigations/service.mjs'
 
@@ -125,7 +125,7 @@ export const createConsoleServer = async ({
       if (!bytes.length || bytes.length > 65536) throw new Error('Invalid local HTTPS material.')
       return bytes
     }
-    const tls = kubernetesLocal ? { cert: await tlsFile('OK_CONSOLE_K8S_DEV_CONSOLE_TLS_CERT_FILE'),
+    const tls = kubernetesLocal && !canonicalLocalAccess(env) ? { cert: await tlsFile('OK_CONSOLE_K8S_DEV_CONSOLE_TLS_CERT_FILE'),
       key: await tlsFile('OK_CONSOLE_K8S_DEV_CONSOLE_TLS_KEY_FILE'), minVersion: 'TLSv1.2' }
       : { cert: await tlsFile('OK_CONSOLE_LOCAL_TLS_CERT_FILE'), key: await tlsFile('OK_CONSOLE_LOCAL_TLS_KEY_FILE'), minVersion: 'TLSv1.2' }
     if (outbound) {

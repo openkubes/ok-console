@@ -110,6 +110,26 @@ describe('Kubernetes Local DEV candidate', () => {
     expect(localIdentityPeer({ ...base, OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE: undefined }, undefined)).toBe(false)
   })
 
+  it('requires explicit canonical opt-in, dedicated role, and enabled OIDC and break-glass', () => {
+    const env = {
+      NODE_ENV: 'production', KUBERNETES_SERVICE_HOST: 'test',
+      OK_CONSOLE_PROFILE: 'ok-kubernetes-dev', OK_CONSOLE_ORIGIN: 'https://console.test',
+      OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true', OK_CONSOLE_LOCAL_CANONICAL: 'true',
+      OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE: 'password-single-operator', OK_CONSOLE_LOCAL_SINGLE_OPERATOR: 'true',
+      OK_CONSOLE_LOCAL_POSTGRES_URL_FILE: '/run/local-db/url',
+      OK_CONSOLE_LOCAL_OPERATOR_ID: 'd62f620e-a9da-480c-9168-a696e805b6d5',
+      OK_CONSOLE_LOCAL_ACCESS_MODE: 'breakglass', OK_CONSOLE_OIDC_ENABLED: 'true',
+      OK_CONSOLE_SESSION_STORE_MODE: 'postgres', OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes',
+      OK_CONSOLE_ENROLLMENT_FILE: '/run/enrollment.json',
+    }
+    expect(validateLocalIdentityProfile(env)).toBe(true)
+    for (const invalid of [
+      { OK_CONSOLE_LOCAL_CANONICAL: undefined }, { OK_CONSOLE_LOCAL_OPERATOR_ID: undefined },
+      { OK_CONSOLE_LOCAL_POSTGRES_URL_FILE: undefined }, { OK_CONSOLE_OIDC_ENABLED: 'false' },
+      { OK_CONSOLE_LOCAL_ACCESS_MODE: 'disabled' }, { OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK: 'true' },
+    ]) expect(() => validateLocalIdentityProfile({ ...env, ...invalid })).toThrow()
+  })
+
   it('renders the password-single-operator candidate without browser client-certificate material, keeping worker mTLS isolation', () => {
     const objects = renderDevCandidate(baseline, { ...settings, operatorPin: undefined, assurance: 'password-single-operator', gatewayEnabled: true })
     const console = objects.find(o => o.kind === 'Deployment' && o.metadata.name === 'ok258-console')

@@ -64,6 +64,17 @@ help:
 	  '' \
 	  'URLs: Console http://127.0.0.1:8790/#/wjax | Agentic http://127.0.0.1:8788/' \
 	  '' \
+	  'Local development environment (docs/development/local-dev.md)' \
+	  '  make dev-init                One-time attended setup (TLS, Bootstrap, PostgreSQL)' \
+	  '  make dev-up                  Start PostgreSQL and the ok-local Console (lightweight)' \
+	  '  make dev-down                Stop processes; keep the database' \
+	  '  make dev-restart             Rebuild and restart the Console' \
+	  '  make dev-status / dev-logs   Inspect the environment' \
+	  '  make dev-config              Show names, ports and paths for this worktree' \
+	  '  make dev-admin ARGS="..."    Attended Local account administration' \
+	  '  make dev-kind                Get Kubeconfig qualification on a disposable kind cluster' \
+	  '  make dev-reset               Delete this environment (needs OKDEV_CONFIRM_RESET)' \
+	  '' \
 	  'OK AI developer commands' \
 	  '  make okai-setup              Install pinned dependencies and Chromium' \
 	  '  make okai-demo               Open the synthetic mock Console' \
@@ -107,3 +118,10 @@ okai-recover:
 .PHONY: okai-kind-up okai-kind-status okai-kind-test okai-kind-down
 okai-kind-up okai-kind-status okai-kind-test okai-kind-down:
 	@bash scripts/okai-kind.sh $(@:okai-kind-%=%)
+
+.PHONY: dev-init dev-up dev-down dev-restart dev-status dev-logs dev-config dev-admin dev-kind dev-reset
+dev-init dev-up dev-down dev-restart dev-status dev-logs dev-config dev-kind dev-reset:
+	@bash scripts/dev/okdev.sh $(@:dev-%=%)
+
+dev-admin:
+	@bash scripts/dev/okdev.sh admin $(ARGS)

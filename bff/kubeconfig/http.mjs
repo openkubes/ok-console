@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { createObservedStateMtlsFetch } from '../adapters/mtlsFetch.mjs'
 import { DEFAULT_STALE_AFTER_MS, OpenKubesObservedStateAdapter } from '../adapters/openKubesObservedState.mjs'
 import { authorizedSnapshot } from '../authorizedSnapshot.mjs'
@@ -33,6 +34,17 @@ export class KubeconfigDenied extends ConsoleBffError {
   }
 }
 
+const authorizationDenialReasons = new Set([
+  'CROSS_ENVIRONMENT', 'CROSS_TENANT', 'PERMISSION_DENIED', 'ASSURANCE_INSUFFICIENT', 'INVALID_CONTEXT',
+])
+
+export class KubeconfigAuthorizationDenied extends ConsoleBffError {
+  constructor(reason) {
+    super(403, 'FORBIDDEN', 'This identity cannot read the requested Console projection.')
+    this.reason = authorizationDenialReasons.has(reason) ? reason : 'AUTHORIZATION_DENIED'
+  }
+}
+
 const requireAccess = (condition, reason) => {
   if (!condition) throw new KubeconfigDenied(reason)
 }
@@ -50,7 +62,7 @@ const owns = (item, route) => item.ownership?.environmentId === route.environmen
 const sameRoute = (row, route) => row.route_id === route.id && row.environment_id === route.environmentId &&
   row.tenant_id === route.tenantId
 
-const activePull = (row) => row?.connection_method === 'Pull' && Boolean(row.activated_at) && row.revoked_at === null &&
+const active = (row) => Boolean(row.activated_at) && row.revoked_at === null &&
   typeof row.intent_id === 'string' && row.intent_id.length > 0
 
 const validIdentity = (identity) => typeof identity?.id === 'string' && identity.id.length > 0 &&
@@ -60,7 +72,7 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
   if (!Buffer.isBuffer(pepper) || pepper.length !== 32) throw new Error('Kubeconfig auditing requires a configured pepper.')
   const clusterRoutes = new Map([...routes.values()].map(route => [`cluster-${route.clusterName}`, route]))
   return {
-    async prepare({ operation, clusterId, authorization, source, now }) {
+    async prepare({ operation, clusterId, authorization, source, now, reauthorize }) {
       const route = clusterRoutes.get(clusterId)
       requireAccess(route, 'UNKNOWN_CLUSTER')
       const { identity, scope } = authorization
@@ -68,9 +80,13 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
       requireAccess(scope?.environmentId === route.environmentId && Array.isArray(scope.tenantIds) &&
         scope.tenantIds.includes(route.tenantId), 'OUTSIDE_SCOPE')
 
-      const readRow = async () => (await store.eligible(scope)).find(row => sameRoute(row, route))
-      const row = await readRow()
-      requireAccess(activePull(row), 'INACTIVE_ENROLLMENT')
+      const readRow = async (reason) => {
+        const rows = (await store.eligible(scope)).filter(row => sameRoute(row, route) && row.connection_method === 'Pull')
+        requireAccess(rows.length === 1, reason)
+        return rows[0]
+      }
+      const row = await readRow('INACTIVE_ENROLLMENT')
+      requireAccess(active(row), 'INACTIVE_ENROLLMENT')
       const profile = profiles.get(route.id)
       requireAccess(profile, 'NO_PROFILE')
       requireAccess(row.cluster_uid === profile.clusterUid && profile.clusterUid === route.expectedClusterUid, 'ENROLLMENT_UID_MISMATCH')
@@ -98,9 +114,16 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
       requireAccess(fresh(), 'OBSERVATION_UNVERIFIED')
 
       const body = operation === 'kubeconfig' ? generateKubeconfig(route.clusterName, profile) : null
-      const current = await readRow()
-      requireAccess(activePull(current) && current.intent_id === row.intent_id &&
+      const current = await readRow('ENROLLMENT_CHANGED')
+      requireAccess(active(current) && current.intent_id === row.intent_id &&
         current.cluster_uid === profile.clusterUid && current.server_certificate === row.server_certificate, 'ENROLLMENT_CHANGED')
+      let confirmed
+      try { confirmed = await reauthorize() }
+      catch { throw new KubeconfigAuthorizationDenied() }
+      if (confirmed?.allowed !== true) throw new KubeconfigAuthorizationDenied(confirmed?.reason)
+      if (typeof authorization.sessionId !== 'string' || !authorization.sessionId ||
+        confirmed.sessionId !== authorization.sessionId || !isDeepStrictEqual(confirmed.identity, identity) ||
+        !isDeepStrictEqual(confirmed.scope, scope)) throw new KubeconfigAuthorizationDenied()
       requireAccess(fresh(), 'OBSERVATION_UNVERIFIED')
       return { body, filename: `${route.clusterName}.kubeconfig` }
     },

@@ -5,6 +5,8 @@ action is available for an explicitly enabled profile with a current, active
 Pull enrollment. Both the source and its cluster evidence must be current within
 the five-minute freshness window. The file contains the cluster's public API endpoint and CA,
 plus instructions for a fixed OIDC exec plugin. It contains no login credentials.
+The Console's primary hosting-observation route is ineligible for downloads when its UID matches `OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID` and its endpoint matches the primary observation endpoint.
+The availability endpoint returns a generic HTTP 404 for an ineligible cluster in place of `{available:false}` to keep eligibility denials uniform.
 
 ## Operator prerequisites
 
@@ -31,6 +33,7 @@ API endpoint. The following command uses that same context for the server, publi
 CA, and live `kube-system` namespace UID. It emits one JSON profile entry using
 system trust for the OIDC issuer. Set `route_id` to the ID of the explicitly
 pinned Pull route, which may differ from the displayed cluster name.
+The provisioning command requires CA data and rejects contexts that use only system trust for the Kubernetes API server.
 
 ```bash
 (
@@ -89,7 +92,8 @@ own Kubernetes OIDC integration. Non-OIDC clusters are unsupported.
 The BFF checks the Console session, cluster scope, active enrollment and a
 fresh mTLS observation before each download. Kubernetes and the identity
 provider handle authentication for kubectl. Native Kubernetes RBAC controls
-what the operator can read. Removing or changing the cluster's RoleBinding
-or ClusterRoleBinding changes what kubectl can do. Deregistering a cluster
+what the operator can read. Kubelogin caches tokens in the OS keyring, so removing
+a RoleBinding takes effect on the next Kubernetes request, while disabling an
+IdP user takes effect once the cached token ceases to be accepted. Deregistering a cluster
 stops new downloads. Files that were already downloaded can still be used
 while authentication succeeds and Kubernetes RBAC grants access.

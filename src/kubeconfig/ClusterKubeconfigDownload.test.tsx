@@ -1,11 +1,14 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ClusterKubeconfigDownload } from './ClusterKubeconfigDownload'
 
 const endpoint = '/api/console/v0/clusters/cluster-dev-example/kubeconfig'
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  localStorage.clear()
+  sessionStorage.clear()
 })
 
 it.each([
@@ -22,7 +25,7 @@ it.each([
   expect(screen.queryByRole('button', { name: 'Get kubeconfig' })).not.toBeInTheDocument()
 })
 
-it('downloads only on click and revokes the blob URL without writing to browser storage', async () => {
+it.each(['the timeout', 'unmount'])('downloads without browser storage and revokes the blob URL on %s', async (cleanup) => {
   const setItem = vi.spyOn(Storage.prototype, 'setItem')
   const openDb = vi.fn()
   vi.stubGlobal('indexedDB', { open: openDb })
@@ -40,18 +43,31 @@ it('downloads only on click and revokes the blob URL without writing to browser 
   const createObjectURL = vi.fn(() => 'blob:https://console.example.test/test-download')
   const revokeObjectURL = vi.fn()
   vi.stubGlobal('URL', Object.assign(class extends OriginalURL {}, { createObjectURL, revokeObjectURL }))
-  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
+  const { unmount } = render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
   const button = await screen.findByRole('button', { name: 'Get kubeconfig' })
   expect(fetcher).toHaveBeenCalledTimes(1)
   expect(screen.queryByText(/copy/i)).not.toBeInTheDocument()
-  fireEvent.click(button)
-  await screen.findByText('Kubeconfig downloaded.')
+  vi.useFakeTimers()
+  await act(async () => { fireEvent.click(button) })
+  expect(screen.getByText('Kubeconfig downloaded.')).toBeInTheDocument()
   expect(fetcher).toHaveBeenLastCalledWith(endpoint, expect.objectContaining({ credentials: 'same-origin', cache: 'no-store', redirect: 'error' }))
   expect(downloaded).toEqual({ filename: 'dev-example.kubeconfig', url: 'blob:https://console.example.test/test-download' })
   expect(createObjectURL).toHaveBeenCalledWith(expect.objectContaining({ type: 'application/yaml' }))
-  await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith(downloaded?.url))
   expect(setItem).not.toHaveBeenCalled()
+  expect(localStorage.length).toBe(0)
+  expect(sessionStorage.length).toBe(0)
   expect(openDb).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(59_999)
+  expect(revokeObjectURL).not.toHaveBeenCalled()
+  if (cleanup === 'unmount') {
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  } else {
+    vi.advanceTimersByTime(1)
+  }
+  expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith(downloaded?.url)
+  vi.advanceTimersByTime(60_000)
+  expect(revokeObjectURL).toHaveBeenCalledTimes(1)
 })
 
 it.each([

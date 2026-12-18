@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 
 const requestOptions = { cache: 'no-store', credentials: 'same-origin', redirect: 'error' } as const
+const objectUrlLifetimeMs = 60_000
 
 export function ClusterKubeconfigDownload({ clusterId }: { clusterId: string }) {
   const [availableFor, setAvailableFor] = useState<string>()
   const [downloading, setDownloading] = useState(false)
   const [notice, setNotice] = useState('')
   const request = useRef<AbortController>(null)
+  const pendingUrls = useRef(new Map<string, number>())
   const endpoint = `/api/console/v0/clusters/${encodeURIComponent(clusterId)}/kubeconfig`
 
   useEffect(() => {
@@ -21,6 +23,17 @@ export function ClusterKubeconfigDownload({ clusterId }: { clusterId: string }) 
     return () => controller.abort()
   }, [endpoint])
 
+  useEffect(() => {
+    const urls = pendingUrls.current
+    return () => {
+      for (const [url, timer] of urls) {
+        window.clearTimeout(timer)
+        URL.revokeObjectURL(url)
+      }
+      urls.clear()
+    }
+  }, [])
+
   if (availableFor !== endpoint) return null
 
   const download = async () => {
@@ -34,15 +47,17 @@ export function ClusterKubeconfigDownload({ clusterId }: { clusterId: string }) 
       const blob = await response.blob()
       if (signal?.aborted) return
       const url = URL.createObjectURL(blob)
+      const timer = window.setTimeout(() => {
+        pendingUrls.current.delete(url)
+        URL.revokeObjectURL(url)
+      }, objectUrlLifetimeMs)
+      pendingUrls.current.set(url, timer)
       const link = document.createElement('a')
       link.href = url
       link.download = filename
       document.body.append(link)
       try { link.click() }
-      finally {
-        link.remove()
-        window.setTimeout(() => URL.revokeObjectURL(url), 0)
-      }
+      finally { link.remove() }
       setNotice('Kubeconfig downloaded.')
     } catch {
       if (!signal?.aborted) setNotice('Kubeconfig download unavailable.')

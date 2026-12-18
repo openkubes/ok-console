@@ -19,7 +19,7 @@ export function certificateFixture(isCa: boolean) {
   return { cert, key }
 }
 
-export const profile = (cert: string) => ({
+export const profile = (cert: string, issuerCa = cert) => ({
   routeId: route.id, clusterUid: uid, apiServer: 'https://192.0.2.10:6443', apiCa: cert,
-  oidcIssuer: 'https://identity.example.test/issuer', oidcClientId: 'example-kubectl', oidcIssuerCa: cert,
+  oidcIssuer: 'https://identity.example.test/issuer', oidcClientId: 'example-kubectl', oidcIssuerCa: issuerCa,
 })

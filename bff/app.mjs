@@ -23,7 +23,7 @@ import { authorizedSnapshot } from './authorizedSnapshot.mjs'
 import { handleInvestigationHttp, isInvestigationPath } from './investigations/http.mjs'
 import { VM_INVENTORY_HEADER } from './virtualMachineInventory.mjs'
 import { WORKLOAD_INVENTORY_HEADER } from './workloadInventory.mjs'
-import { classifyKubeconfigTarget, KubeconfigDenied, sendKubeconfig } from './kubeconfig/http.mjs'
+import { classifyKubeconfigTarget, KubeconfigAuthorizationDenied, KubeconfigDenied, sendKubeconfig } from './kubeconfig/http.mjs'
 import { PILOT_CLUSTER_ID, projectOk162Pilot } from './ok162Pilot.mjs'
 
 const ROUTE_PREFIX = '/api/console/v0'
@@ -336,19 +336,24 @@ export const createConsoleBffHandler = ({
         throw new ConsoleBffError(404, 'NOT_FOUND', 'No read-only Console resource exists at this path.')
       }
 
-      const authorization = await authorizer({
+      const authorizationInput = {
         request,
         pathname: url.pathname,
         permission: permissionFor(url.pathname),
-      })
+      }
+      const authorization = await authorizer(kubeconfigTarget ? { ...authorizationInput, touch: true } : authorizationInput)
       lifecycle.mark('AUTHZ_CHECKED')
-      if (kubeconfigTarget) kubeconfigIdentity = authorization.identity
       if (!authorization.allowed) {
+        if (kubeconfigTarget) throw new KubeconfigAuthorizationDenied(authorization.reason)
         throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot read the requested Console projection.')
       }
 
       if (kubeconfigTarget) {
-        const result = await kubeconfig.prepare({ ...kubeconfigTarget, authorization, source, now })
+        kubeconfigIdentity = authorization.identity
+        const result = await kubeconfig.prepare({
+          ...kubeconfigTarget, authorization, source, now,
+          reauthorize: () => authorizer({ ...authorizationInput, touch: false }),
+        })
         try { auditKubeconfig('allow', 'AUTHORIZED') }
         catch { throw new KubeconfigDenied('AUDIT_UNAVAILABLE') }
         if (result.body === null) sendJson(response, 200, { available: true }, requestCorrelationId)
@@ -436,8 +441,10 @@ export const createConsoleBffHandler = ({
           406: ['CONTRACT_INCOMPATIBLE', 'The requested Presentation Contract profile is not supported.', 'INVALID_ACCEPT'],
           404: ['NOT_FOUND', 'The requested cluster projection was not found.', 'UNAVAILABLE'],
         }[status]
+        const authorizationDenied = error instanceof KubeconfigAuthorizationDenied
+        if (authorizationDenied) kubeconfigIdentity = undefined
         try {
-          if (kubeconfig) auditKubeconfig('deny', error instanceof KubeconfigDenied ? error.reason : reason)
+          if (kubeconfig) auditKubeconfig('deny', authorizationDenied || error instanceof KubeconfigDenied ? error.reason : reason)
         } catch { /* The response stays denied when the audit sink is unavailable. */ }
         if (!response.destroyed && !response.headersSent) {
           sendJson(response, status, errorResponse(code, message, false, requestCorrelationId), requestCorrelationId)

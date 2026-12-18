@@ -353,7 +353,13 @@ export const createSessionRuntime = async ({
     throw error
   }
   const authorizationRequest = (permission) => ({ permission, environmentId, tenantId })
-  const authorizer = ({ request, permission }) => sessionStore.authorize(request.headers.cookie, authorizationRequest(permission))
+  const authorizer = async ({ request, permission, touch }) => {
+    const cookie = request.headers.cookie
+    const input = authorizationRequest(permission)
+    if (touch === undefined) return sessionStore.authorize(cookie, input)
+    const { decision, context } = await sessionStore.authorizeContext(cookie, input, { touch })
+    return { ...decision, sessionId: context?.sessionId }
+  }
   const investigationAuthorizer = ({ request, starting }) => sessionStore.authorizeContext(
     request.headers.cookie,
     authorizationRequest('evidence.read'),

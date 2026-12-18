@@ -1,4 +1,3 @@
-import { KUBERNETES_LOCAL_PROFILE } from './security/localIdentityHttp.mjs'
 import { createLocalGatewayRuntime } from './accessGateway/runtime.mjs'
 import { writeSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -14,7 +13,7 @@ import { createSessionRuntime } from './security/runtime.mjs'
 import { createRuntimeHttpHandler } from './runtimeHttp.mjs'
 import { createClusterDryRunHttpAdapter } from './adapters/createClusterDryRun.mjs'
 import { loadBrandingDirectory } from './brandingRuntime.mjs'
-import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, DEPLOYMENT_POLICY_OBSERVED_READ_ONLY, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
+import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, DEPLOYMENT_POLICY_OBSERVED_READ_ONLY, KUBERNETES_LOCAL_PROFILE, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
 import { loadInvestigationPacks } from './investigations/pack.mjs'
 import { createInvestigationService } from './investigations/service.mjs'
 

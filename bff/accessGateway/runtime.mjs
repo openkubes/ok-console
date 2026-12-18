@@ -4,7 +4,7 @@ import { isIP } from 'node:net'
 import { createServer } from 'node:https'
 import { createAccessGateway } from '../../access-gateway/http.mjs'
 import { connectDelegatedWorker } from '../../access-gateway/delegatedWorker.mjs'
-import { KUBERNETES_LOCAL_PROFILE } from '../security/localIdentityHttp.mjs'
+import { KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
 import { startTargetWorker } from '../../access-gateway/worker.mjs'
 
 const CHECK_INTERVAL_MS = 2000

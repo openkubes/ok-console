@@ -5,10 +5,9 @@
 //       fixture data only, always read-only: no cluster create/register, no live cluster access,
 //       no dry-run runner, no write APIs except signing in and out.
 //
-import { KUBERNETES_LOCAL_PROFILE } from './security/localIdentityHttp.mjs'
-
 export const DEPLOYMENT_POLICY_FIXTURE_READ_ONLY = 'fixture-read-only'
 export const DEPLOYMENT_POLICY_OBSERVED_READ_ONLY = 'observed-read-only'
+export const KUBERNETES_LOCAL_PROFILE = 'ok-kubernetes-dev'
 const API_ROOT = '/api/console/v0'
 // The only state-changing requests allowed under fixture-read-only: signing in, refreshing and ending a
 // session. Exact method and exact path, as routed in bff/security/*. Everything else that is not GET/HEAD,

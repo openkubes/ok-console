@@ -2,8 +2,7 @@ import { IdentityError } from './localIdentity.mjs'
 import { validateCsrf } from './session.mjs'
 import { boundedCorrelation, startErrorCode } from '../diagnostics.mjs'
 import { deliverIssuedSession, RESPONSE_FAILED, WITHDRAWN_REASON } from './issuedSession.mjs'
-
-export const KUBERNETES_LOCAL_PROFILE = 'ok-kubernetes-dev'
+import { KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
 
 export const localIdentityPeer = (env, socket) => env.OK_CONSOLE_PROFILE !== KUBERNETES_LOCAL_PROFILE ||
   (socket?.encrypted === true && socket.authorized === true &&

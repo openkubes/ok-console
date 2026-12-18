@@ -93,7 +93,7 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
 export const hasManagedLifecycle = cluster => cluster?.role === 'Management plane' || cluster?.compatibility === 'Supported'
 
 export const outboundRoute = (settings, row) => ({
-  id: row.route_id, clusterName: row.route_id, environmentId: row.environment_id, tenantId: row.tenant_id,
+  id: row.route_id, clusterName: row.outbound_cluster_name ?? row.route_id, environmentId: row.environment_id, tenantId: row.tenant_id,
   namespace: settings.namespace, outbound: settings.url, endpoint: settings.url, expectedClusterUid: row.cluster_uid ?? undefined,
   scopes: { [settings.namespace]: ['openkubes-observer'] }, ingressPeers: [],
 })

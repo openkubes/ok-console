@@ -18,7 +18,8 @@ const root = resolve(process.env.OK223_LAB_DIR ?? '')
 assert.ok(root.includes('/ok223-onboarding.') && process.env.OK223_LAB_IMAGE && process.env.OK223_LAB_CHART, 'Use the dedicated OK-223 lab directory and an exact image and chart.')
 const runId = randomBytes(4).toString('hex')
 const localAuth = process.env.OK223_LAB_AUTH === 'local'
-const outboundLab = process.env.OK223_LAB_TRANSPORT === 'outbound'
+const migrationLab = process.env.OK223_LAB_TRANSPORT === 'pull-to-outbound'
+const outboundLab = migrationLab || process.env.OK223_LAB_TRANSPORT === 'outbound'
 const receiverHost = 'receiver.ok223.invalid'
 const command = promisify(execFile)
 const commands = []
@@ -228,7 +229,7 @@ async function qualify() {
     : undefined
   const receiverPort = await port()
   const observationPath = '/api/cluster-connection/v0alpha1/observations'
-  for (const id of outboundLab ? [] : ['a', 'b']) {
+  for (const id of migrationLab ? ['b'] : outboundLab ? [] : ['a', 'b']) {
     const targetPort = await port()
     const namespace = id === 'a' ? primaryNs : `ok223-${id}-${runId}`
     routes.push({ id, namespace, clusterName: id === 'a' ? primaryName : 'ok-ai',
@@ -278,6 +279,7 @@ async function qualify() {
     }),
     OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE: await tempFile('pepper', randomBytes(32).toString('base64')),
     OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes', OK_CONSOLE_OBSERVED_STATE_URL: `https://127.0.0.1:${primaryPort}/api/console-observed-state/v0alpha2`,
+    ...(migrationLab ? { OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID: (await k('p', 'get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}')).trim() } : {}),
     OK_CONSOLE_OBSERVED_STATE_CA_FILE: join(root, 'ca.crt'), OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE: join(root, 'client.crt'),
     OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE: join(root, 'client.key'), OK_CONSOLE_ENROLLMENT_FILE: await tempFile('settings.json', JSON.stringify(settings)),
     ...(!outboundLab ? { OK_CONSOLE_OK162_SECONDARY_URL: `https://127.0.0.1:${oldPort}/api/console-observed-state/v0alpha2`,
@@ -341,22 +343,28 @@ async function qualify() {
       await chmod(file, 0o700)
     }
   }
-  const enroll = async (route, expectDuplicate = false) => {
+  const enroll = async (route, expectDuplicate = false, pushes = outboundLab) => {
     await page.goto(`${consoleOrigin}/#/register`)
-    if (outboundLab) {
+    if (pushes) {
       await expect(page.getByRole('radio', { name: /Outbound connector/ })).toBeChecked()
       await page.getByLabel('Cluster name').fill(route.clusterName)
+      await expect(page.getByRole('textbox', { name: 'Environment' })).toHaveAttribute('readonly', '')
+      await expect(page.getByRole('textbox', { name: 'Environment' })).toHaveValue(environmentId)
+      await expect(page.getByRole('combobox', { name: 'Environment' })).toHaveCount(0)
       if (route.id === 'a') for (const [label, mode] of [['Light (Ice Blue)', 'light'], ['Midnight', 'dark'], ['Solarized Light', 'solar']]) {
         await page.locator(`.appearance-selector label[title="${label}"]`).click()
         await expect(page.locator('.app-shell')).toHaveAttribute('data-ui', mode)
         await expect(page.getByRole('button', { name: 'Get install command' })).toBeEnabled()
       }
-    } else await page.getByLabel('Private cluster route').selectOption(route.id)
+    } else {
+      if (outboundLab) await page.getByRole('radio', { name: /Private mTLS pull/ }).check()
+      await page.getByLabel('Private cluster route').selectOption(route.id)
+    }
     await page.getByRole('button', { name: 'Get install command' }).click()
     const installBox = page.getByRole('textbox', { name: 'Helm install command' })
     await expect(installBox).toBeVisible()
     const installCommand = await installBox.inputValue()
-    if (outboundLab && route.id === 'a' && !expectDuplicate) {
+    if (pushes && route.id === 'a' && !expectDuplicate) {
       await page.getByRole('button', { name: 'Copy install command' }).click()
       await expect(page.getByText('Install command copied.')).toBeVisible()
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), installCommand)
@@ -369,9 +377,21 @@ async function qualify() {
     const path = await tempFile(`installer-${route.id}.mjs`, await installer.body())
     const args = ['--origin', consoleOrigin, '--intent', intent, '--context', `kind-ok223-onboard-${route.id}`]
     const installerEnv = { ...process.env, NODE_EXTRA_CA_CERTS: join(root, 'ca.crt'), KUBECONFIG: owned[route.id] }
+    if (migrationLab && pushes && route.clusterName === 'ok-ai') {
+      const mismatched = await command('/bin/bash', ['-c', installCommand], {
+        env: { ...installerEnv, KUBECONFIG: owned.a, CURL_CA_BUNDLE: join(root, 'ca.crt') }, timeout: 20_000,
+      }).catch(error => error)
+      assert.equal(mismatched.code, 1)
+      assert.match(mismatched.stderr, /invalid identity/)
+      const grant = await session.request.post(`${consoleOrigin}/api/console/v0/enrollment/terminal-grant`, {
+        headers: await mutationHeaders(), data: { intent, clusterUid: primaryUid, challenge: randomBytes(32).toString('base64url'),
+          peer: Array(32).fill('AA').join(':') },
+      })
+      assert.equal(grant.status(), 403)
+    }
     const assertionStart = audit.assertions.length
     const browserTarget = join(root, `browser-${intent}`)
-    const install = outboundLab
+    const install = pushes
       ? child('/bin/bash', ['-c', installCommand], { ...installerEnv, CURL_CA_BUNDLE: join(root, 'ca.crt'),
         PATH: `${browserBin}:${installerEnv.PATH}`, OK223_LAB_BROWSER_LAUNCH: browserTarget })
       : localAuth
@@ -379,7 +399,7 @@ async function qualify() {
           { node: process.execPath, cli: path, args, password: operatorPassword, answers: ['lab-admin', operatorPassword],
             prompts: ['Local administrator username: ', 'Local administrator password: '], timeout: 125 })
         : child(process.execPath, [path, ...args], installerEnv)
-    if (outboundLab) {
+    if (pushes) {
       const bridge = await waitFor('installer opens the authenticated Console browser',
         () => readFile(browserTarget, 'utf8').catch(() => undefined), 18_000, 100)
       assert.ok(bridge.startsWith(consoleOrigin + '/#/terminal-enrollment?'))
@@ -405,11 +425,11 @@ async function qualify() {
     assert.ok(install.lines.join('').includes('Producer enrolled.'))
     const binding = (await database.query(`SELECT cluster_uid, server_certificate, terminal_grant_digest IS NULL AS grant_consumed
       FROM ok_console.cluster_enrollments WHERE intent_id = $1`, [intent])).rows[0]
-    if (outboundLab) assert.equal(binding?.grant_consumed, true)
-    assert.ok(binding && audit.assertions.length === assertionStart + (outboundLab || localAuth ? 0 : 1))
+    if (pushes) assert.equal(binding?.grant_consumed, true)
+    assert.ok(binding && audit.assertions.length === assertionStart + (pushes || localAuth ? 0 : 1))
     assert.equal(binding.cluster_uid, route.expectedClusterUid)
     proofs.set(route.id, { intent, assertion: audit.assertions[assertionStart], clusterUid: binding.cluster_uid, certificate: binding.server_certificate })
-    if (outboundLab) {
+    if (pushes) {
       const details = page.getByRole('button', { name: 'Open cluster details' })
       try { await expect(details).toBeVisible({ timeout: 38_000 }) }
       catch {
@@ -437,6 +457,70 @@ async function qualify() {
       const result = await command('kubectl', ['--kubeconfig', owned[route.id], 'auth', 'can-i', verb, resource, '-n', route.namespace, sa]).catch(error => error)
       assert.equal(result.stdout.trim(), 'no')
     }
+  }
+  if (migrationLab) {
+    const pull = routes[0]
+    const other = { id: 'a', clusterName: `external-a-${runId}`, namespace: outboundNamespace, expectedClusterUid: primaryUid }
+    const endpoint = `${consoleOrigin}/api/console/v0/enrollment`
+    const migration = { method: 'Outbound', clusterName: pull.clusterName, environmentId }
+    const clusterList = async () => (await (await session.request.get(`${consoleOrigin}/api/console/v0/clusters`)).json()).data.items
+    const evidence = async id => (await (await session.request.get(`${consoleOrigin}/api/console/v0/evidence/${id}`)).json()).meta?.freshness
+    await enroll(other)
+    await enroll(pull, false, false)
+    const previous = (await clusterList()).find(item => item.name === pull.clusterName)
+    assert.equal(previous.evidenceId, pull.stableEvidenceId)
+    assert.equal(await evidence(previous.evidenceId), 'Current')
+    const priorIntent = proofs.get(pull.id).intent
+    assert.equal((await session.request.post(endpoint, { headers: await mutationHeaders(), data: migration })).status(), 409)
+    assert.equal((await session.request.post(endpoint, { headers: await mutationHeaders(), data: { ...migration, clusterName: primaryName } })).status(), 409)
+    assert.equal((await session.request.post(endpoint, { headers: await mutationHeaders(), data: { ...migration, clusterName: 'lab-mgmt' } })).status(), 409)
+    await page.goto(`${consoleOrigin}/#/clusters`)
+    const row = page.getByRole('row').filter({ hasText: pull.clusterName })
+    const revokeFromList = async () => {
+      const available = await session.request.get(`${endpoint}/connections`)
+      assert.equal(available.status(), 200)
+      assert.ok((await available.json()).connections.some(connection => connection.clusterId === previous.id),
+        'The activated connection must be eligible for deregistration.')
+      await page.reload()
+      await row.getByLabel(`Actions for ${pull.clusterName}`).click()
+      page.once('dialog', dialog => dialog.accept())
+      const revoked = page.waitForResponse(response => response.url() === endpoint && response.request().method() === 'DELETE')
+      await row.getByRole('button', { name: 'Deregister Cluster' }).click()
+      assert.equal((await revoked).status(), 200)
+      await expect(row).toHaveCount(0)
+    }
+    await revokeFromList()
+    assert.ok(!(await clusterList()).some(item => item.name === pull.clusterName))
+    const auditRows = async () => (await database.query(`SELECT intent_id, route_id, cluster_uid, connection_method, revoked_at
+      FROM ok_console.cluster_deregistration_audit WHERE route_id=$1 ORDER BY revoked_at`, [pull.id])).rows
+    const pullHistory = await auditRows()
+    assert.equal(pullHistory.length, 1)
+    assert.equal(pullHistory[0].intent_id, priorIntent)
+    assert.equal(pullHistory[0].connection_method, 'Pull')
+    assert.equal(pullHistory[0].cluster_uid, secondaryUid)
+    assert.equal(await evidence(`ev-${other.clusterName}-hosting-state`), 'Current')
+    assert.equal(await evidence(`ev-${primaryName}-hosting-state`), 'Current')
+    await enroll({ ...pull, namespace: outboundNamespace })
+    assert.notEqual(proofs.get(pull.id).intent, priorIntent)
+    const after = (await clusterList()).filter(item => item.name === pull.clusterName)
+    assert.equal(after.length, 1)
+    assert.equal(after[0].id, previous.id)
+    assert.equal(after[0].evidenceId, previous.evidenceId)
+    assert.equal(await evidence(previous.evidenceId), 'Current')
+    assert.deepEqual(await auditRows(), pullHistory)
+    assert.ok((await inventory(pull.clusterName)).deployments.some(item => item.namespace === outboundNamespace && item.pods.length === 1))
+    assert.equal(await evidence(`ev-${other.clusterName}-hosting-state`), 'Current')
+    assert.equal(await evidence(`ev-${primaryName}-hosting-state`), 'Current')
+    assert.equal((await session.request.post(endpoint, { headers: await mutationHeaders(), data: { routeId: pull.id } })).status(), 409)
+    await revokeFromList()
+    const history = await auditRows()
+    assert.deepEqual(history[0], pullHistory[0])
+    assert.equal(history[1].connection_method, 'Outbound')
+    assert.equal(history[1].cluster_uid, secondaryUid)
+    await enroll({ ...pull, namespace: outboundNamespace })
+    assert.deepEqual(await auditRows(), history)
+    console.log(`PASS: ${localAuth ? 'local' : 'OIDC'} Pull-to-Outbound with the same UID and Evidence ID, old Pull and Outbound audit retained, wrong UID denied and primary/worker Evidence Current.`)
+    return
   }
   if (outboundLab) {
     const names = ['a', 'b'].map(id => ({ id, clusterName: `external-${id}-${runId}`, namespace: outboundNamespace,

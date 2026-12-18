@@ -490,7 +490,7 @@ export const createSessionRuntime = async ({
       const installer = installerSource.replace('../cli/localIdentityTransport.mjs', `data:text/javascript;base64,${transport.toString('base64')}`)
       await pool.query('SELECT authentication_method FROM ok_console.cluster_enrollments LIMIT 0')
       const store = createEnrollmentStore(pool)
-      await pool.query('SELECT connection_method, peer_fingerprint, outbound_snapshot, enrollment_session_id, terminal_grant_digest FROM ok_console.cluster_enrollments LIMIT 0')
+      await pool.query('SELECT connection_method, peer_fingerprint, outbound_snapshot, enrollment_session_id, terminal_grant_digest, outbound_cluster_name FROM ok_console.cluster_enrollments LIMIT 0')
       await pool.query("SELECT has_table_privilege('ok_console.cluster_deregistration_audit', 'INSERT') AS allowed")
         .then(({ rows }) => { if (!rows[0]?.allowed) throw new Error('Deregistration audit requires append permission.') })
       enrollment = {

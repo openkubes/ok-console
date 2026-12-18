@@ -143,6 +143,30 @@ describe('Console enrollment boundary', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  it('passes a scoped Pull route to Outbound enrollment and preserves its public alias and pinned UID', async () => {
+    const pull = { ...route, id: 'legacy-route', expectedClusterUid: uid }
+    const settings = { terminal: { clientId: 'terminal' }, chart: {}, routes: new Map([[pull.id, pull]]),
+      outbound: { environmentId: 'lab', tenantId: 'team', namespace: 'observations', url: new URL('https://receiver.example.test') } }
+    const migrated = { ...row, route_id: pull.id, outbound_cluster_name: pull.clusterName, connection_method: 'Outbound' }
+    const ownership = { environmentId: 'lab', tenantId: 'team' }
+    const cluster = { id: 'cluster-target', name: 'target', role: 'Workload cluster', ownership }
+    const beginOutbound = vi.fn(async () => migrated)
+    const configured = createHttp({ settings, primaryClusterUid: intent, store: { beginOutbound, pending: async () => migrated },
+      readCatalogue: async () => ({ clusters: [cluster] }) })
+    const input = { method: 'Outbound', clusterName: pull.clusterName, environmentId: 'lab' }
+    await configured.request('POST', '', input)
+    expect(beginOutbound).toHaveBeenCalledWith(expect.objectContaining({ routeId: pull.clusterName, pullRoute: pull, primaryClusterUid: intent }))
+    await configured.request('POST', '/terminal', { intent })
+    expect(configured.send).toHaveBeenLastCalledWith(200, expect.objectContaining({ expectedClusterUid: uid, clusterName: pull.clusterName }))
+    const rejected = createHttp({ settings, primaryClusterUid: uid, store: { beginOutbound },
+      readCatalogue: async () => ({ clusters: [cluster] }) })
+    await expect(rejected.request('POST', '', input)).rejects.toMatchObject({ status: 403 })
+    const foreign = createHttp({ settings, store: { beginOutbound },
+      readCatalogue: async () => ({ clusters: [{ ...cluster, ownership: { ...ownership, tenantId: 'foreign' } }] }) })
+    await expect(foreign.request('POST', '', input)).rejects.toMatchObject({ status: 403 })
+    expect(beginOutbound).toHaveBeenCalledOnce()
+  })
+
   it('issues a short terminal grant through the same scoped operator session and CSRF boundary', async () => {
     const issueTerminalGrant = vi.fn(async () => true)
     const challenge = createHash('sha256').update('ephemeral-verifier').digest('base64url')
@@ -219,6 +243,25 @@ describe('Console enrollment boundary', () => {
     const store = { eligible: async () => [row], activate: async () => true }
     const project = createEnrollmentProjection({ store, routes: new Map([[route.id, migrated]]),
       createSource: () => ({ readSnapshot: async () => observation }) })
+    const result = await project({ primary, scope, resource: '/evidence/ev-original-address' })
+    expect(result.clusters).toMatchObject([{ id: 'cluster-target', evidenceId: 'ev-original-address' }])
+    expect(result.evidence).toMatchObject([{ id: 'ev-original-address', freshness: 'Current' }])
+  })
+
+  it('projects the verified Outbound source at the original Pull Evidence address after the catalogue placeholder is removed', async () => {
+    const pull = { ...route, id: 'legacy-route', expectedClusterUid: uid, stableEvidenceId: 'ev-original-address' }
+    const ownership = { environmentId: 'lab', tenantId: 'team' }
+    const primary = { environment: { id: 'lab' }, clusters: [], placements: [], evidence: [], sourceHealth: { freshness: 'Current' } }
+    const migrated = { ...row, route_id: pull.id, outbound_cluster_name: pull.clusterName, connection_method: 'Outbound',
+      outbound_snapshot: {
+        ...primary, observedAt: new Date().toISOString(),
+        clusters: [{ id: 'cluster-target', name: 'target', role: 'Workload cluster', profile: 'Kubernetes observation',
+          evidenceId: 'ev-target-hosting-state', readiness: 'Ready', ownership }],
+        evidence: [{ id: 'ev-target-hosting-state', clusterId: 'cluster-target', observedAt: new Date().toISOString(), freshness: 'Current', ownership }],
+      } }
+    const store = { eligible: async () => [migrated], revokedPullRoutes: async () => [migrated] }
+    const project = createEnrollmentProjection({ store, routes: new Map([[pull.id, pull]]),
+      outbound: { url: new URL('https://receiver.example.test'), namespace: 'observations' } })
     const result = await project({ primary, scope, resource: '/evidence/ev-original-address' })
     expect(result.clusters).toMatchObject([{ id: 'cluster-target', evidenceId: 'ev-original-address' }])
     expect(result.evidence).toMatchObject([{ id: 'ev-original-address', freshness: 'Current' }])

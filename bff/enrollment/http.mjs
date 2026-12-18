@@ -43,13 +43,14 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
     try { return await readCatalogue() }
     catch { throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The existing cluster catalogue is unavailable.', true) }
   }
-  const isProtected = (route, snapshot) => route.endpoint.href === primaryEndpoint || snapshot.clusters.some(cluster =>
+  const isProtected = (route, snapshot) => route.endpoint.href === primaryEndpoint ||
+    Boolean(primaryClusterUid && route.expectedClusterUid === primaryClusterUid) || snapshot.clusters.some(cluster =>
     (cluster.id === `cluster-${route.clusterName}` || cluster.name === route.clusterName) && hasManagedLifecycle(cluster))
   const revoke = async (route, context, input, outboundOnly = false) => {
     if (input.intent !== undefined && !CLUSTER_UID.test(input.intent)) throw denied()
     if (route.endpoint.href === primaryEndpoint || isProtected(route, await catalogue())) throw protectedConnection()
     const fields = { routeId: route.id, environmentId: route.environmentId, tenantId: route.tenantId,
-      subjectId: context.subject.subjectId, intent: input.intent }
+      subjectId: context.subject.subjectId, intent: input.intent, ...(primaryClusterUid && { primaryClusterUid }) }
     if (!await store.revoke(fields, outboundOnly)) throw missing()
   }
 
@@ -107,17 +108,24 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
       const input = await readJson(request, 1024)
       if (input?.method === 'Outbound') {
         if (!scopedRoute(outbound, context.scope) || input.environmentId !== outbound.environmentId || !LABEL.test(input.clusterName ?? '') ||
-          input.clusterName === 'unobserved-management' || [...routes.values()].some(route =>
-            route.clusterName === input.clusterName || route.id === input.clusterName)) throw denied()
+          input.clusterName === 'unobserved-management') throw denied()
         const fields = { routeId: input.clusterName, environmentId: outbound.environmentId, tenantId: outbound.tenantId }
         if (request.method === 'DELETE') {
           await revoke({ ...outbound, endpoint: outbound.url, id: input.clusterName, clusterName: input.clusterName }, context, input, true)
           send(200, { revoked: true })
           return true
         }
-        if ((await catalogue()).clusters.some(cluster => cluster.name === input.clusterName)) throw conflict()
+        const pullRoute = [...routes.values()].find(route => route.clusterName === input.clusterName)
+        const snapshot = await catalogue()
+        if (pullRoute) {
+          if (!scopedRoute(pullRoute, context.scope) || pullRoute.tenantId !== outbound.tenantId ||
+            isProtected(pullRoute, snapshot)) throw denied()
+          const existing = snapshot.clusters.find(cluster => cluster.id === `cluster-${input.clusterName}` || cluster.name === input.clusterName)
+          if (existing && (existing.id !== `cluster-${input.clusterName}` || existing.name !== input.clusterName ||
+            existing.ownership?.environmentId !== outbound.environmentId || existing.ownership?.tenantId !== outbound.tenantId)) throw denied()
+        } else if (routes.has(input.clusterName) || snapshot.clusters.some(cluster => cluster.name === input.clusterName)) throw conflict()
         const row = await store.beginOutbound({ ...fields, subjectId: context.subject.subjectId,
-          method: context.subject.method, revision: context.authorizationRevision, sessionId: context.sessionId })
+          method: context.subject.method, revision: context.authorizationRevision, sessionId: context.sessionId, pullRoute, primaryClusterUid })
         if (!row) throw conflict()
         send(201, report(row))
         return true

@@ -15,7 +15,7 @@ const auditColumns = `INSERT INTO ok_console.local_gateway_audit (
 
 export function createLocalGatewayStore(pool, profile) {
   return {
-    async issue(context, requestId) {
+    async issue(context, requestId, generation) {
       const token = 'okg_v1_' + randomBytes(32).toString('base64url')
       const grantId = randomUUID()
       const sessionDigest = context.sessionId.slice('sha256:'.length)
@@ -23,31 +23,36 @@ export function createLocalGatewayStore(pool, profile) {
       // One statement makes the grant and its audit atomic. Redownload replaces the previous grant for the session.
       const result = await pgQuery(pool, `
         WITH grant_row AS (
-          INSERT INTO ok_console.local_gateway_tokens (session_digest, token_digest, grant_id, revision, expires_at)
-          SELECT session_digest, $14, $2, $8, LEAST(absolute_expires_at, idle_expires_at, clock_timestamp() + interval '15 minutes')
+          INSERT INTO ok_console.local_gateway_tokens (session_digest, token_digest, grant_id, revision, gateway_generation, expires_at)
+          SELECT session_digest, $14, $2, $8, $18, LEAST(absolute_expires_at, idle_expires_at, clock_timestamp() + interval '15 minutes')
           FROM ok_console.sessions
           WHERE session_digest = $15 AND deployment_epoch = $16 AND authorization_revision = $17
             AND authentication_method = 'Local' AND revoked_at IS NULL
             AND LEAST(absolute_expires_at, idle_expires_at) > clock_timestamp()
+            AND EXISTS (SELECT 1 FROM ok_console.cluster_enrollments WHERE intent_id = $7 AND cluster_uid = $6
+              AND environment_id = $4 AND tenant_id = $5 AND route_id = $19 AND connection_method = 'Outbound'
+              AND activated_at IS NOT NULL AND revoked_at IS NULL)
           ON CONFLICT (session_digest) DO UPDATE SET token_digest = EXCLUDED.token_digest,
-            grant_id = EXCLUDED.grant_id, revision = EXCLUDED.revision, expires_at = EXCLUDED.expires_at
+            grant_id = EXCLUDED.grant_id, revision = EXCLUDED.revision, gateway_generation = EXCLUDED.gateway_generation,
+            expires_at = EXCLUDED.expires_at
           RETURNING grant_id, expires_at
         )
         ${auditColumns} SELECT $1,grant_id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,expires_at FROM grant_row
-      `, [...values, digest(token), sessionDigest, context.deploymentEpoch, context.authorizationRevision])
+      `, [...values, digest(token), sessionDigest, context.deploymentEpoch, context.authorizationRevision, generation, profile.routeId])
       return result.rowCount === 1 ? token : null
     },
-    async find(token) {
+    async find(token, generation) {
       const result = await pgQuery(pool, `
         SELECT session_digest, grant_id FROM ok_console.local_gateway_tokens
-        WHERE token_digest = $1 AND revision = $2 AND expires_at > clock_timestamp()
-      `, [digest(token), profile.revision])
+        WHERE token_digest = $1 AND revision = $2 AND gateway_generation = $3 AND expires_at > clock_timestamp()
+      `, [digest(token), profile.revision, generation])
       return result.rows[0]
     },
     audit: event => pgQuery(pool, `${auditColumns} VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL)`, eventValues(profile, event)),
     async ready() {
       const { rows } = await pgQuery(pool, `SELECT
         has_table_privilege('ok_console.local_gateway_tokens', 'SELECT')
+        AND has_column_privilege('ok_console.local_gateway_tokens', 'gateway_generation', 'SELECT')
         AND has_table_privilege('ok_console.local_gateway_tokens', 'INSERT')
         AND has_table_privilege('ok_console.local_gateway_tokens', 'UPDATE')
         AND has_table_privilege('ok_console.local_gateway_audit', 'INSERT') AS allowed`)

@@ -77,8 +77,7 @@ export const createRuntimeHttpHandler = ({
       await apiHandler(request, response)
       return
     }
-    if (localGatewayBrowser && request.url?.startsWith('/api/console/v0/clusters/') &&
-        request.url.includes('/local-kubeconfig')) {
+    if (localGatewayBrowser && /^\/api\/console\/v0\/clusters\/[^/?#]+\/local-kubeconfig(?:[/?#-]|$)/.test(request.url ?? '')) {
       await localGatewayBrowser(request, response)
       return
     }

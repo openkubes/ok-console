@@ -4,6 +4,7 @@ import os
 import ssl
 import sys
 from dataclasses import replace
+from pathlib import Path
 from http.server import ThreadingHTTPServer
 from threading import Thread
 from urllib.parse import urlsplit
@@ -27,8 +28,18 @@ config = ProducerConfig(
 target_producer = ObservedStateProducer(client, config)
 # The catalogue contains a different name. The actual target is activated only by the mTLS Outbound receiver.
 primary = ObservedStateProducer(client, replace(config, hosting_name="lab-primary"))
+reused = ObservedStateProducer(client, config)
+foreign = ObservedStateProducer(client, replace(config, ownership_file=f"{root}/foreign-ownership.json"))
+
+
+class LabCatalogue:
+    def snapshot_v2(self, **options):
+        mode = Path(f"{root}/catalogue-mode").read_text().strip()
+        return {"primary": primary, "reused": reused, "foreign": foreign}[mode].snapshot_v2(**options)
+
+
 server = ThreadingHTTPServer(("127.0.0.1", int(os.environ["LAB_PRIMARY_PORT"])),
-                             handler_for(primary, require_client_identity=False))
+                             handler_for(LabCatalogue(), require_client_identity=False))
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(f"{root}/server.pem", f"{root}/server.key")
 context.verify_mode = ssl.CERT_REQUIRED

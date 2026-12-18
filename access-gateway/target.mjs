@@ -9,9 +9,9 @@ const AUDIT_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 export async function readTarget(profile, operation) {
   const path = upstreamPath(operation, profile.namespace)
   if (!path) throw new Error('Unsupported Kubernetes access operation.')
+  const credential = await readAccessCredential(profile)
   // Advertise the core/v1 slice only, so kubectl never needs unrelated API group discovery.
   if (path === '/apis') return { status: 200, body: { kind: 'APIGroupList', apiVersion: 'v1', groups: [] } }
-  const credential = await readAccessCredential(profile)
   const target = new URL(profile.apiOrigin)
   const { status, body, upstreamAuditId } = await new Promise((resolve, reject) => {
     const upstream = request(target, {

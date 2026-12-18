@@ -5,7 +5,7 @@ import { readTarget } from './target.mjs'
 
 const TIMEOUT_MS = 5000
 
-export async function startTargetWorker(profileFile, expectedRevision) {
+export async function startTargetWorker(profileFile, expectedRevision, onUnavailable = () => {}) {
   const child = fork(fileURLToPath(import.meta.url), [profileFile], {
     env: {}, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   })
@@ -24,6 +24,7 @@ export async function startTargetWorker(profileFile, expectedRevision) {
   const unavailable = () => {
     notifyReady()
     for (const request of pending.values()) request.fail()
+    if (!closed) onUnavailable()
   }
   child.on('error', unavailable)
   child.once('exit', unavailable)
@@ -36,29 +37,33 @@ export async function startTargetWorker(profileFile, expectedRevision) {
     if (closed) return
     closed = true
     unavailable()
-    if (child.exitCode !== null || child.signalCode !== null) return
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
     await new Promise(resolve => {
       child.once('close', resolve)
       child.kill('SIGKILL')
     })
   }
   try { await ready } catch (error) { await close(); throw error }
+  const read = (operation, limit) => new Promise((resolve, reject) => {
+    const failure = () => reject(new Error('Kubernetes target worker is unavailable.'))
+    if (!child.connected || pending.size >= limit) return failure()
+    const id = ++sequence
+    const finish = result => {
+      pending.delete(id)
+      clearTimeout(timer)
+      if (!result) failure()
+      else resolve(result)
+    }
+    const timer = setTimeout(() => finish(), TIMEOUT_MS)
+    pending.set(id, { finish, fail: () => finish() })
+    child.send({ id, operation }, error => { if (error) finish() })
+  })
   return {
     close,
-    read: operation => new Promise((resolve, reject) => {
-      const failure = () => reject(new Error('Kubernetes target worker is unavailable.'))
-      if (!child.connected || pending.size >= 8) return failure()
-      const id = ++sequence
-      const finish = result => {
-        pending.delete(id)
-        clearTimeout(timer)
-        if (!result) failure()
-        else resolve(result)
-      }
-      const timer = setTimeout(() => finish(), TIMEOUT_MS)
-      pending.set(id, { finish, fail: () => finish() })
-      child.send({ id, operation }, error => { if (error) finish() })
-    }),
+    alive: () => !closed && child.connected && child.exitCode === null && child.signalCode === null,
+    read: operation => read(operation, 8),
+    // Keep room for the activation's single shared probe under ordinary request load.
+    probe: () => read({ kind: 'discovery', resource: '/version' }, 9),
   }
 }
 

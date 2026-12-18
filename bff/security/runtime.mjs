@@ -267,10 +267,8 @@ export const createSessionRuntime = async ({
   const mode = env.OK_CONSOLE_SESSION_STORE_MODE ?? 'disabled'
   const profileFile = env.OK_CONSOLE_KUBECONFIG_PROFILES_FILE
   const accessFile = env.OK_CONSOLE_LOCAL_GATEWAY_PROFILE_FILE
-  if (accessFile !== undefined && (!ordinaryLocal || env.OK_CONSOLE_DEPLOYMENT_POLICY !== undefined ||
-      env.OK_CONSOLE_ENROLLMENT_FILE === undefined || env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes')) {
-    throw new SessionRuntimeConfigurationError('The Local access gateway requires the HTTPS loopback Local DEV profile and live enrollment.')
-  }
+  const accessEnabled = accessFile !== undefined && ordinaryLocal && env.OK_CONSOLE_DEPLOYMENT_POLICY === undefined &&
+    env.OK_CONSOLE_ENROLLMENT_FILE !== undefined && env.OK_CONSOLE_OBSERVED_STATE_MODE === 'openkubes'
   if (profileFile !== undefined && (mode !== 'postgres' || env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes' ||
       env.OK_CONSOLE_ENROLLMENT_FILE === undefined || env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true' || fixtureOidcSessions)) {
     throw new SessionRuntimeConfigurationError('Kubeconfig access profiles require live enrollment and PostgreSQL sessions.')
@@ -519,18 +517,20 @@ export const createSessionRuntime = async ({
       }
       const settings = await enrollmentSettings(env.OK_CONSOLE_ENROLLMENT_FILE, { issuer: enrollmentOidc?.issuer, environmentId, tenantId })
       const store = createEnrollmentStore(pool)
-      if (accessFile !== undefined) {
-        const profile = await loadAccessProfile(accessFile)
-        if (!settings.outbound || profile.environmentId !== environmentId || profile.tenantId !== tenantId ||
-            profile.operator.issuer !== 'installation-local' || profile.clusterUid === env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID) {
-          throw new SessionRuntimeConfigurationError('The Local access capability requires a scoped Outbound workload connection.')
+      if (accessEnabled && settings.outbound) {
+        localGateway = async () => {
+          const profile = await loadAccessProfile(accessFile)
+          const primaryClusterUid = env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID
+          if (profile.environmentId !== environmentId || profile.tenantId !== tenantId ||
+              profile.operator.issuer !== 'installation-local' || profile.clusterUid === primaryClusterUid) {
+            throw new SessionRuntimeConfigurationError('The Local access capability requires a scoped Outbound workload connection.')
+          }
+          const accessStore = createLocalGatewayStore(pool, profile)
+          return { profile, file: accessFile, ready: accessStore.ready, ...createGatewayConsoleAdapter({
+            profile, store: accessStore, enrollment: store, sessions: sessionStore, expectedOrigin, readCatalogue,
+            routes: settings.routes, outbound: settings.outbound, primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid,
+          }) }
         }
-        const accessStore = createLocalGatewayStore(pool, profile)
-        if (!await accessStore.ready()) throw new SessionRuntimeConfigurationError('The Local access gateway requires its PostgreSQL migration.')
-        localGateway = { profile, file: accessFile, ready: accessStore.ready, ...createGatewayConsoleAdapter({
-          profile, store: accessStore, enrollment: store, sessions: sessionStore, expectedOrigin,
-          primaryUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
-        }) }
       }
       const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader)
       if (profiles.size) kubeconfig = createKubeconfigService({

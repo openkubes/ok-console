@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { csrfToken } from '../auth/authClient'
 
 const requestOptions = { cache: 'no-store', credentials: 'same-origin', redirect: 'error' } as const
+const localAvailabilityIntervalMs = 3000
 const objectUrlLifetimeMs = 60_000
 
 export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { clusterId: string; preferLocal?: boolean }) {
@@ -15,23 +16,35 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
   useEffect(() => {
     const controller = new AbortController()
     request.current = controller
+    let timer: number | undefined
+    let previousLocal: boolean | undefined
     const check = async (target: string) => {
       const response = await fetch(`${target}-availability`, { ...requestOptions, signal: controller.signal })
-      return response.ok && (await response.json())?.available === true
+      return { status: response.status, available: response.ok && (await response.json())?.available === true }
     }
-    const choose = async () => {
-      const local = endpoint.replace(/kubeconfig$/, 'local-kubeconfig')
-      if (preferLocal) {
-        try {
-          if (await check(local)) return local
-        } catch { /* Leave the existing federated option available if Local is unavailable. */ }
+    const local = endpoint.replace(/kubeconfig$/, 'local-kubeconfig')
+    const refresh = async (monitor = false) => {
+      try {
+        const result = preferLocal ? await check(local).catch(() => undefined) : undefined
+        if (controller.signal.aborted) return
+        const localAvailable = result?.available === true
+        monitor ||= preferLocal && (localAvailable || result?.status === 503)
+        if (localAvailable) setAvailableFor(local)
+        else if (previousLocal !== false) {
+          setAvailableFor(undefined)
+          const federated = await check(endpoint).catch(() => undefined)
+          if (!controller.signal.aborted && federated?.available) setAvailableFor(endpoint)
+        }
+        previousLocal = localAvailable
+      } finally {
+        if (monitor && !controller.signal.aborted) timer = window.setTimeout(() => { void refresh(true) }, localAvailabilityIntervalMs)
       }
-      if (!controller.signal.aborted && await check(endpoint)) return endpoint
     }
-    void choose().then(available => {
-      if (!controller.signal.aborted) setAvailableFor(available)
-    }).catch(() => {})
-    return () => controller.abort()
+    void refresh()
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
   }, [endpoint, preferLocal])
 
   useEffect(() => {

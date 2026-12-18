@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS ok_console.local_gateway_tokens (
   token_digest text NOT NULL UNIQUE CHECK (token_digest ~ '^[0-9a-f]{64}$'),
   grant_id uuid NOT NULL UNIQUE,
   revision text NOT NULL CHECK (revision ~ '^[0-9a-f]{64}$'),
+  gateway_generation uuid NOT NULL,
   expires_at timestamptz NOT NULL
 );
 

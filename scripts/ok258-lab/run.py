@@ -1,5 +1,6 @@
 """Qualify only a test-owned kind cluster and PostgreSQL on Docker Desktop."""
 import base64
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -83,6 +84,22 @@ def api(path, *, token=None, method="GET", headers=None, raw=None):
         return response.code
 
 
+def status(path, **options):
+    try:
+        return api(path, **options)
+    except (OSError, error.URLError):
+        return None
+
+
+def wait_for(predicate, message, timeout=25):
+    until = min(time.monotonic() + timeout, DEADLINE)
+    while time.monotonic() < until:
+        if predicate():
+            return
+        time.sleep(0.2)
+    raise RuntimeError(message)
+
+
 def wait_ready(origin, *processes):
     last = None
     for _ in range(60):
@@ -125,7 +142,7 @@ def baseline(cleanup=False):
 
 
 def exercise():
-    global KIND_ATTEMPTED, PG_ATTEMPTED
+    global KIND_ATTEMPTED
     assert NAME not in run(["kind", "get", "clusters"]).splitlines()
     audit_directory = ROOT / "audit"
     audit_directory.mkdir(mode=0o700)
@@ -169,6 +186,9 @@ kubeadmConfigPatches:
     (ROOT / "api-ca.pem").write_bytes(base64.b64decode(cluster["certificate-authority-data"]))
     args = json.loads(run(admin + ["get", "pod", "kube-apiserver-" + NAME + "-control-plane", "-n", "kube-system", "-o", "json"]))
     flags = args["spec"]["containers"][0]["command"]
+    version = json.loads(run(admin + ["version", "-o", "json"]))["serverVersion"]["gitVersion"]
+    assert version.startswith("v1.34.")
+    print(f"PASS disposable Kubernetes {version} without OIDC", flush=True)
     assert not any("oidc" in flag or "authentication-config" in flag for flag in flags)
     assert any("audit-policy-file" in flag for flag in flags)
     apiserver = ssl.create_default_context(cafile=str(ROOT / "api-ca.pem"))
@@ -224,14 +244,25 @@ subjects:
     binding = next(item for item in rbac["items"] if item["kind"] == "RoleBinding")
     prefixed_user = binding["subjects"][0]["name"]
     run(admin + ["apply", "-f", "-"], content=rendered)
-    write("gateway.token", run(scoped + ["create", "token", "gateway", "--duration=2400s", "--audience=" + issuer]))
+    credential = run(scoped + ["create", "token", "gateway", "--duration=2400s", "--audience=" + issuer])
     write("ownership.json", {"tenants": {"management/catalogue": "lab-tenant",
                                         "hosting/ok258-target": "lab-tenant", "hosting/lab-primary": "lab-tenant"}})
+    write("foreign-ownership.json", {"tenants": {"management/catalogue": "lab-tenant", "hosting/ok258-target": "other-tenant"}})
+    write("catalogue-mode", "primary")
     certs()
     app_password, pg_password = secrets.token_hex(24), secrets.token_hex(24)
     write("app-db", app_password)
     write("pg.env", f"POSTGRES_PASSWORD={pg_password}\nPOSTGRES_DB=console\n")
-    pg_port, console_port, gateway_port, outbound_port, primary_port = [port() for _ in range(5)]
+    with closing(socket.socket()) as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        qualify_runtime(occupied, credential, profile, prefixed_user, scoped, binding, audit_directory, app_password, pg_password)
+
+
+def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, binding, audit_directory, app_password, pg_password):
+    global PG_ATTEMPTED
+    gateway_port = occupied.getsockname()[1]
+    pg_port, console_port, outbound_port, primary_port = [port() for _ in range(4)]
     assert len({pg_port, console_port, gateway_port, outbound_port, primary_port}) == 5
     PG_ATTEMPTED = True
     run(DOCKER + ["run", "--rm", "-d", "--name", NAME + "-pg", "--env-file", str(ROOT / "pg.env"),
@@ -293,7 +324,28 @@ subjects:
     else:
         raise RuntimeError("The live Producer observation did not activate the Outbound enrollment.")
     print("PASS real Kubernetes UID and mTLS Outbound observation activated the enrolled connection", flush=True)
-    print(run(["node", str(SCRIPTS / "browser.mjs")], timeout=95), flush=True)
+    console_log = EVIDENCE / "console.log"
+    wait_for(lambda: "unavailable (target worker)" in console_log.read_text(), "Missing credentials did not fail worker startup.")
+    browser = launch("browser", ["node", str(SCRIPTS / "browser.mjs")])
+    wait_for(lambda: (ROOT / "browser-signed-in").exists(), "Could not log in while the worker failed to start.")
+    latest_observation = "SELECT outbound_observed_at FROM ok_console.cluster_enrollments;"
+    def healthy_during_failure():
+        stamp = sql(latest_observation)
+        wait_ready(origin, producer, console)
+        assert api(origin + "/health/live") == 204
+        wait_for(lambda: sql(latest_observation) != stamp, "Outbound did not advance while the gateway was down.")
+
+    endpoint = origin + "/api/console/v0/clusters/cluster-ok258-target/local-kubeconfig"
+    assert api(endpoint + "-availability") == 503
+    healthy_during_failure()
+    print("PASS missing credential prevented worker startup while Console login and live Outbound observation continued", flush=True)
+    write("gateway.token", credential)
+    wait_for(lambda: "unavailable (listener)" in console_log.read_text(), "Reserved gateway port did not fail gateway startup.")
+    assert api(endpoint + "-availability") == 503
+    healthy_during_failure()
+    occupied.close()
+    wait_for(lambda: (ROOT / "logout.json").exists(), "Browser did not download from the recovered gateway.")
+    print("PASS port conflict isolated from Console and Outbound, gateway recovered on the same core process", flush=True)
     old = json.loads((ROOT / "first.kubeconfig").read_text())["users"][0]["user"]["token"]
     token = json.loads((ROOT / "operator.kubeconfig").read_text())["users"][0]["user"]["token"]
     pods_path = "/api/v1/namespaces/ok258-lab/pods"
@@ -336,15 +388,105 @@ subjects:
     sql(f"UPDATE ok_console.local_gateway_tokens SET expires_at=to_timestamp({expires_at});")
     sql("UPDATE ok_console.cluster_enrollments SET outbound_observed_at=outbound_observed_at-interval '10 minutes';")
     assert api(gateway + pods_path, token=token) == 403
+    assert api(endpoint + "-availability", headers=headers) == 404
+    assert api(endpoint, method="POST", headers=headers) == 404
     sql("UPDATE ok_console.cluster_enrollments SET outbound_observed_at=(outbound_snapshot->>'observedAt')::timestamptz;")
     assert api(gateway + pods_path, token=token) == 200
     sql("REVOKE INSERT ON ok_console.local_gateway_audit FROM console;")
     assert api(gateway + pods_path, token=token) == 503
     sql("GRANT INSERT ON ok_console.local_gateway_audit TO console;")
     assert api(gateway + pods_path, token=token) == 200
-    assert api(origin + "/api/console/v0/auth/session", method="DELETE", headers=headers) == 204
+    print("PASS native RBAC removal and restore, token expiry, stale observation and audit outage", flush=True)
+
+    def rejected_target(reason):
+        assert api(endpoint + "-availability", headers=headers) == 404, reason
+        assert api(endpoint, method="POST", headers=headers) == 404, reason
+        assert api(gateway + pods_path, token=token) == 403, reason
+        print("PASS availability, issuance and existing token denied for " + reason, flush=True)
+
+    for mode, reason in [("reused", "reused visible cluster ID"), ("foreign", "catalogue ownership conflict")]:
+        write("catalogue-mode", mode)
+        rejected_target(reason)
+    write("catalogue-mode", "primary")
+    for field, new_value, original, reason in [
+        ("cluster_uid", f"'{uuid.uuid4()}'", f"'{profile['clusterUid']}'", "cluster UID mismatch"),
+        ("intent_id", f"'{uuid.uuid4()}'", f"'{profile['enrollmentId']}'", "enrollment replacement"),
+        ("revoked_at", "clock_timestamp()", "NULL", "revoked enrollment"),
+    ]:
+        sql(f"UPDATE ok_console.cluster_enrollments SET {field}={new_value};")
+        rejected_target(reason)
+        sql(f"UPDATE ok_console.cluster_enrollments SET {field}={original};")
+    assert api(gateway + pods_path, token=token) == 200
+
+    token_file = ROOT / "gateway.token"
+    token_file.unlink()
+    wait_for(lambda: api(endpoint + "-availability", headers=headers) == 503, "Credential loss did not withdraw availability.")
+    assert api(endpoint, method="POST", headers=headers) == 503
+    wait_for(lambda: status(gateway + pods_path, token=token) in (None, 503), "Credential loss did not close the gateway.")
+    wait_for(lambda: (ROOT / "browser-withdrawn").exists(), "Open cluster screen retained Get Kubeconfig.")
+    healthy_during_failure()
+    assert api(origin + "/api/console/v0/auth/session", headers=headers) == 200
+    parts = credential.split(".")
+    claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    claims["exp"] = int(time.time()) - 1
+    parts[1] = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    write("gateway.token", ".".join(parts))
+    healthy_during_failure()
+    assert api(endpoint, method="POST", headers=headers) == 503
+    assert status(gateway + pods_path, token=token) is None
+    write("gateway.token.next", credential)
+    (ROOT / "gateway.token.next").replace(token_file)
+    wait_for(lambda: api(endpoint + "-availability", headers=headers) == 200, "Valid credential did not recover the gateway.")
+    assert browser.wait(timeout=12) == 0
     assert api(gateway + pods_path, token=token) == 403
-    print("PASS native RBAC removal and restore, token expiry, stale observation, audit outage and logout revocation", flush=True)
+    print("PASS credential loss and expiry failed closed, live UI withdrew access, and recovery invalidated the old grant", flush=True)
+
+    def issue_and_use():
+        tls = ssl.create_default_context(cafile=str(ROOT / "ca.pem"))
+        opener = request.build_opener(request.ProxyHandler({}), request.HTTPSHandler(context=tls))
+        with opener.open(request.Request(endpoint, method="POST", headers=headers, data=b""), timeout=5) as response:
+            fresh = json.load(response)["users"][0]["user"]["token"]
+        assert api(gateway + pods_path, token=fresh) == 200
+        return fresh
+
+    before_exit = issue_and_use()
+    count = sql("SELECT count(*) FROM ok_console.local_gateway_audit WHERE outcome='issued';")
+    # Match only the forwarding worker owned by the disposable Console process.
+    worker_pid = int(run(["pgrep", "-P", str(console.pid), "-f", "access-gateway/worker.mjs"]))
+    os.kill(worker_pid, signal.SIGTERM)
+    wait_for(lambda: api(endpoint + "-availability", headers=headers) == 503, "Worker exit did not withdraw availability.")
+    assert api(endpoint, method="POST", headers=headers) == 503
+    wait_ready(origin, producer, console)
+    assert api(origin + "/api/console/v0/auth/session", headers=headers) == 200
+    wait_for(lambda: api(endpoint + "-availability", headers=headers) == 200, "Worker exit did not recover.")
+    assert int(run(["pgrep", "-P", str(console.pid), "-f", "access-gateway/worker.mjs"])) != worker_pid
+    assert sql("SELECT count(*) FROM ok_console.local_gateway_audit WHERE outcome='issued';") == count
+    assert api(gateway + pods_path, token=before_exit) == 403
+    print("PASS worker exit isolated from Console, issuance denied, replacement worker did not revive retired grants", flush=True)
+
+    fresh = issue_and_use()
+    console.terminate()
+    assert console.wait(timeout=10) == 0
+    profile_path = ENV.pop("OK_CONSOLE_LOCAL_GATEWAY_PROFILE_FILE")
+    disabled = launch("console-disabled", ["node", "bff/server.mjs"])
+    wait_ready(origin, producer, disabled)
+    assert api(origin + "/api/console/v0/auth/session", headers=headers) == 200
+    assert api(endpoint + "-availability", headers=headers) == 404
+    assert api(endpoint, method="POST", headers=headers) == 404
+    assert status(gateway + pods_path, token=fresh) is None
+    disabled.terminate()
+    assert disabled.wait(timeout=10) == 0
+    ENV["OK_CONSOLE_LOCAL_GATEWAY_PROFILE_FILE"] = profile_path
+    enabled = launch("console-reenabled", ["node", "bff/server.mjs"])
+    wait_ready(origin, producer, enabled)
+    wait_for(lambda: api(endpoint + "-availability", headers=headers) == 200, "Re-enabled gateway did not become available.")
+    assert api(gateway + pods_path, token=fresh) == 403
+    print("PASS disabled by default, Console stayed usable while disabled, and re-enable rejected the unexpired old token", flush=True)
+
+    fresh = issue_and_use()
+    assert api(origin + "/api/console/v0/auth/session", method="DELETE", headers=headers) == 204
+    assert api(gateway + pods_path, token=fresh) == 403
+    print("PASS a fresh grant worked after recovery and logout revoked it", flush=True)
 
     audit = []
     for line in (audit_directory / "audit.jsonl").read_text().splitlines():
@@ -366,22 +508,29 @@ subjects:
 
 
 def cleanup():
-    for process in CHILDREN:
+    failures = []
+
+    def signal_group(process, sig):
         try:
-            os.killpg(process.pid, signal.SIGTERM)
+            os.killpg(process.pid, sig)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            # macOS can return EPERM for a group containing only exited children.
+            members = run(["ps", "-ax", "-o", "pgid=,stat="], cleanup=True)
+            if any(group == str(process.pid) and not state.startswith("Z")
+                   for group, state in (line.split() for line in members.splitlines())):
+                failures.append(f"Could not signal test-owned process group {process.pid}")
+
+    for process in CHILDREN:
+        signal_group(process, signal.SIGTERM)
     for process in CHILDREN:
         try:
             process.wait(timeout=8)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    failures = []
+            signal_group(process, signal.SIGKILL)
+            process.wait(timeout=4)
+        signal_group(process, signal.SIGKILL)
     for attempted, command in [(PG_ATTEMPTED, DOCKER + ["rm", "-f", NAME + "-pg"]),
                                (KIND_ATTEMPTED, ["kind", "delete", "cluster", "--name", NAME])]:
         if not attempted:

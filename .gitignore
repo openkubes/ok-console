@@ -31,3 +31,6 @@ demos/wjax-2026/*.bak
 .wjax-local-runtime/
 dist-e2e-oidc/
 playwright-report-oidc/
+
+# Local development environment (scripts/dev/okdev.sh)
+.okdev.env

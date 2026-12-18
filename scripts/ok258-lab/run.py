@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -26,7 +27,10 @@ assert Path.home() / "Engineering-Evidence" in EVIDENCE.parents
 os.umask(0o077)
 
 ROOT = Path(tempfile.mkdtemp(prefix="ok258-lab-"))
-NAME = "ok258-lab-" + secrets.token_hex(4)
+# Per-developer/worktree prefix keeps parallel runs distinguishable; the suffix stays random.
+PREFIX = os.environ.get("OK258_LAB_NAME_PREFIX", "ok258-lab")
+assert re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?", PREFIX), "OK258_LAB_NAME_PREFIX must be a short DNS label."
+NAME = PREFIX + "-" + secrets.token_hex(4)
 DOCKER = ["docker", "--context", "desktop-linux"]
 ENV = {key: value for key, value in os.environ.items()
        if key in {"PATH", "HOME", "TMPDIR", "LANG", "USER", "LOGNAME", "PLAYWRIGHT_BROWSERS_PATH"}}

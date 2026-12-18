@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { pgQuery } from '../security/pgFailure.mjs'
 
+const durableWal = "current_setting('fsync') = 'on' AND current_setting('synchronous_commit') IN ('on', 'remote_apply')"
+
 const digest = value => createHash('sha256').update(value).digest('hex')
 
 const eventValues = (profile, { requestId, grant, operation, outcome, status, upstreamAuditId }) => [
@@ -13,7 +15,7 @@ const auditColumns = `INSERT INTO ok_console.local_gateway_audit (
   profile_revision, username, operation, outcome, http_status, upstream_audit_id, grant_expires_at
 )`
 
-export function createLocalGatewayStore(pool, profile) {
+export function createLocalGatewayStore(pool, profile, { requireDurableAudit = false } = {}) {
   return {
     async issue(context, requestId, generation) {
       const token = 'okg_v1_' + randomBytes(32).toString('base64url')
@@ -29,6 +31,7 @@ export function createLocalGatewayStore(pool, profile) {
           WHERE session_digest = $15 AND deployment_epoch = $16 AND authorization_revision = $17
             AND authentication_method = 'Local' AND revoked_at IS NULL
             AND LEAST(absolute_expires_at, idle_expires_at) > clock_timestamp()
+            AND (NOT $20 OR (${durableWal}))
             AND EXISTS (SELECT 1 FROM ok_console.cluster_enrollments WHERE intent_id = $7 AND cluster_uid = $6
               AND environment_id = $4 AND tenant_id = $5 AND route_id = $19 AND connection_method = 'Outbound'
               AND activated_at IS NOT NULL AND revoked_at IS NULL)
@@ -38,7 +41,7 @@ export function createLocalGatewayStore(pool, profile) {
           RETURNING grant_id, expires_at
         )
         ${auditColumns} SELECT $1,grant_id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,expires_at FROM grant_row
-      `, [...values, digest(token), sessionDigest, context.deploymentEpoch, context.authorizationRevision, generation, profile.routeId])
+      `, [...values, digest(token), sessionDigest, context.deploymentEpoch, context.authorizationRevision, generation, profile.routeId, requireDurableAudit])
       return result.rowCount === 1 ? token : null
     },
     async find(token, generation) {
@@ -48,14 +51,25 @@ export function createLocalGatewayStore(pool, profile) {
       `, [digest(token), profile.revision, generation])
       return result.rows[0]
     },
-    audit: event => pgQuery(pool, `${auditColumns} VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL)`, eventValues(profile, event)),
+    async audit(event) {
+      const result = await pgQuery(pool, `${auditColumns} SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL
+        WHERE NOT $14 OR (${durableWal})`, [...eventValues(profile, event), requireDurableAudit])
+      if (result.rowCount !== 1) throw new Error('A durable gateway audit record could not be written.')
+    },
     async ready() {
       const { rows } = await pgQuery(pool, `SELECT
         has_table_privilege('ok_console.local_gateway_tokens', 'SELECT')
         AND has_column_privilege('ok_console.local_gateway_tokens', 'gateway_generation', 'SELECT')
         AND has_table_privilege('ok_console.local_gateway_tokens', 'INSERT')
         AND has_table_privilege('ok_console.local_gateway_tokens', 'UPDATE')
-        AND has_table_privilege('ok_console.local_gateway_audit', 'INSERT') AS allowed`)
+        AND has_table_privilege('ok_console.local_gateway_audit', 'INSERT')
+        AND (NOT $1 OR (
+          ${durableWal}
+          AND EXISTS (SELECT 1 FROM pg_class WHERE oid = 'ok_console.local_gateway_audit'::regclass
+            AND relpersistence = 'p' AND NOT pg_has_role(relowner, 'MEMBER'))
+          AND NOT has_table_privilege('ok_console.local_gateway_audit', 'SELECT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+          AND NOT has_any_column_privilege('ok_console.local_gateway_audit', 'SELECT, UPDATE, REFERENCES')
+        )) AS allowed`, [requireDurableAudit])
       return rows[0]?.allowed === true
     },
   }

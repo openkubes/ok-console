@@ -11,7 +11,7 @@ import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
-import { createLocalIdentityHttp, validateLocalIdentityProfile } from './localIdentityHttp.mjs'
+import { createLocalIdentityHttp, KUBERNETES_LOCAL_PROFILE, localIdentityPeer, validateLocalIdentityProfile } from './localIdentityHttp.mjs'
 import { timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -262,6 +262,8 @@ export const createSessionRuntime = async ({
   authenticationAuditFactory = (configuration) => new PostgresAuthenticationAudit(configuration),
 } = {}) => {
   const ordinaryLocal = validateLocalIdentityProfile(env)
+  const kubernetesLocal = ordinaryLocal && env.OK_CONSOLE_PROFILE === KUBERNETES_LOCAL_PROFILE
+  const allowLocalPeer = socket => localIdentityPeer(env, socket)
   let identity
   const kdfs = []
   const mode = env.OK_CONSOLE_SESSION_STORE_MODE ?? 'disabled'
@@ -408,7 +410,9 @@ export const createSessionRuntime = async ({
         authorizationRevision,
         subjects,
       })
-      if (protocol) enrollmentOidc = { issuer, identityMapper }
+      // Terminal assertions use the pinned enrollment JWKS independently of discovery.
+      // Keep that static binding when Local is serving through an OIDC discovery outage.
+      enrollmentOidc = { issuer, identityMapper }
       oidcHandler = protocol ? createOidcHttpHandler({
         protocol,
         transactionStore,
@@ -482,8 +486,10 @@ export const createSessionRuntime = async ({
       identity = new LocalIdentity({ pool, sessions: sessionStore, kdf: identityKdf,
         throttle: throttleFactory({ pool: ordinaryThrottlePool(pool), pepper }),
         recoveryEnabled: env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true',
+        ...(kubernetesLocal ? { assurance: ['Password', 'ClientCertificate', 'KubernetesDevelopment'] } : {}),
         scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision })
-      localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, audit: (event) => authenticationAudit.record(event) })
+      localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, allowPeer: allowLocalPeer, management: !kubernetesLocal,
+        audit: (event) => authenticationAudit.record(event) })
       if (!authenticationAudit) authenticationAudit = authenticationAuditFactory({ pool, pepper: authenticationAuditPepper })
     } catch (error) {
       await Promise.all(kdfs.map(kdf => kdf.close()))
@@ -525,9 +531,9 @@ export const createSessionRuntime = async ({
               profile.operator.issuer !== 'installation-local' || profile.clusterUid === primaryClusterUid) {
             throw new SessionRuntimeConfigurationError('The Local access capability requires a scoped Outbound workload connection.')
           }
-          const accessStore = createLocalGatewayStore(pool, profile)
+          const accessStore = createLocalGatewayStore(pool, profile, { requireDurableAudit: kubernetesLocal })
           return { profile, file: accessFile, ready: accessStore.ready, ...createGatewayConsoleAdapter({
-            profile, store: accessStore, enrollment: store, sessions: sessionStore, expectedOrigin, readCatalogue,
+            profile, store: accessStore, enrollment: store, sessions: sessionStore, expectedOrigin, readCatalogue, allowPeer: allowLocalPeer,
             routes: settings.routes, outbound: settings.outbound, primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid,
           }) }
         }

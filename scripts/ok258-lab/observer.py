@@ -38,7 +38,7 @@ class LabCatalogue:
         return {"primary": primary, "reused": reused, "foreign": foreign}[mode].snapshot_v2(**options)
 
 
-server = ThreadingHTTPServer(("127.0.0.1", int(os.environ["LAB_PRIMARY_PORT"])),
+server = ThreadingHTTPServer((os.environ.get("LAB_PRIMARY_HOST", "127.0.0.1"), int(os.environ["LAB_PRIMARY_PORT"])),
                              handler_for(LabCatalogue(), require_client_identity=False))
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(f"{root}/server.pem", f"{root}/server.key")

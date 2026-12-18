@@ -1,6 +1,6 @@
 import type { PrototypeSession } from './AuthEntry'
 
-export type AuthMode = 'prototype' | 'oidc' | 'bootstrap' | 'breakglass' | 'local'
+export type AuthMode = 'prototype' | 'oidc' | 'bootstrap' | 'breakglass' | 'local' | 'local-oidc'
 
 export type LocalAccessCredentials = {
   username: string
@@ -97,16 +97,17 @@ export const createConsoleAuthClient = ({
     }
   },
   startOidc: () => {
-    if (mode !== 'oidc' && mode !== 'breakglass') return
+    if (mode !== 'oidc' && mode !== 'breakglass' && mode !== 'local-oidc') return
     navigate(`${API_ROOT}/auth/oidc/start`)
   },
   authenticateLocal: async (credentials) => {
-    if (mode !== 'bootstrap' && mode !== 'breakglass' && mode !== 'local') {
+    const ordinary = mode === 'local' || mode === 'local-oidc'
+    if (mode !== 'bootstrap' && mode !== 'breakglass' && !ordinary) {
       throw new ConsoleAuthError('Exceptional local access is not enabled.', false)
     }
     let response: Response
     try {
-      response = await fetcher(mode === 'local' ? `${API_ROOT}/local-identity/login` : `${API_ROOT}/auth/local`, {
+      response = await fetcher(ordinary ? `${API_ROOT}/local-identity/login` : `${API_ROOT}/auth/local`, {
         method: 'POST', credentials: 'same-origin',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify(credentials),
@@ -122,7 +123,7 @@ export const createConsoleAuthClient = ({
     }
     try {
       const value = await response.json()
-      const expectedMethod = mode === 'local' ? 'Local' : mode === 'bootstrap' ? 'Bootstrap' : 'BreakGlass'
+      const expectedMethod = ordinary ? 'Local' : mode === 'bootstrap' ? 'Bootstrap' : 'BreakGlass'
       const returnedMethod = (value as { data?: { subject?: { method?: unknown } } }).data?.subject?.method
       const projected = sessionProjection(value)
       if (projected.method !== 'local' || returnedMethod !== expectedMethod) {
@@ -155,9 +156,9 @@ export const createConsoleAuthClient = ({
 })
 
 const configuredMode = import.meta.env.VITE_CONSOLE_AUTH_MODE
-const liveModes: AuthMode[] = ['oidc', 'bootstrap', 'breakglass', 'local']
+const liveModes: AuthMode[] = ['oidc', 'bootstrap', 'breakglass', 'local', 'local-oidc']
 if (configuredMode && configuredMode !== 'prototype' && !liveModes.includes(configuredMode as AuthMode)) {
-  throw new Error('VITE_CONSOLE_AUTH_MODE must be prototype, oidc, bootstrap, breakglass, or local.')
+  throw new Error('VITE_CONSOLE_AUTH_MODE must be prototype, oidc, bootstrap, breakglass, local, or local-oidc.')
 }
 export const consoleAuthMode: AuthMode = liveModes.includes(configuredMode as AuthMode) ? configuredMode as AuthMode : 'prototype'
 export const consoleAuth = createConsoleAuthClient({ mode: consoleAuthMode })

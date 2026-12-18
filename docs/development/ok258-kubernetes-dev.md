@@ -1,0 +1,63 @@
+# OK-258 private Kubernetes DEV candidate
+
+The opt-in candidate runs one Console replica and one isolated target worker. Local sign-in requires the pinned owner client certificate, verified by Console at TLS, and the ordinary Local password. OIDC keeps its existing client, PKCE flow, account mapping and session method. Canonical Console, Outbound enrollment and the read-only Producer stay in place. The candidate reads the installation's existing PostgreSQL and verified Outbound observations. It never uses the Producer's credentials to reach Kubernetes.
+
+The worker has its own Pod, ClusterIP and mTLS identity. Only its Pod mounts the target token. Console signs and authorizes no Kubernetes identities from client input. It sends its already allowlisted operation and reviewed profile revision to the worker. The worker verifies the Console client certificate and uses the existing bounded Kubernetes forwarding and exact-user impersonation. Restarting or replacing the worker retires the gateway activation and its old grants. The worker is excluded from Console readiness.
+
+## Owner gates before applying anything
+
+1. Re-capture the shared DEV Console Deployment and active Service selectors. Confirm the rollback baseline is still revision 77, with image `sha256:13b494bf11ac8787b587add5c139a625bc817dac8f1d59c49efa0e47ae16b64b`, or have the owner record a newer baseline. Preserve its exact Deployment and referenced config. The candidate uses a distinct selector and must never become an endpoint of a canonical Service. Do not apply a historical shared overlay.
+2. Recheck the existing `ok-shared/platform/ok-ai` Outbound intent, cluster UID and stable Evidence pin. Select the one namespace and the one ordinary Local operator. Verify the separately trusted private Kubernetes endpoint, CA and leaf pin. Require the exact existing Outbound binding to stay Current during rollout and acceptance.
+3. Prove a private route from the candidate network to the target API. The earlier canonical Console pods timed out on the direct API route. The rendered worker policy allows only the reviewed target IP and port. It cannot create underlying connectivity. Use the existing private routing or VPN and check it in the approved window. Leave API and worker Services internal. Kubernetes NetworkPolicy requires a supporting network plugin. [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
+4. Prepare the owner client certificate and dedicated Console/worker mTLS identities using the existing private certification mechanism. Console and gateway need different exact HTTPS origins. For one owner, use loopback port-forwards to the new candidate Service and certificates with the matching IP SAN. Keep the approved browser, TLS gateway and worker trust files separate from the target credential. The shared ingress and original receiver certificate remain untouched. If OIDC is enabled on the candidate, register only its exact additional callback URL on the existing client using the established procedure. The old callback and issuer config stay in place.
+5. The migration owner verifies a recoverable baseline, then applies the existing `005_local_identity.sql` and `011_local_gateway.sql` in order through the existing PostgreSQL migration process. Apply `deploy/kubernetes/ok258-dev-grants.sql` with psql variable `runtime_role` set to the actual restricted Console role. Retain schema ownership outside that role. The gateway checks permanent audit storage, insert-only access, ownership separation and durable WAL before activation. Issuance and forwarding audit writes also refuse non-durable commit settings. Verify the real HA guarantees separately. [PostgreSQL WAL durability](https://www.postgresql.org/docs/16/runtime-config-wal.html)
+6. For a fresh, empty Local identity store, the owner invokes `node deploy/kubernetes/ok258-prepare-operator.mjs USERNAME /absolute/private/operator.sql` at a trusted terminal. It prompts for the password and saves a protected verifier-only SQL file. The migration owner reviews and applies it with `ON_ERROR_STOP`. It initializes one ordinary reader and records the action, and refuses an initialized or populated store. Use the emitted UUID as the access profile subject. Protect the file as credential material. An existing Local store requires its existing authorization and account management process.
+7. Use the existing RBAC renderer with the reviewed profile and review effective RBAC on the target. Provision the dedicated ServiceAccount and namespace policy only in the approved scope. Issue a short-lived target TokenRequest via the authorized target owner and mount the rotated token as the worker-only Secret. No mint permission is needed by Console or the worker. Delete/revoke the exact impersonation permission during rollback. Deleting a Secret in the Console installation only stops local use of its contents.
+
+## Render an isolated candidate
+
+Build the merged candidate with `VITE_CONSOLE_DATA_MODE=bff` and `VITE_CONSOLE_AUTH_MODE=local-oidc` for dual sign-in. Pin the deployment image by registry digest. Supply the reviewed active Console Deployment JSON and the following settings to `node deploy/kubernetes/ok258-dev-candidate.mjs baseline.json settings.json > candidate.json`. Rendering is local only.
+
+```json
+{
+  "image": "registry.example/ok-console@sha256:<qualified-digest>",
+  "consoleOrigin": "https://127.0.0.1:58676",
+  "gatewayOrigin": "https://127.0.0.1:58679",
+  "operatorPin": "<sha256 of the DER operator client leaf>",
+  "consoleClientPin": "<sha256 of the DER Console-to-worker client leaf>",
+  "targetCidr": "10.70.0.12/32",
+  "targetPort": 6443,
+  "databaseSelector": {"cnpg.io/cluster": "ok-console-db"},
+  "producerSelector": {"app.kubernetes.io/instance": "openkubes-observer"},
+  "epoch": "owner-approved-candidate-epoch"
+}
+```
+
+Add the currently approved private OIDC egress rule as `oidcEgress` when needed. It has the same shape as one NetworkPolicy egress rule. By default the candidate has no direct ingress allowance. Review protocol, port, namespace and selector for every generated policy. The candidate uses the existing Console PSA posture and preserves the baseline live mounts and trust. It uses a separate epoch, does not run the inherited migration init container, and does not expose the Outbound receiver.
+
+| Secret name | Required entries and custody |
+| --- | --- |
+| `ok258-operator-ca` | `ca.crt`. Owner client trust, mounted on Console. |
+| `ok258-console-tls` | `tls.crt`, `tls.key`. Candidate Console TLS identity. |
+| `ok258-access-profile` | `profile.json`, `api-ca.pem`. Both Pods can read these public pins and the reviewed profile. Set `apiCaFile` to `/run/ok258/profile/api-ca.pem` and `credentialFile` to `/run/ok258/target/token`. |
+| `ok258-browser-tls` | `ca.crt`, `tls.crt`, `tls.key`. Console's dedicated gateway listener. |
+| `ok258-worker-client` | `ca.crt`, `tls.crt`, `tls.key`. Console's worker trust and client identity. |
+| `ok258-worker-server` | `ca.crt`, `tls.crt`, `tls.key`. Client trust and worker TLS leaf. The leaf covers `ok258-target-worker.<namespace>.svc`. |
+| `ok258-target-credential` | `token`. Target worker only. Mount the directory so atomic Secret updates can take effect. |
+
+For personal access, use the authorized hosting context to port-forward candidate Service ports 8787 and 8791 to the two exact local origin ports. Attach the owner client certificate to the browser Console origin. Sign in, select ok-ai, download the file, and use that exact file with kubectl. Confirm only the approved namespace can list pods. Verify OIDC with a separate session, and correlate the gateway audit reference with the Kubernetes audit record.
+
+## Disable and rollback
+
+At the first mismatch, stop access using the candidate gateway profile and remove the candidate gateway endpoint. Leave the existing enrollment, Producer and canonical Deployment alone. Revoke the exact target impersonation grant and retire the worker credential through its owner. Keep the additive migration and audit history. Verify canonical revision 77, both serving replicas, OIDC, the Outbound UID and fresh Evidence. Any re-enable requires a fresh download. An old unexpired token from the previous activation must fail. An isolated candidate can be rendered with `"gatewayEnabled": false` for feature rollback without taking Local Console sign-in away.
+
+## Disposable qualification
+
+```sh
+docker build --build-arg VITE_CONSOLE_DATA_MODE=bff \
+  --build-arg VITE_CONSOLE_AUTH_MODE=local-oidc -t ok-console:ok258-kube-qualification .
+python3 scripts/ok258-lab/kubernetes.py /absolute/path/to/observed-state-producer \
+  /absolute/path/to/Engineering-Evidence/openkubes/ok258-kubernetes-dev ok-console:ok258-kube-qualification
+```
+
+The runner uses a new named kind cluster and restores the baseline after it exits. Its OIDC issuer exists only for disposable qualification. The initial target ServiceAccount token, credentials and browser cookies are disposable. The default kind network plugin does not establish policy enforcement in the live Cilium topology. Qualify the exact target route and effective policy for the real candidate before owner activation.

@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest'
+import { renderDevCandidate } from './ok258-dev-candidate.mjs'
+import { localIdentityPeer, validateLocalIdentityProfile } from '../../bff/security/localIdentityHttp.mjs'
+
+const baseline = { metadata: { namespace: 'console' }, spec: { template: { spec: {
+  containers: [{ name: 'console', image: 'current', env: [
+    { name: 'OK_CONSOLE_OIDC_ENABLED', value: 'true' },
+    { name: 'OK_CONSOLE_ENROLLMENT_FILE', value: '/enrollment/config.json' },
+  ], volumeMounts: [{ name: 'enrollment', mountPath: '/enrollment' }] }],
+  volumes: [{ name: 'enrollment', configMap: { name: 'active-enrollment' } }],
+} } } }
+const settings = { image: 'candidate', consoleOrigin: 'https://127.0.0.1:58676', gatewayOrigin: 'https://127.0.0.1:58679',
+  operatorPin: 'a'.repeat(64), consoleClientPin: 'b'.repeat(64), targetCidr: '10.70.0.12/32', targetPort: 6443,
+  databaseSelector: { 'cnpg.io/cluster': 'console-db' }, producerSelector: { app: 'observer' }, epoch: 'candidate-epoch' }
+
+describe('Kubernetes Local DEV candidate', () => {
+  it('preserves existing input enrollment and isolates target credentials and egress', () => {
+    const objects = renderDevCandidate(baseline, settings)
+    const console = objects.find(o => o.kind === 'Deployment' && o.metadata.name === 'ok258-console')
+    const worker = objects.find(o => o.kind === 'Deployment' && o.metadata.name === 'ok258-target-worker')
+    expect(console.spec.replicas).toBe(1)
+    expect(console.spec.selector).not.toEqual(worker.spec.selector)
+    expect(console.spec.template.spec.containers[0].env).toEqual(expect.arrayContaining(baseline.spec.template.spec.containers[0].env))
+    expect(JSON.stringify(console)).not.toContain('ok258-target-credential')
+    expect(JSON.stringify(worker)).toContain('ok258-target-credential')
+    expect(JSON.stringify(worker)).not.toContain('enrollment/config.json')
+    expect(objects.find(o => o.kind === 'NetworkPolicy' && o.metadata.name === 'ok258-target-worker' &&
+      o.spec.policyTypes.includes('Egress')).spec.egress).toEqual([
+      { to: [{ ipBlock: { cidr: '10.70.0.12/32' } }], ports: [{ protocol: 'TCP', port: 6443 }] },
+    ])
+    expect(objects.filter(o => o.kind === 'Service').every(o => o.spec.type === undefined)).toBe(true)
+  })
+
+  it('renders a candidate without credential references or worker traffic when disabled', () => {
+    const objects = renderDevCandidate(baseline, { ...settings, gatewayEnabled: false })
+    expect(JSON.stringify(objects)).not.toMatch(/ok258-target-worker|OK_CONSOLE_LOCAL_GATEWAY_|ok258-access-profile/)
+    expect(objects.filter(o => o.kind === 'Deployment')).toHaveLength(1)
+  })
+
+  it('admits only an explicit Kubernetes opt-in and accepts a verified, pinned client certificate', () => {
+    const env = {
+      NODE_ENV: 'production', KUBERNETES_SERVICE_HOST: '10.0.0.1', OK_CONSOLE_PROFILE: 'ok-kubernetes-dev',
+      OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true', OK_CONSOLE_ORIGIN: settings.consoleOrigin,
+      OK_CONSOLE_SESSION_STORE_MODE: 'postgres', OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes',
+      OK_CONSOLE_ENROLLMENT_FILE: '/enrollment/config.json', OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE: '/ca.pem',
+      OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256: settings.operatorPin,
+    }
+    const socket = { encrypted: true, authorized: true, getPeerCertificate: () => ({ fingerprint256: 'AA:'.repeat(31) + 'AA' }) }
+    expect(validateLocalIdentityProfile(env)).toBe(true)
+    expect(() => validateLocalIdentityProfile({ ...env, KUBERNETES_SERVICE_HOST: undefined })).toThrow()
+    expect(() => validateLocalIdentityProfile({ ...env, OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256: undefined })).toThrow()
+    expect(localIdentityPeer(env, socket)).toBe(true)
+    expect(localIdentityPeer(env, { ...socket, authorized: false })).toBe(false)
+    expect(localIdentityPeer(env, { ...socket, getPeerCertificate: () => ({ fingerprint256: 'BB' }) })).toBe(false)
+    expect(localIdentityPeer(env, undefined)).toBe(false)
+  })
+})

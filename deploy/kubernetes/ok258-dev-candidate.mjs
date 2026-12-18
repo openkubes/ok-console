@@ -1,0 +1,116 @@
+import { isIP } from 'node:net'
+import { readFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+
+const workerName = 'ok258-target-worker'
+const consoleName = 'ok258-console'
+const volume = (name, secretName) => ({ name, secret: { secretName, defaultMode: 288 } })
+const mount = (name, mountPath) => ({ name, mountPath, readOnly: true })
+const envList = values => Object.entries(values).map(([name,value]) => ({ name, value }))
+const match = name => ({ 'app.kubernetes.io/name': name })
+const peers = labels => ({ podSelector: { matchLabels: labels } })
+const tcp = port => ({ protocol: 'TCP', port })
+const service = (namespace, name, ports) => ({ apiVersion: 'v1', kind: 'Service', metadata: { namespace, name },
+  spec: { selector: match(name), ports: ports.map(([name,port]) => ({ name, port, targetPort: port, protocol: 'TCP' })) } })
+const policy = (namespace, name, selector, direction, rules) => ({ apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy',
+  metadata: { namespace, name }, spec: { podSelector: { matchLabels: selector }, policyTypes: [direction], [direction.toLowerCase()]: rules } })
+
+export function renderDevCandidate(baseline, settings) {
+  const { namespace } = baseline.metadata
+  const { image, consoleOrigin, gatewayOrigin, operatorPin, consoleClientPin, targetCidr, targetPort,
+    ingressSelector, databaseSelector, databasePort = 5432, producerSelector, producerPort = 8443, oidcEgress,
+    epoch, gatewayEnabled = true } = settings
+  const [targetIp, prefix] = (targetCidr ?? '').split('/')
+  const exactCidr = isIP(targetIp) === 4 ? prefix === '32' : isIP(targetIp) === 6 && prefix === '128'
+  const console = structuredClone(baseline.spec.template.spec.containers.find(container => container.name === 'console'))
+  const pod = structuredClone(baseline.spec.template.spec)
+  if (!namespace || !console || !image || !epoch || !databaseSelector || !producerSelector ||
+      !/^https:\/\//.test(consoleOrigin) || !/^https:\/\//.test(gatewayOrigin) || consoleOrigin === gatewayOrigin ||
+      !/^[a-f0-9]{64}$/.test(operatorPin) || (gatewayEnabled &&
+      (!/^[a-f0-9]{64}$/.test(consoleClientPin) || !exactCidr ||
+       !Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535))) {
+    throw new Error('Provide a private candidate origin, pinned peer identities and a single target IPv4 or IPv6 host.')
+  }
+
+  const root = '/run/ok258'
+  const workerUrl = `https://${workerName}.${namespace}.svc:8792`
+  const consoleEnv = {
+    OK_CONSOLE_PROFILE: 'ok-kubernetes-dev',
+    OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true',
+    OK_CONSOLE_ORIGIN: consoleOrigin,
+    OK_CONSOLE_SESSION_EPOCH: epoch,
+    OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE: root + '/operator/ca.crt',
+    OK_CONSOLE_K8S_DEV_CONSOLE_TLS_CERT_FILE: root + '/console-tls/tls.crt',
+    OK_CONSOLE_K8S_DEV_CONSOLE_TLS_KEY_FILE: root + '/console-tls/tls.key',
+    OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256: operatorPin,
+    ...(gatewayEnabled ? {
+      OK_CONSOLE_LOCAL_GATEWAY_PROFILE_FILE: root + '/profile/profile.json',
+      OK_CONSOLE_LOCAL_GATEWAY_CA_FILE: root + '/browser-tls/ca.crt',
+      OK_CONSOLE_LOCAL_GATEWAY_TLS_CERT_FILE: root + '/browser-tls/tls.crt',
+      OK_CONSOLE_LOCAL_GATEWAY_TLS_KEY_FILE: root + '/browser-tls/tls.key',
+      OK_CONSOLE_LOCAL_GATEWAY_ORIGIN: gatewayOrigin,
+      OK_CONSOLE_LOCAL_GATEWAY_PORT: '8791',
+      OK_CONSOLE_GATEWAY_WORKER_URL: workerUrl,
+      OK_CONSOLE_GATEWAY_WORKER_CA_FILE: root + '/worker-client/ca.crt',
+      OK_CONSOLE_GATEWAY_WORKER_CLIENT_CERT_FILE: root + '/worker-client/tls.crt',
+      OK_CONSOLE_GATEWAY_WORKER_CLIENT_KEY_FILE: root + '/worker-client/tls.key',
+    } : {}),
+  }
+  console.image = image
+  console.env = [...(console.env ?? []).filter(entry => !Object.hasOwn(consoleEnv, entry.name) &&
+    !entry.name.startsWith('OK_CONSOLE_LOCAL_GATEWAY_') && !entry.name.startsWith('OK_CONSOLE_GATEWAY_WORKER_')), ...envList(consoleEnv)]
+  console.ports = [...(console.ports ?? []).filter(port => port.containerPort !== 8791),
+    ...(gatewayEnabled ? [{ name: 'gateway', containerPort: 8791 }] : [])]
+  console.volumeMounts = [...(console.volumeMounts ?? []), mount('ok258-operator', root + '/operator'), mount('ok258-console-tls', root + '/console-tls'),
+    ...(gatewayEnabled ? [mount('ok258-profile', root + '/profile'), mount('ok258-browser-tls', root + '/browser-tls'),
+      mount('ok258-worker-client', root + '/worker-client')] : [])]
+  pod.containers = [console]
+  pod.automountServiceAccountToken = false
+  delete pod.initContainers // Run the existing owner-run migration step before admitting the candidate.
+  const usedVolumes = new Set(console.volumeMounts.map(item => item.name))
+  pod.volumes = [...(pod.volumes ?? []).filter(item => usedVolumes.has(item.name)),
+    volume('ok258-operator', 'ok258-operator-ca'), volume('ok258-console-tls', 'ok258-console-tls'), ...(gatewayEnabled ? [volume('ok258-profile', 'ok258-access-profile'),
+      volume('ok258-browser-tls', 'ok258-browser-tls'), volume('ok258-worker-client', 'ok258-worker-client')] : [])]
+  const consoleResources = [
+    { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { namespace, name: consoleName },
+      spec: { replicas: 1, strategy: { type: 'Recreate' }, selector: { matchLabels: match(consoleName) },
+        template: { metadata: { labels: match(consoleName) }, spec: pod } } },
+    service(namespace, consoleName, [['https', 8787], ...(gatewayEnabled ? [['gateway', 8791]] : [])]),
+    policy(namespace, consoleName, match(consoleName), 'Ingress', ingressSelector ? [{ from: [ingressSelector],
+      ports: [tcp(8787), ...(gatewayEnabled ? [tcp(8791)] : [])] }] : []),
+    policy(namespace, consoleName, match(consoleName), 'Egress', [
+      { to: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } },
+        podSelector: { matchLabels: { 'k8s-app': 'kube-dns' } } }], ports: [tcp(53), { protocol: 'UDP', port: 53 }] },
+      { to: [peers(databaseSelector)], ports: [tcp(databasePort)] },
+      { to: [peers(producerSelector)], ports: [tcp(producerPort)] },
+      ...(oidcEgress ? [oidcEgress] : []),
+      ...(gatewayEnabled ? [{ to: [peers(match(workerName))], ports: [tcp(8792)] }] : []),
+    ]),
+    policy(namespace, 'ok258-postgres-client', databaseSelector, 'Ingress', [{ from: [peers(match(consoleName))], ports: [tcp(databasePort)] }]),
+    policy(namespace, 'ok258-observed-state-client', producerSelector, 'Ingress', [{ from: [peers(match(consoleName))], ports: [tcp(producerPort)] }]),
+  ]
+  if (!gatewayEnabled) return consoleResources
+  return [...consoleResources,
+    service(namespace, workerName, [['worker', 8792]]),
+    { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { namespace, name: workerName },
+      spec: { replicas: 1, strategy: { type: 'Recreate' }, selector: { matchLabels: match(workerName) },
+        template: { metadata: { labels: match(workerName) }, spec: { automountServiceAccountToken: false,
+          securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: 'RuntimeDefault' } },
+          containers: [{ name: 'worker', image, args: ['access-gateway/kubernetesWorker.mjs'], ports: [{ containerPort: 8792 }],
+            securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } },
+            env: envList({ OK_CONSOLE_LOCAL_GATEWAY_PROFILE_FILE: root + '/profile/profile.json',
+              OK_GATEWAY_WORKER_TLS_CERT_FILE: root + '/tls/tls.crt', OK_GATEWAY_WORKER_TLS_KEY_FILE: root + '/tls/tls.key',
+              OK_GATEWAY_WORKER_CLIENT_CA_FILE: root + '/tls/ca.crt', OK_GATEWAY_WORKER_CLIENT_SHA256: consoleClientPin }),
+            volumeMounts: [mount('profile', root + '/profile'), mount('target', root + '/target'), mount('tls', root + '/tls')] }],
+          volumes: [volume('profile', 'ok258-access-profile'), volume('target', 'ok258-target-credential'), volume('tls', 'ok258-worker-server')],
+        } } } },
+    policy(namespace, workerName, match(workerName), 'Ingress', [{ from: [peers(match(consoleName))], ports: [tcp(8792)] }]),
+    policy(namespace, workerName, match(workerName), 'Egress', [{ to: [{ ipBlock: { cidr: targetCidr } }], ports: [tcp(targetPort)] }]),
+  ]
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [, , baseline, settings] = process.argv
+  const objects = renderDevCandidate(JSON.parse(await readFile(baseline, 'utf8')), JSON.parse(await readFile(settings, 'utf8')))
+  process.stdout.write(JSON.stringify({ apiVersion: 'v1', kind: 'List', items: objects }, null, 2) + '\n')
+}

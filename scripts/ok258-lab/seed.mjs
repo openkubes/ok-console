@@ -5,7 +5,8 @@ import pg from 'pg'
 const root = process.env.LAB_ROOT
 const file = async name => readFile(root + '/' + name, 'utf8')
 const profile = JSON.parse(await file('gateway.json'))
-const database = new pg.Client({ connectionString: (await file('admin-db')).trim() })
+const database = new pg.Client({ connectionString: (await file('admin-db')).trim(),
+  ...(process.env.LAB_DB_TLS === 'true' ? { ssl: { ca: await file('ca.pem'), rejectUnauthorized: true } } : {}) })
 await database.connect()
 try {
   const migrations = new URL('../../bff/security/postgres/', import.meta.url)
@@ -29,6 +30,12 @@ try {
     const verifier = scryptSync(password, salt, 32, { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 })
     await database.query(`INSERT INTO ok_identity.accounts (id, username, salt, verifier, hash_profile)
       VALUES ($1, $2, $3, $4, 'scrypt-v1')`, [id, username, salt.toString('base64'), verifier.toString('base64')])
+  }
+  if (process.env.LAB_DB_TLS === 'true') {
+    await database.query(`REVOKE ALL ON ok_identity.accounts,ok_identity.state,ok_identity.audit,ok_console.local_gateway_tokens,
+      ok_console.local_gateway_audit FROM console`)
+    const grants = await readFile(new URL('../../deploy/kubernetes/ok258-dev-grants.sql', import.meta.url), 'utf8')
+    await database.query(grants.replaceAll(':"runtime_role"', '"console"'))
   }
   await database.query('UPDATE ok_identity.state SET initialized=true')
   const peer = new X509Certificate(await file('peer.pem'))

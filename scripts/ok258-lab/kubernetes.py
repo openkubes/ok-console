@@ -1,0 +1,338 @@
+"""Qualify the private Console and delegated worker in a disposable kind cluster."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import sys
+import time
+from urllib import error, request
+import ssl
+
+import run as lab
+
+NS = "ok258-lab"
+IMAGE = sys.argv[3]
+PYTHON = "python@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e"
+POSTGRES = "postgres@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67"
+lab.ENV.update({"LAB_DB_TLS": "true", "LAB_ROOT": str(lab.ROOT)})
+node = ["node"]
+
+
+def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit_directory, app_password, pg_password):
+    root, run, write = lab.ROOT, lab.run, lab.write
+    occupied.close()
+
+    def k(*args, **kwargs):
+        return run(scoped + list(args), **kwargs)
+
+    def apply(*items):
+        return k("apply", "-f", "-", content=json.dumps({"apiVersion": "v1", "kind": "List", "items": list(items)}))
+
+    def secret(name, files):
+        return {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": NS},
+                "data": {key: base64.b64encode((root / file).read_bytes()).decode() for key, file in files.items()}}
+
+    def config(name, files):
+        return {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name, "namespace": NS},
+                "data": {key: Path(file).read_text() for key, file in files.items()}}
+
+    def server_cert(name, alt, usage="serverAuth", ca="ca"):
+        write(name + ".ext", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+              f"extendedKeyUsage={usage}\n{alt}\n")
+        run(["openssl", "req", "-new", "-nodes", "-newkey", "rsa:2048", "-subj", "/CN=" + name,
+             "-keyout", str(root / (name + ".key")), "-out", str(root / (name + ".csr"))])
+        run(["openssl", "x509", "-req", "-days", "1", "-in", str(root / (name + ".csr")),
+             "-CA", str(root / (ca + ".pem")), "-CAkey", str(root / (ca + ".key")), "-CAcreateserial",
+             "-extfile", str(root / (name + ".ext")), "-out", str(root / (name + ".pem"))])
+
+    def pin(name):
+        return hashlib.sha256(ssl.PEM_cert_to_DER_cert((root / (name + ".pem")).read_text())).hexdigest()
+
+    def pod(name, image, port, files, *, env=None, command=None, args=None, configs=None):
+        labels = {"fixture": name}
+        container = {"name": name, "image": image, "imagePullPolicy": "IfNotPresent",
+                     "ports": [{"containerPort": port}],
+                     "env": [{"name": key, "value": val} for key, val in (env or {}).items()]}
+        if command:
+            container["command"] = command
+        if args:
+            container["args"] = args
+        container["volumeMounts"] = [{"name": "fixture", "mountPath": "/fixture", "readOnly": True}]
+        volumes = [{"name": "fixture", "secret": {"secretName": name}}]
+        if configs:
+            container["volumeMounts"].append({"name": "code", "mountPath": "/code", "readOnly": True})
+            volumes.append({"name": "code", "configMap": {"name": name}})
+        apply(secret(name, files), *([config(name, configs)] if configs else []),
+              {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name, "namespace": NS},
+               "spec": {"selector": {"matchLabels": labels}, "template": {"metadata": {"labels": labels},
+                        "spec": {"automountServiceAccountToken": False, "containers": [container], "volumes": volumes}}}},
+              {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": NS},
+               "spec": {"selector": labels, "ports": [{"port": port, "targetPort": port}]}})
+
+    def forward(label, deployment, local, remote):
+        return lab.launch(label, scoped + ["port-forward", "--address", "127.0.0.1",
+                                           "deployment/" + deployment, f"{local}:{remote}"])
+
+    def stop(process):
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=8)
+
+    def wait_forward(label):
+        lab.wait_for(lambda: "Forwarding from 127.0.0.1" in (lab.EVIDENCE / (label + ".log")).read_text(),
+                     "Disposable port forward did not open: " + label)
+
+    run(["kind", "load", "docker-image", "--name", lab.NAME, IMAGE], timeout=120)
+    pg_port, console_port, gateway_port, oidc_port = [lab.port() for _ in range(4)]
+    assert len({pg_port, console_port, gateway_port, oidc_port}) == 4
+    origin, gateway = f"https://127.0.0.1:{console_port}", f"https://127.0.0.1:{gateway_port}"
+    issuer = f"https://oidc.{NS}.svc:9443/realm/dev"
+    service = f"ok258-console.{NS}.svc"
+    receiver = f"https://{service}:8788/api/cluster-connection/v0alpha1/observations"
+    local_names = "subjectAltName=IP:127.0.0.1,DNS:" + service
+    for name, alt in [
+        ("console", local_names), ("gateway", "subjectAltName=IP:127.0.0.1"),
+        ("postgres", f"subjectAltName=IP:127.0.0.1,DNS:localhost,DNS:postgres.{NS}.svc"),
+        ("primary", f"subjectAltName=DNS:primary.{NS}.svc"),
+        ("worker", f"subjectAltName=DNS:ok258-target-worker.{NS}.svc"),
+        ("oidc", f"subjectAltName=IP:127.0.0.1,DNS:oidc.{NS}.svc")]:
+        server_cert(name, alt)
+    for name in ("operator", "other-operator", "worker-client"):
+        server_cert(name, "", "clientAuth")
+    write("pg-password", pg_password)
+    pod("postgres", POSTGRES, 5432, {"tls.crt": "postgres.pem", "tls.key": "postgres.key", "password": "pg-password"},
+        env={"POSTGRES_PASSWORD_FILE": "/fixture/password", "POSTGRES_DB": "console"},
+        command=["/bin/sh", "-ec"], args=[
+            "install -o postgres -g postgres -m 0600 /fixture/tls.key /tmp/pg.key; "
+            "exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/fixture/tls.crt -c ssl_key_file=/tmp/pg.key"
+        ])
+    k("rollout", "status", "deployment/postgres", "--timeout=70s", timeout=78)
+
+    def sql(statement):
+        return k("exec", "deploy/postgres", "--", "psql", "-XqAt", "-U", "postgres", "-d", "console",
+                 "-v", "ON_ERROR_STOP=1", "-c", statement)
+
+    lab.wait_for(lambda: ready_postgres(k), "TLS fixture PostgreSQL did not come up.")
+    pg_forward = forward("postgres-forward", "postgres", pg_port, 5432)
+    wait_forward("postgres-forward")
+    write("app-db", app_password)
+    write("admin-db", f"postgresql://postgres:{pg_password}@127.0.0.1:{pg_port}/console")
+    write("app-url", f"postgresql://console:{app_password}@postgres.{NS}.svc:5432/console")
+    write("operator-password", secrets.token_hex(24))
+    write("other-password", secrets.token_hex(24))
+    write("pepper", base64.b64encode(secrets.token_bytes(32)).decode())
+    write("keys.json", {"lab": base64.b64encode(secrets.token_bytes(32)).decode()})
+    write("oidc-secret", secrets.token_hex(24))
+    write("subjects.json", {"version": "v1", "subjects": [{"providerSubject": "federated-reader", "identityId": "federated-reader",
+        "displayName": "Federated Lab Reader", "assurance": ["OIDC"], "tenantIds": ["lab-tenant"], "permissions": ["clusters.read"]}]})
+    run(node + [str(lab.SCRIPTS / "seed.mjs")])
+    stop(pg_forward)
+
+    pod("oidc", IMAGE, 9443, {"tls.crt": "oidc.pem", "tls.key": "oidc.key", "oidc-secret": "oidc-secret"},
+        env={"LAB_OIDC_ISSUER": issuer, "LAB_CONSOLE_ORIGIN": origin},
+        args=["--input-type=module", "-e", (lab.SCRIPTS / "oidc-fixture.mjs").read_text()])
+    k("rollout", "status", "deployment/oidc", "--timeout=45s", timeout=50)
+    oidc_forward = forward("oidc-forward", "oidc", oidc_port, 9443)
+    wait_forward("oidc-forward")
+
+    node_ip = json.loads(k("get", "nodes", "-o", "json"))["items"][0]["status"]["addresses"]
+    target_ip = next(a["address"] for a in node_ip if a["type"] == "InternalIP")
+    profile["apiOrigin"] = f"https://{target_ip}:6443"
+    profile["apiCaFile"] = "/run/ok258/profile/api-ca.pem"
+    profile["credentialFile"] = "/run/ok258/target/token"
+    write("deployed-profile.json", profile)
+    write("api-origin.json", {"apiOrigin": profile["apiOrigin"]})
+    write("gateway-target-token", credential)
+    pod("primary", PYTHON, 8443, {"server.pem": "primary.pem", "server.key": "primary.key",
+        "peer.pem": "peer.pem", "peer.key": "peer.key", "ca.pem": "ca.pem", "api-ca.pem": "api-ca.pem",
+        "gateway.json": "api-origin.json", "ownership.json": "ownership.json", "foreign-ownership.json": "foreign-ownership.json",
+        "catalogue-mode": "catalogue-mode", "observer.token": "observer.token"},
+        env={"LAB_ROOT": "/fixture", "LAB_PRIMARY_HOST": "0.0.0.0", "LAB_PRIMARY_PORT": "8443",
+             "LAB_PRODUCER_SOURCE": "/code", "LAB_OUTBOUND_URL": receiver, "OK_OBSERVER_RECEIVER_CA_FILE": "/fixture/ca.pem",
+             "OK_OBSERVER_TLS_CERT_FILE": "/fixture/peer.pem", "OK_OBSERVER_TLS_KEY_FILE": "/fixture/peer.key"},
+        command=["python", "/code/observer.py"],
+        configs={"observer.py": lab.SCRIPTS / "observer.py", **{name: lab.PRODUCER / name for name in
+                 ("app.py", "workload_inventory.py", "virtual_machine_inventory.py")}})
+
+    write("enrollment.json", {"chart": {"archive": "https://example.invalid/chart.tgz",
+          "image": "example.invalid/producer@sha256:" + "0" * 64, "sha256": "0" * 64},
+          "terminal": {"clientId": "ok258-lab", "jwks": issuer + "/jwks"},
+          "outbound": {"url": receiver, "namespace": NS, "listenPort": 8788, "caFile": "/base/ca.pem"}})
+    apply(secret("ok258-base", {name: name for name in ["app-url", "ca.pem", "keys.json", "pepper", "oidc-secret",
+          "subjects.json", "console.pem", "console.key", "peer.pem", "peer.key", "enrollment.json"]}),
+          secret("ok258-operator-ca", {"ca.crt": "ca.pem"}),
+          secret("ok258-console-tls", {"tls.crt": "console.pem", "tls.key": "console.key"}), secret("ok258-access-profile", {"profile.json": "deployed-profile.json", "api-ca.pem": "api-ca.pem"}),
+          secret("ok258-browser-tls", {"ca.crt": "ca.pem", "tls.crt": "gateway.pem", "tls.key": "gateway.key"}),
+          secret("ok258-worker-client", {"ca.crt": "ca.pem", "tls.crt": "worker-client.pem", "tls.key": "worker-client.key"}),
+          secret("ok258-worker-server", {"ca.crt": "ca.pem", "tls.crt": "worker.pem", "tls.key": "worker.key"}),
+          secret("ok258-target-credential", {"token": "gateway-target-token"}))
+
+    env = {"NODE_ENV": "production", "NODE_EXTRA_CA_CERTS": "/base/ca.pem", "OK_CONSOLE_BFF_HOST": "0.0.0.0",
+           "OK_CONSOLE_BFF_PORT": "8787", "OK_CONSOLE_OBSERVED_STATE_MODE": "openkubes",
+           "OK_CONSOLE_OBSERVED_STATE_URL": f"https://primary.{NS}.svc:8443/api/console-observed-state/v0alpha2",
+           "OK_CONSOLE_OBSERVED_STATE_CA_FILE": "/base/ca.pem", "OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE": "/base/peer.pem",
+           "OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE": "/base/peer.key",
+           "OK_CONSOLE_ORIGIN": origin, "OK_CONSOLE_OIDC_ENABLED": "true", "OK_CONSOLE_OIDC_ISSUER": issuer,
+           "OK_CONSOLE_OIDC_PROVIDER_ID": "lab", "OK_CONSOLE_OIDC_CLIENT_ID": "ok258-lab",
+           "OK_CONSOLE_OIDC_CLIENT_SECRET_FILE": "/base/oidc-secret", "OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE": "/base/subjects.json",
+           "OK_CONSOLE_SESSION_STORE_MODE": "postgres", "OK_CONSOLE_POSTGRES_URL_FILE": "/base/app-url",
+           "OK_CONSOLE_POSTGRES_CA_FILE": "/base/ca.pem", "OK_CONSOLE_SESSION_EPOCH": lab.NAME,
+           "OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID": "lab", "OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE": "/base/keys.json",
+           "OK_CONSOLE_AUTHORIZATION_REVISION": "lab-base", "OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE": "/base/pepper",
+           "OK_CONSOLE_ENVIRONMENT_ID": "lab", "OK_CONSOLE_TENANT_ID": "lab-tenant",
+           "OK_CONSOLE_ENROLLMENT_FILE": "/base/enrollment.json", "OK_CONSOLE_LOCAL_TLS_CERT_FILE": "/base/console.pem",
+           "OK_CONSOLE_LOCAL_TLS_KEY_FILE": "/base/console.key"}
+    base = {"metadata": {"namespace": NS}, "spec": {"template": {"spec": {"securityContext": {
+            "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000, "runAsNonRoot": True},
+            "containers": [{"name": "console", "image": IMAGE, "env": [{"name": k, "value": v} for k, v in env.items()],
+                            "ports": [{"containerPort": 8787}, {"containerPort": 8788}],
+                            "readinessProbe": {"httpGet": {"scheme": "HTTPS", "path": "/health/ready", "port": 8787}},
+                            "volumeMounts": [{"name": "base", "mountPath": "/base", "readOnly": True}]}],
+            "volumes": [{"name": "base", "secret": {"secretName": "ok258-base", "defaultMode": 288}}]}}}}
+    settings = {"image": IMAGE, "consoleOrigin": origin, "gatewayOrigin": gateway, "operatorPin": pin("operator"),
+                "consoleClientPin": pin("worker-client"), "epoch": lab.NAME, "targetCidr": target_ip + "/32", "targetPort": 6443,
+                "ingressSelector": {"podSelector": {}}, "databaseSelector": {"fixture": "postgres"},
+                "producerSelector": {"fixture": "primary"},
+                "oidcEgress": {"to": [{"podSelector": {"matchLabels": {"fixture": "oidc"}}}], "ports": [{"protocol": "TCP", "port": 9443}]}}
+    write("baseline.json", base)
+    write("settings.json", settings)
+
+    def candidate():
+        return json.loads(run(node + ["deploy/kubernetes/ok258-dev-candidate.mjs", str(root / "baseline.json"), str(root / "settings.json")]))["items"]
+
+    # Accept the actual Producer's mTLS observation through the existing receiver in this fixture.
+    items = candidate()
+    for entry in items:
+        if entry["kind"] == "NetworkPolicy" and entry["metadata"]["name"] == "ok258-console" and "ingress" in entry["spec"]:
+            entry["spec"]["ingress"].append({"from": [{"podSelector": {"matchLabels": {"fixture": "primary"}}}],
+                                             "ports": [{"protocol": "TCP", "port": 8788}]})
+        if entry["kind"] == "Service" and entry["metadata"]["name"] == "ok258-console":
+            entry["spec"]["ports"].append({"name": "outbound", "port": 8788})
+    apply(*items)
+    k("rollout", "status", "deployment/ok258-console", "--timeout=60s", timeout=68)
+    console = forward("console-forward", "ok258-console", console_port, 8787)
+    gateway_proc = forward("gateway-forward", "ok258-console", gateway_port, 8791)
+    wait_forward("console-forward")
+    wait_forward("gateway-forward")
+    lab.wait_ready(origin, console)
+    lab.wait_for(lambda: sql("SELECT activated_at IS NOT NULL AND outbound_observed_at IS NOT NULL FROM ok_console.cluster_enrollments;") == "t",
+                 "Actual Outbound observation was not recorded.")
+    print("PASS Kubernetes candidate ready and actual mTLS Outbound observation active", flush=True)
+
+    lab.ENV.update({"LAB_CONSOLE_ORIGIN": origin, "LAB_GATEWAY_ORIGIN": gateway,
+                    "LAB_OIDC_BROWSER": f"https://127.0.0.1:{oidc_port}", "LAB_ROOT": str(root)})
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs")], timeout=45), flush=True)
+    file = root / "operator.kubeconfig"
+    token = json.loads(file.read_text())["users"][0]["user"]["token"]
+    pods_path = "/api/v1/namespaces/ok258-lab/pods"
+    result = json.loads(run(["kubectl", "--kubeconfig", str(file), "--request-timeout=8s", "get", "pods", "-o", "json"]))
+    assert all(item["metadata"]["namespace"] == NS for item in result["items"])
+    assert any(item["metadata"]["name"].startswith("openkubes-observer-") for item in result["items"])
+    assert lab.api(gateway + "/api/v1/namespaces/ok258-other/pods", token=token) == 403
+    assert lab.api(gateway + "/api/v1/namespaces/ok258-lab/secrets", token=token) == 403
+    assert sql("SELECT EXISTS(SELECT 1 FROM ok_console.local_gateway_audit WHERE outcome='issued');") == "t"
+    linked = set(sql("SELECT upstream_audit_id FROM ok_console.local_gateway_audit WHERE outcome='completed' AND upstream_audit_id IS NOT NULL;").splitlines())
+    audit = [event for event in map(json.loads, (audit_directory / "audit.jsonl").read_text().splitlines())
+             if event.get("impersonatedUser", {}).get("username") == prefixed_user]
+    assert any(event.get("auditID") in linked and event.get("objectRef", {}).get("resource") == "pods"
+               and event.get("user", {}).get("username") == profile["credentialSubject"] for event in audit)
+    (lab.EVIDENCE / "correlated-audit.json").write_text(json.dumps([
+        {"auditId": event["auditID"], "operation": event.get("verb"), "resource": event.get("objectRef", {}).get("resource"),
+         "caller": event.get("user", {}).get("username"), "effectiveUser": prefixed_user}
+        for event in audit if event.get("auditID") in linked], indent=2) + "\n")
+    distinct = {entry["metadata"]["name"]: entry for entry in items if entry["kind"] == "Deployment"}
+    assert "ok258-target-credential" not in [v.get("secret", {}).get("secretName") for v in distinct["ok258-console"]["spec"]["template"]["spec"]["volumes"]]
+    print("PASS browser download works unchanged with kubectl, scoped denials and PostgreSQL/upstream audit", flush=True)
+
+    k("scale", "deployment/ok258-target-worker", "--replicas=0")
+    previous_outbound = sql("SELECT outbound_observed_at FROM ok_console.cluster_enrollments;")
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "outage"], timeout=25), flush=True)
+    assert lab.api(origin + "/health/ready") == 204
+    lab.wait_for(lambda: sql("SELECT outbound_observed_at FROM ok_console.cluster_enrollments;") != previous_outbound,
+                 "Outbound stopped during delegated worker outage.")
+    assert lab.status(gateway + pods_path, token=token) in (None, 503)
+    k("scale", "deployment/ok258-target-worker", "--replicas=1")
+    k("rollout", "status", "deployment/ok258-target-worker", "--timeout=45s", timeout=50)
+    stop(gateway_proc)
+    gateway_proc = forward("worker-recovered-gateway-forward", "ok258-console", gateway_port, 8791)
+    wait_forward("worker-recovered-gateway-forward")
+    lab.wait_for(lambda: lab.status(gateway + pods_path, token=token) == 403, "Recovery did not reject the old token.")
+    print("PASS separate worker outage left Console and Outbound healthy and recovery rejected the old grant", flush=True)
+
+    fresh = run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "recover"], timeout=25)
+    print(fresh, flush=True)
+    recovered = json.loads(file.read_text())["users"][0]["user"]["token"]
+    assert lab.api(gateway + pods_path, token=recovered) == 200
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "logout"], timeout=15), flush=True)
+    assert lab.api(gateway + pods_path, token=recovered) == 403
+    sql("REVOKE INSERT ON ok_console.local_gateway_audit FROM console;")
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "outage"], timeout=25), flush=True)
+    assert lab.api(origin + "/health/ready") == 204
+    sql("GRANT INSERT ON ok_console.local_gateway_audit TO console;")
+    stop(gateway_proc)
+    gateway_proc = forward("audit-recovered-gateway-forward", "ok258-console", gateway_port, 8791)
+    wait_forward("audit-recovered-gateway-forward")
+    lab.wait_for(lambda: lab.status(gateway + pods_path, token=recovered) == 403, "Audit recovery revived the old grant.")
+    print("PASS unavailable gateway audit blocked issuance while Console stayed ready", flush=True)
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "fresh-session"], timeout=25), flush=True)
+    restored = json.loads(file.read_text())["users"][0]["user"]["token"]
+    assert lab.api(gateway + pods_path, token=restored) == 200
+
+    # Roll back only feature settings on the candidate. Keep its Outbound Service.
+    settings["gatewayEnabled"] = False
+    write("settings.json", settings)
+    disabled = next(entry for entry in candidate() if entry["kind"] == "Deployment")
+    stop(console)
+    stop(gateway_proc)
+    apply(disabled)
+    k("rollout", "status", "deployment/ok258-console", "--timeout=45s", timeout=50)
+    console = forward("rollback-console-forward", "ok258-console", console_port, 8787)
+    wait_forward("rollback-console-forward")
+    lab.wait_ready(origin, console)
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "disabled"], timeout=15), flush=True)
+    assert lab.status(gateway + pods_path, token=restored) is None
+    stop(console)
+    k("scale", "deployment/oidc", "--replicas=0")
+    apply(distinct["ok258-console"])
+    k("rollout", "status", "deployment/ok258-console", "--timeout=45s", timeout=50)
+    console = forward("reenabled-console-forward", "ok258-console", console_port, 8787)
+    gateway_proc = forward("reenabled-gateway-forward", "ok258-console", gateway_port, 8791)
+    wait_forward("reenabled-console-forward")
+    wait_forward("reenabled-gateway-forward")
+    lab.wait_for(lambda: lab.status(gateway + pods_path, token=restored) == 403, "Re-enable revived a token.")
+    assert lab.api(origin + "/api/console/v0/auth/oidc/start") == 503
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "fresh-session"], timeout=25), flush=True)
+    print("PASS Local sign-in and issuance survive OIDC discovery failure without a federated fallback", flush=True)
+    print("PASS deployment rollback disabled issuance, and re-enable rejected the unexpired pre-rollback grant", flush=True)
+
+
+def ready_postgres(k):
+    try:
+        return bool(k("exec", "deploy/postgres", "--", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", timeout=5))
+    except RuntimeError:
+        return False
+
+
+def qualify(*args):
+    scoped = args[4]
+    try:
+        fixture(*args)
+    except Exception:
+        for arguments in [
+            ["get", "pods", "-o", "wide"], ["get", "events", "--sort-by=.lastTimestamp"],
+            ["logs", "deploy/ok258-console", "--tail=30"], ["logs", "deploy/ok258-target-worker", "--tail=30"],
+            ["logs", "deploy/primary", "--tail=20"], ["logs", "deploy/postgres", "--tail=20"],
+        ]:
+            try:
+                print(lab.run(scoped + arguments, timeout=5), flush=True)
+            except RuntimeError as error:
+                print(error, flush=True)
+        raise
+
+
+if __name__ == "__main__":
+    lab.qualify_runtime = qualify
+    lab.main()

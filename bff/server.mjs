@@ -1,3 +1,4 @@
+import { KUBERNETES_LOCAL_PROFILE } from './security/localIdentityHttp.mjs'
 import { createLocalGatewayRuntime } from './accessGateway/runtime.mjs'
 import { writeSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -141,7 +142,12 @@ export const createConsoleServer = async ({
       gatewayRuntime = createLocalGatewayRuntime({ load: sessionRuntime.localGateway, tls, host, port,
         outboundPort: outbound?.listenPort, expectedOrigin: sessionRuntime.expectedOrigin, env })
     }
-    factory = serverFactory ?? ((handler) => createHttpsServer(tls, handler))
+    const consoleTls = env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' && env.OK_CONSOLE_PROFILE === KUBERNETES_LOCAL_PROFILE
+      ? { ...tls, cert: await tlsFile('OK_CONSOLE_K8S_DEV_CONSOLE_TLS_CERT_FILE'),
+          key: await tlsFile('OK_CONSOLE_K8S_DEV_CONSOLE_TLS_KEY_FILE'), requestCert: true,
+          rejectUnauthorized: false, ca: await tlsFile('OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE') }
+      : tls
+    factory = serverFactory ?? ((handler) => createHttpsServer(consoleTls, handler))
   }
   if (outbound && !outboundServer) throw new Error('Outbound observations require TLS.')
   const server = factory(runtimeHttpFactory({ apiHandler,

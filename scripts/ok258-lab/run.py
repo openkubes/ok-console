@@ -583,11 +583,17 @@ def interrupt(signum, _frame):
     raise InterruptedError(f"Signal {signum} stopped the lab.")
 
 
-signal.signal(signal.SIGTERM, interrupt)
-signal.signal(signal.SIGINT, interrupt)
-before = baseline()
-(EVIDENCE / "baseline-before.json").write_text(json.dumps(before, indent=2) + "\n")
-try:
-    exercise()
-finally:
-    cleanup()
+def main():
+    global before
+    signal.signal(signal.SIGTERM, interrupt)
+    signal.signal(signal.SIGINT, interrupt)
+    before = baseline()
+    (EVIDENCE / "baseline-before.json").write_text(json.dumps(before, indent=2) + "\n")
+    try:
+        exercise()
+    finally:
+        cleanup()
+
+
+if __name__ == "__main__":
+    main()

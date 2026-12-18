@@ -1,15 +1,23 @@
 import { randomUUID, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { createServer } from 'node:https'
 import { createAccessGateway } from '../../access-gateway/http.mjs'
+import { connectDelegatedWorker } from '../../access-gateway/delegatedWorker.mjs'
+import { KUBERNETES_LOCAL_PROFILE } from '../security/localIdentityHttp.mjs'
 import { startTargetWorker } from '../../access-gateway/worker.mjs'
 
 const CHECK_INTERVAL_MS = 2000
 
-async function readPublicCa(file) {
+async function readGatewayPem(file) {
   if (!file?.startsWith('/')) throw new Error('The Local access gateway requires an absolute CA path.')
   const bytes = await readFile(file)
   if (!bytes.length || bytes.length > 65_536) throw new Error('Invalid Local access gateway CA.')
+  return bytes
+}
+
+async function readPublicCa(file) {
+  const bytes = await readGatewayPem(file)
   for (const pem of bytes.toString().trim().split(/(?<=-----END CERTIFICATE-----)\s+(?=-----BEGIN CERTIFICATE-----)/)) {
     if (!/^-----BEGIN CERTIFICATE-----\r?\n(?:[a-zA-Z0-9+/=]+\r?\n)+-----END CERTIFICATE-----$/.test(pem) ||
         !new X509Certificate(pem).ca) throw new Error('The Local access gateway requires public CA certificates.')
@@ -18,6 +26,7 @@ async function readPublicCa(file) {
 }
 
 export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort, expectedOrigin, env }) {
+  const delegated = env.OK_CONSOLE_PROFILE === KUBERNETES_LOCAL_PROFILE
   let gateway
   let active
   let running = false
@@ -41,7 +50,7 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
   const verify = state => {
     state.probe ??= (async () => {
       try {
-        if (state.target.alive() && (await state.target.probe()).status === 200) return true
+        if (state.target.alive() && (!delegated || await gateway.ready()) && (await state.target.probe()).status === 200) return true
       } catch { /* Credential and transport failures retire the whole activation. */ }
       retire(state)
       return false
@@ -56,16 +65,30 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
       const listenPort = Number(configured)
       if (!/^[1-9][0-9]{3,4}$/.test(configured ?? '') || listenPort < 1024 || listenPort > 65535 ||
           listenPort === port || listenPort === outboundPort) throw new Error('Invalid Local access gateway port.')
-      const origin = new URL(expectedOrigin)
-      origin.port = configured
+      const origin = new URL(delegated ? env.OK_CONSOLE_LOCAL_GATEWAY_ORIGIN : expectedOrigin)
+      if (delegated && (origin.protocol !== 'https:' || origin.origin !== env.OK_CONSOLE_LOCAL_GATEWAY_ORIGIN ||
+          origin.origin === expectedOrigin)) throw new Error('The delegated gateway requires a distinct HTTPS origin.')
+      if (!delegated) origin.port = configured
       state.publicOrigin = origin.origin
       state.serverCa = await readPublicCa(env.OK_CONSOLE_LOCAL_GATEWAY_CA_FILE)
+      const listenerTls = delegated ? { ...tls, cert: await readGatewayPem(env.OK_CONSOLE_LOCAL_GATEWAY_TLS_CERT_FILE),
+        key: await readGatewayPem(env.OK_CONSOLE_LOCAL_GATEWAY_TLS_KEY_FILE) } : tls
+      if (delegated) {
+        const leaf = new X509Certificate(listenerTls.cert)
+        const hostname = origin.hostname.replace(/^\[|\]$/g, '')
+        if (!(isIP(hostname) ? leaf.checkIP(hostname) : leaf.checkHost(hostname, { subject: 'never', wildcards: false }))) {
+          throw new Error('The gateway serving certificate does not match the advertised origin.')
+        }
+      }
       gateway ??= await load()
       stage = 'storage'
       if (!await gateway.ready()) throw new Error('Local access gateway storage is unavailable.')
       if (!running) return
       stage = 'target worker'
-      state.target = await startTargetWorker(gateway.file, gateway.profile.revision, () => retire(state))
+      const unavailable = () => retire(state)
+      state.target = delegated
+        ? await connectDelegatedWorker(env, gateway.profile.revision, unavailable)
+        : await startTargetWorker(gateway.file, gateway.profile.revision, unavailable)
       stage = 'target health'
       if (!running || !await verify(state) || !state.target.alive()) throw new Error('Local access gateway target is unavailable.')
       const authorize = async token => {
@@ -79,7 +102,7 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
         if (result.status === 401) retire(state)
         return result
       } }
-      state.listener = createServer({ ...tls, requestTimeout: 5000, headersTimeout: 3500, maxHeaderSize: 8192 },
+      state.listener = createServer({ ...listenerTls, requestTimeout: 5000, headersTimeout: 3500, maxHeaderSize: 8192 },
         createAccessGateway({ profile: gateway.profile, authorize, audit: gateway.audit, target }))
       state.listener.maxConnections = 32
       stage = 'listener'

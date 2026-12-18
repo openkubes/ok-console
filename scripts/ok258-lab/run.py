@@ -566,7 +566,8 @@ def cleanup():
             signal_group(process, signal.SIGKILL)
             process.wait(timeout=4)
         signal_group(process, signal.SIGKILL)
-    for attempted, command in [(PG_ATTEMPTED, DOCKER + ["rm", "-f", NAME + "-pg"]),
+    # -v: `docker rm -f` on a --rm container otherwise leaves its anonymous data volume behind.
+    for attempted, command in [(PG_ATTEMPTED, DOCKER + ["rm", "-f", "-v", NAME + "-pg"]),
                                (KIND_ATTEMPTED, ["kind", "delete", "cluster", "--name", NAME])]:
         if not attempted:
             continue

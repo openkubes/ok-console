@@ -1,4 +1,5 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { rootCertificates } from 'node:tls'
@@ -6,29 +7,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startTargetWorker } from '../../access-gateway/worker.mjs'
 import { createLocalGatewayRuntime } from './runtime.mjs'
 
-vi.mock('node:https', async importOriginal => ({
-  ...await importOriginal<typeof import('node:https')>(),
-  createServer: vi.fn(() => ({
-    listening: false,
-    once: vi.fn(),
-    on: vi.fn(),
-    listen(_port: number, _host: string, ready: () => void) { this.listening = true; ready() },
-    close() { this.listening = false },
-    closeAllConnections: vi.fn(),
-  })),
-}))
 vi.mock('../../access-gateway/worker.mjs', () => ({ startTargetWorker: vi.fn() }))
 
-const setup = (caFile: string) => {
+const freePort = () => new Promise<number>((resolve, reject) => {
+  const server = createServer()
+  server.once('error', reject)
+  server.listen(0, '127.0.0.1', () => {
+    const address = server.address()
+    server.close(error => {
+      if (error) reject(error)
+      else if (!address || typeof address === 'string' || address.port < 1024) reject(new Error('Expected an unprivileged TCP port'))
+      else resolve(address.port)
+    })
+  })
+})
+
+const setup = (caFile: string, gatewayPort: number) => {
   const browserHandler = vi.fn(async (_input: { generation: string }) => {})
   const gateway = {
     browserHandler, profile: { revision: 'fixture' }, file: '/fixture/profile',
     ready: vi.fn(async () => true), audit: vi.fn(),
   }
   const load = vi.fn(async () => gateway)
-  const runtime = createLocalGatewayRuntime({ load, tls: {}, host: '127.0.0.1', port: 8443, outboundPort: 8444,
+  const runtime = createLocalGatewayRuntime({ load, tls: {}, host: '127.0.0.1', port: 443, outboundPort: 444,
     expectedOrigin: 'https://console.example', env: {
-      OK_CONSOLE_LOCAL_GATEWAY_PORT: '8445', OK_CONSOLE_LOCAL_GATEWAY_CA_FILE: caFile,
+      OK_CONSOLE_LOCAL_GATEWAY_PORT: String(gatewayPort), OK_CONSOLE_LOCAL_GATEWAY_CA_FILE: caFile,
     } })
   const end = vi.fn()
   const response = { writeHead: vi.fn(() => ({ end })) }
@@ -45,7 +48,9 @@ const observeActivations = () => {
 
 let directory: string | undefined
 let caFile: string
+let gatewayPort: number
 beforeEach(async () => {
+  gatewayPort = await freePort()
   directory = await mkdtemp(join(tmpdir(), 'local-gateway-runtime-'))
   caFile = join(directory, 'ca.pem')
   await writeFile(caFile, rootCertificates[0])
@@ -61,7 +66,7 @@ afterEach(async () => {
 
 describe('Local gateway runtime', () => {
   it('returns 503 without loading a gateway when inactive', async () => {
-    const { runtime, response, end, load } = setup(caFile)
+    const { runtime, response, end, load } = setup(caFile, gatewayPort)
     await runtime.browser({}, response)
     expect(response.writeHead).toHaveBeenCalledExactlyOnceWith(503, { 'Cache-Control': 'no-store' })
     expect(end).toHaveBeenCalledExactlyOnceWith()
@@ -72,7 +77,7 @@ describe('Local gateway runtime', () => {
     const activated = observeActivations()()
     const alive = vi.fn(() => true)
     vi.mocked(startTargetWorker).mockResolvedValue({ alive, probe: async () => ({ status: 200 }), close: async () => {} })
-    const { runtime, response, end, browserHandler } = setup(caFile)
+    const { runtime, response, end, browserHandler } = setup(caFile, gatewayPort)
     try {
       runtime.start()
       await expect(activated).resolves.toBe('Local access gateway available')
@@ -96,7 +101,7 @@ describe('Local gateway runtime', () => {
       exits.push(onExit)
       return { alive: () => true, probe: async () => ({ status: 200 }), close: async () => {} }
     })
-    const { runtime, response, browserHandler } = setup(caFile)
+    const { runtime, response, browserHandler } = setup(caFile, gatewayPort)
     try {
       const activated = nextActivation()
       runtime.start()

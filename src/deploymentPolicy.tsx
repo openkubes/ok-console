@@ -17,10 +17,11 @@ export function resolveDeploymentPolicyValue(value: unknown): ConsoleDeploymentP
   const document = value as { schema?: unknown; policy?: unknown; clusterLifecycle?: unknown; enrollment?: unknown; canonicalLocalLogin?: unknown }
   if (document.schema !== 'openkubes.console.deployment-policy/v1') return READ_ONLY_UNKNOWN
   if (document.policy === 'default' && document.clusterLifecycle === true) {
+    if (document.enrollment !== true) return DEFAULT_DEPLOYMENT_POLICY
     return {
       ...DEFAULT_DEPLOYMENT_POLICY,
-      ...(document.enrollment === true ? { enrollmentAvailable: true } : {}),
-      ...(document.enrollment === true && document.canonicalLocalLogin === true ? { canonicalLocalLogin: true } : {}),
+      enrollmentAvailable: true,
+      ...(document.canonicalLocalLogin === true ? { canonicalLocalLogin: true } : {}),
     }
   }
   if ((document.policy === 'fixture-read-only' || document.policy === 'observed-read-only' ||

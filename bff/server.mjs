@@ -1,3 +1,4 @@
+import { writeSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { X509Certificate } from 'node:crypto'
 import { isIP } from 'node:net'
@@ -89,6 +90,11 @@ export const createConsoleServer = async ({
     source: observedStateSource,
     ok162Source,
     enrollment: sessionRuntime.enrollment,
+    kubeconfig: sessionRuntime.kubeconfig,
+    kubeconfigAudit: (event) => {
+      const line = Buffer.from(JSON.stringify(event) + '\n')
+      if (writeSync(process.stdout.fd, line) !== line.length) throw new Error('Kubeconfig audit write failed.')
+    },
     ...(sessionRuntime.prototypeEnabled ? { authorizer: prototypeAuthorizer } : {}),
     ...(sessionRuntime.authorizer ? { authorizer: sessionRuntime.authorizer } : {}),
     sessionStore: sessionRuntime.sessionStore,
@@ -134,7 +140,7 @@ export const createConsoleServer = async ({
   if (outbound && !outboundServer) throw new Error('Outbound observations require TLS.')
   const server = factory(runtimeHttpFactory({ apiHandler,
     staticRoot: isolatedInvestigationTrial?.presentation?.staticRoot,
-    readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy }))
+    kubeconfigEnabled: Boolean(sessionRuntime.kubeconfig), readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy }))
   return { server, outboundServer, outboundPort: outbound?.listenPort, sessionRuntime, host, port, branding: branding?.branding ?? null, deploymentPolicy, investigationScenarios: investigationPacks ? [...investigationPacks.keys()] : [], sourceMode: env.OK_CONSOLE_OBSERVED_STATE_MODE ?? 'fixture' }
 }
 

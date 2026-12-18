@@ -23,6 +23,7 @@ import { authorizedSnapshot } from './authorizedSnapshot.mjs'
 import { handleInvestigationHttp, isInvestigationPath } from './investigations/http.mjs'
 import { VM_INVENTORY_HEADER } from './virtualMachineInventory.mjs'
 import { WORKLOAD_INVENTORY_HEADER } from './workloadInventory.mjs'
+import { classifyKubeconfigTarget, KubeconfigDenied, sendKubeconfig } from './kubeconfig/http.mjs'
 import { PILOT_CLUSTER_ID, projectOk162Pilot } from './ok162Pilot.mjs'
 
 const ROUTE_PREFIX = '/api/console/v0'
@@ -237,6 +238,8 @@ export const createConsoleBffHandler = ({
   investigationService = null,
   investigationTimeoutMs,
   investigationAuthorizer = null,
+  kubeconfig = null,
+  kubeconfigAudit = null,
 }) => {
   if (typeof authorizer !== 'function') {
     throw new TypeError('createConsoleBffHandler requires an explicit callable authorizer.')
@@ -247,10 +250,23 @@ export const createConsoleBffHandler = ({
     const requestCorrelationId = correlationId()
     const lifecycle = createLifecycle(requestCorrelationId)
     response.once('finish', () => lifecycle.mark('RESPONSE_SENT'))
+    const kubeconfigTarget = classifyKubeconfigTarget(request.url)
+    let kubeconfigIdentity
+    const auditKubeconfig = (outcome, reason) => {
+      kubeconfigAudit(kubeconfig.audit({ ...kubeconfigTarget, identity: kubeconfigIdentity,
+        correlationId: requestCorrelationId, outcome, reason, now }))
+    }
     return withLifecycle(lifecycle, async () => {
     try {
-      const url = new URL(request.url ?? '/', 'http://console.local')
-      requestObserver({ stage: 'REQUEST_RECEIVED', method: request.method ?? 'UNKNOWN', pathname: url.pathname, correlationId: requestCorrelationId })
+      let url = kubeconfigTarget ? null : new URL(request.url ?? '/', 'http://console.local')
+      const pathname = kubeconfigTarget ? `/api/console/v0/clusters/[redacted]/${kubeconfigTarget.operation}` : url.pathname
+      requestObserver({ stage: 'REQUEST_RECEIVED', method: request.method ?? 'UNKNOWN', pathname, correlationId: requestCorrelationId })
+      if (kubeconfigTarget) {
+        if (!kubeconfig) throw new KubeconfigDenied('DISABLED')
+        if (kubeconfigTarget.hasQuery) throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'Kubeconfig requests do not accept query parameters.')
+        if (!kubeconfigTarget.clusterId) throw new KubeconfigDenied('INVALID_TARGET')
+      }
+      url ??= new URL(request.url, 'http://console.local')
       if (localIdentityHandler && await localIdentityHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
       if (oidcHandler && await oidcHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
       if (localAccessHandler && await localAccessHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
@@ -326,8 +342,18 @@ export const createConsoleBffHandler = ({
         permission: permissionFor(url.pathname),
       })
       lifecycle.mark('AUTHZ_CHECKED')
+      if (kubeconfigTarget) kubeconfigIdentity = authorization.identity
       if (!authorization.allowed) {
         throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot read the requested Console projection.')
+      }
+
+      if (kubeconfigTarget) {
+        const result = await kubeconfig.prepare({ ...kubeconfigTarget, authorization, source, now })
+        try { auditKubeconfig('allow', 'AUTHORIZED') }
+        catch { throw new KubeconfigDenied('AUDIT_UNAVAILABLE') }
+        if (result.body === null) sendJson(response, 200, { available: true }, requestCorrelationId)
+        else sendKubeconfig(response, result, requestCorrelationId)
+        return
       }
 
       const failure = enableFailureInjection ? url.searchParams.get('failure') : null
@@ -401,6 +427,23 @@ export const createConsoleBffHandler = ({
       })
       sendJson(response, 200, payload, requestCorrelationId)
     } catch (error) {
+      if (kubeconfigTarget) {
+        const status = error instanceof ConsoleBffError && [400, 403, 405, 406].includes(error.status) ? error.status : 404
+        const [code, message, reason] = {
+          400: ['VALIDATION_FAILED', 'Kubeconfig requests do not accept query parameters.', 'INVALID_QUERY'],
+          403: ['FORBIDDEN', 'This identity cannot read the requested Console projection.', 'AUTHORIZATION_DENIED'],
+          405: ['FORBIDDEN', 'The Console BFF exposes read-only GET resources only.', 'INVALID_METHOD'],
+          406: ['CONTRACT_INCOMPATIBLE', 'The requested Presentation Contract profile is not supported.', 'INVALID_ACCEPT'],
+          404: ['NOT_FOUND', 'The requested cluster projection was not found.', 'UNAVAILABLE'],
+        }[status]
+        try {
+          if (kubeconfig) auditKubeconfig('deny', error instanceof KubeconfigDenied ? error.reason : reason)
+        } catch { /* The response stays denied when the audit sink is unavailable. */ }
+        if (!response.destroyed && !response.headersSent) {
+          sendJson(response, status, errorResponse(code, message, false, requestCorrelationId), requestCorrelationId)
+        }
+        return
+      }
       if (response.destroyed) return
       if (error instanceof ConsoleBffError) {
         sendJson(

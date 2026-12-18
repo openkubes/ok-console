@@ -1,7 +1,7 @@
 -- Apply 005_local_identity.sql and 011_local_gateway.sql first as the migration owner.
 -- Set runtime_role to a dedicated candidate login with no inherited application or ownership role.
 -- Set runtime_epoch to the candidate-only session epoch and operator_id to the ordinary Local account UUID.
--- Set canonical_epoch to the epoch recorded from the current canonical Console Deployment.
+-- Set canonical_epoch to the trimmed epoch recorded from the current canonical Console Deployment.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SELECT set_config('ok258.runtime_role', :'runtime_role', true);
@@ -10,7 +10,7 @@ SELECT set_config('ok258.canonical_epoch', :'canonical_epoch', true);
 DO $ok258$
 DECLARE
   epoch text := current_setting('ok258.runtime_epoch');
-  canonical text := current_setting('ok258.canonical_epoch');
+  canonical text := btrim(current_setting('ok258.canonical_epoch'), E' \t\r\n\f\013');
   installed text;
   candidate oid := (SELECT oid FROM pg_roles WHERE rolname = current_setting('ok258.runtime_role'));
 BEGIN

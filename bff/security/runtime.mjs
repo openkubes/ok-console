@@ -532,15 +532,16 @@ export const createSessionRuntime = async ({
   if (kubernetesLocal) {
     requiredRelations.push('ok_identity.ok258_login_throttle')
     try {
-      const { rows } = await pgQuery(pool, `WITH login AS (SELECT oid FROM pg_roles WHERE rolname = current_user)
-        SELECT ok_console.ok258_epoch() = $1
+      const { rows } = await pgQuery(pool, `WITH login AS (SELECT oid FROM pg_roles WHERE rolname = session_user)
+        SELECT session_user = current_user AND session_user = $2 AND ok_console.ok258_epoch() = $1
           AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = (SELECT oid FROM login))
           AND bool_and(row_security_active(relation.oid) AND NOT pg_has_role(relation.relowner, 'MEMBER')
             AND NOT has_table_privilege(relation.oid, 'TRUNCATE, REFERENCES, TRIGGER')
             AND EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = relation.oid AND polname = 'ok258_candidate'
               AND polroles = ARRAY[(SELECT oid FROM login)])) AS allowed
         FROM pg_class AS relation WHERE relation.oid IN ('ok_console.sessions'::regclass, 'ok_console.oidc_transactions'::regclass,
-          'ok_console.local_gateway_tokens'::regclass, 'ok_identity.accounts'::regclass)`, [deploymentEpoch])
+          'ok_console.local_gateway_tokens'::regclass, 'ok_identity.accounts'::regclass)`,
+      [deploymentEpoch, decodeURIComponent(new URL(connectionString).username)])
       if (!rows[0]?.allowed) throw new Error('The Kubernetes Local Console role requires scoped authentication row security.')
     } catch (error) {
       await Promise.all(kdfs.map(kdf => kdf.close()))

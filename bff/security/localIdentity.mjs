@@ -187,9 +187,10 @@ const throttleError = (error) => {
   if (typeof code === 'string') safe.code = code
   return safe
 }
-export const ordinaryThrottlePool = (pool) => {
+export const ordinaryThrottlePool = (pool, { kubernetesLocal = false } = {}) => {
+  const throttleTable = kubernetesLocal ? 'ok_identity.ok258_login_throttle' : 'ok_identity.login_throttle'
   const query = (target) => async (sql, ...args) => {
-    try { return await target.query(sql.replaceAll('ok_console.local_access_throttle', 'ok_identity.login_throttle'), ...args) }
+    try { return await target.query(sql.replaceAll('ok_console.local_access_throttle', throttleTable), ...args) }
     catch (error) { throw throttleError(error) }
   }
   return {

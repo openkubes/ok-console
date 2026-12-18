@@ -6,9 +6,12 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 const { publicKey, privateKey } = await generateKeyPair('RS256')
 const issuer = process.env.LAB_OIDC_ISSUER
 const issuerPath = new URL(issuer).pathname
-const client = 'ok258-lab'
-const redirect = process.env.LAB_CONSOLE_ORIGIN + '/api/console/v0/auth/oidc/callback'
-const secret = (await readFile('/fixture/oidc-secret', 'utf8')).trim()
+const clients = new Map(await Promise.all([
+  ['ok258-lab', process.env.LAB_CANONICAL_ORIGIN, 'oidc-secret'],
+  ['ok258-personal', process.env.LAB_CONSOLE_ORIGIN, 'candidate-oidc-secret'],
+].map(async ([id, origin, filename]) => [id, {
+  redirect: origin + '/api/console/v0/auth/oidc/callback', secret: (await readFile('/fixture/' + filename, 'utf8')).trim(),
+}])))
 const codes = new Map()
 const cert = await readFile('/fixture/tls.crt')
 const key = await readFile('/fixture/tls.key')
@@ -22,11 +25,13 @@ createServer({ cert, key }, async (req, res) => {
     token_endpoint_auth_methods_supported: ['client_secret_basic'], code_challenge_methods_supported: ['S256'],
   })
   if (url.pathname === issuerPath + '/jwks') return send(res, 200, { keys: [{ ...await exportJWK(publicKey), kid: 'fixture' }] })
-  if (url.pathname === issuerPath + '/authorize' && url.searchParams.get('redirect_uri') === redirect &&
-      url.searchParams.get('client_id') === client && url.searchParams.get('code_challenge_method') === 'S256') {
+  const client = url.searchParams.get('client_id')
+  const authorization = clients.get(client)
+  if (url.pathname === issuerPath + '/authorize' && authorization && url.searchParams.get('redirect_uri') === authorization.redirect &&
+      url.searchParams.get('code_challenge_method') === 'S256') {
     const code = randomUUID()
-    codes.set(code, { nonce: url.searchParams.get('nonce'), challenge: url.searchParams.get('code_challenge') })
-    const callback = new URL(redirect)
+    codes.set(code, { client, nonce: url.searchParams.get('nonce'), challenge: url.searchParams.get('code_challenge') })
+    const callback = new URL(authorization.redirect)
     callback.searchParams.set('state', url.searchParams.get('state'))
     callback.searchParams.set('code', code)
     return res.writeHead(302, { Location: callback.href }).end()
@@ -40,12 +45,13 @@ createServer({ cert, key }, async (req, res) => {
     const params = new URLSearchParams(body)
     const code = codes.get(params.get('code'))
     codes.delete(params.get('code'))
-    const authenticated = decoded.length === 2 && decoded[0] === client && decoded[1] === secret
-    const matchedRedirect = params.get('redirect_uri') === redirect
+    const credential = clients.get(code?.client)
+    const authenticated = !!credential && decoded.length === 2 && decoded[0] === code.client && decoded[1] === credential.secret
+    const matchedRedirect = params.get('redirect_uri') === credential?.redirect
     const validChallenge = !!code && createHash('sha256').update(params.get('code_verifier') ?? '').digest('base64url') === code.challenge
     if (authenticated && matchedRedirect && validChallenge) {
       const idToken = await new SignJWT({ nonce: code.nonce, auth_time: Math.floor(Date.now() / 1000) })
-        .setProtectedHeader({ alg: 'RS256', kid: 'fixture' }).setIssuer(issuer).setAudience(client)
+        .setProtectedHeader({ alg: 'RS256', kid: 'fixture' }).setIssuer(issuer).setAudience(code.client)
         .setSubject('federated-reader').setIssuedAt().setExpirationTime('1m').sign(privateKey)
       return send(res, 200, { token_type: 'Bearer', access_token: randomUUID(), id_token: idToken, expires_in: 60 })
     }

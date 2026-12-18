@@ -270,6 +270,9 @@ export const createSessionRuntime = async ({
   const mode = env.OK_CONSOLE_SESSION_STORE_MODE ?? 'disabled'
   const profileFile = env.OK_CONSOLE_KUBECONFIG_PROFILES_FILE
   const accessFile = env.OK_CONSOLE_LOCAL_GATEWAY_PROFILE_FILE
+  if (kubernetesLocal && profileFile !== undefined) {
+    throw new SessionRuntimeConfigurationError('The Kubernetes Local profile supports the bounded Local gateway only.')
+  }
   const accessEnabled = accessFile !== undefined && ordinaryLocal && env.OK_CONSOLE_DEPLOYMENT_POLICY === undefined &&
     env.OK_CONSOLE_ENROLLMENT_FILE !== undefined && env.OK_CONSOLE_OBSERVED_STATE_MODE === 'openkubes'
   if (profileFile !== undefined && (mode !== 'postgres' || env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes' ||
@@ -494,7 +497,7 @@ export const createSessionRuntime = async ({
       const pepper = Buffer.from(pepperValue, 'base64')
       authenticationAuditPepper ??= pepper
       identity = new LocalIdentity({ pool, sessions: sessionStore, kdf: identityKdf,
-        throttle: throttleFactory({ pool: ordinaryThrottlePool(pool), pepper }),
+        throttle: throttleFactory({ pool: ordinaryThrottlePool(pool, { kubernetesLocal }), pepper }),
         recoveryEnabled: env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true',
         ...(kubernetesLocal ? { assurance: ['Password', 'ClientCertificate', 'KubernetesDevelopment'] } : {}),
         scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision })
@@ -523,6 +526,20 @@ export const createSessionRuntime = async ({
       return result.rows[0]?.ready === true
     } catch {
       return false
+    }
+  }
+
+  if (kubernetesLocal) {
+    requiredRelations.push('ok_identity.ok258_login_throttle')
+    try {
+      const { rows } = await pgQuery(pool, `SELECT bool_and(row_security_active(oid) AND NOT pg_has_role(relowner, 'MEMBER')) AS allowed
+        FROM pg_class WHERE oid IN ('ok_console.sessions'::regclass, 'ok_console.oidc_transactions'::regclass,
+          'ok_console.local_gateway_tokens'::regclass, 'ok_identity.accounts'::regclass)`)
+      if (!rows[0]?.allowed) throw new Error('The Kubernetes Local Console role requires scoped authentication row security.')
+    } catch (error) {
+      await Promise.all(kdfs.map(kdf => kdf.close()))
+      await pool.end().catch(() => {})
+      throw error
     }
   }
 

@@ -30,18 +30,24 @@ const validateAndSave = async config => {
   await chmod(root + '/operator.kubeconfig', 0o600)
 }
 
-async function verifyFederated(client) {
-  const start = await client.get(origin + '/api/console/v0/auth/oidc/start', { maxRedirects: 0 })
+async function verifyFederated(client, { targetOrigin = origin, retries = 0, candidate = true } = {}) {
+  const startUrl = targetOrigin + '/api/console/v0/auth/oidc/start'
+  let start = await client.get(startUrl, { maxRedirects: 0 })
+  for (let attempt = 0; start.status() === 503 && attempt < retries; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 600))
+    start = await client.get(startUrl, { maxRedirects: 0 })
+  }
   assert.equal(start.status(), 302)
   const authorization = new URL(start.headers().location)
   const authorize = await client.get(process.env.LAB_OIDC_BROWSER + authorization.pathname + authorization.search, { maxRedirects: 0 })
   assert.equal(authorize.status(), 302)
   const callback = await client.get(authorize.headers().location, { maxRedirects: 0 })
   assert.equal(callback.status(), 303)
-  const oidcSession = await client.get(session)
+  const oidcSession = await client.get(targetOrigin + '/api/console/v0/auth/session')
   assert.equal(oidcSession.status(), 200)
   assert.equal((await oidcSession.json()).data.subject.method, 'OIDC')
-  assert.equal((await client.get(cluster)).status(), 200)
+  assert.equal((await client.get(cluster.replace(origin, targetOrigin))).status(), 200)
+  if (!candidate) return
   const csrf = await headers(client)
   assert.equal((await client.post(endpoint, { headers: csrf })).status(), 403)
   for (const [method, path] of [['POST', '/enrollment'], ['POST', '/enrollment/terminal'], ['DELETE', '/enrollment']]) {
@@ -50,10 +56,13 @@ async function verifyFederated(client) {
 }
 
 const mode = process.argv[2]
-if (mode === 'oidc-recovered') {
+if (mode === 'oidc-recovered' || mode === 'canonical-oidc') {
   const client = await playwrightRequest.newContext({ ignoreHTTPSErrors: true })
-  try { await verifyFederated(client) } finally { await client.dispose() }
-  console.log('PASS federated PKCE recovered in the same Console process and enrollment writes remained blocked')
+  const canonical = mode === 'canonical-oidc'
+  try { await verifyFederated(client, canonical ? { targetOrigin: process.env.LAB_CANONICAL_ORIGIN, candidate: false } : { retries: 12 }) }
+  finally { await client.dispose() }
+  console.log(canonical ? 'PASS canonical Console completed its independently configured OIDC sign-in'
+    : 'PASS federated PKCE recovered in the same Console process and enrollment writes remained blocked')
 } else if (!mode) {
   const negative = await playwrightRequest.newContext({ ignoreHTTPSErrors: true })
   const other = await playwrightRequest.newContext({ ignoreHTTPSErrors: true, ...options('other-operator') })
@@ -104,7 +113,7 @@ if (mode === 'oidc-recovered') {
     console.log('PASS Chromium signed in with password and approved client certificate and downloaded the original kubeconfig')
   } finally { await browser.close() }
 } else {
-  const freshLogin = mode === 'fresh-session' || mode === 'no-oidc' || mode === 'startup-outage'
+  const freshLogin = ['fresh-session', 'no-oidc', 'startup-outage', 'disabled'].includes(mode)
   const client = await playwrightRequest.newContext({
     ignoreHTTPSErrors: true, ...options(), ...(freshLogin ? {} : { storageState: savedState }),
   })
@@ -123,6 +132,7 @@ if (mode === 'oidc-recovered') {
     } else {
       assert.equal((await client.get(session)).status(), 200)
       if (['outage', 'startup-outage', 'disabled'].includes(mode)) {
+        if (mode === 'disabled') assert.equal((await client.get(cluster)).status(), 200)
         const expected = mode === 'disabled' ? 404 : 503
         for (let attempt = 0; attempt < 20; attempt++) {
           const availability = await client.get(endpoint + '-availability')

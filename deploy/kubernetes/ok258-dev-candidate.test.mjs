@@ -6,6 +6,7 @@ const baseline = { metadata: { namespace: 'console' }, spec: { template: { spec:
   containers: [{ name: 'console', image: 'current', env: [
     { name: 'OK_CONSOLE_OIDC_ENABLED', value: 'true' },
     { name: 'OK_CONSOLE_ENROLLMENT_FILE', value: '/enrollment/config.json' },
+    { name: 'OK_CONSOLE_OIDC_CLIENT_ID', value: 'canonical' },
     { name: 'OK_CONSOLE_POSTGRES_URL_FILE', value: '/db/url' },
     { name: 'OK_CONSOLE_LOCAL_ACCESS_MODE', value: 'breakglass' },
     { name: 'OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE', value: '/local/accounts.json' },
@@ -20,7 +21,7 @@ const baseline = { metadata: { namespace: 'console' }, spec: { template: { spec:
 } } } }
 const settings = { image: 'candidate', consoleOrigin: 'https://127.0.0.1:58676', gatewayOrigin: 'https://127.0.0.1:58679',
   operatorPin: 'a'.repeat(64), consoleClientPin: 'b'.repeat(64), targetCidr: '10.70.0.12/32', targetPort: 6443,
-  databaseSelector: { 'cnpg.io/cluster': 'console-db' }, producerSelector: { app: 'observer' }, epoch: 'candidate-epoch' }
+  databaseSelector: { 'cnpg.io/cluster': 'console-db' }, producerSelector: { app: 'observer' }, epoch: 'candidate-epoch', oidcClientId: 'candidate' }
 
 describe('Kubernetes Local DEV candidate', () => {
   it('preserves existing input enrollment and isolates target credentials and egress', () => {
@@ -34,9 +35,9 @@ describe('Kubernetes Local DEV candidate', () => {
       { name: 'OK_CONSOLE_LOCAL_ACCESS_MODE', value: 'disabled' },
       { name: 'OK_CONSOLE_POSTGRES_URL_FILE', value: '/run/ok258/postgres/url' },
     ]))
-    expect(console.spec.template.spec.volumes.find(volume => volume.name === 'local-access').secret.items)
-      .toEqual([{ key: 'pepper', path: 'pepper' }])
-    expect(JSON.stringify(console)).not.toMatch(/canonical-db|canonical-receiver-tls|accounts\.json|breakglass/)
+    expect(console.spec.template.spec.volumes.find(volume => volume.name === 'ok258-console-auth').secret.secretName)
+      .toBe('ok258-console-auth')
+    expect(JSON.stringify(console)).not.toMatch(/canonical-db|canonical-receiver-tls|canonical-local|accounts\.json|breakglass/)
     expect(JSON.stringify(console)).not.toContain('ok258-target-credential')
     expect(JSON.stringify(worker)).toContain('ok258-target-credential')
     expect(JSON.stringify(worker)).not.toContain('enrollment/config.json')

@@ -169,7 +169,13 @@ function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStart
       {availableProviders.length > 0 && <div className="auth-provider-list" aria-label="Configured identity providers">
         {availableProviders.map((item, index) => <button type="button" className="auth-provider" key={item.id} onClick={() => { setProvider(item); setStage('oidc-redirect') }}><span className="auth-provider-mark">{index === 0 ? 'OK' : 'ID'}</span><span><strong>Continue with {item.name}</strong><small>{item.detail}</small></span><AuthIcon name="arrow"/></button>)}
       </div>}
-      {authMode === 'breakglass' && onAuthenticateOrdinary && <button type="button" className="auth-local-entry" onClick={() => setStage('ordinary')}>Sign in with a Local account</button>}
+      {authMode === 'breakglass' && onAuthenticateOrdinary && (
+        <button type="button" className="auth-local-entry" onClick={() => setStage('ordinary')}>
+          <AuthIcon name="user"/>
+          <span><strong>Sign in with a Local account</strong></span>
+          <AuthIcon name="arrow" size={16}/>
+        </button>
+      )}
       {(!live || localEnabled) && <>
         <div className="auth-divider"><span>Exceptional access</span></div>
         <button type="button" className="auth-local-entry" onClick={() => setStage('local')}><AuthIcon name="key"/><span><strong>Use a local account</strong><small>{authMode === 'bootstrap' ? 'Bootstrap only · audited' : authMode === 'breakglass' ? 'Break-glass only · audited' : 'Bootstrap / break-glass only · audited'}</small></span><AuthIcon name="arrow" size={16}/></button>

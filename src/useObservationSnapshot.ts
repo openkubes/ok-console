@@ -238,5 +238,6 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
     document.addEventListener('visibilitychange', watch)
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', watch) }
   }, [enabled, snapshotCurrent, detailCurrent, result, detail, wallAged, detailWallAged])
-  return { data, originalEvidence: rawData?.evidence, detail: effectiveDetail, detailError, startedAt: result?.startedAt ?? -Infinity, generation: result?.generation ?? 0, error, aged, loading, retry: () => refreshRef.current('retry') }
+  return { data, originalEvidence: rawData?.evidence, detail: effectiveDetail, detailError, startedAt: result?.startedAt ?? -Infinity, generation: result?.generation ?? 0, error, aged, loading,
+    refresh: () => refreshRef.current('user'), retry: () => refreshRef.current('retry') }
 }

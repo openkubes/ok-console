@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react'
-import { csrfToken } from '../auth/authClient'
+import { changeEnrollment, enrollmentPath as path } from './connectionApi'
 
 type Route = { id: string; clusterName: string }
 type Connection = { clusterName: string; expiresAt: string; state: 'Current' | 'Stale' | 'Expired' | 'WaitingForObservation' | 'WaitingForInstallation' }
 type Options = { routes: Route[]; outbound?: { environmentId: string; connections: Connection[] } }
 type Enrollment = { intent: string; expiresAt: string; installerSha256: string }
-const path = '/api/console/v0/enrollment'
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 const dnsLabel = '[a-z0-9](?:[a-z0-9\\-]{0,61}[a-z0-9])?'
 const states: Record<Connection['state'], string> = {
@@ -13,7 +12,7 @@ const states: Record<Connection['state'], string> = {
   Stale: 'Observation is stale. Waiting for fresh data.',
   Expired: 'This install command has expired. Start a new connection.',
   WaitingForObservation: 'Cluster identity verified. Waiting for the first observation.',
-  WaitingForInstallation: 'Waiting for installation and terminal sign-in.',
+  WaitingForInstallation: 'Waiting for the installer to connect.',
 }
 
 async function loadOptions(signal: AbortSignal): Promise<Options> {
@@ -74,11 +73,9 @@ export function RegisterObservedCluster({ lifecycleAvailable, openRegisteredClus
     setStatus('')
     const input = method === 'Outbound' ? { method, clusterName, environmentId: outbound?.environmentId } : { routeId }
     try {
-      const csrf = csrfToken(document.cookie)
-      if (!csrf) throw new Error('Sign in again before changing a cluster connection.')
-      const response = await fetch(path, { method: operation, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(input) })
+      const response = await changeEnrollment(operation, input)
       if (response.status === 409 && operation === 'POST') throw new Error('That cluster name or route already has a connection. Check the cluster list or resume the original installation.')
-      if (response.status === 409) throw new Error('Move the primary catalogue to a different source before revoking this connection.')
+      if (response.status === 409) throw new Error('The management lifecycle or primary catalogue protects this connection.')
       if (!response.ok) throw new Error('The Console refused this change.')
       if (operation === 'POST') { setExpired(false); setEnrollment(await response.json() as Enrollment) }
       else { setEnrollment(undefined); setStatus('The Console connection was revoked.') }
@@ -135,7 +132,7 @@ export function RegisterObservedCluster({ lifecycleAvailable, openRegisteredClus
         </form>}
         {command && enrollment && <>
           <div className="panel-title"><h2>Install the OpenKubes Producer</h2><span className="ownership-badge">{displayName}</span></div>
-          <p>Run the command in the terminal for this Kubernetes context. The installer will verify the context and ask you to sign in with the same account.</p>
+          <p>{method === 'Outbound' ? 'Run the command once in the target Kubernetes context. Keep the Console signed in in your default browser. The installer uses that session to verify the connection automatically.' : 'Run the command in the terminal for this Kubernetes context. The installer will verify the context and ask you to sign in with the same account.'}</p>
           <label className="form-grid"><span>Install command</span><textarea className="contract-preview" aria-label="Helm install command" readOnly value={command} rows={6}/></label>
           <p><small>Install by <time dateTime={enrollment.expiresAt}>{new Date(enrollment.expiresAt).toLocaleTimeString()}</time>.</small></p>
           <p role="status">{connected ? states.Current : expired ? states.Expired : connection ? states[connection.state] : states.WaitingForInstallation}</p>
@@ -146,7 +143,7 @@ export function RegisterObservedCluster({ lifecycleAvailable, openRegisteredClus
                 void navigator.clipboard.writeText(command).then(() => setStatus('Install command copied.'), () => setStatus('Select and copy the install command.'))
               }}>Copy install command</button>}
           </footer>
-          {method === 'Outbound' && <p><button type="button" className="text-button" disabled={busy} onClick={() => {
+          {method === 'Outbound' && !connected && <p><button type="button" className="text-button" disabled={busy} onClick={() => {
             if (window.confirm(`Revoke the Console connection for ${displayName}?`)) void mutate('DELETE')
           }}>Revoke connection</button></p>}
         </>}

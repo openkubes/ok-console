@@ -4,7 +4,7 @@ import { ConsoleBffError } from '../contract.mjs'
 import { readHostingObservation } from '../ok162Pilot.mjs'
 import { WORKLOAD_INVENTORY_SCHEMA } from '../workloadInventory.mjs'
 import { outboundSource } from './outbound.mjs'
-import { outboundRoute } from './settings.mjs'
+import { hasManagedLifecycle, outboundRoute } from './settings.mjs'
 
 const unavailableInventory = (clusterId) => ({ schema: WORKLOAD_INVENTORY_SCHEMA, clusterId, status: 'unavailable' })
 const sourceFor = (route, row) => new OpenKubesObservedStateAdapter({
@@ -17,6 +17,18 @@ export const createEnrollmentProjection = ({ store, routes, outbound, createSour
   const detail = /^\/clusters\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
   const evidence = /^\/evidence\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
   if (!list && !detail && !evidence && !inventoryClusterId) return primary
+  const revoked = await store.revokedPullRoutes?.(scope) ?? []
+  const hidden = new Set(revoked.flatMap(row => {
+    const route = routes.get(row.route_id)
+    if (!route || route.environmentId !== scope.environmentId || route.tenantId !== row.tenant_id ||
+      !scope.tenantIds.includes(route.tenantId) || primaryEndpoint === route.endpoint.href) return []
+    const id = `cluster-${route.clusterName}`
+    const cluster = primary.clusters.find(item => item.id === id)
+    return cluster && cluster.ownership?.tenantId === route.tenantId &&
+      cluster.ownership?.environmentId === route.environmentId && !hasManagedLifecycle(cluster) ? [id] : []
+  }))
+  if (hidden.size) primary = { ...primary, clusters: primary.clusters.filter(cluster => !hidden.has(cluster.id)),
+    placements: primary.placements.filter(item => !hidden.has(item.targetClusterId)) }
   const rows = await store.eligible(scope)
   const views = await Promise.all(rows.map(async (row) => {
     const pushes = row.connection_method === 'Outbound'
@@ -32,7 +44,7 @@ export const createEnrollmentProjection = ({ store, routes, outbound, createSour
       (route.expectedClusterUid && row.cluster_uid !== route.expectedClusterUid)) return null
     if (previous && (!route.expectedClusterUid || previous.ownership?.environmentId !== route.environmentId ||
       previous.ownership?.tenantId !== route.tenantId)) return null
-    const managed = previous && (previous.role === 'Management plane' || previous.compatibility === 'Supported')
+    const managed = hasManagedLifecycle(previous)
     if (previous && route.stableEvidenceId && previous.evidenceId !== route.stableEvidenceId) return null
     // An explicitly pinned catalogue observation can be refreshed without taking over lifecycle authority.
     const pinnedObservation = route.stableEvidenceId && primary.evidence.some(item => item.id === route.stableEvidenceId &&

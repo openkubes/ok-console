@@ -1,9 +1,15 @@
 -- Apply 005_local_identity.sql and 011_local_gateway.sql first as the migration owner.
 -- Set runtime_role to a dedicated candidate login with no inherited application or ownership role.
--- Set runtime_epoch to the candidate-only session epoch and operator_id to the ordinary Local account UUID.
+-- Set operator_id to the ordinary Local account UUID. The default uses a separate candidate epoch.
+-- Set canonical_local=true only for the in-process canonical Local pool, using the existing canonical epoch.
+\if :{?canonical_local}
+\else
+\set canonical_local false
+\endif
 -- Use the installation's UTF-8 database. Set canonical_epoch from the current canonical Console Deployment.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+SELECT set_config('ok258.canonical_local', :'canonical_local', true);
 SELECT set_config('ok258.runtime_role', :'runtime_role', true);
 SELECT set_config('ok258.runtime_epoch', :'runtime_epoch', true);
 SELECT set_config('ok258.canonical_epoch', :'canonical_epoch', true);
@@ -13,6 +19,7 @@ DECLARE
   -- Match the JavaScript String.trim() used when reading the Console epoch.
   canonical text;
   installed text;
+  shared_epoch boolean := current_setting('ok258.canonical_local')::boolean;
   candidate oid := (SELECT oid FROM pg_roles WHERE rolname = current_setting('ok258.runtime_role'));
 BEGIN
   IF getdatabaseencoding() <> 'UTF8' THEN
@@ -21,8 +28,8 @@ BEGIN
   canonical := btrim(current_setting('ok258.canonical_epoch'), array_to_string(ARRAY(
     SELECT chr(codepoint) FROM unnest(ARRAY[9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,
       8200,8201,8202,8232,8233,8239,8287,12288,65279]) AS points(codepoint)), ''));
-  IF epoch !~ '^[A-Za-z0-9._-]{1,128}$' OR canonical !~ '^[A-Za-z0-9._-]{1,128}$' OR epoch = canonical THEN
-    RAISE EXCEPTION 'Choose a session epoch different from the canonical Console epoch';
+  IF epoch !~ '^[A-Za-z0-9._-]{1,128}$' OR canonical !~ '^[A-Za-z0-9._-]{1,128}$' OR (epoch = canonical) <> shared_epoch THEN
+    RAISE EXCEPTION 'The canonical epoch is only for the explicitly scoped canonical Local login';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE oid = candidate AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)
     OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = candidate)
@@ -31,15 +38,20 @@ BEGIN
     RAISE EXCEPTION 'Use a dedicated unprivileged candidate login with read-only enrollment access';
   END IF;
   IF to_regprocedure('ok_console.ok258_epoch()') IS NULL THEN
-    IF EXISTS (SELECT 1 FROM ok_console.sessions WHERE deployment_epoch = epoch)
-      OR EXISTS (SELECT 1 FROM ok_console.oidc_transactions WHERE deployment_epoch = epoch) THEN
+    IF NOT shared_epoch AND (EXISTS (SELECT 1 FROM ok_console.sessions WHERE deployment_epoch = epoch)
+      OR EXISTS (SELECT 1 FROM ok_console.oidc_transactions WHERE deployment_epoch = epoch)) THEN
       RAISE EXCEPTION 'The candidate session epoch already has authentication rows';
     END IF;
     EXECUTE format('CREATE FUNCTION ok_console.ok258_epoch() RETURNS text LANGUAGE sql IMMUTABLE AS %L', format('SELECT %L::text', epoch));
   ELSE
     EXECUTE 'SELECT ok_console.ok258_epoch()' INTO installed;
     IF installed IS DISTINCT FROM epoch THEN
-      RAISE EXCEPTION 'Review the installed OK-258 authentication policy before changing its epoch';
+      IF NOT shared_epoch OR EXISTS (SELECT 1 FROM pg_stat_activity WHERE usesysid=candidate)
+        OR EXISTS (SELECT 1 FROM ok_console.sessions WHERE deployment_epoch=installed AND revoked_at IS NULL
+          AND LEAST(absolute_expires_at,idle_expires_at)>clock_timestamp()) THEN
+        RAISE EXCEPTION 'Retire the dedicated candidate login and its leases before changing its epoch';
+      END IF;
+      EXECUTE format('CREATE OR REPLACE FUNCTION ok_console.ok258_epoch() RETURNS text LANGUAGE sql IMMUTABLE AS %L', format('SELECT %L::text', epoch));
     END IF;
   END IF;
   IF EXISTS (SELECT 1 FROM pg_policy WHERE polrelid IN (
@@ -55,13 +67,16 @@ $ok258$;
 DROP POLICY IF EXISTS ok258_existing_roles ON ok_console.sessions;
 DROP POLICY IF EXISTS ok258_candidate ON ok_console.sessions;
 CREATE POLICY ok258_existing_roles ON ok_console.sessions USING (current_user <> :'runtime_role');
-CREATE POLICY ok258_candidate ON ok_console.sessions TO :"runtime_role" USING (deployment_epoch = ok_console.ok258_epoch());
+CREATE POLICY ok258_candidate ON ok_console.sessions TO :"runtime_role" USING (
+  deployment_epoch = ok_console.ok258_epoch() AND (NOT :'canonical_local'::boolean OR
+    (authentication_method='Local' AND split_part(authorization_revision, ':', 2)=:'operator_id')));
 ALTER TABLE ok_console.sessions ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS ok258_existing_roles ON ok_console.oidc_transactions;
 DROP POLICY IF EXISTS ok258_candidate ON ok_console.oidc_transactions;
 CREATE POLICY ok258_existing_roles ON ok_console.oidc_transactions USING (current_user <> :'runtime_role');
-CREATE POLICY ok258_candidate ON ok_console.oidc_transactions TO :"runtime_role" USING (deployment_epoch = ok_console.ok258_epoch());
+CREATE POLICY ok258_candidate ON ok_console.oidc_transactions TO :"runtime_role"
+  USING (NOT :'canonical_local'::boolean AND deployment_epoch = ok_console.ok258_epoch());
 ALTER TABLE ok_console.oidc_transactions ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS ok258_existing_roles ON ok_identity.accounts;
@@ -83,7 +98,11 @@ CREATE TABLE IF NOT EXISTS ok_identity.ok258_login_throttle (LIKE ok_identity.lo
 GRANT USAGE ON SCHEMA ok_console, ok_identity TO :"runtime_role";
 GRANT SELECT ON ok_console.cluster_enrollments TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.sessions TO :"runtime_role";
+\if :canonical_local
+REVOKE ALL ON ok_console.oidc_transactions FROM :"runtime_role";
+\else
 GRANT SELECT, INSERT, DELETE ON ok_console.oidc_transactions TO :"runtime_role";
+\endif
 GRANT INSERT ON ok_console.authentication_audit TO :"runtime_role";
 GRANT SELECT ON ok_identity.accounts, ok_identity.state TO :"runtime_role";
 -- PostgreSQL requires UPDATE on a column for the login transaction's SELECT FOR SHARE.

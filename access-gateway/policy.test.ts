@@ -28,16 +28,30 @@ describe('Kubernetes access operation policy', () => {
 type Grant = { revision: string; username: string; grantId: string }
 type UpstreamResponse = { status: number; body: { kind: string; items: unknown[] }; upstreamAuditId?: string }
 
-const setup = (outcome: Grant = { revision: profile.revision, username: profile.username, grantId: 'bound' }) => {
+const setup = (outcome: Grant = { revision: profile.revision, username: profile.username, grantId: 'bound' }, pathPrefix = '') => {
   const authorize = vi.fn(async (): Promise<Grant | null> => outcome)
   const audit = vi.fn(async () => {})
   const target = { read: vi.fn(async (): Promise<UpstreamResponse> => ({ status: 200, body: { kind: 'PodList', items: [] } })) }
-  const handler = createAccessGateway({ profile, authorize, audit, target })
+  const handler = createAccessGateway({ profile, authorize, audit, target, pathPrefix })
   const response = { writeHead: vi.fn(), end: vi.fn(), destroyed: false }
   const request = { url: pods, method: 'GET', headers: { authorization: `Bearer ${token}` } as Record<string, string> }
   return { authorize, audit, target, handler, request, response }
 }
 describe('Kubernetes access credential and audit boundary', () => {
+  it('routes only the literal canonical prefix and never accepts a Console cookie', async () => {
+    const prefix = '/ok258-kubernetes'
+    const { handler, request, response, authorize, target } = setup(undefined, prefix)
+    for (const url of [pods, prefix + 'suffix' + pods, '/ok258%2dkubernetes' + pods]) {
+      await handler({ ...request, url }, response)
+      expect(response.writeHead).toHaveBeenLastCalledWith(403, expect.anything())
+    }
+    await handler({ ...request, url: prefix + pods, headers: { ...request.headers, cookie: 'console=session' } }, response)
+    expect(authorize).not.toHaveBeenCalled()
+    expect(target.read).not.toHaveBeenCalled()
+    await handler({ ...request, url: prefix + pods }, response)
+    expect(response.writeHead).toHaveBeenLastCalledWith(200, expect.anything())
+  })
+
   it('audits before forwarding and rechecks authorization before sending the response', async () => {
     const { handler, request, response, authorize, audit, target } = setup()
     await handler(request, response)

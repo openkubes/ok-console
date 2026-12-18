@@ -3,7 +3,7 @@ import { createContext, useContext, type ReactNode } from 'react'
 // Client view of the server's deployment policy (bff/deploymentPolicy.mjs). Independent of branding.
 // The server enforces the policy; the Console only labels the UI accordingly. Anything unclear makes
 // the Console more restrictive, never less.
-export type ConsoleDeploymentPolicy = { policy: 'default' | 'fixture-read-only' | 'okai-functional-local-development' | 'observed-read-only' | 'unknown'; clusterLifecycleAvailable: boolean; enrollmentAvailable?: boolean }
+export type ConsoleDeploymentPolicy = { policy: 'default' | 'fixture-read-only' | 'okai-functional-local-development' | 'observed-read-only' | 'unknown'; clusterLifecycleAvailable: boolean; enrollmentAvailable?: boolean; canonicalLocalLogin?: boolean }
 
 // eslint-disable-next-line react-refresh/only-export-components
 export const DEFAULT_DEPLOYMENT_POLICY: ConsoleDeploymentPolicy = Object.freeze({ policy: 'default', clusterLifecycleAvailable: true })
@@ -14,10 +14,15 @@ export const READ_ONLY_UNKNOWN: ConsoleDeploymentPolicy = Object.freeze({ policy
 // eslint-disable-next-line react-refresh/only-export-components
 export function resolveDeploymentPolicyValue(value: unknown): ConsoleDeploymentPolicy {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return READ_ONLY_UNKNOWN
-  const document = value as { schema?: unknown; policy?: unknown; clusterLifecycle?: unknown; enrollment?: unknown }
+  const document = value as { schema?: unknown; policy?: unknown; clusterLifecycle?: unknown; enrollment?: unknown; canonicalLocalLogin?: unknown }
   if (document.schema !== 'openkubes.console.deployment-policy/v1') return READ_ONLY_UNKNOWN
   if (document.policy === 'default' && document.clusterLifecycle === true) {
-    return document.enrollment === true ? { ...DEFAULT_DEPLOYMENT_POLICY, enrollmentAvailable: true } : DEFAULT_DEPLOYMENT_POLICY
+    if (document.enrollment !== true) return DEFAULT_DEPLOYMENT_POLICY
+    return {
+      ...DEFAULT_DEPLOYMENT_POLICY,
+      enrollmentAvailable: true,
+      ...(document.canonicalLocalLogin === true ? { canonicalLocalLogin: true } : {}),
+    }
   }
   if ((document.policy === 'fixture-read-only' || document.policy === 'observed-read-only' ||
     (import.meta.env.MODE === 'okai-fixture' && document.policy === 'okai-functional-local-development')) && document.clusterLifecycle === false) {

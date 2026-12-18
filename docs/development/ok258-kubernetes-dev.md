@@ -83,6 +83,14 @@ A gateway disable keeps the read-only Console running. Re-render and apply with 
 
 For full candidate removal, remove its Console Deployment and Service and then its dedicated allowances. Disable login for its database role. Keep the reviewed authentication row policies, additive migrations and audit history. Verify canonical revision 77, both serving replicas, OIDC, the Outbound UID and fresh Evidence. After a later approved re-enable, require an unexpired prior token to fail and verify a new download succeeds.
 
+## Canonical ok-shared DEV limits
+
+Canonical Local login uses the existing Console URL. The `/ok258-kubernetes` route reaches the dedicated token-only listener. The initial workflow is scoped to one approved Local operator, one `ok-ai` cluster, and `ok258-personal`.
+
+- The owner issues a **45-minute Kubernetes TokenRequest** to the dedicated worker ServiceAccount. Save it only in the worker-mounted Secret. The effective expiry is the time returned by Kubernetes. After expiry, the gateway withdraws Get Kubeconfig until an authorized owner renews the credential. OIDC, break-glass, and the Console remain available.
+- Each downloaded kubeconfig has a **gateway grant of at most 15 minutes**. Local sign-out, redownload, worker unavailability, or a gateway restart can invalidate it earlier. Download a fresh kubeconfig after restarting the gateway.
+- Use **one gateway-enabled canonical Console replica**. Gateway generation is held in the Console process. Multiple active replicas can reject each other's grants. Restore the ordinary replica count only after disabling the gateway.
+
 ## Disposable qualification
 
 ```sh

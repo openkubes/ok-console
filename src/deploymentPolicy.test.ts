@@ -4,6 +4,12 @@ import { DEFAULT_DEPLOYMENT_POLICY, resolveDeploymentPolicyValue } from './deplo
 const schema = 'openkubes.console.deployment-policy/v1'
 
 describe('Console view of the deployment policy', () => {
+  it('only shows canonical Local login for the explicit live enrollment policy', () => {
+    const policy = { schema, policy: 'default', clusterLifecycle: true, canonicalLocalLogin: true }
+    expect(resolveDeploymentPolicyValue(policy)).toBe(DEFAULT_DEPLOYMENT_POLICY)
+    expect(resolveDeploymentPolicyValue({ ...policy, enrollment: true }).canonicalLocalLogin).toBe(true)
+  })
+
   it('reads the default and the fixture-read-only policy', () => {
     expect(resolveDeploymentPolicyValue({ schema, policy: 'default', clusterLifecycle: true })).toBe(DEFAULT_DEPLOYMENT_POLICY)
     expect(resolveDeploymentPolicyValue({ schema, policy: 'fixture-read-only', clusterLifecycle: false })).toEqual({ policy: 'fixture-read-only', clusterLifecycleAvailable: false })

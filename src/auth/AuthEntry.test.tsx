@@ -30,6 +30,21 @@ describe('shared branded login shell', () => {
     expect(screen.queryAllByRole('button', { name: 'Sign in' })).toHaveLength(mode === 'local' ? 1 : 0)
   })
 
+  it('shows all three canonical DEV sign-in paths without mixing ordinary and exceptional forms', async () => {
+    const ordinary = vi.fn(async () => session)
+    const authenticated = vi.fn()
+    render(<AuthEntry authMode="breakglass" onAuthenticated={authenticated} onAuthenticateOrdinary={ordinary}/>)
+    expect(screen.getByRole('button', { name: /Continue with/ })).toBeVisible()
+    expect(screen.getByRole('button', { name: /Use a local account/ })).toHaveTextContent('Break-glass only')
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with a Local account' }))
+    expect(screen.queryByLabelText('Operational reason')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'reader' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'fixture-password' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Sign in$/ }))
+    await waitFor(() => expect(authenticated).toHaveBeenCalledWith(session))
+    expect(ordinary).toHaveBeenCalledWith({ username: 'reader', password: 'fixture-password', reason: '' })
+  })
+
   it('keeps ordinary local login distinct from exceptional access and federation', () => {
     render(<AuthEntry authMode="local" onAuthenticated={vi.fn()}/>)
     expect(screen.getByText('Local authentication')).toBeInTheDocument()

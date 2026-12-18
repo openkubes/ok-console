@@ -13,7 +13,7 @@ export type PrototypeSession = {
   reason?: string
 }
 
-type AuthStage = 'entry' | 'oidc-redirect' | 'oidc-review' | 'local' | 'local-review'
+type AuthStage = 'entry' | 'oidc-redirect' | 'oidc-review' | 'local' | 'local-review' | 'ordinary'
 type AuthIconName = 'arrow' | 'check' | 'eye' | 'key' | 'lock' | 'shield' | 'user'
 
 const providers = [
@@ -82,10 +82,11 @@ function SessionReview({ session, title, onEnter, onBack }: { session: Prototype
   </>
 }
 
-function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStartOidc, onAuthenticateLocal, serviceError, onRetry }: {
+function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStartOidc, onAuthenticateLocal, onAuthenticateOrdinary, serviceError, onRetry }: {
   onAuthenticated: (session: PrototypeSession) => void
   authMode?: AuthMode
   onStartOidc?: () => void
+  onAuthenticateOrdinary?: (credentials: LocalAccessCredentials) => Promise<PrototypeSession>
   onAuthenticateLocal?: (credentials: LocalAccessCredentials) => Promise<PrototypeSession>
   serviceError?: string
   onRetry?: () => void
@@ -168,6 +169,13 @@ function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStart
       {availableProviders.length > 0 && <div className="auth-provider-list" aria-label="Configured identity providers">
         {availableProviders.map((item, index) => <button type="button" className="auth-provider" key={item.id} onClick={() => { setProvider(item); setStage('oidc-redirect') }}><span className="auth-provider-mark">{index === 0 ? 'OK' : 'ID'}</span><span><strong>Continue with {item.name}</strong><small>{item.detail}</small></span><AuthIcon name="arrow"/></button>)}
       </div>}
+      {authMode === 'breakglass' && onAuthenticateOrdinary && (
+        <button type="button" className="auth-local-entry" onClick={() => setStage('ordinary')}>
+          <AuthIcon name="user"/>
+          <span><strong>Sign in with a Local account</strong></span>
+          <AuthIcon name="arrow" size={16}/>
+        </button>
+      )}
       {(!live || localEnabled) && <>
         <div className="auth-divider"><span>Exceptional access</span></div>
         <button type="button" className="auth-local-entry" onClick={() => setStage('local')}><AuthIcon name="key"/><span><strong>Use a local account</strong><small>{authMode === 'bootstrap' ? 'Bootstrap only · audited' : authMode === 'breakglass' ? 'Break-glass only · audited' : 'Bootstrap / break-glass only · audited'}</small></span><AuthIcon name="arrow" size={16}/></button>
@@ -175,6 +183,8 @@ function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStart
       <p className="auth-privacy"><AuthIcon name="lock" size={14}/>No fleet or infrastructure data is exposed before sign-in.</p>
     </>}
 
+    {stage === 'ordinary' && authMode === 'breakglass' && onAuthenticateOrdinary &&
+      <OrdinaryLocalLogin onAuthenticated={onAuthenticated} onAuthenticateLocal={onAuthenticateOrdinary} onBack={reset}/>}
     {stage === 'oidc-redirect' && <>
       <button className="auth-back" type="button" onClick={reset}>← All sign-in methods</button>
       <div className="auth-heading"><span className="auth-kicker">Federated sign-in</span><h1>Continue to {provider.name}</h1><p>{oidcEnabled ? 'The Console redirects to the configured provider.' : 'The production Console will redirect to the configured provider.'} <AuthorityName/> never receives your provider password.</p></div>
@@ -205,10 +215,11 @@ function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStart
   </>
 }
 
-function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError, onRetry, federated }: {
+function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError, onRetry, federated, onBack }: {
   onAuthenticated: (session: PrototypeSession) => void
   onAuthenticateLocal?: (credentials: LocalAccessCredentials) => Promise<PrototypeSession>
   federated?: () => void
+  onBack?: () => void
   serviceError?: string
   onRetry?: () => void
 }) {
@@ -230,7 +241,8 @@ function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError
     finally { setPassword(''); setPending(false) }
   }
   return <>
-    <div className="auth-heading"><span className="auth-kicker">Local sign-in</span><h1>Sign in to <BrandShortName/></h1><p>{federated ? 'Local sign-in requires your approved client certificate and password.' : 'Local development · ok-local · password authentication without MFA. No external identity provider is required.'}</p></div>
+    {onBack && <button className="auth-back" type="button" onClick={onBack}>← Back to sign-in</button>}
+    <div className="auth-heading"><span className="auth-kicker">Local sign-in</span><h1>Sign in to <BrandShortName/></h1><p>{onBack ? 'Enter your Local username and password.' : federated ? 'Local sign-in requires your approved client certificate and password.' : 'Local development · ok-local · password authentication without MFA. No external identity provider is required.'}</p></div>
     {serviceError && <div className="auth-error" role="alert">{serviceError}{onRetry && <button type="button" className="auth-text-button" onClick={onRetry}>Retry session check</button>}</div>}
     {federated && <button className="auth-primary" type="button" onClick={federated}>Continue with identity provider</button>}
     <form className="auth-local-form" onSubmit={submit}>

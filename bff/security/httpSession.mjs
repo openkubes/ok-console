@@ -149,7 +149,9 @@ export const handleSessionHttp = async ({
       return true
     }
     try { await run('AUDIT', () => audit({ method: context.subject?.method ?? 'OIDC', outcome: 'Revoked', cause: 'VERIFIED', correlationId, reason: 'Session revoked by logout' })) } catch {
-      sendJson(response, 503, securityError('SESSION_UNAVAILABLE', 'The Console session service is not configured.', correlationId), correlationId)
+      // The session family is already durably revoked. End the browser session while reporting
+      // the missing audit event separately from a failure to revoke the session.
+      sendJson(response, 503, securityError('SESSION_REVOKED_AUDIT_FAILED', 'Signed out. The authentication audit service is unavailable.', correlationId), correlationId, { 'Set-Cookie': clearCookies })
       return true
     }
     response.writeHead(204, responseHeaders(correlationId, { 'Set-Cookie': clearCookies }))

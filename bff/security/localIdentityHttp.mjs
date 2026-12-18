@@ -2,7 +2,7 @@ import { IdentityError } from './localIdentity.mjs'
 import { validateCsrf } from './session.mjs'
 import { boundedCorrelation, startErrorCode } from '../diagnostics.mjs'
 import { deliverIssuedSession, RESPONSE_FAILED, WITHDRAWN_REASON } from './issuedSession.mjs'
-import { KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
+import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
 
 // Authentication-assurance mode for the in-cluster Local profile (ok-kubernetes-dev).
 //   client-cert (default): Local password + a pinned browser client certificate (a possession factor).
@@ -27,7 +27,7 @@ export const localIdentityPeer = (env, socket) => env.OK_CONSOLE_PROFILE !== KUB
 const ROOT = '/api/console/v0/local-identity'
 const REJECTION = JSON.stringify({ error: { code: 'LOCAL_IDENTITY_REJECTED', message: 'Local identity request could not be completed.' } })
 
-export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, audit = async () => {}, allowPeer = () => true, management = true }) => async ({ request, response, pathname, correlationId }) => {
+export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, audit = async () => {}, allowPeer = () => true, management = true, ready = async () => true }) => async ({ request, response, pathname, correlationId }) => {
   if (pathname !== ROOT && !pathname.startsWith(`${ROOT}/`)) return false
   const operation = pathname.slice(ROOT.length + 1)
   const method = operation === 'list' ? 'GET' : 'POST'
@@ -58,6 +58,7 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
       if (!input || Array.isArray(input) || typeof input !== 'object') throw new IdentityError(400)
     }
     if (operation === 'login') {
+      if (!await ready()) throw new IdentityError()
       const issued = await identity.login(input, correlationId)
       // Past this point the credential was verified and the session audited LoginGranted.
       await deliverIssuedSession({
@@ -92,6 +93,8 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
 }
 
 export const validateLocalIdentityProfile = (env) => {
+  const canonical = canonicalLocalAccess(env)
+  if (env.OK_CONSOLE_LOCAL_CANONICAL !== undefined && !canonical) throw new IdentityError()
   const enabled = env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED
   if (enabled === undefined || enabled === 'false') return false
   if (enabled !== 'true') throw new IdentityError()
@@ -104,7 +107,14 @@ export const validateLocalIdentityProfile = (env) => {
       origin.origin !== env.OK_CONSOLE_ORIGIN || env.OK_CONSOLE_SESSION_STORE_MODE !== 'postgres' ||
       env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes' || !env.OK_CONSOLE_ENROLLMENT_FILE ||
       env.OK_CONSOLE_DEPLOYMENT_POLICY !== undefined || env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true' ||
-      env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true' || (env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled') !== 'disabled') throw new IdentityError()
+      env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true') throw new IdentityError()
+    if (canonical) {
+      if (env.OK_CONSOLE_OIDC_ENABLED !== 'true' || env.OK_CONSOLE_LOCAL_ACCESS_MODE !== 'breakglass' ||
+          localIdentityAssurance(env) !== LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator ||
+          env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true' ||
+          !env.OK_CONSOLE_LOCAL_POSTGRES_URL_FILE?.startsWith('/') ||
+          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(env.OK_CONSOLE_LOCAL_OPERATOR_ID ?? '')) throw new IdentityError()
+    } else if ((env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled') !== 'disabled') throw new IdentityError()
     if (localIdentityAssurance(env) === LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator) {
       // Trusted single-operator DEV: no browser client certificate. Default-off; the single-operator
       // assertion is mandatory and client-certificate material must be absent so this mode can never be

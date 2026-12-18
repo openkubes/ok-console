@@ -77,7 +77,8 @@ export const createEnrollmentStore = (pool) => ({
           WHERE requested.intent_id=$1 AND requested.connection_method='Outbound' AND requested.revoked_at IS NULL
             AND requested.expires_at > clock_timestamp() AND expired.environment_id=requested.environment_id
             AND expired.tenant_id=requested.tenant_id AND expired.cluster_uid=$2 AND expired.connection_method='Outbound'
-            AND expired.revoked_at IS NULL AND expired.activated_at IS NULL AND expired.expires_at <= clock_timestamp()`, [intentId, clusterUid])
+            AND expired.outbound_cluster_name IS NULL AND expired.revoked_at IS NULL
+            AND expired.activated_at IS NULL AND expired.expires_at <= clock_timestamp()`, [intentId, clusterUid])
         const result = await pool.query(`UPDATE ok_console.cluster_enrollments
           SET cluster_uid=$2, server_certificate=$3, peer_fingerprint=$4
           WHERE intent_id=$1 AND connection_method='Outbound' AND revoked_at IS NULL AND expires_at > clock_timestamp()
@@ -146,7 +147,7 @@ export const createEnrollmentStore = (pool) => ({
           AND request.terminal_grant_expires_at > clock_timestamp()
           AND old.environment_id=request.environment_id AND old.tenant_id=request.tenant_id
           AND old.cluster_uid=$2 AND old.connection_method='Outbound' AND old.revoked_at IS NULL
-          AND old.activated_at IS NULL AND old.expires_at <= clock_timestamp()`,
+          AND old.outbound_cluster_name IS NULL AND old.activated_at IS NULL AND old.expires_at <= clock_timestamp()`,
       [intent, clusterUid, digest, challenge, peer])
       const result = await pool.query(`UPDATE ok_console.cluster_enrollments
       SET cluster_uid=$2, server_certificate=$3, peer_fingerprint=$4,

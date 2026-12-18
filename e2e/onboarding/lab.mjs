@@ -477,6 +477,11 @@ async function qualify() {
     await page.goto(`${consoleOrigin}/#/clusters`)
     const row = page.getByRole('row').filter({ hasText: pull.clusterName })
     const revokeFromList = async () => {
+      const available = await session.request.get(`${endpoint}/connections`)
+      assert.equal(available.status(), 200)
+      assert.ok((await available.json()).connections.some(connection => connection.clusterId === previous.id),
+        'The activated connection must be eligible for deregistration.')
+      await page.reload()
       await row.getByLabel(`Actions for ${pull.clusterName}`).click()
       page.once('dialog', dialog => dialog.accept())
       const revoked = page.waitForResponse(response => response.url() === endpoint && response.request().method() === 'DELETE')

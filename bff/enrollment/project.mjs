@@ -34,8 +34,13 @@ export const createEnrollmentProjection = ({ store, routes, outbound, createSour
   const rows = await store.eligible(scope)
   const views = await Promise.all(rows.map(async (row) => {
     const pushes = row.connection_method === 'Outbound'
-    const route = pushes ? outbound && outboundRoute(outbound, row) : routes.get(row.route_id)
+    const pull = routes.get(row.route_id)
+    const route = pushes ? outbound && outboundRoute(outbound, row) : pull
     if (!route || route.environmentId !== row.environment_id || route.tenantId !== row.tenant_id) return null
+    const stableEvidenceId = pushes && row.outbound_cluster_name
+      ? (pull?.clusterName === route.clusterName && pull.environmentId === route.environmentId && pull.tenantId === route.tenantId
+          ? pull.stableEvidenceId : undefined)
+      : route.stableEvidenceId
     // The promoted hosting producer is already queried as the primary catalogue.
     if (primaryClusterUid === row.cluster_uid && (pushes || primaryEndpoint === route.endpoint.href)) return null
     const clusterId = `cluster-${route.clusterName}`
@@ -47,11 +52,11 @@ export const createEnrollmentProjection = ({ store, routes, outbound, createSour
     if (previous && (!route.expectedClusterUid || previous.ownership?.environmentId !== route.environmentId ||
       previous.ownership?.tenantId !== route.tenantId)) return null
     const managed = hasManagedLifecycle(previous)
-    if (previous && route.stableEvidenceId && previous.evidenceId !== route.stableEvidenceId) return null
+    if (previous && stableEvidenceId && previous.evidenceId !== stableEvidenceId) return null
     // An explicitly pinned catalogue observation can be refreshed without taking over lifecycle authority.
-    const pinnedObservation = route.stableEvidenceId && primary.evidence.some(item => item.id === route.stableEvidenceId &&
+    const pinnedObservation = stableEvidenceId && primary.evidence.some(item => item.id === stableEvidenceId &&
       item.clusterId === clusterId && item.type === 'Observation' && item.classification !== 'Immutable')
-    const reference = managed && !pinnedObservation ? evidenceId : previous?.evidenceId ?? route.stableEvidenceId ?? evidenceId
+    const reference = managed && !pinnedObservation ? evidenceId : previous?.evidenceId ?? stableEvidenceId ?? evidenceId
     if (primary.evidence.some(item => item.id === reference && (item.clusterId !== clusterId ||
       item.classification === 'Immutable' || item.type !== 'Observation'))) return null
     if (!list && detail !== clusterId && inventoryClusterId !== clusterId && evidence !== reference) return null

@@ -248,6 +248,25 @@ describe('Console enrollment boundary', () => {
     expect(result.evidence).toMatchObject([{ id: 'ev-original-address', freshness: 'Current' }])
   })
 
+  it('projects the verified Outbound source at the original Pull Evidence address after the catalogue placeholder is removed', async () => {
+    const pull = { ...route, id: 'legacy-route', expectedClusterUid: uid, stableEvidenceId: 'ev-original-address' }
+    const ownership = { environmentId: 'lab', tenantId: 'team' }
+    const primary = { environment: { id: 'lab' }, clusters: [], placements: [], evidence: [], sourceHealth: { freshness: 'Current' } }
+    const migrated = { ...row, route_id: pull.id, outbound_cluster_name: pull.clusterName, connection_method: 'Outbound',
+      outbound_snapshot: {
+        ...primary, observedAt: new Date().toISOString(),
+        clusters: [{ id: 'cluster-target', name: 'target', role: 'Workload cluster', profile: 'Kubernetes observation',
+          evidenceId: 'ev-target-hosting-state', readiness: 'Ready', ownership }],
+        evidence: [{ id: 'ev-target-hosting-state', clusterId: 'cluster-target', observedAt: new Date().toISOString(), freshness: 'Current', ownership }],
+      } }
+    const store = { eligible: async () => [migrated], revokedPullRoutes: async () => [migrated] }
+    const project = createEnrollmentProjection({ store, routes: new Map([[pull.id, pull]]),
+      outbound: { url: new URL('https://receiver.example.test'), namespace: 'observations' } })
+    const result = await project({ primary, scope, resource: '/evidence/ev-original-address' })
+    expect(result.clusters).toMatchObject([{ id: 'cluster-target', evidenceId: 'ev-original-address' }])
+    expect(result.evidence).toMatchObject([{ id: 'ev-original-address', freshness: 'Current' }])
+  })
+
   it('keeps the lifecycle authority and immutable receipt while exposing the independent Kubernetes observation', async () => {
     const ownership = { environmentId: 'lab', tenantId: 'team' }
     const managed = { id: 'cluster-target', name: 'target', role: 'Workload cluster', profile: 'Managed',

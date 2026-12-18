@@ -311,8 +311,10 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "disabled"], timeout=15), flush=True)
     assert lab.status(gateway + pods_path, token=restored) is None
     stop(console)
+    stop(oidc_forward)
     k("scale", "deployment/oidc", "--replicas=0")
-    lab.wait_for(lambda: not k("get", "pods", "-l", "fixture=oidc", "-o", "name"), "The OIDC fixture was still running.")
+    lab.wait_for(lambda: not k("get", "pods", "-l", "fixture=oidc", "-o", "name"),
+                 "The OIDC fixture was still running after its Kubernetes termination grace period.", timeout=50)
     apply(distinct["ok258-console"])
     k("rollout", "status", "deployment/ok258-console", "--timeout=45s", timeout=50)
     console = forward("reenabled-console-forward", "ok258-console", console_port, 8787)

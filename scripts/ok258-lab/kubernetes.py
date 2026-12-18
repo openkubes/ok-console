@@ -84,6 +84,15 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
         lab.wait_for(lambda: "Forwarding from 127.0.0.1" in (lab.EVIDENCE / (label + ".log")).read_text(),
                      "Disposable port forward did not open: " + label)
 
+    def activations():
+        return k("logs", "deployment/ok258-console").splitlines().count("Local access gateway available")
+
+    def forward_gateway(label, previous=0):
+        lab.wait_for(lambda: activations() > previous, "The mTLS worker and gateway listener did not become ready.")
+        process = forward(label, "ok258-console", gateway_port, 8791)
+        wait_forward(label)
+        return process
+
     run(["kind", "load", "docker-image", "--name", lab.NAME, IMAGE], timeout=120)
     pg_port, console_port, gateway_port, oidc_port = [lab.port() for _ in range(4)]
     assert len({pg_port, console_port, gateway_port, oidc_port}) == 4
@@ -212,11 +221,10 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     apply(*items)
     k("rollout", "status", "deployment/ok258-console", "--timeout=60s", timeout=68)
     console = forward("console-forward", "ok258-console", console_port, 8787)
-    gateway_proc = forward("gateway-forward", "ok258-console", gateway_port, 8791)
     wait_forward("console-forward")
-    wait_forward("gateway-forward")
     lab.wait_ready(origin, console)
-    lab.wait_for(lambda: lab.status(gateway + "/api") == 401, "The mTLS worker and gateway listener did not become ready.")
+    gateway_proc = forward_gateway("gateway-forward")
+    assert lab.api(gateway + "/api") == 401
     lab.wait_for(lambda: sql("SELECT activated_at IS NOT NULL AND outbound_observed_at IS NOT NULL FROM ok_console.cluster_enrollments;") == "t",
                  "Actual Outbound observation was not recorded.")
     print("PASS Kubernetes candidate ready and actual mTLS Outbound observation active", flush=True)
@@ -246,6 +254,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     assert "ok258-target-credential" not in [v.get("secret", {}).get("secretName") for v in distinct["ok258-console"]["spec"]["template"]["spec"]["volumes"]]
     print("PASS browser download works unchanged with kubectl, scoped denials and PostgreSQL/upstream audit", flush=True)
 
+    previous_activation = activations()
     k("scale", "deployment/ok258-target-worker", "--replicas=0")
     previous_outbound = sql("SELECT outbound_observed_at FROM ok_console.cluster_enrollments;")
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "outage"], timeout=25), flush=True)
@@ -256,8 +265,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     k("scale", "deployment/ok258-target-worker", "--replicas=1")
     k("rollout", "status", "deployment/ok258-target-worker", "--timeout=45s", timeout=50)
     stop(gateway_proc)
-    gateway_proc = forward("worker-recovered-gateway-forward", "ok258-console", gateway_port, 8791)
-    wait_forward("worker-recovered-gateway-forward")
+    gateway_proc = forward_gateway("worker-recovered-gateway-forward", previous_activation)
     lab.wait_for(lambda: lab.status(gateway + pods_path, token=token) == 403, "Recovery did not reject the old token.")
     print("PASS separate worker outage left Console and Outbound healthy and recovery rejected the old grant", flush=True)
 
@@ -267,13 +275,13 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     assert lab.api(gateway + pods_path, token=recovered) == 200
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "logout"], timeout=15), flush=True)
     assert lab.api(gateway + pods_path, token=recovered) == 403
+    previous_activation = activations()
     sql("REVOKE INSERT ON ok_console.local_gateway_audit FROM console;")
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "outage"], timeout=25), flush=True)
     assert lab.api(origin + "/health/ready") == 204
     sql("GRANT INSERT ON ok_console.local_gateway_audit TO console;")
     stop(gateway_proc)
-    gateway_proc = forward("audit-recovered-gateway-forward", "ok258-console", gateway_port, 8791)
-    wait_forward("audit-recovered-gateway-forward")
+    gateway_proc = forward_gateway("audit-recovered-gateway-forward", previous_activation)
     lab.wait_for(lambda: lab.status(gateway + pods_path, token=recovered) == 403, "Audit recovery revived the old grant.")
     print("PASS unavailable gateway audit blocked issuance while Console stayed ready", flush=True)
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "fresh-session"], timeout=25), flush=True)
@@ -298,9 +306,8 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     apply(distinct["ok258-console"])
     k("rollout", "status", "deployment/ok258-console", "--timeout=45s", timeout=50)
     console = forward("reenabled-console-forward", "ok258-console", console_port, 8787)
-    gateway_proc = forward("reenabled-gateway-forward", "ok258-console", gateway_port, 8791)
     wait_forward("reenabled-console-forward")
-    wait_forward("reenabled-gateway-forward")
+    gateway_proc = forward_gateway("reenabled-gateway-forward")
     lab.wait_for(lambda: lab.status(gateway + pods_path, token=restored) == 403, "Re-enable revived a token.")
     assert lab.api(origin + "/api/console/v0/auth/oidc/start") == 503
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "fresh-session"], timeout=25), flush=True)

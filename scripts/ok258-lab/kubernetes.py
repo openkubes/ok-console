@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import signal
 import sys
 import time
 from urllib import error, request
@@ -16,7 +15,7 @@ import run as lab
 NS = "ok258-lab"
 IMAGE = sys.argv[3]
 PYTHON = "python@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e"
-POSTGRES = "postgres@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67"
+POSTGRES = "postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685"
 lab.ENV.update({"LAB_DB_TLS": "true", "LAB_ROOT": str(lab.ROOT)})
 node = ["node"]
 
@@ -78,7 +77,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
 
     def stop(process):
         if process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
+            process.terminate()
             process.wait(timeout=8)
 
     def wait_forward(label):
@@ -116,7 +115,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
                  "-v", "ON_ERROR_STOP=1", "-c", statement)
 
     lab.wait_for(lambda: ready_postgres(k), "TLS fixture PostgreSQL did not come up.")
-    pg_forward = forward("postgres-forward", "postgres", pg_port, 5432)
+    forward("postgres-forward", "postgres", pg_port, 5432)
     wait_forward("postgres-forward")
     write("app-db", app_password)
     write("admin-db", f"postgresql://postgres:{pg_password}@127.0.0.1:{pg_port}/console")
@@ -129,7 +128,6 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     write("subjects.json", {"version": "v1", "subjects": [{"providerSubject": "federated-reader", "identityId": "federated-reader",
         "displayName": "Federated Lab Reader", "assurance": ["OIDC"], "tenantIds": ["lab-tenant"], "permissions": ["clusters.read"]}]})
     run(node + [str(lab.SCRIPTS / "seed.mjs")])
-    stop(pg_forward)
 
     pod("oidc", IMAGE, 9443, {"tls.crt": "oidc.pem", "tls.key": "oidc.key", "oidc-secret": "oidc-secret"},
         env={"LAB_OIDC_ISSUER": issuer, "LAB_CONSOLE_ORIGIN": origin},

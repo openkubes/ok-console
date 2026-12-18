@@ -1,10 +1,12 @@
 import { createAttempt, attachAttempt } from '../diagnostics.mjs'
+import { normalizeVirtualMachineInventory, VM_INVENTORY_HEADER } from '../virtualMachineInventory.mjs'
+import { normalizeWorkloadInventory, WORKLOAD_INVENTORY_HEADER } from '../workloadInventory.mjs'
 import { classifySourceFailure, sourceTransportError, sourceDeadlineError, sourceHttpError } from './sourceFailure.mjs'
 
 const QUERY_VERSION = 'observed.openkubes.io/v0alpha2'
 const QUERY_KIND = 'ConsoleObservedState'
 const DEFAULT_TIMEOUT_MS = 5_000
-const DEFAULT_STALE_AFTER_MS = 5 * 60 * 1_000
+export const DEFAULT_STALE_AFTER_MS = 5 * 60 * 1_000
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 const MAX_FUTURE_SKEW_MS = 60 * 1_000
 
@@ -513,6 +515,32 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
     throw new ObservedStateContractError('$.metadata.partial must be a boolean when present.')
   }
   const partial = metadata.partial === true
+  let workloadInventory
+  if (data.workloadInventory !== undefined) {
+    try {
+      const inventory = normalizeWorkloadInventory(data.workloadInventory)
+      const cluster = clusters.find(item => item.id === inventory.clusterId && item.role === 'Workload cluster')
+      if (cluster && !hasCredentialValue(JSON.stringify(inventory))) {
+        const age = inventory.status === 'observed' ? nowMs - Date.parse(inventory.observedAt) : 0
+        workloadInventory = stale || age > staleAfterMs || age < -MAX_FUTURE_SKEW_MS
+          ? { schema: inventory.schema, clusterId: inventory.clusterId, status: 'unavailable' }
+          : inventory
+      }
+    } catch { /* An invalid inventory conveys no authority or observations. */ }
+  }
+  let virtualMachineInventory
+  if (data.virtualMachineInventory !== undefined) {
+    try {
+      const inventory = normalizeVirtualMachineInventory(data.virtualMachineInventory)
+      const cluster = clusters.find(item => item.id === inventory.clusterId)
+      if (cluster && !hasCredentialValue(JSON.stringify(inventory))) {
+        const age = inventory.status === 'observed' ? nowMs - Date.parse(inventory.observedAt) : 0
+        virtualMachineInventory = stale || age > staleAfterMs || age < -MAX_FUTURE_SKEW_MS
+          ? { schema: inventory.schema, clusterId: inventory.clusterId, status: 'unavailable' }
+          : inventory
+      }
+    } catch { /* An invalid inventory conveys no authority or observations. */ }
+  }
   const snapshot = {
     observedAt,
     sourceRevision: displayString(metadata.sourceRevision, '$.metadata.sourceRevision', sourceRevision),
@@ -523,6 +551,8 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
     metrics,
     clusters,
     placements,
+    ...(workloadInventory ? { workloadInventory } : {}),
+    ...(virtualMachineInventory ? { virtualMachineInventory } : {}),
     // Validate the complete identity/ownership graph above, then make only invalid
     // Evidence unavailable. Existing references resolve to 404, never fabricated time.
     evidence: validEvidence,
@@ -535,12 +565,29 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
       ],
     },
   }
+  // These observations have no catalogue authority until the caller binds an
+  // authenticated Producer and CAPI resource to an authorized target.
+  if (Array.isArray(data.clusterApiLifecycle) && data.clusterApiLifecycle.length <= 3) {
+    snapshot.clusterApiLifecycle = data.clusterApiLifecycle.flatMap(item => {
+      const { namespace, name, uid, generation, resourceVersion, available, observedAt: at } = item ?? {}
+      const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+      const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+      if (typeof namespace !== 'string' || typeof name !== 'string' || !label.test(namespace) || !label.test(name) ||
+          typeof uid !== 'string' || !uuid.test(uid) || !Number.isSafeInteger(generation) || generation < 1 ||
+          typeof resourceVersion !== 'string' || !/^[0-9]{1,24}$/.test(resourceVersion) ||
+          !['True', 'False', 'Unknown'].includes(available) || !timestamp(at)) return []
+      const age = nowMs - Date.parse(at)
+      if (age < -MAX_FUTURE_SKEW_MS) return []
+      return [{ namespace, name, uid, generation, resourceVersion, available, observedAt: at,
+        freshness: stale || age > staleAfterMs ? 'Stale' : 'Current' }]
+    })
+  }
   snapshotDiagnostics.set(snapshot, Object.freeze({ withheldClusterCount }))
   return snapshot
 }
 
 export class OpenKubesObservedStateAdapter {
-  constructor({ url, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, staleAfterMs = DEFAULT_STALE_AFTER_MS, now = () => new Date() }) {
+  constructor({ url, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, staleAfterMs = DEFAULT_STALE_AFTER_MS, now = () => new Date(), expectedClusterUid }) {
     this.url = new URL(url)
     if (this.url.username || this.url.password) throw new Error('OpenKubes observed-state URL must not contain credentials.')
     if (this.url.protocol !== 'https:' && !(this.url.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1'].includes(this.url.hostname))) {
@@ -552,9 +599,10 @@ export class OpenKubesObservedStateAdapter {
     this.timeoutMs = timeoutMs
     this.staleAfterMs = staleAfterMs
     this.now = now
+    this.expectedClusterUid = expectedClusterUid
   }
 
-  async readSnapshot() {
+  async readSnapshot({ includeWorkloadInventory = false, includeVMInventory = false } = {}) {
     const attempt = createAttempt()
     const controller = new AbortController()
     const deadline = Symbol('adapter deadline')
@@ -565,7 +613,12 @@ export class OpenKubesObservedStateAdapter {
       response = await this.fetchImpl(this.url, {
         sourceAttempt: attempt,
         method: 'GET',
-        headers: { Accept: `application/json; profile="${QUERY_VERSION}"` },
+        headers: {
+          Accept: `application/json; profile="${QUERY_VERSION}"`,
+          ...(this.expectedClusterUid ? { 'X-OpenKubes-Cluster-Identity': 'v1' } : {}),
+          ...(includeWorkloadInventory ? { [WORKLOAD_INVENTORY_HEADER]: 'v1' } : {}),
+          ...(includeVMInventory ? { [VM_INVENTORY_HEADER]: 'v1' } : {}),
+        },
         redirect: 'error',
         signal: controller.signal,
       })
@@ -592,7 +645,12 @@ export class OpenKubesObservedStateAdapter {
       const body = await readBoundedBody(response)
       attempt.complete(null, 'BODY_COMPLETE', 'VALIDATION')
       try {
-        const snapshot = normalizeOpenKubesObservedState(JSON.parse(body), { now: this.now, staleAfterMs: this.staleAfterMs })
+        const parsed = JSON.parse(body)
+        if (this.expectedClusterUid && (parsed?.data?.clusterIdentity?.schema !== 'openkubes.cluster-identity/v1' ||
+          parsed.data.clusterIdentity.kubeSystemUid !== this.expectedClusterUid)) {
+          throw new ObservedStateContractError('Observed-state cluster identity does not match the authorized connection.')
+        }
+        const snapshot = normalizeOpenKubesObservedState(parsed, { now: this.now, staleAfterMs: this.staleAfterMs })
         attempt.complete(null, 'CONTRACT_VALIDATED', 'OTHER')
         return snapshot
       } catch (error) {

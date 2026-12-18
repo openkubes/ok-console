@@ -1,7 +1,8 @@
-export type DeploymentPolicy = Readonly<{ name: 'fixture-read-only' | 'okai-functional-local-development'; clusterLifecycle: false; liveClusterAccess: false; writeApis: false }>
-export type DeploymentPolicyDocument = { schema: 'openkubes.console.deployment-policy/v1'; policy: 'default' | 'fixture-read-only' | 'okai-functional-local-development'; clusterLifecycle: boolean }
+export type DeploymentPolicy = Readonly<{ name: 'fixture-read-only' | 'okai-functional-local-development' | 'observed-read-only'; clusterLifecycle: false; liveClusterAccess: boolean; writeApis: false }>
+export type DeploymentPolicyDocument = { schema: 'openkubes.console.deployment-policy/v1'; policy: 'default' | DeploymentPolicy['name']; clusterLifecycle: boolean }
 
 export declare const DEPLOYMENT_POLICY_FIXTURE_READ_ONLY: 'fixture-read-only'
+export declare const DEPLOYMENT_POLICY_OBSERVED_READ_ONLY: 'observed-read-only'
 export declare const FIXTURE_EVALUATION_WRITES: ReadonlyArray<Readonly<{ method: 'POST'; path: string }>>
 export declare const AUTHENTICATION_WRITES: ReadonlyArray<Readonly<{ method: 'POST' | 'DELETE'; path: string }>>
 export declare class DeploymentPolicyError extends Error {

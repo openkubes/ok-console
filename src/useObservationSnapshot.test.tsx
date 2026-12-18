@@ -24,6 +24,20 @@ it.each(['success', '401'] as const)('R3 old session %s cannot populate or sign 
   expect(result.current.data?.freshness).toBe('Current')
   expect(result.current.generation).toBe(applied)
 })
+it('refreshes again if a registration change lands during an inventory request', async () => {
+  let complete!: (value: PlatformSnapshot) => void
+  const refreshed = { ...snapshot(), clusters: [] }
+  const fetchSnapshot = vi.spyOn(consoleData, 'getSnapshot')
+    .mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+    .mockResolvedValueOnce(refreshed)
+  const { result } = renderHook(() => useObservationSnapshot(true))
+  act(() => result.current.refresh())
+  expect(fetchSnapshot).toHaveBeenCalledTimes(1)
+  await act(async () => { complete(snapshot()) })
+  expect(fetchSnapshot).toHaveBeenCalledTimes(2)
+  expect(result.current.data?.clusters).toEqual([])
+})
+
 it('R3 idle boundary discards an automatic queued follow-up before the in-flight request finishes', async () => {
   vi.useFakeTimers()
   let resolve!: (data: PlatformSnapshot) => void

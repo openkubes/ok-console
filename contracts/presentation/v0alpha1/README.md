@@ -34,6 +34,17 @@ it is deliberately not a Kubernetes API, provider API, or generic object proxy.
 Endpoint paths remain candidate implementation details. The resource semantics,
 envelopes and compatibility behavior are the shared contract.
 
+An authenticated `GET /overview` can request `X-OpenKubes-Workload-Inventory: v1`.
+When supported by the configured source, `data.workloadInventory` carries a
+bounded `openkubes.workload-inventory/v1` projection for the authorized hosting
+cluster. `unavailable` means the inventory could not be established. An
+`observed` inventory contains Deployment, owned ReplicaSet and Pod, and UID-scoped Event
+summaries. Each Pod's ReplicaSet name and UID must match an entry in the same Deployment.
+An empty Events array indicates a completed UID-scoped read with no matching Events.
+`events: null` signals unavailable Events for that resource.
+The scope is server-configured. Other endpoints and requests without
+the header retain the existing payload.
+
 ## Envelope decisions
 
 Every successful response contains:
@@ -125,12 +136,27 @@ The paired provider/consumer add the closed assurance value `Local development` 
 ordinary local sessions; they must never render them as Break glass or MFA. Existing
 values retain their semantics. Older consumers fail closed on the new variant.
 
+## Virtual Machine Inventory
+
+An authenticated `GET /overview` can request `X-OpenKubes-Virtual-Machine-Inventory: v1`.
+The BFF also requires `clusters.read` and visibility of the hosting cluster in the
+existing tenant scope. When enabled on the source, `data.virtualMachineInventory`
+carries a bounded `openkubes.virtual-machine-inventory/v1` projection.
+The source reports `unavailable` for incomplete reads. An observed inventory may
+contain zero VMs. The BFF and the browser suppress stale VM observations.
+
+VM entries contain name, namespace, management classification, status,
+conditions, compute, OS, storage, and addresses. Storage, compute and OS values
+can be unknown when the corresponding observations are unavailable.
+
 ## Shared conformance baseline
 
-`baseline.json` pins the existing wire schema and examples to their public
-source revision and records SHA-256 digests for every shared input and the
-conformance suite. `pnpm test:contract` exercises the strict JSON Schema and the
-Console's tolerant browser validator as separate checks. Downstream consumers
-copy the suite and pin from one reviewed revision and run them against their
-local files. Release incompatible wire changes under a new contract version.
-Version downstream resource profiles separately from this base.
+[`baseline.json`](baseline.json) records the source commit for the schema and
+examples and pins their SHA-256 digests alongside the conformance suite's digest.
+`pnpm test:contract` checks the pins and runs the strict JSON Schema suite
+and the Console's tolerant browser validator tests. The suite validates the VM
+fixture at the inventory field in `PlatformOverview`. Downstream consumers copy
+the schema, examples, suite and pin from one reviewed revision and run the
+suite against their local copies. Release incompatible wire changes under
+a new contract version. Version downstream resource profiles separately
+from this base.

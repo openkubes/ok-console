@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { consoleData, consoleDataMode } from './data/consoleData'
 import { ConsoleDataError } from './data/bffAdapter'
 import type { Cluster, PlatformSnapshot } from './domain/contracts'
-import { conservativeVerdict } from './observationPresentation'
+import { conservativeVerdict, lifecycleObservationVerdict } from './observationPresentation'
 
 export const BROWSER_OBSERVATION_CEILING_MS = 60_000
 export const SNAPSHOT_POLL_MS = 30_000
@@ -12,7 +12,7 @@ type Observation<T> = { data: T; startedAt: number; wallStart: number; generatio
 type Cap = { generation: number; verdict: Cluster['freshness']; released?: string[] }
 const failure = (cause: unknown) => cause instanceof ConsoleDataError ? cause : new ConsoleDataError('Platform data could not be loaded.', 'INTERNAL_ERROR', true)
 
-export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onSessionEnded?: () => void) {
+export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onSessionEnded?: () => void, includeVMInventory = false) {
   const [result, setResult] = useState<Observation<PlatformSnapshot>>()
   const [detail, setDetail] = useState<Observation<Cluster>>()
   const [caps, setCaps] = useState<Record<string, Cap>>({})
@@ -24,6 +24,9 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
   const [tick, setTick] = useState(0)
   const [wallAged, setWallAged] = useState(false)
   const [detailWallAged, setDetailWallAged] = useState(false)
+  const vmInventoryRef = useRef(includeVMInventory)
+  const requestedVMInventory = useRef(false)
+  vmInventoryRef.current = includeVMInventory
   const selectedRef = useRef(selected)
   const selectionEpoch = useRef({ id: selected?.id, value: 0 })
   if (selectionEpoch.current.id !== selected?.id) selectionEpoch.current = { id: selected?.id, value: selectionEpoch.current.value + 1 }
@@ -81,7 +84,11 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       const selection = selectionEpoch.current.value
       const scope = controller = new AbortController()
       setLoading(true); setError(undefined)
-      const snapshotRequest = consoleData.getSnapshot(scope).then(data => {
+      requestedVMInventory.current = vmInventoryRef.current
+      const snapshot = vmInventoryRef.current && consoleDataMode === 'bff'
+        ? consoleData.getSnapshot(scope, { includeVMInventory: true })
+        : consoleData.getSnapshot(scope)
+      const snapshotRequest = snapshot.then(data => {
         if (!active) return
         lastSuccess = startedAt; lastWallStart = wallStart
         setResult({ data, startedAt, wallStart, generation: request })
@@ -96,7 +103,7 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
         lastDetailWallStart = detailWallStart
         setDetail({ data: value, startedAt: detailStart, wallStart: detailWallStart, generation: request })
         setDetailWallAged(false); setDetailFailed(false); setDetailError(undefined)
-        const verdict = conservativeVerdict(value.freshness, value.readiness === 'Unknown' ? 'Unknown' : 'Current')
+        const verdict = conservativeVerdict(value.freshness, lifecycleObservationVerdict(value))
         setCaps(previous => ({ ...previous, [cluster.id]: { generation: request, verdict }, [cluster.name]: { generation: request, verdict } }))
       }).catch(cause => {
         // A 401 ends this epoch even if the user has switched clusters.
@@ -160,6 +167,9 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
     }
   }, [enabled])
   useEffect(() => {
+    if (includeVMInventory && enabled && consoleDataMode === 'bff' && !requestedVMInventory.current) refreshRef.current()
+  }, [includeVMInventory, enabled])
+  useEffect(() => {
     setDetail(undefined); setDetailFailed(false); setDetailError(undefined)
     if (selected && enabled && consoleDataMode === 'bff') refreshRef.current()
     // Only changing the selection starts a refresh; fresh result objects do not.
@@ -206,7 +216,8 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
   const effectiveDetail = basis && data && {
     ...basis,
     readiness: loadedDetail && result && loadedDetail.startedAt >= result.startedAt ? basis.readiness : summary?.readiness ?? basis.readiness,
-    freshness: conservativeVerdict(basis.freshness, loadedDetail?.data.freshness ?? basis.freshness, summary?.freshness, basis.readiness === 'Unknown' || loadedDetail?.data.readiness === 'Unknown' || summary?.readiness === 'Unknown' ? 'Unknown' : 'Current', detailAged ? 'Stale' : 'Current'),
+    freshness: conservativeVerdict(basis.freshness, loadedDetail?.data.freshness ?? basis.freshness, summary?.freshness,
+      lifecycleObservationVerdict(basis), lifecycleObservationVerdict(loadedDetail?.data), lifecycleObservationVerdict(summary), detailAged ? 'Stale' : 'Current'),
   }
   const snapshotCurrent = !!data && [data.freshness, data.clusterListFreshness, ...data.clusters.map(item => item.freshness), ...data.evidence.map(item => item.freshness)].includes('Current')
   const detailCurrent = effectiveDetail?.freshness === 'Current'
@@ -227,5 +238,6 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
     document.addEventListener('visibilitychange', watch)
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', watch) }
   }, [enabled, snapshotCurrent, detailCurrent, result, detail, wallAged, detailWallAged])
-  return { data, originalEvidence: rawData?.evidence, detail: effectiveDetail, detailError, startedAt: result?.startedAt ?? -Infinity, generation: result?.generation ?? 0, error, aged, loading, retry: () => refreshRef.current('retry') }
+  return { data, originalEvidence: rawData?.evidence, detail: effectiveDetail, detailError, startedAt: result?.startedAt ?? -Infinity, generation: result?.generation ?? 0, error, aged, loading,
+    refresh: () => refreshRef.current('user'), retry: () => refreshRef.current('retry') }
 }

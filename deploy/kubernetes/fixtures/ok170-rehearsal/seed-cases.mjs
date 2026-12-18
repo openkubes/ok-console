@@ -143,7 +143,7 @@ export function seedFixture(m, f) {
         const pods = []
         for (const [name, container, role, count] of [['ok-console', 'console', 'C0', 2], ['observed-state-producer', 'producer', 'P0', 1]]) for (let i = 0; i < count; i++) {
           if (settings.badPods && name === 'ok-console' && i === 1) continue
-          pods.push(object('Pod', name + '-' + i, { metadata: { name: name + '-' + i, namespace: ns, labels: { 'app.kubernetes.io/name': name } }, spec: { nodeName: 'ok170-node-1', containers: [{ name: container, image: release[role].image }] }, status: { containerStatuses: [{ name: container, ready: true, imageID: (settings.useIndex ? release[role].image : settings.badImage) || release[role].image.split('@')[0] + '@' + release[role].platforms['linux/amd64'] }] } }))
+          pods.push(object('Pod', name + '-' + i, { metadata: { name: name + '-' + i, namespace: ns, labels: { 'app.kubernetes.io/name': name } }, spec: { nodeName: 'ok170-node-1', containers: [{ name: container, image: release[role].image.split('@')[0] + '@' + release[role].platforms['linux/amd64'] }] }, status: { containerStatuses: [{ name: container, ready: true, imageID: (settings.useIndex ? release[role].image : settings.badImage) || release[role].image.split('@')[0] + '@' + release[role].platforms['linux/amd64'] }] } }))
         }
         return JSON.stringify({ items: pods })
       }
@@ -272,13 +272,12 @@ add('seed-live-index-form', (m, f) => {
     const entry = release[role]
     const child = entry.image.split('@')[0] + '@' + entry.platforms['linux/amd64']
     assert.deepEqual(m.imageIDForm(child, entry, 'linux/amd64', role), { form: 'platform-child', approved: true })
-    assert.deepEqual(m.imageIDForm(entry.image, entry, 'linux/amd64', role), { form: 'index', approved: ['C0', 'P0'].includes(role) })
+    assert.deepEqual(m.imageIDForm(entry.image, entry, 'linux/amd64', role), { form: 'index', approved: false })
   }
   const s = seedFixture(m, f)
   s.settings.useIndex = true
-  const record = s.execute()
-  assert.ok(record.imageIDs.length > 0)
-  assert.ok(record.imageIDs.every((row) => row.form === 'index' && row.approved))
+  reject(s.execute, 'STOP seed imageID-form')
+  assert.deepEqual(seedRecord(s).imageIDs.map(({ form, approved }) => ({ form, approved })), [{ form: 'index', approved: false }])
 })
 add('seed-marker-first', (m, f) => {
   const s = seedFixture(m, f); s.execute()

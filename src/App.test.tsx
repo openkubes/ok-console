@@ -242,7 +242,7 @@ describe('OpenKubes Console', () => {
 
   it('exposes all curated product areas in navigation', async () => {
     await renderSignedIn()
-    for (const label of ['Platform Overview', 'Clusters', 'Workloads', 'AI Agents', 'Capabilities', 'Evidence & Audit', 'Create Cluster', 'Register Existing Cluster']) {
+    for (const label of ['Platform Overview', 'Clusters', 'Virtual Machines', 'Workloads', 'AI Agents', 'Capabilities', 'Evidence & Audit', 'Create Cluster', 'Register Existing Cluster']) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0)
     }
   })
@@ -813,4 +813,107 @@ it('shows zero management plane for a Current BFF tenant fleet with available me
     expect(document.querySelector('.metrics-grid .metric > strong')).toHaveTextContent('1')
     expect(document.querySelector('.management-ribbon')).toBeNull()
   } finally { observation.mockRestore() }
+})
+
+it('filters and sorts the cluster inventory using the readiness visible to the user', async () => {
+  const snapshot = currentSnapshot()
+  snapshot.clusters[0].freshness = 'Stale'
+  snapshot.clusters[3].freshness = 'Unknown'
+  const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValueOnce(snapshot)
+  try {
+    window.location.hash = '#/clusters'
+    await renderSignedIn()
+    const search = screen.getByRole('textbox', { name: 'Search clusters' })
+    const rowActions = () => within(screen.getByRole('table', { name: 'Cluster inventory' }))
+      .getAllByRole('button', { name: /^Open / }).map(action => action.getAttribute('aria-label'))
+    expect(rowActions()).toEqual(['Open edge-07', 'Open ok-ai', 'Open ok-mgmt', 'Open ok-shared'])
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort by' }), { target: { value: 'Freshness' } })
+    expect(rowActions()).toEqual(['Open ok-ai', 'Open ok-shared', 'Open ok-mgmt', 'Open edge-07'])
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort by' }), { target: { value: 'Readiness' } })
+    expect(rowActions()).toEqual(['Open ok-ai', 'Open ok-shared', 'Open edge-07', 'Open ok-mgmt'])
+    fireEvent.click(screen.getByRole('button', { name: 'Ready · 2' }))
+    expect(rowActions()).toEqual(['Open ok-ai', 'Open ok-shared'])
+    fireEvent.change(search, { target: { value: '  FRA ' } })
+    expect(rowActions()).toEqual(['Open ok-ai'])
+    fireEvent.click(screen.getByRole('button', { name: 'Attention · 1' }))
+    expect(rowActions()).toEqual(['Open ok-mgmt'])
+    expect(screen.getByRole('table')).toHaveTextContent('Last observed')
+    expect(screen.getByRole('table')).toHaveTextContent('Unknown')
+    fireEvent.change(search, { target: { value: 'OPENstack' } })
+    expect(screen.getByRole('heading', { name: 'No clusters match' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'All · 1' }))
+    expect(rowActions()).toEqual(['Open ok-shared'])
+  } finally { observation.mockRestore() }
+})
+
+it('explains unverified management lifecycle alongside current Kubernetes evidence', async () => {
+  const snapshot = currentSnapshot()
+  const management = snapshot.clusters.find(cluster => cluster.name === 'ok-mgmt')!
+  const evidence = snapshot.evidence.find(item => item.id === management.evidenceId)!
+  Object.assign(management, { compatibility: 'Read only', readiness: 'Unknown', evidenceId: 'ev-ok-mgmt-external-observation' })
+  evidence.id = management.evidenceId
+  const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+  try {
+    window.location.hash = '#/clusters'
+    await renderSignedIn()
+    const row = screen.getByRole('button', { name: 'Open ok-mgmt' }).closest('[role="row"]')!
+    expect(within(row as HTMLElement).getByText('Unknown', { exact: true })).toBeVisible()
+    expect(within(row as HTMLElement).getByText('Lifecycle unverified')).toBeVisible()
+    expect(within(row as HTMLElement).getByText('Current observation')).toBeVisible()
+  } finally { observation.mockRestore() }
+})
+
+it('puts the cluster filter before live workloads and keeps cards and counts in the selected scope', async () => {
+  const snapshot = currentSnapshot()
+  const shared = snapshot.clusters.find(cluster => cluster.name === 'ok-shared')!
+  const management = snapshot.clusters.find(cluster => cluster.name === 'ok-mgmt')!
+  snapshot.overview!.workloadInventory = {
+    schema: 'openkubes.workload-inventory/v1', clusterId: shared.id, status: 'observed', observedAt: snapshot.generatedAt,
+    deployments: [{
+      name: 'ok-console', namespace: 'openkubes-console', uid: 'console-deployment', resourceVersion: '19',
+      desiredReplicas: 2, availableReplicas: 2, readiness: 'Ready', replicaSets: [], pods: [], events: null,
+    }],
+  }
+  snapshot.claims = [
+    { ...snapshot.claims[0], id: 'shared-placement', kind: 'Observed Deployment', name: 'openkubes-console/ok-console', targetCluster: shared.id },
+    { ...snapshot.claims[0], id: 'management-placement', name: 'management-placement', targetCluster: management.id },
+  ]
+  const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+  try {
+    window.location.hash = '#/workloads'
+    await renderSignedIn()
+    const filter = screen.getByRole('combobox', { name: 'Filter workloads by cluster' })
+    const inventory = screen.getByRole('region', { name: 'Live Kubernetes workload inventory' })
+    expect(filter.compareDocumentPosition(inventory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(filter).getAllByRole('option').map(option => option.textContent))
+      .toEqual(['All clusters', 'edge-07', 'ok-ai', 'ok-mgmt', 'ok-shared'])
+    expect(screen.getByText('2 workloads shown')).toBeVisible()
+    expect(within(inventory).getByRole('heading', { name: 'Live Kubernetes inventory on ok-shared' })).toBeVisible()
+
+    fireEvent.change(filter, { target: { value: 'ok-mgmt' } })
+    expect(screen.queryByRole('region', { name: 'Live Kubernetes workload inventory' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'management-placement' })).toBeVisible()
+    expect(screen.getByText('1 workload shown')).toBeVisible()
+
+    fireEvent.change(filter, { target: { value: 'ok-shared' } })
+    expect(screen.getAllByRole('heading', { name: 'openkubes-console/ok-console' })).toHaveLength(1)
+    expect(screen.queryByRole('heading', { name: 'management-placement' })).not.toBeInTheDocument()
+    expect(screen.getByText('1 workload shown')).toBeVisible()
+  } finally { observation.mockRestore() }
+})
+
+it('keeps the cluster controls and focus when returning from details in fixture mode', async () => {
+  window.location.hash = '#/clusters'
+  await renderSignedIn()
+  const search = screen.getByRole('textbox', { name: 'Search clusters' })
+  fireEvent.change(search, { target: { value: 'shared' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Attention · 1' }))
+  fireEvent.change(screen.getByRole('combobox', { name: 'Sort by' }), { target: { value: 'Freshness' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Open ok-shared' }))
+  expect(await screen.findByRole('heading', { name: 'ok-shared', level: 1 })).toHaveFocus()
+  fireEvent.click(screen.getByRole('button', { name: '← All clusters' }))
+  expect(screen.getByRole('textbox', { name: 'Search clusters' })).toHaveValue('shared')
+  expect(screen.getByRole('button', { name: 'Attention · 1' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('combobox', { name: 'Sort by' })).toHaveValue('Freshness')
+  expect(screen.getByRole('button', { name: 'Open ok-shared' })).toHaveFocus()
 })

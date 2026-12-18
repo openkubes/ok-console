@@ -1,8 +1,8 @@
 {
   "repository": "https://github.com/openkubes/ok-console",
-  "revision": "9da5b0ad5cf1fef4e2262f39c4ccccad0d82cc41",
+  "revision": "608fd31015863e238fe301d2c4de04a9401f8ecd",
   "sha256": {
-    "schema.json": "8fa75b3e2ad62299bc94d1d57f1ac29eec35b71e8a2ab125aefdc04b25d5f02c",
+    "schema.json": "5330a90f2e8e63e54b2c1282d557663b5f6dac9195b93e88f157b2fc1c9780f6",
     "examples/cluster-detail.json": "38d570676aa4fa5ae073b1ee34523eed39958d7c902675a3a7d311d49a567322",
     "examples/cluster-list.json": "2ecb6c810cd87aa044d1ec4d6ee0d2d4c4b2f2801dbc01da258d4f73979a94b9",
     "examples/error-contract-incompatible.json": "f7a990c196720b36de9a4ade8811bc80efe3e50240f3c2745e131409b364002b",
@@ -10,6 +10,7 @@
     "examples/evidence-reference.json": "fd8c48765af36f7d627deb4f57df9479bf9f546106112fdf33c012f6aee57186",
     "examples/platform-overview.json": "29e02fb03964653678bdff09366b39bcc7979625c380bd0d350d17a4e9dd1ccd",
     "examples/session-context.json": "c782ab3eef956602d3cd09e6548a754da56250511d3139370222dc8554aad7b5",
-    "conformance.mjs": "2989ad37ad00eec5591cacd2bacb396dc506e170daf3ecc21564cd2851430c15"
+    "examples/virtual-machine-inventory.json": "38eba113f2f1e040ee6bb9b6a8b3c3c9b551dfea0d3d735730c6b9a16047fdec",
+    "conformance.mjs": "d2e10771e9abe805a776c3fa39e55f9387a87b4ee64f231557a2651301840361"
   }
 }

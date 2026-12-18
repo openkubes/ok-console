@@ -4,8 +4,8 @@ set -euo pipefail
 readonly expected_context="${OK_CONSOLE_KUBE_CONTEXT:-ok-shared-admin@ok-shared}"
 readonly namespace="openkubes-console"
 readonly overlay="deploy/kubernetes/overlays/ok-shared-live"
-readonly expected_console_image="ghcr.io/openkubes/ok-console@sha256:65b5f394278e34785347d2eafae3065a84de414d8266c6499db47e5b2b7c0dfc"
-readonly expected_producer_image="ghcr.io/openkubes/observed-state-producer@sha256:6ee7ce8f26a436cf03f56dd5e9ff065c0e121183320cd68e1acaab7916646012"
+readonly expected_console_image="ghcr.io/openkubes/ok-console@sha256:3cbeba75b7e070109fe18d0b2a73609d08b0bb5b7a7b3ee72e43c9ba1154e632"
+readonly expected_producer_image="ghcr.io/openkubes/observed-state-producer@sha256:de83ba15a614bc9c6fd4a9046d4855450e4bef90c0e0a6851f841cf4fadf0c0c"
 
 actual_context="$(kubectl config current-context)"
 if [[ "${actual_context}" != "${expected_context}" ]]; then

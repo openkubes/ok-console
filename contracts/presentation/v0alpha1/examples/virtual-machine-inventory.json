@@ -1,0 +1,32 @@
+{
+  "schema": "openkubes.virtual-machine-inventory/v1",
+  "clusterId": "cluster-ok-shared",
+  "status": "observed",
+  "observedAt": "2026-10-22T12:00:04Z",
+  "virtualMachines": [
+    {
+      "name": "ubuntu-demo",
+      "namespace": "vm-lab",
+      "management": "OpenKubes",
+      "status": "Running",
+      "conditions": [{ "type": "Ready", "status": "True" }],
+      "vcpu": 2,
+      "memory": "2Gi",
+      "operatingSystem": "Ubuntu 24.04 LTS",
+      "storage": [{ "claim": "ubuntu-demo-root", "size": "20Gi", "storageClass": "fast-csi" }],
+      "ipAddresses": ["192.0.2.10"]
+    },
+    {
+      "name": "native-vm",
+      "namespace": "vm-lab",
+      "management": "KubeVirt",
+      "status": "Stopped",
+      "conditions": [],
+      "vcpu": null,
+      "memory": "4Gi",
+      "operatingSystem": null,
+      "storage": [],
+      "ipAddresses": []
+    }
+  ]
+}

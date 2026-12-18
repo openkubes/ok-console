@@ -1,0 +1,46 @@
+.okai-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ui-space-4);
+}
+
+.okai-hub-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: var(--ui-space-6);
+  gap: var(--ui-space-3);
+}
+
+.okai-hub-card > header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+  width: 100%;
+}
+
+.okai-hub-card h2 { margin: 0; font-size: 18px; }
+.okai-hub-card p { margin: 0 0 auto; color: var(--ui-text-muted); line-height: 1.5; }
+
+.okai-hub-status {
+  padding: var(--ui-space-1) var(--ui-space-2);
+  border-radius: var(--ui-radius);
+  background: var(--ui-neutral-bg);
+  color: var(--ui-neutral);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.okai-hub-status--available {
+  background: var(--ui-success-bg);
+  color: var(--ui-success);
+}
+
+.okai-hub-action { text-decoration: none; }
+
+@media (max-width: 720px) {
+  .okai-hub-grid { grid-template-columns: minmax(0, 1fr); }
+  .okai-hub-card { padding: var(--ui-space-4); }
+}

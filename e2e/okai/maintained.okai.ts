@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { chromium, expect, test } from '@playwright/test'
+import AxeBuilder from '@axe-core/playwright'
+import { chromium, expect, test, type Locator } from '@playwright/test'
 import pg from 'pg'
 import { digestSessionValue, readSessionCookie } from '../../bff/security/session.mjs'
 import { launchTrustedChromium } from '../../scripts/okai-functional/browser-trust.mjs'
@@ -126,12 +127,158 @@ test('public mock verifies recorded fixture claims, ownership and session end', 
   } finally { try { await browser.close() } finally { await close(runtime) } }
 })
 
+async function expectTokenColors(element: Locator, foreground: string, background: string) {
+  await expect(element).toBeVisible()
+  const { actual, expected } = await element.evaluate((node, [foregroundToken, backgroundToken]) => {
+    const probe = document.createElement('span')
+    probe.hidden = true
+    probe.style.color = `var(${foregroundToken})`
+    probe.style.backgroundColor = `var(${backgroundToken})`
+    node.append(probe)
+    const colors = (target: Element) => {
+      const style = getComputedStyle(target)
+      return { color: style.color, background: style.backgroundColor }
+    }
+    try { return { actual: colors(node), expected: colors(probe) } } finally { probe.remove() }
+  }, [foreground, background])
+  expect(expected.background).not.toBe('rgba(0, 0, 0, 0)')
+  expect(actual).toEqual(expected)
+}
+
+test('public mock uses Console status, notice and alert tokens in all three themes', async ({ viewport }) => {
+  const { runtime, page, browser } = await setup(viewport)
+  try {
+    const shell = page.locator('.app-shell')
+    const themes = [
+      { id: 'solar', name: 'Solarized Light' },
+      { id: 'dark', name: 'Midnight' },
+      { id: 'light', name: 'Light (Ice Blue)' },
+    ]
+    const selectTheme = async ({ id, name }: typeof themes[number]) => {
+      const radio = page.getByRole('group', { name: 'Appearance' }).getByRole('radio', { name, exact: true })
+      await radio.focus()
+      await page.keyboard.press('Space')
+      await expect(radio).toBeFocused()
+      await expect(shell).toHaveAttribute('data-ui', id)
+    }
+    const expectContrast = async (selector: string) => {
+      const analysis = await new AxeBuilder({ page }).include(selector).withRules(['color-contrast']).analyze()
+      expect(analysis.violations).toEqual([])
+    }
+
+    await expect(shell).toHaveAttribute('data-ui', 'solar')
+    await page.getByRole('combobox', { name: 'Investigation scenario' }).selectOption('example-crashloop')
+    const investigate = page.getByRole('button', { name: 'Ask OKAI', exact: true })
+    const investigationRoute = '**/api/console/v0/investigations'
+    const realResult = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/console/v0/investigations' && response.request().method() === 'POST')
+    await investigate.click()
+    const reply = await realResult
+    expect(reply.status()).toBe(201)
+    const fixture = await reply.json()
+    await expect(page.getByText('fully supported', { exact: true })).toBeVisible()
+
+    // Exercise the existing partial-assessment display with a synthetic browser response.
+    const partial = { ...fixture, data: { ...fixture.data,
+      verification: { ...fixture.data.verification, assessment: 'partially_supported' },
+    } }
+    await page.route(investigationRoute, (route) => route.fulfill({ status: 201, json: partial }), { times: 1 })
+    await investigate.click()
+    const result = page.getByRole('region', { name: 'Investigation result' })
+    for (const theme of themes) {
+      await test.step(`${theme.name} result colors`, async () => {
+        await selectTheme(theme)
+        await expectTokenColors(result.getByText('partially supported', { exact: true }), '--ui-warning', '--ui-warning-bg')
+        await expectTokenColors(page.getByText('supported', { exact: true }).first(), '--ui-success', '--ui-success-bg')
+        await expectTokenColors(page.getByText('contradicted', { exact: true }), '--ui-danger', '--ui-danger-bg')
+        await expectTokenColors(page.getByText('Not executed', { exact: true }), '--ui-neutral', '--ui-neutral-bg')
+        await expectTokenColors(result.getByRole('note'), '--ui-link', '--ui-accent-soft')
+        await expectContrast('.okai-results')
+      })
+    }
+
+    await page.route(investigationRoute, (route) => route.fulfill({ status: 503, json: {} }), { times: 1 })
+    await investigate.click()
+    for (const theme of themes) {
+      await test.step(`${theme.name} error colors`, async () => {
+        await selectTheme(theme)
+        const alert = page.getByRole('region', { name: 'Fixture scenario' }).getByRole('alert')
+        await expect(alert).toHaveText('The fixture investigation is unavailable. Try again.')
+        await expectTokenColors(alert, '--ui-danger', '--ui-danger-bg')
+        await expectContrast('.okai-picker [role="alert"]')
+      })
+    }
+  } finally { try { await browser.close() } finally { await close(runtime) } }
+})
+
+test('OK AI Hub links only the available capability and uses Console themes', async ({ viewport }) => {
+  const { runtime, page, browser } = await setup(viewport)
+  try {
+    const scenario = page.getByRole('combobox', { name: 'Investigation scenario' })
+    await expect(scenario).toBeVisible()
+    const menu = page.getByRole('button', { name: 'Open navigation' })
+    if (await menu.isVisible()) await menu.click()
+    const hubLink = page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /^OK AI\b/ })
+    await hubLink.click()
+    await expect(hubLink).toHaveAttribute('aria-current', 'page')
+    const hub = page.getByRole('region', { name: 'OK AI Hub' })
+    const cards = hub.getByRole('article')
+    const available = cards.first()
+    await expect(available).toHaveAccessibleName('Ask OKAI')
+    await expect(cards).toHaveCount(4)
+    for (const name of ['AI Coding', 'AI Operations', 'MCP Toolkit']) {
+      await expect(hub.getByRole('article', { name }).getByText('Planned', { exact: true })).toBeVisible()
+    }
+    await expect(hub.getByRole('button')).toHaveCount(0)
+    await expect(hub.getByRole('link')).toHaveCount(1)
+    const investigate = available.getByRole('link', { name: 'Open Ask OKAI' })
+
+    const stacked = await menu.isVisible()
+    const askCard = await available.boundingBox()
+    const codingCard = await cards.nth(1).boundingBox()
+    if (!askCard || !codingCard) throw new Error('Expected visible Hub cards.')
+    if (stacked) {
+      expect(codingCard.y).toBeGreaterThanOrEqual(askCard.y + askCard.height)
+      expect(codingCard.x).toBe(askCard.x)
+    } else {
+      expect(codingCard.y).toBe(askCard.y)
+      expect(codingCard.x).toBeGreaterThanOrEqual(askCard.x + askCard.width)
+    }
+
+    for (const [id, name] of [['solar', 'Solarized Light'], ['dark', 'Midnight'], ['light', 'Light (Ice Blue)']]) {
+      const radio = page.getByRole('group', { name: 'Appearance' }).getByRole('radio', { name, exact: true })
+      await radio.focus()
+      await page.keyboard.press('Space')
+      await expect(page.locator('.app-shell')).toHaveAttribute('data-ui', id)
+      await expectTokenColors(available.getByText('Available', { exact: true }), '--ui-success', '--ui-success-bg')
+      await expectTokenColors(hub.getByText('Planned', { exact: true }).first(), '--ui-neutral', '--ui-neutral-bg')
+      const result = await new AxeBuilder({ page }).include('.okai-hub').withRules(['color-contrast']).analyze()
+      expect(result.violations).toEqual([])
+    }
+
+    await investigate.focus()
+    await page.keyboard.press('Enter')
+    await expect(scenario).toBeVisible()
+    await expect(hubLink).toHaveAttribute('aria-current', 'location')
+    if (await menu.isVisible()) await menu.click()
+    await hubLink.click()
+    await expect(hub).toBeVisible()
+
+    if (await menu.isVisible()) await menu.click()
+    await page.getByRole('button', { name: /sign out of/i }).click()
+    await expect(page.getByRole('heading', { name: 'Demo-Sitzung beendet' })).toBeVisible()
+    await expect(hub).toHaveCount(0)
+  } finally { try { await browser.close() } finally { await close(runtime) } }
+})
+
 test('private local profile verifies a recorded restart and session end', async ({ viewport }, info) => {
   test.skip(process.env.OKAI_TEST_LOCAL !== '1' || info.project.name !== 'desktop', 'The private probe is explicit and runs once.')
   test.setTimeout(155_000)
   const fixture = await setup(viewport, true)
   const { runtime, page, browser, provider } = fixture
   try {
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /^OK AI\b/ }).click()
+    await page.getByRole('link', { name: 'Open Ask OKAI' }).click()
     await page.getByRole('combobox', { name: 'Investigation scenario' }).selectOption('recorded-restarts')
     await page.getByRole('button', { name: 'Ask OKAI', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Repeated container restarts' })).toBeVisible({ timeout: 100_000 })

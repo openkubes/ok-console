@@ -1,5 +1,22 @@
 # Local OK AI development
 
+## Shared Kind integration lab
+
+On macOS, start Docker Desktop. The lab selects its local `desktop-linux` engine and creates a separate `kind-okai-integration` kubeconfig. Install Bash, Docker, Kind v0.33.0, Helm, jq, OpenSSL and the Console prerequisites below. The lab verifies the pinned Kind node image, chart and producer source. It stages the Kubernetes 1.34 client and generates throwaway lab credentials under `~/Engineering/labs/okai-kind-integration`.
+
+```sh
+make okai-setup
+make okai-kind-up
+```
+
+In the managed Chromium window, **Workloads** shows a healthy Deployment and an intentionally failing Deployment. The first launch builds the Console and read-only producer and may take several minutes. Leave the launcher running for the loopback HTTPS connection. Use a second terminal for `make okai-kind-status` and `make okai-kind-test`. The latter verifies mTLS and read-only controls, scales the healthy sample from one to two replicas, checks the change in Chromium and restores one replica. Run `make okai-kind-down` to remove the owned cluster and its lab credentials.
+
+The Kind profile reads the two configured Deployments and their owned Pods. Use **Namespace** to filter the inventory and **View Pods** to inspect container state, readiness, restarts and scoped Events. **Ask OK AI about this Pod** shows the observation context. Live reasoning requires a separately approved evidence path. Use `make okai-demo` or `make okai-demo-local` for synthetic investigations.
+
+The partial observation warning reflects a real coverage gap. This Kind Producer can read the hosting cluster. The separate management-plane entry stays **Unknown** until an authorized source observes it.
+
+For review before the pinned Producer commit is published, set `OKAI_KIND_OBSERVER_CHECKOUT` to an absolute OpenKubes platform checkout containing that exact commit when running `make okai-kind-up`. The launcher verifies committed file bytes in either mode.
+
 **OK Console First. Kubernautic Portal Second.** Console owns the UI, sessions, result ownership and BFF. Reusable reasoning and optional adapters live in the private ok-ai repository.
 
 ## Install prerequisites
@@ -30,7 +47,7 @@ make okai-setup
 make okai-demo
 ```
 
-The launcher opens authenticated Chromium with synthetic fixture data and no model. Run `make` to list the available commands. For Linux browser library installation, see the Playwright documentation. [Ask OKAI](https://127.0.0.1:58676/#/ask-okai) · [Playwright browser dependencies](https://playwright.dev/docs/browsers#install-system-dependencies)
+The launcher opens authenticated Chromium with synthetic fixture data and no model. In either demo profile, choose **OK AI** in the Console navigation to open the Hub, then select **Open Ask OKAI** to investigate. Run `make` to list the available commands. For Linux browser library installation, see the Playwright documentation. [OK AI Hub](https://127.0.0.1:58676/#/ok-ai) · [Playwright browser dependencies](https://playwright.dev/docs/browsers#install-system-dependencies)
 
 Run the status, test and stop commands from a second terminal in the Console checkout.
 

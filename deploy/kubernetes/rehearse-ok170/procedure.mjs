@@ -8,7 +8,9 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { referencePartial } from './seed.mjs'
 import { kubeconfigPath } from './config.mjs'
-import { prettyJson, sha256 } from './common.mjs'
+import { prettyJson, sha256, ProcedureStop, ProcedureRefusal, AbortRoutingStop, phaseStop, refusal } from './common.mjs'
+export { ProcedureStop, AbortRoutingStop, ProcedureRefusal, phaseStop } from './common.mjs'
+export { observeProcedureStop } from './procedure-observe.mjs'
 
 // Exact bytes of lines 121–132 including their final LF, inside the Bash fence.
 export const WRAPPER_SHA256 = '6359225b980d519eb52f8b2e0435e41305b97ceef4b8747972fdc6eb2354ecf5'
@@ -79,35 +81,7 @@ const gateInputNames = (text) =>
 const shellQuote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
 const validId = (id) => typeof id === 'string' && /^[a-z][a-z0-9-]*$/.test(id)
 
-export class ProcedureStop extends Error {
-  constructor(phase, reason) {
-    super(`STOP ${phase} ${reason}`)
-    this.code = 'OK170_PHASE_STOP'
-  }
-}
-
-export class AbortRoutingStop extends ProcedureStop {}
-
-export function phaseStop(phase, reason) { throw new ProcedureStop(phase, reason) }
 const stop = phaseStop
-
-/** Keep the first STOP available to the procedure when a check runs outside runPhase. */
-export async function observeProcedureStop(phase, latchStop, run) {
-  try { return await run() }
-  catch (error) {
-    let failure = new ProcedureStop(phase, 'check failed') // guard: procedure-observe-foreign
-    if (error instanceof ProcedureStop) failure = error // guard: procedure-observe-keep-stop
-    else if (error instanceof Error && error.message.startsWith('STOP ')) failure.message = error.message // guard: procedure-observe-stop-text
-    const latched = latchStop(failure)
-    if (latched != null && !(latched instanceof Error)) refusal('procedure', 'invalid latch result') // guard: procedure-observe-latch-result
-    throw latched ?? failure // guard: procedure-observe-stop
-  }
-}
-export class ProcedureRefusal extends Error {}
-function refusal(phase, reason, changed = false) {
-  if (changed) stop(phase, reason)
-  throw new ProcedureRefusal(`STOP ${phase} ${reason}`)
-}
 
 export function loadWrapper(reviewedCheckout, changeAttempted = false) {
   let fence

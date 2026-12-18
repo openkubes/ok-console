@@ -810,3 +810,30 @@ principal limit remains five attempts per 15 minutes; username spraying cannot
 activate an installation-wide ordinary-login lockout. Exceptional access retains
 the shared global budget of 50 and its independent table. Disabled Bootstrap
 access is checked before any reservation.
+
+### Read-only cluster enrollment
+
+Enrollment is opt-in in a live default or `observed-read-only` installation with PostgreSQL and the existing HTTPS server certificate and key. The default profile keeps its lifecycle and dry-run entry points alongside enrollment. The `observed-read-only` profile retains its existing server-side restrictions. Before enabling enrollment, apply migrations 006 through 010 through the installation's migration workflow. Grant the runtime role bounded `SELECT`, `INSERT` and `UPDATE` on the enrollment table and `INSERT` on `ok_console.cluster_deregistration_audit`.
+
+After an active observe-only Pull connection is deregistered through the cluster actions, its name can be registered through Outbound in the same scope. The existing Kubernetes UID remains reserved throughout the change. The prior audit event remains in the audit table, and the Console waits for a verified Outbound observation.
+
+Set `OK_CONSOLE_ENROLLMENT_FILE` to a mounted configuration with `chart` (`archive`, `sha256` and immutable `image`) and `routes`. In OIDC installations, configure `terminal` (`clientId` and `jwks`) from the existing issuer. The native client uses Authorization Code plus PKCE with a literal loopback callback and returns the same operator subject as the web client. Grant `clusters.register` in the existing subject mapping. In standalone installations that use the existing HTTPS loopback `ok-local` profile, enable ordinary local accounts and omit `terminal`. The same local administrator authenticates in the terminal through the existing throttled login and its CSRF-protected session. Bootstrap credentials, break-glass credentials and local readers do not grant enrollment.
+
+For Outbound, define the private HTTPS receiver once in `outbound` and preserve mTLS through its gateway. Chart 0.3.1 supports an optional `outbound.receiverAddress` for installations without shared DNS. The producer uses the receiver hostname for TLS verification. The copied command opens the signed-in Console browser on the operator's workstation. The current authorized session issues a one-use, short-lived code for the installer challenge, selected Kubernetes UID and public peer fingerprint. The verifier stays in the installer, and the next request consumes the code when it binds the producer. This path uses no credential in the copied command or Helm values.
+
+Deregister in the cluster actions revokes active observe-only enrollments and removes them from the active fleet. The same transaction appends the previous connection identity and the revoking actor to the audit table. Re-registering the cluster requires a new enrollment and TLS peer. The authoritative primary and managed lifecycle entries are protected. The operation has no access to delete Kubernetes resources.
+
+Each route defines `id`, `clusterName`, `namespace`, a private HTTPS v0alpha2 `endpoint`, `clientIdentity`, mounted `clientCaFile`, `clientCertificateFile` and `clientKeyFile`, an `ingressPeers` NetworkPolicy source list and optional `workloadInventory` scopes. The URL, tenant and source peers are set by the installation. The copyable command receives an intent reference and downloads a digest-checked helper. It provisions the server TLS Secret in the selected Kubernetes context. Helm receives the Secret reference. The BFF requires an authenticated binding of the intent to the Kubernetes UID and certificate, then verifies them on observation reads.
+
+When replacing a catalogue entry, pin the actual Kubernetes `kube-system` UID in `expectedClusterUid` on the approved route. Keep the existing source until the first current observation from the enrolled producer. The stable cluster and Evidence references are retained for observed clusters. Pin `stableEvidenceId` to the existing Evidence address before retiring a legacy placeholder. Management and lifecycle authority stays with its existing catalogue entry. While the migrated observation is active, it supplies the selected inventory. Revoking the new connection returns to the still configured legacy source. A source outage keeps the enrolled observation Unknown or Stale until recovery or explicit rollback.
+
+For the hosting producer, use chart 0.2.0 or later and supply its `hosting` values on a UID-pinned route so the existing hosting workload and catalogue are preserved. Once qualified, point the existing primary reader at the same enrolled producer and configure `OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID` with that UID. Keep the previous endpoint and trust mount until acceptance. The primary remains the catalogue authority and the observer does not poll it again through the enrollment catalogue. The Console rejects revocation of a route while that route is configured as the primary endpoint. Unextended v0alpha2 reads, including the downstream Portal reader, remain opt-in for cluster identity through the existing header.
+
+### DEV kubeconfig downloads
+
+`OK_CONSOLE_KUBECONFIG_PROFILES_FILE` optionally points to a mounted JSON file
+with explicitly enabled, pinned Pull routes. The file is loaded at startup and
+requires the existing audit pepper, live OpenKubes enrollment, and PostgreSQL
+sessions. Leave it unset in production. See the
+[DEV kubeconfig guide](../docs/development/get-kubeconfig.md) for provisioning
+and operator requirements.

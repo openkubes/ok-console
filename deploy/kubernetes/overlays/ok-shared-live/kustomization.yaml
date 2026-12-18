@@ -15,7 +15,7 @@ resources:
 images:
   - name: ghcr.io/openkubes/ok-console
     newName: ghcr.io/openkubes/ok-console
-    digest: sha256:65b5f394278e34785347d2eafae3065a84de414d8266c6499db47e5b2b7c0dfc
+    digest: sha256:3cbeba75b7e070109fe18d0b2a73609d08b0bb5b7a7b3ee72e43c9ba1154e632
 patches:
   - target:
       group: apps
@@ -35,6 +35,17 @@ patches:
           - ip: 192.168.100.207
             hostnames:
               - keycloak.ok-shared.internal
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - ok-shared-workers-tkrlw-9gs5z
       - op: replace
         path: /spec/template/spec/containers/0/env
         value:
@@ -48,8 +59,6 @@ patches:
             value: https://console.ok-shared.internal
           - name: OK_CONSOLE_ENVIRONMENT_ID
             value: ok-shared
-          - name: OK_CONSOLE_DRY_RUN_URL
-            value: http://ok147-console-dry-run.openkubes-system.svc.cluster.local:8790
           - name: OK_CONSOLE_TENANT_ID
             value: platform
           - name: OK_CONSOLE_SESSION_EPOCH
@@ -96,6 +105,8 @@ patches:
             value: /run/secrets/ok-console/observed-state/tls.key
           - name: OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION
             value: "false"
+          - name: OK_CONSOLE_DRY_RUN_URL
+            value: http://ok147-console-dry-run.openkubes-system.svc.cluster.local:8790
       - op: replace
         path: /spec/template/spec/containers/0/volumeMounts
         value:

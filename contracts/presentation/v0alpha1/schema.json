@@ -117,6 +117,7 @@
         "contractVersion": { "$ref": "#/$defs/nonEmptyString" },
         "revision": { "$ref": "#/$defs/nonEmptyString" },
         "evidenceId": { "$ref": "#/$defs/nonEmptyString" },
+        "lifecycleEvidenceId": { "$ref": "#/$defs/nonEmptyString" },
         "capabilityCount": { "type": "integer", "minimum": 0 }
       }
     },
@@ -153,6 +154,60 @@
         "expiresAt": { "$ref": "#/$defs/timestamp" }
       }
     },
+    "virtualMachineInventory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "clusterId", "status"],
+      "properties": {
+        "schema": { "const": "openkubes.virtual-machine-inventory/v1" },
+        "clusterId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" },
+        "status": { "enum": ["observed", "unavailable"] },
+        "observedAt": { "$ref": "#/$defs/timestamp" },
+        "virtualMachines": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/virtualMachineObservation" } }
+      },
+      "if": { "properties": { "status": { "const": "observed" } } },
+      "then": {
+        "properties": { "observedAt": true, "virtualMachines": true },
+        "required": ["observedAt", "virtualMachines"]
+      },
+      "else": { "properties": { "observedAt": false, "virtualMachines": false } }
+    },
+    "virtualMachineObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "management", "status", "conditions", "vcpu", "memory", "operatingSystem", "storage", "ipAddresses"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "namespace": { "type": "string", "minLength": 1, "maxLength": 63 },
+        "management": { "enum": ["OpenKubes", "KubeVirt", "Unverified"] },
+        "status": { "enum": ["Running", "Stopped", "Starting", "Stopping", "Provisioning", "Migrating", "Paused", "Warning", "Unknown"] },
+        "conditions": {
+          "type": "array", "maxItems": 16,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["type", "status"],
+            "properties": {
+              "type": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$" },
+              "status": { "enum": ["True", "False", "Unknown"] }
+            }
+          }
+        },
+        "vcpu": { "type": ["integer", "null"], "minimum": 1, "maximum": 4096 },
+        "memory": { "type": ["string", "null"], "maxLength": 32 },
+        "operatingSystem": { "type": ["string", "null"], "maxLength": 63 },
+        "storage": {
+          "type": "array", "maxItems": 16,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["claim", "size", "storageClass"],
+            "properties": {
+              "claim": { "type": "string", "minLength": 1, "maxLength": 253 },
+              "size": { "type": ["string", "null"], "maxLength": 32 },
+              "storageClass": { "type": ["string", "null"], "maxLength": 253 }
+            }
+          }
+        },
+        "ipAddresses": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "minLength": 2, "maxLength": 45 } }
+      }
+    },
     "platformOverviewData": {
       "type": "object",
       "additionalProperties": false,
@@ -171,6 +226,8 @@
           }
         },
         "managementPlane": { "anyOf": [{ "$ref": "#/$defs/clusterSummary" }, { "type": "null" }] },
+        "workloadInventory": { "$ref": "#/$defs/workloadInventory" },
+        "virtualMachineInventory": { "$ref": "#/$defs/virtualMachineInventory" },
         "recentPlacements": {
           "type": "array",
           "items": {
@@ -187,6 +244,103 @@
           }
         }
       }
+    },
+    "inventoryId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" },
+    "inventoryName": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" },
+    "inventoryResourceName": { "type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" },
+    "inventoryCount": { "type": ["integer", "null"], "minimum": 0, "maximum": 2147483647 },
+    "inventoryReason": {
+      "enum": [null, "BackOff", "Failed", "FailedCreate", "FailedMount", "FailedScheduling", "Killing",
+        "Pulled", "Pulling", "Scheduled", "ScalingReplicaSet", "Started", "SuccessfulCreate",
+        "Unhealthy", "CrashLoopBackOff", "ContainerCreating", "ErrImagePull", "ImagePullBackOff",
+        "CreateContainerConfigError", "OOMKilled", "Completed", "Error", "PodInitializing"]
+    },
+    "inventoryEvents": {
+      "type": ["array", "null"], "maxItems": 20,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["uid", "type", "reason", "observedAt", "count"],
+        "properties": {
+          "uid": { "$ref": "#/$defs/inventoryId" },
+          "type": { "enum": ["Normal", "Warning"] },
+          "reason": { "$ref": "#/$defs/inventoryReason" },
+          "observedAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+          "count": { "$ref": "#/$defs/inventoryCount" }
+        }
+      }
+    },
+    "inventoryPod": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "uid", "resourceVersion", "replicaSet", "replicaSetUid", "phase", "readiness", "containers", "events"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "resourceVersion": { "$ref": "#/$defs/inventoryId" },
+        "replicaSet": { "$ref": "#/$defs/inventoryResourceName" },
+        "replicaSetUid": { "$ref": "#/$defs/inventoryId" },
+        "phase": { "enum": ["Pending", "Running", "Succeeded", "Failed", "Unknown"] },
+        "readiness": { "$ref": "#/$defs/readiness" },
+        "containers": {
+          "type": "array", "maxItems": 8,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["name", "state", "reason", "ready", "restartCount"],
+            "properties": {
+              "name": { "$ref": "#/$defs/inventoryName" },
+              "state": { "enum": ["running", "waiting", "terminated", "unknown"] },
+              "reason": { "$ref": "#/$defs/inventoryReason" },
+              "ready": { "type": ["boolean", "null"] },
+              "restartCount": { "$ref": "#/$defs/inventoryCount" }
+            }
+          }
+        },
+        "events": { "$ref": "#/$defs/inventoryEvents" }
+      }
+    },
+    "inventoryDeployment": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "uid", "resourceVersion", "namespace", "readiness", "desiredReplicas", "availableReplicas", "replicaSets", "pods", "events"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "resourceVersion": { "$ref": "#/$defs/inventoryId" },
+        "readiness": { "$ref": "#/$defs/readiness" },
+        "desiredReplicas": { "$ref": "#/$defs/inventoryCount" },
+        "availableReplicas": { "$ref": "#/$defs/inventoryCount" },
+        "replicaSets": {
+          "type": "array", "maxItems": 24,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["name", "uid", "resourceVersion", "readiness"],
+            "properties": {
+              "name": { "$ref": "#/$defs/inventoryResourceName" },
+              "uid": { "$ref": "#/$defs/inventoryId" },
+              "resourceVersion": { "$ref": "#/$defs/inventoryId" },
+              "readiness": { "$ref": "#/$defs/readiness" }
+            }
+          }
+        },
+        "pods": { "type": "array", "maxItems": 40, "items": { "$ref": "#/$defs/inventoryPod" } },
+        "events": { "$ref": "#/$defs/inventoryEvents" }
+      }
+    },
+    "workloadInventory": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "clusterId", "status"],
+      "properties": {
+        "schema": { "const": "openkubes.workload-inventory/v1" },
+        "clusterId": { "$ref": "#/$defs/inventoryId" },
+        "status": { "enum": ["observed", "unavailable"] },
+        "observedAt": { "$ref": "#/$defs/timestamp" },
+        "deployments": { "type": "array", "maxItems": 24, "items": { "$ref": "#/$defs/inventoryDeployment" } }
+      },
+      "if": { "properties": { "status": { "const": "observed" } } },
+      "then": {
+        "properties": { "observedAt": true, "deployments": true },
+        "required": ["observedAt", "deployments"]
+      },
+      "else": { "properties": { "observedAt": false, "deployments": false } }
     },
     "clusterDetailData": {
       "allOf": [

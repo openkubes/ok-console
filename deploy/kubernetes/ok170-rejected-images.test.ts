@@ -47,6 +47,8 @@ function rejectedInRenders(root: string, paths: string[]) {
 it.each([
   rejectedTag,
   'dev-breakglass-v0.1.0-' + 'rc.31',
+  'dev-breakglass-v0.1.0-' + 'rc.33',
+  'sha-6b61b72ea686e4d7168e' + 'd190059f5ec18c144214',
   'dev-v0.1.0-' + 'rc.20',
   'console-observer-dev-v0.1.0-' + 'rc.21',
 ])('matches %s as an entire tag', (tag) => {
@@ -71,6 +73,14 @@ it.each([
   'sha-4dd41e7d2c8ab844' + '655e63a748f7f2290c4355b9',
 ])('blocks rejected release identifier %s', (identifier) => {
   expect(findRejectedImage(`image: ghcr.io/openkubes/ok-console:${identifier}`)).toBe(identifier)
+})
+
+it.each([
+  'f9d1dbe6ccfe6d882ab0059cd6bf5ee6' + '66cbd9fcdf11a1a531fc0ca4e5a6dc8e',
+  'dfcaf7b8e5c5d13a3e8de37fd25ce9a9' + 'dfa39146a461529a3f531617108007d5',
+  'efa769763dd2ed63e452d05a5007e63a' + '010cfeadf651d44b257f78b706b18a52',
+])('blocks rejected digest sha256:%s', (digest) => {
+  expect(findRejectedImage(`image: ghcr.io/openkubes/ok-console@sha256:${digest}`)).toBe(digest)
 })
 
 it('keeps rejected image digests and tags out of deploy files', () => {

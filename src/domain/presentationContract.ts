@@ -1,3 +1,6 @@
+import { normalizeVirtualMachineInventory, type VirtualMachineInventory } from '../../bff/virtualMachineInventory.mjs'
+import { normalizeWorkloadInventory, type WorkloadInventory } from '../../bff/workloadInventory.mjs'
+
 export const PRESENTATION_CONTRACT_VERSION = 'console.openkubes.io/v0alpha1' as const
 
 export const PRESENTATION_KINDS = [
@@ -106,6 +109,7 @@ export interface ClusterSummaryData {
   contractVersion: string
   revision: string
   evidenceId: string
+  lifecycleEvidenceId?: string
   capabilityCount: number
 }
 
@@ -118,6 +122,8 @@ export interface PlatformOverviewData {
     critical: number | null
   }
   managementPlane: ClusterSummaryData | null
+  workloadInventory?: WorkloadInventory
+  virtualMachineInventory?: VirtualMachineInventory
   recentPlacements: Array<{
     id: string
     name: string
@@ -251,6 +257,10 @@ const validateClusterSummary = (value: unknown, errors: string[], path = 'data')
   for (const field of ['id', 'name', 'provider', 'profile', 'kubernetesVersion', 'region', 'contractVersion', 'revision', 'evidenceId']) {
     if (!isNonEmptyString(value[field])) errors.push(`${path}.${field} must be a non-empty string`)
   }
+  if (value.lifecycleEvidenceId !== undefined &&
+      (!isNonEmptyString(value.lifecycleEvidenceId) || value.lifecycleEvidenceId === value.evidenceId)) {
+    errors.push(`${path}.lifecycleEvidenceId must identify separate Evidence`)
+  }
   if (!['Management plane', 'Infrastructure plane', 'Workload cluster'].includes(String(value.role))) {
     errors.push(`${path}.role is not supported`)
   }
@@ -320,6 +330,14 @@ const validateData = (kind: PresentationKind, value: unknown, errors: string[]) 
         errors.push('data.openFindings values must be integers')
       }
       if (value.managementPlane !== null) validateClusterSummary(value.managementPlane, errors, 'data.managementPlane')
+      if (value.virtualMachineInventory !== undefined) {
+        try { normalizeVirtualMachineInventory(value.virtualMachineInventory) }
+        catch { errors.push('data.virtualMachineInventory is invalid') }
+      }
+      if (value.workloadInventory !== undefined) {
+        try { normalizeWorkloadInventory(value.workloadInventory) }
+        catch { errors.push('data.workloadInventory is invalid') }
+      }
       if (!Array.isArray(value.recentPlacements)) {
         errors.push('data.recentPlacements must be an array')
       } else {

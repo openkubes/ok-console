@@ -19,6 +19,7 @@ export const clusterSummary = (cluster) => ({
   contractVersion: cluster.contractVersion,
   revision: cluster.revision,
   evidenceId: cluster.evidenceId,
+  ...(cluster.lifecycleEvidenceId ? { lifecycleEvidenceId: cluster.lifecycleEvidenceId } : {}),
   capabilityCount: cluster.capabilities.length,
 })
 
@@ -46,6 +47,8 @@ export const overviewProjection = (snapshot) => ({
   workloadClaims: { ...snapshot.metrics.workloadClaims },
   openFindings: { ...snapshot.metrics.openFindings },
   managementPlane: optionalClusterSummary(snapshot.clusters.find((cluster) => cluster.role === 'Management plane')),
+  ...(snapshot.workloadInventory ? { workloadInventory: snapshot.workloadInventory } : {}),
+  ...(snapshot.virtualMachineInventory ? { virtualMachineInventory: snapshot.virtualMachineInventory } : {}),
   recentPlacements: snapshot.placements.filter((placement) => snapshot.clusters.some((cluster) => cluster.id === placement.targetClusterId)).map((placement) => ({
     id: placement.id,
     name: placement.name,

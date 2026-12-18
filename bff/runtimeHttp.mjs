@@ -1,4 +1,5 @@
 import { readFile, stat } from 'node:fs/promises'
+import { classifyKubeconfigTarget } from './kubeconfig/http.mjs'
 import { deploymentPolicyAllows } from './deploymentPolicy.mjs'
 import { injectInstallation, installationDocument } from './installation.mjs'
 
@@ -59,6 +60,8 @@ const assetFor = (pathname) => {
 
 export const createRuntimeHttpHandler = ({
   apiHandler,
+  kubeconfigEnabled = false,
+  localGatewayBrowser,
   readiness = async () => true,
   staticRoot = DEFAULT_STATIC_ROOT,
   brandingAssets = null,
@@ -69,6 +72,15 @@ export const createRuntimeHttpHandler = ({
 }) => {
   const installation = installationDocument({ branding: brandingDocument, deploymentPolicy })
   return async (request, response) => {
+    // Send these targets to the BFF before normalization so all operation denials are audited.
+    if (kubeconfigEnabled && classifyKubeconfigTarget(request.url)) {
+      await apiHandler(request, response)
+      return
+    }
+    if (localGatewayBrowser && /^\/api\/console\/v0\/clusters\/[^/?#]+\/local-kubeconfig(?:[/?#-]|$)/.test(request.url ?? '')) {
+      await localGatewayBrowser(request, response)
+      return
+    }
     const url = new URL(request.url ?? '/', 'http://console.local')
 
     if (url.pathname === LIVE_PATH || url.pathname === READY_PATH) {

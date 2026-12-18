@@ -10,7 +10,7 @@ export function cookieValue(header, name) {
   return values.length === 1 && values[0] ? values[0] : undefined
 }
 
-export async function openFlow(browser, transport, origin) {
+export async function openFlow(browser, transport, origin, negative) {
   const context = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block' })
   // expectedState and transactionValue stay in process memory only.
   const state = { context, callback: null, callbackRequests: 0, startRequests: 0, expectedState: null, failed: false }
@@ -18,7 +18,8 @@ export async function openFlow(browser, transport, origin) {
     try {
       // Nothing after the callback reaches the server (not even the landing refresh), so
       // only the callback response can have put a session in the jar the runner reads.
-      if (state.callback) { await route.abort('blockedbyclient'); return }
+      // guard: live-flow-after-callback
+      if (state.callback && !state.replaying) { await route.abort('blockedbyclient'); return }
       const request = route.request()
       const url = new URL(request.url())
       const isStart = url.origin === origin && url.pathname === START_PATH
@@ -26,6 +27,19 @@ export async function openFlow(browser, transport, origin) {
       if (isStart) state.startRequests++
       if (isCallback) state.callbackRequests++
       const headers = await request.allHeaders()
+      // guard: live-flow-replay-destination
+      if (state.replaying && (!isCallback || url.href !== state.callbackUrl)) {
+        await route.abort('blockedbyclient')
+        return
+      }
+      // guard: live-flow-mismatch
+      if (isCallback && negative === 'state-mismatch') url.searchParams.set('state', 'ok170-intentionally-wrong')
+      if (isCallback && negative === 'transaction-replay') {
+        // guard: live-flow-replay-capture
+        state.callbackUrl = url.href
+        // guard: live-flow-replay-cookie
+        if (state.replaying) headers.cookie = `${TRANSACTION}=${state.transactionValue}`
+      }
       const result = await transport(url, { method: request.method(), headers, body: request.postDataBuffer() })
       if (isStart && result.headers.location) {
         // The authorization request carries the state the callback must echo.

@@ -15,6 +15,7 @@ const checkout = resolve(here, '../../../..')
 const docPath = 'docs/evidence/ok-170/maintenance-procedure.md'
 const reviewed = readFileSync(join(checkout, docPath), 'utf8')
 const source = resolve(here, '../../rehearse-ok170/procedure.mjs')
+const observeSource = resolve(dirname(source), 'procedure-observe.mjs')
 const cliSource = resolve(here, '../../rehearse-ok170-disposable.sh')
 const identities = [
   ['Deployment', 'ok-console'], ['Deployment', 'observed-state-producer'],
@@ -2024,26 +2025,30 @@ async function mutations() {
   const results = ['| Guard site | Selected test | Specific assertion | Outcome |', '|---|---|---|---|']
   let failed = false
   const rows = procedureCases.filter(({ proof }) => proof)
-  for (const path of [source, cliSource]) {
+  const sourceFor = (row) => row.cli ? cliSource : row.id.startsWith('procedure-observe-') ? observeSource : source
+  for (const path of [source, observeSource, cliSource]) {
     const sites = [...readFileSync(path, 'utf8').matchAll(/\/\/ guard: (procedure-\S+)/g)].map((match) => match[1])
-    assert.deepEqual(sites.sort(), rows.filter(({ cli }) => cli === (path === cliSource)).map(({ id }) => id).sort())
+    assert.deepEqual(sites.sort(), rows.filter((row) => sourceFor(row) === path).map(({ id }) => id).sort())
   }
   for (const row of rows) {
     const dir = mkdtempSync(join(tmpdir(), 'ok170-procedure-mutation-'))
     try {
-      const original = row.cli ? cliSource : source
+      const original = sourceFor(row)
       const lines = readFileSync(original, 'utf8').split('\n')
       const index = lines.findIndex((line) => line.endsWith('// guard: ' + row.id))
       assert.ok(index >= 0, row.id)
       const back = row.replacement?.back ?? 0
       const replacement = typeof row.replacement === 'string' ? row.replacement : row.replacement?.text ?? ''
       lines.splice(index - back, back + 1, replacement)
-      const mutant = join(dir, row.cli ? 'mutant.sh' : 'procedure.mjs')
+      const mutant = join(dir, row.cli ? 'mutant.sh' : original.split('/').at(-1))
       writeFileSync(mutant, lines.join('\n'))
       if (!row.cli) {
-        for (const name of ['config.mjs', 'seed.mjs', 'common.mjs']) symlinkSync(resolve(dirname(source), name), join(dir, name))
+        for (const name of ['config.mjs', 'seed.mjs', 'common.mjs', 'procedure-observe.mjs']) {
+          if (name !== original.split('/').at(-1)) symlinkSync(resolve(dirname(source), name), join(dir, name))
+        }
+        if (original === observeSource) writeFileSync(join(dir, 'procedure.mjs'), readFileSync(source))
       }
-      const url = pathToFileURL(row.cli ? source : mutant).href
+      const url = pathToFileURL(row.cli ? source : join(dir, 'procedure.mjs')).href
       let result = 'SURVIVED'
       selectedAssertion = row.proof
       try {
@@ -2058,6 +2063,7 @@ async function mutations() {
     } finally { rmSync(dir, { recursive: true, force: true }) }
   }
   console.log(results.join('\n'))
+  console.log('PROCEDURE_MUTATIONS: ' + results.filter((row) => row.endsWith('| Caught |')).length + '/' + rows.length + ' KILLED')
   if (failed) process.exitCode = 1
 }
 

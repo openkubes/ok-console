@@ -1,0 +1,24 @@
+.workload-toolbar.workload-cluster-toolbar { margin-block-start: 0; }
+.workload-inventory-heading { margin: 0 0 var(--ui-space-3); font-size: 15px; }
+.workload-inventory .workload-toolbar { margin-block-start: 0; }
+
+.workload-inventory-detail,
+.workload-pod-detail {
+  display: grid;
+  gap: var(--ui-space-4);
+  margin-block-start: var(--ui-space-4);
+}
+
+.workload-inventory-detail :is(h2, h3) { margin: 0 0 var(--ui-space-2); overflow-wrap: anywhere; }
+.workload-detail-table { overflow-x: auto; }
+.workload-detail-table table { width: 100%; border-collapse: collapse; text-align: left; }
+.workload-detail-table :is(th, td) { padding: var(--ui-space-2); border-bottom: 1px solid var(--ui-border); }
+.workload-investigation-context {
+  padding: var(--ui-space-3);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius);
+  background: var(--ui-surface-raised);
+}
+.workload-investigation-context summary { color: var(--ui-link); font-weight: 700; cursor: pointer; }
+.workload-investigation-context dd { margin-inline-start: 0; overflow-wrap: anywhere; }
+.workload-investigation-context dt { color: var(--ui-text-muted); }

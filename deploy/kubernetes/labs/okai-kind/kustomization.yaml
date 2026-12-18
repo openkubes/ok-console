@@ -1,0 +1,55 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - lab.yaml
+  - network.yaml
+  - fixtures.yaml
+configMapGenerator:
+  - name: okai-kind-console
+    namespace: openkubes-console
+    envs:
+      - console.env
+patches:
+  - target:
+      kind: Deployment
+      name: ok-console
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: replace
+        path: /spec/template/spec/containers/0/env
+        value: []
+      - op: add
+        path: /spec/template/spec/containers/0/envFrom
+        value:
+          - configMapRef: {name: okai-kind-console}
+      - op: replace
+        path: /spec/template/spec/containers/0/startupProbe/httpGet/scheme
+        value: HTTPS
+      - op: replace
+        path: /spec/template/spec/containers/0/readinessProbe/httpGet/scheme
+        value: HTTPS
+      - op: replace
+        path: /spec/template/spec/containers/0/livenessProbe/httpGet/scheme
+        value: HTTPS
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+      - op: replace
+        path: /spec/template/spec/containers/0/volumeMounts
+        value:
+          - {name: console, mountPath: /run/lab, readOnly: true}
+      - op: replace
+        path: /spec/template/spec/volumes
+        value:
+          - name: console
+            secret: {secretName: okai-kind-console, defaultMode: 288}
+  - target:
+      kind: Service
+      name: ok-console
+    patch: |-
+      - op: replace
+        path: /spec/ports/0/appProtocol
+        value: https

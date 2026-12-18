@@ -25,6 +25,42 @@ describe('deployment policy configuration', () => {
     expect(deploymentPolicyDocument(policy)).toEqual({ schema: 'openkubes.console.deployment-policy/v1', policy: 'fixture-read-only', clusterLifecycle: false })
   })
 
+  const observed = {
+    OK_CONSOLE_DEPLOYMENT_POLICY: 'observed-read-only',
+    OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes',
+    OK_CONSOLE_OBSERVED_STATE_URL: 'https://observer.test/api/console-observed-state/v0alpha2',
+    OK_CONSOLE_OBSERVED_STATE_CA_FILE: '/run/ca',
+    OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE: '/run/cert',
+    OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE: '/run/key',
+    OK_CONSOLE_SESSION_STORE_MODE: 'postgres',
+  }
+
+  it('admits live observed state but only opens authentication writes', () => {
+    const policy = resolveDeploymentPolicy(observed)
+    expect(deploymentPolicyDocument(policy).clusterLifecycle).toBe(false)
+    expect(deploymentPolicyAllows(policy, 'GET', '/api/console/v0/overview')).toBe(true)
+    expect(deploymentPolicyAllows(policy, 'POST', '/api/console/v0/auth/local')).toBe(true)
+    for (const method of ['GET', 'POST']) {
+      expect(deploymentPolicyAllows(policy, method, '/api/console/v0/%69nvestigations')).toBe(false)
+      expect(deploymentPolicyAllows(policy, method, '/api/console/v0/operations/create-cluster/dry-run')).toBe(false)
+    }
+    expect(deploymentPolicyAllows(policy, 'POST', '/api/console/v0/local-identity/create')).toBe(false)
+  })
+
+  it.each([
+    { OK_CONSOLE_OBSERVED_STATE_MODE: 'fixture' },
+    { OK_CONSOLE_OBSERVED_STATE_URL: 'http://127.0.0.1/api/console-observed-state/v0alpha2' },
+    { OK_CONSOLE_OBSERVED_STATE_URL: 'https://observer.test/api/console-observed-state/v0alpha1' },
+    { OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE: 'relative.pem' },
+    { OK_CONSOLE_DEV_PROTOTYPE_ENABLED: 'true' },
+    { OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION: 'true' },
+    { OK_CONSOLE_SESSION_STORE_MODE: 'disabled' },
+    { OK_CONSOLE_INVESTIGATION_PACKS_DIR: '/run/packs' },
+    { OK_CONSOLE_DRY_RUN_URL: 'https://runner.invalid' },
+  ])('refuses contradictory observed-read-only configuration %j', (override) => {
+    expect(problemsOf({ ...observed, ...override })).toHaveLength(1)
+  })
+
   it.each(['', 'read-only', 'FIXTURE-READ-ONLY', 'fixture-read-only ', 'default', 'true'])('rejects the unknown value %j', (value) => {
     expect(problemsOf({ OK_CONSOLE_DEPLOYMENT_POLICY: value }).join()).toMatch(/must be unset or "fixture-read-only"/)
   })

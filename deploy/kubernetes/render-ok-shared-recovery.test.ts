@@ -28,6 +28,8 @@ function tree() {
   cpSync(source, join(root, 'deploy/kubernetes'), { recursive: true })
   writeFileSync(join(root, file), JSON.stringify(original()))
   pin(root, 'ok-shared-bootstrap-recovery', releasedEntry.platforms['linux/amd64'])
+  // The live overlay may pin the same image as an inheriting overlay; a distinct parent shows that each override applies.
+  pin(root, 'ok-shared-live', index('b'))
   return root
 }
 const original = () => releaseRecord(JSON.parse(readFileSync(join(source, 'overlays/expected-digests.json'), 'utf8'))) as Record<string, { image: string; platforms: Record<string, string>; provenance?: unknown }>

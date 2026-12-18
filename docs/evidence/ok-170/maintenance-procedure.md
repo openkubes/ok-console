@@ -2,7 +2,7 @@
 
 > **Prepared for the released C1 / C1-R / P1 candidates (same-epoch upgrade).** Revised after the founder decision in OK-170 comment 15421: bounded preparation only, no live execution. It must be re-reviewed against the current candidate, its published digests and the disposable rehearsal evidence before any use. Anything that changes after that review needs a new review.
 
-> **This document is not an execution approval.** Merging it authorizes no change on ok-shared. Image publication, tagging, signing, ok-shared live reads or changes, deployment, PKI or Keycloak changes, live fault drills and production rollout each need a separate, explicit approval. Every live step needs approval of the hashed G0 package and a dated UTC window.
+> **This document is not an execution approval.** Merging it authorizes no change on ok-shared. Image publication, tagging, signing, ok-shared live reads or changes, deployment, PKI or Keycloak changes, live fault drills and production rollout each need a separate, explicit approval. Every live step needs approval of the hashed G0 package and a dated UTC window. **Waived for the DEV Console (OK-254 product decision, 2026-12-16).** The remaining G0–G4 qualification is waived and superseded for the DEV Console on ok-shared. The unexecuted gates did not pass. DEV updates follow [Updating the DEV Console on ok-shared](../../../deploy/kubernetes/README.md#updating-the-dev-console-on-ok-shared). This procedure applies to a future, separately scoped production qualification.
 
 Planning only. The [acceptance plan](acceptance-plan.md) owns the AC mapping, the deferred-risk register and the Decisions table. This procedure owns the candidate pair, the identifier ledger, the exact change inventory, change steps, blast radius, budgets, abort and recovery. AC4 remains required. All steps below are proposed future actions.
 
@@ -27,12 +27,12 @@ Approved sequence (OK-170 comment 15421): (a) prerequisite PRs reviewed; (b) bui
 
 | Role | Image | Source | Profile / tag | Index digest | linux/amd64 child | linux/arm64 child |
 |---|---|---|---|---|---|---|
-| C1 Console | `ghcr.io/openkubes/ok-console` | ok-console `928a2f102cd1bcb4034b8cf43e73ee5aa1305635` | breakglass/bff, `dev-breakglass-v0.1.0-rc.32` | `sha256:7246decae885b593121908d0cdb2b0d3702d162e8d047906affc7050a99b5ac2` | `sha256:b6f851f3277f14b5fcfc1bf538b935603b73b8c3effbfb14441f3525ba04d755` | `sha256:0aef3d84ff02b54a83469fd98b9c9f4335eda2085cafaa06b841429cb6653699` |
-| C1-R Console recovery | `ghcr.io/openkubes/ok-console` | ok-console `928a2f102cd1bcb4034b8cf43e73ee5aa1305635` | bootstrap/bff, `dev-v0.1.0-rc.21` | `sha256:9d4cd302d7ba52482150652373a61e35842664c4b4ce70907d2eacdd46f151bc` | `sha256:5309e1e945056a3c399960f558c488d4bfcdb89276c673902707617307419e3a` | `sha256:adc02590e443f57ba525eca9d2c3c1064f64ba4c2efdc2253dec0efc685b7250` |
+| C1 Console | `ghcr.io/openkubes/ok-console` | ok-console `1535f1d9f30e2e6d768900ce4e5876f5e32cacc0` | breakglass/bff, `dev-breakglass-v0.1.0-rc.34` | `sha256:98c23762f17f4cbd6383fda6c14035e36207bb345234aa10376ac04dc50fcb74` | `sha256:3cbeba75b7e070109fe18d0b2a73609d08b0bb5b7a7b3ee72e43c9ba1154e632` | `sha256:0cdc7e62fe828cd99bb2417424a037ede53909982cce618c27e3507e11d29967` |
+| C1-R Console recovery | `ghcr.io/openkubes/ok-console` | ok-console `1535f1d9f30e2e6d768900ce4e5876f5e32cacc0` | bootstrap/bff, `dev-v0.1.0-rc.22` | `sha256:cbe77a799a424b947cd6081ee2a4f5f6eb4a41b9decfc8f9654963686fefcba8` | `sha256:f105a7f6ee181dc40bb2a5fca35608f33b6330efed2a404340013db47f0aeeb9` | `sha256:30df1660433faf8fe8180026ac38dd55703a133a1244a71a7ca17425085641ae` |
 | P1 producer | `ghcr.io/openkubes/observed-state-producer` | openkubes `fe9d8c343df71f64ec283ba8e717f5a692bdce36` | `console-observer-dev-v0.1.0-rc.22` | `sha256:dd2d3b1907cc34524ab005669f6f5d64eb04e1b83a5bbdbbff69dbcf4d61b1c3` | `sha256:de83ba15a614bc9c6fd4a9046d4855450e4bef90c0e0a6851f841cf4fadf0c0c` | `sha256:622100bd235ba53fbcb232c5edef148abd8cfc1255fd6cf5471f9f7671a6edb5` |
 | C0 / P0 | Live pair | Recorded at G0 | Recorded at G0 | Full index recorded at G0 | Recorded at G0 | Recorded at G0 when present |
 
-The signed releases above are verified and pinned. The Console candidate source moved from `4dd41e7` to `928a2f1` after #186 re-pinned the runtime base for libzstd1 CVE-2026-124851. Trivy rejected the earlier breakglass rc.31 and bootstrap rc.20 builds. The two Console builds from `928a2f1` share a source-SHA tag, so use their recorded digests. C1-R supplies the bootstrap browser profile required by the recovery overlay with OIDC off. P1 carries openkubes #452 (truthful observation times).
+The signed releases above pin both Console builds from `1535f1d`. The builds share a source-SHA tag, so use their recorded digests. Trivy rejected the earlier breakglass rc.31 and bootstrap rc.20 builds, and the breakglass rc.33 candidate failed the vulnerability gate after publication. C1-R supplies the bootstrap browser profile required by the recovery overlay with OIDC off. P1 carries openkubes #452 (truthful observation times).
 
 ### Identifier ledger
 
@@ -74,7 +74,7 @@ The 2026-10-22 facts are planning inputs. G0 compares current state with the app
 |---|---|
 | C0/P0 definition | The live pair recorded at G0, with full digests, source revision labels, generations and resourceVersions; never a fixed historical digest. |
 | Example at 2026-10-22 12:12 UTC | Console OCI index `ghcr.io/openkubes/ok-console@sha256:e70b44690adb4a035d3c0f01e01ee366a5bfe55f8ff60861b26ad1ab9a48ddee`, linux/amd64 child `sha256:04f3c727a0e2c32bfdedb56c6eb03243615f5ffce45d330533919c4f18c57ee6`; revision label `182d8dfed618235138f212b0dfe3c9b6d5c80f2f`, bff/breakglass. Producer `ghcr.io/openkubes/observed-state-producer@sha256:6ee7ce8f26a436cf03f56dd5e9ff065c0e121183320cd68e1acaab7916646012`, revision label `ad351c9fe6ff9f2d14ccdd28c49e2f71e081c83d`. Labels alone are not provenance. |
-| Tracked vs live | The tracked live overlay pins Console `sha256:65b5f394…`, not the live example above. The tracked overlay may differ from live; the G0 read decides. |
+| Tracked vs live | The tracked live overlay pins the DEV Console build (linux/amd64 child `sha256:3cbeba75…` of `dev-breakglass-v0.1.0-rc.34`) and producer `sha256:de83ba15…`. C1 therefore equals the tracked C0 pin: a later qualification needs a new candidate pair. G0 compares the observed live pair with these tracked pins. |
 | Runtime example | Console generation/observedGeneration 43/43, 2 updated/Ready/available; producer 10/10, 1 updated/Ready/available. postgres-migrations is separately digest-pinned and completed. E0/A0 as in the ledger; PostgreSQL store, OIDC=true, breakglass; no envFrom on either app. |
 | Origin/route | Live origin `https://console.ok-shared.internal` (443), issuer `https://keycloak.ok-shared.internal/realms/openkubes`, provider `keycloak-openkubes`, client `ok-console`. Only Ingress is `openkubes-console/ok-console`; Traefik HTTPS is a NodePort, LoadBalancer address pending. G0 approves the canonical origin and exact callback; no port substitution during testing. |
 | Producer/dependencies | Selector `app.kubernetes.io/name=observed-state-producer`; Service is ClusterIP; source mode hosting-cluster. NetworkPolicy `observed-state-producer` admits only Console Pods. Keycloak is off-cluster (overlay host alias). Argo controller present, no Applications/ApplicationSets; no Argo field manager on either app. |
@@ -86,7 +86,7 @@ The 2026-10-22 facts are planning inputs. G0 compares current state with the app
 
 | Gap | Disposition |
 |---|---|
-| Stale observation shown as Current (D3, D5) | C1 source contains #140 and #143 (per-item freshness verdict, UI labels); P1 carries truthful observation times. C0/P0 still shows stale data as Current (acceptance plan R1), hence decision 3(b). |
+| Stale observation shown as Current (D3, D5) | C1 source contains #140 and #143 (per-item freshness verdict, UI labels); P1 carries truthful observation times. The C0/P0 pair recorded on 2026-10-22 showed stale data as Current (acceptance plan R1), hence decision 3(b). The current C0/P0 contains both changes, and decision 3(b) still applies. |
 | Invalid-trust discriminator (D4) | C1 source contains #139: trust failures are classified `TRUST_REJECTED` (`bff/adapters/sourceFailure.mjs:33`). |
 | Bootstrap on a breakglass build | Resolved by the separate C1-R bootstrap image for recovery only. |
 | AC10 physical deletion | Count-only evidence by retired epoch, expiry and normal logout; no DB locks or deletes. Physical deletion, if required, is a separate reviewed step. |
@@ -345,7 +345,7 @@ index and child digests must be disjoint.
 
 `verify-recovery-image.sh local <rev>` validates the working tree’s record and overlay pins, then builds a clean archive of `<rev>`. This allows review of a staged release record before committing it; a released record must name that revision.
 
-C1-R rc.21 passed registry verification against its published bootstrap index.
+C1-R rc.22 passed registry verification against its published bootstrap index.
 The breakglass check verifies the published C1 index separately. Never
 substitute the break-glass image for the bootstrap recovery image.
 

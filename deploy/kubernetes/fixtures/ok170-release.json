@@ -31,23 +31,25 @@
     }
   },
   "C0": {
-    "image": "ghcr.io/openkubes/ok-console@sha256:65b5f394278e34785347d2eafae3065a84de414d8266c6499db47e5b2b7c0dfc",
+    "image": "ghcr.io/openkubes/ok-console@sha256:98c23762f17f4cbd6383fda6c14035e36207bb345234aa10376ac04dc50fcb74",
     "platforms": {
-      "linux/amd64": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      "linux/amd64": "sha256:3cbeba75b7e070109fe18d0b2a73609d08b0bb5b7a7b3ee72e43c9ba1154e632",
+      "linux/arm64": "sha256:0cdc7e62fe828cd99bb2417424a037ede53909982cce618c27e3507e11d29967"
     },
     "provenance": {
-      "releaseTag": "dev-breakglass-v0.1.0-rc.3",
-      "revision": "cccccccccccccccccccccccccccccccccccccccc"
+      "releaseTag": "dev-breakglass-v0.1.0-rc.34",
+      "revision": "1535f1d9f30e2e6d768900ce4e5876f5e32cacc0"
     }
   },
   "P0": {
-    "image": "ghcr.io/openkubes/observed-state-producer@sha256:6ee7ce8f26a436cf03f56dd5e9ff065c0e121183320cd68e1acaab7916646012",
+    "image": "ghcr.io/openkubes/observed-state-producer@sha256:dd2d3b1907cc34524ab005669f6f5d64eb04e1b83a5bbdbbff69dbcf4d61b1c3",
     "platforms": {
-      "linux/amd64": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      "linux/amd64": "sha256:de83ba15a614bc9c6fd4a9046d4855450e4bef90c0e0a6851f841cf4fadf0c0c",
+      "linux/arm64": "sha256:622100bd235ba53fbcb232c5edef148abd8cfc1255fd6cf5471f9f7671a6edb5"
     },
     "provenance": {
-      "releaseTag": "console-observer-dev-v0.1.0-rc.1",
-      "revision": "dddddddddddddddddddddddddddddddddddddddd"
+      "releaseTag": "console-observer-dev-v0.1.0-rc.22",
+      "revision": "fe9d8c343df71f64ec283ba8e717f5a692bdce36"
     }
   }
 }

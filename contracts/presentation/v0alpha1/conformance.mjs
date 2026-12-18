@@ -11,6 +11,7 @@ const pin = json('baseline.json')
 const schema = json('schema.json')
 const ajv = addFormats(new Ajv2020({ allErrors: true, strictTypes: false }))
 const validate = ajv.compile(schema)
+const vmInventoryExample = 'examples/virtual-machine-inventory.json'
 const examples = readdirSync(new URL('examples/', import.meta.url))
   .filter((name) => name.endsWith('.json')).sort().map((name) => `examples/${name}`)
 
@@ -30,9 +31,16 @@ test('matches the pinned upstream Presentation schema, examples and suite', () =
   }
 })
 
-for (const example of examples) {
+for (const example of examples.filter((file) => file !== vmInventoryExample)) {
   test(`accepts ${example}`, () => accepts(json(example)))
 }
+
+test(`accepts ${vmInventoryExample} as a PlatformOverview projection`, () => {
+  const validateInventory = ajv.compile({
+    $ref: `${schema.$id}#/$defs/platformOverviewData/properties/virtualMachineInventory`,
+  })
+  assert.equal(validateInventory(json(vmInventoryExample)), true, JSON.stringify(validateInventory.errors))
+})
 
 test('rejects unknown API and metadata versions', () => {
   const example = json('examples/cluster-list.json')

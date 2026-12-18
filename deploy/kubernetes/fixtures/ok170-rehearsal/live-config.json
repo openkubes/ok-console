@@ -1,0 +1,24 @@
+{
+  "target": "ok-shared",
+  "windowId": "fixture-window",
+  "windowEndsAt": "2099-01-01T00:00:00Z",
+  "context": "ok-shared-admin@ok-shared",
+  "expectedServer": "https://api.example.invalid:6443",
+  "kubeSystemUid": "fixture-shared-system",
+  "origin": "https://console.ok-shared.internal",
+  "ingressAddress": "192.0.2.10",
+  "ingressCaFile": "/example/ingress-ca.pem",
+  "oidc": {
+    "caFile": "/example/keycloak-ca.pem",
+    "testIdentitiesFile": "/example/identities.json"
+  },
+  "packageDirectory": "/example/approved-package",
+  "packageManifestSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "applyCommand": "/example/reviewed-operator-apply",
+  "evidenceDirectory": "/example/private-evidence",
+  "clusterId": "fixture-cluster",
+  "evidenceId": "fixture-evidence",
+  "applyCommandSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "verifyCommand": "/example/reviewed-operator-verify",
+  "verifyCommandSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

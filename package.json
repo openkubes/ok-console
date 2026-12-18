@@ -23,10 +23,11 @@
     "test:e2e:branding": "VITE_CONSOLE_DATA_MODE=fixture VITE_CONSOLE_AUTH_MODE=prototype pnpm build && playwright test -c playwright.branding.config.ts",
     "e2e:serve": "OK_CONSOLE_DEV_PROTOTYPE_ENABLED=true OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION=true OK_CONSOLE_BFF_HOST=127.0.0.1 OK_CONSOLE_BFF_PORT=8787 node bff/server.mjs",
     "test:rehearsal-session": "vitest run deploy/kubernetes/rehearse-ok170-session.test.ts",
-    "test:postgres": "vitest run --no-file-parallelism bff/security/postgresSessionStore.integration.test.ts bff/security/localIdentity.integration.test.mjs",
+    "test:postgres": "vitest run --no-file-parallelism bff/security/postgresSessionStore.integration.test.ts bff/security/localIdentity.integration.test.mjs bff/accessGateway/store.integration.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {
+    "jose": "6.2.10",
     "openid-client": "6.8.7",
     "pg": "8.23.0"
   },
@@ -45,6 +46,7 @@
     "eslint-plugin-react-hooks": "5.2.0",
     "eslint-plugin-react-refresh": "0.4.20",
     "globals": "16.3.0",
+    "js-yaml": "4.3.1",
     "jsdom": "26.1.0",
     "react": "19.1.1",
     "react-dom": "19.1.1",

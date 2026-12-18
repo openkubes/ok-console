@@ -8,14 +8,14 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
 import { isDeepStrictEqual } from 'node:util'
-import { observeProcedureStop, phaseStop } from './procedure.mjs'
-import { isRecord, prettyJson, refuseSymlinkAncestors, stop, writePrivateJson } from './common.mjs'
+import { isRecord, phaseStop, prettyJson, refuseSymlinkAncestors, stop, writePrivateJson } from './common.mjs'
+import { observeProcedureStop } from './procedure-observe.mjs'
 import { scanSecrets } from './packages.mjs'
 
 const runnerPath = fileURLToPath(new URL('./session-runner/runner.mjs', import.meta.url))
 const reasonCodes = new Set([
   'IDLE_MARGIN', 'PARK_EXPIRED', 'RUNNER_INVALID', 'RUNNER_CLOSED', 'FLOW_INVALID',
-  'REDIRECT_INVALID', 'REQUEST_TIMEOUT', 'TRANSPORT_OR_INPUT_FAILED',
+  'REDIRECT_INVALID', 'REQUEST_TIMEOUT', 'TRANSPORT_OR_INPUT_FAILED', 'LIVE_UNAVAILABLE',
 ])
 const podName = /^[a-z0-9][a-z0-9.-]{0,252}$/
 const healthyPort = (port) => Number.isInteger(port) && port > 0 && port <= 65535
@@ -290,9 +290,10 @@ async function openSession(config, phase, signal, launch, runnerGraceMs, observe
   }
   const runnerConfig = {
     ingressAddress: config.ingressAddress, ingressCaFile: config.ingressCaFile,
+    ...(config.live === true && { live: true, ingressPort: config.ingressPort }),
     oidc: { caFile: config.oidc.caFile, testIdentitiesFile: config.oidc.testIdentitiesFile },
   }
-  async function request(phase, message, { signal, evidenceFile, onSent, onProgress, onReturn } = {}) {
+  async function request(phase, message, { signal, evidenceFile, onSent, onProgress, onReturn, onReply } = {}) {
     const connection = createConnection(socket)
     // The firstLine listener covers pending reads. Keep late socket errors
     // silent as they may contain the local socket pathname.
@@ -315,6 +316,7 @@ async function openSession(config, phase, signal, launch, runnerGraceMs, observe
       response = JSON.parse(reply)
     } catch { phaseStop(phase, 'session-transport') } // guard: session-transport
     finally { connection.destroy() }
+    onReply?.(response)
     const result = checkSessionOutcome(phase, message.action, response)
     if (evidenceFile) recordSession(phase, evidenceFile, message.action, result, config)
     return result

@@ -21,6 +21,10 @@ import { ObservedStateContractError, observedStateDiagnostics } from './adapters
 
 import { authorizedSnapshot } from './authorizedSnapshot.mjs'
 import { handleInvestigationHttp, isInvestigationPath } from './investigations/http.mjs'
+import { VM_INVENTORY_HEADER } from './virtualMachineInventory.mjs'
+import { WORKLOAD_INVENTORY_HEADER } from './workloadInventory.mjs'
+import { classifyKubeconfigTarget, KubeconfigAuthorizationDenied, KubeconfigDenied, sendKubeconfig } from './kubeconfig/http.mjs'
+import { PILOT_CLUSTER_ID, projectOk162Pilot } from './ok162Pilot.mjs'
 
 const ROUTE_PREFIX = '/api/console/v0'
 const ROUTE_PATTERN_PREFIX = ROUTE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -112,7 +116,8 @@ const failureResponse = (failure) => {
 const coveredFreshness = (snapshot, clusterId, includePlacements) => {
   const clusters = snapshot.clusters.filter((cluster) => clusterId === null || cluster.id === clusterId)
   const clusterIds = new Set(clusters.map((cluster) => cluster.id))
-  const evidence = snapshot.evidence.filter((item) => clusterIds.has(item.clusterId))
+  const lifecycleReferences = new Set(clusters.map(cluster => cluster.lifecycleEvidenceId).filter(Boolean))
+  const evidence = snapshot.evidence.filter((item) => clusterIds.has(item.clusterId) && !lifecycleReferences.has(item.id))
   const byId = new Map(snapshot.evidence.map((item) => [item.id, item]))
   const references = [
     ...clusters.flatMap((cluster) => [cluster.evidenceId, ...cluster.capabilities.map((item) => item.evidenceId)]),
@@ -215,6 +220,8 @@ const routeResponse = ({ pathname, snapshot, identity, now, correlationId, failu
 
 export const createConsoleBffHandler = ({
   source,
+  ok162Source,
+  enrollment,
   authorizer,
   enableFailureInjection = false,
   now = () => new Date(),
@@ -231,6 +238,8 @@ export const createConsoleBffHandler = ({
   investigationService = null,
   investigationTimeoutMs,
   investigationAuthorizer = null,
+  kubeconfig = null,
+  kubeconfigAudit = null,
 }) => {
   if (typeof authorizer !== 'function') {
     throw new TypeError('createConsoleBffHandler requires an explicit callable authorizer.')
@@ -241,10 +250,23 @@ export const createConsoleBffHandler = ({
     const requestCorrelationId = correlationId()
     const lifecycle = createLifecycle(requestCorrelationId)
     response.once('finish', () => lifecycle.mark('RESPONSE_SENT'))
+    const kubeconfigTarget = classifyKubeconfigTarget(request.url)
+    let kubeconfigIdentity
+    const auditKubeconfig = (outcome, reason) => {
+      kubeconfigAudit(kubeconfig.audit({ ...kubeconfigTarget, identity: kubeconfigIdentity,
+        correlationId: requestCorrelationId, outcome, reason, now }))
+    }
     return withLifecycle(lifecycle, async () => {
     try {
-      const url = new URL(request.url ?? '/', 'http://console.local')
-      requestObserver({ stage: 'REQUEST_RECEIVED', method: request.method ?? 'UNKNOWN', pathname: url.pathname, correlationId: requestCorrelationId })
+      let url = kubeconfigTarget ? null : new URL(request.url ?? '/', 'http://console.local')
+      const pathname = kubeconfigTarget ? `/api/console/v0/clusters/[redacted]/${kubeconfigTarget.operation}` : url.pathname
+      requestObserver({ stage: 'REQUEST_RECEIVED', method: request.method ?? 'UNKNOWN', pathname, correlationId: requestCorrelationId })
+      if (kubeconfigTarget) {
+        if (!kubeconfig) throw new KubeconfigDenied('DISABLED')
+        if (kubeconfigTarget.hasQuery) throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'Kubeconfig requests do not accept query parameters.')
+        if (!kubeconfigTarget.clusterId) throw new KubeconfigDenied('INVALID_TARGET')
+      }
+      url ??= new URL(request.url, 'http://console.local')
       if (localIdentityHandler && await localIdentityHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
       if (oidcHandler && await oidcHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
       if (localAccessHandler && await localAccessHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
@@ -257,6 +279,12 @@ export const createConsoleBffHandler = ({
         expectedOrigin,
         audit: authenticationAudit ? (event) => authenticationAudit.record(event) : undefined,
       })) return
+
+      if (enrollment?.http && /^\/api\/console\/v0\/enrollment(?:\/|$)/.test(url.pathname)) {
+        if (url.search) throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'Enrollment does not accept query parameters.')
+        if (await enrollment.http({ request, response, pathname: url.pathname, readJson: readJsonBody,
+          send: (status, payload) => sendJson(response, status, payload, requestCorrelationId) })) return
+      }
 
       if (isInvestigationPath(url.pathname)) {
         if (!investigationService || !investigationAuthorizer) {
@@ -308,22 +336,59 @@ export const createConsoleBffHandler = ({
         throw new ConsoleBffError(404, 'NOT_FOUND', 'No read-only Console resource exists at this path.')
       }
 
-      const authorization = await authorizer({
+      const authorizationInput = {
         request,
         pathname: url.pathname,
         permission: permissionFor(url.pathname),
-      })
+      }
+      const authorization = await authorizer(kubeconfigTarget ? { ...authorizationInput, touch: true } : authorizationInput)
       lifecycle.mark('AUTHZ_CHECKED')
       if (!authorization.allowed) {
+        if (kubeconfigTarget) throw new KubeconfigAuthorizationDenied(authorization.reason)
         throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot read the requested Console projection.')
+      }
+
+      if (kubeconfigTarget) {
+        kubeconfigIdentity = authorization.identity
+        const result = await kubeconfig.prepare({
+          ...kubeconfigTarget, authorization, source, now,
+          reauthorize: () => authorizer({ ...authorizationInput, touch: false }),
+        })
+        try { auditKubeconfig('allow', 'AUTHORIZED') }
+        catch { throw new KubeconfigDenied('AUDIT_UNAVAILABLE') }
+        if (result.body === null) sendJson(response, 200, { available: true }, requestCorrelationId)
+        else sendKubeconfig(response, result, requestCorrelationId)
+        return
       }
 
       const failure = enableFailureInjection ? url.searchParams.get('failure') : null
       failureResponse(failure)
 
       let sourceSnapshot
+      const overview = url.pathname === `${ROUTE_PREFIX}/overview`
+      const wantsWorkloadInventory = overview && request.headers[WORKLOAD_INVENTORY_HEADER] === 'v1'
+      const selectedClusters = url.searchParams.getAll('workloadClusterId')
+      const selectInventory = overview && selectedClusters.length > 0
+      const inventoryClusterId = selectInventory ? selectedClusters[0] : undefined
+      const pilotInventory = selectInventory && inventoryClusterId === PILOT_CLUSTER_ID && Boolean(ok162Source)
+      if (selectInventory) {
+        if (!wantsWorkloadInventory || selectedClusters.length !== 1 || !/^cluster-[a-z0-9][a-z0-9-]{0,62}$/.test(inventoryClusterId) ||
+          (!enrollment && inventoryClusterId !== PILOT_CLUSTER_ID)) {
+          throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'The workload inventory selector is invalid.')
+        }
+        if (!authorization.identity.permissions.includes('clusters.read')) {
+          throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot read the requested inventory.')
+        }
+      }
+      const includeWorkloadInventory = wantsWorkloadInventory && (!selectInventory || inventoryClusterId !== PILOT_CLUSTER_ID)
+      const includeVMInventory = overview && request.headers[VM_INVENTORY_HEADER] === 'v1' &&
+        authorization.identity.permissions.includes('clusters.read')
       try {
-        sourceSnapshot = await source.readSnapshot()
+        const options = {
+          ...(includeWorkloadInventory ? { includeWorkloadInventory } : {}),
+          ...(includeVMInventory ? { includeVMInventory } : {}),
+        }
+        sourceSnapshot = includeWorkloadInventory || includeVMInventory ? await source.readSnapshot(options) : await source.readSnapshot()
       } catch (error) {
         const diagnostic = error instanceof ObservedStateContractError ? contractFailure() : classifySourceFailure(error)
         try { Promise.resolve(sourceFailureObserver(sourceFailureLogLine(url.pathname, diagnostic, requestCorrelationId, error))).catch(() => {}) } catch { /* Telemetry cannot change the response. */ }
@@ -336,7 +401,27 @@ export const createConsoleBffHandler = ({
       if (diagnostic?.withheldClusterCount > 0) {
         try { Promise.resolve(sourceFailureObserver(JSON.stringify({ event: 'observed_state_clusters_withheld', time: now().toISOString(), correlationId: boundedCorrelation(requestCorrelationId), withheldClusterCount: diagnostic.withheldClusterCount }))).catch(() => {}) } catch { /* Telemetry cannot change the response. */ }
       }
-      const snapshot = authorizedSnapshot(sourceSnapshot, authorization.scope)
+      const primary = authorizedSnapshot(sourceSnapshot, authorization.scope, { includeWorkloadInventory, includeVMInventory })
+      const resource = url.pathname.slice(ROUTE_PREFIX.length)
+      let snapshot = primary
+      let enrollmentUnavailable = false
+      if (enrollment) {
+        try {
+          snapshot = await enrollment.project({ primary, scope: authorization.scope, resource, inventoryClusterId })
+        } catch (error) {
+          if (error instanceof ConsoleBffError) throw error
+          // A separate catalogue failure must not make the primary source unavailable.
+          if (selectInventory) throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The cluster inventory source is unavailable.', true)
+          enrollmentUnavailable = true
+        }
+      }
+      if (ok162Source && !snapshot.enrolledClusterIds?.includes(PILOT_CLUSTER_ID) &&
+        !(enrollmentUnavailable && enrollment.migratesPilot)) {
+        snapshot = await projectOk162Pilot({ primary: snapshot, source: ok162Source, resource, selectInventory: pilotInventory })
+      }
+      if (selectInventory && snapshot.workloadInventory?.clusterId !== inventoryClusterId) {
+        snapshot = { ...snapshot, workloadInventory: undefined }
+      }
       const payload = routeResponse({
         pathname: url.pathname,
         snapshot,
@@ -347,6 +432,25 @@ export const createConsoleBffHandler = ({
       })
       sendJson(response, 200, payload, requestCorrelationId)
     } catch (error) {
+      if (kubeconfigTarget) {
+        const status = error instanceof ConsoleBffError && [400, 403, 405, 406].includes(error.status) ? error.status : 404
+        const [code, message, reason] = {
+          400: ['VALIDATION_FAILED', 'Kubeconfig requests do not accept query parameters.', 'INVALID_QUERY'],
+          403: ['FORBIDDEN', 'This identity cannot read the requested Console projection.', 'AUTHORIZATION_DENIED'],
+          405: ['FORBIDDEN', 'The Console BFF exposes read-only GET resources only.', 'INVALID_METHOD'],
+          406: ['CONTRACT_INCOMPATIBLE', 'The requested Presentation Contract profile is not supported.', 'INVALID_ACCEPT'],
+          404: ['NOT_FOUND', 'The requested cluster projection was not found.', 'UNAVAILABLE'],
+        }[status]
+        const authorizationDenied = error instanceof KubeconfigAuthorizationDenied
+        if (authorizationDenied) kubeconfigIdentity = undefined
+        try {
+          if (kubeconfig) auditKubeconfig('deny', authorizationDenied || error instanceof KubeconfigDenied ? error.reason : reason)
+        } catch { /* The response stays denied when the audit sink is unavailable. */ }
+        if (!response.destroyed && !response.headersSent) {
+          sendJson(response, status, errorResponse(code, message, false, requestCorrelationId), requestCorrelationId)
+        }
+        return
+      }
       if (response.destroyed) return
       if (error instanceof ConsoleBffError) {
         sendJson(

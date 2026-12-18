@@ -4,6 +4,7 @@ import json
 import os
 import pty
 import select
+import signal
 import sys
 import time
 
@@ -15,8 +16,20 @@ output = b''
 prompts = [p.encode() for p in request.get('prompts', ['Administrator password: '])]
 if 'prompts' not in request and request['args'][0] in ('initialize', 'create', 'recover'):
     prompts.extend([b'New account password (15+ characters): ', b'Confirm new account password: '])
+answers = request.get('answers', [request['password']] * len(prompts))
+assert len(answers) == len(prompts)
 index = 0
-deadline = time.monotonic() + 20
+deadline = time.monotonic() + min(request.get('timeout', 20), 125)
+
+
+def stop_child(_signal, _frame):
+    try:
+        os.kill(child, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+signal.signal(signal.SIGTERM, stop_child)
 while time.monotonic() < deadline:
     if not select.select([terminal], [], [], 0.5)[0]:
         continue
@@ -30,10 +43,11 @@ while time.monotonic() < deadline:
         break
     output += chunk
     if index < len(prompts) and prompts[index] in output:
-        os.write(terminal, request['password'].encode() + b'\r')
+        os.write(terminal, answers[index].encode() + b'\r')
         index += 1
 else:
-    os.kill(child, 9)
+    stop_child(None, None)
+    os.waitpid(child, 0)
     raise RuntimeError('CLI timed out: ' + output.decode(errors='replace').replace(request['password'], '[redacted]'))
 _, status = os.waitpid(child, 0)
 os.close(terminal)

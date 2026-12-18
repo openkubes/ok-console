@@ -51,7 +51,7 @@ function routing(dir, { before = false, fault, failure, retry = false, config, o
   }
   if (fault === 'owner') live.metadata.managedFields = [{ ...active, manager: 'other' }]
   const workloads = {
-    'Deployment/ok-console': deployment('ok-console', 'console', retry ? 'image-C1@sha256:C1' : 'image-C0@sha256:C0-index', fault === 'epoch' ? 'unused' : 'old'),
+    'Deployment/ok-console': deployment('ok-console', 'console', retry ? 'image-C1@sha256:C1' : 'image-C0@sha256:C0', fault === 'epoch' ? 'unused' : 'old'),
     'Deployment/observed-state-producer': deployment('observed-state-producer', 'producer', 'image-P0'),
   }
   function deployment(name, app, image, value) {
@@ -65,7 +65,7 @@ function routing(dir, { before = false, fault, failure, retry = false, config, o
   const pods = (fault === 'mixed' ? ['C0', 'C1'] : [fault === 'prior' ? 'foreign' : retry || fault === 'candidate-index' ? 'C1' : 'C0']).map((role) => ({
     metadata: { ownerReferences: [{ controller: true, kind: 'ReplicaSet', uid: 'fixture-rs' }] },
     status: { phase: 'Running', conditions: [{ type: 'Ready', status: 'True' }],
-      containerStatuses: [{ name: 'console', ready: true, imageID: 'image-' + role + '@sha256:' + role + (fault === 'candidate-index' || role === 'C0' ? '-index' : '') }] },
+      containerStatuses: [{ name: 'console', ready: true, imageID: 'image-' + role + '@sha256:' + role + (fault === 'candidate-index' ? '-index' : '') }] },
   }))
   const objects = {
     HANDOVER_UNDO_ARTIFACT: original,
@@ -1226,7 +1226,7 @@ export const runCallsites = [
   ['run-inventory-endpoints-scope', "resource === 'endpoints' && ", '', 'run-inventory-endpoints-scope'],
   ['run-inventory-endpoints-exit', "result.status !== 0 || result.stderr !== ''", "result.stderr !== ''", 'run-inventory-endpoints-exit'],
   ['abort-runtime-index', "return imageIDs.some((digest) => reported === `${image.split('@')[0]}@${digest}`)", "return reported === release[role].image || imageIDs.some((digest) => reported === `${image.split('@')[0]}@${digest}`)", 'candidate-index-stays-withdrawn'],
-  ['abort-deploy-form', '!== deploymentImage(release[priorConsoleRole], priorConsoleRole)', '!== release[priorConsoleRole].image', 'emergency-retry'],
+  ['abort-deploy-form', '!== deploymentImage(release[priorConsoleRole])', '!== release[priorConsoleRole].image', 'emergency-retry'],
   ['fresh-undo', "      await procedure.rebaseline('abort before 1.2')", '      void procedure', 'response-lost-released'],
   ['withdraw-apply-start', "    await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], budgetSignal)\n    await admitCurrent(item, readObject, callGate, helpers, budgetSignal)\n    const applyStart = helpers.now()",
     "    const applyStart = helpers.now()\n    await callGate(['ownership-inventory', '--allowlist', helpers.input('post-h-allowlist'), '--forbid-manager', breakglass], budgetSignal)\n    await admitCurrent(item, readObject, callGate, helpers, budgetSignal)", 'withdraw-apply-start'],

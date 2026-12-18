@@ -276,14 +276,18 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     assert lab.api(gateway + pods_path, token=recovered) == 200
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "logout"], timeout=15), flush=True)
     assert lab.api(gateway + pods_path, token=recovered) == 403
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "fresh-session"], timeout=25), flush=True)
+    before_audit_failure = json.loads(file.read_text())["users"][0]["user"]["token"]
+    assert lab.api(gateway + pods_path, token=before_audit_failure) == 200
     previous_activation = activations()
     sql("REVOKE INSERT ON ok_console.local_gateway_audit FROM console;")
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "outage"], timeout=25), flush=True)
     assert lab.api(origin + "/health/ready") == 204
+    assert lab.status(gateway + pods_path, token=before_audit_failure) in (None, 503)
     sql("GRANT INSERT ON ok_console.local_gateway_audit TO console;")
     stop(gateway_proc)
     gateway_proc = forward_gateway("audit-recovered-gateway-forward", previous_activation)
-    lab.wait_for(lambda: lab.status(gateway + pods_path, token=recovered) == 403, "Audit recovery revived the old grant.")
+    lab.wait_for(lambda: lab.status(gateway + pods_path, token=before_audit_failure) == 403, "Audit recovery revived the old grant.")
     print("PASS unavailable gateway audit blocked issuance while Console stayed ready", flush=True)
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "fresh-session"], timeout=25), flush=True)
     restored = json.loads(file.read_text())["users"][0]["user"]["token"]

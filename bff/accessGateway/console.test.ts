@@ -78,6 +78,21 @@ describe('Local gateway Console adapter', () => {
     expect(enrollment.eligible).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['non-Local method', { method: 'OIDC' }],
+    ['different issuer', { providerId: 'https://other.example' }],
+  ] as const)('rejects the configured subject with a %s', async (_case, change) => {
+    const { browse, context, enrollment } = setup()
+    const allowed = await browse('GET')
+    expect(allowed.response.writeHead).toHaveBeenCalledWith(200, expect.anything())
+    enrollment.eligible.mockClear()
+    Object.assign(context.subject, change)
+
+    const denied = await browse('GET')
+    expect(denied.response.writeHead).toHaveBeenCalledWith(403, expect.anything())
+    expect(enrollment.eligible).not.toHaveBeenCalled()
+  })
+
   it('rejects a grant when the enrollment belongs to another cluster UID', async () => {
     const { adapter, row } = setup()
     await expect(adapter.authorize('fixture-token', 'fixture-generation')).resolves.toMatchObject({ grantId: 'fixture-grant' })

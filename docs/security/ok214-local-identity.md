@@ -24,6 +24,15 @@ Trust the operator's local CA in the browser; give the CLI that CA explicitly. N
 insecure-TLS CLI switch exists. A production frontend build does not change the required
 `NODE_ENV=development` backend profile.
 
+The in-cluster `ok-kubernetes-dev` profile (OK-258) adds the delegated Local Get Kubeconfig
+gateway. Its authentication assurance is selected by `OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE`:
+`client-cert` (default; Local password plus a pinned browser client certificate) or the
+default-off `password-single-operator` mode (Local password plus server-side session, for a
+trusted single-operator DEV installation on a private endpoint; see
+`docs/development/ok258-kubernetes-dev.md`). The password mode additionally requires
+`OK_CONSOLE_LOCAL_SINGLE_OPERATOR=true` and forbids the client-certificate settings; a
+possession factor remains required for more than one operator, production, or a public endpoint.
+
 ## Installation authority and storage
 
 Use a dedicated disposable/local PostgreSQL database. Apply numbered migrations

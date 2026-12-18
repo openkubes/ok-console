@@ -5,7 +5,7 @@ import { evidenceTitle, evidenceSummary } from './evidenceDisplay'
 import { operatorWarnings } from './operatorWarnings'
 import { formatObservedAt } from './formatObservedAt'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
-import { capabilityPresentation, clusterPresentation, conservativeVerdict, evidencePresentation, lifecycleObservationVerdict, observationPresentation, observedText, observationWarningTitle, overviewPresentation, placementPresentation } from './observationPresentation'
+import { capabilityPresentation, clusterPresentation, clusterReadinessPresentation, conservativeVerdict, evidencePresentation, lifecycleObservationVerdict, observationPresentation, observedText, observationWarningTitle, observedClusterReadiness, overviewPresentation, placementPresentation } from './observationPresentation'
 import { useObservationSnapshot } from './useObservationSnapshot'
 import { VirtualMachineInventoryView } from './virtualMachineInventory'
 import { KubernetesWorkloadInventory } from './workloadInventory'
@@ -224,7 +224,7 @@ function Overview({ data, openCluster, openEvidence, publicDemo = false }: { dat
             ? <div className="management-ribbon"><Icon name="shield" size={13}/> {clusterPlaneLabel(cluster)}</div>
             : <div className={`plane-ribbon ${cluster.profile.toLowerCase().includes('infrastructure host') ? 'infra-ribbon' : 'worker-ribbon'}`}><Icon name="cube" size={13}/> {clusterPlaneLabel(cluster)}</div>}
           <button className="card-main" onClick={() => openCluster(cluster)}>
-            <div className="cluster-card-head"><div className="cluster-symbol"><Icon name="cube" size={21}/></div><StatusBadge status={data.source === 'bff' && !clusterPresentation(cluster, data).current ? 'Unknown' : cluster.readiness}/></div>
+            <div className="cluster-card-head"><div className="cluster-symbol"><Icon name="cube" size={21}/></div><StatusBadge status={observedClusterReadiness(cluster, data)}/></div>
             <h3>{cluster.name}</h3><p>{cluster.profile}</p><ObservationLabel presentation={clusterPresentation(cluster, data)}/>
             <dl className="mini-spec"><div><dt>Provider</dt><dd>{cluster.provider}</dd></div><div><dt>Region</dt><dd>{cluster.region}</dd></div><div><dt>Version</dt><dd>{cluster.version}</dd></div></dl>
           </button>
@@ -274,7 +274,7 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
     .filter((cluster) => [cluster.name, cluster.region, cluster.provider].some((value) => value.toLowerCase().includes(query)))
     .map((cluster) => {
       const presentation = clusterPresentation(cluster, data)
-      const status: Readiness = data.source === 'bff' && !presentation.current ? 'Unknown' : cluster.readiness
+      const status = observedClusterReadiness(cluster, data)
       return { cluster, presentation, status }
     })
   const ready = matches.filter(({ status }) => status === 'Ready').length
@@ -318,11 +318,12 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
         <span role="cell"><button ref={cluster.id === returnToClusterId ? returnTarget : undefined} className="cluster-name-cell" aria-label={`Open ${cluster.name}`} onClick={() => openCluster(cluster)}><span className="cluster-symbol small"><Icon name={cluster.role === 'Management plane' ? 'shield' : 'cube'} size={18}/></span><span><strong>{cluster.name}</strong><small>{cluster.version} · {cluster.region}</small></span><Icon name="chevron" size={14}/></button>{connectionActions(cluster)}</span>
         <span role="cell"><strong>{cluster.role}</strong><small>{cluster.profile}</small></span>
         <span role="cell">{cluster.provider}</span>
-        <span role="cell"><StatusBadge status={status}/>
-          {hasUnverifiedManagementLifecycle(cluster, presentation.current) && <small>Lifecycle unverified</small>}
+        <span role="cell">{cluster.lifecycleEvidenceId && <small>Lifecycle readiness</small>}<StatusBadge status={status}/>
+          {!cluster.lifecycleEvidenceId && hasUnverifiedManagementLifecycle(cluster, presentation.current) && <small>Lifecycle unverified</small>}
+          {cluster.lifecycleEvidenceId && <small>Kubernetes health · {presentation.current ? data.evidence.find(item => item.id === cluster.evidenceId)?.outcome ?? 'Unknown' : 'Unknown'}</small>}
           <ObservationLabel presentation={presentation}/>
         </span>
-        <span role="cell"><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/></span>
+        <span role="cell"><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/>{cluster.lifecycleEvidenceId && <EvidenceLink id={cluster.lifecycleEvidenceId} evidence={data.evidence} onSelect={openEvidence}/>}</span>
       </div>)}
     </section> : <section className="table-panel"><EmptyState title={data.clusters.length === 0 ? 'No clusters available' : 'No clusters match'} description={data.clusters.length === 0 ? 'The current source returned an empty cluster inventory.' : 'Try a different search or status filter.'}/></section>}
   </>
@@ -337,15 +338,18 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
   const isKubeconfigLab = Boolean(localKubeconfig && data.source === 'fixture' && cluster.id === kubeconfigClusterId)
   const clusterCapabilities = data.capabilities.filter((capability) => cluster.capabilities.includes(capability.id))
   const presentation = clusterPresentation(cluster, data)
-  const stale = !presentation.current && data.source === 'bff'
-  const lifecycleStatus = (state: Readiness) => stale ? 'Unknown' : state
   const clusterEvidence = data.evidence.filter((item) => item.cluster === cluster.name || item.cluster === cluster.id)
+  const posture = clusterReadinessPresentation(cluster, data)
+  const stale = !posture.current && data.source === 'bff'
+  const lifecycleStatus = (state: Readiness) => stale ||
+    (cluster.lifecycleEvidenceId && observedClusterReadiness(cluster, data) === 'Unknown') ? 'Unknown' : state
   return <>
     <button className="back-button" onClick={close}>← All clusters</button>
-    <PageTitle headingRef={heading} eyebrow={cluster.role} title={cluster.name} description={`${cluster.profile} · ${cluster.provider} · ${cluster.region}`} action={!isKubeconfigLab && <div className="title-actions"><StatusBadge status={data.source === 'bff' && !clusterPresentation(cluster, data).current ? 'Unknown' : cluster.readiness}/><button className="shell-button" onClick={() => openShell(cluster)}><Icon name="terminal"/>Open Shell</button><button className="secondary-button">Propose change</button>{connectionActions}</div>}/>
+    <PageTitle headingRef={heading} eyebrow={cluster.role} title={cluster.name} description={`${cluster.profile} · ${cluster.provider} · ${cluster.region}`} action={!isKubeconfigLab && <div className="title-actions"><StatusBadge status={observedClusterReadiness(cluster, data)}/><button className="shell-button" onClick={() => openShell(cluster)}><Icon name="terminal"/>Open Shell</button><button className="secondary-button">Propose change</button>{connectionActions}</div>}/>
     {isKubeconfigLab ? localKubeconfig && GetKubeconfig && <Suspense fallback={<p role="status">Loading kubeconfig…</p>}><GetKubeconfig config={localKubeconfig}/></Suspense> : <>
     <FreshnessWarning data={data} freshness={cluster.freshness}/>
-    {hasUnverifiedManagementLifecycle(cluster, presentation.current) &&
+    {cluster.lifecycleEvidenceId && <p className="cluster-list-summary">Lifecycle readiness is based on Cluster API availability. Kubernetes health is observed separately.</p>}
+    {!cluster.lifecycleEvidenceId && hasUnverifiedManagementLifecycle(cluster, presentation.current) &&
       <p className="cluster-list-summary">Kubernetes evidence is current. Management lifecycle readiness requires a verified lifecycle observation.</p>}
     {detailError && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Cluster detail is unavailable</strong><span>{detailError.message} · {detailError.code}. The last valid summary remains visible.</span></div></div>}
     <div className="contract-strip"><div><span>Domain contract</span><strong>{cluster.contractVersion}</strong></div><div><span>Observed revision</span><strong>{cluster.revision}</strong></div><div><span>Console compatibility</span><StatusBadge status={cluster.compatibility}/></div></div>
@@ -363,8 +367,8 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
       {CLUSTER_TABS.map((item) => <button key={item} id={`cluster-tab-${item}`} role="tab" aria-controls="cluster-tab-panel" aria-selected={tab === item} tabIndex={tab === item ? 0 : -1} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>{item}</button>)}
     </div>
     <div id="cluster-tab-panel" role="tabpanel" aria-labelledby={`cluster-tab-${tab}`} tabIndex={0}>
-    {tab === 'Overview' && <section className="detail-grid"><article className="panel"><div className="panel-title"><div><span className="eyebrow">{presentation.stale ? 'Last observed posture' : presentation.label}</span><h2>Lifecycle posture</h2></div><span className="live-label">{presentation.current && <span className="live-dot"/>}{presentation.stale ? 'Last observed' : presentation.current ? 'Observed' : presentation.label}</span></div>{cluster.lifecycle.length === 0 ? <EmptyState title="Detail is loading" description="The summary remains visible while the read-only detail projection is requested."/> : <div className="lifecycle">{cluster.lifecycle.map((step, index) => <div className="lifecycle-step" key={step.label}><div className={`step-dot ${lifecycleStatus(step.state).toLowerCase()}`}>{lifecycleStatus(step.state) === 'Ready' ? '✓' : index + 1}</div><div><strong>{step.label}</strong><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, presentation.current)}</p></div><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div>}</article><article className="panel"><div className="panel-title"><div><span className="eyebrow">Evidence</span><h2>Readiness basis</h2></div><Icon name="evidence"/></div>{clusterEvidence.length === 0 ? <EmptyState title="No evidence reference" description="No readiness is inferred without a redaction-safe Evidence projection."/> : clusterEvidence.map((item) => <button className="evidence-card" key={item.id} onClick={() => openEvidence(item)}><div><span>{item.type}</span><EvidenceOutcome item={item} fixture={data.source !== 'bff'}/></div><strong>{evidenceTitle(item)}</strong><p>{observedText(evidenceSummary(item), evidencePresentation(item, data.source !== 'bff').current)}</p><small>{item.revision} · {formatObservedAt(item.observedAt)}</small></button>)}</article></section>}
-    {tab === 'Lifecycle' && <article className="panel wide-panel"><div className="panel-title"><div><span className="eyebrow">{stale ? 'Intent → last observation' : 'Intent → observation'}</span><h2>Lifecycle contract</h2></div></div><div className="timeline">{cluster.lifecycle.map((step) => <div key={step.label}><span className={`timeline-marker ${lifecycleStatus(step.state).toLowerCase()}`}/><h3>{step.label}</h3><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, presentation.current)}</p><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div></article>}
+    {tab === 'Overview' && <section className="detail-grid"><article className="panel"><div className="panel-title"><div><span className="eyebrow">{posture.stale ? 'Last observed posture' : posture.label}</span><h2>Lifecycle posture</h2></div><span className="live-label">{posture.current && <span className="live-dot"/>}{posture.stale ? 'Last observed' : posture.current ? 'Observed' : posture.label}</span></div>{cluster.lifecycle.length === 0 ? <EmptyState title="Detail is loading" description="The summary remains visible while the read-only detail projection is requested."/> : <div className="lifecycle">{cluster.lifecycle.map((step, index) => <div className="lifecycle-step" key={step.label}><div className={`step-dot ${lifecycleStatus(step.state).toLowerCase()}`}>{lifecycleStatus(step.state) === 'Ready' ? '✓' : index + 1}</div><div><strong>{step.label}</strong><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, posture.current)}</p></div><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div>}</article><article className="panel"><div className="panel-title"><div><span className="eyebrow">Evidence</span><h2>Readiness basis</h2></div><Icon name="evidence"/></div>{clusterEvidence.length === 0 ? <EmptyState title="No evidence reference" description="No readiness is inferred without a redaction-safe Evidence projection."/> : clusterEvidence.map((item) => <button className="evidence-card" key={item.id} onClick={() => openEvidence(item)}><div><span>{item.type}</span><EvidenceOutcome item={item} fixture={data.source !== 'bff'}/></div><strong>{evidenceTitle(item)}</strong><p>{observedText(evidenceSummary(item), evidencePresentation(item, data.source !== 'bff').current)}</p><small>{item.revision} · {formatObservedAt(item.observedAt)}</small></button>)}</article></section>}
+    {tab === 'Lifecycle' && <article className="panel wide-panel"><div className="panel-title"><div><span className="eyebrow">{stale ? 'Intent → last observation' : 'Intent → observation'}</span><h2>Lifecycle contract</h2></div></div><div className="timeline">{cluster.lifecycle.map((step) => <div key={step.label}><span className={`timeline-marker ${lifecycleStatus(step.state).toLowerCase()}`}/><h3>{step.label}</h3><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, posture.current)}</p><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div></article>}
     {tab === 'Capabilities' && (cluster.capabilityDetails ? <section className="table-panel">{cluster.capabilityDetails.map((capability) => <div className="table-row bff-capability-row" key={capability.id}><span><strong>{capability.name}</strong><small>{capability.id}</small></span><StatusBadge status={data.source === 'bff' && !capabilityPresentation(capability, cluster, data).current ? 'Unknown' : capability.readiness}/><EvidenceLink id={capability.evidenceId} evidence={data.evidence} onSelect={openEvidence}/></div>)}</section> : <CapabilityGrid capabilities={clusterCapabilities} data={data} openEvidence={openEvidence}/>)}
     {tab === 'Evidence' && (clusterEvidence.length === 0 ? <EmptyState title="No evidence references" description="The BFF returned no authorized, redaction-safe Evidence projections for this cluster."/> : <EvidenceList fixture={data.source !== 'bff'} evidence={clusterEvidence} onSelect={openEvidence}/>)}
     {tab === 'Changes' && <article className="empty-state panel"><Icon name="code" size={32}/><h2>No pending changes</h2><p>Changes remain proposals until review, authorization, and execution are independently recorded.</p><button className="secondary-button">Propose change</button></article>}
@@ -740,6 +744,11 @@ function simulatedShellResponse(command: string, cluster: Cluster, source: Platf
     return [{ kind: 'output', content: `This shell session holds the following lifecycle snapshot${presentation ? ` (${readiness})` : ''}:\n` + cluster.lifecycle.map((item) => `${item.label.padEnd(18)} ${item.state.padEnd(8)} ${item.detail}`).join('\n') }]
   }
   if (normalized.includes('evidence')) {
+    if (cluster.lifecycleEvidenceId) return [{ kind: 'output', content: [
+      `LIFECYCLE EVIDENCE     ${cluster.lifecycleEvidenceId}`,
+      `LIFECYCLE READINESS    ${readiness}`,
+      `KUBERNETES EVIDENCE    ${cluster.evidenceId}`,
+    ].join('\n') }]
     return [{ kind: 'output', content: `This shell session holds the following evidence snapshot:\nEVIDENCE     ${cluster.evidenceId}\nCONTRACT     ${cluster.contractVersion}\nREVISION     ${cluster.revision}\nREADINESS    ${readiness}\nSOURCE       ${source ?? 'unspecified'}` }]
   }
   return [{ kind: 'blocked', content: 'UNKNOWN · This command is not in the prototype read-only allowlist. Type “help” to see supported diagnostics.' }]
@@ -1020,6 +1029,6 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     </div>
     {!okAiPageTitle && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}
     {selectedEvidence && <EvidenceDrawer observedStale={observation.originalEvidence?.some(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster && item.freshness === 'Stale')} fixture={data.source !== 'bff'} item={data.evidence.find(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster) ?? { ...selectedEvidence, freshness: 'Unknown' }} close={() => setSelectedEvidence(undefined)}/>}
-    {latestShellCluster && <ClusterShell generation={observation.generation} observedAt={data.generatedAt} cluster={latestShellCluster} source={data.source} presentation={consoleDataMode === 'bff' ? clusterPresentation(latestShellCluster, data) : undefined} close={() => setShellCluster(undefined)}/>}
+    {latestShellCluster && <ClusterShell generation={observation.generation} observedAt={data.generatedAt} cluster={latestShellCluster} source={data.source} presentation={consoleDataMode === 'bff' ? clusterReadinessPresentation(latestShellCluster, data) : undefined} close={() => setShellCluster(undefined)}/>}
   </div>
 }

@@ -24,7 +24,7 @@ export const authorizedSnapshot = (snapshot, scope, { includeWorkloadInventory =
       return sum === null || value === null ? null : sum + value
     }, 0)])),
   ]))
-  return {
+  const authorized = {
     ...snapshot,
     // The validated graph requires every capability to share its parent cluster's owner.
     clusters,
@@ -42,4 +42,7 @@ export const authorizedSnapshot = (snapshot, scope, { includeWorkloadInventory =
     },
     metrics,
   }
+  // Lifecycle authority is attached only by the authenticated enrollment projection.
+  delete authorized.clusterApiLifecycle
+  return authorized
 }

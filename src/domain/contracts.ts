@@ -53,6 +53,7 @@ export interface Cluster {
   contractVersion: string
   revision: string
   evidenceId: string
+  lifecycleEvidenceId?: string
   capabilities: string[]
   capabilityCount?: number
   capabilityDetails?: Array<{ id: string; name: string; readiness: Readiness; evidenceId: string }>

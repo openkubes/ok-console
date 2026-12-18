@@ -109,6 +109,7 @@ export interface ClusterSummaryData {
   contractVersion: string
   revision: string
   evidenceId: string
+  lifecycleEvidenceId?: string
   capabilityCount: number
 }
 
@@ -255,6 +256,10 @@ const validateClusterSummary = (value: unknown, errors: string[], path = 'data')
 
   for (const field of ['id', 'name', 'provider', 'profile', 'kubernetesVersion', 'region', 'contractVersion', 'revision', 'evidenceId']) {
     if (!isNonEmptyString(value[field])) errors.push(`${path}.${field} must be a non-empty string`)
+  }
+  if (value.lifecycleEvidenceId !== undefined &&
+      (!isNonEmptyString(value.lifecycleEvidenceId) || value.lifecycleEvidenceId === value.evidenceId)) {
+    errors.push(`${path}.lifecycleEvidenceId must identify separate Evidence`)
   }
   if (!['Management plane', 'Infrastructure plane', 'Workload cluster'].includes(String(value.role))) {
     errors.push(`${path}.role is not supported`)

@@ -87,7 +87,25 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
     bound.set(route.id, { id: route.id, clusterName: route.clusterName, namespace, expectedClusterUid, hosting, stableEvidenceId, environmentId, tenantId,
       endpoint, clientIdentity: route.clientIdentity, scopes, ingressPeers: route.ingressPeers, clientCa, clientCertificate, clientKey })
   }
-  return { issuer, terminal: terminalSettings, chart, routes: bound, outbound: outboundSettings }
+  const declarations = document.lifecycleBindings ?? []
+  if (!Array.isArray(declarations) || declarations.length > 16) throw new Error('Invalid Cluster API lifecycle bindings.')
+  const lifecycleBindings = new Map()
+  const resources = new Set()
+  for (const binding of declarations) {
+    const { sourceRouteId, targetRouteId, namespace, name, uid } = binding ?? {}
+    const source = bound.get(sourceRouteId)
+    const target = bound.get(targetRouteId)
+    const resource = `${sourceRouteId}/${namespace}/${name}`
+    if (!source?.expectedClusterUid || !target?.expectedClusterUid || source.expectedClusterUid === target.expectedClusterUid ||
+        !target.stableEvidenceId || typeof namespace !== 'string' || typeof name !== 'string' || typeof uid !== 'string' ||
+        !LABEL.test(namespace) || !LABEL.test(name) || !CLUSTER_UID.test(uid) ||
+        resources.has(resource) || lifecycleBindings.has(targetRouteId)) {
+      throw new Error('Lifecycle bindings require distinct UID-pinned routes and a unique named Cluster API resource.')
+    }
+    resources.add(resource)
+    lifecycleBindings.set(targetRouteId, { source, target, namespace, name, uid })
+  }
+  return { issuer, terminal: terminalSettings, chart, routes: bound, outbound: outboundSettings, lifecycleBindings }
 }
 
 export const hasManagedLifecycle = cluster => cluster?.role === 'Management plane' || cluster?.compatibility === 'Supported'

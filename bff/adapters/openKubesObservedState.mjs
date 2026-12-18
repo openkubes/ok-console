@@ -565,6 +565,23 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
       ],
     },
   }
+  // These observations have no catalogue authority until the caller binds an
+  // authenticated Producer and CAPI resource to an authorized target.
+  if (Array.isArray(data.clusterApiLifecycle) && data.clusterApiLifecycle.length <= 3) {
+    snapshot.clusterApiLifecycle = data.clusterApiLifecycle.flatMap(item => {
+      const { namespace, name, uid, generation, resourceVersion, available, observedAt: at } = item ?? {}
+      const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+      const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+      if (typeof namespace !== 'string' || typeof name !== 'string' || !label.test(namespace) || !label.test(name) ||
+          typeof uid !== 'string' || !uuid.test(uid) || !Number.isSafeInteger(generation) || generation < 1 ||
+          typeof resourceVersion !== 'string' || !/^[0-9]{1,24}$/.test(resourceVersion) ||
+          !['True', 'False', 'Unknown'].includes(available) || !timestamp(at)) return []
+      const age = nowMs - Date.parse(at)
+      if (age < -MAX_FUTURE_SKEW_MS) return []
+      return [{ namespace, name, uid, generation, resourceVersion, available, observedAt: at,
+        freshness: stale || age > staleAfterMs ? 'Stale' : 'Current' }]
+    })
+  }
   snapshotDiagnostics.set(snapshot, Object.freeze({ withheldClusterCount }))
   return snapshot
 }

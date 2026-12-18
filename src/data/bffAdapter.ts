@@ -46,6 +46,7 @@ const clusterFromSummary = (cluster: ClusterListResponse['data']['items'][number
   contractVersion: cluster.contractVersion,
   revision: cluster.revision,
   evidenceId: cluster.evidenceId,
+  ...(cluster.lifecycleEvidenceId ? { lifecycleEvidenceId: cluster.lifecycleEvidenceId } : {}),
   capabilities: [],
   capabilityCount: cluster.capabilityCount,
   lifecycle: [],
@@ -195,7 +196,7 @@ export class BffConsoleAdapter implements ConsoleDataPort {
     }) as [PlatformOverviewResponse, ClusterListResponse]
     const settle = <T>(jobs: (() => Promise<T>)[]) => Promise.allSettled(jobs.map(job => job()))
     const evidenceIds = new Set([
-      ...clusters.data.items.map((cluster) => cluster.evidenceId),
+      ...clusters.data.items.flatMap(cluster => cluster.lifecycleEvidenceId ? [cluster.evidenceId, cluster.lifecycleEvidenceId] : [cluster.evidenceId]),
       ...overview.data.recentPlacements.map((placement) => placement.evidenceId),
     ])
     // Interleave primary Evidence and detail requests so either authentication path
@@ -231,6 +232,7 @@ export class BffConsoleAdapter implements ConsoleDataPort {
       if (!detail) { detailFailures.push('NOT_FOUND'); return undefined }
       // List and detail are independent observations. Matching revisions must agree on the count.
       if (detail.id !== summary.id || detail.name !== summary.name || detail.evidenceId !== summary.evidenceId ||
+          detail.lifecycleEvidenceId !== summary.lifecycleEvidenceId ||
           detail.capabilityDetails?.length !== detail.capabilityCount ||
           (detail.revision === summary.revision && detail.capabilityCount !== summary.capabilityCount)) {
         detailFailures.push('CONTRACT_INCOMPATIBLE')
@@ -276,7 +278,7 @@ export class BffConsoleAdapter implements ConsoleDataPort {
         // placements and unreferenced items that the browser never loads.
         freshness: conservativeVerdict(details[index]?.freshness,
           evidence.find(item => item?.id === cluster.evidenceId && (item.cluster === cluster.id || item.cluster === cluster.name))?.freshness,
-          ...evidence.filter((item): item is EvidenceRef => Boolean(item && (item.cluster === cluster.id || item.cluster === cluster.name))).map(item => item.freshness)),
+          ...evidence.filter((item): item is EvidenceRef => Boolean(item && item.id !== cluster.lifecycleEvidenceId && (item.cluster === cluster.id || item.cluster === cluster.name))).map(item => item.freshness)),
       })),
       capabilities: [],
       claims: overview.data.recentPlacements.map((placement) => ({

@@ -39,6 +39,7 @@ export async function readHostingObservation(source, primary, catalog, includeWo
     sourceRevision: snapshot.sourceRevision,
     freshness,
     workloadInventory: inventory?.clusterId === clusterId ? inventory : undefined,
+    clusterApiLifecycle: snapshot.clusterApiLifecycle,
   }
 }
 

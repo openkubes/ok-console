@@ -499,7 +499,7 @@ export const createSessionRuntime = async ({
           origin: expectedOrigin, localAuth: ordinaryLocal, primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL,
           primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID, readCatalogue,
           authorize: request => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(REGISTRATION_PERMISSION)) }),
-        project: createEnrollmentProjection({ store, routes: settings.routes, outbound: settings.outbound,
+        project: createEnrollmentProjection({ store, routes: settings.routes, outbound: settings.outbound, lifecycleBindings: settings.lifecycleBindings,
           primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID }),
         ...(settings.outbound ? { outbound: { ...settings.outbound, receive: createOutboundReceiver({ store, settings: settings.outbound }) } } : {}),
       }

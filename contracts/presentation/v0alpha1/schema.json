@@ -117,6 +117,7 @@
         "contractVersion": { "$ref": "#/$defs/nonEmptyString" },
         "revision": { "$ref": "#/$defs/nonEmptyString" },
         "evidenceId": { "$ref": "#/$defs/nonEmptyString" },
+        "lifecycleEvidenceId": { "$ref": "#/$defs/nonEmptyString" },
         "capabilityCount": { "type": "integer", "minimum": 0 }
       }
     },

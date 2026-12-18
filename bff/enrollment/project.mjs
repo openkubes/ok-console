@@ -5,6 +5,7 @@ import { readHostingObservation } from '../ok162Pilot.mjs'
 import { WORKLOAD_INVENTORY_SCHEMA } from '../workloadInventory.mjs'
 import { outboundSource } from './outbound.mjs'
 import { hasManagedLifecycle, outboundRoute } from './settings.mjs'
+import { boundLifecycleTargets, lifecycleEvidenceId, projectBoundLifecycle } from './lifecycle.mjs'
 
 const unavailableInventory = (clusterId) => ({ schema: WORKLOAD_INVENTORY_SCHEMA, clusterId, status: 'unavailable' })
 const sourceFor = (route, row) => new OpenKubesObservedStateAdapter({
@@ -12,7 +13,7 @@ const sourceFor = (route, row) => new OpenKubesObservedStateAdapter({
   fetchImpl: createObservedStateMtlsFetch({ ca: row.server_certificate, certificate: route.clientCertificate, privateKey: route.clientKey }),
 })
 
-export const createEnrollmentProjection = ({ store, routes, outbound, createSource = sourceFor, primaryEndpoint, primaryClusterUid }) => async ({ primary, scope, resource, inventoryClusterId }) => {
+export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleBindings = new Map(), createSource = sourceFor, primaryEndpoint, primaryClusterUid }) => async ({ primary, scope, resource, inventoryClusterId }) => {
   const list = resource === '/clusters' || resource === '/overview'
   const detail = /^\/clusters\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
   const evidence = /^\/evidence\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
@@ -32,6 +33,9 @@ export const createEnrollmentProjection = ({ store, routes, outbound, createSour
   if (hidden.size) primary = { ...primary, clusters: primary.clusters.filter(cluster => !hidden.has(cluster.id)),
     placements: primary.placements.filter(item => !hidden.has(item.targetClusterId)) }
   const rows = await store.eligible(scope)
+  const bindings = inventoryClusterId ? [] : boundLifecycleTargets(lifecycleBindings, primary, rows, scope, { list, detail, evidence })
+  const authorityRoutes = new Set(bindings.map(binding => binding.source.id))
+  const lifecycleTarget = bindings.find(binding => evidence && lifecycleEvidenceId(binding) === evidence)?.target.id
   const views = await Promise.all(rows.map(async (row) => {
     const pushes = row.connection_method === 'Outbound'
     const pull = routes.get(row.route_id)
@@ -59,7 +63,8 @@ export const createEnrollmentProjection = ({ store, routes, outbound, createSour
     const reference = managed && !pinnedObservation ? evidenceId : previous?.evidenceId ?? stableEvidenceId ?? evidenceId
     if (primary.evidence.some(item => item.id === reference && (item.clusterId !== clusterId ||
       item.classification === 'Immutable' || item.type !== 'Observation'))) return null
-    if (!list && detail !== clusterId && inventoryClusterId !== clusterId && evidence !== reference) return null
+    if (!list && detail !== clusterId && inventoryClusterId !== clusterId && evidence !== reference &&
+      (pushes || (!authorityRoutes.has(row.route_id) && row.route_id !== lifecycleTarget))) return null
     const observed = await readHostingObservation(pushes ? outboundSource(row) : createSource(route, row), primary, { evidenceId: reference }, Boolean(inventoryClusterId), {
       clusterId, clusterName: route.clusterName, environment: route.environmentId, tenant: route.tenantId, evidenceId,
       profile: 'Kubernetes observation',
@@ -76,10 +81,11 @@ export const createEnrollmentProjection = ({ store, routes, outbound, createSour
       revision: observed?.cluster.revision ?? 'unknown', evidenceId: reference, capabilities: previous?.capabilities ?? [],
       lifecycle: current ? observed.cluster.lifecycle : [],
     }
-    return { cluster, reference, observed, current }
+    return { cluster, reference, observed, current, pullRouteId: pushes ? undefined : row.route_id, activatedPull: !pushes && Boolean(row.activated_at) }
   }))
   const allowed = views.filter(Boolean)
   if (!allowed.length) return primary
+  for (const binding of bindings) projectBoundLifecycle(binding, allowed)
   const enrolledClusterIds = allowed.map(view => view.cluster.id)
   if (inventoryClusterId) {
     const selected = allowed[0]
@@ -95,15 +101,22 @@ export const createEnrollmentProjection = ({ store, routes, outbound, createSour
       clusters: [...primary.clusters.map(item => byId.get(item.id)?.cluster ?? item),
         ...allowed.filter(view => !known.has(view.cluster.id)).map(view => view.cluster)],
       evidence: [...primary.evidence.filter(item => !replacedEvidence.has(item.id)),
-        ...allowed.flatMap(view => view.observed ? [view.observed.evidence] : [])],
+        ...allowed.flatMap(view => [view.observed?.evidence, view.lifecycleEvidence].filter(Boolean))],
     }
   }
-  const view = allowed[0]
+  if (evidence && lifecycleTarget) {
+    const proof = allowed.find(item => item.pullRouteId === lifecycleTarget)?.lifecycleEvidence
+    if (!proof) return primary
+    return { ...primary, evidence: [proof], observedAt: proof.observedAt, sourceRevision: proof.revision,
+      sourceHealth: { freshness: proof.freshness, warnings: [] } }
+  }
+  const view = allowed.find(item => detail === item.cluster.id || evidence === item.reference)
+  if (!view) return primary
   if (evidence && !view.observed) throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The cluster Evidence source is unavailable.', true)
   return {
     ...primary, enrolledClusterIds, clusters: [view.cluster], evidence: [
       ...primary.evidence.filter(item => item.clusterId === view.cluster.id && item.id !== view.reference),
-      ...(view.observed ? [view.observed.evidence] : []),
+      ...([view.observed?.evidence, view.lifecycleEvidence].filter(Boolean)),
     ],
     observedAt: view.observed?.observedAt ?? primary.observedAt, sourceRevision: view.observed?.sourceRevision ?? primary.sourceRevision,
     sourceHealth: { freshness: view.observed?.freshness ?? 'Unknown', warnings: [] },

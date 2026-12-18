@@ -23,7 +23,7 @@ const freePort = () => new Promise<number>((resolve, reject) => {
 })
 
 const setup = (caFile: string, gatewayPort: number) => {
-  const browserHandler = vi.fn(async (_input: { generation: string }) => {})
+  const browserHandler = vi.fn<(input: { generation: string }) => Promise<void>>(async () => {})
   const gateway = {
     browserHandler, profile: { revision: 'fixture' }, file: '/fixture/profile',
     ready: vi.fn(async () => true), audit: vi.fn(),

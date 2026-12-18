@@ -40,7 +40,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
 
     def server_cert(name, alt, usage="serverAuth", ca="ca"):
         write(name + ".ext", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
-              f"extendedKeyUsage={usage}\n{alt}\n")
+              f"extendedKeyUsage={usage}\nauthorityKeyIdentifier=keyid,issuer\nsubjectKeyIdentifier=hash\n{alt}\n")
         run(["openssl", "req", "-new", "-nodes", "-newkey", "rsa:2048", "-subj", "/CN=" + name,
              "-keyout", str(root / (name + ".key")), "-out", str(root / (name + ".csr"))])
         run(["openssl", "x509", "-req", "-days", "1", "-in", str(root / (name + ".csr")),
@@ -148,7 +148,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
         "peer.pem": "peer.pem", "peer.key": "peer.key", "ca.pem": "ca.pem", "api-ca.pem": "api-ca.pem",
         "gateway.json": "api-origin.json", "ownership.json": "ownership.json", "foreign-ownership.json": "foreign-ownership.json",
         "catalogue-mode": "catalogue-mode", "observer.token": "observer.token"},
-        env={"LAB_ROOT": "/fixture", "LAB_PRIMARY_HOST": "0.0.0.0", "LAB_PRIMARY_PORT": "8443",
+        env={"LAB_ROOT": "/fixture", "PYTHONUNBUFFERED": "1", "LAB_PRIMARY_HOST": "0.0.0.0", "LAB_PRIMARY_PORT": "8443",
              "LAB_PRODUCER_SOURCE": "/code", "LAB_OUTBOUND_URL": receiver, "OK_OBSERVER_RECEIVER_CA_FILE": "/fixture/ca.pem",
              "OK_OBSERVER_TLS_CERT_FILE": "/fixture/peer.pem", "OK_OBSERVER_TLS_KEY_FILE": "/fixture/peer.key"},
         command=["python", "/code/observer.py"],
@@ -216,6 +216,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     wait_forward("console-forward")
     wait_forward("gateway-forward")
     lab.wait_ready(origin, console)
+    lab.wait_for(lambda: lab.status(gateway + "/api") == 401, "The mTLS worker and gateway listener did not become ready.")
     lab.wait_for(lambda: sql("SELECT activated_at IS NOT NULL AND outbound_observed_at IS NOT NULL FROM ok_console.cluster_enrollments;") == "t",
                  "Actual Outbound observation was not recorded.")
     print("PASS Kubernetes candidate ready and actual mTLS Outbound observation active", flush=True)

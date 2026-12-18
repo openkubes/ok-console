@@ -35,11 +35,31 @@ export function renderDevCandidate(baseline, settings) {
 
   const root = '/run/ok258'
   const workerUrl = `https://${workerName}.${namespace}.svc:8792`
+  const inherited = name => console.env?.find(entry => entry.name === name)?.value
+  const mounts = console.volumeMounts ?? []
+  const mountFor = path => mounts.find(item => path === item.mountPath || path?.startsWith(item.mountPath + '/'))
+  const database = mountFor(inherited('OK_CONSOLE_POSTGRES_URL_FILE'))
+  if (!database) throw new Error('Review the baseline PostgreSQL credential mount before rendering the candidate.')
+  const accounts = mountFor(inherited('OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE'))
+  const pepperFile = inherited('OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE')
+  const pepper = mountFor(pepperFile)
+  if (accounts && accounts === pepper) {
+    const secret = pod.volumes?.find(item => item.name === pepper.name)?.secret
+    const path = pepperFile.slice(pepper.mountPath.length + 1)
+    const item = secret?.items?.find(item => item.path === path)
+    if (!secret || pepper.subPath || pepper.subPathExpr || !path || (secret.items && !item)) {
+      throw new Error('Review the baseline Secret projection for the Local authentication pepper.')
+    }
+    secret.items = [item ?? { key: path, path }]
+  }
   const consoleEnv = {
     OK_CONSOLE_PROFILE: 'ok-kubernetes-dev',
     OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true',
     OK_CONSOLE_ORIGIN: consoleOrigin,
     OK_CONSOLE_SESSION_EPOCH: epoch,
+    OK_CONSOLE_LOCAL_ACCESS_MODE: 'disabled',
+    OK_CONSOLE_POSTGRES_URL_FILE: root + '/postgres/url',
+    OK_CONSOLE_POSTGRES_CA_FILE: root + '/postgres/ca.crt',
     OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE: root + '/operator/ca.crt',
     OK_CONSOLE_K8S_DEV_CONSOLE_TLS_CERT_FILE: root + '/console-tls/tls.crt',
     OK_CONSOLE_K8S_DEV_CONSOLE_TLS_KEY_FILE: root + '/console-tls/tls.key',
@@ -59,10 +79,13 @@ export function renderDevCandidate(baseline, settings) {
   }
   console.image = image
   console.env = [...(console.env ?? []).filter(entry => !Object.hasOwn(consoleEnv, entry.name) &&
+    !['OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE', 'OK_CONSOLE_DRY_RUN_URL', 'OK_CONSOLE_LOCAL_TLS_CERT_FILE', 'OK_CONSOLE_LOCAL_TLS_KEY_FILE'].includes(entry.name) &&
     !entry.name.startsWith('OK_CONSOLE_LOCAL_GATEWAY_') && !entry.name.startsWith('OK_CONSOLE_GATEWAY_WORKER_')), ...envList(consoleEnv)]
   console.ports = [...(console.ports ?? []).filter(port => port.containerPort !== 8791),
     ...(gatewayEnabled ? [{ name: 'gateway', containerPort: 8791 }] : [])]
-  console.volumeMounts = [...(console.volumeMounts ?? []), mount('ok258-operator', root + '/operator'), mount('ok258-console-tls', root + '/console-tls'),
+  console.volumeMounts = [...mounts.filter(item => item.name !== database.name &&
+    (accounts === pepper || item.name !== accounts?.name)), mount('ok258-postgres', root + '/postgres'),
+    mount('ok258-operator', root + '/operator'), mount('ok258-console-tls', root + '/console-tls'),
     ...(gatewayEnabled ? [mount('ok258-profile', root + '/profile'), mount('ok258-browser-tls', root + '/browser-tls'),
       mount('ok258-worker-client', root + '/worker-client')] : [])]
   pod.containers = [console]
@@ -70,7 +93,8 @@ export function renderDevCandidate(baseline, settings) {
   delete pod.initContainers // Run the existing owner-run migration step before admitting the candidate.
   const usedVolumes = new Set(console.volumeMounts.map(item => item.name))
   pod.volumes = [...(pod.volumes ?? []).filter(item => usedVolumes.has(item.name)),
-    volume('ok258-operator', 'ok258-operator-ca'), volume('ok258-console-tls', 'ok258-console-tls'), ...(gatewayEnabled ? [volume('ok258-profile', 'ok258-access-profile', true),
+    volume('ok258-postgres', 'ok258-postgres'), volume('ok258-operator', 'ok258-operator-ca'),
+    volume('ok258-console-tls', 'ok258-console-tls'), ...(gatewayEnabled ? [volume('ok258-profile', 'ok258-access-profile', true),
       volume('ok258-browser-tls', 'ok258-browser-tls', true), volume('ok258-worker-client', 'ok258-worker-client', true)] : [])]
   const consoleResources = [
     { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { namespace, name: consoleName },

@@ -6,8 +6,14 @@ const baseline = { metadata: { namespace: 'console' }, spec: { template: { spec:
   containers: [{ name: 'console', image: 'current', env: [
     { name: 'OK_CONSOLE_OIDC_ENABLED', value: 'true' },
     { name: 'OK_CONSOLE_ENROLLMENT_FILE', value: '/enrollment/config.json' },
-  ], volumeMounts: [{ name: 'enrollment', mountPath: '/enrollment' }] }],
-  volumes: [{ name: 'enrollment', configMap: { name: 'active-enrollment' } }],
+    { name: 'OK_CONSOLE_POSTGRES_URL_FILE', value: '/db/url' },
+    { name: 'OK_CONSOLE_LOCAL_ACCESS_MODE', value: 'breakglass' },
+    { name: 'OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE', value: '/local/accounts.json' },
+    { name: 'OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE', value: '/local/pepper' },
+  ], volumeMounts: [{ name: 'enrollment', mountPath: '/enrollment' }, { name: 'database', mountPath: '/db' },
+    { name: 'local-access', mountPath: '/local' }] }],
+  volumes: [{ name: 'enrollment', configMap: { name: 'active-enrollment' } }, { name: 'database', secret: { secretName: 'canonical-db' } },
+    { name: 'local-access', secret: { secretName: 'canonical-local', items: [{ key: 'accounts.json', path: 'accounts.json' }, { key: 'pepper', path: 'pepper' }] } }],
 } } } }
 const settings = { image: 'candidate', consoleOrigin: 'https://127.0.0.1:58676', gatewayOrigin: 'https://127.0.0.1:58679',
   operatorPin: 'a'.repeat(64), consoleClientPin: 'b'.repeat(64), targetCidr: '10.70.0.12/32', targetPort: 6443,
@@ -20,7 +26,14 @@ describe('Kubernetes Local DEV candidate', () => {
     const worker = objects.find(o => o.kind === 'Deployment' && o.metadata.name === 'ok258-target-worker')
     expect(console.spec.replicas).toBe(1)
     expect(console.spec.selector).not.toEqual(worker.spec.selector)
-    expect(console.spec.template.spec.containers[0].env).toEqual(expect.arrayContaining(baseline.spec.template.spec.containers[0].env))
+    expect(console.spec.template.spec.containers[0].env).toEqual(expect.arrayContaining([
+      ...baseline.spec.template.spec.containers[0].env.slice(0, 2),
+      { name: 'OK_CONSOLE_LOCAL_ACCESS_MODE', value: 'disabled' },
+      { name: 'OK_CONSOLE_POSTGRES_URL_FILE', value: '/run/ok258/postgres/url' },
+    ]))
+    expect(console.spec.template.spec.volumes.find(volume => volume.name === 'local-access').secret.items)
+      .toEqual([{ key: 'pepper', path: 'pepper' }])
+    expect(JSON.stringify(console)).not.toMatch(/canonical-db|accounts\.json|breakglass/)
     expect(JSON.stringify(console)).not.toContain('ok258-target-credential')
     expect(JSON.stringify(worker)).toContain('ok258-target-credential')
     expect(JSON.stringify(worker)).not.toContain('enrollment/config.json')
@@ -55,6 +68,7 @@ describe('Kubernetes Local DEV candidate', () => {
     }
     const socket = { encrypted: true, authorized: true, getPeerCertificate: () => ({ fingerprint256: 'AA:'.repeat(31) + 'AA' }) }
     expect(validateLocalIdentityProfile(env)).toBe(true)
+    expect(() => validateLocalIdentityProfile({ ...env, OK_CONSOLE_LOCAL_ACCESS_MODE: 'breakglass' })).toThrow()
     expect(() => validateLocalIdentityProfile({ ...env, KUBERNETES_SERVICE_HOST: undefined })).toThrow()
     expect(() => validateLocalIdentityProfile({ ...env, OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256: undefined })).toThrow()
     expect(localIdentityPeer(env, socket)).toBe(true)

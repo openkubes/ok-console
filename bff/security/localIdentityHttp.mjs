@@ -90,7 +90,7 @@ export const validateLocalIdentityProfile = (env) => {
       origin.origin !== env.OK_CONSOLE_ORIGIN || env.OK_CONSOLE_SESSION_STORE_MODE !== 'postgres' ||
       env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes' || !env.OK_CONSOLE_ENROLLMENT_FILE ||
       env.OK_CONSOLE_DEPLOYMENT_POLICY !== undefined || env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true' ||
-      env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true' || env.OK_CONSOLE_LOCAL_ACCESS_MODE === 'bootstrap' ||
+      env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true' || (env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled') !== 'disabled' ||
       !env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE?.startsWith('/') ||
       !/^[a-f0-9]{64}$/.test(env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256 ?? '')) throw new IdentityError()
     return true

@@ -102,8 +102,12 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
         if (result.status === 401) retire(state)
         return result
       } }
+      const audit = delegated ? async event => {
+        try { await gateway.audit(event) }
+        catch (error) { retire(state); throw error }
+      } : gateway.audit
       state.listener = createServer({ ...listenerTls, requestTimeout: 5000, headersTimeout: 3500, maxHeaderSize: 8192 },
-        createAccessGateway({ profile: gateway.profile, authorize, audit: gateway.audit, target }))
+        createAccessGateway({ profile: gateway.profile, authorize, audit, target }))
       state.listener.maxConnections = 32
       stage = 'listener'
       await new Promise((resolve, reject) => {
@@ -147,7 +151,8 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
         return
       }
       await gateway.browserHandler({ request, response, publicOrigin: state.publicOrigin, serverCa: state.serverCa,
-        generation: state.generation, verify: () => verify(state), isActive: () => isActive(state) })
+        generation: state.generation, verify: () => verify(state), isActive: () => isActive(state),
+        ...(delegated ? { onStorageFailure: () => retire(state) } : {}) })
     },
   }
 }

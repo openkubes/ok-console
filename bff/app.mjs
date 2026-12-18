@@ -280,7 +280,7 @@ export const createConsoleBffHandler = ({
         audit: authenticationAudit ? (event) => authenticationAudit.record(event) : undefined,
       })) return
 
-      if (enrollment && /^\/api\/console\/v0\/enrollment(?:\/|$)/.test(url.pathname)) {
+      if (enrollment?.http && /^\/api\/console\/v0\/enrollment(?:\/|$)/.test(url.pathname)) {
         if (url.search) throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'Enrollment does not accept query parameters.')
         if (await enrollment.http({ request, response, pathname: url.pathname, readJson: readJsonBody,
           send: (status, payload) => sendJson(response, status, payload, requestCorrelationId) })) return

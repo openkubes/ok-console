@@ -30,26 +30,39 @@ const validateAndSave = async config => {
   await chmod(root + '/operator.kubeconfig', 0o600)
 }
 
+async function verifyFederated(client) {
+  const start = await client.get(origin + '/api/console/v0/auth/oidc/start', { maxRedirects: 0 })
+  assert.equal(start.status(), 302)
+  const authorization = new URL(start.headers().location)
+  const authorize = await client.get(process.env.LAB_OIDC_BROWSER + authorization.pathname + authorization.search, { maxRedirects: 0 })
+  assert.equal(authorize.status(), 302)
+  const callback = await client.get(authorize.headers().location, { maxRedirects: 0 })
+  assert.equal(callback.status(), 303)
+  const oidcSession = await client.get(session)
+  assert.equal(oidcSession.status(), 200)
+  assert.equal((await oidcSession.json()).data.subject.method, 'OIDC')
+  assert.equal((await client.get(cluster)).status(), 200)
+  const csrf = await headers(client)
+  assert.equal((await client.post(endpoint, { headers: csrf })).status(), 403)
+  for (const [method, path] of [['POST', '/enrollment'], ['POST', '/enrollment/terminal'], ['DELETE', '/enrollment']]) {
+    assert.equal((await client.fetch(origin + '/api/console/v0' + path, { method, headers: csrf, data: {} })).status(), 403)
+  }
+}
+
 const mode = process.argv[2]
-if (!mode) {
+if (mode === 'oidc-recovered') {
+  const client = await playwrightRequest.newContext({ ignoreHTTPSErrors: true })
+  try { await verifyFederated(client) } finally { await client.dispose() }
+  console.log('PASS federated PKCE recovered in the same Console process and enrollment writes remained blocked')
+} else if (!mode) {
   const negative = await playwrightRequest.newContext({ ignoreHTTPSErrors: true })
   const other = await playwrightRequest.newContext({ ignoreHTTPSErrors: true, ...options('other-operator') })
   try {
     assert.equal((await negative.post(localLogin, { headers: { Origin: origin }, data: credentials })).status(), 403)
     assert.equal((await other.post(localLogin, { headers: { Origin: origin }, data: credentials })).status(), 403)
-    const start = await negative.get(origin + '/api/console/v0/auth/oidc/start', { maxRedirects: 0 })
-    assert.equal(start.status(), 302)
-    const authorization = new URL(start.headers().location)
-    const authorize = await negative.get(process.env.LAB_OIDC_BROWSER + authorization.pathname + authorization.search, { maxRedirects: 0 })
-    assert.equal(authorize.status(), 302)
-    const callback = await negative.get(authorize.headers().location, { maxRedirects: 0 })
-    assert.equal(callback.status(), 303)
-    const oidcSession = await negative.get(session)
-    assert.equal(oidcSession.status(), 200)
-    assert.equal((await oidcSession.json()).data.subject.method, 'OIDC')
-    assert.equal((await negative.get(cluster)).status(), 200)
-    assert.equal((await negative.post(endpoint, { headers: await headers(negative) })).status(), 403)
-    console.log('PASS federated PKCE callback works without a Local certificate, and missing or wrong Local certificates are denied')
+    assert.equal((await negative.post(origin + '/api/console/v0/auth/local', { headers: { Origin: origin }, data: credentials })).status(), 405)
+    await verifyFederated(negative)
+    console.log('PASS federated PKCE works without a Local certificate, and exceptional access and enrollment writes are disabled')
   } finally { await negative.dispose(); await other.dispose() }
 
   const cert = new X509Certificate(await readFile(root + '/console.pem'))

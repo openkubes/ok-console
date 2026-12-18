@@ -32,10 +32,11 @@ try {
       VALUES ($1, $2, $3, $4, 'scrypt-v1')`, [id, username, salt.toString('base64'), verifier.toString('base64')])
   }
   if (process.env.LAB_DB_TLS === 'true') {
-    await database.query(`REVOKE ALL ON ok_identity.accounts,ok_identity.state,ok_identity.audit,ok_console.local_gateway_tokens,
-      ok_console.local_gateway_audit FROM console`)
+    const candidatePassword = (await file('candidate-db')).trim()
+    if (!/^[a-f0-9]+$/.test(candidatePassword)) throw new Error('Invalid generated candidate database password.')
+    await database.query(`CREATE ROLE candidate LOGIN PASSWORD '${candidatePassword}'`)
     const grants = await readFile(new URL('../../deploy/kubernetes/ok258-dev-grants.sql', import.meta.url), 'utf8')
-    await database.query(grants.replaceAll(':"runtime_role"', '"console"'))
+    await database.query(grants.replaceAll(':"runtime_role"', '"candidate"'))
   }
   await database.query('UPDATE ok_identity.state SET initialized=true')
   const peer = new X509Certificate(await file('peer.pem'))

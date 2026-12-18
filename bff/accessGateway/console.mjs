@@ -62,7 +62,7 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
       return { revision: profile.revision, username: profile.username, grantId: row.grant_id }
     },
     audit: store.audit,
-    async browserHandler({ request, response, publicOrigin, serverCa, generation, verify, isActive }) {
+    async browserHandler({ request, response, publicOrigin, serverCa, generation, verify, isActive, onStorageFailure = () => {} }) {
       const requestId = randomUUID()
       const raw = request.url
       const download = '/api/console/v0/clusters/' + profile.clusterId + '/local-kubeconfig'
@@ -74,7 +74,7 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
         response.end(body)
       }
       const deny = async status => {
-        await store.audit({ requestId, operation, outcome: 'denied', status })
+        await store.audit({ requestId, operation, outcome: 'denied', status }).catch(error => { onStorageFailure(); throw error })
         send(status)
       }
       try {
@@ -88,7 +88,7 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
         if (!await activeConnection()) return await deny(404)
         if (!await verify() || !isActive()) return await deny(503)
         if (availability) return send(200, '{"available":true}', { 'Content-Type': 'application/json' })
-        const token = await store.issue(context, requestId, generation)
+        const token = await store.issue(context, requestId, generation).catch(error => { onStorageFailure(); throw error })
         if (!token) return await deny(403)
         if (!isActive()) return send(503)
         const config = JSON.stringify({

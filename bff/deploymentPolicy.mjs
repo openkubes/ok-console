@@ -5,6 +5,8 @@
 //       fixture data only, always read-only: no cluster create/register, no live cluster access,
 //       no dry-run runner, no write APIs except signing in and out.
 //
+import { KUBERNETES_LOCAL_PROFILE } from './security/localIdentityHttp.mjs'
+
 export const DEPLOYMENT_POLICY_FIXTURE_READ_ONLY = 'fixture-read-only'
 export const DEPLOYMENT_POLICY_OBSERVED_READ_ONLY = 'observed-read-only'
 const API_ROOT = '/api/console/v0'
@@ -35,7 +37,8 @@ export class DeploymentPolicyError extends Error {
 
 // Returns null for the default, or a frozen read-only policy. Throws DeploymentPolicyError.
 export const resolveDeploymentPolicy = (env = {}) => {
-  const value = env.OK_CONSOLE_DEPLOYMENT_POLICY
+  const kubernetesLocal = env.OK_CONSOLE_PROFILE === KUBERNETES_LOCAL_PROFILE && env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true'
+  const value = env.OK_CONSOLE_DEPLOYMENT_POLICY ?? (kubernetesLocal ? DEPLOYMENT_POLICY_OBSERVED_READ_ONLY : undefined)
   const enroll = env.OK_CONSOLE_ENROLLMENT_FILE !== undefined
   if (enroll && value === DEPLOYMENT_POLICY_FIXTURE_READ_ONLY) {
     throw new DeploymentPolicyError(['Enrollment requires a live installation.'])
@@ -63,7 +66,7 @@ export const resolveDeploymentPolicy = (env = {}) => {
   if (value !== undefined && env.OK_CONSOLE_DRY_RUN_URL !== undefined) problems.push('OK_CONSOLE_DRY_RUN_URL must not be set: the policy forbids a dry-run runner')
   if (problems.length) throw new DeploymentPolicyError(problems)
   return Object.freeze({ name: value ?? 'default', clusterLifecycle: value === undefined, liveClusterAccess: observed,
-    writeApis: value === undefined, ...(enroll ? { enrollment: true } : {}) })
+    writeApis: value === undefined, ...(enroll && !kubernetesLocal ? { enrollment: true } : {}) })
 }
 
 // Server-side enforcement for API requests. Cluster operations are refused for every method. GET and

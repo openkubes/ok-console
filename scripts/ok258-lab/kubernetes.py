@@ -99,10 +99,12 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     origin, gateway = f"https://127.0.0.1:{console_port}", f"https://127.0.0.1:{gateway_port}"
     issuer = f"https://oidc.{NS}.svc:9443/realm/dev"
     service = f"ok258-console.{NS}.svc"
-    receiver = f"https://{service}:8788/api/cluster-connection/v0alpha1/observations"
+    canonical_service = f"canonical.{NS}.svc"
+    receiver = f"https://{canonical_service}:8788/api/cluster-connection/v0alpha1/observations"
     local_names = "subjectAltName=IP:127.0.0.1,DNS:" + service
     for name, alt in [
-        ("console", local_names), ("gateway", "subjectAltName=IP:127.0.0.1"),
+        ("console", local_names), ("canonical", "subjectAltName=DNS:" + canonical_service),
+        ("gateway", "subjectAltName=IP:127.0.0.1"),
         ("postgres", f"subjectAltName=IP:127.0.0.1,DNS:localhost,DNS:postgres.{NS}.svc"),
         ("primary", f"subjectAltName=DNS:primary.{NS}.svc"),
         ("worker", f"subjectAltName=DNS:ok258-target-worker.{NS}.svc"),
@@ -127,15 +129,18 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     forward("postgres-forward", "postgres", pg_port, 5432)
     wait_forward("postgres-forward")
     write("app-db", app_password)
+    candidate_password = secrets.token_hex(24)
+    write("candidate-db", candidate_password)
     write("admin-db", f"postgresql://postgres:{pg_password}@127.0.0.1:{pg_port}/console")
     write("app-url", f"postgresql://console:{app_password}@postgres.{NS}.svc:5432/console")
+    write("candidate-url", f"postgresql://candidate:{candidate_password}@postgres.{NS}.svc:5432/console")
     write("operator-password", secrets.token_hex(24))
     write("other-password", secrets.token_hex(24))
     write("pepper", base64.b64encode(secrets.token_bytes(32)).decode())
     write("keys.json", {"lab": base64.b64encode(secrets.token_bytes(32)).decode()})
     write("oidc-secret", secrets.token_hex(24))
     write("subjects.json", {"version": "v1", "subjects": [{"providerSubject": "federated-reader", "identityId": "federated-reader",
-        "displayName": "Federated Lab Reader", "assurance": ["OIDC"], "tenantIds": ["lab-tenant"], "permissions": ["clusters.read"]}]})
+        "displayName": "Federated Lab Reader", "assurance": ["OIDC"], "tenantIds": ["lab-tenant"], "permissions": ["clusters.read", "clusters.register"]}]})
     run(node + [str(lab.SCRIPTS / "seed.mjs")])
 
     pod("oidc", IMAGE, 9443, {"tls.crt": "oidc.pem", "tls.key": "oidc.key", "oidc-secret": "oidc-secret"},
@@ -168,8 +173,11 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
           "image": "example.invalid/producer@sha256:" + "0" * 64, "sha256": "0" * 64},
           "terminal": {"clientId": "ok258-lab", "jwks": issuer + "/jwks"},
           "outbound": {"url": receiver, "namespace": NS, "listenPort": 8788, "caFile": "/base/ca.pem"}})
-    apply(secret("ok258-base", {name: name for name in ["app-url", "ca.pem", "keys.json", "pepper", "oidc-secret",
-          "subjects.json", "console.pem", "console.key", "peer.pem", "peer.key", "enrollment.json"]}),
+    base_files = {name: name for name in ["ca.pem", "keys.json", "oidc-secret", "subjects.json", "peer.pem", "peer.key", "enrollment.json"]}
+    write("excluded-accounts.json", {})
+    apply(secret("ok258-base", base_files), secret("baseline-postgres", {"url": "app-url"}),
+          secret("baseline-local-access", {"accounts.json": "excluded-accounts.json", "pepper": "pepper"}),
+          secret("ok258-postgres", {"url": "candidate-url", "ca.crt": "ca.pem"}),
           secret("ok258-operator-ca", {"ca.crt": "ca.pem"}),
           secret("ok258-console-tls", {"tls.crt": "console.pem", "tls.key": "console.key"}), secret("ok258-access-profile", {"profile.json": "deployed-profile.json", "api-ca.pem": "api-ca.pem"}),
           secret("ok258-worker-client", {"ca.crt": "ca.pem", "tls.crt": "worker-client.pem", "tls.key": "worker-client.key"}),
@@ -184,23 +192,40 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
            "OK_CONSOLE_ORIGIN": origin, "OK_CONSOLE_OIDC_ENABLED": "true", "OK_CONSOLE_OIDC_ISSUER": issuer,
            "OK_CONSOLE_OIDC_PROVIDER_ID": "lab", "OK_CONSOLE_OIDC_CLIENT_ID": "ok258-lab",
            "OK_CONSOLE_OIDC_CLIENT_SECRET_FILE": "/base/oidc-secret", "OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE": "/base/subjects.json",
-           "OK_CONSOLE_SESSION_STORE_MODE": "postgres", "OK_CONSOLE_POSTGRES_URL_FILE": "/base/app-url",
+           "OK_CONSOLE_SESSION_STORE_MODE": "postgres", "OK_CONSOLE_POSTGRES_URL_FILE": "/database/url",
            "OK_CONSOLE_POSTGRES_CA_FILE": "/base/ca.pem", "OK_CONSOLE_SESSION_EPOCH": lab.NAME,
            "OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID": "lab", "OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE": "/base/keys.json",
-           "OK_CONSOLE_AUTHORIZATION_REVISION": "lab-base", "OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE": "/base/pepper",
+           "OK_CONSOLE_AUTHORIZATION_REVISION": "lab-base", "OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE": "/local/pepper",
+           "OK_CONSOLE_LOCAL_ACCESS_MODE": "breakglass", "OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE": "/local/accounts.json",
            "OK_CONSOLE_ENVIRONMENT_ID": "lab", "OK_CONSOLE_TENANT_ID": "lab-tenant",
            "OK_CONSOLE_ENROLLMENT_FILE": "/base/enrollment.json", "OK_CONSOLE_LOCAL_TLS_CERT_FILE": "/base/console.pem",
            "OK_CONSOLE_LOCAL_TLS_KEY_FILE": "/base/console.key"}
+    canonical_env = {key: value.replace("/base/", "/fixture/") for key, value in env.items()}
+    canonical_env.update({"OK_CONSOLE_SESSION_EPOCH": lab.NAME + "-canonical", "OK_CONSOLE_LOCAL_ACCESS_MODE": "disabled",
+                          "OK_CONSOLE_POSTGRES_URL_FILE": "/fixture/app-url", "OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE": "/fixture/pepper",
+                          "OK_CONSOLE_LOCAL_TLS_CERT_FILE": "/fixture/canonical.pem", "OK_CONSOLE_LOCAL_TLS_KEY_FILE": "/fixture/canonical.key"})
+    pod("canonical", IMAGE, 8788, {**base_files, **{name: name for name in ["app-url", "pepper", "canonical.pem", "canonical.key"]}}, env=canonical_env)
+    for service_name, port in [("postgres", 5432), ("primary", 8443)]:
+        apply({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+               "metadata": {"name": service_name + "-ingress", "namespace": NS},
+               "spec": {"podSelector": {"matchLabels": {"fixture": service_name}}, "policyTypes": ["Ingress"],
+                        "ingress": [{"from": [{"podSelector": {"matchLabels": {"fixture": "canonical"}}},
+                                              {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "ok258-console"}}}],
+                                     "ports": [{"protocol": "TCP", "port": port}]}]}})
     base = {"metadata": {"namespace": NS}, "spec": {"template": {"spec": {"dnsConfig": {"options": [{"name": "ndots", "value": "1"}]}, "securityContext": {
             "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000, "runAsNonRoot": True},
             "containers": [{"name": "console", "image": IMAGE, "env": [{"name": k, "value": v} for k, v in env.items()],
-                            "ports": [{"containerPort": 8787}, {"containerPort": 8788}],
+                            "ports": [{"containerPort": 8787}],
                             "readinessProbe": {"httpGet": {"scheme": "HTTPS", "path": "/health/ready", "port": 8787}},
-                            "volumeMounts": [{"name": "base", "mountPath": "/base", "readOnly": True}]}],
-            "volumes": [{"name": "base", "secret": {"secretName": "ok258-base", "defaultMode": 288}}]}}}}
+                            "volumeMounts": [{"name": "base", "mountPath": "/base", "readOnly": True},
+                                             {"name": "db", "mountPath": "/database", "readOnly": True},
+                                             {"name": "local-access", "mountPath": "/local", "readOnly": True}]}],
+            "volumes": [{"name": "base", "secret": {"secretName": "ok258-base", "defaultMode": 288}},
+                        {"name": "db", "secret": {"secretName": "baseline-postgres", "defaultMode": 288}},
+                        {"name": "local-access", "secret": {"secretName": "baseline-local-access", "defaultMode": 288}}]}}}}
     settings = {"image": IMAGE, "consoleOrigin": origin, "gatewayOrigin": gateway, "operatorPin": pin("operator"),
                 "consoleClientPin": pin("worker-client"), "epoch": lab.NAME, "targetCidr": target_ip + "/32", "targetPort": 6443,
-                "gatewayEnabled": True, "ingressSelector": {"podSelector": {}}, "databaseSelector": {"fixture": "postgres"},
+                "gatewayEnabled": True, "databaseSelector": {"fixture": "postgres"},
                 "producerSelector": {"fixture": "primary"},
                 "oidcEgress": {"to": [{"podSelector": {"matchLabels": {"fixture": "oidc"}}}], "ports": [{"protocol": "TCP", "port": 9443}]}}
     write("baseline.json", base)
@@ -209,18 +234,12 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     def candidate():
         return json.loads(run(node + ["deploy/kubernetes/ok258-dev-candidate.mjs", str(root / "baseline.json"), str(root / "settings.json")]))["items"]
 
-    # Accept the actual Producer's mTLS observation through the existing receiver in this fixture.
     items = candidate()
-    for entry in items:
-        if entry["kind"] == "NetworkPolicy" and entry["metadata"]["name"] == "ok258-console-ingress":
-            entry["spec"]["ingress"].append({"from": [{"podSelector": {"matchLabels": {"fixture": "primary"}}}],
-                                             "ports": [{"protocol": "TCP", "port": 8788}]})
-        if entry["kind"] == "Service" and entry["metadata"]["name"] == "ok258-console":
-            entry["spec"]["ports"].append({"name": "outbound", "port": 8788})
     apply(*items)
     policies = json.loads(k("get", "networkpolicies", "-o", "json"))["items"]
     assert {policy["metadata"]["name"] for policy in policies} == {
-        "ok258-console-ingress", "ok258-console-egress", "ok258-target-worker-ingress", "ok258-target-worker-egress"
+        "ok258-console-ingress", "ok258-console-egress", "ok258-target-worker-ingress", "ok258-target-worker-egress",
+        "postgres-ingress", "primary-ingress",
     }
     k("rollout", "status", "deployment/ok258-console", "--timeout=60s", timeout=68)
     console = forward("console-forward", "ok258-console", console_port, 8787)
@@ -228,6 +247,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     lab.wait_ready(origin, console)
     lab.wait_for(lambda: sql("SELECT activated_at IS NOT NULL AND outbound_observed_at IS NOT NULL FROM ok_console.cluster_enrollments;") == "t",
                  "Actual Outbound observation was not recorded.")
+    assert sql("SET ROLE candidate; SELECT has_table_privilege('ok_console.cluster_enrollments', 'SELECT') AND NOT has_any_column_privilege('ok_console.cluster_enrollments', 'INSERT, UPDATE') AND NOT has_table_privilege('ok_console.cluster_enrollments', 'DELETE, TRUNCATE');") == "t"
     lab.ENV.update({"LAB_CONSOLE_ORIGIN": origin, "LAB_GATEWAY_ORIGIN": gateway,
                     "LAB_OIDC_BROWSER": f"https://127.0.0.1:{oidc_port}", "LAB_ROOT": str(root),
                     "NODE_EXTRA_CA_CERTS": str(root / "ca.pem")})
@@ -284,11 +304,11 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     before_audit_failure = json.loads(file.read_text())["users"][0]["user"]["token"]
     assert lab.api(gateway + pods_path, token=before_audit_failure) == 200
     previous_activation = activations()
-    sql("REVOKE INSERT ON ok_console.local_gateway_audit FROM console;")
+    sql("REVOKE INSERT ON ok_console.local_gateway_audit FROM candidate;")
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "outage"], timeout=25), flush=True)
     assert lab.api(origin + "/health/ready") == 204
     assert lab.status(gateway + pods_path, token=before_audit_failure) in (None, 503)
-    sql("GRANT INSERT ON ok_console.local_gateway_audit TO console;")
+    sql("GRANT INSERT ON ok_console.local_gateway_audit TO candidate;")
     stop(gateway_proc)
     gateway_proc = forward_gateway("audit-recovered-gateway-forward", previous_activation)
     lab.wait_for(lambda: lab.status(gateway + pods_path, token=before_audit_failure) == 403, "Audit recovery revived the old grant.")
@@ -297,33 +317,53 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     restored = json.loads(file.read_text())["users"][0]["user"]["token"]
     assert lab.api(gateway + pods_path, token=restored) == 200
 
-    # Roll back only feature settings on the candidate. Keep its Outbound Service.
+    # Keep the canonical receiver and the candidate's read-only Console through feature rollback.
     settings["gatewayEnabled"] = False
     write("settings.json", settings)
-    disabled = next(entry for entry in candidate() if entry["kind"] == "Deployment")
     stop(console)
     stop(gateway_proc)
-    apply(disabled)
+    apply(*candidate())
+    k("delete", "deployment/ok258-target-worker", "service/ok258-target-worker",
+      "networkpolicy/ok258-target-worker-ingress", "networkpolicy/ok258-target-worker-egress", "--timeout=45s", timeout=50)
     k("rollout", "status", "deployment/ok258-console", "--timeout=45s", timeout=50)
     console = forward("rollback-console-forward", "ok258-console", console_port, 8787)
     wait_forward("rollback-console-forward")
     lab.wait_ready(origin, console)
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "disabled"], timeout=15), flush=True)
+    assert json.loads(k("get", "service/ok258-console", "-o", "json"))["spec"]["ports"][0]["port"] == 8787
+    assert len(json.loads(k("get", "service/ok258-console", "-o", "json"))["spec"]["ports"]) == 1
+    assert not k("get", "deployment/ok258-target-worker", "service/ok258-target-worker", "--ignore-not-found", "-o", "name")
+    probe = forward("rollback-gateway-probe", "ok258-console", gateway_port, 8791)
+    wait_forward("rollback-gateway-probe")
     assert lab.status(gateway + pods_path, token=restored) is None
+    stop(probe)
+    previous_outbound = sql("SELECT outbound_observed_at FROM ok_console.cluster_enrollments;")
+    lab.wait_for(lambda: sql("SELECT outbound_observed_at FROM ok_console.cluster_enrollments;") != previous_outbound,
+                 "Canonical Outbound stopped during candidate rollback.")
     stop(console)
     stop(oidc_forward)
     k("scale", "deployment/oidc", "--replicas=0")
     lab.wait_for(lambda: not k("get", "pods", "-l", "fixture=oidc", "-o", "name"),
                  "The OIDC fixture was still running after its Kubernetes termination grace period.", timeout=50)
-    apply(distinct["ok258-console"])
+    apply(*items)
     k("rollout", "status", "deployment/ok258-console", "--timeout=45s", timeout=50)
     console = forward("reenabled-console-forward", "ok258-console", console_port, 8787)
     wait_forward("reenabled-console-forward")
     gateway_proc = forward_gateway("reenabled-gateway-forward")
     lab.wait_for(lambda: lab.status(gateway + pods_path, token=restored) == 403, "Re-enable revived a token.")
+    console_identity = k("get", "pod", "-l", "app.kubernetes.io/name=ok258-console", "-o",
+                         "jsonpath={.items[0].metadata.uid}:{.items[0].status.containerStatuses[0].restartCount}")
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "no-oidc"], timeout=25), flush=True)
+    assert lab.api(gateway + pods_path, token=json.loads(file.read_text())["users"][0]["user"]["token"]) == 200
     print("PASS Local sign-in and issuance survive OIDC discovery failure without a federated fallback", flush=True)
-    print("PASS deployment rollback disabled issuance, and re-enable rejected the unexpired pre-rollback grant", flush=True)
+    k("scale", "deployment/oidc", "--replicas=1")
+    k("rollout", "status", "deployment/oidc", "--timeout=45s", timeout=50)
+    forward("recovered-oidc-forward", "oidc", oidc_port, 9443)
+    wait_forward("recovered-oidc-forward")
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "oidc-recovered"], timeout=25), flush=True)
+    assert console_identity == k("get", "pod", "-l", "app.kubernetes.io/name=ok258-console", "-o",
+                                 "jsonpath={.items[0].metadata.uid}:{.items[0].status.containerStatuses[0].restartCount}")
+    print("PASS rollback removed the serving port and worker while canonical Outbound continued; re-enable rejected the old grant", flush=True)
 
 
 def ready_postgres(k):

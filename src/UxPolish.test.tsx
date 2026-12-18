@@ -431,6 +431,8 @@ it.each(['Current', 'Stale'] as const)('shows Cluster API readiness independentl
   data.clusters.forEach(cluster => { cluster.freshness = 'Current'; cluster.readiness = 'Ready' })
   data.evidence.forEach(item => { item.freshness = 'Current'; item.outcome = 'Ready'; item.immutable = false })
   const cluster = data.clusters[0]
+  cluster.role = 'Workload cluster'
+  cluster.compatibility = 'Supported'
   cluster.lifecycleEvidenceId = 'ev-management-cluster-api-lifecycle'
   const health = data.evidence.find(item => item.id === cluster.evidenceId)!
   data.evidence.push({ ...health, id: cluster.lifecycleEvidenceId, title: 'Cluster API lifecycle availability',

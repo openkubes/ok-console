@@ -5,7 +5,7 @@ import { evidenceTitle, evidenceSummary } from './evidenceDisplay'
 import { operatorWarnings } from './operatorWarnings'
 import { formatObservedAt } from './formatObservedAt'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
-import { capabilityPresentation, clusterPresentation, conservativeVerdict, evidencePresentation, lifecycleObservationVerdict, observationPresentation, observedText, observationWarningTitle, observedClusterReadiness, overviewPresentation, placementPresentation } from './observationPresentation'
+import { capabilityPresentation, clusterPresentation, clusterReadinessPresentation, conservativeVerdict, evidencePresentation, lifecycleObservationVerdict, observationPresentation, observedText, observationWarningTitle, observedClusterReadiness, overviewPresentation, placementPresentation } from './observationPresentation'
 import { useObservationSnapshot } from './useObservationSnapshot'
 import { VirtualMachineInventoryView } from './virtualMachineInventory'
 import { KubernetesWorkloadInventory } from './workloadInventory'
@@ -339,10 +339,7 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
   const clusterCapabilities = data.capabilities.filter((capability) => cluster.capabilities.includes(capability.id))
   const presentation = clusterPresentation(cluster, data)
   const clusterEvidence = data.evidence.filter((item) => item.cluster === cluster.name || item.cluster === cluster.id)
-  const lifecycleEvidence = clusterEvidence.find(item => item.id === cluster.lifecycleEvidenceId)
-  const posture = cluster.lifecycleEvidenceId
-    ? lifecycleEvidence ? evidencePresentation(lifecycleEvidence) : observationPresentation({ freshness: 'Unknown' })
-    : presentation
+  const posture = clusterReadinessPresentation(cluster, data)
   const stale = !posture.current && data.source === 'bff'
   const lifecycleStatus = (state: Readiness) => stale ||
     (cluster.lifecycleEvidenceId && observedClusterReadiness(cluster, data) === 'Unknown') ? 'Unknown' : state
@@ -747,6 +744,11 @@ function simulatedShellResponse(command: string, cluster: Cluster, source: Platf
     return [{ kind: 'output', content: `This shell session holds the following lifecycle snapshot${presentation ? ` (${readiness})` : ''}:\n` + cluster.lifecycle.map((item) => `${item.label.padEnd(18)} ${item.state.padEnd(8)} ${item.detail}`).join('\n') }]
   }
   if (normalized.includes('evidence')) {
+    if (cluster.lifecycleEvidenceId) return [{ kind: 'output', content: [
+      `LIFECYCLE EVIDENCE     ${cluster.lifecycleEvidenceId}`,
+      `LIFECYCLE READINESS    ${readiness}`,
+      `KUBERNETES EVIDENCE    ${cluster.evidenceId}`,
+    ].join('\n') }]
     return [{ kind: 'output', content: `This shell session holds the following evidence snapshot:\nEVIDENCE     ${cluster.evidenceId}\nCONTRACT     ${cluster.contractVersion}\nREVISION     ${cluster.revision}\nREADINESS    ${readiness}\nSOURCE       ${source ?? 'unspecified'}` }]
   }
   return [{ kind: 'blocked', content: 'UNKNOWN · This command is not in the prototype read-only allowlist. Type “help” to see supported diagnostics.' }]
@@ -1027,6 +1029,6 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     </div>
     {!okAiPageTitle && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}
     {selectedEvidence && <EvidenceDrawer observedStale={observation.originalEvidence?.some(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster && item.freshness === 'Stale')} fixture={data.source !== 'bff'} item={data.evidence.find(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster) ?? { ...selectedEvidence, freshness: 'Unknown' }} close={() => setSelectedEvidence(undefined)}/>}
-    {latestShellCluster && <ClusterShell generation={observation.generation} observedAt={data.generatedAt} cluster={latestShellCluster} source={data.source} presentation={consoleDataMode === 'bff' ? clusterPresentation(latestShellCluster, data) : undefined} close={() => setShellCluster(undefined)}/>}
+    {latestShellCluster && <ClusterShell generation={observation.generation} observedAt={data.generatedAt} cluster={latestShellCluster} source={data.source} presentation={consoleDataMode === 'bff' ? clusterReadinessPresentation(latestShellCluster, data) : undefined} close={() => setShellCluster(undefined)}/>}
   </div>
 }

@@ -312,14 +312,14 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     assert lab.status(gateway + pods_path, token=restored) is None
     stop(console)
     k("scale", "deployment/oidc", "--replicas=0")
+    lab.wait_for(lambda: not k("get", "pods", "-l", "fixture=oidc", "-o", "name"), "The OIDC fixture was still running.")
     apply(distinct["ok258-console"])
     k("rollout", "status", "deployment/ok258-console", "--timeout=45s", timeout=50)
     console = forward("reenabled-console-forward", "ok258-console", console_port, 8787)
     wait_forward("reenabled-console-forward")
     gateway_proc = forward_gateway("reenabled-gateway-forward")
     lab.wait_for(lambda: lab.status(gateway + pods_path, token=restored) == 403, "Re-enable revived a token.")
-    assert lab.api(origin + "/api/console/v0/auth/oidc/start") == 503
-    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "fresh-session"], timeout=25), flush=True)
+    print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "no-oidc"], timeout=25), flush=True)
     print("PASS Local sign-in and issuance survive OIDC discovery failure without a federated fallback", flush=True)
     print("PASS deployment rollback disabled issuance, and re-enable rejected the unexpired pre-rollback grant", flush=True)
 

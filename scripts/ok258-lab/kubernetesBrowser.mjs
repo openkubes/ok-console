@@ -91,11 +91,14 @@ if (!mode) {
     console.log('PASS Chromium signed in with password and approved client certificate and downloaded the original kubeconfig')
   } finally { await browser.close() }
 } else {
-  const freshLogin = mode === 'fresh-session'
+  const freshLogin = mode === 'fresh-session' || mode === 'no-oidc'
   const client = await playwrightRequest.newContext({
     ignoreHTTPSErrors: true, ...options(), ...(freshLogin ? {} : { storageState: savedState }),
   })
   try {
+    if (mode === 'no-oidc') {
+      assert.equal((await client.get(origin + '/api/console/v0/auth/oidc/start', { maxRedirects: 0 })).status(), 503)
+    }
     if (freshLogin) {
       assert.equal((await client.post(localLogin, { headers: { Origin: origin }, data: credentials })).status(), 200)
       await writeFile(savedState, JSON.stringify(await client.storageState()), { mode: 0o600 })

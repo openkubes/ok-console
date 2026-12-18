@@ -63,8 +63,8 @@ describe('Kubernetes Local DEV candidate', () => {
     expect(objects.filter(o => o.kind === 'Deployment')).toHaveLength(1)
   })
 
-  it('refuses to share the canonical authentication epoch', () => {
-    expect(() => renderDevCandidate(baseline, { ...settings, epoch: 'canonical-epoch' })).toThrow(/distinct session epoch/)
+  it.each(['canonical-epoch', ' canonical-epoch ', ' candidate-epoch '])('refuses an unsafe authentication epoch %s', epoch => {
+    expect(() => renderDevCandidate(baseline, { ...settings, epoch })).toThrow(/distinct session epoch/)
   })
 
   it('admits only an explicit Kubernetes opt-in and accepts a verified, pinned client certificate', () => {

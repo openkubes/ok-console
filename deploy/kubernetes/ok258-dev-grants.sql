@@ -12,9 +12,16 @@ DECLARE
   epoch text := current_setting('ok258.runtime_epoch');
   canonical text := current_setting('ok258.canonical_epoch');
   installed text;
+  candidate oid := (SELECT oid FROM pg_roles WHERE rolname = current_setting('ok258.runtime_role'));
 BEGIN
-  IF epoch = '' OR canonical = '' OR epoch = canonical THEN
+  IF epoch !~ '^[A-Za-z0-9._-]{1,128}$' OR canonical !~ '^[A-Za-z0-9._-]{1,128}$' OR epoch = canonical THEN
     RAISE EXCEPTION 'Choose a session epoch different from the canonical Console epoch';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE oid = candidate AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls)
+    OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = candidate)
+    OR has_table_privilege(candidate, 'ok_console.cluster_enrollments', 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+    OR has_any_column_privilege(candidate, 'ok_console.cluster_enrollments', 'INSERT, UPDATE, REFERENCES') THEN
+    RAISE EXCEPTION 'Use a dedicated unprivileged candidate login with read-only enrollment access';
   END IF;
   IF to_regprocedure('ok_console.ok258_epoch()') IS NULL THEN
     IF EXISTS (SELECT 1 FROM ok_console.sessions WHERE deployment_epoch = epoch)
@@ -32,8 +39,7 @@ BEGIN
      'ok_console.sessions'::regclass, 'ok_console.oidc_transactions'::regclass,
      'ok_console.local_gateway_tokens'::regclass, 'ok_identity.accounts'::regclass)
      AND (polname NOT IN ('ok258_existing_roles', 'ok258_candidate')
-       OR (polname = 'ok258_candidate' AND polroles IS DISTINCT FROM ARRAY[
-         (SELECT oid FROM pg_roles WHERE rolname = current_setting('ok258.runtime_role'))]))) THEN
+       OR (polname = 'ok258_candidate' AND polroles IS DISTINCT FROM ARRAY[candidate]))) THEN
     RAISE EXCEPTION 'Review existing authentication row policies before installing OK-258';
   END IF;
 END;

@@ -201,7 +201,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
             "volumes": [{"name": "base", "secret": {"secretName": "ok258-base", "defaultMode": 288}}]}}}}
     settings = {"image": IMAGE, "consoleOrigin": origin, "gatewayOrigin": gateway, "operatorPin": pin("operator"),
                 "consoleClientPin": pin("worker-client"), "epoch": lab.NAME, "targetCidr": target_ip + "/32", "targetPort": 6443,
-                "ingressSelector": {"podSelector": {}}, "databaseSelector": {"fixture": "postgres"},
+                "gatewayEnabled": True, "ingressSelector": {"podSelector": {}}, "databaseSelector": {"fixture": "postgres"},
                 "producerSelector": {"fixture": "primary"},
                 "oidcEgress": {"to": [{"podSelector": {"matchLabels": {"fixture": "oidc"}}}], "ports": [{"protocol": "TCP", "port": 9443}]}}
     write("baseline.json", base)
@@ -213,12 +213,16 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     # Accept the actual Producer's mTLS observation through the existing receiver in this fixture.
     items = candidate()
     for entry in items:
-        if entry["kind"] == "NetworkPolicy" and entry["metadata"]["name"] == "ok258-console" and "ingress" in entry["spec"]:
+        if entry["kind"] == "NetworkPolicy" and entry["metadata"]["name"] == "ok258-console-ingress":
             entry["spec"]["ingress"].append({"from": [{"podSelector": {"matchLabels": {"fixture": "primary"}}}],
                                              "ports": [{"protocol": "TCP", "port": 8788}]})
         if entry["kind"] == "Service" and entry["metadata"]["name"] == "ok258-console":
             entry["spec"]["ports"].append({"name": "outbound", "port": 8788})
     apply(*items)
+    policies = json.loads(k("get", "networkpolicies", "-o", "json"))["items"]
+    assert {policy["metadata"]["name"] for policy in policies} == {
+        "ok258-console-ingress", "ok258-console-egress", "ok258-target-worker-ingress", "ok258-target-worker-egress"
+    }
     k("rollout", "status", "deployment/ok258-console", "--timeout=60s", timeout=68)
     console = forward("console-forward", "ok258-console", console_port, 8787)
     wait_forward("console-forward")

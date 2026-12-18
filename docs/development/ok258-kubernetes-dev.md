@@ -29,11 +29,14 @@ Build the merged candidate with `VITE_CONSOLE_DATA_MODE=bff` and `VITE_CONSOLE_A
   "targetPort": 6443,
   "databaseSelector": {"cnpg.io/cluster": "ok-console-db"},
   "producerSelector": {"app.kubernetes.io/instance": "openkubes-observer"},
-  "epoch": "owner-approved-candidate-epoch"
+  "epoch": "owner-approved-candidate-epoch",
+  "gatewayEnabled": true
 }
 ```
 
 Add the currently approved private OIDC egress rule as `oidcEgress` when needed. It has the same shape as one NetworkPolicy egress rule. By default the candidate has no direct ingress allowance. Review protocol, port, namespace and selector for every generated policy. The candidate uses the existing Console PSA posture and preserves the baseline live mounts and trust. It uses a separate epoch, does not run the inherited migration init container, and does not expose the Outbound receiver.
+
+If the existing PostgreSQL or observed-state service already has an ingress policy, review a separate ingress allowance restricted to same-namespace Pods labelled `app.kubernetes.io/name: ok258-console` and the existing destination port. DEV preflight found `ok-console-postgres` and `openkubes-observer` ingress policies. Verify their current selectors and the exact endpoints before approving any allowance. Never introduce an ingress policy on a shared workload that was previously unrestricted, as this would isolate its current callers. Rollback includes removing any dedicated candidate allowance.
 
 | Secret name | Required entries and custody |
 | --- | --- |
@@ -45,11 +48,20 @@ Add the currently approved private OIDC egress rule as `oidcEgress` when needed.
 | `ok258-worker-server` | `ca.crt`, `tls.crt`, `tls.key`. Client trust and worker TLS leaf. The leaf covers `ok258-target-worker.<namespace>.svc`. |
 | `ok258-target-credential` | `token`. Target worker only. Mount the directory so atomic Secret updates can take effect. |
 
-For personal access, use the authorized hosting context to port-forward candidate Service ports 8787 and 8791 to the two exact local origin ports. Attach the owner client certificate to the browser Console origin. Sign in, select ok-ai, download the file, and use that exact file with kubectl. Confirm only the approved namespace can list pods. Verify OIDC with a separate session, and correlate the gateway audit reference with the Kubernetes audit record.
+After owner approval, review `candidate.json` with server-side dry run in the explicit hosting context. Apply the approved candidate only after its private route, trust material, database grants and target RBAC are in place. Check the Console and worker Deployments separately and confirm the canonical Service selectors and active Outbound route are identical to the recorded baseline.
+
+For personal access, use the authorized hosting context and namespace. Use the same local ports as the approved origins in the candidate settings.
+
+```sh
+kubectl --context "$OK258_HOST_CONTEXT" --namespace "$OK258_NAMESPACE" \
+  port-forward --address 127.0.0.1 service/ok258-console 58676:8787 58679:8791
+```
+
+Attach the owner client certificate to the browser Console origin, sign in, select ok-ai and download the kubeconfig. Use that exact file with `kubectl --kubeconfig "$OK258_DOWNLOAD" get pods`. Check that listing pods in a second namespace and reading Secrets are denied. Verify OIDC with a separate session and correlate the gateway audit reference with the Kubernetes audit record. Log out and confirm the downloaded file stops working.
 
 ## Disable and rollback
 
-At the first mismatch, stop access using the candidate gateway profile and remove the candidate gateway endpoint. Leave the existing enrollment, Producer and canonical Deployment alone. Revoke the exact target impersonation grant and retire the worker credential through its owner. Keep the additive migration and audit history. Verify canonical revision 77, both serving replicas, OIDC, the Outbound UID and fresh Evidence. Any re-enable requires a fresh download. An old unexpired token from the previous activation must fail. An isolated candidate can be rendered with `"gatewayEnabled": false` for feature rollback without taking Local Console sign-in away.
+At the first mismatch, re-render and apply the isolated candidate with `"gatewayEnabled": false` to remove its gateway listener and Service port while preserving Local Console sign-in. Explicitly remove the candidate worker Deployment, ClusterIP, worker NetworkPolicies and any dedicated ingress allowances added in the approved change. Stop the personal port-forward. Revoke the exact target impersonation grant and retire the worker credential through its owner. Keep the additive migration and audit history. Verify canonical revision 77, both serving replicas, OIDC, the Outbound UID and fresh Evidence. After a later approved re-enable, require an unexpired prior token to fail and verify a new download succeeds.
 
 ## Disposable qualification
 

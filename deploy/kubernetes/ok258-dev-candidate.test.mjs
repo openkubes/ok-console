@@ -15,7 +15,7 @@ const settings = { image: 'candidate', consoleOrigin: 'https://127.0.0.1:58676',
 
 describe('Kubernetes Local DEV candidate', () => {
   it('preserves existing input enrollment and isolates target credentials and egress', () => {
-    const objects = renderDevCandidate(baseline, settings)
+    const objects = renderDevCandidate(baseline, { ...settings, gatewayEnabled: true })
     const console = objects.find(o => o.kind === 'Deployment' && o.metadata.name === 'ok258-console')
     const worker = objects.find(o => o.kind === 'Deployment' && o.metadata.name === 'ok258-target-worker')
     expect(console.spec.replicas).toBe(1)
@@ -24,15 +24,20 @@ describe('Kubernetes Local DEV candidate', () => {
     expect(JSON.stringify(console)).not.toContain('ok258-target-credential')
     expect(JSON.stringify(worker)).toContain('ok258-target-credential')
     expect(JSON.stringify(worker)).not.toContain('enrollment/config.json')
-    expect(objects.find(o => o.kind === 'NetworkPolicy' && o.metadata.name === 'ok258-target-worker' &&
+    expect(objects.find(o => o.kind === 'NetworkPolicy' && o.metadata.name === 'ok258-target-worker-egress' &&
       o.spec.policyTypes.includes('Egress')).spec.egress).toEqual([
       { to: [{ ipBlock: { cidr: '10.70.0.12/32' } }], ports: [{ protocol: 'TCP', port: 6443 }] },
     ])
     expect(objects.filter(o => o.kind === 'Service').every(o => o.spec.type === undefined)).toBe(true)
+    const policies = objects.filter(o => o.kind === 'NetworkPolicy')
+    expect(new Set(policies.map(o => o.metadata.name)).size).toBe(4)
+    expect(policies.map(o => o.spec.podSelector)).toEqual([
+      console.spec.selector, console.spec.selector, worker.spec.selector, worker.spec.selector,
+    ])
   })
 
   it('renders a candidate without credential references or worker traffic when disabled', () => {
-    const objects = renderDevCandidate(baseline, { ...settings, gatewayEnabled: false })
+    const objects = renderDevCandidate(baseline, settings)
     expect(JSON.stringify(objects)).not.toMatch(/ok258-target-worker|OK_CONSOLE_LOCAL_GATEWAY_|ok258-access-profile/)
     expect(objects.filter(o => o.kind === 'Deployment')).toHaveLength(1)
   })

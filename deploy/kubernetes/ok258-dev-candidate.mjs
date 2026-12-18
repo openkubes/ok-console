@@ -13,18 +13,19 @@ const tcp = port => ({ protocol: 'TCP', port })
 const service = (namespace, name, ports) => ({ apiVersion: 'v1', kind: 'Service', metadata: { namespace, name },
   spec: { selector: match(name), ports: ports.map(([name,port]) => ({ name, port, targetPort: port, protocol: 'TCP' })) } })
 const policy = (namespace, name, selector, direction, rules) => ({ apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy',
-  metadata: { namespace, name }, spec: { podSelector: { matchLabels: selector }, policyTypes: [direction], [direction.toLowerCase()]: rules } })
+  metadata: { namespace, name: `${name}-${direction.toLowerCase()}` },
+  spec: { podSelector: { matchLabels: selector }, policyTypes: [direction], [direction.toLowerCase()]: rules } })
 
 export function renderDevCandidate(baseline, settings) {
   const { namespace } = baseline.metadata
   const { image, consoleOrigin, gatewayOrigin, operatorPin, consoleClientPin, targetCidr, targetPort,
     ingressSelector, databaseSelector, databasePort = 5432, producerSelector, producerPort = 8443, oidcEgress,
-    epoch, gatewayEnabled = true } = settings
+    epoch, gatewayEnabled = false } = settings
   const [targetIp, prefix] = (targetCidr ?? '').split('/')
   const exactCidr = isIP(targetIp) === 4 ? prefix === '32' : isIP(targetIp) === 6 && prefix === '128'
   const console = structuredClone(baseline.spec.template.spec.containers.find(container => container.name === 'console'))
   const pod = structuredClone(baseline.spec.template.spec)
-  if (!namespace || !console || !image || !epoch || !databaseSelector || !producerSelector ||
+  if (!namespace || !console || !image || !epoch || !databaseSelector || !producerSelector || typeof gatewayEnabled !== 'boolean' ||
       !/^https:\/\//.test(consoleOrigin) || !/^https:\/\//.test(gatewayOrigin) || consoleOrigin === gatewayOrigin ||
       !/^[a-f0-9]{64}$/.test(operatorPin) || (gatewayEnabled &&
       (!/^[a-f0-9]{64}$/.test(consoleClientPin) || !exactCidr ||
@@ -86,8 +87,6 @@ export function renderDevCandidate(baseline, settings) {
       ...(oidcEgress ? [oidcEgress] : []),
       ...(gatewayEnabled ? [{ to: [peers(match(workerName))], ports: [tcp(8792)] }] : []),
     ]),
-    policy(namespace, 'ok258-postgres-client', databaseSelector, 'Ingress', [{ from: [peers(match(consoleName))], ports: [tcp(databasePort)] }]),
-    policy(namespace, 'ok258-observed-state-client', producerSelector, 'Ingress', [{ from: [peers(match(consoleName))], ports: [tcp(producerPort)] }]),
   ]
   if (!gatewayEnabled) return consoleResources
   return [...consoleResources,

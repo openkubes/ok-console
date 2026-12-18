@@ -412,7 +412,7 @@ export const createSessionRuntime = async ({
       })
       // Terminal assertions use the pinned enrollment JWKS independently of discovery.
       // Keep that static binding when Local is serving through an OIDC discovery outage.
-      enrollmentOidc = { issuer, identityMapper }
+      if (protocol || kubernetesLocal) enrollmentOidc = { issuer, identityMapper }
       oidcHandler = protocol ? createOidcHttpHandler({
         protocol,
         transactionStore,

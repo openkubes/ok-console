@@ -50,12 +50,15 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
         ), replaced AS (
           UPDATE ok_console.local_gateway_credentials SET revoked_at = clock_timestamp(), revoke_reason = 'Replaced'
           WHERE account_id = $18::uuid AND revision = $8 AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM grant_row)
+        ), audited AS (
+          ${auditColumns} SELECT $1,grant_id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,expires_at FROM grant_row
+          RETURNING 1
         )
-        ${auditColumns} SELECT $1,grant_id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,expires_at FROM grant_row
-        RETURNING grant_expires_at
+        -- The runtime may only INSERT audit rows, so the expiry is read from the credential row.
+        SELECT expires_at FROM grant_row WHERE EXISTS (SELECT 1 FROM audited)
       `, [...values, digest(token), sessionDigest, context.deploymentEpoch, context.authorizationRevision,
         context.subject.subjectId, profile.routeId, requireDurableAudit, lifetimeDays])
-      return result.rowCount === 1 ? { token, expiresAt: result.rows[0].grant_expires_at } : null
+      return result.rowCount === 1 ? { token, expiresAt: result.rows[0].expires_at } : null
     },
     async find(token) {
       const result = await pgQuery(pool, `

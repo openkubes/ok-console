@@ -8,6 +8,7 @@ export function gatewayRbac(profile) {
   const name = 'openkubes-access-' + profile.username.slice('ok-access:'.length, 'ok-access:'.length + 20)
   const workload = { name, namespace: profile.namespace }
   const service = { kind: 'ServiceAccount', name: serviceName, namespace: serviceNamespace }
+  const renewal = { name: name + '-renewal', namespace: serviceNamespace }
   const operator = { apiGroup: RBAC, kind: 'User', name: profile.username }
   return {
     apiVersion: 'v1', kind: 'List',
@@ -22,6 +23,11 @@ export function gatewayRbac(profile) {
         rules: [{ apiGroups: [''], resources: ['pods'], verbs: ['get', 'list'] }] },
       { apiVersion: RBAC + '/v1', kind: 'RoleBinding', metadata: workload,
         roleRef: rbacRef('Role', name), subjects: [operator] },
+      // OK-261: the gateway may renew only its own short-lived credential (TokenRequest for this ServiceAccount).
+      { apiVersion: RBAC + '/v1', kind: 'Role', metadata: renewal,
+        rules: [{ apiGroups: [''], resources: ['serviceaccounts/token'], resourceNames: [serviceName], verbs: ['create'] }] },
+      { apiVersion: RBAC + '/v1', kind: 'RoleBinding', metadata: renewal,
+        roleRef: rbacRef('Role', renewal.name), subjects: [service] },
     ],
   }
 }

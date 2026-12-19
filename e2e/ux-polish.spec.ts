@@ -128,7 +128,7 @@ test('capture c15353 preview page set', async ({ page }, testInfo) => {
   await expect(page.getByRole('heading', { name: 'Welcome to OpenKubes' })).toBeVisible()
   await page.screenshot({ path: `${process.env.UX_CAPTURE_DIR}/${testInfo.project.name}-sign-in.png`, fullPage: true })
   await signInPrototype(page)
-  for (const name of ['overview', 'clusters', 'detail', 'detail-mgmt', 'detail-evidence-dialog', 'workloads', 'capabilities', 'agents', 'workspaces', 'evidence', 'stale-overview', 'stale-clusters']) {
+  for (const name of ['overview', 'clusters', 'detail', 'detail-mgmt', 'detail-evidence-dialog', 'workloads', 'capabilities', 'agents', 'evidence', 'stale-overview', 'stale-clusters']) {
     // Detail selection is local state; a different hash clears it before the next capture.
     if (name.startsWith('detail')) await page.goto('/#/overview')
     if (name === 'stale-overview') await injectBffFailure(page, 'stale')
@@ -143,7 +143,7 @@ test('capture c15353 preview page set', async ({ page }, testInfo) => {
       : name === 'overview' || name === 'stale-overview' ? 'Welcome to OpenKubes'
       : name === 'clusters' || name === 'stale-clusters' ? 'Clusters'
       : name === 'agents' ? 'AI Agents' : name === 'evidence' ? 'Evidence & Audit'
-      : name === 'workspaces' ? 'Developer Workspaces' : name[0].toUpperCase() + name.slice(1)
+      : name[0].toUpperCase() + name.slice(1)
     await expect(page.locator('h1')).toHaveText(heading)
     await page.evaluate(async () => {
       await document.fonts.ready

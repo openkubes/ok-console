@@ -7,11 +7,11 @@ const themes = [
   { id: 'solar', name: 'Solarized Light', background: 'rgb(250, 244, 226)', surface: 'rgb(255, 251, 239)' },
 ]
 
+// Live (BFF) routes only: the fixture Developer Workspaces preview is not offered in BFF data mode.
 const routes = [
   { id: 'overview', heading: 'Welcome to OpenKubes', card: '.metric' },
   { id: 'clusters', heading: 'Clusters', card: '.table-panel' },
   { id: 'workloads', heading: 'Workloads', card: '.claim-card' },
-  { id: 'workspaces', heading: 'Developer Workspaces', card: '.ws-card' },
   { id: 'agents', heading: 'AI Agents', card: '.agent-card' },
   { id: 'capabilities', heading: 'Capabilities', card: '.capability-card' },
   { id: 'evidence', heading: 'Evidence & Audit', card: '.evidence-list' },
@@ -30,7 +30,7 @@ test('keeps content surfaces aligned with the selected appearance across Console
       await expect(page.locator('.app-shell')).toHaveAttribute('data-ui', theme.id)
       await expect(page.locator('.main-column')).toHaveCSS('background-color', theme.background)
       await expect(content.locator(route.card).first()).toHaveCSS('background-color', theme.surface)
-      if (theme.id !== 'light' && ['overview', 'workloads', 'workspaces', 'evidence'].includes(route.id)) {
+      if (theme.id !== 'light' && ['overview', 'workloads', 'evidence'].includes(route.id)) {
         await assertWcagAa(page, testInfo, `${route.id}-${theme.id}`)
       }
     }

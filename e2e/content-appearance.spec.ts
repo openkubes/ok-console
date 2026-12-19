@@ -8,12 +8,13 @@ const themes = [
 ]
 
 // Live (BFF) routes only: the fixture Developer Workspaces preview is not offered in BFF data mode.
-const routes = [
+const routes: Array<{ id: string; heading: string; card?: string; empty?: string }> = [
   { id: 'overview', heading: 'Welcome to OpenKubes', card: '.metric' },
   { id: 'clusters', heading: 'Clusters', card: '.table-panel' },
   { id: 'workloads', heading: 'Workloads', card: '.claim-card' },
   { id: 'agents', heading: 'AI Agents', card: '.agent-card' },
-  { id: 'capabilities', heading: 'Capabilities', card: '.capability-card' },
+  // The e2e BFF observes no capabilities; the live Console shows the empty state, never a fixture catalog.
+  { id: 'capabilities', heading: 'Capabilities', empty: 'No capabilities observed' },
   { id: 'evidence', heading: 'Evidence & Audit', card: '.evidence-list' },
 ]
 
@@ -29,7 +30,8 @@ test('keeps content surfaces aligned with the selected appearance across Console
       await expect(content.getByRole('heading', { name: route.heading, exact: true, level: 1 })).toBeVisible()
       await expect(page.locator('.app-shell')).toHaveAttribute('data-ui', theme.id)
       await expect(page.locator('.main-column')).toHaveCSS('background-color', theme.background)
-      await expect(content.locator(route.card).first()).toHaveCSS('background-color', theme.surface)
+      if (route.card) await expect(content.locator(route.card).first()).toHaveCSS('background-color', theme.surface)
+      else await expect(content.getByRole('heading', { name: route.empty })).toBeVisible()
       if (theme.id !== 'light' && ['overview', 'workloads', 'evidence'].includes(route.id)) {
         await assertWcagAa(page, testInfo, `${route.id}-${theme.id}`)
       }

@@ -15,8 +15,8 @@ const auditColumns = `INSERT INTO ok_console.local_gateway_audit (
   profile_revision, username, operation, outcome, http_status, upstream_audit_id, grant_expires_at
 )`
 
-// OK-261: default lifetime of a downloaded Local kubeconfig credential. A later installation policy may change it
-// for new credentials only; existing credentials keep the expiry they were issued with.
+// OK-261: fallback lifetime when no installation policy row exists. The policy (migration 014) applies to new
+// credentials only; existing credentials keep the expiry they were issued with.
 export const DEFAULT_CREDENTIAL_DAYS = 30
 
 export function createLocalGatewayStore(pool, profile, { requireDurableAudit = false, lifetimeDays = DEFAULT_CREDENTIAL_DAYS } = {}) {
@@ -32,8 +32,13 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
       const result = await pgQuery(pool, `
         WITH grant_row AS (
           INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision, issued_at, expires_at)
-          SELECT $2, $14, $18::uuid, $8, issued.at, issued.at + make_interval(days => $21)
-          FROM ok_console.sessions, (SELECT clock_timestamp() AS at) AS issued
+          -- The installation policy applies at issuance only; NULL lifetime means "Never expires".
+          SELECT $2, $14, $18::uuid, $8, issued.at, CASE
+              WHEN policy.singleton IS NULL THEN issued.at + make_interval(days => $21)
+              WHEN policy.lifetime_days IS NULL THEN NULL
+              ELSE issued.at + make_interval(days => policy.lifetime_days) END
+          FROM ok_console.sessions CROSS JOIN (SELECT clock_timestamp() AS at) AS issued
+            LEFT JOIN ok_console.local_credential_policy AS policy ON policy.singleton
           WHERE session_digest = $15 AND deployment_epoch = $16 AND authorization_revision = $17
             AND authentication_method = 'Local' AND revoked_at IS NULL
             AND LEAST(absolute_expires_at, idle_expires_at) > clock_timestamp()
@@ -47,9 +52,10 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
           WHERE account_id = $18::uuid AND revision = $8 AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM grant_row)
         )
         ${auditColumns} SELECT $1,grant_id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,expires_at FROM grant_row
+        RETURNING grant_expires_at
       `, [...values, digest(token), sessionDigest, context.deploymentEpoch, context.authorizationRevision,
         context.subject.subjectId, profile.routeId, requireDurableAudit, lifetimeDays])
-      return result.rowCount === 1 ? token : null
+      return result.rowCount === 1 ? { token, expiresAt: result.rows[0].grant_expires_at } : null
     },
     async find(token) {
       const result = await pgQuery(pool, `
@@ -90,6 +96,7 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
         AND has_table_privilege('ok_console.local_gateway_credentials', 'INSERT')
         AND has_table_privilege('ok_console.local_gateway_credentials', 'UPDATE')
         AND has_table_privilege('ok_identity.accounts', 'SELECT')
+        AND has_table_privilege('ok_console.local_credential_policy', 'SELECT')
         AND has_table_privilege('ok_console.local_gateway_audit', 'INSERT')
         AND (NOT $1 OR (
           ${durableWal}

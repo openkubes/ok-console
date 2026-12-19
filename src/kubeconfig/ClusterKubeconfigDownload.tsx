@@ -88,8 +88,12 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
       document.body.append(link)
       try { link.click() }
       finally { link.remove() }
+      // OK-261: the installation policy decides the lifetime; the BFF reports the resulting expiry.
+      const expires = response.headers.get('X-Credential-Expires-At')
+      const until = expires === 'never' ? 'does not expire' : expires && Number.isFinite(Date.parse(expires))
+        ? `works until ${new Date(expires).toLocaleDateString([], { dateStyle: 'medium' })}` : 'has a limited lifetime'
       setNotice(local
-        ? 'Kubeconfig downloaded. It works for 30 days, also after you sign out, until you revoke it or download a new one.'
+        ? `Kubeconfig downloaded. It ${until}, also after you sign out, unless you revoke it or download a new one.`
         : 'Kubeconfig downloaded.')
     } catch {
       if (!signal?.aborted) setNotice('Kubeconfig download unavailable.')

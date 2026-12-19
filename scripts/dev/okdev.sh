@@ -139,7 +139,7 @@ ensure_pg() {
 # a NOLOGIN identity owner and a non-owning runtime login with least privilege.
 migrate() {
   local f
-  for f in 001_console_sessions 002_oidc_transactions 003_local_access_throttle 004_local_access_audit 005_local_identity 012_local_user_management; do
+  for f in 001_console_sessions 002_oidc_transactions 003_local_access_throttle 004_local_access_audit 005_local_identity 012_local_user_management 014_credential_lifetime_policy; do
     psql_admin < "bff/security/postgres/$f.sql" >/dev/null
   done
   [ -f "$STATE/pg-runtime" ] || openssl rand -hex 24 > "$STATE/pg-runtime"
@@ -159,6 +159,7 @@ GRANT SELECT, INSERT, UPDATE ON ok_identity.accounts TO okdev_runtime;
 GRANT SELECT, UPDATE ON ok_identity.state TO okdev_runtime;
 GRANT INSERT ON ok_identity.audit, ok_console.authentication_audit, ok_console.local_access_audit TO okdev_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console, ok_identity TO okdev_runtime;
+GRANT SELECT, UPDATE ON ok_console.local_credential_policy TO okdev_runtime;
 SQL
   printf 'postgresql://okdev_runtime:%s@127.0.0.1:%s/ok_console\n' "$(cat "$STATE/pg-runtime")" "$PG_PORT" > "$STATE/database-url"
 }

@@ -14,7 +14,7 @@ const password = 'Disposable test credential 260!'
 const newPassword = 'Replacement test credential 260!'
 const scope = { environmentId: 'community-preview', tenantIds: ['platform'] }
 const bootstrap = { subject: { id: 'named-bootstrap', method: 'Bootstrap' }, scope, permissions: ['local.users.initialize'], authorizationRevision: 'mapping-1' }
-const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit', '005_local_identity', '012_local_user_management']
+const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit', '005_local_identity', '012_local_user_management', '014_credential_lifetime_policy']
 
 suite('OK-260 Local User Management on PostgreSQL', () => {
   let admin, runtime, sessions, identity
@@ -42,7 +42,8 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
       GRANT SELECT,INSERT,UPDATE ON ok_identity.accounts TO ok260_runtime;
       GRANT SELECT,UPDATE ON ok_identity.state TO ok260_runtime;
       GRANT INSERT ON ok_identity.audit,ok_console.authentication_audit,ok_console.local_access_audit TO ok260_runtime;
-      GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console,ok_identity TO ok260_runtime;`)
+      GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console,ok_identity TO ok260_runtime;
+      GRANT SELECT, UPDATE ON ok_console.local_credential_policy TO ok260_runtime;`)
     const runtimeUrl = new URL(url)
     runtimeUrl.username = 'ok260_runtime'
     runtimeUrl.password = 'disposable-runtime-only'
@@ -55,6 +56,7 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
   beforeEach(async () => {
     await admin.query('TRUNCATE ok_console.sessions,ok_console.authentication_audit,ok_identity.accounts,ok_identity.audit,ok_identity.login_throttle')
     await admin.query('UPDATE ok_identity.state SET initialized=false')
+    await admin.query('UPDATE ok_console.local_credential_policy SET lifetime_days=30')
     await manage('initialize', bootstrap, { username: 'admin-one', password })
   })
   afterAll(async () => {
@@ -111,6 +113,8 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
   it('refuses to demote the last enabled administrator', async () => {
     const actor = await login('admin-one')
     const { user: other } = await manage('create', actor, { username: 'carol', password, consoleReader: true, administrator: true })
+    // Changing a Super Admin's role requires a Super Admin (OK-261).
+    await manage('set-role', actor, { id: other.id, role: 'Super Admin' })
     const otherActor = await login('carol')
     await manage('set-role', otherActor, { id: actor.subject.id, role: 'Reader' })
     expect(await status(manage('set-role', await login('carol'), { id: other.id, role: 'Reader' }))).toBe(409)
@@ -149,6 +153,36 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
     expect(await status(identity.login({ username: 'erin', password }, 't'))).toBe(401)
     expect(await login('erin', newPassword)).not.toBeNull()
     expect(await status(identity.changePassword(bootstrap, { currentPassword: password, newPassword }, 't'))).toBe(403)
+  })
+
+  it('lets only a Super Admin change the credential lifetime policy and Super Admin role (OK-261)', async () => {
+    const root = await login('admin-one')
+    expect(root.permissions).toContain('local.policy.admin')
+    expect((await manage('list', root, {})).users[0]).toMatchObject({ username: 'admin-one', superAdmin: true })
+    expect((await manage('policy', root, {})).policy).toMatchObject({ lifetimeDays: 30 })
+    await manage('create', root, { username: 'hank', password, consoleReader: true, administrator: true })
+    const hank = await login('hank')
+    expect(hank.permissions).not.toContain('local.policy.admin')
+    expect((await manage('policy', hank, {})).policy.lifetimeDays).toBe(30)
+    expect(await status(manage('set-policy', hank, { lifetimeDays: null }))).toBe(403)
+    const { user: ivy } = await manage('create', root, { username: 'ivy', password, consoleReader: true })
+    expect(await status(manage('set-role', hank, { id: ivy.id, role: 'Super Admin' }))).toBe(403)
+    expect(await status(manage('set-role', hank, { id: root.subject.id, role: 'Reader' }))).toBe(403)
+    for (const lifetimeDays of [0, 3651, 1.5, '30']) expect(await status(manage('set-policy', root, { lifetimeDays }))).toBe(400)
+    expect((await manage('set-policy', root, { lifetimeDays: null })).policy.lifetimeDays).toBeNull()
+    expect((await manage('set-policy', root, { lifetimeDays: 90 })).policy.lifetimeDays).toBe(90)
+    expect((await admin.query("SELECT target_id FROM ok_identity.audit WHERE action='PolicyChanged' ORDER BY event_id")).rows.map(row => row.target_id))
+      .toEqual(['credential-lifetime:never', 'credential-lifetime:90d'])
+    // The last enabled Super Admin cannot be demoted or disabled; a second one can then take over.
+    const promoted = await manage('set-role', root, { id: ivy.id, role: 'Super Admin' })
+    expect(promoted.user).toMatchObject({ administrator: true, superAdmin: true })
+    const ivySession = await login('ivy')
+    await manage('set-role', ivySession, { id: root.subject.id, role: 'Administrator' })
+    const { rows: [rootRow] } = await admin.query("SELECT id FROM ok_identity.accounts WHERE username='admin-one'")
+    const demotedRoot = await login('admin-one')
+    expect(await status(manage('set-role', demotedRoot, { id: ivy.id, role: 'Reader' }))).toBe(403)
+    expect(await status(manage('disable', await login('hank'), { id: ivy.id }))).toBe(409)
+    expect(rootRow.id).toBe(root.subject.id)
   })
 
   it('never persists, audits or logs a reset code', async () => {

@@ -151,7 +151,8 @@ export const createObservedStateMtlsFetchFromFiles = ({
       // This parses the private key and rejects key/leaf mismatches before publication.
       secureContext = createSecureContext({ ca, cert, key, minVersion: MIN_TLS_VERSION })
     } catch {
-      throw invalid('OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE')
+      // A key/leaf mismatch or a CA the context refuses lands here too; name both client files.
+      throw invalid('OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE or OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE')
     }
     if (fileState() !== state) throw new Error('Observed-state mTLS files changed during load.')
     return { state, fetch: fetchWithTls({ secureContext }) }

@@ -2,7 +2,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { Readable } from 'node:stream'
@@ -971,10 +971,17 @@ it('constructs the observed-state source using rendered env and test TLS files',
   }
   const temp = mkdtempSync(join(tmpdir(), 'ok-console-preview-'))
   try {
+    // The source parses the TLS files at construction, so they must be a real (test-only) key and certificate.
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=ok-console-preview-test',
+      '-days', '1', '-keyout', join(temp, 'test.key'), '-out', join(temp, 'test.crt')], { stdio: 'ignore' })
+    const material = {
+      OK_CONSOLE_OBSERVED_STATE_CA_FILE: 'test.crt',
+      OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE: 'test.crt',
+      OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE: 'test.key',
+    }
     for (const [variable, path] of Object.entries(paths)) {
       expect(env[variable]).toBe(path)
-      env[variable] = join(temp, variable)
-      writeFileSync(env[variable], 'dummy test TLS material', { flag: 'wx' })
+      env[variable] = join(temp, material[variable as keyof typeof material])
     }
     expect(() => createObservedStateSource({ ...env, OK_CONSOLE_OBSERVED_STATE_URL: undefined }))
       .toThrow('OK_CONSOLE_OBSERVED_STATE_URL is required')

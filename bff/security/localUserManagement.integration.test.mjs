@@ -56,6 +56,7 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
   beforeEach(async () => {
     await admin.query('TRUNCATE ok_console.sessions,ok_console.authentication_audit,ok_identity.accounts,ok_identity.audit,ok_identity.login_throttle')
     await admin.query('UPDATE ok_identity.state SET initialized=false')
+    await admin.query('UPDATE ok_console.local_credential_policy SET lifetime_days=30')
     await manage('initialize', bootstrap, { username: 'admin-one', password })
   })
   afterAll(async () => {

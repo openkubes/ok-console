@@ -8,17 +8,19 @@ const USERNAME = /^[a-z][a-z0-9._-]{2,31}$/
 const formatTime = (value?: string) => value ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—'
 
 function ResetCodeNotice({ issued, onDone }: { issued: IssuedReset & { reason: string }, onDone: () => void }) {
-  const link = `${window.location.origin}${window.location.pathname}#/set-password`
-  const [copied, setCopied] = useState(false)
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(issued.resetCode); setCopied(true) } catch { setCopied(false) }
+  // The username in the link only pre-fills the form; the activation code is never put in a URL.
+  const link = `${window.location.origin}${window.location.pathname}#/set-password/${encodeURIComponent(issued.user.username)}`
+  const [copied, setCopied] = useState<'code' | 'link'>()
+  const copy = async (what: 'code' | 'link') => {
+    try { await navigator.clipboard.writeText(what === 'code' ? issued.resetCode : link); setCopied(what) } catch { setCopied(undefined) }
   }
   return <section className="panel local-users-code" role="alertdialog" aria-labelledby="reset-code-title" aria-describedby="reset-code-help">
     <span className="eyebrow">{issued.reason}</span>
-    <h2 id="reset-code-title">One-time code for {issued.user.username}</h2>
-    <p id="reset-code-help">Share this code with {issued.user.username} through a trusted channel. It works once and expires at {formatTime(issued.resetExpiresAt)}. It is shown only now and is never stored.</p>
-    <div className="local-users-code-value"><code aria-label="One-time code">{issued.resetCode}</code><button type="button" className="secondary-button" onClick={copy}>{copied ? 'Copied' : 'Copy code'}</button></div>
-    <p>{issued.user.username} sets a new password at <code>{link}</code></p>
+    <h2 id="reset-code-title">Activation code for {issued.user.username}</h2>
+    <p id="reset-code-help"><strong>This is not a password and cannot be used to sign in.</strong> {issued.user.username} uses it once on the password setup page to choose their own password. It expires at {formatTime(issued.resetExpiresAt)} and is shown only now.</p>
+    <div className="local-users-code-value"><code aria-label="Activation code">{issued.resetCode}</code><button type="button" className="secondary-button" onClick={() => copy('code')}>{copied === 'code' ? 'Copied' : 'Copy code'}</button></div>
+    <p>Password setup page: <a href={link}>{link}</a> <button type="button" className="secondary-button" onClick={() => copy('link')}>{copied === 'link' ? 'Copied' : 'Copy link'}</button></p>
+    <p>Share the link and the code with {issued.user.username} through a trusted channel.</p>
     <button type="button" className="primary-button" onClick={onDone}>Done</button>
   </section>
 }
@@ -111,7 +113,7 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
     {access === 'admin' && users && <>
       <section className="panel local-users-section" aria-labelledby="create-user-title">
         <div className="panel-title"><div><span className="eyebrow">New account</span><h2 id="create-user-title">Create user</h2></div></div>
-        <p>The new user sets their own password with a one-time code. Usernames cannot be changed later.</p>
+        <p>The new user sets their own password with a one-time activation code. Usernames cannot be changed later.</p>
         <form className="local-users-form local-users-create" onSubmit={create}>
           <label><span>Username</span><input value={username} onChange={(event) => setUsername(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={32} required/></label>
           <label><span>Role</span><select value={role} onChange={(event) => setRole(event.target.value as Role)}><option>Reader</option><option>Administrator</option></select></label>

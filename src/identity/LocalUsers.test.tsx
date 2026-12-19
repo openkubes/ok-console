@@ -37,9 +37,10 @@ describe('OK-260 Users page', () => {
     fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'Administrator' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create user' }))
     expect(api.create).toHaveBeenCalledWith('carol', 'Administrator')
-    const notice = await screen.findByRole('alertdialog', { name: 'One-time code for carol' })
-    expect(within(notice).getByLabelText('One-time code')).toHaveTextContent('ABCD-EFGH-JKMN-PQRS-TVWX')
-    expect(within(notice).getByText(/#\/set-password/)).toBeInTheDocument()
+    const notice = await screen.findByRole('alertdialog', { name: 'Activation code for carol' })
+    expect(within(notice).getByLabelText('Activation code')).toHaveTextContent('ABCD-EFGH-JKMN-PQRS-TVWX')
+    expect(within(notice).getByText('This is not a password and cannot be used to sign in.')).toBeInTheDocument()
+    expect(within(notice).getByRole('link')).toHaveAttribute('href', expect.stringMatching(/#\/set-password\/carol$/))
     fireEvent.click(within(notice).getByRole('button', { name: 'Done' }))
     expect(screen.queryByText('ABCD-EFGH-JKMN-PQRS-TVWX')).toBeNull()
   })
@@ -86,13 +87,19 @@ describe('OK-260 Users page', () => {
 })
 
 describe('OK-260 Set password', () => {
+  it('pre-fills the username from the administrator link', () => {
+    window.location.hash = '#/set-password/bob'
+    render(<SetPassword onDone={vi.fn()} redeem={vi.fn()}/>)
+    expect(screen.getByLabelText('Username')).toHaveValue('bob')
+    window.location.hash = ''
+  })
   it('redeems a code and confirms without revealing account details on failure', async () => {
     const redeem = vi.fn()
       .mockRejectedValueOnce(new LocalUsersError('The username or code is not valid, or the code has expired. Ask an administrator for a new code.', 401))
       .mockResolvedValueOnce(undefined)
     render(<SetPassword onDone={vi.fn()} redeem={redeem}/>)
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'Bob' } })
-    fireEvent.change(screen.getByLabelText('One-time code'), { target: { value: 'abcd-efgh-jkmn-pqrs-tvwx' } })
+    fireEvent.change(screen.getByLabelText('Activation code'), { target: { value: 'abcd-efgh-jkmn-pqrs-tvwx' } })
     fireEvent.change(screen.getByLabelText(/^New password/), { target: { value: 'a brand new password' } })
     fireEvent.change(screen.getByLabelText('Confirm new password'), { target: { value: 'a brand new password' } })
     fireEvent.click(screen.getByRole('button', { name: 'Set password' }))

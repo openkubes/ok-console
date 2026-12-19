@@ -123,8 +123,9 @@ Usernames are immutable. Account management stays disabled in the in-cluster OK-
 - **One-time codes.** Creating a user without a password, resetting a password and enabling an
   account issue a single-use code. It is valid for 15 minutes and shown once to the administrator.
   Only its SHA-256 digest is stored. The code is never logged or audited. Issuing a code revokes the
-  account's sessions and blocks password login until the user redeems it at `#/set-password` with
-  username, code and a new password. Redemption is one conditional `UPDATE`, so a code works at most
+  account's sessions and blocks password login until the user redeems it at `#/set-password/<username>`
+  with the code and a new password. The code is an activation code, not a password; the link carries
+  only the username, never the code. Redemption is one conditional `UPDATE`, so a code works at most
   once, and failures count against the ordinary login throttle. Enabling always requires a new code
   (ADR-046 §3.3).
 - **Revocation.** A role change, disable, reset, redemption or self-service password change bumps the

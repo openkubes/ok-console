@@ -87,3 +87,22 @@ it.each([
   await screen.findByText('Kubeconfig download unavailable.')
   expect(click).not.toHaveBeenCalled()
 })
+
+it('offers explicit revocation for Local credentials only (OK-261)', async () => {
+  const local = endpoint.replace(/kubeconfig$/, 'local-kubeconfig')
+  const csrf = 'c'.repeat(43)
+  vi.spyOn(document, 'cookie', 'get').mockReturnValue(`__Host-ok_console_csrf=${csrf}`)
+  const fetcher = vi.fn(async (url: string) => url === `${local}-revoke` ? new Response(null, { status: 204 }) : new Response('{"available":true}'))
+  vi.stubGlobal('fetch', fetcher)
+  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Revoke kubeconfig' }))
+  await screen.findByText('Your kubeconfig for this cluster was revoked. Downloaded files no longer work.')
+  expect(fetcher).toHaveBeenCalledWith(`${local}-revoke`, expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': csrf }, credentials: 'same-origin' }))
+})
+
+it('shows no revoke action for federated kubeconfigs', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{"available":true}')))
+  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
+  await screen.findByRole('button', { name: 'Get kubeconfig' })
+  expect(screen.queryByRole('button', { name: 'Revoke kubeconfig' })).not.toBeInTheDocument()
+})

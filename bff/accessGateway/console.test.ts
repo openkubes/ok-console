@@ -44,7 +44,8 @@ const setup = () => {
     permissions: ['clusters.read'], scope: { environmentId: profile.environmentId, tenantIds: [profile.tenantId] },
     session: { idleExpiresAt: expiry, absoluteExpiresAt: expiry }, csrfDigest: digestSessionValue(csrf),
   }
-  const store = { find: vi.fn(async () => ({ session_digest: 'fixture-session', grant_id: 'fixture-grant' })),
+  const store = { find: vi.fn(async () => ({ account_id: profile.operator.subject, grant_id: 'fixture-grant' })),
+    accountEnabled: vi.fn(async () => true), revoke: vi.fn(async () => 1),
     audit: vi.fn(async () => {}), issue: vi.fn(async () => 'fixture-gateway-token') }
   const sessions = { resolve: vi.fn(async () => context), resolveDigest: vi.fn(async () => context) }
   const enrollment = { eligible: vi.fn(async () => [row]), revokedPullRoutes: vi.fn(async () => []) }
@@ -60,7 +61,7 @@ const setup = () => {
     response, publicOrigin: expectedOrigin, serverCa: 'fixture-ca', generation: 'fixture-generation', verify, isActive: () => true })
     return { response, verify }
   }
-  return { adapter, browse, context, enrollment, row, store }
+  return { adapter, browse, context, enrollment, row, sessions, store }
 }
 
 afterEach(() => vi.useRealTimers())
@@ -93,18 +94,49 @@ describe('Local gateway Console adapter', () => {
     expect(enrollment.eligible).not.toHaveBeenCalled()
   })
 
+  it('authorizes a credential without any browser session and denies it once the account is disabled', async () => {
+    const { adapter, sessions, store } = setup()
+    await expect(adapter.authorize('fixture-token')).resolves.toMatchObject({ grantId: 'fixture-grant' })
+    expect(sessions.resolve).not.toHaveBeenCalled()
+    expect(sessions.resolveDigest).not.toHaveBeenCalled()
+    expect(store.accountEnabled).toHaveBeenCalledWith(profile.operator.subject)
+    store.accountEnabled.mockResolvedValueOnce(false)
+    await expect(adapter.authorize('fixture-token')).resolves.toBeNull()
+  })
+
+  it('rejects a credential issued to another account', async () => {
+    const { adapter, store } = setup()
+    store.find.mockResolvedValueOnce({ account_id: '99999999-9999-4999-8999-999999999999', grant_id: 'fixture-grant' })
+    await expect(adapter.authorize('fixture-token')).resolves.toBeNull()
+    expect(store.accountEnabled).not.toHaveBeenCalled()
+  })
+
+  it('revokes only the signed-in operator credentials and requires CSRF', async () => {
+    const { adapter, store } = setup()
+    const revoke = async (headers: Record<string, string>, url = download + '-revoke', method = 'POST') => {
+      const response = { writeHead: vi.fn(), end: vi.fn(), headersSent: false, destroy: vi.fn() }
+      await adapter.revokeHandler({ request: { method, url, headers }, response })
+      return response.writeHead.mock.calls[0][0]
+    }
+    expect(await revoke({ cookie: 'fixture-cookie', origin: expectedOrigin })).toBe(403)
+    expect(await revoke({ cookie: 'fixture-cookie', origin: expectedOrigin, 'x-csrf-token': csrf }, download + '-revoke', 'GET')).toBe(404)
+    expect(store.revoke).not.toHaveBeenCalled()
+    expect(await revoke({ cookie: 'fixture-cookie', origin: expectedOrigin, 'x-csrf-token': csrf })).toBe(204)
+    expect(store.revoke).toHaveBeenCalledWith(profile.operator.subject, expect.any(String))
+  })
+
   it('rejects a grant when the enrollment belongs to another cluster UID', async () => {
     const { adapter, row } = setup()
-    await expect(adapter.authorize('fixture-token', 'fixture-generation')).resolves.toMatchObject({ grantId: 'fixture-grant' })
+    await expect(adapter.authorize('fixture-token')).resolves.toMatchObject({ grantId: 'fixture-grant' })
     row.cluster_uid = '22222222-2222-4222-8222-222222222222'
-    await expect(adapter.authorize('fixture-token', 'fixture-generation')).resolves.toBeNull()
+    await expect(adapter.authorize('fixture-token')).resolves.toBeNull()
   })
 
   it('rejects a stored grant when its active connection is absent', async () => {
     const { adapter, enrollment } = setup()
-    await expect(adapter.authorize('fixture-token', 'fixture-generation')).resolves.toMatchObject({ grantId: 'fixture-grant' })
+    await expect(adapter.authorize('fixture-token')).resolves.toMatchObject({ grantId: 'fixture-grant' })
     enrollment.eligible.mockResolvedValueOnce([])
-    await expect(adapter.authorize('fixture-token', 'fixture-generation')).resolves.toBeNull()
+    await expect(adapter.authorize('fixture-token')).resolves.toBeNull()
   })
 
   it.each([['GET', 'availability'], ['POST', 'issue']] as const)(

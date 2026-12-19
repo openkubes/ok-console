@@ -35,7 +35,13 @@ try {
     const candidatePassword = (await file('candidate-db')).trim()
     if (!/^[a-f0-9]+$/.test(candidatePassword)) throw new Error('Invalid generated candidate database password.')
     await database.query(`CREATE ROLE candidate LOGIN PASSWORD '${candidatePassword}'`)
-    const grants = await readFile(new URL('../../deploy/kubernetes/ok258-dev-grants.sql', import.meta.url), 'utf8')
+    // The grants file uses psql conditionals since #230. The lab candidate is not the canonical Local pool,
+    // so resolve them for canonical_local=false before sending the script through the pg driver.
+    const grants = (await readFile(new URL('../../deploy/kubernetes/ok258-dev-grants.sql', import.meta.url), 'utf8'))
+      .replace(/^\\if :\{\?canonical_local\}\n\\else\n\\set canonical_local false\n\\endif\n/m, '')
+      .replace(/^\\if :canonical_local\n[\s\S]*?^\\else\n([\s\S]*?)^\\endif\n/gm, '$1')
+      .replaceAll(":'canonical_local'", "'false'")
+    if (/^\\/m.test(grants)) throw new Error('Unresolved psql meta-command in the grants script.')
     const literal = value => "'" + value.replaceAll("'", "''") + "'"
     await database.query(grants.replace('BEGIN;', 'BEGIN; SET LOCAL standard_conforming_strings = off;')
       .replaceAll(':"runtime_role"', '"candidate"').replaceAll(":'runtime_role'", "'candidate'")

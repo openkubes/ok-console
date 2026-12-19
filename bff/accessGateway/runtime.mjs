@@ -99,7 +99,7 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
       if (!running || !await verify(state) || !state.target.alive()) throw new Error('Local access gateway target is unavailable.')
       const authorize = async token => {
         if (!isActive(state)) return null
-        const grant = await gateway.authorize(token, state.generation)
+        const grant = await gateway.authorize(token)
         return isActive(state) ? grant : null
       }
       const target = { read: async operation => {
@@ -151,13 +151,18 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
       await pending
     },
     async browser(request, response) {
+      // OK-261: revoking credentials must not depend on gateway or worker health.
+      if (/\/local-kubeconfig-revoke(?:[?#]|$)/.test(request.url ?? '')) {
+        if (!gateway) return void response.writeHead(503, { 'Cache-Control': 'no-store' }).end()
+        return gateway.revokeHandler({ request, response })
+      }
       const state = active
       if (!state || !isActive(state)) {
         response.writeHead(503, { 'Cache-Control': 'no-store' }).end()
         return
       }
       await gateway.browserHandler({ request, response, publicOrigin: state.publicOrigin, serverCa: state.serverCa,
-        generation: state.generation, verify: () => verify(state), isActive: () => isActive(state),
+        verify: () => verify(state), isActive: () => isActive(state),
         ...(delegated ? { onStorageFailure: () => retire(state) } : {}) })
     },
   }

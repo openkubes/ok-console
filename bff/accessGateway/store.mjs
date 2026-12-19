@@ -15,19 +15,25 @@ const auditColumns = `INSERT INTO ok_console.local_gateway_audit (
   profile_revision, username, operation, outcome, http_status, upstream_audit_id, grant_expires_at
 )`
 
-export function createLocalGatewayStore(pool, profile, { requireDurableAudit = false } = {}) {
+// OK-261: default lifetime of a downloaded Local kubeconfig credential. A later installation policy may change it
+// for new credentials only; existing credentials keep the expiry they were issued with.
+export const DEFAULT_CREDENTIAL_DAYS = 30
+
+export function createLocalGatewayStore(pool, profile, { requireDurableAudit = false, lifetimeDays = DEFAULT_CREDENTIAL_DAYS } = {}) {
+  if (!Number.isInteger(lifetimeDays) || lifetimeDays < 1 || lifetimeDays > 3650) throw new Error('Invalid Local credential lifetime.')
   return {
-    async issue(context, requestId, generation) {
+    // Issuance requires a valid Local browser session; the credential itself is independent of that session.
+    async issue(context, requestId) {
       const token = 'okg_v1_' + randomBytes(32).toString('base64url')
       const grantId = randomUUID()
       const sessionDigest = context.sessionId.slice('sha256:'.length)
       const values = eventValues(profile, { requestId, grant: { grantId }, operation: 'issue', outcome: 'issued', status: 200 })
-      // One statement makes the grant and its audit atomic. Redownload replaces the previous grant for the session.
+      // One statement makes the credential, the replacement of the account's previous credential and the audit atomic.
       const result = await pgQuery(pool, `
         WITH grant_row AS (
-          INSERT INTO ok_console.local_gateway_tokens (session_digest, token_digest, grant_id, revision, gateway_generation, expires_at)
-          SELECT session_digest, $14, $2, $8, $18, LEAST(absolute_expires_at, idle_expires_at, clock_timestamp() + interval '15 minutes')
-          FROM ok_console.sessions
+          INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision, issued_at, expires_at)
+          SELECT $2, $14, $18::uuid, $8, issued.at, issued.at + make_interval(days => $21)
+          FROM ok_console.sessions, (SELECT clock_timestamp() AS at) AS issued
           WHERE session_digest = $15 AND deployment_epoch = $16 AND authorization_revision = $17
             AND authentication_method = 'Local' AND revoked_at IS NULL
             AND LEAST(absolute_expires_at, idle_expires_at) > clock_timestamp()
@@ -35,21 +41,43 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
             AND EXISTS (SELECT 1 FROM ok_console.cluster_enrollments WHERE intent_id = $7 AND cluster_uid = $6
               AND environment_id = $4 AND tenant_id = $5 AND route_id = $19 AND connection_method = 'Outbound'
               AND activated_at IS NOT NULL AND revoked_at IS NULL)
-          ON CONFLICT (session_digest) DO UPDATE SET token_digest = EXCLUDED.token_digest,
-            grant_id = EXCLUDED.grant_id, revision = EXCLUDED.revision, gateway_generation = EXCLUDED.gateway_generation,
-            expires_at = EXCLUDED.expires_at
           RETURNING grant_id, expires_at
+        ), replaced AS (
+          UPDATE ok_console.local_gateway_credentials SET revoked_at = clock_timestamp(), revoke_reason = 'Replaced'
+          WHERE account_id = $18::uuid AND revision = $8 AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM grant_row)
         )
         ${auditColumns} SELECT $1,grant_id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,expires_at FROM grant_row
-      `, [...values, digest(token), sessionDigest, context.deploymentEpoch, context.authorizationRevision, generation, profile.routeId, requireDurableAudit])
+      `, [...values, digest(token), sessionDigest, context.deploymentEpoch, context.authorizationRevision,
+        context.subject.subjectId, profile.routeId, requireDurableAudit, lifetimeDays])
       return result.rowCount === 1 ? token : null
     },
-    async find(token, generation) {
+    async find(token) {
       const result = await pgQuery(pool, `
-        SELECT session_digest, grant_id FROM ok_console.local_gateway_tokens
-        WHERE token_digest = $1 AND revision = $2 AND gateway_generation = $3 AND expires_at > clock_timestamp()
-      `, [digest(token), profile.revision, generation])
+        SELECT grant_id, account_id FROM ok_console.local_gateway_credentials
+        WHERE token_digest = $1 AND revision = $2 AND revoked_at IS NULL
+          AND (expires_at IS NULL OR expires_at > clock_timestamp())
+      `, [digest(token), profile.revision])
       return result.rows[0]
+    },
+    // Account disablement revokes access at the next request; no session is consulted.
+    async accountEnabled(accountId) {
+      const result = await pgQuery(pool, `SELECT a.enabled FROM ok_identity.accounts a
+        JOIN ok_identity.state s ON s.singleton AND s.initialized WHERE a.id = $1`, [accountId])
+      return result.rows[0]?.enabled === true
+    },
+    // Explicit revocation of every active credential of the account for this access profile, audited atomically.
+    async revoke(accountId, requestId) {
+      const result = await pgQuery(pool, `
+        WITH revoked AS (
+          UPDATE ok_console.local_gateway_credentials SET revoked_at = clock_timestamp(), revoke_reason = 'Revoked'
+          WHERE account_id = $9::uuid AND revision = $7 AND revoked_at IS NULL
+          RETURNING grant_id
+        )
+        ${auditColumns} SELECT $1,grant_id,$2,$3,$4,$5,$6,$7,$8,'revoke','revoked',204,NULL,NULL FROM revoked
+          WHERE NOT $10 OR (${durableWal})
+      `, [requestId, profile.installationId, profile.environmentId, profile.tenantId, profile.clusterUid,
+        profile.enrollmentId, profile.revision, profile.username, accountId, requireDurableAudit])
+      return result.rowCount
     },
     async audit(event) {
       const result = await pgQuery(pool, `${auditColumns} SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL
@@ -58,10 +86,10 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
     },
     async ready() {
       const { rows } = await pgQuery(pool, `SELECT
-        has_table_privilege('ok_console.local_gateway_tokens', 'SELECT')
-        AND has_column_privilege('ok_console.local_gateway_tokens', 'gateway_generation', 'SELECT')
-        AND has_table_privilege('ok_console.local_gateway_tokens', 'INSERT')
-        AND has_table_privilege('ok_console.local_gateway_tokens', 'UPDATE')
+        has_table_privilege('ok_console.local_gateway_credentials', 'SELECT')
+        AND has_table_privilege('ok_console.local_gateway_credentials', 'INSERT')
+        AND has_table_privilege('ok_console.local_gateway_credentials', 'UPDATE')
+        AND has_table_privilege('ok_identity.accounts', 'SELECT')
         AND has_table_privilege('ok_console.local_gateway_audit', 'INSERT')
         AND (NOT $1 OR (
           ${durableWal}

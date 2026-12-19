@@ -422,7 +422,19 @@ The producer additionally authorizes the exact Console BFF SPIFFE URI SAN. The
 process requires the PostgreSQL session runtime before this source can be
 selected, so browser reads are session-authorized as well as workload-authenticated.
 Certificate issuance, rotation overlap, revocation and recovery remain explicit
-deployment exercises rather than runtime fallbacks.
+deployment exercises rather than runtime fallbacks. For both file-backed sources,
+new requests check the mounted TLS files at most once every 30 seconds by default
+(`OK_CONSOLE_OBSERVED_STATE_TLS_RELOAD_INTERVAL_SECONDS`, an integer from 1 to 3600).
+A valid rotation affects new requests only; invalid material leaves the last
+working TLS configuration in use. Mount the whole projected volume so kubelet
+updates are visible; `subPath` mounts do not receive those updates.
+A reload also refuses an expired or not-yet-valid client certificate and a trust
+bundle with no currently valid certificate. The trust and certificate files must
+contain only PEM certificates (no comments or `openssl -text` output), and the
+interval variable, when set, must not be empty. Startup errors name the
+offending variable, never the file path. The enrolled-cluster client
+certificates and the Outbound receiver certificate are still read only at
+startup.
 
 ### Known limitation: global sourceRevision
 

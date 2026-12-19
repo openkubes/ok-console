@@ -41,7 +41,22 @@ suite('PostgreSQL Local gateway credentials (OK-261)', () => {
               now(), now() + interval '5 minutes', now() + interval '15 minutes')`, [digest])
           return { sessionId: 'sha256:' + digest, deploymentEpoch: 'epoch', authorizationRevision: 'local-rev', subject: { subjectId: accountId } }
         }
-        const store = createLocalGatewayStore(client, profile)
+        // Run as a runtime role with the documented least privilege: INSERT only on the audit table.
+        const runtimeRole = 'ok261_runtime_' + randomBytes(6).toString('hex')
+        await client.query(`CREATE ROLE ${runtimeRole} NOLOGIN;
+          GRANT USAGE ON SCHEMA ok_console, ok_identity TO ${runtimeRole};
+          GRANT SELECT ON ok_console.sessions, ok_console.cluster_enrollments, ok_console.local_credential_policy,
+            ok_identity.accounts, ok_identity.state TO ${runtimeRole};
+          GRANT SELECT, INSERT, UPDATE ON ok_console.local_gateway_credentials TO ${runtimeRole};
+          GRANT INSERT ON ok_console.local_gateway_audit TO ${runtimeRole};
+          GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console TO ${runtimeRole}`)
+        const asRuntime = { query: async (text: string, values?: unknown[]) => {
+          await client.query(`SET ROLE ${runtimeRole}`)
+          const result = await client.query(text, values)
+          await client.query('RESET ROLE')
+          return result
+        } }
+        const store = createLocalGatewayStore(asRuntime, profile)
 
         const firstSession = await session()
         const first = (await store.issue(firstSession, randomUUID()))!.token

@@ -88,8 +88,8 @@ For full candidate removal, remove its Console Deployment and Service and then i
 Canonical Local login uses the existing Console URL. The `/ok258-kubernetes` route reaches the dedicated token-only listener. The initial workflow is scoped to one approved Local operator, one `ok-ai` cluster, and `ok258-personal`.
 
 - The owner issues a **45-minute Kubernetes TokenRequest** to the dedicated worker ServiceAccount. Save it only in the worker-mounted Secret. The effective expiry is the time returned by Kubernetes. After expiry, the gateway withdraws Get Kubeconfig until an authorized owner renews the credential. OIDC, break-glass, and the Console remain available.
-- Each downloaded kubeconfig has a **gateway grant of at most 15 minutes**. Local sign-out, redownload, worker unavailability, or a gateway restart can invalidate it earlier. Download a fresh kubeconfig after restarting the gateway.
-- Use **one gateway-enabled canonical Console replica**. Gateway generation is held in the Console process. Multiple active replicas can reject each other's grants. Restore the ordinary replica count only after disabling the gateway.
+- Each downloaded kubeconfig carries a **30-day credential** (OK-261), independent of Local sign-out and Console or worker restarts. Redownload replaces it and **Revoke kubeconfig** revokes it. Account disablement, access-profile changes, enrollment revocation and RBAC removal deny it at the next request. While the worker credential is unavailable, requests fail until the gateway recovers; the user credential is kept.
+- Use **one gateway-enabled canonical Console replica**. The gateway listener and its worker connection live in the Console process. Restore the ordinary replica count only after disabling the gateway. Apply `013_local_gateway_credentials.sql` and the updated `ok258-dev-grants.sql` before enabling this build.
 
 ## Disposable qualification
 

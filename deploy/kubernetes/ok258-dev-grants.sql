@@ -56,7 +56,8 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM pg_policy WHERE polrelid IN (
      'ok_console.sessions'::regclass, 'ok_console.oidc_transactions'::regclass,
-     'ok_console.local_gateway_tokens'::regclass, 'ok_identity.accounts'::regclass)
+     'ok_console.local_gateway_tokens'::regclass, 'ok_console.local_gateway_credentials'::regclass,
+     'ok_identity.accounts'::regclass)
      AND (polname NOT IN ('ok258_existing_roles', 'ok258_candidate')
        OR (polname = 'ok258_candidate' AND polroles IS DISTINCT FROM ARRAY[candidate]))) THEN
     RAISE EXCEPTION 'Review existing authentication row policies before installing OK-258';
@@ -94,6 +95,14 @@ CREATE POLICY ok258_candidate ON ok_console.local_gateway_tokens TO :"runtime_ro
 ));
 ALTER TABLE ok_console.local_gateway_tokens ENABLE ROW LEVEL SECURITY;
 
+-- OK-261: session-independent credentials. The candidate sees only the approved operator's credentials.
+DROP POLICY IF EXISTS ok258_existing_roles ON ok_console.local_gateway_credentials;
+DROP POLICY IF EXISTS ok258_candidate ON ok_console.local_gateway_credentials;
+CREATE POLICY ok258_existing_roles ON ok_console.local_gateway_credentials USING (current_user <> :'runtime_role');
+CREATE POLICY ok258_candidate ON ok_console.local_gateway_credentials TO :"runtime_role"
+  USING (account_id = :'operator_id'::uuid) WITH CHECK (account_id = :'operator_id'::uuid);
+ALTER TABLE ok_console.local_gateway_credentials ENABLE ROW LEVEL SECURITY;
+
 CREATE TABLE IF NOT EXISTS ok_identity.ok258_login_throttle (LIKE ok_identity.login_throttle INCLUDING ALL);
 GRANT USAGE ON SCHEMA ok_console, ok_identity TO :"runtime_role";
 GRANT SELECT ON ok_console.cluster_enrollments TO :"runtime_role";
@@ -111,4 +120,5 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ok_identity.ok258_login_throttle TO :"ru
 GRANT INSERT ON ok_identity.audit, ok_console.local_gateway_audit TO :"runtime_role";
 GRANT USAGE ON SEQUENCE ok_identity.audit_event_id_seq, ok_console.authentication_audit_event_id_seq TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE ON ok_console.local_gateway_tokens TO :"runtime_role";
+GRANT SELECT, INSERT, UPDATE ON ok_console.local_gateway_credentials TO :"runtime_role";
 COMMIT;

@@ -54,15 +54,37 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
   }
 
   return {
-    async authorize(token, generation) {
-      const row = await store.find(token, generation)
-      if (!row) return null
-      const context = await sessions.resolveDigest(row.session_digest)
-      if (!eligibleUser(context) || !await activeConnection()) return null
+    // OK-261: a credential is independent of browser sessions. Every use rechecks the pinned operator, the enabled
+    // account, the profile revision (in find) and the active, freshly observed enrollment; native RBAC decides the rest.
+    async authorize(token) {
+      const row = await store.find(token)
+      if (!row || profile.operator.issuer !== 'installation-local' || row.account_id !== profile.operator.subject) return null
+      if (!await store.accountEnabled(row.account_id) || !await activeConnection()) return null
       return { revision: profile.revision, username: profile.username, grantId: row.grant_id }
     },
+    // Explicit self-service revocation. Works while the gateway or its worker is unavailable.
+    async revokeHandler({ request, response }) {
+      const requestId = randomUUID()
+      const send = status => {
+        response.writeHead(status, { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'no-referrer', 'X-Request-ID': requestId })
+        response.end()
+      }
+      try {
+        if (request.url !== '/api/console/v0/clusters/' + profile.clusterId + '/local-kubeconfig-revoke' || request.method !== 'POST') return send(404)
+        if (!allowPeer(request.socket)) return send(403)
+        const context = await sessions.resolve(request.headers.cookie, { touch: false })
+        if (!eligibleUser(context) || !validateCsrf({ method: request.method, origin: request.headers.origin, expectedOrigin,
+          token: request.headers['x-csrf-token'], context })) return send(403)
+        await store.revoke(context.subject.subjectId, requestId)
+        send(204)
+      } catch {
+        if (!response.headersSent) send(503)
+        else response.destroy()
+      }
+    },
     audit: store.audit,
-    async browserHandler({ request, response, publicOrigin, serverCa, generation, verify, isActive, onStorageFailure = () => {} }) {
+    async browserHandler({ request, response, publicOrigin, serverCa, verify, isActive, onStorageFailure = () => {} }) {
       const requestId = randomUUID()
       const raw = request.url
       const download = '/api/console/v0/clusters/' + profile.clusterId + '/local-kubeconfig'
@@ -88,7 +110,7 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
         if (!await activeConnection()) return await deny(404)
         if (!await verify() || !isActive()) return await deny(503)
         if (availability) return send(200, '{"available":true}', { 'Content-Type': 'application/json' })
-        const token = await store.issue(context, requestId, generation).catch(error => { onStorageFailure(); throw error })
+        const token = await store.issue(context, requestId).catch(error => { onStorageFailure(); throw error })
         if (!token) return await deny(403)
         if (!isActive()) return send(503)
         const config = JSON.stringify({

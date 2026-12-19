@@ -23,9 +23,10 @@ const freePort = () => new Promise<number>((resolve, reject) => {
 })
 
 const setup = (caFile: string, gatewayPort: number) => {
-  const browserHandler = vi.fn<(input: { generation: string }) => Promise<void>>(async () => {})
+  const browserHandler = vi.fn<(input: object) => Promise<void>>(async () => {})
+  const revokeHandler = vi.fn<(input: object) => Promise<void>>(async () => {})
   const gateway = {
-    browserHandler, profile: { revision: 'fixture' }, file: '/fixture/profile',
+    browserHandler, revokeHandler, profile: { revision: 'fixture' }, file: '/fixture/profile',
     ready: vi.fn(async () => true), audit: vi.fn(),
   }
   const load = vi.fn(async () => gateway)
@@ -35,7 +36,7 @@ const setup = (caFile: string, gatewayPort: number) => {
     } })
   const end = vi.fn()
   const response = { writeHead: vi.fn(() => ({ end })) }
-  return { runtime, load, browserHandler, response, end }
+  return { runtime, load, browserHandler, revokeHandler, response, end }
 }
 
 const observeActivations = () => {
@@ -93,33 +94,41 @@ describe('Local gateway runtime', () => {
     } finally { await runtime.close() }
   })
 
-  it('gives a new activation a different generation after the worker exits', async () => {
+  it('serves revocation while the gateway is unavailable and reactivates after the worker exits (OK-261)', async () => {
     vi.useFakeTimers()
     const nextActivation = observeActivations()
     const exits: Array<() => void> = []
+    let alive = true
     vi.mocked(startTargetWorker).mockImplementation(async (_file, _revision, onExit) => {
       exits.push(onExit)
-      return { alive: () => true, probe: async () => ({ status: 200 }), close: async () => {} }
+      return { alive: () => alive, probe: async () => ({ status: 200 }), close: async () => {} }
     })
-    const { runtime, response, browserHandler } = setup(caFile, gatewayPort)
+    const { runtime, response, browserHandler, revokeHandler } = setup(caFile, gatewayPort)
+    const revoke = { url: '/api/console/v0/clusters/fixture/local-kubeconfig-revoke' }
     try {
+      // Before the profile is loaded there is nothing to revoke against.
+      await runtime.browser(revoke, response)
+      expect(response.writeHead).toHaveBeenLastCalledWith(503, expect.anything())
       const activated = nextActivation()
       runtime.start()
       await expect(activated).resolves.toBe('Local access gateway available')
       await runtime.browser({}, response)
       expect(browserHandler).toHaveBeenCalledOnce()
-      const first = browserHandler.mock.calls[0][0].generation
+      expect(browserHandler.mock.calls[0][0]).not.toHaveProperty('generation')
 
-      const reactivated = nextActivation()
+      alive = false
       exits[0]()
+      await runtime.browser({}, response)
+      expect(browserHandler).toHaveBeenCalledOnce()
+      await runtime.browser(revoke, response)
+      expect(revokeHandler).toHaveBeenCalledOnce()
+
+      alive = true
+      const reactivated = nextActivation()
       await vi.advanceTimersByTimeAsync(2000)
       await expect(reactivated).resolves.toBe('Local access gateway available')
       await runtime.browser({}, response)
       expect(browserHandler).toHaveBeenCalledTimes(2)
-      const second = browserHandler.mock.calls[1][0].generation
-      expect(first).toMatch(/^[a-f0-9-]{36}$/)
-      expect(second).toMatch(/^[a-f0-9-]{36}$/)
-      expect(second).not.toBe(first)
     } finally { await runtime.close() }
   })
 })

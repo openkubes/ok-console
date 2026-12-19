@@ -506,7 +506,7 @@ export const createSessionRuntime = async ({
           AND (SELECT bool_and(row_security_active(oid) AND NOT pg_has_role(relowner,'MEMBER')
             AND EXISTS (SELECT 1 FROM pg_policy WHERE polrelid=pg_class.oid AND polname='ok258_candidate'
               AND polroles=ARRAY[(SELECT oid FROM login)]))
-            FROM pg_class WHERE oid IN ('ok_console.sessions'::regclass,'ok_console.local_gateway_tokens'::regclass,
+            FROM pg_class WHERE oid IN ('ok_console.sessions'::regclass,'ok_console.local_gateway_credentials'::regclass,
               'ok_identity.accounts'::regclass)) AS allowed`, [deploymentEpoch, env.OK_CONSOLE_LOCAL_OPERATOR_ID])
       return rows[0]?.allowed === true
     } catch { return false }
@@ -581,7 +581,7 @@ export const createSessionRuntime = async ({
             AND EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = relation.oid AND polname = 'ok258_candidate'
               AND polroles = ARRAY[(SELECT oid FROM login)])) AS allowed
         FROM pg_class AS relation WHERE relation.oid IN ('ok_console.sessions'::regclass, 'ok_console.oidc_transactions'::regclass,
-          'ok_console.local_gateway_tokens'::regclass, 'ok_identity.accounts'::regclass)`, [deploymentEpoch])
+          'ok_console.local_gateway_credentials'::regclass, 'ok_identity.accounts'::regclass)`, [deploymentEpoch])
       if (!rows[0]?.allowed) throw new Error('The Kubernetes Local Console role requires scoped authentication row security.')
     } catch (error) {
       await Promise.all(kdfs.map(kdf => kdf.close()))

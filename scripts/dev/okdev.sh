@@ -2,7 +2,8 @@
 # Local-first ok-console development environment. See docs/development/local-dev.md.
 #
 #   lightweight (default): host-process BFF in the existing `ok-local` profile
-#     (HTTPS loopback, PostgreSQL sessions, Local identity) + a PostgreSQL 16 container.
+#     (HTTPS loopback, PostgreSQL sessions, Local identity) + a PostgreSQL 16 container
+#     + two persistent kind clusters with real observations (scripts/dev/okdev-clusters.sh).
 #   kind: delegates to the existing disposable OK-258 qualification runners.
 #
 # Every resource is named from OKDEV_NAME so parallel worktrees do not collide.
@@ -68,13 +69,18 @@ pg_running() { [ "$(docker inspect -f '{{.State.Running}}' "$PG_CONTAINER" 2>/de
 owned_container() { [ "$(docker inspect -f "{{index .Config.Labels \"$LABEL\"}}" "$PG_CONTAINER" 2>/dev/null)" = "$NAME" ]; }
 owned_volume() { [ "$(docker volume inspect -f "{{index .Labels \"$LABEL\"}}" "$PG_VOLUME" 2>/dev/null)" = "$NAME" ]; }
 
+# shellcheck source=scripts/dev/okdev-clusters.sh
+. "$ROOT/scripts/dev/okdev-clusters.sh"
+
 cmd_config() {
   cat <<EOF
 name            $NAME
 state dir       $STATE
 console         $ORIGIN
 postgres        127.0.0.1:$PG_PORT  container=$PG_CONTAINER volume=$PG_VOLUME
-kind prefix     $KIND_PREFIX
+kind prefix     $KIND_PREFIX (disposable qualification)
+clusters        $MGMT (primary Producer 127.0.0.1:$PRODUCER_PORT), $WORKLOAD
+outbound        https://$RECEIVER_HOST:$OUTBOUND_PORT  gateway 127.0.0.1:$GATEWAY_PORT
 node            $NODE_BIN/node ($(node --version))
 evidence root   $EVIDENCE_ROOT
 EOF
@@ -98,7 +104,7 @@ ensure_tls() {
     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
     -keyout "$d/ca.key" -out "$d/ca.pem" 2>/dev/null
   printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature,keyEncipherment \
-    extendedKeyUsage=serverAuth subjectAltName=IP:127.0.0.1 > "$d/server.ext"
+    extendedKeyUsage=serverAuth subjectAltName=IP:127.0.0.1 subjectKeyIdentifier=hash authorityKeyIdentifier=keyid > "$d/server.ext"
   openssl req -new -nodes -newkey rsa:2048 -subj /CN=127.0.0.1 -keyout "$d/server.key" -out "$d/server.csr" 2>/dev/null
   openssl x509 -req -days 397 -in "$d/server.csr" -CA "$d/ca.pem" -CAkey "$d/ca.key" -CAcreateserial \
     -extfile "$d/server.ext" -out "$d/server.pem" 2>/dev/null
@@ -139,7 +145,9 @@ ensure_pg() {
 # a NOLOGIN identity owner and a non-owning runtime login with least privilege.
 migrate() {
   local f
-  for f in 001_console_sessions 002_oidc_transactions 003_local_access_throttle 004_local_access_audit 005_local_identity 012_local_user_management 014_credential_lifetime_policy; do
+  for f in 001_console_sessions 002_oidc_transactions 003_local_access_throttle 004_local_access_audit 005_local_identity \
+           006_cluster_enrollments 007_enrollment_authentication_method 008_outbound_enrollment 009_enrollment_lifecycle \
+           010_pull_to_outbound 011_local_gateway 012_local_user_management 013_local_gateway_credentials 014_credential_lifetime_policy; do
     psql_admin < "bff/security/postgres/$f.sql" >/dev/null
   done
   [ -f "$STATE/pg-runtime" ] || openssl rand -hex 24 > "$STATE/pg-runtime"
@@ -160,6 +168,9 @@ GRANT SELECT, UPDATE ON ok_identity.state TO okdev_runtime;
 GRANT INSERT ON ok_identity.audit, ok_console.authentication_audit, ok_console.local_access_audit TO okdev_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console, ok_identity TO okdev_runtime;
 GRANT SELECT, UPDATE ON ok_console.local_credential_policy TO okdev_runtime;
+GRANT SELECT, INSERT, UPDATE ON ok_console.cluster_enrollments, ok_console.local_gateway_credentials TO okdev_runtime;
+GRANT INSERT ON ok_console.cluster_deregistration_audit, ok_console.local_gateway_audit TO okdev_runtime;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console TO okdev_runtime;
 SQL
   printf 'postgresql://okdev_runtime:%s@127.0.0.1:%s/ok_console\n' "$(cat "$STATE/pg-runtime")" "$PG_PORT" > "$STATE/database-url"
 }
@@ -194,10 +205,11 @@ OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE=$STATE/identity/keys.json
 OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE=$STATE/identity/pepper
 OK_CONSOLE_POSTGRES_URL_FILE=$STATE/database-url
 OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK=true
-OK_CONSOLE_OBSERVED_STATE_MODE=fixture
 OK_CONSOLE_OIDC_ENABLED=false
 OK_CONSOLE_LOCAL_ACCESS_MODE=$access
 OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE=$STATE/identity/bootstrap.json
+# Live observations only (no fixture data): primary catalogue from $MGMT, Outbound registrations.
+$(cluster_env)
 EOF
   say "exceptional local access: $access"
 }
@@ -212,7 +224,7 @@ cmd_init() {
 
 cmd_up() {
   [ -f "$STATE/identity/bootstrap.json" ] || die "Not initialized; run 'make dev-init' first."
-  ensure_state; ensure_pg; migrate; write_env
+  ensure_state; ensure_pg; migrate; ensure_clusters; write_enrollment; configure_gateway; write_env
   if [ -n "$(bff_pid || true)" ]; then say "BFF already running (pid $(bff_pid)); use 'make dev-restart' to reload."; return; fi
   port_busy "$BFF_PORT" && die "Port $BFF_PORT is in use; set OKDEV_BFF_PORT."
   if [ "${OKDEV_SKIP_BUILD:-false}" != true ]; then
@@ -257,6 +269,7 @@ cmd_status() {
   if [ -n "$pid" ]; then echo "bff             running (pid $pid)"; else echo "bff             stopped"; fi
   if owned_container; then echo "postgres        $(docker inspect -f '{{.State.Status}}' "$PG_CONTAINER")"; else echo "postgres        absent"; fi
   if owned_volume; then echo "volume          present"; else echo "volume          absent"; fi
+  cluster_status
   if [ -n "$pid" ]; then
     echo "ready           $(curl -s -o /dev/null -w '%{http_code}' --cacert "$STATE/tls/ca.pem" "$ORIGIN/health/ready" || echo unreachable)"
   fi
@@ -273,8 +286,9 @@ cmd_admin() {
 # Destructive, limited to this environment's labelled container/volume and marked state directory.
 cmd_reset() {
   [ "${OKDEV_CONFIRM_RESET:-}" = "$NAME" ] ||
-    die "reset deletes the '$NAME' database volume, credentials and certificates. Re-run with OKDEV_CONFIRM_RESET=$NAME."
+    die "reset deletes the '$NAME' database volume, kind clusters, credentials and certificates. Re-run with OKDEV_CONFIRM_RESET=$NAME."
   [ -d "$STATE" ] && stop_bff
+  [ -d "$KDIR" ] && reset_clusters
   if docker inspect "$PG_CONTAINER" >/dev/null 2>&1; then
     owned_container || die "Refusing: $PG_CONTAINER is not labelled $LABEL=$NAME."
     docker rm -f "$PG_CONTAINER" >/dev/null
@@ -287,7 +301,7 @@ cmd_reset() {
     [ "$(cat "$STATE/$MARKER" 2>/dev/null)" = "$NAME" ] || die "Refusing: $STATE has no okdev marker for '$NAME'."
     rm -rf "$STATE"
   fi
-  say "reset '$NAME' (container, volume and state removed)"
+  say "reset '$NAME' (container, volume, clusters and state removed)"
 }
 
 # Full Get Kubeconfig qualification on a disposable kind cluster, using the existing runners.
@@ -323,7 +337,8 @@ case "${1:-}" in
   status) cmd_status ;;
   logs) cmd_logs ;;
   admin) shift; cmd_admin "$@" ;;
+  env) cmd_env ;;
   reset) cmd_reset ;;
   kind) cmd_kind ;;
-  *) die "usage: okdev.sh config|init|up|down|restart|status|logs|admin ARGS|reset|kind" ;;
+  *) die "usage: okdev.sh config|init|up|down|restart|status|logs|admin ARGS|env|reset|kind" ;;
 esac

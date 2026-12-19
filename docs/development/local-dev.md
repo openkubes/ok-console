@@ -4,7 +4,7 @@ One orchestrator, `scripts/dev/okdev.sh`, driven by `make dev-*`. It has two mod
 
 | Mode | What runs | Use it for |
 | --- | --- | --- |
-| **Lightweight** (default) | PostgreSQL 16 container + host-process BFF in the existing `ok-local` profile, serving the built Console over HTTPS loopback | Day-to-day Console and BFF work with real PostgreSQL sessions and Local sign-in |
+| **Lightweight** (default) | PostgreSQL 16 container + host-process BFF in the existing `ok-local` profile, serving the built Console over HTTPS loopback, + two persistent kind clusters with real observations | Day-to-day Console and BFF work with real PostgreSQL sessions, Local sign-in, cluster registration and Get Kubeconfig |
 | **Kind** | The existing OK-258 qualification runners on a disposable kind cluster | End-to-end Get Kubeconfig qualification before a PR touching that path |
 
 Lightweight mode uses the unchanged `ok-local` security profile described in
@@ -17,14 +17,14 @@ macOS with Docker Desktop, `openssl`, `curl`, `nc`, Python 3, pnpm and Node.js 2
 (the CI version; Node 24 also works). Run `pnpm install --frozen-lockfile` once per worktree.
 If the `node` on your `PATH` is broken, the orchestrator falls back to Homebrew
 `node@22`/`node@24`, or set `OKDEV_NODE_BIN` to a Node `bin` directory.
-Kind mode also needs `kind`, `kubectl` and the Playwright Chromium browser
-(`pnpm exec playwright install chromium`).
+Lightweight mode also needs `kind`, `kubectl` and `helm`. Kind mode additionally needs
+the Playwright Chromium browser (`pnpm exec playwright install chromium`).
 
 ## Lightweight mode
 
 ```sh
 make dev-init     # once: local CA + loopback cert, named Bootstrap account, PostgreSQL, migrations
-make dev-up       # start PostgreSQL, build the Console, start the BFF; prints the HTTPS URL
+make dev-up       # start PostgreSQL and the local clusters, build the Console, start the BFF
 ```
 
 `dev-init` is attended. It prompts for the named Bootstrap password (15+ characters)
@@ -43,16 +43,57 @@ dedicated browser profile rather than your system keychain.
 
 | Command | Effect |
 | --- | --- |
-| `make dev-up` | Starts PostgreSQL and the BFF; applies idempotent migrations 001–005, 012 and 014; rebuilds `dist/` unless `OKDEV_SKIP_BUILD=true` |
-| `make dev-restart` | Stops the BFF, rebuilds and starts it again. Use after frontend or BFF changes |
-| `make dev-down` | Stops the BFF and the PostgreSQL container. **The database volume and credentials are kept** |
+| `make dev-up` | Starts PostgreSQL, the local clusters and the BFF; applies idempotent migrations 001–014; rebuilds `dist/` unless `OKDEV_SKIP_BUILD=true` |
+| `make dev-restart` | Stops the BFF, rebuilds and starts it again. Use after frontend or BFF changes, and after registering the workload cluster |
+| `make dev-down` | Stops the BFF and the PostgreSQL container. **The database volume, credentials and both kind clusters are kept** |
+| `make dev-env` | Prints the shell settings for running the Console's install command against the workload cluster |
 | `make dev-status` / `dev-logs` | Show state and readiness / follow the BFF log |
 | `make dev-config` | Show the resolved names, ports and paths |
 | `make dev-reset` | **Destructive.** See below |
 
-For fast UI iteration without a backend, `pnpm dev` (fixture data) still works as
-before. Lightweight mode serves the production-shaped build because the `ok-local`
-profile requires the browser origin to equal the BFF's HTTPS origin.
+Lightweight mode shows only real, registered or observed infrastructure, like the
+canonical DEV Console. It never falls back to fixture data: an unavailable or stale
+source stays visible with its actual status. Fixtures remain for automated tests and the
+explicit demo mode: `pnpm dev` (fixture data) for fast UI iteration without a backend.
+Lightweight mode serves the production-shaped build because the `ok-local` profile
+requires the browser origin to equal the BFF's HTTPS origin.
+
+### Local clusters
+
+`dev-up` creates two single-node kind clusters on first use and keeps them across Console
+restarts and `dev-down`:
+
+| Cluster | Role |
+| --- | --- |
+| `ok-local-mgmt` | Runs the primary catalogue Producer from the signed chart (`openkubes-observed-state-producer` 0.4.0, image rc.29, both digest-pinned). The Console reads it over mutual TLS on `127.0.0.1:8791`. |
+| `ok-local-workload` | Target for the normal **Register cluster** workflow (Outbound). Has the demo Deployments `web` and `api` in namespace `demo`. |
+
+Register the workload cluster once through the Console, as on canonical DEV:
+
+1. Sign in as a Local administrator and open **Register Existing Cluster**. Keep
+   **Outbound**, choose a cluster name, and select **Get install command**.
+2. In a terminal, load the local settings and paste the install command:
+   ```sh
+   eval "$(make -s dev-env)"   # kind-ok-local-workload context, local CA for curl and Node
+   # paste the command from the Console
+   ```
+   The installer verifies the signed chart and confirms the connection through your
+   signed-in browser. The Producer then sends observations to
+   `https://host.docker.internal:8789`. The Console certificate covers that name.
+3. Run `make dev-restart`. Once the registration is active, okdev enables
+   **Get kubeconfig** for that cluster. It renders and applies the gateway RBAC with
+   `deploy/kubernetes/ok258-access-rbac.mjs`: `get`/`list` on pods in `demo` for exactly
+   one operator. It also issues the gateway worker a fresh one-hour TokenRequest
+   credential on every start; the worker renews it while running (OK-261). The operator
+   is `OKDEV_GATEWAY_OPERATOR`, or the only enabled Super Admin if that is unset.
+
+A downloaded kubeconfig points at the gateway on `127.0.0.1:8790` and keeps working
+after sign-out and Console restarts until it expires, is replaced or is revoked
+(**Revoke kubeconfig** on the cluster page).
+
+The Outbound Producer observes only its own namespace (the enrollment contract fixes its
+workload inventory scope), so the demo Deployments are visible through `kubectl` with the
+downloaded kubeconfig, not in the Console inventory.
 
 ### What lightweight mode enforces
 
@@ -60,7 +101,8 @@ profile requires the browser origin to equal the BFF's HTTPS origin.
   For an attended recovery, run `OKDEV_RECOVERY=true make dev-restart`, follow the recovery
   steps in the OK-214 document, then `make dev-restart` again.
 - The BFF connects as `okdev_runtime`: a non-superuser login with the least-privilege
-  grants from the OK-214 document. Identity tables are owned by a separate `NOLOGIN` role.
+  grants from the OK-214 document, plus enrollment and gateway credential access and
+  `INSERT` only on the audit tables. Identity tables are owned by a separate `NOLOGIN` role.
 - The BFF is started with a clean environment from a generated env file. That file
   contains only file paths. Keys, the pepper, the Bootstrap verifier and database
   passwords are generated locally into mode-0600 files in the state directory.
@@ -77,7 +119,12 @@ Variables exported in the shell take precedence.
 # .okdev.env
 OKDEV_NAME=feature-x
 OKDEV_PG_PORT=55433
-OKDEV_BFF_PORT=8788
+OKDEV_BFF_PORT=8887
+OKDEV_OUTBOUND_PORT=8889
+OKDEV_GATEWAY_PORT=8890
+OKDEV_PRODUCER_PORT=8891
+OKDEV_MGMT_CLUSTER=feature-x-mgmt
+OKDEV_WORKLOAD_CLUSTER=feature-x-workload
 ```
 
 | Variable | Default |
@@ -89,21 +136,28 @@ OKDEV_BFF_PORT=8788
 | `OKDEV_KIND_PREFIX` | `okdev-$OKDEV_NAME` (a random suffix is always appended) |
 | `OKDEV_BOOTSTRAP_USER` | `boot-operator` |
 | `OKDEV_ENVIRONMENT_ID` / `OKDEV_TENANT_ID` | `community-preview` / `platform` |
+| `OKDEV_MGMT_CLUSTER` / `OKDEV_WORKLOAD_CLUSTER` | `ok-local-mgmt` / `ok-local-workload` |
+| `OKDEV_OUTBOUND_PORT` / `OKDEV_GATEWAY_PORT` / `OKDEV_PRODUCER_PORT` | `8789` / `8790` / `8791` |
+| `OKDEV_GATEWAY_OPERATOR` | the only enabled Super Admin |
+
+A second worktree environment needs its own cluster names and ports, for example
+`OKDEV_MGMT_CLUSTER=feature-x-mgmt`. okdev refuses to adopt a kind cluster it did not create.
 
 A taken port is reported before anything is created.
 
 ## Reset
 
-`make dev-reset` deletes this environment's PostgreSQL container, volume, certificates,
-keys and accounts. It requires the environment name as confirmation:
+`make dev-reset` deletes this environment's PostgreSQL container, volume, kind clusters,
+certificates, keys and accounts. It requires the environment name as confirmation:
 
 ```sh
 OKDEV_CONFIRM_RESET=feature-x make dev-reset
 ```
 
-Reset only removes a container or volume labelled `io.openkubes.okdev=<name>` and a
-state directory that contains this environment's marker file. It never touches kind
-clusters, other worktrees' environments or anything it did not create.
+Reset only removes a container or volume labelled `io.openkubes.okdev=<name>`, kind
+clusters whose `kube-system` UID this environment recorded when it created them, and a
+state directory that contains this environment's marker file. It never touches other
+kind clusters, other worktrees' environments or anything it did not create.
 
 ## Kind mode: Get Kubeconfig qualification
 

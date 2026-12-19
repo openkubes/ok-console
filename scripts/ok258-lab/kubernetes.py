@@ -335,15 +335,16 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     k("rollout", "status", "deployment/ok258-target-worker", "--timeout=45s", timeout=50)
     stop(gateway_proc)
     gateway_proc = forward_gateway("worker-recovered-gateway-forward", previous_activation)
-    lab.wait_for(lambda: lab.status(gateway + pods_path, token=token) == 403, "Recovery did not reject the old token.")
-    print("PASS separate worker outage left Console and Outbound healthy and recovery rejected the old grant", flush=True)
+    # OK-261: user credentials are independent of gateway activations; recovery restores access with the same file.
+    lab.wait_for(lambda: lab.status(gateway + pods_path, token=token) == 200, "Recovery did not restore the existing credential.")
+    print("PASS separate worker outage left Console and Outbound healthy and recovery kept the user credential", flush=True)
 
     fresh = run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "recover"], timeout=25)
     print(fresh, flush=True)
     recovered = json.loads(file.read_text())["users"][0]["user"]["token"]
     assert lab.api(gateway + pods_path, token=recovered) == 200
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "logout"], timeout=15), flush=True)
-    assert lab.api(gateway + pods_path, token=recovered) == 403
+    assert lab.api(gateway + pods_path, token=recovered) == 200
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "fresh-session"], timeout=25), flush=True)
     before_audit_failure = json.loads(file.read_text())["users"][0]["user"]["token"]
     assert lab.api(gateway + pods_path, token=before_audit_failure) == 200
@@ -355,7 +356,7 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     sql("GRANT INSERT ON ok_console.local_gateway_audit TO candidate;")
     stop(gateway_proc)
     gateway_proc = forward_gateway("audit-recovered-gateway-forward", previous_activation)
-    lab.wait_for(lambda: lab.status(gateway + pods_path, token=before_audit_failure) == 403, "Audit recovery revived the old grant.")
+    lab.wait_for(lambda: lab.status(gateway + pods_path, token=before_audit_failure) == 200, "Audit recovery did not restore the credential.")
     print("PASS unavailable gateway audit blocked issuance while Console stayed ready", flush=True)
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "fresh-session"], timeout=25), flush=True)
     before_audit_error = json.loads(file.read_text())["users"][0]["user"]["token"]
@@ -369,8 +370,8 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     sql("DROP TRIGGER reject_test_audit ON ok_console.local_gateway_audit; DROP FUNCTION ok_console.reject_test_audit();")
     stop(gateway_proc)
     gateway_proc = forward_gateway("after-single-audit-error-forward", previous_activation)
-    assert lab.api(gateway + pods_path, token=before_audit_error) == 403
-    print("PASS a single audit statement failure retired grants even though audit permissions stayed valid", flush=True)
+    assert lab.api(gateway + pods_path, token=before_audit_error) == 200
+    print("PASS a single audit statement failure retired the activation; the user credential works after recovery", flush=True)
     print(run(node + [str(lab.SCRIPTS / "kubernetesBrowser.mjs"), "recover"], timeout=25), flush=True)
     restored = json.loads(file.read_text())["users"][0]["user"]["token"]
     assert lab.api(gateway + pods_path, token=restored) == 200
@@ -396,6 +397,8 @@ def fixture(occupied, credential, profile, prefixed_user, scoped, binding, audit
     assert impersonation_allowed() and target_credential_valid(credential)
     settings["gatewayEnabled"] = False
     write("settings.json", settings)
+    # OK-261 rollback step: credentials outlive activations, so the migration owner revokes them explicitly.
+    sql("UPDATE ok_console.local_gateway_credentials SET revoked_at=clock_timestamp(), revoke_reason='Revoked' WHERE revoked_at IS NULL;")
     stop(console)
     stop(gateway_proc)
     apply(*candidate())

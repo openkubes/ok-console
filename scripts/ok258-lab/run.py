@@ -364,14 +364,12 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
     occupied.close()
     wait_for(lambda: (ROOT / "browser-downloaded").exists(), "Browser did not download from the recovered gateway.")
     print("PASS port conflict isolated from Console and Outbound, gateway recovered on the same core process", flush=True)
+    # OK-261: one active 30-day credential, recorded atomically with its issuance audit and independent of the session.
     assert sql("""SELECT count(*) FROM ok_console.local_gateway_audit AS audit
-        JOIN ok_console.local_gateway_tokens AS token USING (grant_id)
-        JOIN ok_console.sessions AS issuing_session USING (session_digest)
-        WHERE audit.outcome='issued' AND audit.grant_expires_at=token.expires_at
-          AND token.expires_at <= LEAST(issuing_session.idle_expires_at,issuing_session.absolute_expires_at)
-          AND audit.recorded_at + interval '15 minutes' < LEAST(issuing_session.idle_expires_at,issuing_session.absolute_expires_at)
-          AND token.expires_at BETWEEN audit.recorded_at + interval '899 seconds' AND audit.recorded_at + interval '15 minutes';""") == "1"
-    print("PASS PostgreSQL persisted the 15-minute gateway cap with both session deadlines later", flush=True)
+        JOIN ok_console.local_gateway_credentials AS credential USING (grant_id)
+        WHERE audit.outcome='issued' AND audit.grant_expires_at=credential.expires_at AND credential.revoked_at IS NULL
+          AND credential.expires_at - credential.issued_at = interval '30 days';""") == "1"
+    print("PASS PostgreSQL persisted one active 30-day credential; the earlier download was replaced", flush=True)
     old = json.loads((ROOT / "first.kubeconfig").read_text())["users"][0]["user"]["token"]
     token = json.loads((ROOT / "operator.kubeconfig").read_text())["users"][0]["user"]["token"]
     pods_path = "/api/v1/namespaces/ok258-lab/pods"
@@ -411,10 +409,10 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
         time.sleep(0.3)
     else:
         raise RuntimeError("Restored native RBAC did not converge.")
-    expires_at = int(sql("SELECT floor(extract(epoch from expires_at)) FROM ok_console.local_gateway_tokens;"))
-    sql("UPDATE ok_console.local_gateway_tokens SET expires_at=clock_timestamp()-interval '1 second';")
+    issued_at, expires_at = sql("SELECT extract(epoch from issued_at) || ' ' || extract(epoch from expires_at) FROM ok_console.local_gateway_credentials WHERE revoked_at IS NULL;").split()
+    sql("UPDATE ok_console.local_gateway_credentials SET issued_at=clock_timestamp()-interval '2 seconds', expires_at=clock_timestamp()-interval '1 second' WHERE revoked_at IS NULL;")
     assert api(gateway + pods_path, token=token) == 403
-    sql(f"UPDATE ok_console.local_gateway_tokens SET expires_at=to_timestamp({expires_at});")
+    sql(f"UPDATE ok_console.local_gateway_credentials SET issued_at=to_timestamp({issued_at}), expires_at=to_timestamp({expires_at}) WHERE revoked_at IS NULL;")
     sql("UPDATE ok_console.cluster_enrollments SET outbound_observed_at=outbound_observed_at-interval '10 minutes';")
     assert api(gateway + pods_path, token=token) == 403
     assert api(endpoint + "-availability", headers=headers) == 404
@@ -469,8 +467,8 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
     (ROOT / "gateway.token.next").replace(token_file)
     wait_for(lambda: api(endpoint + "-availability", headers=headers) == 200, "Valid credential did not recover the gateway.")
     assert browser.wait(timeout=12) == 0
-    assert api(gateway + pods_path, token=token) == 403
-    print("PASS credential loss and expiry failed closed, live UI withdrew access, and recovery invalidated the old grant", flush=True)
+    assert api(gateway + pods_path, token=token) == 200
+    print("PASS credential loss and expiry failed closed, live UI withdrew access, and recovery kept the user credential", flush=True)
 
     def issue_and_use():
         tls = ssl.create_default_context(cafile=str(ROOT / "ca.pem"))
@@ -492,8 +490,8 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
     wait_for(lambda: api(endpoint + "-availability", headers=headers) == 200, "Worker exit did not recover.")
     assert int(run(["pgrep", "-P", str(console.pid), "-f", "access-gateway/worker.mjs"])) != worker_pid
     assert sql("SELECT count(*) FROM ok_console.local_gateway_audit WHERE outcome='issued';") == count
-    assert api(gateway + pods_path, token=before_exit) == 403
-    print("PASS worker exit isolated from Console, issuance denied, replacement worker did not revive retired grants", flush=True)
+    assert api(gateway + pods_path, token=before_exit) == 200
+    print("PASS worker exit isolated from Console, issuance denied, replacement worker kept the user credential", flush=True)
 
     fresh = issue_and_use()
     console.terminate()
@@ -511,13 +509,19 @@ def qualify_runtime(occupied, credential, profile, prefixed_user, scoped, bindin
     enabled = launch("console-reenabled", ["node", "bff/server.mjs"])
     wait_ready(origin, producer, enabled)
     wait_for(lambda: api(endpoint + "-availability", headers=headers) == 200, "Re-enabled gateway did not become available.")
+    assert api(gateway + pods_path, token=fresh) == 200
+    assert api(endpoint + "-revoke", method="POST", headers=headers) == 204
     assert api(gateway + pods_path, token=fresh) == 403
-    print("PASS disabled by default, Console stayed usable while disabled, and re-enable rejected the unexpired old token", flush=True)
+    print("PASS disabled by default, Console stayed usable while disabled, and explicit revocation denied the kept credential", flush=True)
 
     fresh = issue_and_use()
     assert api(origin + "/api/console/v0/auth/session", method="DELETE", headers=headers) == 204
+    assert api(gateway + pods_path, token=fresh) == 200
+    sql("UPDATE ok_identity.accounts SET enabled=false;")
     assert api(gateway + pods_path, token=fresh) == 403
-    print("PASS a fresh grant worked after recovery and logout revoked it", flush=True)
+    sql("UPDATE ok_identity.accounts SET enabled=true;")
+    assert api(gateway + pods_path, token=fresh) == 200
+    print("PASS the credential survived logout and account disablement denied it", flush=True)
 
     audit = []
     for line in (audit_directory / "audit.jsonl").read_text().splitlines():

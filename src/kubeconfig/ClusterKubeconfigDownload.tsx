@@ -88,7 +88,9 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
       document.body.append(link)
       try { link.click() }
       finally { link.remove() }
-      setNotice('Kubeconfig downloaded.')
+      setNotice(local
+        ? 'Kubeconfig downloaded. It works for 30 days, also after you sign out, until you revoke it or download a new one.'
+        : 'Kubeconfig downloaded.')
     } catch {
       if (!signal?.aborted) setNotice('Kubeconfig download unavailable.')
     } finally {
@@ -96,8 +98,26 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
     }
   }
 
+  // OK-261: Local credentials outlive the browser session, so they can be revoked explicitly.
+  const revoke = async () => {
+    setNotice('')
+    setDownloading(true)
+    try {
+      const csrf = csrfToken(document.cookie)
+      if (!csrf) throw new Error()
+      const response = await fetch(`${localEndpoint}-revoke`, { ...requestOptions, signal: request.current?.signal, method: 'POST', headers: { 'X-CSRF-Token': csrf } })
+      if (response.status !== 204) throw new Error()
+      setNotice('Your kubeconfig for this cluster was revoked. Downloaded files no longer work.')
+    } catch {
+      if (!request.current?.signal.aborted) setNotice('Kubeconfig revocation failed. Try again.')
+    } finally {
+      if (!request.current?.signal.aborted) setDownloading(false)
+    }
+  }
+
   return <>
     <button type="button" className="secondary-button" disabled={downloading} onClick={download}>Get kubeconfig</button>
+    {availableFor === localEndpoint && <button type="button" className="secondary-button" disabled={downloading} onClick={revoke}>Revoke kubeconfig</button>}
     {notice && <span role="status">{notice}</span>}
   </>
 }

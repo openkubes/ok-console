@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import pg from 'pg'
 import { describe, expect, it } from 'vitest'
@@ -8,38 +8,76 @@ import { createLocalGatewayStore } from './store.mjs'
 
 const connectionString = process.env.OK_CONSOLE_TEST_POSTGRES_URL
 const suite = connectionString ? describe : describe.skip
+const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit',
+  '005_local_identity', '006_cluster_enrollments', '007_enrollment_authentication_method', '008_outbound_enrollment',
+  '009_enrollment_lifecycle', '010_pull_to_outbound', '011_local_gateway', '013_local_gateway_credentials']
 
-suite('PostgreSQL Local gateway grant lookup', () => {
-  it('does not return a token from a previous activation', async () => {
+suite('PostgreSQL Local gateway credentials (OK-261)', () => {
+  it('issues 30-day credentials independent of sessions, replaces, revokes and expires them', async () => {
     const pool = new pg.Pool({ connectionString, max: 1, connectionTimeoutMillis: 3000, statement_timeout: 5000 })
     try {
       const client = await pool.connect()
       try {
         await client.query('BEGIN')
-        for (const migration of ['001_console_sessions.sql', '011_local_gateway.sql']) {
-          await client.query(await readFile(new URL(`../security/postgres/${migration}`, import.meta.url), 'utf8'))
+        for (const migration of MIGRATIONS) {
+          await client.query(await readFile(new URL(`../security/postgres/${migration}.sql`, import.meta.url), 'utf8'))
         }
-        const session = randomBytes(32).toString('base64url')
-        const token = randomBytes(32).toString('base64url')
-        const digest = createHash('sha256').update(token).digest('hex')
-        const revision = 'a'.repeat(64)
-        const grant = randomUUID()
-        const generation = randomUUID()
-        // Only the foreign key matters to find(); issuance and session validation are separate.
-        await client.query(`
-          INSERT INTO ok_console.sessions (session_digest, session_family_digest, csrf_digest, context_envelope,
-            key_id, authentication_method, authorization_revision, deployment_epoch, idle_lifetime_ms,
-            issued_at, idle_expires_at, absolute_expires_at)
-          VALUES ($1, $1, $1, 'fixture', 'fixture', 'OIDC', 'fixture', 'fixture', 60000,
-            now(), now() + interval '1 minute', now() + interval '1 minute')
-        `, [session])
-        await client.query(`
-          INSERT INTO ok_console.local_gateway_tokens (session_digest, token_digest, grant_id, revision, gateway_generation, expires_at)
-          VALUES ($1, $2, $3, $4, $5, now() + interval '1 minute')
-        `, [session, digest, grant, revision, generation])
-        const store = createLocalGatewayStore(client, { revision })
-        await expect(store.find(token, generation)).resolves.toEqual({ session_digest: session, grant_id: grant })
-        await expect(store.find(token, randomUUID())).resolves.toBeUndefined()
+        const accountId = randomUUID()
+        const profile = { revision: 'a'.repeat(64), installationId: 'lab', environmentId: 'lab', tenantId: 'lab-tenant',
+          clusterUid: randomUUID(), enrollmentId: randomUUID(), routeId: 'ok261-target', username: 'ok-local:' + accountId }
+        await client.query('UPDATE ok_identity.state SET initialized = true')
+        await client.query(`INSERT INTO ok_identity.accounts (id, username, salt, verifier, hash_profile) VALUES ($1, 'operator', 's', 'v', 'scrypt-v1')`, [accountId])
+        await client.query(`INSERT INTO ok_console.cluster_enrollments (route_id, intent_id, subject_id, authorization_revision,
+            environment_id, tenant_id, expires_at, connection_method, cluster_uid, server_certificate, activated_at)
+          VALUES ($1, $2, $3, 'seed', $4, $5, now() + interval '10 minutes', 'Outbound', $6, 'fixture-certificate', now())`,
+        [profile.routeId, profile.enrollmentId, accountId, profile.environmentId, profile.tenantId, profile.clusterUid])
+        const session = async () => {
+          const digest = randomBytes(32).toString('base64url')
+          await client.query(`INSERT INTO ok_console.sessions (session_digest, session_family_digest, csrf_digest, context_envelope,
+              key_id, authentication_method, authorization_revision, deployment_epoch, idle_lifetime_ms,
+              issued_at, idle_expires_at, absolute_expires_at)
+            VALUES ($1, $1, $1, 'fixture', 'fixture', 'Local', 'local-rev', 'epoch', 60000,
+              now(), now() + interval '5 minutes', now() + interval '15 minutes')`, [digest])
+          return { sessionId: 'sha256:' + digest, deploymentEpoch: 'epoch', authorizationRevision: 'local-rev', subject: { subjectId: accountId } }
+        }
+        const store = createLocalGatewayStore(client, profile)
+
+        const firstSession = await session()
+        const first = await store.issue(firstSession, randomUUID())
+        expect(first).toMatch(/^okg_v1_/)
+        await expect(store.find(first)).resolves.toMatchObject({ account_id: accountId })
+        const { rows: [lifetime] } = await client.query('SELECT expires_at - issued_at AS lifetime FROM ok_console.local_gateway_credentials')
+        expect(lifetime.lifetime).toMatchObject({ days: 30 })
+
+        // Logout and session cleanup no longer affect the credential; a revoked session cannot issue a new one.
+        await client.query(`UPDATE ok_console.sessions SET revoked_at = now(), revoke_reason = 'LOGOUT' WHERE session_digest = $1`, [firstSession.sessionId.slice(7)])
+        await expect(store.issue(firstSession, randomUUID())).resolves.toBeNull()
+        await client.query('DELETE FROM ok_console.sessions')
+        await expect(store.find(first)).resolves.toMatchObject({ account_id: accountId })
+
+        // A new download replaces the previous credential.
+        const second = await store.issue(await session(), randomUUID())
+        await expect(store.find(first)).resolves.toBeUndefined()
+        await expect(store.find(second!)).resolves.toMatchObject({ account_id: accountId })
+
+        await expect(store.accountEnabled(accountId)).resolves.toBe(true)
+        await client.query('UPDATE ok_identity.accounts SET enabled = false')
+        await expect(store.accountEnabled(accountId)).resolves.toBe(false)
+        await client.query('UPDATE ok_identity.accounts SET enabled = true')
+
+        await expect(store.revoke(accountId, randomUUID())).resolves.toBe(1)
+        await expect(store.find(second!)).resolves.toBeUndefined()
+        const { rows: reasons } = await client.query('SELECT revoke_reason FROM ok_console.local_gateway_credentials ORDER BY issued_at')
+        expect(reasons.map(row => row.revoke_reason)).toEqual(['Replaced', 'Revoked'])
+        const { rows: audit } = await client.query('SELECT operation, outcome FROM ok_console.local_gateway_audit ORDER BY recorded_at')
+        expect(audit).toEqual([{ operation: 'issue', outcome: 'issued' }, { operation: 'issue', outcome: 'issued' }, { operation: 'revoke', outcome: 'revoked' }])
+
+        // Expiry is enforced; a NULL expiry (reserved for a future "Never expires" policy) is accepted until revoked.
+        const third = await store.issue(await session(), randomUUID())
+        await client.query(`UPDATE ok_console.local_gateway_credentials SET issued_at = clock_timestamp() - interval '31 days', expires_at = clock_timestamp() - interval '1 day' WHERE revoked_at IS NULL`)
+        await expect(store.find(third!)).resolves.toBeUndefined()
+        await client.query('UPDATE ok_console.local_gateway_credentials SET expires_at = NULL WHERE revoked_at IS NULL')
+        await expect(store.find(third!)).resolves.toMatchObject({ account_id: accountId })
       } finally {
         try { await client.query('ROLLBACK') } finally { client.release() }
       }

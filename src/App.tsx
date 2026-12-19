@@ -24,6 +24,9 @@ import type { AgentDefinition, Capability, Cluster, EvidenceRef, ExternalCluster
 
 import { kubeconfigClusterId, localKubeconfig, localKubeconfigCluster } from './kubeconfig/localConfig'
 import { wjaxLocalPreviewEnabled } from './wjax/localPreview'
+import LocalUsers from './identity/LocalUsers'
+import SetPassword from './identity/SetPassword'
+import { localUsersEnabled } from './identity/localUsersClient'
 
 // Excluded from production builds; fetched only when this local demo route opens.
 const GetKubeconfig = import.meta.env.DEV ? lazy(() => import('./kubeconfig/GetKubeconfig')) : null
@@ -33,8 +36,8 @@ const OkAiHub = import.meta.env.MODE === 'okai-fixture' ? lazy(() => import('./i
 const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identity/UserProjectManagement')) : null
 
 type OkAiPage = 'ok-ai' | 'ask-okai'
-type Page = OkAiPage | 'wjax' | 'users' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'create' | 'register' | 'register-lifecycle'
-type IconName = Exclude<Page, 'wjax' | 'register-lifecycle' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise'
+type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'create' | 'register' | 'register-lifecycle'
+type IconName = Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-users' | 'set-password' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise'
 
 const APPEARANCES = [
   { id: 'light', label: 'Light (Ice Blue)', icon: 'sun' },
@@ -47,7 +50,7 @@ const DEFAULT_APPEARANCE: Appearance = 'solar'
 
 const publicDemoBuild = () => import.meta.env.VITE_CONSOLE_PUBLIC_DEMO === 'true'
 
-const NAV: Array<{ id: Exclude<Page, 'wjax' | 'register-lifecycle' | OkAiPage>; label: string; caption: string }> = [
+const NAV: Array<{ id: Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-users' | 'set-password' | OkAiPage>; label: string; caption: string }> = [
   { id: 'overview', label: 'Platform Overview', caption: 'Fleet & posture' },
   { id: 'clusters', label: 'Clusters', caption: 'Lifecycle contracts' },
   { id: 'virtual-machines', label: 'Virtual Machines', caption: 'Infrastructure inventory' },
@@ -63,6 +66,7 @@ const pageFromHash = (): Page => {
   if (import.meta.env.MODE === 'okai-fixture' && (value === 'ok-ai' || value === 'ask-okai')) return value
   if (value === 'wjax' && wjaxLocalPreviewEnabled) return 'wjax'
   if (value === 'users' && wjaxLocalPreviewEnabled) return 'users'
+  if ((value === 'local-users' || value === 'set-password') && localUsersEnabled) return value
   return [...NAV.map((item) => item.id), 'create', 'register', 'register-lifecycle'].includes(value) ? value : 'overview'
 }
 
@@ -961,11 +965,12 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const okAiPageTitle = import.meta.env.MODE === 'okai-fixture'
     ? page === 'ok-ai' ? 'OK AI Hub' : page === 'ask-okai' ? 'Ask OKAI' : undefined
     : undefined
-  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'create' ? 'Create Cluster' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
+  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'create' ? 'Create Cluster' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
   if (authStatus === 'checking') return <AuthLoading/>
   if (!session && demoAuthentication) return <DemoSessionNotice title={entryTitle}/>
+  if (!session && page === 'set-password' && localUsersEnabled) return <SetPassword onDone={() => { window.location.hash = '#/overview' }}/>
   if (!session) return <AuthEntry onAuthenticated={setSession} authMode={auth.mode} onStartOidc={auth.startOidc} onAuthenticateLocal={auth.authenticateLocal} onAuthenticateOrdinary={policy.canonicalLocalLogin && auth.mode === 'breakglass' ? credentials => auth.authenticateLocal(credentials, 'Local') : undefined} serviceError={authError} onRetry={() => setAuthAttempt((attempt) => attempt + 1)}/>
   if (observation.error && !data) return <LoadFailure error={observation.error} retry={observation.retry}/>
   if (!data) return <EmptyLoading/>
@@ -981,6 +986,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       }} openEvidence={setSelectedEvidence} openShell={(cluster) => { setSelectedEvidence(undefined); setShellCluster(cluster) }}/>
     : page === 'wjax' && wjaxLocalPreviewEnabled && WjaxClusterView
       ? <Suspense fallback={<p role="status">Loading local Kubernetes view…</p>}><WjaxClusterView/></Suspense>
+    : (page === 'local-users' || page === 'set-password') && localUsersEnabled && session.method === 'local' && !session.exceptionalMethod
+      ? <LocalUsers currentUsername={session.identity} onSessionEnded={endSession}/>
     : page === 'users' && wjaxLocalPreviewEnabled && UserProjectManagement
       ? <Suspense fallback={<p role="status">Loading identity & access preview…</p>}><UserProjectManagement/></Suspense>
     : import.meta.env.MODE === 'okai-fixture' && okAiPageTitle
@@ -1016,6 +1023,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <nav aria-label="Primary navigation">
         {NAV.map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
         {import.meta.env.MODE === 'okai-fixture' && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>AI capabilities</small></span></a>}
+        {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}
       </nav>
       <div className="sidebar-spacer"/>

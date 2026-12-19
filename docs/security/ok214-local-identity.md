@@ -36,7 +36,7 @@ possession factor remains required for more than one operator, production, or a 
 ## Installation authority and storage
 
 Use a dedicated disposable/local PostgreSQL database. Apply numbered migrations
-`bff/security/postgres/001` through `005` as the migration identity, not the application
+`bff/security/postgres/001` through `005`, then `012` (OK-260 user management), as the migration identity, not the application
 or CLI. Migration 005 supplies the authentication-audit table missing from the earlier
 standalone SQL directory (the existing shared deployment has its own audit migration).
 It adds `Local` to closed database method constraints without changing existing methods.
@@ -102,7 +102,7 @@ account initialization state must not be reset. No HA/failover durability claim 
    The account cap is 1000, including the initial administrator.
    Creation requires explicit `--console-reader`: this grants only existing Console read
    projections for the configured environment/tenant. Login never invents membership,
-   and this is not Kubernetes authorization. There is no promote/demote/delete command.
+   and this is not Kubernetes authorization. There is no delete command; role changes use the Users page.
 5. Initialization is a single audited transaction with a durable completion marker.
    Disabling all accounts does not reopen it. The ordinary-profile Bootstrap login gate
    closes after initialization. Set `OK_CONSOLE_LOCAL_ACCESS_MODE=disabled` and restart
@@ -110,7 +110,32 @@ account initialization state must not be reset. No HA/failover durability claim 
    opt-in remain unchanged.
 6. Visit the exact HTTPS origin and sign in as `alice` before disablement. After disable,
    sign-in, existing protected reads, session restoration and rotation must reject her.
-   The User & Project Management preview remains a simulation, not an admin console.
+   The User & Project Management preview remains a simulation. Account administration is on the
+   **Users** page (OK-260, below).
+
+## Users page (OK-260)
+
+Signed-in ordinary Local users see **Users** in the Console navigation. Administrators can list
+accounts, create users, switch between the existing **Reader** and **Administrator** roles, disable
+and enable accounts, and reset passwords. Every Local user can change their own password there.
+Usernames are immutable. Account management stays disabled in the in-cluster OK-258 profiles.
+
+- **One-time codes.** Creating a user without a password, resetting a password and enabling an
+  account issue a single-use code. It is valid for 15 minutes and shown once to the administrator.
+  Only its SHA-256 digest is stored. The code is never logged or audited. Issuing a code revokes the
+  account's sessions and blocks password login until the user redeems it at `#/set-password` with
+  username, code and a new password. Redemption is one conditional `UPDATE`, so a code works at most
+  once, and failures count against the ordinary login throttle. Enabling always requires a new code
+  (ADR-046 §3.3).
+- **Revocation.** A role change, disable, reset, redemption or self-service password change bumps the
+  account revision and revokes its sessions. The last enabled administrator cannot be disabled or
+  demoted. Administrators cannot change their own role, disable themselves or reset their own
+  password from the table; they use Change password.
+- **Audit.** `ok_identity.audit` records `Created`, `RoleChanged`, `Disabled`, `Enabled`,
+  `PasswordReset` and `PasswordChanged` with actor and target IDs only.
+
+MFA, display names, email delivery of codes and production Local login remain out of scope
+(ADR-046 §16 Decision 1).
 
 ## Recovery without Console UI or external OIDC
 

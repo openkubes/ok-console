@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { validateLocalIdentityProfile, createLocalIdentityHttp } from './localIdentityHttp.mjs'
 import { LocalIdentityClient } from '../cli/localIdentity.mjs'
 const env = { OK_CONSOLE_LOCAL_IDENTITY_ENABLED:'true', OK_CONSOLE_PROFILE:'ok-local', NODE_ENV:'development', OK_CONSOLE_SESSION_STORE_MODE:'postgres', OK_CONSOLE_BFF_HOST:'127.0.0.1', OK_CONSOLE_ORIGIN:'https://127.0.0.1:8787' }
@@ -29,6 +29,34 @@ describe('OK-214 ordinary-local startup boundary', () => {
     expect(status).toBe(403)
     await handler({request:{method:'GET',headers:{}},response,pathname:'/api/console/v0/local-identity/list',correlationId:'test'})
     expect(status).toBe(503)
+  })
+})
+
+describe('OK-260 user-management routes', () => {
+  const origin = 'https://127.0.0.1:8787'
+  const call = async (handler, operation, { method = 'POST', body = '{}' } = {}) => {
+    let status
+    const response = { writeHead: (code) => { status = code }, end: () => {}, headersSent: false }
+    const request = Object.assign((async function* () { yield Buffer.from(body) })(), { method, headers: { origin, 'content-type': 'application/json' }, socket: {} })
+    await handler({ request, response, pathname: `/api/console/v0/local-identity/${operation}`, correlationId: 'test' })
+    return status
+  }
+  it('serves redeem without a session and requires one for change-password and admin operations', async () => {
+    const identity = { redeem: vi.fn(async () => ({ changed: true })), changePassword: vi.fn(), manage: vi.fn() }
+    const handler = createLocalIdentityHttp({ identity, sessions: { resolve: async () => null }, expectedOrigin: origin })
+    expect(await call(handler, 'redeem', { body: '{"username":"bob","code":"x","password":"y"}' })).toBe(200)
+    expect(identity.redeem).toHaveBeenCalledWith({ username: 'bob', code: 'x', password: 'y' }, 'test')
+    for (const operation of ['change-password', 'set-role', 'enable', 'reset']) expect(await call(handler, operation)).toBe(401)
+    expect(identity.changePassword).not.toHaveBeenCalled()
+    expect(identity.manage).not.toHaveBeenCalled()
+    expect(await call(handler, 'delete')).toBe(404)
+    expect(await call(handler, 'redeem', { method: 'GET' })).toBe(405)
+  })
+  it('keeps every operation except login closed when management is disabled', async () => {
+    const identity = { redeem: vi.fn() }
+    const handler = createLocalIdentityHttp({ identity, sessions: { resolve: async () => null }, expectedOrigin: origin, management: false })
+    expect(await call(handler, 'redeem')).toBe(404)
+    expect(identity.redeem).not.toHaveBeenCalled()
   })
 })
 

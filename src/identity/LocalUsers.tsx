@@ -1,0 +1,150 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { createLocalUsersClient, LocalUsersError, type IssuedReset, type LocalUser, type Role } from './localUsersClient'
+import './localUsers.css'
+
+type Client = ReturnType<typeof createLocalUsersClient>
+const roleOf = (user: LocalUser): Role => user.administrator ? 'Administrator' : 'Reader'
+const USERNAME = /^[a-z][a-z0-9._-]{2,31}$/
+const formatTime = (value?: string) => value ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—'
+
+function ResetCodeNotice({ issued, onDone }: { issued: IssuedReset & { reason: string }, onDone: () => void }) {
+  const link = `${window.location.origin}${window.location.pathname}#/set-password`
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(issued.resetCode); setCopied(true) } catch { setCopied(false) }
+  }
+  return <section className="panel local-users-code" role="alertdialog" aria-labelledby="reset-code-title" aria-describedby="reset-code-help">
+    <span className="eyebrow">{issued.reason}</span>
+    <h2 id="reset-code-title">One-time code for {issued.user.username}</h2>
+    <p id="reset-code-help">Share this code with {issued.user.username} through a trusted channel. It works once and expires at {formatTime(issued.resetExpiresAt)}. It is shown only now and is never stored.</p>
+    <div className="local-users-code-value"><code aria-label="One-time code">{issued.resetCode}</code><button type="button" className="secondary-button" onClick={copy}>{copied ? 'Copied' : 'Copy code'}</button></div>
+    <p>{issued.user.username} sets a new password at <code>{link}</code></p>
+    <button type="button" className="primary-button" onClick={onDone}>Done</button>
+  </section>
+}
+
+function ChangePassword({ client, onSessionEnded }: { client: Client, onSessionEnded: () => void }) {
+  const [current, setCurrent] = useState('')
+  const [next, setNext] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [error, setError] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setError(undefined)
+    if (next.length < 15) return setError('Use a new password of at least 15 characters.')
+    if (next !== confirm) return setError('The new passwords do not match.')
+    setBusy(true)
+    try {
+      await client.changePassword(current, next)
+      setCurrent(''); setNext(''); setConfirm('')
+      onSessionEnded()
+    } catch (failure) {
+      setError(failure instanceof LocalUsersError && failure.status === 401 ? 'The current password is not correct.' : failure instanceof Error ? failure.message : 'The password could not be changed.')
+    } finally { setBusy(false) }
+  }
+  return <section className="panel local-users-section" aria-labelledby="my-account-title">
+    <div className="panel-title"><div><span className="eyebrow">My account</span><h2 id="my-account-title">Change password</h2></div></div>
+    <p>Changing your password signs you out everywhere, including this browser.</p>
+    <form className="local-users-form" onSubmit={submit}>
+      <label><span>Current password</span><input type="password" autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} maxLength={256} required/></label>
+      <label><span>New password (15+ characters)</span><input type="password" autoComplete="new-password" value={next} onChange={(event) => setNext(event.target.value)} minLength={15} maxLength={256} required/></label>
+      <label><span>Confirm new password</span><input type="password" autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} maxLength={256} required/></label>
+      {error && <p className="local-users-error" role="alert">{error}</p>}
+      <div><button type="submit" className="primary-button" disabled={busy}>{busy ? 'Changing…' : 'Change password'}</button></div>
+    </form>
+  </section>
+}
+
+export default function LocalUsers({ currentUsername, onSessionEnded, client: provided }: { currentUsername: string, onSessionEnded: () => void, client?: Client }) {
+  const client = useMemo(() => provided ?? createLocalUsersClient(), [provided])
+  const [users, setUsers] = useState<LocalUser[]>()
+  const [access, setAccess] = useState<'loading' | 'admin' | 'denied' | 'unavailable'>('loading')
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState<string>()
+  const [issued, setIssued] = useState<IssuedReset & { reason: string }>()
+  const [confirmingDisable, setConfirmingDisable] = useState<string>()
+  const [busy, setBusy] = useState<string>()
+  const [username, setUsername] = useState('')
+  const [role, setRole] = useState<Role>('Reader')
+
+  const load = useCallback(async () => {
+    try {
+      setUsers(await client.list())
+      setAccess('admin')
+    } catch (failure) {
+      if (failure instanceof LocalUsersError && failure.status === 401) return onSessionEnded()
+      setAccess(failure instanceof LocalUsersError && failure.status === 403 ? 'denied' : 'unavailable')
+    }
+  }, [client, onSessionEnded])
+  useEffect(() => { void load() }, [load])
+
+  const run = async (key: string, action: () => Promise<{ user: LocalUser } | IssuedReset>, success: (user: LocalUser) => string, reason?: string) => {
+    setBusy(key); setError(undefined); setNotice('')
+    try {
+      const result = await action()
+      if ('resetCode' in result && reason) setIssued({ ...result, reason })
+      setNotice(success(result.user))
+      await load()
+    } catch (failure) {
+      if (failure instanceof LocalUsersError && failure.status === 401) return onSessionEnded()
+      setError(failure instanceof Error ? failure.message : 'The change could not be completed.')
+    } finally { setBusy(undefined); setConfirmingDisable(undefined) }
+  }
+
+  const create = async (event: FormEvent) => {
+    event.preventDefault()
+    const name = username.trim().toLowerCase()
+    if (!USERNAME.test(name)) return setError('Usernames are 3–32 characters: lowercase letters, digits, “.”, “_” or “-”, starting with a letter.')
+    await run('create', () => client.create(name, role), (user) => `Created ${user.username} as ${role}.`, 'New account')
+    setUsername(''); setRole('Reader')
+  }
+
+  return <div className="local-users">
+    <header className="page-title"><div><span className="eyebrow">Access</span><h1>Users</h1><p>Local accounts for this Console. Console roles control what a user can see and do in the Console. They grant no Kubernetes access; each cluster's own RBAC decides that.</p></div></header>
+    <div className="local-users-status" role="status" aria-live="polite">{notice}</div>
+    {error && <p className="local-users-error" role="alert">{error}</p>}
+    {issued && <ResetCodeNotice issued={issued} onDone={() => setIssued(undefined)}/>}
+    {access === 'loading' && <p role="status">Loading users…</p>}
+    {access === 'denied' && <aside className="panel local-users-section"><strong>User administration requires the Administrator role.</strong><p>You can still change your own password below.</p></aside>}
+    {access === 'unavailable' && <aside className="panel local-users-section" role="alert"><strong>User management is temporarily unavailable.</strong><p><button type="button" className="secondary-button" onClick={() => { setAccess('loading'); void load() }}>Retry</button></p></aside>}
+    {access === 'admin' && users && <>
+      <section className="panel local-users-section" aria-labelledby="create-user-title">
+        <div className="panel-title"><div><span className="eyebrow">New account</span><h2 id="create-user-title">Create user</h2></div></div>
+        <p>The new user sets their own password with a one-time code. Usernames cannot be changed later.</p>
+        <form className="local-users-form local-users-create" onSubmit={create}>
+          <label><span>Username</span><input value={username} onChange={(event) => setUsername(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={32} required/></label>
+          <label><span>Role</span><select value={role} onChange={(event) => setRole(event.target.value as Role)}><option>Reader</option><option>Administrator</option></select></label>
+          <div><button type="submit" className="primary-button" disabled={busy === 'create'}>{busy === 'create' ? 'Creating…' : 'Create user'}</button></div>
+        </form>
+      </section>
+      <section className="panel local-users-section" aria-labelledby="users-title">
+        <div className="panel-title"><div><span className="eyebrow">{users.length} {users.length === 1 ? 'account' : 'accounts'}</span><h2 id="users-title">Local users</h2></div></div>
+        <div className="local-users-table" role="region" aria-label="Local user accounts" tabIndex={0}><table>
+          <thead><tr><th scope="col">Username</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+          <tbody>{users.map((user) => {
+            const self = user.username === currentUsername
+            const pending = busy?.endsWith(user.id)
+            return <tr key={user.id}>
+              <th scope="row">{user.username}{self && <small>You</small>}</th>
+              <td><select aria-label={`Role for ${user.username}`} value={roleOf(user)} disabled={self || pending}
+                onChange={(event) => run(`role:${user.id}`, () => client.setRole(user.id, event.target.value as Role), (changed) => `${changed.username} is now ${roleOf(changed)}. Their sessions were signed out.`)}>
+                <option>Reader</option><option>Administrator</option></select></td>
+              <td><span className={`status ${user.enabled ? 'status-ready' : 'status-failed'}`}>{user.enabled ? 'Enabled' : 'Disabled'}</span>{user.resetPending && user.enabled && <small>Password setup pending</small>}</td>
+              <td>{formatTime(user.createdAt)}</td>
+              <td><div className="local-users-actions">{!self && <>
+                {user.enabled && <button type="button" className="secondary-button" disabled={pending} onClick={() => run(`reset:${user.id}`, () => client.reset(user.id), (changed) => `Issued a one-time code for ${changed.username}. Their sessions were signed out.`, 'Password reset')}>Reset password</button>}
+                {user.enabled
+                  ? confirmingDisable === user.id
+                    ? <button type="button" className="secondary-button local-users-danger" disabled={pending} onClick={() => run(`disable:${user.id}`, () => client.disable(user.id), (changed) => `Disabled ${changed.username} and signed out their sessions.`)}>Confirm disable</button>
+                    : <button type="button" className="secondary-button" disabled={pending} onClick={() => setConfirmingDisable(user.id)}>Disable</button>
+                  : <button type="button" className="secondary-button" disabled={pending} onClick={() => run(`enable:${user.id}`, () => client.enable(user.id), (changed) => `Enabled ${changed.username}. They set a new password with the one-time code.`, 'Account enabled')}>Enable</button>}
+              </>}</div></td>
+            </tr>
+          })}</tbody>
+        </table></div>
+      </section>
+    </>}
+    <ChangePassword client={client} onSessionEnded={onSessionEnded}/>
+  </div>
+}

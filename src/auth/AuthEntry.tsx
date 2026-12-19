@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
+import { localUsersEnabled } from '../identity/localUsersClient'
 import { ConsoleAuthError, type AuthMode, type LocalAccessCredentials } from './authClient'
 import { PoweredBy, useBrandTerms, useBranding } from '../branding/BrandingContext'
 
@@ -250,7 +251,7 @@ function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError
       <label><span>Password</span><input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" maxLength={256}/></label>
       {error && <div className="auth-error" role="alert">{error}</div>}
       <button className="auth-primary" disabled={pending} type="submit">{pending ? 'Signing in…' : 'Sign in'}</button>
-    </form><p className="auth-privacy">Signing in grants no Kubernetes privileges. User administration remains CLI-only.</p>
+    </form><p className="auth-privacy">Signing in grants no Kubernetes privileges.{localUsersEnabled && <> Have a one-time code? <a href="#/set-password">Set your password</a>.</>}</p>
   </>
 }
 

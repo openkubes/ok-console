@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { classifyPgError } from './pgFailure.mjs'
 import { createKdf } from './kdf.mjs'
 
@@ -15,7 +15,16 @@ export const normalizeUsername = (value) => typeof value === 'string' ? value.no
 const validUsername = (value) => /^[a-z][a-z0-9._-]{2,31}$/.test(value)
 const validPassword = (value) => typeof value === 'string' && value.length >= 15 && Buffer.byteLength(value) <= 256
 const revisionFor = (row) => `local:${row.id}:${row.revision}`
-const publicAccount = (row) => ({ id: row.id, username: row.username, enabled: row.enabled, administrator: row.administrator })
+const publicAccount = (row) => ({ id: row.id, username: row.username, enabled: row.enabled, administrator: row.administrator,
+  ...(row.created_at ? { createdAt: new Date(row.created_at).toISOString() } : {}), resetPending: !!row.reset_digest })
+// Single-use reset codes: 100 random bits in Crockford base32, shown once. Only the SHA-256 digest is stored;
+// the code is never logged, audited or persisted. Expiry is set by the database clock.
+const RESET_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+const newResetCode = () => [...randomBytes(20)].map((byte) => RESET_ALPHABET[byte & 31]).join('').match(/.{4}/g).join('-')
+const normalizeResetCode = (value) => typeof value === 'string' ? value.toUpperCase().replace(/[\s-]/g, '') : ''
+const validResetCode = (value) => /^[0-9A-HJKMNP-TV-Z]{20}$/.test(value)
+const resetDigest = (code) => createHash('sha256').update(code).digest('hex')
+const validId = (value) => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
 
 export class LocalIdentity {
   constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }) }) {
@@ -76,9 +85,10 @@ export class LocalIdentity {
       if (operation === 'recover' && !lockedState.rows[0].initialized) throw new IdentityError(409)
       await this.actor(db, context, permission)
       if (operation === 'list') {
-        const result = await db.query('SELECT id,username,enabled,administrator FROM ok_identity.accounts ORDER BY username LIMIT 1000')
+        const result = await db.query('SELECT id,username,enabled,administrator,created_at,reset_digest FROM ok_identity.accounts ORDER BY username LIMIT 1000')
         return { users: result.rows.map(publicAccount) }
       }
+      if (['enable','set-role','reset'].includes(operation)) return this.administer(db, operation, context, input, correlationId)
       if (operation === 'disable') {
         if (typeof input.id !== 'string' || !/^[0-9a-f-]{36}$/.test(input.id)) throw new IdentityError(400)
         const selected = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR UPDATE', [input.id])
@@ -94,7 +104,10 @@ export class LocalIdentity {
         return { user: { ...publicAccount(row), enabled: false } }
       }
       const username = normalizeUsername(input.username)
-      if (!validUsername(username) || !validPassword(input.password)) throw new IdentityError(400)
+      // Create may omit the password: the account then starts with a pending single-use reset code.
+      const viaReset = operation === 'create' && input.password === undefined
+      if (!validUsername(username) || (!viaReset && !validPassword(input.password))) throw new IdentityError(400)
+      if (operation === 'create' && input.administrator !== undefined && typeof input.administrator !== 'boolean') throw new IdentityError(400)
       if (operation === 'initialize') {
         const state = await db.query('SELECT initialized FROM ok_identity.state WHERE singleton=true')
         if (context.subject.method !== 'Bootstrap' || state.rows[0]?.initialized !== false) throw new IdentityError(409)
@@ -105,7 +118,8 @@ export class LocalIdentity {
         if (count.rows[0].count >= 1000) throw new IdentityError(409)
       }
       const salt = randomBytes(16).toString('base64')
-      const verifier = (await this.hash(input.password, Buffer.from(salt, 'base64'))).toString('base64')
+      // Without a password the verifier is random and unusable; login is refused anyway while a reset is pending.
+      const verifier = viaReset ? randomBytes(32).toString('base64') : (await this.hash(input.password, Buffer.from(salt, 'base64'))).toString('base64')
       let row
       if (operation === 'recover') {
         if (context.subject.method !== 'Bootstrap') throw new IdentityError(403)
@@ -116,8 +130,13 @@ export class LocalIdentity {
         await this.revoke(db, selected.rows[0])
       } else {
         const inserted = await db.query(`INSERT INTO ok_identity.accounts(id,username,salt,verifier,hash_profile,administrator)
-          VALUES($1,$2,$3,$4,'scrypt-v1',$5) RETURNING *`, [randomUUID(), username, salt, verifier, operation === 'initialize'])
+          VALUES($1,$2,$3,$4,'scrypt-v1',$5) RETURNING *`, [randomUUID(), username, salt, verifier, operation === 'initialize' || input.administrator === true])
         row = inserted.rows[0]
+        if (viaReset) {
+          const issued = await this.issueReset(db, row)
+          await this.audit(db, context.subject.id, row.id, 'Created', correlationId)
+          return issued
+        }
         if (operation === 'initialize') await db.query('UPDATE ok_identity.state SET initialized=true WHERE singleton=true')
       }
       await this.audit(db, context.subject.id, row.id, operation === 'recover' ? 'Recovered' : operation === 'initialize' ? 'Initialized' : 'Created', correlationId)
@@ -127,6 +146,110 @@ export class LocalIdentity {
   async revoke(db, row) {
     await db.query(`UPDATE ok_console.sessions SET revoked_at=COALESCE(revoked_at,clock_timestamp()),revoke_reason=COALESCE(revoke_reason,'LOCAL_ACCOUNT_CHANGED')
       WHERE authentication_method='Local' AND authorization_revision=$1`, [revisionFor(row)])
+  }
+  async target(db, input) {
+    if (!validId(input.id)) throw new IdentityError(400)
+    const selected = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR UPDATE', [input.id])
+    if (!selected.rows[0]) throw new IdentityError(400)
+    return selected.rows[0]
+  }
+  async lastEnabledAdmin(db, row) {
+    if (!row.enabled || !row.administrator) return false
+    const admins = await db.query('SELECT count(*)::int AS count FROM ok_identity.accounts WHERE administrator AND enabled')
+    return admins.rows[0].count <= 1
+  }
+  // Replaces any pending code, bumps the revision and revokes every session of the account.
+  async issueReset(db, row, { enable = false } = {}) {
+    const code = newResetCode()
+    const updated = await db.query(`UPDATE ok_identity.accounts SET reset_digest=$2, reset_expires_at=clock_timestamp() + interval '15 minutes',
+      revision=revision+1, enabled=enabled OR $3 WHERE id=$1 RETURNING *`, [row.id, resetDigest(normalizeResetCode(code)), enable])
+    await this.revoke(db, row)
+    const account = updated.rows[0]
+    return { user: publicAccount(account), resetCode: code, resetExpiresAt: new Date(account.reset_expires_at).toISOString() }
+  }
+  // Administrator operations on another account. Self-service uses change-password instead.
+  async administer(db, operation, context, input, correlationId) {
+    const row = await this.target(db, input)
+    if (row.id === context.subject.id) throw new IdentityError(409)
+    if (operation === 'set-role') {
+      if (!['Reader','Administrator'].includes(input.role)) throw new IdentityError(400)
+      const administrator = input.role === 'Administrator'
+      if (row.administrator === administrator) return { user: publicAccount(row) }
+      if (!administrator && await this.lastEnabledAdmin(db, row)) throw new IdentityError(409)
+      const updated = await db.query('UPDATE ok_identity.accounts SET administrator=$2,revision=revision+1 WHERE id=$1 RETURNING *', [row.id, administrator])
+      await this.revoke(db, row)
+      await this.audit(db, context.subject.id, row.id, 'RoleChanged', correlationId)
+      return { user: publicAccount(updated.rows[0]) }
+    }
+    // ADR-046 §3.3: enabling requires a password reset; reset applies only to enabled accounts.
+    if ((operation === 'enable') === row.enabled) throw new IdentityError(409)
+    const issued = await this.issueReset(db, row, { enable: operation === 'enable' })
+    await this.audit(db, context.subject.id, row.id, operation === 'enable' ? 'Enabled' : 'PasswordReset', correlationId)
+    return issued
+  }
+  // Public: username + single-use code + new password. Consumed by one conditional UPDATE, so concurrent
+  // redemptions cannot both succeed. Failures are generic and counted by the ordinary login throttle.
+  async redeem(input, correlationId) {
+    const username = normalizeUsername(input.username)
+    const code = normalizeResetCode(input.code)
+    const deny = async () => {
+      await this.audit(this.pool, 'anonymous', 'unresolved', 'LoginDenied', correlationId)
+      throw new IdentityError(401)
+    }
+    if (!validUsername(username) || !validResetCode(code)) await deny()
+    if (!validPassword(input.password)) throw new IdentityError(400)
+    const lease = this.hashSlot()
+    let reservation
+    try { reservation = await this.throttle.reserve(`ordinary:${username}`) } catch { lease.release(); throw new IdentityError() }
+    if (reservation.blocked) { lease.release(); await deny() }
+    const salt = randomBytes(16)
+    let verifier
+    try { verifier = await this.hash(input.password, salt, lease) } catch (error) {
+      try { await this.throttle.release(`ordinary:${username}`, reservation) } catch { /* stays counted: fail closed */ }
+      throw error
+    }
+    const changed = await this.transaction(async (db) => {
+      const updated = await db.query(`UPDATE ok_identity.accounts SET salt=$3, verifier=$4, reset_digest=NULL, reset_expires_at=NULL,
+        revision=revision+1 WHERE username=$1 AND enabled AND reset_digest=$2 AND reset_expires_at > clock_timestamp() RETURNING *`,
+      [username, resetDigest(code), salt.toString('base64'), verifier.toString('base64')])
+      const row = updated.rows[0]
+      if (!row) return false
+      await this.revoke(db, { ...row, revision: row.revision - 1 })
+      await this.audit(db, row.id, row.id, 'PasswordChanged', correlationId)
+      return true
+    })
+    if (!changed) await deny()
+    try { await this.throttle.success(`ordinary:${username}`, reservation) } catch { /* the change committed */ }
+    return { changed: true }
+  }
+  // Self-service for a signed-in Local user. Revokes all of the user's sessions, including this one.
+  async changePassword(context, input, correlationId) {
+    if (context?.subject?.method !== 'Local' || context.scope.environmentId !== this.scope.environmentId) throw new IdentityError(403)
+    if (typeof input.currentPassword !== 'string' || Buffer.byteLength(input.currentPassword) > 256 || !validPassword(input.newPassword)) throw new IdentityError(400)
+    const selected = await this.pool.query('SELECT * FROM ok_identity.accounts WHERE id=$1', [context.subject.id])
+    const row = selected.rows[0]
+    if (!row?.enabled || row.reset_digest || revisionFor(row) !== context.authorizationRevision) throw new IdentityError(403)
+    const key = `ordinary:${row.username}`
+    let reservation
+    try { reservation = await this.throttle.reserve(key) } catch { throw new IdentityError() }
+    if (reservation.blocked) throw new IdentityError(401)
+    const actual = await this.hash(input.currentPassword, Buffer.from(row.salt, 'base64'))
+    const expected = Buffer.from(row.verifier, 'base64')
+    if (expected.length !== 32 || !timingSafeEqual(actual, expected)) {
+      await this.audit(this.pool, row.id, row.id, 'LoginDenied', correlationId)
+      throw new IdentityError(401)
+    }
+    const salt = randomBytes(16)
+    const verifier = await this.hash(input.newPassword, salt)
+    await this.transaction(async (db) => {
+      const updated = await db.query(`UPDATE ok_identity.accounts SET salt=$3, verifier=$4, revision=revision+1
+        WHERE id=$1 AND revision=$2 AND enabled AND reset_digest IS NULL RETURNING id`, [row.id, row.revision, salt.toString('base64'), verifier.toString('base64')])
+      if (!updated.rows[0]) throw new IdentityError(409)
+      await this.revoke(db, row)
+      await this.audit(db, row.id, row.id, 'PasswordChanged', correlationId)
+    })
+    try { await this.throttle.success(key, reservation) } catch { /* the change committed */ }
+    return { changed: true }
   }
   async login(input, correlationId) {
     const username = normalizeUsername(input.username)
@@ -153,7 +276,7 @@ export class LocalIdentity {
         throw error
       }
     } finally { hashLease.release() }
-    if (!row?.enabled || row.hash_profile !== 'scrypt-v1' || expected.length !== 32 || !timingSafeEqual(actual, expected)) {
+    if (!row?.enabled || row.reset_digest || row.hash_profile !== 'scrypt-v1' || expected.length !== 32 || !timingSafeEqual(actual, expected)) {
       await this.audit(this.pool, 'anonymous', 'unresolved', 'LoginDenied', correlationId)
       throw new IdentityError(401)
     }

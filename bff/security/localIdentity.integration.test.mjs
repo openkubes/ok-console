@@ -34,7 +34,7 @@ suite('OK-214 real PostgreSQL local identity', () => {
 
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: url, max: 10 })
-    for (const file of ['001_console_sessions','002_oidc_transactions','003_local_access_throttle','004_local_access_audit','005_local_identity']) {
+    for (const file of ['001_console_sessions','002_oidc_transactions','003_local_access_throttle','004_local_access_audit','005_local_identity','012_local_user_management']) {
       await pool.query(await readFile(new URL(`./postgres/${file}.sql`, import.meta.url), 'utf8'))
     }
     await pool.query(`DO $$ BEGIN

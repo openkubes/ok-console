@@ -311,4 +311,4 @@ control is presented as a security boundary.
 
 The opt-in host-process `ok-local` profile supports named local users and attended CLI
 administration without OIDC. See [setup, restrictions and recovery](docs/security/ok214-local-identity.md).
-The User & Project Management UI remains a simulation.
+Administrators manage Local accounts on the Console **Users** page (OK-260). The User & Project Management preview remains a simulation.

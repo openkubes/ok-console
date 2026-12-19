@@ -139,7 +139,7 @@ ensure_pg() {
 # a NOLOGIN identity owner and a non-owning runtime login with least privilege.
 migrate() {
   local f
-  for f in 001_console_sessions 002_oidc_transactions 003_local_access_throttle 004_local_access_audit 005_local_identity; do
+  for f in 001_console_sessions 002_oidc_transactions 003_local_access_throttle 004_local_access_audit 005_local_identity 012_local_user_management; do
     psql_admin < "bff/security/postgres/$f.sql" >/dev/null
   done
   [ -f "$STATE/pg-runtime" ] || openssl rand -hex 24 > "$STATE/pg-runtime"

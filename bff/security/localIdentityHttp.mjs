@@ -25,6 +25,9 @@ export const localIdentityPeer = (env, socket) => env.OK_CONSOLE_PROFILE !== KUB
       env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256)
 
 const ROOT = '/api/console/v0/local-identity'
+// Public operations authenticate by credential; every other operation requires a session.
+const PUBLIC = new Set(['login', 'redeem'])
+const OPERATIONS = new Set(['login','initialize','create','list','disable','recover','enable','set-role','reset','redeem','change-password'])
 const REJECTION = JSON.stringify({ error: { code: 'LOCAL_IDENTITY_REJECTED', message: 'Local identity request could not be completed.' } })
 
 export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, audit = async () => {}, allowPeer = () => true, management = true, ready = async () => true }) => async ({ request, response, pathname, correlationId }) => {
@@ -35,11 +38,11 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
   try {
     if (!allowPeer(request.socket)) throw new IdentityError(403)
     if (!management && operation !== 'login') throw new IdentityError(404)
-    if (!['login','initialize','create','list','disable','recover'].includes(operation)) throw new IdentityError(404)
+    if (!OPERATIONS.has(operation)) throw new IdentityError(404)
     if (request.method !== method) throw new IdentityError(405)
     if (method === 'POST' && request.headers.origin !== expectedOrigin) throw new IdentityError(403)
     let context
-    if (operation !== 'login') {
+    if (!PUBLIC.has(operation)) {
       context = await sessions.resolve(request.headers.cookie, { touch: false })
       if (!context) throw new IdentityError(401)
       if (method === 'POST' && !validateCsrf({ method, origin: request.headers.origin, expectedOrigin, token: request.headers['x-csrf-token'], context })) throw new IdentityError(403)
@@ -76,7 +79,9 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
         log: (cause, error) => console.error(JSON.stringify({ correlationId: boundedCorrelation(correlationId), event: 'LOCAL_IDENTITY_FAILED', cause, errorCode: startErrorCode(error) })),
       })
     } else {
-      const result = await identity.manage(operation, context, input, correlationId)
+      const result = operation === 'redeem' ? await identity.redeem(input, correlationId)
+        : operation === 'change-password' ? await identity.changePassword(context, input, correlationId)
+        : await identity.manage(operation, context, input, correlationId)
       response.writeHead(200, headers)
       response.end(JSON.stringify(result))
     }

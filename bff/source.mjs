@@ -26,6 +26,7 @@ export const createObservedStateSource = (environment = process.env, options = {
     caFile: environment.OK_CONSOLE_OBSERVED_STATE_CA_FILE,
     certificateFile: environment.OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE,
     privateKeyFile: environment.OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE,
+    reloadIntervalSeconds: environment.OK_CONSOLE_OBSERVED_STATE_TLS_RELOAD_INTERVAL_SECONDS,
   }))
 
   return new OpenKubesObservedStateAdapter({
@@ -59,7 +60,10 @@ export const createOk162SecondarySource = (environment = process.env) => {
   }
   return new OpenKubesObservedStateAdapter({
     url,
-    fetchImpl: createObservedStateMtlsFetchFromFiles({ caFile, certificateFile, privateKeyFile }),
+    fetchImpl: createObservedStateMtlsFetchFromFiles({
+      caFile, certificateFile, privateKeyFile,
+      reloadIntervalSeconds: environment.OK_CONSOLE_OBSERVED_STATE_TLS_RELOAD_INTERVAL_SECONDS,
+    }),
     timeoutMs: 1_000,
     staleAfterMs: positiveInteger(environment.OK_CONSOLE_OBSERVED_STATE_STALE_AFTER_MS, 300_000, 'OK_CONSOLE_OBSERVED_STATE_STALE_AFTER_MS'),
   })

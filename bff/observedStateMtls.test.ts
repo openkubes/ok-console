@@ -48,6 +48,16 @@ beforeAll(async () => {
   issue('renewed-client', 'trusted-ca', 'clientAuth', 'URI:spiffe://openkubes.io/ns/openkubes-console/sa/ok-console')
   issue('pinned-server', 'pinned-server', 'serverAuth', 'DNS:localhost')
   issue('renewed-server', 'rogue-ca', 'serverAuth', 'DNS:localhost')
+  const issueDated = (name: string, startDate: string, endDate: string, ca?: boolean) => {
+    openssl('genrsa', '-out', join(root, `${name}.key`), '2048')
+    openssl('req', '-new', '-key', join(root, `${name}.key`), '-subj', `/CN=${name}`, '-out', join(root, `${name}.csr`))
+    issueTestCertificate({ root, name, issuer: ca ? name : 'trusted-ca', selfSigned: !!ca, startDate, endDate,
+      extensions: ca ? 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n'
+        : 'extendedKeyUsage=clientAuth\nsubjectAltName=URI:spiffe://openkubes.io/ns/openkubes-console/sa/ok-console\n' })
+  }
+  issueDated('expired-client', '20200101000000Z', '20210101000000Z')
+  issueDated('future-client', '20450101000000Z', '20500101000000Z')
+  issueDated('expired-ca', '20200101000000Z', '20210101000000Z', true)
 
   const fixture = await new FixtureObservedStateAdapter(undefined, { now: () => new Date('2026-08-21T18:00:00Z') }).readSnapshot()
   const envelope = {
@@ -217,6 +227,34 @@ describe('observed-state file-backed TLS reload', () => {
     files.publish({ cert: 'renewed-client' })
     files.tick(2_000)
     expect(await (await fetch(peer.url)).text()).toBe(fingerprint('renewed-client'))
+  })
+
+  it('never replaces working material with an expired or future leaf or an all-expired trust bundle', async ({ onTestFinished }) => {
+    const peer = await startPeer('localhost')
+    onTestFinished(peer.close)
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    onTestFinished(() => { warning.mockRestore() })
+    const files = projectedTls()
+    const fetch = createObservedStateMtlsFetchFromFiles(files)
+    for (const cert of ['expired-client', 'future-client']) {
+      files.publish({ cert })
+      files.tick()
+      expect(await (await fetch(peer.url)).text()).toBe(fingerprint('console-bff'))
+    }
+    files.publish({ ca: pem('expired-ca.crt') })
+    files.tick()
+    expect((await fetch(peer.url)).status).toBe(200)
+    expect(warning).toHaveBeenCalledTimes(3)
+    // One currently valid certificate keeps an overlap bundle usable.
+    files.publish({ ca: Buffer.concat([pem('expired-ca.crt'), pem('trusted-ca.crt')]), cert: 'renewed-client' })
+    files.tick()
+    expect(await (await fetch(peer.url)).text()).toBe(fingerprint('renewed-client'))
+    expect(warning).toHaveBeenCalledTimes(3)
+  })
+
+  it('names the variable, never the path, when startup material is invalid', () => {
+    const files = projectedTls(Buffer.from('not a certificate'))
+    expect(() => createObservedStateMtlsFetchFromFiles(files)).toThrow(/^Invalid observed-state mTLS material in OK_CONSOLE_OBSERVED_STATE_CA_FILE\.$/)
   })
 
   it('validates old pin + new CA during overlap and rejects the old leaf after cutover', async ({ onTestFinished }) => {

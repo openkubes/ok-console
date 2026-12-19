@@ -107,6 +107,7 @@ export const createObservedStateMtlsFetch = ({ ca, certificate, privateKey }) =>
 
 export const createObservedStateMtlsFetchFromFiles = ({
   caFile, certificateFile, privateKeyFile, reloadIntervalSeconds = 30, now = () => performance.now(),
+  clock = () => Date.now(),
 }) => {
   const seconds = Number(reloadIntervalSeconds)
   if (/[^0-9]/.test(String(reloadIntervalSeconds)) || !(seconds >= 1 && seconds <= 3600)) {
@@ -118,22 +119,45 @@ export const createObservedStateMtlsFetchFromFiles = ({
     tlsFileState(privateKeyFile, 'OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE'),
   ].join('|')
 
-  const load = (state) => {
+  const invalid = (name) => new Error(`Invalid observed-state mTLS material in ${name}.`)
+  const current = (pem, time) => {
+    const certificate = new X509Certificate(pem)
+    return Date.parse(certificate.validFrom) <= time && time <= Date.parse(certificate.validTo)
+  }
+
+  // requireCurrent applies to reloads: never replace working material with an expired or
+  // not-yet-valid client leaf, or with a trust bundle that has no currently valid certificate.
+  const load = (state, { requireCurrent }) => {
+    let ca, cert, key, leaf
+    try {
+      ca = parseCertificates(readTlsFile(caFile))
+    } catch {
+      throw invalid('OK_CONSOLE_OBSERVED_STATE_CA_FILE')
+    }
+    try {
+      cert = readTlsFile(certificateFile)
+      leaf = parseCertificates(cert)[0]
+    } catch {
+      throw invalid('OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE')
+    }
+    if (requireCurrent) {
+      const time = clock()
+      if (!current(leaf, time)) throw invalid('OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE')
+      if (!ca.some(pem => current(pem, time))) throw invalid('OK_CONSOLE_OBSERVED_STATE_CA_FILE')
+    }
     let secureContext
     try {
-      const ca = parseCertificates(readTlsFile(caFile))
-      const cert = readTlsFile(certificateFile)
-      parseCertificates(cert)
+      key = readTlsFile(privateKeyFile)
       // This parses the private key and rejects key/leaf mismatches before publication.
-      secureContext = createSecureContext({ ca, cert, key: readTlsFile(privateKeyFile), minVersion: MIN_TLS_VERSION })
+      secureContext = createSecureContext({ ca, cert, key, minVersion: MIN_TLS_VERSION })
     } catch {
-      throw new Error('Invalid observed-state mTLS material.')
+      throw invalid('OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE')
     }
     if (fileState() !== state) throw new Error('Observed-state mTLS files changed during load.')
     return { state, fetch: fetchWithTls({ secureContext }) }
   }
 
-  let current = load(fileState())
+  let active = load(fileState(), { requireCurrent: false })
   const intervalMs = seconds * 1000
   let nextCheck = now() + intervalMs
   return (input, options) => {
@@ -142,12 +166,12 @@ export const createObservedStateMtlsFetchFromFiles = ({
       nextCheck = time + intervalMs
       try {
         const state = fileState()
-        if (state !== current.state) current = load(state)
+        if (state !== active.state) active = load(state, { requireCurrent: true })
       } catch {
         console.warn('Observed-state mTLS reload failed; keeping the last good material.')
       }
     }
     // Each invocation uses one context; a reload never mutates or closes an active socket.
-    return current.fetch(input, options)
+    return active.fetch(input, options)
   }
 }

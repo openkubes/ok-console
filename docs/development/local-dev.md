@@ -43,7 +43,7 @@ dedicated browser profile rather than your system keychain.
 
 | Command | Effect |
 | --- | --- |
-| `make dev-up` | Starts PostgreSQL and the BFF; applies idempotent migrations 001–005 and 012; rebuilds `dist/` unless `OKDEV_SKIP_BUILD=true` |
+| `make dev-up` | Starts PostgreSQL and the BFF; applies idempotent migrations 001–005, 012 and 014; rebuilds `dist/` unless `OKDEV_SKIP_BUILD=true` |
 | `make dev-restart` | Stops the BFF, rebuilds and starts it again. Use after frontend or BFF changes |
 | `make dev-down` | Stops the BFF and the PostgreSQL container. **The database volume and credentials are kept** |
 | `make dev-status` / `dev-logs` | Show state and readiness / follow the BFF log |

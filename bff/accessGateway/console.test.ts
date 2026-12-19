@@ -46,7 +46,7 @@ const setup = () => {
   }
   const store = { find: vi.fn(async () => ({ account_id: profile.operator.subject, grant_id: 'fixture-grant' })),
     accountEnabled: vi.fn(async () => true), revoke: vi.fn(async () => 1),
-    audit: vi.fn(async () => {}), issue: vi.fn(async () => 'fixture-gateway-token') }
+    audit: vi.fn(async () => {}), issue: vi.fn(async () => ({ token: 'fixture-gateway-token', expiresAt: new Date('2027-01-18T00:00:00Z') })) }
   const sessions = { resolve: vi.fn(async () => context), resolveDigest: vi.fn(async () => context) }
   const enrollment = { eligible: vi.fn(async () => [row]), revokedPullRoutes: vi.fn(async () => []) }
   const adapter = createGatewayConsoleAdapter({ profile, store, enrollment, sessions, expectedOrigin,

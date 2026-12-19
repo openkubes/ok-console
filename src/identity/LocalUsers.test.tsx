@@ -4,7 +4,7 @@ import LocalUsers from './LocalUsers'
 import SetPassword from './SetPassword'
 import { LocalUsersError, type LocalUser } from './localUsersClient'
 
-const admin: LocalUser = { id: '00000000-0000-4000-8000-000000000001', username: 'admin-one', enabled: true, administrator: true, createdAt: '2026-12-18T10:00:00Z', resetPending: false }
+const admin: LocalUser = { id: '00000000-0000-4000-8000-000000000001', username: 'admin-one', enabled: true, administrator: true, superAdmin: true, createdAt: '2026-12-18T10:00:00Z', resetPending: false }
 const bob: LocalUser = { id: '00000000-0000-4000-8000-000000000002', username: 'bob', enabled: true, administrator: false, createdAt: '2026-12-18T11:00:00Z', resetPending: true }
 const issued = (user: LocalUser) => ({ user, resetCode: 'ABCD-EFGH-JKMN-PQRS-TVWX', resetExpiresAt: '2026-12-18T12:15:00Z' })
 const client = (overrides = {}) => ({
@@ -15,6 +15,8 @@ const client = (overrides = {}) => ({
   enable: vi.fn(async () => issued(bob)),
   reset: vi.fn(async () => issued(bob)),
   changePassword: vi.fn(async () => ({ changed: true as const })),
+  policy: vi.fn(async () => ({ lifetimeDays: 30 as number | null, updatedAt: '2026-12-19T10:00:00Z' })),
+  setPolicy: vi.fn(async (lifetimeDays: number | null) => ({ lifetimeDays, updatedAt: '2026-12-19T11:00:00Z' })),
   ...overrides,
 })
 
@@ -83,6 +85,35 @@ describe('OK-260 Users page', () => {
     const onSessionEnded = vi.fn()
     render(<LocalUsers currentUsername="admin-one" onSessionEnded={onSessionEnded} client={client({ list: vi.fn(async () => { throw new LocalUsersError('ended', 401) }) })}/>)
     await waitFor(() => expect(onSessionEnded).toHaveBeenCalled())
+  })
+})
+
+describe('OK-261 credential lifetime policy', () => {
+  it('lets a Super Admin set Never expires and states that existing credentials are unchanged', async () => {
+    const api = client()
+    render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={api}/>)
+    expect(await screen.findByText('30 days')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: 'Never expires' }))
+    expect(screen.getByText(/Non-expiring credentials stay valid until they are revoked/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save policy' }))
+    expect(await screen.findByText('New kubeconfigs will not expire. Existing ones keep their expiry.')).toBeInTheDocument()
+    expect(api.setPolicy).toHaveBeenCalledWith(null)
+    fireEvent.click(screen.getByRole('radio', { name: /Expires after/ }))
+    fireEvent.change(screen.getByLabelText('Lifetime in days'), { target: { value: '0' } })
+    // The browser's own min constraint blocks this too; submit directly to exercise the component check.
+    fireEvent.submit(screen.getByRole('button', { name: 'Save policy' }).closest('form')!)
+    expect(await screen.findByText('Enter a whole number of days between 1 and 3650.')).toBeInTheDocument()
+    expect(api.setPolicy).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the policy read-only and Super Admin unavailable to a plain Administrator', async () => {
+    const plain = { ...admin, superAdmin: false }
+    const api = client({ list: vi.fn(async () => [plain, { ...bob, administrator: true, superAdmin: true, username: 'root' }]) })
+    render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={api}/>)
+    expect(await screen.findByText('Only a Super Admin can change this policy.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save policy' })).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Role for root' })).toBeDisabled()
+    expect(within(screen.getByLabelText('Role')).queryByRole('option', { name: 'Super Admin' })).toBeNull()
   })
 })
 

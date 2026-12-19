@@ -8,6 +8,8 @@ const ADMIN = 'local.users.admin'
 const REGISTER = 'clusters.register'
 const INITIALIZE = 'local.users.initialize'
 const RECOVER = 'local.users.recover'
+const POLICY = 'local.policy.admin'
+const ROLES = ['Reader', 'Administrator', 'Super Admin']
 export class IdentityError extends Error {
   constructor(status = 503) { super('Local identity request could not be completed.'); this.status = status }
 }
@@ -15,7 +17,7 @@ export const normalizeUsername = (value) => typeof value === 'string' ? value.no
 const validUsername = (value) => /^[a-z][a-z0-9._-]{2,31}$/.test(value)
 const validPassword = (value) => typeof value === 'string' && value.length >= 15 && Buffer.byteLength(value) <= 256
 const revisionFor = (row) => `local:${row.id}:${row.revision}`
-const publicAccount = (row) => ({ id: row.id, username: row.username, enabled: row.enabled, administrator: row.administrator,
+const publicAccount = (row) => ({ id: row.id, username: row.username, enabled: row.enabled, administrator: row.administrator, superAdmin: !!row.super_admin,
   ...(row.created_at ? { createdAt: new Date(row.created_at).toISOString() } : {}), resetPending: !!row.reset_digest })
 // Single-use reset codes: 100 random bits in Crockford base32, shown once. Only the SHA-256 digest is stored;
 // the code is never logged, audited or persisted. Expiry is set by the database clock.
@@ -71,24 +73,28 @@ export class LocalIdentity {
       const result = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR UPDATE', [context.subject.id])
       const row = result.rows[0]
       if (!row?.enabled || !row.administrator || revisionFor(row) !== context.authorizationRevision) throw new IdentityError(403)
+      if (permission === POLICY && !row.super_admin) throw new IdentityError(403)
+      return row
     } else if (context.subject.method !== 'Bootstrap' || permission === ADMIN
       || context.authorizationRevision !== this.authorizationRevision) throw new IdentityError(403)
   }
   async manage(operation, context, input, correlationId) {
     if (operation === 'recover' && !this.recoveryEnabled) throw new IdentityError(403)
-    const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : ADMIN
+    const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : operation === 'set-policy' ? POLICY : ADMIN
     // Hash only after authenticating/authorizing the request. Never expose verifier fields.
     return this.transaction(async (db) => {
       // One durable lock serializes last-admin decisions, one-time bootstrap and recovery.
       const lockedState = await db.query('SELECT * FROM ok_identity.state WHERE singleton=true FOR UPDATE')
       if (lockedState.rowCount !== 1) throw new IdentityError()
       if (operation === 'recover' && !lockedState.rows[0].initialized) throw new IdentityError(409)
-      await this.actor(db, context, permission)
+      const actorRow = await this.actor(db, context, permission)
+      if (operation === 'policy') return { policy: await this.policy(db) }
+      if (operation === 'set-policy') return this.setPolicy(db, context, input, correlationId)
       if (operation === 'list') {
-        const result = await db.query('SELECT id,username,enabled,administrator,created_at,reset_digest FROM ok_identity.accounts ORDER BY username LIMIT 1000')
+        const result = await db.query('SELECT id,username,enabled,administrator,super_admin,created_at,reset_digest FROM ok_identity.accounts ORDER BY username LIMIT 1000')
         return { users: result.rows.map(publicAccount) }
       }
-      if (['enable','set-role','reset'].includes(operation)) return this.administer(db, operation, context, input, correlationId)
+      if (['enable','set-role','reset'].includes(operation)) return this.administer(db, operation, context, input, correlationId, actorRow)
       if (operation === 'disable') {
         if (typeof input.id !== 'string' || !/^[0-9a-f-]{36}$/.test(input.id)) throw new IdentityError(400)
         const selected = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR UPDATE', [input.id])
@@ -98,6 +104,7 @@ export class LocalIdentity {
           const admins = await db.query('SELECT count(*)::int AS count FROM ok_identity.accounts WHERE administrator AND enabled')
           if (admins.rows[0].count <= 1) throw new IdentityError(409)
         }
+        if (row.enabled && row.super_admin && await this.lastEnabledSuperAdmin(db, row)) throw new IdentityError(409)
         await db.query('UPDATE ok_identity.accounts SET enabled=false,revision=revision+1 WHERE id=$1', [row.id])
         await this.revoke(db, row)
         await this.audit(db, context.subject.id, row.id, 'Disabled', correlationId)
@@ -129,8 +136,9 @@ export class LocalIdentity {
         row = updated.rows[0]
         await this.revoke(db, selected.rows[0])
       } else {
-        const inserted = await db.query(`INSERT INTO ok_identity.accounts(id,username,salt,verifier,hash_profile,administrator)
-          VALUES($1,$2,$3,$4,'scrypt-v1',$5) RETURNING *`, [randomUUID(), username, salt, verifier, operation === 'initialize' || input.administrator === true])
+        // The first administrator of a new installation is its Super Admin.
+        const inserted = await db.query(`INSERT INTO ok_identity.accounts(id,username,salt,verifier,hash_profile,administrator,super_admin)
+          VALUES($1,$2,$3,$4,'scrypt-v1',$5,$6) RETURNING *`, [randomUUID(), username, salt, verifier, operation === 'initialize' || input.administrator === true, operation === 'initialize'])
         row = inserted.rows[0]
         if (viaReset) {
           const issued = await this.issueReset(db, row)
@@ -146,6 +154,22 @@ export class LocalIdentity {
   async revoke(db, row) {
     await db.query(`UPDATE ok_console.sessions SET revoked_at=COALESCE(revoked_at,clock_timestamp()),revoke_reason=COALESCE(revoke_reason,'LOCAL_ACCOUNT_CHANGED')
       WHERE authentication_method='Local' AND authorization_revision=$1`, [revisionFor(row)])
+  }
+  // OK-261 installation-wide kubeconfig credential lifetime. null means "Never expires".
+  async policy(db) {
+    const result = await db.query('SELECT lifetime_days, updated_at FROM ok_console.local_credential_policy WHERE singleton')
+    const row = result.rows[0]
+    if (!row) throw new IdentityError()
+    return { lifetimeDays: row.lifetime_days, updatedAt: new Date(row.updated_at).toISOString() }
+  }
+  async setPolicy(db, context, input, correlationId) {
+    const days = input.lifetimeDays
+    if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 3650)) throw new IdentityError(400)
+    await db.query('SELECT 1 FROM ok_console.local_credential_policy WHERE singleton FOR UPDATE')
+    await db.query('UPDATE ok_console.local_credential_policy SET lifetime_days=$1, updated_at=clock_timestamp(), updated_by=$2 WHERE singleton', [days, context.subject.id])
+    // The policy value is not secret; the audit target records it. Existing credentials are unchanged.
+    await this.audit(db, context.subject.id, days === null ? 'credential-lifetime:never' : `credential-lifetime:${days}d`, 'PolicyChanged', correlationId)
+    return { policy: await this.policy(db) }
   }
   async target(db, input) {
     if (!validId(input.id)) throw new IdentityError(400)
@@ -168,15 +192,24 @@ export class LocalIdentity {
     return { user: publicAccount(account), resetCode: code, resetExpiresAt: new Date(account.reset_expires_at).toISOString() }
   }
   // Administrator operations on another account. Self-service uses change-password instead.
-  async administer(db, operation, context, input, correlationId) {
+  async lastEnabledSuperAdmin(db, row) {
+    if (!row.enabled || !row.super_admin) return false
+    const supers = await db.query('SELECT count(*)::int AS count FROM ok_identity.accounts WHERE super_admin AND enabled')
+    return supers.rows[0].count <= 1
+  }
+  async administer(db, operation, context, input, correlationId, actorRow) {
     const row = await this.target(db, input)
     if (row.id === context.subject.id) throw new IdentityError(409)
     if (operation === 'set-role') {
-      if (!['Reader','Administrator'].includes(input.role)) throw new IdentityError(400)
-      const administrator = input.role === 'Administrator'
-      if (row.administrator === administrator) return { user: publicAccount(row) }
+      if (!ROLES.includes(input.role)) throw new IdentityError(400)
+      const administrator = input.role !== 'Reader'
+      const superAdmin = input.role === 'Super Admin'
+      if (row.administrator === administrator && !!row.super_admin === superAdmin) return { user: publicAccount(row) }
+      // Only a Super Admin grants, removes or changes the role of a Super Admin.
+      if ((superAdmin || row.super_admin) && !actorRow?.super_admin) throw new IdentityError(403)
       if (!administrator && await this.lastEnabledAdmin(db, row)) throw new IdentityError(409)
-      const updated = await db.query('UPDATE ok_identity.accounts SET administrator=$2,revision=revision+1 WHERE id=$1 RETURNING *', [row.id, administrator])
+      if (!superAdmin && await this.lastEnabledSuperAdmin(db, row)) throw new IdentityError(409)
+      const updated = await db.query('UPDATE ok_identity.accounts SET administrator=$2,super_admin=$3,revision=revision+1 WHERE id=$1 RETURNING *', [row.id, administrator, superAdmin])
       await this.revoke(db, row)
       await this.audit(db, context.subject.id, row.id, 'RoleChanged', correlationId)
       return { user: publicAccount(updated.rows[0]) }
@@ -292,7 +325,7 @@ export class LocalIdentity {
       if (!current?.enabled || current.revision !== row.revision) throw new IdentityError(401)
       const issued = await this.sessions.create({
         subject: { id: row.id, providerId: 'installation-local', subjectId: row.id, displayName: row.username, method: 'Local', assurance: this.assurance },
-        scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER] : [...READER], authorizationRevision: revisionFor(row),
+        scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, ...(row.super_admin ? [POLICY] : [])] : [...READER], authorizationRevision: revisionFor(row),
       }, db)
       await this.audit(db, row.id, row.id, 'LoginGranted', correlationId)
       return issued

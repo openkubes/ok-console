@@ -110,8 +110,9 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
         if (!await activeConnection()) return await deny(404)
         if (!await verify() || !isActive()) return await deny(503)
         if (availability) return send(200, '{"available":true}', { 'Content-Type': 'application/json' })
-        const token = await store.issue(context, requestId).catch(error => { onStorageFailure(); throw error })
-        if (!token) return await deny(403)
+        const issued = await store.issue(context, requestId).catch(error => { onStorageFailure(); throw error })
+        if (!issued) return await deny(403)
+        const { token, expiresAt } = issued
         if (!isActive()) return send(503)
         const config = JSON.stringify({
           apiVersion: 'v1', kind: 'Config',
@@ -120,7 +121,8 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
           contexts: [{ name: profile.clusterName, context: { cluster: profile.clusterName, user: 'openkubes-local', namespace: profile.namespace } }],
           'current-context': profile.clusterName,
         }) + '\n'
-        send(200, config, { 'Content-Type': 'application/yaml', 'Content-Disposition': `attachment; filename="${profile.clusterName}.kubeconfig"` })
+        send(200, config, { 'Content-Type': 'application/yaml', 'Content-Disposition': `attachment; filename="${profile.clusterName}.kubeconfig"`,
+          'X-Credential-Expires-At': expiresAt ? new Date(expiresAt).toISOString() : 'never' })
       } catch {
         if (!response.headersSent) send(503)
         else response.destroy()

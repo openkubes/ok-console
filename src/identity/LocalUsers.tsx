@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { createLocalUsersClient, LocalUsersError, type IssuedReset, type LocalUser, type Role } from './localUsersClient'
+import { createLocalUsersClient, LocalUsersError, type CredentialPolicy, type IssuedReset, type LocalUser, type Role } from './localUsersClient'
 import './localUsers.css'
 
 type Client = ReturnType<typeof createLocalUsersClient>
-const roleOf = (user: LocalUser): Role => user.administrator ? 'Administrator' : 'Reader'
+const roleOf = (user: LocalUser): Role => user.superAdmin ? 'Super Admin' : user.administrator ? 'Administrator' : 'Reader'
 const USERNAME = /^[a-z][a-z0-9._-]{2,31}$/
 const formatTime = (value?: string) => value ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—'
 
@@ -22,6 +22,45 @@ function ResetCodeNotice({ issued, onDone }: { issued: IssuedReset & { reason: s
     <p>Password setup page: <a href={link}>{link}</a> <button type="button" className="secondary-button" onClick={() => copy('link')}>{copied === 'link' ? 'Copied' : 'Copy link'}</button></p>
     <p>Share the link and the code with {issued.user.username} through a trusted channel.</p>
     <button type="button" className="primary-button" onClick={onDone}>Done</button>
+  </section>
+}
+
+// OK-261: installation-wide lifetime of newly downloaded kubeconfig credentials. Only a Super Admin can change it.
+function CredentialLifetime({ client, editable, onSessionEnded }: { client: Client, editable: boolean, onSessionEnded: () => void }) {
+  const [policy, setPolicy] = useState<CredentialPolicy>()
+  const [never, setNever] = useState(false)
+  const [days, setDays] = useState('30')
+  const [message, setMessage] = useState<{ text: string, error: boolean }>()
+  const [busy, setBusy] = useState(false)
+  const apply = (value: CredentialPolicy) => { setPolicy(value); setNever(value.lifetimeDays === null); if (value.lifetimeDays !== null) setDays(String(value.lifetimeDays)) }
+  useEffect(() => { client.policy().then(apply).catch(() => setMessage({ text: 'The credential policy is unavailable.', error: true })) }, [client])
+  const save = async (event: FormEvent) => {
+    event.preventDefault()
+    const value = never ? null : Number(days)
+    if (value !== null && !(Number.isInteger(value) && value >= 1 && value <= 3650)) return setMessage({ text: 'Enter a whole number of days between 1 and 3650.', error: true })
+    setBusy(true); setMessage(undefined)
+    try {
+      apply(await client.setPolicy(value))
+      setMessage({ text: value === null ? 'New kubeconfigs will not expire. Existing ones keep their expiry.' : `New kubeconfigs will expire after ${value} days. Existing ones keep their expiry.`, error: false })
+    } catch (failure) {
+      if (failure instanceof LocalUsersError && failure.status === 401) return onSessionEnded()
+      setMessage({ text: failure instanceof Error ? failure.message : 'The policy could not be saved.', error: true })
+    } finally { setBusy(false) }
+  }
+  const current = policy === undefined ? 'Loading…' : policy.lifetimeDays === null ? 'Never expires' : `${policy.lifetimeDays} days`
+  return <section className="panel local-users-section" aria-labelledby="credential-lifetime-title">
+    <div className="panel-title"><div><span className="eyebrow">Installation policy</span><h2 id="credential-lifetime-title">Kubeconfig credential lifetime</h2></div></div>
+    <p>Current: <strong>{current}</strong>. Applies to kubeconfigs downloaded from now on. Existing credentials keep their expiry, and every credential can still be revoked; disabling an account or removing access also ends it.</p>
+    {editable ? <form className="local-users-form local-users-policy" onSubmit={save}>
+      <fieldset><legend className="sr-only">Lifetime</legend>
+        <label className="local-users-choice"><input type="radio" name="lifetime" checked={!never} onChange={() => setNever(false)}/><span>Expires after</span>
+          <input type="number" aria-label="Lifetime in days" min={1} max={3650} step={1} value={days} disabled={never} onChange={(event) => setDays(event.target.value)}/><span>days</span></label>
+        <label className="local-users-choice"><input type="radio" name="lifetime" checked={never} onChange={() => setNever(true)}/><span>Never expires</span></label>
+      </fieldset>
+      {never && <p className="local-users-warning">Non-expiring credentials stay valid until they are revoked, the account is disabled or access is removed.</p>}
+      <div><button type="submit" className="primary-button" disabled={busy || policy === undefined}>{busy ? 'Saving…' : 'Save policy'}</button></div>
+    </form> : <p>Only a Super Admin can change this policy.</p>}
+    {message && <p className={message.error ? 'local-users-error' : 'local-users-note'} role={message.error ? 'alert' : 'status'}>{message.text}</p>}
   </section>
 }
 
@@ -98,10 +137,15 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
     event.preventDefault()
     const name = username.trim().toLowerCase()
     if (!USERNAME.test(name)) return setError('Usernames are 3–32 characters: lowercase letters, digits, “.”, “_” or “-”, starting with a letter.')
-    await run('create', () => client.create(name, role), (user) => `Created ${user.username} as ${role}.`, 'New account')
+    await run('create', async () => {
+      const created = await client.create(name, role)
+      // Super Admin is granted by a Super Admin after creation, through the audited role change.
+      return role === 'Super Admin' ? { ...created, user: (await client.setRole(created.user.id, role)).user } : created
+    }, (user) => `Created ${user.username} as ${role}.`, 'New account')
     setUsername(''); setRole('Reader')
   }
 
+  const selfSuper = users?.find((user) => user.username === currentUsername)?.superAdmin === true
   return <div className="local-users">
     <header className="page-title"><div><span className="eyebrow">Access</span><h1>Users</h1><p>Local accounts for this Console. Console roles control what a user can see and do in the Console. They grant no Kubernetes access; each cluster's own RBAC decides that.</p></div></header>
     <div className="local-users-status" role="status" aria-live="polite">{notice}</div>
@@ -116,7 +160,7 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
         <p>The new user sets their own password with a one-time activation code. Usernames cannot be changed later.</p>
         <form className="local-users-form local-users-create" onSubmit={create}>
           <label><span>Username</span><input value={username} onChange={(event) => setUsername(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={32} required/></label>
-          <label><span>Role</span><select value={role} onChange={(event) => setRole(event.target.value as Role)}><option>Reader</option><option>Administrator</option></select></label>
+          <label><span>Role</span><select value={role} onChange={(event) => setRole(event.target.value as Role)}><option>Reader</option><option>Administrator</option>{selfSuper && <option>Super Admin</option>}</select></label>
           <div><button type="submit" className="primary-button" disabled={busy === 'create'}>{busy === 'create' ? 'Creating…' : 'Create user'}</button></div>
         </form>
       </section>
@@ -129,9 +173,9 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
             const pending = busy?.endsWith(user.id)
             return <tr key={user.id}>
               <th scope="row">{user.username}{self && <small>You</small>}</th>
-              <td><select aria-label={`Role for ${user.username}`} value={roleOf(user)} disabled={self || pending}
+              <td><select aria-label={`Role for ${user.username}`} value={roleOf(user)} disabled={self || pending || (user.superAdmin && !selfSuper)}
                 onChange={(event) => run(`role:${user.id}`, () => client.setRole(user.id, event.target.value as Role), (changed) => `${changed.username} is now ${roleOf(changed)}. Their sessions were signed out.`)}>
-                <option>Reader</option><option>Administrator</option></select></td>
+                <option>Reader</option><option>Administrator</option><option disabled={!selfSuper}>Super Admin</option></select></td>
               <td><span className={`status ${user.enabled ? 'status-ready' : 'status-failed'}`}>{user.enabled ? 'Enabled' : 'Disabled'}</span>{user.resetPending && user.enabled && <small>Password setup pending</small>}</td>
               <td>{formatTime(user.createdAt)}</td>
               <td><div className="local-users-actions">{!self && <>
@@ -147,6 +191,7 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
         </table></div>
       </section>
     </>}
+    {access === 'admin' && users && <CredentialLifetime client={client} editable={selfSuper} onSessionEnded={onSessionEnded}/>}
     <ChangePassword client={client} onSessionEnded={onSessionEnded}/>
   </div>
 }

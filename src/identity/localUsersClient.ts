@@ -1,9 +1,11 @@
 import { csrfToken } from '../auth/authClient'
 
 // OK-260: client for the existing Local Identity routes. Credentials and reset codes stay in memory only.
-export type LocalUser = { id: string, username: string, enabled: boolean, administrator: boolean, createdAt?: string, resetPending: boolean }
+export type LocalUser = { id: string, username: string, enabled: boolean, administrator: boolean, superAdmin?: boolean, createdAt?: string, resetPending: boolean }
+// lifetimeDays null means "Never expires".
+export type CredentialPolicy = { lifetimeDays: number | null, updatedAt: string }
 export type IssuedReset = { user: LocalUser, resetCode: string, resetExpiresAt: string }
-export type Role = 'Reader' | 'Administrator'
+export type Role = 'Reader' | 'Administrator' | 'Super Admin'
 
 export const localUsersEnabled = ['local', 'local-oidc'].includes(String(import.meta.env.VITE_CONSOLE_AUTH_MODE))
 
@@ -43,9 +45,11 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
   }
   return {
     list: async () => (await request<{ users: LocalUser[] }>('list')).users,
-    create: (username: string, role: Role) => request<IssuedReset>('create', { username, consoleReader: true, administrator: role === 'Administrator' }, 'That username is already taken or the account limit is reached.'),
-    setRole: (id: string, role: Role) => request<{ user: LocalUser }>('set-role', { id, role }, 'The last enabled administrator and your own account cannot be demoted.'),
-    disable: (id: string) => request<{ user: LocalUser }>('disable', { id }, 'The last enabled administrator cannot be disabled.'),
+    create: (username: string, role: Role) => request<IssuedReset>('create', { username, consoleReader: true, administrator: role !== 'Reader' }, 'That username is already taken or the account limit is reached.'),
+    setRole: (id: string, role: Role) => request<{ user: LocalUser }>('set-role', { id, role }, 'The last enabled administrator or Super Admin and your own account cannot be demoted.'),
+    policy: async () => (await request<{ policy: CredentialPolicy }>('policy')).policy,
+    setPolicy: async (lifetimeDays: number | null) => (await request<{ policy: CredentialPolicy }>('set-policy', { lifetimeDays })).policy,
+    disable: (id: string) => request<{ user: LocalUser }>('disable', { id }, 'The last enabled administrator or Super Admin cannot be disabled.'),
     enable: (id: string) => request<IssuedReset>('enable', { id }, 'This account is already enabled.'),
     reset: (id: string) => request<IssuedReset>('reset', { id }, 'Enable the account first. Use Change password for your own account.'),
     changePassword: (currentPassword: string, newPassword: string) => request<{ changed: true }>('change-password', { currentPassword, newPassword }, 'Your account changed meanwhile. Sign in again.'),

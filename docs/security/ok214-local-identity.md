@@ -36,7 +36,7 @@ possession factor remains required for more than one operator, production, or a 
 ## Installation authority and storage
 
 Use a dedicated disposable/local PostgreSQL database. Apply numbered migrations
-`bff/security/postgres/001` through `005`, then `012` (OK-260 user management), as the migration identity, not the application
+`bff/security/postgres/001` through `005`, then `012` (OK-260 user management) and `014` (OK-261 policy and Super Admin), as the migration identity, not the application
 or CLI. Migration 005 supplies the authentication-audit table missing from the earlier
 standalone SQL directory (the existing shared deployment has its own audit migration).
 It adds `Local` to closed database method constraints without changing existing methods.
@@ -134,6 +134,17 @@ Usernames are immutable. Account management stays disabled in the in-cluster OK-
   password from the table; they use Change password.
 - **Audit.** `ok_identity.audit` records `Created`, `RoleChanged`, `Disabled`, `Enabled`,
   `PasswordReset` and `PasswordChanged` with actor and target IDs only.
+
+- **Super Admin (OK-261).** A Super Admin is an Administrator who may also change installation policy and grant
+  or remove Super Admin. The first initialized administrator is a Super Admin; migration 014 makes every
+  enabled Administrator of an existing installation a Super Admin once. Only a Super Admin changes the role of a
+  Super Admin. The last enabled Super Admin cannot be demoted or disabled. Super Admins hold
+  `local.policy.admin` in their session.
+- **Kubeconfig credential lifetime (OK-261).** The Users page shows the installation-wide lifetime of newly
+  downloaded Local kubeconfig credentials: a number of days (default 30) or *Never expires*. Only a Super Admin
+  can change it. The policy applies at issuance only: existing credentials keep their expiry and every
+  credential remains revocable. Changes are audited as `PolicyChanged` with the new value. Grant the runtime role
+  `SELECT, UPDATE` on `ok_console.local_credential_policy`, and a gateway-only role `SELECT`.
 
 MFA, display names, email delivery of codes and production Local login remain out of scope
 (ADR-046 §16 Decision 1).

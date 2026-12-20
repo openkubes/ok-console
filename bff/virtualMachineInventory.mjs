@@ -39,7 +39,8 @@ function row(value) {
   if (operatingSystem !== null && operatingSystem !== 'Ubuntu 24.04 LTS' && !matches(LABEL, operatingSystem)) invalid()
   return {
     name: name(item.name), namespace: item.namespace,
-    management: choice(MANAGEMENT, item.management), status: choice(STATUSES, item.status),
+    // A future Producer ownership type is presented conservatively instead of hiding the inventory.
+    management: MANAGEMENT.includes(item.management) ? item.management : 'Unverified', status: choice(STATUSES, item.status),
     conditions: list(item.conditions, 16, candidate => {
       const condition = record(candidate)
       if (!matches(/^[A-Za-z][A-Za-z0-9]{0,62}$/, condition.type)) invalid()

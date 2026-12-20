@@ -146,15 +146,26 @@ The source reports `unavailable` for incomplete reads. An observed inventory may
 contain zero VMs. It carries at most 100 VMs. When more VMs exist in the configured
 namespaces, the observed inventory carries the first 100 and the optional
 `truncated: true`. Absence of `truncated` means the list is complete; `truncated`
-never accompanies `unavailable`. The BFF and the browser suppress stale VM
-observations.
+never accompanies `unavailable`.
+
+Freshness is presentation-only: the BFF adds `stale: true` to an observed
+inventory whose rows are outside the freshness window (aged inventory, stale
+source, or an unreachable source with a previously observed inventory). The
+rows and `observedAt` are the last observation; the browser shows them marked
+stale. A Producer cannot set `stale`, and a Producer-reported `unavailable`
+stays `unavailable`. An unknown `management` value from a newer Producer is
+presented as `Unverified`; other unknown fields are ignored.
 
 `GET /overview?vmClusterId=<cluster id>` with the same header selects the VM
 inventory of one authorized cluster (primary, Pull or Outbound). It requires
 `clusters.read` (403 otherwise) and exactly one selector in the `cluster-<name>`
 form (400 otherwise). `data.virtualMachineInventory` is absent when that cluster
-reports no VM inventory, or when the cluster is unknown or not visible; it is
-`unavailable` when the selected cluster's source is unavailable or stale.
+reports no VM inventory, or when the cluster is unknown or not visible. A stale
+or unreachable source returns the last observed inventory marked `stale`, or no
+inventory when none was observed. For Pull clusters the last inventory is held
+in BFF process memory (bounded, per enrollment); after a restart the tab stays
+hidden until the next current observation. Outbound replays its persisted
+snapshot.
 
 The management classification is `OpenKubes` (owned by a verified OpenKubesVM
 controller), `CAPK` (owned by a Cluster API KubevirtMachine verified by UID),

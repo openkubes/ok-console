@@ -361,7 +361,7 @@ describe('Console enrollment boundary', () => {
     expect(readSnapshot).toHaveBeenCalledWith({ includeWorkloadInventory: false })
   })
 
-  it('keeps an unconfigured Pull VM inventory absent and makes an unavailable or stale source unavailable', async () => {
+  it('never introduces a Pull VM inventory for a stale or unreachable cluster that has not reported one', async () => {
     let observation: unknown = targetObservation()
     const project = createEnrollmentProjection({ store: { eligible: async () => [row], activate: async () => true },
       routes: new Map([[route.id, route]]), createSource: () => ({ readSnapshot: async () => {
@@ -370,11 +370,45 @@ describe('Console enrollment boundary', () => {
       } }) })
     const select = () => project({ primary: vmPrimary(), scope, resource: '/overview', vmClusterId: 'cluster-target' })
     expect((await select()).virtualMachineInventory).toBeUndefined()
-    const unavailable = { schema: vmSchema, clusterId: 'cluster-target', status: 'unavailable' }
-    observation = targetObservation({ virtualMachineInventory: observedVMs(), sourceHealth: { freshness: 'Stale' } })
-    expect((await select()).virtualMachineInventory).toEqual(unavailable)
+    observation = targetObservation({ sourceHealth: { freshness: 'Stale' } })
+    expect((await select()).virtualMachineInventory).toBeUndefined()
     observation = undefined
+    expect((await select()).virtualMachineInventory).toBeUndefined()
+    // A Producer-reported failure stays unavailable.
+    const unavailable = { schema: vmSchema, clusterId: 'cluster-target', status: 'unavailable' }
+    observation = targetObservation({ virtualMachineInventory: unavailable })
     expect((await select()).virtualMachineInventory).toEqual(unavailable)
+  })
+
+  it('keeps the last observed Pull VM rows visible as stale while the source is stale or unreachable', async () => {
+    const inventory = observedVMs()
+    let observation: unknown = targetObservation({ virtualMachineInventory: inventory })
+    const createSource = () => ({ readSnapshot: async () => {
+      if (!observation) throw new Error('source unavailable')
+      return observation
+    } })
+    const project = createEnrollmentProjection({ store: { eligible: async () => [row], activate: async () => true },
+      routes: new Map([[route.id, route]]), createSource })
+    const select = () => project({ primary: vmPrimary(), scope, resource: '/overview', vmClusterId: 'cluster-target' })
+      .then(result => result.virtualMachineInventory)
+    expect(await select()).toEqual(inventory)
+    observation = undefined
+    expect(await select()).toEqual({ ...inventory, stale: true })
+    observation = targetObservation({ sourceHealth: { freshness: 'Stale' } })
+    expect(await select()).toEqual({ ...inventory, stale: true })
+    // The Producer now reports no inventory (not configured or KubeVirt removed): hidden, and forgotten.
+    observation = targetObservation()
+    expect(await select()).toBeUndefined()
+    observation = undefined
+    expect(await select()).toBeUndefined()
+    // A different enrollment of the same cluster never receives the remembered rows.
+    observation = targetObservation({ virtualMachineInventory: inventory })
+    await select()
+    observation = undefined
+    const reEnrolled = createEnrollmentProjection({ store: { eligible: async () => [{ ...row, intent_id: uid }], activate: async () => true },
+      routes: new Map([[route.id, route]]), createSource })
+    expect((await reEnrolled({ primary: vmPrimary(), scope, resource: '/overview', vmClusterId: 'cluster-target' })).virtualMachineInventory)
+      .toBeUndefined()
   })
 
   it('replays the persisted Outbound VM inventory with the same freshness handling', async () => {
@@ -383,8 +417,12 @@ describe('Console enrollment boundary', () => {
     expect((await outboundSource(pushed).readSnapshot()).virtualMachineInventory).toEqual(stored.virtualMachineInventory)
     const aged = { ...stored, virtualMachineInventory: observedVMs(new Date(Date.now() - 10 * 60_000).toISOString()) }
     expect((await outboundSource({ ...pushed, outbound_snapshot: aged }).readSnapshot()).virtualMachineInventory)
-      .toEqual({ schema: vmSchema, clusterId: 'cluster-target', status: 'unavailable' })
-    expect((await outboundSource(pushed, Date.now() + 10 * 60_000).readSnapshot()).virtualMachineInventory).toBeUndefined()
+      .toEqual({ ...aged.virtualMachineInventory, stale: true })
+    expect((await outboundSource(pushed, Date.now() + 10 * 60_000).readSnapshot()).virtualMachineInventory)
+      .toEqual({ ...stored.virtualMachineInventory, stale: true })
+    const failed = { schema: vmSchema, clusterId: 'cluster-target', status: 'unavailable' }
+    expect((await outboundSource({ ...pushed, outbound_snapshot: { ...stored, virtualMachineInventory: failed } }, Date.now() + 10 * 60_000)
+      .readSnapshot()).virtualMachineInventory).toEqual(failed)
     const absent = { ...pushed, outbound_snapshot: targetObservation() }
     expect((await outboundSource(absent).readSnapshot()).virtualMachineInventory).toBeUndefined()
 
@@ -396,7 +434,12 @@ describe('Console enrollment boundary', () => {
       ...stored, observedAt: new Date(Date.now() - 10 * 60_000).toISOString() } }] }, routes: new Map(),
     outbound: { url: new URL('https://receiver.example.test'), namespace: 'observations' } })
     expect((await stale({ primary: vmPrimary(), scope, resource: '/overview', vmClusterId: 'cluster-target' })).virtualMachineInventory)
-      .toEqual({ schema: vmSchema, clusterId: 'cluster-target', status: 'unavailable' })
+      .toEqual({ ...stored.virtualMachineInventory, stale: true })
+    const neverReported = createEnrollmentProjection({ store: { eligible: async () => [{ ...pushed, outbound_snapshot: {
+      ...targetObservation(), observedAt: new Date(Date.now() - 10 * 60_000).toISOString() } }] }, routes: new Map(),
+    outbound: { url: new URL('https://receiver.example.test'), namespace: 'observations' } })
+    expect((await neverReported({ primary: vmPrimary(), scope, resource: '/overview', vmClusterId: 'cluster-target' })).virtualMachineInventory)
+      .toBeUndefined()
   })
 
   it('persists the pushed VM inventory alongside the workload inventory', async () => {

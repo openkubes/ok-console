@@ -2,14 +2,13 @@ import { createObservedStateMtlsFetch } from '../adapters/mtlsFetch.mjs'
 import { OpenKubesObservedStateAdapter } from '../adapters/openKubesObservedState.mjs'
 import { ConsoleBffError } from '../contract.mjs'
 import { readHostingObservation } from '../ok162Pilot.mjs'
-import { VM_INVENTORY_SCHEMA } from '../virtualMachineInventory.mjs'
 import { WORKLOAD_INVENTORY_SCHEMA } from '../workloadInventory.mjs'
 import { outboundSource } from './outbound.mjs'
 import { hasManagedLifecycle, outboundRoute } from './settings.mjs'
 import { boundLifecycleTargets, lifecycleEvidenceId, projectBoundLifecycle } from './lifecycle.mjs'
 
 const unavailableInventory = (clusterId) => ({ schema: WORKLOAD_INVENTORY_SCHEMA, clusterId, status: 'unavailable' })
-const unavailableVMInventory = (clusterId) => ({ schema: VM_INVENTORY_SCHEMA, clusterId, status: 'unavailable' })
+const MAX_REMEMBERED_VM_INVENTORIES = 64
 const sourceFor = (route, row) => new OpenKubesObservedStateAdapter({
   url: route.endpoint, expectedClusterUid: row.cluster_uid, timeoutMs: 1800,
   fetchImpl: createObservedStateMtlsFetch({ ca: row.server_certificate, certificate: route.clientCertificate, privateKey: route.clientKey }),
@@ -57,7 +56,16 @@ export function resolveCatalogueConnection({ primary, catalogue = primary.cluste
   return { pushes, route, clusterId, evidenceId, previous, managed, reference }
 }
 
-export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleBindings = new Map(), createSource = sourceFor, primaryEndpoint, primaryClusterUid, activatePull = true }) => async ({ primary, scope, resource, inventoryClusterId: workloadClusterId, vmClusterId }) => {
+export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleBindings = new Map(), createSource = sourceFor, primaryEndpoint, primaryClusterUid, activatePull = true }) => {
+  // The last current VM inventory per enrollment and cluster, held in this process only and bounded. It lets a
+  // temporarily stale or unreachable source keep its rows visible as stale; a restart forgets it (tab hidden).
+  const lastVMInventory = new Map()
+  const remember = (key, inventory) => {
+    lastVMInventory.delete(key)
+    lastVMInventory.set(key, inventory)
+    if (lastVMInventory.size > MAX_REMEMBERED_VM_INVENTORIES) lastVMInventory.delete(lastVMInventory.keys().next().value)
+  }
+  return async ({ primary, scope, resource, inventoryClusterId: workloadClusterId, vmClusterId }) => {
   // One selected cluster per request: either its workload inventory or its VM inventory.
   const inventoryClusterId = workloadClusterId ?? vmClusterId
   const list = resource === '/clusters' || resource === '/overview'
@@ -97,17 +105,23 @@ export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleB
       revision: observed?.cluster.revision ?? 'unknown', evidenceId: reference, capabilities: previous?.capabilities ?? [],
       lifecycle: current ? observed.cluster.lifecycle : [],
     }
-    return { cluster, reference, observed, current, pullRouteId: pushes ? undefined : row.route_id, activatedPull: !pushes && Boolean(row.activated_at) }
+    return { cluster, reference, observed, current, pullRouteId: pushes ? undefined : row.route_id, activatedPull: !pushes && Boolean(row.activated_at),
+      vmKey: `${row.intent_id}/${clusterId}` }
   }))
   const allowed = views.filter(Boolean)
   if (!allowed.length) return primary
   for (const binding of bindings) projectBoundLifecycle(binding, allowed)
   const enrolledClusterIds = allowed.map(view => view.cluster.id)
   if (vmClusterId) {
-    // A current source without VM inventory configured reports none, so the view stays hidden.
+    // Absent from a current source means not configured or no KubeVirt: hidden. A Producer-reported unavailable
+    // stays unavailable. A stale or unreachable source shows the last observed rows as stale, or nothing at all.
     const selected = allowed[0]
-    return { ...primary, enrolledClusterIds, virtualMachineInventory: selected.current
-      ? selected.observed.virtualMachineInventory : unavailableVMInventory(vmClusterId) }
+    const reported = selected.observed?.virtualMachineInventory
+    if (selected.current && !reported) lastVMInventory.delete(selected.vmKey)
+    if (selected.current && reported?.status === 'observed' && !reported.stale) remember(selected.vmKey, reported)
+    const last = reported ?? lastVMInventory.get(selected.vmKey)
+    return { ...primary, enrolledClusterIds, virtualMachineInventory: selected.current ? reported
+      : last?.status === 'observed' ? { ...last, stale: true } : last }
   }
   if (inventoryClusterId) {
     const selected = allowed[0]
@@ -143,4 +157,5 @@ export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleB
     observedAt: view.observed?.observedAt ?? primary.observedAt, sourceRevision: view.observed?.sourceRevision ?? primary.sourceRevision,
     sourceHealth: { freshness: view.observed?.freshness ?? 'Unknown', warnings: [] },
   }
+}
 }

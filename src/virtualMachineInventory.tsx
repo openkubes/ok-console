@@ -22,16 +22,12 @@ function InventoryState({ title, description }: { title: string; description: st
   return <section className="panel" role="status"><h2>{title}</h2><p>{description}</p></section>
 }
 
-/** Presents one cluster's VM inventory. Unavailable and stale inventory stay visible as explicit states. */
-export function VirtualMachineInventoryView({ inventory, clusterName, stale = false }: {
+/** Presents one cluster's VM inventory. Unavailable stays an explicit state; stale rows stay visible, marked stale. */
+export function VirtualMachineInventoryView({ inventory, clusterName, stale: staleSource = false }: {
   inventory?: VirtualMachineInventory; clusterName?: string; stale?: boolean
 }) {
   const [ownership, setOwnership] = useState<OwnershipFilter>('openkubes')
   const [namespace, setNamespace] = useState('')
-  if (inventory?.status === 'observed' && stale) {
-    return <InventoryState title="VM inventory is stale"
-      description={`The last virtual machine observation${clusterName ? ` on ${clusterName}` : ''} is outside its freshness window and is not presented as current.`}/>
-  }
   if (inventory?.status !== 'observed' || !clusterName) {
     return <InventoryState title="VM inventory unavailable"
       description={`Current virtual machine observations are unavailable${clusterName ? ` for ${clusterName}` : ' for this session'}.`}/>
@@ -42,6 +38,7 @@ export function VirtualMachineInventoryView({ inventory, clusterName, stale = fa
   const selected = namespaces.includes(namespace) ? namespace : ''
   const rows = owned.filter(vm => !selected || vm.namespace === selected)
   const total = inventory.virtualMachines.length
+  const stale = staleSource || inventory.stale === true
   return <section className="panel workload-inventory-detail" aria-label="Virtual Machine inventory">
     <div className="workload-toolbar">
       <div className="cluster-filters" role="group" aria-label="VM ownership">
@@ -57,8 +54,11 @@ export function VirtualMachineInventoryView({ inventory, clusterName, stale = fa
         </select>
       </label>
       <span className="workload-count" aria-live="polite">{rows.length} {rows.length === 1 ? 'VM' : 'VMs'}</span>
-      <span>Cluster {clusterName} · Observed {formatObservedAt(inventory.observedAt)}</span>
+      <span>Cluster {clusterName} · {stale ? 'Last observed' : 'Observed'} {formatObservedAt(inventory.observedAt)}</span>
     </div>
+    {stale && <p className="data-warning" role="alert">
+      VM inventory is stale. These rows are the last observation from {formatObservedAt(inventory.observedAt)} and may no longer be current.
+    </p>}
     {inventory.truncated && <p className="data-warning" role="note">
       Showing the first {total} virtual machines; the inventory is truncated.
     </p>}

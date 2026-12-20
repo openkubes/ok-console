@@ -21,14 +21,12 @@ export function outboundSource(row, now = Date.now()) {
       now - Date.parse(stored.evidence[0].observedAt) > DEFAULT_STALE_AFTER_MS
     const inventory = stored.workloadInventory
     const vms = stored.virtualMachineInventory
-    // A stale snapshot makes the selected VM inventory unavailable downstream. A current snapshot replays the
-    // stored VM inventory and downgrades an observed list that has aged out of the freshness window.
-    const vmAged = vms?.status === 'observed' && !(now - Date.parse(vms.observedAt) <= DEFAULT_STALE_AFTER_MS)
+    // The last pushed VM inventory is replayed; observed rows outside the freshness window are marked stale.
+    const vmStale = vms?.status === 'observed' && (stale || !(now - Date.parse(vms.observedAt) <= DEFAULT_STALE_AFTER_MS))
     return { ...stored, sourceHealth: { freshness: stale ? 'Stale' : 'Current' },
       ...(inventory && !stale && inventory.status === 'observed' && now - Date.parse(inventory.observedAt) <= DEFAULT_STALE_AFTER_MS
         ? { workloadInventory: inventory } : { workloadInventory: undefined }),
-      virtualMachineInventory: !vms || stale ? undefined
-        : vmAged ? { schema: vms.schema, clusterId: vms.clusterId, status: 'unavailable' } : vms }
+      virtualMachineInventory: vmStale ? { ...vms, stale: true } : vms }
   } }
 }
 

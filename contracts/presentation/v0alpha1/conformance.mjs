@@ -49,9 +49,11 @@ test('accepts an explicitly truncated observed VM inventory only', () => {
   const observed = json(vmInventoryExample)
   assert.equal(validateInventory({ ...observed, truncated: true }), true, JSON.stringify(validateInventory.errors))
   assert.equal(validateInventory({ ...observed, truncated: false }), false)
+  assert.equal(validateInventory({ ...observed, truncated: true, stale: true }), true, JSON.stringify(validateInventory.errors))
   const { schema: id, clusterId } = observed
   assert.equal(validateInventory({ schema: id, clusterId, status: 'unavailable' }), true, JSON.stringify(validateInventory.errors))
   assert.equal(validateInventory({ schema: id, clusterId, status: 'unavailable', truncated: true }), false)
+  assert.equal(validateInventory({ schema: id, clusterId, status: 'unavailable', stale: true }), false)
 })
 
 test('rejects unknown API and metadata versions', () => {

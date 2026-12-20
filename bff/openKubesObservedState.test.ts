@@ -1814,6 +1814,22 @@ describe('negotiated VM inventory', () => {
     expect(requests).toEqual([undefined, undefined, 'v1', undefined, 'v1'])
   })
 
+  it('stays compatible with older and newer Producers', async () => {
+    const envelope = await inventoryEnvelope()
+    // An older Producer: no truncation marker and no CAPK rows.
+    envelope.data.virtualMachineInventory.virtualMachines = envelope.data.virtualMachineInventory.virtualMachines
+      .filter((vm: { management: string }) => vm.management !== 'CAPK')
+    expect(normalizeOpenKubesObservedState(envelope, { now }).virtualMachineInventory).toEqual({
+      ...envelope.data.virtualMachineInventory })
+    // A newer Producer: an unknown ownership type is conservative, extra fields are ignored, and stale is presentation-only.
+    envelope.data.virtualMachineInventory.virtualMachines[1].management = 'FutureController'
+    Object.assign(envelope.data.virtualMachineInventory, { stale: true, futureField: 'ignored' })
+    const newer = normalizeOpenKubesObservedState(envelope, { now }).virtualMachineInventory
+    expect(newer.virtualMachines.map((vm: { management: string }) => vm.management)).toEqual(['OpenKubes', 'Unverified'])
+    expect(newer).not.toHaveProperty('stale')
+    expect(newer).not.toHaveProperty('futureField')
+  })
+
   it('accepts an explicit truncation marker only on an observed inventory', async () => {
     const envelope = await inventoryEnvelope()
     envelope.data.virtualMachineInventory.truncated = true
@@ -1875,6 +1891,10 @@ describe('negotiated VM inventory', () => {
   it('withholds stale or invalid VM fields without withholding the cluster projection', async () => {
     const envelope = await inventoryEnvelope()
     envelope.data.virtualMachineInventory.observedAt = '2026-10-22T10:00:00Z'
+    const aged = normalizeOpenKubesObservedState(envelope, { now }).virtualMachineInventory
+    expect(aged).toMatchObject({ status: 'observed', stale: true, observedAt: '2026-10-22T10:00:00Z' })
+    expect(aged.virtualMachines).toHaveLength(3)
+    envelope.data.virtualMachineInventory.observedAt = '2026-10-22T13:00:00Z'
     expect(normalizeOpenKubesObservedState(envelope, { now }).virtualMachineInventory).toMatchObject({ status: 'unavailable' })
     envelope.data.virtualMachineInventory.virtualMachines[0].ipAddresses = ['invalid']
     const snapshot = normalizeOpenKubesObservedState(envelope, { now })

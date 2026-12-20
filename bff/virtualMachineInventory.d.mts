@@ -16,7 +16,9 @@ export type VirtualMachineObservation = {
 
 export type VirtualMachineInventory = { schema: typeof VM_INVENTORY_SCHEMA; clusterId: string } & (
   | { status: 'unavailable' }
-  | { status: 'observed'; observedAt: string; virtualMachines: VirtualMachineObservation[]; truncated?: true }
+  | { status: 'observed'; observedAt: string; virtualMachines: VirtualMachineObservation[]; truncated?: true
+      /** Presentation only: the last observed rows, outside the freshness window. Never accepted from a Producer. */
+      stale?: true }
 )
 
 export function normalizeVirtualMachineInventory(input: unknown): VirtualMachineInventory

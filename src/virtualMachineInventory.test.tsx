@@ -58,17 +58,23 @@ it('states truncation explicitly regardless of the ownership filter', () => {
   expect(screen.getByRole('note')).toBeVisible()
 })
 
-it('keeps unavailable and stale inventory visible as explicit states', () => {
+it('keeps unavailable inventory explicit and stale rows visible with their observation time', () => {
   const view = render(<VirtualMachineInventoryView inventory={{ schema: observed.schema, clusterId: observed.clusterId, status: 'unavailable' }} clusterName="infra"/>)
   expect(screen.getByText('VM inventory unavailable')).toBeVisible()
-  view.rerender(<VirtualMachineInventoryView inventory={inventory} clusterName="infra" stale/>)
-  expect(screen.getByText('VM inventory is stale')).toBeVisible()
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  view.rerender(<VirtualMachineInventoryView inventory={{ ...observed, stale: true, truncated: true }} clusterName="infra"/>)
+  expect(screen.getByRole('alert')).toHaveTextContent('VM inventory is stale')
+  expect(screen.getByText(/^Cluster infra · Last observed/)).toBeVisible()
+  expect(within(screen.getByRole('table')).getByText('ubuntu-demo')).toBeVisible()
+  fireEvent.click(ownership(/^All Virtual Machines/))
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(screen.getByRole('note')).toBeVisible()
 })
 
-it('does not present a stale or unaffiliated primary observation as a live VM', () => {
+it('marks a stale primary observation and never presents an unaffiliated one', () => {
   const view = render(<PrimaryVirtualMachineInventory data={{ ...data, freshness: 'Stale' }}/>)
-  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  expect(screen.getByRole('alert')).toHaveTextContent('VM inventory is stale')
+  expect(screen.getByText('ubuntu-demo')).toBeVisible()
   view.rerender(<PrimaryVirtualMachineInventory data={{ ...data, clusters: [] }}/>)
   expect(screen.getByText('VM inventory unavailable')).toBeVisible()
   expect(screen.queryByText('ubuntu-demo')).not.toBeInTheDocument()

@@ -18,7 +18,7 @@ import {
 } from './presentation.mjs'
 import { handleSessionHttp } from './security/httpSession.mjs'
 import { sessionEnded } from './security/authorization.mjs'
-import { ObservedStateContractError, observedStateDiagnostics } from './adapters/openKubesObservedState.mjs'
+import { ObservedStateContractError, observedStateDiagnostics, REDACTED_TEXT } from './adapters/openKubesObservedState.mjs'
 
 import { authorizedSnapshot } from './authorizedSnapshot.mjs'
 import { handleInvestigationHttp, isInvestigationPath } from './investigations/http.mjs'
@@ -130,8 +130,19 @@ const coveredFreshness = (snapshot, clusterId, includePlacements) => {
   return 'Current'
 }
 
+// Degradation is judged on the caller's authorized projection only. Evidence summaries are always withheld by
+// presentation policy (evidence.redacted), which is not degradation; a value withheld because it failed a grammar or
+// credential check is. Hidden tenants' values never influence another caller's warnings.
+const withheldInProjection = (snapshot) => JSON.stringify({
+  environment: snapshot.environment, sourceRevision: snapshot.sourceRevision, clusters: snapshot.clusters,
+  placements: snapshot.placements, evidence: snapshot.evidence,
+}).includes(REDACTED_TEXT)
+
 const routeResponse = ({ pathname, snapshot, identity, now, correlationId, failure }) => {
-  const warnings = [...(snapshot.sourceHealth?.warnings ?? [])]
+  const warnings = (snapshot.sourceHealth?.warnings ?? []).filter((warning) => warning.code !== 'REDACTED')
+  if (withheldInProjection(snapshot)) {
+    warnings.push({ code: 'REDACTED', message: 'Observed-state values were withheld by grammar checks or the Console redaction boundary.' })
+  }
   let freshness = snapshot.sourceHealth?.freshness ?? 'Current'
 
   if (failure === 'stale') {

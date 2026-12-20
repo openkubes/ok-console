@@ -7,6 +7,8 @@ import { credentialName } from './credentialName'
 const requestOptions = { cache: 'no-store', credentials: 'same-origin', redirect: 'error' } as const
 const localAvailabilityIntervalMs = 3000
 const objectUrlLifetimeMs = 60_000
+// OK-262: an optional label, e.g. the workstation; the BFF enforces the same rule.
+const CREDENTIAL_LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/
 
 export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { clusterId: string; preferLocal?: boolean }) {
   const [availableFor, setAvailableFor] = useState<string>()
@@ -14,6 +16,7 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
   const [notice, setNotice] = useState('')
   const [credentials, setCredentials] = useState<KubeconfigCredential[]>()
   const [revoking, setRevoking] = useState<string>()
+  const [label, setLabel] = useState('')
   const request = useRef<AbortController>(null)
   const pendingUrls = useRef(new Map<string, number>())
   const endpoint = `/api/console/v0/clusters/${encodeURIComponent(clusterId)}/kubeconfig`
@@ -89,9 +92,19 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
       const local = availableFor === localEndpoint
       const csrf = local ? csrfToken(document.cookie) : null
       if (local && !csrf) throw new Error()
+      const name = label.trim()
+      if (local && name && !CREDENTIAL_LABEL.test(name)) {
+        setNotice('Use up to 40 letters, digits, spaces, “.”, “_” or “-” for the label, starting with a letter or digit.')
+        return
+      }
       const response = await fetch(availableFor, { ...requestOptions, signal,
-        ...(local ? { method: 'POST', headers: { 'X-CSRF-Token': csrf! } } : {}),
+        ...(local ? { method: 'POST', headers: { 'X-CSRF-Token': csrf!, ...(name ? { 'X-Credential-Label': name } : {}) } } : {}),
       })
+      if (local && response.status === 409) {
+        const limit = Number((await response.json().catch(() => undefined))?.error?.limit)
+        setNotice(`You already have ${Number.isInteger(limit) ? limit : 'the maximum number of'} active kubeconfigs for this cluster. Revoke one before downloading another.`)
+        return
+      }
       const filename = /^attachment; filename="([a-z0-9-]{1,63}\.kubeconfig)"$/.exec(response.headers.get('Content-Disposition') ?? '')?.[1]
       if (!response.ok || response.headers.get('Content-Type') !== 'application/yaml' || !filename) throw new Error()
       const blob = await response.blob()
@@ -112,9 +125,9 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
       const expires = response.headers.get('X-Credential-Expires-At')
       const until = expires === 'never' ? 'does not expire' : expires && Number.isFinite(Date.parse(expires))
         ? `works until ${new Date(expires).toLocaleDateString([], { dateStyle: 'medium' })}` : 'has a limited lifetime'
-      if (local) void loadCredentials()
+      if (local) { setLabel(''); void loadCredentials() }
       setNotice(local
-        ? `Kubeconfig downloaded. It ${until}, also after you sign out, unless you revoke it or download a new one.`
+        ? `Kubeconfig downloaded. It ${until}, also after you sign out, unless you revoke it. Your other kubeconfigs keep working.`
         : 'Kubeconfig downloaded.')
     } catch {
       if (!signal?.aborted) setNotice('Kubeconfig download unavailable.')
@@ -160,6 +173,8 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
 
   const active = credentials?.filter(credential => credential.state === 'Active').length ?? 0
   return <>
+    {localActive && <input className="kubeconfig-label" aria-label="Kubeconfig label (optional)" placeholder="Label, e.g. laptop" maxLength={40}
+      value={label} onChange={(event) => setLabel(event.target.value)} disabled={downloading}/>}
     <button type="button" className="secondary-button" disabled={downloading} onClick={download}>Get kubeconfig</button>
     {localActive && <button type="button" className="secondary-button" disabled={downloading || (credentials !== undefined && active === 0)} onClick={revoke}>
       {active > 1 ? 'Revoke all kubeconfigs' : 'Revoke kubeconfig'}</button>}

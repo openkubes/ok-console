@@ -147,7 +147,7 @@ migrate() {
   local f
   for f in 001_console_sessions 002_oidc_transactions 003_local_access_throttle 004_local_access_audit 005_local_identity \
            006_cluster_enrollments 007_enrollment_authentication_method 008_outbound_enrollment 009_enrollment_lifecycle \
-           010_pull_to_outbound 011_local_gateway 012_local_user_management 013_local_gateway_credentials 014_credential_lifetime_policy 015_credential_inventory; do
+           010_pull_to_outbound 011_local_gateway 012_local_user_management 013_local_gateway_credentials 014_credential_lifetime_policy 015_credential_inventory 016_multiple_credentials; do
     psql_admin < "bff/security/postgres/$f.sql" >/dev/null
   done
   [ -f "$STATE/pg-runtime" ] || openssl rand -hex 24 > "$STATE/pg-runtime"

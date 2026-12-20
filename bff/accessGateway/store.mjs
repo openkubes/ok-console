@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { pgQuery } from '../security/pgFailure.mjs'
-import { CREDENTIAL_COLUMNS, CREDENTIAL_LIST_LIMIT, credentialView } from './credentials.mjs'
+import { pgConnect, pgQuery } from '../security/pgFailure.mjs'
+import { CREDENTIAL_COLUMNS, CREDENTIAL_LABEL, CREDENTIAL_LIST_LIMIT, DEFAULT_MAX_ACTIVE_CREDENTIALS, credentialView } from './credentials.mjs'
 
 const durableWal = "current_setting('fsync') = 'on' AND current_setting('synchronous_commit') IN ('on', 'remote_apply')"
 
@@ -20,24 +20,54 @@ const auditColumns = `INSERT INTO ok_console.local_gateway_audit (
 // credentials only; existing credentials keep the expiry they were issued with.
 export const DEFAULT_CREDENTIAL_DAYS = 30
 
+// One transaction on one connection. A caller that passes a bare query interface (tests) already runs in one.
+async function transaction(pool, fn) {
+  if (typeof pool.connect !== 'function') return fn(pool)
+  const client = await pgConnect(pool)
+  let failure
+  try {
+    await client.query('BEGIN')
+    const result = await fn(client)
+    await client.query('COMMIT')
+    return result
+  } catch (error) {
+    failure = error
+    await client.query('ROLLBACK').catch(() => {})
+    throw error
+  } finally { client.release(failure) }
+}
+
 export function createLocalGatewayStore(pool, profile, { requireDurableAudit = false, lifetimeDays = DEFAULT_CREDENTIAL_DAYS } = {}) {
   if (!Number.isInteger(lifetimeDays) || lifetimeDays < 1 || lifetimeDays > 3650) throw new Error('Invalid Local credential lifetime.')
   return {
     // Issuance requires a valid Local browser session; the credential itself is independent of that session.
-    async issue(context, requestId) {
+    // OK-262: earlier credentials stay valid. The installation caps active credentials per account and access profile;
+    // at the cap nothing is issued and { capped, limit } is returned, so the user revokes one first.
+    async issue(context, requestId, { label } = {}) {
+      if (label !== undefined && (typeof label !== 'string' || !CREDENTIAL_LABEL.test(label))) throw new Error('Invalid credential label.')
       const token = 'okg_v1_' + randomBytes(32).toString('base64url')
       const grantId = randomUUID()
       const sessionDigest = context.sessionId.slice('sha256:'.length)
+      const accountId = context.subject.subjectId
       const values = eventValues(profile, { requestId, grant: { grantId }, operation: 'issue', outcome: 'issued', status: 200 })
-      // One statement makes the credential, the replacement of the account's previous credential and the audit atomic.
-      const result = await pgQuery(pool, `
+      return transaction(pool, async (db) => {
+        // Serializes concurrent downloads of one account so the cap cannot be exceeded; released at commit.
+        await pgQuery(db, `SELECT pg_advisory_xact_lock(hashtextextended('ok-local-gateway-issue:' || $1, 0))`, [accountId])
+        const { rows: [capacity] } = await pgQuery(db, `
+          SELECT (SELECT count(*)::int FROM ok_console.local_gateway_credentials WHERE account_id = $1::uuid AND revision = $2
+              AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > clock_timestamp())) AS active,
+            COALESCE((SELECT max_active_credentials FROM ok_console.local_credential_policy WHERE singleton), $3::int) AS limit`,
+        [accountId, profile.revision, DEFAULT_MAX_ACTIVE_CREDENTIALS])
+        if (capacity.active >= capacity.limit) return { capped: true, limit: capacity.limit }
+        // One statement makes the credential and its audit atomic.
+        const result = await pgQuery(db, `
         WITH grant_row AS (
-          INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision, issued_at, expires_at)
+          INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision, issued_at, expires_at, label)
           -- The installation policy applies at issuance only; NULL lifetime means "Never expires".
           SELECT $2, $14, $18::uuid, $8, issued.at, CASE
               WHEN policy.singleton IS NULL THEN issued.at + make_interval(days => $21)
               WHEN policy.lifetime_days IS NULL THEN NULL
-              ELSE issued.at + make_interval(days => policy.lifetime_days) END
+              ELSE issued.at + make_interval(days => policy.lifetime_days) END, $22
           FROM ok_console.sessions CROSS JOIN (SELECT clock_timestamp() AS at) AS issued
             LEFT JOIN ok_console.local_credential_policy AS policy ON policy.singleton
           WHERE session_digest = $15 AND deployment_epoch = $16 AND authorization_revision = $17
@@ -48,9 +78,6 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
               AND environment_id = $4 AND tenant_id = $5 AND route_id = $19 AND connection_method = 'Outbound'
               AND activated_at IS NOT NULL AND revoked_at IS NULL)
           RETURNING grant_id, expires_at
-        ), replaced AS (
-          UPDATE ok_console.local_gateway_credentials SET revoked_at = clock_timestamp(), revoke_reason = 'Replaced'
-          WHERE account_id = $18::uuid AND revision = $8 AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM grant_row)
         ), audited AS (
           ${auditColumns} SELECT $1,grant_id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,expires_at FROM grant_row
           RETURNING 1
@@ -58,8 +85,14 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
         -- The runtime may only INSERT audit rows, so the expiry is read from the credential row.
         SELECT expires_at FROM grant_row WHERE EXISTS (SELECT 1 FROM audited)
       `, [...values, digest(token), sessionDigest, context.deploymentEpoch, context.authorizationRevision,
-        context.subject.subjectId, profile.routeId, requireDurableAudit, lifetimeDays])
-      return result.rowCount === 1 ? { token, expiresAt: result.rows[0].expires_at } : null
+          accountId, profile.routeId, requireDurableAudit, lifetimeDays, label ?? null])
+        return result.rowCount === 1 ? { token, expiresAt: result.rows[0].expires_at } : null
+      })
+    },
+    // OK-262: records the last use at most once a minute. Best effort: it never decides authorization.
+    async touch(grantId) {
+      await pgQuery(pool, `UPDATE ok_console.local_gateway_credentials SET last_used_at = clock_timestamp()
+        WHERE grant_id = $1 AND (last_used_at IS NULL OR last_used_at < clock_timestamp() - interval '1 minute')`, [grantId])
     },
     async find(token) {
       const result = await pgQuery(pool, `

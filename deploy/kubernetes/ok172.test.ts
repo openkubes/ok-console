@@ -51,7 +51,9 @@ describe('OK-172 ok-shared live slice invariants', () => {
     expect(pod?.affinity, 'Console pod affinity').toStrictEqual(consoleAffinity)
     expect(env?.at(-1)?.name, 'last Console env entry').toBe('OK_CONSOLE_DRY_RUN_URL')
     expect.soft(env, 'ordered Console environment').toStrictEqual(liveEnv)
-    expect(observations, 'observations.json bytes').toBe(liveObservations)
+    // Preserve the historical readback and require the RC.47 correction to omit only the legacy overrides.
+    const expectedObservations = liveObservations.replace(/^ +"revision": "nodes:[234]-ready",\n/gm, '')
+    expect(observations, 'observations.json bytes').toBe(expectedObservations)
   }, 15_000)
 
   it('renders only immutable accepted candidates without credential objects or placeholders', async () => {

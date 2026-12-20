@@ -113,15 +113,27 @@ export interface ClusterSummaryData {
   capabilityCount: number
 }
 
+export const METRIC_CATEGORIES = ['capabilities', 'workloadClaims', 'openFindings'] as const
+export type MetricCategory = typeof METRIC_CATEGORIES[number]
+/** Opt-in request header for `configuredMetrics`; mirrors the BFF's METRIC_COVERAGE_HEADER. */
+export const METRIC_COVERAGE_HEADER = 'x-openkubes-metric-coverage'
+/** A BFF that does not declare coverage (older release) configures every category, as in RC.46. */
+export const metricConfigured = (overview: PlatformOverviewData, category: MetricCategory) =>
+  overview.configuredMetrics ? overview.configuredMetrics.includes(category) : true
+
 export interface PlatformOverviewData {
   clusters: StatusCount
-  /** Absent when no source observes the category; null leaves are genuine observation gaps. */
-  capabilities?: ObservedMetricCount
-  workloadClaims?: ObservedMetricCount
-  openFindings?: {
+  capabilities: ObservedMetricCount
+  workloadClaims: ObservedMetricCount
+  openFindings: {
     total: number | null
     critical: number | null
   }
+  /**
+   * Returned only when requested with the metric coverage header: the categories a source observes. A category not
+   * listed is not configured (its values are null); a listed category with null values is a genuine observation gap.
+   */
+  configuredMetrics?: MetricCategory[]
   managementPlane: ClusterSummaryData | null
   workloadInventory?: WorkloadInventory
   virtualMachineInventory?: VirtualMachineInventory
@@ -320,17 +332,20 @@ const validateData = (kind: PresentationKind, value: unknown, errors: string[]) 
     }
     case 'PlatformOverview': {
       validateStatusCount(value.clusters, errors, 'data.clusters')
-      if (value.capabilities !== undefined) validateStatusCount(value.capabilities, errors, 'data.capabilities', true)
-      if (value.workloadClaims !== undefined) validateStatusCount(value.workloadClaims, errors, 'data.workloadClaims', true)
-      if (value.openFindings === undefined) {
-        // An unconfigured category is omitted.
-      } else if (!isRecord(value.openFindings)) {
+      validateStatusCount(value.capabilities, errors, 'data.capabilities', true)
+      validateStatusCount(value.workloadClaims, errors, 'data.workloadClaims', true)
+      if (!isRecord(value.openFindings)) {
         errors.push('data.openFindings must be an object')
       } else if (['total', 'critical'].some((field) => {
         const metric = (value.openFindings as Record<string, unknown>)[field]
         return metric !== null && (!Number.isInteger(metric) || Number(metric) < 0)
       })) {
         errors.push('data.openFindings values must be integers')
+      }
+      if (value.configuredMetrics !== undefined && (!Array.isArray(value.configuredMetrics) || value.configuredMetrics.length > METRIC_CATEGORIES.length ||
+        new Set(value.configuredMetrics).size !== value.configuredMetrics.length ||
+        value.configuredMetrics.some((category) => !(METRIC_CATEGORIES as readonly unknown[]).includes(category)))) {
+        errors.push('data.configuredMetrics must list distinct metric categories')
       }
       if (value.managementPlane !== null) validateClusterSummary(value.managementPlane, errors, 'data.managementPlane')
       if (value.virtualMachineInventory !== undefined) {

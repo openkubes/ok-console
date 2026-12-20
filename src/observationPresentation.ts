@@ -1,6 +1,6 @@
 import { formatObservedAt } from './formatObservedAt'
 import type { Cluster, EvidenceRef, PlatformSnapshot, WorkloadClaim } from './domain/contracts'
-import type { Freshness } from './domain/presentationContract'
+import { METRIC_CATEGORIES, metricConfigured, type Freshness } from './domain/presentationContract'
 
 /** Unknown outranks stale; only explicit producer verdicts can grant currency. */
 export function conservativeVerdict(...verdicts: (Freshness | undefined)[]): Freshness {
@@ -78,10 +78,9 @@ export function overviewPresentation(data: PlatformSnapshot) {
   const stale = items.filter(item => item.verdict === 'Stale').length
   const historical = items.filter(item => item.verdict === 'Current' && !item.current).length
   const evidence = data.evidence.filter(item => !item.immutable).map(item => evidencePresentation(item))
-  // Only configured categories are present. An absent category is not observed by any source and is not a gap;
-  // a present category with null values is a genuine observation gap.
-  const metrics = [data.overview?.capabilities, data.overview?.workloadClaims, data.overview?.openFindings]
-    .filter((metric): metric is NonNullable<typeof metric> => metric !== undefined)
+  // A category no source observes is not a gap; a configured category with null values is a genuine observation gap.
+  const overview = data.overview
+  const metrics = overview ? METRIC_CATEGORIES.filter(category => metricConfigured(overview, category)).map(category => overview[category]) : []
   const metricsVerdict = metrics.some(metric => Object.values(metric).some(value => value === null)) ? 'Unknown' : 'Current'
   // Cluster, placement and Evidence observations; aggregate metric categories never qualify the cluster counts.
   const observationsVerdict = conservativeVerdict(data.freshness, data.clusterListFreshness, historical ? 'Stale' : 'Current', ...items.map(item => item.verdict), ...evidence.map(item => item.verdict))

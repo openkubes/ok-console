@@ -8,6 +8,7 @@ import type {
   ClusterDetailResponse,
 } from '../domain/presentationContract'
 import {
+  METRIC_COVERAGE_HEADER,
   PRESENTATION_CONTRACT_VERSION,
   validateConsoleResponse,
 } from '../domain/presentationContract'
@@ -122,7 +123,7 @@ export class BffConsoleAdapter implements ConsoleDataPort {
           response = await this.fetcher(`${this.baseUrl}${path}`, {
             headers: {
               Accept: `application/json; profile="${PRESENTATION_CONTRACT_VERSION}"`,
-              ...(path === '/overview' ? { [WORKLOAD_INVENTORY_HEADER]: 'v1' } : {}),
+              ...(path === '/overview' ? { [WORKLOAD_INVENTORY_HEADER]: 'v1', [METRIC_COVERAGE_HEADER]: 'v1' } : {}),
               ...headers,
             },
             credentials: 'same-origin', signal: controller.signal,

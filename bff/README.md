@@ -394,10 +394,12 @@ unchanged. Stale or invalid individual Evidence is presented on its own cluster
 and Evidence item and does not null aggregates. The optional
 `data.metricCoverage` array declares which aggregate categories
 (`capabilities`, `workloadClaims`, `openFindings`) the Producer observes;
-unknown names and malformed values are ignored. `PlatformOverview` presents
-`capabilities` when the authorized projection has capability records or the
-Producer declares it, and `workloadClaims`/`openFindings` only when declared;
-unconfigured categories are omitted rather than reported as unavailable. Only an
+unknown names and malformed values are ignored. `capabilities` is configured
+when the authorized projection has capability records or the Producer declares
+it, `workloadClaims`/`openFindings` only when declared. `PlatformOverview` keeps
+its v0alpha1 shape: an unconfigured category carries null leaves (unknown, never
+invented zeros). A client that sends `X-OpenKubes-Metric-Coverage: v1` also
+receives `configuredMetrics`, the list of configured categories. Only an
 operator log count reports withholding; tenant responses carry no placeholder
 or withholding metadata. The BFF then filters every object to the tenants the
 session may see (its tenants intersected with `OK_CONSOLE_TENANT_ID`) before

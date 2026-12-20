@@ -14,7 +14,7 @@ const NO_FILTERS = { namespace: '', type: '', status: '' }
 function Events({ events }: { events: WorkloadEvent[] | null }) {
   return <section aria-label="Kubernetes events">
     <h3>Kubernetes events</h3>
-    {events === null ? <p>Kubernetes events are unavailable for this resource.</p> : events.length ? <div className="workload-detail-table">
+    {events === null ? <p>Kubernetes events are unavailable for this resource.</p> : events.length ? <div className="workload-detail-table" role="region" tabIndex={0} aria-label="Kubernetes events">
       <table>
         <thead><tr><th>Type</th><th>Reason</th><th>Observed</th><th>Count</th></tr></thead>
         <tbody>{events.map(event => <tr key={event.uid}>
@@ -67,7 +67,7 @@ function DeploymentDetail({ deployment, inventory, id }: {
   const podDetailId = `${id}-pod`
   return <section className="workload-inventory-detail" id={id} aria-label="Deployment details">
     <h3>{deployment.namespace}/{deployment.name} Pods</h3>
-    {!deployment.pods.length ? <p>No Pods with a verified owner chain were observed.</p> : <div className="workload-detail-table">
+    {!deployment.pods.length ? <p>No Pods with a verified owner chain were observed.</p> : <div className="workload-detail-table" role="region" tabIndex={0} aria-label={`${deployment.name} Pods`}>
       <table>
         <thead><tr><th>Pod</th><th>Phase</th><th>Readiness</th><th>ReplicaSet</th></tr></thead>
         <tbody>{deployment.pods.map(item => <tr key={item.uid}>
@@ -80,7 +80,7 @@ function DeploymentDetail({ deployment, inventory, id }: {
     </div>}
     {pod && <section className="workload-pod-detail" id={podDetailId} aria-label="Pod details">
       <h4>{pod.name} containers</h4>
-      {!pod.containers.length ? <p>Container status is unavailable.</p> : <div className="workload-detail-table">
+      {!pod.containers.length ? <p>Container status is unavailable.</p> : <div className="workload-detail-table" role="region" tabIndex={0} aria-label={`${pod.name} containers`}>
         <table>
           <thead><tr><th>Container</th><th>State</th><th>Reason</th><th>Ready</th><th>Restarts</th></tr></thead>
           <tbody>{pod.containers.map(item => <tr key={item.name}>

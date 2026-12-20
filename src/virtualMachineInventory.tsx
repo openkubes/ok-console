@@ -64,7 +64,7 @@ export function VirtualMachineInventoryView({ inventory, clusterName, stale: sta
     </p>}
     {total === 0 ? <p>No virtual machines were observed in the configured namespaces.</p>
       : !rows.length ? <p>{filter.empty}{selected ? ` in namespace ${selected}` : ''} · {vmCount(total)} in total.</p> :
-      <div className="workload-detail-table">
+      <div className="workload-detail-table" role="region" tabIndex={0} aria-label="Virtual machines">
         <table>
           <thead><tr><th>VM</th><th>Namespace</th><th>Status</th><th>CPU</th><th>Memory</th><th>Operating system</th><th>Storage</th><th>IP addresses</th></tr></thead>
           <tbody>{rows.map(vm => <tr key={`${vm.namespace}/${vm.name}`}>

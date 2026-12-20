@@ -33,9 +33,13 @@ const routeInventories = async (page: Page) => {
 }
 
 const openCluster = async (page: Page, name: string) => {
-  await openPrimaryNavigation(page)
-  await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /^Clusters / }).click()
-  await expect(page.getByRole('heading', { name: 'Clusters', exact: true })).toBeVisible()
+  const clustersHeading = page.getByRole('heading', { name: 'Clusters', exact: true })
+  // Navigate only when needed: on a compact viewport the menu closes on a page change, not on a no-op navigation.
+  if (!await clustersHeading.isVisible()) {
+    await openPrimaryNavigation(page)
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /^Clusters / }).click()
+  }
+  await expect(clustersHeading).toBeVisible()
   await page.getByRole('button', { name: `Open ${name}`, exact: true }).click()
   await expect(page.getByRole('heading', { name, level: 1 })).toBeVisible()
   return page.getByRole('tablist', { name: 'Cluster detail' })

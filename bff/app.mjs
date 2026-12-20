@@ -17,6 +17,7 @@ import {
   sessionProjection,
 } from './presentation.mjs'
 import { handleSessionHttp } from './security/httpSession.mjs'
+import { sessionEnded } from './security/authorization.mjs'
 import { ObservedStateContractError, observedStateDiagnostics } from './adapters/openKubesObservedState.mjs'
 
 import { authorizedSnapshot } from './authorizedSnapshot.mjs'
@@ -345,6 +346,7 @@ export const createConsoleBffHandler = ({
       lifecycle.mark('AUTHZ_CHECKED')
       if (!authorization.allowed) {
         if (kubeconfigTarget) throw new KubeconfigAuthorizationDenied(authorization.reason)
+        if (sessionEnded(authorization.reason)) throw new ConsoleBffError(401, 'UNAUTHENTICATED', 'A valid Console session is required.')
         throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot read the requested Console projection.')
       }
 
@@ -453,9 +455,10 @@ export const createConsoleBffHandler = ({
       sendJson(response, 200, payload, requestCorrelationId)
     } catch (error) {
       if (kubeconfigTarget) {
-        const status = error instanceof ConsoleBffError && [400, 403, 405, 406].includes(error.status) ? error.status : 404
+        const status = error instanceof ConsoleBffError && [400, 401, 403, 405, 406].includes(error.status) ? error.status : 404
         const [code, message, reason] = {
           400: ['VALIDATION_FAILED', 'Kubeconfig requests do not accept query parameters.', 'INVALID_QUERY'],
+          401: ['UNAUTHENTICATED', 'A valid Console session is required.', 'AUTHORIZATION_DENIED'],
           403: ['FORBIDDEN', 'This identity cannot read the requested Console projection.', 'AUTHORIZATION_DENIED'],
           405: ['FORBIDDEN', 'The Console BFF exposes read-only GET resources only.', 'INVALID_METHOD'],
           406: ['CONTRACT_INCOMPATIBLE', 'The requested Presentation Contract profile is not supported.', 'INVALID_ACCEPT'],

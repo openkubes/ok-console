@@ -9,7 +9,10 @@ describe('shared branded login shell', () => {
   it.each<AuthMode>(['prototype', 'oidc', 'bootstrap', 'breakglass', 'local'])('preserves branding and one login landmark in %s mode', (mode) => {
     const { container } = render(<AuthEntry authMode={mode} onAuthenticated={vi.fn()}/>)
     expect(screen.getAllByRole('main')).toHaveLength(1)
-    expect(screen.getByRole('heading', { name: /Contracts.*Clusters.*Evidence/ })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /Kubernetes Management\..*Anywhere\./ })).toBeInTheDocument()
+    expect(container.querySelector('.auth-positioning')).toHaveTextContent('The AI-nativeKubernetes platform')
+    expect(screen.getByRole('list', { name: 'Product pillars' })).toHaveTextContent('Multi-ClusterSecure AccessGitOps NativeAI-Native Vision')
+    expect(container.querySelector('.auth-story-foot')).toHaveTextContent('One engine. One CLI. One Console.')
     expect(screen.getByAltText('OpenKubes')).toHaveAttribute('src', './openkubes-icon.png')
     expect(container.querySelectorAll('.auth-story')).toHaveLength(1)
     expect(container.querySelectorAll('.auth-card')).toHaveLength(1)

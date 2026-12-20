@@ -55,9 +55,8 @@ dedicated browser profile rather than your system keychain.
 
 Lightweight mode shows only real, registered or observed infrastructure, like the
 canonical DEV Console. It never falls back to fixture data: an unavailable or stale
-source stays visible with its actual status. okdev builds with
-`VITE_CONSOLE_PREVIEW_CONTENT=false`, which also turns off the shared Console's
-illustrative preview content (demo capability catalogue, Developer Workspaces preview). Fixtures remain for automated tests and the
+source stays visible with its actual status. Prototype features are hidden like on the
+shared Console (see [workflow.md](workflow.md)). Fixtures remain for automated tests and the
 explicit demo mode: `pnpm dev` (fixture data) for fast UI iteration without a backend.
 Lightweight mode serves the production-shaped build because the `ok-local` profile
 requires the browser origin to equal the BFF's HTTPS origin.

@@ -220,7 +220,8 @@ describe('OpenKubes Console', () => {
     expect(screen.getAllByText('ok-mgmt').length).toBeGreaterThan(0)
   })
 
-  it('labels illustrative capability fixtures separately from empty live observations', async () => {
+  it('labels illustrative capability fixtures separately from empty live observations in an explicit demo build', async () => {
+    vi.stubEnv('VITE_CONSOLE_PREVIEW_CONTENT', 'true')
     const getSnapshot = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue({
       ...structuredClone(platformFixture),
       source: 'bff',
@@ -236,66 +237,107 @@ describe('OpenKubes Console', () => {
       expect(screen.getByRole('heading', { name: 'Messaging' })).toBeInTheDocument()
     } finally {
       getSnapshot.mockRestore()
+      vi.unstubAllEnvs()
       dataMode.value = 'fixture'
     }
   })
 
-  it('omits preview content in a build without it, never substituting fixtures for live data', async () => {
+  it('shows only integrated features in live mode by default, never substituting fixtures for live data', async () => {
+    const snapshot = structuredClone(platformFixture)
     const getSnapshot = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue({
-      ...structuredClone(platformFixture),
+      ...snapshot,
       source: 'bff',
       capabilities: [],
+      clusters: snapshot.clusters.map((cluster) => ({ ...cluster, capabilityDetails: undefined })),
     })
-    vi.stubEnv('VITE_CONSOLE_PREVIEW_CONTENT', 'false')
     dataMode.value = 'bff'
     window.location.hash = '#/capabilities'
     try {
       await renderSignedIn()
-      expect(await screen.findByText('No capabilities observed')).toBeInTheDocument()
+      // A page without a configured source falls back to the overview instead of a fixture catalog.
+      expect(await screen.findByRole('heading', { name: /^Welcome to/ })).toBeInTheDocument()
       expect(screen.queryByText('Demo catalog')).not.toBeInTheDocument()
-      expect(screen.queryByRole('link', { name: /Developer Workspaces/ })).not.toBeInTheDocument()
+      const nav = screen.getByRole('navigation')
+      for (const hidden of [/Developer Workspaces/, /AI Agents/, /Capabilities/, /Virtual Machines/]) {
+        expect(within(nav).queryByRole('link', { name: hidden })).not.toBeInTheDocument()
+      }
+      expect(within(nav).getByRole('link', { name: /Clusters/ })).toBeInTheDocument()
+      expect(screen.queryByRole('textbox', { name: 'Search platform' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Notifications' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Community preview')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Ask OK AI/ })).not.toBeInTheDocument()
     } finally {
       getSnapshot.mockRestore()
-      vi.unstubAllEnvs()
+      dataMode.value = 'fixture'
+    }
+  })
+
+  it('keeps a configured VM source visible when it fails, and omits prototype cluster actions in live mode', async () => {
+    const snapshot = structuredClone(platformFixture)
+    const hosting = snapshot.clusters[0]
+    const getSnapshot = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue({
+      ...snapshot,
+      source: 'bff',
+      overview: {
+        clusters: { total: 1, ready: 1, pending: 0, failed: 0, unknown: 0 },
+        capabilities: { total: 0, ready: 0, pending: 0, failed: 0, unknown: 0 },
+        workloadClaims: { total: 0, ready: 0, pending: 0, failed: 0, unknown: 0 },
+        openFindings: { total: 0, critical: 0 },
+        managementPlane: null,
+        recentPlacements: [],
+        // A configured VM source that fails reports itself as unavailable.
+        virtualMachineInventory: { schema: 'openkubes.virtual-machine-inventory/v1', clusterId: hosting.id, status: 'unavailable' },
+      },
+    } as unknown as typeof snapshot)
+    dataMode.value = 'bff'
+    window.location.hash = '#/virtual-machines'
+    try {
+      await renderSignedIn()
+      expect(await screen.findByRole('heading', { name: 'VM inventory unavailable' })).toBeInTheDocument()
+      fireEvent.click(within(screen.getByRole('navigation')).getByRole('link', { name: /Clusters/ }))
+      fireEvent.click(await screen.findByRole('button', { name: `Open ${hosting.name}` }))
+      expect(await screen.findByRole('tab', { name: 'Overview' })).toBeInTheDocument()
+      expect(screen.queryByRole('tab', { name: 'Changes' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Open Shell/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Propose change' })).not.toBeInTheDocument()
+    } finally {
+      getSnapshot.mockRestore()
+      dataMode.value = 'fixture'
+    }
+  })
+
+  it('never shows fixture numbers for live overview metrics without an overview projection', async () => {
+    const getSnapshot = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue({
+      ...structuredClone(platformFixture),
+      source: 'bff',
+      overview: undefined,
+    })
+    dataMode.value = 'bff'
+    try {
+      await renderSignedIn()
+      const metrics = await screen.findByRole('region', { name: 'Platform metrics' })
+      expect(metrics).toHaveTextContent('Not available while observations are incomplete')
+      expect(metrics).not.toHaveTextContent(/5 conformant|2 in progress|critical policy violations/)
+    } finally {
+      getSnapshot.mockRestore()
       dataMode.value = 'fixture'
     }
   })
 
   it('exposes all curated product areas in navigation', async () => {
     await renderSignedIn()
-    for (const label of ['Platform Overview', 'Clusters', 'Virtual Machines', 'Workloads', 'AI Agents', 'Capabilities', 'Evidence & Audit', 'Create Cluster', 'Register Existing Cluster']) {
+    for (const label of ['Platform Overview', 'Clusters', 'Virtual Machines', 'Workloads', 'AI Agents', 'Capabilities', 'Evidence & Audit', 'Register Existing Cluster']) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0)
     }
   })
 
-  it('keeps prototype authorization disabled until review is confirmed', async () => {
+  it('offers no Create Cluster: provisioning belongs to OK CLI and GitOps', async () => {
     window.location.hash = '#/create'
     await renderSignedIn()
-    await screen.findByText('Declare cluster intent')
-    fireEvent.click(screen.getByRole('button', { name: /Generate contract/i }))
-    fireEvent.click(screen.getByRole('button', { name: /Continue to authorization/i }))
-    const authorize = screen.getByRole('button', { name: /Run safe dry-run/i })
-    expect(authorize).toBeDisabled()
-    fireEvent.click(screen.getByRole('checkbox'))
-    await waitFor(() => expect(authorize).toBeEnabled())
-  })
-
-  it('shows a grouped illustrative CAPI provider catalog in the cluster draft', async () => {
-    window.location.hash = '#/create'
-    await renderSignedIn()
-
-    const provider = screen.getByRole('combobox', { name: 'Infrastructure provider' })
-    expect(within(provider).getByRole('group', { name: /Sovereign & self-managed/i })).toBeInTheDocument()
-    expect(within(provider).getByRole('group', { name: /Public cloud/i })).toBeInTheDocument()
-    for (const label of ['Bare Metal Infra', 'KubeVirt Workers', 'OpenStack', 'VMware vSphere', 'Proxmox', 'STACKIT', 'Hetzner', 'OVHcloud', 'YORIZON', 'AWS', 'GCP', 'Azure']) {
-      expect(within(provider).getByRole('option', { name: label })).toBeInTheDocument()
-    }
-    expect(screen.getByText(/Illustrative CAPI provider catalog · selection does not provision infrastructure/i)).toBeInTheDocument()
-
-    fireEvent.change(provider, { target: { value: 'VMware vSphere' } })
-    fireEvent.click(screen.getByRole('button', { name: /Generate contract/i }))
-    expect(await screen.findByText('VMware vSphere')).toBeInTheDocument()
-    expect(screen.getByText(/provider: vmware-vsphere/)).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: /^Welcome to/ })).toBeInTheDocument()
+    expect(screen.queryByText('Create Cluster')).not.toBeInTheDocument()
+    expect(document.querySelector('a[href="#/create"]')).toBeNull()
+    expect(document.querySelector('a[href="#/register"]')).not.toBeNull()
   })
 
   it('opens a cluster-scoped shell and blocks mutating commands', async () => {
@@ -491,6 +533,7 @@ describe('OpenKubes Console', () => {
 
   it.each(['resolved', 'rejected'] as const)('uses the latest effective cluster for new shell commands when BFF detail is %s', async (status) => {
     dataMode.value = 'bff'
+    vi.stubEnv('VITE_CONSOLE_PREVIEW_CONTENT', 'true')
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
     const referencesLoaded = new Set<string>()
@@ -554,6 +597,7 @@ describe('OpenKubes Console', () => {
       release()
       observation.mockRestore()
       detail.mockRestore()
+      vi.unstubAllEnvs()
     }
   })
 

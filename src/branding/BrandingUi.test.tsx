@@ -73,14 +73,15 @@ describe('white-label branding in the Console', () => {
   const readOnly = { policy: 'fixture-read-only' as const, clusterLifecycleAvailable: false }
 
   it('locks cluster create and register under the fixture-read-only policy, without any branding', async () => {
-    window.location.hash = '#/create'
+    window.location.hash = '#/register'
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
     const { container } = render(<DeploymentPolicyProvider policy={readOnly}><App/></DeploymentPolicyProvider>)
     await enterConsole()
     expect(screen.getByRole('button', { name: 'Sign out of OpenKubes Console' })).toBeInTheDocument()
     expect(await screen.findByRole('note', { name: 'Cluster lifecycle not available' })).toHaveTextContent('fixture-read-only deployment policy')
     expect(container.querySelector('a[href="#/create"], a[href="#/register"]')).toBeNull()
-    expect(container.querySelectorAll('.cluster-quick-actions [aria-disabled="true"]')).toHaveLength(2)
+    // An installation without cluster lifecycle offers no disabled placeholders.
+    expect(container.querySelector('.cluster-quick-actions')).toBeNull()
     expect(fetchSpy.mock.calls.some(([url]) => String(url).includes('create-cluster'))).toBe(false)
     fetchSpy.mockRestore()
   })
@@ -90,7 +91,7 @@ describe('white-label branding in the Console', () => {
     const { container } = render(<BrandingProvider branding={example}><App/></BrandingProvider>)
     await enterConsole()
     expect(screen.getByRole('button', { name: 'Sign out of Example Ops Console' })).toBeInTheDocument()
-    expect(container.querySelector('a[href="#/create"]')).not.toBeNull()
+    expect(container.querySelector('a[href="#/create"]')).toBeNull()
     expect(container.querySelector('a[href="#/register"]')).not.toBeNull()
   })
 
@@ -98,16 +99,16 @@ describe('white-label branding in the Console', () => {
     window.location.hash = '#/clusters'
     const { container } = render(<DeploymentPolicyProvider policy={readOnly}><BrandingProvider branding={example}><App/></BrandingProvider></DeploymentPolicyProvider>)
     await enterConsole()
-    expect(screen.getByRole('note')).toHaveTextContent('Read-only installation · cluster lifecycle unavailable')
+    expect(screen.queryByText('Read-only installation · cluster lifecycle unavailable')).not.toBeInTheDocument()
     expect(container.querySelector('.brand')).toHaveTextContent('Example Ops')
   })
 
-  it('keeps cluster create and register available without configuration', async () => {
+  it('keeps cluster registration available without configuration', async () => {
     window.location.hash = '#/overview'
     const { container } = render(<App/>)
     await enterConsole()
     expect(screen.getByRole('button', { name: 'Sign out of OpenKubes Console' })).toBeInTheDocument()
-    expect(container.querySelector('a[href="#/create"]')).not.toBeNull()
+    expect(container.querySelector('a[href="#/create"]')).toBeNull()
     expect(container.querySelector('a[href="#/register"]')).not.toBeNull()
     expect(screen.getByRole('button', { name: /Ask OK AI/ })).toBeInTheDocument()
   })

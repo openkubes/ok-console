@@ -17,7 +17,7 @@
     "test:deployment": "vitest run deploy/kubernetes",
     "verify:gates-kind": "./deploy/kubernetes/verify-gates-kind.sh",
     "verify:kind": "./deploy/kubernetes/verify-local-kind.sh",
-    "pretest:e2e": "VITE_CONSOLE_DATA_MODE=bff VITE_CONSOLE_AUTH_MODE=prototype pnpm build",
+    "pretest:e2e": "VITE_CONSOLE_DATA_MODE=bff VITE_CONSOLE_AUTH_MODE=prototype VITE_CONSOLE_PREVIEW_CONTENT=true pnpm build",
     "test:e2e": "playwright test",
     "test:e2e:oidc": "playwright test -c playwright.oidc.config.ts",
     "test:e2e:branding": "VITE_CONSOLE_DATA_MODE=fixture VITE_CONSOLE_AUTH_MODE=prototype pnpm build && playwright test -c playwright.branding.config.ts",

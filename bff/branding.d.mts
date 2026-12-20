@@ -22,7 +22,7 @@ export type ResolvedBranding = {
   faviconUrl: string
   colors: BrandingColors
   tokens: Record<string, string> | null
-  login: { kicker: string; headline: readonly string[]; text: string }
+  login: { kicker: string; positioning?: readonly string[]; headline: readonly string[]; text: string }
   poweredBy: string | null
 }
 

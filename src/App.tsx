@@ -952,7 +952,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
-  const vmSources = useConnectedVirtualMachines(session ? data : undefined, page === 'virtual-machines')
+  const vmSources = useConnectedVirtualMachines(session ? data : undefined, page === 'virtual-machines', session, endSession)
   if (authStatus === 'checking') return <AuthLoading/>
   if (!session && demoAuthentication) return <DemoSessionNotice title={entryTitle}/>
   if (!session && page === 'set-password' && localUsersEnabled) return <SetPassword onDone={() => { window.location.hash = '#/overview' }}/>

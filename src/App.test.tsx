@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { consoleData } from './data/consoleData'
@@ -290,6 +290,9 @@ describe('OpenKubes Console', () => {
       },
     } as unknown as typeof snapshot)
     dataMode.value = 'bff'
+    // The Virtual Machines page reads every visible cluster through the per-cluster selector.
+    consoleData.getVirtualMachineInventory = vi.fn(async (id: string) => id === hosting.id
+      ? { schema: 'openkubes.virtual-machine-inventory/v1' as const, clusterId: hosting.id, status: 'unavailable' as const } : undefined)
     window.location.hash = '#/virtual-machines'
     try {
       await renderSignedIn()
@@ -302,6 +305,7 @@ describe('OpenKubes Console', () => {
       expect(screen.queryByRole('button', { name: 'Propose change' })).not.toBeInTheDocument()
     } finally {
       getSnapshot.mockRestore()
+      delete consoleData.getVirtualMachineInventory
       dataMode.value = 'fixture'
     }
   })
@@ -1003,7 +1007,8 @@ it('shows a cluster-specific Virtual Machines tab only when that cluster reports
     fireEvent.click(screen.getByRole('button', { name: '← All clusters' }))
 
     fireEvent.click(await screen.findByRole('button', { name: 'Open ok-mgmt' }))
-    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    const mgmt = snapshot.clusters.find(cluster => cluster.name === 'ok-mgmt')!
+    await waitFor(() => expect(read).toHaveBeenCalledWith(mgmt.id, expect.any(AbortController)))
     expect(screen.queryByRole('tab', { name: 'Virtual Machines' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '← All clusters' }))
 
@@ -1014,5 +1019,36 @@ it('shows a cluster-specific Virtual Machines tab only when that cluster reports
   } finally {
     observation.mockRestore()
     delete consoleData.getVirtualMachineInventory
+  }
+})
+
+it('lists Virtual Machines between Clusters and Workloads only when an authorized cluster reports VM inventory', async () => {
+  const snapshot = currentSnapshot()
+  const shared = snapshot.clusters.find(cluster => cluster.name === 'ok-shared')!
+  const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+  const inventories: Record<string, import('../bff/virtualMachineInventory.mjs').VirtualMachineInventory | undefined> = {}
+  consoleData.getVirtualMachineInventory = vi.fn(async (id: string) => inventories[id])
+  dataMode.value = 'bff'
+  try {
+    window.location.hash = '#/overview'
+    await renderSignedIn()
+    const nav = screen.getByRole('navigation')
+    await waitFor(() => expect(consoleData.getVirtualMachineInventory).toHaveBeenCalledTimes(snapshot.clusters.length))
+    expect(within(nav).queryByRole('link', { name: /Virtual Machines/ })).not.toBeInTheDocument()
+    cleanup()
+    inventories[shared.id] = { schema: 'openkubes.virtual-machine-inventory/v1', clusterId: shared.id, status: 'observed',
+      observedAt: snapshot.generatedAt, virtualMachines: [] }
+    window.location.hash = '#/virtual-machines'
+    await renderSignedIn()
+    const index = (name: string) => within(screen.getByRole('navigation')).getAllByRole('link')
+      .map(link => link.textContent ?? '').findIndex(label => label.startsWith(name))
+    await waitFor(() => expect(index('Virtual Machines')).toBeGreaterThan(-1))
+    expect(index('Clusters')).toBeLessThan(index('Virtual Machines'))
+    expect(index('Virtual Machines')).toBeLessThan(index('Workloads'))
+    expect(await screen.findByText('No virtual machines were observed in the configured namespaces.')).toBeVisible()
+  } finally {
+    observation.mockRestore()
+    delete consoleData.getVirtualMachineInventory
+    dataMode.value = 'fixture'
   }
 })

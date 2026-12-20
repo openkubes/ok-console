@@ -22,3 +22,12 @@
 .workload-investigation-context summary { color: var(--ui-link); font-weight: 700; cursor: pointer; }
 .workload-investigation-context dd { margin-inline-start: 0; overflow-wrap: anywhere; }
 .workload-investigation-context dt { color: var(--ui-text-muted); }
+
+/* VM inventory: long names, storage claims and IP addresses stay readable without widening the table. */
+.vm-table table { table-layout: auto; font-size: 13px; }
+.vm-table th, .vm-table td { vertical-align: top; }
+.vm-table thead th { white-space: nowrap; }
+.vm-identifier { display: block; max-width: 28ch; font-family: var(--ui-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; overflow-wrap: anywhere; }
+.vm-detail { display: block; margin-top: 2px; color: var(--ui-text-muted); font-size: 11px; font-weight: 400; }
+.vm-number { white-space: nowrap; }
+.vm-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }

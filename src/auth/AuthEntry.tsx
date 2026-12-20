@@ -15,7 +15,7 @@ export type PrototypeSession = {
 }
 
 type AuthStage = 'entry' | 'oidc-redirect' | 'oidc-review' | 'local' | 'local-review' | 'ordinary'
-type AuthIconName = 'arrow' | 'check' | 'eye' | 'key' | 'lock' | 'shield' | 'user'
+type AuthIconName = 'arrow' | 'check' | 'eye' | 'key' | 'lock' | 'shield' | 'user' | 'clusters' | 'gitops' | 'spark'
 
 const providers = [
   { id: 'openkubes', name: 'OpenKubes Identity', detail: 'Recommended · OIDC federation' },
@@ -31,6 +31,9 @@ function AuthIcon({ name, size = 18 }: { name: AuthIconName; size?: number }) {
     lock: <><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></>,
     shield: <><path d="M12 3 20 6v5c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3Z"/><path d="m9 12 2 2 4-5"/></>,
     user: <><circle cx="12" cy="8" r="4"/><path d="M5 21a7 7 0 0 1 14 0"/></>,
+    clusters: <><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></>,
+    gitops: <><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="9" r="2.5"/><path d="M6 8.5v7M18 11.5c0 3-3 4-9.5 5"/></>,
+    spark: <><path d="m12 3 1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3Z"/><path d="m18 15 .8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8L18 15Z"/></>,
   }
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>
 }
@@ -43,16 +46,20 @@ function BrandShortName() {
   return <>{useBranding().productShortName}</>
 }
 
+const PILLARS: Array<[AuthIconName, string]> = [['clusters', 'Multi-Cluster'], ['lock', 'Secure Access'], ['gitops', 'GitOps Native'], ['spark', 'AI-Native Vision']]
+
 function BrandedLoginShell({ authMode, children }: { authMode: AuthMode; children: ReactNode }) {
   const live = authMode !== 'prototype'
   const branding = useBranding()
-  const { headline } = branding.login
+  const { headline, positioning } = branding.login
   return <main className="auth-shell">
     <section className="auth-story" aria-label={`${branding.productShortName} trust model`}>
       <div className="auth-brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><span><strong>{branding.productShortName}</strong><small>{branding.productTagline}</small></span></div>
-      <div className="auth-story-copy"><span className="auth-kicker">{branding.login.kicker}</span><h2>{headline.map((line, index) => index === headline.length - 1 ? <em key={index}>{line}</em> : <span key={index}>{line}<br/></span>)}</h2><p>{branding.login.text}</p></div>
-      <div className="auth-principles"><span><AuthIcon name="shield"/>{authMode === 'local' ? 'Local development' : 'Federated by default'}</span><span><AuthIcon name="lock"/>Least authority</span><span><AuthIcon name="check"/>Evidence-backed</span></div>
-      <p className="auth-story-foot">{live ? `${branding.productName} · Secure entry` : `${branding.productName} Prototype`}</p>
+      {positioning && <p className="auth-positioning">{positioning.map((line, index) => <span key={index}>{line}</span>)}</p>}
+      <div className="auth-story-copy">{!positioning && <span className="auth-kicker">{branding.login.kicker}</span>}<h2>{headline.map((line, index) => index === headline.length - 1 ? <em key={index}>{line}</em> : <span key={index}>{line}<br/></span>)}</h2><p>{branding.login.text}</p></div>
+      {/* Product pillars. "AI-Native Vision" names a direction, not an available AI feature. */}
+      <ul className="auth-pillars" aria-label="Product pillars">{PILLARS.map(([icon, label]) => <li key={label}><AuthIcon name={icon} size={17}/>{label}</li>)}</ul>
+      <p className="auth-story-foot">{branding.source === 'default' ? 'One engine. One CLI. One Console.' : live ? `${branding.productName} · Secure entry` : `${branding.productName} Prototype`}</p>
     </section>
     <section className="auth-panel" aria-label={`Sign in to ${branding.productShortName}`}>
       <div className="auth-card">

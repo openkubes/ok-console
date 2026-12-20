@@ -48,9 +48,11 @@ export const DEFAULT_BRANDING = Object.freeze({
   colors: Object.freeze({ primary: '#064fc8', accent: '#f28b12' }),
   tokens: null,
   login: Object.freeze({
-    kicker: 'Sovereign platform operations',
-    headline: Object.freeze(['Contracts.', 'Clusters.', 'Evidence.']),
-    text: 'One trusted entry point for platform intent, observed state, and reviewable operations — from local laptop to edge, bare metal, and cloud.',
+    kicker: 'The AI-native Kubernetes platform',
+    // The built-in identity's positioning statement; a configured brand shows its kicker instead.
+    positioning: Object.freeze(['The AI-native', 'Kubernetes platform']),
+    headline: Object.freeze(['Kubernetes Management.', 'Anywhere.']),
+    text: 'Connect, observe and manage any Kubernetes cluster — across clouds, on-premises, bare metal and edge. Built for a future of intelligent, autonomous operations.',
   }),
   poweredBy: null,
 })

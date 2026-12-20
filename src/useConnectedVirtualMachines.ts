@@ -14,20 +14,35 @@ const scopeOf = (session: object | undefined) => {
   return sessionScopes.get(session)
 }
 
-type Loaded = { scope: string; sources: Record<string, VirtualMachineSource | null> }
+/** Per cluster: its reported inventory (observed or unavailable), no inventory reported, or VM access denied. */
+type Entry = VirtualMachineSource | 'not-reported' | 'denied'
+type Loaded = { scope: string; entries: Record<string, Entry> }
+
+/** What the VM page can say about every cluster visible to this session. */
+export type VirtualMachineCoverage = {
+  /** Clusters that reported an inventory; an unavailable observation or failed read is an unavailable source. */
+  sources: VirtualMachineSource[]
+  /** Clusters whose Producer reports no VM inventory: not configured, or KubeVirt is not installed. */
+  notReported: string[]
+  /** Clusters whose VM inventory this session may not read. */
+  denied: string[]
+  /** Reads still in progress. */
+  pending: boolean
+}
+
+const EMPTY: VirtualMachineCoverage = { sources: [], notReported: [], denied: [], pending: false }
 
 /**
- * The VM inventories of all clusters visible to this session, read through the per-cluster BFF selector. That selector
- * enforces clusters.read, cluster visibility and freshness for the primary, Pull and Outbound paths; a cluster without VM
- * inventory (not configured or no KubeVirt) contributes nothing.
+ * The VM inventories of all clusters visible to this session, read through the per-cluster BFF selector while the
+ * Virtual Machines page is open. That selector enforces clusters.read, cluster visibility and freshness for the primary,
+ * Pull and Outbound paths.
  *
- * The cache is scoped to the session object and the authorized cluster set: sign-out, a new sign-in or a session that
- * ends after an authorization change start from an empty cache, and a request from an earlier scope never writes into a
- * later one. Each cluster is read with its own abort controller, so one slow or failing cluster neither cancels nor
- * delays its siblings. While the page is open the inventories follow each snapshot; otherwise they are read once per
- * scope, enough to decide whether the navigation entry exists.
+ * The cache is scoped to the session object and the authorized cluster set: sign-out, a new sign-in or a changed
+ * cluster set start from an empty cache, and a request from an earlier scope never writes into a later one. Each
+ * cluster is read with its own abort controller, so one slow or failing cluster neither cancels nor delays its siblings.
+ * A failed read never keeps earlier rows: denial is reported as such, any other failure as an unavailable observation.
  */
-export function useConnectedVirtualMachines(data: PlatformSnapshot | undefined, live: boolean, session?: object, onSessionEnded?: () => void) {
+export function useConnectedVirtualMachines(data: PlatformSnapshot | undefined, live: boolean, session?: object, onSessionEnded?: () => void): VirtualMachineCoverage {
   const [loaded, setLoaded] = useState<Loaded>()
   const read = data?.source === 'bff' ? consoleData.getVirtualMachineInventory?.bind(consoleData) : undefined
   const sessionScope = scopeOf(session)
@@ -38,33 +53,36 @@ export function useConnectedVirtualMachines(data: PlatformSnapshot | undefined, 
   // Leaving a scope (sign-out, another session, a changed cluster set) discards its cache, so returning to it starts empty.
   useEffect(() => () => setLoaded(undefined), [scope])
   useEffect(() => {
-    if (!scope || !read) return
+    if (!scope || !read || !live) return
     const parent = new AbortController()
     for (const cluster of clusters) {
       // An independent controller per cluster: a timeout aborts only that cluster's read.
       const child = new AbortController()
       parent.signal.addEventListener('abort', () => child.abort(parent.signal.reason), { once: true })
       void read(cluster.id, child).then(
-        inventory => ({ ok: true as const, source: inventory ? { clusterId: cluster.id, clusterName: cluster.name, inventory } : null }),
-        (error: unknown) => ({ ok: false as const, error }),
-      ).then((result) => {
+        (inventory): Entry => inventory ? { clusterId: cluster.id, clusterName: cluster.name, inventory } : 'not-reported',
+        (error: unknown): Entry | undefined => {
+          if (error instanceof ConsoleDataError && error.code === 'UNAUTHENTICATED') return undefined
+          if (error instanceof ConsoleDataError && error.code === 'FORBIDDEN') return 'denied'
+          return { clusterId: cluster.id, clusterName: cluster.name, inventory: { schema: VM_INVENTORY_SCHEMA, clusterId: cluster.id, status: 'unavailable' } }
+        },
+      ).then((entry) => {
         if (parent.signal.aborted) return
-        if (!result.ok && result.error instanceof ConsoleDataError && result.error.code === 'UNAUTHENTICATED') { onSessionEnded?.(); return }
-        setLoaded((previous) => {
-          const sources = previous?.scope === scope ? previous.sources : {}
-          // A failed read never keeps earlier rows (access may have been revoked). A cluster that had an inventory is
-          // reported unavailable; one that never had one contributes nothing.
-          const source = result.ok ? result.source : sources[cluster.id]
-            ? { clusterId: cluster.id, clusterName: cluster.name, inventory: { schema: VM_INVENTORY_SCHEMA, clusterId: cluster.id, status: 'unavailable' as const } }
-            : null
-          return { scope, sources: { ...sources, [cluster.id]: source } }
-        })
+        if (!entry) { onSessionEnded?.(); return }
+        setLoaded(previous => ({ scope, entries: { ...(previous?.scope === scope ? previous.entries : {}), [cluster.id]: entry } }))
       })
     }
     return () => parent.abort()
     // The scope captures the session and cluster set; the generation refreshes while the page is open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope, generation])
-  if (!scope || loaded?.scope !== scope) return []
-  return clusters.map(cluster => loaded.sources[cluster.id]).filter((source): source is VirtualMachineSource => Boolean(source))
+  }, [scope, generation, live])
+  if (!scope) return EMPTY
+  const entries = loaded?.scope === scope ? loaded.entries : {}
+  const of = (kind: Entry) => clusters.filter(cluster => entries[cluster.id] === kind).map(cluster => cluster.name)
+  return {
+    sources: clusters.map(cluster => entries[cluster.id]).filter((entry): entry is VirtualMachineSource => typeof entry === 'object'),
+    notReported: of('not-reported'),
+    denied: of('denied'),
+    pending: live && clusters.some(cluster => entries[cluster.id] === undefined),
+  }
 }

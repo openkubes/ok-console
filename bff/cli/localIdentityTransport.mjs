@@ -47,6 +47,17 @@ export class LocalIdentityClient {
     try { if (this.cookies.size) await this.request('/api/console/v0/auth/session', null) } finally { this.cookies.clear() }
   }
 }
+// One keypress of a protected prompt. Enter arrives as CR ('return') or LF ('enter') depending on the terminal; both
+// submit. An empty answer is never submitted, so an Enter still buffered from pasting the command cannot skip a prompt.
+export const promptKey = (input, text, key = {}) => {
+  if (key.ctrl && key.name === 'c') return { input: '', cancel: true }
+  if (key.name === 'return' || key.name === 'enter') return { input, done: input.length > 0 }
+  if (key.name === 'backspace') return { input: input.slice(0, -1) }
+  if (text && !key.ctrl && !key.meta && ![...text].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) &&
+    Buffer.byteLength(input + text) <= 256) return { input: input + text }
+  return { input }
+}
+
 export const protectedPrompt = async (label) => {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('An attended terminal is required.')
   emitKeypressEvents(process.stdin)
@@ -62,10 +73,10 @@ export const protectedPrompt = async (label) => {
       if (error) { input = ''; reject(error) } else done(input)
     }
     const onKey = (text, key = {}) => {
-      if (key.ctrl && key.name === 'c') return finish(new Error('Cancelled.'))
-      if (key.name === 'return') return finish()
-      if (key.name === 'backspace') input = input.slice(0,-1)
-      else if (text && !key.ctrl && !key.meta && ![...text].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) && Buffer.byteLength(input + text) <= 256) input += text
+      const step = promptKey(input, text, key)
+      if (step.cancel) return finish(new Error('Cancelled.'))
+      input = step.input
+      if (step.done) finish()
     }
     process.stdin.on('keypress', onKey)
     process.stdout.write(`${label}: `)

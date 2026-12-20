@@ -179,18 +179,22 @@ can be unknown when the corresponding observations are unavailable.
 
 ## Configured overview metrics
 
-`PlatformOverview.data.capabilities`, `workloadClaims` and `openFindings` are
-optional. The BFF presents a category only when a source observes it:
-`capabilities` once the authorized projection carries capability records or the
-Producer declares it, `workloadClaims` and `openFindings` only when the Producer
-declares them in the optional observed-state field `data.metricCoverage`
-(an array of category names; unknown names are ignored, and Producers that send
-nothing configure no declared category). An absent category means not configured,
-not unavailable: the browser shows no card and reports no degradation for it. A
-present category with `null` leaves is a genuine observation gap and is shown as
-unavailable. The contract version remains `console.openkubes.io/v0alpha1`; a
-strict consumer holding the previous schema rejects an overview without these
-fields, so BFF and browser ship together.
+`PlatformOverview.data.capabilities`, `workloadClaims` and `openFindings` stay
+required, as in RC.46. A category no source observes carries null leaves
+(unknown), never invented values. `capabilities` is configured once the
+authorized projection carries capability records or the Producer declares it;
+`workloadClaims` and `openFindings` only when the Producer declares them in the
+optional observed-state field `data.metricCoverage`.
+
+A client that sends the request header `X-OpenKubes-Metric-Coverage: v1`
+additionally receives the optional `data.configuredMetrics`: the distinct
+configured category names. A category not listed is not configured; the browser
+shows no card and reports no degradation for it. A listed category with null
+leaves is a genuine observation gap and is shown as unavailable. Without the
+header the response is unchanged and validates against the RC.46 schema
+(`bff/fixtures/compat/presentation-v0alpha1-rc46.schema.json`, checked in
+`bff/presentation.test.ts`); a browser that receives no declaration treats every
+category as configured.
 
 ## Shared conformance baseline
 

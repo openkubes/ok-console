@@ -1,3 +1,4 @@
+import { metricConfigured, type MetricCategory } from './domain/presentationContract'
 import { ClusterKubeconfigDownload } from './kubeconfig/ClusterKubeconfigDownload'
 import { ClusterConnectionActions, useDeregisterTargets } from './enrollment/ClusterConnectionActions'
 import { RegisterObservedCluster } from './enrollment/RegisterObservedCluster'
@@ -227,8 +228,8 @@ function Overview({ data, openCluster, openEvidence, publicDemo = false }: { dat
   const presentation = overviewPresentation(data)
   const overview = data.overview
   const observedMetric = (value: number | null) => value ?? 'Unavailable'
-  // A BFF overview omits categories no source observes; those have no card. Fixture data keeps its demo metrics.
-  const configured = (category: 'capabilities' | 'workloadClaims' | 'openFindings') => overview ? overview[category] !== undefined : data.source !== 'bff'
+  // Categories no source observes have no card. Fixture data keeps its demo metrics.
+  const configured = (category: MetricCategory) => overview ? metricConfigured(overview, category) : data.source !== 'bff'
   return <>
     <PageTitle eyebrow="Platform posture" title={`Welcome to ${branding.productShortName}`} description={publicDemo ? `Explore a simulated sovereign ${terms.platformNoun} platform through contracts, clusters, and evidence.` : `One evidence-backed view across your sovereign ${terms.platformNoun} platforms.`} action={<span className="snapshot"><ObservationLabel presentation={presentation}/> · {data.source === 'bff' ? 'BFF observation · ' : ''}{formatObservedAt(data.generatedAt)}</span>}/>
     <ObservationWarning data={data}/>

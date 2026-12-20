@@ -58,17 +58,25 @@ describe('observationPresentation', () => {
     expect(overviewPresentation(data)).toMatchObject({ current: false, label: 'Metrics unavailable', clustersCurrent: true })
     expect(observationWarningTitle(data)).toBe('Observation unavailable - readiness Unknown')
   })
-  it('absent metric categories are not configured and never degrade the Overview', () => {
+  it('categories the BFF declares unconfigured never degrade the Overview', () => {
     const data = structuredClone(platformFixture)
+    const unobserved = { total: null, ready: null, pending: null, failed: null, unknown: null }
     Object.assign(data, { source: 'bff', freshness: 'Current', clusterListFreshness: 'Current', claims: [], overview: {
       clusters: { total: 1, ready: 1, pending: 0, failed: 0, unknown: 0 }, managementPlane: null, recentPlacements: [],
+      capabilities: unobserved, workloadClaims: unobserved, openFindings: { total: null, critical: null }, configuredMetrics: [],
     } })
     data.clusters = [{ ...data.clusters[0], readiness: 'Ready', freshness: 'Current', lifecycleEvidenceId: undefined }]
     data.evidence = [{ ...data.evidence.find(item => item.id === data.clusters[0].evidenceId)!, cluster: data.clusters[0].id, freshness: 'Current', outcome: 'Ready', immutable: false }]
     expect(overviewPresentation(data)).toMatchObject({ current: true, clustersCurrent: true, label: 'Current observation' })
     expect(observationWarningTitle(data)).toBeUndefined()
+    // A configured category with a null leaf is a genuine gap.
+    data.overview!.configuredMetrics = ['openFindings']
     data.overview!.openFindings = { total: null, critical: 0 }
     expect(overviewPresentation(data)).toMatchObject({ current: false, clustersCurrent: true, label: 'Metrics unavailable' })
+    // Without a declaration (an older BFF) every category counts, as in RC.46.
+    delete data.overview!.configuredMetrics
+    data.overview!.openFindings = { total: 0, critical: 0 }
+    expect(overviewPresentation(data)).toMatchObject({ current: false, label: 'Metrics unavailable' })
     expect(observationWarningTitle(data)).toBe('Some platform observations are unavailable')
   })
 })

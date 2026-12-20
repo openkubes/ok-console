@@ -567,3 +567,25 @@ it('accepts an environment display name equal to its validated ID, and still wit
   payload.data.environment.displayName = 'name-with-hyphen-but-not-the-id'
   expect(codes((await (await serve(payload))('overview')).body)).toContain('REDACTED')
 })
+
+it('serves the RC.46 overview shape by default and the metric coverage only on request', async () => {
+  const payload = await envelope()
+  const server = createServer(createConsoleBffHandler({
+    source: { readSnapshot: async () => normalizeOpenKubesObservedState(payload, { now }) }, now,
+    authorizer: async (...args: Parameters<typeof prototypeAuthorizer>) => ({
+      ...await prototypeAuthorizer(...args), scope: { environmentId: payload.data.environment.id, tenantIds: ['platform'] },
+    }),
+  }))
+  servers.push(server)
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('No TCP address')
+  const read = async (headers: Record<string, string> = {}) =>
+    (await (await fetch(`http://127.0.0.1:${address.port}/api/console/v0/overview`, { headers })).json()).data
+  const plain = await read()
+  expect(plain).not.toHaveProperty('configuredMetrics')
+  for (const category of ['capabilities', 'workloadClaims', 'openFindings']) expect(plain).toHaveProperty(category)
+  const declared = await read({ 'x-openkubes-metric-coverage': 'v1' })
+  expect(Array.isArray(declared.configuredMetrics)).toBe(true)
+  expect(await read({ 'x-openkubes-metric-coverage': 'v2' })).not.toHaveProperty('configuredMetrics')
+})

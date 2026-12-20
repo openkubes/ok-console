@@ -82,11 +82,13 @@ for (const [field, value] of Object.entries({
   })
 }
 
-test('accepts an overview without unconfigured metric categories', () => {
+test('accepts the optional configured metric declaration and keeps every category required', () => {
   const example = json('examples/platform-overview.json')
-  const { capabilities, workloadClaims, openFindings, ...data } = example.data
-  assert.ok(capabilities && workloadClaims && openFindings)
-  accepts({ ...example, data })
-  accepts({ ...example, data: { ...data, capabilities } })
-  rejects({ ...example, data: { ...data, openFindings: { total: 1 } } }, 'required', '/data/openFindings')
+  accepts({ ...example, data: { ...example.data, configuredMetrics: [] } })
+  accepts({ ...example, data: { ...example.data, configuredMetrics: ['capabilities', 'openFindings'] } })
+  assert.equal(validate({ ...example, data: { ...example.data, configuredMetrics: ['capabilities', 'capabilities'] } }), false)
+  assert.equal(validate({ ...example, data: { ...example.data, configuredMetrics: ['nodes'] } }), false)
+  const { openFindings, ...withoutFindings } = example.data
+  assert.ok(openFindings)
+  rejects({ ...example, data: withoutFindings }, 'required', '/data')
 })

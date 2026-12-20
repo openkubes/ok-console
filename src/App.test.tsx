@@ -279,7 +279,11 @@ describe('OpenKubes Console', () => {
     data.clusters.forEach(cluster => { cluster.freshness = 'Current'; cluster.readiness = 'Ready' })
     data.evidence.forEach(item => { item.freshness = 'Current'; item.outcome = 'Ready'; item.immutable = false })
     const total = data.clusters.length
-    data.overview = { clusters: { total, ready: total, pending: 0, failed: 0, unknown: 0 }, managementPlane: null, recentPlacements: [] }
+    const unobserved = { total: null, ready: null, pending: null, failed: null, unknown: null }
+    data.overview = {
+      clusters: { total, ready: total, pending: 0, failed: 0, unknown: 0 }, managementPlane: null, recentPlacements: [],
+      capabilities: unobserved, workloadClaims: unobserved, openFindings: { total: null, critical: null }, configuredMetrics: [],
+    }
     const liveAuth: ConsoleAuthClient = {
       mode: 'oidc', restoreSession: async () => ({ method: 'oidc', identity: 'Live Viewer', source: 'test', assurance: 'Federated', expiresIn: '1h' }),
       startOidc: vi.fn(), authenticateLocal: vi.fn(), logout: vi.fn(),

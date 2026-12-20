@@ -72,6 +72,7 @@ help:
 	  '  make dev-status / dev-logs   Inspect the environment' \
 	  '  make dev-config              Show names, ports and paths for this worktree' \
 	  '  make dev-admin ARGS="..."    Attended Local account administration' \
+	  '  make dev-env                 Shell settings for the Register cluster install command' \
 	  '  make dev-kind                Get Kubeconfig qualification on a disposable kind cluster' \
 	  '  make dev-reset               Delete this environment (needs OKDEV_CONFIRM_RESET)' \
 	  '' \
@@ -119,8 +120,8 @@ okai-recover:
 okai-kind-up okai-kind-status okai-kind-test okai-kind-down:
 	@bash scripts/okai-kind.sh $(@:okai-kind-%=%)
 
-.PHONY: dev-init dev-up dev-down dev-restart dev-status dev-logs dev-config dev-admin dev-kind dev-reset
-dev-init dev-up dev-down dev-restart dev-status dev-logs dev-config dev-kind dev-reset:
+.PHONY: dev-init dev-up dev-down dev-restart dev-status dev-logs dev-config dev-admin dev-env dev-kind dev-reset
+dev-init dev-up dev-down dev-restart dev-status dev-logs dev-config dev-env dev-kind dev-reset:
 	@bash scripts/dev/okdev.sh $(@:dev-%=%)
 
 dev-admin:

@@ -18,7 +18,6 @@ import DeveloperWorkspaces from './workspaces/DeveloperWorkspaces'
 import { consoleAuth, ConsoleAuthError, type ConsoleAuthClient } from './auth/authClient'
 import { consoleData, consoleDataMode } from './data/consoleData'
 import type { WorkloadInventory } from '../bff/workloadInventory.mjs'
-import { platformFixture } from './data/fixtures'
 import { ConsoleDataError } from './data/bffAdapter'
 import type { AgentDefinition, Capability, Cluster, EvidenceRef, ExternalClusterConnection, ExternalClusterManagementMode, ExternalClusterRegistrationDraft, PlatformSnapshot, Readiness, WorkloadClaim } from './domain/contracts'
 
@@ -61,13 +60,16 @@ const NAV: Array<{ id: Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-user
   { id: 'evidence', label: 'Evidence & Audit', caption: 'Receipts & provenance' },
 ]
 
+// The Developer Workspaces preview is fixture data, so it is offered only in the explicit fixture (demo) data mode.
+const navigation = () => NAV.filter((item) => item.id !== 'workspaces' || consoleDataMode === 'fixture')
+
 const pageFromHash = (): Page => {
   const value = window.location.hash.replace('#/', '').split('/')[0] as Page
   if (import.meta.env.MODE === 'okai-fixture' && (value === 'ok-ai' || value === 'ask-okai')) return value
   if (value === 'wjax' && wjaxLocalPreviewEnabled) return 'wjax'
   if (value === 'users' && wjaxLocalPreviewEnabled) return 'users'
   if ((value === 'local-users' || value === 'set-password') && localUsersEnabled) return value
-  return [...NAV.map((item) => item.id), 'create', 'register', 'register-lifecycle'].includes(value) ? value : 'overview'
+  return [...navigation().map((item) => item.id), 'create', 'register', 'register-lifecycle'].includes(value) ? value : 'overview'
 }
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
@@ -518,11 +520,11 @@ function CapabilityGrid({ capabilities, data, openEvidence }: { capabilities: Ca
 }
 
 function Capabilities({ data, openEvidence }: { data: PlatformSnapshot; openEvidence: (e: EvidenceRef) => void }) {
-  const demoPreview = data.source === 'bff' && data.capabilities.length === 0
-  const capabilities = demoPreview ? platformFixture.capabilities : data.capabilities
+  // Live data never falls back to fixtures: an empty observation stays empty.
+  const capabilities = data.capabilities
   return <>
-    <PageTitle eyebrow="Global catalog" title="Capabilities" description="Contracts first. Implementations remain replaceable and provider-neutral." action={demoPreview ? <span className="prototype-badge">Demo catalog</span> : undefined}/>
-    <ObservationWarning data={data}/>{demoPreview && <aside className="capability-preview-note" role="note"><strong>Illustrative capability examples</strong><span>These seven entries are demo fixtures, not observations from ok-shared. Observed capability totals and cluster readiness remain unchanged.</span></aside>}
+    <PageTitle eyebrow="Global catalog" title="Capabilities" description="Contracts first. Implementations remain replaceable and provider-neutral."/>
+    <ObservationWarning data={data}/>
     {capabilities.length > 0
       ? <CapabilityGrid capabilities={capabilities} data={data} openEvidence={openEvidence}/>
       : <EmptyState title="No capabilities observed" description="The Console BFF returned no capability records. No capability readiness is inferred."/>}
@@ -1001,7 +1003,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <VirtualMachineInventoryView data={data}/>
     </>
     : page === 'workloads' ? <Workloads claims={data.claims} data={data} openEvidence={setSelectedEvidence} onSessionEnded={endSession}/>
-    : page === 'workspaces' ? <DeveloperWorkspaces/>
+    : page === 'workspaces' && consoleDataMode === 'fixture' ? <DeveloperWorkspaces/>
     : page === 'agents' ? <Agents data={data} openEvidence={setSelectedEvidence}/>
     : page === 'capabilities' ? <Capabilities data={data} openEvidence={setSelectedEvidence}/>
     : page === 'evidence' ? <Evidence data={data} openEvidence={setSelectedEvidence}/>
@@ -1021,7 +1023,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button></div>
       <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>
       <nav aria-label="Primary navigation">
-        {NAV.map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
+        {navigation().map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
         {import.meta.env.MODE === 'okai-fixture' && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>AI capabilities</small></span></a>}
         {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}

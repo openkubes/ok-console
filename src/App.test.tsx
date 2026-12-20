@@ -220,7 +220,7 @@ describe('OpenKubes Console', () => {
     expect(screen.getAllByText('ok-mgmt').length).toBeGreaterThan(0)
   })
 
-  it('labels illustrative capability fixtures separately from empty live observations', async () => {
+  it('never substitutes fixture capabilities or the fixture workspace preview for live data', async () => {
     const getSnapshot = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue({
       ...structuredClone(platformFixture),
       source: 'bff',
@@ -230,10 +230,10 @@ describe('OpenKubes Console', () => {
     window.location.hash = '#/capabilities'
     try {
       await renderSignedIn()
-      expect(screen.getByText('Demo catalog')).toBeInTheDocument()
-      expect(screen.getByText(/These seven entries are demo fixtures, not observations from ok-shared/i)).toBeInTheDocument()
-      expect(screen.getByRole('heading', { name: 'Identity' })).toBeInTheDocument()
-      expect(screen.getByRole('heading', { name: 'Messaging' })).toBeInTheDocument()
+      expect(await screen.findByText('No capabilities observed')).toBeInTheDocument()
+      expect(screen.queryByText('Demo catalog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Identity' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: /Developer Workspaces/ })).not.toBeInTheDocument()
     } finally {
       getSnapshot.mockRestore()
       dataMode.value = 'fixture'

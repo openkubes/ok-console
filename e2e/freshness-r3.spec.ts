@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { normalizeOpenKubesObservedState } from '../bff/adapters/openKubesObservedState.mjs'
 import { createConsoleBffHandler, prototypeAuthorizer } from '../bff/app.mjs'
-import { assertUnavailableMetrics, assertCurrentFixture, injectBffFailure, signInPrototype } from './support'
+import { assertUnavailableMetrics, assertCurrentFixture, injectBffFailure, signInPrototype, openKubesHeaders } from './support'
 
 const serve = async (page: Page, kind: 'item' | 'envelope' | 'deployment' | 'fresh') => {
   const golden = JSON.parse((await readFile(new URL('../bff/openKubesObservedState.fixtures.json', import.meta.url), 'utf8')).replaceAll('openkubes-management', 'community-preview'))
@@ -21,7 +21,7 @@ const serve = async (page: Page, kind: 'item' | 'envelope' | 'deployment' | 'fre
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('No local server address')
   await page.route('**/api/console/v0/**', async route => {
-    const response = await fetch(`http://127.0.0.1:${address.port}${new URL(route.request().url()).pathname}`)
+    const response = await fetch(`http://127.0.0.1:${address.port}${new URL(route.request().url()).pathname}`, { headers: openKubesHeaders(route.request()) })
     await route.fulfill({ status: response.status, contentType: 'application/json', body: await response.text() })
   })
   return { evidence, cluster, close: async () => {

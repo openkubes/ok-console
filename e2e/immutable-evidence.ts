@@ -1,3 +1,4 @@
+import { openKubesHeaders } from './support'
 import type { Page } from '@playwright/test'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
@@ -20,7 +21,7 @@ export async function immutableEvidenceWorld(page: Page) {
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('No fixture server address')
   await page.route('**/api/console/v0/**', async route => {
-    const response = await fetch(`http://127.0.0.1:${address.port}${new URL(route.request().url()).pathname}`)
+    const response = await fetch(`http://127.0.0.1:${address.port}${new URL(route.request().url()).pathname}`, { headers: openKubesHeaders(route.request()) })
     await route.fulfill({ status: response.status, contentType: 'application/json', body: await response.text() })
   })
   return async () => {

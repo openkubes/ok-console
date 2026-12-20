@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { createConsoleBffHandler, prototypeAuthorizer } from '../bff/app.mjs'
 import { normalizeOpenKubesObservedState } from '../bff/adapters/openKubesObservedState.mjs'
-import { signInPrototype } from './support'
+import { signInPrototype, openKubesHeaders } from './support'
 
 test.setTimeout(60_000)
 
@@ -25,7 +25,7 @@ async function clockBff(page: Page) {
   if (!address || typeof address === 'string') throw new Error('Missing local BFF address')
   await page.route('**/api/console/v0/**', async route => {
     if (block) return // Deliberately leave requests unresolved, so only the browser ceiling can demote.
-    const response = await fetch(`http://127.0.0.1:${address.port}${new URL(route.request().url()).pathname}`)
+    const response = await fetch(`http://127.0.0.1:${address.port}${new URL(route.request().url()).pathname}`, { headers: openKubesHeaders(route.request()) })
     await route.fulfill({ status: response.status, contentType: 'application/json', body: await response.text() })
     ++requests
   })

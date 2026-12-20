@@ -1162,6 +1162,7 @@ describe('typed producer output contract', () => {
     const envelope = await golden()
     const snapshot = normalizeOpenKubesObservedState(envelope, { now: () => new Date(envelope.metadata.observedAt), staleAfterMs: 30 * 86400000 })
     for (const item of observations.clusters) {
+      expect(item).not.toHaveProperty('revision')
       const cluster = snapshot.clusters.find((cluster: JsonRecord) => cluster.name === item.name)
       for (const field of ['provider', 'kubernetesVersion', 'region', 'readiness']) expect(cluster[field]).toBe(item[field])
       if (item.name !== 'ok-mgmt') expect(cluster.profile).toBe(item.profile)
@@ -1169,13 +1170,10 @@ describe('typed producer output contract', () => {
     }
   })
 
-  // The overlay carries the live exit state (OK-170 procedure 4.4; the live ConfigMap is kept as is). The producer
-  // passes an operator-supplied revision through unchanged; the Console must withhold any value outside the closed
-  // grammar of the operator-provided observation bundle instead of displaying it.
-  it('withholds the live overlay revisions that are outside the observation-bundle grammar', async () => {
-    const yaml = await readFile(new URL('../deploy/kubernetes/overlays/ok-shared-live/producer-cluster-observations.yaml', import.meta.url), 'utf8')
-    const observations = JSON.parse(yaml.split('observations.json: |\n')[1])
-    const revisions = observations.clusters.map((item: JsonRecord) => item.revision)
+  // The historical live readback retains the values that the current overlay omits.
+  it('withholds legacy revisions outside the observation-bundle grammar', async () => {
+    const readback = await readFile(new URL('../deploy/kubernetes/fixtures/ok170-live-exit/observations.json', import.meta.url), 'utf8')
+    const revisions = JSON.parse(readback).clusters.map((item: JsonRecord) => item.revision)
     expect(revisions.length).toBeGreaterThan(0)
     for (const revision of revisions) {
       expect(revision).not.toBe('external-observation')

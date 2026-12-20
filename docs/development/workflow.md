@@ -1,0 +1,99 @@
+# Development workflow
+
+One application, one `main` branch, one workflow. The local Console is the same build
+as the ok-shared DEV Console (`VITE_CONSOLE_DATA_MODE=bff`). Only the runtime profile
+differs: `ok-local` with Local sign-in locally, and the canonical profile with OIDC,
+Local sign-in and the Outbound receiver on ok-shared. There is no separate local UI.
+Fixture data appears only in tests and the explicit demo mode (`pnpm dev`).
+
+## Onboarding: the local environment from `main`
+
+Requirements: macOS with Docker Desktop (allow at least 6 GB of memory), and from
+Homebrew `kind`, `kubectl`, `helm`, `openssl` and `node@22`. Use pnpm 10.17.1 and Python 3.
+The first `make dev-up` downloads the kind node image, the signed Producer chart from
+GitHub releases and container images from `ghcr.io` and Docker Hub.
+
+```sh
+git clone git@github.com:openkubes/ok-console.git && cd ok-console
+pnpm install --frozen-lockfile
+make dev-init          # attended: choose the Bootstrap password and keep it in your password manager
+make dev-up            # first run creates ok-local-mgmt and ok-local-workload (about two minutes)
+make dev-admin ARGS="initialize <your-name> --admin boot-operator"   # your Super Admin account
+make dev-restart       # closes Bootstrap access
+```
+
+1. Import `~/.local/state/ok-console-dev/ok-console/tls/ca.pem` into a dedicated browser
+   profile and open https://127.0.0.1:8787. Sign in with your account. The inventory shows
+   `ok-local-mgmt` from live observations and nothing else.
+2. Open **Register Existing Cluster**, keep **Outbound**, name the cluster, and select
+   **Get install command**. In a terminal, run `eval "$(make -s dev-env)"`, paste the
+   command and confirm in the browser tab that opens. Then run `make dev-restart`.
+3. Open the cluster and select **Get kubeconfig**. Then run
+   `kubectl --kubeconfig <file> get pods`, which lists the `web` and `api` demo pods.
+
+Daily use: `make dev-up` after a reboot, `make dev-restart` after code changes,
+`make dev-status` to see what runs. `make dev-down` keeps the database and both clusters.
+Only `make dev-reset` deletes anything. Details and settings are in
+[local-dev.md](local-dev.md). If your default `node` is broken, okdev uses Homebrew `node@22`.
+The variables are listed in [`.okdev.env.example`](../../.okdev.env.example).
+
+## From a local change to the ok-shared DEV Console
+
+1. **Branch.** Create a worktree from `main`, for example
+   `git worktree add -b feat/x ~/Engineering/worktrees/OpenKubes/ok-console/x origin/main`.
+   To run it against your standard environment, put `OKDEV_NAME=ok-console` and
+   `OKDEV_STATE_ROOT=$HOME/.local/state/ok-console-dev` in the worktree's `.okdev.env`. Run
+   `make dev-restart` there. The same database, accounts and clusters stay in use.
+2. **Test.** Run focused tests: `pnpm exec vitest run <paths>`. PostgreSQL suites need
+   `OK_CONSOLE_TEST_POSTGRES_URL` pointing at a disposable `postgres:16-alpine` container,
+   the CI image. Browser tests (`pnpm test:e2e`) use ports 8787 and 8789, so stop the local
+   Console first (`make dev-down`). Check the change in the running local Console.
+3. **Pull request.** Open a PR against `main`. CI (`verify.yaml`) runs `console` (lint,
+   unit, PostgreSQL, browser, image build) and `ok200-macos`. Both must be green. The
+   owner approves the merge, which is a squash merge. Update the Jira issue with the result.
+4. **Local `main`.** In the canonical checkout, run `git pull --ff-only` and then
+   `make dev-restart`, so the standard local Console runs `main`.
+5. **Image.** A release maintainer pushes a signed `dev-v*` or `dev-breakglass-v*` tag on a
+   `main` commit. `publish-dev-image.yaml` builds, scans, signs and attests the image. Use
+   only the printed digest. See [Development image publication](../../deploy/kubernetes/README.md#development-image-publication).
+6. **ok-shared.** A reviewed PR pins that digest in `deploy/kubernetes/overlays/ok-shared-live`.
+   The migration owner applies any new migrations first. Then only the Console Deployment is
+   applied. See [Updating the DEV Console on ok-shared](../../deploy/kubernetes/README.md#updating-the-dev-console-on-ok-shared).
+   Codex performs this integration for now.
+7. **Evidence.** Keep run evidence under `~/Engineering-Evidence/` and link it from Jira.
+   Remove merged worktrees.
+
+## Known reproducibility gaps
+
+- **macOS and Docker Desktop only.** Producers in kind reach the Console through
+  `host.docker.internal`, and the Console listens on loopback. Docker Engine on Linux has
+  neither by default. The installer opens the browser with `open` (macOS) or `xdg-open`.
+- **Attended steps.** Bootstrap password, first account, browser trust of the local CA, and
+  the browser confirmation during registration are manual by design.
+- **Get Kubeconfig needs a restart.** It is enabled on the next `make dev-restart` after a
+  registration, and only for one operator: `OKDEV_GATEWAY_OPERATOR` or the single Super Admin.
+  More operators need an ADR decision (possession factor, see the
+  [ADR-046 amendment](https://github.com/openkubes/openkubes/blob/main/architecture/decisions/ADR-Platform-046-amendment-ok258-local-gateway.md)).
+- **Network and pre-release inputs.** The chart (0.4.0) comes from GitHub releases, the
+  Producer image is the pre-release rc.29 from `ghcr.io`, and the demo image comes from
+  Docker Hub, all digest-pinned. The first run needs network access, and Docker Hub rate
+  limits may apply.
+- **Outbound inventory scope.** The registration contract fixes the Outbound Producer's
+  workload inventory to its own namespace. The demo Deployments are therefore visible with
+  `kubectl`, but not in the Console inventory.
+- **Partial-data banner.** The local primary Producer reports `partial` because no
+  management plane is configured. The Console shows "Platform data is partially degraded".
+  This is a genuine signal and is intentionally not hidden.
+- **Local-only test failures.** Two `d4PgDiagnostics` timing tests fail on macOS on `main`
+  too. CI on Linux is authoritative.
+
+## Remaining local acceptance checks
+
+- **Re-registration and persistence (owner).** Re-register `ok-local-workload`, then
+  confirm the downloaded kubeconfig keeps working after sign-out and after `make dev-restart`.
+- **Lifetime policy on a real download.** Set a short lifetime and then **Never expires**
+  as Super Admin. Confirm the download notice and that existing credentials keep their expiry.
+- **Account disablement.** Disable the operator and confirm the kubeconfig is denied at the
+  next request. Re-enable afterwards.
+- **Second machine.** Reproduce this guide on a second machine (Suchit) from `main` and
+  report deviations.

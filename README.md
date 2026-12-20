@@ -21,7 +21,7 @@ designed for sovereign fleets._
 
 For the synthetic Ask OKAI demo and its optional private local runtime, see the [OK AI developer quickstart](docs/development/OKAI-QUICKSTART.md). Run `make help` for the maintained developer commands.
 
-For a local environment with PostgreSQL sessions and Local sign-in (`make dev-init`, `make dev-up`), or Get Kubeconfig qualification on kind (`make dev-kind`), see the [local development environment](docs/development/local-dev.md).
+For a local environment with PostgreSQL sessions and Local sign-in (`make dev-init`, `make dev-up`), or Get Kubeconfig qualification on kind (`make dev-kind`), see the [local development environment](docs/development/local-dev.md). The shared path from local change to the ok-shared DEV Console, including onboarding, is in the [development workflow](docs/development/workflow.md).
 
 Prerequisites: Node.js 20 or newer and pnpm 9 or newer.
 

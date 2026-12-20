@@ -259,7 +259,12 @@ cluster_status() {
       printf '%-15s %s\n' "$c" absent
     fi
   done
-  echo "get kubeconfig  $([ -f "$KDIR/gateway.json" ] && echo "configured (gateway 127.0.0.1:$GATEWAY_PORT)" || echo "not configured")"
+  # Reflects the running Console's settings (written on each start), not a leftover profile file.
+  if grep -q '^OK_CONSOLE_LOCAL_GATEWAY_PROFILE_FILE=' "$STATE/ok-local.env" 2>/dev/null; then
+    echo "get kubeconfig  enabled (gateway 127.0.0.1:$GATEWAY_PORT)"
+  else
+    echo "get kubeconfig  not enabled (register $WORKLOAD, then make dev-restart)"
+  fi
 }
 
 # Shell settings for running the Console's install command against the workload cluster.

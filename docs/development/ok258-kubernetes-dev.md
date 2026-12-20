@@ -73,9 +73,9 @@ kubectl --context "$OK258_HOST_CONTEXT" --namespace "$OK258_NAMESPACE" \
   port-forward --address 127.0.0.1 service/ok258-console 58676:8787 58679:8791
 ```
 
-Attach the owner client certificate to the browser Console origin, sign in, select ok-ai and download the kubeconfig. Use that exact file with `kubectl --kubeconfig "$OK258_DOWNLOAD" get pods`. Check that listing pods in a second namespace and reading Secrets are denied. Verify OIDC with a separate session and correlate the gateway audit reference with the Kubernetes audit record. Log out and confirm the downloaded file stops working.
+Attach the owner client certificate to the browser Console origin, sign in, select ok-ai and download the kubeconfig. Use that exact file with `kubectl --kubeconfig "$OK258_DOWNLOAD" get pods`. Check that listing pods in a second namespace and reading Secrets are denied. Verify OIDC with a separate session and correlate the gateway audit reference with the Kubernetes audit record. Log out and confirm the downloaded file keeps working (OK-261), then select **Revoke kubeconfig** and confirm it stops working.
 
-In the `password-single-operator` variant the sign-in step is simpler: open the private Local-access host, enter the ordinary Local username and password (no client certificate, no special browser), then select ok-ai and download as above. The namespace/Secret denial, revocation (redownload and logout), OIDC/Outbound regression and rollback checks are identical.
+In the `password-single-operator` variant the sign-in step is simpler: open the private Local-access host, enter the ordinary Local username and password (no client certificate, no special browser), then select ok-ai and download as above. The namespace/Secret denial, revocation (redownload and **Revoke kubeconfig**; logout does not revoke since OK-261), OIDC/Outbound regression and rollback checks are identical.
 
 ## Disable and rollback
 

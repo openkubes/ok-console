@@ -229,7 +229,7 @@ cmd_up() {
   port_busy "$BFF_PORT" && die "Port $BFF_PORT is in use; set OKDEV_BFF_PORT."
   if [ "${OKDEV_SKIP_BUILD:-false}" != true ]; then
     say "building the Console (bff data mode, local auth mode)"
-    VITE_CONSOLE_DATA_MODE=bff VITE_CONSOLE_AUTH_MODE=local pnpm -s build >> "$STATE/build.log" 2>&1 ||
+    VITE_CONSOLE_DATA_MODE=bff VITE_CONSOLE_AUTH_MODE=local VITE_CONSOLE_PREVIEW_CONTENT=false pnpm -s build >> "$STATE/build.log" 2>&1 ||
       die "build failed; see $STATE/build.log"
   fi
   # Clean environment: Node's --env-file does not override inherited variables.

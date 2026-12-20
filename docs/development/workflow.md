@@ -4,7 +4,11 @@ One application, one `main` branch, one workflow. The local Console is the same 
 as the ok-shared DEV Console (`VITE_CONSOLE_DATA_MODE=bff`). Only the runtime profile
 differs: `ok-local` with Local sign-in locally, and the canonical profile with OIDC,
 Local sign-in and the Outbound receiver on ok-shared. There is no separate local UI.
-Fixture data appears only in tests and the explicit demo mode (`pnpm dev`).
+The shared Console keeps its illustrative preview content: the demo capability catalogue
+shown while no capability is observed, and the Developer Workspaces preview. The local
+okdev build turns that content off with `VITE_CONSOLE_PREVIEW_CONTENT=false`, so the local
+inventory shows observed infrastructure only. Fixture data otherwise appears only in tests
+and the explicit demo mode (`pnpm dev`).
 
 ## Onboarding: the local environment from `main`
 
@@ -89,11 +93,17 @@ The variables are listed in [`.okdev.env.example`](../../.okdev.env.example).
 
 ## Remaining local acceptance checks
 
-- **Re-registration and persistence (owner).** Re-register `ok-local-workload`, then
-  confirm the downloaded kubeconfig keeps working after sign-out and after `make dev-restart`.
-- **Lifetime policy on a real download.** Set a short lifetime and then **Never expires**
-  as Super Admin. Confirm the download notice and that existing credentials keep their expiry.
-- **Account disablement.** Disable the operator and confirm the kubeconfig is denied at the
-  next request. Re-enable afterwards.
-- **Second machine.** Reproduce this guide on a second machine (Suchit) from `main` and
-  report deviations.
+Already accepted on the standard local Console:
+- **Owner on 8787:** registration, Get Kubeconfig with `kubectl`, and denial after deregistration.
+- **Owner on 8787:** re-registration.
+- **Automated (scratch instance):** logout, restart, explicit revoke, and RBAC denials.
+
+Open:
+- **Persistence on 8787 (owner).** Confirm the re-registered cluster's kubeconfig keeps working
+  after sign-out and after `make dev-restart`.
+- **Lifetime policy on a real download.** As Super Admin, set a short lifetime, then **Never
+  expires**. Check the download notice, and that existing credentials keep their expiry.
+- **Account disablement.** Disable the operator, confirm the kubeconfig is denied at the next
+  request, then re-enable.
+- **Second machine.** Suchit reproduces this guide from `main` and reports deviations.
+- **Linux.** Support the local environment on Linux as well (see the gaps above).

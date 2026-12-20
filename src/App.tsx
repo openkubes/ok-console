@@ -18,6 +18,8 @@ import DeveloperWorkspaces from './workspaces/DeveloperWorkspaces'
 import { consoleAuth, ConsoleAuthError, type ConsoleAuthClient } from './auth/authClient'
 import { consoleData, consoleDataMode } from './data/consoleData'
 import type { WorkloadInventory } from '../bff/workloadInventory.mjs'
+import { platformFixture } from './data/fixtures'
+import { previewContentEnabled } from './previewContent'
 import { ConsoleDataError } from './data/bffAdapter'
 import type { AgentDefinition, Capability, Cluster, EvidenceRef, ExternalClusterConnection, ExternalClusterManagementMode, ExternalClusterRegistrationDraft, PlatformSnapshot, Readiness, WorkloadClaim } from './domain/contracts'
 
@@ -60,8 +62,8 @@ const NAV: Array<{ id: Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-user
   { id: 'evidence', label: 'Evidence & Audit', caption: 'Receipts & provenance' },
 ]
 
-// The Developer Workspaces preview is fixture data, so it is offered only in the explicit fixture (demo) data mode.
-const navigation = () => NAV.filter((item) => item.id !== 'workspaces' || consoleDataMode === 'fixture')
+// The Developer Workspaces preview is fixture content; a build without preview content does not offer it.
+const navigation = () => NAV.filter((item) => item.id !== 'workspaces' || consoleDataMode === 'fixture' || previewContentEnabled())
 
 const pageFromHash = (): Page => {
   const value = window.location.hash.replace('#/', '').split('/')[0] as Page
@@ -520,11 +522,11 @@ function CapabilityGrid({ capabilities, data, openEvidence }: { capabilities: Ca
 }
 
 function Capabilities({ data, openEvidence }: { data: PlatformSnapshot; openEvidence: (e: EvidenceRef) => void }) {
-  // Live data never falls back to fixtures: an empty observation stays empty.
-  const capabilities = data.capabilities
+  const demoPreview = previewContentEnabled() && data.source === 'bff' && data.capabilities.length === 0
+  const capabilities = demoPreview ? platformFixture.capabilities : data.capabilities
   return <>
-    <PageTitle eyebrow="Global catalog" title="Capabilities" description="Contracts first. Implementations remain replaceable and provider-neutral."/>
-    <ObservationWarning data={data}/>
+    <PageTitle eyebrow="Global catalog" title="Capabilities" description="Contracts first. Implementations remain replaceable and provider-neutral." action={demoPreview ? <span className="prototype-badge">Demo catalog</span> : undefined}/>
+    <ObservationWarning data={data}/>{demoPreview && <aside className="capability-preview-note" role="note"><strong>Illustrative capability examples</strong><span>These seven entries are demo fixtures, not observations from ok-shared. Observed capability totals and cluster readiness remain unchanged.</span></aside>}
     {capabilities.length > 0
       ? <CapabilityGrid capabilities={capabilities} data={data} openEvidence={openEvidence}/>
       : <EmptyState title="No capabilities observed" description="The Console BFF returned no capability records. No capability readiness is inferred."/>}
@@ -1003,7 +1005,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <VirtualMachineInventoryView data={data}/>
     </>
     : page === 'workloads' ? <Workloads claims={data.claims} data={data} openEvidence={setSelectedEvidence} onSessionEnded={endSession}/>
-    : page === 'workspaces' && consoleDataMode === 'fixture' ? <DeveloperWorkspaces/>
+    : page === 'workspaces' && navigation().some((item) => item.id === 'workspaces') ? <DeveloperWorkspaces/>
     : page === 'agents' ? <Agents data={data} openEvidence={setSelectedEvidence}/>
     : page === 'capabilities' ? <Capabilities data={data} openEvidence={setSelectedEvidence}/>
     : page === 'evidence' ? <Evidence data={data} openEvidence={setSelectedEvidence}/>

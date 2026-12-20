@@ -220,7 +220,7 @@ describe('OpenKubes Console', () => {
     expect(screen.getAllByText('ok-mgmt').length).toBeGreaterThan(0)
   })
 
-  it('never substitutes fixture capabilities or the fixture workspace preview for live data', async () => {
+  it('labels illustrative capability fixtures separately from empty live observations', async () => {
     const getSnapshot = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue({
       ...structuredClone(platformFixture),
       source: 'bff',
@@ -230,12 +230,33 @@ describe('OpenKubes Console', () => {
     window.location.hash = '#/capabilities'
     try {
       await renderSignedIn()
+      expect(screen.getByText('Demo catalog')).toBeInTheDocument()
+      expect(screen.getByText(/These seven entries are demo fixtures, not observations from ok-shared/i)).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Identity' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Messaging' })).toBeInTheDocument()
+    } finally {
+      getSnapshot.mockRestore()
+      dataMode.value = 'fixture'
+    }
+  })
+
+  it('omits preview content in a build without it, never substituting fixtures for live data', async () => {
+    const getSnapshot = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue({
+      ...structuredClone(platformFixture),
+      source: 'bff',
+      capabilities: [],
+    })
+    vi.stubEnv('VITE_CONSOLE_PREVIEW_CONTENT', 'false')
+    dataMode.value = 'bff'
+    window.location.hash = '#/capabilities'
+    try {
+      await renderSignedIn()
       expect(await screen.findByText('No capabilities observed')).toBeInTheDocument()
       expect(screen.queryByText('Demo catalog')).not.toBeInTheDocument()
-      expect(screen.queryByRole('heading', { name: 'Identity' })).not.toBeInTheDocument()
       expect(screen.queryByRole('link', { name: /Developer Workspaces/ })).not.toBeInTheDocument()
     } finally {
       getSnapshot.mockRestore()
+      vi.unstubAllEnvs()
       dataMode.value = 'fixture'
     }
   })

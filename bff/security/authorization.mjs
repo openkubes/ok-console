@@ -2,6 +2,14 @@ export const SECURITY_CONTRACT_VERSION = 'auth.console.openkubes.io/v0alpha1'
 
 const deny = (reason) => ({ allowed: false, reason, identity: null })
 
+// Denials that mean the browser no longer holds a usable session: missing, expired, revoked or superseded
+// by an account or authorization change. They answer 401 so the Console returns to sign-in; every other
+// denial is a genuine authorization decision on a valid session and answers 403.
+const SESSION_ENDED_REASONS = new Set([
+  'INVALID_CONTEXT', 'SESSION_EXPIRED', 'SESSION_REVOKED', 'SESSION_CHANGED', 'AUTHORIZATION_REVISION_STALE',
+])
+export const sessionEnded = (reason) => SESSION_ENDED_REASONS.has(reason)
+
 const timestamp = (value) => {
   if (typeof value !== 'string') return null
   const parsed = Date.parse(value)

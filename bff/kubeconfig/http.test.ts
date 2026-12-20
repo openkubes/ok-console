@@ -197,15 +197,17 @@ const expectDenial = (result: ResponseResult, status = 404) => {
   expect(result.status).toBe(status)
   expect(result.headers['cache-control']).toBe('no-store')
   expect(result.headers['content-disposition']).toBeUndefined()
-  expect(JSON.parse(result.body).error.code).toBe({ 400: 'VALIDATION_FAILED', 403: 'FORBIDDEN', 404: 'NOT_FOUND', 405: 'FORBIDDEN' }[status])
+  expect(JSON.parse(result.body).error.code).toBe({ 400: 'VALIDATION_FAILED', 401: 'UNAUTHENTICATED', 403: 'FORBIDDEN', 404: 'NOT_FOUND', 405: 'FORBIDDEN' }[status])
   expect(result.body).not.toMatch(/private-header-marker|identity\.example\.test|192\.0\.2\.10|CERTIFICATE/)
 }
 
+// A session that no longer exists is unauthenticated (401); a valid session without access is forbidden (403).
 const expectAuthorizationDenial = (result: ResponseResult, audit: ReturnType<typeof vi.fn>, reason: string) => {
-  expectDenial(result, 403)
-  expect(JSON.parse(result.body).error).toEqual({
-    code: 'FORBIDDEN', message: 'This identity cannot read the requested Console projection.', retryable: false,
-  })
+  const ended = reason === 'INVALID_CONTEXT'
+  expectDenial(result, ended ? 401 : 403)
+  expect(JSON.parse(result.body).error).toEqual(ended
+    ? { code: 'UNAUTHENTICATED', message: 'A valid Console session is required.', retryable: false }
+    : { code: 'FORBIDDEN', message: 'This identity cannot read the requested Console projection.', retryable: false })
   expect(audit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: 'deny', reason }))
   expect(audit.mock.calls[0][0]).not.toHaveProperty('principal')
 }
@@ -285,7 +287,7 @@ describe('DEV kubeconfig HTTP surface', () => {
   }, { enabled: false }))
 
   it('denies signed-out sessions and logs an anonymous denial', () => run(async ({ get, audit, eligible }) => {
-    expectDenial(await get(path, { signedIn: false }), 403)
+    expectDenial(await get(path, { signedIn: false }), 401)
     expect(audit).toHaveBeenCalledExactlyOnceWith({
       event: 'kubeconfig_access', timestamp: fixtureTime.toISOString(), operation: 'kubeconfig', clusterId,
       correlationId: correlation, outcome: 'deny', reason: 'INVALID_CONTEXT',
@@ -298,8 +300,8 @@ describe('DEV kubeconfig HTTP surface', () => {
     ['stale cookie epoch', { epoch: 'old-epoch' }],
   ])('denies a %s through the session authorizer', (_label, change) => run(async ({ get, state, eligible }) => {
     Object.assign(state, change)
-    expectDenial(await get(path), 403)
-    expectDenial(await get(`${path}-availability`), 403)
+    expectDenial(await get(path), 401)
+    expectDenial(await get(`${path}-availability`), 401)
     expect(eligible).not.toHaveBeenCalled()
   }))
 
@@ -312,7 +314,7 @@ describe('DEV kubeconfig HTTP surface', () => {
   it('authorizes the download again after successful availability and session expiry', () => run(async ({ get, state, eligible }) => {
     await expect(get(`${path}-availability`)).resolves.toMatchObject({ status: 200 })
     state.time = new Date(session.session.absoluteExpiresAt)
-    expectDenial(await get(), 403)
+    expectDenial(await get(), 401)
     expect(eligible).toHaveBeenCalledTimes(2)
   }))
 

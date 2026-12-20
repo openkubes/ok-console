@@ -36,16 +36,34 @@ function Identifier({ value }: { value: string }) {
  * Presents the VM inventories of one or more clusters. Each cluster keeps its own state: unavailable stays explicit,
  * stale rows stay visible and marked, truncation is reported, and a failure of one cluster never hides another.
  */
-export function VirtualMachineInventoryView({ sources, showClusters = sources.length > 1 }: { sources: VirtualMachineSource[]; showClusters?: boolean }) {
+export function VirtualMachineInventoryView({ sources, showClusters = sources.length > 1, notReported = [], denied = [], pending = false }: {
+  sources: VirtualMachineSource[]; showClusters?: boolean
+  /** Clusters that report no VM inventory (not configured or KubeVirt not installed). */
+  notReported?: string[]
+  /** Clusters whose VM inventory this session may not read. */
+  denied?: string[]
+  pending?: boolean
+}) {
   const [ownership, setOwnership] = useState<OwnershipFilter>('openkubes')
   const [clusterId, setClusterId] = useState('')
   const [namespace, setNamespace] = useState('')
   const available = sources.filter(observed)
   const unavailable = sources.filter(source => !observed(source))
+  const unavailableNames = unavailable.map(source => source.clusterName)
   if (!available.length) {
-    const names = unavailable.map(source => source.clusterName).join(', ')
-    return <InventoryState title="VM inventory unavailable"
-      description={`Current virtual machine observations are unavailable${names ? ` for ${names}` : ' for this session'}.`}/>
+    if (pending) return <InventoryState title="Reading VM inventory" description="Reading the virtual machine inventory of the clusters visible to you."/>
+    if (unavailableNames.length) {
+      return <InventoryState title="VM inventory unavailable"
+        description={`Current virtual machine observations are unavailable for ${unavailableNames.join(', ')}.${coverageNote(notReported, denied)}`}/>
+    }
+    if (denied.length) {
+      return <InventoryState title="VM inventory access denied"
+        description={`You are not authorized to read the virtual machine inventory of ${denied.join(', ')}.${coverageNote(notReported, [])}`}/>
+    }
+    return <InventoryState title="No VM inventory reported"
+      description={notReported.length
+        ? `None of the clusters visible to you reports a virtual machine inventory (${notReported.join(', ')}). VM observation is not configured on their Producers, or KubeVirt is not installed.`
+        : 'No clusters are visible to you.'}/>
   }
   const selectedCluster = available.some(source => source.clusterId === clusterId) ? clusterId : ''
   const inScope = available.filter(source => !selectedCluster || source.clusterId === selectedCluster)
@@ -83,6 +101,12 @@ export function VirtualMachineInventoryView({ sources, showClusters = sources.le
     {!selectedCluster && unavailable.map(source => <p key={source.clusterId} className="data-warning" role="alert">
       VM inventory unavailable for {source.clusterName}. Its virtual machines are not included.
     </p>)}
+    {!selectedCluster && denied.length > 0 && <p className="data-warning" role="note">
+      VM inventory access denied for {denied.join(', ')}. Their virtual machines are not included.
+    </p>}
+    {!selectedCluster && notReported.length > 0 && <p role="note">
+      No VM inventory reported by {notReported.join(', ')} (not configured or KubeVirt not installed).
+    </p>}
     {all.length === 0 ? <p>No virtual machines were observed in the configured namespaces.</p>
       : !rows.length ? <p>{filter.empty}{selectedNamespace ? ` in namespace ${selectedNamespace}` : ''} · {vmCount(all.length)} in total.</p> :
       <div className="workload-detail-table vm-table" role="region" tabIndex={0} aria-label="Virtual machines">
@@ -108,6 +132,9 @@ export function VirtualMachineInventoryView({ sources, showClusters = sources.le
       </div>}
   </section>
 }
+
+const coverageNote = (notReported: string[], denied: string[]) =>
+  `${denied.length ? ` Access denied for ${denied.join(', ')}.` : ''}${notReported.length ? ` No VM inventory reported by ${notReported.join(', ')}.` : ''}`
 
 function SourceNotices({ source, named }: { source: ObservedSource; named: boolean }) {
   const prefix = named ? `${source.clusterName}: ` : ''

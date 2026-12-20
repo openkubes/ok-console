@@ -1,15 +1,20 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import type { WorkloadDeployment, WorkloadEvent, WorkloadInventory, WorkloadPod } from '../bff/workloadInventory.mjs'
 import './workloadInventory.css'
 import { prototypesVisible } from './previewContent'
+import { formatObservedAt } from './formatObservedAt'
 
 const label = (value: string | number | null) => value ?? 'Unknown'
 const readiness = (status: WorkloadDeployment['readiness']) => <span className={`status status-${status.toLowerCase()}`}>{status}</span>
+// The observation contract reports Deployments only; the Type filter appears once a second kind is observed.
+const workloadType = (): string => 'Deployment'
+const READINESS_ORDER: readonly WorkloadDeployment['readiness'][] = ['Ready', 'Pending', 'Failed', 'Unknown']
+const NO_FILTERS = { namespace: '', type: '', status: '' }
 
 function Events({ events }: { events: WorkloadEvent[] | null }) {
   return <section aria-label="Kubernetes events">
     <h3>Kubernetes events</h3>
-    {events === null ? <p>Kubernetes events are unavailable for this resource.</p> : events.length ? <div className="workload-detail-table">
+    {events === null ? <p>Kubernetes events are unavailable for this resource.</p> : events.length ? <div className="workload-detail-table" role="region" tabIndex={0} aria-label="Kubernetes events">
       <table>
         <thead><tr><th>Type</th><th>Reason</th><th>Observed</th><th>Count</th></tr></thead>
         <tbody>{events.map(event => <tr key={event.uid}>
@@ -43,75 +48,108 @@ function InvestigationContext({ deployment, pod, observedAt, clusterId }: {
   </details>
 }
 
+function FilterSelect({ name, value, options, onChange }: {
+  name: string; value: string; options: readonly string[]; onChange: (value: string) => void
+}) {
+  return <label className="workload-filter"><span>{name}</span>
+    <select value={value} onChange={event => onChange(event.target.value)}>
+      <option value="">All</option>
+      {options.map(option => <option key={option}>{option}</option>)}
+    </select>
+  </label>
+}
+
+function DeploymentDetail({ deployment, inventory, id }: {
+  deployment: WorkloadDeployment; inventory: Extract<WorkloadInventory, { status: 'observed' }>; id: string
+}) {
+  const [podUid, selectPod] = useState('')
+  const pod = deployment.pods.find(item => item.uid === podUid)
+  const podDetailId = `${id}-pod`
+  return <section className="workload-inventory-detail" id={id} aria-label="Deployment details">
+    <h3>{deployment.namespace}/{deployment.name} Pods</h3>
+    {!deployment.pods.length ? <p>No Pods with a verified owner chain were observed.</p> : <div className="workload-detail-table" role="region" tabIndex={0} aria-label={`${deployment.name} Pods`}>
+      <table>
+        <thead><tr><th>Pod</th><th>Phase</th><th>Readiness</th><th>ReplicaSet</th></tr></thead>
+        <tbody>{deployment.pods.map(item => <tr key={item.uid}>
+          <th scope="row"><button className="text-button" type="button" aria-expanded={pod?.uid === item.uid}
+            aria-controls={pod?.uid === item.uid ? podDetailId : undefined}
+            onClick={() => selectPod(pod?.uid === item.uid ? '' : item.uid)}>{item.name}</button></th>
+          <td>{item.phase}</td><td>{readiness(item.readiness)}</td><td>{item.replicaSet}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+    {pod && <section className="workload-pod-detail" id={podDetailId} aria-label="Pod details">
+      <h4>{pod.name} containers</h4>
+      {!pod.containers.length ? <p>Container status is unavailable.</p> : <div className="workload-detail-table" role="region" tabIndex={0} aria-label={`${pod.name} containers`}>
+        <table>
+          <thead><tr><th>Container</th><th>State</th><th>Reason</th><th>Ready</th><th>Restarts</th></tr></thead>
+          <tbody>{pod.containers.map(item => <tr key={item.name}>
+            <th scope="row">{item.name}</th><td>{item.state}</td><td>{label(item.reason)}</td>
+            <td>{item.ready === null ? 'Unknown' : item.ready ? 'Yes' : 'No'}</td><td>{label(item.restartCount)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      <Events events={pod.events}/>
+      <InvestigationContext deployment={deployment} pod={pod} observedAt={inventory.observedAt} clusterId={inventory.clusterId}/>
+    </section>}
+    <Events events={deployment.events}/>
+    <InvestigationContext deployment={deployment} observedAt={inventory.observedAt} clusterId={inventory.clusterId}/>
+  </section>
+}
+
+/** One cluster's observed workload inventory: filter bar, compact rows and inline Deployment → Pod drill-down. */
 export function KubernetesWorkloadInventory({ inventory, clusterName, evidenceFor }: {
   inventory: Extract<WorkloadInventory, { status: 'observed' }>
   clusterName?: string
   evidenceFor: (deployment: WorkloadDeployment) => ReactNode
 }) {
-  const [namespace, setNamespace] = useState('')
-  const [deploymentUid, selectDeployment] = useState('')
-  const [podUid, selectPod] = useState('')
-  const namespaces = [...new Set(inventory.deployments.map(deployment => deployment.namespace))].sort()
-  const shown = inventory.deployments.filter(deployment => !namespace || deployment.namespace === namespace)
-  const deployment = shown.find(item => item.uid === deploymentUid)
-  const pod = deployment?.pods.find(item => item.uid === podUid)
+  const idPrefix = useId()
+  const [filters, setFilters] = useState(NO_FILTERS)
+  const [expandedUid, expand] = useState('')
+  const all = inventory.deployments
+  const namespaces = [...new Set(all.map(deployment => deployment.namespace))].sort()
+  const types = [...new Set(all.map(workloadType))].sort()
+  const statuses = READINESS_ORDER.filter(status => all.some(deployment => deployment.readiness === status))
+  const shown = all.filter(deployment => (!filters.namespace || deployment.namespace === filters.namespace) &&
+    (!filters.type || workloadType() === filters.type) && (!filters.status || deployment.readiness === filters.status))
+  const filtered = Boolean(filters.namespace || filters.type || filters.status)
+  const clear = () => setFilters(NO_FILTERS)
+  const set = (key: keyof typeof NO_FILTERS) => (value: string) => setFilters(current => ({ ...current, [key]: value }))
 
   return <section aria-label="Live Kubernetes workload inventory" className="workload-inventory">
-    {clusterName && <h2 className="workload-inventory-heading">Live Kubernetes inventory on {clusterName}</h2>}
-    <div className="workload-toolbar">
-      <label className="workload-filter"><span>Namespace</span>
-        <select aria-label="Namespace" value={namespace} onChange={(event) => {
-          setNamespace(event.target.value)
-          selectDeployment('')
-          selectPod('')
-        }}>
-          <option value="">All observed namespaces</option>
-          {namespaces.map(name => <option key={name}>{name}</option>)}
-        </select>
-      </label>
-      <span className="workload-count" aria-live="polite">{shown.length} {shown.length === 1 ? 'Deployment' : 'Deployments'}</span>
+    <div className="workload-inventory-header">
+      {clusterName && <h2 className="workload-inventory-heading">Live Kubernetes inventory on {clusterName}</h2>}
+      <small>Observed {formatObservedAt(inventory.observedAt)}</small>
     </div>
-    {!shown.length && <p>No Deployments observed in this scope.</p>}
-    <div className="claims-grid">{shown.map(item => <article className="claim-card" key={item.uid}>
-      <div className="claim-head"><span className="claim-kind">Observed Deployment</span>{readiness(item.readiness)}</div>
-      <h2>{item.namespace}/{item.name}</h2>
-      <p>Available / desired replicas <strong>{label(item.availableReplicas)}/{label(item.desiredReplicas)}</strong></p>
-      <button className="secondary-button" type="button" aria-expanded={deployment?.uid === item.uid}
-        aria-controls={deployment?.uid === item.uid ? 'deployment-pods' : undefined}
-        onClick={() => {
-          selectDeployment(deployment?.uid === item.uid ? '' : item.uid)
-          selectPod('')
-        }}>View Pods <span>({item.pods.length})</span></button>
-      {evidenceFor(item)}
-    </article>)}</div>
-    {deployment && <section className="panel workload-inventory-detail" id="deployment-pods" aria-label="Deployment details">
-      <h2>{deployment.namespace}/{deployment.name} Pods</h2>
-      {!deployment.pods.length ? <p>No Pods with a verified owner chain were observed.</p> : <div className="workload-detail-table">
-        <table>
-          <thead><tr><th>Pod</th><th>Phase</th><th>Readiness</th><th>ReplicaSet</th></tr></thead>
-          <tbody>{deployment.pods.map(item => <tr key={item.uid}>
-            <th scope="row"><button className="text-button" type="button" aria-expanded={pod?.uid === item.uid}
-              onClick={() => selectPod(pod?.uid === item.uid ? '' : item.uid)}>{item.name}</button></th>
-            <td>{item.phase}</td><td>{readiness(item.readiness)}</td><td>{item.replicaSet}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>}
-      {pod && <section className="workload-pod-detail" aria-label="Pod details">
-        <h3>{pod.name} containers</h3>
-        {!pod.containers.length ? <p>Container status is unavailable.</p> : <div className="workload-detail-table">
-          <table>
-            <thead><tr><th>Container</th><th>State</th><th>Reason</th><th>Ready</th><th>Restarts</th></tr></thead>
-            <tbody>{pod.containers.map(item => <tr key={item.name}>
-              <th scope="row">{item.name}</th><td>{item.state}</td><td>{label(item.reason)}</td>
-              <td>{item.ready === null ? 'Unknown' : item.ready ? 'Yes' : 'No'}</td><td>{label(item.restartCount)}</td>
-            </tr>)}</tbody>
-          </table>
-        </div>}
-        <Events events={pod.events}/>
-        <InvestigationContext deployment={deployment} pod={pod} observedAt={inventory.observedAt} clusterId={inventory.clusterId}/>
-      </section>}
-      <Events events={deployment.events}/>
-      <InvestigationContext deployment={deployment} observedAt={inventory.observedAt} clusterId={inventory.clusterId}/>
-    </section>}
+    <div className="workload-filters" role="group" aria-label="Workload filters">
+      <FilterSelect name="Namespace" value={filters.namespace} options={namespaces} onChange={set('namespace')}/>
+      {types.length > 1 && <FilterSelect name="Type" value={filters.type} options={types} onChange={set('type')}/>}
+      <FilterSelect name="Status" value={filters.status} options={statuses} onChange={set('status')}/>
+      <span className="workload-count" aria-live="polite">{shown.length} of {all.length}</span>
+      {filtered && <button type="button" className="text-button" onClick={clear}>Clear filters</button>}
+    </div>
+    {!all.length ? <p role="status">No Deployments observed in this scope.</p> : !shown.length
+      ? <div className="workload-empty" role="status">
+        <strong>No workloads match</strong>
+        <span>Try a different namespace{types.length > 1 ? ', type' : ''} or status.</span>
+        <button type="button" className="secondary-button" onClick={clear}>Clear filters</button>
+      </div>
+      : <ul className="workload-list" aria-label="Workloads">{shown.map((item, index) => {
+        const open = item.uid === expandedUid
+        const detailId = `${idPrefix}-workload-${index}`
+        return <li className={`workload-row${open ? ' open' : ''}`} key={item.uid}>
+          <div className="workload-row-summary">
+            <button type="button" className="workload-row-toggle" aria-expanded={open} aria-controls={open ? detailId : undefined}
+              onClick={() => expand(open ? '' : item.uid)}>
+              <span className="workload-row-name"><strong>{item.name}</strong><small>{workloadType()} · {item.namespace}</small></span>
+              <span className="workload-row-ready">{label(item.availableReplicas)}/{label(item.desiredReplicas)} available · {item.pods.length} {item.pods.length === 1 ? 'Pod' : 'Pods'}</span>
+              {readiness(item.readiness)}
+              <span className="workload-row-chevron" aria-hidden="true"/>
+            </button>
+            <span className="workload-row-evidence">{evidenceFor(item)}</span>
+          </div>
+          {open && <DeploymentDetail key={item.uid} deployment={item} inventory={inventory} id={detailId}/>}
+        </li>
+      })}</ul>}
   </section>
 }

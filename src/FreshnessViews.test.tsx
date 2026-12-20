@@ -44,8 +44,9 @@ async function mount(view = 'overview', verdict: Freshness = 'Current', options:
   overview?: Freshness; clusters?: Freshness; detail?: Freshness; evidence?: Freshness;
   readiness?: 'Unknown'; outcome?: 'Unknown'; missing?: boolean; foreign?: boolean; immutable?: boolean; fixture?: boolean; empty?: boolean; mixed?: boolean; failedEvidence?: boolean; missingEvidence?: boolean; sourceStale?: boolean
 } = {}) {
-  // The agent catalog and the simulated shell are prototypes, visible in live mode only in an explicit demo build.
-  if (view === 'agents' || view === 'detail') vi.stubEnv('VITE_CONSOLE_PREVIEW_CONTENT', 'true')
+  // These views frame the OK AI diagnostic, the agent catalog and the simulated shell: prototypes that a live
+  // Console shows only in an explicit demo build.
+  vi.stubEnv('VITE_CONSOLE_PREVIEW_CONTENT', 'true')
   window.history.replaceState(null, '', `#/${view === 'detail' ? 'clusters' : view === 'drawer' ? 'evidence' : view}`)
   const e = structuredClone(evidence)
   e.meta.freshness = options.evidence ?? verdict

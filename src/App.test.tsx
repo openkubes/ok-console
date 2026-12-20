@@ -265,6 +265,7 @@ describe('OpenKubes Console', () => {
       expect(screen.queryByRole('textbox', { name: 'Search platform' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Notifications' })).not.toBeInTheDocument()
       expect(screen.queryByText('Community preview')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Ask OK AI/ })).not.toBeInTheDocument()
     } finally {
       getSnapshot.mockRestore()
       dataMode.value = 'fixture'

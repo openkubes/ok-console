@@ -582,6 +582,26 @@ suite('OK-214 real PostgreSQL local identity', () => {
     } finally { await browser.close() }
   },30000)
 
+  it.runIf(process.env.OK_CONSOLE_TEST_LOCAL_BROWSER === 'true')('returns a Local user to the sign-in page on Sign out without a reload', async () => {
+    await init(); const admin=await adminContext()
+    await identity.manage('create',admin,{username:'browser-signout',password,consoleReader:true},'create')
+    const {chromium}=await import('@playwright/test')
+    const browser=await chromium.launch({headless:true})
+    try {
+      const context=await browser.newContext({ignoreHTTPSErrors:true})
+      const page=await context.newPage()
+      await page.goto(origin)
+      await page.getByLabel('Username',{exact:true}).fill('browser-signout')
+      await page.getByLabel('Password',{exact:true}).fill(password)
+      await page.getByRole('button',{name:'Sign in',exact:true}).click()
+      const signOut=page.getByRole('button',{name:'Sign out of OpenKubes Console',exact:true})
+      await signOut.waitFor({timeout:10000})
+      await signOut.click()
+      await page.getByRole('button',{name:'Sign in',exact:true}).waitFor({timeout:5000})
+      expect(await page.evaluate(async()=> (await fetch('/api/console/v0/auth/session')).status)).toBe(401)
+    } finally { await browser.close() }
+  },30000)
+
   it('recovers an existing named admin through separately authorized Bootstrap without reopening initialization', async () => {
     await init(); const issued=await identity.login({username:'admin-one',password},'login')
     await expect(identity.manage('recover',{...bootstrap,permissions:[]},{username:'admin-one',password},'denied')).rejects.toMatchObject({status:403})

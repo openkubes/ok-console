@@ -846,6 +846,21 @@ describe('negotiated workload inventory', () => {
     return envelope
   }
 
+  it('keeps the hosting cluster inventory when that cluster is the management plane, never for an unobserved identity', async () => {
+    const envelope = await inventoryEnvelope()
+    // As with the Producer's management hosting role: the hosting cluster is the only management plane.
+    for (const cluster of envelope.data.clusters) if (cluster.role === 'Management plane') cluster.role = 'Workload cluster'
+    const hosting = envelope.data.clusters.find((cluster: { id: string }) => cluster.id === 'cluster-ok-shared')
+    hosting.role = 'Management plane'
+    expect(normalizeOpenKubesObservedState(envelope, { now }).workloadInventory).toMatchObject({ clusterId: 'cluster-ok-shared', status: 'observed' })
+    // The source's unobserved management identity never receives an inventory.
+    const fresh = await inventoryEnvelope()
+    const placeholder = fresh.data.clusters.find((cluster: { revision: string }) => cluster.revision === 'not-observed-by-hosting-source')
+    expect(placeholder).toBeDefined()
+    fresh.data.workloadInventory.clusterId = placeholder.id
+    expect(normalizeOpenKubesObservedState(fresh, { now }).workloadInventory).toBeUndefined()
+  })
+
   it('passes the opt-in only on overview and applies authorized tenant scope before presentation', async () => {
     const envelope = await inventoryEnvelope()
     // Both endpoints are authenticated. Only the hosting owner may view the inventory.

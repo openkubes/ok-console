@@ -532,7 +532,9 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
   if (data.workloadInventory !== undefined) {
     try {
       const inventory = normalizeWorkloadInventory(data.workloadInventory)
-      const cluster = clusters.find(item => item.id === inventory.clusterId && item.role === 'Workload cluster')
+      // The inventory belongs to the observed hosting cluster, whatever its role (a management hosting cluster runs
+      // workloads too); never to an identity the source does not observe.
+      const cluster = clusters.find(item => item.id === inventory.clusterId && item.revision !== 'not-observed-by-hosting-source')
       if (cluster && !hasCredentialValue(JSON.stringify(inventory))) {
         const age = inventory.status === 'observed' ? nowMs - Date.parse(inventory.observedAt) : 0
         workloadInventory = stale || age > staleAfterMs || age < -MAX_FUTURE_SKEW_MS

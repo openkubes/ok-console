@@ -9,10 +9,10 @@
 # kube-system UID it recorded when it created them.
 
 KIND_NODE_IMAGE=kindest/node@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a
-# OK-171 development candidate rc.29 and the signed chart 0.4.0 (openkubes releases).
-PRODUCER_IMAGE=ghcr.io/openkubes/observed-state-producer@sha256:206441d638a3a3096bc477873f4c4a3ed189cb9832f99459da341a2e3dea6b76
-CHART_URL=https://github.com/openkubes/openkubes/releases/download/console-observer-chart-v0.4.0/openkubes-observed-state-producer-0.4.0.tgz
-CHART_SHA256=3862edbad559b4aee802cd6242bedcb677f30a46d1f39c6c5d4c33d15dfc1bf4
+# OK-171 development candidate rc.32 and the signed chart 0.5.0 (openkubes releases).
+PRODUCER_IMAGE=ghcr.io/openkubes/observed-state-producer@sha256:881d4902f5de94a8717249c6a9e9632c9627ad92270f74fdfeacd1773b3a5b1a
+CHART_URL=https://github.com/openkubes/openkubes/releases/download/console-observer-chart-v0.5.0/openkubes-observed-state-producer-0.5.0.tgz
+CHART_SHA256=86b37f6c0bc6aa333d86a1ecd9ba06401c0700a82a6cf4daa5ea9070c47fa9c3
 DEMO_IMAGE=nginxinc/nginx-unprivileged@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0
 
 MGMT=${OKDEV_MGMT_CLUSTER:-ok-local-mgmt}
@@ -106,9 +106,10 @@ fetch_chart() {
 }
 
 # The primary catalogue: the signed chart in pull mode, reachable on 127.0.0.1:$PRODUCER_PORT over mTLS.
+# ok-local-mgmt is the local management plane: clusterRole management reports it as the observed management plane.
 ensure_primary_producer() {
   local values=$KDIR/primary-values.json stamp
-  printf '{"image":"%s","clusterName":"%s","environmentId":"%s","tenantId":"%s","tls":{"existingSecret":"okdev-producer-tls","clientIdentity":"%s"},"ingress":{"from":[{"ipBlock":{"cidr":"%s"}}]},"workloadInventory":{"%s":["openkubes-observer"]}}\n' \
+  printf '{"image":"%s","clusterName":"%s","environmentId":"%s","tenantId":"%s","tls":{"existingSecret":"okdev-producer-tls","clientIdentity":"%s"},"ingress":{"from":[{"ipBlock":{"cidr":"%s"}}]},"clusterRole":"management","workloadInventory":{"%s":["openkubes-observer"]}}\n' \
     "$PRODUCER_IMAGE" "$MGMT" "$ENVIRONMENT_ID" "$TENANT_ID" "$CLIENT_IDENTITY" "$(kind_subnet)" "$PRIMARY_NS" > "$values"
   stamp=$(cat "$values" "$STATE/tls/producer.pem" | shasum -a 256 | cut -c1-64)
   [ "$(cat "$KDIR/primary.stamp" 2>/dev/null)" = "$stamp" ] && return

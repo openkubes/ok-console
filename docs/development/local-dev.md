@@ -68,7 +68,7 @@ restarts and `dev-down`:
 
 | Cluster | Role |
 | --- | --- |
-| `ok-local-mgmt` | Runs the primary catalogue Producer from the signed chart (`openkubes-observed-state-producer` 0.4.0, image rc.29, both digest-pinned). The Console reads it over mutual TLS on `127.0.0.1:8791`. |
+| `ok-local-mgmt` | Runs the primary catalogue Producer from the signed chart (`openkubes-observed-state-producer` 0.5.0, image rc.32, both digest-pinned) with `clusterRole: management`, so it is the observed management plane. The Console reads it over mutual TLS on `127.0.0.1:8791`. |
 | `ok-local-workload` | Target for the normal **Register cluster** workflow (Outbound). Has the demo Deployments `web` and `api` in namespace `demo`. |
 
 Register the workload cluster once through the Console, as on canonical DEV:

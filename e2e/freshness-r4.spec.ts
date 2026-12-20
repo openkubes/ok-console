@@ -170,7 +170,7 @@ for (const kind of ['mixed', 'mixed-envelope', 'mixed-capability'] as const) {
       const verdicts = await page.evaluate(async () => {
         const list = await fetch('/api/console/v0/clusters').then(response => response.json())
         const own = await fetch('/api/console/v0/evidence/ev-drill-fresh').then(response => response.json())
-        return { list: list.meta.freshness, warnings: list.meta.warnings.map((warning: { code: string }) => warning.code), own: own.meta.freshness }
+        return { list: list.meta.freshness, warnings: (list.meta.warnings ?? []).map((warning: { code: string }) => warning.code), own: own.meta.freshness }
       })
       expect(verdicts).toMatchObject({ list: 'Stale', own: kind === 'mixed-envelope' ? 'Stale' : 'Current', warnings: expect.arrayContaining(['SOURCE_STALE']) })
       const current = kind === 'mixed'

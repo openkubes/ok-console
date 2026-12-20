@@ -103,14 +103,21 @@ describe('Console auth client', () => {
     })
   })
 
-  it('does not send logout when the CSRF cookie is missing or duplicated', async () => {
-    const fetcher = vi.fn()
+  it('never sends logout without a single CSRF token and refuses while the server still holds the session', async () => {
+    const fetcher = vi.fn(async () => new Response('{}', { status: 200 }))
     const auth = createConsoleAuthClient({
       mode: 'oidc', fetcher,
       readCookie: () => '__Host-ok_console_csrf=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA; __Host-ok_console_csrf=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
     })
     await expect(auth.logout()).rejects.toBeInstanceOf(ConsoleAuthError)
-    expect(fetcher).not.toHaveBeenCalled()
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/console/v0/auth/session', expect.objectContaining({ method: 'GET' }))
+  })
+
+  it('treats sign-out without a CSRF token as signed out once the session has ended', async () => {
+    const fetcher = vi.fn(async () => new Response('{}', { status: 401 }))
+    const auth = createConsoleAuthClient({ mode: 'local', fetcher, readCookie: () => '' })
+    await expect(auth.logout()).resolves.toBeUndefined()
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/console/v0/auth/session', expect.objectContaining({ method: 'GET' }))
   })
 })
 

@@ -138,7 +138,18 @@ export const createConsoleAuthClient = ({
   logout: async () => {
     if (mode === 'prototype') return
     const token = csrfToken(readCookie())
-    if (!token) throw new ConsoleAuthError('The session cannot be signed out safely. Refresh and try again.', true)
+    if (!token) {
+      // The CSRF cookie expires together with the session, so a missing token usually means the session has already
+      // ended. Only a session the server still recognises needs the token-protected sign-out.
+      let current: Response
+      try {
+        current = await fetcher(`${API_ROOT}/auth/session`, { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } })
+      } catch {
+        throw new ConsoleAuthError('Sign-out could not reach the authentication service.', true)
+      }
+      if (current.status === 401) return
+      throw new ConsoleAuthError('The session cannot be signed out safely. Refresh and try again.', true)
+    }
     let response: Response
     try {
       response = await fetcher(`${API_ROOT}/auth/session`, {

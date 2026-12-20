@@ -4,6 +4,7 @@ import { createObservedStateMtlsFetch } from '../adapters/mtlsFetch.mjs'
 import { DEFAULT_STALE_AFTER_MS, OpenKubesObservedStateAdapter } from '../adapters/openKubesObservedState.mjs'
 import { authorizedSnapshot } from '../authorizedSnapshot.mjs'
 import { ConsoleBffError } from '../contract.mjs'
+import { sessionEnded } from '../security/authorization.mjs'
 import { boundedCorrelation } from '../diagnostics.mjs'
 import { hasManagedLifecycle, LABEL } from '../enrollment/settings.mjs'
 import { readHostingObservation } from '../ok162Pilot.mjs'
@@ -40,7 +41,8 @@ const authorizationDenialReasons = new Set([
 
 export class KubeconfigAuthorizationDenied extends ConsoleBffError {
   constructor(reason) {
-    super(403, 'FORBIDDEN', 'This identity cannot read the requested Console projection.')
+    if (sessionEnded(reason)) super(401, 'UNAUTHENTICATED', 'A valid Console session is required.')
+    else super(403, 'FORBIDDEN', 'This identity cannot read the requested Console projection.')
     this.reason = authorizationDenialReasons.has(reason) ? reason : 'AUTHORIZATION_DENIED'
   }
 }

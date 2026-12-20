@@ -96,8 +96,34 @@ it('offers explicit revocation for Local credentials only (OK-261)', async () =>
   vi.stubGlobal('fetch', fetcher)
   render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
   fireEvent.click(await screen.findByRole('button', { name: 'Revoke kubeconfig' }))
-  await screen.findByText('Your kubeconfig for this cluster was revoked. Downloaded files no longer work.')
+  await screen.findByText('All your kubeconfigs for this cluster were revoked. Downloaded files no longer work.')
   expect(fetcher).toHaveBeenCalledWith(`${local}-revoke`, expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': csrf }, credentials: 'same-origin' }))
+})
+
+it('lists the own credentials and revokes one of them, leaving the other (OK-214 S1)', async () => {
+  const local = endpoint.replace(/kubeconfig$/, 'local-kubeconfig')
+  const csrf = 'c'.repeat(43)
+  vi.spyOn(document, 'cookie', 'get').mockReturnValue(`__Host-ok_console_csrf=${csrf}`)
+  const grant = (id: string, state = 'Active') => ({ grantId: id, issuedAt: '2026-12-20T10:00:00Z', expiresAt: null, state })
+  let credentials = [grant('11111111-1111-4111-8111-111111111111'), grant('22222222-2222-4222-8222-222222222222')]
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === `${local}-credentials`) return new Response(JSON.stringify({ credentials }))
+    if (url === `${local}-revoke?grant=11111111-1111-4111-8111-111111111111`) {
+      credentials = [grant('11111111-1111-4111-8111-111111111111', 'Revoked'), credentials[1]]
+      return new Response(null, { status: 204 })
+    }
+    return new Response('{"available":true}')
+  })
+  vi.stubGlobal('fetch', fetcher)
+  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
+  expect(await screen.findByText('Your kubeconfigs for this cluster · 2 active')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Revoke all kubeconfigs' })).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke Credential 11111111' }))
+  await screen.findByText('Revoked Credential 11111111. Your other kubeconfigs still work.')
+  expect(await screen.findByText('Your kubeconfigs for this cluster · 1 active')).toBeInTheDocument()
+  expect(fetcher).toHaveBeenCalledWith(`${local}-revoke?grant=11111111-1111-4111-8111-111111111111`,
+    expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': csrf } }))
+  expect(screen.getAllByText('Never', { exact: true })).toHaveLength(2)
 })
 
 it('shows no revoke action for federated kubeconfigs', async () => {

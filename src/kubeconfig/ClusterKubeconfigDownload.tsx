@@ -1,5 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { csrfToken } from '../auth/authClient'
+import type { KubeconfigCredential } from '../identity/localUsersClient'
+import { CredentialList } from './CredentialList'
+import { credentialName } from './credentialName'
 
 const requestOptions = { cache: 'no-store', credentials: 'same-origin', redirect: 'error' } as const
 const localAvailabilityIntervalMs = 3000
@@ -9,6 +12,8 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
   const [availableFor, setAvailableFor] = useState<string>()
   const [downloading, setDownloading] = useState(false)
   const [notice, setNotice] = useState('')
+  const [credentials, setCredentials] = useState<KubeconfigCredential[]>()
+  const [revoking, setRevoking] = useState<string>()
   const request = useRef<AbortController>(null)
   const pendingUrls = useRef(new Map<string, number>())
   const endpoint = `/api/console/v0/clusters/${encodeURIComponent(clusterId)}/kubeconfig`
@@ -59,7 +64,22 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
   }, [])
 
   const localEndpoint = endpoint.replace(/kubeconfig$/, 'local-kubeconfig')
-  if (availableFor !== endpoint && (!preferLocal || availableFor !== localEndpoint)) return null
+  const localActive = preferLocal && availableFor === localEndpoint
+  // OK-214 S1: the signed-in user's own credentials for this cluster, metadata only.
+  const loadCredentials = useCallback(async () => {
+    try {
+      const response = await fetch(`${localEndpoint}-credentials`, { ...requestOptions, signal: request.current?.signal })
+      if (!response.ok) throw new Error()
+      const body = await response.json() as { credentials?: KubeconfigCredential[] }
+      if (!Array.isArray(body.credentials)) throw new Error()
+      setCredentials(body.credentials)
+    } catch {
+      if (!request.current?.signal.aborted) setCredentials(undefined)
+    }
+  }, [localEndpoint])
+  useEffect(() => { if (localActive) void loadCredentials() }, [localActive, loadCredentials])
+
+  if (availableFor !== endpoint && !localActive) return null
 
   const download = async () => {
     const signal = request.current?.signal
@@ -92,6 +112,7 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
       const expires = response.headers.get('X-Credential-Expires-At')
       const until = expires === 'never' ? 'does not expire' : expires && Number.isFinite(Date.parse(expires))
         ? `works until ${new Date(expires).toLocaleDateString([], { dateStyle: 'medium' })}` : 'has a limited lifetime'
+      if (local) void loadCredentials()
       setNotice(local
         ? `Kubeconfig downloaded. It ${until}, also after you sign out, unless you revoke it or download a new one.`
         : 'Kubeconfig downloaded.')
@@ -111,7 +132,8 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
       if (!csrf) throw new Error()
       const response = await fetch(`${localEndpoint}-revoke`, { ...requestOptions, signal: request.current?.signal, method: 'POST', headers: { 'X-CSRF-Token': csrf } })
       if (response.status !== 204) throw new Error()
-      setNotice('Your kubeconfig for this cluster was revoked. Downloaded files no longer work.')
+      setNotice('All your kubeconfigs for this cluster were revoked. Downloaded files no longer work.')
+      void loadCredentials()
     } catch {
       if (!request.current?.signal.aborted) setNotice('Kubeconfig revocation failed. Try again.')
     } finally {
@@ -119,9 +141,32 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
     }
   }
 
+  const revokeOne = async (credential: KubeconfigCredential) => {
+    setNotice('')
+    setRevoking(credential.grantId)
+    try {
+      const csrf = csrfToken(document.cookie)
+      if (!csrf) throw new Error()
+      const response = await fetch(`${localEndpoint}-revoke?grant=${encodeURIComponent(credential.grantId)}`,
+        { ...requestOptions, signal: request.current?.signal, method: 'POST', headers: { 'X-CSRF-Token': csrf } })
+      if (response.status !== 204 && response.status !== 404) throw new Error()
+      setNotice(response.status === 204 ? `Revoked ${credentialName(credential)}. Your other kubeconfigs still work.` : 'That kubeconfig was no longer active.')
+    } catch {
+      if (!request.current?.signal.aborted) setNotice('Kubeconfig revocation failed. Try again.')
+    } finally {
+      if (!request.current?.signal.aborted) { setRevoking(undefined); void loadCredentials() }
+    }
+  }
+
+  const active = credentials?.filter(credential => credential.state === 'Active').length ?? 0
   return <>
     <button type="button" className="secondary-button" disabled={downloading} onClick={download}>Get kubeconfig</button>
-    {availableFor === localEndpoint && <button type="button" className="secondary-button" disabled={downloading} onClick={revoke}>Revoke kubeconfig</button>}
+    {localActive && <button type="button" className="secondary-button" disabled={downloading || (credentials !== undefined && active === 0)} onClick={revoke}>
+      {active > 1 ? 'Revoke all kubeconfigs' : 'Revoke kubeconfig'}</button>}
     {notice && <span role="status">{notice}</span>}
+    {localActive && credentials && <details className="kubeconfig-credentials">
+      <summary>Your kubeconfigs for this cluster · {active} active</summary>
+      <CredentialList credentials={credentials} owner="" busy={revoking} onRevoke={credential => { void revokeOne(credential) }}/>
+    </details>}
   </>
 }

@@ -151,8 +151,8 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
       await pending
     },
     async browser(request, response) {
-      // OK-261: revoking credentials must not depend on gateway or worker health.
-      if (/\/local-kubeconfig-revoke(?:[?#]|$)/.test(request.url ?? '')) {
+      // OK-261: revoking and listing credentials must not depend on gateway or worker health.
+      if (/\/local-kubeconfig-(?:revoke|credentials)(?:[?#]|$)/.test(request.url ?? '')) {
         if (!gateway) return void response.writeHead(503, { 'Cache-Control': 'no-store' }).end()
         return gateway.revokeHandler({ request, response })
       }

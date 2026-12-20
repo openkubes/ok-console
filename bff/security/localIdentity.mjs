@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { classifyPgError } from './pgFailure.mjs'
 import { createKdf } from './kdf.mjs'
+import { CREDENTIAL_COLUMNS, CREDENTIAL_LIST_LIMIT, GRANT_ID, credentialView } from '../accessGateway/credentials.mjs'
 
 export const LOCAL_IDENTITY_HASH = { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
 const READER = ['platform.read', 'clusters.read', 'evidence.read']
@@ -29,8 +30,9 @@ const resetDigest = (code) => createHash('sha256').update(code).digest('hex')
 const validId = (value) => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
 
 export class LocalIdentity {
-  constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }) }) {
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf })
+  constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
+    credentialRevision = async () => undefined }) {
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision })
   }
   // Slots held by derivations, including timed-out ones whose worker has not exited yet.
   get hashing() { return this.kdf.held }
@@ -40,8 +42,12 @@ export class LocalIdentity {
   async hash(password, salt, lease = this.hashSlot()) {
     try { return await lease.derive(password, salt, 32, LOCAL_IDENTITY_HASH) } catch { throw new IdentityError() } finally { lease.release() }
   }
-  async audit(db, actor, target, action, correlationId) {
-    await db.query('INSERT INTO ok_identity.audit(actor_id,target_id,action,correlation_id) VALUES($1,$2,$3,$4)', [actor, target, action, correlationId])
+  async audit(db, actor, target, action, correlationId, grantId) {
+    if (grantId === undefined) {
+      await db.query('INSERT INTO ok_identity.audit(actor_id,target_id,action,correlation_id) VALUES($1,$2,$3,$4)', [actor, target, action, correlationId])
+    } else {
+      await db.query('INSERT INTO ok_identity.audit(actor_id,target_id,action,correlation_id,grant_id) VALUES($1,$2,$3,$4,$5)', [actor, target, action, correlationId, grantId])
+    }
   }
   async transaction(fn) {
     const db = await this.pool.connect()
@@ -95,6 +101,7 @@ export class LocalIdentity {
         return { users: result.rows.map(publicAccount) }
       }
       if (['enable','set-role','reset'].includes(operation)) return this.administer(db, operation, context, input, correlationId, actorRow)
+      if (operation === 'credentials' || operation === 'revoke-credential') return this.credentials(db, operation, context, input, correlationId, actorRow)
       if (operation === 'disable') {
         if (typeof input.id !== 'string' || !/^[0-9a-f-]{36}$/.test(input.id)) throw new IdentityError(400)
         const selected = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR UPDATE', [input.id])
@@ -154,6 +161,24 @@ export class LocalIdentity {
   async revoke(db, row) {
     await db.query(`UPDATE ok_console.sessions SET revoked_at=COALESCE(revoked_at,clock_timestamp()),revoke_reason=COALESCE(revoke_reason,'LOCAL_ACCOUNT_CHANGED')
       WHERE authentication_method='Local' AND authorization_revision=$1`, [revisionFor(row)])
+  }
+  // OK-214 S1: an Administrator inspects and revokes another user's kubeconfig credentials (metadata only, never tokens)
+  // within the existing hierarchy: only a Super Admin acts on a Super Admin. Revoking one credential leaves its siblings
+  // valid; disabling the account remains the way to deny all of them.
+  async credentials(db, operation, context, input, correlationId, actorRow) {
+    const row = await this.target(db, input)
+    if (row.super_admin && !actorRow?.super_admin) throw new IdentityError(403)
+    if (operation === 'revoke-credential') {
+      if (typeof input.grantId !== 'string' || !GRANT_ID.test(input.grantId)) throw new IdentityError(400)
+      const revoked = await db.query(`UPDATE ok_console.local_gateway_credentials SET revoked_at=clock_timestamp(), revoke_reason='Revoked'
+        WHERE grant_id=$1 AND account_id=$2 AND revoked_at IS NULL RETURNING grant_id`, [input.grantId, row.id])
+      if (revoked.rowCount !== 1) throw new IdentityError(404)
+      await this.audit(db, context.subject.id, row.id, 'CredentialRevoked', correlationId, input.grantId)
+    }
+    const listed = await db.query(`SELECT ${CREDENTIAL_COLUMNS} FROM ok_console.local_gateway_credentials
+      WHERE account_id=$1 ORDER BY issued_at DESC, grant_id LIMIT ${CREDENTIAL_LIST_LIMIT}`, [row.id])
+    const revision = await this.credentialRevision().catch(() => undefined)
+    return { user: publicAccount(row), credentials: listed.rows.map(item => credentialView(item, { revision })) }
   }
   // OK-261 installation-wide kubeconfig credential lifetime. null means "Never expires".
   async policy(db) {

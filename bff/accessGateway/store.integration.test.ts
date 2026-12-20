@@ -10,7 +10,7 @@ const connectionString = process.env.OK_CONSOLE_TEST_POSTGRES_URL
 const suite = connectionString ? describe : describe.skip
 const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit',
   '005_local_identity', '006_cluster_enrollments', '007_enrollment_authentication_method', '008_outbound_enrollment',
-  '009_enrollment_lifecycle', '010_pull_to_outbound', '011_local_gateway', '012_local_user_management', '013_local_gateway_credentials', '014_credential_lifetime_policy']
+  '009_enrollment_lifecycle', '010_pull_to_outbound', '011_local_gateway', '012_local_user_management', '013_local_gateway_credentials', '014_credential_lifetime_policy', '015_credential_inventory']
 
 suite('PostgreSQL Local gateway credentials (OK-261)', () => {
   it('issues 30-day credentials independent of sessions, replaces, revokes and expires them', async () => {
@@ -108,6 +108,25 @@ suite('PostgreSQL Local gateway credentials (OK-261)', () => {
         expect(lifetimes[1]).toMatchObject({ lifetime: null, active: false })
         await expect(store.revoke(accountId, randomUUID())).resolves.toBe(1)
         await expect(store.find(week!.token)).resolves.toBeUndefined()
+
+        // OK-214 S1: revoking one credential leaves a sibling valid, only the owner's grant can be revoked, and the
+        // inventory carries metadata only.
+        const kept = (await store.issue(await session(), randomUUID()))!.token
+        const sibling = randomUUID()
+        await client.query(`INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision, expires_at)
+          VALUES ($1, $2, $3, $4, clock_timestamp() + interval '1 day')`, [sibling, 'e'.repeat(64), accountId, profile.revision])
+        await expect(store.revokeGrant(randomUUID(), sibling, randomUUID())).resolves.toBe(0)
+        await expect(store.revokeGrant(accountId, sibling, randomUUID())).resolves.toBe(1)
+        await expect(store.revokeGrant(accountId, sibling, randomUUID())).resolves.toBe(0)
+        await expect(store.find(kept)).resolves.toMatchObject({ account_id: accountId })
+        const inventory = await store.list(accountId)
+        expect(inventory.filter(item => item.state === 'Active')).toHaveLength(1)
+        expect(inventory.find(item => item.grantId === sibling)).toMatchObject({ state: 'Revoked' })
+        expect(JSON.stringify(inventory)).not.toMatch(/okg_v1_|eeeeeeee|digest/)
+        await expect(store.list(randomUUID())).resolves.toEqual([])
+        const { rows: [single] } = await client.query(`SELECT operation, outcome, grant_id FROM ok_console.local_gateway_audit
+          WHERE operation = 'revoke-one'`)
+        expect(single).toEqual({ operation: 'revoke-one', outcome: 'revoked', grant_id: sibling })
       } finally {
         try { await client.query('ROLLBACK') } finally { client.release() }
       }

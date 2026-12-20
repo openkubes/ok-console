@@ -19,6 +19,15 @@ const https = (value) => {
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new InstallError('Expected a trusted HTTPS endpoint.')
   return url
 }
+// The Console's declarative VM inventory configuration: 1–16 unique namespace names for list-only Roles.
+const vmNamespaces = (value) => {
+  const namespaces = value?.namespaces
+  if (!Array.isArray(namespaces) || !namespaces.length || namespaces.length > 16 || new Set(namespaces).size !== namespaces.length ||
+    namespaces.some(name => typeof name !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name))) {
+    throw new InstallError('The VM inventory configuration is invalid.')
+  }
+  return namespaces
+}
 const origin = https(args.origin)
 if (origin.pathname !== '/' || !/^[0-9a-f-]{36}$/.test(args.intent ?? '') || !args.context) {
   throw new InstallError('Provide the Console HTTPS origin, enrollment reference and Kubernetes context.')
@@ -173,7 +182,8 @@ async function install() {
       tls: { existingSecret: secretName, clientIdentity: plan.clientIdentity }, ingress: { from: plan.ingressPeers },
       ...(plan.outboundUrl ? { outbound: { url: https(plan.outboundUrl).href,
         ...(plan.receiverAddress ? { receiverAddress: plan.receiverAddress } : {}) } } : {}),
-      workloadInventory: plan.workloadInventory, hosting: plan.hosting }), { mode: 0o600 })
+      workloadInventory: plan.workloadInventory, hosting: plan.hosting,
+      ...(plan.vmInventory === undefined ? {} : { vmInventory: { namespaces: vmNamespaces(plan.vmInventory) } }) }), { mode: 0o600 })
     if (localClient) await localClient.request('/api/console/v0/enrollment/terminal', { intent: args.intent, ...proof })
     else await terminalRequest(proof)
     if (!k('get', 'namespace', plan.namespace, '--ignore-not-found', '-o', 'name').trim()) k('create', 'namespace', plan.namespace)

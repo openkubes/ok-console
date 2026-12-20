@@ -180,6 +180,18 @@ it('keeps all Overview metric values and notes on the overview response after a 
 })
 
 describe('BffConsoleAdapter', () => {
+  it('requests one cluster VM inventory with the negotiated header and returns only that cluster', async () => {
+    const inventory = { schema: 'openkubes.virtual-machine-inventory/v1', clusterId: 'cluster-target', status: 'unavailable' }
+    const responses = [{ ...platformOverview.data, virtualMachineInventory: inventory }, { ...platformOverview.data }]
+    const fetcher = vi.fn(async () => jsonResponse({ ...platformOverview, data: responses.shift() })) as typeof fetch
+    const adapter = new BffConsoleAdapter('/api/console/v0', fetcher)
+    expect(await adapter.getVirtualMachineInventory('cluster-target')).toEqual(inventory)
+    expect(fetcher).toHaveBeenCalledWith('/api/console/v0/overview?vmClusterId=cluster-target', expect.objectContaining({
+      headers: expect.objectContaining({ 'x-openkubes-virtual-machine-inventory': 'v1' }) }))
+    expect(vi.mocked(fetcher).mock.calls[0][1]!.headers).not.toHaveProperty('x-openkubes-workload-inventory')
+    expect(await adapter.getVirtualMachineInventory('cluster-target')).toBeUndefined()
+  })
+
   it.each(['Current', 'Stale', 'Unknown'] as const)('maps Evidence freshness %s into the browser model', async freshness => {
     const response = structuredClone(evidenceReference)
     response.meta.freshness = freshness

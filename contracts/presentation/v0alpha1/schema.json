@@ -163,14 +163,16 @@
         "clusterId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" },
         "status": { "enum": ["observed", "unavailable"] },
         "observedAt": { "$ref": "#/$defs/timestamp" },
-        "virtualMachines": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/virtualMachineObservation" } }
+        "virtualMachines": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/virtualMachineObservation" } },
+        "truncated": { "const": true },
+        "stale": { "const": true }
       },
       "if": { "properties": { "status": { "const": "observed" } } },
       "then": {
-        "properties": { "observedAt": true, "virtualMachines": true },
+        "properties": { "observedAt": true, "virtualMachines": true, "truncated": true, "stale": true },
         "required": ["observedAt", "virtualMachines"]
       },
-      "else": { "properties": { "observedAt": false, "virtualMachines": false } }
+      "else": { "properties": { "observedAt": false, "virtualMachines": false, "truncated": false, "stale": false } }
     },
     "virtualMachineObservation": {
       "type": "object",
@@ -179,7 +181,7 @@
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 253 },
         "namespace": { "type": "string", "minLength": 1, "maxLength": 63 },
-        "management": { "enum": ["OpenKubes", "KubeVirt", "Unverified"] },
+        "management": { "enum": ["OpenKubes", "CAPK", "KubeVirt", "Unverified"] },
         "status": { "enum": ["Running", "Stopped", "Starting", "Stopping", "Provisioning", "Migrating", "Paused", "Warning", "Unknown"] },
         "conditions": {
           "type": "array", "maxItems": 16,

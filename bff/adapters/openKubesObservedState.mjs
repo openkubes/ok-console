@@ -535,9 +535,10 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
       const cluster = clusters.find(item => item.id === inventory.clusterId)
       if (cluster && !hasCredentialValue(JSON.stringify(inventory))) {
         const age = inventory.status === 'observed' ? nowMs - Date.parse(inventory.observedAt) : 0
-        virtualMachineInventory = stale || age > staleAfterMs || age < -MAX_FUTURE_SKEW_MS
+        // Aged rows stay visible as the last observation, marked stale; a future timestamp conveys nothing current.
+        virtualMachineInventory = age < -MAX_FUTURE_SKEW_MS
           ? { schema: inventory.schema, clusterId: inventory.clusterId, status: 'unavailable' }
-          : inventory
+          : inventory.status === 'observed' && (stale || age > staleAfterMs) ? { ...inventory, stale: true } : inventory
       }
     } catch { /* An invalid inventory conveys no authority or observations. */ }
   }

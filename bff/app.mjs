@@ -383,8 +383,20 @@ export const createConsoleBffHandler = ({
         }
       }
       const includeWorkloadInventory = wantsWorkloadInventory && (!selectInventory || inventoryClusterId !== PILOT_CLUSTER_ID)
-      const includeVMInventory = overview && request.headers[VM_INVENTORY_HEADER] === 'v1' &&
-        authorization.identity.permissions.includes('clusters.read')
+      const wantsVMInventory = overview && request.headers[VM_INVENTORY_HEADER] === 'v1'
+      const selectedVMClusters = url.searchParams.getAll('vmClusterId')
+      const selectVMInventory = overview && selectedVMClusters.length > 0
+      const vmClusterId = selectVMInventory ? selectedVMClusters[0] : undefined
+      if (selectVMInventory) {
+        // Mirrors the workload selector: one explicit, well-formed cluster per request with the negotiated header.
+        if (!wantsVMInventory || selectInventory || selectedVMClusters.length !== 1 || !/^cluster-[a-z0-9][a-z0-9-]{0,62}$/.test(vmClusterId)) {
+          throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'The virtual machine inventory selector is invalid.')
+        }
+        if (!authorization.identity.permissions.includes('clusters.read')) {
+          throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot read the requested inventory.')
+        }
+      }
+      const includeVMInventory = wantsVMInventory && authorization.identity.permissions.includes('clusters.read')
       try {
         const options = {
           ...(includeWorkloadInventory ? { includeWorkloadInventory } : {}),
@@ -409,11 +421,12 @@ export const createConsoleBffHandler = ({
       let enrollmentUnavailable = false
       if (enrollment) {
         try {
-          snapshot = await enrollment.project({ primary, scope: authorization.scope, resource, inventoryClusterId })
+          snapshot = await enrollment.project({ primary, scope: authorization.scope, resource, inventoryClusterId,
+            ...(vmClusterId ? { vmClusterId } : {}) })
         } catch (error) {
           if (error instanceof ConsoleBffError) throw error
           // A separate catalogue failure must not make the primary source unavailable.
-          if (selectInventory) throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The cluster inventory source is unavailable.', true)
+          if (selectInventory || selectVMInventory) throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The cluster inventory source is unavailable.', true)
           enrollmentUnavailable = true
         }
       }
@@ -423,6 +436,13 @@ export const createConsoleBffHandler = ({
       }
       if (selectInventory && snapshot.workloadInventory?.clusterId !== inventoryClusterId) {
         snapshot = { ...snapshot, workloadInventory: undefined }
+      }
+      // An unknown or invisible cluster yields no inventory rather than another cluster's observations.
+      // A selected enrolled cluster is visible through the authorized projection (enrolledClusterIds); its cluster
+      // record is only added for list responses.
+      if (selectVMInventory && (snapshot.virtualMachineInventory?.clusterId !== vmClusterId ||
+        !(snapshot.clusters.some(cluster => cluster.id === vmClusterId) || snapshot.enrolledClusterIds?.includes(vmClusterId)))) {
+        snapshot = { ...snapshot, virtualMachineInventory: undefined }
       }
       const payload = routeResponse({
         pathname: url.pathname,

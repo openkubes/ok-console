@@ -135,6 +135,7 @@ export interface PlatformSnapshot {
 export interface ConsoleDataPort {
   getSnapshot(controller?: AbortController, options?: { includeVMInventory?: boolean }): Promise<PlatformSnapshot>
   getWorkloadInventory?(clusterId: string, controller?: AbortController): Promise<import('../../bff/workloadInventory.mjs').WorkloadInventory | undefined>
+  getVirtualMachineInventory?(clusterId: string, controller?: AbortController): Promise<import('../../bff/virtualMachineInventory.mjs').VirtualMachineInventory | undefined>
   getCluster(id: string, controller?: AbortController): Promise<Cluster | undefined>
   getEvidence(id: string, controller?: AbortController): Promise<EvidenceRef | undefined>
 }

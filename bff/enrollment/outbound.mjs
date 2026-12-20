@@ -20,9 +20,13 @@ export function outboundSource(row, now = Date.now()) {
     const stale = now - Date.parse(stored.observedAt) > DEFAULT_STALE_AFTER_MS ||
       now - Date.parse(stored.evidence[0].observedAt) > DEFAULT_STALE_AFTER_MS
     const inventory = stored.workloadInventory
+    const vms = stored.virtualMachineInventory
+    // The last pushed VM inventory is replayed; observed rows outside the freshness window are marked stale.
+    const vmStale = vms?.status === 'observed' && (stale || !(now - Date.parse(vms.observedAt) <= DEFAULT_STALE_AFTER_MS))
     return { ...stored, sourceHealth: { freshness: stale ? 'Stale' : 'Current' },
       ...(inventory && !stale && inventory.status === 'observed' && now - Date.parse(inventory.observedAt) <= DEFAULT_STALE_AFTER_MS
-        ? { workloadInventory: inventory } : { workloadInventory: undefined }) }
+        ? { workloadInventory: inventory } : { workloadInventory: undefined }),
+      virtualMachineInventory: vmStale ? { ...vms, stale: true } : vms }
   } }
 }
 
@@ -58,12 +62,13 @@ export const createOutboundReceiver = ({ store, settings }) => async (request, r
     const evidenceId = `ev-${clusterName}-hosting-state`
     proof = await readHostingObservation({ readSnapshot: async () => candidate }, { evidence: [] }, { evidenceId }, true, {
       clusterId, clusterName, environment: row.environment_id, tenant: row.tenant_id, evidenceId,
-      profile: 'Kubernetes observation',
+      profile: 'Kubernetes observation', includeVMInventory: true,
     })
     if (proof?.freshness !== 'Current' || proof.workloadInventory?.deployments?.some(item =>
       item.namespace !== settings.namespace || item.name !== 'openkubes-observer')) return end(422)
   } catch { return end(400) }
   const snapshot = { environment: candidate.environment, clusters: [proof.cluster], evidence: [proof.evidence],
-    observedAt: proof.observedAt, sourceRevision: proof.sourceRevision, workloadInventory: proof.workloadInventory }
+    observedAt: proof.observedAt, sourceRevision: proof.sourceRevision, workloadInventory: proof.workloadInventory,
+    ...(proof.virtualMachineInventory ? { virtualMachineInventory: proof.virtualMachineInventory } : {}) }
   try { return end(await store.receiveOutbound(row.intent_id, peer.fingerprint256, snapshot) ? 204 : 409) } catch { return end(503) }
 }

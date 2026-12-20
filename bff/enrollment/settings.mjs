@@ -27,6 +27,19 @@ const boundedFile = async (path) => {
   return bytes.toString('utf8')
 }
 
+// Explicit VM inventory configuration for one observed cluster: 1–16 unique namespaces, rendered by the Producer chart
+// as list-only Roles. Absent configuration means the Producer reports no VM inventory and the Console hides the view.
+export function vmInventorySettings(value) {
+  if (value === undefined) return undefined
+  const namespaces = value?.namespaces
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || Object.keys(value).length !== 1 ||
+    !Array.isArray(namespaces) || !namespaces.length || namespaces.length > 16 || new Set(namespaces).size !== namespaces.length ||
+    namespaces.some(name => typeof name !== 'string' || !LABEL.test(name))) {
+    throw new Error('VM inventory requires 1 to 16 unique namespace names.')
+  }
+  return { namespaces: [...namespaces] }
+}
+
 export async function enrollmentSettings(file, { issuer, environmentId, tenantId, readOnly = false }) {
   const document = JSON.parse(await boundedFile(file))
   const { terminal, chart, routes = [], outbound } = document
@@ -56,7 +69,13 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
       !Number.isInteger(outbound.listenPort) || outbound.listenPort < 1024 || outbound.listenPort > 65535) {
       throw new Error('Invalid outbound observation receiver or install namespace.')
     }
-    outboundSettings = { url, receiverAddress, listenPort: outbound.listenPort, namespace: outbound.namespace, environmentId, tenantId,
+    const vmClusters = outbound.vmInventory ?? {}
+    if (typeof vmClusters !== 'object' || Array.isArray(vmClusters) || Object.keys(vmClusters).length > 16 ||
+      Object.keys(vmClusters).some(name => !LABEL.test(name) || name === 'unobserved-management')) {
+      throw new Error('Outbound VM inventory is keyed by up to 16 cluster names.')
+    }
+    const vmInventory = new Map(Object.entries(vmClusters).map(([name, value]) => [name, vmInventorySettings(value)]))
+    outboundSettings = { url, receiverAddress, listenPort: outbound.listenPort, namespace: outbound.namespace, environmentId, tenantId, vmInventory,
       ...(readOnly ? {} : { serverCa: await boundedFile(outbound.caFile) }) }
   }
   const bound = new Map()
@@ -79,13 +98,15 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
       !Array.isArray(route.ingressPeers) || route.ingressPeers.length > 8) {
       throw new Error('Invalid private enrollment route or workload scope.')
     }
+    const vmInventory = vmInventorySettings(route.vmInventory)
     const clientCa = await boundedFile(route.clientCaFile)
     const clientCertificate = await boundedFile(route.clientCertificateFile)
     const clientKey = await boundedFile(route.clientKeyFile)
     names.add(route.clusterName)
     endpoints.add(endpoint.href)
     bound.set(route.id, { id: route.id, clusterName: route.clusterName, namespace, expectedClusterUid, hosting, stableEvidenceId, environmentId, tenantId,
-      endpoint, clientIdentity: route.clientIdentity, scopes, ingressPeers: route.ingressPeers, clientCa, clientCertificate, clientKey })
+      endpoint, clientIdentity: route.clientIdentity, scopes, ingressPeers: route.ingressPeers, clientCa, clientCertificate, clientKey,
+      ...(vmInventory ? { vmInventory } : {}) })
   }
   const declarations = document.lifecycleBindings ?? []
   if (!Array.isArray(declarations) || declarations.length > 16) throw new Error('Invalid Cluster API lifecycle bindings.')
@@ -114,4 +135,6 @@ export const outboundRoute = (settings, row) => ({
   id: row.route_id, clusterName: row.outbound_cluster_name ?? row.route_id, environmentId: row.environment_id, tenantId: row.tenant_id,
   namespace: settings.namespace, outbound: settings.url, endpoint: settings.url, expectedClusterUid: row.cluster_uid ?? undefined,
   scopes: { [settings.namespace]: ['openkubes-observer'] }, ingressPeers: [],
+  ...(settings.vmInventory?.get(row.outbound_cluster_name ?? row.route_id)
+    ? { vmInventory: settings.vmInventory.get(row.outbound_cluster_name ?? row.route_id) } : {}),
 })

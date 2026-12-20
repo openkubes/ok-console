@@ -1,5 +1,7 @@
 # Local development environment
 
+New here? Start with the [development workflow](workflow.md): onboarding, and the path from a local change to the ok-shared DEV Console.
+
 One orchestrator, `scripts/dev/okdev.sh`, driven by `make dev-*`. It has two modes:
 
 | Mode | What runs | Use it for |

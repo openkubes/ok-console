@@ -115,9 +115,10 @@ export interface ClusterSummaryData {
 
 export interface PlatformOverviewData {
   clusters: StatusCount
-  capabilities: ObservedMetricCount
-  workloadClaims: ObservedMetricCount
-  openFindings: {
+  /** Absent when no source observes the category; null leaves are genuine observation gaps. */
+  capabilities?: ObservedMetricCount
+  workloadClaims?: ObservedMetricCount
+  openFindings?: {
     total: number | null
     critical: number | null
   }
@@ -319,9 +320,11 @@ const validateData = (kind: PresentationKind, value: unknown, errors: string[]) 
     }
     case 'PlatformOverview': {
       validateStatusCount(value.clusters, errors, 'data.clusters')
-      validateStatusCount(value.capabilities, errors, 'data.capabilities', true)
-      validateStatusCount(value.workloadClaims, errors, 'data.workloadClaims', true)
-      if (!isRecord(value.openFindings)) {
+      if (value.capabilities !== undefined) validateStatusCount(value.capabilities, errors, 'data.capabilities', true)
+      if (value.workloadClaims !== undefined) validateStatusCount(value.workloadClaims, errors, 'data.workloadClaims', true)
+      if (value.openFindings === undefined) {
+        // An unconfigured category is omitted.
+      } else if (!isRecord(value.openFindings)) {
         errors.push('data.openFindings must be an object')
       } else if (['total', 'critical'].some((field) => {
         const metric = (value.openFindings as Record<string, unknown>)[field]

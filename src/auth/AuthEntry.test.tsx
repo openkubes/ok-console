@@ -72,9 +72,20 @@ describe('shared branded login shell', () => {
     expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
   })
 
+  it.each<[AuthMode, string]>([
+    ['local', 'Local authentication'], ['oidc', 'Federated authentication'],
+    ['bootstrap', 'Bootstrap authentication'], ['breakglass', 'Federated authentication'],
+  ])('names no invented environment in live %s mode', (mode, method) => {
+    const { container } = render(<AuthEntry authMode={mode} onAuthenticated={vi.fn()}/>)
+    const environment = container.querySelector('.auth-environment')
+    expect(environment).toHaveTextContent(method)
+    expect(environment).not.toHaveTextContent(/Community preview|ok-local|Environment/)
+  })
+
   it('retains the explicit prototype simulation boundary', () => {
     render(<AuthEntry onAuthenticated={vi.fn()}/>)
     expect(screen.getByText('Prototype · no live auth')).toBeInTheDocument()
+    expect(document.querySelector('.auth-environment')).toHaveTextContent('Community preview')
     fireEvent.click(screen.getByRole('button', { name: /Continue with OpenKubes Identity/ }))
     expect(screen.getByRole('button', { name: 'Simulate identity provider return' })).toBeInTheDocument()
     expect(screen.getByText(/Simulation only/)).toBeInTheDocument()

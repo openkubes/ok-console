@@ -213,7 +213,7 @@
     "platformOverviewData": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["clusters", "capabilities", "workloadClaims", "openFindings", "managementPlane", "recentPlacements"],
+      "required": ["clusters", "managementPlane", "recentPlacements"],
       "properties": {
         "clusters": { "$ref": "#/$defs/statusCount" },
         "capabilities": { "$ref": "#/$defs/observedMetricCount" },

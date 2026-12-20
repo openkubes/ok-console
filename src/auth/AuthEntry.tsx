@@ -63,7 +63,7 @@ function BrandedLoginShell({ authMode, children }: { authMode: AuthMode; childre
     </section>
     <section className="auth-panel" aria-label={`Sign in to ${branding.productShortName}`}>
       <div className="auth-card">
-        <div className="auth-environment"><span className="auth-live-dot"/><span><small>Environment</small><strong>{authMode === 'local' ? 'Local development · ok-local' : 'Community preview'}</strong></span><em>{authMode === 'local' ? 'Local authentication' : live ? (authMode === 'bootstrap' ? 'Bootstrap authentication' : 'Federated authentication') : 'Prototype · no live auth'}</em></div>
+        <div className="auth-environment"><span className="auth-live-dot"/>{!live && <span><small>Environment</small><strong>Community preview</strong></span>}<em>{authMode === 'local' ? 'Local authentication' : live ? (authMode === 'bootstrap' ? 'Bootstrap authentication' : 'Federated authentication') : 'Prototype · no live auth'}</em></div>
 
         {children}
       </div>

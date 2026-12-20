@@ -296,6 +296,19 @@ describe('OpenKubes observed-state query adapter', () => {
     expect(snapshot.metrics).toEqual(envelope.data.metrics)
   })
 
+  it.each([
+    [undefined, []],
+    ['openFindings', []],
+    [{ 0: 'openFindings' }, []],
+    [['openFindings', 'unknownCategory', 7, null, 'capabilities', 'openFindings'], ['capabilities', 'openFindings']],
+    [['workloadClaims', 'openFindings', 'capabilities'], ['capabilities', 'workloadClaims', 'openFindings']],
+  ])('normalizes optional metric coverage %j without rejecting the envelope', async (coverage, expected) => {
+    const envelope = await observedEnvelope() as unknown as MutableEnvelope
+    if (coverage !== undefined) (envelope.data as JsonRecord).metricCoverage = coverage
+    const snapshot = normalizeOpenKubesObservedState(envelope, { now: () => new Date('2026-08-21T18:01:00Z') })
+    expect(snapshot.metricCoverage).toEqual(expected)
+  })
+
   it('rejects an object-shaped metrics collection', async () => {
     const envelope = await observedEnvelope() as unknown as MutableEnvelope
     envelope.data.metrics = envelope.data.metrics[0] as unknown as JsonRecord[]

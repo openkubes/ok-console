@@ -177,6 +177,21 @@ VM entries contain name, namespace, management classification, status,
 conditions, compute, OS, storage, and addresses. Storage, compute and OS values
 can be unknown when the corresponding observations are unavailable.
 
+## Configured overview metrics
+
+`PlatformOverview.data.capabilities`, `workloadClaims` and `openFindings` are
+optional. The BFF presents a category only when a source observes it:
+`capabilities` once the authorized projection carries capability records or the
+Producer declares it, `workloadClaims` and `openFindings` only when the Producer
+declares them in the optional observed-state field `data.metricCoverage`
+(an array of category names; unknown names are ignored, and Producers that send
+nothing configure no declared category). An absent category means not configured,
+not unavailable: the browser shows no card and reports no degradation for it. A
+present category with `null` leaves is a genuine observation gap and is shown as
+unavailable. The contract version remains `console.openkubes.io/v0alpha1`; a
+strict consumer holding the previous schema rejects an overview without these
+fields, so BFF and browser ship together.
+
 ## Shared conformance baseline
 
 [`baseline.json`](baseline.json) records the source commit for the schema and

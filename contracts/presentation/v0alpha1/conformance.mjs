@@ -81,3 +81,12 @@ for (const [field, value] of Object.entries({
     assert.ok(validate.errors.some((error) => error.params.additionalProperty === field))
   })
 }
+
+test('accepts an overview without unconfigured metric categories', () => {
+  const example = json('examples/platform-overview.json')
+  const { capabilities, workloadClaims, openFindings, ...data } = example.data
+  assert.ok(capabilities && workloadClaims && openFindings)
+  accepts({ ...example, data })
+  accepts({ ...example, data: { ...data, capabilities } })
+  rejects({ ...example, data: { ...data, openFindings: { total: 1 } } }, 'required', '/data/openFindings')
+})

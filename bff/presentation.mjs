@@ -41,11 +41,23 @@ export const sessionProjection = (snapshot, identity, expiresAt) => ({
 // An authorized view may contain no management plane; report that as null rather than inventing one.
 const optionalClusterSummary = (cluster) => (cluster ? clusterSummary(cluster) : null)
 
+// An aggregate category is presented only where a source observes it. Capabilities are configured once the
+// authorized projection carries capability records; the other categories only on the Producer's declaration.
+// An unconfigured category is omitted, whereas a configured one keeps null leaves for genuine observation gaps.
+const configuredMetrics = (snapshot) => {
+  const coverage = new Set(Array.isArray(snapshot.metricCoverage) ? snapshot.metricCoverage : [])
+  return {
+    capabilities: coverage.has('capabilities') || snapshot.clusters.some((cluster) => cluster.capabilities.length > 0),
+    workloadClaims: coverage.has('workloadClaims'),
+    openFindings: coverage.has('openFindings'),
+  }
+}
+
 export const overviewProjection = (snapshot) => ({
   clusters: countReadiness(snapshot.clusters),
-  capabilities: { ...snapshot.metrics.capabilities },
-  workloadClaims: { ...snapshot.metrics.workloadClaims },
-  openFindings: { ...snapshot.metrics.openFindings },
+  ...Object.fromEntries(Object.entries(configuredMetrics(snapshot))
+    .filter(([, configured]) => configured)
+    .map(([category]) => [category, { ...snapshot.metrics[category] }])),
   managementPlane: optionalClusterSummary(snapshot.clusters.find((cluster) => cluster.role === 'Management plane')),
   ...(snapshot.workloadInventory ? { workloadInventory: snapshot.workloadInventory } : {}),
   ...(snapshot.virtualMachineInventory ? { virtualMachineInventory: snapshot.virtualMachineInventory } : {}),

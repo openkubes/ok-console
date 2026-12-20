@@ -227,15 +227,17 @@ function Overview({ data, openCluster, openEvidence, publicDemo = false }: { dat
   const presentation = overviewPresentation(data)
   const overview = data.overview
   const observedMetric = (value: number | null) => value ?? 'Unavailable'
+  // A BFF overview omits categories no source observes; those have no card. Fixture data keeps its demo metrics.
+  const configured = (category: 'capabilities' | 'workloadClaims' | 'openFindings') => overview ? overview[category] !== undefined : data.source !== 'bff'
   return <>
     <PageTitle eyebrow="Platform posture" title={`Welcome to ${branding.productShortName}`} description={publicDemo ? `Explore a simulated sovereign ${terms.platformNoun} platform through contracts, clusters, and evidence.` : `One evidence-backed view across your sovereign ${terms.platformNoun} platforms.`} action={<span className="snapshot"><ObservationLabel presentation={presentation}/> · {data.source === 'bff' ? 'BFF observation · ' : ''}{formatObservedAt(data.generatedAt)}</span>}/>
     <ObservationWarning data={data}/>
     {data.source === 'bff' && data.evidence.some(item => item.immutable) && <p className="receipt-note">Immutable Evidence receipts are retained separately from mutable observations.</p>}
     <section className="metrics-grid" aria-label="Platform metrics">
-      <OverviewMetric suppressed={!presentation.current} label="Clusters" value={overview?.clusters.total ?? data.clusters.length} note={`${overview?.clusters.ready ?? ready} ready · ${overview ? Number(overview.managementPlane !== null) : 1} management plane`} tone="blue"/>
-      {(data.source !== 'bff' || capabilitiesConfigured(data)) && <OverviewMetric suppressed={!presentation.current} label="Capabilities" value={overview ? observedMetric(overview.capabilities.total) : data.capabilities.length} note={`${overview ? observedMetric(overview.capabilities.ready) : 5} conformant · ${overview ? observedMetric(overview.capabilities.pending) : 2} converging`} tone="green"/>}
-      <OverviewMetric suppressed={!presentation.current} label="Workload claims" value={overview ? observedMetric(overview.workloadClaims.total) : data.claims.length} note={`${overview ? observedMetric(overview.workloadClaims.ready) : 1} ready · ${overview ? observedMetric(overview.workloadClaims.pending) : 2} in progress`} tone="orange"/>
-      <OverviewMetric suppressed={!presentation.current} label="Open findings" value={overview ? observedMetric(overview.openFindings.total) : 2} note={`${overview ? observedMetric(overview.openFindings.critical) : 0} critical policy violations`} tone="red"/>
+      <OverviewMetric suppressed={!presentation.clustersCurrent} label="Clusters" value={overview?.clusters.total ?? data.clusters.length} note={`${overview?.clusters.ready ?? ready} ready · ${overview ? Number(overview.managementPlane !== null) : 1} management plane`} tone="blue"/>
+      {configured('capabilities') && <OverviewMetric suppressed={!presentation.current} label="Capabilities" value={overview?.capabilities ? observedMetric(overview.capabilities.total) : data.capabilities.length} note={`${overview?.capabilities ? observedMetric(overview.capabilities.ready) : 5} conformant · ${overview?.capabilities ? observedMetric(overview.capabilities.pending) : 2} converging`} tone="green"/>}
+      {configured('workloadClaims') && <OverviewMetric suppressed={!presentation.current} label="Workload claims" value={overview?.workloadClaims ? observedMetric(overview.workloadClaims.total) : data.claims.length} note={`${overview?.workloadClaims ? observedMetric(overview.workloadClaims.ready) : 1} ready · ${overview?.workloadClaims ? observedMetric(overview.workloadClaims.pending) : 2} in progress`} tone="orange"/>}
+      {configured('openFindings') && <OverviewMetric suppressed={!presentation.current} label="Open findings" value={overview?.openFindings ? observedMetric(overview.openFindings.total) : 2} note={`${overview?.openFindings ? observedMetric(overview.openFindings.critical) : 0} critical policy violations`} tone="red"/>}
     </section>
     <section className="section-block">
       <div className="section-heading"><div><span className="eyebrow">Fleet</span><h2>Cluster posture</h2></div><button className="text-button" onClick={() => window.location.hash = '#/clusters'}>View all clusters <Icon name="arrow" size={16}/></button></div>
@@ -579,7 +581,7 @@ function Evidence({ data, openEvidence }: { data: PlatformSnapshot; openEvidence
   const items = filter === 'All' ? data.evidence : data.evidence.filter((item) => item.type === filter)
   return <><PageTitle eyebrow="Trust & provenance" title="Evidence & Audit" description="Freshness-bound observations, immutable outcomes, and authority decisions remain distinct."/>
     <ObservationWarning data={data}/>
-    <section className="framework-preview" aria-labelledby="framework-preview-title">
+    {prototypesVisible() && <section className="framework-preview" aria-labelledby="framework-preview-title">
       <div className="framework-preview-heading"><div><span className="eyebrow">Roadmap preview</span><h2 id="framework-preview-title">Framework views</h2></div><span>Scope in definition</span></div>
       <div className="framework-preview-grid">
         <article className="framework-preview-card">
@@ -597,7 +599,7 @@ function Evidence({ data, openEvidence }: { data: PlatformSnapshot; openEvidence
           <small>Preview only · No KRITIS assessment is available yet.</small>
         </article>
       </div>
-    </section>
+    </section>}
     <div className="evidence-explainer"><div><span className="legend observation"/><strong>Observation</strong><small>Freshness-bound observation</small></div><div><span className="legend transition"/><strong>Transition</strong><small>Immutable historical outcome</small></div><div><span className="legend authorization"/><strong>Authorization</strong><small>Explicit authority decision</small></div></div><div className="filter-bar">{(['All', 'Observation', 'Transition', 'Authorization'] as const).map((item) => <button className={`filter-chip ${filter === item ? 'active' : ''}`} onClick={() => setFilter(item)} key={item}>{item}</button>)}</div><EvidenceList fixture={data.source !== 'bff'} evidence={items} onSelect={openEvidence}/></>
 }
 
@@ -958,6 +960,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   if (!data) return <EmptyLoading/>
   const latestShellCluster = shellCluster && (effectiveDetail?.id === shellCluster.id ? effectiveDetail : data.clusters.find(item => item.id === shellCluster.id) ?? { ...shellCluster, freshness: 'Unknown' as const })
   const publicDemo = publicDemoBuild() && auth.mode === 'prototype' && consoleDataMode === 'fixture'
+  // Live observation behind real authentication carries no prototype wording.
+  const live = consoleDataMode === 'bff' && auth.mode !== 'prototype'
   const activePage = selectedCluster ? 'clusters' : page
   const okAiAccessible = askOkaiAvailable && session.method === 'oidc'
   const view = selectedCluster
@@ -1000,7 +1004,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     <a href="#main-content" className="skip-link">Skip to content</a>
     <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable ? ' sidebar--okai' : ''}`}>
       <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button></div>
-      <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>
+      {prototypesVisible() && <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>}
       <nav aria-label="Primary navigation">
         {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
         {import.meta.env.MODE === 'okai-fixture' && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>AI capabilities</small></span></a>}
@@ -1015,7 +1019,9 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     {menuOpen && <button className="nav-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)}/>}
     <div className="main-column">
       <header className="topbar"><div className="compact-brand"><button className="mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open navigation"><Icon name="menu"/></button><img src={branding.logoUrl} alt={branding.logoAlt}/></div><div className="breadcrumbs"><span>{branding.productShortName}</span><Icon name="chevron" size={13}/><strong>{title}</strong></div><div className="top-actions">{prototypesVisible() && <><label className="global-search"><Icon name="search"/><span className="sr-only">Search platform</span><input placeholder="Search contracts, clusters, evidence…"/><kbd>⌘ K</kbd></label><button className="icon-button notification" aria-label="Notifications"><Icon name="bell"/><span/></button><div className="environment"><span><small>Environment</small><strong>Community preview</strong></span></div></>}<AppearanceSelector value={appearance} onChange={setAppearance}/></div></header>
-      <main id="main-content" className={page === 'clusters' || selectedCluster ? 'content content--clusters' : 'content'} tabIndex={-1}>{publicDemo && <div role="note" aria-label="Simulated demo" style={{ padding: "12px 16px", marginBottom: 18, border: "1px solid #65a5d255", borderRadius: 10, background: "#e8f5ff", color: "#15375b", fontSize: 14 }}><strong>SIMULATED DEMO</strong> · Sample cluster data only. No live infrastructure or AI service is connected.</div>}{observation.error && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Observation refresh failed</strong><span>{observation.error.message.slice(0, 240)}{observation.error.correlationId ? ` · Correlation ID ${observation.error.correlationId.slice(0, 128)}` : ''}</span><button className="secondary-button" disabled={observation.loading} onClick={observation.retry}>Retry safely</button></div></div>}{connectionNotice && activePage === 'clusters' && <p role="status">{connectionNotice}</p>}{view}<footer className="product-footer"><span>{terms.whiteLabel ? `${branding.productName} Prototype · Built on OpenKubes Console` : `${branding.productName} Prototype`}</span><span>{page === 'wjax' && wjaxLocalPreviewEnabled ? 'W-JAX local Reader · read-only Kubernetes observation' : <>{data.presentationVersion} · {consoleDataMode === 'bff' ? 'Console BFF' : 'deterministic fixtures'}</>}</span></footer></main>
+      <main id="main-content" className={page === 'clusters' || selectedCluster ? 'content content--clusters' : 'content'} tabIndex={-1}>{publicDemo && <div role="note" aria-label="Simulated demo" style={{ padding: "12px 16px", marginBottom: 18, border: "1px solid #65a5d255", borderRadius: 10, background: "#e8f5ff", color: "#15375b", fontSize: 14 }}><strong>SIMULATED DEMO</strong> · Sample cluster data only. No live infrastructure or AI service is connected.</div>}{observation.error && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Observation refresh failed</strong><span>{observation.error.message.slice(0, 240)}{observation.error.correlationId ? ` · Correlation ID ${observation.error.correlationId.slice(0, 128)}` : ''}</span><button className="secondary-button" disabled={observation.loading} onClick={observation.retry}>Retry safely</button></div></div>}{connectionNotice && activePage === 'clusters' && <p role="status">{connectionNotice}</p>}{view}<footer className="product-footer"><span>{live
+        ? terms.whiteLabel ? `${branding.productName} · Built on OpenKubes Console` : 'OpenKubes Platform Console'
+        : terms.whiteLabel ? `${branding.productName} Prototype · Built on OpenKubes Console` : `${branding.productName} Prototype`}</span><span>{page === 'wjax' && wjaxLocalPreviewEnabled ? 'W-JAX local Reader · read-only Kubernetes observation' : <>{data.presentationVersion} · {consoleDataMode === 'bff' ? 'Console BFF' : 'deterministic fixtures'}</>}</span></footer></main>
     </div>
     {/* The OK AI diagnostic is a read-only preview without a live AI backend. */}
     {prototypesVisible() && !okAiPageTitle && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}

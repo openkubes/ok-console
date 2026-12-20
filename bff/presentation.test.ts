@@ -11,6 +11,39 @@ const raw = JSON.parse(readFileSync(new URL('./fixtures/observed-state.json', im
 const snapshot = authorizedSnapshot(raw, { environmentId: raw.environment.id, tenantIds: ['platform'] })
 
 describe('overview projection', () => {
+  const valid = (data: unknown) => validateConsoleResponse({
+    apiVersion: 'console.openkubes.io/v0alpha1', kind: 'PlatformOverview', data, meta: platformOverview.meta,
+  })
+
+  it('omits metric categories no source observes', () => {
+    const unconfigured = {
+      ...snapshot, metricCoverage: [],
+      clusters: snapshot.clusters.map((cluster: { capabilities: unknown[] }) => ({ ...cluster, capabilities: [] })),
+    }
+    const data = overviewProjection(unconfigured)
+    for (const category of ['capabilities', 'workloadClaims', 'openFindings']) expect(data).not.toHaveProperty(category)
+    expect(data.clusters.total).toBe(snapshot.clusters.length)
+    expect(valid(data)).toEqual({ valid: true, errors: [] })
+    // An older Producer declares nothing; capability records alone configure the capabilities category.
+    const legacy = overviewProjection({ ...snapshot, metricCoverage: undefined })
+    expect(legacy.capabilities).toEqual(snapshot.metrics.capabilities)
+    expect(legacy).not.toHaveProperty('workloadClaims')
+    expect(legacy).not.toHaveProperty('openFindings')
+  })
+
+  it('presents declared categories, including genuine null gaps', () => {
+    const declared = {
+      ...snapshot, metricCoverage: ['capabilities', 'workloadClaims', 'openFindings'],
+      clusters: snapshot.clusters.map((cluster: { capabilities: unknown[] }) => ({ ...cluster, capabilities: [] })),
+      metrics: { ...snapshot.metrics, openFindings: { total: null, critical: null } },
+    }
+    const data = overviewProjection(declared)
+    expect(data.capabilities).toEqual(snapshot.metrics.capabilities)
+    expect(data.workloadClaims).toEqual(snapshot.metrics.workloadClaims)
+    expect(data.openFindings).toEqual({ total: null, critical: null })
+    expect(valid(data)).toEqual({ valid: true, errors: [] })
+  })
+
   it('omits the management plane when the visible snapshot contains none', () => {
     const workloadOnly = {
       ...snapshot,

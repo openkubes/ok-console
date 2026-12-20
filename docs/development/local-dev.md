@@ -74,7 +74,7 @@ Register the workload cluster once through the Console, as on canonical DEV:
    **Outbound**, choose a cluster name, and select **Get install command**.
 2. In a terminal, load the local settings and paste the install command:
    ```sh
-   eval "$(make -s dev-env)"   # kind-ok-local-workload context, local CA for curl and Node
+   eval "$(make -s dev-env)"   # Node.js 22, kind-ok-local-workload context, local CA for curl and Node
    # paste the command from the Console
    ```
    The installer verifies the signed chart and confirms the connection through your

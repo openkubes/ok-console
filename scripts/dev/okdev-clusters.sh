@@ -265,7 +265,9 @@ cluster_status() {
 # Shell settings for running the Console's install command against the workload cluster.
 cmd_env() {
   [ -f "$KDIR/$WORKLOAD.kubeconfig" ] || die "Start the environment first: make dev-up"
+  # The installer runs under `node`; use the same working Node.js that okdev resolved (resolve_node).
   cat <<EOF
+export PATH='$NODE_BIN':"\$PATH"
 export KUBECONFIG='$KDIR/$WORKLOAD.kubeconfig:$KDIR/$MGMT.kubeconfig'
 export NODE_EXTRA_CA_CERTS='$STATE/tls/ca.pem'
 export CURL_CA_BUNDLE='$STATE/tls/ca.pem'

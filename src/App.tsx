@@ -8,7 +8,8 @@ import { formatObservedAt } from './formatObservedAt'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { capabilityPresentation, clusterPresentation, clusterReadinessPresentation, conservativeVerdict, evidencePresentation, lifecycleObservationVerdict, observationPresentation, observedText, observationWarningTitle, observedClusterReadiness, overviewPresentation, placementPresentation } from './observationPresentation'
 import { useObservationSnapshot } from './useObservationSnapshot'
-import { PrimaryVirtualMachineInventory, VirtualMachineInventoryView } from './virtualMachineInventory'
+import { VirtualMachineInventoryView } from './virtualMachineInventory'
+import { useConnectedVirtualMachines } from './useConnectedVirtualMachines'
 import { KubernetesWorkloadInventory } from './workloadInventory'
 import AuthEntry, { type PrototypeSession } from './auth/AuthEntry'
 import DiagnosticWidget from './DiagnosticWidget'
@@ -65,11 +66,12 @@ const NAV: Array<{ id: Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-user
 
 // Live mode offers only pages backed by a real integration. Developer Workspaces and AI Agents are prototypes;
 // Virtual Machines and Capabilities appear once their source reports data. Fixture and demo builds show all.
-const navigation = (data?: PlatformSnapshot) => NAV.filter((item) => {
+const navigation = (data?: PlatformSnapshot, virtualMachines = false) => NAV.filter((item) => {
   if (prototypesVisible()) return true
   if (item.id === 'workspaces' || item.id === 'agents') return false
   if (!data || data.source !== 'bff') return true
-  if (item.id === 'virtual-machines') return Boolean(data.overview?.virtualMachineInventory)
+  // Shown when any authorized cluster reports a VM inventory (not configured or no KubeVirt reports none).
+  if (item.id === 'virtual-machines') return virtualMachines
   if (item.id === 'capabilities') return capabilitiesConfigured(data)
   return true
 })
@@ -415,8 +417,8 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
     {tab === 'Lifecycle' && <article className="panel wide-panel"><div className="panel-title"><div><span className="eyebrow">{stale ? 'Intent → last observation' : 'Intent → observation'}</span><h2>Lifecycle contract</h2></div></div><div className="timeline">{cluster.lifecycle.map((step) => <div key={step.label}><span className={`timeline-marker ${lifecycleStatus(step.state).toLowerCase()}`}/><h3>{step.label}</h3><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, posture.current)}</p><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div></article>}
     {tab === 'Capabilities' && (cluster.capabilityDetails ? <section className="table-panel">{cluster.capabilityDetails.map((capability) => <div className="table-row bff-capability-row" key={capability.id}><span><strong>{capability.name}</strong><small>{capability.id}</small></span><StatusBadge status={data.source === 'bff' && !capabilityPresentation(capability, cluster, data).current ? 'Unknown' : capability.readiness}/><EvidenceLink id={capability.evidenceId} evidence={data.evidence} onSelect={openEvidence}/></div>)}</section> : <CapabilityGrid capabilities={clusterCapabilities} data={data} openEvidence={openEvidence}/>)}
     {tab === 'Evidence' && (clusterEvidence.length === 0 ? <EmptyState title="No evidence references" description="The BFF returned no authorized, redaction-safe Evidence projections for this cluster."/> : <EvidenceList fixture={data.source !== 'bff'} evidence={clusterEvidence} onSelect={openEvidence}/>)}
-    {tab === 'Virtual Machines' && <VirtualMachineInventoryView key={cluster.id} inventory={vmInventory} clusterName={cluster.name}
-      stale={cluster.freshness === 'Stale'}/>}
+    {tab === 'Virtual Machines' && vmInventory && <VirtualMachineInventoryView key={cluster.id} showClusters={false}
+      sources={[{ clusterId: cluster.id, clusterName: cluster.name, inventory: vmInventory, stale: cluster.freshness === 'Stale' }]}/>}
     {tab === 'Changes' && <article className="empty-state panel"><Icon name="code" size={32}/><h2>No pending changes</h2><p>Changes remain proposals until review, authorization, and execution are independently recorded.</p><button className="secondary-button">Propose change</button></article>}
     </div>
     </>}
@@ -895,7 +897,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     // Investigation responses use 403 for both invalid sessions and denied access. Only the session endpoint can distinguish them.
     void auth.restoreSession().then((restored) => { if (!restored) endSession() }).catch(() => {})
   }, [auth, endSession])
-  const observation = useObservationSnapshot(Boolean(session), selectedCluster, endSession, page === 'virtual-machines')
+  const observation = useObservationSnapshot(Boolean(session), selectedCluster, endSession)
   const { targets: deregisterTargets, removeTarget } = useDeregisterTargets(Boolean(session && policy.enrollmentAvailable &&
     (page === 'clusters' || selectedCluster)))
   const [connectionNotice, setConnectionNotice] = useState('')
@@ -950,6 +952,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
+  const vmSources = useConnectedVirtualMachines(session ? data : undefined, page === 'virtual-machines', session, endSession)
   if (authStatus === 'checking') return <AuthLoading/>
   if (!session && demoAuthentication) return <DemoSessionNotice title={entryTitle}/>
   if (!session && page === 'set-password' && localUsersEnabled) return <SetPassword onDone={() => { window.location.hash = '#/overview' }}/>
@@ -976,11 +979,11 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? okAiAccessible && OkAiHub
         ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub/> : <AskOkai functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
         : <p role="status">Fixture investigations are unavailable in this Console session.</p>
-    : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
+    : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data, vmSources.length > 0).some((item) => item.id === page)) ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions}/>
     : page === 'virtual-machines' ? <>
-      <PageTitle eyebrow="Infrastructure inventory" title="Virtual Machines" description="Inspect virtual machines on the infrastructure cluster."/>
-      <PrimaryVirtualMachineInventory data={data}/>
+      <PageTitle eyebrow="Infrastructure inventory" title="Virtual Machines" description="Read-only virtual machine inventory across the connected infrastructure clusters visible to you."/>
+      <VirtualMachineInventoryView sources={vmSources} showClusters/>
     </>
     : page === 'workloads' ? <Workloads claims={data.claims} data={data} openEvidence={setSelectedEvidence} onSessionEnded={endSession}/>
     : page === 'workspaces' ? <DeveloperWorkspaces/>
@@ -1002,7 +1005,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button></div>
       <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>
       <nav aria-label="Primary navigation">
-        {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
+        {navigation(data, vmSources.length > 0).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
         {import.meta.env.MODE === 'okai-fixture' && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>AI capabilities</small></span></a>}
         {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}

@@ -33,6 +33,23 @@ describe('overview projection', () => {
     })).toEqual({ valid: true, errors: [] })
   })
 
+  it('omits the chart placeholder management entry but keeps a configured, unobserved management plane', () => {
+    const management = raw.clusters.find((cluster: { role: string }) => cluster.role === 'Management plane')
+    const unobserved = { ...management, readiness: 'Unknown', revision: 'not-observed-by-hosting-source' }
+    const withPlaceholder = {
+      ...raw,
+      clusters: raw.clusters.map((cluster: { id: string }) => cluster.id === management.id ? { ...unobserved, name: 'unobserved-management' } : cluster),
+    }
+    const hidden = authorizedSnapshot(withPlaceholder, { environmentId: raw.environment.id, tenantIds: ['platform'] })
+    expect(hidden.clusters.some((cluster: { id: string }) => cluster.id === management.id)).toBe(false)
+    expect(hidden.evidence.some((item: { clusterId: string }) => item.clusterId === management.id)).toBe(false)
+    expect(overviewProjection(hidden).managementPlane).toBeNull()
+
+    const configured = { ...raw, clusters: raw.clusters.map((cluster: { id: string }) => cluster.id === management.id ? unobserved : cluster) }
+    const kept = authorizedSnapshot(configured, { environmentId: raw.environment.id, tenantIds: ['platform'] })
+    expect(overviewProjection(kept).managementPlane).toMatchObject({ name: management.name, readiness: 'Unknown' })
+  })
+
   it('still projects the management plane when it is visible', () => {
     expect(overviewProjection(snapshot).managementPlane).toMatchObject({ role: 'Management plane' })
   })

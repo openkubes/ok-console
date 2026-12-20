@@ -13,11 +13,11 @@ const unavailableInventory = { schema: WORKLOAD_INVENTORY_SCHEMA, clusterId: PIL
 
 export async function readHostingObservation(source, primary, catalog, includeWorkloadInventory, {
   clusterId = PILOT_CLUSTER_ID, clusterName = 'ok-ai', environment = environmentId, tenant = tenantId,
-  evidenceId = hostingEvidenceId, profile = 'Console hosting cluster',
+  evidenceId = hostingEvidenceId, profile = 'Console hosting cluster', includeVMInventory = false,
 } = {}) {
   let snapshot
   try {
-    snapshot = await source.readSnapshot({ includeWorkloadInventory })
+    snapshot = await source.readSnapshot({ includeWorkloadInventory, ...(includeVMInventory ? { includeVMInventory } : {}) })
   } catch {
     return undefined
   }
@@ -32,6 +32,7 @@ export async function readHostingObservation(source, primary, catalog, includeWo
   const sourceFreshness = snapshot.sourceHealth.freshness
   const freshness = sourceFreshness === 'Current' ? evidence.freshness : sourceFreshness
   const inventory = snapshot.workloadInventory
+  const vmInventory = snapshot.virtualMachineInventory
   return {
     cluster: { ...host, evidenceId: catalog.evidenceId, capabilities: [] },
     evidence: { ...evidence, id: catalog.evidenceId, freshness },
@@ -39,6 +40,7 @@ export async function readHostingObservation(source, primary, catalog, includeWo
     sourceRevision: snapshot.sourceRevision,
     freshness,
     workloadInventory: inventory?.clusterId === clusterId ? inventory : undefined,
+    virtualMachineInventory: includeVMInventory && vmInventory?.clusterId === clusterId ? vmInventory : undefined,
     clusterApiLifecycle: snapshot.clusterApiLifecycle,
   }
 }

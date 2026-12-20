@@ -1,23 +1,55 @@
 import { useState } from 'react'
+import type { VirtualMachineInventory, VirtualMachineObservation } from '../bff/virtualMachineInventory.mjs'
 import type { PlatformSnapshot } from './domain/contracts'
 import { formatObservedAt } from './formatObservedAt'
 import './workloadInventory.css'
 
-const managementLabels = { OpenKubes: 'OpenKubes managed', KubeVirt: 'Native KubeVirt', Unverified: 'Ownership unverified' }
+const managementLabels = {
+  OpenKubes: 'OpenKubes managed', CAPK: 'Cluster API (CAPK)', KubeVirt: 'Native KubeVirt', Unverified: 'Ownership unverified',
+}
 
-export function VirtualMachineInventoryView({ data }: { data: PlatformSnapshot }) {
+// Ownership filters use the management classification only, never names.
+const OWNERSHIP_FILTERS = [
+  { id: 'openkubes', label: 'OpenKubes VM', empty: 'No OpenKubes VMs in this inventory', matches: (vm: VirtualMachineObservation) => vm.management === 'OpenKubes' },
+  { id: 'all', label: 'All Virtual Machines', empty: 'No virtual machines in this inventory', matches: () => true },
+  { id: 'capk', label: 'CAPK', empty: 'No CAPK VMs in this inventory', matches: (vm: VirtualMachineObservation) => vm.management === 'CAPK' },
+] as const
+type OwnershipFilter = typeof OWNERSHIP_FILTERS[number]['id']
+
+const vmCount = (count: number) => `${count} ${count === 1 ? 'virtual machine' : 'virtual machines'}`
+
+function InventoryState({ title, description }: { title: string; description: string }) {
+  return <section className="panel" role="status"><h2>{title}</h2><p>{description}</p></section>
+}
+
+/** Presents one cluster's VM inventory. Unavailable and stale inventory stay visible as explicit states. */
+export function VirtualMachineInventoryView({ inventory, clusterName, stale = false }: {
+  inventory?: VirtualMachineInventory; clusterName?: string; stale?: boolean
+}) {
+  const [ownership, setOwnership] = useState<OwnershipFilter>('openkubes')
   const [namespace, setNamespace] = useState('')
-  const inventory = data.overview?.virtualMachineInventory
-  const hosting = data.clusters.find(cluster => cluster.id === inventory?.clusterId)
-  if (inventory?.status !== 'observed' || !hosting || data.freshness === 'Stale') {
-    return <section className="panel" role="status"><h2>VM inventory unavailable</h2>
-      <p>Current virtual machine observations are unavailable for this session.</p></section>
+  if (inventory?.status === 'observed' && stale) {
+    return <InventoryState title="VM inventory is stale"
+      description={`The last virtual machine observation${clusterName ? ` on ${clusterName}` : ''} is outside its freshness window and is not presented as current.`}/>
   }
-  const namespaces = [...new Set(inventory.virtualMachines.map(vm => vm.namespace))].sort()
+  if (inventory?.status !== 'observed' || !clusterName) {
+    return <InventoryState title="VM inventory unavailable"
+      description={`Current virtual machine observations are unavailable${clusterName ? ` for ${clusterName}` : ' for this session'}.`}/>
+  }
+  const filter = OWNERSHIP_FILTERS.find(item => item.id === ownership) ?? OWNERSHIP_FILTERS[0]
+  const owned = inventory.virtualMachines.filter(filter.matches)
+  const namespaces = [...new Set(owned.map(vm => vm.namespace))].sort()
   const selected = namespaces.includes(namespace) ? namespace : ''
-  const rows = inventory.virtualMachines.filter(vm => !selected || vm.namespace === selected)
+  const rows = owned.filter(vm => !selected || vm.namespace === selected)
+  const total = inventory.virtualMachines.length
   return <section className="panel workload-inventory-detail" aria-label="Virtual Machine inventory">
     <div className="workload-toolbar">
+      <div className="cluster-filters" role="group" aria-label="VM ownership">
+        {OWNERSHIP_FILTERS.map(item => <button key={item.id} type="button" className={`filter-chip${item.id === filter.id ? ' active' : ''}`}
+          aria-pressed={item.id === filter.id} onClick={() => setOwnership(item.id)}>
+          {item.label} · {inventory.virtualMachines.filter(item.matches).length}
+        </button>)}
+      </div>
       <label className="workload-filter"><span>Namespace</span>
         <select value={selected} onChange={(event) => setNamespace(event.target.value)}>
           <option value="">All observed namespaces</option>
@@ -25,9 +57,13 @@ export function VirtualMachineInventoryView({ data }: { data: PlatformSnapshot }
         </select>
       </label>
       <span className="workload-count" aria-live="polite">{rows.length} {rows.length === 1 ? 'VM' : 'VMs'}</span>
-      <span>Infrastructure cluster {hosting.name} · Observed {formatObservedAt(inventory.observedAt)}</span>
+      <span>Cluster {clusterName} · Observed {formatObservedAt(inventory.observedAt)}</span>
     </div>
-    {!rows.length ? <p>No virtual machines were observed in this scope.</p> :
+    {inventory.truncated && <p className="data-warning" role="note">
+      Showing the first {total} virtual machines; the inventory is truncated.
+    </p>}
+    {total === 0 ? <p>No virtual machines were observed in the configured namespaces.</p>
+      : !rows.length ? <p>{filter.empty}{selected ? ` in namespace ${selected}` : ''} · {vmCount(total)} in total.</p> :
       <div className="workload-detail-table">
         <table>
           <thead><tr><th>VM</th><th>Namespace</th><th>Status</th><th>CPU</th><th>Memory</th><th>Operating system</th><th>Storage</th><th>IP addresses</th></tr></thead>
@@ -49,4 +85,12 @@ export function VirtualMachineInventoryView({ data }: { data: PlatformSnapshot }
         </table>
       </div>}
   </section>
+}
+
+/** The global page: the primary source's VM inventory for its own cluster. */
+export function PrimaryVirtualMachineInventory({ data }: { data: PlatformSnapshot }) {
+  const inventory = data.overview?.virtualMachineInventory
+  const hosting = data.clusters.find(cluster => cluster.id === inventory?.clusterId)
+  return <VirtualMachineInventoryView inventory={hosting ? inventory : undefined} clusterName={hosting?.name}
+    stale={data.freshness === 'Stale'}/>
 }

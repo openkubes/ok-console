@@ -1,34 +1,77 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it } from 'vitest'
-import { normalizeVirtualMachineInventory } from '../bff/virtualMachineInventory.mjs'
+import { normalizeVirtualMachineInventory, type VirtualMachineInventory } from '../bff/virtualMachineInventory.mjs'
 import example from '../contracts/presentation/v0alpha1/examples/virtual-machine-inventory.json'
 import { platformFixture } from './data/fixtures'
-import { VirtualMachineInventoryView } from './virtualMachineInventory'
+import { PrimaryVirtualMachineInventory, VirtualMachineInventoryView } from './virtualMachineInventory'
 
+const inventory = normalizeVirtualMachineInventory(example)
+const observed = inventory as Extract<VirtualMachineInventory, { status: 'observed' }>
 const data = {
   ...platformFixture,
   freshness: 'Current' as const,
   clusters: platformFixture.clusters.map((cluster, index) => index === 0 ? { ...cluster, id: example.clusterId } : cluster),
-  overview: { ...platformFixture.overview!, virtualMachineInventory: normalizeVirtualMachineInventory(example) },
+  overview: { ...platformFixture.overview!, virtualMachineInventory: inventory },
 }
+const ownership = (name: RegExp) => within(screen.getByRole('group', { name: 'VM ownership' })).getByRole('button', { name })
 
-it('shows live observations and ownership with no lifecycle controls', () => {
-  render(<VirtualMachineInventoryView data={data}/>)
-  const table = screen.getByRole('table')
+it('shows OpenKubes VMs by default and filters by management classification only', () => {
+  render(<VirtualMachineInventoryView inventory={inventory} clusterName="infra"/>)
+  expect(ownership(/^OpenKubes VM · 1$/)).toHaveAttribute('aria-pressed', 'true')
+  let table = screen.getByRole('table')
+  expect(within(table).getByText('ubuntu-demo')).toBeVisible()
+  expect(within(table).queryByText('native-vm')).not.toBeInTheDocument()
   expect(within(table).getByText('OpenKubes managed')).toBeVisible()
-  expect(within(table).getByText('Native KubeVirt')).toBeVisible()
   expect(within(table).getByText('2 vCPU')).toBeVisible()
   expect(within(table).getByText('20Gi · fast-csi')).toBeVisible()
   expect(within(table).getByText('192.0.2.10')).toBeVisible()
   fireEvent.click(within(table).getByText('Conditions', { exact: false }))
   expect(within(table).getByText('Ready · True')).toBeVisible()
   expect(within(table).queryByRole('button')).not.toBeInTheDocument()
+
+  fireEvent.click(ownership(/^CAPK · 1$/))
+  table = screen.getByRole('table')
+  expect(within(table).getByText('workload-md-0-abcde')).toBeVisible()
+  expect(within(table).getByText('Cluster API (CAPK)')).toBeVisible()
+  expect(within(table).queryByText('ubuntu-demo')).not.toBeInTheDocument()
+
+  fireEvent.click(ownership(/^All Virtual Machines · 3$/))
+  table = screen.getByRole('table')
+  expect(within(table).getByText('Native KubeVirt')).toBeVisible()
+  expect(within(table).getAllByRole('row')).toHaveLength(4)
 })
 
-it('does not present a stale or unaffiliated observation as a live VM', () => {
-  const view = render(<VirtualMachineInventoryView data={{ ...data, freshness: 'Stale' }}/>)
+it('distinguishes an empty filter from an empty observed inventory', () => {
+  const native = { ...observed, virtualMachines: observed.virtualMachines.filter(vm => vm.management === 'KubeVirt') }
+  const view = render(<VirtualMachineInventoryView inventory={native} clusterName="infra"/>)
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
-  view.rerender(<VirtualMachineInventoryView data={{ ...data, clusters: [] }}/>)
+  expect(screen.getByText('No OpenKubes VMs in this inventory · 1 virtual machine in total.')).toBeVisible()
+  view.rerender(<VirtualMachineInventoryView inventory={{ ...observed, virtualMachines: [] }} clusterName="infra"/>)
+  expect(screen.getByText('No virtual machines were observed in the configured namespaces.')).toBeVisible()
+  expect(screen.queryByText('VM inventory unavailable')).not.toBeInTheDocument()
+})
+
+it('states truncation explicitly regardless of the ownership filter', () => {
+  render(<VirtualMachineInventoryView inventory={normalizeVirtualMachineInventory({ ...example, truncated: true })} clusterName="infra"/>)
+  expect(screen.getByRole('note')).toHaveTextContent('Showing the first 3 virtual machines; the inventory is truncated.')
+  fireEvent.click(ownership(/^CAPK/))
+  expect(screen.getByRole('note')).toBeVisible()
+})
+
+it('keeps unavailable and stale inventory visible as explicit states', () => {
+  const view = render(<VirtualMachineInventoryView inventory={{ schema: observed.schema, clusterId: observed.clusterId, status: 'unavailable' }} clusterName="infra"/>)
+  expect(screen.getByText('VM inventory unavailable')).toBeVisible()
+  view.rerender(<VirtualMachineInventoryView inventory={inventory} clusterName="infra" stale/>)
+  expect(screen.getByText('VM inventory is stale')).toBeVisible()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+})
+
+it('does not present a stale or unaffiliated primary observation as a live VM', () => {
+  const view = render(<PrimaryVirtualMachineInventory data={{ ...data, freshness: 'Stale' }}/>)
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  view.rerender(<PrimaryVirtualMachineInventory data={{ ...data, clusters: [] }}/>)
   expect(screen.getByText('VM inventory unavailable')).toBeVisible()
   expect(screen.queryByText('ubuntu-demo')).not.toBeInTheDocument()
+  view.rerender(<PrimaryVirtualMachineInventory data={data}/>)
+  expect(screen.getByText('ubuntu-demo')).toBeVisible()
 })

@@ -307,6 +307,15 @@ export class BffConsoleAdapter implements ConsoleDataPort {
     return inventory?.clusterId === clusterId ? inventory : undefined
   }
 
+  // Absent means the cluster reports no VM inventory; the per-cluster view stays hidden.
+  async getVirtualMachineInventory(clusterId: string, controller = new AbortController()) {
+    const overview = await this.request<PlatformOverviewResponse>(
+      `/overview?vmClusterId=${encodeURIComponent(clusterId)}`, 'PlatformOverview', controller, { [VM_INVENTORY_HEADER]: 'v1' },
+    )
+    const inventory = overview.data.virtualMachineInventory
+    return inventory?.clusterId === clusterId ? inventory : undefined
+  }
+
   getCluster(id: string, controller = new AbortController()): Promise<Cluster | undefined> {
     let visible = this.visibleDetails.get(controller)
     if (!visible) { visible = new Set(); this.visibleDetails.set(controller, visible) }

@@ -4,12 +4,14 @@ import schema from '../../contracts/cluster-connection/v0alpha1/observation-iden
 import upstream from '../../contracts/cluster-connection/v0alpha1/UPSTREAM.json'
 import { createHash, X509Certificate } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createEnrollmentHttp, enrollmentNonce } from './http.mjs'
 import { createEnrollmentProjection } from './project.mjs'
+import { createOutboundReceiver, outboundSource } from './outbound.mjs'
+import { enrollmentSettings, outboundRoute, OUTBOUND_OBSERVATION_PATH, vmInventorySettings } from './settings.mjs'
 import { OpenKubesObservedStateAdapter } from '../adapters/openKubesObservedState.mjs'
 import { deploymentPolicyAllows, resolveDeploymentPolicy } from '../deploymentPolicy.mjs'
 import { digestSessionValue } from '../security/session.mjs'
@@ -323,5 +325,142 @@ describe('Console enrollment boundary', () => {
     }
     const result = await project({ primary, scope, resource: '/overview', inventoryClusterId: managed.id })
     expect(result.workloadInventory).toEqual(inventory)
+  })
+
+  const vmSchema = 'openkubes.virtual-machine-inventory/v1'
+  const vmRow = { name: 'vm-a', namespace: 'vms', management: 'CAPK', status: 'Running', conditions: [], vcpu: 2, memory: '2Gi',
+    operatingSystem: null, storage: [], ipAddresses: [] }
+  const observedVMs = (observedAt = new Date().toISOString()) =>
+    ({ schema: vmSchema, clusterId: 'cluster-target', status: 'observed', observedAt, virtualMachines: [vmRow] })
+  const ownership = { environmentId: 'lab', tenantId: 'team' }
+  const targetObservation = (extra = {}) => ({
+    environment: { id: 'lab' }, observedAt: new Date().toISOString(), sourceRevision: 'r1', sourceHealth: { freshness: 'Current' },
+    clusters: [{ id: 'cluster-target', name: 'target', role: 'Workload cluster', profile: 'Kubernetes observation',
+      evidenceId: 'ev-target-hosting-state', readiness: 'Ready', ownership, lifecycle: [] }],
+    evidence: [{ id: 'ev-target-hosting-state', clusterId: 'cluster-target', observedAt: new Date().toISOString(), freshness: 'Current', ownership }],
+    ...extra,
+  })
+  const vmPrimary = () => ({ environment: { id: 'lab' }, clusters: [], placements: [], evidence: [], sourceHealth: { freshness: 'Current' },
+    virtualMachineInventory: { schema: vmSchema, clusterId: 'cluster-primary', status: 'observed', observedAt: new Date().toISOString(), virtualMachines: [] } })
+
+  it('requests and returns a Pull cluster VM inventory only for the selected cluster', async () => {
+    const inventory = observedVMs()
+    const readSnapshot = vi.fn(async () => targetObservation({ virtualMachineInventory: inventory }))
+    const project = createEnrollmentProjection({ store: { eligible: async () => [row], activate: async () => true },
+      routes: new Map([[route.id, route]]), createSource: () => ({ readSnapshot }) })
+    const result = await project({ primary: vmPrimary(), scope, resource: '/overview', vmClusterId: 'cluster-target' })
+    expect(result.virtualMachineInventory).toEqual(inventory)
+    expect(readSnapshot).toHaveBeenCalledWith({ includeWorkloadInventory: false, includeVMInventory: true })
+    // A different selected cluster is not read and keeps the primary snapshot untouched.
+    readSnapshot.mockClear()
+    const other = await project({ primary: vmPrimary(), scope, resource: '/overview', vmClusterId: 'cluster-other' })
+    expect(other.virtualMachineInventory.clusterId).toBe('cluster-primary')
+    expect(readSnapshot).not.toHaveBeenCalled()
+    // The plain overview never requests VM inventory from enrolled sources.
+    await project({ primary: vmPrimary(), scope, resource: '/overview' })
+    expect(readSnapshot).toHaveBeenCalledWith({ includeWorkloadInventory: false })
+  })
+
+  it('keeps an unconfigured Pull VM inventory absent and makes an unavailable or stale source unavailable', async () => {
+    let observation: unknown = targetObservation()
+    const project = createEnrollmentProjection({ store: { eligible: async () => [row], activate: async () => true },
+      routes: new Map([[route.id, route]]), createSource: () => ({ readSnapshot: async () => {
+        if (!observation) throw new Error('source unavailable')
+        return observation
+      } }) })
+    const select = () => project({ primary: vmPrimary(), scope, resource: '/overview', vmClusterId: 'cluster-target' })
+    expect((await select()).virtualMachineInventory).toBeUndefined()
+    const unavailable = { schema: vmSchema, clusterId: 'cluster-target', status: 'unavailable' }
+    observation = targetObservation({ virtualMachineInventory: observedVMs(), sourceHealth: { freshness: 'Stale' } })
+    expect((await select()).virtualMachineInventory).toEqual(unavailable)
+    observation = undefined
+    expect((await select()).virtualMachineInventory).toEqual(unavailable)
+  })
+
+  it('replays the persisted Outbound VM inventory with the same freshness handling', async () => {
+    const stored = targetObservation({ virtualMachineInventory: observedVMs() })
+    const pushed = { ...row, connection_method: 'Outbound', outbound_cluster_name: 'target', outbound_snapshot: stored }
+    expect((await outboundSource(pushed).readSnapshot()).virtualMachineInventory).toEqual(stored.virtualMachineInventory)
+    const aged = { ...stored, virtualMachineInventory: observedVMs(new Date(Date.now() - 10 * 60_000).toISOString()) }
+    expect((await outboundSource({ ...pushed, outbound_snapshot: aged }).readSnapshot()).virtualMachineInventory)
+      .toEqual({ schema: vmSchema, clusterId: 'cluster-target', status: 'unavailable' })
+    expect((await outboundSource(pushed, Date.now() + 10 * 60_000).readSnapshot()).virtualMachineInventory).toBeUndefined()
+    const absent = { ...pushed, outbound_snapshot: targetObservation() }
+    expect((await outboundSource(absent).readSnapshot()).virtualMachineInventory).toBeUndefined()
+
+    const project = createEnrollmentProjection({ store: { eligible: async () => [pushed] }, routes: new Map(),
+      outbound: { url: new URL('https://receiver.example.test'), namespace: 'observations' } })
+    const result = await project({ primary: vmPrimary(), scope, resource: '/overview', vmClusterId: 'cluster-target' })
+    expect(result.virtualMachineInventory).toEqual(stored.virtualMachineInventory)
+    const stale = createEnrollmentProjection({ store: { eligible: async () => [{ ...pushed, outbound_snapshot: {
+      ...stored, observedAt: new Date(Date.now() - 10 * 60_000).toISOString() } }] }, routes: new Map(),
+    outbound: { url: new URL('https://receiver.example.test'), namespace: 'observations' } })
+    expect((await stale({ primary: vmPrimary(), scope, resource: '/overview', vmClusterId: 'cluster-target' })).virtualMachineInventory)
+      .toEqual({ schema: vmSchema, clusterId: 'cluster-target', status: 'unavailable' })
+  })
+
+  it('persists the pushed VM inventory alongside the workload inventory', async () => {
+    const fixtures = JSON.parse(readFileSync(new URL('../openKubesObservedState.fixtures.json', import.meta.url), 'utf8'))
+    const envelope = structuredClone(fixtures.snapshots['hosting-cluster'])
+    const now = new Date().toISOString()
+    envelope.metadata.observedAt = now
+    for (const item of envelope.data.evidence) item.observedAt = now
+    const host = envelope.data.clusters.find((cluster: { role: string }) => cluster.role === 'Workload cluster')
+    host.profile = 'Kubernetes observation'
+    envelope.data.clusterIdentity = { schema: 'openkubes.cluster-identity/v1', kubeSystemUid: uid }
+    envelope.data.virtualMachineInventory = { ...observedVMs(now), clusterId: host.id, truncated: true }
+    const name = host.name
+    const peer = new X509Certificate(certificate)
+    const receiveOutbound = vi.fn(async () => true)
+    const outboundRow = { intent_id: intent, route_id: name, outbound_cluster_name: name, cluster_uid: uid,
+      environment_id: envelope.data.environment.id, tenant_id: host.ownership.tenantId }
+    const receive = createOutboundReceiver({ store: { outboundPeer: async () => outboundRow, receiveOutbound },
+      settings: { environmentId: outboundRow.environment_id, tenantId: outboundRow.tenant_id, namespace: 'observations' } })
+    const body = Buffer.from(JSON.stringify(envelope))
+    const request = Object.assign((async function* () { yield body })(), {
+      method: 'POST', url: OUTBOUND_OBSERVATION_PATH, headers: { 'content-type': 'application/json; profile="observed.openkubes.io/v0alpha2"' },
+      socket: { encrypted: true, getPeerCertificate: () => ({ raw: peer.raw }) },
+    })
+    const writeHead = vi.fn(() => ({ end: () => {} }))
+    await receive(request as never, { writeHead } as never)
+    expect(writeHead.mock.calls[0]).toEqual([204, expect.anything()])
+    const [, , snapshot] = receiveOutbound.mock.calls[0] as unknown as [string, string, { virtualMachineInventory: unknown }]
+    expect(snapshot.virtualMachineInventory).toMatchObject({ clusterId: host.id, status: 'observed', truncated: true, virtualMachines: [vmRow] })
+  })
+
+  it('validates explicit VM inventory namespaces and passes them to the Producer installation plan', async () => {
+    expect(vmInventorySettings(undefined)).toBeUndefined()
+    const sixteen = Array.from({ length: 16 }, (_, index) => `vms-${index}`)
+    expect(vmInventorySettings({ namespaces: sixteen })).toEqual({ namespaces: sixteen })
+    for (const invalid of [{}, { namespaces: [] }, { namespaces: [...sixteen, 'vms-16'] }, { namespaces: ['a', 'a'] },
+      { namespaces: ['Not_A_Label'] }, { namespaces: ['a'], extra: true }, ['a'], null]) {
+      expect(() => vmInventorySettings(invalid), JSON.stringify(invalid)).toThrow('VM inventory')
+    }
+    const pem = join(root, 'cert.pem')
+    const document = (routeExtra: object, outboundExtra?: object) => {
+      const file = join(root, 'settings.json')
+      writeFileSync(file, JSON.stringify({
+        chart: { archive: 'https://charts.example.test/producer.tgz', sha256: 'a'.repeat(64), image: `registry.example.test/observer@sha256:${'b'.repeat(64)}` },
+        routes: [{ id: 'target', clusterName: 'target', namespace: 'observations', endpoint: endpoint.href, clientIdentity: 'spiffe://lab/console',
+          clientCaFile: pem, clientCertificateFile: pem, clientKeyFile: pem, ingressPeers: [], ...routeExtra }],
+        ...(outboundExtra ? { outbound: { url: `https://receiver.example.test${OUTBOUND_OBSERVATION_PATH}`, namespace: 'observations',
+          listenPort: 9443, ...outboundExtra } } : {}),
+      }))
+      return enrollmentSettings(file, { environmentId: 'lab', tenantId: 'team', readOnly: true })
+    }
+    const settings = await document({ vmInventory: { namespaces: ['vms'] } }, { vmInventory: { pushed: { namespaces: ['tenant-vms'] } } })
+    expect(settings.routes.get('target').vmInventory).toEqual({ namespaces: ['vms'] })
+    expect((await document({})).routes.get('target')).not.toHaveProperty('vmInventory')
+    await expect(document({ vmInventory: { namespaces: [] } })).rejects.toThrow('VM inventory')
+    await expect(document({}, { vmInventory: { 'Not_A_Label': { namespaces: ['vms'] } } })).rejects.toThrow('VM inventory')
+    expect(outboundRoute(settings.outbound, { ...row, route_id: 'pushed', outbound_cluster_name: null }).vmInventory).toEqual({ namespaces: ['tenant-vms'] })
+    expect(outboundRoute(settings.outbound, { ...row, route_id: 'other' })).not.toHaveProperty('vmInventory')
+
+    const configured = createHttp({ settings: { ...settings, issuer: 'https://identity.example.test', terminal: { clientId: 'terminal' }, chart: {} } })
+    await configured.request('POST', '/terminal', { intent })
+    expect(configured.send).toHaveBeenLastCalledWith(200, expect.objectContaining({ vmInventory: { namespaces: ['vms'] } }))
+    const plain = createHttp()
+    await plain.request('POST', '/terminal', { intent })
+    expect(plain.send.mock.calls.at(-1)![1]).not.toHaveProperty('vmInventory')
   })
 })

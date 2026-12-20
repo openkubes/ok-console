@@ -4,7 +4,7 @@ export const VM_INVENTORY_HEADER: 'x-openkubes-virtual-machine-inventory'
 export type VirtualMachineObservation = {
   name: string
   namespace: string
-  management: 'OpenKubes' | 'KubeVirt' | 'Unverified'
+  management: 'OpenKubes' | 'CAPK' | 'KubeVirt' | 'Unverified'
   status: 'Running' | 'Stopped' | 'Starting' | 'Stopping' | 'Provisioning' | 'Migrating' | 'Paused' | 'Warning' | 'Unknown'
   conditions: Array<{ type: string; status: 'True' | 'False' | 'Unknown' }>
   vcpu: number | null
@@ -16,7 +16,7 @@ export type VirtualMachineObservation = {
 
 export type VirtualMachineInventory = { schema: typeof VM_INVENTORY_SCHEMA; clusterId: string } & (
   | { status: 'unavailable' }
-  | { status: 'observed'; observedAt: string; virtualMachines: VirtualMachineObservation[] }
+  | { status: 'observed'; observedAt: string; virtualMachines: VirtualMachineObservation[]; truncated?: true }
 )
 
 export function normalizeVirtualMachineInventory(input: unknown): VirtualMachineInventory

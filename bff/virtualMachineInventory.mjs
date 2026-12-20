@@ -1,6 +1,6 @@
 export const VM_INVENTORY_SCHEMA = 'openkubes.virtual-machine-inventory/v1'
 export const VM_INVENTORY_HEADER = 'x-openkubes-virtual-machine-inventory'
-const MANAGEMENT = ['OpenKubes', 'KubeVirt', 'Unverified']
+const MANAGEMENT = ['OpenKubes', 'CAPK', 'KubeVirt', 'Unverified']
 const STATUSES = ['Running', 'Stopped', 'Starting', 'Stopping', 'Provisioning', 'Migrating', 'Paused', 'Warning', 'Unknown']
 const CONDITION_STATES = ['True', 'False', 'Unknown']
 const LABEL = /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/
@@ -60,9 +60,12 @@ export function normalizeVirtualMachineInventory(input) {
   const status = choice(['observed', 'unavailable'], value.status)
   const scope = { schema: VM_INVENTORY_SCHEMA, clusterId: value.clusterId, status }
   if (status === 'unavailable') return scope
+  // Optional: the source reports more VMs than the bounded list carries. Absent means complete.
+  if (value.truncated !== undefined && typeof value.truncated !== 'boolean') invalid()
   return {
     ...scope,
     observedAt: timestamp(value.observedAt),
     virtualMachines: list(value.virtualMachines, 100, row, vm => `${vm.namespace}/${vm.name}`),
+    ...(value.truncated ? { truncated: true } : {}),
   }
 }

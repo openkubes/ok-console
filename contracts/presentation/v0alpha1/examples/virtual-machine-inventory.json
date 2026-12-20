@@ -27,6 +27,18 @@
       "operatingSystem": null,
       "storage": [],
       "ipAddresses": []
+    },
+    {
+      "name": "workload-md-0-abcde",
+      "namespace": "capk-tenant",
+      "management": "CAPK",
+      "status": "Running",
+      "conditions": [{ "type": "Ready", "status": "True" }],
+      "vcpu": 4,
+      "memory": "8Gi",
+      "operatingSystem": null,
+      "storage": [],
+      "ipAddresses": ["192.0.2.20"]
     }
   ]
 }

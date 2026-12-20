@@ -2,12 +2,14 @@ import { createObservedStateMtlsFetch } from '../adapters/mtlsFetch.mjs'
 import { OpenKubesObservedStateAdapter } from '../adapters/openKubesObservedState.mjs'
 import { ConsoleBffError } from '../contract.mjs'
 import { readHostingObservation } from '../ok162Pilot.mjs'
+import { VM_INVENTORY_SCHEMA } from '../virtualMachineInventory.mjs'
 import { WORKLOAD_INVENTORY_SCHEMA } from '../workloadInventory.mjs'
 import { outboundSource } from './outbound.mjs'
 import { hasManagedLifecycle, outboundRoute } from './settings.mjs'
 import { boundLifecycleTargets, lifecycleEvidenceId, projectBoundLifecycle } from './lifecycle.mjs'
 
 const unavailableInventory = (clusterId) => ({ schema: WORKLOAD_INVENTORY_SCHEMA, clusterId, status: 'unavailable' })
+const unavailableVMInventory = (clusterId) => ({ schema: VM_INVENTORY_SCHEMA, clusterId, status: 'unavailable' })
 const sourceFor = (route, row) => new OpenKubesObservedStateAdapter({
   url: route.endpoint, expectedClusterUid: row.cluster_uid, timeoutMs: 1800,
   fetchImpl: createObservedStateMtlsFetch({ ca: row.server_certificate, certificate: route.clientCertificate, privateKey: route.clientKey }),
@@ -55,7 +57,9 @@ export function resolveCatalogueConnection({ primary, catalogue = primary.cluste
   return { pushes, route, clusterId, evidenceId, previous, managed, reference }
 }
 
-export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleBindings = new Map(), createSource = sourceFor, primaryEndpoint, primaryClusterUid, activatePull = true }) => async ({ primary, scope, resource, inventoryClusterId }) => {
+export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleBindings = new Map(), createSource = sourceFor, primaryEndpoint, primaryClusterUid, activatePull = true }) => async ({ primary, scope, resource, inventoryClusterId: workloadClusterId, vmClusterId }) => {
+  // One selected cluster per request: either its workload inventory or its VM inventory.
+  const inventoryClusterId = workloadClusterId ?? vmClusterId
   const list = resource === '/clusters' || resource === '/overview'
   const detail = /^\/clusters\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
   const evidence = /^\/evidence\/([a-zA-Z0-9._:-]+)$/.exec(resource)?.[1]
@@ -77,9 +81,9 @@ export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleB
     if (inventoryClusterId && inventoryClusterId !== clusterId) return null
     if (!list && detail !== clusterId && inventoryClusterId !== clusterId && evidence !== reference &&
       (pushes || (!authorityRoutes.has(row.route_id) && row.route_id !== lifecycleTarget))) return null
-    const observed = await readHostingObservation(pushes ? outboundSource(row) : createSource(route, row), primary, { evidenceId: reference }, Boolean(inventoryClusterId), {
+    const observed = await readHostingObservation(pushes ? outboundSource(row) : createSource(route, row), primary, { evidenceId: reference }, Boolean(workloadClusterId), {
       clusterId, clusterName: route.clusterName, environment: route.environmentId, tenant: route.tenantId, evidenceId,
-      profile: 'Kubernetes observation',
+      profile: 'Kubernetes observation', includeVMInventory: Boolean(vmClusterId),
     })
     const current = observed?.freshness === 'Current'
     if (current && !pushes && activatePull && !await store.activate(row.intent_id)) return null
@@ -99,6 +103,12 @@ export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleB
   if (!allowed.length) return primary
   for (const binding of bindings) projectBoundLifecycle(binding, allowed)
   const enrolledClusterIds = allowed.map(view => view.cluster.id)
+  if (vmClusterId) {
+    // A current source without VM inventory configured reports none, so the view stays hidden.
+    const selected = allowed[0]
+    return { ...primary, enrolledClusterIds, virtualMachineInventory: selected.current
+      ? selected.observed.virtualMachineInventory : unavailableVMInventory(vmClusterId) }
+  }
   if (inventoryClusterId) {
     const selected = allowed[0]
     return { ...primary, enrolledClusterIds, workloadInventory: selected.current && selected.observed.workloadInventory

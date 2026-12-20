@@ -938,3 +938,37 @@ it('keeps the cluster controls and focus when returning from details in fixture 
   expect(screen.getByRole('combobox', { name: 'Sort by' })).toHaveValue('Freshness')
   expect(screen.getByRole('button', { name: 'Open ok-shared' })).toHaveFocus()
 })
+
+it('shows a cluster-specific Virtual Machines tab only when that cluster reports VM inventory', async () => {
+  const snapshot = currentSnapshot()
+  const shared = snapshot.clusters.find(cluster => cluster.name === 'ok-shared')!
+  const schema = 'openkubes.virtual-machine-inventory/v1' as const
+  const inventories: Record<string, import('../bff/virtualMachineInventory.mjs').VirtualMachineInventory | undefined> = {
+    [shared.id]: { schema, clusterId: shared.id, status: 'observed', observedAt: snapshot.generatedAt, virtualMachines: [] },
+  }
+  const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+  const read = vi.fn(async (id: string) => inventories[id])
+  consoleData.getVirtualMachineInventory = read
+  try {
+    window.location.hash = '#/clusters'
+    await renderSignedIn()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open ok-shared' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Virtual Machines' }))
+    expect(screen.getByText('No virtual machines were observed in the configured namespaces.')).toBeVisible()
+    expect(read).toHaveBeenCalledWith(shared.id, expect.any(AbortController))
+    fireEvent.click(screen.getByRole('button', { name: '← All clusters' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Open ok-mgmt' }))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('tab', { name: 'Virtual Machines' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '← All clusters' }))
+
+    inventories[shared.id] = { schema, clusterId: shared.id, status: 'unavailable' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Open ok-shared' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Virtual Machines' }))
+    expect(screen.getByText('VM inventory unavailable')).toBeVisible()
+  } finally {
+    observation.mockRestore()
+    delete consoleData.getVirtualMachineInventory
+  }
+})

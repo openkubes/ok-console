@@ -160,6 +160,7 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
         chart, hostname, clusterName: route.clusterName, expectedClusterUid: route.expectedClusterUid, hosting: route.hosting,
         namespace: route.namespace, environmentId: route.environmentId, tenantId: route.tenantId,
         clientIdentity: route.clientIdentity, clientCa: route.clientCa, workloadInventory: route.scopes,
+        ...(route.vmInventory ? { vmInventory: route.vmInventory } : {}),
         ingressPeers: route.ingressPeers, ...(pushes ? { outboundUrl: outbound.url.href, receiverCa: outbound.serverCa, receiverAddress: outbound.receiverAddress } : {}) })
       return true
     }

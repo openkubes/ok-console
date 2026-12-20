@@ -143,7 +143,24 @@ The BFF also requires `clusters.read` and visibility of the hosting cluster in t
 existing tenant scope. When enabled on the source, `data.virtualMachineInventory`
 carries a bounded `openkubes.virtual-machine-inventory/v1` projection.
 The source reports `unavailable` for incomplete reads. An observed inventory may
-contain zero VMs. The BFF and the browser suppress stale VM observations.
+contain zero VMs. It carries at most 100 VMs. When more VMs exist in the configured
+namespaces, the observed inventory carries the first 100 and the optional
+`truncated: true`. Absence of `truncated` means the list is complete; `truncated`
+never accompanies `unavailable`. The BFF and the browser suppress stale VM
+observations.
+
+`GET /overview?vmClusterId=<cluster id>` with the same header selects the VM
+inventory of one authorized cluster (primary, Pull or Outbound). It requires
+`clusters.read` (403 otherwise) and exactly one selector in the `cluster-<name>`
+form (400 otherwise). `data.virtualMachineInventory` is absent when that cluster
+reports no VM inventory, or when the cluster is unknown or not visible; it is
+`unavailable` when the selected cluster's source is unavailable or stale.
+
+The management classification is `OpenKubes` (owned by a verified OpenKubesVM
+controller), `CAPK` (owned by a Cluster API KubevirtMachine verified by UID),
+`KubeVirt` (native, no controller owner) or `Unverified` (a claimed owner that
+could not be verified). The Console defaults to the OpenKubes-owned VMs and
+filters only by this field.
 
 VM entries contain name, namespace, management classification, status,
 conditions, compute, OS, storage, and addresses. Storage, compute and OS values

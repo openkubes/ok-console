@@ -1803,7 +1803,7 @@ describe('negotiated VM inventory', () => {
     expect((await read('overview', { [header]: 'v1' })).data).not.toHaveProperty('virtualMachineInventory')
     expect((await read('clusters', { ...owner, [header]: 'v1' })).data).not.toHaveProperty('virtualMachineInventory')
     const response = await read('overview', { ...owner, [header]: 'v1' })
-    expect(response.data.virtualMachineInventory.virtualMachines.map((vm: { management: string }) => vm.management)).toEqual(['OpenKubes', 'KubeVirt'])
+    expect(response.data.virtualMachineInventory.virtualMachines.map((vm: { management: string }) => vm.management)).toEqual(['OpenKubes', 'KubeVirt', 'CAPK'])
     expect(JSON.stringify(response)).not.toContain('withhold-me')
     expect(validateConsoleResponse(response)).toEqual({ valid: true, errors: [] })
     const schema = JSON.parse(await readFile(new URL('../contracts/presentation/v0alpha1/schema.json', import.meta.url), 'utf8'))
@@ -1812,6 +1812,64 @@ describe('negotiated VM inventory', () => {
     const validate = ajv.compile(schema)
     expect(validate(response), JSON.stringify(validate.errors)).toBe(true)
     expect(requests).toEqual([undefined, undefined, 'v1', undefined, 'v1'])
+  })
+
+  it('accepts an explicit truncation marker only on an observed inventory', async () => {
+    const envelope = await inventoryEnvelope()
+    envelope.data.virtualMachineInventory.truncated = true
+    expect(normalizeOpenKubesObservedState(envelope, { now }).virtualMachineInventory).toMatchObject({ status: 'observed', truncated: true })
+    envelope.data.virtualMachineInventory.truncated = false
+    expect(normalizeOpenKubesObservedState(envelope, { now }).virtualMachineInventory).not.toHaveProperty('truncated')
+    envelope.data.virtualMachineInventory.truncated = 'yes'
+    expect(normalizeOpenKubesObservedState(envelope, { now })).not.toHaveProperty('virtualMachineInventory')
+    envelope.data.virtualMachineInventory = { schema: 'openkubes.virtual-machine-inventory/v1', clusterId: 'cluster-ok-shared',
+      status: 'unavailable', truncated: true }
+    expect(normalizeOpenKubesObservedState(envelope, { now }).virtualMachineInventory).toEqual({
+      schema: 'openkubes.virtual-machine-inventory/v1', clusterId: 'cluster-ok-shared', status: 'unavailable' })
+  })
+
+  it('selects one authorized cluster with vmClusterId and validates the selector like the workload selector', async () => {
+    const envelope = await inventoryEnvelope()
+    envelope.data.virtualMachineInventory.truncated = true
+    const url = await listen(createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' })
+      response.end(JSON.stringify(envelope))
+    }))
+    const projected: unknown[] = []
+    const server = await listen(createServer(createConsoleBffHandler({
+      source: new OpenKubesObservedStateAdapter({ url, now }), now,
+      enrollment: { project: async (input: { primary: unknown; vmClusterId?: string }) => { projected.push(input.vmClusterId); return input.primary } },
+      authorizer: async (input: Parameters<typeof prototypeAuthorizer>[0] & { request: import('node:http').IncomingMessage }) => {
+        const authorization = await prototypeAuthorizer(input)
+        const permissions = input.request.headers['x-test-no-cluster-read'] ? ['platform.read'] : authorization.identity.permissions
+        return { ...authorization, identity: { ...authorization.identity, permissions },
+          scope: { environmentId: envelope.data.environment.id, tenantIds: ['platform'] } }
+      },
+    } as Parameters<typeof createConsoleBffHandler>[0])))
+    const read = async (query: string, headers: HeadersInit = { [header]: 'v1' }) => {
+      const response = await fetch(`${server}/api/console/v0/overview${query}`, { headers })
+      return { status: response.status, body: await response.json() }
+    }
+    const selected = await read('?vmClusterId=cluster-ok-shared')
+    expect(selected.status).toBe(200)
+    expect(selected.body.data.virtualMachineInventory).toMatchObject({ clusterId: 'cluster-ok-shared', status: 'observed', truncated: true })
+    expect(validateConsoleResponse(selected.body)).toEqual({ valid: true, errors: [] })
+    const schema = JSON.parse(await readFile(new URL('../contracts/presentation/v0alpha1/schema.json', import.meta.url), 'utf8'))
+    const validate = addFormats(new Ajv2020({ strict: true, strictTypes: false })).compile(schema)
+    expect(validate(selected.body), JSON.stringify(validate.errors)).toBe(true)
+    expect(projected).toEqual(['cluster-ok-shared'])
+    // Another or unknown cluster never receives the primary cluster's inventory.
+    for (const other of ['cluster-ok-mgmt', 'cluster-unknown']) {
+      const result = await read(`?vmClusterId=${other}`)
+      expect(result.status).toBe(200)
+      expect(result.body.data).not.toHaveProperty('virtualMachineInventory')
+    }
+    for (const query of ['?vmClusterId=cluster-ok-shared&vmClusterId=cluster-ok-mgmt', '?vmClusterId=ok-shared', '?vmClusterId=cluster-OK',
+      '?vmClusterId=cluster-ok-shared&workloadClusterId=cluster-ok-shared']) {
+      expect((await read(query)).status, query).toBe(400)
+    }
+    expect((await read('?vmClusterId=cluster-ok-shared', {})).status).toBe(400)
+    expect((await read('?vmClusterId=cluster-ok-shared', { [header]: 'v1', 'x-test-no-cluster-read': 'yes' })).status).toBe(403)
   })
 
   it('withholds stale or invalid VM fields without withholding the cluster projection', async () => {

@@ -93,11 +93,17 @@ The variables are listed in [`.okdev.env.example`](../../.okdev.env.example).
 
 ## Remaining local acceptance checks
 
-- **Re-registration and persistence (owner).** Re-register `ok-local-workload`, then
-  confirm the downloaded kubeconfig keeps working after sign-out and after `make dev-restart`.
-- **Lifetime policy on a real download.** Set a short lifetime and then **Never expires**
-  as Super Admin. Confirm the download notice and that existing credentials keep their expiry.
-- **Account disablement.** Disable the operator and confirm the kubeconfig is denied at the
-  next request. Re-enable afterwards.
-- **Second machine.** Reproduce this guide on a second machine (Suchit) from `main` and
-  report deviations.
+Already accepted on the standard local Console:
+- **Owner on 8787:** registration, Get Kubeconfig with `kubectl`, and denial after deregistration.
+- **Owner on 8787:** re-registration.
+- **Automated (scratch instance):** logout, restart, explicit revoke, and RBAC denials.
+
+Open:
+- **Persistence on 8787 (owner).** Confirm the re-registered cluster's kubeconfig keeps working
+  after sign-out and after `make dev-restart`.
+- **Lifetime policy on a real download.** As Super Admin, set a short lifetime, then **Never
+  expires**. Check the download notice, and that existing credentials keep their expiry.
+- **Account disablement.** Disable the operator, confirm the kubeconfig is denied at the next
+  request, then re-enable.
+- **Second machine.** Suchit reproduces this guide from `main` and reports deviations.
+- **Linux.** Support the local environment on Linux as well (see the gaps above).

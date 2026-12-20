@@ -1888,6 +1888,31 @@ describe('negotiated VM inventory', () => {
     expect((await read('?vmClusterId=cluster-ok-shared', { [header]: 'v1', 'x-test-no-cluster-read': 'yes' })).status).toBe(403)
   })
 
+  it('serves the VM inventory of a selected enrolled cluster that only the authorized projection names', async () => {
+    const envelope = await inventoryEnvelope()
+    delete envelope.data.virtualMachineInventory
+    const url = await listen(createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' })
+      response.end(JSON.stringify(envelope))
+    }))
+    const enrolled = { schema: 'openkubes.virtual-machine-inventory/v1', clusterId: 'cluster-enrolled', status: 'observed',
+      observedAt: '2026-10-22T10:15:00Z', virtualMachines: [] }
+    const server = await listen(createServer(createConsoleBffHandler({
+      source: new OpenKubesObservedStateAdapter({ url, now }), now,
+      // Mirrors bff/enrollment/project.mjs: a selected cluster returns the primary clusters plus enrolledClusterIds.
+      enrollment: { project: async (input: { primary: Record<string, unknown>; vmClusterId?: string }) =>
+        input.vmClusterId === 'cluster-enrolled'
+          ? { ...input.primary, enrolledClusterIds: ['cluster-enrolled'], virtualMachineInventory: enrolled }
+          : { ...input.primary, enrolledClusterIds: [], virtualMachineInventory: { ...enrolled, clusterId: input.vmClusterId } } },
+      authorizer: async (input: Parameters<typeof prototypeAuthorizer>[0]) => ({ ...await prototypeAuthorizer(input),
+        scope: { environmentId: envelope.data.environment.id, tenantIds: ['platform'] } }),
+    } as Parameters<typeof createConsoleBffHandler>[0])))
+    const read = async (cluster: string) => (await (await fetch(`${server}/api/console/v0/overview?vmClusterId=${cluster}`, { headers: { [header]: 'v1' } })).json()).data
+    expect((await read('cluster-enrolled')).virtualMachineInventory).toMatchObject({ clusterId: 'cluster-enrolled', status: 'observed' })
+    // An inventory for a cluster the projection does not name as enrolled or primary is withheld.
+    expect(await read('cluster-foreign')).not.toHaveProperty('virtualMachineInventory')
+  })
+
   it('withholds stale or invalid VM fields without withholding the cluster projection', async () => {
     const envelope = await inventoryEnvelope()
     envelope.data.virtualMachineInventory.observedAt = '2026-10-22T10:00:00Z'

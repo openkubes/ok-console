@@ -436,8 +436,10 @@ export const createConsoleBffHandler = ({
         snapshot = { ...snapshot, workloadInventory: undefined }
       }
       // An unknown or invisible cluster yields no inventory rather than another cluster's observations.
+      // A selected enrolled cluster is visible through the authorized projection (enrolledClusterIds); its cluster
+      // record is only added for list responses.
       if (selectVMInventory && (snapshot.virtualMachineInventory?.clusterId !== vmClusterId ||
-        !snapshot.clusters.some(cluster => cluster.id === vmClusterId))) {
+        !(snapshot.clusters.some(cluster => cluster.id === vmClusterId) || snapshot.enrolledClusterIds?.includes(vmClusterId)))) {
         snapshot = { ...snapshot, virtualMachineInventory: undefined }
       }
       const payload = routeResponse({

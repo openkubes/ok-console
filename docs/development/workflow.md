@@ -83,8 +83,8 @@ The variables are listed in [`.okdev.env.example`](../../.okdev.env.example).
   registration, and only for one operator: `OKDEV_GATEWAY_OPERATOR` or the single Super Admin.
   More operators need an ADR decision (possession factor, see the
   [ADR-046 amendment](https://github.com/openkubes/openkubes/blob/main/architecture/decisions/ADR-Platform-046-amendment-ok258-local-gateway.md)).
-- **Network and pre-release inputs.** The chart (0.4.0) comes from GitHub releases, the
-  Producer image is the pre-release rc.29 from `ghcr.io`, and the demo image comes from
+- **Network and pre-release inputs.** The chart (0.5.0) comes from GitHub releases, the
+  Producer image is the pre-release rc.32 from `ghcr.io`, and the demo image comes from
   Docker Hub, all digest-pinned. The first run needs network access, and Docker Hub rate
   limits may apply.
 - **Outbound inventory scope.** The registration contract fixes the Outbound Producer's

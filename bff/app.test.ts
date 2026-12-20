@@ -171,6 +171,24 @@ describe('read-only Console BFF provider', () => {
     expect(body).toMatchObject({ kind: 'Error', error: { code: 'FORBIDDEN', retryable: false } })
   })
 
+  it.each([
+    ['INVALID_CONTEXT', 401, 'UNAUTHENTICATED'],
+    ['SESSION_EXPIRED', 401, 'UNAUTHENTICATED'],
+    ['SESSION_REVOKED', 401, 'UNAUTHENTICATED'],
+    ['AUTHORIZATION_REVISION_STALE', 401, 'UNAUTHENTICATED'],
+    ['PERMISSION_DENIED', 403, 'FORBIDDEN'],
+    ['CROSS_ENVIRONMENT', 403, 'FORBIDDEN'],
+    ['CROSS_TENANT', 403, 'FORBIDDEN'],
+  ] as const)('answers a %s denial with %i, so only an ended session returns the browser to sign-in', async (reason, status, code) => {
+    await stopBff()
+    await startBff({ source: fixtureSource, authorizer: async () => ({ allowed: false, reason, identity: null }) })
+    for (const path of ['/api/console/v0/overview', '/api/console/v0/clusters']) {
+      const { response, body } = await getJson(path)
+      expect(response.status).toBe(status)
+      expect(body).toMatchObject({ kind: 'Error', error: { code, retryable: false } })
+    }
+  })
+
   it('rejects mutation methods and arbitrary proxy paths', async () => {
     const mutation = await getJson('/api/console/v0/clusters', { method: 'POST' })
     const proxy = await getJson('/api/console/v0/api/v1/secrets')

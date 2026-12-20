@@ -147,6 +147,8 @@ suite('PostgreSQL Local gateway credentials (OK-261)', () => {
     const isolated = new URL(connectionString!)
     isolated.pathname = '/' + database
     const pool = new pg.Pool({ connectionString: isolated.toString(), max: 6, connectionTimeoutMillis: 3000, statement_timeout: 5000 })
+    // An idle client closing during teardown must not surface as an unhandled error.
+    pool.on('error', () => {})
     const accountId = randomUUID()
     const profile = { revision: 'd'.repeat(64), installationId: 'lab', environmentId: 'lab', tenantId: 'lab-tenant',
       clusterUid: randomUUID(), enrollmentId: randomUUID(), routeId: 'ok262-target-' + accountId.slice(0, 8), username: 'ok-local:' + accountId }
@@ -204,8 +206,9 @@ suite('PostgreSQL Local gateway credentials (OK-261)', () => {
       await store.touch(newest.grantId)
       expect((await store.list(accountId)).find(item => item.grantId === newest.grantId)!.lastUsedAt).toBe(first)
     } finally {
+      // pool.end() closes every client first, so no session of the temporary database is terminated by the drop.
       await pool.end()
-      try { await maintenance.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`) } finally { await maintenance.end() }
+      try { await maintenance.query(`DROP DATABASE IF EXISTS ${database}`) } finally { await maintenance.end() }
     }
   }, 20000)
 })

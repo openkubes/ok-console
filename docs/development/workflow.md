@@ -4,11 +4,16 @@ One application, one `main` branch, one workflow. The local Console is the same 
 as the ok-shared DEV Console (`VITE_CONSOLE_DATA_MODE=bff`). Only the runtime profile
 differs: `ok-local` with Local sign-in locally, and the canonical profile with OIDC,
 Local sign-in and the Outbound receiver on ok-shared. There is no separate local UI.
-The shared Console keeps its illustrative preview content: the demo capability catalogue
-shown while no capability is observed, and the Developer Workspaces preview. The local
-okdev build turns that content off with `VITE_CONSOLE_PREVIEW_CONTENT=false`, so the local
-inventory shows observed infrastructure only. Fixture data otherwise appears only in tests
-and the explicit demo mode (`pnpm dev`).
+A live Console shows only what works: features without a backend integration or a configured
+source are hidden, and genuine failures, stale observations and registered clusters with
+missing observations stay visible. Hidden in live mode: the demo capability catalogue,
+Developer Workspaces, AI Agents, the simulated cluster shell, change proposals, global
+search, notifications and disabled lifecycle placeholders. The Console has no Create Cluster:
+provisioning and infrastructure lifecycle belong to OK CLI and declarative GitOps workflows. The
+Console registers and manages existing clusters; Register Existing Cluster is the onboarding entry. Virtual Machines and Capabilities
+appear once their source reports data. An explicit demo build shows the prototypes with
+`VITE_CONSOLE_PREVIEW_CONTENT=true` (the e2e suite builds this way); fixture mode
+(`pnpm dev`) always shows them.
 
 ## Onboarding: the local environment from `main`
 

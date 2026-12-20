@@ -19,7 +19,7 @@ import { consoleAuth, ConsoleAuthError, type ConsoleAuthClient } from './auth/au
 import { consoleData, consoleDataMode } from './data/consoleData'
 import type { WorkloadInventory } from '../bff/workloadInventory.mjs'
 import { platformFixture } from './data/fixtures'
-import { previewContentEnabled } from './previewContent'
+import { previewContentEnabled, prototypesVisible } from './previewContent'
 import { ConsoleDataError } from './data/bffAdapter'
 import type { AgentDefinition, Capability, Cluster, EvidenceRef, ExternalClusterConnection, ExternalClusterManagementMode, ExternalClusterRegistrationDraft, PlatformSnapshot, Readiness, WorkloadClaim } from './domain/contracts'
 
@@ -37,7 +37,7 @@ const OkAiHub = import.meta.env.MODE === 'okai-fixture' ? lazy(() => import('./i
 const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identity/UserProjectManagement')) : null
 
 type OkAiPage = 'ok-ai' | 'ask-okai'
-type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'create' | 'register' | 'register-lifecycle'
+type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'register' | 'register-lifecycle'
 type IconName = Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-users' | 'set-password' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise'
 
 const APPEARANCES = [
@@ -62,8 +62,20 @@ const NAV: Array<{ id: Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-user
   { id: 'evidence', label: 'Evidence & Audit', caption: 'Receipts & provenance' },
 ]
 
-// The Developer Workspaces preview is fixture content; a build without preview content does not offer it.
-const navigation = () => NAV.filter((item) => item.id !== 'workspaces' || consoleDataMode === 'fixture' || previewContentEnabled())
+// Live mode offers only pages backed by a real integration. Developer Workspaces and AI Agents are prototypes;
+// Virtual Machines and Capabilities appear once their source reports data. Fixture and demo builds show all.
+const navigation = (data?: PlatformSnapshot) => NAV.filter((item) => {
+  if (prototypesVisible()) return true
+  if (item.id === 'workspaces' || item.id === 'agents') return false
+  if (!data || data.source !== 'bff') return true
+  if (item.id === 'virtual-machines') return Boolean(data.overview?.virtualMachineInventory)
+  if (item.id === 'capabilities') return capabilitiesConfigured(data)
+  return true
+})
+
+// A capability source that reported nothing is not configured; stale capabilities keep their last observation.
+const capabilitiesConfigured = (data: PlatformSnapshot) => data.capabilities.length > 0 ||
+  data.clusters.some((cluster) => (cluster.capabilityDetails?.length ?? 0) > 0)
 
 const pageFromHash = (): Page => {
   const value = window.location.hash.replace('#/', '').split('/')[0] as Page
@@ -71,7 +83,7 @@ const pageFromHash = (): Page => {
   if (value === 'wjax' && wjaxLocalPreviewEnabled) return 'wjax'
   if (value === 'users' && wjaxLocalPreviewEnabled) return 'users'
   if ((value === 'local-users' || value === 'set-password') && localUsersEnabled) return value
-  return [...navigation().map((item) => item.id), 'create', 'register', 'register-lifecycle'].includes(value) ? value : 'overview'
+  return [...navigation().map((item) => item.id), 'register', 'register-lifecycle'].includes(value) ? value : 'overview'
 }
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
@@ -86,7 +98,6 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     workspaces: <><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m8 8-3 3 3 3m8-6 3 3-3 3M9 21h6m-3-3v3"/></>,
     capabilities: <><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3m13 5h3a2 2 0 0 0 2-2v-3"/><circle cx="12" cy="12" r="4"/></>,
     evidence: <><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13l2 2 4-5"/></>,
-    create: <><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></>,
     register: <><path d="M4 7.5 12 3l8 4.5-8 4.5-8-4.5Z"/><path d="M4 12l8 4.5 8-4.5M4 16.5l8 4.5 8-4.5"/><path d="M19 3v5M16.5 5.5h5"/></>,
     search: <><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></>,
     bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></>,
@@ -221,7 +232,7 @@ function Overview({ data, openCluster, openEvidence, publicDemo = false }: { dat
     {data.source === 'bff' && data.evidence.some(item => item.immutable) && <p className="receipt-note">Immutable Evidence receipts are retained separately from mutable observations.</p>}
     <section className="metrics-grid" aria-label="Platform metrics">
       <OverviewMetric suppressed={!presentation.current} label="Clusters" value={overview?.clusters.total ?? data.clusters.length} note={`${overview?.clusters.ready ?? ready} ready · ${overview ? Number(overview.managementPlane !== null) : 1} management plane`} tone="blue"/>
-      <OverviewMetric suppressed={!presentation.current} label="Capabilities" value={overview ? observedMetric(overview.capabilities.total) : data.capabilities.length} note={`${overview ? observedMetric(overview.capabilities.ready) : 5} conformant · ${overview ? observedMetric(overview.capabilities.pending) : 2} converging`} tone="green"/>
+      {(data.source !== 'bff' || capabilitiesConfigured(data)) && <OverviewMetric suppressed={!presentation.current} label="Capabilities" value={overview ? observedMetric(overview.capabilities.total) : data.capabilities.length} note={`${overview ? observedMetric(overview.capabilities.ready) : 5} conformant · ${overview ? observedMetric(overview.capabilities.pending) : 2} converging`} tone="green"/>}
       <OverviewMetric suppressed={!presentation.current} label="Workload claims" value={overview ? observedMetric(overview.workloadClaims.total) : data.claims.length} note={`${overview ? observedMetric(overview.workloadClaims.ready) : 1} ready · ${overview ? observedMetric(overview.workloadClaims.pending) : 2} in progress`} tone="orange"/>
       <OverviewMetric suppressed={!presentation.current} label="Open findings" value={overview ? observedMetric(overview.openFindings.total) : 2} note={`${overview ? observedMetric(overview.openFindings.critical) : 0} critical policy violations`} tone="red"/>
     </section>
@@ -296,7 +307,7 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
   })
 
   return <>
-    <PageTitle eyebrow="Contract inventory" title="Clusters" description="Readiness, placement and evidence for the clusters visible to this session." action={clusterLifecycleAvailable ? <div className="title-actions"><button className="secondary-button" onClick={() => window.location.hash = '#/register'}><Icon name="register"/>Register Existing Cluster</button><button className="primary-button" onClick={() => window.location.hash = '#/create'}><Icon name="create"/>Create Cluster</button></div> : enrollmentAvailable ? <a className="secondary-button" href="#/register">Register Existing Cluster</a> : <span className="lifecycle-unavailable-badge" role="note">Read-only installation · cluster lifecycle unavailable</span>}/>
+    <PageTitle eyebrow="Contract inventory" title="Clusters" description="Readiness, placement and evidence for the clusters visible to this session." action={clusterLifecycleAvailable || enrollmentAvailable ? <a className="secondary-button" href="#/register"><Icon name="register"/>Register Existing Cluster</a> : undefined}/>
     <ObservationWarning data={data}/>
     {wjaxLocalPreviewEnabled && (
       <section aria-label="W-JAX local kind lab" style={{ padding: '18px 20px', marginBottom: 18, border: '1px solid #65a5d255', borderRadius: 12, background: '#e8f5ff' }}>
@@ -339,6 +350,8 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
 }
 
 const CLUSTER_TABS = ['Overview', 'Lifecycle', 'Capabilities', 'Evidence', 'Changes'] as const
+// Change proposals have no backend yet; live mode omits the Changes tab.
+const clusterTabs = () => CLUSTER_TABS.filter((item) => item !== 'Changes' || prototypesVisible())
 
 function ClusterDetail({ cluster, data, detailError, close, openEvidence, openShell, connectionActions, kubeconfigEnabled, preferLocalKubeconfig }: { cluster: Cluster; data: PlatformSnapshot; detailError?: ConsoleDataError; close: () => void; openEvidence: (e: EvidenceRef) => void; openShell: (cluster: Cluster) => void; connectionActions: ReactNode; kubeconfigEnabled: boolean; preferLocalKubeconfig: boolean }) {
   const [tab, setTab] = useState<typeof CLUSTER_TABS[number]>('Overview')
@@ -354,7 +367,7 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
     (cluster.lifecycleEvidenceId && observedClusterReadiness(cluster, data) === 'Unknown') ? 'Unknown' : state
   return <>
     <button className="back-button" onClick={close}>← All clusters</button>
-    <PageTitle headingRef={heading} eyebrow={cluster.role} title={cluster.name} description={`${cluster.profile} · ${cluster.provider} · ${cluster.region}`} action={!isKubeconfigLab && <div className="title-actions"><StatusBadge status={observedClusterReadiness(cluster, data)}/><button className="shell-button" onClick={() => openShell(cluster)}><Icon name="terminal"/>Open Shell</button><button className="secondary-button">Propose change</button>{connectionActions}{kubeconfigEnabled && <ClusterKubeconfigDownload key={cluster.id} clusterId={cluster.id} preferLocal={preferLocalKubeconfig}/>}</div>}/>
+    <PageTitle headingRef={heading} eyebrow={cluster.role} title={cluster.name} description={`${cluster.profile} · ${cluster.provider} · ${cluster.region}`} action={!isKubeconfigLab && <div className="title-actions"><StatusBadge status={observedClusterReadiness(cluster, data)}/>{prototypesVisible() && <><button className="shell-button" onClick={() => openShell(cluster)}><Icon name="terminal"/>Open Shell</button><button className="secondary-button">Propose change</button></>}{connectionActions}{kubeconfigEnabled && <ClusterKubeconfigDownload key={cluster.id} clusterId={cluster.id} preferLocal={preferLocalKubeconfig}/>}</div>}/>
     {isKubeconfigLab ? localKubeconfig && GetKubeconfig && <Suspense fallback={<p role="status">Loading kubeconfig…</p>}><GetKubeconfig config={localKubeconfig}/></Suspense> : <>
     <FreshnessWarning data={data} freshness={cluster.freshness}/>
     {cluster.lifecycleEvidenceId && <p className="cluster-list-summary">Lifecycle readiness is based on Cluster API availability. Kubernetes health is observed separately.</p>}
@@ -363,17 +376,18 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
     {detailError && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Cluster detail is unavailable</strong><span>{detailError.message} · {detailError.code}. The last valid summary remains visible.</span></div></div>}
     <div className="contract-strip"><div><span>Domain contract</span><strong>{cluster.contractVersion}</strong></div><div><span>Observed revision</span><strong>{cluster.revision}</strong></div><div><span>Console compatibility</span><StatusBadge status={cluster.compatibility}/></div></div>
     <div className="tabs" role="tablist" aria-label="Cluster detail" onKeyDown={(event) => {
-      const index = CLUSTER_TABS.indexOf(tab)
-      const last = CLUSTER_TABS.length - 1
+      const tabs = clusterTabs()
+      const index = tabs.indexOf(tab)
+      const last = tabs.length - 1
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? last
-        : event.key === 'ArrowRight' ? (index + 1) % CLUSTER_TABS.length
-        : event.key === 'ArrowLeft' ? (index + last) % CLUSTER_TABS.length : undefined
+        : event.key === 'ArrowRight' ? (index + 1) % tabs.length
+        : event.key === 'ArrowLeft' ? (index + last) % tabs.length : undefined
       if (next === undefined) return
       event.preventDefault()
-      setTab(CLUSTER_TABS[next])
+      setTab(tabs[next])
       event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
     }}>
-      {CLUSTER_TABS.map((item) => <button key={item} id={`cluster-tab-${item}`} role="tab" aria-controls="cluster-tab-panel" aria-selected={tab === item} tabIndex={tab === item ? 0 : -1} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>{item}</button>)}
+      {clusterTabs().map((item) => <button key={item} id={`cluster-tab-${item}`} role="tab" aria-controls="cluster-tab-panel" aria-selected={tab === item} tabIndex={tab === item ? 0 : -1} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>{item}</button>)}
     </div>
     <div id="cluster-tab-panel" role="tabpanel" aria-labelledby={`cluster-tab-${tab}`} tabIndex={0}>
     {tab === 'Overview' && <section className="detail-grid"><article className="panel"><div className="panel-title"><div><span className="eyebrow">{posture.stale ? 'Last observed posture' : posture.label}</span><h2>Lifecycle posture</h2></div><span className="live-label">{posture.current && <span className="live-dot"/>}{posture.stale ? 'Last observed' : posture.current ? 'Observed' : posture.label}</span></div>{cluster.lifecycle.length === 0 ? <EmptyState title="Detail is loading" description="The summary remains visible while the read-only detail projection is requested."/> : <div className="lifecycle">{cluster.lifecycle.map((step, index) => <div className="lifecycle-step" key={step.label}><div className={`step-dot ${lifecycleStatus(step.state).toLowerCase()}`}>{lifecycleStatus(step.state) === 'Ready' ? '✓' : index + 1}</div><div><strong>{step.label}</strong><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, posture.current)}</p></div><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div>}</article><article className="panel"><div className="panel-title"><div><span className="eyebrow">Evidence</span><h2>Readiness basis</h2></div><Icon name="evidence"/></div>{clusterEvidence.length === 0 ? <EmptyState title="No evidence reference" description="No readiness is inferred without a redaction-safe Evidence projection."/> : clusterEvidence.map((item) => <button className="evidence-card" key={item.id} onClick={() => openEvidence(item)}><div><span>{item.type}</span><EvidenceOutcome item={item} fixture={data.source !== 'bff'}/></div><strong>{evidenceTitle(item)}</strong><p>{observedText(evidenceSummary(item), evidencePresentation(item, data.source !== 'bff').current)}</p><small>{item.revision} · {formatObservedAt(item.observedAt)}</small></button>)}</article></section>}
@@ -564,72 +578,13 @@ function Evidence({ data, openEvidence }: { data: PlatformSnapshot; openEvidence
     <div className="evidence-explainer"><div><span className="legend observation"/><strong>Observation</strong><small>Freshness-bound observation</small></div><div><span className="legend transition"/><strong>Transition</strong><small>Immutable historical outcome</small></div><div><span className="legend authorization"/><strong>Authorization</strong><small>Explicit authority decision</small></div></div><div className="filter-bar">{(['All', 'Observation', 'Transition', 'Authorization'] as const).map((item) => <button className={`filter-chip ${filter === item ? 'active' : ''}`} onClick={() => setFilter(item)} key={item}>{item}</button>)}</div><EvidenceList fixture={data.source !== 'bff'} evidence={items} onSelect={openEvidence}/></>
 }
 
-const createSteps = ['Draft', 'Review', 'Authorize', 'Execute', 'Evidence'] as const
-
-const createClusterProviderGroups = [
-  {
-    label: 'Sovereign & self-managed · demo catalog',
-    providers: ['Bare Metal Infra', 'KubeVirt Workers', 'OpenStack', 'VMware vSphere', 'Proxmox', 'STACKIT', 'Hetzner', 'OVHcloud', 'YORIZON'],
-  },
-  {
-    label: 'AI factory · experimental demo catalog',
-    providers: ['NVIDIA Kubernetes Engine (NVKE)'],
-  },
-  {
-    label: 'Public cloud · demo catalog',
-    providers: ['AWS', 'GCP', 'Azure'],
-  },
-] as const
-
-const providerIdentifier = (provider: string) => provider === 'NVIDIA Kubernetes Engine (NVKE)' ? 'nvidia-nvke' : provider.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-
-function CreateCluster({ onSessionEnded }: { onSessionEnded: () => void }) {
-  const [step, setStep] = useState(0)
-  const [name, setName] = useState('ok-edge-berlin')
-  const [provider, setProvider] = useState('Bare Metal Infra')
-  const isNvke = provider === 'NVIDIA Kubernetes Engine (NVKE)'
-  const [profile, setProfile] = useState('Constrained edge')
-  const [confirmed, setConfirmed] = useState(false)
-  const [dryRunState, setDryRunState] = useState<'idle' | 'running' | 'ready' | 'error'>('idle')
-  const [dryRunResult, setDryRunResult] = useState<{ contractRevision?: string; contractIdentity?: string; mutationAllowed?: boolean } | null>(null)
-  const [dryRunError, setDryRunError] = useState<string | null>(null)
-  const contract = `apiVersion: platform.openkubes.io/v1alpha1\nkind: OpenKubesCluster\nmetadata:\n  name: ${name || 'cluster-name'}\nspec:\n  role: workload\n  implementationProfile:\n    provider: ${providerIdentifier(provider)}\n    profile: ${profile.toLowerCase().replace(' ', '-')}\n  capabilities:\n    required:\n      - observability\n      - persistent-storage`
-  const runDryRun = async () => {
-    setDryRunState('running'); setDryRunError(null)
-    const payload = { apiVersion: 'platform.openkubes.io/v1alpha1', kind: 'OpenKubesCluster', metadata: { name: name || 'cluster-name', namespace: 'default' }, spec: { role: 'workload', implementationProfile: { provider: providerIdentifier(provider), profile: profile.toLowerCase().replace(' ', '-') }, capabilities: { required: ['observability', 'persistent-storage'] } } }
-    try {
-      const response = await fetch('/api/console/v0/operations/create-cluster/dry-run', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ contract: payload }) })
-      if (response.status === 401) { onSessionEnded(); return }
-      const body = await response.json() as { data?: typeof dryRunResult; error?: { message?: string } }
-      if (!response.ok || !body.data) throw new Error(body.error?.message ?? 'The dry-run could not be completed.')
-      setDryRunResult(body.data); setDryRunState('ready'); setStep(3)
-    } catch (error) { setDryRunState('error'); setDryRunError(error instanceof Error ? error.message : 'The dry-run could not be completed.') }
-  }
-  const next = () => setStep((current) => Math.min(current + 1, createSteps.length - 1))
-  return <>
-    <PageTitle eyebrow="Prototype journey" title="Create Cluster" description="A safe preview of the complete contract-governed flow. No backend mutation is possible." action={<span className="prototype-badge">Prototype · no-op</span>}/>
-    <ol className="stepper">{createSteps.map((item, index) => <li className={index === step ? 'active' : index < step ? 'done' : ''} key={item}><span>{index < step ? '✓' : index + 1}</span><strong>{item}</strong></li>)}</ol>
-    <div className="create-layout">
-      <section className="panel create-main">
-        {step === 0 && <><div className="panel-title"><div><span className="eyebrow">Step 1</span><h2>Declare cluster intent</h2></div></div><div className="form-grid"><label><span>Cluster name</span><input value={name} onChange={(event) => setName(event.target.value)}/><small>Lowercase DNS-compatible identity</small></label><label><span>Infrastructure provider</span><select aria-label="Infrastructure provider" value={provider} onChange={(event) => setProvider(event.target.value)}>{createClusterProviderGroups.map((group) => <optgroup label={group.label} key={group.label}>{group.providers.map((item) => <option key={item}>{item}</option>)}</optgroup>)}</select><small>Illustrative CAPI provider catalog · selection does not provision infrastructure</small></label><label><span>Implementation profile</span><select value={profile} onChange={(event) => setProfile(event.target.value)}><option>Constrained edge</option><option>General purpose</option><option>AI accelerated</option><option>Shared services</option></select></label><label><span>Region / placement</span><input defaultValue="ber-edge-1"/></label></div><fieldset><legend>Required capabilities</legend><div className="check-grid"><label><input type="checkbox" defaultChecked/>Observability</label><label><input type="checkbox" defaultChecked/>Persistent Storage</label><label><input type="checkbox"/>Ingress</label><label><input type="checkbox"/>Artifact Registry</label></div></fieldset>{isNvke && <div className="prototype-warning"><strong>NVIDIA Kubernetes Engine (NVKE) · experimental demo.</strong> NVKE is an external lifecycle management engine, not a generic CAPI infrastructure provider. A registered NVKE management plane, site and supported node releases would be required for real provisioning. No NVKE connection or GPU infrastructure is configured here.</div>}</>}
-        {step === 1 && <><div className="panel-title"><div><span className="eyebrow">Step 2</span><h2>Review generated contract</h2></div><span className="digest">sha256:preview…7a21</span></div><div className="review-summary"><div><span>Requested identity</span><strong>{name}</strong></div><div><span>Profile</span><strong>{profile}</strong></div><div><span>Provider</span><strong>{provider}</strong></div></div><pre className="contract-preview"><code>{contract}</code></pre><div className="no-go"><Icon name="shield"/><div><strong>NO-GO checks</strong><p>Execution remains unavailable if identity, placement, capability prerequisites, policy, or evidence freshness cannot be proven.</p></div></div></>}
-        {step === 2 && <><div className="authority-card"><div className="authority-icon"><Icon name="shield" size={32}/></div><span className="eyebrow">Step 3 · Authority boundary</span><h2>Authorize this exact review artifact</h2><p>This prototype illustrates a single-use grant bound to the reviewed payload digest. The browser is never the security boundary.</p><dl><div><dt>Operation</dt><dd>CreateCluster</dd></div><div><dt>Payload digest</dt><dd>sha256:preview…7a21</dd></div><div><dt>Grant</dt><dd>Single use · 10 minutes</dd></div></dl><label className="confirm-box"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)}/><span>I confirm that I reviewed the exact contract above.</span></label></div></>}
-        {step === 3 && <><div className="execution-preview"><span className="pulse-ring"><Icon name="code" size={28}/></span><span className="eyebrow">Step 4</span><h2>Dry-run plan</h2><p>The Console sent a bounded, non-mutating CreateCluster dry-run to the cluster runner.</p><div className="boundary-stack"><div className="done"><Icon name="check"/><span><strong>Runner reached</strong><small>{dryRunResult?.contractIdentity ?? 'CreateCluster'}</small></span></div><div className="done"><Icon name="check"/><span><strong>Mutation disabled</strong><small>mutationAllowed: {String(dryRunResult?.mutationAllowed ?? false)}</small></span></div><div><Icon name="evidence"/><span><strong>Contract revision</strong><small>{dryRunResult?.contractRevision ?? 'not returned'}</small></span></div></div></div></>}
-        {step === 4 && <><div className="success-state"><span><Icon name="check" size={32}/></span><div className="eyebrow">Step 5</div><h2>Evidence shape validated</h2><p>The prototype journey is complete. A production execution would create immutable transition evidence and current observations, correlated to this request.</p><div className="mock-receipt"><div><span>Result</span><StatusBadge status="Ready"/></div><div><span>Correlation</span><strong>create/{name}/generation-1</strong></div><div><span>Receipt</span><strong>prototype-only · not authoritative</strong></div></div></div></>}
-        {dryRunError && <div className="prototype-warning"><strong>Dry-run failed.</strong> {dryRunError}</div>}<footer className="form-actions"><button className="secondary-button" disabled={step === 0 || dryRunState === 'running'} onClick={() => setStep(step - 1)}>Back</button>{step < 4 ? <button className="primary-button" disabled={(step === 2 && !confirmed) || dryRunState === 'running'} onClick={step === 2 ? runDryRun : next}>{dryRunState === 'running' ? 'Running dry-run…' : step === 0 ? 'Generate contract' : step === 1 ? 'Continue to authorization' : step === 2 ? 'Run safe dry-run' : 'Continue'}<Icon name="arrow"/></button> : <button className="primary-button" onClick={() => { setStep(0); setConfirmed(false); setDryRunState('idle'); setDryRunResult(null) }}>Start another draft</button>}</footer>
-      </section>
-      <aside className="panel guardrail-panel"><span className="eyebrow">Guardrails</span><h2>What this UI guarantees</h2><ul><li><Icon name="check"/>Intent stays distinct from state.</li><li><Icon name="check"/>Review precedes authorization.</li><li><Icon name="check"/>Grant binds to exact payload.</li><li><Icon name="check"/>Evidence does not invent readiness.</li><li><Icon name="check"/>Unknown compatibility fails closed.</li></ul><div className="contract-meta"><span>Presentation mapping</span><strong>console.openkubes.io/v0alpha1</strong><span>Supported domain contract</span><strong>platform.openkubes.io/v1alpha1</strong></div></aside>
-    </div>
-  </>
-}
-
 const registrationSteps = ['Connect', 'Discover', 'Scope', 'Review', 'Authorize', 'Evidence'] as const
 
-function LifecycleUnavailable({ action }: { action: 'create' | 'register' }) {
+function LifecycleUnavailable() {
   const { policy } = useDeploymentPolicy()
   return <section className="panel lifecycle-unavailable" role="note" aria-label="Cluster lifecycle not available">
     <span className="eyebrow">Not available in this installation</span>
-    <h2>{action === 'register' ? 'Registering clusters' : 'Creating clusters'} is not part of this installation</h2>
+    <h2>Registering clusters is not part of this installation</h2>
     <p>{import.meta.env.MODE === 'okai-fixture' && policy === 'okai-functional-local-development' ? 'Ask OKAI uses a local model and synthetic fixtures. Cluster access is disabled.' : policy === 'fixture-read-only' ? 'This installation runs under the fixture-read-only deployment policy. It shows simulated fixture data and cannot create, register, or contact any cluster; the server refuses such requests.' : policy === 'observed-read-only' ? 'This Console shows read-only observations from its configured source. Cluster lifecycle actions are disabled.' : 'The deployment policy of this installation could not be confirmed, so cluster lifecycle actions stay unavailable.'}</p>
   </section>
 }
@@ -969,7 +924,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const okAiPageTitle = import.meta.env.MODE === 'okai-fixture'
     ? page === 'ok-ai' ? 'OK AI Hub' : page === 'ask-okai' ? 'Ask OKAI' : undefined
     : undefined
-  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'create' ? 'Create Cluster' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
+  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
   if (authStatus === 'checking') return <AuthLoading/>
@@ -998,14 +953,14 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? okAiAccessible && OkAiHub
         ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub/> : <AskOkai functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
         : <p role="status">Fixture investigations are unavailable in this Console session.</p>
-    : page === 'overview' ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
+    : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions}/>
     : page === 'virtual-machines' ? <>
       <PageTitle eyebrow="Infrastructure inventory" title="Virtual Machines" description="Inspect virtual machines on the infrastructure cluster."/>
       <VirtualMachineInventoryView data={data}/>
     </>
     : page === 'workloads' ? <Workloads claims={data.claims} data={data} openEvidence={setSelectedEvidence} onSessionEnded={endSession}/>
-    : page === 'workspaces' && navigation().some((item) => item.id === 'workspaces') ? <DeveloperWorkspaces/>
+    : page === 'workspaces' ? <DeveloperWorkspaces/>
     : page === 'agents' ? <Agents data={data} openEvidence={setSelectedEvidence}/>
     : page === 'capabilities' ? <Capabilities data={data} openEvidence={setSelectedEvidence}/>
     : page === 'evidence' ? <Evidence data={data} openEvidence={setSelectedEvidence}/>
@@ -1015,9 +970,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         if (!cluster) throw new Error('The cluster detail is not available yet.')
         openCluster(cluster)
       }}/>
-    : !policy.clusterLifecycleAvailable ? <LifecycleUnavailable action={page === 'create' ? 'create' : 'register'}/>
-    : page === 'register' || page === 'register-lifecycle' ? <LifecycleRegistrationDraft prototype={page === 'register'}/>
-    : <CreateCluster onSessionEnded={endSession}/>
+    : !policy.clusterLifecycleAvailable ? <LifecycleUnavailable/>
+    : <LifecycleRegistrationDraft prototype={page === 'register'}/>
 
   return <div className="app-shell" data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>
@@ -1025,19 +979,19 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button></div>
       <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>
       <nav aria-label="Primary navigation">
-        {navigation().map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
+        {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
         {import.meta.env.MODE === 'okai-fixture' && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>AI capabilities</small></span></a>}
         {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}
       </nav>
       <div className="sidebar-spacer"/>
-      {policy.clusterLifecycleAvailable ? <div className="cluster-quick-actions"><a href="#/create" className={`create-nav ${page === 'create' ? 'active' : ''}`}><Icon name="create"/><span><strong>Create Cluster</strong><small>Draft a new contract</small></span></a><a href="#/register" className={`create-nav register-nav ${page === 'register' ? 'active' : ''}`}><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Connect external infrastructure</small></span></a></div> : <div className="cluster-quick-actions is-unavailable" role="group" aria-label="Cluster lifecycle: not available in this installation"><span className="create-nav" aria-disabled="true"><Icon name="create"/><span><strong>Create Cluster</strong><small>Not available · read-only</small></span></span><span className="create-nav register-nav" aria-disabled="true"><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Not available · read-only</small></span></span></div>}
+      {policy.clusterLifecycleAvailable || policy.enrollmentAvailable ? <div className="cluster-quick-actions"><a href="#/register" className={`create-nav register-nav ${page === 'register' ? 'active' : ''}`}><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Connect external infrastructure</small></span></a></div> : null}
       <PoweredBy className="sidebar-powered-by"/>
       <div className="sidebar-footer"><div className="avatar">{session.identity.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase()}</div><span><strong>{session.identity}</strong><small>{signOutError ?? (publicDemo ? 'Simulated Session' : session.method === 'oidc' ? (askOkaiAvailable ? 'Fixture identity' : 'Federated identity') : session.exceptionalMethod === 'Bootstrap' ? 'Bootstrap session' : session.exceptionalMethod === 'BreakGlass' ? 'Break-glass session' : 'Local session')}</small></span><button className="signout-button" aria-label={`Sign out of ${branding.productName}`} disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>
     </aside>
     {menuOpen && <button className="nav-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)}/>}
     <div className="main-column">
-      <header className="topbar"><div className="compact-brand"><button className="mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open navigation"><Icon name="menu"/></button><img src={branding.logoUrl} alt={branding.logoAlt}/></div><div className="breadcrumbs"><span>{branding.productShortName}</span><Icon name="chevron" size={13}/><strong>{title}</strong></div><div className="top-actions"><label className="global-search"><Icon name="search"/><span className="sr-only">Search platform</span><input placeholder="Search contracts, clusters, evidence…"/><kbd>⌘ K</kbd></label><button className="icon-button notification" aria-label="Notifications"><Icon name="bell"/><span/></button><div className="environment"><span><small>Environment</small><strong>Community preview</strong></span></div><AppearanceSelector value={appearance} onChange={setAppearance}/></div></header>
+      <header className="topbar"><div className="compact-brand"><button className="mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open navigation"><Icon name="menu"/></button><img src={branding.logoUrl} alt={branding.logoAlt}/></div><div className="breadcrumbs"><span>{branding.productShortName}</span><Icon name="chevron" size={13}/><strong>{title}</strong></div><div className="top-actions">{prototypesVisible() && <><label className="global-search"><Icon name="search"/><span className="sr-only">Search platform</span><input placeholder="Search contracts, clusters, evidence…"/><kbd>⌘ K</kbd></label><button className="icon-button notification" aria-label="Notifications"><Icon name="bell"/><span/></button><div className="environment"><span><small>Environment</small><strong>Community preview</strong></span></div></>}<AppearanceSelector value={appearance} onChange={setAppearance}/></div></header>
       <main id="main-content" className={page === 'clusters' || selectedCluster ? 'content content--clusters' : 'content'} tabIndex={-1}>{publicDemo && <div role="note" aria-label="Simulated demo" style={{ padding: "12px 16px", marginBottom: 18, border: "1px solid #65a5d255", borderRadius: 10, background: "#e8f5ff", color: "#15375b", fontSize: 14 }}><strong>SIMULATED DEMO</strong> · Sample cluster data only. No live infrastructure or AI service is connected.</div>}{observation.error && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Observation refresh failed</strong><span>{observation.error.message.slice(0, 240)}{observation.error.correlationId ? ` · Correlation ID ${observation.error.correlationId.slice(0, 128)}` : ''}</span><button className="secondary-button" disabled={observation.loading} onClick={observation.retry}>Retry safely</button></div></div>}{connectionNotice && activePage === 'clusters' && <p role="status">{connectionNotice}</p>}{view}<footer className="product-footer"><span>{terms.whiteLabel ? `${branding.productName} Prototype · Built on OpenKubes Console` : `${branding.productName} Prototype`}</span><span>{page === 'wjax' && wjaxLocalPreviewEnabled ? 'W-JAX local Reader · read-only Kubernetes observation' : <>{data.presentationVersion} · {consoleDataMode === 'bff' ? 'Console BFF' : 'deterministic fixtures'}</>}</span></footer></main>
     </div>
     {!okAiPageTitle && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}

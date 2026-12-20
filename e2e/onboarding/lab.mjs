@@ -326,7 +326,7 @@ async function qualify() {
     { headers: { 'X-OpenKubes-Workload-Inventory': 'v1' } })).json()).data.workloadInventory
   if (!outboundLab) assert.ok((await inventory('ok-ai')).deployments.some(item => item.name === 'legacy-observer'))
   await page.goto(`${consoleOrigin}/#/clusters`)
-  await expect(page.getByRole('button', { name: 'Create Cluster' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Register Existing Cluster' }).first()).toBeVisible()
   const dryRunResult = await session.request.post(`${consoleOrigin}/api/console/v0/operations/create-cluster/dry-run`,
     { data: { contract: { kind: 'ClusterIntent' } } })
   assert.equal(dryRunResult.status(), 200)

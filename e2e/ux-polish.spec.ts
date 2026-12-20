@@ -15,7 +15,7 @@ async function disjoint(a: Locator, b: Locator) {
 
 test('U1 floating launcher is reachable at load on every primary surface', async ({ page }) => {
   await signInPrototype(page)
-  for (const name of ['overview', 'clusters', 'detail', 'workloads', 'capabilities', 'agents', 'evidence', 'create']) {
+  for (const name of ['overview', 'clusters', 'detail', 'workloads', 'capabilities', 'agents', 'evidence']) {
     await page.goto(`/#/${name === 'detail' ? 'clusters' : name}`)
     if (name === 'detail' || name === 'detail-evidence-dialog') await page.getByRole('button', { name: 'Open ok-shared' }).click()
     await page.evaluate(() => window.scrollTo(0, 0))

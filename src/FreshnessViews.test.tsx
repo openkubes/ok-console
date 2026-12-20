@@ -18,7 +18,7 @@ const auth: ConsoleAuthClient = {
   startOidc: vi.fn(), authenticateLocal: vi.fn(), logout: vi.fn(),
 }
 beforeEach(() => { vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'performance'] }) })
-afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers() })
 const historyNote = /Earlier answer, based on data observed at/
 function textOf(scope: ParentNode) {
   const walker = document.createTreeWalker(scope as Node, NodeFilter.SHOW_TEXT)
@@ -44,6 +44,8 @@ async function mount(view = 'overview', verdict: Freshness = 'Current', options:
   overview?: Freshness; clusters?: Freshness; detail?: Freshness; evidence?: Freshness;
   readiness?: 'Unknown'; outcome?: 'Unknown'; missing?: boolean; foreign?: boolean; immutable?: boolean; fixture?: boolean; empty?: boolean; mixed?: boolean; failedEvidence?: boolean; missingEvidence?: boolean; sourceStale?: boolean
 } = {}) {
+  // The agent catalog and the simulated shell are prototypes, visible in live mode only in an explicit demo build.
+  if (view === 'agents' || view === 'detail') vi.stubEnv('VITE_CONSOLE_PREVIEW_CONTENT', 'true')
   window.history.replaceState(null, '', `#/${view === 'detail' ? 'clusters' : view === 'drawer' ? 'evidence' : view}`)
   const e = structuredClone(evidence)
   e.meta.freshness = options.evidence ?? verdict
@@ -499,25 +501,6 @@ it.each([
   noCurrency(document.querySelector('.diagnostic-widget')!)
   expect(document.querySelector('.metrics-grid')).not.toHaveTextContent(/\d/)
   expect(document.querySelector('.snapshot')).toHaveTextContent(options.readiness ? '1 unavailable' : options.clusters === 'Stale' ? '1 item stale' : '1 item historical')
-}, 30_000)
-it('R4 dry-run 401 ends the session and stops polling', async () => {
-  await timers()
-  window.history.replaceState(null, '', '#/create')
-  const { getSnapshot } = await mount()
-  act(() => { window.location.hash = '#/create'; window.dispatchEvent(new HashChangeEvent('hashchange')) })
-  await act(async () => {})
-  vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 401 })))
-  try {
-    fireEvent.click(screen.getByRole('button', { name: 'Generate contract' }))
-    fireEvent.click(screen.getByRole('button', { name: /Continue/ }))
-    fireEvent.click(screen.getByRole('checkbox'))
-    fireEvent.click(screen.getByRole('button', { name: /dry.run/i }))
-    await act(async () => {})
-    expect(screen.getByText('Your session ended. Sign in again.')).toBeVisible()
-    const count = getSnapshot.mock.calls.length
-    await advance(120_000)
-    expect(getSnapshot).toHaveBeenCalledTimes(count)
-  } finally { vi.unstubAllGlobals() }
 }, 30_000)
 it('R4 Shell qualifies explain and conditions; older currency becomes history at ceiling', async () => {
   await timers()

@@ -443,7 +443,7 @@ describe('OpenKubes observed-state query adapter', () => {
     expect(body).toMatchObject({
       meta: {
         freshness: 'Stale',
-        warnings: [{ code: 'SOURCE_STALE' }, { code: 'PARTIAL_DATA' }, { code: 'REDACTED' }],
+        warnings: [{ code: 'SOURCE_STALE' }, { code: 'PARTIAL_DATA' }],
       },
     })
     expect(serialized).not.toContain('kubeconfig')
@@ -473,7 +473,9 @@ describe('OpenKubes observed-state query adapter', () => {
     const snapshot = await source.readSnapshot()
     expect(snapshot.evidence[0].summary).toBe('Evidence summary withheld by the Console redaction boundary.')
     expect(snapshot.evidence[0].summary).not.toContain('super-secret')
-    expect(snapshot.sourceHealth.warnings).toContainEqual({ code: 'REDACTED', message: expect.any(String) })
+    // Summaries are withheld by policy; the adapter reports no degradation for it (the BFF judges withheld values per caller).
+    expect(snapshot.evidence[0].redacted).toBe(true)
+    expect(snapshot.sourceHealth.warnings.map((warning: { code: string }) => warning.code)).not.toContain('REDACTED')
   })
 
   it.each([

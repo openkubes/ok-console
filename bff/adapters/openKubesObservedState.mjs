@@ -47,7 +47,9 @@ const DISPLAY_ONLY_PATTERN = new RegExp([
   /bearer\W*\S+/,
   /(?:pass|key|sig|session(?:id)?)["'\s]*[:=]/,
 ].map((pattern) => pattern.source).join('|'), 'i')
-const REDACTED_TEXT = 'Value withheld by the Console redaction boundary.'
+// Marks a single value withheld because it failed a grammar or credential check. The BFF reports such withholding
+// as degradation only for values inside the caller's authorized projection (bff/app.mjs).
+export const REDACTED_TEXT = 'Value withheld by the Console redaction boundary.'
 const matchingText = (value) => /^[\x20-\x7e]*$/.test(value)
   ? value : value.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '')
 const hasCredentialShape = (text) => CREDENTIAL_SHAPES.test(text)
@@ -547,7 +549,8 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
     sourceRevision: displayString(metadata.sourceRevision, '$.metadata.sourceRevision', sourceRevision),
     environment: {
       id: environmentId,
-      displayName: displayString(environment.displayName, '$.data.environment.displayName', words),
+      // A Producer without a separate display name presents the environment ID, already validated as an identifier.
+      displayName: displayString(environment.displayName, '$.data.environment.displayName', (value) => words(value) || value === environmentId),
     },
     metrics,
     clusters,
@@ -562,7 +565,6 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
       warnings: [
         ...(stale ? [{ code: 'SOURCE_STALE', message: 'The latest OpenKubes observation is outside the configured freshness window.' }] : []),
         ...(partial ? [{ code: 'PARTIAL_DATA', message: 'The OpenKubes query source reported a partial observation.' }] : []),
-        ...(evidence.some((item) => item.redacted) ? [{ code: 'REDACTED', message: 'Observed-state values were withheld by grammar checks or the Console redaction boundary.' }] : []),
       ],
     },
   }

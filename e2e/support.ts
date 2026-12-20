@@ -43,7 +43,7 @@ export const assertCurrentFixture = async (page: Page) => {
   const baseline = await response.json()
   expect(baseline.meta.freshness).toBe('Current')
   for (const code of ['SOURCE_STALE', 'PARTIAL_DATA']) {
-    expect(baseline.meta.warnings).not.toContainEqual(expect.objectContaining({ code }))
+    expect(baseline.meta.warnings ?? []).not.toContainEqual(expect.objectContaining({ code }))
   }
   const metrics = page.getByRole('region', { name: 'Platform metrics' })
   await expect(metrics.locator('.metric > strong')).toHaveText(['4', '7', '3', '2'])

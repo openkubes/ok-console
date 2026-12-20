@@ -168,7 +168,7 @@ it('tenant A responses are identical when hidden tenant B Evidence becomes stale
     delete before[index].body.meta.correlationId
     delete after[index].body.meta.correlationId
     expect(after[index].body).toEqual(before[index].body)
-    expect(after[index].body.meta.warnings.some((warning: { code: string }) => warning.code === 'SOURCE_STALE')).toBe(false)
+    expect((after[index].body.meta.warnings ?? []).some((warning: { code: string }) => warning.code === 'SOURCE_STALE')).toBe(false)
     expect(JSON.stringify(after[index].body)).not.toContain(hidden.id)
   }
   expect((await get(`evidence/${hiddenEvidence[0].id}`)).status).toBe(404)
@@ -507,4 +507,49 @@ it('degraded injector keeps PARTIAL_DATA first when source warnings already exis
     { code: 'PARTIAL_DATA', message: 'The local failure injector omitted non-essential source data.' },
     sourceWarning,
   ])
+})
+
+const codes = (body: { meta: { warnings?: Array<{ code: string }> } }) => (body.meta.warnings ?? []).map(warning => warning.code)
+// A value with a credential shape is withheld at the source boundary (genuine withholding, not presentation policy).
+const credentialShaped = 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789'
+
+it('does not report presentation-policy redaction of Evidence summaries as degradation', async () => {
+  const get = await serve(await envelope())
+  const overview = await get('overview')
+  expect(overview.status).toBe(200)
+  expect(codes(overview.body)).not.toContain('REDACTED')
+  const evidence = await get('evidence')
+  if (evidence.status === 200) for (const item of evidence.body.data.items ?? []) expect(item.redacted).toBe(true)
+})
+
+it('reports values withheld by the redaction boundary inside the authorized projection as degradation', async () => {
+  const payload = await envelope()
+  payload.data.clusters[0].region = credentialShaped
+  const get = await serve(payload)
+  const overview = await get('overview')
+  expect(codes(overview.body)).toContain('REDACTED')
+  expect(JSON.stringify(overview.body)).not.toContain('abcdefghijklmnopqrstuvwxyz0123456789')
+})
+
+it('never lets a withheld value of a hidden tenant influence the warnings of another tenant', async () => {
+  const payload = await envelope()
+  const hidden = payload.data.clusters[1]
+  hidden.ownership.tenantId = 'tenant-b'
+  for (const capability of hidden.capabilities) capability.ownership.tenantId = 'tenant-b'
+  for (const item of payload.data.evidence) if (item.clusterId === hidden.id) item.ownership.tenantId = 'tenant-b'
+  for (const item of payload.data.placements) if (item.targetClusterId === hidden.id) item.ownership.tenantId = 'tenant-b'
+  hidden.region = credentialShaped
+  const tenantA = await serve(payload, ['platform'])
+  for (const path of ['overview', 'clusters']) expect(codes((await tenantA(path)).body)).not.toContain('REDACTED')
+  const tenantB = await serve(payload, ['tenant-b'])
+  expect(codes((await tenantB('overview')).body)).toContain('REDACTED')
+})
+
+it('accepts an environment display name equal to its validated ID, and still withholds other non-conforming names', async () => {
+  const payload = await envelope()
+  payload.data.environment.displayName = payload.data.environment.id
+  const same = await (await serve(payload))('overview')
+  expect(codes(same.body)).not.toContain('REDACTED')
+  payload.data.environment.displayName = 'name-with-hyphen-but-not-the-id'
+  expect(codes((await (await serve(payload))('overview')).body)).toContain('REDACTED')
 })

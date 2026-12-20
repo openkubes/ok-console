@@ -54,11 +54,11 @@ const setup = () => {
     readCatalogue: async () => ({ environment: { id: profile.environmentId }, sourceHealth: { freshness: 'Current' },
       clusters: [], evidence: [] }), routes: new Map(), outbound: { namespace: profile.namespace, url: new URL(expectedOrigin) },
     primaryEndpoint: undefined, primaryClusterUid: undefined })
-  const browse = async (method: 'GET' | 'POST') => {
+  const browse = async (method: 'GET' | 'POST', extra: Record<string, string> = {}) => {
     const response = { writeHead: vi.fn(), end: vi.fn(), headersSent: false, destroy: vi.fn() }
     const verify = vi.fn(async () => true)
     await adapter.browserHandler({ request: { method, url: method === 'GET' ? download + '-availability' : download,
-      headers: { cookie: 'fixture-cookie', origin: expectedOrigin, 'x-csrf-token': csrf } },
+      headers: { cookie: 'fixture-cookie', origin: expectedOrigin, 'x-csrf-token': csrf, ...extra } },
     response, publicOrigin: expectedOrigin, serverCa: 'fixture-ca', generation: 'fixture-generation', verify, isActive: () => true })
     return { response, verify }
   }
@@ -103,6 +103,31 @@ describe('Local gateway Console adapter', () => {
     expect(store.accountEnabled).toHaveBeenCalledWith(profile.operator.subject)
     store.accountEnabled.mockResolvedValueOnce(false)
     await expect(adapter.authorize('fixture-token')).resolves.toBeNull()
+  })
+
+  it('passes an optional label, rejects an invalid one and reports the active credential limit (OK-262)', async () => {
+    const { browse, store } = setup()
+    const status = async (extra: Record<string, string>) => (await browse('POST', extra)).response.writeHead.mock.calls[0][0]
+    expect(await status({ 'x-credential-label': 'laptop' })).toBe(200)
+    expect(store.issue).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), { label: 'laptop' })
+    expect(await status({})).toBe(200)
+    expect(store.issue).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), {})
+    store.issue.mockClear()
+    expect(await status({ 'x-credential-label': '../etc' })).toBe(400)
+    expect(await status({ 'x-credential-label': 'x'.repeat(41) })).toBe(400)
+    expect(store.issue).not.toHaveBeenCalled()
+    store.issue.mockResolvedValueOnce({ capped: true, limit: 3 } as never)
+    const capped = await browse('POST')
+    expect(capped.response.writeHead.mock.calls[0][0]).toBe(409)
+    expect(JSON.parse(capped.response.end.mock.calls[0][0])).toEqual({ error: { code: 'CREDENTIAL_LIMIT', limit: 3 } })
+    expect(store.audit).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'denied', status: 409 }))
+  })
+
+  it('records the last use of an authorized credential, and a recording failure never denies (OK-262)', async () => {
+    const { adapter, store } = setup()
+    Object.assign(store, { touch: vi.fn(async () => { throw new Error('read-only replica') }) })
+    await expect(adapter.authorize('fixture-gateway-token')).resolves.toMatchObject({ grantId: 'fixture-grant' })
+    expect((store as unknown as { touch: ReturnType<typeof vi.fn> }).touch).toHaveBeenCalledWith('fixture-grant')
   })
 
   it('rejects a credential issued to another account', async () => {

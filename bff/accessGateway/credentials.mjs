@@ -1,6 +1,9 @@
 // OK-214 S1 credential inventory: one metadata projection for self-service and administrators. The token and its
 // digest are never selected, so neither can reach a response, a log or the browser.
-export const CREDENTIAL_COLUMNS = 'grant_id, issued_at, expires_at, revoked_at, revoke_reason, revision'
+export const CREDENTIAL_COLUMNS = 'grant_id, label, issued_at, expires_at, last_used_at, revoked_at, revoke_reason, revision'
+/** OK-262: an optional, human-readable label set at download, e.g. the workstation. */
+export const CREDENTIAL_LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/
+export const DEFAULT_MAX_ACTIVE_CREDENTIALS = 5
 export const CREDENTIAL_LIST_LIMIT = 50
 export const GRANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 

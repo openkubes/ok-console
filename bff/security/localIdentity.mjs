@@ -182,18 +182,25 @@ export class LocalIdentity {
   }
   // OK-261 installation-wide kubeconfig credential lifetime. null means "Never expires".
   async policy(db) {
-    const result = await db.query('SELECT lifetime_days, updated_at FROM ok_console.local_credential_policy WHERE singleton')
+    const result = await db.query('SELECT lifetime_days, max_active_credentials, updated_at FROM ok_console.local_credential_policy WHERE singleton')
     const row = result.rows[0]
     if (!row) throw new IdentityError()
-    return { lifetimeDays: row.lifetime_days, updatedAt: new Date(row.updated_at).toISOString() }
+    return { lifetimeDays: row.lifetime_days, maxActiveCredentials: row.max_active_credentials, updatedAt: new Date(row.updated_at).toISOString() }
   }
   async setPolicy(db, context, input, correlationId) {
     const days = input.lifetimeDays
+    const cap = input.maxActiveCredentials
     if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 3650)) throw new IdentityError(400)
-    await db.query('SELECT 1 FROM ok_console.local_credential_policy WHERE singleton FOR UPDATE')
-    await db.query('UPDATE ok_console.local_credential_policy SET lifetime_days=$1, updated_at=clock_timestamp(), updated_by=$2 WHERE singleton', [days, context.subject.id])
+    // OK-262: optional, so a lifetime-only request keeps working. Applies at issuance; a lowered cap revokes nothing.
+    if (cap !== undefined && !(Number.isInteger(cap) && cap >= 1 && cap <= 20)) throw new IdentityError(400)
+    const before = (await db.query('SELECT max_active_credentials FROM ok_console.local_credential_policy WHERE singleton FOR UPDATE')).rows[0]
+    await db.query(`UPDATE ok_console.local_credential_policy SET lifetime_days=$1, max_active_credentials=COALESCE($3, max_active_credentials),
+      updated_at=clock_timestamp(), updated_by=$2 WHERE singleton`, [days, context.subject.id, cap ?? null])
     // The policy value is not secret; the audit target records it. Existing credentials are unchanged.
     await this.audit(db, context.subject.id, days === null ? 'credential-lifetime:never' : `credential-lifetime:${days}d`, 'PolicyChanged', correlationId)
+    if (cap !== undefined && cap !== before?.max_active_credentials) {
+      await this.audit(db, context.subject.id, `credential-limit:${cap}`, 'PolicyChanged', correlationId)
+    }
     return { policy: await this.policy(db) }
   }
   async target(db, input) {

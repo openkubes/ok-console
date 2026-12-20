@@ -122,6 +122,24 @@ describe('OK-260 Users page', () => {
 })
 
 describe('OK-261 credential lifetime policy', () => {
+  it('lets a Super Admin set the active kubeconfig limit per user and cluster (OK-262)', async () => {
+    const api = client({
+      policy: vi.fn(async () => ({ lifetimeDays: 30 as number | null, maxActiveCredentials: 5, updatedAt: '2026-12-20T10:00:00Z' })),
+      setPolicy: vi.fn(async (lifetimeDays: number | null, maxActiveCredentials?: number) => ({ lifetimeDays, maxActiveCredentials, updatedAt: '2026-12-20T11:00:00Z' })),
+    })
+    render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={api}/>)
+    expect(await screen.findByText('30 days, at most 5 active per user and cluster')).toBeInTheDocument()
+    const limit = screen.getByLabelText('Active kubeconfigs per user and cluster')
+    fireEvent.change(limit, { target: { value: '21' } })
+    fireEvent.submit(screen.getByRole('button', { name: 'Save policy' }).closest('form')!)
+    expect(await screen.findByText('Enter a limit between 1 and 20 kubeconfigs.')).toBeInTheDocument()
+    expect(api.setPolicy).not.toHaveBeenCalled()
+    fireEvent.change(limit, { target: { value: '3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save policy' }))
+    expect(await screen.findByText('30 days, at most 3 active per user and cluster')).toBeInTheDocument()
+    expect(api.setPolicy).toHaveBeenCalledWith(30, 3)
+  })
+
   it('lets a Super Admin set Never expires and states that existing credentials are unchanged', async () => {
     const api = client()
     render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={api}/>)

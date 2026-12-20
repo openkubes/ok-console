@@ -126,6 +126,35 @@ it('lists the own credentials and revokes one of them, leaving the other (OK-214
   expect(screen.getAllByText('Never', { exact: true })).toHaveLength(2)
 })
 
+it('downloads an additional labelled kubeconfig and explains the active limit (OK-262)', async () => {
+  const local = endpoint.replace(/kubeconfig$/, 'local-kubeconfig')
+  vi.spyOn(document, 'cookie', 'get').mockReturnValue(`__Host-ok_console_csrf=${'c'.repeat(43)}`)
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() }))
+  let capped = false
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === `${local}-credentials`) return new Response(JSON.stringify({ credentials: [] }))
+    if (url === local) return capped
+      ? new Response(JSON.stringify({ error: { code: 'CREDENTIAL_LIMIT', limit: 5 } }), { status: 409 })
+      : new Response('apiVersion: v1\n', { headers: { 'Content-Type': 'application/yaml',
+        'Content-Disposition': 'attachment; filename="dev-workload.kubeconfig"', 'X-Credential-Expires-At': 'never' } })
+    return new Response('{"available":true}')
+  })
+  vi.stubGlobal('fetch', fetcher)
+  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
+  const label = await screen.findByRole('textbox', { name: 'Kubeconfig label (optional)' })
+  fireEvent.change(label, { target: { value: '-bad label' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Get kubeconfig' }))
+  await screen.findByText(/Use up to 40 letters/)
+  expect(fetcher).not.toHaveBeenCalledWith(local, expect.anything())
+  fireEvent.change(label, { target: { value: 'laptop' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Get kubeconfig' }))
+  await screen.findByText('Kubeconfig downloaded. It does not expire, also after you sign out, unless you revoke it. Your other kubeconfigs keep working.')
+  expect(fetcher).toHaveBeenCalledWith(local, expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ 'X-Credential-Label': 'laptop' }) }))
+  capped = true
+  fireEvent.click(screen.getByRole('button', { name: 'Get kubeconfig' }))
+  await screen.findByText('You already have 5 active kubeconfigs for this cluster. Revoke one before downloading another.')
+})
+
 it('shows no revoke action for federated kubeconfigs', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{"available":true}')))
   render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)

@@ -14,7 +14,7 @@ const password = 'Disposable test credential 260!'
 const newPassword = 'Replacement test credential 260!'
 const scope = { environmentId: 'community-preview', tenantIds: ['platform'] }
 const bootstrap = { subject: { id: 'named-bootstrap', method: 'Bootstrap' }, scope, permissions: ['local.users.initialize'], authorizationRevision: 'mapping-1' }
-const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit', '005_local_identity', '012_local_user_management', '013_local_gateway_credentials', '014_credential_lifetime_policy', '015_credential_inventory']
+const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit', '005_local_identity', '012_local_user_management', '013_local_gateway_credentials', '014_credential_lifetime_policy', '015_credential_inventory', '016_multiple_credentials']
 
 suite('OK-260 Local User Management on PostgreSQL', () => {
   let admin, runtime, sessions, identity
@@ -268,5 +268,23 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
       await manage('revoke-credential', superAdmin, { id: ids.super, grantId: superGrant })
       expect(await active(superGrant)).toBe(false)
     })
+  })
+
+  it('lets only a Super Admin set the active credential limit, keeps it on lifetime-only changes and audits it (OK-262)', async () => {
+    const superAdmin = await login('admin-one')
+    await manage('create', superAdmin, { username: 'admin-two', password, consoleReader: true, administrator: true })
+    const plainAdmin = await login('admin-two')
+    await admin.query('UPDATE ok_console.local_credential_policy SET max_active_credentials = 5')
+    expect((await manage('policy', superAdmin, {})).policy).toMatchObject({ lifetimeDays: 30, maxActiveCredentials: 5 })
+    expect(await status(manage('set-policy', plainAdmin, { lifetimeDays: 30, maxActiveCredentials: 2 }))).toBe(403)
+    for (const invalid of [0, 21, 2.5, '3']) {
+      expect(await status(manage('set-policy', superAdmin, { lifetimeDays: 30, maxActiveCredentials: invalid }))).toBe(400)
+    }
+    expect((await manage('set-policy', superAdmin, { lifetimeDays: 30, maxActiveCredentials: 3 })).policy).toMatchObject({ maxActiveCredentials: 3 })
+    // A lifetime-only request, as from an older browser, keeps the limit.
+    expect((await manage('set-policy', superAdmin, { lifetimeDays: 14 })).policy).toMatchObject({ lifetimeDays: 14, maxActiveCredentials: 3 })
+    expect((await admin.query("SELECT target_id FROM ok_identity.audit WHERE action='PolicyChanged' ORDER BY event_id")).rows.map((row) => row.target_id))
+      .toEqual(['credential-lifetime:30d', 'credential-limit:3', 'credential-lifetime:14d'])
+    await admin.query('UPDATE ok_console.local_credential_policy SET max_active_credentials = 5, lifetime_days = 30')
   })
 })

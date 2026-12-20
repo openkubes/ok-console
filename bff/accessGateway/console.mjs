@@ -5,7 +5,7 @@ import { liveCertificate, outboundSource } from '../enrollment/outbound.mjs'
 import { readHostingObservation } from '../ok162Pilot.mjs'
 import { retiredCatalogueIds, resolveCatalogueConnection } from '../enrollment/project.mjs'
 import { DEFAULT_STALE_AFTER_MS, observedStateDiagnostics } from '../adapters/openKubesObservedState.mjs'
-import { GRANT_ID } from './credentials.mjs'
+import { CREDENTIAL_LABEL, GRANT_ID } from './credentials.mjs'
 
 export function createGatewayConsoleAdapter({ profile, store, enrollment, sessions, expectedOrigin, readCatalogue, routes, outbound, primaryEndpoint, primaryClusterUid, allowPeer = () => true }) {
   const request = { permission: 'clusters.read', environmentId: profile.environmentId, tenantId: profile.tenantId }
@@ -61,6 +61,8 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
       const row = await store.find(token)
       if (!row || profile.operator.issuer !== 'installation-local' || row.account_id !== profile.operator.subject) return null
       if (!await store.accountEnabled(row.account_id) || !await activeConnection()) return null
+      // OK-262: last use for the credential inventory; a failure to record it never denies the request.
+      await store.touch?.(row.grant_id).catch(() => {})
       return { revision: profile.revision, username: profile.username, grantId: row.grant_id }
     },
     // Explicit self-service revocation and the own credential inventory. Both work while the gateway or its worker is
@@ -122,7 +124,14 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
         if (!await activeConnection()) return await deny(404)
         if (!await verify() || !isActive()) return await deny(503)
         if (availability) return send(200, '{"available":true}', { 'Content-Type': 'application/json' })
-        const issued = await store.issue(context, requestId).catch(error => { onStorageFailure(); throw error })
+        // OK-262: an optional label, e.g. the workstation. Sent as a header because the download has no body.
+        const label = request.headers['x-credential-label']
+        if (label !== undefined && (typeof label !== 'string' || !CREDENTIAL_LABEL.test(label))) return await deny(400)
+        const issued = await store.issue(context, requestId, label === undefined ? {} : { label }).catch(error => { onStorageFailure(); throw error })
+        if (issued?.capped) {
+          await store.audit({ requestId, operation, outcome: 'denied', status: 409 }).catch(error => { onStorageFailure(); throw error })
+          return send(409, JSON.stringify({ error: { code: 'CREDENTIAL_LIMIT', limit: issued.limit } }), { 'Content-Type': 'application/json' })
+        }
         if (!issued) return await deny(403)
         const { token, expiresAt } = issued
         if (!isActive()) return send(503)

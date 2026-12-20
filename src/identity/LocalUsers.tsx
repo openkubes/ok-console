@@ -32,24 +32,32 @@ function CredentialLifetime({ client, editable, onSessionEnded }: { client: Clie
   const [policy, setPolicy] = useState<CredentialPolicy>()
   const [never, setNever] = useState(false)
   const [days, setDays] = useState('30')
+  const [cap, setCap] = useState('5')
   const [message, setMessage] = useState<{ text: string, error: boolean }>()
   const [busy, setBusy] = useState(false)
-  const apply = (value: CredentialPolicy) => { setPolicy(value); setNever(value.lifetimeDays === null); if (value.lifetimeDays !== null) setDays(String(value.lifetimeDays)) }
+  const apply = (value: CredentialPolicy) => {
+    setPolicy(value); setNever(value.lifetimeDays === null)
+    if (value.lifetimeDays !== null) setDays(String(value.lifetimeDays))
+    if (value.maxActiveCredentials !== undefined) setCap(String(value.maxActiveCredentials))
+  }
   useEffect(() => { client.policy().then(apply).catch(() => setMessage({ text: 'The credential policy is unavailable.', error: true })) }, [client])
   const save = async (event: FormEvent) => {
     event.preventDefault()
     const value = never ? null : Number(days)
     if (value !== null && !(Number.isInteger(value) && value >= 1 && value <= 3650)) return setMessage({ text: 'Enter a whole number of days between 1 and 3650.', error: true })
+    const limit = policy?.maxActiveCredentials === undefined ? undefined : Number(cap)
+    if (limit !== undefined && !(Number.isInteger(limit) && limit >= 1 && limit <= 20)) return setMessage({ text: 'Enter a limit between 1 and 20 kubeconfigs.', error: true })
     setBusy(true); setMessage(undefined)
     try {
-      apply(await client.setPolicy(value))
+      apply(await (limit === undefined ? client.setPolicy(value) : client.setPolicy(value, limit)))
       setMessage({ text: value === null ? 'New kubeconfigs will not expire. Existing ones keep their expiry.' : `New kubeconfigs will expire after ${value} days. Existing ones keep their expiry.`, error: false })
     } catch (failure) {
       if (failure instanceof LocalUsersError && failure.status === 401) return onSessionEnded()
       setMessage({ text: failure instanceof Error ? failure.message : 'The policy could not be saved.', error: true })
     } finally { setBusy(false) }
   }
-  const current = policy === undefined ? 'Loading…' : policy.lifetimeDays === null ? 'Never expires' : `${policy.lifetimeDays} days`
+  const current = policy === undefined ? 'Loading…' : `${policy.lifetimeDays === null ? 'Never expires' : `${policy.lifetimeDays} days`}${
+    policy.maxActiveCredentials === undefined ? '' : `, at most ${policy.maxActiveCredentials} active per user and cluster`}`
   return <section className="panel local-users-section" aria-labelledby="credential-lifetime-title">
     <div className="panel-title"><div><span className="eyebrow">Installation policy</span><h2 id="credential-lifetime-title">Kubeconfig credential lifetime</h2></div></div>
     <p>Current: <strong>{current}</strong>. Applies to kubeconfigs downloaded from now on. Existing credentials keep their expiry, and every credential can still be revoked; disabling an account or removing access also ends it.</p>
@@ -60,6 +68,9 @@ function CredentialLifetime({ client, editable, onSessionEnded }: { client: Clie
         <label className="local-users-choice"><input type="radio" name="lifetime" checked={never} onChange={() => setNever(true)}/><span>Never expires</span></label>
       </fieldset>
       {never && <p className="local-users-warning">Non-expiring credentials stay valid until they are revoked, the account is disabled or access is removed.</p>}
+      {policy?.maxActiveCredentials !== undefined && <label className="local-users-choice"><span>At most</span>
+        <input type="number" aria-label="Active kubeconfigs per user and cluster" min={1} max={20} step={1} value={cap} onChange={(event) => setCap(event.target.value)}/>
+        <span>active kubeconfigs per user and cluster. A lower limit revokes nothing; users revoke one before downloading another.</span></label>}
       <div><button type="submit" className="primary-button" disabled={busy || policy === undefined}>{busy ? 'Saving…' : 'Save policy'}</button></div>
     </form> : <p>Only a Super Admin can change this policy.</p>}
     {message && <p className={message.error ? 'local-users-error' : 'local-users-note'} role={message.error ? 'alert' : 'status'}>{message.text}</p>}

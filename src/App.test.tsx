@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { consoleData } from './data/consoleData'
-import { BffConsoleAdapter } from './data/bffAdapter'
+import { BffConsoleAdapter, ConsoleDataError } from './data/bffAdapter'
 import { platformFixture } from './data/fixtures'
 import clusterListExample from '../contracts/presentation/v0alpha1/examples/cluster-list.json'
 import evidenceExample from '../contracts/presentation/v0alpha1/examples/evidence-reference.json'
@@ -10,6 +10,7 @@ import detailExample from '../contracts/presentation/v0alpha1/examples/cluster-d
 import overviewExample from '../contracts/presentation/v0alpha1/examples/platform-overview.json'
 import type { PlatformOverviewData } from './domain/presentationContract'
 import type { ConsoleAuthClient } from './auth/authClient'
+import type { WorkloadInventory } from '../bff/workloadInventory.mjs'
 
 
 const wjaxPreview = vi.hoisted(() => ({ enabled: false }))
@@ -1003,14 +1004,18 @@ it('puts the cluster filter before live workloads and keeps cards and counts in 
       .toEqual(['All clusters', 'edge-07', 'ok-ai', 'ok-mgmt', 'ok-shared'])
     expect(screen.getByText('2 workloads shown')).toBeVisible()
     expect(within(inventory).getByRole('heading', { name: 'Live Kubernetes inventory on ok-shared' })).toBeVisible()
+    expect(screen.getByRole('note')).toHaveTextContent('All clusters does not currently give a complete detailed inventory for every cluster')
+    expect(screen.getByRole('note')).toHaveTextContent("open the cluster's Workloads tab")
 
     fireEvent.change(filter, { target: { value: 'ok-mgmt' } })
     expect(screen.queryByRole('region', { name: 'Live Kubernetes workload inventory' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/All clusters does not currently give/)).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'management-placement' })).toBeVisible()
     expect(screen.getByText('1 workload shown')).toBeVisible()
 
     fireEvent.change(filter, { target: { value: 'ok-shared' } })
-    expect(screen.getAllByRole('heading', { name: 'openkubes-console/ok-console' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: /^ok-console Deployment · openkubes-console/ })).toHaveLength(1)
+    expect(screen.queryByRole('heading', { name: 'openkubes-console/ok-console' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'management-placement' })).not.toBeInTheDocument()
     expect(screen.getByText('1 workload shown')).toBeVisible()
   } finally { observation.mockRestore() }
@@ -1063,5 +1068,80 @@ it('shows a cluster-specific Virtual Machines tab only when that cluster reports
   } finally {
     observation.mockRestore()
     delete consoleData.getVirtualMachineInventory
+  }
+})
+
+it('shows a cluster Workloads tab from the existing inventory paths only when the cluster reports one', async () => {
+  const snapshot = currentSnapshot()
+  const shared = snapshot.clusters.find(cluster => cluster.name === 'ok-shared')!
+  const ai = snapshot.clusters.find(cluster => cluster.name === 'ok-ai')!
+  const schema = 'openkubes.workload-inventory/v1' as const
+  const deployment = (name: string) => ({
+    name, namespace: 'observations', uid: `${name}-uid`, resourceVersion: '19', desiredReplicas: 1, availableReplicas: 1,
+    readiness: 'Ready' as const, replicaSets: [], pods: [], events: null,
+  })
+  snapshot.overview!.workloadInventory = {
+    schema, clusterId: shared.id, status: 'observed', observedAt: snapshot.generatedAt, deployments: [deployment('console-host')],
+  }
+  const inventories: Record<string, WorkloadInventory | undefined> = {
+    [ai.id]: { schema, clusterId: ai.id, status: 'observed', observedAt: snapshot.generatedAt, deployments: [deployment('ai-observer')] },
+  }
+  const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+  const read = vi.fn(async (id: string) => inventories[id])
+  consoleData.getWorkloadInventory = read
+  const tabNames = () => screen.getAllByRole('tab').map(tab => tab.textContent)
+  try {
+    window.location.hash = '#/clusters'
+    await renderSignedIn()
+    // The primary cluster's inventory comes with the overview; no per-cluster read is made.
+    fireEvent.click(await screen.findByRole('button', { name: 'Open ok-shared' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Workloads' }))
+    expect(tabNames().slice(0, 5)).toEqual(['Overview', 'Lifecycle', 'Capabilities', 'Evidence', 'Workloads'])
+    const panel = within(screen.getByRole('tabpanel', { name: 'Workloads' }))
+    expect(panel.getByRole('heading', { name: 'Live Kubernetes inventory on ok-shared' })).toBeVisible()
+    expect(panel.getByRole('button', { name: /^console-host Deployment · observations/ })).toBeVisible()
+    expect(panel.getByText('1 of 1')).toBeVisible()
+    expect(read).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '← All clusters' }))
+
+    // Other clusters use the per-cluster read path.
+    fireEvent.click(await screen.findByRole('button', { name: 'Open ok-ai' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Workloads' }))
+    expect(read).toHaveBeenCalledWith(ai.id, expect.any(AbortController))
+    const remote = within(screen.getByRole('tabpanel', { name: 'Workloads' }))
+    expect(remote.getByRole('button', { name: /^ai-observer Deployment · observations/ })).toBeVisible()
+    expect(remote.queryByRole('button', { name: /^console-host/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '← All clusters' }))
+
+    // A cluster without an inventory has no Workloads tab.
+    fireEvent.click(await screen.findByRole('button', { name: 'Open ok-mgmt' }))
+    await screen.findByRole('tab', { name: 'Overview' })
+    expect(screen.queryByRole('tab', { name: 'Workloads' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '← All clusters' }))
+
+    // A reported unavailable inventory keeps the tab and stays explicit.
+    inventories[ai.id] = { schema, clusterId: ai.id, status: 'unavailable' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Open ok-ai' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Workloads' }))
+    expect(screen.getByRole('heading', { name: 'Workload inventory unavailable' })).toBeVisible()
+    expect(screen.queryByRole('region', { name: 'Live Kubernetes workload inventory' })).not.toBeInTheDocument()
+  } finally {
+    observation.mockRestore()
+    delete consoleData.getWorkloadInventory
+  }
+})
+
+it('ends the session when a cluster Workloads read is unauthenticated', async () => {
+  const snapshot = currentSnapshot()
+  const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+  consoleData.getWorkloadInventory = vi.fn(async () => { throw new ConsoleDataError('Session ended', 'UNAUTHENTICATED', false) })
+  try {
+    window.location.hash = '#/clusters'
+    await renderSignedIn()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open ok-ai' }))
+    expect(await screen.findByRole('button', { name: /Continue with OpenKubes Identity/i })).toBeInTheDocument()
+  } finally {
+    observation.mockRestore()
+    delete consoleData.getWorkloadInventory
   }
 })

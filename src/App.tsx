@@ -17,7 +17,7 @@ import { useDeploymentPolicy } from './deploymentPolicy'
 import DeveloperWorkspaces from './workspaces/DeveloperWorkspaces'
 import { consoleAuth, ConsoleAuthError, type ConsoleAuthClient } from './auth/authClient'
 import { consoleData, consoleDataMode } from './data/consoleData'
-import type { WorkloadInventory } from '../bff/workloadInventory.mjs'
+import type { WorkloadDeployment, WorkloadInventory } from '../bff/workloadInventory.mjs'
 import type { VirtualMachineInventory } from '../bff/virtualMachineInventory.mjs'
 import { platformFixture } from './data/fixtures'
 import { previewContentEnabled, prototypesVisible } from './previewContent'
@@ -352,9 +352,11 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
   </>
 }
 
-const CLUSTER_TABS = ['Overview', 'Lifecycle', 'Capabilities', 'Evidence', 'Changes'] as const
+const CLUSTER_TABS = ['Overview', 'Lifecycle', 'Capabilities', 'Evidence', 'Workloads', 'Changes'] as const
 // Change proposals have no backend yet; live mode omits the Changes tab.
-const clusterTabs = () => CLUSTER_TABS.filter((item) => item !== 'Changes' || prototypesVisible())
+// Workloads appears only when the cluster reports a workload inventory (observed or unavailable).
+const clusterTabs = (workloads: boolean) => CLUSTER_TABS.filter((item) =>
+  (item !== 'Changes' || prototypesVisible()) && (item !== 'Workloads' || workloads))
 type ClusterTab = typeof CLUSTER_TABS[number] | 'Virtual Machines'
 
 // The cluster's own VM inventory. Absent (no KubeVirt or no configuration) hides the tab; live mode has no fixture fallback.
@@ -374,10 +376,71 @@ function useClusterVirtualMachines(cluster: Cluster, data: PlatformSnapshot) {
   return key && loaded?.key === key ? loaded.inventory : undefined
 }
 
-function ClusterDetail({ cluster, data, detailError, close, openEvidence, openShell, connectionActions, kubeconfigEnabled, preferLocalKubeconfig }: { cluster: Cluster; data: PlatformSnapshot; detailError?: ConsoleDataError; close: () => void; openEvidence: (e: EvidenceRef) => void; openShell: (cluster: Cluster) => void; connectionActions: ReactNode; kubeconfigEnabled: boolean; preferLocalKubeconfig: boolean }) {
+// One cluster's workload inventory through the existing read paths: the primary cluster's inventory
+// arrives with the overview, other clusters are read per cluster when their summary is Current.
+// 'all' is the global page's All clusters scope, which carries the primary inventory only.
+function useWorkloadInventory(data: PlatformSnapshot, scope: Cluster | 'all' | undefined, onSessionEnded: () => void) {
+  const { enrollmentAvailable } = useDeploymentPolicy()
+  const [remote, setRemote] = useState<{ key: string; inventory?: WorkloadInventory }>()
+  const primaryInventory = data.overview?.workloadInventory
+  const selected = scope === 'all' ? undefined : scope
+  const remoteId = data.source === 'bff' && (enrollmentAvailable ||
+    (selected?.id === 'cluster-ok-ai' && selected.id !== primaryInventory?.clusterId)) ? selected?.id : undefined
+  const snapshotKey = remoteId && selected?.freshness === 'Current' ? `${remoteId}:${data.generatedAt}` : undefined
+  useEffect(() => {
+    if (!remoteId || !snapshotKey || !consoleData.getWorkloadInventory) return
+    const controller = new AbortController()
+    void consoleData.getWorkloadInventory(remoteId, controller).then((inventory) => {
+      if (!controller.signal.aborted) setRemote({ key: snapshotKey, inventory })
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        if (error instanceof ConsoleDataError && error.code === 'UNAUTHENTICATED') onSessionEnded()
+        else setRemote({ key: snapshotKey })
+      }
+    })
+    return () => controller.abort()
+  }, [remoteId, snapshotKey, onSessionEnded])
+  const inventory = remoteId
+    ? (remote?.key === snapshotKey ? remote?.inventory : undefined)
+    : (scope === 'all' || selected?.id === primaryInventory?.clusterId ? primaryInventory : undefined)
+  const loading = Boolean(snapshotKey && remote?.key !== snapshotKey && consoleData.getWorkloadInventory)
+  const liveInventory = inventory?.status === 'observed' && (remoteId || data.freshness !== 'Stale') ? inventory : undefined
+  return { inventory, liveInventory, remote: Boolean(remoteId), loading }
+}
+
+// Evidence for an observed Deployment: its placement claim, matched to the exact observed resourceVersion.
+const workloadEvidenceFor = (data: PlatformSnapshot, inventory: Extract<WorkloadInventory, { status: 'observed' }>,
+  clusterName: string | undefined, openEvidence: (e: EvidenceRef) => void) => (deployment: WorkloadDeployment) => {
+  const name = `${deployment.namespace}/${deployment.name}`
+  const claim = data.claims.find(item => item.kind === 'Observed Deployment' && item.name === name &&
+    (data.clusters.find(cluster => cluster.id === item.targetCluster)?.name ?? item.targetCluster) === clusterName)
+  const evidence = data.evidence.filter(item => (item.cluster === inventory.clusterId || item.cluster === clusterName) &&
+    item.revision.split(';')[0] === `resourceVersion:${deployment.resourceVersion}`)
+  return claim && <EvidenceLink id={claim.evidenceId} evidence={evidence} onSelect={openEvidence}/>
+}
+
+function ClusterWorkloads({ cluster, data, workloads, openEvidence }: {
+  cluster: Cluster; data: PlatformSnapshot; workloads: ReturnType<typeof useWorkloadInventory>; openEvidence: (e: EvidenceRef) => void
+}) {
+  const { inventory, liveInventory } = workloads
+  if (liveInventory) {
+    return <KubernetesWorkloadInventory key={liveInventory.clusterId} clusterName={cluster.name} inventory={liveInventory}
+      evidenceFor={workloadEvidenceFor(data, liveInventory, cluster.name, openEvidence)}/>
+  }
+  const unavailable = inventory?.status !== 'observed'
+  return <section className="panel" role="status">
+    <h2>{unavailable ? 'Workload inventory unavailable' : 'Workload inventory is stale'}</h2>
+    <p>{unavailable
+      ? `Live workload observations are unavailable for ${cluster.name}. No workloads are inferred.`
+      : `The observation source is stale, so the live workload inventory for ${cluster.name} is not shown.`}</p>
+  </section>
+}
+
+function ClusterDetail({ cluster, data, detailError, close, openEvidence, openShell, onSessionEnded, connectionActions, kubeconfigEnabled, preferLocalKubeconfig }: { cluster: Cluster; data: PlatformSnapshot; detailError?: ConsoleDataError; close: () => void; openEvidence: (e: EvidenceRef) => void; openShell: (cluster: Cluster) => void; onSessionEnded: () => void; connectionActions: ReactNode; kubeconfigEnabled: boolean; preferLocalKubeconfig: boolean }) {
   const [selectedTab, setTab] = useState<ClusterTab>('Overview')
   const vmInventory = useClusterVirtualMachines(cluster, data)
-  const tabs: readonly ClusterTab[] = vmInventory ? [...clusterTabs(), 'Virtual Machines'] : clusterTabs()
+  const workloads = useWorkloadInventory(data, cluster, onSessionEnded)
+  const tabs: readonly ClusterTab[] = [...clusterTabs(workloads.inventory !== undefined), ...(vmInventory ? ['Virtual Machines' as const] : [])]
   const tab = tabs.includes(selectedTab) ? selectedTab : 'Overview'
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [cluster.id])
@@ -417,6 +480,7 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
     {tab === 'Lifecycle' && <article className="panel wide-panel"><div className="panel-title"><div><span className="eyebrow">{stale ? 'Intent → last observation' : 'Intent → observation'}</span><h2>Lifecycle contract</h2></div></div><div className="timeline">{cluster.lifecycle.map((step) => <div key={step.label}><span className={`timeline-marker ${lifecycleStatus(step.state).toLowerCase()}`}/><h3>{step.label}</h3><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, posture.current)}</p><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div></article>}
     {tab === 'Capabilities' && (cluster.capabilityDetails ? <section className="table-panel">{cluster.capabilityDetails.map((capability) => <div className="table-row bff-capability-row" key={capability.id}><span><strong>{capability.name}</strong><small>{capability.id}</small></span><StatusBadge status={data.source === 'bff' && !capabilityPresentation(capability, cluster, data).current ? 'Unknown' : capability.readiness}/><EvidenceLink id={capability.evidenceId} evidence={data.evidence} onSelect={openEvidence}/></div>)}</section> : <CapabilityGrid capabilities={clusterCapabilities} data={data} openEvidence={openEvidence}/>)}
     {tab === 'Evidence' && (clusterEvidence.length === 0 ? <EmptyState title="No evidence references" description="The BFF returned no authorized, redaction-safe Evidence projections for this cluster."/> : <EvidenceList fixture={data.source !== 'bff'} evidence={clusterEvidence} onSelect={openEvidence}/>)}
+    {tab === 'Workloads' && <ClusterWorkloads cluster={cluster} data={data} workloads={workloads} openEvidence={openEvidence}/>}
     {tab === 'Virtual Machines' && <VirtualMachineInventoryView key={cluster.id} inventory={vmInventory} clusterName={cluster.name}
       stale={cluster.freshness === 'Stale'}/>}
     {tab === 'Changes' && <article className="empty-state panel"><Icon name="code" size={32}/><h2>No pending changes</h2><p>Changes remain proposals until review, authorization, and execution are independently recorded.</p><button className="secondary-button">Propose change</button></article>}
@@ -428,34 +492,13 @@ function ClusterDetail({ cluster, data, detailError, close, openEvidence, openSh
 function Workloads({ claims, data, openEvidence, onSessionEnded }: {
   claims: WorkloadClaim[]; data: PlatformSnapshot; openEvidence: (e: EvidenceRef) => void; onSessionEnded: () => void
 }) {
-  const { policy, enrollmentAvailable } = useDeploymentPolicy()
+  const { policy } = useDeploymentPolicy()
   const [clusterFilter, setClusterFilter] = useState('all')
-  const [remote, setRemote] = useState<{ key: string; inventory?: WorkloadInventory }>()
-  const primaryInventory = data.overview?.workloadInventory
   const selected = data.clusters.find(cluster => cluster.name === clusterFilter)
-  const remoteId = data.source === 'bff' && (enrollmentAvailable ||
-    (selected?.id === 'cluster-ok-ai' && selected.id !== primaryInventory?.clusterId)) ? selected?.id : undefined
-  const snapshotKey = remoteId && selected?.freshness === 'Current' ? `${remoteId}:${data.generatedAt}` : undefined
-  useEffect(() => {
-    if (!remoteId || !snapshotKey || !consoleData.getWorkloadInventory) return
-    const controller = new AbortController()
-    void consoleData.getWorkloadInventory(remoteId, controller).then((inventory) => {
-      if (!controller.signal.aborted) setRemote({ key: snapshotKey, inventory })
-    }).catch((error: unknown) => {
-      if (!controller.signal.aborted) {
-        if (error instanceof ConsoleDataError && error.code === 'UNAUTHENTICATED') onSessionEnded()
-        else setRemote({ key: snapshotKey })
-      }
-    })
-    return () => controller.abort()
-  }, [remoteId, snapshotKey, onSessionEnded])
+  const { inventory, liveInventory, remote: remoteId, loading: loadingInventory } =
+    useWorkloadInventory(data, clusterFilter === 'all' ? 'all' : selected, onSessionEnded)
   const namesById = new Map(data.clusters.map(cluster => [cluster.id, cluster.name]))
   const targetName = (claim: WorkloadClaim) => namesById.get(claim.targetCluster) ?? claim.targetCluster
-  const inventory = remoteId
-    ? (remote?.key === snapshotKey ? remote?.inventory : undefined)
-    : (clusterFilter === 'all' || selected?.id === primaryInventory?.clusterId ? primaryInventory : undefined)
-  const loadingInventory = Boolean(snapshotKey && remote?.key !== snapshotKey && consoleData.getWorkloadInventory)
-  const liveInventory = inventory?.status === 'observed' && (remoteId || data.freshness !== 'Stale') ? inventory : undefined
   const hostingCluster = liveInventory && namesById.get(liveInventory.clusterId)
   const liveNames = new Set(liveInventory?.deployments.map(deployment => `${deployment.namespace}/${deployment.name}`))
   const matchesLiveInventory = (claim: WorkloadClaim) => claim.kind === 'Observed Deployment' &&
@@ -469,21 +512,15 @@ function Workloads({ claims, data, openEvidence, onSessionEnded }: {
     <PageTitle eyebrow="Intent & observation" title="Workloads" description="Inspect observed workloads, their placement, readiness, and evidence."/>
     <ObservationWarning data={data}/>
     <div className="workload-toolbar workload-cluster-toolbar">
-      <label className="workload-filter"><span>Cluster</span><select aria-label="Filter workloads by cluster" value={clusterFilter} onChange={(event) => {
-        setRemote(undefined)
-        setClusterFilter(event.target.value)
-      }}>
+      <label className="workload-filter"><span>Cluster</span><select aria-label="Filter workloads by cluster" value={clusterFilter} onChange={(event) => setClusterFilter(event.target.value)}>
         <option value="all">All clusters</option>
         {clusterNames.map((name) => <option key={name}>{name}</option>)}
       </select></label>
       <span className="workload-count" aria-live="polite">{workloadCount} {workloadCount === 1 ? 'workload shown' : 'workloads shown'}</span>
     </div>
-    {liveInventory && <KubernetesWorkloadInventory key={liveInventory.clusterId} clusterName={hostingCluster} inventory={liveInventory} evidenceFor={deployment => {
-      const claim = claims.find(item => matchesLiveInventory(item) && item.name === `${deployment.namespace}/${deployment.name}`)
-      const evidence = data.evidence.filter(item => (item.cluster === liveInventory.clusterId || item.cluster === hostingCluster) &&
-        item.revision.split(';')[0] === `resourceVersion:${deployment.resourceVersion}`)
-      return claim && <EvidenceLink id={claim.evidenceId} evidence={evidence} onSelect={openEvidence}/>
-    }}/>}
+    {clusterFilter === 'all' && <p className="workload-scope-note" role="note">All clusters does not currently give a complete detailed inventory for every cluster. Detailed live inventory is per cluster: select a cluster above or open the cluster&apos;s Workloads tab.</p>}
+    {liveInventory && <KubernetesWorkloadInventory key={liveInventory.clusterId} clusterName={hostingCluster} inventory={liveInventory}
+      evidenceFor={workloadEvidenceFor({ ...data, claims }, liveInventory, hostingCluster, openEvidence)}/>}
     {loadingInventory ? <p role="status">Loading live Pod inventory…</p>
       : !liveInventory && (remoteId || inventory || policy === 'observed-read-only') && <p role="status">Live Pod inventory is unavailable. Deployment placements are shown when their observations are available.</p>}
     {!loadingInventory && !liveInventory && visibleClaims.length === 0 && <EmptyState title={clusterFilter === 'all' ? 'No workloads observed' : `No workloads on ${clusterFilter}`} description={clusterFilter === 'all' ? 'Workloads appear when the configured source provides placement observations.' : 'No observed workload placements are available for this cluster yet.'}/>}
@@ -965,7 +1002,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const activePage = selectedCluster ? 'clusters' : page
   const okAiAccessible = askOkaiAvailable && session.method === 'oidc'
   const view = selectedCluster
-    ? <ClusterDetail cluster={effectiveDetail ?? selectedCluster} data={data} detailError={clusterDetailError} kubeconfigEnabled={data.source === 'bff' && auth.mode !== 'prototype'} preferLocalKubeconfig={session.method === 'local' && !session.exceptionalMethod} connectionActions={connectionActions(selectedCluster)} close={() => {
+    ? <ClusterDetail cluster={effectiveDetail ?? selectedCluster} data={data} detailError={clusterDetailError} kubeconfigEnabled={data.source === 'bff' && auth.mode !== 'prototype'} preferLocalKubeconfig={session.method === 'local' && !session.exceptionalMethod} connectionActions={connectionActions(selectedCluster)} onSessionEnded={endSession} close={() => {
         setReturnToClusterId(selectedCluster.id)
         setSelectedCluster(undefined)
         if (page !== 'clusters') window.location.hash = '#/clusters'

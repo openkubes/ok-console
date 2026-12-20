@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { consoleData } from './data/consoleData'
-import { BffConsoleAdapter } from './data/bffAdapter'
+import { BffConsoleAdapter, ConsoleDataError } from './data/bffAdapter'
 import { platformFixture } from './data/fixtures'
 import clusterListExample from '../contracts/presentation/v0alpha1/examples/cluster-list.json'
 import evidenceExample from '../contracts/presentation/v0alpha1/examples/evidence-reference.json'
@@ -258,7 +258,9 @@ describe('OpenKubes Console', () => {
       expect(await screen.findByRole('heading', { name: /^Welcome to/ })).toBeInTheDocument()
       expect(screen.queryByText('Demo catalog')).not.toBeInTheDocument()
       const nav = screen.getByRole('navigation')
-      for (const hidden of [/Developer Workspaces/, /AI Agents/, /Capabilities/, /Virtual Machines/]) {
+      // Virtual Machines is always offered to authorized users and explains its own state.
+      expect(within(nav).getByRole('link', { name: /Virtual Machines/ })).toBeInTheDocument()
+      for (const hidden of [/Developer Workspaces/, /AI Agents/, /Capabilities/]) {
         expect(within(nav).queryByRole('link', { name: hidden })).not.toBeInTheDocument()
       }
       expect(within(nav).getByRole('link', { name: /Clusters/ })).toBeInTheDocument()
@@ -1022,30 +1024,55 @@ it('shows a cluster-specific Virtual Machines tab only when that cluster reports
   }
 })
 
-it('lists Virtual Machines between Clusters and Workloads only when an authorized cluster reports VM inventory', async () => {
+it('always lists Virtual Machines between Clusters and Workloads and distinguishes every inventory state', async () => {
   const snapshot = currentSnapshot()
-  const shared = snapshot.clusters.find(cluster => cluster.name === 'ok-shared')!
+  const [first, second, ...others] = snapshot.clusters
   const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
-  const inventories: Record<string, import('../bff/virtualMachineInventory.mjs').VirtualMachineInventory | undefined> = {}
-  consoleData.getVirtualMachineInventory = vi.fn(async (id: string) => inventories[id])
+  type Inventory = import('../bff/virtualMachineInventory.mjs').VirtualMachineInventory
+  let answer: (id: string) => Promise<Inventory | undefined> = async () => undefined
+  consoleData.getVirtualMachineInventory = vi.fn((id: string) => answer(id))
   dataMode.value = 'bff'
-  try {
-    window.location.hash = '#/overview'
-    await renderSignedIn()
-    const nav = screen.getByRole('navigation')
-    await waitFor(() => expect(consoleData.getVirtualMachineInventory).toHaveBeenCalledTimes(snapshot.clusters.length))
-    expect(within(nav).queryByRole('link', { name: /Virtual Machines/ })).not.toBeInTheDocument()
+  const page = async () => {
     cleanup()
-    inventories[shared.id] = { schema: 'openkubes.virtual-machine-inventory/v1', clusterId: shared.id, status: 'observed',
-      observedAt: snapshot.generatedAt, virtualMachines: [] }
     window.location.hash = '#/virtual-machines'
+    await renderSignedIn()
+    return screen.getByRole('navigation')
+  }
+  try {
+    // No cluster reports an inventory: the entry stays, reads happen only on the page, and the state is explicit.
+    window.location.hash = '#/overview'
     await renderSignedIn()
     const index = (name: string) => within(screen.getByRole('navigation')).getAllByRole('link')
       .map(link => link.textContent ?? '').findIndex(label => label.startsWith(name))
-    await waitFor(() => expect(index('Virtual Machines')).toBeGreaterThan(-1))
     expect(index('Clusters')).toBeLessThan(index('Virtual Machines'))
     expect(index('Virtual Machines')).toBeLessThan(index('Workloads'))
+    expect(consoleData.getVirtualMachineInventory).not.toHaveBeenCalled()
+    await page()
+    expect(await screen.findByRole('heading', { name: 'No VM inventory reported' })).toBeVisible()
+    expect(consoleData.getVirtualMachineInventory).toHaveBeenCalledTimes(snapshot.clusters.length)
+
+    // Access denied for every cluster.
+    answer = async () => { throw new ConsoleDataError('Forbidden', 'FORBIDDEN', false) }
+    await page()
+    expect(await screen.findByRole('heading', { name: 'VM inventory access denied' })).toBeVisible()
+
+    // An unavailable observation takes precedence and names the cluster.
+    answer = async (id) => id === first.id ? { schema: 'openkubes.virtual-machine-inventory/v1', clusterId: id, status: 'unavailable' } : undefined
+    await page()
+    expect(await screen.findByRole('heading', { name: 'VM inventory unavailable' })).toBeVisible()
+    expect(screen.getByText(new RegExp(`unavailable for ${first.name}`))).toBeVisible()
+
+    // An empty inventory, with the other clusters' states listed beside it; the OpenKubes VM filter is the default.
+    answer = async (id) => {
+      if (id === first.id) return { schema: 'openkubes.virtual-machine-inventory/v1', clusterId: id, status: 'observed', observedAt: snapshot.generatedAt, virtualMachines: [] }
+      if (id === second.id) throw new ConsoleDataError('Forbidden', 'FORBIDDEN', false)
+      return undefined
+    }
+    await page()
     expect(await screen.findByText('No virtual machines were observed in the configured namespaces.')).toBeVisible()
+    expect(screen.getByRole('button', { name: /^OpenKubes VM/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText(`VM inventory access denied for ${second.name}. Their virtual machines are not included.`)).toBeVisible()
+    if (others.length) expect(screen.getByText(new RegExp(`No VM inventory reported by ${others.map(cluster => cluster.name).join(', ')}`))).toBeVisible()
   } finally {
     observation.mockRestore()
     delete consoleData.getVirtualMachineInventory

@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest'
 import LocalUsers from './LocalUsers'
 import SetPassword from './SetPassword'
-import { LocalUsersError, type LocalUser } from './localUsersClient'
+import { LocalUsersError, type KubeconfigCredential, type LocalUser } from './localUsersClient'
 
 const admin: LocalUser = { id: '00000000-0000-4000-8000-000000000001', username: 'admin-one', enabled: true, administrator: true, superAdmin: true, createdAt: '2026-12-18T10:00:00Z', resetPending: false }
 const bob: LocalUser = { id: '00000000-0000-4000-8000-000000000002', username: 'bob', enabled: true, administrator: false, createdAt: '2026-12-18T11:00:00Z', resetPending: true }
@@ -17,6 +17,8 @@ const client = (overrides = {}) => ({
   changePassword: vi.fn(async () => ({ changed: true as const })),
   policy: vi.fn(async () => ({ lifetimeDays: 30 as number | null, updatedAt: '2026-12-19T10:00:00Z' })),
   setPolicy: vi.fn(async (lifetimeDays: number | null) => ({ lifetimeDays, updatedAt: '2026-12-19T11:00:00Z' })),
+  credentials: vi.fn(async () => ({ user: bob, credentials: [] as KubeconfigCredential[] })),
+  revokeCredential: vi.fn(async () => ({ user: bob, credentials: [] as KubeconfigCredential[] })),
   ...overrides,
 })
 
@@ -27,9 +29,40 @@ describe('OK-260 Users page', () => {
     const [, selfRow, bobRow] = within(table).getAllByRole('row')
     expect(within(selfRow).getByText('You')).toBeInTheDocument()
     expect(within(selfRow).getByRole('combobox', { name: 'Role for admin-one' })).toBeDisabled()
-    expect(within(selfRow).queryByRole('button')).toBeNull()
+    // Only the own credential inventory; no account actions on the signed-in administrator.
+    expect(within(selfRow).getAllByRole('button').map(button => button.textContent)).toEqual(['Kubeconfigs'])
     expect(within(bobRow).getByText('Password setup pending')).toBeInTheDocument()
     expect(within(bobRow).getByRole('button', { name: 'Reset password' })).toBeEnabled()
+  })
+
+  it('inspects and revokes one kubeconfig credential of a user without exposing tokens (OK-214 S1)', async () => {
+    const credential = (grantId: string, state: KubeconfigCredential['state']): KubeconfigCredential =>
+      ({ grantId, issuedAt: '2026-12-20T10:00:00Z', expiresAt: '2027-01-19T10:00:00Z', state })
+    const first = credential('11111111-1111-4111-8111-111111111111', 'Active')
+    const second = credential('22222222-2222-4222-8222-222222222222', 'Active')
+    const api = client({
+      credentials: vi.fn(async () => ({ user: bob, credentials: [first, second] })),
+      revokeCredential: vi.fn(async () => ({ user: bob, credentials: [{ ...first, state: 'Revoked' as const, revokedAt: '2026-12-20T11:00:00Z' }, second] })),
+    })
+    render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={api}/>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Kubeconfigs of bob' }))
+    const list = await screen.findByRole('region', { name: 'Kubeconfig credentials of bob' })
+    expect(api.credentials).toHaveBeenCalledWith(bob.id)
+    expect(within(list).getAllByRole('button', { name: /^Revoke Credential/ })).toHaveLength(2)
+    fireEvent.click(within(list).getByRole('button', { name: 'Revoke Credential 11111111' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke credential' }))
+    await screen.findByText('Revoked Credential 11111111 of bob. Their other credentials still work.')
+    expect(api.revokeCredential).toHaveBeenCalledWith(bob.id, first.grantId)
+    expect(within(list).getAllByRole('button', { name: /^Revoke Credential/ })).toHaveLength(1)
+    expect(within(list).getByText('Revoked')).toBeInTheDocument()
+  })
+
+  it('offers no credential inspection of a Super Admin to an ordinary Administrator', async () => {
+    const plainAdmin = { ...admin, id: '00000000-0000-4000-8000-000000000003', username: 'admin-two', superAdmin: false }
+    render(<LocalUsers currentUsername="admin-two" onSessionEnded={vi.fn()} client={client({ list: vi.fn(async () => [admin, plainAdmin, bob]) })}/>)
+    await screen.findByRole('region', { name: 'Local user accounts' })
+    expect(screen.queryByRole('button', { name: 'Kubeconfigs of admin-one' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Kubeconfigs of bob' })).toBeInTheDocument()
   })
 
   it('creates a user and shows the one-time code once', async () => {

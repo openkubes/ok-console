@@ -14,7 +14,7 @@ const password = 'Disposable test credential 260!'
 const newPassword = 'Replacement test credential 260!'
 const scope = { environmentId: 'community-preview', tenantIds: ['platform'] }
 const bootstrap = { subject: { id: 'named-bootstrap', method: 'Bootstrap' }, scope, permissions: ['local.users.initialize'], authorizationRevision: 'mapping-1' }
-const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit', '005_local_identity', '012_local_user_management', '014_credential_lifetime_policy']
+const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit', '005_local_identity', '012_local_user_management', '013_local_gateway_credentials', '014_credential_lifetime_policy', '015_credential_inventory']
 
 suite('OK-260 Local User Management on PostgreSQL', () => {
   let admin, runtime, sessions, identity
@@ -43,7 +43,8 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
       GRANT SELECT,UPDATE ON ok_identity.state TO ok260_runtime;
       GRANT INSERT ON ok_identity.audit,ok_console.authentication_audit,ok_console.local_access_audit TO ok260_runtime;
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console,ok_identity TO ok260_runtime;
-      GRANT SELECT, UPDATE ON ok_console.local_credential_policy TO ok260_runtime;`)
+      GRANT SELECT, UPDATE ON ok_console.local_credential_policy TO ok260_runtime;
+      GRANT SELECT, INSERT, UPDATE ON ok_console.local_gateway_credentials TO ok260_runtime;`)
     const runtimeUrl = new URL(url)
     runtimeUrl.username = 'ok260_runtime'
     runtimeUrl.password = 'disposable-runtime-only'
@@ -54,13 +55,15 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
     for (const level of ['log', 'info', 'warn', 'error']) vi.spyOn(console, level).mockImplementation((...args) => { logged.push(args.join(' ')) })
   }, 30000)
   beforeEach(async () => {
-    await admin.query('TRUNCATE ok_console.sessions,ok_console.authentication_audit,ok_identity.accounts,ok_identity.audit,ok_identity.login_throttle')
+    await admin.query('TRUNCATE ok_console.sessions,ok_console.authentication_audit,ok_identity.accounts,ok_identity.audit,ok_identity.login_throttle,ok_console.local_gateway_credentials')
     await admin.query('UPDATE ok_identity.state SET initialized=false')
     await admin.query('UPDATE ok_console.local_credential_policy SET lifetime_days=30')
     await manage('initialize', bootstrap, { username: 'admin-one', password })
   })
   afterAll(async () => {
     vi.restoreAllMocks()
+    // Leave no credential rows for suites that share the disposable database.
+    await admin?.query('TRUNCATE ok_console.local_gateway_credentials')
     await runtime?.end()
     await admin?.end()
   })
@@ -207,5 +210,63 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
     expect((await account('gina')).reset_digest).toMatch(/^[a-f0-9]{64}$/)
     expect((await admin.query("SELECT action FROM ok_identity.audit WHERE action IN ('Created','PasswordReset','PasswordChanged') ORDER BY event_id")).rows.map((row) => row.action))
       .toEqual(['Created', 'Created', 'PasswordReset', 'PasswordChanged'])
+  })
+
+  // OK-214 S1: administrators inspect credential metadata and revoke individual credentials within the role hierarchy.
+  describe('kubeconfig credential inventory (OK-214 S1)', () => {
+    let seq = 0
+    const issue = async (username, { revoked = false } = {}) => {
+      seq += 1
+      const grant = `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`
+      await admin.query(`INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision, expires_at, revoked_at, revoke_reason)
+        SELECT $1, $2, id, $3, clock_timestamp() + interval '30 days', CASE WHEN $4 THEN clock_timestamp() END, CASE WHEN $4 THEN 'Replaced' END
+        FROM ok_identity.accounts WHERE username = $5`, [grant, String(seq).padStart(64, 'a'), 'b'.repeat(64), revoked, username])
+      return grant
+    }
+    const active = async (grant) => (await admin.query('SELECT revoked_at IS NULL AS active FROM ok_console.local_gateway_credentials WHERE grant_id=$1', [grant])).rows[0].active
+
+    it('lists metadata only and revokes one credential while its siblings stay valid', async () => {
+      const actor = await login('admin-one')
+      await manage('create', actor, { username: 'bob', password, consoleReader: true })
+      const bob = await account('bob')
+      const [first, second] = [await issue('bob'), await issue('bob')]
+      const old = await issue('bob', { revoked: true })
+      const listed = await manage('credentials', actor, { id: bob.id })
+      expect(listed.credentials.map((item) => [item.grantId, item.state])).toEqual(expect.arrayContaining([[first, 'Active'], [second, 'Active'], [old, 'Replaced']]))
+      expect(JSON.stringify(listed)).not.toMatch(/token|digest|aaaaaaaa/i)
+      const revoked = await manage('revoke-credential', actor, { id: bob.id, grantId: first })
+      expect(revoked.credentials.find((item) => item.grantId === first)).toMatchObject({ state: 'Revoked', revokedAt: expect.any(String) })
+      expect([await active(first), await active(second)]).toEqual([false, true])
+      expect((await admin.query("SELECT actor_id, target_id, grant_id FROM ok_identity.audit WHERE action='CredentialRevoked'")).rows)
+        .toEqual([{ actor_id: (await account('admin-one')).id, target_id: bob.id, grant_id: first }])
+      // Already revoked, superseded or belonging to another account: nothing changes.
+      expect(await status(manage('revoke-credential', actor, { id: bob.id, grantId: first }))).toBe(404)
+      expect(await status(manage('revoke-credential', actor, { id: bob.id, grantId: old }))).toBe(404)
+      expect(await status(manage('revoke-credential', actor, { id: (await account('admin-one')).id, grantId: second }))).toBe(404)
+      expect(await status(manage('revoke-credential', actor, { id: bob.id, grantId: 'not-a-grant' }))).toBe(400)
+      expect(await active(second)).toBe(true)
+      // The revocation changes no session or account: bob stays signed in and enabled.
+      expect((await account('bob')).revision).toBe(bob.revision)
+    })
+
+    it('keeps the existing hierarchy: Readers have no access and only a Super Admin acts on a Super Admin', async () => {
+      const superAdmin = await login('admin-one')
+      await manage('create', superAdmin, { username: 'admin-two', password, consoleReader: true, administrator: true })
+      await manage('create', superAdmin, { username: 'carol', password, consoleReader: true })
+      const [superGrant, carolGrant] = [await issue('admin-one'), await issue('carol')]
+      const plainAdmin = await login('admin-two')
+      const reader = await login('carol')
+      const ids = { super: (await account('admin-one')).id, carol: (await account('carol')).id }
+      expect(await status(manage('credentials', reader, { id: ids.carol }))).toBe(403)
+      expect(await status(manage('revoke-credential', reader, { id: ids.carol, grantId: carolGrant }))).toBe(403)
+      expect(await status(manage('credentials', plainAdmin, { id: ids.super }))).toBe(403)
+      expect(await status(manage('revoke-credential', plainAdmin, { id: ids.super, grantId: superGrant }))).toBe(403)
+      expect(await active(superGrant)).toBe(true)
+      // An ordinary Administrator manages a Reader's credentials; a Super Admin manages anyone's.
+      await manage('revoke-credential', plainAdmin, { id: ids.carol, grantId: carolGrant })
+      expect(await active(carolGrant)).toBe(false)
+      await manage('revoke-credential', superAdmin, { id: ids.super, grantId: superGrant })
+      expect(await active(superGrant)).toBe(false)
+    })
   })
 })

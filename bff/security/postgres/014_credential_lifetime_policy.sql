@@ -12,7 +12,8 @@ UPDATE ok_identity.accounts SET super_admin = true, revision = revision + 1
 ALTER TABLE ok_identity.audit DROP CONSTRAINT IF EXISTS audit_action_check;
 ALTER TABLE ok_identity.audit ADD CONSTRAINT audit_action_check
   CHECK (action IN ('Initialized','Created','Disabled','Recovered','LoginGranted','LoginDenied',
-                    'Enabled','RoleChanged','PasswordReset','PasswordChanged','PolicyChanged'));
+                    'Enabled','RoleChanged','PasswordReset','PasswordChanged','PolicyChanged')) NOT VALID;
+-- NOT VALID: re-applying this migration must not reject audit rows that later migrations allow (015).
 
 -- lifetime_days NULL means "Never expires". The policy applies when a credential is issued; it never
 -- changes credentials that already exist, which remain individually revocable.

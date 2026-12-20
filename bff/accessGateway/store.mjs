@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { pgQuery } from '../security/pgFailure.mjs'
+import { CREDENTIAL_COLUMNS, CREDENTIAL_LIST_LIMIT, credentialView } from './credentials.mjs'
 
 const durableWal = "current_setting('fsync') = 'on' AND current_setting('synchronous_commit') IN ('on', 'remote_apply')"
 
@@ -86,6 +87,26 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
           WHERE NOT $10 OR (${durableWal})
       `, [requestId, profile.installationId, profile.environmentId, profile.tenantId, profile.clusterUid,
         profile.enrollmentId, profile.revision, profile.username, accountId, requireDurableAudit])
+      return result.rowCount
+    },
+    // OK-214 S1: the account's credentials as metadata (never the token or its digest), newest first.
+    async list(accountId) {
+      const result = await pgQuery(pool, `SELECT ${CREDENTIAL_COLUMNS} FROM ok_console.local_gateway_credentials
+        WHERE account_id = $1::uuid ORDER BY issued_at DESC, grant_id LIMIT ${CREDENTIAL_LIST_LIMIT}`, [accountId])
+      return result.rows.map(row => credentialView(row, { revision: profile.revision }))
+    },
+    // Revokes one active credential of the account; its siblings stay valid. Audited atomically with the grant ID.
+    async revokeGrant(accountId, grantId, requestId) {
+      const result = await pgQuery(pool, `
+        WITH revoked AS (
+          UPDATE ok_console.local_gateway_credentials SET revoked_at = clock_timestamp(), revoke_reason = 'Revoked'
+          WHERE account_id = $9::uuid AND grant_id = $11::uuid AND revoked_at IS NULL
+          RETURNING grant_id, revision
+        )
+        ${auditColumns} SELECT $1,grant_id,$2,$3,$4,$5,$6,COALESCE(revision,$7),$8,'revoke-one','revoked',204,NULL,NULL FROM revoked
+          WHERE NOT $10 OR (${durableWal})
+      `, [requestId, profile.installationId, profile.environmentId, profile.tenantId, profile.clusterUid,
+        profile.enrollmentId, profile.revision, profile.username, accountId, requireDurableAudit, grantId])
       return result.rowCount
     },
     async audit(event) {

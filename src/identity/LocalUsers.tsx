@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { createLocalUsersClient, LocalUsersError, type CredentialPolicy, type IssuedReset, type LocalUser, type Role } from './localUsersClient'
+import { createLocalUsersClient, LocalUsersError, type CredentialPolicy, type IssuedReset, type KubeconfigCredential, type LocalUser, type Role } from './localUsersClient'
+import { CredentialList } from '../kubeconfig/CredentialList'
+import { credentialName } from '../kubeconfig/credentialName'
 import './localUsers.css'
 
 type Client = ReturnType<typeof createLocalUsersClient>
@@ -64,6 +66,46 @@ function CredentialLifetime({ client, editable, onSessionEnded }: { client: Clie
   </section>
 }
 
+// OK-214 S1: an Administrator inspects a user's kubeconfig credentials (metadata only) and revokes them individually.
+function UserCredentials({ client, user, onClose, onSessionEnded }: { client: Client, user: LocalUser, onClose: () => void, onSessionEnded: () => void }) {
+  const [credentials, setCredentials] = useState<KubeconfigCredential[]>()
+  const [confirming, setConfirming] = useState<KubeconfigCredential>()
+  const [busy, setBusy] = useState<string>()
+  const [message, setMessage] = useState<{ text: string, error: boolean }>()
+  const fail = useCallback((failure: unknown) => {
+    if (failure instanceof LocalUsersError && failure.status === 401) return onSessionEnded()
+    setMessage({ text: failure instanceof LocalUsersError && failure.status === 404 ? 'That credential is no longer active.'
+      : failure instanceof Error ? failure.message : 'The credentials are unavailable.', error: true })
+  }, [onSessionEnded])
+  useEffect(() => {
+    setCredentials(undefined); setMessage(undefined); setConfirming(undefined)
+    client.credentials(user.id).then(result => setCredentials(result.credentials)).catch(fail)
+  }, [client, user.id, fail])
+  const revoke = async (credential: KubeconfigCredential) => {
+    setBusy(credential.grantId); setMessage(undefined)
+    try {
+      setCredentials((await client.revokeCredential(user.id, credential.grantId)).credentials)
+      setMessage({ text: `Revoked ${credentialName(credential)} of ${user.username}. Their other credentials still work.`, error: false })
+    } catch (failure) {
+      fail(failure)
+      client.credentials(user.id).then(result => setCredentials(result.credentials)).catch(() => {})
+    } finally { setBusy(undefined); setConfirming(undefined) }
+  }
+  return <section className="panel local-users-section" aria-labelledby="user-credentials-title">
+    <div className="panel-title"><div><span className="eyebrow">Kubeconfig credentials</span><h2 id="user-credentials-title">{user.username}</h2></div>
+      <button type="button" className="secondary-button" onClick={onClose}>Close</button></div>
+    <p>Credentials {user.username} downloaded with Get kubeconfig. Tokens are never shown. Revoking one credential leaves the others valid; disable the account to end all of them.</p>
+    {credentials === undefined && !message && <p role="status">Loading credentials…</p>}
+    {credentials && <CredentialList credentials={credentials} owner={user.username} busy={busy} onRevoke={setConfirming}/>}
+    {confirming && <div className="local-users-confirm" role="alertdialog" aria-labelledby="revoke-credential-title">
+      <p id="revoke-credential-title">Revoke {credentialName(confirming)} of {user.username}? Kubeconfig files using it stop working at their next request.</p>
+      <button type="button" className="secondary-button local-users-danger" disabled={busy !== undefined} onClick={() => revoke(confirming)}>Revoke credential</button>
+      <button type="button" className="secondary-button" disabled={busy !== undefined} onClick={() => setConfirming(undefined)}>Cancel</button>
+    </div>}
+    {message && <p className={message.error ? 'local-users-error' : 'local-users-note'} role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+  </section>
+}
+
 function ChangePassword({ client, onSessionEnded }: { client: Client, onSessionEnded: () => void }) {
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
@@ -108,6 +150,7 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
   const [busy, setBusy] = useState<string>()
   const [username, setUsername] = useState('')
   const [role, setRole] = useState<Role>('Reader')
+  const [inspecting, setInspecting] = useState<string>()
 
   const load = useCallback(async () => {
     try {
@@ -178,7 +221,10 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
                 <option>Reader</option><option>Administrator</option><option disabled={!selfSuper}>Super Admin</option></select></td>
               <td><span className={`status ${user.enabled ? 'status-ready' : 'status-failed'}`}>{user.enabled ? 'Enabled' : 'Disabled'}</span>{user.resetPending && user.enabled && <small>Password setup pending</small>}</td>
               <td>{formatTime(user.createdAt)}</td>
-              <td><div className="local-users-actions">{!self && <>
+              <td><div className="local-users-actions">
+                {!(user.superAdmin && !selfSuper) && <button type="button" className="secondary-button" aria-pressed={inspecting === user.id}
+                  aria-label={`Kubeconfigs of ${user.username}`} onClick={() => setInspecting(inspecting === user.id ? undefined : user.id)}>Kubeconfigs</button>}
+                {!self && <>
                 {user.enabled && <button type="button" className="secondary-button" disabled={pending} onClick={() => run(`reset:${user.id}`, () => client.reset(user.id), (changed) => `Issued a one-time code for ${changed.username}. Their sessions were signed out.`, 'Password reset')}>Reset password</button>}
                 {user.enabled
                   ? confirmingDisable === user.id
@@ -191,6 +237,10 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
         </table></div>
       </section>
     </>}
+    {access === 'admin' && users && (() => {
+      const selected = users.find(user => user.id === inspecting)
+      return selected && <UserCredentials client={client} user={selected} onClose={() => setInspecting(undefined)} onSessionEnded={onSessionEnded}/>
+    })()}
     {access === 'admin' && users && <CredentialLifetime client={client} editable={selfSuper} onSessionEnded={onSessionEnded}/>}
     <ChangePassword client={client} onSessionEnded={onSessionEnded}/>
   </div>

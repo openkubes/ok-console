@@ -38,3 +38,6 @@
 .local-users-choice input[type="number"] { width: 96px; }
 .local-users-warning { grid-column: 1 / -1; margin: 0; padding: 10px 14px; border-left: 3px solid var(--red); border-radius: 10px; background: var(--red-soft); font-size: 13px; }
 .local-users-note { margin: 12px 0 0; padding: 10px 14px; border-left: 3px solid var(--green); border-radius: 10px; background: var(--green-soft); font-size: 13px; }
+/* OK-214 S1: confirmation before revoking one kubeconfig credential. */
+.local-users-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding: 10px 14px; border-left: 3px solid var(--red); border-radius: 10px; background: var(--red-soft); }
+.local-users-confirm p { flex: 1 1 260px; margin: 0; font-size: 13px; }

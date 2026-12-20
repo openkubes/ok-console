@@ -45,7 +45,8 @@ const setup = () => {
     session: { idleExpiresAt: expiry, absoluteExpiresAt: expiry }, csrfDigest: digestSessionValue(csrf),
   }
   const store = { find: vi.fn(async () => ({ account_id: profile.operator.subject, grant_id: 'fixture-grant' })),
-    accountEnabled: vi.fn(async () => true), revoke: vi.fn(async () => 1),
+    accountEnabled: vi.fn(async () => true), revoke: vi.fn(async () => 1), revokeGrant: vi.fn(async () => 1),
+    list: vi.fn(async () => [{ grantId: 'g', issuedAt: observedAt, expiresAt: null, state: 'Active' }]),
     audit: vi.fn(async () => {}), issue: vi.fn(async () => ({ token: 'fixture-gateway-token', expiresAt: new Date('2027-01-18T00:00:00Z') })) }
   const sessions = { resolve: vi.fn(async () => context), resolveDigest: vi.fn(async () => context) }
   const enrollment = { eligible: vi.fn(async () => [row]), revokedPullRoutes: vi.fn(async () => []) }
@@ -123,6 +124,39 @@ describe('Local gateway Console adapter', () => {
     expect(store.revoke).not.toHaveBeenCalled()
     expect(await revoke({ cookie: 'fixture-cookie', origin: expectedOrigin, 'x-csrf-token': csrf })).toBe(204)
     expect(store.revoke).toHaveBeenCalledWith(profile.operator.subject, expect.any(String))
+  })
+
+  it('lists the caller\'s own credentials and revokes one grant of the caller only (OK-214 S1)', async () => {
+    const { adapter, store, sessions, context } = setup()
+    const grant = '11111111-1111-4111-8111-111111111111'
+    const call = async (method: string, url: string, headers: Record<string, string> = { cookie: 'fixture-cookie', origin: expectedOrigin, 'x-csrf-token': csrf }) => {
+      const response = { writeHead: vi.fn(), end: vi.fn(), headersSent: false, destroy: vi.fn() }
+      await adapter.revokeHandler({ request: { method, url, headers }, response })
+      return { status: response.writeHead.mock.calls[0][0], body: response.end.mock.calls[0][0] }
+    }
+    const listed = await call('GET', download + '-credentials')
+    expect(listed.status).toBe(200)
+    expect(JSON.parse(listed.body)).toEqual({ credentials: [{ grantId: 'g', issuedAt: observedAt, expiresAt: null, state: 'Active' }] })
+    expect(store.list).toHaveBeenCalledWith(profile.operator.subject)
+    expect(listed.body).not.toMatch(/okg_v1_|digest/)
+    // Only GET without parameters lists; a revocation needs CSRF; a malformed or repeated grant is rejected.
+    expect((await call('POST', download + '-credentials')).status).toBe(404)
+    expect((await call('GET', download + '-credentials?account=x')).status).toBe(404)
+    expect((await call('POST', `${download}-revoke?grant=${grant}`, { cookie: 'fixture-cookie', origin: expectedOrigin })).status).toBe(403)
+    expect((await call('POST', `${download}-revoke?grant=not-a-grant`)).status).toBe(400)
+    expect((await call('POST', `${download}-revoke?grant=${grant}&grant=${grant}`)).status).toBe(404)
+    expect((await call('POST', `${download}-revoke?grant=${grant}&account=other`)).status).toBe(404)
+    expect(store.revokeGrant).not.toHaveBeenCalled()
+    expect((await call('POST', `${download}-revoke?grant=${grant}`)).status).toBe(204)
+    expect(store.revokeGrant).toHaveBeenCalledWith(profile.operator.subject, grant, expect.any(String))
+    expect(store.revoke).not.toHaveBeenCalled()
+    // A grant that is not the caller's (or no longer active) is reported as not found.
+    store.revokeGrant.mockResolvedValueOnce(0)
+    expect((await call('POST', `${download}-revoke?grant=${grant}`)).status).toBe(404)
+    // A Local user who is not the profile's operator sees and revokes nothing.
+    sessions.resolve.mockResolvedValue({ ...context, subject: { ...context.subject, subjectId: '99999999-9999-4999-8999-999999999999' } })
+    expect((await call('GET', download + '-credentials')).status).toBe(403)
+    expect((await call('POST', `${download}-revoke?grant=${grant}`)).status).toBe(403)
   })
 
   it('rejects a grant when the enrollment belongs to another cluster UID', async () => {

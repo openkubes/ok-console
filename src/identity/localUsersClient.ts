@@ -6,6 +6,11 @@ export type LocalUser = { id: string, username: string, enabled: boolean, admini
 export type CredentialPolicy = { lifetimeDays: number | null, updatedAt: string }
 export type IssuedReset = { user: LocalUser, resetCode: string, resetExpiresAt: string }
 export type Role = 'Reader' | 'Administrator' | 'Super Admin'
+/** OK-214 S1: kubeconfig credential metadata. Tokens are never returned. */
+export type KubeconfigCredential = {
+  grantId: string, label?: string, issuedAt: string, expiresAt: string | null, lastUsedAt?: string, revokedAt?: string,
+  state: 'Active' | 'Expired' | 'Revoked' | 'Replaced' | 'Inactive',
+}
 
 export const localUsersEnabled = ['local', 'local-oidc'].includes(String(import.meta.env.VITE_CONSOLE_AUTH_MODE))
 
@@ -52,6 +57,9 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
     disable: (id: string) => request<{ user: LocalUser }>('disable', { id }, 'The last enabled administrator or Super Admin cannot be disabled.'),
     enable: (id: string) => request<IssuedReset>('enable', { id }, 'This account is already enabled.'),
     reset: (id: string) => request<IssuedReset>('reset', { id }, 'Enable the account first. Use Change password for your own account.'),
+    credentials: (id: string) => request<{ user: LocalUser, credentials: KubeconfigCredential[] }>('credentials', { id }, 'Only a Super Admin can manage a Super Admin\'s credentials.'),
+    revokeCredential: (id: string, grantId: string) => request<{ user: LocalUser, credentials: KubeconfigCredential[] }>('revoke-credential', { id, grantId },
+      'Only a Super Admin can manage a Super Admin\'s credentials.'),
     changePassword: (currentPassword: string, newPassword: string) => request<{ changed: true }>('change-password', { currentPassword, newPassword }, 'Your account changed meanwhile. Sign in again.'),
   }
 }

@@ -58,3 +58,7 @@ export const assertUnavailableMetrics = async (page: Page) => {
   await expect(metrics.locator('.metric > strong')).toHaveText(Array(4).fill('Unavailable'))
   await expect(metrics.locator('.metric > small')).toHaveText(Array(4).fill('Not available while observations are incomplete'))
 }
+
+/** The Console's opt-in negotiation headers, forwarded by test proxies that replay browser requests to a local BFF. */
+export const openKubesHeaders = (request: { headers(): Record<string, string> }) =>
+  Object.fromEntries(Object.entries(request.headers()).filter(([name]) => name.startsWith('x-openkubes-')))

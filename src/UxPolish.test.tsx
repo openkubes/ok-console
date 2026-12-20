@@ -315,7 +315,11 @@ it.each(['immutable basis', 'null metric', 'Current fixture'])('U7 suppression a
   await screen.findByRole('heading', { name: 'Welcome to OpenKubes' })
   await screen.findByRole('button', { name: /Sign out of/ })
   expect(document.querySelector('.data-warning strong')).toHaveTextContent(cause === 'immutable basis' ? 'Some readiness is based on retained receipts' : cause === 'null metric' ? 'Some platform observations are unavailable' : 'Observation unavailable - readiness Unknown')
-  document.querySelectorAll('.metric > strong').forEach(el => expect(el).toHaveTextContent(/^Unavailable$/))
+  const tiles = [...document.querySelectorAll('.metric > strong')]
+  // A configured metric gap never suppresses the observed cluster count.
+  if (cause === 'null metric') expect(tiles.shift()).toHaveTextContent(new RegExp(`^${data.clusters.length}$`))
+  expect(tiles.length).toBeGreaterThan(0)
+  tiles.forEach(el => expect(el).toHaveTextContent(/^Unavailable$/))
 })
 
 

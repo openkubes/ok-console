@@ -177,6 +177,25 @@ VM entries contain name, namespace, management classification, status,
 conditions, compute, OS, storage, and addresses. Storage, compute and OS values
 can be unknown when the corresponding observations are unavailable.
 
+## Configured overview metrics
+
+`PlatformOverview.data.capabilities`, `workloadClaims` and `openFindings` stay
+required, as in RC.46. A category no source observes carries null leaves
+(unknown), never invented values. `capabilities` is configured once the
+authorized projection carries capability records or the Producer declares it;
+`workloadClaims` and `openFindings` only when the Producer declares them in the
+optional observed-state field `data.metricCoverage`.
+
+A client that sends the request header `X-OpenKubes-Metric-Coverage: v1`
+additionally receives the optional `data.configuredMetrics`: the distinct
+configured category names. A category not listed is not configured; the browser
+shows no card and reports no degradation for it. A listed category with null
+leaves is a genuine observation gap and is shown as unavailable. Without the
+header the response is unchanged and validates against the RC.46 schema
+(`bff/fixtures/compat/presentation-v0alpha1-rc46.schema.json`, checked in
+`bff/presentation.test.ts`); a browser that receives no declaration treats every
+category as configured.
+
 ## Shared conformance baseline
 
 [`baseline.json`](baseline.json) records the source commit for the schema and

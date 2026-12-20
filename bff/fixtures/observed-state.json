@@ -5,6 +5,7 @@
     "id": "community-preview",
     "displayName": "Community preview"
   },
+  "metricCoverage": ["capabilities", "workloadClaims", "openFindings"],
   "metrics": [
     {
       "ownership": {

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { assertUnavailableMetrics, assertCurrentFixture, injectBffFailure, signInPrototype } from './support'
+import { assertUnavailableMetrics, assertCurrentFixture, injectBffFailure, signInPrototype, openKubesHeaders } from './support'
 
 test('default recorded fixtures show Unknown without failure injection', async ({ page }) => {
   await signInPrototype(page)
@@ -78,7 +78,7 @@ test('stale Current Evidence renders the affected cluster Unknown', async ({ pag
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error('No fixture server address')
     await page.route('**/api/console/v0/**', async route => {
-      const response = await fetch(`http://127.0.0.1:${address.port}${new URL(route.request().url()).pathname}`)
+      const response = await fetch(`http://127.0.0.1:${address.port}${new URL(route.request().url()).pathname}`, { headers: openKubesHeaders(route.request()) })
       await route.fulfill({ status: response.status, contentType: 'application/json', body: await response.text() })
     })
     await signInPrototype(page)

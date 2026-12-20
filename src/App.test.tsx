@@ -272,6 +272,53 @@ describe('OpenKubes Console', () => {
     }
   })
 
+  it('presents live observations without unconfigured metrics, degradation or prototype wording', async () => {
+    const data = structuredClone(platformFixture)
+    Object.assign(data, { source: 'bff', freshness: 'Current', clusterListFreshness: 'Current', warnings: [], claims: [] })
+    data.clusters.forEach(cluster => { cluster.freshness = 'Current'; cluster.readiness = 'Ready' })
+    data.evidence.forEach(item => { item.freshness = 'Current'; item.outcome = 'Ready'; item.immutable = false })
+    const total = data.clusters.length
+    const unobserved = { total: null, ready: null, pending: null, failed: null, unknown: null }
+    data.overview = {
+      clusters: { total, ready: total, pending: 0, failed: 0, unknown: 0 }, managementPlane: null, recentPlacements: [],
+      capabilities: unobserved, workloadClaims: unobserved, openFindings: { total: null, critical: null }, configuredMetrics: [],
+    }
+    const liveAuth: ConsoleAuthClient = {
+      mode: 'oidc', restoreSession: async () => ({ method: 'oidc', identity: 'Live Viewer', source: 'test', assurance: 'Federated', expiresIn: '1h' }),
+      startOidc: vi.fn(), authenticateLocal: vi.fn(), logout: vi.fn(),
+    }
+    const getSnapshot = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(data)
+    dataMode.value = 'bff'
+    try {
+      render(<App auth={liveAuth}/>)
+      await screen.findByRole('button', { name: /Sign out of/ })
+      const metrics = screen.getByRole('region', { name: 'Platform metrics' })
+      expect([...metrics.querySelectorAll('.metric-top > span:first-child')].map(item => item.textContent)).toEqual(['Clusters'])
+      expect(metrics.querySelector('.metric > strong')).toHaveTextContent(String(total))
+      expect(metrics.querySelector('.metric > small')).toHaveTextContent(`${total} ready · 0 management plane`)
+      expect(document.querySelector('.data-warning')).toBeNull()
+      expect(document.querySelector('.context-switcher')).toBeNull()
+      expect(document.querySelector('.product-footer > span')).toHaveTextContent(/^OpenKubes Platform Console$/)
+      expect(document.querySelector('.product-footer')).not.toHaveTextContent('Prototype')
+      window.location.hash = '#/evidence'
+      fireEvent(window, new Event('hashchange'))
+      expect(await screen.findByRole('heading', { name: 'Evidence & Audit' })).toBeInTheDocument()
+      expect(screen.queryByText('Roadmap preview')).not.toBeInTheDocument()
+      expect(screen.queryByText(/Preview only/)).not.toBeInTheDocument()
+    } finally {
+      getSnapshot.mockRestore()
+      dataMode.value = 'fixture'
+    }
+  })
+
+  it('keeps prototype wording and roadmap preview in fixture mode', async () => {
+    window.location.hash = '#/evidence'
+    await renderSignedIn()
+    expect(await screen.findByText('Roadmap preview')).toBeInTheDocument()
+    expect(document.querySelector('.context-switcher')).toHaveTextContent('DistributionOpenKubes Platform')
+    expect(document.querySelector('.product-footer > span')).toHaveTextContent(/^OpenKubes Console Prototype$/)
+  })
+
   it('keeps a configured VM source visible when it fails, and omits prototype cluster actions in live mode', async () => {
     const snapshot = structuredClone(platformFixture)
     const hosting = snapshot.clusters[0]
@@ -699,11 +746,16 @@ it('shows unavailable observed metrics and no invented management plane for a te
   const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValueOnce(snapshot)
   try {
     await renderSignedIn()
-    expect(await screen.findAllByText('Unavailable')).toHaveLength(4)
-    for (const card of document.querySelectorAll('.metric')) {
+    // Configured categories with null values are genuine gaps; the cluster count stays observed.
+    expect(await screen.findAllByText('Unavailable')).toHaveLength(3)
+    const [clustersCard, ...metricCards] = document.querySelectorAll('.metric')
+    expect(clustersCard.querySelector('strong')).toHaveTextContent('4')
+    expect(clustersCard.querySelector('small')).toHaveTextContent('2 ready · 0 management plane')
+    for (const card of metricCards) {
       expect(card.querySelector('strong')).toHaveTextContent('Unavailable')
       expect(card.querySelector('small')).toHaveTextContent('Not available while observations are incomplete')
     }
+    expect(document.querySelector('.data-warning strong')).toHaveTextContent('Some platform observations are unavailable')
     expect(document.querySelector('.management-ribbon')).toBeNull()
     window.location.hash = '#/clusters'
     fireEvent(window, new Event('hashchange'))
@@ -823,8 +875,9 @@ it.each(['mixed', 'envelope', 'capability', 'unloaded-capability', 'missing-deta
     const card = document.querySelectorAll('.cluster-card')[0]
     expect(card).toHaveTextContent(current ? 'Current observation' : scenario === 'missing-detail' ? 'Observation unavailable' : 'Last observed')
     expect(card.querySelectorAll('.live-dot')).toHaveLength(current ? 1 : 0)
-    // Overview metrics remain suppressed by the list aggregate even with a current row.
-    expect([...document.querySelectorAll('.metrics-grid .metric > strong')].map(item => item.textContent)).toEqual(Array(4).fill('Unavailable'))
+    // The cluster count remains suppressed by the list aggregate even with a current row. Without an overview
+    // projection no metric category is configured, so no other card is shown.
+    expect([...document.querySelectorAll('.metrics-grid .metric > strong')].map(item => item.textContent)).toEqual(['Unavailable'])
     window.location.hash = '#/clusters'; fireEvent(window, new Event('hashchange'))
     await screen.findByText('Some observations are stale')
     const fresh = screen.getByRole('button', { name: 'Open fresh' }).closest('.table-row')!

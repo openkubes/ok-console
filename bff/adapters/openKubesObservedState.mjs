@@ -358,6 +358,15 @@ const normalizeMetricBucket = (value, path, environmentId) => {
   }
 }
 
+export const METRIC_CATEGORIES = Object.freeze(['capabilities', 'workloadClaims', 'openFindings'])
+
+// Optional Producer declaration of the aggregate categories it actually observes. Older Producers send
+// nothing; unknown names and malformed values declare nothing rather than rejecting the envelope.
+const normalizeMetricCoverage = (value) => {
+  if (!Array.isArray(value)) return []
+  return METRIC_CATEGORIES.filter((category) => value.includes(category))
+}
+
 // Cleanup must not replace the status, contract or size failure already observed.
 const cancelBody = async (body) => {
   try { await body?.cancel() } catch { /* Ignore cleanup errors. */ }
@@ -397,6 +406,7 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
   if (!timestamp(observedAt)) throw new Error('$.metadata.observedAt must be an ISO timestamp.')
   const environment = record(data.environment, '$.data.environment')
   const environmentId = identifierString(environment.id, '$.data.environment.id')
+  const metricCoverage = normalizeMetricCoverage(data.metricCoverage)
   const metrics = list(data.metrics, '$.data.metrics').map((bucket, index) => normalizeMetricBucket(bucket, `$.data.metrics[${index}]`, environmentId))
   const rawClusters = list(data.clusters, '$.data.clusters')
   const rawEvidence = list(data.evidence, '$.data.evidence')
@@ -491,9 +501,10 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
     item.freshness = stale || itemAgeMs < -MAX_FUTURE_SKEW_MS
       || (item.classification === 'Current' && itemAgeMs > staleAfterMs) ? 'Stale' : 'Current'
   }
-  const affectedTenants = new Set([...withheldTenants, ...evidence.filter((item) => !timestamp(item.observedAt) || item.freshness === 'Stale').map((item) => item.ownership.tenantId)])
+  // Only envelope staleness and withheld clusters make a tenant's aggregate unknown. Stale or invalid
+  // individual Evidence is presented on its own cluster and Evidence item, not on unrelated aggregates.
   for (const bucket of metrics) {
-    if (stale || affectedTenants.has(bucket.ownership.tenantId)) {
+    if (stale || withheldTenants.has(bucket.ownership.tenantId)) {
       for (const category of ['capabilities', 'workloadClaims']) {
         for (const field of ['ready', 'pending', 'failed', 'unknown']) bucket[category][field] = null
       }
@@ -553,6 +564,7 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
       displayName: displayString(environment.displayName, '$.data.environment.displayName', (value) => words(value) || value === environmentId),
     },
     metrics,
+    metricCoverage,
     clusters,
     placements,
     ...(workloadInventory ? { workloadInventory } : {}),

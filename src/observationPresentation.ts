@@ -1,6 +1,6 @@
 import { formatObservedAt } from './formatObservedAt'
 import type { Cluster, EvidenceRef, PlatformSnapshot, WorkloadClaim } from './domain/contracts'
-import type { Freshness } from './domain/presentationContract'
+import { METRIC_CATEGORIES, metricConfigured, type Freshness } from './domain/presentationContract'
 
 /** Unknown outranks stale; only explicit producer verdicts can grant currency. */
 export function conservativeVerdict(...verdicts: (Freshness | undefined)[]): Freshness {
@@ -78,14 +78,19 @@ export function overviewPresentation(data: PlatformSnapshot) {
   const stale = items.filter(item => item.verdict === 'Stale').length
   const historical = items.filter(item => item.verdict === 'Current' && !item.current).length
   const evidence = data.evidence.filter(item => !item.immutable).map(item => evidencePresentation(item))
-  const metrics = data.overview && [data.overview.capabilities, data.overview.workloadClaims, data.overview.openFindings]
-  const metricsVerdict = metrics?.some(metric => Object.values(metric).some(value => value === null)) ? 'Unknown' : 'Current'
-  const verdict = conservativeVerdict(data.freshness, data.clusterListFreshness, metricsVerdict, historical ? 'Stale' : 'Current', ...items.map(item => item.verdict), ...evidence.map(item => item.verdict))
+  // A category no source observes is not a gap; a configured category with null values is a genuine observation gap.
+  const overview = data.overview
+  const metrics = overview ? METRIC_CATEGORIES.filter(category => metricConfigured(overview, category)).map(category => overview[category]) : []
+  const metricsVerdict = metrics.some(metric => Object.values(metric).some(value => value === null)) ? 'Unknown' : 'Current'
+  // Cluster, placement and Evidence observations; aggregate metric categories never qualify the cluster counts.
+  const observationsVerdict = conservativeVerdict(data.freshness, data.clusterListFreshness, historical ? 'Stale' : 'Current', ...items.map(item => item.verdict), ...evidence.map(item => item.verdict))
+  const verdict = conservativeVerdict(observationsVerdict, metricsVerdict)
   const presentation = observationPresentation({ freshness: verdict, state: 'Ready', fixture: data.source !== 'bff' })
-  if (data.source !== 'bff') return presentation
-  if (unavailable || stale || historical) return { ...presentation, current: false, label: [stale && `${stale} item${stale === 1 ? '' : 's'} stale`, historical && `${historical} item${historical === 1 ? '' : 's'} historical`, unavailable && `${unavailable} unavailable`].filter(Boolean).join(', ') + '. Readiness is suppressed for affected items.' }
-  if (metricsVerdict === 'Unknown') return { ...presentation, current: false, label: 'Metrics unavailable' }
-  return presentation
+  if (data.source !== 'bff') return { ...presentation, clustersCurrent: presentation.current }
+  const clustersCurrent = observationsVerdict === 'Current'
+  if (unavailable || stale || historical) return { ...presentation, clustersCurrent, current: false, label: [stale && `${stale} item${stale === 1 ? '' : 's'} stale`, historical && `${historical} item${historical === 1 ? '' : 's'} historical`, unavailable && `${unavailable} unavailable`].filter(Boolean).join(', ') + '. Readiness is suppressed for affected items.' }
+  if (metricsVerdict === 'Unknown') return { ...presentation, clustersCurrent, current: false, label: 'Metrics unavailable' }
+  return { ...presentation, clustersCurrent }
 }
 
 /** Producer prose describes its observation; retain it as history when currency is suppressed. */

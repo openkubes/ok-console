@@ -218,6 +218,12 @@
         "clusters": { "$ref": "#/$defs/statusCount" },
         "capabilities": { "$ref": "#/$defs/observedMetricCount" },
         "workloadClaims": { "$ref": "#/$defs/observedMetricCount" },
+        "configuredMetrics": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 3,
+          "items": { "enum": ["capabilities", "workloadClaims", "openFindings"] }
+        },
         "openFindings": {
           "type": "object",
           "additionalProperties": false,

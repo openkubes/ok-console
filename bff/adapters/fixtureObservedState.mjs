@@ -27,6 +27,7 @@ export class FixtureObservedStateAdapter {
         data: {
           environment: fixture.environment,
           metrics: fixture.metrics,
+          ...(fixture.metricCoverage !== undefined ? { metricCoverage: fixture.metricCoverage } : {}),
           clusters: fixture.clusters,
           placements: fixture.placements,
           evidence: fixture.evidence,

@@ -13,6 +13,7 @@ import {
   clusterDetailProjection,
   clusterListProjection,
   evidenceProjection,
+  METRIC_COVERAGE_HEADER,
   overviewProjection,
   sessionProjection,
 } from './presentation.mjs'
@@ -138,7 +139,7 @@ const withheldInProjection = (snapshot) => JSON.stringify({
   placements: snapshot.placements, evidence: snapshot.evidence,
 }).includes(REDACTED_TEXT)
 
-const routeResponse = ({ pathname, snapshot, identity, now, correlationId, failure }) => {
+const routeResponse = ({ pathname, snapshot, identity, now, correlationId, failure, metricCoverage = false }) => {
   const warnings = (snapshot.sourceHealth?.warnings ?? []).filter((warning) => warning.code !== 'REDACTED')
   if (withheldInProjection(snapshot)) {
     warnings.push({ code: 'REDACTED', message: 'Observed-state values were withheld by grammar checks or the Console redaction boundary.' })
@@ -193,7 +194,7 @@ const routeResponse = ({ pathname, snapshot, identity, now, correlationId, failu
     return successResponse('SessionContext', sessionProjection(snapshot, identity, expiresAt), meta)
   }
   if (pathname === `${ROUTE_PREFIX}/overview`) {
-    const data = overviewProjection(snapshot)
+    const data = overviewProjection(snapshot, { metricCoverage })
     if (failure === 'degraded') data.recentPlacements = data.recentPlacements.slice(0, 1)
     return successResponse('PlatformOverview', data, meta)
   }
@@ -462,6 +463,7 @@ export const createConsoleBffHandler = ({
         now,
         correlationId: requestCorrelationId,
         failure,
+        metricCoverage: request.headers[METRIC_COVERAGE_HEADER] === 'v1',
       })
       sendJson(response, 200, payload, requestCorrelationId)
     } catch (error) {

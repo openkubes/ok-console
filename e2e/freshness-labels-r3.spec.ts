@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { createConsoleBffHandler, prototypeAuthorizer } from '../bff/app.mjs'
 import { normalizeOpenKubesObservedState } from '../bff/adapters/openKubesObservedState.mjs'
-import { signInPrototype } from './support'
+import { signInPrototype, openKubesHeaders } from './support'
 
 test('fresh producer changes content while Detail and widget remain open', async ({ page }) => {
   const golden = JSON.parse((await readFile(new URL('../bff/openKubesObservedState.fixtures.json', import.meta.url), 'utf8')).replaceAll('openkubes-management', 'community-preview'))
@@ -23,7 +23,7 @@ test('fresh producer changes content while Detail and widget remain open', async
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('Missing BFF listener')
   await page.route('**/api/console/v0/**', async route => {
-    const response = await fetch(`http://127.0.0.1:${address.port}${new URL(route.request().url()).pathname}`)
+    const response = await fetch(`http://127.0.0.1:${address.port}${new URL(route.request().url()).pathname}`, { headers: openKubesHeaders(route.request()) })
     await route.fulfill({ status: response.status, contentType: 'application/json', body: await response.text() })
   })
   try {

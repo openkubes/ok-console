@@ -389,7 +389,17 @@ for the management plane's tenant, or a management-plane count other than one
 reject the snapshot. Invalid Evidence, placements or metric buckets unrelated
 to a withheld cluster and unresolved or cross-owner references among remaining
 objects still reject. Withheld owners have metric breakdown leaves set to null,
-as for unknown Evidence coverage; other tenants' buckets are unchanged. Only an
+as does every owner when the envelope is stale; other tenants' buckets are
+unchanged. Stale or invalid individual Evidence is presented on its own cluster
+and Evidence item and does not null aggregates. The optional
+`data.metricCoverage` array declares which aggregate categories
+(`capabilities`, `workloadClaims`, `openFindings`) the Producer observes;
+unknown names and malformed values are ignored. `capabilities` is configured
+when the authorized projection has capability records or the Producer declares
+it, `workloadClaims`/`openFindings` only when declared. `PlatformOverview` keeps
+its v0alpha1 shape: an unconfigured category carries null leaves (unknown, never
+invented zeros). A client that sends `X-OpenKubes-Metric-Coverage: v1` also
+receives `configuredMetrics`, the list of configured categories. Only an
 operator log count reports withholding; tenant responses carry no placeholder
 or withholding metadata. The BFF then filters every object to the tenants the
 session may see (its tenants intersected with `OK_CONSOLE_TENANT_ID`) before

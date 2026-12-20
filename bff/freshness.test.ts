@@ -203,7 +203,8 @@ it('G1 stale envelope clears metric verdict leaves in every bucket and overview'
   expectUnknownMetrics((await get('overview')).body.data)
 })
 
-it.each(['old', 'missing', 'null', 'wrong-type', 'invalid'])('G1 %s Current Evidence clears only its tenant metric buckets', async kind => {
+// Per-Evidence staleness is presented on its own cluster and Evidence item; it never makes aggregates unknown.
+it.each(['old', 'missing', 'null', 'wrong-type', 'invalid'])('G1 %s Current Evidence leaves every tenant metric bucket intact', async kind => {
   const payload = await envelope()
   const original = structuredClone(payload.data.metrics[0])
   payload.data.metrics.push({ ...structuredClone(original), ownership: { ...original.ownership, tenantId: 'unaffected' } })
@@ -211,14 +212,29 @@ it.each(['old', 'missing', 'null', 'wrong-type', 'invalid'])('G1 %s Current Evid
   if (kind === 'missing') delete item.observedAt
   else item.observedAt = kind === 'old' ? new Date(NOW - 300001).toISOString() : kind === 'null' ? null : kind === 'wrong-type' ? 5 : 'bad'
   const result = normalize(payload)
-  expectUnknownMetrics(result.metrics[0])
+  expect(result.metrics[0]).toEqual(original)
   expect(result.metrics[1]).toEqual(payload.data.metrics[1])
-  const affected = await serve(payload)
-  expectUnknownMetrics((await affected('overview')).body.data)
-  const unaffected = await serve(payload, ['unaffected'])
-  const overview = (await unaffected('overview')).body.data
+  const overview = (await (await serve(payload))('overview')).body.data
   expect(overview.capabilities).toEqual(original.capabilities)
   expect(overview.workloadClaims).toEqual(original.workloadClaims)
+  expect(overview.openFindings).toEqual(original.openFindings)
+})
+
+it('G1 a withheld cluster still clears only its tenant metric buckets', async () => {
+  const payload = await envelope()
+  const original = structuredClone(payload.data.metrics[0])
+  payload.data.metrics.push({ ...structuredClone(original), ownership: { ...original.ownership, tenantId: 'unaffected' } })
+  payload.data.metrics[1].ownership.tenantId = 'tenant-b'
+  const withheld = payload.data.clusters.find((cluster: { role: string }) => cluster.role === 'Workload cluster')
+  withheld.ownership.tenantId = 'tenant-b'
+  for (const capability of withheld.capabilities) capability.ownership.tenantId = 'tenant-b'
+  for (const item of payload.data.placements) if (item.targetClusterId === withheld.id) item.ownership.tenantId = 'tenant-b'
+  for (const item of payload.data.evidence) if (item.clusterId === withheld.id) item.ownership.tenantId = 'tenant-b'
+  withheld.readiness = 'Broken'
+  const result = normalize(payload)
+  expect(result.clusters.some((cluster: { id: string }) => cluster.id === withheld.id)).toBe(false)
+  expectUnknownMetrics(result.metrics[1])
+  expect(result.metrics[0]).toEqual(original)
 })
 
 it('G4 stale injector clears readiness, lifecycle and metric verdicts without changing the next request', async () => {
@@ -297,7 +313,7 @@ it('G4 injection does not mutate a reused source snapshot', async () => {
 it.each([
   ['Current', new Date(NOW + 60001).toISOString()], ['Current', 'invalid-time'],
   ['Immutable', new Date(NOW + 60001).toISOString()], ['Immutable', 'invalid-time'],
-])('H2 %s Evidence timestamp %s clears only its owning tenant metrics', async (classification, observedAt) => {
+])('H2 %s Evidence timestamp %s leaves tenant metrics intact', async (classification, observedAt) => {
   const payload = await envelope()
   const original = structuredClone(payload.data.metrics[0])
   payload.data.metrics.push({ ...structuredClone(original), ownership: { ...original.ownership, tenantId: 'unaffected' } })
@@ -305,12 +321,10 @@ it.each([
   item.classification = classification
   item.observedAt = observedAt
   const result = normalize(payload)
-  expectUnknownMetrics(result.metrics[0])
-  expect(result.metrics[0].capabilities.total).toBe(original.capabilities.total)
-  expect(result.metrics[0].workloadClaims.total).toBe(original.workloadClaims.total)
+  expect(result.metrics[0]).toEqual(original)
   expect(result.metrics[1]).toEqual(payload.data.metrics[1])
-  const get = await serve(payload)
-  expectUnknownMetrics((await get('overview')).body.data)
+  const overview = (await (await serve(payload))('overview')).body.data
+  expect(overview.workloadClaims).toEqual(original.workloadClaims)
 })
 
 it.each(['item', 'envelope', 'injection'])('H3 %s staleness clears every current count but preserves inventory totals', async kind => {
@@ -552,4 +566,26 @@ it('accepts an environment display name equal to its validated ID, and still wit
   expect(codes(same.body)).not.toContain('REDACTED')
   payload.data.environment.displayName = 'name-with-hyphen-but-not-the-id'
   expect(codes((await (await serve(payload))('overview')).body)).toContain('REDACTED')
+})
+
+it('serves the RC.46 overview shape by default and the metric coverage only on request', async () => {
+  const payload = await envelope()
+  const server = createServer(createConsoleBffHandler({
+    source: { readSnapshot: async () => normalizeOpenKubesObservedState(payload, { now }) }, now,
+    authorizer: async (...args: Parameters<typeof prototypeAuthorizer>) => ({
+      ...await prototypeAuthorizer(...args), scope: { environmentId: payload.data.environment.id, tenantIds: ['platform'] },
+    }),
+  }))
+  servers.push(server)
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('No TCP address')
+  const read = async (headers: Record<string, string> = {}) =>
+    (await (await fetch(`http://127.0.0.1:${address.port}/api/console/v0/overview`, { headers })).json()).data
+  const plain = await read()
+  expect(plain).not.toHaveProperty('configuredMetrics')
+  for (const category of ['capabilities', 'workloadClaims', 'openFindings']) expect(plain).toHaveProperty(category)
+  const declared = await read({ 'x-openkubes-metric-coverage': 'v1' })
+  expect(Array.isArray(declared.configuredMetrics)).toBe(true)
+  expect(await read({ 'x-openkubes-metric-coverage': 'v2' })).not.toHaveProperty('configuredMetrics')
 })

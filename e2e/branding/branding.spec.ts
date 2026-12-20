@@ -25,7 +25,7 @@ const expectLifecycle = async (page: Page, request: APIRequestContext, base: str
   const dryRun = await request.post(`${base}/api/console/v0/operations/create-cluster/dry-run`, { data: { contract: {} } })
   if (!policy) {
     expect(await dryRun.text()).not.toContain('DEPLOYMENT_POLICY_READ_ONLY')
-    await expect(page.locator('a[href="#/create"]')).toHaveCount(1)
+    await expect(page.locator('a[href="#/create"]')).toHaveCount(0)
     await expect(page.locator('a[href="#/register"]')).toHaveCount(1)
     return
   }
@@ -34,13 +34,11 @@ const expectLifecycle = async (page: Page, request: APIRequestContext, base: str
   const userWrite = await request.post(`${base}/api/console/v0/local-identity/create`, { data: {} })
   expect(userWrite.status()).toBe(403)
   await expect(page.locator('a[href="#/create"], a[href="#/register"]')).toHaveCount(0)
-  await expect(page.locator('.cluster-quick-actions [aria-disabled="true"]')).toHaveCount(2)
+  await expect(page.locator('.cluster-quick-actions')).toHaveCount(0)
   const lifecycleRequests: string[] = []
   page.on('request', (r) => { if (r.url().includes('create-cluster')) lifecycleRequests.push(r.url()) })
-  await page.goto(`${base}/#/create`)
-  await expect(page.getByRole('note', { name: 'Cluster lifecycle not available' })).toContainText('fixture-read-only deployment policy')
   await page.goto(`${base}/#/register`)
-  await expect(page.getByRole('note', { name: 'Cluster lifecycle not available' })).toBeVisible()
+  await expect(page.getByRole('note', { name: 'Cluster lifecycle not available' })).toContainText('fixture-read-only deployment policy')
   expect(lifecycleRequests).toEqual([])
 }
 
@@ -109,7 +107,7 @@ for (const target of brandingE2eTargets()) {
         await expect(page.locator('.app-shell')).toHaveAttribute('data-ui', id)
         await expect(page.locator('.brand')).toContainText(shortName)
         await expect(page.locator('.brand img')).toHaveAttribute('src', `./branding/${brand.logo.file}`)
-        await expect(page.getByText('Read-only installation · cluster lifecycle unavailable', { exact: true })).toBeVisible()
+        await expect(page.getByText('Read-only installation · cluster lifecycle unavailable', { exact: true })).toHaveCount(0)
       }
 
       await expectLifecycle(page, request, base, target.policy)

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import type { WorkloadDeployment, WorkloadEvent, WorkloadInventory, WorkloadPod } from '../bff/workloadInventory.mjs'
 import './workloadInventory.css'
+import { prototypesVisible } from './previewContent'
 
 const label = (value: string | number | null) => value ?? 'Unknown'
 const readiness = (status: WorkloadDeployment['readiness']) => <span className={`status status-${status.toLowerCase()}`}>{status}</span>
@@ -26,6 +27,8 @@ function InvestigationContext({ deployment, pod, observedAt, clusterId }: {
 }) {
   const resource = pod ?? deployment
   const kind = pod ? 'Pod' : 'Deployment'
+  // Live investigations have no backend yet; only fixture and explicit demo builds show this preview.
+  if (!prototypesVisible()) return null
   return <details className="workload-investigation-context">
     <summary>Ask OK AI about this {kind}</summary>
     <p>Live investigations are unavailable in this read-only installation. The context below identifies the observed resource.</p>

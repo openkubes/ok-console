@@ -241,7 +241,7 @@ it('U3 exact BFF sentinels become neutral distinguishing titles and summary copy
   expect(document.querySelector('.evidence-list')).not.toHaveTextContent(/redaction boundary/)
 })
 
-it.each(['overview', 'clusters', 'detail', 'workloads', 'capabilities', 'agents', 'evidence', 'create'])('U5 %s main content has no ticket keys including successful dry-run', async page => {
+it.each(['overview', 'clusters', 'detail', 'workloads', 'capabilities', 'agents', 'evidence'])('U5 %s main content has no ticket keys', async page => {
   const data = await mount(page === 'detail' ? 'clusters' : page)
   const noKeys = () => expect(document.querySelector('#main-content')).not.toHaveTextContent(/\bOK-\d+\b/)
   if (page === 'detail') {
@@ -249,18 +249,6 @@ it.each(['overview', 'clusters', 'detail', 'workloads', 'capabilities', 'agents'
     await screen.findByRole('heading', { name: 'Readiness basis' })
   }
   noKeys()
-  if (page === 'create') {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: { contractIdentity: 'CreateCluster', contractRevision: 'test-revision', mutationAllowed: false } }), { status: 200 }))
-    vi.stubGlobal('fetch', fetchMock)
-    fireEvent.click(screen.getByRole('button', { name: 'Generate contract' })); noKeys()
-    fireEvent.click(screen.getByRole('button', { name: 'Continue to authorization' })); noKeys()
-    fireEvent.click(screen.getByRole('checkbox'))
-    fireEvent.click(screen.getByRole('button', { name: 'Run safe dry-run' }))
-    await screen.findByRole('heading', { name: 'Dry-run plan' })
-    expect(fetchMock).toHaveBeenCalledOnce()
-    expect(document.querySelector('#main-content')).toHaveTextContent('test-revision')
-    noKeys()
-  }
 })
 
 it.each([false, true])('U6 workload requirement checks agree with presentation current=%s', async current => {

@@ -264,8 +264,8 @@ resources or a generic backend proxy.
 - `ConsoleDataPort` is the narrow replacement seam for a future backend adapter.
 - Cluster, Capability, Workload Claim, Agent Definition, Agent Deployment, and
   Evidence v0 presentation shapes live in `src/domain/contracts.ts`.
-- Create Cluster is a safe interaction prototype. It sends no request, grants no
-  authority, and mutates no cluster or backend.
+- The Console does not provision clusters. Provisioning and infrastructure lifecycle
+  belong to OK CLI and declarative GitOps; the Console registers existing clusters.
 - Cluster Shell is a simulated diagnostic experience. It keeps cluster, namespace,
   authority, expiry, and evidence context visible, but creates no terminal process,
   WebSocket, credential, kubeconfig, or backend session. A small read-only allowlist
@@ -297,7 +297,6 @@ resources or a generic backend proxy.
 | Evidence projection | `EvidenceRef` and Evidence drawer |
 | Presentation mapping | curated React views and design tokens |
 | Compatibility | `Cluster.compatibility` and visible contract strip |
-| Operation invocation | explicitly disabled Create Cluster execution preview |
 | Diagnostic session | simulated Cluster Shell with read-only guardrails |
 | Agent placement | simulated `AgentDeploymentClaim` with capability and authority review |
 | External cluster registration | simulated `ExternalClusterRegistration` with explicit ownership and management scope |

@@ -4,7 +4,11 @@ One application, one `main` branch, one workflow. The local Console is the same 
 as the ok-shared DEV Console (`VITE_CONSOLE_DATA_MODE=bff`). Only the runtime profile
 differs: `ok-local` with Local sign-in locally, and the canonical profile with OIDC,
 Local sign-in and the Outbound receiver on ok-shared. There is no separate local UI.
-Fixture data appears only in tests and the explicit demo mode (`pnpm dev`).
+The shared Console keeps its illustrative preview content: the demo capability catalogue
+shown while no capability is observed, and the Developer Workspaces preview. The local
+okdev build turns that content off with `VITE_CONSOLE_PREVIEW_CONTENT=false`, so the local
+inventory shows observed infrastructure only. Fixture data otherwise appears only in tests
+and the explicit demo mode (`pnpm dev`).
 
 ## Onboarding: the local environment from `main`
 

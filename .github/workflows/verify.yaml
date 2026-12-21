@@ -13,7 +13,65 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  docs:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Classify the pull request diff
+        id: paths
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import subprocess
+
+          # Compare the tested merge commit with its base parent. A rename
+          # out of a code path must still count as a code change.
+          subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD^2'])
+          fields = subprocess.check_output([
+              'git', 'diff', '--raw', '--no-renames', '-z', 'HEAD^1', 'HEAD', '--',
+          ]).split(b'\0')[:-1]
+          allowed_modes = {b'000000', b'100644'}
+          image_extensions = {b'png', b'jpg', b'jpeg', b'webp', b'gif', b'svg', b'avif'}
+          for metadata, path in zip(fields[::2], fields[1::2], strict=True):
+              old_mode, new_mode, _ = metadata.removeprefix(b':').split(maxsplit=2)
+              if old_mode not in allowed_modes or new_mode not in allowed_modes:
+                  break
+              if path == b'README.md':
+                  continue
+              if not (path.startswith(b'docs/images/') and b'.' in path.rsplit(b'/', 1)[-1]
+                      and path.rsplit(b'.', 1)[-1].lower() in image_extensions):
+                  break
+          else:
+              if fields:
+                  with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+                      output.write('docs_only=true\n')
+          PYTHON
+      - name: Check documentation diff and README images
+        if: steps.paths.outputs.docs_only == 'true'
+        run: |
+          git diff --check HEAD^1 HEAD
+          python3 - <<'PYTHON'
+          import re
+          from pathlib import Path
+          from urllib.parse import unquote, urlsplit
+
+          text = Path('README.md').read_text(encoding='utf-8')
+          images = re.findall(r'!\[[^\]\n]*\]\(\s*<?((?:\./)?docs/images/[^>\s)]+)', text)
+          for image in images:
+              if not Path(unquote(urlsplit(image).path)).is_file():
+                  raise SystemExit(f'Missing README image: {image!r}')
+          PYTHON
+
   ok200-macos:
+    needs: docs
+    if: ${{ !cancelled() && needs.docs.outputs.docs_only != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -43,6 +101,8 @@ jobs:
           pnpm exec vitest run deploy/kubernetes/ok200-capture.test.ts deploy/kubernetes/ok200.test.ts
 
   console:
+    needs: docs
+    if: ${{ !cancelled() && needs.docs.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:

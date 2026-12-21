@@ -24,6 +24,13 @@ for published candidates, deployments, and acceptance status.
 _The curated OpenKubes Platform Overview — contract-centered, evidence-first, and
 designed for sovereign fleets._
 
+### Console walkthrough
+
+[![OpenKubes Console walkthrough showing sign-in, clusters, virtual machines, workloads, evidence and audit, cluster registration, and the platform overview](docs/images/openkubes-console-tour.gif)](docs/images/openkubes-console-tour.gif)
+
+_The sign-in screen is shown for three seconds, followed by seven development
+views at two seconds each._
+
 ## Run locally
 
 For the synthetic Ask OKAI demo and its optional private local runtime, see the [OK AI developer quickstart](docs/development/OKAI-QUICKSTART.md). Run `make help` for the maintained developer commands.

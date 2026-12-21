@@ -21,7 +21,7 @@ const redirectUri = 'https://console.invalid' + callbackPath
 const clearedTransaction = '__Host-ok_console_oidc=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'
 const opaque = () => randomBytes(32).toString('base64url')
 const challenge = value => createHash('sha256').update(value).digest('base64url')
-const modes = ['positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'missing-id-token', 'nonstring-sub']
+const modes = ['positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'missing-id-token', 'nonstring-sub', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
 
 
 let activeChild
@@ -33,7 +33,9 @@ const killGroup = child => {
 const runChild = (root, mode, env) => new Promise((resolve, reject) => {
   const started = performance.now()
   const remainingMs = fixtureBudgetMs - performance.now()
-  const budgetMs = Math.max(0, Math.min(remainingMs, mode === 'setup' ? setupBudgetMs : scenarioBudgetsMs[mode]))
+  const scenarioBudgetMs = mode === 'setup' ? setupBudgetMs : scenarioBudgetsMs[mode]
+  if (!Number.isFinite(scenarioBudgetMs) || scenarioBudgetMs <= 0) throw new Error('Missing or invalid fixture budget for ' + mode)
+  const budgetMs = Math.max(0, Math.min(remainingMs, scenarioBudgetMs))
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), mode], {
     detached: true, // Own a process group, including setup's openssl descendants.
     stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
@@ -100,8 +102,15 @@ const leakCandidates = material => Object.entries(material).flatMap(([label, val
 const scanLeaks = (text, candidates) => [...new Set(candidates.filter(({ value }) => text.includes(value)).map(({ label }) => label))]
 
 export const createCallbackIssuer = async (root, mode = 'positive') => {
-  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'callback-key', alg: 'RS256', use: 'sig' }
+  const signingKey = kid => {
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    return { privateKey, jwk: { ...publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' } }
+  }
+  let signer = signingKey('callback-key')
+  // Wrong-signature: sign with a key other than the published one with the same kid.
+  let published = [mode === 'wrong-signature' ? signingKey(signer.jwk.kid).jwk
+    : mode === 'unknown-kid' ? { ...signer.jwk, kid: 'different-key' } : signer.jwk]
+  const invalidAlg = { 'alg-none': 'none', 'alg-hs256': 'HS256' }[mode]
   const codes = new Map()
   const records = { discovery: 0, jwks: 0, tokenRequests: 0, redemptions: 0, idTokens: [], accessTokens: [], rejected: [] }
   let issuer
@@ -110,10 +119,12 @@ export const createCallbackIssuer = async (root, mode = 'positive') => {
     const json = (status, body) => { response.writeHead(status, { 'Content-Type': 'application/json', ...(request.url === '/token' ? { 'Cache-Control': 'no-store' } : {}) }); response.end(JSON.stringify(body)) }
     if (request.method === 'GET' && request.url === '/.well-known/openid-configuration') {
       records.discovery++
-      json(200, { issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: tokenEndpoint ?? issuer + '/token', jwks_uri: issuer + '/jwks', response_types_supported: ['code'], subject_types_supported: ['public'], id_token_signing_alg_values_supported: ['RS256'], token_endpoint_auth_methods_supported: ['client_secret_basic'] })
+      json(200, { issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: tokenEndpoint ?? issuer + '/token', ...(mode === 'missing-jwks-uri' ? {} : { jwks_uri: issuer + '/jwks' }), response_types_supported: ['code'], subject_types_supported: ['public'], id_token_signing_alg_values_supported: ['RS256', ...(invalidAlg ? [invalidAlg] : [])], token_endpoint_auth_methods_supported: ['client_secret_basic'] })
     } else if (request.method === 'GET' && request.url === '/jwks') {
       records.jwks++
-      json(200, { keys: [jwk] })
+      if (mode === 'jwks-stalled') return // The client's deadline must close the request.
+      if (mode === 'jwks-non-200') return json(503, { error: 'temporarily_unavailable' })
+      json(200, { keys: published })
     } else if (request.method === 'POST' && request.url === '/token') {
       records.tokenRequests++
       const basic = request.headers.authorization
@@ -133,8 +144,9 @@ export const createCallbackIssuer = async (root, mode = 'positive') => {
       records.redemptions++
       const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
       const payload = encode({ iss: issuer, aud: clientId, sub: 'fixture-subject', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 300, nonce: bound.nonce, ...bound.claims })
-      const input = encode({ alg: 'RS256', kid: jwk.kid, typ: 'JWT' }) + '.' + payload
-      const idToken = input + '.' + sign('RSA-SHA256', Buffer.from(input), privateKey).toString('base64url')
+      // Invalid algorithm modes still sign with RSA: only the declared algorithm changes.
+      const input = encode({ alg: invalidAlg ?? 'RS256', kid: signer.jwk.kid, typ: 'JWT' }) + '.' + payload
+      const idToken = input + '.' + sign('RSA-SHA256', Buffer.from(input), signer.privateKey).toString('base64url')
       const accessToken = opaque()
       records.idTokens.push(idToken); records.accessTokens.push(accessToken)
       json(200, { token_type: 'Bearer', access_token: accessToken, ...(bound.mode === 'missing-id-token' ? {} : { id_token: idToken }), expires_in: 300 })
@@ -152,6 +164,7 @@ export const createCallbackIssuer = async (root, mode = 'positive') => {
   issuer = `${mode === 'http-issuer' ? 'http' : 'https'}://127.0.0.1:${server.address().port}`
   return {
     issuer, records,
+    rotate: () => { signer = signingKey('next-key'); published = [...published, signer.jwk] },
     mint: bound => { const code = opaque(); codes.set(code, bound); return code },
     close: async () => {
       for (const listener of [server, tokenServer].filter(Boolean)) {
@@ -165,7 +178,11 @@ const flow = async (root, mode) => {
   const fixture = await createCallbackIssuer(root, mode)
   const transactions = new Map(), audit = [], lines = []
   const originals = Object.fromEntries(['error', 'warn', 'log', 'info', 'debug'].map(method => [method, console[method]]))
+  const realNow = Date.now
+  const base = Math.floor(realNow() / 1000) * 1000
+  const setTime = seconds => { Date.now = () => base + seconds * 1000 }
   try {
+    if (mode === 'jwks-rotation') setTime(0)
     for (const method of Object.keys(originals)) console[method] = (...args) => lines.push(format(...args))
     let protocol
     try {
@@ -204,7 +221,8 @@ const flow = async (root, mode) => {
       },
     }
     const identityMapper = createStaticOidcIdentityMapper({ providerId: 'fixture', environmentId: 'test', authorizationRevision: '1', subjects: [{ providerSubject: 'fixture-subject', identityId: 'user', displayName: 'Fixture', assurance: ['Federated'], tenantIds: ['test'], permissions: ['platform.read'] }] })
-    const handler = createOidcHttpHandler({ protocol, transactionStore, sessionStore, identityMapper, redirectUri, audit: async event => { audit.push(event) } })
+    let mappings = 0
+    const handler = createOidcHttpHandler({ protocol, transactionStore, sessionStore, identityMapper: claims => { mappings++; return identityMapper(claims) }, redirectUri, audit: async event => { audit.push(event) } })
     const invoke = async (pathname, url, cookie) => {
       const result = { headers: {} }
       await handler({ pathname, correlationId: 'corr-00000000-0000-4000-8000-000000000163', request: { method: 'GET', url, headers: { cookie, host: 'request-host.invalid', 'x-forwarded-host': 'forwarded-host.invalid', 'x-forwarded-proto': 'http' } }, response: {
@@ -212,51 +230,70 @@ const flow = async (root, mode) => {
       } })
       return result
     }
-    const start = await invoke('/api/console/v0/auth/oidc/start', '/api/console/v0/auth/oidc/start')
-    if (start.status !== 302 || transactions.size !== 1) throw new Error('Fixture start failed')
-    const location = new URL(start.headers.Location)
-    const cookie = start.headers['Set-Cookie'].split(';')[0]
-    const transaction = [...transactions.values()][0]
-    const claims = {}
-    if (mode === 'nonstring-sub') claims.sub = 123
-    if (mode === 'wrong-iss') claims.iss = 'https://foreign.invalid'
-    if (mode === 'wrong-aud') claims.aud = 'foreign-client'
-    if (mode.startsWith('multi-aud')) claims.aud = [clientId, 'foreign-client']
-    if (mode.endsWith('foreign-azp')) claims.azp = 'foreign-client'
-    if (mode === 'nonce') claims.nonce = opaque()
-    if (mode === 'expired') claims.exp = Math.floor(Date.now() / 1000) - 60
-    if (mode === 'future-iat') claims.iat = Math.floor(Date.now() / 1000) + 120
-    if (mode === 'future-nbf') claims.nbf = Math.floor(Date.now() / 1000) + 120
-    const code = fixture.mint({ mode, nonce: location.searchParams.get('nonce'), challenge: mode === 'pkce' ? challenge(opaque()) : location.searchParams.get('code_challenge'), redirectUri: mode === 'redirect' ? 'https://foreign.invalid/callback' : location.searchParams.get('redirect_uri'), claims })
-    const state = mode === 'state' ? opaque() : location.searchParams.get('state')
-    const url = callbackPath + '?' + new URLSearchParams({ code, state })
-    audit.length = 0; lines.length = 0
-    const snapshot = result => {
-      const setCookie = result.headers['Set-Cookie']
-      const cookies = Array.isArray(setCookie) ? setCookie : [setCookie]
-      const responseHeaders = Object.fromEntries(Object.entries(result.headers).map(([name, value]) => [name,
-        name.toLowerCase() === 'set-cookie' && result.status === 303 && ['positive', 'replay', 'single-aud-foreign-azp', 'future-iat'].includes(mode)
-          ? cookies.filter(cookie => !/^__Host-ok_console_(session|csrf)=/.test(cookie)) : value,
-      ]))
-      const serialized = JSON.stringify({ audit, lines, body: result.body, headers: responseHeaders })
-      const material = { clientSecret: [clientSecret], ...sessionMaterial, code: [code], state: [state, transaction.state], nonce: [transaction.nonce, ...(claims.nonce ? [claims.nonce] : [])], code_verifier: [transaction.codeVerifier], id_token: fixture.records.idTokens, access_token: fixture.records.accessTokens }
-      const candidates = leakCandidates(material)
-      writeSync(3, JSON.stringify(candidates) + '\n')
-      const cookieStrings = cookies.map(cookie => {
-        for (const value of sessionMaterial.session_id) cookie = cookie.replace(value, '<session-id>')
-        for (const value of sessionMaterial.csrf_token) cookie = cookie.replace(value, '<csrf-token>')
-        return cookie
-      })
-      return { cookieStrings, status: result.status, error: result.body ? JSON.parse(result.body).error?.code : null, cookieNames: cookies.map(value => value.split('=')[0]), onlyClearTransaction: cookies.length === 1 && cookies[0] === clearedTransaction, sessions: sessionStore.sessions.size, transactions: transactions.size, audit: structuredClone(audit), leaks: scanLeaks(serialized, candidates), tokenRequests: fixture.records.tokenRequests, redemptions: fixture.records.redemptions, signedTokens: fixture.records.idTokens.length, jwks: fixture.records.jwks }
-    }
-    const first = snapshot(await invoke(callbackPath, url, cookie))
-    let replay
-    if (mode === 'replay') {
+    const startPath = '/api/console/v0/auth/oidc/start'
+    const login = async ({ replay = false, allowSession = false } = {}) => {
+      const start = await invoke(startPath, startPath)
+      if (start.status !== 302 || transactions.size !== 1) throw new Error('Fixture start failed')
+      const location = new URL(start.headers.Location)
+      const cookie = start.headers['Set-Cookie'].split(';')[0]
+      const transaction = [...transactions.values()][0]
+      const claims = {}
+      if (mode === 'nonstring-sub') claims.sub = 123
+      if (mode === 'wrong-iss') claims.iss = 'https://foreign.invalid'
+      if (mode === 'wrong-aud') claims.aud = 'foreign-client'
+      if (mode.startsWith('multi-aud')) claims.aud = [clientId, 'foreign-client']
+      if (mode.endsWith('foreign-azp')) claims.azp = 'foreign-client'
+      if (mode === 'nonce') claims.nonce = opaque()
+      if (mode === 'expired') claims.exp = Math.floor(Date.now() / 1000) - 60
+      if (mode === 'future-iat') claims.iat = Math.floor(Date.now() / 1000) + 120
+      if (mode === 'future-nbf') claims.nbf = Math.floor(Date.now() / 1000) + 120
+      const code = fixture.mint({ mode, nonce: location.searchParams.get('nonce'), challenge: mode === 'pkce' ? challenge(opaque()) : location.searchParams.get('code_challenge'), redirectUri: mode === 'redirect' ? 'https://foreign.invalid/callback' : location.searchParams.get('redirect_uri'), claims })
+      const state = mode === 'state' ? opaque() : location.searchParams.get('state')
+      const url = callbackPath + '?' + new URLSearchParams({ code, state })
       audit.length = 0; lines.length = 0
-      replay = snapshot(await invoke(callbackPath, url, cookie))
+      const snapshot = result => {
+        const setCookie = result.headers['Set-Cookie']
+        const cookies = Array.isArray(setCookie) ? setCookie : [setCookie]
+        const responseHeaders = Object.fromEntries(Object.entries(result.headers).map(([name, value]) => [name,
+          name.toLowerCase() === 'set-cookie' && result.status === 303 && allowSession
+            ? cookies.filter(cookie => !/^__Host-ok_console_(session|csrf)=/.test(cookie)) : value,
+        ]))
+        const serialized = JSON.stringify({ audit, lines, body: result.body, headers: responseHeaders })
+        const material = { clientSecret: [clientSecret], ...sessionMaterial, code: [code], state: [state, transaction.state], nonce: [transaction.nonce, ...(claims.nonce ? [claims.nonce] : [])], code_verifier: [transaction.codeVerifier], id_token: fixture.records.idTokens, access_token: fixture.records.accessTokens }
+        const candidates = leakCandidates(material)
+        writeSync(3, JSON.stringify(candidates) + '\n')
+        const cookieStrings = cookies.map(cookie => {
+          for (const value of sessionMaterial.session_id) cookie = cookie.replace(value, '<session-id>')
+          for (const value of sessionMaterial.csrf_token) cookie = cookie.replace(value, '<csrf-token>')
+          return cookie
+        })
+        const diagnostic = lines.map(line => JSON.parse(line)).find(event => event.event === 'OIDC_CALLBACK_FAILED')?.errorCode
+        return { cookieStrings, status: result.status, error: result.body ? JSON.parse(result.body).error?.code : null, cookieNames: cookies.map(value => value.split('=')[0]), onlyClearTransaction: cookies.length === 1 && cookies[0] === clearedTransaction, mappings, sessions: sessionStore.sessions.size, transactions: transactions.size, audit: structuredClone(audit), leaks: scanLeaks(serialized, candidates), tokenRequests: fixture.records.tokenRequests, redemptions: fixture.records.redemptions, signedTokens: fixture.records.idTokens.length, jwks: fixture.records.jwks, diagnostic }
+      }
+      const first = snapshot(await invoke(callbackPath, url, cookie))
+      let second
+      if (replay) {
+        audit.length = 0; lines.length = 0
+        second = snapshot(await invoke(callbackPath, url, cookie))
+      }
+      return { start: { status: start.status, method: location.searchParams.get('code_challenge_method'), challengeMatches: location.searchParams.get('code_challenge') === challenge(transaction.codeVerifier), stateMatches: location.searchParams.get('state') === transaction.state, nonceMatches: location.searchParams.get('nonce') === transaction.nonce, redirectMatches: location.searchParams.get('redirect_uri') === redirectUri }, first, replay: second }
     }
-    return { mode, rejected: fixture.records.rejected, start: { status: start.status, method: location.searchParams.get('code_challenge_method'), challengeMatches: location.searchParams.get('code_challenge') === challenge(transaction.codeVerifier), stateMatches: location.searchParams.get('state') === transaction.state, nonceMatches: location.searchParams.get('nonce') === transaction.nonce, redirectMatches: location.searchParams.get('redirect_uri') === redirectUri }, first, replay }
+    const initial = await login({ replay: mode === 'replay', allowSession: ['positive', 'replay', 'single-aud-foreign-azp', 'future-iat', 'jwks-rotation'].includes(mode) })
+    if (mode !== 'jwks-rotation') return { mode, rejected: fixture.records.rejected, ...initial }
+    setTime(1)
+    const warm = (await login({ allowSession: true })).first
+    fixture.rotate()
+    setTime(59)
+    const earlyMiss = (await login()).first
+    setTime(60)
+    const refreshed = (await login({ allowSession: true })).first
+    setTime(359)
+    const beforeExpiry = (await login({ allowSession: true })).first
+    setTime(360)
+    const expired = (await login({ allowSession: true })).first
+    return { mode, ...initial, rotation: { warm, earlyMiss, refreshed, beforeExpiry, expired } }
   } finally {
+    Date.now = realNow
     Object.assign(console, originals)
     await fixture.close()
   }

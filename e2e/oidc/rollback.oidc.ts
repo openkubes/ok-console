@@ -13,10 +13,10 @@ const expectFederation = async (page: import('@playwright/test').Page, enabled: 
     expect(start.status()).toBe(302)
     expect(start.headers().location?.startsWith(`${harness().issuer}/protocol/openid-connect/auth`)).toBe(true)
   } else {
-    // No OIDC handler: the anonymous request falls through to the generic projection guard.
-    expect(start.status()).toBe(403)
+    // No OIDC handler: the generic projection guard requires a valid session.
+    expect(start.status()).toBe(401)
     expect(start.headers().location).toBeUndefined()
-    expect(await start.json()).toMatchObject({ error: { code: 'FORBIDDEN' } })
+    expect(await start.json()).toMatchObject({ error: { code: 'UNAUTHENTICATED' } })
   }
 }
 

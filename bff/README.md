@@ -169,15 +169,35 @@ Apply `security/postgres/002_oidc_transactions.sql` and enable
 `OK_CONSOLE_OIDC_ENABLED=true` only with the PostgreSQL runtime. The BFF uses
 the pinned `openid-client` 6.8.7 library for issuer discovery, Authorization
 Code exchange, and ID-token claim validation (`iss`, `aud`, `azp` for
-multi-audience tokens, `exp`/`nbf`, and `nonce`). ID-token signatures are not
-verified and JWKS is not fetched in the code flow; trust in the token comes
-from verified TLS to the configured issuer (discovery) and to the token
-endpoint that discovery names. The policy decision is pending
-(ADR-Platform-037 section 1; OK-163). The BFF checks State and sends PKCE S256;
+multi-audience tokens, `exp`/`nbf`, and `nonce`). The BFF verifies the ID-token
+signature against the issuer's discovered JWKS before any claim reaches subject
+mapping or session creation. It accepts the intersection of the discovered
+`id_token_signing_alg_values_supported` (RS256 if absent) and the library's
+supported asymmetric algorithms. `HS*` and `none` are rejected, and RSA keys
+must be at least 2048 bits. There is no local algorithm pin
+(`id_token_signed_response_alg` is not set). Verification failures deny login;
+there is no TLS-only fallback. Discovery,
+token exchange, and JWKS retrieval still rely on verified HTTPS, and identity
+still depends on the issuer controlling its signing keys. Configure an issuer
+identifier, not a direct discovery-document URL. Explicit enforcement of that
+distinction, bounded `iat`, checking `azp` when present for single-audience
+tokens, and `at_hash` policy remain follow-ups (ADR-Platform-037 section 1;
+OK-163). The BFF checks State and sends PKCE S256;
 PKCE enforcement is a provider registration requirement (Required, S256; see
 docs/security/ok-173-oidc-provider-and-rollback.md) and is not verified by the
 BFF. Discovery starts from the configured issuer identifier over HTTPS with a
 bounded timeout.
+
+Allow outbound HTTPS from the BFF to the discovered `jwks_uri` as well as the
+issuer and token endpoint. The library caches JWKS for 300 seconds per
+configuration. If no key matches a token's `kid`, a cache younger than 60
+seconds causes rejection rather than a refresh. Publish new keys before signing
+with them (allow at least 60 seconds for caches created just before publication)
+and overlap old and new keys during rotation. A callback needing JWKS can spend
+roughly two configured request timeouts on sequential token and JWKS requests,
+plus local processing. An outage blocks new sign-ins that require fetching or
+refreshing JWKS; a still-usable cached key can serve matching tokens until the
+cache expires. Existing sessions do not reverify the ID token.
 
 PKCE verifier, State, and Nonce are encrypted in PostgreSQL for five minutes.
 The browser receives only a digest-backed `Secure`, `HttpOnly`, `SameSite=Lax`
@@ -202,11 +222,9 @@ bounded mounted files. The mapping file shape is:
 }
 ```
 
-Only the issuer-scoped `sub` from the ID token received over verified TLS,
-after the claim checks above, selects a reviewed mapping. This does not imply
-ID-token signature verification; the policy decision remains pending
-(ADR-Platform-037 section 1; OK-163). Email, display-name, role, and group claims
-never grant authority. Unmapped subjects,
+Only the issuer-scoped `sub` from the ID token, after signature verification
+and the claim checks above, selects a reviewed mapping. Email, display-name,
+role, and group claims never grant authority. Unmapped subjects,
 duplicate mappings, missing ID Tokens, stale transactions, provider errors,
 and configuration ambiguity fail closed with bounded errors. Register the exact
 callback `${OK_CONSOLE_ORIGIN}/api/console/v0/auth/oidc/callback` at the provider.
@@ -653,8 +671,9 @@ cause and the shared classifier. A failed compensating revoke adds a
 LOCAL_ACCESS_COMPENSATION line after the original AUDIT line. Credential rejection
 still returns LOCAL_ACCESS_REJECTED with no failure line; response bodies are unchanged.
 
-Token exchange keeps strict TLS verification. These bounded codes preserve the
-real Node/openid-client/oauth4webapi failure category without logging error text:
+Token exchange and JWKS retrieval keep strict TLS verification. These bounded
+codes preserve the Node/openid-client/oauth4webapi failure category without
+logging error text:
 
 | Real producer observation | errorCode | Meaning |
 | --- | --- | --- |
@@ -666,11 +685,15 @@ real Node/openid-client/oauth4webapi failure category without logging error text
 | CERT_HAS_EXPIRED | CERT_HAS_EXPIRED | Endpoint certificate has expired. |
 | CERT_NOT_YET_VALID | CERT_NOT_YET_VALID | Endpoint certificate validity has not begun. |
 | OAUTH_WWW_AUTHENTICATE_CHALLENGE (any non-200 token response carrying WWW-Authenticate) | OAUTH_WWW_AUTHENTICATE_CHALLENGE | Token endpoint returned a non-200 response with a WWW-Authenticate header. |
-| OAUTH_RESPONSE_IS_NOT_CONFORM (HTTP 500) | OAUTH_RESPONSE_IS_NOT_CONFORM | Token endpoint response does not conform to the expected response. |
+| OAUTH_RESPONSE_IS_NOT_CONFORM (e.g. HTTP 500 from token endpoint or HTTP 503 from JWKS) | OAUTH_RESPONSE_IS_NOT_CONFORM | Token endpoint or JWKS returned an unexpected HTTP status. |
+| OAUTH_TIMEOUT (e.g. stalled JWKS) | OAUTH_TIMEOUT | An OIDC request exceeded its deadline. |
+| OAUTH_KEY_SELECTION_FAILED | OAUTH_KEY_SELECTION_FAILED | The issuer's JWKS did not supply exactly one applicable verification key. Check published keys and rotation timing. |
+| OAUTH_UNSUPPORTED_OPERATION | OAUTH_UNSUPPORTED_OPERATION | Unsupported protocol operation, including an unsupported ID-token signing algorithm or key. |
+| OAUTH_MISSING_SERVER_METADATA | OAUTH_MISSING_SERVER_METADATA | Required provider metadata is absent, for example `jwks_uri`. |
 | OAUTH_RESPONSE_IS_NOT_JSON | OAUTH_RESPONSE_IS_NOT_JSON | Token endpoint response has a non-JSON content type. |
 | OAUTH_PARSE_ERROR | OAUTH_PARSE_ERROR | Token endpoint advertises JSON but its body cannot be parsed as JSON. |
 | OAUTH_INVALID_RESPONSE with own token-response context lacking id_token | OIDC_ID_TOKEN_MISSING | Token endpoint omitted the required ID token. |
-| OAUTH_INVALID_RESPONSE with state-check context | OAUTH_INVALID_RESPONSE | State or another response validation failed. |
+| OAUTH_INVALID_RESPONSE (e.g. state check or wrong signature) | OAUTH_INVALID_RESPONSE | State, ID-token signature, or another response validation failed. |
 
 The same TLS codes appear on TRANSACTION_STORE, SESSION_STORE, AUDIT and LOCAL_ACCESS_FAILED lines over pg TLS.
 

@@ -187,17 +187,21 @@ docs/security/ok-173-oidc-provider-and-rollback.md) and is not verified by the
 BFF. Discovery starts from the configured issuer identifier over HTTPS with a
 bounded timeout.
 
-After the signature check, the BFF rejects a non-finite `iat` or one more than
-30 seconds ahead of its clock (the same tolerance used by the library for
-`exp`/`nbf`). It rejects a present `azp` that does not exactly match `client_id`;
-the library already requires and matches `azp` for multiple audiences. This
-check does not establish trust in additional audiences. In Authorization Code
+This claim policy applies only to the BFF Authorization Code callback. After
+the signature check, the BFF rejects a non-finite `iat` or one more than 30
+seconds ahead of its clock (the same tolerance used by the library for
+`exp`/`nbf`). The `iat` bound only checks the future side; it does not impose
+an additional maximum age. The BFF rejects a present `azp` that does not
+exactly match `client_id`; the library already requires and matches `azp` for
+multiple audiences. This check does not establish trust in additional
+audiences. In Authorization Code
 flow `at_hash` is optional and validation is permitted, not required
 ([OIDC Core §§3.1.3.6 and 3.1.3.8](https://openid.net/specs/openid-connect-core-1_0.html#CodeTokenResponse)).
 The Console accepts its absence, but when present requires the exact base64url
 encoding of the left half of the digest of the returned ASCII access token,
 using the verified ID token's signing algorithm. A present but unverifiable
-hash (including an algorithm with no implemented digest mapping) denies sign-in.
+hash denies sign-in. In particular, ML-DSA-signed ID tokens with `at_hash` fail
+closed by design because the Console has no ML-DSA access-token digest mapping.
 
 Allow outbound HTTPS from the BFF to the discovered `jwks_uri` as well as the
 issuer and token endpoint. The library caches JWKS for 300 seconds per

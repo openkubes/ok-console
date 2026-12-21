@@ -21,7 +21,15 @@ const redirectUri = 'https://console.invalid' + callbackPath
 const clearedTransaction = '__Host-ok_console_oidc=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'
 const opaque = () => randomBytes(32).toString('base64url')
 const challenge = value => createHash('sha256').update(value).digest('base64url')
-const modes = ['positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'valid-at-hash', 'missing-id-token', 'nonstring-sub', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
+// Fixed openssl-derived vectors: all three base64 encodings differ from
+// unpadded base64url (including SHA-384, whose half digest has no padding).
+const hashVectorToken = 'oidc-hash-fixture-Q3pV8m1JtL5K2bwX'
+const validHashModes = {
+  'valid-at-hash-rs256': { alg: 'RS256', atHash: 'liHg8Rcj5fM9Jowr7Mum0g' },
+  'valid-at-hash-rs384': { alg: 'RS384', atHash: 'ivvhCAIPPdiKaQfSrLGJMJd1tkSud_Nw' },
+  'valid-at-hash-rs512': { alg: 'RS512', atHash: 'PU4Lv_pB-3RFN5930VbLjW8_I_y2tgLhbDJ9kF-QeUk' },
+}
+const modes = ['positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', ...Object.keys(validHashModes), 'missing-id-token', 'nonstring-sub', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
 
 
 let activeChild
@@ -102,7 +110,7 @@ const leakCandidates = material => Object.entries(material).flatMap(([label, val
 const scanLeaks = (text, candidates) => [...new Set(candidates.filter(({ value }) => text.includes(value)).map(({ label }) => label))]
 
 export const createCallbackIssuer = async (root, mode = 'positive') => {
-  const signingAlg = mode === 'valid-at-hash' ? 'RS384' : 'RS256'
+  const signingAlg = validHashModes[mode]?.alg ?? 'RS256'
   const signingKey = kid => {
     const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
     return { privateKey, jwk: { ...publicKey.export({ format: 'jwk' }), kid, alg: signingAlg, use: 'sig' } }
@@ -144,16 +152,17 @@ export const createCallbackIssuer = async (root, mode = 'positive') => {
       if (rejected) { records.rejected.push(rejected); return json(400, { error: 'invalid_grant' }) }
       records.redemptions++
       const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
-      const accessToken = opaque() + (bound.mode === 'non-ascii-at-hash' ? '\u00e9' : '')
+      const vector = validHashModes[bound.mode]
+      const accessToken = vector ? hashVectorToken : opaque() + (bound.mode === 'non-ascii-at-hash' ? '\u00e9' : '')
       const claims = { iss: issuer, aud: clientId, sub: 'fixture-subject', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 300, nonce: bound.nonce, ...bound.claims }
-      if (bound.mode === 'valid-at-hash') claims.at_hash = createHash('sha384').update(accessToken, 'ascii').digest().subarray(0, 24).toString('base64url')
+      if (vector) claims.at_hash = vector.atHash
       if (bound.mode === 'bad-at-hash') claims.at_hash = createHash('sha256').update(accessToken + '-different', 'ascii').digest().subarray(0, 16).toString('base64url')
       if (bound.mode === 'null-at-hash') claims.at_hash = null
       if (bound.mode === 'non-ascii-at-hash') claims.at_hash = createHash('sha256').update(accessToken, 'utf8').digest().subarray(0, 16).toString('base64url')
       const payload = encode(claims)
       // Invalid algorithm modes still sign with RSA: only the declared algorithm changes.
       const input = encode({ alg: invalidAlg ?? signingAlg, kid: signer.jwk.kid, typ: 'JWT' }) + '.' + payload
-      const idToken = input + '.' + sign(signingAlg === 'RS384' ? 'RSA-SHA384' : 'RSA-SHA256', Buffer.from(input), signer.privateKey).toString('base64url')
+      const idToken = input + '.' + sign(`RSA-SHA${signingAlg.slice(2)}`, Buffer.from(input), signer.privateKey).toString('base64url')
       records.idTokens.push(idToken); records.accessTokens.push(accessToken)
       json(200, { token_type: 'Bearer', access_token: accessToken, ...(bound.mode === 'missing-id-token' ? {} : { id_token: idToken }), expires_in: 300 })
     } else json(404, { error: 'not_found' })
@@ -254,6 +263,7 @@ const flow = async (root, mode) => {
       if (mode === 'nonce') claims.nonce = opaque()
       if (mode === 'expired') claims.exp = Math.floor(Date.now() / 1000) - 60
       if (mode === 'future-iat') claims.iat = Math.floor(Date.now() / 1000) + 31
+      if (mode === 'non-finite-iat') claims.iat = JSON.rawJSON('-1e400')
       if (mode === 'iat-at-tolerance') claims.iat = Math.floor(Date.now() / 1000) + 30
       if (mode === 'future-nbf') claims.nbf = Math.floor(Date.now() / 1000) + 120
       const code = fixture.mint({ mode, nonce: location.searchParams.get('nonce'), challenge: mode === 'pkce' ? challenge(opaque()) : location.searchParams.get('code_challenge'), redirectUri: mode === 'redirect' ? 'https://foreign.invalid/callback' : location.searchParams.get('redirect_uri'), claims })
@@ -288,7 +298,7 @@ const flow = async (root, mode) => {
       return { start: { status: start.status, method: location.searchParams.get('code_challenge_method'), challengeMatches: location.searchParams.get('code_challenge') === challenge(transaction.codeVerifier), stateMatches: location.searchParams.get('state') === transaction.state, nonceMatches: location.searchParams.get('nonce') === transaction.nonce, redirectMatches: location.searchParams.get('redirect_uri') === redirectUri }, first, replay: second }
     }
     // Keep unexpected grants observable in assertion/mutation runs without printing raw cookies.
-    const initial = await login({ replay: mode === 'replay', allowSession: ['positive', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'future-iat', 'iat-at-tolerance', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'valid-at-hash', 'jwks-rotation'].includes(mode) })
+    const initial = await login({ replay: mode === 'replay', allowSession: Boolean(validHashModes[mode]) || ['positive', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'jwks-rotation'].includes(mode) })
     if (mode !== 'jwks-rotation') return { mode, rejected: fixture.records.rejected, ...initial }
     setTime(1)
     const warm = (await login({ allowSession: true })).first

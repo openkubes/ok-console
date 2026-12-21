@@ -12,7 +12,7 @@ type Result = {
   leaks: string[]; tokenRequests: number; redemptions: number; signedTokens: number; jwks: number; diagnostic?: string
 }
 type Flow = { elapsedMs: number; fixtureError?: string; mode: string; rejected: string[]; start: { status: number; method: string; challengeMatches: boolean; stateMatches: boolean; nonceMatches: boolean; redirectMatches: boolean }; first: Result; replay?: Result; rotation?: Record<'warm' | 'earlyMiss' | 'refreshed' | 'beforeExpiry' | 'expired', Result> }
-const knownModes = ['positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'valid-at-hash', 'missing-id-token', 'nonstring-sub', 'untrusted-tls', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
+const knownModes = ['positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'valid-at-hash-rs256', 'valid-at-hash-rs384', 'valid-at-hash-rs512', 'missing-id-token', 'nonstring-sub', 'untrusted-tls', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
 let flows: Flow[]
 let childStderr: string
 beforeAll(async () => {
@@ -107,6 +107,7 @@ it.each([
   ['multi-aud-no-azp', 0, 'OAUTH_JWT_CLAIM_COMPARISON_FAILED'],
   ['multi-aud-foreign-azp', 0, 'OAUTH_JWT_CLAIM_COMPARISON_FAILED'],
   ['future-iat', 1, 'OIDC_ID_TOKEN_IAT_INVALID'],
+  ['non-finite-iat', 1, 'OIDC_ID_TOKEN_IAT_INVALID'],
   ['single-aud-foreign-azp', 1, 'OIDC_ID_TOKEN_AZP_INVALID'],
   ['single-aud-null-azp', 1, 'OIDC_ID_TOKEN_AZP_INVALID'],
   ['bad-at-hash', 1, 'OIDC_ID_TOKEN_AT_HASH_INVALID'],
@@ -119,7 +120,7 @@ it.each([
   expect(rejected).toEqual([])
 })
 
-it.each(['iat-at-tolerance', 'valid-at-hash'])('accepts the valid signed claim control %s', mode => {
+it.each(['iat-at-tolerance', 'valid-at-hash-rs256', 'valid-at-hash-rs384', 'valid-at-hash-rs512'])('accepts the valid signed claim control %s', mode => {
   granted(get(mode).first)
 })
 
@@ -133,7 +134,7 @@ it('http-issuer is rejected by the protocol client factory', () => {
   expect(scenario('http-issuer')).toMatchObject({ discoveryRejected: true, discoveryRequests: 0 })
 })
 
-const checkStubExchange = async (id_token: unknown, claims: unknown, check: (exchange: Promise<unknown>) => Promise<void>) => {
+const checkStubExchange = async (id_token: unknown, claims: unknown, check: (exchange: Promise<unknown>) => Promise<void>, access_token = 'stub-access-token') => {
   vi.resetModules()
   const configuration = {}
   const enableNonRepudiationChecks = vi.fn()
@@ -141,7 +142,7 @@ const checkStubExchange = async (id_token: unknown, claims: unknown, check: (exc
     ...await importOriginal<typeof import('openid-client')>(),
     discovery: vi.fn(async () => configuration),
     enableNonRepudiationChecks,
-    authorizationCodeGrant: vi.fn(async () => ({ id_token, access_token: 'stub-access-token', claims: () => claims })),
+    authorizationCodeGrant: vi.fn(async () => ({ id_token, access_token, claims: () => claims })),
   }))
   try {
     const { createOidcProtocolClient } = await import('./oidc.mjs')
@@ -174,6 +175,13 @@ it('rejects a non-finite issued-at claim', async () => {
   await checkStubExchange('stub-id-token', { sub: 'fixture-subject', iat: -Infinity }, async exchange => {
     await expect(exchange).rejects.toMatchObject({ code: 'OIDC_ID_TOKEN_IAT_INVALID' })
   })
+})
+
+it('accepts the OIDC Core access-token hash example', async () => {
+  // Published vector: https://openid.net/specs/openid-connect-core-1_0.html#id_token-tokenExample
+  const idToken = Buffer.from(JSON.stringify({ alg: 'RS256' })).toString('base64url') + '.e30.stub'
+  const claims = { sub: 'fixture-subject', iat: Math.floor(Date.now() / 1000), at_hash: '77QmUPtjPfzWtF2AnpK9RQ' }
+  await checkStubExchange(idToken, claims, async exchange => { await expect(exchange).resolves.toEqual(claims) }, 'jHkWEdUXMU1BwAsC4vtUsZwnNvTIxEl0z9K3vx5KF0Y')
 })
 
 it('fails closed for an unimplemented hash mapping only when at_hash is present', async () => {

@@ -84,7 +84,7 @@ Register the workload cluster once through the Console, as on canonical DEV:
    signed-in browser. The Producer then sends observations to
    `https://host.docker.internal:8789`. The Console certificate covers that name.
 3. Run `make dev-restart`. Once the registration is active, okdev enables
-   **Get kubeconfig** for that cluster. It renders and applies the gateway RBAC with
+   **Download kubeconfig** for that cluster. It renders and applies the gateway RBAC with
    `deploy/kubernetes/ok258-access-rbac.mjs`: `get`/`list` on pods in `demo` for exactly
    one operator. It also issues the gateway worker a fresh one-hour TokenRequest
    credential on every start; the worker renews it while running (OK-261). The operator
@@ -92,7 +92,7 @@ Register the workload cluster once through the Console, as on canonical DEV:
 
 A downloaded kubeconfig points at the gateway on `127.0.0.1:8790` and keeps working
 after sign-out and Console restarts until it expires, is replaced or is revoked
-(**Revoke kubeconfig** on the cluster page).
+(**Revoke kubeconfigs** on the cluster page).
 
 The Outbound Producer observes only its own namespace (the enrollment contract fixes its
 workload inventory scope), so the demo Deployments are visible through `kubectl` with the

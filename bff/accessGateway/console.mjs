@@ -5,6 +5,7 @@ import { liveCertificate, outboundSource } from '../enrollment/outbound.mjs'
 import { readHostingObservation } from '../ok162Pilot.mjs'
 import { retiredCatalogueIds, resolveCatalogueConnection } from '../enrollment/project.mjs'
 import { DEFAULT_STALE_AFTER_MS, observedStateDiagnostics } from '../adapters/openKubesObservedState.mjs'
+import { CREDENTIAL_LABEL, GRANT_ID } from './credentials.mjs'
 
 export function createGatewayConsoleAdapter({ profile, store, enrollment, sessions, expectedOrigin, readCatalogue, routes, outbound, primaryEndpoint, primaryClusterUid, allowPeer = () => true }) {
   const request = { permission: 'clusters.read', environmentId: profile.environmentId, tenantId: profile.tenantId }
@@ -60,23 +61,36 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
       const row = await store.find(token)
       if (!row || profile.operator.issuer !== 'installation-local' || row.account_id !== profile.operator.subject) return null
       if (!await store.accountEnabled(row.account_id) || !await activeConnection()) return null
+      // OK-262: last use for the credential inventory; a failure to record it never denies the request.
+      await store.touch?.(row.grant_id).catch(() => {})
       return { revision: profile.revision, username: profile.username, grantId: row.grant_id }
     },
-    // Explicit self-service revocation. Works while the gateway or its worker is unavailable.
+    // Explicit self-service revocation and the own credential inventory. Both work while the gateway or its worker is
+    // unavailable. Without a grant the revocation covers every active credential of the account (OK-261); with
+    // ?grant=<id> only that credential, and only if it belongs to the caller (OK-214 S1).
     async revokeHandler({ request, response }) {
       const requestId = randomUUID()
-      const send = status => {
+      const send = (status, body) => {
         response.writeHead(status, { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-          'Referrer-Policy': 'no-referrer', 'X-Request-ID': requestId })
-        response.end()
+          'Referrer-Policy': 'no-referrer', 'X-Request-ID': requestId, ...(body ? { 'Content-Type': 'application/json' } : {}) })
+        response.end(body)
       }
       try {
-        if (request.url !== '/api/console/v0/clusters/' + profile.clusterId + '/local-kubeconfig-revoke' || request.method !== 'POST') return send(404)
+        const base = '/api/console/v0/clusters/' + profile.clusterId + '/local-kubeconfig'
+        const url = new URL(request.url ?? '/', 'https://console.invalid')
+        const listing = url.pathname === base + '-credentials'
+        const grant = url.searchParams.get('grant')
+        if (listing ? request.method !== 'GET' || url.search : url.pathname !== base + '-revoke' || request.method !== 'POST' ||
+          [...url.searchParams.keys()].some(key => key !== 'grant') || url.searchParams.getAll('grant').length > 1) return send(404)
+        if (grant !== null && !GRANT_ID.test(grant)) return send(400)
         if (!allowPeer(request.socket)) return send(403)
         const context = await sessions.resolve(request.headers.cookie, { touch: false })
-        if (!eligibleUser(context) || !validateCsrf({ method: request.method, origin: request.headers.origin, expectedOrigin,
+        if (!eligibleUser(context)) return send(403)
+        if (listing) return send(200, JSON.stringify({ credentials: await store.list(context.subject.subjectId) }))
+        if (!validateCsrf({ method: request.method, origin: request.headers.origin, expectedOrigin,
           token: request.headers['x-csrf-token'], context })) return send(403)
-        await store.revoke(context.subject.subjectId, requestId)
+        if (grant === null) await store.revoke(context.subject.subjectId, requestId)
+        else if (!await store.revokeGrant(context.subject.subjectId, grant, requestId)) return send(404)
         send(204)
       } catch {
         if (!response.headersSent) send(503)
@@ -110,7 +124,14 @@ export function createGatewayConsoleAdapter({ profile, store, enrollment, sessio
         if (!await activeConnection()) return await deny(404)
         if (!await verify() || !isActive()) return await deny(503)
         if (availability) return send(200, '{"available":true}', { 'Content-Type': 'application/json' })
-        const issued = await store.issue(context, requestId).catch(error => { onStorageFailure(); throw error })
+        // OK-262: an optional label, e.g. the workstation. Sent as a header because the download has no body.
+        const label = request.headers['x-credential-label']
+        if (label !== undefined && (typeof label !== 'string' || !CREDENTIAL_LABEL.test(label))) return await deny(400)
+        const issued = await store.issue(context, requestId, label === undefined ? {} : { label }).catch(error => { onStorageFailure(); throw error })
+        if (issued?.capped) {
+          await store.audit({ requestId, operation, outcome: 'denied', status: 409 }).catch(error => { onStorageFailure(); throw error })
+          return send(409, JSON.stringify({ error: { code: 'CREDENTIAL_LIMIT', limit: issued.limit } }), { 'Content-Type': 'application/json' })
+        }
         if (!issued) return await deny(403)
         const { token, expiresAt } = issued
         if (!isActive()) return send(503)

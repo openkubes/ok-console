@@ -583,3 +583,4 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   .auth-pillars li { padding: 8px 10px; font-size: 12px; }
   .auth-story-foot { display: none; }
 }
+/* OK-214 S1 / OK-262: own kubeconfig credentials below the cluster title actions. */

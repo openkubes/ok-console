@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { classifyPgError } from './pgFailure.mjs'
 import { createKdf } from './kdf.mjs'
+import { CREDENTIAL_COLUMNS, CREDENTIAL_LIST_LIMIT, GRANT_ID, credentialView } from '../accessGateway/credentials.mjs'
 
 export const LOCAL_IDENTITY_HASH = { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
 const READER = ['platform.read', 'clusters.read', 'evidence.read']
@@ -29,8 +30,9 @@ const resetDigest = (code) => createHash('sha256').update(code).digest('hex')
 const validId = (value) => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
 
 export class LocalIdentity {
-  constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }) }) {
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf })
+  constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
+    credentialRevision = async () => undefined }) {
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision })
   }
   // Slots held by derivations, including timed-out ones whose worker has not exited yet.
   get hashing() { return this.kdf.held }
@@ -40,8 +42,12 @@ export class LocalIdentity {
   async hash(password, salt, lease = this.hashSlot()) {
     try { return await lease.derive(password, salt, 32, LOCAL_IDENTITY_HASH) } catch { throw new IdentityError() } finally { lease.release() }
   }
-  async audit(db, actor, target, action, correlationId) {
-    await db.query('INSERT INTO ok_identity.audit(actor_id,target_id,action,correlation_id) VALUES($1,$2,$3,$4)', [actor, target, action, correlationId])
+  async audit(db, actor, target, action, correlationId, grantId) {
+    if (grantId === undefined) {
+      await db.query('INSERT INTO ok_identity.audit(actor_id,target_id,action,correlation_id) VALUES($1,$2,$3,$4)', [actor, target, action, correlationId])
+    } else {
+      await db.query('INSERT INTO ok_identity.audit(actor_id,target_id,action,correlation_id,grant_id) VALUES($1,$2,$3,$4,$5)', [actor, target, action, correlationId, grantId])
+    }
   }
   async transaction(fn) {
     const db = await this.pool.connect()
@@ -95,6 +101,7 @@ export class LocalIdentity {
         return { users: result.rows.map(publicAccount) }
       }
       if (['enable','set-role','reset'].includes(operation)) return this.administer(db, operation, context, input, correlationId, actorRow)
+      if (operation === 'credentials' || operation === 'revoke-credential') return this.credentials(db, operation, context, input, correlationId, actorRow)
       if (operation === 'disable') {
         if (typeof input.id !== 'string' || !/^[0-9a-f-]{36}$/.test(input.id)) throw new IdentityError(400)
         const selected = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR UPDATE', [input.id])
@@ -155,20 +162,45 @@ export class LocalIdentity {
     await db.query(`UPDATE ok_console.sessions SET revoked_at=COALESCE(revoked_at,clock_timestamp()),revoke_reason=COALESCE(revoke_reason,'LOCAL_ACCOUNT_CHANGED')
       WHERE authentication_method='Local' AND authorization_revision=$1`, [revisionFor(row)])
   }
+  // OK-214 S1: an Administrator inspects and revokes another user's kubeconfig credentials (metadata only, never tokens)
+  // within the existing hierarchy: only a Super Admin acts on a Super Admin. Revoking one credential leaves its siblings
+  // valid; disabling the account remains the way to deny all of them.
+  async credentials(db, operation, context, input, correlationId, actorRow) {
+    const row = await this.target(db, input)
+    if (row.super_admin && !actorRow?.super_admin) throw new IdentityError(403)
+    if (operation === 'revoke-credential') {
+      if (typeof input.grantId !== 'string' || !GRANT_ID.test(input.grantId)) throw new IdentityError(400)
+      const revoked = await db.query(`UPDATE ok_console.local_gateway_credentials SET revoked_at=clock_timestamp(), revoke_reason='Revoked'
+        WHERE grant_id=$1 AND account_id=$2 AND revoked_at IS NULL RETURNING grant_id`, [input.grantId, row.id])
+      if (revoked.rowCount !== 1) throw new IdentityError(404)
+      await this.audit(db, context.subject.id, row.id, 'CredentialRevoked', correlationId, input.grantId)
+    }
+    const listed = await db.query(`SELECT ${CREDENTIAL_COLUMNS} FROM ok_console.local_gateway_credentials
+      WHERE account_id=$1 ORDER BY issued_at DESC, grant_id LIMIT ${CREDENTIAL_LIST_LIMIT}`, [row.id])
+    const revision = await this.credentialRevision().catch(() => undefined)
+    return { user: publicAccount(row), credentials: listed.rows.map(item => credentialView(item, { revision })) }
+  }
   // OK-261 installation-wide kubeconfig credential lifetime. null means "Never expires".
   async policy(db) {
-    const result = await db.query('SELECT lifetime_days, updated_at FROM ok_console.local_credential_policy WHERE singleton')
+    const result = await db.query('SELECT lifetime_days, max_active_credentials, updated_at FROM ok_console.local_credential_policy WHERE singleton')
     const row = result.rows[0]
     if (!row) throw new IdentityError()
-    return { lifetimeDays: row.lifetime_days, updatedAt: new Date(row.updated_at).toISOString() }
+    return { lifetimeDays: row.lifetime_days, maxActiveCredentials: row.max_active_credentials, updatedAt: new Date(row.updated_at).toISOString() }
   }
   async setPolicy(db, context, input, correlationId) {
     const days = input.lifetimeDays
+    const cap = input.maxActiveCredentials
     if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 3650)) throw new IdentityError(400)
-    await db.query('SELECT 1 FROM ok_console.local_credential_policy WHERE singleton FOR UPDATE')
-    await db.query('UPDATE ok_console.local_credential_policy SET lifetime_days=$1, updated_at=clock_timestamp(), updated_by=$2 WHERE singleton', [days, context.subject.id])
+    // OK-262: optional, so a lifetime-only request keeps working. Applies at issuance; a lowered cap revokes nothing.
+    if (cap !== undefined && !(Number.isInteger(cap) && cap >= 1 && cap <= 20)) throw new IdentityError(400)
+    const before = (await db.query('SELECT max_active_credentials FROM ok_console.local_credential_policy WHERE singleton FOR UPDATE')).rows[0]
+    await db.query(`UPDATE ok_console.local_credential_policy SET lifetime_days=$1, max_active_credentials=COALESCE($3, max_active_credentials),
+      updated_at=clock_timestamp(), updated_by=$2 WHERE singleton`, [days, context.subject.id, cap ?? null])
     // The policy value is not secret; the audit target records it. Existing credentials are unchanged.
     await this.audit(db, context.subject.id, days === null ? 'credential-lifetime:never' : `credential-lifetime:${days}d`, 'PolicyChanged', correlationId)
+    if (cap !== undefined && cap !== before?.max_active_credentials) {
+      await this.audit(db, context.subject.id, `credential-limit:${cap}`, 'PolicyChanged', correlationId)
+    }
     return { policy: await this.policy(db) }
   }
   async target(db, input) {

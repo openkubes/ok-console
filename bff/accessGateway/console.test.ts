@@ -45,7 +45,8 @@ const setup = () => {
     session: { idleExpiresAt: expiry, absoluteExpiresAt: expiry }, csrfDigest: digestSessionValue(csrf),
   }
   const store = { find: vi.fn(async () => ({ account_id: profile.operator.subject, grant_id: 'fixture-grant' })),
-    accountEnabled: vi.fn(async () => true), revoke: vi.fn(async () => 1),
+    accountEnabled: vi.fn(async () => true), revoke: vi.fn(async () => 1), revokeGrant: vi.fn(async () => 1),
+    list: vi.fn(async () => [{ grantId: 'g', issuedAt: observedAt, expiresAt: null, state: 'Active' }]),
     audit: vi.fn(async () => {}), issue: vi.fn(async () => ({ token: 'fixture-gateway-token', expiresAt: new Date('2027-01-18T00:00:00Z') })) }
   const sessions = { resolve: vi.fn(async () => context), resolveDigest: vi.fn(async () => context) }
   const enrollment = { eligible: vi.fn(async () => [row]), revokedPullRoutes: vi.fn(async () => []) }
@@ -53,11 +54,11 @@ const setup = () => {
     readCatalogue: async () => ({ environment: { id: profile.environmentId }, sourceHealth: { freshness: 'Current' },
       clusters: [], evidence: [] }), routes: new Map(), outbound: { namespace: profile.namespace, url: new URL(expectedOrigin) },
     primaryEndpoint: undefined, primaryClusterUid: undefined })
-  const browse = async (method: 'GET' | 'POST') => {
+  const browse = async (method: 'GET' | 'POST', extra: Record<string, string> = {}) => {
     const response = { writeHead: vi.fn(), end: vi.fn(), headersSent: false, destroy: vi.fn() }
     const verify = vi.fn(async () => true)
     await adapter.browserHandler({ request: { method, url: method === 'GET' ? download + '-availability' : download,
-      headers: { cookie: 'fixture-cookie', origin: expectedOrigin, 'x-csrf-token': csrf } },
+      headers: { cookie: 'fixture-cookie', origin: expectedOrigin, 'x-csrf-token': csrf, ...extra } },
     response, publicOrigin: expectedOrigin, serverCa: 'fixture-ca', generation: 'fixture-generation', verify, isActive: () => true })
     return { response, verify }
   }
@@ -104,6 +105,31 @@ describe('Local gateway Console adapter', () => {
     await expect(adapter.authorize('fixture-token')).resolves.toBeNull()
   })
 
+  it('passes an optional label, rejects an invalid one and reports the active credential limit (OK-262)', async () => {
+    const { browse, store } = setup()
+    const status = async (extra: Record<string, string>) => (await browse('POST', extra)).response.writeHead.mock.calls[0][0]
+    expect(await status({ 'x-credential-label': 'laptop' })).toBe(200)
+    expect(store.issue).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), { label: 'laptop' })
+    expect(await status({})).toBe(200)
+    expect(store.issue).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), {})
+    store.issue.mockClear()
+    expect(await status({ 'x-credential-label': '../etc' })).toBe(400)
+    expect(await status({ 'x-credential-label': 'x'.repeat(41) })).toBe(400)
+    expect(store.issue).not.toHaveBeenCalled()
+    store.issue.mockResolvedValueOnce({ capped: true, limit: 3 } as never)
+    const capped = await browse('POST')
+    expect(capped.response.writeHead.mock.calls[0][0]).toBe(409)
+    expect(JSON.parse(capped.response.end.mock.calls[0][0])).toEqual({ error: { code: 'CREDENTIAL_LIMIT', limit: 3 } })
+    expect(store.audit).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'denied', status: 409 }))
+  })
+
+  it('records the last use of an authorized credential, and a recording failure never denies (OK-262)', async () => {
+    const { adapter, store } = setup()
+    Object.assign(store, { touch: vi.fn(async () => { throw new Error('read-only replica') }) })
+    await expect(adapter.authorize('fixture-gateway-token')).resolves.toMatchObject({ grantId: 'fixture-grant' })
+    expect((store as unknown as { touch: ReturnType<typeof vi.fn> }).touch).toHaveBeenCalledWith('fixture-grant')
+  })
+
   it('rejects a credential issued to another account', async () => {
     const { adapter, store } = setup()
     store.find.mockResolvedValueOnce({ account_id: '99999999-9999-4999-8999-999999999999', grant_id: 'fixture-grant' })
@@ -123,6 +149,39 @@ describe('Local gateway Console adapter', () => {
     expect(store.revoke).not.toHaveBeenCalled()
     expect(await revoke({ cookie: 'fixture-cookie', origin: expectedOrigin, 'x-csrf-token': csrf })).toBe(204)
     expect(store.revoke).toHaveBeenCalledWith(profile.operator.subject, expect.any(String))
+  })
+
+  it('lists the caller\'s own credentials and revokes one grant of the caller only (OK-214 S1)', async () => {
+    const { adapter, store, sessions, context } = setup()
+    const grant = '11111111-1111-4111-8111-111111111111'
+    const call = async (method: string, url: string, headers: Record<string, string> = { cookie: 'fixture-cookie', origin: expectedOrigin, 'x-csrf-token': csrf }) => {
+      const response = { writeHead: vi.fn(), end: vi.fn(), headersSent: false, destroy: vi.fn() }
+      await adapter.revokeHandler({ request: { method, url, headers }, response })
+      return { status: response.writeHead.mock.calls[0][0], body: response.end.mock.calls[0][0] }
+    }
+    const listed = await call('GET', download + '-credentials')
+    expect(listed.status).toBe(200)
+    expect(JSON.parse(listed.body)).toEqual({ credentials: [{ grantId: 'g', issuedAt: observedAt, expiresAt: null, state: 'Active' }] })
+    expect(store.list).toHaveBeenCalledWith(profile.operator.subject)
+    expect(listed.body).not.toMatch(/okg_v1_|digest/)
+    // Only GET without parameters lists; a revocation needs CSRF; a malformed or repeated grant is rejected.
+    expect((await call('POST', download + '-credentials')).status).toBe(404)
+    expect((await call('GET', download + '-credentials?account=x')).status).toBe(404)
+    expect((await call('POST', `${download}-revoke?grant=${grant}`, { cookie: 'fixture-cookie', origin: expectedOrigin })).status).toBe(403)
+    expect((await call('POST', `${download}-revoke?grant=not-a-grant`)).status).toBe(400)
+    expect((await call('POST', `${download}-revoke?grant=${grant}&grant=${grant}`)).status).toBe(404)
+    expect((await call('POST', `${download}-revoke?grant=${grant}&account=other`)).status).toBe(404)
+    expect(store.revokeGrant).not.toHaveBeenCalled()
+    expect((await call('POST', `${download}-revoke?grant=${grant}`)).status).toBe(204)
+    expect(store.revokeGrant).toHaveBeenCalledWith(profile.operator.subject, grant, expect.any(String))
+    expect(store.revoke).not.toHaveBeenCalled()
+    // A grant that is not the caller's (or no longer active) is reported as not found.
+    store.revokeGrant.mockResolvedValueOnce(0)
+    expect((await call('POST', `${download}-revoke?grant=${grant}`)).status).toBe(404)
+    // A Local user who is not the profile's operator sees and revokes nothing.
+    sessions.resolve.mockResolvedValue({ ...context, subject: { ...context.subject, subjectId: '99999999-9999-4999-8999-999999999999' } })
+    expect((await call('GET', download + '-credentials')).status).toBe(403)
+    expect((await call('POST', `${download}-revoke?grant=${grant}`)).status).toBe(403)
   })
 
   it('rejects a grant when the enrollment belongs to another cluster UID', async () => {

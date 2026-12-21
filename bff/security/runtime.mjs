@@ -539,7 +539,9 @@ export const createSessionRuntime = async ({
         ...(kubernetesLocal ? { assurance: localIdentityAssurance(env) === LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator
           ? ['Password', 'KubernetesDevelopment']
           : ['Password', 'ClientCertificate', 'KubernetesDevelopment'] } : {}),
-        scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision })
+        scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision,
+        // Administrators see credentials of an earlier access-profile revision as Inactive (OK-214 S1).
+        ...(accessFile ? { credentialRevision: async () => (await loadAccessProfile(accessFile)).revision } : {}) })
       localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, allowPeer: allowLocalPeer, management: !kubernetesLocal,
         ...(canonicalLocal ? { ready: localRoleReady } : {}),
         audit: (event) => authenticationAudit.record(event) })

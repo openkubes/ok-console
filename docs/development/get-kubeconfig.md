@@ -1,6 +1,6 @@
 # Get kubeconfig for a DEV cluster
 
-Sign in to the DEV Console, open the cluster, and select **Get kubeconfig**. The
+Sign in to the DEV Console, open the cluster, and select **Download kubeconfig** (or **Copy kubeconfig**). The
 action is available for an explicitly enabled profile with a current, active
 Pull enrollment. Both the source and its cluster evidence must be current within
 the five-minute freshness window. The file contains the cluster's public API endpoint and CA,

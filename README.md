@@ -1,7 +1,8 @@
 # OpenKubes Console
 
-This repository contains the curated, frontend-only OpenKubes Platform Console
-prototype from
+OpenKubes Console is the web interface for observing Kubernetes clusters and
+managing access. This repository began with the curated, frontend-only OpenKubes
+Platform Console prototype from
 [OK-153](https://kubernauts.atlassian.net/browse/OK-153), following the graphical
 spike in OK-151 and the boundaries proposed in ADR-Platform-036. The guarded
 authentication entry prototype is tracked in
@@ -9,6 +10,12 @@ authentication entry prototype is tracked in
 
 The canonical source lives at
 [`openkubes/ok-console`](https://github.com/openkubes/ok-console).
+
+![OpenKubes Console sign-in screen with federated identity, Local account, and break-glass sign-in options](docs/images/openkubes-console-login.webp)
+
+The screenshot shows a configured development Console. See the [Release &
+Deployment Inventory](https://github.com/openkubes/openkubes/blob/main/docs/releases/inventory.json)
+for published candidates, deployments, and acceptance status.
 
 > **Contracts. Clusters. Evidence.**
 

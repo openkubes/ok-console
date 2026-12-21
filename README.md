@@ -21,7 +21,8 @@ designed for sovereign fleets._
 
 [![OpenKubes Console walkthrough showing sign-in, clusters, virtual machines, workloads, evidence and audit, cluster registration, and the platform overview](docs/images/openkubes-console-tour.gif)](docs/images/openkubes-console-tour.gif)
 
-_Eight views from the development Console, shown for one second each._
+_The sign-in screen is shown for three seconds, followed by seven development
+views at two seconds each._
 
 ## Run locally
 

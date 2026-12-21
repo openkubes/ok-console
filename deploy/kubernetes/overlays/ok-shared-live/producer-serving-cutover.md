@@ -26,7 +26,8 @@ LIVE_SECRET=$(kubectl -n "$NS" get deployment "$OBS" -o jsonpath='{.spec.templat
 test -n "$LIVE_SECRET"
 helm get values "$OBS" -n "$NS" -o json | jq -e --arg image "$LIVE_IMAGE" --arg old "$LIVE_SECRET" '
   .image == $image and .tls.existingSecret == $old and .outbound == null'
-kubectl -n "$NS" get configmap "$PIN" -o json --show-managed-fields | jq '{keys: (.data|keys), managers: [.metadata.managedFields[]? | .manager]}'
+kubectl -n "$NS" get configmap "$PIN" -o json | jq -e '(.data | keys) == ["server.pem"] and (.binaryData == null)' >/dev/null
+kubectl -n "$NS" get configmap "$PIN" -o json --show-managed-fields | jq '[.metadata.managedFields[]? | .manager]'
 kubectl -n "$NS" get deployment ok-console -o json | jq -e --arg pin "$PIN" --arg dns "$DNS" '
   (.spec.template.spec.containers[] | select(.name == "console")) as $console |
   any($console.env[]; .name == "OK_CONSOLE_OBSERVED_STATE_URL" and (.value | startswith("https://" + $dns + ":8443/"))) and
@@ -39,6 +40,21 @@ read_pin > "$WORK/old-leaf.pem"
 openssl x509 -in "$WORK/old-leaf.pem" -noout -fingerprint -sha256 -enddate -checkend 0
 kubectl -n "$NS" get configmap ok223-console-enrollment-lifecycle-rc43 -o json | jq -ej '.data["shared-client-ca.pem"] | select(length > 0)' > "$WORK/client-ca.crt"
 openssl x509 -in "$WORK/client-ca.crt" -noout -fingerprint -sha256 -subject -enddate
+# The new client CA must be exactly the bundle the running Producer trusts now:
+# read only the public client-ca.crt field of the live Secret, never the key.
+bundle_fps() {  # fails on an empty or unparsable bundle, whatever the shell options
+  local dir f fps
+  dir=$(mktemp -d "$WORK/split.XXXXXX") || return 1
+  awk -v d="$dir" '/-----BEGIN CERTIFICATE-----/{n++} n{print > (d "/" n ".pem")}' "$1" || return 1
+  ls "$dir"/*.pem >/dev/null || return 1
+  fps=$(for f in "$dir"/*.pem; do openssl x509 -in "$f" -noout -fingerprint -sha256 || exit 1; done) || return 1
+  printf '%s\n' "$fps" | sort
+}
+kubectl -n "$NS" get secret "$LIVE_SECRET" -o jsonpath='{.data.client-ca\.crt}' | base64 -d > "$WORK/live-client-ca.crt"
+LIVE_CLIENT_FPS=$(bundle_fps "$WORK/live-client-ca.crt")
+NEW_CLIENT_FPS=$(bundle_fps "$WORK/client-ca.crt")
+test -n "$LIVE_CLIENT_FPS"
+test "$LIVE_CLIENT_FPS" = "$NEW_CLIENT_FPS"
 
 helm package "$CHART_DIR" --destination "$WORK"
 CHART=$(find "$WORK" -maxdepth 1 -name 'openkubes-observed-state-producer-*.tgz')
@@ -59,8 +75,8 @@ kubectl -n "$NS" apply --server-side --dry-run=server --field-manager=ok-observe
 ```
 
 - Record the approved source revision and the package SHA-256. Installed Helm metadata identifies the chart name/version and revision; it does not establish the archive URL or SHA-256. Enrollment downloads a digest-verified GitHub release archive and gives Helm a local `.tgz`; the reviewed local package above avoids relying on a mutable or older release asset. Do not assume the published archive with the same version contains the change.
-- At preflight, the existing release reported `0.4.0`; the proposed chart source reports `0.5.0`. Review the dry-run diff before continuing. For this cutover, only the TLS volume source, the corresponding settings checksum and non-functional serialization differences are expected. Stop on any image, Service, RBAC, network, env, additional mount or other behavioral drift; qualify it separately or use a reviewed build that carries the same change on the prior chart. Keep the running image pinned as verified by `helm get values`.
-- The client CA is read from the existing **public** ConfigMap; it is not copied from an old TLS Secret or taken from the serving Issuer. Verify it is the same approved Console client trust before continuing. The pin must have only `server.pem`, must be owned by the existing operator, and must match the leaf currently served by the observer. Stop if any ownership or volume shape differs.
+- At preflight, the existing release reported `0.4.0`; the proposed chart source reports `0.5.0`. Review the dry-run diff before continuing. `--reuse-values` does not apply defaults added in 0.5.0 (`clusterRole`, `vmInventory`); both templates default them (`workload`, empty), and the offline render comparison shows no change from them. For this cutover, only the TLS volume source, the corresponding settings checksum and non-functional serialization differences are expected. Stop on any image, Service, RBAC, network, env, additional mount or other behavioral drift; qualify it separately or use a reviewed build that carries the same change on the prior chart. Keep the running image pinned as verified by `helm get values`.
+- The client CA is read from the existing **public** ConfigMap; it is not copied from an old TLS Secret or taken from the serving Issuer. The preflight stops unless its certificate set equals the `client-ca.crt` the running Producer trusts. The pin must have only `server.pem` (asserted above), must be owned by the existing operator, and must match the leaf currently served by the observer. Stop if any ownership or volume shape differs.
 To inspect the served leaf without exporting Console credentials, start
 `kubectl -n openkubes-console port-forward svc/openkubes-observer 18443:8443`
 in a separate terminal. The credentialless probe may be rejected after the

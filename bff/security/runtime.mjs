@@ -8,6 +8,9 @@ import { enrollmentSettings, REGISTRATION_PERMISSION } from '../enrollment/setti
 import { createEnrollmentStore } from '../enrollment/store.mjs'
 import { createKubeconfigService } from '../kubeconfig/http.mjs'
 import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
+import { createIssuerRegistry } from '../nativeAccess/issuer.mjs'
+import { createNativeAccess } from '../nativeAccess/service.mjs'
+import { createNativeStore } from '../nativeAccess/store.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
@@ -383,6 +386,7 @@ export const createSessionRuntime = async ({
   let oidcHandler = null
   let enrollment = null
   let kubeconfig = null
+  let nativeAccess = null
   let localGateway = null
   let enrollmentOidc
   let authenticationAudit = null
@@ -618,6 +622,18 @@ export const createSessionRuntime = async ({
         }
       }
       const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader)
+      // ADR-046 amendment (two-role access): one isolated native issuer per explicitly enabled cluster. Optional and
+      // independent of the OIDC kubeconfig and the Local gateway; a cluster without an enabled nativeIssuer has none.
+      if (!isolatedLocal && [...profiles.values()].some(profile => profile.nativeIssuer?.enabled)) {
+        const registry = createIssuerRegistry()
+        await registry.sync(profiles)
+        const access = createNativeAccess({ profiles, registry, enrollment: store, sessions: sessionStore, expectedOrigin,
+          environmentId, tenantId, allowPeer: allowLocalPeer,
+          store: createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, requireDurableAudit: kubernetesLocal }) })
+        const timer = setInterval(() => { void access.reconcile().catch(() => {}) }, 15_000)
+        timer.unref?.()
+        nativeAccess = { handler: access.handler, close: () => { clearInterval(timer); registry.stopAll() } }
+      }
       if (profiles.size) kubeconfig = createKubeconfigService({
         profiles, routes: settings.routes, store, pepper: authenticationAuditPepper,
         primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
@@ -669,12 +685,14 @@ export const createSessionRuntime = async ({
     investigationAuthorizer,
     oidcHandler,
     localAccessHandler,
+    nativeAccessHandler: nativeAccess?.handler ?? null,
     authenticationAudit,
     localIdentityHandler,
     ready,
     close: async () => {
       if (closed) return
       closed = true
+      nativeAccess?.close()
       await Promise.all(kdfs.map((kdf) => kdf.close()))
       if (localPool !== pool) await localPool.end()
       await pool.end()

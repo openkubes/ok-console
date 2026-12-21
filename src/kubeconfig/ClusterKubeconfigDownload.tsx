@@ -11,6 +11,7 @@ const clipboardWritable = () => window.isSecureContext === true &&
 
 export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { clusterId: string; preferLocal?: boolean }) {
   const [availableFor, setAvailableFor] = useState<string>()
+  const [notProvisioned, setNotProvisioned] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [notice, setNotice] = useState('')
   const request = useRef<AbortController>(null)
@@ -24,11 +25,18 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
     let previousLocal: boolean | undefined
     const check = async (target: string) => {
       const response = await fetch(`${target}-availability`, { ...requestOptions, signal: controller.signal })
-      return { status: response.status, available: response.ok && (await response.json())?.available === true }
+      const body = await response.json().catch(() => undefined)
+      return { status: response.status, available: response.ok && body?.available === true, code: body?.error?.code as string | undefined }
     }
     const local = endpoint.replace(/kubeconfig$/, 'local-kubeconfig')
+    const native = endpoint.replace(/kubeconfig$/, 'native-kubeconfig')
     const refresh = async (monitor = false) => {
       try {
+        // ADR-046 two-role access: a native credential for this cluster takes precedence when it is provisioned.
+        const nativeResult = await check(native).catch(() => undefined)
+        if (controller.signal.aborted) return
+        if (nativeResult?.available) { setAvailableFor(native); return }
+        setNotProvisioned(nativeResult?.code === 'NOT_PROVISIONED')
         const result = preferLocal ? await check(local).catch(() => undefined) : undefined
         if (controller.signal.aborted) return
         const localAvailable = result?.available === true
@@ -63,8 +71,11 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
   }, [])
 
   const localEndpoint = endpoint.replace(/kubeconfig$/, 'local-kubeconfig')
-  const localActive = preferLocal && availableFor === localEndpoint
-  if (availableFor !== endpoint && !localActive) return null
+  const nativeEndpoint = endpoint.replace(/kubeconfig$/, 'native-kubeconfig')
+  const nativeActive = availableFor === nativeEndpoint
+  // Local gateway and native credentials are both issued per request (POST + CSRF) and revocable.
+  const localActive = (preferLocal && availableFor === localEndpoint) || nativeActive
+  if (availableFor !== endpoint && !localActive) return notProvisioned ? <span role="status">Not provisioned on this cluster.</span> : null
 
   // One request issues one kubeconfig; Local issuance creates a new, independently revocable credential (OK-262).
   const fetchKubeconfig = async () => {
@@ -82,7 +93,7 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
     // OK-261: the installation policy decides the lifetime; the BFF reports the resulting expiry.
     const expires = response.headers.get('X-Credential-Expires-At')
     const until = expires === 'never' ? 'does not expire' : expires && Number.isFinite(Date.parse(expires))
-      ? `works until ${new Date(expires).toLocaleDateString([], { dateStyle: 'medium' })}` : 'has a limited lifetime'
+      ? `works until ${new Date(expires).toLocaleString([], nativeActive ? { dateStyle: 'medium', timeStyle: 'short' } : { dateStyle: 'medium' })}` : 'has a limited lifetime'
     return { blob: await response.blob(), filename, lifetime: localActive ? ` It ${until}, also after you sign out, unless you revoke it.` : '' }
   }
 
@@ -138,9 +149,11 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
     try {
       const csrf = csrfToken(document.cookie)
       if (!csrf) throw new Error()
-      const response = await fetch(`${localEndpoint}-revoke`, { ...requestOptions, signal: request.current?.signal, method: 'POST', headers: { 'X-CSRF-Token': csrf } })
+      const response = await fetch(`${nativeActive ? nativeEndpoint : localEndpoint}-revoke`, { ...requestOptions, signal: request.current?.signal, method: 'POST', headers: { 'X-CSRF-Token': csrf } })
       if (response.status !== 204) throw new Error()
-      setNotice('All your kubeconfigs for this cluster were revoked. Downloaded files no longer work.')
+      setNotice(nativeActive
+        ? 'All your kubeconfigs for this cluster are being revoked. Downloaded files stop working within about 10 seconds; already open watches may continue for a while.'
+        : 'All your kubeconfigs for this cluster were revoked. Downloaded files no longer work.')
     } catch {
       if (!request.current?.signal.aborted) setNotice('Kubeconfig revocation failed. Try again.')
     } finally {

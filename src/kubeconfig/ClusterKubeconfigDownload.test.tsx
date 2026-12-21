@@ -1,8 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClusterKubeconfigDownload } from './ClusterKubeconfigDownload'
 
 const endpoint = '/api/console/v0/clusters/cluster-dev-example/kubeconfig'
+// Clusters without native access answer its availability with 404; every other request reaches the test's own mock.
+const stubFetch = (inner: (...args: never[]) => unknown) => vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) =>
+  String(url).includes('native-kubeconfig') ? Promise.resolve(new Response('', { status: 404 })) : (inner as (u: string, i?: RequestInit) => unknown)(url, init)))
 const secure = (value = true) => Object.defineProperty(window, 'isSecureContext', { value, configurable: true })
 afterEach(() => {
   secure(false)
@@ -20,7 +23,7 @@ it.each([
   { available: 'true', status: 200 },
 ])('hides the download for availability %j', async ({ available, status }) => {
   const fetcher = vi.fn(async () => new Response(JSON.stringify({ available }), { status }))
-  vi.stubGlobal('fetch', fetcher)
+  stubFetch(fetcher)
   await act(async () => { render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>) })
   expect(fetcher).toHaveBeenCalledExactlyOnceWith(`${endpoint}-availability`,
     expect.objectContaining({ credentials: 'same-origin', cache: 'no-store', redirect: 'error' }))
@@ -36,7 +39,7 @@ it.each(['the timeout', 'unmount'])('downloads without browser storage and revok
     .mockResolvedValueOnce(new Response('kind: Config', { headers: {
       'Content-Type': 'application/yaml', 'Content-Disposition': 'attachment; filename="dev-example.kubeconfig"',
     } }))
-  vi.stubGlobal('fetch', fetcher)
+  stubFetch(fetcher)
   let downloaded: { filename: string; url: string } | undefined
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
     downloaded = { filename: this.download, url: this.href }
@@ -81,7 +84,7 @@ it.each([
     .mockResolvedValueOnce(new Response('kind: Config', { status, headers: {
       'Content-Type': type, 'Content-Disposition': disposition,
     } }))
-  vi.stubGlobal('fetch', fetcher)
+  stubFetch(fetcher)
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
   render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
   fireEvent.click(await screen.findByRole('button', { name: 'Download kubeconfig' }))
@@ -94,7 +97,7 @@ it('offers explicit revocation for Local credentials only (OK-261)', async () =>
   const csrf = 'c'.repeat(43)
   vi.spyOn(document, 'cookie', 'get').mockReturnValue(`__Host-ok_console_csrf=${csrf}`)
   const fetcher = vi.fn(async (url: string) => url === `${local}-revoke` ? new Response(null, { status: 204 }) : new Response('{"available":true}'))
-  vi.stubGlobal('fetch', fetcher)
+  stubFetch(fetcher)
   render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
   fireEvent.click(await screen.findByRole('button', { name: 'Revoke kubeconfigs' }))
   await screen.findByText('All your kubeconfigs for this cluster were revoked. Downloaded files no longer work.')
@@ -117,7 +120,7 @@ const localKubeconfig = (capped: () => boolean) => {
         'Content-Disposition': 'attachment; filename="dev-workload.kubeconfig"', 'X-Credential-Expires-At': 'never' } })
     return new Response('{"available":true}')
   })
-  vi.stubGlobal('fetch', fetcher)
+  stubFetch(fetcher)
   return { local, fetcher }
 }
 
@@ -158,7 +161,7 @@ it('reports a failed copy without touching the clipboard', async () => {
   const writeText = vi.fn()
   vi.stubGlobal('navigator', { clipboard: { writeText } })
   vi.stubGlobal('ClipboardItem', undefined)
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('{"available":true}')).mockResolvedValueOnce(new Response('denied', { status: 403 })))
+  stubFetch(vi.fn().mockResolvedValueOnce(new Response('{"available":true}')).mockResolvedValueOnce(new Response('denied', { status: 403 })))
   secure()
   render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
   fireEvent.click(await screen.findByRole('button', { name: 'Copy kubeconfig' }))
@@ -167,7 +170,7 @@ it('reports a failed copy without touching the clipboard', async () => {
 })
 
 it('shows no revoke action for federated kubeconfigs', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response('{"available":true}')))
+  stubFetch(vi.fn(async () => new Response('{"available":true}')))
   render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
   await screen.findByRole('button', { name: 'Download kubeconfig' })
   expect(screen.queryByRole('button', { name: 'Revoke kubeconfigs' })).not.toBeInTheDocument()
@@ -197,4 +200,36 @@ it('keeps a credential revocable when the clipboard write fails after issuance',
   await screen.findByText('Copying to the clipboard failed after a kubeconfig was issued. Use Revoke kubeconfigs to revoke it.')
   expect(fetcher).toHaveBeenCalledWith(local, expect.objectContaining({ method: 'POST' }))
   expect(screen.getByRole('button', { name: 'Revoke kubeconfigs' })).toBeEnabled()
+})
+
+describe('native Developer credentials (ADR-046 two-role access)', () => {
+  const native = endpoint.replace(/kubeconfig$/, 'native-kubeconfig')
+  it('prefers a provisioned native credential, issues it with CSRF and revokes it', async () => {
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() }))
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue(`__Host-ok_console_csrf=${'c'.repeat(43)}`)
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === `${native}-availability`) return new Response('{"available":true,"lifetimeSeconds":28800}')
+      if (url === native) return new Response('{}', { headers: { 'Content-Type': 'application/yaml',
+        'Content-Disposition': 'attachment; filename="e1.kubeconfig"', 'X-Credential-Expires-At': '2026-12-22T06:00:00.000Z' } })
+      if (url === `${native}-revoke`) return new Response(null, { status: 204 })
+      return new Response('{"available":true}')
+    })
+    vi.stubGlobal('fetch', fetcher)
+    render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Download kubeconfig' }))
+    await screen.findByText(/^Kubeconfig downloaded\. It works until .*Store it with mode 0600 \(chmod 600 e1\.kubeconfig\)\.$/)
+    expect(fetcher).toHaveBeenCalledWith(native, expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': 'c'.repeat(43) } }))
+    expect(fetcher).not.toHaveBeenCalledWith(`${endpoint}-availability`, expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke kubeconfigs' }))
+    await screen.findByText(/being revoked\. Downloaded files stop working within about 10 seconds/)
+    expect(fetcher).toHaveBeenCalledWith(`${native}-revoke`, expect.objectContaining({ method: 'POST' }))
+  })
+  it('says "Not provisioned on this cluster" without an explicit mapping and no other access', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === `${native}-availability`
+      ? new Response('{"error":{"code":"NOT_PROVISIONED"}}', { status: 404 }) : new Response('{"available":false}')))
+    render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
+    await screen.findByText('Not provisioned on this cluster.')
+    expect(screen.queryByRole('button', { name: 'Download kubeconfig' })).not.toBeInTheDocument()
+  })
 })

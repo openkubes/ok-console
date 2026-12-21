@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { pgConnect, pgQuery } from '../security/pgFailure.mjs'
 import { CREDENTIAL_COLUMNS, CREDENTIAL_LABEL, CREDENTIAL_LIST_LIMIT, DEFAULT_MAX_ACTIVE_CREDENTIALS, credentialView } from './credentials.mjs'
 
-const durableWal = "current_setting('fsync') = 'on' AND current_setting('synchronous_commit') IN ('on', 'remote_apply')"
+export const durableWal = "current_setting('fsync') = 'on' AND current_setting('synchronous_commit') IN ('on', 'remote_apply')"
 
 const digest = value => createHash('sha256').update(value).digest('hex')
 

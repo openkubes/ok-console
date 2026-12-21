@@ -42,6 +42,7 @@ export const createOidcProtocolClient = async ({ issuer, clientId, clientSecret,
     client.ClientSecretBasic(clientSecret),
     { timeout: timeoutSeconds },
   )
+  client.enableNonRepudiationChecks(configuration)
   return {
     codeVerifier: client.randomPKCECodeVerifier,
     state: client.randomState,

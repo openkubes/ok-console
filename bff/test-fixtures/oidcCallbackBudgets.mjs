@@ -7,7 +7,7 @@
 // NOT a completed observation. Eight expanded-cap samples (ms):
 // 6902, 6679, 5811, 4997, 5800, 5816, 2701, 3995.
 export const scenarioBudgetsMs = {
-  'positive': 34000, // 5601 / 11002; four-run 5712
+  'positive': 50000, // 5601 / 11002; four-run 5712; S7 loaded 16485
   'wrong-iss': 30000, // 6392 / 6392; four-run 7492
   'wrong-aud': 30000, // 7000 / 7000; four-run 7000
   'multi-aud-no-azp': 30000, // 7013 / 8205; four-run 7013
@@ -25,18 +25,26 @@ export const scenarioBudgetsMs = {
   'replay': 60000, // 3408 / 6985; four-run 15197 (censored)
   'single-aud-foreign-azp': 30000, // 3687 / 7509; four-run 5705
   'missing-id-token': 31000, // 3821 / 10095; four-run 8391
-  'nonstring-sub': 30000, // 6789 / 8785; four-run 7014
+  'nonstring-sub': 42000, // 6789 / 8785; four-run 7014; S7 loaded 13707
+  // S7 sizing: CI image, --cpus=0.5, seven busy Node workers in the same container.
+  'wrong-signature': 33000, // 10903
+  'unknown-kid': 30000, // 7599
+  'alg-none': 30000, // 7609
+  'alg-hs256': 30000, // 8990
+  'missing-jwks-uri': 30000, // 6804
+  'jwks-non-200': 30000, // 7787
+  'jwks-stalled': 35000, // 11609, including the real 5s request timeout
+  'jwks-rotation': 38000, // 12591, including six exchanges
   'untrusted-tls': 30000, // 3398 / 6421; four-run 6988
 }
 // Setup's 120s is a conservative allowance for five RSA requests and five
 // certificate-signing commands under contention, not a measured 3x bound.
 export const setupBudgetMs = 120000
-// Largest prior loaded test stage: 205600ms (fixture plus assertions;
-// full Vitest duration including worker startup/collection: 223200ms).
-// 225000ms allows 19400ms (9.4%) above that total. Measured from Node start,
-// including imports and setup; stop launching after the first scenario timeout.
-// Worst case: 225s work + 10s kill/close, output and rmSync reserve; hook 239s
-// (<4 minutes). Exec SIGTERM is handled to kill the group and remove the keys.
-export const fixtureBudgetMs = 225000
-export const execBudgetMs = 235000
-export const hookBudgetMs = 239000
+// Largest prior loaded test stage: 205600ms. Add the 73892ms measured for the
+// eight S7 scenarios, then retain 30508ms (~11%) headroom: 310000ms total.
+// The same S7 run took 245180ms for the test stage, including fixture setup
+// and assertions. Fixture time is measured from Node start; stop launching
+// after the first timeout. Add 10s for child cleanup and 4s for the Vitest hook.
+export const fixtureBudgetMs = 310000
+export const execBudgetMs = fixtureBudgetMs + 10000
+export const hookBudgetMs = execBudgetMs + 4000

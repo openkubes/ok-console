@@ -8,11 +8,11 @@ import { execBudgetMs, hookBudgetMs } from '../test-fixtures/oidcCallbackBudgets
 const exec = promisify(execFile)
 type Result = {
   cookieStrings: string[]; status: number; error: string | null; cookieNames: string[]; onlyClearTransaction: boolean
-  sessions: number; transactions: number; audit: { method: string; outcome: string; cause: string }[]
-  leaks: string[]; tokenRequests: number; redemptions: number; signedTokens: number; jwks: number
+  mappings: number; sessions: number; transactions: number; audit: { method: string; outcome: string; cause: string }[]
+  leaks: string[]; tokenRequests: number; redemptions: number; signedTokens: number; jwks: number; diagnostic?: string
 }
-type Flow = { elapsedMs: number; fixtureError?: string; mode: string; rejected: string[]; start: { status: number; method: string; challengeMatches: boolean; stateMatches: boolean; nonceMatches: boolean; redirectMatches: boolean }; first: Result; replay?: Result }
-const knownModes = ['positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'missing-id-token', 'nonstring-sub', 'untrusted-tls']
+type Flow = { elapsedMs: number; fixtureError?: string; mode: string; rejected: string[]; start: { status: number; method: string; challengeMatches: boolean; stateMatches: boolean; nonceMatches: boolean; redirectMatches: boolean }; first: Result; replay?: Result; rotation?: Record<'warm' | 'earlyMiss' | 'refreshed' | 'beforeExpiry' | 'expired', Result> }
+const knownModes = ['positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'missing-id-token', 'nonstring-sub', 'untrusted-tls', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
 let flows: Flow[]
 let childStderr: string
 beforeAll(async () => {
@@ -33,18 +33,11 @@ const scenario = (mode: string) => {
 const get = (mode: string) => {
   const flow = scenario(mode)
   expect(flow.start).toEqual({ status: 302, method: 'S256', challengeMatches: true, stateMatches: true, nonceMatches: true, redirectMatches: true })
-  // Current-library characterization (openid-client 6.8.7); policy decision pending
-  // against ADR-Platform-037 §1. This test is evidence, not approval.
-  // ID-token signature is not verified and JWKS is not fetched in this code flow;
-  // token-endpoint trust is TLS-based per OIDC Core 3.1.3.7.
-  // A library change must fail these assertions so it receives review.
-  expect(flow.first.jwks).toBe(0)
-  if (flow.replay) expect(flow.replay.jwks).toBe(0)
   return flow
 }
 const auditEvent = (outcome: string, cause: string) => [expect.objectContaining({ method: 'OIDC', outcome, cause })]
-const granted = (result: Result) => {
-  expect(result).toMatchObject({ status: 303, error: null, sessions: 1, transactions: 0, signedTokens: 1, tokenRequests: 1, redemptions: 1, leaks: [] })
+const granted = (result: Result, { sessions = 1, exchanges = 1, jwks = 1 } = {}) => {
+  expect(result).toMatchObject({ status: 303, error: null, mappings: sessions, sessions, transactions: 0, signedTokens: exchanges, tokenRequests: exchanges, redemptions: exchanges, jwks, leaks: [] })
   expect(result.cookieNames).toEqual(['__Host-ok_console_oidc', '__Host-ok_console_session', '__Host-ok_console_csrf'])
   expect(result.cookieStrings).toEqual([
     '__Host-ok_console_oidc=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0',
@@ -54,30 +47,62 @@ const granted = (result: Result) => {
   expect(result.audit).toEqual(auditEvent('Granted', 'VERIFIED'))
 }
 
-it('positive control validates ID token claims over trusted TLS and issues a session (client does not verify the signature in this flow)', () => {
+it('verifies the ID token using JWKS before issuing a session', () => {
   granted(get('positive').first)
 })
 
 it.each(['wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'missing-id-token', 'nonstring-sub'])('rejects %s through the real protocol client without session or secret disclosure', mode => {
   const { first, rejected } = get(mode)
-  expect(first).toMatchObject({ status: 401, error: 'OIDC_CALLBACK_REJECTED', onlyClearTransaction: true, sessions: 0, transactions: 0, leaks: [] })
-  expect(first.cookieNames).toEqual(['__Host-ok_console_oidc'])
-  expect(first.audit).toEqual(auditEvent('Denied', 'CALLBACK_REJECTED'))
+  denied(first)
+  expect(first.jwks).toBe(mode === 'nonstring-sub' ? 1 : 0)
   expect(first.tokenRequests).toBe(['state', 'token-untrusted-tls', 'token-wrong-name'].includes(mode) ? 0 : 1)
   expect(first.signedTokens).toBe(['state', 'pkce', 'redirect', 'token-untrusted-tls', 'token-wrong-name'].includes(mode) ? 0 : 1)
   expect(rejected).toEqual(mode === 'pkce' ? ['pkce'] : mode === 'redirect' ? ['redirect_uri'] : [])
 })
 
-it('replay rejects the consumed transaction before a second code redemption', () => {
+const denied = (result: Result, sessions = 0) => {
+  expect(result).toMatchObject({ status: 401, error: 'OIDC_CALLBACK_REJECTED', onlyClearTransaction: true, mappings: sessions, sessions, transactions: 0, leaks: [] })
+  expect(result.cookieNames).toEqual(['__Host-ok_console_oidc'])
+  expect(result.audit).toEqual(auditEvent('Denied', 'CALLBACK_REJECTED'))
+}
+
+it.each([
+  ['wrong-signature', 1, 'OAUTH_INVALID_RESPONSE'],
+  ['unknown-kid', 1, 'OAUTH_KEY_SELECTION_FAILED'],
+  ['alg-none', 0, 'OAUTH_UNSUPPORTED_OPERATION'],
+  ['alg-hs256', 0, 'OAUTH_UNSUPPORTED_OPERATION'],
+  ['missing-jwks-uri', 0, 'OAUTH_MISSING_SERVER_METADATA'],
+  ['jwks-non-200', 1, 'OAUTH_RESPONSE_IS_NOT_CONFORM'],
+  ['jwks-stalled', 1, 'OAUTH_TIMEOUT'],
+] as const)('rejects %s after code redemption and before identity mapping', (mode, jwks, diagnostic) => {
+  const { first, rejected } = get(mode)
+  denied(first)
+  expect(first).toMatchObject({ tokenRequests: 1, redemptions: 1, signedTokens: 1, jwks, diagnostic })
+  expect(rejected).toEqual([])
+})
+
+it('uses cached keys and refreshes at the unknown-kid and expiry thresholds', () => {
+  const { first, rotation } = get('jwks-rotation')
+  expect(rotation).toBeDefined()
+  const { warm, earlyMiss, refreshed, beforeExpiry, expired } = rotation!
+  granted(first)
+  granted(warm, { sessions: 2, exchanges: 2, jwks: 1 })
+  denied(earlyMiss, 2)
+  expect(earlyMiss).toMatchObject({ tokenRequests: 3, redemptions: 3, signedTokens: 3, jwks: 1, diagnostic: 'OAUTH_KEY_SELECTION_FAILED' })
+  granted(refreshed, { sessions: 3, exchanges: 4, jwks: 2 })
+  granted(beforeExpiry, { sessions: 4, exchanges: 5, jwks: 2 })
+  granted(expired, { sessions: 5, exchanges: 6, jwks: 3 })
+})
+
+it('replay rejects the consumed transaction before a second code redemption or JWKS fetch', () => {
   const { first, replay } = get('replay')
   granted(first)
-  expect(replay).toMatchObject({ status: 401, error: 'OIDC_TRANSACTION_INVALID', onlyClearTransaction: true, sessions: 1, transactions: 0, tokenRequests: 1, redemptions: 1, leaks: [] })
+  expect(replay).toMatchObject({ status: 401, error: 'OIDC_TRANSACTION_INVALID', onlyClearTransaction: true, mappings: 1, sessions: 1, transactions: 0, tokenRequests: 1, redemptions: 1, jwks: first.jwks, leaks: [] })
   expect(replay!.cookieStrings).toEqual(['__Host-ok_console_oidc=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'])
   expect(replay!.audit).toEqual(auditEvent('Denied', 'TRANSACTION_INVALID'))
 })
 
-// Current-library characterization (openid-client 6.8.7); policy decision pending
-// against ADR-Platform-037 §1. This test is evidence, not approval.
+// Claim policy follow-up (ADR-Platform-037 §1), independent of signature verification.
 // A single-audience token with foreign azp is accepted.
 it('current library behaviour (characterization): openid-client 6.8.7 accepts single-audience foreign azp and issues a session', () => {
   granted(get('single-aud-foreign-azp').first)
@@ -93,8 +118,7 @@ it('http-issuer is rejected by the protocol client factory', () => {
   expect(scenario('http-issuer')).toMatchObject({ discoveryRejected: true, discoveryRequests: 0 })
 })
 
-// Current-library characterization (openid-client 6.8.7); policy decision pending
-// against ADR-Platform-037 §1. This test is evidence, not approval.
+// Claim policy follow-up (ADR-Platform-037 §1), independent of signature verification.
 // Future iat is accepted; nbf is checked separately.
 it('current library behaviour (characterization): openid-client 6.8.7 accepts future iat (nbf is checked separately)', () => {
   granted(get('future-iat').first)
@@ -115,14 +139,18 @@ it.each([
   ['numeric sub', 'stub-id-token', { sub: 123 }, 'OIDC subject is required.'],
 ])('defensive exchange guard rejects %s from a stubbed library return', async (_name, id_token, claims, message) => {
   vi.resetModules()
+  const configuration = {}
+  const enableNonRepudiationChecks = vi.fn()
   vi.doMock('openid-client', async importOriginal => ({
     ...await importOriginal<typeof import('openid-client')>(),
-    discovery: vi.fn(async () => ({})),
+    discovery: vi.fn(async () => configuration),
+    enableNonRepudiationChecks,
     authorizationCodeGrant: vi.fn(async () => ({ id_token, claims: () => claims })),
   }))
   try {
     const { createOidcProtocolClient } = await import('./oidc.mjs')
     const protocol = await createOidcProtocolClient({ issuer: 'https://issuer.invalid', clientId: 'stub-client', clientSecret: 'stub-secret' })
+    expect(enableNonRepudiationChecks).toHaveBeenCalledExactlyOnceWith(configuration)
     await expect(protocol.exchange(new URL('https://console.invalid/callback'), { expectedNonce: 'active-nonce' })).rejects.toThrow(message as string)
   } finally {
     vi.doUnmock('openid-client')

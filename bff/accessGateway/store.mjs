@@ -115,7 +115,7 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
     async find(token) {
       const result = await pgQuery(pool, `
         SELECT grant_id, account_id FROM ok_console.local_gateway_credentials
-        WHERE kind = 'gateway' AND token_digest = $1 AND revision = $2 AND revoked_at IS NULL
+        WHERE token_digest = $1 AND revision = $2 AND revoked_at IS NULL
           AND (expires_at IS NULL OR expires_at > clock_timestamp())
       `, [digest(token), profile.revision])
       return result.rows[0]

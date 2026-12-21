@@ -216,6 +216,8 @@ EOF
 
 cmd_init() {
   command -v docker >/dev/null || die "docker is required."
+  # Migrations replay only while no BFF (an audit writer) runs.
+  [ -z "$(bff_pid || true)" ] || die "BFF is running (pid $(bff_pid)); run 'make dev-down' first."
   # Fail on a taken port before the attended prompt, not after it.
   if ! docker inspect "$PG_CONTAINER" >/dev/null 2>&1 && port_busy "$PG_PORT"; then die "Port $PG_PORT is in use; set OKDEV_PG_PORT."; fi
   ensure_state; ensure_tls; ensure_identity; ensure_pg; migrate
@@ -224,8 +226,9 @@ cmd_init() {
 
 cmd_up() {
   [ -f "$STATE/identity/bootstrap.json" ] || die "Not initialized; run 'make dev-init' first."
-  ensure_state; ensure_pg; migrate; ensure_clusters; write_enrollment; configure_gateway; write_env
+  # Checked before migrate: migrations replay only while no BFF (an audit writer) runs.
   if [ -n "$(bff_pid || true)" ]; then say "BFF already running (pid $(bff_pid)); use 'make dev-restart' to reload."; return; fi
+  ensure_state; ensure_pg; migrate; ensure_clusters; write_enrollment; configure_gateway; write_env
   port_busy "$BFF_PORT" && die "Port $BFF_PORT is in use; set OKDEV_BFF_PORT."
   if [ "${OKDEV_SKIP_BUILD:-false}" != true ]; then
     say "building the Console (bff data mode, local auth mode)"

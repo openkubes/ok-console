@@ -1,0 +1,27 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: openkubes-observer-serving
+  namespace: openkubes-console
+spec:
+  secretName: openkubes-observer-serving-tls
+  secretTemplate:
+    labels:
+      app.kubernetes.io/name: openkubes-observer
+      app.kubernetes.io/component: serving-tls
+      app.kubernetes.io/part-of: openkubes
+  issuerRef:
+    name: ok-observer-serving
+    kind: Issuer
+    group: cert-manager.io
+  dnsNames:
+    - openkubes-observer.openkubes-console.svc
+  usages:
+    - server auth
+    - digital signature
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  duration: 720h
+  renewBefore: 240h

@@ -117,6 +117,36 @@ describe('OK-172 ok-shared live slice invariants', () => {
     expect(producer).toContain('defaultMode: 288')
   })
 
+  it('renders a dedicated namespaced serving issuer chain for the Helm observer', () => {
+    const rendered = execFileSync('kubectl', ['kustomize', new URL(overlay, import.meta.url).pathname], { encoding: 'utf8' })
+    const resources = yamlToJson(rendered) as Array<{
+      apiVersion: string; kind: string; metadata: { name: string; namespace: string }; spec: Record<string, unknown>
+    }>
+    const find = (kind: string, name: string) => {
+      const matches = resources.filter((resource) => resource.kind === kind && resource.metadata.name === name)
+      expect(matches).toHaveLength(1)
+      expect(matches[0]).toMatchObject({ apiVersion: 'cert-manager.io/v1', metadata: { namespace: 'openkubes-console' } })
+      return matches[0].spec
+    }
+    const issuerRef = (name: string) => ({ name, kind: 'Issuer', group: 'cert-manager.io' })
+    expect(find('Issuer', 'ok-observer-serving-selfsigned')).toEqual({ selfSigned: {} })
+    expect(find('Certificate', 'ok-observer-serving-ca')).toEqual({
+      commonName: 'OpenKubes ok-shared Observer Serving CA', isCA: true,
+      issuerRef: issuerRef('ok-observer-serving-selfsigned'), secretName: 'ok-observer-serving-ca',
+      duration: '43800h', renewBefore: '8760h', privateKey: { algorithm: 'ECDSA', size: 256 },
+      usages: ['cert sign', 'crl sign'],
+    })
+    expect(find('Issuer', 'ok-observer-serving')).toEqual({ ca: { secretName: 'ok-observer-serving-ca' } })
+    expect(find('Certificate', 'openkubes-observer-serving')).toEqual({
+      issuerRef: issuerRef('ok-observer-serving'), secretName: 'openkubes-observer-serving-tls',
+      secretTemplate: { labels: { 'app.kubernetes.io/name': 'openkubes-observer', 'app.kubernetes.io/component': 'serving-tls', 'app.kubernetes.io/part-of': 'openkubes' } },
+      dnsNames: ['openkubes-observer.openkubes-console.svc'], usages: ['server auth', 'digital signature'],
+      duration: '720h', renewBefore: '240h', privateKey: { algorithm: 'ECDSA', size: 256, rotationPolicy: 'Always' },
+    })
+    expect(resources.some(({ kind, metadata }) => kind === 'Deployment' && metadata.name === 'openkubes-observer')).toBe(false)
+    expect(resources.some(({ kind, metadata }) => kind === 'ConfigMap' && metadata.name === 'ok223-shared-primary-pin')).toBe(false)
+  })
+
   it('mounts the reviewed tenant ownership allocation into the producer', () => {
     const rendered = execFileSync('kubectl', ['kustomize', new URL(overlay, import.meta.url).pathname], { encoding: 'utf8' })
     const resources = yamlToJson(rendered) as Array<{

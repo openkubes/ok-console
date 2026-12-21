@@ -4,6 +4,8 @@ resources:
   - ../../base
   - namespace.yaml
   - certificates.yaml
+  - producer-serving-ca.yaml
+  - producer-serving-certificate.yaml
   - postgres-migrations.yaml
   - postgres-cluster.yaml
   - producer-rbac.yaml

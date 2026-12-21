@@ -11,25 +11,13 @@ authentication entry prototype is tracked in
 The canonical source lives at
 [`openkubes/ok-console`](https://github.com/openkubes/ok-console).
 
-![OpenKubes Console sign-in screen with federated identity, Local account, and break-glass sign-in options](docs/images/openkubes-console-login.webp)
-
-The screenshot shows a configured development Console. See the [Release &
-Deployment Inventory](https://github.com/openkubes/openkubes/blob/main/docs/releases/inventory.json)
-for published candidates, deployments, and acceptance status.
-
-> **Contracts. Clusters. Evidence.**
-
-[![OpenKubes Console showing the Platform Overview with cluster posture, workload claims, and evidence-backed readiness](docs/images/openkubes-console-overview.jpg)](docs/images/openkubes-console-overview.jpg)
-
-_The curated OpenKubes Platform Overview — contract-centered, evidence-first, and
-designed for sovereign fleets._
-
-### Console walkthrough
-
 [![OpenKubes Console walkthrough showing sign-in, clusters, virtual machines, workloads, evidence and audit, cluster registration, and the platform overview](docs/images/openkubes-console-tour.gif)](docs/images/openkubes-console-tour.gif)
 
 _The sign-in screen is shown for three seconds, followed by seven development
 views at two seconds each._
+
+See the [Release & Deployment Inventory](https://github.com/openkubes/openkubes/blob/main/docs/releases/inventory.json)
+for published candidates, deployments, and acceptance status.
 
 ## Run locally
 

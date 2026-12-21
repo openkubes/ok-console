@@ -1,8 +1,8 @@
 # OpenKubes Console Presentation Contract v0alpha1
 
-The browser and BFF implement this versioned interface. Consumer and provider
-review and conformance checks are required for changes. See the [release and
-deployment inventory](https://github.com/openkubes/openkubes/blob/main/docs/releases/inventory.json)
+The browser and BFF implement this versioned interface. Final consumer/provider
+acceptance remains pending. Changes require review and conformance checks on
+both sides. See the [release and deployment inventory](https://github.com/openkubes/openkubes/blob/main/docs/releases/inventory.json)
 for deployment acceptance.
 
 This directory is the version-controlled boundary between the Console browser

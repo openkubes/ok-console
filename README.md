@@ -202,8 +202,8 @@ The candidate
 [`security deployment profile`](docs/security/ok-163-deployment-profile.md)
 defines the same-origin topology, workload restrictions, secret rotation,
 database roles, Evidence operations, and remaining production gates. The
-independent-review results and remaining gates are in the
-[security acceptance record](docs/evidence/ok-163/README.md).
+[security acceptance record](docs/evidence/ok-163/README.md) assembles the
+evidence prepared for independent review.
 
 The production session-store proposal is
 [ADR-Platform-038](https://github.com/openkubes/openkubes/blob/main/architecture/decisions/ADR-Platform-038-console-session-store.md).

@@ -72,8 +72,10 @@ function nativeIssuer(value, route) {
   if (audience !== API_AUDIENCE) throw invalid()
   const lifetimeSeconds = value.lifetimeSeconds ?? 28800
   if (!Number.isInteger(lifetimeSeconds) || lifetimeSeconds < 600 || lifetimeSeconds > 86400) throw invalid()
-  const clusterName = value.clusterName ?? route?.clusterName
-  if (typeof clusterName !== 'string' || !DNS_LABEL.test(clusterName)) throw invalid()
+  // The native issuer serves the pinned Pull route's catalogue cluster only.
+  const clusterName = route?.clusterName
+  if (typeof clusterName !== 'string' || !DNS_LABEL.test(clusterName) ||
+    (value.clusterName !== undefined && value.clusterName !== clusterName)) throw invalid()
   if (!Array.isArray(value.accounts) || value.accounts.length > 1000) throw invalid()
   const subjects = new Set()
   const accounts = value.accounts.map(entry => {
@@ -110,13 +112,10 @@ export async function loadKubeconfigProfiles(file, routes, fileReader = readFile
       // A profile serves the OIDC kubeconfig, a native issuer, or both. OIDC profiles keep every existing check.
       if (!oidc && !native) throw invalid()
       if (oidc && oidcKeys.some(key => !Object.hasOwn(entry, key))) throw invalid()
-      // Only the parsed, UID-pinned Pull declarations can confer OIDC access. A native-only profile may name an
-      // Outbound enrollment's route; its cluster UID is then checked against the active enrollment at use.
+      // Only the parsed, UID-pinned Pull declarations can confer OIDC or native access.
       const route = routes.get(routeId)
       if (typeof routeId !== 'string' || !routeId || hasControls(routeId)) throw invalid()
-      if (oidc || route) {
-        if (!route?.expectedClusterUid || route.expectedClusterUid !== clusterUid) throw invalid()
-      } else uuid(clusterUid)
+      if (!route?.expectedClusterUid || route.expectedClusterUid !== clusterUid) throw invalid()
       if (profiles.has(routeId)) throw invalid()
       const base = { clusterUid, apiServer: https(entry.apiServer), apiCa: ca(entry.apiCa) }
       let oidcProfile = {}

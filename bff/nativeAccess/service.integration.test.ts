@@ -10,8 +10,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { SECURITY_CONTRACT_VERSION } from '../security/authorization.mjs'
 import { digestSessionValue } from '../security/session.mjs'
 import { certificateFixture } from '../kubeconfig/fixtures'
+import { createKubeconfigService } from '../kubeconfig/http.mjs'
 import { createIssuer, createIssuerRegistry } from './issuer.mjs'
-import { accountIdOf, createNativeAccess } from './service.mjs'
+import { accountIdOf, createNativeAccess, INTERRUPTED_AFTER_SECONDS } from './service.mjs'
 import { createNativeStore } from './store.mjs'
 
 const connectionString = process.env.OK_CONSOLE_TEST_POSTGRES_URL
@@ -40,7 +41,8 @@ function fakeCluster(name: string, tls: { cert: string, key: string }) {
     return token
   }
   let beforeAnchorReply: () => Promise<void> = async () => {}
-  const tamper: { saUid?: string } = {}
+  // keepOnDelete: DELETE is accepted (202) but the anchor stays, as with a pending finalizer.
+  const tamper: { saUid?: string, keepOnDelete?: boolean } = {}
   const server = createServer({ cert: tls.cert, key: tls.key }, async (request, response) => {
     const chunks: Buffer[] = []
     for await (const chunk of request) chunks.push(chunk as Buffer)
@@ -76,12 +78,13 @@ function fakeCluster(name: string, tls: { cert: string, key: string }) {
     const remove = /^\/api\/v1\/namespaces\/openkubes-access\/secrets\/([a-z0-9-]+)$/.exec(path)
     if (request.method === 'DELETE' && remove) {
       const current = secrets.get(remove[1])
-      if (!current) return reply(404, {})
-      if (current !== body?.preconditions?.uid) return reply(409, {})
+      if (!current) return reply(404, { kind: 'Status', reason: 'NotFound', details: { name: remove[1], kind: 'secrets' } })
+      if (current !== body?.preconditions?.uid) return reply(409, { kind: 'Status', reason: 'Conflict' })
+      if (tamper.keepOnDelete) return reply(202, {})
       secrets.delete(remove[1])
       return reply(200, {})
     }
-    reply(404, {})
+    reply(404, { kind: 'Status', reason: 'NotFound' })
   })
   return { name, server, issuerUid, developers, secrets, minted, issuerToken, tamper, onAnchor: (fn: () => Promise<void>) => { beforeAnchorReply = fn } }
 }
@@ -147,8 +150,10 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     }
   }
 
-  const context = (subject: { providerId: string, subjectId: string, method: string }) => ({
+  const revisionOf = async (id: string) => (await pool.query('SELECT revision FROM ok_identity.accounts WHERE id = $1', [id])).rows[0]?.revision
+  const context = async (subject: { providerId: string, subjectId: string, method: string }) => ({
     apiVersion: SECURITY_CONTRACT_VERSION, kind: 'AuthorizationContext', sessionId: 'sess-' + subject.subjectId,
+    authorizationRevision: subject.method === 'Local' ? `local:${subject.subjectId}:${await revisionOf(subject.subjectId)}` : 'oidc',
     subject: { id: subject.subjectId, displayName: 'Developer', assurance: [], ...subject },
     permissions: ['clusters.read'], scope: { environmentId: ENV, tenantIds: [TENANT] },
     session: { idleExpiresAt: new Date(Date.now() + 600_000).toISOString(), absoluteExpiresAt: new Date(Date.now() + 600_000).toISOString() },
@@ -157,16 +162,42 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   const localDev = { providerId: 'installation-local', subjectId: local, method: 'Local' }
   const oidcDev = { ...oidc, method: 'OIDC' }
 
+  // The target is verified by the real OIDC kubeconfig fence: the pinned Pull route, the active enrollment row in
+  // PostgreSQL, a current observation and session reauthorization. `auth` models the session store's live decision.
+  const auth = { allowed: true, sessionId: undefined as string | undefined }
+  const observedAt = () => new Date().toISOString()
+  const observation = (name: string) => {
+    const ownership = { environmentId: ENV, tenantId: TENANT }
+    const evidenceId = `ev-${name}-hosting-state`
+    return { environment: { id: ENV }, sourceHealth: { freshness: 'Current' }, observedAt: observedAt(),
+      clusters: [{ id: `cluster-${name}`, name, role: 'Workload cluster', profile: 'Kubernetes observation', provider: 'Kubernetes',
+        kubernetesVersion: 'unknown', region: 'unknown', compatibility: 'Read only', readiness: 'Ready', contractVersion: 'unknown',
+        revision: 'unknown', capabilities: [], lifecycle: [], evidenceId, ownership }],
+      evidence: [{ id: evidenceId, clusterId: `cluster-${name}`, title: 'Hosting observation', type: 'Observation', outcome: 'Ready',
+        contract: 'unknown', revision: 'unknown', source: 'Authenticated hosting-cluster Kubernetes API', summary: 'Cluster available',
+        observedAt: observedAt(), classification: 'Current', freshness: 'Current', ownership }] }
+  }
+
   async function setup(profiles: ReturnType<typeof profileFor>[], storePool: unknown = pool) {
     const seeds = new Map(profiles.map((p, i) => [p.nativeIssuer.seedFile, clusters[i].issuerToken()]))
     const registry = createIssuerRegistry({ create: (p: ReturnType<typeof profileFor>) => createIssuer(p, { readSeed: async (path: string) => seeds.get(path) ?? '' }) })
     const profileMap = new Map(profiles.map(p => [p.nativeIssuer.routeId, p]))
     await registry.sync(profileMap)
     let current = localDev
-    const enrollment = { eligible: async () => (await pool.query('SELECT * FROM ok_console.cluster_enrollments')).rows }
-    const store = createNativeStore(storePool, { installationId: 'test', requireDurableAudit: true })
-    const access = createNativeAccess({ profiles: profileMap, registry, store, enrollment, expectedOrigin: ORIGIN, environmentId: ENV, tenantId: TENANT,
-      sessions: { resolve: async () => context(current) } })
+    const routes = new Map(profiles.map(p => [p.nativeIssuer.routeId, { id: p.nativeIssuer.routeId, clusterName: p.nativeIssuer.clusterName,
+      expectedClusterUid: p.clusterUid, environmentId: ENV, tenantId: TENANT, endpoint: new URL(`https://observer.invalid/${p.nativeIssuer.clusterName}`) }]))
+    const kubeconfig = createKubeconfigService({ profiles: profileMap, routes, pepper: randomBytes(32),
+      store: { eligible: async () => (await pool.query('SELECT * FROM ok_console.cluster_enrollments')).rows },
+      createSource: (route: { clusterName: string }) => ({ readSnapshot: async () => observation(route.clusterName) }) })
+    const authorize = async () => {
+      const ctx = await context(current)
+      return { allowed: auth.allowed, sessionId: auth.sessionId ?? ctx.sessionId, scope: ctx.scope,
+        identity: { id: ctx.subject.subjectId, identitySource: ctx.subject.method, permissions: ctx.permissions } }
+    }
+    const store = createNativeStore(storePool, { installationId: 'test', environmentId: ENV, tenantId: TENANT, requireDurableAudit: true })
+    const access = createNativeAccess({ profiles: profileMap, registry, store, kubeconfig, authorize, expectedOrigin: ORIGIN,
+      readCatalogue: async () => ({ environment: { id: ENV }, sourceHealth: { freshness: 'Current' }, metrics: [], evidence: [], placements: [], clusters: [] }),
+      environmentId: ENV, tenantId: TENANT, sessions: { resolve: async () => context(current) } })
     const call = async (method: string, path: string, as = localDev) => {
       current = as
       let status = 0
@@ -235,10 +266,10 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     const alphaGrant = alphaList[0].grantId
     // Cluster B cannot revoke cluster A's grant.
     expect((await call('POST', `${base('beta')}-revoke?grant=${alphaGrant}`)).status).toBe(404)
-    expect((await call('POST', `${base('alpha')}-revoke?grant=${alphaGrant}`)).status).toBe(204)
+    expect((await call('POST', `${base('alpha')}-revoke?grant=${alphaGrant}`)).status).toBe(202)
     // With cluster B unreachable, cluster A's revocation still completes.
     await new Promise(resolve => clusters[1].server.close(resolve))
-    expect((await call('POST', base('beta') + '-revoke')).status).toBe(204)
+    expect((await call('POST', base('beta') + '-revoke')).status).toBe(202)
     await access.reconcile()
     expect(clusters[0].secrets.has(anchorA.name)).toBe(false)
     const { rows } = await pool.query(`SELECT anchor_name, native_state, revocation_confirmed_at IS NOT NULL AS confirmed
@@ -291,7 +322,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   it('never delivers when revoke-all fences an in-flight issuance; the anchor is deleted by UID', async () => {
     const { call, access, registry } = await setup([profileFor(0)])
     clusters[0].onAnchor(async () => {
-      const store = createNativeStore(pool, { installationId: 'test' })
+      const store = createNativeStore(pool, { installationId: 'test', environmentId: ENV, tenantId: TENANT })
       await store.revoke(accountIdOf(localDev), { clusterUid: enrollments[0].uid, requestId: randomUUID() })
     })
     const mintedBefore = clusters[0].minted.length
@@ -304,5 +335,117 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     expect(row.native_state).toBe('Revoked')
     expect(clusters[0].secrets.has(row.anchor_name)).toBe(false)
     registry.stopAll()
+  })
+  // Delivery races (review P1): each change lands after the anchor exists and before Issued is committed.
+  const latest = async () => (await pool.query(`SELECT grant_id, native_state, anchor_name, anchor_uid FROM ok_console.local_gateway_credentials
+    WHERE kind = 'native' ORDER BY issued_at DESC LIMIT 1`)).rows[0]
+  const raced = async (change: () => Promise<void>, restore: () => Promise<void>) => {
+    const { call, access, registry } = await setup([profileFor(0)])
+    clusters[0].onAnchor(change)
+    try {
+      expect((await call('POST', base('alpha'))).status).toBe(503)
+    } finally {
+      clusters[0].onAnchor(async () => {})
+      await restore()
+    }
+    expect((await latest()).native_state).toBe('RevokePending')
+    await access.reconcile()
+    const row = await latest()
+    expect(row.native_state).toBe('Revoked')
+    expect(clusters[0].secrets.has(row.anchor_name)).toBe(false)
+    registry.stopAll()
+  }
+
+  it('cancels delivery when the enrollment is revoked during issuance', () => raced(
+    async () => { await pool.query('UPDATE ok_console.cluster_enrollments SET revoked_at = now() WHERE intent_id = $1', [enrollments[0].intent]) },
+    async () => { await pool.query('UPDATE ok_console.cluster_enrollments SET revoked_at = NULL WHERE intent_id = $1', [enrollments[0].intent]) }))
+
+  it('cancels delivery when the enrollment is replaced during issuance', async () => {
+    const original = enrollments[0].intent
+    const replacement = randomUUID()
+    await raced(
+      async () => { await pool.query('UPDATE ok_console.cluster_enrollments SET intent_id = $2 WHERE intent_id = $1', [original, replacement]) },
+      async () => { await pool.query('UPDATE ok_console.cluster_enrollments SET intent_id = $1 WHERE intent_id = $2', [original, replacement]) })
+  })
+
+  it('cancels delivery when the session is revoked or downgraded during issuance', async () => {
+    await raced(async () => { auth.allowed = false }, async () => { auth.allowed = true })
+    await raced(async () => { auth.sessionId = 'sess-rotated' }, async () => { auth.sessionId = undefined })
+  })
+
+  it('cancels delivery when the Local account changes role or is deactivated during issuance', async () => {
+    // A role change, password reset or deactivation bumps the authorization revision.
+    await raced(async () => { await pool.query('UPDATE ok_identity.accounts SET revision = revision + 1 WHERE id = $1', [local]) }, async () => {})
+    await raced(async () => { await pool.query('UPDATE ok_identity.accounts SET enabled = false WHERE id = $1', [local]) },
+      async () => { await pool.query('UPDATE ok_identity.accounts SET enabled = true WHERE id = $1', [local]) })
+  })
+
+  it('reports Revoked only after the anchor is confirmed absent; an accepted DELETE stays pending', async () => {
+    const { call, access, registry } = await setup([profileFor(0)])
+    const issued = await call('POST', base('alpha'))
+    const anchor = claims(tokenOf(issued.body))['kubernetes.io'].secret
+    clusters[0].tamper.keepOnDelete = true
+    const revoked = await call('POST', base('alpha') + '-revoke')
+    expect([revoked.status, JSON.parse(revoked.body).queued]).toEqual([202, expect.any(Number)])
+    await access.reconcile()
+    const grantId = (await latest()).grant_id
+    const listed = async () => JSON.parse((await call('GET', base('alpha') + '-credentials')).body).credentials
+      .find((item: { grantId: string }) => item.grantId === grantId)
+    expect((await latest()).native_state).toBe('RevokePending')
+    expect((await listed()).state).toBe('RevocationPending')
+    // An unreachable API keeps it pending as well.
+    clusters[0].tamper.keepOnDelete = false
+    const port = (clusters[0].server.address() as AddressInfo).port
+    await new Promise(resolve => clusters[0].server.close(resolve))
+    await access.reconcile()
+    expect((await latest()).native_state).toBe('RevokePending')
+    await new Promise<void>(resolve => clusters[0].server.listen(port, '127.0.0.1', resolve))
+    await access.reconcile()
+    expect(clusters[0].secrets.has(anchor.name)).toBe(false)
+    const { rows: [row] } = await pool.query(`SELECT native_state, revocation_confirmed_at IS NOT NULL AS confirmed
+      FROM ok_console.local_gateway_credentials WHERE anchor_name = $1`, [anchor.name])
+    expect(row).toEqual({ native_state: 'Revoked', confirmed: true })
+    expect((await listed()).state).toBe('Revoked')
+    registry.stopAll()
+  })
+
+  it('recovers interrupted issuance without minting or deleting by name', async () => {
+    const { access, registry } = await setup([profileFor(0)])
+    const known = randomUUID()
+    const unknown = randomUUID()
+    const anchorUid = randomUUID()
+    clusters[0].secrets.set(`dev-a-cred-${known.replaceAll('-', '')}`, anchorUid)
+    clusters[0].secrets.set(`dev-a-cred-${unknown.replaceAll('-', '')}`, randomUUID())
+    for (const [grant, uid] of [[known, anchorUid], [unknown, null]]) {
+      await pool.query(`INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, issued_at, expires_at, route_id,
+          cluster_uid, enrollment_id, service_account, service_account_uid, anchor_name, anchor_uid, native_state)
+        VALUES ($1, 'native', $2, $9, now() - make_interval(secs => $3), now() + interval '1 hour', 'route-alpha', $4, $5, 'dev-a', $6, $7, $8, 'Starting')`,
+      [grant, local, INTERRUPTED_AFTER_SECONDS + 60, enrollments[0].uid, enrollments[0].intent, randomUUID(), `dev-a-cred-${grant.replaceAll('-', '')}`, uid, randomBytes(32).toString('hex')])
+    }
+    const minted = clusters[0].minted.length
+    await access.reconcile()
+    const { rows } = await pool.query(`SELECT grant_id, native_state FROM ok_console.local_gateway_credentials WHERE grant_id = ANY($1)`, [[known, unknown]])
+    expect(Object.fromEntries(rows.map(row => [row.grant_id, row.native_state]))).toEqual({ [known]: 'Revoked', [unknown]: 'CleanupRequired' })
+    expect(clusters[0].secrets.has(`dev-a-cred-${known.replaceAll('-', '')}`)).toBe(false)
+    expect(clusters[0].secrets.has(`dev-a-cred-${unknown.replaceAll('-', '')}`)).toBe(true)
+    expect(clusters[0].minted.length).toBe(minted)
+    registry.stopAll()
+  })
+  it('takes the account row before the native fence, like Local deactivation, so offboarding never deadlocks', async () => {
+    const store = createNativeStore(pool, { installationId: 'test', environmentId: ENV, tenantId: TENANT })
+    const offboarding = await pool.connect()
+    try {
+      // Local deactivation's order: the account row FOR UPDATE, then the native fence, then queue the grants.
+      await offboarding.query('BEGIN')
+      await offboarding.query('SELECT 1 FROM ok_identity.accounts WHERE id = $1 FOR UPDATE', [local])
+      const native = store.revoke(local, { clusterUid: enrollments[0].uid, requestId: randomUUID() })
+      await new Promise(resolve => setTimeout(resolve, 200))
+      // With the reverse order the native transaction would already hold the fence and this would deadlock.
+      await offboarding.query(`SELECT pg_advisory_xact_lock(hashtextextended('ok-native-access:' || $1, 0))`, [local])
+      await offboarding.query(`UPDATE ok_console.local_gateway_credentials SET native_state = 'RevokePending', revoked_at = COALESCE(revoked_at, now())
+        WHERE kind = 'native' AND account_id = $1 AND native_state IN ('Starting', 'Issued')`, [local])
+      await offboarding.query('COMMIT')
+      await expect(native).resolves.toBeTypeOf('number')
+    } finally { offboarding.release() }
   })
 })

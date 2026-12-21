@@ -212,7 +212,7 @@ describe('native Developer credentials (ADR-046 two-role access)', () => {
       if (url === `${native}-availability`) return new Response('{"available":true,"lifetimeSeconds":28800}')
       if (url === native) return new Response('{}', { headers: { 'Content-Type': 'application/yaml',
         'Content-Disposition': 'attachment; filename="e1.kubeconfig"', 'X-Credential-Expires-At': '2026-12-22T06:00:00.000Z' } })
-      if (url === `${native}-revoke`) return new Response(null, { status: 204 })
+      if (url === `${native}-revoke`) return new Response('{"queued":1}', { status: 202 })
       return new Response('{"available":true}')
     })
     vi.stubGlobal('fetch', fetcher)
@@ -222,7 +222,7 @@ describe('native Developer credentials (ADR-046 two-role access)', () => {
     expect(fetcher).toHaveBeenCalledWith(native, expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': 'c'.repeat(43) } }))
     expect(fetcher).not.toHaveBeenCalledWith(`${endpoint}-availability`, expect.anything())
     fireEvent.click(screen.getByRole('button', { name: 'Revoke kubeconfigs' }))
-    await screen.findByText(/being revoked\. Downloaded files stop working within about 10 seconds/)
+    await screen.findByText(/Revocation of all your kubeconfigs for this cluster was requested\..*shows Revoked once Kubernetes confirms it/)
     expect(fetcher).toHaveBeenCalledWith(`${native}-revoke`, expect.objectContaining({ method: 'POST' }))
   })
   it('says "Not provisioned on this cluster" without an explicit mapping and no other access', async () => {

@@ -17,7 +17,9 @@ export function credentialView(row, { revision, now = Date.now() } = {}) {
   const expiresAt = iso(row.expires_at)
   // Native credentials (ADR-046 two-role access) are valid in Kubernetes until their anchor deletion is confirmed.
   const native = row.kind === 'native'
-  const state = native && ['RevokePending', 'CleanupRequired'].includes(row.native_state) ? 'RevocationPending'
+  // Revoked is reported only once anchor deletion is confirmed; CleanupRequired awaits an administrator.
+  const state = native && row.native_state === 'RevokePending' ? 'RevocationPending'
+    : native && row.native_state === 'CleanupRequired' ? 'CleanupRequired'
     : native && row.native_state === 'Starting' ? 'Pending'
     : row.revoked_at ? (row.revoke_reason === 'Replaced' ? 'Replaced' : 'Revoked')
     : expiresAt !== null && Date.parse(expiresAt) <= now ? 'Expired'

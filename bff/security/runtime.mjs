@@ -622,22 +622,24 @@ export const createSessionRuntime = async ({
         }
       }
       const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader)
-      // ADR-046 amendment (two-role access): one isolated native issuer per explicitly enabled cluster. Optional and
-      // independent of the OIDC kubeconfig and the Local gateway; a cluster without an enabled nativeIssuer has none.
-      if (!isolatedLocal && [...profiles.values()].some(profile => profile.nativeIssuer?.enabled)) {
-        const registry = createIssuerRegistry()
-        await registry.sync(profiles)
-        const access = createNativeAccess({ profiles, registry, enrollment: store, sessions: sessionStore, expectedOrigin,
-          environmentId, tenantId, allowPeer: allowLocalPeer,
-          store: createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, requireDurableAudit: kubernetesLocal }) })
-        const timer = setInterval(() => { void access.reconcile().catch(() => {}) }, 15_000)
-        timer.unref?.()
-        nativeAccess = { handler: access.handler, close: () => { clearInterval(timer); registry.stopAll() } }
-      }
       if (profiles.size) kubeconfig = createKubeconfigService({
         profiles, routes: settings.routes, store, pepper: authenticationAuditPepper,
         primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
       })
+      // ADR-046 amendment (two-role access): one isolated native issuer per explicitly enabled cluster. Optional and
+      // independent of the OIDC kubeconfig and the Local gateway; a cluster without an enabled nativeIssuer has none.
+      // It reuses the OIDC kubeconfig's target, freshness and reauthorization fence.
+      if (!isolatedLocal && [...profiles.values()].some(profile => profile.nativeIssuer?.enabled)) {
+        const registry = createIssuerRegistry()
+        await registry.sync(profiles)
+        const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,
+          authorize: request => authorizer({ request, permission: 'clusters.read', touch: false }),
+          environmentId, tenantId, allowPeer: allowLocalPeer,
+          store: createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, environmentId, tenantId, requireDurableAudit: kubernetesLocal }) })
+        const timer = setInterval(() => { void access.reconcile().catch(() => {}) }, 15_000)
+        timer.unref?.()
+        nativeAccess = { handler: access.handler, close: () => { clearInterval(timer); registry.stopAll() } }
+      }
       await pool.query('SELECT authentication_method FROM ok_console.cluster_enrollments LIMIT 0')
       await pool.query('SELECT connection_method, peer_fingerprint, outbound_snapshot, enrollment_session_id, terminal_grant_digest, outbound_cluster_name FROM ok_console.cluster_enrollments LIMIT 0')
       enrollment = {

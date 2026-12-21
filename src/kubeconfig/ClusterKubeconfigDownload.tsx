@@ -150,9 +150,10 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
       const csrf = csrfToken(document.cookie)
       if (!csrf) throw new Error()
       const response = await fetch(`${nativeActive ? nativeEndpoint : localEndpoint}-revoke`, { ...requestOptions, signal: request.current?.signal, method: 'POST', headers: { 'X-CSRF-Token': csrf } })
-      if (response.status !== 204) throw new Error()
+      // Native revocation is queued (202) and confirmed later; Local gateway revocation is immediate (204).
+      if (response.status !== (nativeActive ? 202 : 204)) throw new Error()
       setNotice(nativeActive
-        ? 'All your kubeconfigs for this cluster are being revoked. Downloaded files stop working within about 10 seconds; already open watches may continue for a while.'
+        ? 'Revocation of all your kubeconfigs for this cluster was requested. Downloaded files usually stop working within about 10 seconds; already open watches may continue for a while. The credential list shows Revoked once Kubernetes confirms it.'
         : 'All your kubeconfigs for this cluster were revoked. Downloaded files no longer work.')
     } catch {
       if (!request.current?.signal.aborted) setNotice('Kubeconfig revocation failed. Try again.')

@@ -255,6 +255,8 @@ export class LocalIdentity {
       if ((superAdmin || row.super_admin) && !actorRow?.super_admin) throw new IdentityError(403)
       if (!administrator && await this.lastEnabledAdmin(db, row)) throw new IdentityError(409)
       if (!superAdmin && await this.lastEnabledSuperAdmin(db, row)) throw new IdentityError(409)
+      // Every Local role keeps clusters.read, so a role change removes no native kubeconfig entitlement; the revision bump
+      // still cancels any in-flight native delivery (ADR-046 two-role access). Deactivation queues native grants.
       const updated = await db.query('UPDATE ok_identity.accounts SET administrator=$2,super_admin=$3,revision=revision+1 WHERE id=$1 RETURNING *', [row.id, administrator, superAdmin])
       await this.revoke(db, row)
       await this.audit(db, context.subject.id, row.id, 'RoleChanged', correlationId)

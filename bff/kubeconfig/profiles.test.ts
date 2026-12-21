@@ -262,12 +262,10 @@ describe('native issuer profiles (ADR-046 two-role access)', () => {
   it('rejects partial OIDC fields on a native profile', async () => {
     await expect(load([{ ...nativeOnly(), oidcIssuer: entry.oidcIssuer }])).rejects.toThrow(invalid)
   })
-  it('accepts a native-only Outbound route by cluster UID and name, and rejects duplicate cluster IDs', async () => {
-    const outbound = { ...nativeOnly({ clusterName: 'e1' }), routeId: 'e1-outbound', clusterUid: uid(7) }
-    expect((await load([outbound])).get('e1-outbound').nativeIssuer.clusterId).toBe('cluster-e1')
-    const { clusterName, ...withoutName } = native()
-    void clusterName
-    await expect(load([{ ...outbound, nativeIssuer: withoutName }])).rejects.toThrow(invalid)
-    await expect(load([outbound, { ...outbound, routeId: 'other', clusterUid: uid(8) }])).rejects.toThrow(invalid)
+  it('requires the pinned Pull route: no unknown route, a mismatched cluster UID or another cluster name', async () => {
+    await expect(load([{ ...nativeOnly(), routeId: 'e1-outbound', clusterUid: uid(7) }])).rejects.toThrow(invalid)
+    await expect(load([{ ...nativeOnly(), clusterUid: uid(7) }])).rejects.toThrow(invalid)
+    await expect(load([nativeOnly({ clusterName: 'e1' })])).rejects.toThrow(invalid)
+    expect((await load([nativeOnly({ clusterName: route.clusterName })])).get(route.id).nativeIssuer.clusterId).toBe(`cluster-${route.clusterName}`)
   })
 })

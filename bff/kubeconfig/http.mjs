@@ -90,8 +90,12 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
       const row = await readRow('INACTIVE_ENROLLMENT')
       requireAccess(active(row), 'INACTIVE_ENROLLMENT')
       const profile = profiles.get(route.id)
-      // A native-only profile (ADR-046 two-role access) offers no OIDC kubeconfig.
-      requireAccess(profile?.oidcIssuer, 'NO_PROFILE')
+      // ADR-046 two-role access: the native issuer reuses this exact target, freshness and reauthorization fence, pinned
+      // to its own enrollment. A native-only profile offers no OIDC kubeconfig.
+      if (operation === 'native') {
+        requireAccess(profile?.nativeIssuer?.enabled && profile.nativeIssuer.clusterId === clusterId &&
+          profile.nativeIssuer.enrollmentId === row.intent_id, 'NO_PROFILE')
+      } else requireAccess(profile?.oidcIssuer, 'NO_PROFILE')
       requireAccess(row.cluster_uid === profile.clusterUid && profile.clusterUid === route.expectedClusterUid, 'ENROLLMENT_UID_MISMATCH')
       requireAccess(!(primaryClusterUid === row.cluster_uid && primaryEndpoint === route.endpoint.href), 'PRIMARY_OBSERVATION')
 

@@ -28,12 +28,14 @@ The Console renews it in memory when one third of its lifetime remains. It never
 
 Add a `nativeIssuer` block to the cluster's entry in the kubeconfig access profiles file (`OK_CONSOLE_KUBECONFIG_PROFILES_FILE`). The entry keeps `routeId`, `clusterUid`, `apiServer` and `apiCa`. OIDC fields are optional when `nativeIssuer` is present.
 
+The `routeId` must name the cluster's UID-pinned Pull route in the enrollment file. `clusterName` is optional; if set, it must equal that route's cluster name.
+
 ```json
 {
-  "routeId": "e1", "clusterUid": "<kube-system UID>", "apiServer": "https://<private API>:6443", "apiCa": "<PEM>",
+  "routeId": "ok-e1-pull", "clusterUid": "<kube-system UID>", "apiServer": "https://<private API>:6443", "apiCa": "<PEM>",
   "nativeIssuer": {
     "enabled": true,
-    "clusterName": "e1",
+    "clusterName": "ok-e1",
     "enrollmentId": "<active enrollment intent ID>",
     "serviceAccount": { "name": "console-issuer", "uid": "<UID>" },
     "seedFile": "/run/secrets/openkubes-native/e1.token",
@@ -49,7 +51,7 @@ Add a `nativeIssuer` block to the cluster's entry in the kubeconfig access profi
 **Mapping record.** Each `accounts` entry is the explicit mapping: a stable Console subject (Local or OIDC) to an approved ServiceAccount name **and UID**. A ServiceAccount name, or a successful TokenRequest, is never a mapping.
 
 **Enablement.** Native issuance requires all of the following:
-- the active enrollment with this `enrollmentId` and cluster UID;
+- the same target checks as the OIDC kubeconfig: catalogue ownership, the active Pull enrollment with this `enrollmentId` and cluster UID, and a fresh verified observation;
 - `enabled: true`;
 - a ready issuer;
 - an active account with the existing `clusters.read` (kubeconfig) permission;
@@ -66,14 +68,17 @@ Without a mapping, the cluster page says *Not provisioned on this cluster*.
 2. Create the empty anchor `<sa>-cred-<grant>` and persist its UID.
 3. Mint a TokenRequest bound to the anchor by name and UID (8 h by default, at most 24 h).
 4. Pin the returned claims: ServiceAccount name and UID, anchor name and UID, audience and lifetime.
-5. Recheck under the fence and commit `Issued` with its audit.
+5. Re-verify the target and reauthorize the session. Then, under the account fence, recheck the Local account's enabled state and authorization revision, and commit `Issued` with its audit. A revoked or replaced enrollment, an ended or downgraded session, or a role change, reset or deactivation cancels delivery (`RevokePending`).
 6. Only then return the kubeconfig. It contains server, CA and token only.
 
 **Revocation:**
 - **Revoke and Revoke kubeconfigs, administrator revoke, and Local account deactivation:** these record a durable revocation intent (`RevokePending`).
-- **Reconciler:** every 15 s it deletes anchors by UID precondition, cluster by cluster. An unavailable cluster never blocks another.
+- **Acknowledgement:** a revoke request answers `202` (queued). The credential list shows *Revocation pending*.
+- **Reconciler:** every 15 s it deletes anchors by UID precondition, cluster by cluster. An unavailable cluster never blocks another. A grant becomes *Revoked* only when a UID-scoped DELETE answers `NotFound`, confirming the anchor is gone. An accepted DELETE stays pending until then.
 - **Kubernetes propagation:** about 1–10 s. Already open watches may continue.
-- **`CleanupRequired`:** an administrator verifies the journaled anchor name and deletes the anchor by UID. The Console never mints for such a grant.
+- **`CleanupRequired`** (shown as *Administrator cleanup required*): an administrator verifies the journaled anchor name and deletes the anchor by UID. The Console never mints for such a grant.
+- **Interrupted issuance:** a grant still `Starting` after 5 minutes is recovered. With a known anchor UID it goes to `RevokePending`; without one, to `CleanupRequired`. The Console never mints from it and never deletes by name.
+- **Lock order:** the Local account row first, then the native account fence. Local deactivation and administrator revoke use the same order.
 - **External IdP changes** are not observed. Their tokens lapse at expiry (≤24 h).
 
 **Containment:**

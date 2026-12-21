@@ -264,9 +264,11 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
         return grant
       }
       const nativeState = async (grant) => (await admin.query('SELECT native_state, revoked_at IS NOT NULL AS revoked FROM ok_console.local_gateway_credentials WHERE grant_id=$1', [grant])).rows[0]
-      const [one, two, starting] = [await native('Issued'), await native('Issued'), await native('Starting')]
+      const [one, two, starting, cleanup] = [await native('Issued'), await native('Issued'), await native('Starting'), await native('CleanupRequired')]
       const gateway = await issue('dana')
       const listed = await manage('credentials', actor, { id: dana.id })
+      // Administrator cleanup is reported distinctly from a pending (or confirmed) revocation.
+      expect(listed.credentials.find((item) => item.grantId === cleanup)).toMatchObject({ state: 'CleanupRequired', kind: 'native' })
       expect(listed.credentials.find((item) => item.grantId === one)).toMatchObject({ state: 'Active', kind: 'native' })
       expect(listed.credentials.find((item) => item.grantId === starting)).toMatchObject({ state: 'Pending' })
       const revoked = await manage('revoke-credential', actor, { id: dana.id, grantId: one })

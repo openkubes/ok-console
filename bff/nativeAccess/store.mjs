@@ -29,8 +29,15 @@ async function transaction(pool, fn) {
   } finally { client.release(failure) }
 }
 
-export function createNativeStore(pool, { installationId, requireDurableAudit = false }) {
-  const fence = (db, accountId) => pgQuery(db, `SELECT pg_advisory_xact_lock(hashtextextended('ok-native-access:' || $1, 0))`, [accountId])
+// Audit rows carry the Console's own environment and tenant: grants are only ever issued within that scope, and the
+// audit must still be written after the enrollment row changed or was replaced.
+export function createNativeStore(pool, { installationId, environmentId, tenantId, requireDurableAudit = false }) {
+  // One lock order everywhere: the Local account row (if any), then the native account fence. Local deactivation and the
+  // administrator revoke take the same two locks in the same order (row FOR UPDATE, then the fence).
+  const fence = async (db, accountId) => {
+    await pgQuery(db, `SELECT 1 FROM ok_identity.accounts WHERE id = $1::uuid FOR SHARE`, [accountId])
+    await pgQuery(db, `SELECT pg_advisory_xact_lock(hashtextextended('ok-native-access:' || $1, 0))`, [accountId])
+  }
   const durable = async (db) => {
     if (!requireDurableAudit) return
     const { rows: [wal] } = await pgQuery(db, `SELECT (${durableWal}) AS durable`)
@@ -38,7 +45,7 @@ export function createNativeStore(pool, { installationId, requireDurableAudit = 
   }
   // `row` is a credential row (or the journal input with the same column names).
   const audit = async (db, row, { requestId, operation, outcome, status, expiresAt = null }) => {
-    const result = await pgQuery(db, auditInsert, [requestId, row.grant_id, installationId, row.environment_id, row.tenant_id,
+    const result = await pgQuery(db, auditInsert, [requestId, row.grant_id, installationId, environmentId, tenantId,
       row.cluster_uid, row.enrollment_id, row.revision, `native:${row.service_account}`, operation, outcome, status, expiresAt])
     if (result.rowCount !== 1) throw new DurableAuditUnavailable()
   }
@@ -88,9 +95,7 @@ export function createNativeStore(pool, { installationId, requireDurableAudit = 
     // commit Issued with its audit before the bearer is released. An intervening change cancels delivery.
     async issue(grantId, { requestId, expiresAt, accountCheck }) {
       return transaction(pool, async (db) => {
-        const { rows: [row] } = await pgQuery(db, `SELECT ${NATIVE_COLUMNS}, (SELECT environment_id FROM ok_console.cluster_enrollments e
-            WHERE e.intent_id = c.enrollment_id) AS environment_id, (SELECT tenant_id FROM ok_console.cluster_enrollments e
-            WHERE e.intent_id = c.enrollment_id) AS tenant_id
+        const { rows: [row] } = await pgQuery(db, `SELECT ${NATIVE_COLUMNS}
           FROM ok_console.local_gateway_credentials c WHERE grant_id = $1 AND kind = 'native'`, [grantId])
         if (!row) return false
         await fence(db, row.account_id)
@@ -113,8 +118,7 @@ export function createNativeStore(pool, { installationId, requireDurableAudit = 
             revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked'),
             revocation_confirmed_at = CASE WHEN $2 = 'Revoked' THEN clock_timestamp() END
           WHERE grant_id = $1 AND kind = 'native' AND native_state IN ('Starting', 'Issued', 'RevokePending')
-          RETURNING ${NATIVE_COLUMNS}, (SELECT environment_id FROM ok_console.cluster_enrollments e WHERE e.intent_id = enrollment_id) AS environment_id,
-            (SELECT tenant_id FROM ok_console.cluster_enrollments e WHERE e.intent_id = enrollment_id) AS tenant_id`, [grantId, state])
+          RETURNING ${NATIVE_COLUMNS}`, [grantId, state])
         await audited(rows, requestId, `native-${reason}`, state === 'Revoked' ? 'revoked' : state === 'CleanupRequired' ? 'cleanup-required' : 'revoke-pending', 202)(db)
         return rows.length
       })
@@ -129,8 +133,7 @@ export function createNativeStore(pool, { installationId, requireDurableAudit = 
             revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked')
           WHERE kind = 'native' AND account_id = $1::uuid AND cluster_uid = $2::uuid AND native_state IN ('Starting', 'Issued')
             AND ($3::uuid IS NULL OR grant_id = $3::uuid)
-          RETURNING ${NATIVE_COLUMNS}, (SELECT environment_id FROM ok_console.cluster_enrollments e WHERE e.intent_id = enrollment_id) AS environment_id,
-            (SELECT tenant_id FROM ok_console.cluster_enrollments e WHERE e.intent_id = enrollment_id) AS tenant_id`, [accountId, clusterUid, grantId ?? null])
+          RETURNING ${NATIVE_COLUMNS}`, [accountId, clusterUid, grantId ?? null])
         await audited(rows, requestId, grantId ? 'native-revoke-one' : 'native-revoke', 'revoke-pending', 202)(db)
         return rows.length
       })
@@ -141,6 +144,15 @@ export function createNativeStore(pool, { installationId, requireDurableAudit = 
         WHERE kind = 'native' AND account_id = $1::uuid AND cluster_uid = $2::uuid ORDER BY issued_at DESC, grant_id LIMIT ${CREDENTIAL_LIST_LIMIT}`,
       [accountId, clusterUid])
       return result.rows.map(row => credentialView(row))
+    },
+
+    // Journal rows still Starting after the bound: the issuing request was interrupted.
+    async interrupted(clusterUid, olderThanSeconds, limit = 50) {
+      const result = await pgQuery(pool, `SELECT grant_id, anchor_uid FROM ok_console.local_gateway_credentials
+        WHERE kind = 'native' AND cluster_uid = $1::uuid AND native_state = 'Starting'
+          AND issued_at < clock_timestamp() - make_interval(secs => $2) ORDER BY issued_at, grant_id LIMIT $3`,
+      [clusterUid, olderThanSeconds, limit])
+      return result.rows
     },
 
     // Pending revocations for one cluster only; an unavailable cluster never blocks another's.

@@ -38,7 +38,7 @@ export function checkDeveloperToken(token, { mapping, anchor, native, seconds })
   return claims
 }
 
-const kubeconfig = (profile, native, mapping, token) => JSON.stringify({
+const kubeconfigFile = (profile, native, mapping, token) => JSON.stringify({
   apiVersion: 'v1', kind: 'Config',
   clusters: [{ name: native.clusterName, cluster: { server: profile.apiServer, 'certificate-authority-data': profile.apiCa } }],
   users: [{ name: mapping.serviceAccount.name, user: { token } }],
@@ -47,24 +47,34 @@ const kubeconfig = (profile, native, mapping, token) => JSON.stringify({
   'current-context': native.clusterName,
 }) + '\n'
 
-export function createNativeAccess({ profiles, registry, store, enrollment, sessions, expectedOrigin, environmentId, tenantId,
-  now = Date.now, allowPeer = () => true }) {
+// Interrupted issuance (process exit, lost anchor UID or audit) is recovered after this bound; a live request never takes
+// that long because every Kubernetes call is bounded.
+export const INTERRUPTED_AFTER_SECONDS = 300
+const anchorGone = result => result.status === 404 && result.json?.kind === 'Status' && result.json.reason === 'NotFound'
+// A refused create created nothing; anything else (5xx, timeout) may have created the anchor.
+const definitelyRefused = status => status >= 400 && status < 500 && status !== 408
+
+export function createNativeAccess({ profiles, registry, store, kubeconfig, readCatalogue, authorize, sessions, expectedOrigin,
+  environmentId, tenantId, now = Date.now, allowPeer = () => true }) {
   const byCluster = new Map([...profiles.values()].filter(profile => profile.nativeIssuer).map(profile => [profile.nativeIssuer.clusterId, profile]))
   const request = { permission: 'clusters.read', environmentId, tenantId }
 
-  // The enabled profile, its ready issuer and the matching active enrollment (same route, enrollment and cluster UID).
-  async function target(clusterId) {
+  // The authoritative target: the enabled profile with its ready issuer, verified by the OIDC kubeconfig's own fence
+  // (catalogue ownership, the pinned active Pull enrollment, fresh verified observation, session reauthorization).
+  // Runs before the journal and again immediately before Issued is committed.
+  async function target(clusterId, incoming, context) {
     const profile = byCluster.get(clusterId)
     const native = profile?.nativeIssuer
     const issuer = native?.enabled ? registry.get(clusterId) : undefined
-    if (!issuer || issuer.profile !== profile) return null
-    const rows = (await enrollment.eligible({ environmentId, tenantIds: [tenantId] }))
-      .filter(row => row.route_id === native.routeId && row.intent_id === native.enrollmentId)
-    if (rows.length !== 1) return null
-    const [row] = rows
-    if (!row.activated_at || row.revoked_at !== null || row.cluster_uid !== profile.clusterUid ||
-        row.environment_id !== environmentId || row.tenant_id !== tenantId) return null
-    return { profile, native, issuer, row }
+    if (!issuer || issuer.profile !== profile || !issuer.ready() || !kubeconfig) return null
+    const reauthorize = () => authorize(incoming)
+    try {
+      const authorization = await reauthorize()
+      if (authorization?.allowed !== true || authorization.sessionId !== context.sessionId) return null
+      await kubeconfig.prepare({ operation: 'native', clusterId, authorization, source: { readSnapshot: readCatalogue },
+        now: () => new Date(now()), reauthorize })
+    } catch { return null }
+    return { profile, native, issuer }
   }
   const mappingFor = (native, subject) => native.accounts.find(item => item.providerId === subject.providerId && item.subjectId === subject.subjectId)
   // An active, permitted account: a valid session with the existing kubeconfig permission, and an enabled Local account.
@@ -72,13 +82,14 @@ export function createNativeAccess({ profiles, registry, store, enrollment, sess
     authorizeSecurityContext(context, request).allowed &&
     (context.subject.method !== 'Local' || await store.accountEnabled(accountIdOf(context.subject))))
 
-  async function issue(t, mapping, subject, requestId) {
-    const { profile, native, issuer, row } = t
+  async function issue(t, mapping, context, recheck, requestId) {
+    const { profile, native, issuer } = t
+    const { subject } = context
     const grantId = randomUUID()
     const anchorName = `${mapping.serviceAccount.name}-cred-${grantId.replaceAll('-', '')}`
     const grant = { grant_id: grantId, account_id: accountIdOf(subject), revision: native.generation, lifetime_seconds: native.lifetimeSeconds,
-      route_id: native.routeId, cluster_uid: profile.clusterUid, enrollment_id: native.enrollmentId, environment_id: row.environment_id,
-      tenant_id: row.tenant_id, service_account: mapping.serviceAccount.name, service_account_uid: mapping.serviceAccount.uid, anchor_name: anchorName }
+      route_id: native.routeId, cluster_uid: profile.clusterUid, enrollment_id: native.enrollmentId,
+      service_account: mapping.serviceAccount.name, service_account_uid: mapping.serviceAccount.uid, anchor_name: anchorName }
     const journaled = await store.journal(grant, requestId)
     if (journaled.capped) return { capped: true, limit: journaled.limit }
     // Step 3: create the empty anchor. A refused create created nothing; a lost result needs administrator cleanup.
@@ -93,7 +104,7 @@ export function createNativeAccess({ profiles, registry, store, enrollment, sess
     }
     const anchorUid = created.json?.metadata?.uid
     if (created.status !== 201 || typeof anchorUid !== 'string' || created.json?.metadata?.name !== anchorName) {
-      await store.settle(grantId, created.status === 201 ? 'CleanupRequired' : 'Revoked', { requestId, reason: 'anchor-refused' })
+      await store.settle(grantId, definitelyRefused(created.status) ? 'Revoked' : 'CleanupRequired', { requestId, reason: 'anchor-refused' })
       return null
     }
     if (await store.anchored(grantId, anchorUid) !== 'Starting') {
@@ -117,40 +128,55 @@ export function createNativeAccess({ profiles, registry, store, enrollment, sess
       await store.settle(grantId, 'RevokePending', { requestId, reason: 'mint-failed' })
       return null
     }
-    // Step 5: recheck under the fence and commit Issued with its audit before the bearer leaves the process.
+    // Step 5: re-verify the target and session, then, under the account fence, the Local account's enabled state and
+    // authorization revision (a role change, reset or deactivation cancels delivery), and commit Issued with its audit
+    // before the bearer leaves the process.
     let delivered = false
     try {
-      delivered = await store.issue(grantId, { requestId, expiresAt, accountCheck: async (db) => subject.method !== 'Local' ||
-        (await db.query(`SELECT enabled FROM ok_identity.accounts WHERE id = $1 FOR SHARE`, [grant.account_id])).rows[0]?.enabled === true })
+      delivered = Boolean(await recheck()) && await store.issue(grantId, { requestId, expiresAt, accountCheck: async (db) => {
+        if (subject.method !== 'Local') return true
+        const { rows: [account] } = await db.query(`SELECT enabled, revision FROM ok_identity.accounts WHERE id = $1 FOR SHARE`, [grant.account_id])
+        return account?.enabled === true && `local:${grant.account_id}:${account.revision}` === context.authorizationRevision
+      } })
     } catch { delivered = false }
     if (!delivered || !issuer.ready() || registry.get(native.clusterId) !== issuer) {
       await store.settle(grantId, 'RevokePending', { requestId, reason: 'delivery-cancelled' }).catch(() => {})
       return null
     }
-    return { body: kubeconfig(profile, native, mapping, token), filename: `${native.clusterName}.kubeconfig`, expiresAt }
+    return { body: kubeconfigFile(profile, native, mapping, token), filename: `${native.clusterName}.kubeconfig`, expiresAt }
   }
 
-  // Deletes pending anchors by UID, one cluster at a time and independently of the others.
+  // Deletes pending anchors by UID, one cluster at a time and independently of the others. A grant is Revoked only
+  // once its pinned anchor is confirmed absent: a UID-scoped DELETE answering NotFound (no Secret read access needed).
   async function reconcileCluster(clusterId) {
     const profile = byCluster.get(clusterId)
+    if (!profile) return
+    // Interrupted issuance: never minted from, never deleted by name. A known anchor UID is queued for deletion; an
+    // unknown one needs the administrator cleanup of the journaled name.
+    for (const row of await store.interrupted(profile.clusterUid, INTERRUPTED_AFTER_SECONDS)) {
+      await store.settle(row.grant_id, row.anchor_uid ? 'RevokePending' : 'CleanupRequired', { requestId: randomUUID(), reason: 'interrupted' })
+    }
     const issuer = registry.get(clusterId)
-    if (!profile || !issuer?.ready()) return
+    if (!issuer?.ready()) return
     for (const row of await store.pending(profile.clusterUid)) {
       const requestId = randomUUID()
       if (!row.anchor_uid) {
         await store.settle(row.grant_id, 'CleanupRequired', { requestId, reason: 'reconcile-unknown-uid' })
         continue
       }
-      let status
+      const remove = () => issuer.call({ method: 'DELETE', path: `/api/v1/namespaces/${ACCESS_NAMESPACE}/secrets/${row.anchor_name}`,
+        body: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: row.anchor_uid } } })
+      let result
       try {
-        ({ status } = await issuer.call({ method: 'DELETE', path: `/api/v1/namespaces/${ACCESS_NAMESPACE}/secrets/${row.anchor_name}`,
-          body: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: row.anchor_uid } } }))
+        result = await remove()
+        // Accepted is not absence: repeat the UID-scoped DELETE to confirm. Otherwise it stays pending for the next pass.
+        if (result.status === 200 || result.status === 202) result = await remove()
       } catch (error) {
         if (error instanceof IssuerUnavailable) return
         continue
       }
-      if (status === 200 || status === 202 || status === 404) await store.settle(row.grant_id, 'Revoked', { requestId, reason: 'reconcile' })
-      else if (status === 409) await store.settle(row.grant_id, 'CleanupRequired', { requestId, reason: 'reconcile-uid-mismatch' })
+      if (anchorGone(result)) await store.settle(row.grant_id, 'Revoked', { requestId, reason: 'reconcile' })
+      else if (result.status === 409) await store.settle(row.grant_id, 'CleanupRequired', { requestId, reason: 'reconcile-uid-mismatch' })
     }
   }
 
@@ -184,8 +210,6 @@ export function createNativeAccess({ profiles, registry, store, enrollment, sess
         if (!read && (!validateCsrf({ method: incoming.method, origin: incoming.headers.origin, expectedOrigin,
           token: incoming.headers['x-csrf-token'], context }) || incoming.headers['transfer-encoding'] !== undefined ||
           (incoming.headers['content-length'] !== undefined && incoming.headers['content-length'] !== '0'))) return send(403)
-        const t = await target(clusterId)
-        const mapping = t && mappingFor(t.native, context.subject)
         // Revocation works for the caller's own grants even while the cluster is unready; nothing else does.
         if (revoke || suffix === '-credentials') {
           const profile = byCluster.get(clusterId)
@@ -195,13 +219,16 @@ export function createNativeAccess({ profiles, registry, store, enrollment, sess
           const count = await store.revoke(accountId, { clusterUid: profile.clusterUid, grantId: grant ?? undefined, requestId })
           if (grant !== null && count === 0) return send(404)
           void reconcile().catch(() => {})
-          return send(204)
+          // Queued, not confirmed: the credential list shows Revoked once the anchor is confirmed absent.
+          return send(202, JSON.stringify({ queued: count }))
         }
-        if (!t || !t.issuer.ready()) return send(404)
+        const t = await target(clusterId, incoming, context)
+        if (!t) return send(404)
+        const mapping = mappingFor(t.native, context.subject)
         // Without an explicit mapping record the cluster page says "not provisioned on this cluster".
         if (!mapping) return send(404, JSON.stringify({ error: { code: 'NOT_PROVISIONED' } }))
         if (suffix === '-availability') return send(200, JSON.stringify({ available: true, lifetimeSeconds: t.native.lifetimeSeconds }))
-        const issued = await issue(t, mapping, context.subject, requestId)
+        const issued = await issue(t, mapping, context, () => target(clusterId, incoming, context), requestId)
         if (issued?.capped) return send(409, JSON.stringify({ error: { code: 'CREDENTIAL_LIMIT', limit: issued.limit } }))
         if (!issued) return send(503)
         return send(200, issued.body, { 'Content-Type': 'application/yaml',

@@ -90,7 +90,8 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
       const row = await readRow('INACTIVE_ENROLLMENT')
       requireAccess(active(row), 'INACTIVE_ENROLLMENT')
       const profile = profiles.get(route.id)
-      requireAccess(profile, 'NO_PROFILE')
+      // A native-only profile (ADR-046 two-role access) offers no OIDC kubeconfig.
+      requireAccess(profile?.oidcIssuer, 'NO_PROFILE')
       requireAccess(row.cluster_uid === profile.clusterUid && profile.clusterUid === route.expectedClusterUid, 'ENROLLMENT_UID_MISMATCH')
       requireAccess(!(primaryClusterUid === row.cluster_uid && primaryEndpoint === route.endpoint.href), 'PRIMARY_OBSERVATION')
 

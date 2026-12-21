@@ -4,6 +4,7 @@ import { credentialName } from './credentialName'
 const formatTime = (value?: string | null) => value ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—'
 const STATE_CLASS: Record<KubeconfigCredential['state'], string> = {
   Active: 'status-ready', Expired: 'status-unknown', Revoked: 'status-failed', Replaced: 'status-unknown', Inactive: 'status-unknown',
+  Pending: 'status-unknown', RevocationPending: 'status-unknown',
 }
 
 /**
@@ -22,7 +23,7 @@ export function CredentialList({ credentials, owner, onRevoke, busy }: {
       <td>{formatTime(credential.issuedAt)}</td>
       <td>{credential.expiresAt === null ? 'Never' : formatTime(credential.expiresAt)}</td>
       <td>{formatTime(credential.lastUsedAt)}</td>
-      <td><span className={`status ${STATE_CLASS[credential.state]}`}>{credential.state}</span>{credential.revokedAt && <small>{formatTime(credential.revokedAt)}</small>}</td>
+      <td><span className={`status ${STATE_CLASS[credential.state]}`}>{credential.state === 'RevocationPending' ? 'Revocation pending' : credential.state}</span>{credential.revokedAt && <small>{formatTime(credential.revokedAt)}</small>}</td>
       {onRevoke && <td>{credential.state === 'Active' && <button type="button" className="secondary-button local-users-danger" disabled={busy === credential.grantId}
         aria-label={`Revoke ${credentialName(credential)}`} onClick={() => onRevoke(credential)}>Revoke</button>}</td>}
     </tr>)}</tbody>

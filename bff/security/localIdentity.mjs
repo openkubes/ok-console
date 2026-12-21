@@ -114,6 +114,17 @@ export class LocalIdentity {
         if (row.enabled && row.super_admin && await this.lastEnabledSuperAdmin(db, row)) throw new IdentityError(409)
         await db.query('UPDATE ok_identity.accounts SET enabled=false,revision=revision+1 WHERE id=$1', [row.id])
         await this.revoke(db, row)
+        // ADR-046 two-role access: deactivation fences native issuance and durably queues every native grant of the
+        // account, on every cluster, for anchor deletion. Kubernetes cannot see Console account state.
+        // Installations without native access (no migration 017) have nothing to queue.
+        const native = await db.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='ok_console'
+          AND table_name='local_gateway_credentials' AND column_name='native_state') AS present`)
+        if (native.rows[0]?.present) {
+          await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('ok-native-access:' || $1, 0))`, [row.id])
+          await db.query(`UPDATE ok_console.local_gateway_credentials SET revoked_at=COALESCE(revoked_at, clock_timestamp()),
+              revoke_reason=COALESCE(revoke_reason, 'Revoked'), native_state='RevokePending'
+            WHERE kind='native' AND account_id=$1 AND native_state IN ('Starting', 'Issued')`, [row.id])
+        }
         await this.audit(db, context.subject.id, row.id, 'Disabled', correlationId)
         return { user: { ...publicAccount(row), enabled: false } }
       }
@@ -170,7 +181,10 @@ export class LocalIdentity {
     if (row.super_admin && !actorRow?.super_admin) throw new IdentityError(403)
     if (operation === 'revoke-credential') {
       if (typeof input.grantId !== 'string' || !GRANT_ID.test(input.grantId)) throw new IdentityError(400)
-      const revoked = await db.query(`UPDATE ok_console.local_gateway_credentials SET revoked_at=clock_timestamp(), revoke_reason='Revoked'
+      // Native credentials (ADR-046 two-role access) get a durable revocation intent; the reconciler deletes the anchor.
+      await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('ok-native-access:' || $1, 0))`, [row.id])
+      const revoked = await db.query(`UPDATE ok_console.local_gateway_credentials SET revoked_at=clock_timestamp(), revoke_reason='Revoked',
+          native_state=CASE WHEN kind='native' THEN 'RevokePending' ELSE native_state END
         WHERE grant_id=$1 AND account_id=$2 AND revoked_at IS NULL RETURNING grant_id`, [input.grantId, row.id])
       if (revoked.rowCount !== 1) throw new IdentityError(404)
       await this.audit(db, context.subject.id, row.id, 'CredentialRevoked', correlationId, input.grantId)

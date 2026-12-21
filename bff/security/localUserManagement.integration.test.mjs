@@ -14,7 +14,7 @@ const password = 'Disposable test credential 260!'
 const newPassword = 'Replacement test credential 260!'
 const scope = { environmentId: 'community-preview', tenantIds: ['platform'] }
 const bootstrap = { subject: { id: 'named-bootstrap', method: 'Bootstrap' }, scope, permissions: ['local.users.initialize'], authorizationRevision: 'mapping-1' }
-const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit', '005_local_identity', '012_local_user_management', '013_local_gateway_credentials', '014_credential_lifetime_policy', '015_credential_inventory', '016_multiple_credentials']
+const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit', '005_local_identity', '012_local_user_management', '013_local_gateway_credentials', '014_credential_lifetime_policy', '015_credential_inventory', '016_multiple_credentials', '017_native_access']
 
 suite('OK-260 Local User Management on PostgreSQL', () => {
   let admin, runtime, sessions, identity
@@ -247,6 +247,37 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
       expect(await active(second)).toBe(true)
       // The revocation changes no session or account: bob stays signed in and enabled.
       expect((await account('bob')).revision).toBe(bob.revision)
+    })
+
+    it('queues native grants for anchor deletion on admin revoke and on account disable (ADR-046 two-role access)', async () => {
+      const actor = await login('admin-one')
+      await manage('create', actor, { username: 'dana', password, consoleReader: true })
+      const dana = await account('dana')
+      const native = async (state) => {
+        seq += 1
+        const grant = `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`
+        await admin.query(`INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, expires_at, route_id, cluster_uid,
+            enrollment_id, service_account, service_account_uid, anchor_name, anchor_uid, native_state)
+          VALUES ($1::uuid, 'native', $2, $3, clock_timestamp() + interval '8 hours', 'e1', gen_random_uuid(), gen_random_uuid(), 'dev-dana',
+            gen_random_uuid(), 'dev-dana-cred-' || replace($5, '-', ''), CASE WHEN $4::text = 'Issued' THEN gen_random_uuid() END, $4)`,
+        [grant, dana.id, 'c'.repeat(64), state, grant])
+        return grant
+      }
+      const nativeState = async (grant) => (await admin.query('SELECT native_state, revoked_at IS NOT NULL AS revoked FROM ok_console.local_gateway_credentials WHERE grant_id=$1', [grant])).rows[0]
+      const [one, two, starting] = [await native('Issued'), await native('Issued'), await native('Starting')]
+      const gateway = await issue('dana')
+      const listed = await manage('credentials', actor, { id: dana.id })
+      expect(listed.credentials.find((item) => item.grantId === one)).toMatchObject({ state: 'Active', kind: 'native' })
+      expect(listed.credentials.find((item) => item.grantId === starting)).toMatchObject({ state: 'Pending' })
+      const revoked = await manage('revoke-credential', actor, { id: dana.id, grantId: one })
+      expect(revoked.credentials.find((item) => item.grantId === one)).toMatchObject({ state: 'RevocationPending' })
+      expect(await nativeState(one)).toEqual({ native_state: 'RevokePending', revoked: true })
+      expect(await nativeState(two)).toEqual({ native_state: 'Issued', revoked: false })
+      await manage('disable', actor, { id: dana.id })
+      expect([await nativeState(two), await nativeState(starting)]).toEqual([
+        { native_state: 'RevokePending', revoked: true }, { native_state: 'RevokePending', revoked: true }])
+      // Gateway credentials keep their existing semantics: disablement denies them at use.
+      expect(await active(gateway)).toBe(true)
     })
 
     it('keeps the existing hierarchy: Readers have no access and only a Super Admin acts on a Super Admin', async () => {

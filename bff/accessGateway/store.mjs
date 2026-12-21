@@ -72,7 +72,7 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
         // Serializes concurrent downloads of one account so the cap cannot be exceeded; released at commit.
         await pgQuery(db, `SELECT pg_advisory_xact_lock(hashtextextended('ok-local-gateway-issue:' || $1, 0))`, [accountId])
         const { rows: [capacity] } = await pgQuery(db, `
-          SELECT (SELECT count(*)::int FROM ok_console.local_gateway_credentials WHERE account_id = $1::uuid AND revision = $2
+          SELECT (SELECT count(*)::int FROM ok_console.local_gateway_credentials WHERE kind = 'gateway' AND account_id = $1::uuid AND revision = $2
               AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > clock_timestamp())) AS active,
             COALESCE((SELECT max_active_credentials FROM ok_console.local_credential_policy WHERE singleton), $3::int) AS limit`,
         [accountId, profile.revision, DEFAULT_MAX_ACTIVE_CREDENTIALS])
@@ -115,7 +115,7 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
     async find(token) {
       const result = await pgQuery(pool, `
         SELECT grant_id, account_id FROM ok_console.local_gateway_credentials
-        WHERE token_digest = $1 AND revision = $2 AND revoked_at IS NULL
+        WHERE kind = 'gateway' AND token_digest = $1 AND revision = $2 AND revoked_at IS NULL
           AND (expires_at IS NULL OR expires_at > clock_timestamp())
       `, [digest(token), profile.revision])
       return result.rows[0]
@@ -129,7 +129,7 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
     // Explicit revocation of every active credential of the account, across all access-profile revisions, so a
     // credential cannot regain eligibility if an earlier profile is restored. Serialized with issuance.
     async revoke(accountId, requestId) {
-      return revokeAudited(accountId, requestId, 'revoke', 'account_id = $1::uuid AND revoked_at IS NULL', [accountId])
+      return revokeAudited(accountId, requestId, 'revoke', `kind = 'gateway' AND account_id = $1::uuid AND revoked_at IS NULL`, [accountId])
     },
     // OK-214 S1: the account's credentials as metadata (never the token or its digest), newest first.
     async list(accountId) {
@@ -139,7 +139,7 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
     },
     // Revokes one active credential of the account; its siblings stay valid.
     async revokeGrant(accountId, grantId, requestId) {
-      return revokeAudited(accountId, requestId, 'revoke-one', 'account_id = $1::uuid AND grant_id = $2::uuid AND revoked_at IS NULL', [accountId, grantId])
+      return revokeAudited(accountId, requestId, 'revoke-one', `kind = 'gateway' AND account_id = $1::uuid AND grant_id = $2::uuid AND revoked_at IS NULL`, [accountId, grantId])
     },
     async audit(event) {
       const result = await pgQuery(pool, `${auditColumns} SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL

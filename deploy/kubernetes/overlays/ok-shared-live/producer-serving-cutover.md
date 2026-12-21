@@ -1,6 +1,6 @@
 # ok-shared Helm observer: migrate to managed serving TLS
 
-This procedure is for Helm release `openkubes-observer` in `openkubes-console`. It does not change the legacy `observed-state-producer` Deployment or its credentials. The overlay renders the new cert-manager resources, but **do not apply the full overlay**: it is not the owner of the live Helm Deployment or of the Console's primary trust ConfigMap. Only the two new Certificate files, the dedicated public client CA ConfigMap, and the existing pin key are changed here. Execute write steps only in an approved DEV window.
+This procedure is for Helm release `openkubes-observer` in `openkubes-console`. It does not change the legacy `observed-state-producer` Deployment or its credentials. The overlay renders the new cert-manager resources, but **do not apply the full overlay**: it is not the owner of the live Helm Deployment or of the Console's primary trust ConfigMap. Apply only the two new Certificate files, the dedicated public client CA ConfigMap, and the new immutable pin ConfigMaps. Change only the Console Deployment's primary trust volume reference for each pin transition. Execute write steps only in an approved DEV window.
 
 ## Prepare and dry-run
 
@@ -13,6 +13,8 @@ NS=openkubes-console
 OBS=openkubes-observer
 DNS=openkubes-observer.openkubes-console.svc
 PIN=ok223-shared-primary-pin
+PIN_OVERLAP=ok223-shared-primary-pin-ok210-overlap
+PIN_CA=ok223-shared-primary-pin-ok210-ca
 CLIENT_CA=ok-observer-client-ca
 OVERLAY=deploy/kubernetes/overlays/ok-shared-live
 WORK=$(mktemp -d)
@@ -26,14 +28,16 @@ LIVE_SECRET=$(kubectl -n "$NS" get deployment "$OBS" -o jsonpath='{.spec.templat
 test -n "$LIVE_SECRET"
 helm get values "$OBS" -n "$NS" -o json | jq -e --arg image "$LIVE_IMAGE" --arg old "$LIVE_SECRET" '
   .image == $image and .tls.existingSecret == $old and .outbound == null'
-kubectl -n "$NS" get configmap "$PIN" -o json | jq -e '(.data | keys) == ["server.pem"] and (.binaryData == null)' >/dev/null
+kubectl -n "$NS" get configmap "$PIN" -o json | jq -e '.immutable == true and (.data | keys) == ["server.pem"] and (.binaryData == null)' >/dev/null
 kubectl -n "$NS" get configmap "$PIN" -o json --show-managed-fields | jq '[.metadata.managedFields[]? | .manager]'
 kubectl -n "$NS" get deployment ok-console -o json | jq -e --arg pin "$PIN" --arg dns "$DNS" '
   (.spec.template.spec.containers[] | select(.name == "console")) as $console |
   any($console.env[]; .name == "OK_CONSOLE_OBSERVED_STATE_URL" and (.value | startswith("https://" + $dns + ":8443/"))) and
   any($console.env[]; .name == "OK_CONSOLE_OBSERVED_STATE_CA_FILE" and .value == "/run/config/ok-console/ok223-primary/server.pem") and
   any($console.volumeMounts[]; .name == "ok223-primary-trust" and .mountPath == "/run/config/ok-console/ok223-primary" and .readOnly == true and (has("subPath") or has("subPathExpr") | not)) and
-  any(.spec.template.spec.volumes[]; .name == "ok223-primary-trust" and .configMap.name == $pin)'
+  any(.spec.template.spec.volumes[]; .name == "ok223-primary-trust" and .configMap.name == $pin) and
+  .spec.strategy.type == "RollingUpdate" and
+  (.spec.strategy.rollingUpdate.maxUnavailable | . == 0 or . == "0%")'
 
 read_pin() { kubectl -n "$NS" get configmap "$PIN" -o json | jq -ej '.data["server.pem"] | select(length > 0)'; }
 read_pin > "$WORK/old-leaf.pem"
@@ -98,7 +102,7 @@ kubectl -n "$NS" apply --server-side --dry-run=server --field-manager=ok-observe
 
 - Record the approved source revision and the package SHA-256. Installed Helm metadata identifies the chart name/version and revision; it does not establish the archive URL or SHA-256. Use the candidate archive packaged above from the reviewed `0.6.0` source. The `0.6.0` release archive will not be available until the change is merged and tagged; do not substitute an older published archive.
 - At preflight, the existing release reported `0.4.0`; the candidate chart source reports `0.6.0`. Review the dry-run diff before continuing. `--reuse-values` does not apply the newer chart defaults for `clusterRole` and `vmInventory`; the templates supply the defaults (`workload`, empty), and the offline render comparison shows no change from them. For this cutover, only the TLS volume source, the corresponding settings checksum and non-functional serialization differences are expected. Stop on any image, Service, RBAC, network, env, additional mount or other behavioral drift; qualify it separately or use a reviewed build that carries the same change on the prior chart. Keep the running image pinned as verified by `helm get values`.
-- The client CA is read from the existing **public** ConfigMap; it is not copied from an old TLS Secret or taken from the serving Issuer. The preflight stops unless its certificate set equals the `client-ca.crt` the running Producer trusts. The pin must have only `server.pem` (asserted above), must be owned by the existing operator, and must match the leaf currently served by the observer. Stop if any ownership or volume shape differs.
+- The client CA is read from the existing **public** ConfigMap; it is not copied from an old TLS Secret or taken from the serving Issuer. The preflight stops unless its certificate set equals the `client-ca.crt` the running Producer trusts. The original pin must be immutable and have only `server.pem` (asserted above), must be owned by the existing operator, and must match the leaf currently served by the observer. Stop if any ownership, volume shape, or Console rollout strategy differs.
 To inspect the served leaf without exporting Console credentials, start
 `kubectl -n openkubes-console port-forward svc/openkubes-observer 18443:8443`
 in a separate terminal. The credentialless probe may be rejected after the
@@ -134,7 +138,9 @@ kubectl -n "$NS" get secret ok-observer-serving-ca -o jsonpath='{.data.tls\.crt}
 kubectl -n "$NS" get secret openkubes-observer-serving-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "$WORK/managed-leaf.pem"
 openssl verify -check_ss_sig -CAfile "$WORK/serving-ca.pem" "$WORK/serving-ca.pem"
 openssl verify -purpose sslserver -verify_hostname "$DNS" -CAfile "$WORK/serving-ca.pem" "$WORK/managed-leaf.pem"
-openssl x509 -in "$WORK/managed-leaf.pem" -noout -ext subjectAltName -fingerprint -sha256 -enddate
+openssl x509 -in "$WORK/managed-leaf.pem" -noout -ext subjectAltName
+fingerprint "$WORK/managed-leaf.pem"
+openssl x509 -in "$WORK/managed-leaf.pem" -noout -enddate
 
 kubectl -n "$NS" create configmap "$CLIENT_CA" --from-file=client-ca.crt="$WORK/client-ca.crt" --dry-run=client -o yaml |
   kubectl -n "$NS" apply --server-side --dry-run=server --field-manager=ok-observer-serving -f -
@@ -143,25 +149,48 @@ kubectl -n "$NS" create configmap "$CLIENT_CA" --from-file=client-ca.crt="$WORK/
 kubectl -n "$NS" get configmap "$CLIENT_CA" -o json | jq -ej '.data["client-ca.crt"]' | cmp - "$WORK/client-ca.crt"
 
 { cat "$WORK/old-leaf.pem"; printf '\n'; cat "$WORK/serving-ca.pem"; } > "$WORK/overlap.pem"
-update_pin() {
-  jq -n --rawfile before "$1" --rawfile after "$2" '[
-    {op:"test", path:"/data/server.pem", value:$before},
-    {op:"replace", path:"/data/server.pem", value:$after}
-  ]' > "$WORK/pin-patch.json"
-  kubectl -n "$NS" patch configmap "$PIN" --type=json --patch-file "$WORK/pin-patch.json" --dry-run=server
-  kubectl -n "$NS" patch configmap "$PIN" --type=json --patch-file "$WORK/pin-patch.json"
-  read_pin | cmp - "$2"
-}
-update_pin "$WORK/old-leaf.pem" "$WORK/overlap.pem"
 ```
 
-Stop if certificate verification fails or the SAN is not exactly the Service DNS name. Before upgrading Helm, wait until each ready Console Pod has the new bundle. Compare `sha256sum "$WORK/overlap.pem"` with this read-only command, using each Pod's name from `kubectl -n "$NS" get pods`:
+Stop if certificate verification fails or the SAN is not exactly the Service DNS name. The original pin cannot be patched. Create a new immutable ConfigMap for each phase, switch the Console's volume reference, and wait for its rolling restart (`maxUnavailable: 0`). Do not replace or delete an existing pin ConfigMap.
 
 ```bash
-kubectl -n "$NS" exec "$CONSOLE_POD" -c console -- node -e 'const fs=require("node:fs"), c=require("node:crypto"); console.log(c.createHash("sha256").update(fs.readFileSync(process.env.OK_CONSOLE_OBSERVED_STATE_CA_FILE)).digest("hex"))'
+create_pin() {
+  kubectl -n "$NS" create configmap "$1" --from-file=server.pem="$2" --dry-run=client -o json |
+    jq '.immutable = true | .metadata.labels = {"app.kubernetes.io/part-of":"openkubes","openkubes.io/ticket":"OK-210"}' > "$WORK/pin-cm.json"
+  kubectl -n "$NS" create -f "$WORK/pin-cm.json" --dry-run=server
+  kubectl -n "$NS" create -f "$WORK/pin-cm.json"
+  kubectl -n "$NS" get configmap "$1" -o json |
+    jq -ej 'select(.immutable == true) | .data["server.pem"]' | cmp - "$2"
+}
+console_pin_patch() {
+  jq -e --arg old "$1" --arg new "$2" '
+    [.spec.template.spec.volumes | to_entries[] | select(.value.name == "ok223-primary-trust")] |
+    if length != 1 then error("expected one primary trust volume") else .[0].key end |
+    "/spec/template/spec/volumes/\(.)" as $volume | [
+      {op:"test", path:($volume + "/name"), value:"ok223-primary-trust"},
+      {op:"test", path:($volume + "/configMap/name"), value:$old},
+      {op:"replace", path:($volume + "/configMap/name"), value:$new}
+    ]'
+}
+repoint_pin() {
+  kubectl -n "$NS" get deployment ok-console -o json |
+    console_pin_patch "$1" "$2" > "$WORK/console-pin-patch.json"
+  kubectl -n "$NS" patch deployment ok-console --type=json --patch-file "$WORK/console-pin-patch.json" --field-manager=ok210-ok-shared --dry-run=server -o name
+  kubectl -n "$NS" patch deployment ok-console --type=json --patch-file "$WORK/console-pin-patch.json" --field-manager=ok210-ok-shared
+  kubectl -n "$NS" rollout status deployment/ok-console --timeout=300s
+}
+create_pin "$PIN_OVERLAP" "$WORK/overlap.pem"
+repoint_pin "$PIN" "$PIN_OVERLAP"
+T_OVERLAP=$(date -u +%FT%TZ)
 ```
 
-Kubelet projection can take a few minutes. Once mounted, allow the configured Console TLS reload interval (30 s by default) before triggering a fresh signed-in cluster overview read; verify the primary source is Current and a fresh `GET /api/console-observed-state/v0alpha2` returned 200 in the observer logs. Stop if the old leaf no longer works. No Console restart is needed when reload is deployed.
+Before upgrading Helm, compare `sha256sum "$WORK/overlap.pem"` with each ready Console Pod's mounted hash. Use each current Pod's name for `CONSOLE_POD`:
+
+```bash
+kubectl -n "$NS" exec "$CONSOLE_POD" -c console -- /nodejs/bin/node -e 'const fs=require("node:fs"), c=require("node:crypto"); console.log(c.createHash("sha256").update(fs.readFileSync(process.env.OK_CONSOLE_OBSERVED_STATE_CA_FILE)).digest("hex"))'
+```
+
+Trigger a fresh signed-in cluster overview read. Verify the primary source is Current and the observer logs show `GET /api/console-observed-state/v0alpha2` returned 200 after `$T_OVERLAP`. Stop if the old leaf no longer works.
 
 ```bash
 sha256sum -c "$WORK/chart.sha256"
@@ -186,16 +215,17 @@ Require fresh signed-in observations and rollout readiness before removing the o
 ## Phase 2 — dedicated CA only
 
 ```bash
-update_pin "$WORK/overlap.pem" "$WORK/serving-ca.pem"
+create_pin "$PIN_CA" "$WORK/serving-ca.pem"
+repoint_pin "$PIN_OVERLAP" "$PIN_CA"
 T_CA_ONLY=$(date -u +%FT%TZ)
 ```
 
-Read back the pin and compare each mounted SHA as above, using `serving-ca.pem`. Allow the reload interval, then load a fresh signed-in overview and require the primary source Current and a fresh `v0alpha2 200` after `$T_CA_ONLY`. Confirm the new leaf serial/fingerprint and hostname remain valid for this CA. Keep the old Secret and evidence until the rollback window closes. Automatic **leaf** renewal updates the projected Secret and needs no pin or Helm change. CA replacement is separate: cert-manager does not synchronize the Console's trust ConfigMap or immediately reissue all leaves on CA Secret rotation. After the year-4 CA renewal, re-pin the renewed CA certificate before the old one expires at year 5. Plan a two-CA overlap before changing the CA key. Limit namespace Secret reads and authority to request certs from this issuer; either grants trust over the Producer endpoint, not Console client identity.
+After the Console rollout, compare each mounted SHA as above, using `serving-ca.pem`. Load a fresh signed-in overview and require the primary source Current and a fresh `v0alpha2 200` after `$T_CA_ONLY`. Confirm the new leaf serial/fingerprint and hostname remain valid for this CA. Keep the old Secret and evidence until the rollback window closes. Automatic **leaf** renewal updates the projected Secret and needs no pin or Helm change. CA replacement is separate: cert-manager does not synchronize the Console's trust ConfigMap or immediately reissue all leaves on CA Secret rotation. After the year-4 CA renewal, re-pin the renewed CA certificate before the old one expires at year 5. Plan a two-CA overlap before changing the CA key. Limit namespace Secret reads and authority to request certs from this issuer; either grants trust over the Producer endpoint, not Console client identity.
 
 ## Rollback
 
-- Before switching Helm, restore the original pin if necessary: `update_pin "$WORK/overlap.pem" "$WORK/old-leaf.pem"` and verify the mounted hash and a fresh observation.
-- After switching Helm but before removing overlap, keep that bundle in place. Check the old leaf is still valid (`openssl x509 -in "$WORK/old-leaf.pem" -checkend 600 -noout`) and the old release Secret still exists. Run `helm rollback "$OBS" "$ROLLBACK_REV" -n "$NS" --wait --timeout 300s`; verify readiness, the old served fingerprint and a new successful observation before optionally restoring the old-only pin.
-- After removing overlap, **restore it first** using `update_pin "$WORK/serving-ca.pem" "$WORK/overlap.pem"`. Verify all Console mounts and allow reload before the Helm rollback. If only the trim failed and the managed observer is healthy, stop at restored overlap. If the old leaf is expired or unavailable, do not roll back to it; keep the managed issuer/Secret and recover forward.
+- Before switching Helm, restore the original pin if necessary: `repoint_pin "$PIN_OVERLAP" "$PIN"`. Verify the mounted hashes against `old-leaf.pem` and require a fresh observation.
+- After switching Helm but before removing overlap, keep that bundle in place. Check the old leaf is still valid (`openssl x509 -in "$WORK/old-leaf.pem" -checkend 600 -noout`) and the old release Secret still exists. Run `helm rollback "$OBS" "$ROLLBACK_REV" -n "$NS" --wait --timeout 300s`; verify readiness, the old served fingerprint and a new successful observation before optionally restoring the old-only pin with `repoint_pin "$PIN_OVERLAP" "$PIN"`.
+- After removing overlap, **restore it first** with `repoint_pin "$PIN_CA" "$PIN_OVERLAP"`. Verify the Console rollout and all mounted hashes against `overlap.pem` before the Helm rollback. If only the trim failed and the managed observer is healthy, stop at restored overlap. If the old leaf is expired or unavailable, do not roll back to it; keep the managed issuer/Secret and recover forward.
 
-Retain approved fingerprints, non-secret render receipts and the package hash. Do not delete the dedicated CA or managed serving Secret during rollback.
+Retain approved fingerprints, non-secret render receipts and the package hash. Keep all pin ConfigMaps, the dedicated CA and the managed serving Secret during rollback.

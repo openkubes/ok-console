@@ -21,6 +21,7 @@ spec:
   privateKey:
     algorithm: ECDSA
     size: 256
+    rotationPolicy: Never # Keep the CA key stable across renewal while the Console pins its certificate.
   usages:
     - cert sign
     - crl sign

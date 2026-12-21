@@ -133,7 +133,7 @@ describe('OK-172 ok-shared live slice invariants', () => {
     expect(find('Certificate', 'ok-observer-serving-ca')).toEqual({
       commonName: 'OpenKubes ok-shared Observer Serving CA', isCA: true,
       issuerRef: issuerRef('ok-observer-serving-selfsigned'), secretName: 'ok-observer-serving-ca',
-      duration: '43800h', renewBefore: '8760h', privateKey: { algorithm: 'ECDSA', size: 256 },
+      duration: '43800h', renewBefore: '8760h', privateKey: { algorithm: 'ECDSA', size: 256, rotationPolicy: 'Never' },
       usages: ['cert sign', 'crl sign'],
     })
     expect(find('Issuer', 'ok-observer-serving')).toEqual({ ca: { secretName: 'ok-observer-serving-ca' } })

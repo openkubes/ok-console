@@ -71,10 +71,10 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     try {
       const authorization = await reauthorize()
       if (authorization?.allowed !== true || authorization.sessionId !== context.sessionId) return null
-      await kubeconfig.prepare({ operation: 'native', clusterId, authorization, source: { readSnapshot: readCatalogue },
+      const { enrollment } = await kubeconfig.prepare({ operation: 'native', clusterId, authorization, source: { readSnapshot: readCatalogue },
         now: () => new Date(now()), reauthorize })
+      return { profile, native, issuer, enrollment }
     } catch { return null }
-    return { profile, native, issuer }
   }
   const mappingFor = (native, subject) => native.accounts.find(item => item.providerId === subject.providerId && item.subjectId === subject.subjectId)
   // An active, permitted account: a valid session with the existing kubeconfig permission, and an enabled Local account.
@@ -128,15 +128,29 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
       await store.settle(grantId, 'RevokePending', { requestId, reason: 'mint-failed' })
       return null
     }
-    // Step 5: re-verify the target and session, then, under the account fence, the Local account's enabled state and
-    // authorization revision (a role change, reset or deactivation cancels delivery), and commit Issued with its audit
-    // before the bearer leaves the process.
+    // Step 5: re-verify the target (network observation and catalogue stay outside SQL). Then, inside the issuance
+    // transaction and under the account fence, recheck every mutable authorization with row locks, so each is current
+    // at commit and serialized with its withdrawal: the Local account's enabled state and revision (role change, reset,
+    // deactivation), the exact active Pull enrollment (revocation, replacement, certificate change) and the session
+    // (logout, expiry, revocation). Only then commit Issued with its audit and release the bearer.
     let delivered = false
     try {
-      delivered = Boolean(await recheck()) && await store.issue(grantId, { requestId, expiresAt, accountCheck: async (db) => {
-        if (subject.method !== 'Local') return true
-        const { rows: [account] } = await db.query(`SELECT enabled, revision FROM ok_identity.accounts WHERE id = $1 FOR SHARE`, [grant.account_id])
-        return account?.enabled === true && `local:${grant.account_id}:${account.revision}` === context.authorizationRevision
+      const current = await recheck()
+      delivered = Boolean(current?.enrollment) && await store.issue(grantId, { requestId, expiresAt, authorized: async (db) => {
+        if (subject.method === 'Local') {
+          const { rows: [account] } = await db.query(`SELECT enabled, revision FROM ok_identity.accounts WHERE id = $1 FOR SHARE`, [grant.account_id])
+          if (account?.enabled !== true || `local:${grant.account_id}:${account.revision}` !== context.authorizationRevision) return false
+        }
+        const row = current.enrollment
+        const enrolled = await db.query(`SELECT 1 FROM ok_console.cluster_enrollments WHERE route_id = $1 AND intent_id = $2
+            AND cluster_uid = $3 AND environment_id = $4 AND tenant_id = $5 AND connection_method = 'Pull'
+            AND activated_at IS NOT NULL AND revoked_at IS NULL AND server_certificate = $6 FOR SHARE`,
+        [native.routeId, native.enrollmentId, profile.clusterUid, environmentId, tenantId, row.server_certificate])
+        if (enrolled.rowCount !== 1 || row.intent_id !== native.enrollmentId) return false
+        const digest = /^sha256:([A-Za-z0-9_-]{43})$/.exec(context.sessionId ?? '')?.[1]
+        const session = digest && await db.query(`SELECT 1 FROM ok_console.sessions WHERE session_digest = $1 AND revoked_at IS NULL
+            AND idle_expires_at > clock_timestamp() AND absolute_expires_at > clock_timestamp() FOR SHARE`, [digest])
+        return session?.rowCount === 1
       } })
     } catch { delivered = false }
     if (!delivered || !issuer.ready() || registry.get(native.clusterId) !== issuer) {

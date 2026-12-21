@@ -151,8 +151,15 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   }
 
   const revisionOf = async (id: string) => (await pool.query('SELECT revision FROM ok_identity.accounts WHERE id = $1', [id])).rows[0]?.revision
+  // Each fixture subject has a real, active session row; the issuance transaction rechecks it under lock.
+  const sessionDigest = (subjectId: string) => digestSessionValue('native-session:' + subjectId)
+  const ensureSession = (subjectId: string, method: string) => pool.query(`INSERT INTO ok_console.sessions (session_digest,
+      session_family_digest, context_envelope, key_id, csrf_digest, authentication_method, authorization_revision, deployment_epoch,
+      idle_lifetime_ms, issued_at, idle_expires_at, absolute_expires_at)
+    VALUES ($1, $1, 'fixture', 'fixture', $1, $2, 'fixture', 'fixture', 600000, now(), now() + interval '10 minutes', now() + interval '10 minutes')
+    ON CONFLICT (session_digest) DO NOTHING`, [sessionDigest(subjectId), method])
   const context = async (subject: { providerId: string, subjectId: string, method: string }) => ({
-    apiVersion: SECURITY_CONTRACT_VERSION, kind: 'AuthorizationContext', sessionId: 'sess-' + subject.subjectId,
+    apiVersion: SECURITY_CONTRACT_VERSION, kind: 'AuthorizationContext', sessionId: `sha256:${(await ensureSession(subject.subjectId, subject.method), sessionDigest(subject.subjectId))}`,
     authorizationRevision: subject.method === 'Local' ? `local:${subject.subjectId}:${await revisionOf(subject.subjectId)}` : 'oidc',
     subject: { id: subject.subjectId, displayName: 'Developer', assurance: [], ...subject },
     permissions: ['clusters.read'], scope: { environmentId: ENV, tenantIds: [TENANT] },
@@ -178,7 +185,8 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
         observedAt: observedAt(), classification: 'Current', freshness: 'Current', ownership }] }
   }
 
-  async function setup(profiles: ReturnType<typeof profileFor>[], storePool: unknown = pool) {
+  // beforeIssue runs after the final external recheck and before the issuance transaction (the later delivery boundary).
+  async function setup(profiles: ReturnType<typeof profileFor>[], storePool: unknown = pool, beforeIssue = async () => {}) {
     const seeds = new Map(profiles.map((p, i) => [p.nativeIssuer.seedFile, clusters[i].issuerToken()]))
     const registry = createIssuerRegistry({ create: (p: ReturnType<typeof profileFor>) => createIssuer(p, { readSeed: async (path: string) => seeds.get(path) ?? '' }) })
     const profileMap = new Map(profiles.map(p => [p.nativeIssuer.routeId, p]))
@@ -194,7 +202,8 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
       return { allowed: auth.allowed, sessionId: auth.sessionId ?? ctx.sessionId, scope: ctx.scope,
         identity: { id: ctx.subject.subjectId, identitySource: ctx.subject.method, permissions: ctx.permissions } }
     }
-    const store = createNativeStore(storePool, { installationId: 'test', environmentId: ENV, tenantId: TENANT, requireDurableAudit: true })
+    const real = createNativeStore(storePool, { installationId: 'test', environmentId: ENV, tenantId: TENANT, requireDurableAudit: true })
+    const store = { ...real, issue: async (...args: Parameters<typeof real.issue>) => { await beforeIssue(); return real.issue(...args) } }
     const access = createNativeAccess({ profiles: profileMap, registry, store, kubeconfig, authorize, expectedOrigin: ORIGIN,
       readCatalogue: async () => ({ environment: { id: ENV }, sourceHealth: { freshness: 'Current' }, metrics: [], evidence: [], placements: [], clusters: [] }),
       environmentId: ENV, tenantId: TENANT, sessions: { resolve: async () => context(current) } })
@@ -447,5 +456,48 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
       await offboarding.query('COMMIT')
       await expect(native).resolves.toBeTypeOf('number')
     } finally { offboarding.release() }
+  })
+  // Review P1 (second pass): a withdrawal committed after the external recheck, just before the issuance transaction.
+  const atDelivery = async (withdraw: () => Promise<void>, restore: () => Promise<void>) => {
+    const { call, access, registry } = await setup([profileFor(0)], pool, withdraw)
+    let response
+    try { response = await call('POST', base('alpha')) } finally { await restore() }
+    expect(response.status).toBe(503)
+    expect(response.body).toBe('')
+    const row = await latest()
+    expect(row.native_state).toBe('RevokePending')
+    expect(clusters[0].secrets.has(row.anchor_name)).toBe(true)
+    await access.reconcile()
+    expect((await latest()).native_state).toBe('Revoked')
+    expect(clusters[0].secrets.has(row.anchor_name)).toBe(false)
+    registry.stopAll()
+  }
+  it('returns no bearer when the session is revoked at the delivery boundary', () => atDelivery(
+    async () => { await pool.query(`UPDATE ok_console.sessions SET revoked_at = now(), revoke_reason = 'LOGOUT' WHERE session_digest = $1`, [sessionDigest(local)]) },
+    async () => { await pool.query('UPDATE ok_console.sessions SET revoked_at = NULL, revoke_reason = NULL WHERE session_digest = $1', [sessionDigest(local)]) }))
+  it('returns no bearer when the enrollment is revoked at the delivery boundary', () => atDelivery(
+    async () => { await pool.query('UPDATE ok_console.cluster_enrollments SET revoked_at = now() WHERE intent_id = $1', [enrollments[0].intent]) },
+    async () => { await pool.query('UPDATE ok_console.cluster_enrollments SET revoked_at = NULL WHERE intent_id = $1', [enrollments[0].intent]) }))
+  it('returns no bearer when the enrollment certificate is replaced at the delivery boundary', () => atDelivery(
+    async () => { await pool.query(`UPDATE ok_console.cluster_enrollments SET server_certificate = 'replaced' WHERE intent_id = $1`, [enrollments[0].intent]) },
+    async () => { await pool.query(`UPDATE ok_console.cluster_enrollments SET server_certificate = 'fixture-certificate' WHERE intent_id = $1`, [enrollments[0].intent]) }))
+  it('returns no bearer when the Local account is deactivated at the delivery boundary', () => atDelivery(
+    async () => { await pool.query('UPDATE ok_identity.accounts SET enabled = false WHERE id = $1', [local]) },
+    async () => { await pool.query('UPDATE ok_identity.accounts SET enabled = true WHERE id = $1', [local]) }))
+  it('serializes logout with the issuance transaction: a logout waiting on the session lock lands after commit', async () => {
+    // The session row is locked FOR SHARE by the issuance transaction, so a concurrent logout cannot interleave.
+    const blocker = await pool.connect()
+    try {
+      await blocker.query('BEGIN')
+      await blocker.query('SELECT 1 FROM ok_console.sessions WHERE session_digest = $1 FOR SHARE', [sessionDigest(local)])
+      const logout = pool.query(`UPDATE ok_console.sessions SET revoked_at = now(), revoke_reason = 'LOGOUT' WHERE session_digest = $1`, [sessionDigest(local)])
+      const waited = await Promise.race([logout.then(() => false), new Promise(resolve => setTimeout(() => resolve(true), 300))])
+      expect(waited).toBe(true)
+      await blocker.query('COMMIT')
+      await logout
+    } finally {
+      blocker.release()
+      await pool.query('UPDATE ok_console.sessions SET revoked_at = NULL, revoke_reason = NULL WHERE session_digest = $1', [sessionDigest(local)])
+    }
   })
 })

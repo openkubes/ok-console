@@ -68,7 +68,12 @@ Without a mapping, the cluster page says *Not provisioned on this cluster*.
 2. Create the empty anchor `<sa>-cred-<grant>` and persist its UID.
 3. Mint a TokenRequest bound to the anchor by name and UID (8 h by default, at most 24 h).
 4. Pin the returned claims: ServiceAccount name and UID, anchor name and UID, audience and lifetime.
-5. Re-verify the target and reauthorize the session. Then, under the account fence, recheck the Local account's enabled state and authorization revision, and commit `Issued` with its audit. A revoked or replaced enrollment, an ended or downgraded session, or a role change, reset or deactivation cancels delivery (`RevokePending`).
+5. Re-verify the target (catalogue and fresh observation) and reauthorize the session. Then, inside the issuance transaction and under the account fence, recheck these with row locks:
+   - the Local account's enabled state and authorization revision;
+   - the exact active Pull enrollment, including its server certificate;
+   - the session row.
+
+   Commit `Issued` with its audit. Each authorization is therefore current at commit, and its withdrawal (deactivation, enrollment revocation or replacement, logout) is serialized with issuance. A withdrawal at any point before commit cancels delivery (`RevokePending`). The Console's native store role needs `UPDATE` on `ok_console.sessions` and `ok_console.cluster_enrollments` to take these row locks; the local development role has it.
 6. Only then return the kubeconfig. It contains server, CA and token only.
 
 **Revocation:**

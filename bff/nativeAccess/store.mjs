@@ -91,9 +91,10 @@ export function createNativeStore(pool, { installationId, environmentId, tenantI
       return result.rows[0]?.native_state
     },
 
-    // Step 5: under the account fence, confirm the grant is still Starting and the account still enabled (Local), then
-    // commit Issued with its audit before the bearer is released. An intervening change cancels delivery.
-    async issue(grantId, { requestId, expiresAt, accountCheck }) {
+    // Step 5: under the account fence, confirm the grant is still Starting and every mutable authorization still holds
+    // (`authorized` locks and rechecks them in this transaction), then commit Issued with its audit before the bearer is
+    // released. An intervening change cancels delivery.
+    async issue(grantId, { requestId, expiresAt, authorized }) {
       return transaction(pool, async (db) => {
         const { rows: [row] } = await pgQuery(db, `SELECT ${NATIVE_COLUMNS}
           FROM ok_console.local_gateway_credentials c WHERE grant_id = $1 AND kind = 'native'`, [grantId])
@@ -102,7 +103,7 @@ export function createNativeStore(pool, { installationId, environmentId, tenantI
         await durable(db)
         const { rows: [current] } = await pgQuery(db, `SELECT native_state, revoked_at FROM ok_console.local_gateway_credentials
           WHERE grant_id = $1 FOR UPDATE`, [grantId])
-        if (current.native_state !== 'Starting' || current.revoked_at !== null || !await accountCheck(db)) return false
+        if (current.native_state !== 'Starting' || current.revoked_at !== null || !await authorized(db)) return false
         await pgQuery(db, `UPDATE ok_console.local_gateway_credentials SET native_state = 'Issued', expires_at = $2 WHERE grant_id = $1`,
           [grantId, expiresAt])
         await audit(db, row, { requestId, operation: 'native-issue', outcome: 'issued', status: 200, expiresAt })

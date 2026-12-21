@@ -132,7 +132,8 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
         confirmed.sessionId !== authorization.sessionId || !isDeepStrictEqual(confirmed.identity, identity) ||
         !isDeepStrictEqual(confirmed.scope, scope)) throw new KubeconfigAuthorizationDenied()
       requireAccess(fresh(), 'OBSERVATION_UNVERIFIED')
-      return { body, filename: `${route.clusterName}.kubeconfig` }
+      // The native issuer re-reads this exact enrollment under lock inside its issuance transaction.
+      return { body, filename: `${route.clusterName}.kubeconfig`, ...(operation === 'native' ? { enrollment: current } : {}) }
     },
     audit({ operation, clusterId, identity, correlationId, outcome, reason, now }) {
       return {

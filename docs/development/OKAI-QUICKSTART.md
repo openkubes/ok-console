@@ -2,7 +2,7 @@
 
 ## Shared Kind integration lab
 
-On macOS, start Docker Desktop. The lab selects its local `desktop-linux` engine and creates a separate `kind-okai-integration` kubeconfig. Install Bash, Docker, Kind v0.33.0, Helm, jq, OpenSSL and the Console prerequisites below. The lab verifies the pinned Kind node image, chart and producer source. It stages the Kubernetes 1.34 client and generates throwaway lab credentials under `~/Engineering/labs/okai-kind-integration`.
+On macOS, start Docker Desktop. The lab selects its local `desktop-linux` engine and creates a separate `kind-okai-integration` kubeconfig. Install Bash, Docker, Kind v0.33.0, Helm, jq, OpenSSL and the Console prerequisites below. The lab verifies the pinned Kind node image, chart and producer source. It stages the Kubernetes 1.34 client and generates throwaway credentials in its lab state directory. To choose another directory, set `OKAI_KIND_STATE_DIR` to an absolute path and use that value for each lab command.
 
 ```sh
 make okai-setup
@@ -17,7 +17,7 @@ The partial observation warning reflects a real coverage gap. This Kind Producer
 
 For review before the pinned Producer commit is published, set `OKAI_KIND_OBSERVER_CHECKOUT` to an absolute OpenKubes platform checkout containing that exact commit when running `make okai-kind-up`. The launcher verifies committed file bytes in either mode.
 
-**OK Console First. Kubernautic Portal Second.** Console owns the UI, sessions, result ownership and BFF. Reusable reasoning and optional adapters live in the private ok-ai repository.
+Console owns the UI, sessions, result ownership and BFF. Start with the [public mock](#set-up-the-public-mock) to exercise them with synthetic data.
 
 ## Install prerequisites
 
@@ -61,13 +61,14 @@ The tests use disposable PostgreSQL and desktop and mobile Chromium. The interac
 
 ## Enable the optional private runtime
 
-This profile uses the macOS Ollama app. You need read access to private `openkubes/ok-ai`, the reviewed Ollama 0.40.19 app in `/Applications`, the pinned GPT-OSS 20B MXFP4 model in `~/.ollama/models` and macOS `/usr/bin/python3`. Keep the model store and fixture workspace on the same APFS volume so the launcher can clone the model locally. Use the exact reviewed artifacts. The provider verifies the executable and model files before use. [Private runtime prerequisites and artifact pins](https://github.com/openkubes/ok-ai/blob/main/integration/console/README.md)
+This opt-in profile requires an authorized private runtime checkout and the
+reviewed macOS Ollama executable and model. The runtime checkout documents the
+artifact pins. Keep the model store and fixture workspace on the same APFS
+volume. For public evaluation, start with the [public mock](#set-up-the-public-mock).
 
 ```sh
-# Run from the Console checkout.
-git clone https://github.com/openkubes/ok-ai.git ../ok-ai
-git -C ../ok-ai switch main
-OKAI_CHECKOUT="$(cd ../ok-ai && pwd -P)" make okai-setup
+# From the Console checkout, supply the absolute path to the authorized runtime.
+OKAI_CHECKOUT=/path/to/reviewed-runtime make okai-setup
 make okai-demo-local
 ```
 
@@ -77,4 +78,4 @@ Setup records the exact ok-ai commit and verifies the accepted Reasoning Core tr
 
 - **Daniel:** Exercise the draft Proposal API from the private checkout with `node integration/console/proposal-demo.mjs`. Its default is an in-process mock. Set `OKAI_LOCAL_PROPOSAL_URL` to an explicit literal loopback URL to test a trusted local contract endpoint. The adapter exposes proposal creation and scoped status reads. The Console investigation flow does not invoke it automatically. Decisions and operations stay with Daniel's authority engine.
 - **Christian and Tim:** Keep adapter implementations in ok-ai or their owning repository. Propose separate Console routes or UI surfaces behind an explicit lifecycle and authorization boundary. Test synthetic adapter responses through the BFF before enabling a provider. The default mock and standard build should work with no private adapter installed.
-- **Cross-repository changes:** Put compatible contract or private runtime changes up for private review first. In the Console PR, link the exact private commit tested and include independent public-build results. Keep versioned schemas backwards compatible and run contract, negative, session-ownership and standard-build tests. Coordinate UI and release review with Suchit. Keep both main branches usable throughout the merge sequence.
+- **Cross-repository changes:** Put compatible contract or private runtime changes up for private review first. Record the tested private revision in the private review. Include independent public-build results in the Console PR. Keep versioned schemas backwards compatible and run contract, negative, session-ownership and standard-build tests. Coordinate UI and release review with Suchit. Keep both main branches usable throughout the merge sequence.

@@ -1,17 +1,15 @@
 # OpenKubes Console architecture
 
-This directory contains versioned architecture artefacts for the OpenKubes Console.
-Confluence provides the living narrative specification; this repository remains the
-canonical home for files that must evolve with the source code and be reviewed in
-pull requests.
+This directory contains versioned architecture artifacts for the OpenKubes Console.
+See the [Console architecture ADR](https://github.com/openkubes/openkubes/blob/main/architecture/decisions/ADR-Platform-036-openkubes-console-architecture.md)
+for the design and the [Presentation Contract](../../contracts/presentation/v0alpha1)
+for versioned interface behavior.
 
-## OK-155 — first read-only vertical slice
+## First read-only vertical slice
 
-- [`ok-155-component-architecture.png`](ok-155-component-architecture.png) — rendered diagram for documentation and presentations
-- [`ok-155-component-architecture.dot`](ok-155-component-architecture.dot) — editable Graphviz source
-- [Jira OK-155](https://kubernauts.atlassian.net/browse/OK-155) — spike scope and delivery tracking
-- [`../../bff/README.md`](../../bff/README.md) — executable OK-158 BFF boundary,
-  endpoints, security controls, and local integration
+- [Component diagram](ok-155-component-architecture.png) for the initial browser and BFF integration
+- [Editable Graphviz source](ok-155-component-architecture.dot)
+- [Backend-for-Frontend guide](../../bff/README.md) for endpoints, security controls and local integration
 
 Regenerate the PNG after changing the source:
 
@@ -27,10 +25,10 @@ dot -Tpng -Gdpi=180 \
 - **Orange — Shared:** Presentation Contract v0, response semantics and contract tests.
 - **Green — Developer A:** read-only BFF, query services, normalization and backend integration.
 - **Grey — Sources:** deterministic fixtures and observed OpenKubes state.
-- **Red dashed — Deferred:** mutation paths outside the OK-155 spike.
+- **Red dashed — Deferred:** mutation paths outside the initial read-only slice.
 
 Architecture changes should update the editable source, regenerate the PNG and
-link the corresponding Jira decision or ADR in the same pull request.
+link the corresponding public decision record in the same pull request.
 
 ## Authoritative Cluster API availability
 

@@ -1,15 +1,9 @@
 # OpenKubes Console
 
-OpenKubes Console is the web interface for observing Kubernetes clusters and
-managing access. This repository began with the curated, frontend-only OpenKubes
-Platform Console prototype from
-[OK-153](https://kubernauts.atlassian.net/browse/OK-153), following the graphical
-spike in OK-151 and the boundaries proposed in ADR-Platform-036. The guarded
-authentication entry prototype is tracked in
-[OK-154](https://kubernauts.atlassian.net/browse/OK-154) and ADR-Platform-037.
-
-The canonical source lives at
-[`openkubes/ok-console`](https://github.com/openkubes/ok-console).
+OpenKubes Console is the web interface for Kubernetes fleet observations,
+workload evidence and supported cluster access workflows. The local demo uses
+recorded fixtures. Reviewed deployments can connect to live observations through
+the [Backend-for-Frontend](bff/README.md).
 
 [![OpenKubes Console walkthrough showing sign-in, clusters, virtual machines, workloads, evidence and audit, cluster registration, and the platform overview](docs/images/openkubes-console-tour.gif)](docs/images/openkubes-console-tour.gif)
 
@@ -21,7 +15,7 @@ for published candidates, deployments, and acceptance status.
 
 ## Run locally
 
-For the synthetic Ask OKAI demo and its optional private local runtime, see the [OK AI developer quickstart](docs/development/OKAI-QUICKSTART.md). Run `make help` for the maintained developer commands.
+For the synthetic Ask OKAI demo, follow the [public mock quickstart](docs/development/OKAI-QUICKSTART.md#set-up-the-public-mock). Run `make help` for the maintained developer commands.
 
 For a local environment with PostgreSQL sessions and Local sign-in (`make dev-init`, `make dev-up`), or Get Kubeconfig qualification on kind (`make dev-kind`), see the [local development environment](docs/development/local-dev.md). The shared path from local change to the ok-shared DEV Console, including onboarding, is in the [development workflow](docs/development/workflow.md).
 
@@ -86,7 +80,7 @@ into the required header and clears local UI state only after the BFF confirms
 revocation. Any live mode with fixture data fails at startup rather than
 presenting deterministic data as a real observation.
 
-The OK-158 read-only BFF now runs as a separate local process. Start it in one
+The read-only BFF runs as a separate local process for this fixture-backed setup. Start it in one
 terminal and the BFF-backed Console in another:
 
 ```bash
@@ -107,7 +101,7 @@ failure injection, and production evolution are documented in
 
 ### Secure runtime scaffold
 
-OK-166 adds a same-origin runtime that serves the built Console and the fixed
+The same-origin runtime serves the built Console and the fixed
 `/api/console/v0` boundary from one non-root Node.js process. It exposes empty,
 unauthenticated `/health/live` and dependency-aware `/health/ready` probes and
 serves only allowlisted build assets with restrictive browser headers.
@@ -134,9 +128,8 @@ profile still fails closed unless PostgreSQL, mounted session/bootstrap files,
 and the configured observed-state mTLS source are present; build-time mode
 selection grants no runtime authority.
 
-OK-169 adds the first development-image publication contract and an isolated
-local Kind deployment proof. It preserves the secure base while running the
-Console in explicit fixture/read-only mode without production credentials:
+The development image can be verified in an isolated Kind cluster. This check
+runs the Console in explicit fixture/read-only mode using disposable lab state:
 
 ```bash
 pnpm verify:kind
@@ -196,26 +189,21 @@ source, publication, and review record lives in
 
 ## Verification
 
-The responsive acceptance record for the OK-159 Developer B slice, including
-desktop, compact navigation, cluster detail, and BFF-unavailable screenshots,
-lives in [`docs/evidence/ok-159`](docs/evidence/ok-159/README.md).
+The [responsive UI evidence](docs/evidence/ok-159/README.md) covers desktop,
+compact navigation, cluster detail and BFF-unavailable states. The [first
+read-only slice decision](docs/evidence/ok-161/README.md) records the historical
+approval to continue implementation, its limits and follow-up work.
 
-The evidence-backed OK-161 spike outcome is **GO** for the next curated,
-read-only implementation phase—not production readiness. The decision, risks,
-follow-ups and ADR disposition are recorded in
-[`docs/evidence/ok-161`](docs/evidence/ok-161/README.md).
-
-The OK-163 security work includes a versioned, fail-closed session and
-authorization contract plus an explicit
-[`threat model`](docs/security/ok-163-threat-model.md). These artifacts do not
-turn the graphical login simulation into production authentication.
+The session and authorization contract is versioned and fails closed. The
+[threat model](docs/security/ok-163-threat-model.md) describes the runtime trust
+boundary.
 
 The candidate
 [`security deployment profile`](docs/security/ok-163-deployment-profile.md)
 defines the same-origin topology, workload restrictions, secret rotation,
 database roles, Evidence operations, and remaining production gates. The
-independent-review surface and Jira acceptance mapping are assembled in the
-[`OK-163 security acceptance record`](docs/evidence/ok-163/README.md).
+independent-review results and remaining gates are in the
+[security acceptance record](docs/evidence/ok-163/README.md).
 
 The production session-store proposal is
 [ADR-Platform-038](https://github.com/openkubes/openkubes/blob/main/architecture/decisions/ADR-Platform-038-console-session-store.md).
@@ -240,30 +228,30 @@ pnpm build
 
 The production-shaped Chromium journeys, strict automated WCAG A/AA baseline,
 keyboard checks, failure matrix, and screenshot artifact policy are documented
-in the [`OK-164 acceptance record`](docs/evidence/ok-164/README.md).
+in the [browser acceptance record](docs/evidence/ok-164/README.md).
 
-The OK-169 evidence record distinguishes a workstation build from an immutable
+The [development image evidence](docs/evidence/ok-169/README.md) distinguishes a workstation build from an immutable
 GHCR development candidate and from a future production release. Publication is
 not complete until the protected tag workflow records the digest, attestations,
 signature, vulnerability result, and a Kind deployment of that exact digest.
 
 ## Presentation Contract
 
-The first read-only Console/BFF boundary is tracked by
-[OK-160](https://kubernauts.atlassian.net/browse/OK-160). Its candidate
-`console.openkubes.io/v0alpha1` JSON Schema, TypeScript types, runtime validation,
-stable success/error examples, compatibility behavior, and redaction rules live
-in [`contracts/presentation/v0alpha1`](contracts/presentation/v0alpha1).
+The [Console Presentation Contract](contracts/presentation/v0alpha1) defines
+the read-only Console/BFF boundary. It includes the
+`console.openkubes.io/v0alpha1` JSON Schema, TypeScript types, runtime
+validation, stable success/error examples, compatibility behavior and
+redaction rules.
 
 This contract is intentionally product-oriented: the browser consumes Session,
 Overview, Cluster, and Evidence-reference projections, never raw Kubernetes
 resources or a generic backend proxy.
 
-## Prototype boundaries
+## Runtime and fixture behavior
 
 - Fixture-mode browser content comes from `src/data/fixtures.ts`; BFF-mode content
   comes through the controlled observed-state adapter in `bff/adapters`.
-- `ConsoleDataPort` is the narrow replacement seam for a future backend adapter.
+- `ConsoleDataPort` is the shared boundary for fixture and BFF adapters.
 - Cluster, Capability, Workload Claim, Agent Definition, Agent Deployment, and
   Evidence v0 presentation shapes live in `src/domain/contracts.ts`.
 - The Console does not provision clusters. Provisioning and infrastructure lifecycle
@@ -272,11 +260,11 @@ resources or a generic backend proxy.
   authority, expiry, and evidence context visible, but creates no terminal process,
   WebSocket, credential, kubeconfig, or backend session. A small read-only allowlist
   returns deterministic responses; mutating commands are visibly blocked.
-- AI Agents is a curated catalog and guarded placement prototype. It exposes
+- The fixture-mode AI Agents catalog simulates guarded placement. It shows
   capability fit, tool authority, provenance, and a reviewable
   `AgentDeploymentClaim`; only Worker Clusters are eligible and `ok-mgmt` is never
   offered as a target. The flow creates no workload, API request, or backend state.
-- Register Existing Cluster is a guarded external-fleet prototype. It keeps lifecycle
+- The fixture-mode Register Existing Cluster flow previews external enrollment. It keeps lifecycle
   ownership external, defaults to observe-only authority, rejects browser kubeconfig
   upload, and previews a reviewable `ExternalClusterRegistration`. Discovery and
   registration are deterministic simulations and create no connector, credential,
@@ -292,7 +280,7 @@ resources or a generic backend proxy.
 
 ## Architecture seams
 
-| ADR-036 concern | Prototype location |
+| [Console architecture](docs/architecture/README.md) concern | Implementation or fixture |
 |---|---|
 | Domain/presentation shapes | `src/domain/contracts.ts` and `contracts/presentation/v0alpha1` |
 | Observed state | `Cluster.lifecycle` and `Readiness` |
@@ -312,4 +300,4 @@ control is presented as a security boundary.
 
 The opt-in host-process `ok-local` profile supports named local users and attended CLI
 administration without OIDC. See [setup, restrictions and recovery](docs/security/ok214-local-identity.md).
-Administrators manage Local accounts on the Console **Users** page (OK-260). The User & Project Management preview remains a simulation.
+Administrators manage Local accounts on the Console **Users** page. The User & Project Management preview remains a simulation.

@@ -1,7 +1,9 @@
 # OpenKubes Console Presentation Contract v0alpha1
 
-Status: **implemented by both consumer and provider; pending the final OK-160
-Developer A/B handshake**.
+The browser and BFF implement this versioned interface. Consumer and provider
+review and conformance checks are required for changes. See the [release and
+deployment inventory](https://github.com/openkubes/openkubes/blob/main/docs/releases/inventory.json)
+for deployment acceptance.
 
 This directory is the version-controlled boundary between the Console browser
 and its read-only Backend-for-Frontend (BFF). It models OpenKubes product views;
@@ -16,9 +18,7 @@ it is deliberately not a Kubernetes API, provider API, or generic object proxy.
 - Stable payloads: [`examples/`](examples)
 - Read-only BFF provider: [`bff/`](../../../bff)
 - Provider tests: [`bff/app.test.ts`](../../../bff/app.test.ts)
-- Jira handshake: [OK-160](https://kubernauts.atlassian.net/browse/OK-160)
-- Living specification:
-  [Presentation Contract v0](https://kubernauts.atlassian.net/wiki/spaces/OpenKubes/pages/3142058015)
+- [Shared schema and fixture pin](https://github.com/openkubes/ok-console/pull/198) documents the conformance checks.
 
 ## Read-only resource kinds
 
@@ -117,7 +117,7 @@ does not receive backend credentials to follow that reference directly.
    ```
 
 5. Any intentional contract change updates the schema, TypeScript model,
-   examples, tests, this document and the Confluence decision log together.
+   examples, tests and this document together. Link any governing public ADR in the pull request.
 
 ## Explicit non-goals
 
@@ -130,7 +130,7 @@ does not receive backend credentials to follow that reference directly.
 Those capabilities require separate contracts and security reviews after the
 read-only slice is proven.
 
-## OK-214 assurance variant
+## Local development assurance variant
 
 The paired provider/consumer add the closed assurance value `Local development` for
 ordinary local sessions; they must never render them as Break glass or MFA. Existing

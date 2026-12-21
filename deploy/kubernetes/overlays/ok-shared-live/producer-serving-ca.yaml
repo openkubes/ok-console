@@ -1,0 +1,40 @@
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: ok-observer-serving-selfsigned
+  namespace: openkubes-console
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ok-observer-serving-ca
+  namespace: openkubes-console
+spec:
+  secretName: ok-observer-serving-ca
+  # A self-signed issuer needs a nonempty subject DN.
+  commonName: OpenKubes ok-shared Observer Serving CA
+  isCA: true
+  duration: 43800h
+  renewBefore: 8760h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never # Keep the CA key stable across renewal while the Console pins its certificate.
+  usages:
+    - cert sign
+    - crl sign
+  issuerRef:
+    name: ok-observer-serving-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: ok-observer-serving
+  namespace: openkubes-console
+spec:
+  ca:
+    secretName: ok-observer-serving-ca

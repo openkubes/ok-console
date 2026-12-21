@@ -128,6 +128,10 @@ source reads Kubernetes version, a bounded Node list, and the exact
 `Deployment/openkubes-console/ok-console`; it installs and reads no Crossplane,
 KubeVirt, or CAPI APIs.
 
+The Helm-managed `openkubes-observer` primary is distinct from this historical
+Producer Deployment. Its dedicated serving CA and two-phase trust transition
+are covered by the [managed serving TLS cutover](overlays/ok-shared-live/producer-serving-cutover.md).
+
 The target-specific dependencies are the existing Ready
 `ClusterIssuer/ok-shared-internal-ca`, CloudNativePG, `StorageClass/local-path`,
 Traefik `IngressClass/ok-ingress`, CoreDNS, and Cilium's explicit

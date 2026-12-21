@@ -42,14 +42,36 @@ kubectl -n "$NS" get configmap ok223-console-enrollment-lifecycle-rc43 -o json |
 openssl x509 -in "$WORK/client-ca.crt" -noout -fingerprint -sha256 -subject -enddate
 # The new client CA must be exactly the bundle the running Producer trusts now:
 # read only the public client-ca.crt field of the live Secret, never the key.
-bundle_fps() {  # fails on an empty or unparsable bundle, whatever the shell options
-  local dir f fps
+bundle_fps() (  # accept only complete, plain CERTIFICATE PEM blocks
+  local dir f fps encoded
   dir=$(mktemp -d "$WORK/split.XXXXXX") || return 1
-  awk -v d="$dir" '/-----BEGIN CERTIFICATE-----/{n++} n{print > (d "/" n ".pem")}' "$1" || return 1
-  ls "$dir"/*.pem >/dev/null || return 1
-  fps=$(for f in "$dir"/*.pem; do openssl x509 -in "$f" -noout -fingerprint -sha256 || exit 1; done) || return 1
-  printf '%s\n' "$fps" | sort
-}
+  trap 'rm -r -- "$dir"' EXIT
+  LC_ALL=C awk -v d="$dir" '
+    { sub(/\r$/, "") }
+    !inside && /^[ \t]*$/ { next }
+    !inside && /^-----BEGIN CERTIFICATE-----$/ {
+      stem = d "/" ++count; inside = 1; body = 0
+      print > (stem ".pem"); next
+    }
+    inside && /^[A-Za-z0-9+\/]+=?=?$/ {
+      print > (stem ".pem"); printf "%s", $0 > (stem ".b64"); body = 1; next
+    }
+    inside && body && /^-----END CERTIFICATE-----$/ {
+      print > (stem ".pem"); close(stem ".pem"); close(stem ".b64")
+      inside = 0; next
+    }
+    { bad = 1; exit 1 }
+    END { if (bad || inside || !count) exit 1 }
+  ' "$1" || return 1
+  fps=$(for f in "$dir"/*.pem; do
+    openssl x509 -in "$f" -outform DER -out "$dir/cert.der" || exit 1
+    encoded=$(openssl base64 -A -in "$dir/cert.der") || exit 1
+    # Reject payload OpenSSL did not consume, not just extra text outside a block.
+    [ "$encoded" = "$(< "${f%.pem}.b64")" ] || exit 1
+    openssl x509 -inform DER -in "$dir/cert.der" -noout -fingerprint -sha256 || exit 1
+  done) || return 1
+  printf '%s\n' "$fps" | LC_ALL=C sort
+)
 kubectl -n "$NS" get secret "$LIVE_SECRET" -o jsonpath='{.data.client-ca\.crt}' | base64 -d > "$WORK/live-client-ca.crt"
 LIVE_CLIENT_FPS=$(bundle_fps "$WORK/live-client-ca.crt")
 NEW_CLIENT_FPS=$(bundle_fps "$WORK/client-ca.crt")

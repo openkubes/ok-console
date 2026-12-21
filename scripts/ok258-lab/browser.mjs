@@ -14,7 +14,7 @@ try {
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.getByRole('button', { name: 'Open ok258-target', exact: true }).click({ timeout: 55_000 })
-  const downloadButton = page.getByRole('button', { name: 'Get kubeconfig', exact: true })
+  const downloadButton = page.getByRole('button', { name: 'Download kubeconfig', exact: true })
   console.log('PASS real Local login and cluster selection while the gateway cannot start')
   await writeFile(root + '/session.json', JSON.stringify(await page.context().cookies()), { mode: 0o600 })
   await downloadButton.waitFor({ timeout: 55_000 })

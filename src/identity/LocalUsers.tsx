@@ -105,7 +105,7 @@ function UserCredentials({ client, user, onClose, onSessionEnded }: { client: Cl
   return <section className="panel local-users-section" aria-labelledby="user-credentials-title">
     <div className="panel-title"><div><span className="eyebrow">Kubeconfig credentials</span><h2 id="user-credentials-title">{user.username}</h2></div>
       <button type="button" className="secondary-button" onClick={onClose}>Close</button></div>
-    <p>Credentials {user.username} downloaded with Get kubeconfig. Tokens are never shown. Revoking one credential leaves the others valid; disable the account to end all of them.</p>
+    <p>Kubeconfig credentials {user.username} obtained on the cluster page. Tokens are never shown. Revoking one credential leaves the others valid; disable the account to end all of them.</p>
     {credentials === undefined && !message && <p role="status">Loading credentials…</p>}
     {credentials && <CredentialList credentials={credentials} owner={user.username} busy={busy} onRevoke={setConfirming}/>}
     {confirming && <div className="local-users-confirm" role="alertdialog" aria-labelledby="revoke-credential-title">

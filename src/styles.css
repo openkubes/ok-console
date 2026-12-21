@@ -584,7 +584,3 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   .auth-story-foot { display: none; }
 }
 /* OK-214 S1 / OK-262: own kubeconfig credentials below the cluster title actions. */
-.title-actions .kubeconfig-credentials { flex-basis: 100%; min-width: 0; text-align: left; font-size: 13px; }
-.title-actions .kubeconfig-credentials summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
-.kubeconfig-label { width: 12rem; max-width: 100%; min-height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: inherit; font: inherit; }
-.title-actions:has(.kubeconfig-credentials) { flex-wrap: wrap; justify-content: flex-end; }

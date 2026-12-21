@@ -131,6 +131,37 @@ suite('PostgreSQL Local gateway credentials (OK-261)', () => {
         const { rows: [single] } = await client.query(`SELECT operation, outcome, grant_id FROM ok_console.local_gateway_audit
           WHERE operation = 'revoke-one'`)
         expect(single).toEqual({ operation: 'revoke-one', outcome: 'revoked', grant_id: sibling })
+
+        // Revoke-all covers every access-profile revision of the account, so restoring an earlier profile cannot
+        // revive a credential; another account's credential is untouched. Each audit row keeps its own revision.
+        const later = createLocalGatewayStore(asRuntime, { ...profile, revision: 'b'.repeat(64) })
+        const otherAccount = randomUUID()
+        await client.query(`INSERT INTO ok_identity.accounts (id, username, salt, verifier, hash_profile) VALUES ($1, 'other', 's', 'v', 'scrypt-v1')`, [otherAccount])
+        const foreign = randomUUID()
+        await client.query(`INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision, expires_at)
+          VALUES ($1, $2, $3, $4, clock_timestamp() + interval '1 day')`, [foreign, 'f'.repeat(64), otherAccount, profile.revision])
+        const current = (await later.issue(await session(), randomUUID()))!.token
+        const mixed = await later.revoke(accountId, randomUUID())
+        expect(mixed).toBe(2)
+        await expect(store.find(kept)).resolves.toBeUndefined()
+        await expect(later.find(current)).resolves.toBeUndefined()
+        const { rows: [untouched] } = await client.query('SELECT revoked_at FROM ok_console.local_gateway_credentials WHERE grant_id = $1', [foreign])
+        expect(untouched.revoked_at).toBeNull()
+        const { rows: revisions } = await client.query(`SELECT profile_revision FROM ok_console.local_gateway_audit
+          WHERE operation = 'revoke' AND outcome = 'revoked' ORDER BY profile_revision DESC LIMIT 2`)
+        expect(revisions.map(row => row.profile_revision[0]).sort()).toEqual(['a', 'b'])
+
+        // With durable audit required, a non-durable writer changes nothing and fails (a storage failure, not 0 rows).
+        const durable = createLocalGatewayStore(asRuntime, profile, { requireDurableAudit: true })
+        const pending = (await store.issue(await session(), randomUUID()))!.token
+        await client.query('SET LOCAL synchronous_commit = off')
+        await expect(durable.revoke(accountId, randomUUID())).rejects.toThrow('durable gateway audit')
+        const [pendingGrant] = (await store.list(accountId)).filter(item => item.state === 'Active')
+        await expect(durable.revokeGrant(accountId, pendingGrant.grantId, randomUUID())).rejects.toThrow('durable gateway audit')
+        await expect(store.find(pending)).resolves.toMatchObject({ account_id: accountId })
+        await client.query('SET LOCAL synchronous_commit = on')
+        await expect(durable.revoke(accountId, randomUUID())).resolves.toBe(1)
+        await expect(store.find(pending)).resolves.toBeUndefined()
       } finally {
         try { await client.query('ROLLBACK') } finally { client.release() }
       }

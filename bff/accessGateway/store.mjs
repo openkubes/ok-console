@@ -39,6 +39,24 @@ async function transaction(pool, fn) {
 
 export function createLocalGatewayStore(pool, profile, { requireDurableAudit = false, lifetimeDays = DEFAULT_CREDENTIAL_DAYS } = {}) {
   if (!Number.isInteger(lifetimeDays) || lifetimeDays < 1 || lifetimeDays > 3650) throw new Error('Invalid Local credential lifetime.')
+  // Revocation and its audit commit together or not at all. Without durable audit nothing changes and the caller
+  // reports a storage failure (503), distinct from a missing grant (0 rows, 404).
+  const revokeAudited = (accountId, requestId, operation, where, args) => transaction(pool, async (db) => {
+    await pgQuery(db, `SELECT pg_advisory_xact_lock(hashtextextended('ok-local-gateway-issue:' || $1, 0))`, [accountId])
+    if (requireDurableAudit) {
+      const { rows: [wal] } = await pgQuery(db, `SELECT (${durableWal}) AS durable`)
+      if (wal?.durable !== true) throw new Error('A durable gateway audit record could not be written.')
+    }
+    const revoked = await pgQuery(db, `UPDATE ok_console.local_gateway_credentials SET revoked_at = clock_timestamp(), revoke_reason = 'Revoked'
+      WHERE ${where} RETURNING grant_id, revision`, args)
+    for (const row of revoked.rows) {
+      const audited = await pgQuery(db, `${auditColumns} SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'revoked',204,NULL,NULL`,
+        [requestId, row.grant_id, profile.installationId, profile.environmentId, profile.tenantId, profile.clusterUid,
+          profile.enrollmentId, row.revision, profile.username, operation])
+      if (audited.rowCount !== 1) throw new Error('A durable gateway audit record could not be written.')
+    }
+    return revoked.rowCount
+  })
   return {
     // Issuance requires a valid Local browser session; the credential itself is independent of that session.
     // OK-262: earlier credentials stay valid. The installation caps active credentials per account and access profile;
@@ -108,19 +126,10 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
         JOIN ok_identity.state s ON s.singleton AND s.initialized WHERE a.id = $1`, [accountId])
       return result.rows[0]?.enabled === true
     },
-    // Explicit revocation of every active credential of the account for this access profile, audited atomically.
+    // Explicit revocation of every active credential of the account, across all access-profile revisions, so a
+    // credential cannot regain eligibility if an earlier profile is restored. Serialized with issuance.
     async revoke(accountId, requestId) {
-      const result = await pgQuery(pool, `
-        WITH revoked AS (
-          UPDATE ok_console.local_gateway_credentials SET revoked_at = clock_timestamp(), revoke_reason = 'Revoked'
-          WHERE account_id = $9::uuid AND revision = $7 AND revoked_at IS NULL
-          RETURNING grant_id
-        )
-        ${auditColumns} SELECT $1,grant_id,$2,$3,$4,$5,$6,$7,$8,'revoke','revoked',204,NULL,NULL FROM revoked
-          WHERE NOT $10 OR (${durableWal})
-      `, [requestId, profile.installationId, profile.environmentId, profile.tenantId, profile.clusterUid,
-        profile.enrollmentId, profile.revision, profile.username, accountId, requireDurableAudit])
-      return result.rowCount
+      return revokeAudited(accountId, requestId, 'revoke', 'account_id = $1::uuid AND revoked_at IS NULL', [accountId])
     },
     // OK-214 S1: the account's credentials as metadata (never the token or its digest), newest first.
     async list(accountId) {
@@ -128,19 +137,9 @@ export function createLocalGatewayStore(pool, profile, { requireDurableAudit = f
         WHERE account_id = $1::uuid ORDER BY issued_at DESC, grant_id LIMIT ${CREDENTIAL_LIST_LIMIT}`, [accountId])
       return result.rows.map(row => credentialView(row, { revision: profile.revision }))
     },
-    // Revokes one active credential of the account; its siblings stay valid. Audited atomically with the grant ID.
+    // Revokes one active credential of the account; its siblings stay valid.
     async revokeGrant(accountId, grantId, requestId) {
-      const result = await pgQuery(pool, `
-        WITH revoked AS (
-          UPDATE ok_console.local_gateway_credentials SET revoked_at = clock_timestamp(), revoke_reason = 'Revoked'
-          WHERE account_id = $9::uuid AND grant_id = $11::uuid AND revoked_at IS NULL
-          RETURNING grant_id, revision
-        )
-        ${auditColumns} SELECT $1,grant_id,$2,$3,$4,$5,$6,COALESCE(revision,$7),$8,'revoke-one','revoked',204,NULL,NULL FROM revoked
-          WHERE NOT $10 OR (${durableWal})
-      `, [requestId, profile.installationId, profile.environmentId, profile.tenantId, profile.clusterUid,
-        profile.enrollmentId, profile.revision, profile.username, accountId, requireDurableAudit, grantId])
-      return result.rowCount
+      return revokeAudited(accountId, requestId, 'revoke-one', 'account_id = $1::uuid AND grant_id = $2::uuid AND revoked_at IS NULL', [accountId, grantId])
     },
     async audit(event) {
       const result = await pgQuery(pool, `${auditColumns} SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL

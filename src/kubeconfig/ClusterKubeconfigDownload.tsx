@@ -5,6 +5,10 @@ const requestOptions = { cache: 'no-store', credentials: 'same-origin', redirect
 const localAvailabilityIntervalMs = 3000
 const objectUrlLifetimeMs = 60_000
 
+// Copy is offered only where the browser can write the clipboard, so no credential is issued that cannot be delivered.
+const clipboardWritable = () => window.isSecureContext === true &&
+  ((typeof ClipboardItem === 'function' && typeof navigator.clipboard?.write === 'function') || typeof navigator.clipboard?.writeText === 'function')
+
 export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { clusterId: string; preferLocal?: boolean }) {
   const [availableFor, setAvailableFor] = useState<string>()
   const [downloading, setDownloading] = useState(false)
@@ -86,10 +90,11 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
     const signal = request.current?.signal
     setNotice('')
     setDownloading(true)
+    let issued = false
     try {
       if (action === 'copy') {
         let lifetime = ''
-        const text = fetchKubeconfig().then(result => { lifetime = result.lifetime; return result.blob.text() })
+        const text = fetchKubeconfig().then(result => { issued = true; lifetime = result.lifetime; return result.blob.text() })
         // A promised ClipboardItem keeps the click's user activation across the request (Safari).
         if (typeof ClipboardItem === 'function' && navigator.clipboard?.write) {
           await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(value => new Blob([value], { type: 'text/plain' })) })])
@@ -97,7 +102,7 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
         } else {
           await navigator.clipboard.writeText(await text)
         }
-        if (!signal?.aborted) setNotice(`Kubeconfig copied to the clipboard.${lifetime}`)
+        if (!signal?.aborted) setNotice(`Kubeconfig copied to the clipboard.${lifetime}${localActive ? ' Clipboard history or sync may keep a copy.' : ''}`)
         return
       }
       const { blob, filename, lifetime } = await fetchKubeconfig()
@@ -114,12 +119,13 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
       document.body.append(link)
       try { link.click() }
       finally { link.remove() }
-      setNotice(`Kubeconfig downloaded.${lifetime}`)
+      setNotice(`Kubeconfig downloaded.${lifetime}${localActive ? ` Store it with mode 0600 (chmod 600 ${filename}).` : ''}`)
     } catch (error) {
       if (signal?.aborted) return
       setNotice(error instanceof LimitReached
         ? `You already have ${error.message} active kubeconfigs for this cluster. Revoke one before getting another.`
-        : action === 'copy' ? 'Kubeconfig copy unavailable.' : 'Kubeconfig download unavailable.')
+        : issued && localActive ? 'Copying to the clipboard failed after a kubeconfig was issued. Use Revoke kubeconfigs to revoke it.'
+          : action === 'copy' ? 'Kubeconfig copy unavailable.' : 'Kubeconfig download unavailable.')
     } finally {
       if (!signal?.aborted) setDownloading(false)
     }
@@ -144,7 +150,7 @@ export function ClusterKubeconfigDownload({ clusterId, preferLocal = false }: { 
 
   return <>
     <button type="button" className="secondary-button" disabled={downloading} onClick={() => { void run('download') }}>Download kubeconfig</button>
-    <button type="button" className="secondary-button" disabled={downloading} onClick={() => { void run('copy') }}>Copy kubeconfig</button>
+    {clipboardWritable() && <button type="button" className="secondary-button" disabled={downloading} onClick={() => { void run('copy') }}>Copy kubeconfig</button>}
     {localActive && <button type="button" className="secondary-button" disabled={downloading} onClick={revoke}>Revoke kubeconfigs</button>}
     {notice && <span role="status">{notice}</span>}
   </>

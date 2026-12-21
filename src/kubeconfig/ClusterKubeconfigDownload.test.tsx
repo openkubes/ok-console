@@ -3,7 +3,9 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { ClusterKubeconfigDownload } from './ClusterKubeconfigDownload'
 
 const endpoint = '/api/console/v0/clusters/cluster-dev-example/kubeconfig'
+const secure = (value = true) => Object.defineProperty(window, 'isSecureContext', { value, configurable: true })
 afterEach(() => {
+  secure(false)
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -126,7 +128,7 @@ it('downloads a Local kubeconfig with one click and no label or credential panel
   const { local, fetcher } = localKubeconfig(() => capped)
   render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
   fireEvent.click(await screen.findByRole('button', { name: 'Download kubeconfig' }))
-  await screen.findByText('Kubeconfig downloaded. It does not expire, also after you sign out, unless you revoke it.')
+  await screen.findByText('Kubeconfig downloaded. It does not expire, also after you sign out, unless you revoke it. Store it with mode 0600 (chmod 600 dev-workload.kubeconfig).')
   expect(fetcher).toHaveBeenCalledWith(local, expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': 'c'.repeat(43) } }))
   expect(fetcher).not.toHaveBeenCalledWith(`${local}-credentials`, expect.anything())
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
@@ -143,9 +145,10 @@ it.each([true, false])('copies the kubeconfig to the clipboard (ClipboardItem %s
   const writeText = vi.fn(async (text: string) => { copied = Promise.resolve(text) })
   vi.stubGlobal('navigator', { clipboard: clipboardItem ? { write, writeText } : { writeText } })
   vi.stubGlobal('ClipboardItem', clipboardItem ? class { constructor(readonly data: Record<string, Promise<Blob>>) {} } : undefined)
+  secure()
   render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
   fireEvent.click(await screen.findByRole('button', { name: 'Copy kubeconfig' }))
-  await screen.findByText('Kubeconfig copied to the clipboard. It does not expire, also after you sign out, unless you revoke it.')
+  await screen.findByText('Kubeconfig copied to the clipboard. It does not expire, also after you sign out, unless you revoke it. Clipboard history or sync may keep a copy.')
   expect(await copied).toBe('apiVersion: v1\n')
   expect(fetcher).toHaveBeenCalledWith(local, expect.objectContaining({ method: 'POST' }))
   expect(clipboardItem ? writeText : write).not.toHaveBeenCalled()
@@ -156,6 +159,7 @@ it('reports a failed copy without touching the clipboard', async () => {
   vi.stubGlobal('navigator', { clipboard: { writeText } })
   vi.stubGlobal('ClipboardItem', undefined)
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('{"available":true}')).mockResolvedValueOnce(new Response('denied', { status: 403 })))
+  secure()
   render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
   fireEvent.click(await screen.findByRole('button', { name: 'Copy kubeconfig' }))
   await screen.findByText('Kubeconfig copy unavailable.')
@@ -167,4 +171,30 @@ it('shows no revoke action for federated kubeconfigs', async () => {
   render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
   await screen.findByRole('button', { name: 'Download kubeconfig' })
   expect(screen.queryByRole('button', { name: 'Revoke kubeconfigs' })).not.toBeInTheDocument()
+})
+
+it.each([
+  { name: 'an insecure context', isSecure: false, clipboard: { writeText: vi.fn() } },
+  { name: 'no clipboard API', isSecure: true, clipboard: undefined },
+])('offers no Copy (and issues nothing) with $name', async ({ isSecure, clipboard }) => {
+  const { fetcher } = localKubeconfig(() => false)
+  vi.stubGlobal('navigator', { clipboard })
+  vi.stubGlobal('ClipboardItem', undefined)
+  secure(isSecure)
+  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
+  await screen.findByRole('button', { name: 'Download kubeconfig' })
+  expect(screen.queryByRole('button', { name: 'Copy kubeconfig' })).not.toBeInTheDocument()
+  expect(fetcher).not.toHaveBeenCalledWith(expect.stringMatching(/local-kubeconfig$/), expect.anything())
+})
+
+it('keeps a credential revocable when the clipboard write fails after issuance', async () => {
+  const { local, fetcher } = localKubeconfig(() => false)
+  vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn(async () => { throw new Error('denied') }) } })
+  vi.stubGlobal('ClipboardItem', undefined)
+  secure()
+  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Copy kubeconfig' }))
+  await screen.findByText('Copying to the clipboard failed after a kubeconfig was issued. Use Revoke kubeconfigs to revoke it.')
+  expect(fetcher).toHaveBeenCalledWith(local, expect.objectContaining({ method: 'POST' }))
+  expect(screen.getByRole('button', { name: 'Revoke kubeconfigs' })).toBeEnabled()
 })

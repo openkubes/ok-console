@@ -8,6 +8,8 @@ ALTER TABLE ok_identity.accounts DROP CONSTRAINT IF EXISTS accounts_reset_pair_c
 ALTER TABLE ok_identity.accounts ADD CONSTRAINT accounts_reset_pair_check
   CHECK ((reset_digest IS NULL) = (reset_expires_at IS NULL));
 ALTER TABLE ok_identity.audit DROP CONSTRAINT IF EXISTS audit_action_check;
+-- NOT VALID: migrations are re-applied on every start, when the table may already hold actions that only later
+-- migrations allow. The newest migration that defines this constraint validates it.
 ALTER TABLE ok_identity.audit ADD CONSTRAINT audit_action_check
   CHECK (action IN ('Initialized','Created','Disabled','Recovered','LoginGranted','LoginDenied',
-                    'Enabled','RoleChanged','PasswordReset','PasswordChanged'));
+                    'Enabled','RoleChanged','PasswordReset','PasswordChanged')) NOT VALID;

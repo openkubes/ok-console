@@ -1,3 +1,6 @@
+import { isAscii } from 'node:buffer'
+import { createHash } from 'node:crypto'
+import { decodeProtectedHeader } from 'jose'
 import { currentLifecycle, boundedCorrelation, startErrorCode } from '../diagnostics.mjs'
 import { deliverIssuedSession, RESPONSE_FAILED, WITHDRAWN_REASON } from './issuedSession.mjs'
 import * as client from 'openid-client'
@@ -5,6 +8,32 @@ import { clearOidcTransactionCookie } from './oidcTransactionStore.mjs'
 
 const START_PATH = '/api/console/v0/auth/oidc/start'
 const CALLBACK_PATH = '/api/console/v0/auth/oidc/callback'
+const CLOCK_TOLERANCE_SECONDS = 30
+const ACCESS_TOKEN_DIGESTS = new Map([
+  ['RS256', 'sha256'], ['PS256', 'sha256'], ['ES256', 'sha256'],
+  ['RS384', 'sha384'], ['PS384', 'sha384'], ['ES384', 'sha384'],
+  ['RS512', 'sha512'], ['PS512', 'sha512'], ['ES512', 'sha512'],
+  // oauth4webapi also accepts the legacy EdDSA identifier for Ed25519 keys.
+  ['Ed25519', 'sha512'], ['EdDSA', 'sha512'],
+])
+const invalidClaim = code => Object.assign(new Error('OIDC ID-token claim policy rejected the token.'), { code })
+
+const validateIdTokenPolicy = (tokens, claims, clientId) => {
+  if (!Number.isFinite(claims.iat) || claims.iat > Math.floor(Date.now() / 1000) + CLOCK_TOLERANCE_SECONDS) {
+    throw invalidClaim('OIDC_ID_TOKEN_IAT_INVALID')
+  }
+  // The code-grant library already requires and matches azp for multi-audience tokens.
+  if (claims.azp !== undefined && claims.azp !== clientId) throw invalidClaim('OIDC_ID_TOKEN_AZP_INVALID')
+  if (claims.at_hash !== undefined) {
+    // The grant has verified the signature of this compact JWS before returning it.
+    const algorithm = ACCESS_TOKEN_DIGESTS.get(decodeProtectedHeader(tokens.id_token).alg)
+    const accessToken = Buffer.from(tokens.access_token)
+    if (!algorithm || !isAscii(accessToken)) throw invalidClaim('OIDC_ID_TOKEN_AT_HASH_INVALID')
+    const digest = createHash(algorithm).update(accessToken).digest()
+    const expected = digest.subarray(0, digest.length / 2).toString('base64url')
+    if (claims.at_hash !== expected) throw invalidClaim('OIDC_ID_TOKEN_AT_HASH_INVALID')
+  }
+}
 
 const headers = (extra = {}) => ({
   'Cache-Control': 'no-store',
@@ -38,6 +67,7 @@ export const createOidcProtocolClient = async ({ issuer, clientId, clientSecret,
       redirect_uris: [],
       response_types: ['code'],
       token_endpoint_auth_method: 'client_secret_basic',
+      [client.clockTolerance]: CLOCK_TOLERANCE_SECONDS,
     },
     client.ClientSecretBasic(clientSecret),
     { timeout: timeoutSeconds },
@@ -54,6 +84,7 @@ export const createOidcProtocolClient = async ({ issuer, clientId, clientSecret,
       if (typeof tokens.id_token !== 'string') throw new Error('OIDC ID Token is required.')
       const claims = tokens.claims()
       if (!claims || typeof claims.sub !== 'string') throw new Error('OIDC subject is required.')
+      validateIdTokenPolicy(tokens, claims, clientId)
       return claims
     },
   }

@@ -18,12 +18,18 @@ export const scenarioBudgetsMs = {
   'redirect': 30000, // 2520 / 8288; four-run 6408
   'expired': 30000, // 4281 / 5901; four-run 6104
   'future-iat': 30000, // 3015 / 9189; four-run 6214
+  'iat-at-tolerance': 30000, // Same RS256 exchange as future-iat.
   'future-nbf': 30000, // 5286 / 7608; four-run 5787
   'token-untrusted-tls': 30000, // 5101 / 8097; four-run 5515
   'token-wrong-name': 30000, // 6213 / 7288; four-run 9789
   'http-issuer': 30000, // 4296 / 7987; four-run 4517
   'replay': 60000, // 3408 / 6985; four-run 15197 (censored)
   'single-aud-foreign-azp': 30000, // 3687 / 7509; four-run 5705
+  'single-aud-null-azp': 30000,
+  'bad-at-hash': 30000,
+  'null-at-hash': 30000,
+  'non-ascii-at-hash': 30000,
+  'valid-at-hash': 30000,
   'missing-id-token': 31000, // 3821 / 10095; four-run 8391
   'nonstring-sub': 42000, // 6789 / 8785; four-run 7014; S7 loaded 13707
   // S7 sizing: CI image, --cpus=0.5, seven busy Node workers in the same container.
@@ -45,6 +51,8 @@ export const setupBudgetMs = 120000
 // The same S7 run took 245180ms for the test stage, including fixture setup
 // and assertions. Fixture time is measured from Node start; stop launching
 // after the first timeout. Add 10s for child cleanup and 4s for the Vitest hook.
-export const fixtureBudgetMs = 310000
+// Claim-policy cases add six ordinary signed exchanges; use the S7 loaded
+// positive exchange (16.5s) as a conservative per-case estimate plus headroom.
+export const fixtureBudgetMs = 430000
 export const execBudgetMs = fixtureBudgetMs + 10000
 export const hookBudgetMs = execBudgetMs + 4000

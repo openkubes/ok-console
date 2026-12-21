@@ -12,7 +12,7 @@ type Result = {
   leaks: string[]; tokenRequests: number; redemptions: number; signedTokens: number; jwks: number; diagnostic?: string
 }
 type Flow = { elapsedMs: number; fixtureError?: string; mode: string; rejected: string[]; start: { status: number; method: string; challengeMatches: boolean; stateMatches: boolean; nonceMatches: boolean; redirectMatches: boolean }; first: Result; replay?: Result; rotation?: Record<'warm' | 'earlyMiss' | 'refreshed' | 'beforeExpiry' | 'expired', Result> }
-const knownModes = ['positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'missing-id-token', 'nonstring-sub', 'untrusted-tls', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
+const knownModes = ['positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'valid-at-hash', 'missing-id-token', 'nonstring-sub', 'untrusted-tls', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
 let flows: Flow[]
 let childStderr: string
 beforeAll(async () => {
@@ -51,13 +51,14 @@ it('verifies the ID token using JWKS before issuing a session', () => {
   granted(get('positive').first)
 })
 
-it.each(['wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'missing-id-token', 'nonstring-sub'])('rejects %s through the real protocol client without session or secret disclosure', mode => {
+it.each(['wrong-iss', 'wrong-aud', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'missing-id-token', 'nonstring-sub'])('rejects %s through the real protocol client without session or secret disclosure', mode => {
   const { first, rejected } = get(mode)
   denied(first)
   expect(first.jwks).toBe(mode === 'nonstring-sub' ? 1 : 0)
   expect(first.tokenRequests).toBe(['state', 'token-untrusted-tls', 'token-wrong-name'].includes(mode) ? 0 : 1)
   expect(first.signedTokens).toBe(['state', 'pkce', 'redirect', 'token-untrusted-tls', 'token-wrong-name'].includes(mode) ? 0 : 1)
   expect(rejected).toEqual(mode === 'pkce' ? ['pkce'] : mode === 'redirect' ? ['redirect_uri'] : [])
+  if (['wrong-iss', 'wrong-aud', 'nonce'].includes(mode)) expect(first.diagnostic).toBe('OAUTH_JWT_CLAIM_COMPARISON_FAILED')
 })
 
 const denied = (result: Result, sessions = 0) => {
@@ -102,10 +103,24 @@ it('replay rejects the consumed transaction before a second code redemption or J
   expect(replay!.audit).toEqual(auditEvent('Denied', 'TRANSACTION_INVALID'))
 })
 
-// Claim policy follow-up (ADR-Platform-037 §1), independent of signature verification.
-// A single-audience token with foreign azp is accepted.
-it('current library behaviour (characterization): openid-client 6.8.7 accepts single-audience foreign azp and issues a session', () => {
-  granted(get('single-aud-foreign-azp').first)
+it.each([
+  ['multi-aud-no-azp', 0, 'OAUTH_JWT_CLAIM_COMPARISON_FAILED'],
+  ['multi-aud-foreign-azp', 0, 'OAUTH_JWT_CLAIM_COMPARISON_FAILED'],
+  ['future-iat', 1, 'OIDC_ID_TOKEN_IAT_INVALID'],
+  ['single-aud-foreign-azp', 1, 'OIDC_ID_TOKEN_AZP_INVALID'],
+  ['single-aud-null-azp', 1, 'OIDC_ID_TOKEN_AZP_INVALID'],
+  ['bad-at-hash', 1, 'OIDC_ID_TOKEN_AT_HASH_INVALID'],
+  ['null-at-hash', 1, 'OIDC_ID_TOKEN_AT_HASH_INVALID'],
+  ['non-ascii-at-hash', 1, 'OIDC_ID_TOKEN_AT_HASH_INVALID'],
+] as const)('denies %s before identity mapping with a bounded diagnostic', (mode, jwks, diagnostic) => {
+  const { first, rejected } = get(mode)
+  denied(first)
+  expect(first).toMatchObject({ tokenRequests: 1, redemptions: 1, signedTokens: 1, jwks, diagnostic })
+  expect(rejected).toEqual([])
+})
+
+it.each(['iat-at-tolerance', 'valid-at-hash'])('accepts the valid signed claim control %s', mode => {
+  granted(get(mode).first)
 })
 
 it('untrusted-tls rejects discovery with a certificate verification cause before any HTTP request', () => {
@@ -118,16 +133,30 @@ it('http-issuer is rejected by the protocol client factory', () => {
   expect(scenario('http-issuer')).toMatchObject({ discoveryRejected: true, discoveryRequests: 0 })
 })
 
-// Claim policy follow-up (ADR-Platform-037 §1), independent of signature verification.
-// Future iat is accepted; nbf is checked separately.
-it('current library behaviour (characterization): openid-client 6.8.7 accepts future iat (nbf is checked separately)', () => {
-  granted(get('future-iat').first)
-})
+const checkStubExchange = async (id_token: unknown, claims: unknown, check: (exchange: Promise<unknown>) => Promise<void>) => {
+  vi.resetModules()
+  const configuration = {}
+  const enableNonRepudiationChecks = vi.fn()
+  vi.doMock('openid-client', async importOriginal => ({
+    ...await importOriginal<typeof import('openid-client')>(),
+    discovery: vi.fn(async () => configuration),
+    enableNonRepudiationChecks,
+    authorizationCodeGrant: vi.fn(async () => ({ id_token, access_token: 'stub-access-token', claims: () => claims })),
+  }))
+  try {
+    const { createOidcProtocolClient } = await import('./oidc.mjs')
+    const protocol = await createOidcProtocolClient({ issuer: 'https://issuer.invalid', clientId: 'stub-client', clientSecret: 'stub-secret' })
+    expect(enableNonRepudiationChecks).toHaveBeenCalledExactlyOnceWith(configuration)
+    await check(protocol.exchange(new URL('https://console.invalid/callback'), { expectedNonce: 'active-nonce' }))
+  } finally {
+    vi.doUnmock('openid-client')
+    vi.resetModules()
+  }
+}
 
 // With expectedNonce active, the real library rejects missing id_token before
-// the adapter guard. Numeric sub reaches the subject guard (removal changes 401
-// to 403 SUBJECT_UNMAPPED). Stub returns supplement the wire cases with all
-// defensive guard shapes, including those the real library cannot return.
+// the adapter guard. Numeric sub still reaches the subject guard. Stub returns
+// supplement the wire cases, including shapes the real library cannot return.
 it.each([
   ['absent id_token', undefined, { sub: 'fixture-subject' }, 'OIDC ID Token is required.'],
   ['null id_token', null, { sub: 'fixture-subject' }, 'OIDC ID Token is required.'],
@@ -138,24 +167,25 @@ it.each([
   ['null sub', 'stub-id-token', { sub: null }, 'OIDC subject is required.'],
   ['numeric sub', 'stub-id-token', { sub: 123 }, 'OIDC subject is required.'],
 ])('defensive exchange guard rejects %s from a stubbed library return', async (_name, id_token, claims, message) => {
-  vi.resetModules()
-  const configuration = {}
-  const enableNonRepudiationChecks = vi.fn()
-  vi.doMock('openid-client', async importOriginal => ({
-    ...await importOriginal<typeof import('openid-client')>(),
-    discovery: vi.fn(async () => configuration),
-    enableNonRepudiationChecks,
-    authorizationCodeGrant: vi.fn(async () => ({ id_token, claims: () => claims })),
-  }))
-  try {
-    const { createOidcProtocolClient } = await import('./oidc.mjs')
-    const protocol = await createOidcProtocolClient({ issuer: 'https://issuer.invalid', clientId: 'stub-client', clientSecret: 'stub-secret' })
-    expect(enableNonRepudiationChecks).toHaveBeenCalledExactlyOnceWith(configuration)
-    await expect(protocol.exchange(new URL('https://console.invalid/callback'), { expectedNonce: 'active-nonce' })).rejects.toThrow(message as string)
-  } finally {
-    vi.doUnmock('openid-client')
-    vi.resetModules()
-  }
+  await checkStubExchange(id_token, claims, async exchange => { await expect(exchange).rejects.toThrow(message as string) })
+})
+
+it('rejects a non-finite issued-at claim', async () => {
+  await checkStubExchange('stub-id-token', { sub: 'fixture-subject', iat: -Infinity }, async exchange => {
+    await expect(exchange).rejects.toMatchObject({ code: 'OIDC_ID_TOKEN_IAT_INVALID' })
+  })
+})
+
+it('fails closed for an unimplemented hash mapping only when at_hash is present', async () => {
+  // The stub represents an already verified JWS, not a cryptographically valid fixture.
+  const idToken = Buffer.from(JSON.stringify({ alg: 'ML-DSA-44' })).toString('base64url') + '.e30.stub'
+  const claims = { sub: 'fixture-subject', iat: Math.floor(Date.now() / 1000) }
+  await checkStubExchange(idToken, claims, async exchange => { await expect(exchange).resolves.toEqual(claims) })
+  // Base64url of the first 16 bytes of SHA-256('stub-access-token'); a fallback
+  // to SHA-256 for an unmapped algorithm would incorrectly accept this value.
+  await checkStubExchange(idToken, { ...claims, at_hash: 'O3qALL0X8QHXqbYF0IAXFw' }, async exchange => {
+    await expect(exchange).rejects.toMatchObject({ code: 'OIDC_ID_TOKEN_AT_HASH_INVALID' })
+  })
 })
 
 it('discloses no secrets on child stderr (no benign lines expected)', () => {

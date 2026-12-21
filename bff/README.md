@@ -180,13 +180,24 @@ there is no TLS-only fallback. Discovery,
 token exchange, and JWKS retrieval still rely on verified HTTPS, and identity
 still depends on the issuer controlling its signing keys. Configure an issuer
 identifier, not a direct discovery-document URL. Explicit enforcement of that
-distinction, bounded `iat`, checking `azp` when present for single-audience
-tokens, and `at_hash` policy remain follow-ups (ADR-Platform-037 section 1;
-OK-163). The BFF checks State and sends PKCE S256;
+distinction remains a follow-up (ADR-Platform-037 section 1; OK-163). The BFF
+checks State and sends PKCE S256;
 PKCE enforcement is a provider registration requirement (Required, S256; see
 docs/security/ok-173-oidc-provider-and-rollback.md) and is not verified by the
 BFF. Discovery starts from the configured issuer identifier over HTTPS with a
 bounded timeout.
+
+After the signature check, the BFF rejects a non-finite `iat` or one more than
+30 seconds ahead of its clock (the same tolerance used by the library for
+`exp`/`nbf`). It rejects a present `azp` that does not exactly match `client_id`;
+the library already requires and matches `azp` for multiple audiences. This
+check does not establish trust in additional audiences. In Authorization Code
+flow `at_hash` is optional and validation is permitted, not required
+([OIDC Core §§3.1.3.6 and 3.1.3.8](https://openid.net/specs/openid-connect-core-1_0.html#CodeTokenResponse)).
+The Console accepts its absence, but when present requires the exact base64url
+encoding of the left half of the digest of the returned ASCII access token,
+using the verified ID token's signing algorithm. A present but unverifiable
+hash (including an algorithm with no implemented digest mapping) denies sign-in.
 
 Allow outbound HTTPS from the BFF to the discovered `jwks_uri` as well as the
 issuer and token endpoint. The library caches JWKS for 300 seconds per
@@ -693,6 +704,8 @@ logging error text:
 | OAUTH_RESPONSE_IS_NOT_JSON | OAUTH_RESPONSE_IS_NOT_JSON | Token endpoint response has a non-JSON content type. |
 | OAUTH_PARSE_ERROR | OAUTH_PARSE_ERROR | Token endpoint advertises JSON but its body cannot be parsed as JSON. |
 | OAUTH_INVALID_RESPONSE with own token-response context lacking id_token | OIDC_ID_TOKEN_MISSING | Token endpoint omitted the required ID token. |
+| OAUTH_JWT_CLAIM_COMPARISON_FAILED | OAUTH_JWT_CLAIM_COMPARISON_FAILED | Library rejected an ID-token claim such as issuer, audience, nonce, or multi-audience authorized party. |
+| BFF ID-token claim policy | OIDC_ID_TOKEN_IAT_INVALID / OIDC_ID_TOKEN_AZP_INVALID / OIDC_ID_TOKEN_AT_HASH_INVALID | Issued-at, present authorized party, or present access-token hash did not meet the policy above. |
 | OAUTH_INVALID_RESPONSE (e.g. state check or wrong signature) | OAUTH_INVALID_RESPONSE | State, ID-token signature, or another response validation failed. |
 
 The same TLS codes appear on TRANSACTION_STORE, SESSION_STORE, AUDIT and LOCAL_ACCESS_FAILED lines over pg TLS.

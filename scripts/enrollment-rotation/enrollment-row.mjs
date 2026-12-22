@@ -6,7 +6,8 @@
 // and changes exactly that row or nothing. Output is limited to identifiers, fingerprints, times and counts.
 // Connection: PGPORT, PGUSER, PGPASSWORD and PGDATABASE from the environment, always to 127.0.0.1 (a port-forward).
 import { createHash, randomUUID, X509Certificate } from 'node:crypto'
-import { lstat, open } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, open, rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -33,6 +34,11 @@ const RESTORED = ['subject_id', 'authorization_revision', 'authentication_method
   'cluster_uid', 'server_certificate', 'peer_fingerprint', 'outbound_cluster_name', 'inventory_retired', 'activated_at']
 const CLEARED = ['revoked_at', 'enrollment_session_id', 'terminal_grant_digest', 'terminal_grant_challenge', 'terminal_grant_uid',
   'terminal_grant_peer', 'terminal_grant_expires_at', 'outbound_snapshot']
+
+// Migrations 006 and 008. Without exactly these rules, another active row could share the restored UID or peer.
+const LIVE_INDEXES = [
+  'CREATE UNIQUE INDEX console_cluster_enrollment_live_uid ON ok_console.cluster_enrollments USING btree (environment_id, cluster_uid) WHERE ((revoked_at IS NULL) AND (cluster_uid IS NOT NULL))',
+  'CREATE UNIQUE INDEX console_cluster_enrollment_live_peer ON ok_console.cluster_enrollments USING btree (peer_fingerprint) WHERE ((revoked_at IS NULL) AND (peer_fingerprint IS NOT NULL))']
 
 const SCOPE = ['environment', 'tenant', 'route']
 const PIN = [...SCOPE, 'uid', 'intent', 'hostname', 'old-cert', 'new-cert']
@@ -79,12 +85,14 @@ const fingerprints = (text) => text === null ? [] : certificates(text, 'The stor
 
 async function readBounded(path, { ownerOnly = false } = {}) {
   let handle
-  try { handle = await open(path, 'r') } catch { return refuse('An input file cannot be read.') }
+  try { handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK) } catch { return refuse('An input file cannot be read.') }
   try {
     const metadata = await handle.stat()
-    if (!metadata.isFile() || !metadata.size || metadata.size > MAX_FILE_BYTES) refuse('An input file is empty, too large or not a regular file.')
+    const buffer = Buffer.alloc(MAX_FILE_BYTES + 1)
+    const { bytesRead } = metadata.isFile() ? await handle.read(buffer) : { bytesRead: 0 }
+    if (!bytesRead || bytesRead > MAX_FILE_BYTES) refuse('An input file is empty, too large or not a regular file.')
     if (ownerOnly && metadata.mode & 0o077) refuse('The capture file must be accessible to its owner only.')
-    return await handle.readFile('utf8')
+    return buffer.toString('utf8', 0, bytesRead)
   } finally { await handle.close() }
 }
 
@@ -121,6 +129,7 @@ function requireActive(row, args, method) {
   if (phaseOf(row) !== 'activated') refuse('The row is not active (activated and unrevoked).')
   if (row.cluster_uid !== args.uid) refuse('The row holds a different cluster UID.')
   if (row.intent_id !== args.intent) refuse('The row holds a different intent.')
+  if (method === 'Outbound' && row.outbound_observed_at === null) refuse('The row has no accepted observation.')
 }
 
 async function inspect(client, args) {
@@ -153,6 +162,9 @@ async function capture(client, args) {
   try {
     await file.writeFile(content)
     await file.sync()
+  } catch {
+    await rm(args.out, { force: true })
+    refuse('The capture file could not be written.')
   } finally { await file.close() }
   return { captured: 1, intent: row.intent_id, pins, captureSha256: sha256(content) }
 }
@@ -192,7 +204,7 @@ async function restoreOutbound(client, args) {
   }
   if (!outboundClientCertificate(certificate)) refuse('The captured certificate is no longer a valid Outbound client certificate; recover forward.')
 
-  const { row } = await readRow(client, args, true)
+  const { row, text: current } = await readRow(client, args, true)
   if (row.connection_method !== 'Outbound' || effectiveName(row) !== args['cluster-name']) refuse('The row changed its method or effective name.')
   if (row.intent_id !== args['current-intent']) refuse('The row holds a different intent than expected.')
   if (phaseOf(row) !== args.phase) refuse(`The row is ${phaseOf(row)}, not ${args.phase}.`)
@@ -201,11 +213,9 @@ async function restoreOutbound(client, args) {
   if (row.cluster_uid && row.cluster_uid !== args.uid) refuse('The row is bound to a foreign cluster.')
   if ((row.peer_fingerprint ?? 'none') !== args['current-peer']) refuse('The row holds a different peer than expected.')
 
-  // Both uniqueness rules are enforced by these indexes; without them another active row could share the UID or peer.
   const { rows: [indexes] } = await query(client, `SELECT count(*)::int AS count FROM pg_index
-    JOIN pg_class ON pg_class.oid=indexrelid WHERE indrelid='ok_console.cluster_enrollments'::regclass AND indisunique AND indisvalid
-    AND relname IN ('console_cluster_enrollment_live_uid', 'console_cluster_enrollment_live_peer')`)
-  if (indexes.count !== 2) refuse('The unique indexes for active UIDs and peers are missing.')
+    WHERE indrelid='ok_console.cluster_enrollments'::regclass AND indisvalid AND pg_get_indexdef(indexrelid) = ANY($1)`, [LIVE_INDEXES])
+  if (indexes.count !== LIVE_INDEXES.length) refuse('The unique indexes for active UIDs and peers are missing or different.')
   const { rows: [original] } = await query(client, `SELECT to_jsonb(audit.last_observed_at) #>> '{}' AS observed,
       audit.last_observed_at < old.outbound_observed_at AS earlier, audit.last_observed_at > clock_timestamp() AS future
     FROM ok_console.cluster_deregistration_audit AS audit,
@@ -221,8 +231,14 @@ async function restoreOutbound(client, args) {
   if (original.future) refuse('The audited last observation is in the future.')
 
   if (args.phase === 'revoked') {
-    const { rowCount } = await query(client, 'SELECT 1 FROM ok_console.cluster_deregistration_audit WHERE intent_id=$1', [row.intent_id])
-    if (rowCount !== 1) refuse('The current intent was revoked without an audit entry.')
+    const { rowCount } = await query(client, `SELECT 1 FROM ok_console.cluster_deregistration_audit AS audit,
+        jsonb_populate_record(NULL::ok_console.cluster_enrollments, $1::jsonb) AS revoked
+      WHERE audit.intent_id=revoked.intent_id AND audit.environment_id=revoked.environment_id AND audit.tenant_id=revoked.tenant_id
+        AND audit.route_id=revoked.route_id AND audit.connection_method=revoked.connection_method
+        AND audit.cluster_uid IS NOT DISTINCT FROM revoked.cluster_uid AND audit.requested_at=revoked.created_at
+        AND audit.activated_at IS NOT DISTINCT FROM revoked.activated_at
+        AND audit.last_observed_at IS NOT DISTINCT FROM revoked.outbound_observed_at AND audit.revoked_at=revoked.revoked_at`, [current])
+    if (rowCount !== 1) refuse('The current intent was revoked without a matching audit entry.')
   } else {
     // The Console's own statement: revoke this exact intent and append its audit entry.
     const revoked = await createEnrollmentStore(client).revoke({ routeId: effectiveName(row), environmentId: args.environment,
@@ -258,11 +274,11 @@ export async function runOperation(client, argv) {
   } catch (error) {
     if (committing) throw new Refusal('The commit was not confirmed. Run inspect to see whether the change was applied before doing anything else.')
     await client.query('ROLLBACK').catch(() => {})
-    if (error instanceof Refusal) throw new Refusal(`${error.message} Nothing was changed.`)
-    if (error?.code === '23505') throw new Refusal('Another active enrollment holds this UID or fingerprint. Nothing was changed.')
-    if (error?.code === '55P03') throw new Refusal('Another session holds the row. Nothing was changed.')
+    if (error instanceof Refusal) throw new Refusal(`${error.message} The database was not changed.`)
+    if (error?.code === '23505') throw new Refusal('Another active enrollment holds this UID or fingerprint. The database was not changed.')
+    if (error?.code === '55P03') throw new Refusal('Another session holds the row. The database was not changed.')
     // Database error text can quote row values; report only its code.
-    throw new Refusal(`The operation failed (${/^[0-9A-Z_]{5,40}$/.test(error?.code) ? error.code : 'unexpected error'}). Nothing was changed.`)
+    throw new Refusal(`The operation failed (${/^[0-9A-Z_]{5,40}$/.test(error?.code) ? error.code : 'unexpected error'}). The database was not changed.`)
   }
 }
 

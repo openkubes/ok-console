@@ -4,12 +4,13 @@ import { execFile, execFileSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto'
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpsRequest } from 'node:https'
+import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import pg from 'pg'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runOperation } from '../scripts/enrollment-rotation/enrollment-row.mjs'
 import { createObservedStateMtlsFetch } from './adapters/mtlsFetch.mjs'
 import { createEnrollmentHttp } from './enrollment/http.mjs'
@@ -109,6 +110,7 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
     writeFileSync(file('empty.crt'), '')
     writeFileSync(file('large.crt'), pem('new') + ' '.repeat(4 * 1024 * 1024))
     mkdirSync(file('directory.crt'))
+    execFileSync('mkfifo', [file('fifo.crt')])
     writeFileSync(file('pair.crt'), pem('new') + pem('foreign'))
   }, 60_000)
 
@@ -211,6 +213,7 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
       ['an empty file', { 'new-cert': 'empty.crt' }, /empty, too large or not a regular file/],
       ['an oversized file', { 'new-cert': 'large.crt' }, /empty, too large or not a regular file/],
       ['a directory', { 'new-cert': 'directory.crt' }, /empty, too large or not a regular file/],
+      ['a named pipe', { 'new-cert': 'fifo.crt' }, /empty, too large or not a regular file/],
       ['a clientAuth leaf', { 'new-cert': 'client-usage.crt' }, /exactly the serverAuth/],
       ['a leaf with a second usage', { 'new-cert': 'both-usages.crt' }, /exactly the serverAuth/],
       ['more than 31 days of validity', { 'new-cert': 'long-lived.crt' }, /more than 31 days/],
@@ -296,7 +299,7 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
       } }
       const error = await run('pin-overlap', { ...args, from: 'old' }, lossy).catch(failure => failure)
       expect(error.message).toMatch(/not confirmed\. Run inspect/)
-      expect(error.message).not.toMatch(/Nothing was changed/)
+      expect(error.message).not.toMatch(/The database was not changed/)
       await expect(run('inspect', { environment: args.environment, tenant: args.tenant, route: 'target' }))
         .resolves.toMatchObject({ phase: 'activated', intent, pins: [fp('old'), fp('new')], serverVersion: expect.stringMatching(/^\d+/) })
     })
@@ -537,6 +540,70 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
       try { await refused('restore-outbound', restoreArgs('revoked', oldIntent, outboundUid, 'old-peer'), /unique indexes/) } finally { await pool.query(definition) }
     })
 
+    it.each([
+      ['without its predicate', 'console_cluster_enrollment_live_peer', 'UNIQUE', '(peer_fingerprint, intent_id)'],
+      ['on other columns', 'console_cluster_enrollment_live_uid', 'UNIQUE', '(environment_id, cluster_uid, intent_id) WHERE revoked_at IS NULL AND cluster_uid IS NOT NULL'],
+      ['with another predicate', 'console_cluster_enrollment_live_uid', 'UNIQUE', '(environment_id, cluster_uid) WHERE revoked_at IS NULL AND cluster_uid IS NOT NULL AND activated_at IS NULL'],
+      ['that is not unique', 'console_cluster_enrollment_live_peer', '', '(peer_fingerprint) WHERE revoked_at IS NULL AND peer_fingerprint IS NOT NULL'],
+    ])('refuses an index of the same name %s', async (_, index, unique, rest) => {
+      await deregister(oldIntent)
+      const { rows: [{ definition }] } = await pool.query(`SELECT pg_get_indexdef(('ok_console.'||$1)::regclass) AS definition`, [index])
+      await pool.query(`DROP INDEX ok_console.${index}; CREATE ${unique} INDEX ${index} ON ok_console.cluster_enrollments ${rest}`)
+      try { await refused('restore-outbound', restoreArgs('revoked', oldIntent, outboundUid, 'old-peer'), /missing or different/) } finally {
+        await pool.query(`DROP INDEX ok_console.${index}; ${definition}`)
+      }
+    })
+
+    it.each(['environment_id', 'tenant_id', 'route_id', 'connection_method', 'cluster_uid', 'requested_at', 'activated_at', 'last_observed_at', 'revoked_at'])(
+      'refuses when the audit entry of the deregistered replacement differs in %s', async (column) => {
+        await deregister(oldIntent)
+        const intent = await begin()
+        await grant(intent, 'new-peer')
+        await deregister(intent)
+        const value = { cluster_uid: uid, connection_method: 'Pull' }[column] ?? (column.endsWith('_at') ? '2020-01-01' : 'changed')
+        await pool.query(`UPDATE ok_console.cluster_deregistration_audit SET ${column}=$1 WHERE intent_id=$2`, [value, intent])
+        await refused('restore-outbound', restoreArgs('revoked', intent, outboundUid, 'new-peer'), /without a matching audit entry/)
+      })
+
+    it('keeps a restored row from the replacement that submits while the restore holds the lock', async () => {
+      await deregister(oldIntent)
+      const intent = await begin()
+      await grant(intent, 'new-peer')
+      let submission
+      const paused = { query: async (text, values) => {
+        const result = await client.query(text, values)
+        if (/FOR UPDATE/.test(text)) {
+          submission = submit('new-peer')
+          await expect.poll(async () => (await pool.query(`SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname=$1 AND wait_event_type='Lock'`, [database])).rows[0].count, { timeout: 5_000 }).toBe(1)
+        }
+        return result
+      } }
+      const { recoveryIntent, observedAt } = await run('restore-outbound', restoreArgs('bound', intent, outboundUid, 'new-peer'), paused)
+      expect(await submission).toBeGreaterThanOrEqual(400)
+      expect(await rowOf(clusterName)).toEqual({ ...baseline, intent_id: recoveryIntent, enrollment_session_id: null, outbound_snapshot: null, outbound_observed_at: observedAt })
+    })
+
+    it('refuses when the replacement submitted before the restore took the lock', async () => {
+      await deregister(oldIntent)
+      const intent = await begin()
+      await grant(intent, 'new-peer')
+      const args = restoreArgs('bound', intent, outboundUid, 'new-peer')
+      expect(await submit('new-peer')).toBe(204)
+      await refused('restore-outbound', args, /row is activated, not bound/)
+    })
+
+    it('leaves no partial capture behind when the file cannot be written', async () => {
+      const handle = await open(capturePath)
+      const sync = vi.spyOn(Object.getPrototypeOf(handle), 'sync').mockRejectedValueOnce(new Error('no space left'))
+      await handle.close()
+      try {
+        await refused('capture', { ...identity(), method: 'Outbound', out: join(captures, 'partial.json') }, /could not be written\. The database was not changed/)
+        expect(sync).toHaveBeenCalledTimes(1)
+      } finally { sync.mockRestore() }
+      expect(readdirSync(captures)).toEqual(['row.json'])
+    })
+
     it.each(['intent_id', 'environment_id', 'tenant_id', 'route_id', 'connection_method', 'cluster_uid', 'registered_by', 'requested_at', 'activated_at'])(
       'refuses when the audit entry differs in %s', async (column) => {
         await deregister(oldIntent)
@@ -560,7 +627,7 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
       const intent = await begin()
       await deregister(intent)
       await pool.query('DELETE FROM ok_console.cluster_deregistration_audit WHERE intent_id=$1', [intent])
-      await refused('restore-outbound', restoreArgs('revoked', intent, null, null), /revoked without an audit entry/)
+      await refused('restore-outbound', restoreArgs('revoked', intent, null, null), /revoked without a matching audit entry/)
       await pool.query('DELETE FROM ok_console.cluster_deregistration_audit')
       await refused('restore-outbound', restoreArgs('revoked', intent, null, null), /audit does not match/)
     })
@@ -591,6 +658,7 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
     it('refuses a capture that is not an active Outbound row with one matching live client certificate', async () => {
       await deregister(oldIntent)
       await refused('restore-outbound', forged({ revoked_at: baseline.created_at }), /not active/)
+      await refused('restore-outbound', forged({ outbound_observed_at: null }), /no accepted observation/)
       await refused('restore-outbound', forged({ connection_method: 'Pull' }), /not an Outbound/)
       await refused('restore-outbound', forged({ peer_fingerprint: fp('new-peer') }), /different certificate/)
       await refused('restore-outbound', forged({ server_certificate: pem('new-peer') }), /different certificate/)
@@ -618,6 +686,8 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
       await refused('capture', { ...args, out: join(captures, 'open', 'row.json') }, /mode 0700/)
       await pool.query('UPDATE ok_console.cluster_enrollments SET peer_fingerprint=$1 WHERE intent_id=$2', [fp('third-peer'), oldIntent])
       await refused('capture', args, /different certificate/)
+      await pool.query('UPDATE ok_console.cluster_enrollments SET outbound_observed_at=NULL WHERE intent_id=$1', [oldIntent])
+      await refused('capture', args, /no accepted observation/)
       expect(readdirSync(captures).sort()).toEqual(['open', 'row.json'])
       expect(readdirSync(join(captures, 'open'))).toEqual([])
     })
@@ -660,7 +730,7 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
         await command('inspect', place, { PGHOST: 'db.example.test' }),
         ...await Promise.all(['PGPORT', 'PGUSER', 'PGPASSWORD', 'PGDATABASE'].map(name => command('inspect', place, { [name]: '' })))]
       expect(failures.map(({ code, stdout, stderr }) => [code, stdout, stderr])).toEqual([
-        [1, '', 'No enrollment row exists for this scope and route. Nothing was changed.\n'], [1, '', 'The database connection failed.\n'],
+        [1, '', 'No enrollment row exists for this scope and route. The database was not changed.\n'], [1, '', 'The database connection failed.\n'],
         [1, '', 'Connect through a local port-forward; PGHOST must be unset or 127.0.0.1.\n'], ...Array(4).fill([1, '', 'Set PGPORT, PGUSER, PGPASSWORD and PGDATABASE.\n'])])
       // The markers are really in the row, so their absence from the output means something.
       for (const secret of secrets) {

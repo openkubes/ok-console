@@ -15,7 +15,7 @@ Execute write steps only in an approved window. **Stop** means: make no further 
 
 ## Common preparation
 
-Run every block of one rotation in one dedicated Bash shell. A failed check closes that shell; its variables and functions are saved in `$WORK/state.sh`, without credentials. Set the kubeconfig files for the Console cluster and the target cluster. `WORK` holds a sensitive database capture; keep it on encrypted storage that survives a reboot, not in a temporary directory.
+Run every block of one rotation in one dedicated Bash shell. A failed check closes that shell; its variables and functions are saved in `$WORK/state.sh`, without credentials. `save_state` also runs before every write, so a power loss does not lose them. Set the kubeconfig files for the Console cluster and the target cluster. `WORK` holds a sensitive database capture; keep it on encrypted storage that survives a reboot, not in a temporary directory.
 
 ```bash
 set -Eeuo pipefail
@@ -39,14 +39,17 @@ save_state() {
   {
     declare -p CONSOLE_KUBECONFIG TARGET_KUBECONFIG WORK ENVIRONMENT TENANT CONSOLE_NS DB NS OBS ROUTE CLUSTER EXPECTED_UID INTENT ID \
       REV OLD_SECRET IMAGE OLD_FP METHOD CAPTURE_SHA HOST NEW_SECRET NEW_FP CHART CHART_SHA256 UPGRADE PIN T_OVERLAP T_SWITCH T_NEW \
-      CONSOLE_ORIGIN NEW_INTENT T_DEREGISTERED T_INSTALL T_RESTORED 2>/dev/null || :
-    declare -f save_state kc kt ht fp row catalogue unchanged served restore_overlap helm_back restore_old_pin activated state || :
-  } > "$WORK/state.sh"
+      CONSOLE_ORIGIN NEW_INTENT T_INSTALL DEADLINE OPERATOR T_RESTORED RECOVERY_INTENT 2>/dev/null || :
+    declare -f save_state kc kt ht fp row secret_fp absent running at_baseline helm_ours helm_back catalogue unchanged served \
+      restore_overlap restore_old_pin observed state || :
+  } > "$WORK/state.tmp"
+  mv -f "$WORK/state.tmp" "$WORK/state.sh"
 }
 trap save_state EXIT
 kc config current-context
 kt config current-context
 node --version
+helm version --short | grep -E '^v3\.(1[7-9]|[2-9][0-9])\.'
 ```
 
 To resume after a stop, open a new Bash shell in the same checkout, set `WORK` and run:
@@ -58,7 +61,7 @@ trap save_state EXIT
 set -Eeuo pipefail
 ```
 
-Use Node.js 22 and a clean checkout of the reviewed revision with `pnpm install --frozen-lockfile` completed. Open a port-forward to the database **primary Pod** in a separate terminal and leave it running:
+Use Helm 3.17 or a later 3.x release, Node.js 22 and a clean checkout of the reviewed revision with `pnpm install --frozen-lockfile` completed. Open a port-forward to the database **primary Pod** in a separate terminal and leave it running:
 
 ```bash
 PRIMARY=$(kubectl --kubeconfig "$CONSOLE_KUBECONFIG" -n openkubes-console get cluster.postgresql.cnpg.io ok-console-db -o jsonpath='{.status.currentPrimary}')
@@ -94,6 +97,50 @@ test "$(kt get namespace kube-system -o jsonpath='{.metadata.uid}')" = "$EXPECTE
 - The tool was rehearsed on PostgreSQL 16, the major version of [`postgres-cluster.yaml`](postgres-cluster.yaml) and of the repository's verification job. Stop if the live major version differs.
 - Stop if any comparison fails. The last one proves that the target kubeconfig reaches the enrolled cluster.
 
+Define the checks for the Producer's Secrets and Helm release. Every step returns its own failure, because Bash ignores `set -e` inside a function that is called from a condition.
+
+```bash
+secret_fp() {   # fingerprint of the public certificate in a Secret
+  kt -n "$NS" get secret "$1" -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2
+}
+absent() {   # the Secret does not exist; a failed lookup is not "absent"
+  local found
+  found=$(kt -n "$NS" get secret "$1" --ignore-not-found -o name) || return 1
+  test -z "$found"
+}
+running() {   # the Deployment uses this Secret and the recorded image
+  kt -n "$NS" get deployment "$OBS" -o json | jq -e --arg image "$IMAGE" --arg secret "$1" '
+    any(.spec.template.spec.containers[]; .name == "producer" and .image == $image) and
+    any(.spec.template.spec.volumes[]; .name == "tls" and .secret.secretName == $secret)' > /dev/null
+}
+at_baseline() {   # the latest Helm revision is deployed with the recorded manifest, and the Deployment matches it
+  ht history "$OBS" -n "$NS" -o json | jq -e 'max_by(.revision).status == "deployed"' > /dev/null || return 1
+  ht get manifest "$OBS" -n "$NS" > "$WORK/manifest-now.yaml" || return 1
+  cmp -s "$WORK/manifest-before.yaml" "$WORK/manifest-now.yaml" || return 1
+  running "$OLD_SECRET"
+}
+helm_ours() {   # every revision after the baseline has its chart and values, except for this rotation's Secret
+  local history revisions revision
+  history=$(ht history "$OBS" -n "$NS" -o json) || return 1
+  revisions=$(jq -er --argjson rev "$REV" '(.[] | select(.revision == $rev) | .chart) as $chart | [.[] | select(.revision > $rev)] |
+    if all(.chart == $chart) then map(.revision | tostring) | join(" ") else error("foreign chart") end' <<< "$history") || return 1
+  for revision in $revisions; do
+    ht get values "$OBS" -n "$NS" --revision "$revision" -o json > "$WORK/values-now.json" || return 1
+    jq -e --slurpfile before "$WORK/values-before.json" --arg secret "${NEW_SECRET:-}" '
+      def plain: walk(if type == "object" then with_entries(select(.value != null)) else . end);
+      ($before[0] | plain) as $old | plain | . == $old or . == ($old | .tls.existingSecret = $secret)' "$WORK/values-now.json" > /dev/null || return 1
+  done
+  running "$OLD_SECRET" || running "${NEW_SECRET:-}"
+}
+helm_back() {   # roll back only this rotation's own change, and prove the result
+  openssl x509 -in "$WORK/old.crt" -noout -checkend 3600 || return 1
+  test "$(secret_fp "$OLD_SECRET")" = "$OLD_FP" || return 1
+  helm_ours || { echo 'someone else changed the Helm release: stop' >&2; return 1; }
+  at_baseline || ht rollback "$OBS" "$REV" -n "$NS" --wait --timeout 90s || return 1
+  at_baseline
+}
+```
+
 Record the Helm baseline. The live Secret must exist; read only its public certificate.
 
 ```bash
@@ -102,12 +149,14 @@ ht get values "$OBS" -n "$NS" -o json > "$WORK/values-before.json"
 ht get metadata "$OBS" -n "$NS" -o json | tee "$WORK/release-before.json"
 OLD_SECRET=$(jq -er '.tls.existingSecret' "$WORK/values-before.json")
 IMAGE=$(jq -er '.image | select(test("@sha256:[0-9a-f]{64}$"))' "$WORK/values-before.json")
-test "$(kt -n "$NS" get deployment "$OBS" -o jsonpath='{.spec.template.spec.containers[?(@.name=="producer")].image}')" = "$IMAGE"
+ht get manifest "$OBS" -n "$NS" > "$WORK/manifest-before.yaml"
+at_baseline
 kt -n "$NS" get secret "$OLD_SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d > "$WORK/old.crt"
 OLD_FP=$(fp "$WORK/old.crt")
 openssl x509 -in "$WORK/old.crt" -noout -subject -enddate -checkend 86400
 jq -e --arg fp "$OLD_FP" '.pins == [$fp]' "$WORK/inspect-before.json"
 echo "baseline: revision $REV, secret $OLD_SECRET, leaf $OLD_FP"
+save_state
 ```
 
 Record the catalogue baseline. The Console answers only a signed-in browser, so do not copy session cookies into a shell. In the developer tools of the signed-in Console tab, run this read-only snippet and save the clipboard as the file named in each step, first `$WORK/catalogue-before.json`:
@@ -154,9 +203,11 @@ Capture the row before the first write. The capture contains session and grant m
 
 ```bash
 METHOD=$(jq -er '.method' "$WORK/inspect-before.json")
+save_state
 row capture "${ID[@]}" --method "$METHOD" --cluster-name "$CLUSTER" --uid "$EXPECTED_UID" --intent "$INTENT" \
   --fingerprint "$OLD_FP" --out "$WORK/row.json" | tee "$WORK/capture.json"
 CAPTURE_SHA=$(jq -er '.captureSha256' "$WORK/capture.json")
+save_state
 ```
 
 If the capture of an Outbound row reports that the login cannot read the deregistration audit, stop. The runtime login is documented with `INSERT` only on that table. The database owner decides whether to grant `SELECT` on `ok_console.cluster_deregistration_audit` for the window and revokes it afterwards. Do not start ok-ai without it: its rollback needs the audit entry.
@@ -182,10 +233,11 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_p
 NEW_FP=$(fp "$WORK/new.crt")
 kt -n "$NS" get secret "$OLD_SECRET" -o jsonpath='{.data.client-ca\.crt}' | base64 -d > "$WORK/client-ca.crt"
 openssl x509 -in "$WORK/client-ca.crt" -noout -subject -enddate -checkend 2678400
-test -z "$(kt -n "$NS" get secret "$NEW_SECRET" --ignore-not-found -o name)"
+absent "$NEW_SECRET"
+save_state
 kt -n "$NS" create secret generic "$NEW_SECRET" --type=kubernetes.io/tls \
   --from-file=tls.crt="$WORK/new.crt" --from-file=tls.key="$WORK/new.key" --from-file=client-ca.crt="$WORK/client-ca.crt"
-test "$(kt -n "$NS" get secret "$NEW_SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)" = "$NEW_FP"
+test "$(secret_fp "$NEW_SECRET")" = "$NEW_FP"
 rm -f "$WORK/new.key"
 echo "new secret $NEW_SECRET, leaf $NEW_FP"
 ```
@@ -202,7 +254,6 @@ printf '%s  %s\n' "$CHART_SHA256" "$CHART" | sha256sum -c -
 jq -e '.version == "0.2.0"' "$WORK/release-before.json"
 helm show chart "$CHART" | grep -Fx 'version: 0.2.0'
 UPGRADE=(upgrade "$OBS" "$CHART" -n "$NS" --reuse-values --set-string "tls.existingSecret=$NEW_SECRET")
-ht get manifest "$OBS" -n "$NS" > "$WORK/manifest-before.yaml"
 ht "${UPGRADE[@]}" --dry-run=server --hide-secret > "$WORK/dry-run.txt"
 awk '/^MANIFEST:/{manifest=1;next} /^NOTES:/{manifest=0} manifest' "$WORK/dry-run.txt" > "$WORK/manifest-new.yaml"
 test -s "$WORK/manifest-new.yaml"
@@ -215,8 +266,10 @@ Stop unless the diff shows only the TLS Secret name and the `openkubes.io/settin
 
 ```bash
 PIN=("${ID[@]}" --uid "$EXPECTED_UID" --intent "$INTENT" --hostname "$HOST" --old-cert "$WORK/old.crt" --new-cert "$WORK/new.crt")
+save_state
 row pin-overlap "${PIN[@]}" --from old
 T_OVERLAP=$(date -u +%FT%TZ)
+save_state
 ```
 
 Prove a fresh Pull with the old leaf under the overlap **before** touching Helm: run the browser snippet again, save it as `$WORK/catalogue-overlap.json`, and require:
@@ -228,21 +281,24 @@ unchanged "$WORK/catalogue-overlap.json" "$T_OVERLAP"
 If this does not pass within five minutes, stop and use rollback A.
 
 ```bash
+at_baseline
 T_SWITCH=$(date -u +%FT%TZ)
+save_state
 ht "${UPGRADE[@]}" --wait --timeout 90s
-test "$(kt -n "$NS" get deployment "$OBS" -o jsonpath='{.spec.template.spec.volumes[?(@.name=="tls")].secret.secretName}')" = "$NEW_SECRET"
-test "$(kt -n "$NS" get deployment "$OBS" -o jsonpath='{.spec.template.spec.containers[?(@.name=="producer")].image}')" = "$IMAGE"
+running "$NEW_SECRET"
 ```
 
 Verify the served leaf. In a separate terminal run `kubectl --kubeconfig "$TARGET_KUBECONFIG" -n openkubes-ok223-observer port-forward svc/openkubes-observer 18443:8443`, started after the rollout, then:
 
 ```bash
 served() {
+  local leaf
   timeout 15 openssl s_client -connect 127.0.0.1:18443 -servername "$HOST" </dev/null > "$WORK/handshake.txt" 2>/dev/null || :
-  openssl x509 -in "$WORK/handshake.txt" -out "$WORK/served.crt"
-  test "$(fp "$WORK/served.crt")" = "$1"
+  leaf=$(fp "$WORK/handshake.txt") || return 1
+  test "$leaf" = "$1"
 }
 served "$NEW_FP"
+save_state
 ```
 
 Run the browser snippet again, save it as `$WORK/catalogue-switched.json`, and require within five minutes:
@@ -257,8 +313,10 @@ Judge freshness by the observation time. The Producer image in this release can 
 ### 1.4 New leaf only
 
 ```bash
+save_state
 row pin-new-only "${PIN[@]}"
 T_NEW=$(date -u +%FT%TZ)
+save_state
 ```
 
 Run the browser snippet again, save it as `$WORK/catalogue-after.json`, and require `unchanged "$WORK/catalogue-after.json" "$T_NEW"`. If it fails, use rollback C. Then complete the final check below.
@@ -272,17 +330,11 @@ The old leaf must still be valid; `pin-overlap --from new` and `pin-old-only` re
 - **C. Pin already new-only.** Restore the overlap **first**, then continue as in B.
 
 ```bash
-restore_overlap() { row pin-overlap "${PIN[@]}" --from new; }                  # C only
-helm_back() {                                                                 # B and C
-  openssl x509 -in "$WORK/old.crt" -noout -checkend 3600
-  kt -n "$NS" get secret "$OLD_SECRET" -o name
-  ht rollback "$OBS" "$REV" -n "$NS" --wait --timeout 90s
-  test "$(kt -n "$NS" get deployment "$OBS" -o jsonpath='{.spec.template.spec.volumes[?(@.name=="tls")].secret.secretName}')" = "$OLD_SECRET"
-}
-restore_old_pin() { row pin-old-only "${PIN[@]}"; }                            # A, B and C, last
+restore_overlap() { save_state; row pin-overlap "${PIN[@]}" --from new; }   # C only
+restore_old_pin() { save_state; row pin-old-only "${PIN[@]}"; }             # A, B and C, last
 ```
 
-Restart the port-forward after `helm_back` and run `served "$OLD_FP"`. Save a new catalogue file and run `unchanged` with the time of the last step, before and after `restore_old_pin`.
+For B and C, run `helm_back` before `restore_old_pin`. Restart the port-forward after `helm_back` and run `served "$OLD_FP"`. Save a new catalogue file and run `unchanged` with the time of the last step, before and after `restore_old_pin`.
 
 ## Rotation 2 — ok-ai, Outbound
 
@@ -296,10 +348,22 @@ Everything here must be ready first, because a new intent lives for ten minutes.
 
 ```bash
 test "$METHOD" = Outbound
+observed() {   # wait for an observation of this intent and leaf that differs from the last known one ($3)
+  local now
+  while :; do
+    now=$(row inspect "${ID[@]}") || { echo 'lookup failed, trying again' >&2; now=; }
+    test "$(date +%s)" -lt "$DEADLINE" || { echo 'no accepted observation before the deadline: stop' >&2; return 1; }
+    if [ -n "$now" ]; then
+      jq -e --arg intent "$1" --arg fp "$2" --arg uid "$EXPECTED_UID" '
+        .intent == $intent and .peer == $fp and .uid == $uid and .phase != "revoked"' <<< "$now" > /dev/null ||
+        { echo 'someone else changed the enrollment: stop' >&2; return 1; }
+      ! jq -e --arg last "$3" '.phase == "activated" and .observedAt != null and .observedAt != $last' <<< "$now" > /dev/null || return 0
+    fi
+    sleep 10
+  done
+}
 : "${CHART_SHA256:?recorded SHA-256 of the published 0.3.1 archive}" "${CONSOLE_ORIGIN:?Console HTTPS origin}"
 jq -e '.version == "0.3.1"' "$WORK/release-before.json"
-kt -n "$NS" get secret -o name | sort > "$WORK/secrets-before.txt"
-grep -Fx "secret/$OLD_SECRET" "$WORK/secrets-before.txt"
 kc -n "$CONSOLE_NS" get deployment ok-console -o json | jq -r '
   .spec.template.spec.containers[] | select(.name == "console") | .env[] |
   select(.name == "OK_CONSOLE_KUBECONFIG_PROFILES_FILE" or .name == "OK_CONSOLE_LOCAL_GATEWAY_PROFILE_FILE") | "\(.name)=\(.value)"'
@@ -311,18 +375,38 @@ The operator needs a signed-in Console browser on this workstation with permissi
 
 ### 2.2 Deregister the exact old intent and create a fresh one
 
-In the Console, open ok-ai and choose **Deregister**. Then confirm that exactly the expected intent was revoked:
+Do not use the **Deregister** button: it acts on the enrollment that is current when you click, even if someone replaced it. Print a request that names the recorded intent:
 
 ```bash
-T_DEREGISTERED=$(date -u +%FT%TZ)
+save_state
+jq -nc --arg intent "$INTENT" --arg name "$CLUSTER" --arg environment "$ENVIRONMENT" \
+  '{method: "Outbound", clusterName: $name, environmentId: $environment, intent: $intent}'
+```
+
+In the developer tools of the signed-in Console tab, run this snippet and paste the printed line when asked. It must show `200 {"revoked":true}`. A 404 means that the recorded intent is no longer active.
+
+```js
+await (async () => {
+  const body = prompt('Deregistration request')
+  const token = /(?:^|; )__Host-ok_console_csrf=([^;]+)/.exec(document.cookie)?.[1]
+  const answer = await fetch('/api/console/v0/enrollment', { method: 'DELETE', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token }, body })
+  return `${answer.status} ${await answer.text()}`
+})()
+```
+
+Then confirm that exactly the expected intent was revoked. This check also decides if the answer was lost:
+
+```bash
 row inspect "${ID[@]}" | jq -e --arg intent "$INTENT" --arg fp "$OLD_FP" '.phase == "revoked" and .intent == $intent and .peer == $fp'
 ```
 
-In **Register Existing Cluster**, choose **Outbound connector**, enter the same cluster name and select **Get install command**. Do not run the command yet. Set `NEW_INTENT` to the value after `--intent` and check the plan the installer will receive:
+Reload the Console. In **Register Existing Cluster**, choose **Outbound connector**, enter the same cluster name and select **Get install command**. Do not run the command yet. Set `NEW_INTENT` to the value after `--intent` and check the plan the installer will receive:
 
 ```bash
 : "${NEW_INTENT:?intent of the new registration}"
 test "$NEW_INTENT" != "$INTENT"
+NEW_SECRET="$OBS-${NEW_INTENT:0:12}"
+save_state
 row inspect "${ID[@]}" | jq -e --arg intent "$NEW_INTENT" --arg name "$CLUSTER" '
   .phase == "pending" and .intent == $intent and .clusterName == $name and .peer == "none"'
 curl --fail --silent --show-error --max-time 8 -H 'Content-Type: application/json' \
@@ -336,12 +420,12 @@ jq -S "{image: .chart.image, clusterName, environmentId, tenantId, tls: {clientI
   outbound: {url: .outboundUrl, receiverAddress}, workloadInventory, hosting, vmInventory} | $normalize" "$WORK/plan.json" > "$WORK/values-plan.json"
 jq -S "$normalize" "$WORK/values-before.json" > "$WORK/values-live.json"
 diff -u "$WORK/values-live.json" "$WORK/values-plan.json"
-test "$(kt get namespace kube-system -o jsonpath='{.metadata.uid}')" = "$EXPECTED_UID"
-test -z "$(kt -n "$NS" get secret "$OBS-${NEW_INTENT:0:12}" --ignore-not-found -o name)"
+absent "$NEW_SECRET"
+at_baseline
 ```
 
 - The installer replaces all Helm values with those from the plan. Any difference in the `diff` is a behavior change the installer would make, such as dropping a value that was added by hand. Stop and use rollback D.
-- The installer reuses a Secret with the new name if one exists. Stop if it does.
+- The installer reuses a Secret with the new name if one exists. `absent` stops you in that case, and also if the lookup fails.
 - If the intent expires before the next step, select **Get install command** again, set the new `NEW_INTENT` and repeat this block.
 
 ### 2.3 Install and complete the browser grant
@@ -352,25 +436,20 @@ Select the target cluster as the current context of `KUBECONFIG`, then run the c
 export KUBECONFIG="$TARGET_KUBECONFIG"
 test "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')" = "$EXPECTED_UID"
 T_INSTALL=$(date -u +%FT%TZ)
+save_state
 ```
 
-After the installer reports success, verify the release and wait at most five minutes for the first accepted observation:
+After the installer reports success, verify the release and wait at most five minutes for the first accepted observation. If you repeat this block after a stop, the first deadline still applies.
 
 ```bash
-NEW_SECRET="$OBS-${NEW_INTENT:0:12}"
+: "${DEADLINE:=$(($(date +%s) + 300))}"
+save_state
 kt -n "$NS" get secret "$NEW_SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d > "$WORK/new.crt"
 NEW_FP=$(fp "$WORK/new.crt")
 test "$NEW_FP" != "$OLD_FP"
-kt -n "$NS" get deployment "$OBS" -o json | jq -e --arg image "$IMAGE" --arg secret "$NEW_SECRET" '
-  any(.spec.template.spec.containers[]; .name == "producer" and .image == $image) and
-  any(.spec.template.spec.volumes[]; .name == "tls" and .secret.secretName == $secret)'
-activated() {
-  row inspect "${ID[@]}" | jq -e --arg intent "$NEW_INTENT" --arg uid "$EXPECTED_UID" --arg fp "$NEW_FP" '
-    .phase == "activated" and .intent == $intent and .uid == $uid and .peer == $fp and .observedAt != null' > /dev/null
-}
-DEADLINE=$((SECONDS + 300))
-until activated; do test "$SECONDS" -lt "$DEADLINE" || { echo 'no accepted observation within five minutes: stop' >&2; break; }; sleep 10; done
-activated
+running "$NEW_SECRET"
+observed "$NEW_INTENT" "$NEW_FP" none
+save_state
 ```
 
 If the installer or this check fails, use rollback D. Otherwise save a new catalogue file as `$WORK/catalogue-after.json`, require `unchanged "$WORK/catalogue-after.json" "$T_INSTALL"`, and complete the final check.
@@ -379,47 +458,49 @@ If the installer or this check fails, use rollback D. Otherwise save a new catal
 
 A Helm rollback alone does not restore observations, because the Console no longer accepts the old certificate. Restore the row **first**, then roll Helm back if it changed. The restore deregisters the replacement if there is one, keeps both audit entries, and gives the old enrollment a fresh recovery intent. It works only while the old certificate is valid, until 2027-01-17 01:52 UTC; after that, recover forward with another enrollment.
 
-First find out where the rotation stopped:
+First find out where the rotation stopped, and check that a Helm rollback would only undo this rotation. **Stop if a check fails, before you restore the row.**
 
 ```bash
 row inspect "${ID[@]}" | tee "$WORK/inspect-rollback.json"
 ht history "$OBS" -n "$NS" --max 5
+helm_ours
+test "$(secret_fp "$OLD_SECRET")" = "$OLD_FP"
 ```
 
-| `phase` | `intent` | What happened | Helm |
-|---|---|---|---|
-| `revoked` | old | Only deregistered | unchanged |
-| `pending` | new | Fresh intent without a grant | unchanged |
-| `bound` | new | Grant completed; the installer stopped before Helm, or the rollout failed | check the history |
-| `activated` | new | The replacement submitted an observation | changed |
-| `revoked` | new | The replacement was deregistered in the Console | check the history |
+| `phase` | `intent` | What happened |
+|---|---|---|
+| `revoked` | old | Only deregistered |
+| `pending` | new | Fresh intent without a grant |
+| `bound` | new | Grant completed; the installer stopped before Helm, or the rollout failed |
+| `activated` | new | The replacement submitted an observation |
+| `revoked` | new | The replacement was deregistered in the Console |
 
 Stop if the intent is neither the old one nor `NEW_INTENT`, or if the UID is neither `none` nor the expected one: someone else changed the row. For `bound` and `activated`, compare the peer with the leaf in the new Secret if that Secret exists. Then pass the inspected state. The tool refuses if the row has changed since.
 
 ```bash
 state() { jq -er ".$1" "$WORK/inspect-rollback.json"; }
 : "${OPERATOR:?operator name for the audit entry}"
+save_state
 row restore-outbound "${ID[@]}" --cluster-name "$CLUSTER" --uid "$EXPECTED_UID" --intent "$INTENT" --fingerprint "$OLD_FP" \
   --capture "$WORK/row.json" --capture-sha256 "$CAPTURE_SHA" --phase "$(state phase)" --current-intent "$(state intent)" \
   --current-uid "$(state uid)" --current-peer "$(state peer)" --operator "$OPERATOR" | tee "$WORK/restore.json"
 T_RESTORED=$(date -u +%FT%TZ)
+RECOVERY_INTENT=$(jq -er '.recoveryIntent' "$WORK/restore.json")
+save_state
 ```
 
 If the command is refused because the phase moved from `bound` to `activated`, inspect again and repeat. If it reports an unconfirmed commit, inspect before anything else.
 
-Roll Helm back only if its deployed Secret or its latest revision changed:
+Then roll Helm back and wait for the old Producer. `helm_back` repeats the checks above and does nothing if Helm is already at the baseline.
 
 ```bash
-LIVE_SECRET=$(kt -n "$NS" get deployment "$OBS" -o jsonpath='{.spec.template.spec.volumes[?(@.name=="tls")].secret.secretName}')
-LATEST=$(ht history "$OBS" -n "$NS" -o json | jq -er 'max_by(.revision).revision')
-if [ "$LIVE_SECRET" != "$OLD_SECRET" ] || [ "$LATEST" != "$REV" ]; then
-  kt -n "$NS" get secret "$OLD_SECRET" -o name
-  ht rollback "$OBS" "$REV" -n "$NS" --wait --timeout 90s
-fi
-test "$(kt -n "$NS" get deployment "$OBS" -o jsonpath='{.spec.template.spec.volumes[?(@.name=="tls")].secret.secretName}')" = "$OLD_SECRET"
+helm_back
+DEADLINE=$(($(date +%s) + 300))
+save_state
+observed "$RECOVERY_INTENT" "$OLD_FP" "$(jq -er '.observedAt' "$WORK/restore.json")"
 ```
 
-Within five minutes, `row inspect` must show the recovery intent with an `observedAt` later than the one in `$WORK/restore.json`. Only that new accepted observation proves recovery: the restore sets the last observation time from the audit entry, and the registration status shows its age, so it can briefly read Current while no snapshot is stored yet. Save a new catalogue file and require `unchanged` with `$T_RESTORED`. The recovery intent replaces the old one in later work; record it from `$WORK/restore.json`.
+Only that new accepted observation proves recovery: the restore sets the last observation time from the audit entry, and the registration status shows its age, so it can briefly read Current while no snapshot is stored yet. Save a new catalogue file and require `unchanged` with `$T_RESTORED`. The recovery intent replaces the old one in later work; record `$RECOVERY_INTENT`.
 
 ## Final check after each cluster
 

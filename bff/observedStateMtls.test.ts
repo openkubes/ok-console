@@ -3,7 +3,7 @@ import './test-fixtures/failureCapture'
 
 import { X509Certificate } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:https'
 import { TLSSocket } from 'node:tls'
 import { tmpdir } from 'node:os'
@@ -17,7 +17,7 @@ import { classifySourceFailure } from './adapters/sourceFailure.mjs'
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
-  return { ...actual, readFileSync: vi.fn(actual.readFileSync) }
+  return { ...actual, openSync: vi.fn(actual.openSync) }
 })
 
 const root = mkdtempSync(join(tmpdir(), 'ok-console-mtls-'))
@@ -25,8 +25,9 @@ let server: Server
 let port: number
 const openssl = (...arguments_: string[]) => execFileSync('openssl', arguments_, { stdio: 'ignore' })
 
-const issue = (name: string, ca: string, usage: string, san: string) => {
-  openssl('genrsa', '-out', join(root, `${name}.key`), '2048')
+const issue = (name: string, ca: string, usage: string, san: string, keyOptions?: string[]) => {
+  if (keyOptions) openssl('genpkey', ...keyOptions, '-out', join(root, `${name}.key`))
+  else openssl('genrsa', '-out', join(root, `${name}.key`), '2048')
   openssl('req', '-new', '-key', join(root, `${name}.key`), '-subj', `/CN=${name}`, '-out', join(root, `${name}.csr`))
   issueTestCertificate({ root, name, issuer: ca, selfSigned: name === ca, extensions: `extendedKeyUsage=${usage}\nsubjectAltName=${san}\n` })
 }
@@ -46,6 +47,12 @@ beforeAll(async () => {
   issue('old-console', 'trusted-ca', 'clientAuth', 'URI:spiffe://openkubes.io/ns/openkubes-console/sa/ok-console-bff')
   issue('other-client', 'trusted-ca', 'clientAuth', 'URI:spiffe://openkubes.io/ns/other-namespace/sa/ok-console')
   issue('renewed-client', 'trusted-ca', 'clientAuth', 'URI:spiffe://openkubes.io/ns/openkubes-console/sa/ok-console')
+  const identity = 'URI:spiffe://openkubes.io/ns/openkubes-console/sa/ok-console'
+  issue('ec-client', 'trusted-ca', 'clientAuth', identity, ['-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:prime256v1'])
+  issue('k1-client', 'trusted-ca', 'clientAuth', identity, ['-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:secp256k1'])
+  const dsaParams = join(root, 'dsa-params.pem')
+  openssl('genpkey', '-genparam', '-algorithm', 'DSA', '-pkeyopt', 'dsa_paramgen_bits:2048', '-out', dsaParams)
+  issue('dsa-client', 'trusted-ca', 'clientAuth', identity, ['-paramfile', dsaParams])
   issue('pinned-server', 'pinned-server', 'serverAuth', 'DNS:localhost')
   issue('renewed-server', 'rogue-ca', 'serverAuth', 'DNS:localhost')
   const issueDated = (name: string, startDate: string, endDate: string, ca?: boolean) => {
@@ -229,6 +236,77 @@ describe('observed-state file-backed TLS reload', () => {
     expect(await (await fetch(peer.url)).text()).toBe(fingerprint('renewed-client'))
   })
 
+  for (const [direction, cert, keyStem] of [
+    ['RSA cert + EC key', 'renewed-client', 'ec-client'],
+    ['EC cert + RSA key', 'ec-client', 'renewed-client'],
+  ]) {
+    it(`keeps the primary leaf for ${direction}, then loads a matching RSA pair`, async ({ onTestFinished }) => {
+      const peer = await startPeer('localhost')
+      onTestFinished(peer.close)
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      onTestFinished(() => { warning.mockRestore() })
+      const files = projectedTls()
+      const fetch = createObservedStateMtlsFetchFromFiles(files)
+      files.publish({ cert, key: pem(`${keyStem}.key`) })
+      files.tick()
+      expect(await (await fetch(peer.url)).text()).toBe(fingerprint('console-bff'))
+      expect(warning.mock.calls).toEqual([['Observed-state mTLS reload failed; keeping the last good material.']])
+      files.publish({ cert: 'renewed-client' })
+      files.tick()
+      expect(await (await fetch(peer.url)).text()).toBe(fingerprint('renewed-client'))
+    })
+  }
+
+  for (const [algorithm, leaf] of [['secp256k1', 'k1-client'], ['DSA-2048', 'dsa-client']]) {
+    it(`keeps the primary leaf when a replacement uses ${algorithm}`, async ({ onTestFinished }) => {
+      const peer = await startPeer('localhost')
+      onTestFinished(peer.close)
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      onTestFinished(() => warning.mockRestore())
+      const files = projectedTls()
+      const fetch = createObservedStateMtlsFetchFromFiles(files)
+      files.publish({ cert: leaf })
+      files.tick()
+      expect(await (await fetch(peer.url)).text()).toBe(fingerprint('console-bff'))
+      expect(warning.mock.calls).toEqual([['Observed-state mTLS reload failed; keeping the last good material.']])
+      files.publish({ cert: 'renewed-client' })
+      files.tick()
+      expect(await (await fetch(peer.url)).text()).toBe(fingerprint('renewed-client'))
+    })
+  }
+
+  it('does not require a supported TLS 1.3 curve at primary startup', () => {
+    const files = projectedTls()
+    files.publish({ cert: 'k1-client' })
+    expect(() => createObservedStateMtlsFetchFromFiles(files)).not.toThrow()
+  })
+
+  it('starts the primary source with non-PEM text before the key', async ({ onTestFinished }) => {
+    const peer = await startPeer('localhost')
+    onTestFinished(peer.close)
+    const files = projectedTls()
+    files.publish({ key: Buffer.concat([Buffer.from('Private key generated for the test fixture\n'), pem('console-bff.key')]) })
+    expect(await (await createObservedStateMtlsFetchFromFiles(files)(peer.url)).text()).toBe(fingerprint('console-bff'))
+  })
+
+  it('starts the primary source with a key with leading EC PARAMETERS', async ({ onTestFinished }) => {
+    const peer = await startPeer('localhost')
+    onTestFinished(peer.close)
+    const files = projectedTls()
+    const parameters = execFileSync('openssl', ['ecparam', '-name', 'prime256v1'])
+    files.publish({ cert: 'ec-client', key: Buffer.concat([parameters, pem('ec-client.key')]) })
+    const fetch = createObservedStateMtlsFetchFromFiles(files)
+    expect(await (await fetch(peer.url)).text()).toBe(fingerprint('ec-client'))
+  })
+
+  it('names both client variables, never the path, on a mixed-algorithm startup pair', () => {
+    const files = projectedTls()
+    files.publish({ cert: 'renewed-client', key: pem('ec-client.key') })
+    expect(() => createObservedStateMtlsFetchFromFiles(files)).toThrow(
+      /^Invalid observed-state mTLS material in OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE or OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE\.$/,
+    )
+  })
+
   it('never replaces working material with an expired or future leaf or an all-expired trust bundle', async ({ onTestFinished }) => {
     const peer = await startPeer('localhost')
     onTestFinished(peer.close)
@@ -307,17 +385,17 @@ describe('observed-state file-backed TLS reload', () => {
     const files = projectedTls()
     const fetch = createObservedStateMtlsFetchFromFiles(files)
     files.publish({ cert: 'renewed-client' })
-    const rotate = vi.mocked(readFileSync)
-    const read = rotate.getMockImplementation()!
+    const rotate = vi.mocked(openSync)
+    const open = rotate.getMockImplementation()!
     rotate.mockImplementation((...args) => {
-      const result = read(...args)
+      const fd = open(...args)
       if (args[0] === files.privateKeyFile) {
-        rotate.mockImplementation(read)
+        rotate.mockImplementation(open)
         files.publish({ cert: 'renewed-client' })
       }
-      return result
+      return fd
     })
-    onTestFinished(() => { rotate.mockImplementation(read) })
+    onTestFinished(() => { rotate.mockImplementation(open) })
     files.tick()
     expect(await (await fetch(peer.url)).text()).toBe(fingerprint('console-bff'))
     expect(warning).toHaveBeenCalledTimes(1)

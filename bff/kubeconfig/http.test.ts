@@ -96,7 +96,7 @@ const setup = async ({ enabled = true, systemTrust = false, noProfile = false, p
   mode = 'normal'
   beforeObservation = () => {}
   observerReads = 0
-  const enrolled = { ...route, endpoint: new URL('/api/console-observed-state/v0alpha2', origin), clientCertificate: tls.cert, clientKey: tls.key }
+  const enrolled = { ...route, endpoint: new URL('/api/console-observed-state/v0alpha2', origin), readClientTls: () => ({ cert: tls.cert, key: tls.key }) }
   const otherRoute = { ...enrolled, id: 'secondary-pull', clusterName: 'secondary', expectedClusterUid: otherUid }
   const routes = new Map([[route.id, enrolled], [otherRoute.id, otherRoute]])
   const profiles = await loadKubeconfigProfiles('/mounted/profiles.json', routes, async () => Buffer.from(JSON.stringify(noProfile ? [{ ...entry, routeId: otherRoute.id, clusterUid: otherUid }] :

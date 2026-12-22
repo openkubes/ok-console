@@ -16,6 +16,10 @@ import { loadBrandingDirectory } from './brandingRuntime.mjs'
 import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, DEPLOYMENT_POLICY_OBSERVED_READ_ONLY, canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
 import { loadInvestigationPacks } from './investigations/pack.mjs'
 import { createInvestigationService } from './investigations/service.mjs'
+import { createTlsPairReload, MIN_RELOADED_TLS_VERSION, TLS_RELOAD_INTERVAL_MS } from './tlsFiles.mjs'
+
+const receiverIdentityMatches = (leaf, hostname) => isIP(hostname)
+  ? leaf.checkIP(hostname) : leaf.checkHost(hostname, { subject: 'never', wildcards: false })
 
 export const createConsoleServer = async ({
   env = process.env,
@@ -126,20 +130,31 @@ export const createConsoleServer = async ({
       if (!bytes.length || bytes.length > 65536) throw new Error('Invalid local HTTPS material.')
       return bytes
     }
-    const tls = kubernetesLocal && !canonicalLocalAccess(env) ? { cert: await tlsFile('OK_CONSOLE_K8S_DEV_CONSOLE_TLS_CERT_FILE'),
-      key: await tlsFile('OK_CONSOLE_K8S_DEV_CONSOLE_TLS_KEY_FILE'), minVersion: 'TLSv1.2' }
-      : { cert: await tlsFile('OK_CONSOLE_LOCAL_TLS_CERT_FILE'), key: await tlsFile('OK_CONSOLE_LOCAL_TLS_KEY_FILE'), minVersion: 'TLSv1.2' }
+    const prefix = kubernetesLocal && !canonicalLocalAccess(env) ? 'OK_CONSOLE_K8S_DEV_CONSOLE_TLS' : 'OK_CONSOLE_LOCAL_TLS'
+    const certificateFile = `${prefix}_CERT_FILE`
+    const privateKeyFile = `${prefix}_KEY_FILE`
+    const tls = { cert: await tlsFile(certificateFile), key: await tlsFile(privateKeyFile), minVersion: 'TLSv1.2' }
     if (outbound) {
       const leaf = new X509Certificate(tls.cert)
       const hostname = outbound.url.hostname.replace(/^\[|\]$/g, '')
-      if (outbound.listenPort === port || !(isIP(hostname) ? leaf.checkIP(hostname) : leaf.checkHost(hostname, { subject: 'never', wildcards: false }))) {
+      if (outbound.listenPort === port || !receiverIdentityMatches(leaf, hostname)) {
         await sessionRuntime.close?.()
         throw new Error('The outbound observation receiver requires a separate TLS port and an exact server certificate identity.')
       }
       // The receiver checks the peer's TLS-proven key against the Console enrollment, never forwarding headers.
-      outboundServer = createHttpsServer({ ...tls, minVersion: 'TLSv1.3', requestCert: true, rejectUnauthorized: false,
+      const receiver = createHttpsServer({ ...tls, minVersion: MIN_RELOADED_TLS_VERSION, requestCert: true, rejectUnauthorized: false,
         requestTimeout: 10_000, headersTimeout: 5_000 }, outbound.receive)
-      outboundServer.maxConnections = 64
+      receiver.maxConnections = 64
+      const reload = createTlsPairReload({
+        certificateFile: env[certificateFile], privateKeyFile: env[privateKeyFile],
+        matchesIdentity: (candidate) => receiverIdentityMatches(candidate, hostname),
+        publish: (pair) => receiver.setSecureContext(pair),
+        warning: 'Outbound receiver TLS reload failed; keeping the last good material.',
+      })
+      let timer
+      receiver.on('listening', () => { timer = setInterval(reload, TLS_RELOAD_INTERVAL_MS).unref() })
+      receiver.on('close', () => clearInterval(timer))
+      outboundServer = receiver
     }
     if (sessionRuntime.localGateway) {
       gatewayRuntime = createLocalGatewayRuntime({ load: sessionRuntime.localGateway, tls, host, port,

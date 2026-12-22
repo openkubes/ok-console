@@ -1,8 +1,8 @@
-import { createObservedStateMtlsFetch } from '../adapters/mtlsFetch.mjs'
 import { OpenKubesObservedStateAdapter } from '../adapters/openKubesObservedState.mjs'
 import { ConsoleBffError } from '../contract.mjs'
 import { readHostingObservation } from '../ok162Pilot.mjs'
 import { WORKLOAD_INVENTORY_SCHEMA } from '../workloadInventory.mjs'
+import { createEnrolledRouteFetch } from './clientTls.mjs'
 import { outboundSource } from './outbound.mjs'
 import { hasManagedLifecycle, outboundRoute } from './settings.mjs'
 import { boundLifecycleTargets, lifecycleEvidenceId, projectBoundLifecycle } from './lifecycle.mjs'
@@ -11,7 +11,7 @@ const unavailableInventory = (clusterId) => ({ schema: WORKLOAD_INVENTORY_SCHEMA
 const MAX_REMEMBERED_VM_INVENTORIES = 64
 const sourceFor = (route, row) => new OpenKubesObservedStateAdapter({
   url: route.endpoint, expectedClusterUid: row.cluster_uid, timeoutMs: 1800,
-  fetchImpl: createObservedStateMtlsFetch({ ca: row.server_certificate, certificate: route.clientCertificate, privateKey: route.clientKey }),
+  fetchImpl: createEnrolledRouteFetch(route, row),
 })
 
 export function retiredCatalogueIds(primary, scope, retired, routes, primaryEndpoint, primaryClusterUid) {

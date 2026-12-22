@@ -10,7 +10,7 @@ import { createKubeconfigService } from '../kubeconfig/http.mjs'
 import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { createIssuerRegistry } from '../nativeAccess/issuer.mjs'
 import { createNativeAccess } from '../nativeAccess/service.mjs'
-import { createNativeStore } from '../nativeAccess/store.mjs'
+import { createNativeStore, enrollmentLockReady } from '../nativeAccess/store.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
@@ -630,6 +630,9 @@ export const createSessionRuntime = async ({
       // independent of the OIDC kubeconfig and the Local gateway; a cluster without an enabled nativeIssuer has none.
       // It reuses the OIDC kubeconfig's target, freshness and reauthorization fence.
       if (!isolatedLocal && [...profiles.values()].some(profile => profile.nativeIssuer?.enabled)) {
+        if (!await enrollmentLockReady(localPool)) {
+          throw new SessionRuntimeConfigurationError('Native access requires the reviewed enrollment lock function for its login.')
+        }
         const registry = createIssuerRegistry()
         await registry.sync(profiles)
         const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,

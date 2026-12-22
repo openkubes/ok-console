@@ -1,4 +1,5 @@
 -- Apply 005_local_identity.sql and 011_local_gateway.sql first as the migration owner.
+-- For canonical_local=true, also apply 018_native_enrollment_lock.sql first; its definer is checked below.
 -- Set runtime_role to a dedicated candidate login with no inherited application or ownership role.
 -- Set operator_id to the ordinary Local account UUID. The default uses a separate candidate epoch.
 -- Set canonical_local=true only for the in-process canonical Local pool, using the existing canonical epoch.
@@ -62,6 +63,14 @@ BEGIN
        OR (polname = 'ok258_candidate' AND polroles IS DISTINCT FROM ARRAY[candidate]))) THEN
     RAISE EXCEPTION 'Review existing authentication row policies before installing OK-258';
   END IF;
+  -- Native issuance locks its enrollment row only through the 018 definer function: SECURITY DEFINER with the pinned
+  -- search path, owned by neither a superuser nor this login, and never executable by PUBLIC.
+  IF shared_epoch AND NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_roles o ON o.oid = p.proowner
+      WHERE p.oid = to_regprocedure('ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)')
+        AND p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND NOT o.rolsuper AND NOT o.rolbypassrls
+        AND p.proowner <> candidate AND NOT has_function_privilege('public', p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION 'Apply 018_native_enrollment_lock.sql and review its definer before granting it';
+  END IF;
 END;
 $ok258$;
 
@@ -109,6 +118,8 @@ GRANT SELECT ON ok_console.cluster_enrollments TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.sessions TO :"runtime_role";
 \if :canonical_local
 REVOKE ALL ON ok_console.oidc_transactions FROM :"runtime_role";
+-- Native issuance (ADR-046): the shared enrollment row lock, without UPDATE on enrollments.
+GRANT EXECUTE ON FUNCTION ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text) TO :"runtime_role";
 \else
 GRANT SELECT, INSERT, DELETE ON ok_console.oidc_transactions TO :"runtime_role";
 \endif

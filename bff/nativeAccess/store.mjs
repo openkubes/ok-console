@@ -29,6 +29,18 @@ async function transaction(pool, fn) {
   } finally { client.release(failure) }
 }
 
+// The issuing login may lock the enrollment row only through the 018 definer function. Native access stays off unless
+// that login can execute it, the function still runs as its definer with the pinned search path, its owner is not a
+// superuser and PUBLIC cannot execute it.
+export async function enrollmentLockReady(pool) {
+  const { rows: [row] } = await pgQuery(pool, `SELECT COALESCE(bool_and(has_function_privilege(p.oid, 'EXECUTE') AND p.prosecdef
+      AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND NOT o.rolsuper AND NOT o.rolbypassrls
+      AND NOT has_function_privilege('public', p.oid, 'EXECUTE')), false) AS ready
+    FROM pg_proc p JOIN pg_roles o ON o.oid = p.proowner
+    WHERE p.oid = to_regprocedure('ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)')`)
+  return row?.ready === true
+}
+
 // Audit rows carry the Console's own environment and tenant: grants are only ever issued within that scope, and the
 // audit must still be written after the enrollment row changed or was replaced.
 export function createNativeStore(pool, { installationId, environmentId, tenantId, requireDurableAudit = false }) {

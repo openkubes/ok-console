@@ -39,9 +39,9 @@ save_state() {
   {
     declare -p CONSOLE_KUBECONFIG TARGET_KUBECONFIG WORK ENVIRONMENT TENANT CONSOLE_NS DB NS OBS ROUTE CLUSTER EXPECTED_UID INTENT ID \
       REV OLD_SECRET IMAGE OLD_FP METHOD CAPTURE_SHA HOST NEW_SECRET NEW_FP CHART CHART_SHA256 UPGRADE PIN T_OVERLAP T_SWITCH T_NEW \
-      CONSOLE_ORIGIN NEW_INTENT T_INSTALL DEADLINE OPERATOR T_RESTORED RECOVERY_INTENT 2>/dev/null || :
-    declare -f save_state kc kt ht fp row secret_fp absent running at_baseline helm_ours helm_back catalogue unchanged served \
-      restore_overlap restore_old_pin observed state || :
+      HELM_OURS CONSOLE_ORIGIN NEW_INTENT T_INSTALL DEADLINE OPERATOR T_RESTORED RECOVERY_INTENT RECOVERY_DEADLINE 2>/dev/null || :
+    declare -f save_state kc kt ht fp row secret_fp absent running helm_latest at_baseline record_helm helm_safe helm_back catalogue unchanged \
+      served restore_overlap restore_old_pin epoch observed row_ours state || :
   } > "$WORK/state.tmp"
   mv -f "$WORK/state.tmp" "$WORK/state.sh"
 }
@@ -113,33 +113,50 @@ running() {   # the Deployment uses this Secret and the recorded image
     any(.spec.template.spec.containers[]; .name == "producer" and .image == $image) and
     any(.spec.template.spec.volumes[]; .name == "tls" and .secret.secretName == $secret)' > /dev/null
 }
-at_baseline() {   # the latest Helm revision is deployed with the recorded manifest, and the Deployment matches it
-  ht history "$OBS" -n "$NS" -o json | jq -e 'max_by(.revision).status == "deployed"' > /dev/null || return 1
-  ht get manifest "$OBS" -n "$NS" > "$WORK/manifest-now.yaml" || return 1
+helm_latest() {   # number, status and manifest hash of the latest Helm revision
+  local history latest
+  history=$(ht history "$OBS" -n "$NS" -o json) || return 1
+  latest=$(jq -er 'max_by(.revision) | "\(.revision) \(.status)"' <<< "$history") || return 1
+  ht get manifest "$OBS" -n "$NS" --revision "${latest%% *}" > "$WORK/manifest-now.yaml" || return 1
+  echo "$latest $(sha256sum < "$WORK/manifest-now.yaml" | cut -d' ' -f1)"
+}
+at_baseline() {   # Helm is at the baseline revision, or at the rollback of this rotation's own revision
+  local latest
+  latest=$(helm_latest) || return 1
+  case "$latest" in "$REV deployed "* | "${HELM_OURS:+$((REV + 2))} deployed "*) ;; *) return 1 ;; esac
   cmp -s "$WORK/manifest-before.yaml" "$WORK/manifest-now.yaml" || return 1
   running "$OLD_SECRET"
 }
-helm_ours() {   # every revision after the baseline has its chart and values, except for this rotation's Secret
-  local history revisions revision
-  history=$(ht history "$OBS" -n "$NS" -o json) || return 1
-  revisions=$(jq -er --argjson rev "$REV" '(.[] | select(.revision == $rev) | .chart) as $chart | [.[] | select(.revision > $rev)] |
-    if all(.chart == $chart) then map(.revision | tostring) | join(" ") else error("foreign chart") end' <<< "$history") || return 1
-  for revision in $revisions; do
-    ht get values "$OBS" -n "$NS" --revision "$revision" -o json > "$WORK/values-now.json" || return 1
-    jq -e --slurpfile before "$WORK/values-before.json" --arg secret "${NEW_SECRET:-}" '
-      def plain: walk(if type == "object" then with_entries(select(.value != null)) else . end);
-      ($before[0] | plain) as $old | plain | . == $old or . == ($old | .tls.existingSecret = $secret)' "$WORK/values-now.json" > /dev/null || return 1
-  done
-  running "$OLD_SECRET" || running "${NEW_SECRET:-}"
+record_helm() {   # right after this rotation's own upgrade, also if it failed: remember its revision and manifest
+  local latest
+  latest=$(helm_latest) || return 1
+  test "${latest%% *}" = "$((REV + 1))" || { echo "no single new Helm revision: latest is $latest" >&2; return 1; }
+  ht get values "$OBS" -n "$NS" --revision "$((REV + 1))" -o json > "$WORK/values-now.json" || return 1
+  jq -e --slurpfile before "$WORK/values-before.json" --arg secret "$NEW_SECRET" '
+    def plain: walk(if type == "object" then with_entries(select(.value != null)) else . end);
+    plain == ($before[0] | .tls.existingSecret = $secret | plain)' "$WORK/values-now.json" > /dev/null ||
+    { echo "Helm revision $((REV + 1)) is not from this rotation" >&2; return 1; }
+  HELM_OURS="${latest%% *} ${latest##* }"
+  save_state
 }
-helm_back() {   # roll back only this rotation's own change, and prove the result
+helm_safe() {   # a Helm rollback is not needed, or would undo exactly this rotation's own revision
+  local latest
   openssl x509 -in "$WORK/old.crt" -noout -checkend 3600 || return 1
   test "$(secret_fp "$OLD_SECRET")" = "$OLD_FP" || return 1
-  helm_ours || { echo 'someone else changed the Helm release: stop' >&2; return 1; }
+  ! at_baseline || return 0
+  latest=$(helm_latest) || return 1
+  test "${latest%% *} ${latest##* }" = "${HELM_OURS:-}" ||
+    { echo "stop: the latest Helm revision is $latest, this rotation made ${HELM_OURS:-none}" >&2; return 1; }
+  running "$OLD_SECRET" || running "$NEW_SECRET"
+}
+helm_back() {   # roll back only this rotation's own revision, and check the result
+  helm_safe || return 1
   at_baseline || ht rollback "$OBS" "$REV" -n "$NS" --wait --timeout 90s || return 1
   at_baseline
 }
 ```
+
+If a check says **stop**, someone else changed something, or the state is unclear. Do not work around it: compare the printed state with this rotation's values and decide with the owner of the other change. `helm_back` compares the manifests that Helm stores. That does not prove the live state; the checks of the Deployment, the served leaf and the observation do.
 
 Record the Helm baseline. The live Secret must exist; read only its public certificate.
 
@@ -284,7 +301,8 @@ If this does not pass within five minutes, stop and use rollback A.
 at_baseline
 T_SWITCH=$(date -u +%FT%TZ)
 save_state
-ht "${UPGRADE[@]}" --wait --timeout 90s
+ht "${UPGRADE[@]}" --wait --timeout 90s || { record_helm; false; }
+record_helm
 running "$NEW_SECRET"
 ```
 
@@ -330,11 +348,11 @@ The old leaf must still be valid; `pin-overlap --from new` and `pin-old-only` re
 - **C. Pin already new-only.** Restore the overlap **first**, then continue as in B.
 
 ```bash
-restore_overlap() { save_state; row pin-overlap "${PIN[@]}" --from new; }   # C only
-restore_old_pin() { save_state; row pin-old-only "${PIN[@]}"; }             # A, B and C, last
+restore_overlap() { helm_safe || return 1; save_state; row pin-overlap "${PIN[@]}" --from new; }   # C only
+restore_old_pin() { at_baseline || return 1; save_state; row pin-old-only "${PIN[@]}"; }           # A, B and C, last
 ```
 
-For B and C, run `helm_back` before `restore_old_pin`. Restart the port-forward after `helm_back` and run `served "$OLD_FP"`. Save a new catalogue file and run `unchanged` with the time of the last step, before and after `restore_old_pin`.
+If the shell stopped during the Helm upgrade, run `record_helm` first. For B and C, run `helm_back` before `restore_old_pin`. Restart the port-forward after `helm_back` and run `served "$OLD_FP"`. Save a new catalogue file and run `unchanged` with the time of the last step, before and after `restore_old_pin`.
 
 ## Rotation 2 — ok-ai, Outbound
 
@@ -348,16 +366,31 @@ Everything here must be ready first, because a new intent lives for ten minutes.
 
 ```bash
 test "$METHOD" = Outbound
-observed() {   # wait for an observation of this intent and leaf that differs from the last known one ($3)
-  local now
+epoch() { date -u -d "$1" +%s; }
+observed() {   # intent, leaf, time that the observation must be newer than, deadline
+  # 0: healthy. 1: not activated before the deadline, rollback is allowed. 2: unclear, stop.
+  local late now phase activated seen
   while :; do
-    now=$(row inspect "${ID[@]}") || { echo 'lookup failed, trying again' >&2; now=; }
-    test "$(date +%s)" -lt "$DEADLINE" || { echo 'no accepted observation before the deadline: stop' >&2; return 1; }
-    if [ -n "$now" ]; then
-      jq -e --arg intent "$1" --arg fp "$2" --arg uid "$EXPECTED_UID" '
-        .intent == $intent and .peer == $fp and .uid == $uid and .phase != "revoked"' <<< "$now" > /dev/null ||
-        { echo 'someone else changed the enrollment: stop' >&2; return 1; }
-      ! jq -e --arg last "$3" '.phase == "activated" and .observedAt != null and .observedAt != $last' <<< "$now" > /dev/null || return 0
+    late=no
+    test "$(date +%s)" -lt "$4" || late=yes
+    if now=$(row inspect "${ID[@]}"); then
+      phase=$(jq -er --arg intent "$1" --arg fp "$2" --arg uid "$EXPECTED_UID" '
+        if .intent == $intent and ((.phase == "pending" and .peer == "none") or
+          ((.phase == "bound" or .phase == "activated") and .peer == $fp and .uid == $uid)) then .phase else "other" end' <<< "$now") || return 2
+      if [ "$phase" = activated ]; then
+        activated=$(epoch "$(jq -r '.activatedAt' <<< "$now")") || return 2
+        seen=$(epoch "$(jq -r '.observedAt // "1970-01-01T00:00:00Z"' <<< "$now")") || return 2
+        if [ "$activated" -gt "$4" ]; then phase=other
+        elif [ "$seen" -gt "$(epoch "$3")" ]; then return 0; fi
+      fi
+    else
+      phase=unknown now='lookup failed'
+    fi
+    if [ "$phase" = other ] || [ "$late" = yes ]; then
+      echo "$now" >&2
+      case "$phase" in pending | bound) echo 'not activated before the deadline: rollback is allowed' >&2; return 1 ;; esac
+      echo 'stop: the state is unclear' >&2
+      return 2
     fi
     sleep 10
   done
@@ -407,8 +440,9 @@ Reload the Console. In **Register Existing Cluster**, choose **Outbound connecto
 test "$NEW_INTENT" != "$INTENT"
 NEW_SECRET="$OBS-${NEW_INTENT:0:12}"
 save_state
-row inspect "${ID[@]}" | jq -e --arg intent "$NEW_INTENT" --arg name "$CLUSTER" '
+row inspect "${ID[@]}" | tee "$WORK/inspect-pending.json" | jq -e --arg intent "$NEW_INTENT" --arg name "$CLUSTER" '
   .phase == "pending" and .intent == $intent and .clusterName == $name and .peer == "none"'
+DEADLINE=$(epoch "$(jq -er '.expiresAt' "$WORK/inspect-pending.json")")
 curl --fail --silent --show-error --max-time 8 -H 'Content-Type: application/json' \
   --data "$(jq -nc --arg intent "$NEW_INTENT" '{intent: $intent}')" "$CONSOLE_ORIGIN/api/console/v0/enrollment/terminal" > "$WORK/plan.json"
 jq -e --arg sha "$CHART_SHA256" --arg image "$IMAGE" --arg name "$CLUSTER" --arg environment "$ENVIRONMENT" --arg tenant "$TENANT" \
@@ -435,36 +469,39 @@ Select the target cluster as the current context of `KUBECONFIG`, then run the c
 ```bash
 export KUBECONFIG="$TARGET_KUBECONFIG"
 test "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')" = "$EXPECTED_UID"
-T_INSTALL=$(date -u +%FT%TZ)
+: "${T_INSTALL:=$(date -u +%FT%TZ)}"
 save_state
 ```
 
-After the installer reports success, verify the release and wait at most five minutes for the first accepted observation. If you repeat this block after a stop, the first deadline still applies.
+As soon as the installer ends, **successful or not**, record its Helm revision. If this fails because the installer stopped before Helm, use rollback D.
 
 ```bash
-: "${DEADLINE:=$(($(date +%s) + 300))}"
-save_state
+record_helm
+```
+
+After a successful installation, verify the release and wait for the first accepted observation. The Console activates the replacement only before its intent expires, so that time is the deadline.
+
+```bash
 kt -n "$NS" get secret "$NEW_SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d > "$WORK/new.crt"
 NEW_FP=$(fp "$WORK/new.crt")
 test "$NEW_FP" != "$OLD_FP"
 running "$NEW_SECRET"
-observed "$NEW_INTENT" "$NEW_FP" none
+observed "$NEW_INTENT" "$NEW_FP" "$T_INSTALL" "$DEADLINE"
 save_state
 ```
 
-If the installer or this check fails, use rollback D. Otherwise save a new catalogue file as `$WORK/catalogue-after.json`, require `unchanged "$WORK/catalogue-after.json" "$T_INSTALL"`, and complete the final check.
+**After any stop, run this block again first.** It inspects before it judges, so a replacement that became healthy in time passes even if you resume later: continue with the rotation. Use rollback D only if `observed` says that rollback is allowed, or if the block fails earlier because the new Secret or the Helm change is missing. If it says **stop**, do not roll back; the printed row shows the state.
+
+When it passes, save a new catalogue file as `$WORK/catalogue-after.json`, require `unchanged "$WORK/catalogue-after.json" "$T_INSTALL"`, and complete the final check.
 
 ### 2.4 Rollback D for ok-ai
 
 A Helm rollback alone does not restore observations, because the Console no longer accepts the old certificate. Restore the row **first**, then roll Helm back if it changed. The restore deregisters the replacement if there is one, keeps both audit entries, and gives the old enrollment a fresh recovery intent. It works only while the old certificate is valid, until 2027-01-17 01:52 UTC; after that, recover forward with another enrollment.
 
-First find out where the rotation stopped, and check that a Helm rollback would only undo this rotation. **Stop if a check fails, before you restore the row.**
+First find out where the rotation stopped. If the shell stopped during the installation, run `record_helm` before this block.
 
 ```bash
 row inspect "${ID[@]}" | tee "$WORK/inspect-rollback.json"
-ht history "$OBS" -n "$NS" --max 5
-helm_ours
-test "$(secret_fp "$OLD_SECRET")" = "$OLD_FP"
 ```
 
 | `phase` | `intent` | What happened |
@@ -472,32 +509,46 @@ test "$(secret_fp "$OLD_SECRET")" = "$OLD_FP"
 | `revoked` | old | Only deregistered |
 | `pending` | new | Fresh intent without a grant |
 | `bound` | new | Grant completed; the installer stopped before Helm, or the rollout failed |
-| `activated` | new | The replacement submitted an observation |
+| `activated` | new | The replacement works. Roll back only if the catalogue check failed |
 | `revoked` | new | The replacement was deregistered in the Console |
 
-Stop if the intent is neither the old one nor `NEW_INTENT`, or if the UID is neither `none` nor the expected one: someone else changed the row. For `bound` and `activated`, compare the peer with the leaf in the new Secret if that Secret exists. Then pass the inspected state. The tool refuses if the row has changed since.
+The next block restores the row only if it holds the old enrollment or this rotation's replacement with the leaf from its Secret, and if a Helm rollback would undo only this rotation. The tool refuses if the row has changed since the inspection.
 
 ```bash
 state() { jq -er ".$1" "$WORK/inspect-rollback.json"; }
+row_ours() {   # $WORK/inspect-rollback.json shows the old enrollment, or this rotation's replacement
+  local leaf=
+  test -z "${NEW_SECRET:-}" || leaf=$(secret_fp "$NEW_SECRET") || leaf=
+  jq -e --arg uid "$EXPECTED_UID" --arg old "$INTENT" --arg fp "$OLD_FP" --arg new "${NEW_INTENT:-}" --arg leaf "$leaf" '
+    if .intent == $old then .phase == "revoked" and .uid == $uid and .peer == $fp
+    elif .intent != $new then false
+    elif .peer == "none" then (.phase == "pending" or .phase == "revoked") and (.uid == "none" or .uid == $uid)
+    else .uid == $uid and .peer == $leaf end' "$WORK/inspect-rollback.json" > /dev/null ||
+    { echo "stop: this enrollment is not from this rotation (leaf in its Secret: ${leaf:-none})" >&2; cat "$WORK/inspect-rollback.json" >&2; return 1; }
+}
+row_ours
+helm_safe
 : "${OPERATOR:?operator name for the audit entry}"
+T_RESTORED=$(date -u +%FT%TZ)
 save_state
 row restore-outbound "${ID[@]}" --cluster-name "$CLUSTER" --uid "$EXPECTED_UID" --intent "$INTENT" --fingerprint "$OLD_FP" \
   --capture "$WORK/row.json" --capture-sha256 "$CAPTURE_SHA" --phase "$(state phase)" --current-intent "$(state intent)" \
   --current-uid "$(state uid)" --current-peer "$(state peer)" --operator "$OPERATOR" | tee "$WORK/restore.json"
-T_RESTORED=$(date -u +%FT%TZ)
 RECOVERY_INTENT=$(jq -er '.recoveryIntent' "$WORK/restore.json")
 save_state
 ```
 
+If the new intent is `bound` but its Secret does not exist, the installer stopped between the grant and the Secret, and nothing can use that leaf any more. The block stops, because the leaf cannot be compared. Wait until the intent has expired (ten minutes after its creation), then repeat 2.2 from **Get install command** with a fresh intent.
+
 If the command is refused because the phase moved from `bound` to `activated`, inspect again and repeat. If it reports an unconfirmed commit, inspect before anything else.
 
-Then roll Helm back and wait for the old Producer. `helm_back` repeats the checks above and does nothing if Helm is already at the baseline.
+Then roll Helm back and wait up to five minutes for the old Producer. After a stop, repeat this block; it keeps the first deadline. `helm_back` repeats the checks above and does nothing if Helm is already at the baseline.
 
 ```bash
 helm_back
-DEADLINE=$(($(date +%s) + 300))
+: "${RECOVERY_DEADLINE:=$(($(date +%s) + 300))}"
 save_state
-observed "$RECOVERY_INTENT" "$OLD_FP" "$(jq -er '.observedAt' "$WORK/restore.json")"
+observed "$RECOVERY_INTENT" "$OLD_FP" "$(jq -er '.observedAt' "$WORK/restore.json")" "$RECOVERY_DEADLINE"
 ```
 
 Only that new accepted observation proves recovery: the restore sets the last observation time from the audit entry, and the registration status shows its age, so it can briefly read Current while no snapshot is stored yet. Save a new catalogue file and require `unchanged` with `$T_RESTORED`. The recovery intent replaces the old one in later work; record `$RECOVERY_INTENT`.

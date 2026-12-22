@@ -203,18 +203,19 @@ describe('standalone kubeconfig startup', () => {
     it.each([
       ['an unsafe or ungranted definer', lockCheck(false)],
       ['a failed readiness query', lockCheck(Object.assign(new Error('permission denied'), { code: '42501' }))],
-    ] as const)('keeps every other path and disables only native access for %s', async (_name, query) => {
+    ] as const)('keeps every other path and native revocation, and disables only native issuance for %s', async (_name, query) => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => {})
       try {
         const { startup } = await start({ document: nativeEntry, query })
         const runtime = await startup
         try {
-          expect(runtime.nativeAccessHandler).toBeNull()
+          // The native handler stays registered for listing, revocation and reconciliation; issuance is refused.
+          expect(runtime.nativeAccessHandler).toBeTypeOf('function')
           expect(runtime.kubeconfig?.prepare).toBeTypeOf('function')
           expect(runtime.localIdentityHandler).toBeTypeOf('function')
           expect(runtime.enrollment?.project).toBeTypeOf('function')
           expect(runtime.sessionStore).toBeTruthy()
-          expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'NATIVE_ACCESS_DISABLED', cause: 'ENROLLMENT_LOCK_UNAVAILABLE' }))
+          expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'NATIVE_ISSUANCE_DISABLED', cause: 'ENROLLMENT_LOCK_UNAVAILABLE' }))
         } finally { await runtime.close() }
       } finally { log.mockRestore() }
     })

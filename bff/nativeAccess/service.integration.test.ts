@@ -242,7 +242,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   }
 
   // beforeIssue runs after the final external recheck and before the issuance transaction (the later delivery boundary).
-  async function setup(profiles: ReturnType<typeof profileFor>[], storePool: unknown = pool, beforeIssue = async () => {}) {
+  async function setup(profiles: ReturnType<typeof profileFor>[], storePool: unknown = pool, beforeIssue = async () => {}, issuance = () => true) {
     const seeds = new Map(profiles.map((p, i) => [p.nativeIssuer.seedFile, clusters[i].issuerToken()]))
     const registry = createIssuerRegistry({ create: (p: ReturnType<typeof profileFor>) => createIssuer(p, { readSeed: async (path: string) => seeds.get(path) ?? '' }) })
     const profileMap = new Map(profiles.map(p => [p.nativeIssuer.routeId, p]))
@@ -262,7 +262,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     const store = { ...real, issue: async (...args: Parameters<typeof real.issue>) => { await beforeIssue(); return real.issue(...args) } }
     const access = createNativeAccess({ profiles: profileMap, registry, store, kubeconfig, authorize, expectedOrigin: ORIGIN,
       readCatalogue: async () => ({ environment: { id: ENV }, sourceHealth: { freshness: 'Current' }, metrics: [], evidence: [], placements: [], clusters: [] }),
-      environmentId: ENV, tenantId: TENANT, sessions: { resolve: async () => context(current) } })
+      environmentId: ENV, tenantId: TENANT, sessions: { resolve: async () => context(current) }, issuance })
     const call = async (method: string, path: string, as = localDev) => {
       current = as
       let status = 0
@@ -656,7 +656,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
         WHERE grant_id = $1`, [grant.grant_id])
     }
   }, 20000)
-  it('native access stays off unless the definer is narrowly scoped and granted to the issuing login', async () => {
+  it('native issuance stays off unless the definer is narrowly scoped and granted to the issuing login', async () => {
     const outsider = 'native_outsider_' + suffix
     const password = randomBytes(18).toString('hex')
     await pool.query(`CREATE ROLE ${outsider} LOGIN PASSWORD '${password}'; GRANT USAGE ON SCHEMA ok_console TO ${outsider};
@@ -687,6 +687,45 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
       await outsiderPool.end()
       await pool.query(`DROP OWNED BY ${outsider}; DROP ROLE ${outsider}`)
     }
+  })
+  // Fail closed for issuance, keep revocation operational (review P1): a restart whose lock probe fails refuses issuance
+  // but still lists and revokes the credentials issued earlier, and deletes their anchors by UID with the healthy issuer.
+  it('a failed enrollment lock probe refuses issuance but keeps revocation and reconciliation of issued credentials', async () => {
+    const before = await setup([profileFor(0)], canonicalPool)
+    const issued = await before.call('POST', base('alpha'))
+    expect(issued.status).toBe(200)
+    const anchor = claims(tokenOf(issued.body))['kubernetes.io'].secret
+    before.registry.stopAll()
+    await pool.query(`REVOKE EXECUTE ON FUNCTION ${LOCK_FN} FROM ${canonicalRole}`)
+    try {
+      const ready = await enrollmentLockReady(canonicalPool)
+      expect(ready).toBe(false)
+      // The restarted runtime: same store login and a ready issuer, issuance gated on the failed probe.
+      const { call, access, registry } = await setup([profileFor(0)], canonicalPool, async () => {}, () => ready)
+      try {
+        expect(registry.get('cluster-alpha')?.ready()).toBe(true)
+        const [anchors, minted] = [clusters[0].secrets.size, clusters[0].minted.length]
+        expect((await call('GET', base('alpha') + '-availability')).status).toBe(404)
+        expect((await call('POST', base('alpha'))).status).toBe(404)
+        expect([clusters[0].secrets.size, clusters[0].minted.length]).toEqual([anchors, minted])
+        const listed = JSON.parse((await call('GET', base('alpha') + '-credentials')).body).credentials
+        const { rows: [grant] } = await pool.query('SELECT grant_id FROM ok_console.local_gateway_credentials WHERE anchor_name = $1', [anchor.name])
+        expect(listed.map((c: { grantId: string }) => c.grantId)).toContain(grant.grant_id)
+        // The owner's revocation queues and the reconciler confirms it with a UID-scoped DELETE.
+        const revoked = await call('POST', `${base('alpha')}-revoke?grant=${grant.grant_id}`)
+        expect([revoked.status, JSON.parse(revoked.body)]).toEqual([202, { queued: 1 }])
+        await access.reconcile()
+        expect(clusters[0].secrets.has(anchor.name)).toBe(false)
+        const { rows: [row] } = await pool.query(`SELECT native_state, revocation_confirmed_at IS NOT NULL AS confirmed
+          FROM ok_console.local_gateway_credentials WHERE grant_id = $1`, [grant.grant_id])
+        expect(row).toEqual({ native_state: 'Revoked', confirmed: true })
+        const { rows: audit } = await pool.query(`SELECT operation, outcome FROM ok_console.local_gateway_audit WHERE grant_id = $1
+          ORDER BY recorded_at`, [grant.grant_id])
+        expect(audit).toEqual([{ operation: 'native-journal', outcome: 'started' }, { operation: 'native-issue', outcome: 'issued' },
+          { operation: 'native-revoke-one', outcome: 'revoke-pending' }, { operation: 'native-reconcile', outcome: 'revoked' }])
+      } finally { registry.stopAll() }
+    } finally { await pool.query(`GRANT EXECUTE ON FUNCTION ${LOCK_FN} TO ${canonicalRole}`) }
+    await expect(enrollmentLockReady(canonicalPool)).resolves.toBe(true)
   })
   it('returns no bearer when the Local account is deactivated at the delivery boundary', () => atDelivery(
     async () => { await pool.query('UPDATE ok_identity.accounts SET enabled = false WHERE id = $1', [local]) },

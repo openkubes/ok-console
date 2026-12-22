@@ -55,14 +55,16 @@ const anchorGone = result => result.status === 404 && result.json?.kind === 'Sta
 const definitelyRefused = status => status >= 400 && status < 500 && status !== 408
 
 export function createNativeAccess({ profiles, registry, store, kubeconfig, readCatalogue, authorize, sessions, expectedOrigin,
-  environmentId, tenantId, now = Date.now, allowPeer = () => true }) {
+  environmentId, tenantId, now = Date.now, allowPeer = () => true, issuance = () => true }) {
   const byCluster = new Map([...profiles.values()].filter(profile => profile.nativeIssuer).map(profile => [profile.nativeIssuer.clusterId, profile]))
   const request = { permission: 'clusters.read', environmentId, tenantId }
 
   // The authoritative target: the enabled profile with its ready issuer, verified by the OIDC kubeconfig's own fence
   // (catalogue ownership, the pinned active Pull enrollment, fresh verified observation, session reauthorization).
-  // Runs before the journal and again immediately before Issued is committed.
+  // Runs before the journal and again immediately before Issued is committed. Issuance alone also requires the
+  // enrollment lock check (018); revocation and reconciliation never depend on it.
   async function target(clusterId, incoming, context) {
+    if (issuance() !== true) return null
     const profile = byCluster.get(clusterId)
     const native = profile?.nativeIssuer
     const issuer = native?.enabled ? registry.get(clusterId) : undefined

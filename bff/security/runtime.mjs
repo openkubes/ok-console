@@ -629,17 +629,19 @@ export const createSessionRuntime = async ({
       // ADR-046 amendment (two-role access): one isolated native issuer per explicitly enabled cluster. Optional and
       // independent of the OIDC kubeconfig and the Local gateway; a cluster without an enabled nativeIssuer has none.
       // It reuses the OIDC kubeconfig's target, freshness and reauthorization fence.
-      // Without the reviewed enrollment lock function (missing, unsafe or not granted), or if it cannot be checked, only
-      // native access stays off: no issuer starts and its routes are not registered. Every other path is unaffected.
+      // Fail closed for issuance, keep revocation operational: without the reviewed enrollment lock function (missing,
+      // unsafe or not granted), or if it cannot be checked at startup, no native credential is issued until a restart
+      // passes the check. Listing, revocation and anchor reconciliation of credentials issued earlier stay available
+      // with their unchanged issuer, audit, cluster and UID fences. Every other path is unaffected.
       const nativeEnabled = !isolatedLocal && [...profiles.values()].some(profile => profile.nativeIssuer?.enabled)
       const nativeLock = nativeEnabled && await enrollmentLockReady(localPool).catch(() => false)
-      if (nativeEnabled && !nativeLock) console.error(JSON.stringify({ event: 'NATIVE_ACCESS_DISABLED', cause: 'ENROLLMENT_LOCK_UNAVAILABLE' }))
-      if (nativeLock) {
+      if (nativeEnabled && !nativeLock) console.error(JSON.stringify({ event: 'NATIVE_ISSUANCE_DISABLED', cause: 'ENROLLMENT_LOCK_UNAVAILABLE' }))
+      if (nativeEnabled) {
         const registry = createIssuerRegistry()
         await registry.sync(profiles)
         const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,
           authorize: request => authorizer({ request, permission: 'clusters.read', touch: false }),
-          environmentId, tenantId, allowPeer: allowLocalPeer,
+          environmentId, tenantId, allowPeer: allowLocalPeer, issuance: () => nativeLock,
           store: createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, environmentId, tenantId, requireDurableAudit: kubernetesLocal }) })
         const timer = setInterval(() => { void access.reconcile().catch(() => {}) }, 15_000)
         timer.unref?.()

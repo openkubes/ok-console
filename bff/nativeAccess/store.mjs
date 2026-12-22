@@ -44,7 +44,7 @@ async function transaction(pool, fn) {
   }
 }
 
-// The issuing login may lock the enrollment row only through the 018 definer function. Native access stays off unless
+// The issuing login may lock the enrollment row only through the 018 definer function. Native issuance stays off unless
 // that login can execute it, the function still runs as its definer with the pinned search path, its owner is not a
 // superuser and PUBLIC cannot execute it.
 export async function enrollmentLockReady(pool) {

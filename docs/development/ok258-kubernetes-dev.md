@@ -110,7 +110,7 @@ FROM pg_proc p WHERE p.oid = to_regprocedure('ok_console.native_lock_enrollment(
 COMMIT;
 ```
 
-`ok258-dev-grants.sql` with `canonical_local=true` checks the same shape and grants the same `EXECUTE`. If the function is missing, unsafe or not granted, the Console logs `NATIVE_ACCESS_DISABLED` and starts without native access. Its authentication, observation, kubeconfig and gateway paths are unaffected. Native transactions bound idle time between statements to 5 s (`idle_in_transaction_session_timeout`, a stricter server setting is kept), so a stalled or partitioned Console cannot hold the enrollment, account or session row locks. To roll back, revoke the grant. The additive function can stay.
+`ok258-dev-grants.sql` with `canonical_local=true` checks the same shape and grants the same `EXECUTE`. If the function is missing, unsafe or not granted, the Console logs `NATIVE_ISSUANCE_DISABLED` and issues no native credential until a restart passes the check. Listing, revocation and UID-scoped anchor reconciliation of credentials issued earlier stay available. Its authentication, observation, kubeconfig and gateway paths are unaffected. Native transactions bound idle time between statements to 5 s (`idle_in_transaction_session_timeout`, a stricter server setting is kept), so a stalled or partitioned Console cannot hold the enrollment, account or session row locks. To stop issuance, revoke the grant and restart; revocation keeps working. The additive function can stay.
 
 ## Disposable qualification
 

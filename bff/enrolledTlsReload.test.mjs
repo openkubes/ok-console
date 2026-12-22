@@ -109,12 +109,16 @@ const mixedPairs = (kind) => ({
 })
 const nonPem = (kind) => {
   const material = pair(`new-${kind}`)
-  const text = Buffer.from('Certificate or key inspection output\n')
+  const text = Buffer.from('Certificate inspection output\n')
   return {
     'text before certificate PEM': { ...material, cert: Buffer.concat([text, material.cert]) },
     'text after certificate PEM': { ...material, cert: Buffer.concat([material.cert, text]) },
-    'text before private key PEM': { ...material, key: Buffer.concat([text, material.key]) },
   }
+}
+const withEcParameters = (name) => {
+  const { cert, key } = pair(name)
+  const parameters = execFileSync('openssl', ['ecparam', '-name', 'prime256v1'])
+  return { cert, key: Buffer.concat([parameters, key]) }
 }
 const pullWarning = route => `Enrolled Pull TLS reload failed for route ${route}; keeping any last good material.`
 
@@ -304,7 +308,15 @@ describe('enrolled Pull TLS reload', () => {
     })
   }
 
-  it('refuses non-PEM text in Pull certificate and key files', async ({ onTestFinished }) => {
+  it('reloads a Pull key with leading EC PARAMETERS', async ({ onTestFinished }) => {
+    const p = await pull(onTestFinished)
+    p.files.publish(withEcParameters('new-client'))
+    p.tick()
+    await p.prepare()
+    expect(p.first.received).toEqual([fingerprint('new-client')])
+  })
+
+  it('refuses non-PEM text in Pull certificate files', async ({ onTestFinished }) => {
     const warning = silence(onTestFinished)
     const p = await pull(onTestFinished)
     for (const [label, material] of Object.entries(nonPem('client'))) {
@@ -495,7 +507,15 @@ describe('Outbound receiver TLS reload', () => {
     })
   }
 
-  it('refuses non-PEM text in receiver certificate and key files', async ({ onTestFinished }) => {
+  it('reloads a receiver key with leading EC PARAMETERS', async ({ onTestFinished }) => {
+    const tick = receiverClock(onTestFinished)
+    const r = await receiver(onTestFinished)
+    r.files.publish(withEcParameters('new-server'))
+    tick()
+    expect(await r.post()).toEqual({ status: 204, fp: fingerprint('new-server') })
+  })
+
+  it('refuses non-PEM text in receiver certificate files', async ({ onTestFinished }) => {
     const tick = receiverClock(onTestFinished)
     const warning = silence(onTestFinished)
     const r = await receiver(onTestFinished)

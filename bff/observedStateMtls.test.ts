@@ -252,6 +252,16 @@ describe('observed-state file-backed TLS reload', () => {
     })
   }
 
+  it('starts the primary source with a key with leading EC PARAMETERS', async ({ onTestFinished }) => {
+    const peer = await startPeer('localhost')
+    onTestFinished(peer.close)
+    const files = projectedTls()
+    const parameters = execFileSync('openssl', ['ecparam', '-name', 'prime256v1'])
+    files.publish({ cert: 'ec-client', key: Buffer.concat([parameters, pem('ec-client.key')]) })
+    const fetch = createObservedStateMtlsFetchFromFiles(files)
+    expect(await (await fetch(peer.url)).text()).toBe(fingerprint('ec-client'))
+  })
+
   it('names both client variables, never the path, on a mixed-algorithm startup pair', () => {
     const files = projectedTls()
     files.publish({ cert: 'renewed-client', key: pem('ec-client.key') })

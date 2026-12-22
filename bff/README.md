@@ -484,8 +484,8 @@ request. A replacement client leaf must match the route's exact URI SAN. The
 Outbound receiver checks its selected server certificate and key every 30
 seconds, and requires the same exact DNS name or IP as at startup. Only new
 connections use the replacement; existing connections and enrolled peer
-fingerprint checks are unchanged. Pull and receiver certificate and key files
-must contain only PEM; do not include command output such as `openssl x509 -text`.
+fingerprint checks are unchanged. Pull and receiver certificate files must
+contain only PEM certificates; do not include output such as `openssl x509 -text`.
 Reload validates the leaf's dates, identity and key match, but does not check
 its issuer or key usage. Normal TLS peer verification still applies. Invalid
 replacements leave the last good pair in service and log one warning per

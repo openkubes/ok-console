@@ -58,9 +58,6 @@ export const certificateIsCurrent = (certificate, time) =>
   Date.parse(certificate.validFrom) <= time && time <= Date.parse(certificate.validTo)
 
 export const requireMatchingPrivateKey = (leaf, key) => {
-  if (!/^-----BEGIN ((?:[A-Z]+ )?PRIVATE KEY)-----[A-Za-z0-9+/=\s]+-----END \1-----$/.test(key.toString('utf8').trim())) {
-    throw new Error('Invalid TLS private key PEM.')
-  }
   // OpenSSL may load a context without pairing a certificate and key of different algorithms.
   if (!leaf.checkPrivateKey(createPrivateKey(key))) throw new Error('TLS private key does not match the leaf.')
 }

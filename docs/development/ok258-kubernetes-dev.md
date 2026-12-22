@@ -95,14 +95,15 @@ Canonical Local login uses the existing Console URL. The `/ok258-kubernetes` rou
 
 Native Developer credentials (ADR-046) lock their Pull enrollment row through `ok_console.native_lock_enrollment`, added by `018_native_enrollment_lock.sql`. The split issuing login keeps read-only enrollment access. On a disposable copy of the Shared DEV roles, the non-superuser owner of `ok_console.cluster_enrollments` (`ok_console`) applies the migration and grants `EXECUTE` in one transaction. The function then belongs to that owner and runs with its privileges. The `ok_console` schema stays owned by `postgres`. Do not run this as a superuser or change the function owner.
 
-OIDC Developers (Keycloak with MFA on Shared DEV) also need their session row locked while issuance commits. The split login's row security shows it only the Local operator's sessions, so `019_native_session_lock.sql` adds `ok_console.native_lock_session(text)`. It locks exactly one active OIDC session by digest, returns only a boolean and never reaches Local sessions. Apply it the same way, as the non-superuser owner of `ok_console.sessions` (verify it is `ok_console`), in the same transaction:
+OIDC Developers (Keycloak with MFA on Shared DEV) also need their session row locked while issuance commits. The split login's row security shows it only the Local operator's sessions, so `019_native_session_lock.sql` adds `ok_console.native_lock_session(text)`. It locks exactly one active OIDC session by digest, returns only a boolean and never reaches Local sessions. Apply it in the same transaction as `ok_console`, which already reads and updates sessions; `ok_console.sessions` stays owned by `postgres`. `020_native_credential_scope.sql` (no definer) records each native credential's environment and tenant, makes credential identity and scope immutable, and refuses to replace a route's cluster UID while its native credentials are not confirmed revoked. After an enrollment is revoked, the Console revokes those credentials through the original issuer, so keep the old native profile until re-enrollment succeeds; until then it answers 409 `NATIVE_REVOCATION_PENDING`.
 
 ```sql
--- psql -v ON_ERROR_STOP=1 -v issuing_login=<split issuing login>, connected as the enrollment table owner
+-- psql -v ON_ERROR_STOP=1 -v issuing_login=<split issuing login>, connected as ok_console (owner of cluster_enrollments)
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 \i bff/security/postgres/018_native_enrollment_lock.sql
 \i bff/security/postgres/019_native_session_lock.sql
+\i bff/security/postgres/020_native_credential_scope.sql
 GRANT EXECUTE ON FUNCTION ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text) TO :"issuing_login";
 GRANT EXECUTE ON FUNCTION ok_console.native_lock_session(text) TO :"issuing_login";
 SELECT p.oid::regprocedure AS function, p.proowner::regrole AS owner, p.prosecdef, p.proconfig,
@@ -110,12 +111,12 @@ SELECT p.oid::regprocedure AS function, p.proowner::regrole AS owner, p.prosecde
   has_function_privilege(:'issuing_login', p.oid, 'EXECUTE') AS login_execute
 FROM pg_proc p WHERE p.oid IN (to_regprocedure('ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)'),
   to_regprocedure('ok_console.native_lock_session(text)'));
--- Expect two rows, each with owner = the table owner, prosecdef = t, proconfig = {"search_path=pg_catalog, pg_temp"},
+-- Expect two rows, each with owner = ok_console, prosecdef = t, proconfig = {"search_path=pg_catalog, pg_temp"},
 -- public_execute = f and login_execute = t. Otherwise ROLLBACK.
 COMMIT;
 ```
 
-`ok258-dev-grants.sql` with `canonical_local=true` checks the same shape for both and grants the same `EXECUTE`. It now also requires `environment_id` and `tenant_id` (the Console's `OK_CONSOLE_ENVIRONMENT_ID` and `OK_CONSOLE_TENANT_ID`): the canonical login then also reads and writes native credentials of other accounts, only for a route enrolled in exactly that environment and tenant. Gateway credentials of other accounts stay invisible, and re-enrolled routes keep earlier credentials revocable. If either function is missing, unsafe or not granted, the Console logs `NATIVE_ISSUANCE_DISABLED` and issues no native credential until a restart passes the check. Listing, revocation and UID-scoped anchor reconciliation of credentials issued earlier stay available. Its authentication, observation, kubeconfig and gateway paths are unaffected. Native transactions bound idle time between statements to 5 s (`idle_in_transaction_session_timeout`, a stricter server setting is kept), so a stalled or partitioned Console cannot hold the enrollment, account or session row locks. To stop issuance, revoke either grant and restart; revocation keeps working. The additive functions can stay.
+`ok258-dev-grants.sql` with `canonical_local=true` checks the same shape for both and grants the same `EXECUTE`. It now also requires `environment_id` and `tenant_id` (the Console's `OK_CONSOLE_ENVIRONMENT_ID` and `OK_CONSOLE_TENANT_ID`): the canonical login then reads and writes native credentials recorded in exactly that environment and tenant, and only the operator's Gateway credentials. It refuses to run while native credentials without a recorded scope are outstanding. If either function is missing, unsafe or not granted, the Console logs `NATIVE_ISSUANCE_DISABLED` and issues no native credential until a restart passes the check. Listing, revocation and UID-scoped anchor reconciliation of credentials issued earlier stay available. Its authentication, observation, kubeconfig and gateway paths are unaffected. Native transactions bound idle time between statements to 5 s (`idle_in_transaction_session_timeout`, a stricter server setting is kept), so a stalled or partitioned Console cannot hold the enrollment, account or session row locks. To stop issuance, revoke either grant and restart; revocation keeps working. The additive functions can stay.
 
 ## Disposable qualification
 

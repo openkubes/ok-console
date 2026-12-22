@@ -63,6 +63,15 @@ describe('Console enrollment boundary', () => {
     expect(validate({ schema: 'openkubes.cluster-identity/v1', kubeSystemUid: uid, token: 'unexpected' })).toBe(false)
   })
 
+  it('refuses re-enrollment with a retryable 409 while the previous cluster still has unconfirmed native credentials', async () => {
+    const { request, store, send } = createHttp()
+    store.begin.mockRejectedValueOnce(Object.assign(new Error('not yet confirmed revoked'), { code: '55000' }))
+    await expect(request('POST', '', { routeId: 'target' })).rejects.toMatchObject({ status: 409, code: 'NATIVE_REVOCATION_PENDING', retryable: true })
+    store.begin.mockRejectedValueOnce(Object.assign(new Error('unavailable'), { code: '57P01' }))
+    await expect(request('POST', '', { routeId: 'target' })).rejects.toMatchObject({ code: '57P01' })
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('creates a public reference only under the existing operator session and exact origin', async () => {
     const { request, store, send } = createHttp()
     await expect(request('POST', '', { routeId: 'target' }, 'https://foreign.test')).rejects.toMatchObject({ status: 403 })

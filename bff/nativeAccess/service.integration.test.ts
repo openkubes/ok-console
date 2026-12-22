@@ -4,7 +4,7 @@
 // RC.49: the split issuing login runs under the real deploy/kubernetes/ok258-dev-grants.sql (canonical_local=true).
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
-import { createServer } from 'node:https'
+import { createServer, request as httpsRequest } from 'node:https'
 import type { AddressInfo } from 'node:net'
 import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -12,6 +12,7 @@ import { SECURITY_CONTRACT_VERSION } from '../security/authorization.mjs'
 import { digestSessionValue } from '../security/session.mjs'
 import { certificateFixture } from '../kubeconfig/fixtures'
 import { createKubeconfigService } from '../kubeconfig/http.mjs'
+import { createEnrollmentStore } from '../enrollment/store.mjs'
 import { createIssuer, createIssuerRegistry } from './issuer.mjs'
 import { accountIdOf, createNativeAccess, INTERRUPTED_AFTER_SECONDS } from './service.mjs'
 import { createNativeStore, NATIVE_IDLE_IN_TRANSACTION_MS, NATIVE_LOCK_FUNCTIONS, nativeLocksReady } from './store.mjs'
@@ -52,8 +53,15 @@ function fakeCluster(name: string, tls: { cert: string, key: string }) {
       response.writeHead(status, { 'Content-Type': 'application/json' })
       response.end(json === undefined ? undefined : JSON.stringify(json))
     }
-    if (!issuerTokens.has(String(request.headers.authorization).replace(/^Bearer /, ''))) return reply(401, { reason: 'Unauthorized' })
     const path = request.url ?? ''
+    // A Developer request: Kubernetes accepts a Secret-bound token only while its anchor exists with the bound UID.
+    if (request.method === 'GET' && path === '/api/v1/namespaces/app-a/pods') {
+      try {
+        const bound = JSON.parse(Buffer.from(String(request.headers.authorization).replace(/^Bearer /, '').split('.')[1], 'base64url').toString())['kubernetes.io']?.secret
+        return secrets.get(bound?.name) === bound?.uid && bound?.uid ? reply(200, { items: [] }) : reply(401, { reason: 'Unauthorized' })
+      } catch { return reply(401, { reason: 'Unauthorized' }) }
+    }
+    if (!issuerTokens.has(String(request.headers.authorization).replace(/^Bearer /, ''))) return reply(401, { reason: 'Unauthorized' })
     if (request.method === 'POST' && path === '/api/v1/namespaces/openkubes-system/serviceaccounts/console-issuer/token') {
       return reply(201, { status: { token: issuerToken() } })
     }
@@ -113,9 +121,10 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   const local = randomUUID()
   const disabled = randomUUID()
   const oidc = { providerId: 'keycloak', subjectId: 'f00d0000-0000-4000-8000-000000000001' }
-  // The Shared DEV roles as read back for review: the ok_console schema belongs to the superuser; a non-superuser,
-  // non-BYPASSRLS login with schema CREATE owns cluster_enrollments and sessions; the split issuing login has schema
-  // USAGE only, reads enrollments without UPDATE and gets its grants and row security from the real grants script.
+  // The Shared DEV roles as read back for review: the ok_console schema and sessions belong to the superuser; the
+  // non-superuser, non-BYPASSRLS Console login (ok_console, here lockOwner) has schema CREATE, owns cluster_enrollments,
+  // reads and writes sessions and reads credentials; the split issuing login has schema USAGE only, reads enrollments
+  // without UPDATE and gets its grants and row security from the real grants script.
   const suffix = randomBytes(6).toString('hex')
   const canonicalRole = 'native_canonical_' + suffix
   const lockOwner = 'native_table_owner_' + suffix
@@ -152,9 +161,10 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
       CREATE ROLE ${lockOwner} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
       GRANT USAGE, CREATE ON SCHEMA ok_console TO ${lockOwner};
       ALTER TABLE ok_console.cluster_enrollments OWNER TO ${lockOwner};
-      ALTER TABLE ok_console.sessions OWNER TO ${lockOwner};
+      GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.sessions TO ${lockOwner};
+      GRANT SELECT ON ok_console.local_gateway_credentials TO ${lockOwner};
       CREATE ROLE ${canonicalRole} LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`)
-    // The documented sequence, atomically as the table owner: apply 018 and 019, grant EXECUTE to the issuing login only,
+    // The documented sequence, atomically as ok_console: apply 018 and 019, grant EXECUTE to the issuing login only,
     // verify each definer shape, commit. No other role is involved and nothing is granted to PUBLIC.
     const sequence = await pool.connect()
     try {
@@ -496,9 +506,9 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     clusters[0].secrets.set(`dev-a-cred-${unknown.replaceAll('-', '')}`, randomUUID())
     for (const [grant, uid] of [[known, anchorUid], [unknown, null]]) {
       await pool.query(`INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, issued_at, expires_at, route_id,
-          cluster_uid, enrollment_id, service_account, service_account_uid, anchor_name, anchor_uid, native_state)
-        VALUES ($1, 'native', $2, $9, now() - make_interval(secs => $3), now() + interval '1 hour', 'route-alpha', $4, $5, 'dev-a', $6, $7, $8, 'Starting')`,
-      [grant, local, INTERRUPTED_AFTER_SECONDS + 60, enrollments[0].uid, enrollments[0].intent, randomUUID(), `dev-a-cred-${grant.replaceAll('-', '')}`, uid, randomBytes(32).toString('hex')])
+          cluster_uid, enrollment_id, service_account, service_account_uid, anchor_name, anchor_uid, native_state, environment_id, tenant_id)
+        VALUES ($1, 'native', $2, $9, now() - make_interval(secs => $3), now() + interval '1 hour', 'route-alpha', $4, $5, 'dev-a', $6, $7, $8, 'Starting', $10, $11)`,
+      [grant, local, INTERRUPTED_AFTER_SECONDS + 60, enrollments[0].uid, enrollments[0].intent, randomUUID(), `dev-a-cred-${grant.replaceAll('-', '')}`, uid, randomBytes(32).toString('hex'), ENV, TENANT])
     }
     const minted = clusters[0].minted.length
     await access.reconcile()
@@ -810,63 +820,73 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
       await restoreSession(digest)
     }
   })
-  it('credential row security: native credentials only on routes of this environment and tenant, never other Gateway credentials', async () => {
+  // Native credential rows as inserted by another installation scope (or before 020, without a scope).
+  const hex = () => randomBytes(32).toString('hex')
+  const insertNative = `INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, route_id, cluster_uid,
+    enrollment_id, service_account, service_account_uid, anchor_name, native_state, environment_id, tenant_id)
+    VALUES ($1, 'native', $2, $3, $4, $5, $6, 'dev-x', $7, $8, 'Starting', $9, $10)`
+  const nativeRow = (environment: string | null, tenant: string | null, account = randomUUID()) =>
+    [randomUUID(), account, hex(), 'route-alpha', enrollments[0].uid, enrollments[0].intent, randomUUID(), `dev-x-cred-${hex().slice(0, 32)}`, environment, tenant]
+  const insertGateway = `INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision) VALUES ($1, $2, $3, $4)`
+  // A pre-020 row: its scope was never recorded. Recreate that state by skipping 020's insert trigger (superuser only).
+  const insertLegacy = async (row: unknown[]) => {
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query(`SET LOCAL session_replication_role = replica`)
+      await client.query(insertNative, row)
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally { client.release() }
+  }
+
+  it('credential row security: native credentials only in their recorded environment and tenant, never other Gateway credentials', async () => {
     const other = randomUUID()
-    const hex = () => randomBytes(32).toString('hex')
-    const foreign = [['route-foreign-tenant', ENV, 'other-tenant'], ['route-foreign-env', 'other-env', TENANT]]
-    for (const [route, environment, tenant] of foreign) {
-      await pool.query(`INSERT INTO ok_console.cluster_enrollments (route_id, intent_id, subject_id, authorization_revision,
-          environment_id, tenant_id, expires_at, connection_method, cluster_uid, server_certificate, activated_at)
-        VALUES ($1, $2, $3, 'seed', $4, $5, now() + interval '10 minutes', 'Pull', $6, 'fixture-certificate', now())`,
-      [route, randomUUID(), local, environment, tenant, randomUUID()])
-    }
-    const nativeRow = (route: string) => [randomUUID(), other, hex(), route, randomUUID(), randomUUID(), 'dev-x', randomUUID(), `dev-x-cred-${hex().slice(0, 32)}`]
-    const insertNative = `INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, route_id, cluster_uid,
-      enrollment_id, service_account, service_account_uid, anchor_name, native_state) VALUES ($1, 'native', $2, $3, $4, $5, $6, $7, $8, $9, 'Starting')`
-    const insertGateway = `INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision) VALUES ($1, $2, $3, $4)`
-    const rows = { own: nativeRow('route-alpha'), tenant: nativeRow('route-foreign-tenant'), environment: nativeRow('route-foreign-env'),
-      unknown: nativeRow('route-unknown') }
+    // The same route ID exists in another tenant and another environment (the enrollment key differs only there).
+    const rows = { own: nativeRow(ENV, TENANT, other), tenant: nativeRow(ENV, 'other-tenant', other),
+      environment: nativeRow('other-env', TENANT, other), unscoped: nativeRow(null, null, other) }
     const otherGateway = [randomUUID(), hex(), other, hex()]
     const operatorGateway = [randomUUID(), hex(), local, hex()]
     const created = [...Object.values(rows).map(row => row[0]), otherGateway[0], operatorGateway[0]]
     try {
-      for (const row of Object.values(rows)) await pool.query(insertNative, row)
+      for (const row of [rows.own, rows.tenant, rows.environment]) await pool.query(insertNative, row)
+      await insertLegacy(rows.unscoped)
       await pool.query(insertGateway, otherGateway)
       await pool.query(insertGateway, operatorGateway)
-      const visible = async () => (await canonicalPool.query('SELECT grant_id FROM ok_console.local_gateway_credentials WHERE grant_id = ANY($1)',
-        [created])).rows.map(row => row.grant_id).sort()
-      // Reads: this tenant's native row and the Local operator's own Gateway credential only.
-      expect(await visible()).toEqual([rows.own[0], operatorGateway[0]].sort())
-      // Writes: nothing invisible changes; no row can be created or moved out of scope or turned into a Gateway credential.
-      for (const grant of [rows.tenant[0], rows.environment[0], rows.unknown[0], otherGateway[0]]) {
+      // Reads: this scope's native row and the Local operator's own Gateway credential only.
+      expect((await canonicalPool.query('SELECT grant_id FROM ok_console.local_gateway_credentials WHERE grant_id = ANY($1)', [created]))
+        .rows.map(row => row.grant_id).sort()).toEqual([rows.own[0], operatorGateway[0]].sort())
+      // Writes: nothing outside the scope changes, and nothing can be created outside it or as another account's Gateway credential.
+      for (const grant of [rows.tenant[0], rows.environment[0], rows.unscoped[0], otherGateway[0]]) {
         expect((await canonicalPool.query(`UPDATE ok_console.local_gateway_credentials SET revoked_at = now(), revoke_reason = 'Revoked'
           WHERE grant_id = $1`, [grant])).rowCount).toBe(0)
       }
-      for (const route of ['route-foreign-tenant', 'route-foreign-env', 'route-unknown']) {
-        await expect(canonicalPool.query(insertNative, nativeRow(route))).rejects.toMatchObject({ code: '42501' })
+      for (const [environment, tenant] of [[ENV, 'other-tenant'], ['other-env', TENANT]]) {
+        await expect(canonicalPool.query(insertNative, nativeRow(environment, tenant))).rejects.toMatchObject({ code: '42501' })
       }
+      // 020: a new native credential always records its scope.
+      await expect(canonicalPool.query(insertNative, nativeRow(null, null))).rejects.toMatchObject({ code: '23514' })
       await expect(canonicalPool.query(insertGateway, [randomUUID(), hex(), other, hex()])).rejects.toMatchObject({ code: '42501' })
-      await expect(canonicalPool.query(`UPDATE ok_console.local_gateway_credentials SET route_id = 'route-foreign-tenant' WHERE grant_id = $1`,
-        [rows.own[0]])).rejects.toMatchObject({ code: '42501' })
-      await expect(canonicalPool.query(`UPDATE ok_console.local_gateway_credentials SET kind = 'gateway', token_digest = $2, native_state = NULL
-        WHERE grant_id = $1`, [rows.own[0], hex()])).rejects.toMatchObject({ code: '42501' })
-      // The native store sees the same scope: a foreign credential is neither listed nor revocable.
-      const store = createNativeStore(canonicalPool, { installationId: 'test', environmentId: ENV, tenantId: TENANT })
-      expect(await store.list(other, rows.tenant[5] as string)).toEqual([])
-      expect(await store.revoke(other, { clusterUid: rows.tenant[5] as string, requestId: randomUUID() })).toBe(0)
-      // Re-enrollment replaces intent and cluster under the same route: earlier credentials stay visible and revocable.
-      const replaced = randomUUID()
-      await pool.query('UPDATE ok_console.cluster_enrollments SET intent_id = $2, cluster_uid = $3 WHERE intent_id = $1', [enrollments[0].intent, replaced, randomUUID()])
-      try {
-        expect(await visible()).toContain(rows.own[0])
-        expect(await store.revoke(other, { clusterUid: rows.own[4] as string, requestId: randomUUID() })).toBe(1)
-      } finally {
-        await pool.query('UPDATE ok_console.cluster_enrollments SET intent_id = $1, cluster_uid = $2 WHERE intent_id = $3', [enrollments[0].intent, enrollments[0].uid, replaced])
+      // Identity and scope are immutable for every role, including the table owner and superuser.
+      for (const [db, change] of [[canonicalPool, `tenant_id = 'other-tenant'`], [canonicalPool, `environment_id = 'other-env'`],
+        [canonicalPool, `account_id = '${local}'`], [canonicalPool, `cluster_uid = '${enrollments[1].uid}'`], [canonicalPool, `route_id = 'route-beta'`],
+        [pool, `tenant_id = 'other-tenant'`], [pool, `kind = 'gateway', token_digest = '${hex()}', native_state = NULL`]] as const) {
+        await expect(db.query(`UPDATE ok_console.local_gateway_credentials SET ${change} WHERE grant_id = $1`, [rows.own[0]]))
+          .rejects.toMatchObject({ code: '42501' })
       }
+      // The native store sees the same scope: a foreign credential with the same route and cluster is neither listed nor revocable.
+      const store = createNativeStore(canonicalPool, { installationId: 'test', environmentId: ENV, tenantId: TENANT })
+      expect((await store.list(other, enrollments[0].uid)).map(row => row.grantId)).toEqual([rows.own[0]])
+      expect(await store.revoke(other, { clusterUid: enrollments[0].uid, requestId: randomUUID() })).toBe(1)
+      const { rows: states } = await pool.query('SELECT grant_id, native_state FROM ok_console.local_gateway_credentials WHERE grant_id = ANY($1) AND kind = $2',
+        [created, 'native'])
+      expect(Object.fromEntries(states.map(row => [row.grant_id, row.native_state]))).toEqual({ [rows.own[0]]: 'RevokePending',
+        [rows.tenant[0]]: 'Starting', [rows.environment[0]]: 'Starting', [rows.unscoped[0]]: 'Starting' })
     } finally {
       await pool.query('DELETE FROM ok_console.local_gateway_audit WHERE grant_id = ANY($1)', [created])
       await pool.query('DELETE FROM ok_console.local_gateway_credentials WHERE grant_id = ANY($1)', [created])
-      await pool.query('DELETE FROM ok_console.cluster_enrollments WHERE route_id = ANY($1)', [foreign.map(([route]) => route)])
     }
   })
   it('the grants script refuses an unscoped installation or an unreviewed session definer', async () => {
@@ -880,8 +900,16 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     try {
       await expect(attempt(await canonicalGrants())).rejects.toThrow('Apply 018 and 019')
     } finally { await pool.query(`REVOKE EXECUTE ON FUNCTION ${SESSION_FN} FROM PUBLIC`) }
-    // Re-applying the reviewed script is idempotent and keeps issuance ready.
-    await attempt(await canonicalGrants())
+    // An outstanding credential without a recorded scope (pre-020) is never guessed into one: revoke it first.
+    const unscoped = nativeRow(null, null)
+    await insertLegacy(unscoped)
+    try {
+      await expect(attempt(await canonicalGrants())).rejects.toThrow('Revoke native credentials without a recorded scope')
+      await pool.query(`UPDATE ok_console.local_gateway_credentials SET native_state = 'Revoked', revoked_at = now(), revoke_reason = 'Revoked'
+        WHERE grant_id = $1`, [unscoped[0]])
+      // Re-applying the reviewed script is idempotent and keeps issuance ready.
+      await attempt(await canonicalGrants())
+    } finally { await pool.query('DELETE FROM ok_console.local_gateway_credentials WHERE grant_id = $1', [unscoped[0]]) }
     await expect(nativeLocksReady(canonicalPool)).resolves.toBe(true)
   })
   it('returns no bearer when the Local account is deactivated at the delivery boundary', () => atDelivery(
@@ -901,6 +929,70 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     } finally {
       blocker.release()
       await pool.query('UPDATE ok_console.sessions SET revoked_at = NULL, revoke_reason = NULL WHERE session_digest = $1', [sessionDigest(local)])
+    }
+  })
+  // Cluster UID replacement (re-enrollment): issuance stops with the revoked enrollment, the original issuer revokes every
+  // outstanding credential, and the route cannot be re-enrolled until Kubernetes confirms each anchor deletion.
+  it('replacing a cluster UID first revokes its native credentials through the original issuer, and fails closed until confirmed', async () => {
+    const original = { ...enrollments[0] }
+    const { call, access, registry } = await setup([profileFor(0)], canonicalPool)
+    const port = (clusters[0].server.address() as AddressInfo).port
+    // A Developer request with a downloaded kubeconfig's bearer, as kubectl would send it.
+    const authenticate = async (token: string) => {
+      return new Promise<number>((resolve, reject) => {
+        const outgoing = httpsRequest({ host: '127.0.0.1', port, path: '/api/v1/namespaces/app-a/pods', method: 'GET', ca: tls.cert,
+          headers: { Authorization: `Bearer ${token}` } }, response => { response.resume(); resolve(response.statusCode ?? 0) })
+        outgoing.on('error', reject)
+        outgoing.end()
+      })
+    }
+    // Re-enrollment as the Console login (ok_console), which owns enrollments and reads credentials.
+    const reEnroll = async () => {
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        await client.query(`SET LOCAL ROLE ${lockOwner}`)
+        const row = await createEnrollmentStore(client).begin({ routeId: 'route-alpha', subjectId: local, method: 'Local', revision: 'r',
+          environmentId: ENV, tenantId: TENANT })
+        await client.query('COMMIT')
+        return row
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
+      } finally { client.release() }
+    }
+    // Earlier tests left credentials on this cluster that need administrator cleanup (unknown anchors). They also block
+    // re-enrollment; record them as verified and deleted, as the administrator would, so only this test's grants remain.
+    await pool.query(`UPDATE ok_console.local_gateway_credentials SET native_state = 'Revoked', revoked_at = COALESCE(revoked_at, now()),
+      revoke_reason = COALESCE(revoke_reason, 'Revoked'), revocation_confirmed_at = now() WHERE kind = 'native' AND cluster_uid = $1
+      AND native_state <> 'Revoked'`, [original.uid])
+    try {
+      const tokens = [tokenOf((await call('POST', base('alpha'), oidcDev)).body), tokenOf((await call('POST', base('alpha'))).body)]
+      for (const token of tokens) expect(await authenticate(token)).toBe(200)
+      // Deregistration: issuance stops at once; re-enrollment is refused while credentials are outstanding.
+      await pool.query('UPDATE ok_console.cluster_enrollments SET revoked_at = now() WHERE intent_id = $1', [original.intent])
+      expect((await call('POST', base('alpha'), oidcDev)).status).toBe(404)
+      await expect(reEnroll()).rejects.toMatchObject({ code: '55000' })
+      // Kubernetes does not confirm the deletion: the credentials stay pending and re-enrollment stays refused.
+      clusters[0].tamper.keepOnDelete = true
+      await access.reconcile()
+      clusters[0].tamper.keepOnDelete = false
+      const { rows: pending } = await pool.query(`SELECT DISTINCT native_state FROM ok_console.local_gateway_credentials
+        WHERE kind = 'native' AND cluster_uid = $1 AND native_state <> 'Revoked' AND expires_at > now()`, [original.uid])
+      expect(pending).toEqual([{ native_state: 'RevokePending' }])
+      await expect(reEnroll()).rejects.toMatchObject({ code: '55000' })
+      // Confirmed: every anchor is gone, Kubernetes rejects the earlier kubeconfigs, and the route can be re-enrolled.
+      await access.reconcile()
+      for (const token of tokens) expect(await authenticate(token)).toBe(401)
+      const { rows: audit } = await pool.query(`SELECT count(*)::int AS withdrawn FROM ok_console.local_gateway_audit
+        WHERE operation = 'native-enrollment-withdrawn' AND cluster_uid = $1`, [original.uid])
+      expect(audit[0].withdrawn).toBeGreaterThanOrEqual(2)
+      expect(await reEnroll()).toMatchObject({ intent_id: expect.any(String) })
+    } finally {
+      registry.stopAll()
+      await pool.query(`UPDATE ok_console.cluster_enrollments SET intent_id = $1, cluster_uid = $2, server_certificate = 'fixture-certificate',
+        activated_at = now(), revoked_at = NULL, expires_at = now() + interval '10 minutes', connection_method = 'Pull'
+        WHERE route_id = 'route-alpha' AND environment_id = $3 AND tenant_id = $4`, [original.intent, original.uid, ENV, TENANT])
     }
   })
 })

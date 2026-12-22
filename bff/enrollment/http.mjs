@@ -13,6 +13,11 @@ const protectedConnection = () => new ConsoleBffError(409, 'VALIDATION_FAILED', 
 const grantMaterial = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value)
 const sha256 = value => createHash('sha256').update(value).digest('base64url')
 const conflict = () => new ConsoleBffError(409, 'VALIDATION_FAILED', 'The enrollment is already in use or expired.')
+// 020: the route's previous cluster still has native credentials that Kubernetes has not confirmed revoked.
+const nativePending = (error) => {
+  if (error?.code === '55000') throw new ConsoleBffError(409, 'NATIVE_REVOCATION_PENDING', 'Native credentials of the previous cluster are still being revoked.', true)
+  throw error
+}
 
 export const enrollmentNonce = (intent, uid, fingerprint) => createHash('sha256')
   .update(JSON.stringify([PROOF_ORIGIN, intent, uid, fingerprint])).digest('base64url')
@@ -125,7 +130,7 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
             existing.ownership?.environmentId !== outbound.environmentId || existing.ownership?.tenantId !== outbound.tenantId)) throw denied()
         } else if (routes.has(input.clusterName) || snapshot.clusters.some(cluster => cluster.name === input.clusterName)) throw conflict()
         const row = await store.beginOutbound({ ...fields, subjectId: context.subject.subjectId,
-          method: context.subject.method, revision: context.authorizationRevision, sessionId: context.sessionId, pullRoute, primaryClusterUid })
+          method: context.subject.method, revision: context.authorizationRevision, sessionId: context.sessionId, pullRoute, primaryClusterUid }).catch(nativePending)
         if (!row) throw conflict()
         send(201, report(row))
         return true
@@ -139,7 +144,7 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
         return true
       }
       const row = await store.begin({ ...fields, subjectId: context.subject.subjectId,
-        method: context.subject.method, revision: context.authorizationRevision })
+        method: context.subject.method, revision: context.authorizationRevision }).catch(nativePending)
       if (!row) throw conflict()
       send(201, report(row))
       return true

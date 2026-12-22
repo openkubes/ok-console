@@ -1,7 +1,6 @@
 -- Apply 005_local_identity.sql and 011_local_gateway.sql first as the migration owner.
--- For canonical_local=true, also apply 018_native_enrollment_lock.sql and 019_native_session_lock.sql first; their
--- definers are checked below. Also set environment_id and tenant_id to the Console's own installation scope: native
--- credentials of other accounts are visible only on enrollments of exactly that scope.
+-- For canonical_local=true, also apply 018, 019 and 020 first; the 018 and 019 definers are checked below. Also set
+-- environment_id and tenant_id to the Console's own scope: native credentials are visible only in exactly that scope.
 -- Set runtime_role to a dedicated candidate login with no inherited application or ownership role.
 -- Set operator_id to the ordinary Local account UUID. The default uses a separate candidate epoch.
 -- Set canonical_local=true only for the in-process canonical Local pool, using the existing canonical epoch.
@@ -88,6 +87,12 @@ BEGIN
       OR current_setting('ok258.tenant_id') !~ '^[A-Za-z0-9._-]{1,128}$') THEN
     RAISE EXCEPTION 'Set environment_id and tenant_id to the Console installation scope';
   END IF;
+  -- The scope of pre-020 native credentials is unknown and never guessed: they must be revoked (or expire) first.
+  IF shared_epoch AND EXISTS (SELECT 1 FROM ok_console.local_gateway_credentials WHERE kind = 'native'
+      AND (environment_id IS NULL OR tenant_id IS NULL) AND native_state <> 'Revoked'
+      AND (expires_at IS NULL OR expires_at > clock_timestamp())) THEN
+    RAISE EXCEPTION 'Revoke native credentials without a recorded scope before installing the canonical policy';
+  END IF;
 END;
 $ok258$;
 
@@ -122,20 +127,17 @@ CREATE POLICY ok258_candidate ON ok_console.local_gateway_tokens TO :"runtime_ro
 ALTER TABLE ok_console.local_gateway_tokens ENABLE ROW LEVEL SECURITY;
 
 -- OK-261: session-independent credentials. The candidate sees only the approved operator's credentials. The canonical
--- login (ADR-046, RC.49) also reads and writes native credentials of other accounts (OIDC Developers), only for a route
--- enrolled in this installation's environment and tenant (the enrollment key). Their Gateway credentials stay
--- invisible. Re-enrollment replaces intent and cluster in place under the same key, so earlier rows stay revocable.
--- Account and cluster separation within the installation are enforced by the Console (session subject, profile).
+-- login (ADR-046, RC.49) instead sees the operator's Gateway credentials and every native credential recorded in exactly
+-- its environment and tenant (020 makes that scope immutable). Account and cluster separation within that scope are
+-- enforced by the Console (session subject, profile cluster).
 DROP POLICY IF EXISTS ok258_existing_roles ON ok_console.local_gateway_credentials;
 DROP POLICY IF EXISTS ok258_candidate ON ok_console.local_gateway_credentials;
 CREATE POLICY ok258_existing_roles ON ok_console.local_gateway_credentials USING (current_user <> :'runtime_role');
 CREATE POLICY ok258_candidate ON ok_console.local_gateway_credentials TO :"runtime_role"
-  USING (account_id = :'operator_id'::uuid OR (:'canonical_local'::boolean AND kind = 'native' AND EXISTS (
-    SELECT 1 FROM ok_console.cluster_enrollments e WHERE e.route_id = local_gateway_credentials.route_id
-      AND e.environment_id = :'environment_id' AND e.tenant_id = :'tenant_id')))
-  WITH CHECK (account_id = :'operator_id'::uuid OR (:'canonical_local'::boolean AND kind = 'native' AND EXISTS (
-    SELECT 1 FROM ok_console.cluster_enrollments e WHERE e.route_id = local_gateway_credentials.route_id
-      AND e.environment_id = :'environment_id' AND e.tenant_id = :'tenant_id')));
+  USING ((account_id = :'operator_id'::uuid AND (NOT :'canonical_local'::boolean OR kind = 'gateway'))
+    OR (:'canonical_local'::boolean AND kind = 'native' AND environment_id = :'environment_id' AND tenant_id = :'tenant_id'))
+  WITH CHECK ((account_id = :'operator_id'::uuid AND (NOT :'canonical_local'::boolean OR kind = 'gateway'))
+    OR (:'canonical_local'::boolean AND kind = 'native' AND environment_id = :'environment_id' AND tenant_id = :'tenant_id'));
 ALTER TABLE ok_console.local_gateway_credentials ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE IF NOT EXISTS ok_identity.ok258_login_throttle (LIKE ok_identity.login_throttle INCLUDING ALL);

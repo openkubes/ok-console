@@ -5,8 +5,8 @@
 -- session. This function takes exactly that one shared row lock with its owner's privileges, for one active OIDC
 -- session identified by its digest (the SHA-256 of the session secret), and returns only whether it matched: no row
 -- data, no writes. Local sessions are not reachable through it. The lock lasts until the caller's transaction ends.
--- Its owner is the role that applies this migration: on Shared DEV the non-superuser owner of ok_console.sessions,
--- never a superuser. EXECUTE is granted per deployment to the one login that issues native credentials, never PUBLIC.
+-- Its owner is the role that applies this migration: on Shared DEV ok_console, the non-superuser Console login that
+-- already reads and updates sessions (the table itself stays owned by postgres), never a superuser. EXECUTE is granted per deployment to the one login that issues native credentials, never PUBLIC.
 --
 -- One DO statement creates the function and revokes PUBLIC's default EXECUTE atomically, even outside a transaction.
 -- Re-applying it replaces only the body and keeps the owner and grants.

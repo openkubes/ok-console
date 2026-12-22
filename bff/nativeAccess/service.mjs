@@ -176,6 +176,9 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     if (!profile) return
     // Interrupted issuance: never minted from, never deleted by name. A known anchor UID is queued for deletion; an
     // unknown one needs the administrator cleanup of the journaled name.
+    // A revoked or replaced enrollment withdraws every credential issued on it (issuance is already refused by 018).
+    await store.retire({ routeId: profile.nativeIssuer.routeId, enrollmentId: profile.nativeIssuer.enrollmentId,
+      clusterUid: profile.clusterUid, requestId: randomUUID() })
     for (const row of await store.interrupted(profile.clusterUid, INTERRUPTED_AFTER_SECONDS)) {
       await store.settle(row.grant_id, row.anchor_uid ? 'RevokePending' : 'CleanupRequired', { requestId: randomUUID(), reason: 'interrupted' })
     }

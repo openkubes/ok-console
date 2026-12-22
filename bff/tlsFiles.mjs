@@ -62,6 +62,15 @@ export const requireMatchingPrivateKey = (leaf, key) => {
   if (!leaf.checkPrivateKey(createPrivateKey(key))) throw new Error('TLS private key does not match the leaf.')
 }
 
+const TLS13_EC_CURVES = new Set(['prime256v1', 'secp384r1', 'secp521r1'])
+
+export const requireTls13Leaf = (leaf) => {
+  const key = leaf.publicKey
+  if (key.asymmetricKeyType === 'ec' && !TLS13_EC_CURVES.has(key.asymmetricKeyDetails?.namedCurve)) {
+    throw new Error('The TLS leaf uses an unsupported elliptic curve for TLS 1.3.')
+  }
+}
+
 export const createTlsPairReload = ({ certificateFile, privateKeyFile, matchesIdentity, publish, warning }) => {
   const fileState = () => [tlsFileState(certificateFile, 'TLS certificate'), tlsFileState(privateKeyFile, 'TLS key')].join('|')
   let activeState
@@ -76,6 +85,7 @@ export const createTlsPairReload = ({ certificateFile, privateKeyFile, matchesId
         if (!certificateIsCurrent(leaf, Date.now()) || !matchesIdentity(leaf)) throw new Error('Invalid TLS leaf.')
         const pair = { cert, key, minVersion: MIN_RELOADED_TLS_VERSION }
         requireMatchingPrivateKey(leaf, key)
+        requireTls13Leaf(leaf)
         createSecureContext(pair)
         if (fileState() !== state) throw new Error('TLS files changed during load.')
         publish(pair)

@@ -7,7 +7,7 @@ import { createAttempt, attachAttempt } from '../diagnostics.mjs'
 
 import { sourceHttpError } from './sourceFailure.mjs'
 
-import { certificateIsCurrent, MIN_RELOADED_TLS_VERSION as MIN_TLS_VERSION, parseCertificates, readTlsFile, requireMatchingPrivateKey, tlsFileState } from '../tlsFiles.mjs'
+import { certificateIsCurrent, MIN_RELOADED_TLS_VERSION as MIN_TLS_VERSION, parseCertificates, readTlsFile, requireMatchingPrivateKey, requireTls13Leaf, tlsFileState } from '../tlsFiles.mjs'
 
 const fetchWithTls = (tls) =>
   (input, options = {}) => new Promise((resolve, reject) => {
@@ -110,6 +110,7 @@ export const createObservedStateMtlsFetchFromFiles = ({
     try {
       key = readTlsFile(privateKeyFile)
       requireMatchingPrivateKey(leaf, key)
+      if (requireCurrent) requireTls13Leaf(leaf)
       secureContext = createSecureContext({ ca, cert, key, minVersion: MIN_TLS_VERSION })
     } catch {
       // A key/leaf mismatch or a CA the context refuses lands here too; name both client files.

@@ -62,6 +62,9 @@ beforeAll(() => {
   }
   issue('rsa-client', 'client-ca', `extendedKeyUsage=clientAuth\nsubjectAltName=URI:${clientIdentity}\n`, undefined, ['rsa:2048'])
   issue('rsa-server', 'new-ca', `extendedKeyUsage=serverAuth\nsubjectAltName=${hostIdentity}\n`, undefined, ['rsa:2048'])
+  const unsupportedCurve = ['ec', '-pkeyopt', 'ec_paramgen_curve:secp256k1']
+  issue('k1-client', 'client-ca', `extendedKeyUsage=clientAuth\nsubjectAltName=URI:${clientIdentity}\n`, undefined, unsupportedCurve)
+  issue('k1-server', 'new-ca', `extendedKeyUsage=serverAuth\nsubjectAltName=${hostIdentity}\n`, undefined, unsupportedCurve)
   for (const [kind, interval] of Object.entries(dates)) {
     issue(`${kind}-server`, 'new-ca', `extendedKeyUsage=serverAuth\nsubjectAltName=${hostIdentity}\n`, interval)
     issue(`${kind}-client`, 'client-ca', `extendedKeyUsage=clientAuth\nsubjectAltName=URI:${clientIdentity}\n`, interval)
@@ -308,6 +311,20 @@ describe('enrolled Pull TLS reload', () => {
     })
   }
 
+  it('keeps the Pull leaf when a replacement uses secp256k1', async ({ onTestFinished }) => {
+    const warning = silence(onTestFinished)
+    const p = await pull(onTestFinished)
+    p.files.publish(pair('k1-client'))
+    p.tick()
+    await p.prepare()
+    expect(p.first.received).toEqual([fingerprint('old-client')])
+    expect(warning.mock.calls).toEqual([[pullWarning('pull')]])
+    p.files.publish(pair('new-client'))
+    p.tick()
+    await p.prepare()
+    expect(p.first.received.at(-1)).toBe(fingerprint('new-client'))
+  })
+
   it('reloads a Pull key with leading EC PARAMETERS', async ({ onTestFinished }) => {
     const p = await pull(onTestFinished)
     p.files.publish(withEcParameters('new-client'))
@@ -506,6 +523,19 @@ describe('Outbound receiver TLS reload', () => {
       expect(await r.post()).toEqual({ status: 204, fp: fingerprint('rsa-server') })
     })
   }
+
+  it('keeps the receiver leaf when a replacement uses secp256k1', async ({ onTestFinished }) => {
+    const tick = receiverClock(onTestFinished)
+    const warning = silence(onTestFinished)
+    const r = await receiver(onTestFinished)
+    r.files.publish(pair('k1-server'))
+    tick()
+    expect(await r.post()).toEqual({ status: 204, fp: fingerprint('old-server') })
+    expect(warning).toHaveBeenCalledTimes(1)
+    r.files.publish(pair('new-server'))
+    tick()
+    expect(await r.post()).toEqual({ status: 204, fp: fingerprint('new-server') })
+  })
 
   it('reloads a receiver key with leading EC PARAMETERS', async ({ onTestFinished }) => {
     const tick = receiverClock(onTestFinished)

@@ -290,7 +290,9 @@ describe('remote leaf rotation runbook', { timeout: 30_000 }, () => {
   it.each([
     ['restore_overlap', '', '0', true],
     ['restore_overlap', 'MANIFEST6=foreign', '1', false],
+    ['restore_overlap', 'save_state() { return 1; }', '1', false],
     ['restore_old_pin', BASELINE, '0', true],
+    ['restore_old_pin', `${BASELINE}; save_state() { return 1; }`, '1', false],
     ['restore_old_pin', '', '1', false],
   ])('%s changes the pin only in a safe Helm state (%s)', (command, setup, status, pinned) => {
     expect(call(command, `PIN=(); ${setup}`)).toMatchObject({ status, pinned })
@@ -320,6 +322,22 @@ describe('remote leaf rotation runbook', { timeout: 30_000 }, () => {
     expect(JSON.parse(run(`echo '{"b":null,"a":1,"tls":{"existingSecret":"x","clientIdentity":"y"}}' | plain`).status)).toEqual({ a: 1, tls: { clientIdentity: 'y' } })
   })
 
+  it('takes the freshness cutoff of the switch only after the new leaf is served', () => {
+    const block = blocks.find(item => /^T_SWITCH=/m.test(item))
+    expect(runbook.match(/\bT_SWITCH=/g)).toHaveLength(1)
+    expect(run(`${block}\necho "$T_SWITCH"`, 'NEW_FP=leaf-new').status).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    expect(run(`trap 'echo "cutoff:\${T_SWITCH:-none}"' EXIT\n${block}`, 'NEW_FP=leaf-new SERVED=leaf-old')).toMatchObject({ exit: 1, status: 'cutoff:none' })
+  })
+
+  it('prepares the installation before the installer runs, and ends temporary access with the window', () => {
+    const at = (text) => { expect(runbook.split(text), text).toHaveLength(2); return runbook.indexOf(text) }
+    expect(at(': "${T_INSTALL:=')).toBeLessThan(at('run the copied install command'))
+    expect(at('run the copied install command')).toBeLessThan(at('observed "$NEW_INTENT" "$NEW_FP" "$T_INSTALL"'))
+    const paragraph = runbook.split('\n\n').find(text => text.startsWith('**At the end of the window**'))
+    expect(paragraph).toMatch(/stop both port-forwards and have any access revoked/)
+    expect(runbook.split('\n\n').find(text => text.includes('until the old leaf has expired'))).not.toMatch(/port-forward|revoked/)
+  })
+
   it('takes the deadline from the intent and never from the time of a resume', () => {
     expect([...runbook.matchAll(/^(.*\bDEADLINE[:=].*)$/gm)].map(match => match[1])).toEqual([`DEADLINE=$(epoch "$(jq -er '.expiresAt' "$WORK/inspect-pending.json")")`])
     expect([...runbook.matchAll(/^.*RECOVERY_DEADLINE[:=].*$/gm)].map(match => match[0])).toEqual([
@@ -339,7 +357,7 @@ describe('remote leaf rotation runbook', { timeout: 30_000 }, () => {
       })
     }
     expect(checked).toBe(6)
-    expect(functions.filter(({ name }) => /^restore_/.test(name)).every(({ text }) => / \|\| return 1; save_state; row /.test(text))).toBe(true)
+    expect(functions.filter(({ name }) => /^restore_/.test(name)).every(({ text }) => / \|\| return 1; save_state \|\| return 1; row /.test(text))).toBe(true)
   })
 
   it('saves every function and every variable that a later block needs', () => {

@@ -291,7 +291,6 @@ If this does not pass within five minutes, stop and use rollback A.
 
 ```bash
 at_baseline
-T_SWITCH=$(date -u +%FT%TZ)
 save_state
 ht "${UPGRADE[@]}" --wait --timeout 90s
 helm_ours
@@ -308,6 +307,7 @@ served() {
   test "$leaf" = "$1"
 }
 served "$NEW_FP"
+T_SWITCH=$(date -u +%FT%TZ)   # only now: an observation from the old Pod must not count
 save_state
 ```
 
@@ -340,11 +340,11 @@ The old leaf must still be valid; `pin-overlap --from new` and `pin-old-only` re
 - **C. Pin already new-only.** Restore the overlap **first**, then continue as in B.
 
 ```bash
-restore_overlap() { helm_safe || return 1; save_state; row pin-overlap "${PIN[@]}" --from new; }   # C only
-restore_old_pin() { at_baseline || return 1; save_state; row pin-old-only "${PIN[@]}"; }           # A, B and C, last
+restore_overlap() { helm_safe || return 1; save_state || return 1; row pin-overlap "${PIN[@]}" --from new; }   # C only
+restore_old_pin() { at_baseline || return 1; save_state || return 1; row pin-old-only "${PIN[@]}"; }           # A, B and C, last
 ```
 
-For B and C, run `helm_back` before `restore_old_pin`. Restart the port-forward after `helm_back` and run `served "$OLD_FP"`. Save a new catalogue file and run `unchanged` with the time of the last step, before and after `restore_old_pin`.
+For B and C, run `helm_back` before `restore_old_pin`. Restart the port-forward after `helm_back` and run `served "$OLD_FP"`. Save a new catalogue file and run `unchanged` twice: before `restore_old_pin` with a time taken after `served` passed, and after it with a time taken after `restore_old_pin`.
 
 ## Rotation 2 — ok-ai, Outbound
 
@@ -467,7 +467,7 @@ render "$WORK/values-plan.json" "$NEW_SECRET" > "$WORK/manifest-expected.yaml"
 
 ### 2.3 Install and complete the browser grant
 
-Select the target cluster as the current context of `KUBECONFIG`, then run the copied install command unchanged. It opens the Console browser for the grant, binds the new certificate, creates the Secret and upgrades Helm with a 90-second bound.
+Run this block **before** the install command. It selects and checks the target cluster, and saves the start time:
 
 ```bash
 export KUBECONFIG="$TARGET_KUBECONFIG"
@@ -475,6 +475,8 @@ test "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')" = "$EX
 : "${T_INSTALL:=$(date -u +%FT%TZ)}"
 save_state
 ```
+
+Then run the copied install command unchanged in the same shell. It opens the Console browser for the grant, binds the new certificate, creates the Secret and upgrades Helm with a 90-second bound.
 
 After a successful installation, verify the release and wait for the first accepted observation. The Console activates the replacement only before its intent expires, so that time is the deadline. `observed` compares it with the database clock.
 
@@ -568,4 +570,6 @@ openssl x509 -in "$WORK/new.crt" -noout -subject -enddate -fingerprint -sha256
 
 Do not start the next cluster until all three hold. Record the new expiry date: these leaves last 30 days and need the next rotation before then.
 
-Keep the old Secret, the capture and the baseline files until the old leaf has expired. Then delete the capture, and stop both port-forwards. If step 1.1 failed before its last line, delete `$WORK/new.key` as well. If audit `SELECT` was granted for the window, have it revoked.
+**At the end of the window**, stop both port-forwards and have any access revoked that was granted for the window, such as `SELECT` on the audit table. If step 1.1 failed before its last line, delete `$WORK/new.key`.
+
+Keep the old Secret, the capture and the baseline files until the old leaf has expired. Then delete the capture.

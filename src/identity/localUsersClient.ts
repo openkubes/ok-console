@@ -10,7 +10,8 @@ export type Role = 'Reader' | 'Administrator' | 'Super Admin'
 /** OK-214 S1: kubeconfig credential metadata. Tokens are never returned. */
 export type KubeconfigCredential = {
   grantId: string, label?: string, issuedAt: string, expiresAt: string | null, lastUsedAt?: string, revokedAt?: string,
-  state: 'Active' | 'Expired' | 'Revoked' | 'Replaced' | 'Inactive',
+  state: 'Active' | 'Expired' | 'Revoked' | 'Replaced' | 'Inactive' | 'Pending' | 'RevocationPending' | 'CleanupRequired',
+  kind?: 'native',
 }
 
 export const localUsersEnabled = ['local', 'local-oidc'].includes(String(import.meta.env.VITE_CONSOLE_AUTH_MODE))

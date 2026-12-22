@@ -1,0 +1,146 @@
+import { readFile } from 'node:fs/promises'
+import { kubernetesRequest } from '../../access-gateway/renewal.mjs'
+
+// ADR-046 amendment (two-role access): one native issuer per explicitly enabled cluster. Each issuer holds its own
+// short-lived token for `openkubes-system/<issuer>` in memory, renews it with a TokenRequest for itself over the
+// cluster's pinned TLS, and never shares token, timer or readiness with another cluster or with the Access Gateway.
+// The seed is a protected read-only mount, read once at start and never written back, logged or stored.
+export const ISSUER_NAMESPACE = 'openkubes-system'
+export const ISSUER_LIFETIME_SECONDS = 3600
+const SKEW_SECONDS = 30
+const MIN_BACKOFF_MS = 5_000
+const MAX_BACKOFF_MS = 300_000
+
+export class IssuerUnavailable extends Error {
+  constructor() { super('The native issuer for this cluster is not ready.') }
+}
+
+const claimsOf = (token) => {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) throw new IssuerUnavailable()
+  return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
+}
+
+// Custody check before use: the exact issuer subject and ServiceAccount UID, the one approved audience, and at most
+// one hour. Only the target API authenticates the token; this binds it to the configured cluster identity.
+export function checkIssuerToken(native, token, seconds) {
+  const claims = claimsOf(token)
+  const sa = claims['kubernetes.io']?.serviceaccount
+  const valid = claims.sub === `system:serviceaccount:${ISSUER_NAMESPACE}:${native.serviceAccount.name}` &&
+    claims['kubernetes.io']?.namespace === ISSUER_NAMESPACE && sa?.name === native.serviceAccount.name &&
+    sa?.uid === native.serviceAccount.uid && Array.isArray(claims.aud) && claims.aud.length === 1 &&
+    claims.aud[0] === native.audience && Number.isInteger(claims.iat) && Number.isInteger(claims.exp) &&
+    claims.exp - claims.iat <= ISSUER_LIFETIME_SECONDS && claims.exp - claims.iat > 0 && claims.exp > seconds + SKEW_SECONDS &&
+    claims.iat <= seconds + SKEW_SECONDS
+  if (!valid) throw new IssuerUnavailable()
+  return claims
+}
+
+export const targetOf = profile => ({ apiOrigin: profile.apiServer, apiCa: Buffer.from(profile.apiCa, 'base64').toString('utf8') })
+
+// The identity this issuer is bound to. A different key is a different issuer: old state is never reused.
+export const issuerKey = profile => JSON.stringify([profile.nativeIssuer.routeId, profile.nativeIssuer.tenantId ?? null,
+  profile.nativeIssuer.enrollmentId, profile.clusterUid, profile.nativeIssuer.serviceAccount.uid, profile.nativeIssuer.generation])
+
+export function createIssuer(profile, { request = kubernetesRequest, readSeed = path => readFile(path, 'utf8'),
+  now = Date.now, schedule = (fn, ms) => setTimeout(fn, ms), cancel = clearTimeout } = {}) {
+  const native = profile.nativeIssuer
+  const target = targetOf(profile)
+  const state = { token: undefined, claims: undefined, timer: undefined, stopped: false, epoch: 0, failures: 0 }
+  const seconds = () => Math.floor(now() / 1000)
+  const usable = () => !state.stopped && state.token !== undefined && state.claims.exp > seconds() + SKEW_SECONDS
+
+  const plan = (delayMs) => {
+    if (state.stopped) return
+    cancel(state.timer)
+    const epoch = state.epoch
+    state.timer = schedule(() => { void renew(epoch) }, Math.max(0, delayMs))
+    state.timer?.unref?.()
+  }
+  // Renew when one third of the issued lifetime remains, independent of credential reads.
+  const planRenewal = () => plan((state.claims.exp - (state.claims.exp - state.claims.iat) / 3) * 1000 - now())
+
+  async function renew(epoch) {
+    if (state.stopped || epoch !== state.epoch || !usable()) return
+    try {
+      const { status, json } = await request(target, {
+        method: 'POST', path: `/api/v1/namespaces/${ISSUER_NAMESPACE}/serviceaccounts/${native.serviceAccount.name}/token`,
+        bearer: state.token,
+        body: { apiVersion: 'authentication.k8s.io/v1', kind: 'TokenRequest',
+          spec: { audiences: [native.audience], expirationSeconds: ISSUER_LIFETIME_SECONDS } },
+      })
+      // A late answer for a stopped, replaced or superseded issuer is discarded.
+      if (state.stopped || epoch !== state.epoch) return
+      if (status !== 201) throw new IssuerUnavailable()
+      const token = json?.status?.token
+      const claims = checkIssuerToken(native, token, seconds())
+      state.token = token
+      state.claims = claims
+      state.failures = 0
+      planRenewal()
+    } catch {
+      if (state.stopped || epoch !== state.epoch) return
+      state.failures += 1
+      // Bounded backoff while the current token is still valid; afterwards the issuer stays unready until a reseed.
+      if (usable()) plan(Math.min(MIN_BACKOFF_MS * 2 ** (state.failures - 1), MAX_BACKOFF_MS,
+        (state.claims.exp - SKEW_SECONDS) * 1000 - now()))
+    }
+  }
+
+  return {
+    profile,
+    async start() {
+      try {
+        const seed = String(await readSeed(native.seedFile)).trim()
+        state.claims = checkIssuerToken(native, seed, seconds())
+        state.token = seed
+        planRenewal()
+      } catch { state.token = undefined; state.claims = undefined }
+      return usable()
+    },
+    ready: usable,
+    // Kubernetes call as this cluster's issuer. Fails closed when the issuer is stopped, expired or never seeded.
+    async call(options) {
+      if (!usable()) throw new IssuerUnavailable()
+      return request(target, { ...options, bearer: state.token })
+    },
+    stop() {
+      state.stopped = true
+      state.epoch += 1
+      cancel(state.timer)
+      state.token = undefined
+      state.claims = undefined
+    },
+  }
+}
+
+// One issuer per explicitly enabled cluster, keyed by its bound identity. A disabled or replaced profile stops the old
+// issuer (cancelling in-flight renewal and discarding its token) before a new one may start.
+export function createIssuerRegistry({ create = createIssuer } = {}) {
+  const issuers = new Map()
+  return {
+    async sync(profiles) {
+      const desired = new Map()
+      for (const profile of profiles.values()) {
+        if (profile.nativeIssuer?.enabled) desired.set(profile.nativeIssuer.clusterId, profile)
+      }
+      for (const [clusterId, entry] of issuers) {
+        const next = desired.get(clusterId)
+        if (!next || issuerKey(next) !== entry.key) {
+          entry.issuer.stop()
+          issuers.delete(clusterId)
+        }
+      }
+      await Promise.all([...desired].filter(([clusterId]) => !issuers.has(clusterId)).map(async ([clusterId, profile]) => {
+        const issuer = create(profile)
+        issuers.set(clusterId, { key: issuerKey(profile), issuer })
+        await issuer.start()
+      }))
+    },
+    get: clusterId => issuers.get(clusterId)?.issuer,
+    clusters: () => [...issuers.keys()],
+    stopAll() {
+      for (const entry of issuers.values()) entry.issuer.stop()
+      issuers.clear()
+    },
+  }
+}

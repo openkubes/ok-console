@@ -215,3 +215,57 @@ describe('standalone kubeconfig startup', () => {
     expect(pool.end).toHaveBeenCalledOnce()
   })
 })
+
+describe('native issuer profiles (ADR-046 two-role access)', () => {
+  const uid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+  const native = (overrides: Record<string, unknown> = {}) => ({
+    enabled: true, enrollmentId: uid(1), serviceAccount: { name: 'console-issuer', uid: uid(2) }, seedFile: '/run/secrets/issuer/seed',
+    accounts: [{ providerId: 'installation-local', subjectId: uid(3), serviceAccount: { name: 'dev-a', uid: uid(4) }, namespace: 'app-a' }],
+    ...overrides,
+  })
+  const nativeOnly = (overrides: Record<string, unknown> = {}) => {
+    const { oidcIssuer, oidcClientId, oidcIssuerCa, ...target } = entry
+    void oidcIssuer; void oidcClientId; void oidcIssuerCa
+    return { ...target, nativeIssuer: native(overrides) }
+  }
+
+  it('accepts a native-only profile with defaults, a generation and no OIDC kubeconfig', async () => {
+    const loaded = (await load([nativeOnly()])).get(route.id)
+    expect(loaded).not.toHaveProperty('oidcIssuer')
+    expect(loaded.nativeIssuer).toMatchObject({ enabled: true, audience: 'https://kubernetes.default.svc.cluster.local',
+      lifetimeSeconds: 28800, clusterId: `cluster-${route.clusterName}`, routeId: route.id, environmentId: route.environmentId, tenantId: route.tenantId })
+    expect(loaded.nativeIssuer.generation).toMatch(/^[0-9a-f]{64}$/)
+  })
+  it('keeps the OIDC profile intact next to a native issuer', async () => {
+    const loaded = (await load([{ ...entry, nativeIssuer: native() }])).get(route.id)
+    expect(loaded.oidcIssuer).toBe(entry.oidcIssuer)
+    expect(loaded.nativeIssuer.enabled).toBe(true)
+  })
+  it('changes the generation when the mapping or issuer identity changes', async () => {
+    const a = (await load([nativeOnly()])).get(route.id).nativeIssuer.generation
+    const b = (await load([nativeOnly({ serviceAccount: { name: 'console-issuer', uid: uid(9) } })])).get(route.id).nativeIssuer.generation
+    expect(a).not.toBe(b)
+  })
+  it.each([
+    ['an unknown key', { extra: true }],
+    ['a relative seed', { seedFile: 'seed' }],
+    ['a foreign audience', { audience: 'vault' }],
+    ['a lifetime above 24 h', { lifetimeSeconds: 86401 }],
+    ['a non-UUID enrollment', { enrollmentId: 'e1' }],
+    ['a non-boolean enable flag', { enabled: 'yes' }],
+    ['a duplicate subject', { accounts: [native().accounts[0], { ...native().accounts[0], serviceAccount: { name: 'dev-b', uid: uid(5) } }] }],
+    ['two subjects on one ServiceAccount UID', { accounts: [native().accounts[0], { ...native().accounts[0], subjectId: uid(6) }] }],
+    ['a mapping without a ServiceAccount UID', { accounts: [{ providerId: 'x', subjectId: 'y', serviceAccount: { name: 'dev-a' } }] }],
+  ])('rejects %s', async (_, overrides) => {
+    await expect(load([nativeOnly(overrides)])).rejects.toThrow(invalid)
+  })
+  it('rejects partial OIDC fields on a native profile', async () => {
+    await expect(load([{ ...nativeOnly(), oidcIssuer: entry.oidcIssuer }])).rejects.toThrow(invalid)
+  })
+  it('requires the pinned Pull route: no unknown route, a mismatched cluster UID or another cluster name', async () => {
+    await expect(load([{ ...nativeOnly(), routeId: 'e1-outbound', clusterUid: uid(7) }])).rejects.toThrow(invalid)
+    await expect(load([{ ...nativeOnly(), clusterUid: uid(7) }])).rejects.toThrow(invalid)
+    await expect(load([nativeOnly({ clusterName: 'e1' })])).rejects.toThrow(invalid)
+    expect((await load([nativeOnly({ clusterName: route.clusterName })])).get(route.id).nativeIssuer.clusterId).toBe(`cluster-${route.clusterName}`)
+  })
+})

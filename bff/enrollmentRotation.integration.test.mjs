@@ -1,0 +1,672 @@
+// @vitest-environment node
+// Rehearses scripts/enrollment-rotation/enrollment-row.mjs in its own disposable database with every migration applied.
+import { execFile, execFileSync } from 'node:child_process'
+import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto'
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer, request as httpsRequest } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import pg from 'pg'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { runOperation } from '../scripts/enrollment-rotation/enrollment-row.mjs'
+import { createObservedStateMtlsFetch } from './adapters/mtlsFetch.mjs'
+import { createEnrollmentHttp } from './enrollment/http.mjs'
+import { createOutboundReceiver } from './enrollment/outbound.mjs'
+import { ENROLLMENT_PATH, OUTBOUND_OBSERVATION_PATH } from './enrollment/settings.mjs'
+import { createEnrollmentStore } from './enrollment/store.mjs'
+import { issueTestCertificate } from './test-fixtures/certificates.mjs'
+
+const connectionString = process.env.OK_CONSOLE_TEST_POSTGRES_URL
+const suite = connectionString ? describe : describe.skip
+const tool = fileURLToPath(new URL('../scripts/enrollment-rotation/enrollment-row.mjs', import.meta.url))
+const DAY = 86_400_000
+const stamp = ms => new Date(ms).toISOString().replace(/[-:T]|\.\d+/g, '')
+
+const scope = { environmentId: 'openkubes-management', tenantId: 'platform' }
+const uid = 'c3b45aab-0000-4000-8000-000000000001'
+const outboundUid = 'c3b45aab-0000-4000-8000-000000000002'
+const secrets = ['session-secret-marker', 'grant-digest-marker', 'subject-marker']
+
+suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_000 }, () => {
+  const database = `enrollment_rotation_${randomBytes(6).toString('hex')}`
+  let admin, pool, client, store, root, captures
+
+  const openssl = (...args) => execFileSync('openssl', args, { cwd: root, stdio: 'ignore' })
+  const issue = (name, { subject = name, eku = 'serverAuth', san = 'DNS:localhost', ca = false, issuer = name, start = Date.now() - DAY,
+    end = Date.now() + 20 * DAY, key } = {}) => {
+    openssl('req', '-new', ...(key ? ['-key', `${key}.key`] : ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', `${name}.key`]),
+      '-out', `${name}.csr`, '-subj', `/CN=${subject}`)
+    issueTestCertificate({ root, name, issuer, selfSigned: issuer === name, startDate: stamp(start), endDate: stamp(end),
+      extensions: `basicConstraints=critical,CA:${ca ? 'TRUE' : 'FALSE'}\n${eku ? `extendedKeyUsage=${eku}\n` : ''}${san ? `subjectAltName=${san}\n` : ''}` })
+  }
+  const file = name => join(root, name)
+  const pem = name => new X509Certificate(readFileSync(file(`${name}.crt`))).toString()
+  const fp = name => new X509Certificate(readFileSync(file(`${name}.crt`))).fingerprint256
+
+  const table = async () => (await pool.query(`SELECT to_jsonb(e) AS row FROM ok_console.cluster_enrollments e
+    ORDER BY environment_id, tenant_id, route_id`)).rows.map(item => item.row)
+  const audits = async () => (await pool.query('SELECT to_jsonb(a) AS row FROM ok_console.cluster_deregistration_audit a ORDER BY intent_id'))
+    .rows.map(item => item.row)
+  const rowOf = async route => (await table()).find(row => row.route_id === route && row.tenant_id === scope.tenantId)
+  const others = (rows, route) => rows.filter(row => row.route_id !== route || row.tenant_id !== scope.tenantId)
+  const without = (row, ...names) => Object.fromEntries(Object.entries(row).filter(([name]) => !names.includes(name)))
+  const flags = values => Object.entries(values).flatMap(([name, value]) => [`--${name}`, value])
+  const run = (operation, values, connection = client) => runOperation(connection, [operation, ...flags(values)])
+  const refused = async (operation, values, message, connection) => {
+    const before = [await table(), await audits()]
+    await expect(run(operation, values, connection)).rejects.toThrow(message)
+    expect([await table(), await audits()]).toEqual(before)
+  }
+
+  const pull = async (routeId, clusterUid, certificate, { tenantId = scope.tenantId, activate = true } = {}) => {
+    const { intent_id: intent } = await store.begin({ routeId, subjectId: 'operator', method: 'OIDC', revision: 'rev', ...scope, tenantId })
+    expect(await store.bind(intent, clusterUid, certificate)).toBe(true)
+    if (activate) expect(await store.activate(intent)).toBe(true)
+    return intent
+  }
+
+  beforeAll(async () => {
+    admin = new pg.Client({ connectionString })
+    await admin.connect()
+    await admin.query(`CREATE DATABASE ${database}`)
+    const url = new URL(connectionString)
+    url.pathname = `/${database}`
+    pool = new pg.Pool({ connectionString: url.href, max: 6 })
+    client = await pool.connect()
+    const directory = new URL('./security/postgres/', import.meta.url)
+    const migrations = readdirSync(directory).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
+    expect(migrations).toContain('007_enrollment_authentication_method.sql')
+    for (const name of migrations) await client.query(readFileSync(new URL(name, directory), 'utf8'))
+    store = createEnrollmentStore(pool)
+
+    root = mkdtempSync(join(tmpdir(), 'enrollment-rotation-'))
+    issue('old')
+    issue('new')
+    issue('foreign')
+    issue('client-ca', { ca: true, eku: '', san: '' })
+    issue('console-client', { issuer: 'client-ca', eku: 'clientAuth', san: '' })
+    issue('expired', { start: Date.now() - 20 * DAY, end: Date.now() - DAY })
+    issue('future', { start: Date.now() + DAY })
+    issue('same-subject', { subject: 'old' })
+    issue('other-san', { san: 'DNS:other.example.test' })
+    issue('extra-san', { san: 'DNS:localhost,DNS:other.example.test' })
+    issue('ca-leaf', { ca: true })
+    issue('issued', { issuer: 'client-ca' })
+    issue('same-name', { issuer: 'client-ca', subject: 'client-ca' })
+    issue('same-key', { issuer: 'client-ca', key: 'client-ca' })
+    issue('client-usage', { eku: 'clientAuth' })
+    issue('both-usages', { eku: 'serverAuth,clientAuth' })
+    issue('long-lived', { end: Date.now() + 40 * DAY })
+    issue('old-peer', { eku: 'clientAuth', san: '' })
+    issue('new-peer', { eku: 'clientAuth', san: '' })
+    issue('third-peer', { eku: 'clientAuth', san: '' })
+    issue('expired-peer', { eku: 'clientAuth', san: '', start: Date.now() - 20 * DAY, end: Date.now() - DAY })
+    writeFileSync(file('malformed.crt'), '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n')
+    writeFileSync(file('noise.crt'), `${pem('new')}trailing text\n`)
+    writeFileSync(file('blank.crt'), '\n')
+    writeFileSync(file('empty.crt'), '')
+    writeFileSync(file('large.crt'), pem('new') + ' '.repeat(4 * 1024 * 1024))
+    mkdirSync(file('directory.crt'))
+    writeFileSync(file('pair.crt'), pem('new') + pem('foreign'))
+  }, 60_000)
+
+  afterAll(async () => {
+    client?.release()
+    await pool?.end()
+    await admin?.query(`DROP DATABASE IF EXISTS ${database}`)
+    await admin?.end()
+    if (root) rmSync(root, { recursive: true, force: true })
+  })
+
+  beforeEach(async () => {
+    await pool.query('TRUNCATE ok_console.cluster_enrollments, ok_console.cluster_deregistration_audit')
+    captures = mkdtempSync(join(root, 'capture-'))
+    // Rows that no operation may touch: another route, and the same route in another tenant.
+    await pull('other', randomUUID(), pem('foreign'))
+    await pool.query(`INSERT INTO ok_console.cluster_enrollments (route_id, intent_id, subject_id, authorization_revision, environment_id, tenant_id, expires_at)
+      VALUES ('target', $1, 'operator', 'rev', $2, 'other-tenant', clock_timestamp())`, [randomUUID(), scope.environmentId])
+  })
+
+  describe('Pull pin rollover', () => {
+    let intent, args
+    beforeEach(async () => {
+      intent = await pull('target', uid, pem('old'))
+      args = { environment: scope.environmentId, tenant: scope.tenantId, route: 'target', uid, intent, hostname: 'localhost',
+        'old-cert': file('old.crt'), 'new-cert': file('new.crt') }
+    })
+    const setPin = value => pool.query('UPDATE ok_console.cluster_enrollments SET server_certificate=$1 WHERE intent_id=$2', [value, intent])
+
+    it('moves old, overlap, new, overlap, old while every other column and row stays the same', async () => {
+      const original = await table()
+      const step = async (operation, extra, before, after) => {
+        await expect(run(operation, { ...args, ...extra })).resolves.toEqual({ operation, route: 'target', changed: 1, intent,
+          before: before.map(fp), after: after.map(fp) })
+        const rows = await table()
+        expect(others(rows, 'target')).toEqual(others(original, 'target'))
+        const row = await rowOf('target')
+        expect(without(row, 'server_certificate')).toEqual(without(original.find(item => item.intent_id === intent), 'server_certificate'))
+        expect(row.server_certificate).toBe(after.map(pem).join(''))
+      }
+      await step('pin-overlap', { from: 'old' }, ['old'], ['old', 'new'])
+      await step('pin-new-only', {}, ['old', 'new'], ['new'])
+      await step('pin-overlap', { from: 'new' }, ['new'], ['old', 'new'])
+      await step('pin-old-only', {}, ['old', 'new'], ['old'])
+      expect(await table()).toEqual(original)
+      expect(await audits()).toEqual([])
+    })
+
+    it('stores values that the Console transport accepts and refuses as intended', async () => {
+      const servers = {}
+      for (const name of ['old', 'new', 'foreign']) {
+        servers[name] = createServer({ key: readFileSync(file(`${name}.key`)), cert: pem(name), ca: pem('client-ca'), requestCert: true,
+          rejectUnauthorized: true, minVersion: 'TLSv1.3' }, (_, response) => response.end(name))
+        await new Promise(done => servers[name].listen(0, '127.0.0.1', done))
+      }
+      const served = async (name) => {
+        const fetch = createObservedStateMtlsFetch({ ca: (await rowOf('target')).server_certificate, certificate: pem('console-client'),
+          privateKey: readFileSync(file('console-client.key')) })
+        return fetch(`https://localhost:${servers[name].address().port}/`).then(response => response.text(), error => error.code)
+      }
+      const outcomes = async () => [await served('old'), await served('new'), await served('foreign')]
+      const denied = 'DEPTH_ZERO_SELF_SIGNED_CERT'
+      try {
+        expect(await outcomes()).toEqual(['old', denied, denied])
+        await run('pin-overlap', { ...args, from: 'old' })
+        expect(await outcomes()).toEqual(['old', 'new', denied])
+        await run('pin-new-only', args)
+        expect(await outcomes()).toEqual([denied, 'new', denied])
+        await run('pin-overlap', { ...args, from: 'new' })
+        expect(await outcomes()).toEqual(['old', 'new', denied])
+        await run('pin-old-only', args)
+        expect(await outcomes()).toEqual(['old', denied, denied])
+      } finally {
+        for (const server of Object.values(servers)) { server.closeAllConnections(); await new Promise(done => server.close(done)) }
+      }
+    })
+
+    it.each([
+      ['an absent row', { route: 'absent' }, /No enrollment row/],
+      ['another environment', { environment: 'other' }, /No enrollment row/],
+      ['another tenant', { tenant: 'other-tenant' }, /not active/],
+      ['another UID', { uid: outboundUid }, /different cluster UID/],
+      ['another intent', { intent: randomUUID() }, /different intent/],
+      ['the wrong starting pin', { from: 'new' }, /current pin is not exactly/],
+      ['a different old leaf', { 'old-cert': 'foreign.crt' }, /current pin is not exactly/],
+      ['an expired new leaf', { 'new-cert': 'expired.crt' }, /expired or not yet valid/],
+      ['a not-yet-valid new leaf', { 'new-cert': 'future.crt' }, /expired or not yet valid/],
+      ['malformed PEM', { 'new-cert': 'malformed.crt' }, /malformed certificate/],
+      ['text around the PEM', { 'new-cert': 'noise.crt' }, /not plain certificate PEM/],
+      ['a private key file', { 'new-cert': 'new.key' }, /not plain certificate PEM/],
+      ['a file with two certificates', { 'new-cert': 'pair.crt' }, /exactly one certificate/],
+      ['the same subject as the old leaf', { 'new-cert': 'same-subject.crt' }, /distinct subjects/],
+      ['a different SAN', { 'new-cert': 'other-san.crt' }, /exactly the expected DNS name/],
+      ['an extra SAN', { 'new-cert': 'extra-san.crt' }, /exactly the expected DNS name/],
+      ['a CA certificate', { 'new-cert': 'ca-leaf.crt' }, /is a CA certificate/],
+      ['a CA-issued leaf', { 'new-cert': 'issued.crt' }, /not self-signed/],
+      ['a leaf signed by another key under its own name', { 'new-cert': 'same-name.crt' }, /not self-signed/],
+      ['a leaf signed by its own key under another name', { 'new-cert': 'same-key.crt' }, /not self-signed/],
+      ['a blank file', { 'new-cert': 'blank.crt' }, /not plain certificate PEM/],
+      ['an empty file', { 'new-cert': 'empty.crt' }, /empty, too large or not a regular file/],
+      ['an oversized file', { 'new-cert': 'large.crt' }, /empty, too large or not a regular file/],
+      ['a directory', { 'new-cert': 'directory.crt' }, /empty, too large or not a regular file/],
+      ['a clientAuth leaf', { 'new-cert': 'client-usage.crt' }, /exactly the serverAuth/],
+      ['a leaf with a second usage', { 'new-cert': 'both-usages.crt' }, /exactly the serverAuth/],
+      ['more than 31 days of validity', { 'new-cert': 'long-lived.crt' }, /more than 31 days/],
+    ])('refuses %s', async (_, change, message) => {
+      const paths = Object.fromEntries(Object.entries(change).map(([name, value]) => [name, name.endsWith('-cert') ? file(value) : value]))
+      await refused('pin-overlap', { ...args, from: 'old', ...paths }, message)
+    })
+
+    it('refuses a stale second run of every step', async () => {
+      await run('pin-overlap', { ...args, from: 'old' })
+      await refused('pin-overlap', { ...args, from: 'old' }, /current pin is not exactly/)
+      await run('pin-new-only', args)
+      await refused('pin-new-only', args, /current pin is not exactly/)
+      await refused('pin-old-only', args, /current pin is not exactly/)
+    })
+
+    it('refuses a foreign second pin and more than two stored certificates', async () => {
+      for (const stored of [pem('old') + pem('foreign'), pem('old') + pem('new') + pem('foreign'), pem('new') + pem('old')]) {
+        await setPin(stored)
+        await refused('pin-new-only', args, /current pin is not exactly/)
+      }
+      await setPin('not a certificate')
+      await refused('pin-new-only', args, /stored certificate is not plain/)
+    })
+
+    it('narrows to new when the old leaf has expired, but never returns to an expired old leaf', async () => {
+      const expired = { ...args, 'old-cert': file('expired.crt') }
+      await setPin(pem('expired'))
+      await run('pin-overlap', { ...expired, from: 'old' })
+      await refused('pin-old-only', expired, /expired or not yet valid/)
+      await run('pin-new-only', expired)
+      await refused('pin-overlap', { ...expired, from: 'new' }, /expired or not yet valid/)
+    })
+
+    it('refuses pending, bound, revoked and Outbound rows', async () => {
+      const values = { ...args, from: 'old' }
+      await pool.query('UPDATE ok_console.cluster_enrollments SET activated_at=NULL WHERE intent_id=$1', [intent])
+      await refused('pin-overlap', values, /not active/)
+      await store.activate(intent)
+      await pool.query(`UPDATE ok_console.cluster_enrollments SET connection_method='Outbound' WHERE intent_id=$1`, [intent])
+      await refused('pin-overlap', values, /not a Pull enrollment/)
+      await pool.query(`UPDATE ok_console.cluster_enrollments SET connection_method='Pull' WHERE intent_id=$1`, [intent])
+      expect(await store.revoke({ routeId: 'target', ...scope, subjectId: 'operator' })).toBe(true)
+      await refused('pin-overlap', values, /not active/)
+    })
+
+    it('refuses when another session holds or has just changed the row', async () => {
+      const other = await pool.connect()
+      try {
+        await other.query('BEGIN')
+        await other.query('SELECT 1 FROM ok_console.cluster_enrollments WHERE intent_id=$1 FOR UPDATE', [intent])
+        await refused('pin-overlap', { ...args, from: 'old' }, /Another session holds the row/)
+        await other.query('UPDATE ok_console.cluster_enrollments SET server_certificate=$1 WHERE intent_id=$2', [pem('foreign'), intent])
+        const waiting = run('pin-overlap', { ...args, from: 'old' }).catch(error => error)
+        await expect.poll(async () => (await pool.query(`SELECT count(*)::int AS count FROM pg_stat_activity
+          WHERE datname=$1 AND wait_event_type='Lock'`, [database])).rows[0].count, { timeout: 10_000 }).toBe(1)
+        await other.query('COMMIT')
+        expect((await waiting).message).toMatch(/current pin is not exactly/)
+        expect((await rowOf('target')).server_certificate).toBe(pem('foreign'))
+      } finally { await other.query('ROLLBACK'); other.release() }
+    })
+
+    it('rolls back when the update does not change exactly one row', async () => {
+      await pool.query(`CREATE FUNCTION skip_update() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+        CREATE TRIGGER skip_update BEFORE UPDATE ON ok_console.cluster_enrollments FOR EACH ROW EXECUTE FUNCTION skip_update()`)
+      try { await refused('pin-overlap', { ...args, from: 'old' }, /exactly one row, not 0/) } finally {
+        await pool.query('DROP TRIGGER skip_update ON ok_console.cluster_enrollments; DROP FUNCTION skip_update()')
+      }
+    })
+
+    it('refuses a table with unreviewed columns', async () => {
+      await pool.query('ALTER TABLE ok_console.cluster_enrollments ADD COLUMN later text')
+      try { await refused('pin-overlap', { ...args, from: 'old' }, /reviewed columns/) } finally {
+        await pool.query('ALTER TABLE ok_console.cluster_enrollments DROP COLUMN later')
+      }
+    })
+
+    it('reports an unconfirmed commit as unknown instead of unchanged', async () => {
+      const lossy = { query: async (text, values) => {
+        const result = await client.query(text, values)
+        if (text === 'COMMIT') throw new Error('connection lost')
+        return result
+      } }
+      const error = await run('pin-overlap', { ...args, from: 'old' }, lossy).catch(failure => failure)
+      expect(error.message).toMatch(/not confirmed\. Run inspect/)
+      expect(error.message).not.toMatch(/Nothing was changed/)
+      await expect(run('inspect', { environment: args.environment, tenant: args.tenant, route: 'target' }))
+        .resolves.toMatchObject({ phase: 'activated', intent, pins: [fp('old'), fp('new')], serverVersion: expect.stringMatching(/^\d+/) })
+    })
+
+    it.each([[[]], [['unknown']], [['pin-new-only']], [['inspect', '--environment', 'a', '--tenant', 'b']],
+      [['capture', ...flags({ environment: 'a', tenant: 'b', route: 'c', method: 'Push', 'cluster-name': 'd', uid, intent: uid, fingerprint: Array(32).fill('AA').join(':'), out: 'e' })]],
+      [['inspect', '--environment', 'a', '--tenant', 'b', '--route', 'c', '--extra', 'd']]])(
+      'refuses the command line %j before any query', async (argv) => {
+        await expect(runOperation({ query: () => { throw new Error('queried') } }, argv)).rejects.toThrow(/Expected one operation|missing or malformed|accepts only/)
+      })
+  })
+
+  describe('capture and Outbound restore', () => {
+    const clusterName = 'ok-shared'
+    const envelope = JSON.parse(readFileSync(new URL('./openKubesObservedState.fixtures.json', import.meta.url), 'utf8')).snapshots['hosting-cluster']
+    let receiver, oldIntent, baseline, capturePath, captureHash
+
+    // Observation times advance on their own, slightly in the past, so a wall-clock correction cannot reorder them.
+    let observation = Date.now() - 100_000
+    const nextObservation = () => new Date(observation += 1000).toISOString()
+
+    // A real mTLS connection to the Console's receiver, presenting the named peer.
+    const submit = async (name, now = nextObservation()) => {
+      const payload = structuredClone(envelope)
+      payload.metadata.observedAt = now
+      for (const item of payload.data.evidence) item.observedAt = now
+      payload.data.clusters.find(cluster => cluster.name === clusterName).profile = 'Kubernetes observation'
+      payload.data.clusterIdentity = { schema: 'openkubes.cluster-identity/v1', kubeSystemUid: outboundUid }
+      const body = JSON.stringify(payload)
+      return new Promise((done, fail) => {
+        const request = httpsRequest({ host: '127.0.0.1', port: receiver.address().port, path: OUTBOUND_OBSERVATION_PATH, method: 'POST', agent: false,
+          servername: 'localhost', ca: pem('old'), cert: pem(name), key: readFileSync(file(`${name}.key`)),
+          headers: { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"', 'Content-Length': Buffer.byteLength(body) },
+        }, (response) => { response.resume(); done(response.statusCode) })
+        request.on('error', fail)
+        request.end(body)
+      })
+    }
+    const begin = async (extra = {}) => (await store.beginOutbound({ routeId: clusterName, subjectId: 'subject-marker', method: 'OIDC', revision: 'rev',
+      ...scope, sessionId: 'session-secret-marker', ...extra })).intent_id
+    const grant = async (intent, peer, clusterUid = outboundUid) => {
+      const digest = randomBytes(32).toString('base64url')
+      expect(await store.issueTerminalGrant({ intent, subjectId: 'subject-marker', method: 'OIDC', revision: 'rev', ...scope, digest, challenge: 'challenge',
+        clusterUid, peer: fp(peer), sessionId: 'session-secret-marker' })).toBe(true)
+      expect(await store.bindTerminalGrant({ intent, clusterUid, certificate: pem(peer), peer: fp(peer), digest, challenge: 'challenge' })).toBe(true)
+    }
+    const registrationStatus = async () => {
+      const outbound = { ...scope, url: new URL('https://receiver.example.test'), namespace: 'observations' }
+      const context = { subject: { method: 'Local', subjectId: 'operator' }, scope: { environmentId: scope.environmentId, tenantIds: [scope.tenantId] } }
+      const http = createEnrollmentHttp({ settings: { routes: new Map(), outbound, chart: {} }, store, localAuth: true, installer: '',
+        authorize: async () => ({ decision: { allowed: true }, context }), readCatalogue: async () => ({ clusters: [] }) })
+      let sent
+      await http({ request: { method: 'GET', headers: {} }, response: {}, pathname: ENROLLMENT_PATH, send: (...answer) => { sent = answer } })
+      return sent
+    }
+    const deregister = intent => store.revoke({ routeId: clusterName, ...scope, subjectId: 'revoker', intent }, true)
+    const identity = () => ({ environment: scope.environmentId, tenant: scope.tenantId, route: baseline.route_id, 'cluster-name': clusterName,
+      uid: outboundUid, intent: oldIntent, fingerprint: fp('old-peer') })
+    const restoreArgs = (phase, intent, currentUid, peer) => ({ ...identity(), capture: capturePath, 'capture-sha256': captureHash, phase,
+      'current-intent': intent, 'current-uid': currentUid ?? 'none', 'current-peer': peer ? fp(peer) : 'none', operator: 'rotation-operator' })
+    const captureRow = async () => {
+      const result = await run('capture', { ...identity(), method: 'Outbound', out: capturePath })
+      captureHash = result.captureSha256
+      return result
+    }
+
+    beforeAll(async () => {
+      receiver = createServer({ key: readFileSync(file('old.key')), cert: pem('old'), requestCert: true, rejectUnauthorized: false },
+        createOutboundReceiver({ store, settings: { ...scope, namespace: 'observations' } }))
+      await new Promise(done => receiver.listen(0, '127.0.0.1', done))
+    })
+    afterAll(async () => { receiver?.closeAllConnections(); await new Promise(done => receiver ? receiver.close(done) : done()) })
+    beforeEach(async () => {
+      oldIntent = await begin()
+      await grant(oldIntent, 'old-peer')
+      expect(await submit('old-peer')).toBe(204)
+      baseline = await rowOf(clusterName)
+      capturePath = join(captures, 'row.json')
+      await captureRow()
+    })
+
+    const phases = {
+      'revoked only': async () => ['revoked', oldIntent, outboundUid, 'old-peer'],
+      'pending unbound': async () => ['pending', await begin(), null, null],
+      'bound before Helm': async () => { const intent = await begin(); await grant(intent, 'new-peer'); return ['bound', intent, outboundUid, 'new-peer'] },
+      // The rollout failed after the new Producer had been bound but before it could submit; an old Pod may still be retrying.
+      'failed rollout': async () => {
+        const intent = await begin()
+        await grant(intent, 'new-peer')
+        expect(await submit('old-peer')).toBe(403)
+        await pool.query(`UPDATE ok_console.cluster_enrollments SET expires_at=clock_timestamp() - interval '1 minute' WHERE intent_id=$1`, [intent])
+        return ['bound', intent, outboundUid, 'new-peer']
+      },
+      'activated replacement': async () => {
+        const intent = await begin()
+        await grant(intent, 'new-peer')
+        expect(await submit('new-peer')).toBe(204)
+        return ['activated', intent, outboundUid, 'new-peer']
+      },
+      'replacement already deregistered': async () => {
+        const intent = await begin()
+        await grant(intent, 'new-peer')
+        expect(await deregister(intent)).toBe(true)
+        return ['revoked', intent, outboundUid, 'new-peer']
+      },
+    }
+
+    it.each(Object.keys(phases))('restores the old enrollment from: %s', async (name) => {
+      // The old Producer keeps submitting between the capture and the deregistration.
+      expect(await submit('old-peer')).toBe(204)
+      expect(await deregister(oldIntent)).toBe(true)
+      const [originalAudit] = await audits()
+      expect(Date.parse(originalAudit.last_observed_at)).toBeGreaterThan(Date.parse(baseline.outbound_observed_at))
+      const state = await phases[name]()
+      const before = await table()
+      const auditsBefore = await audits()
+      const result = await run('restore-outbound', restoreArgs(...state))
+      const replaced = state[0] !== 'revoked'
+      expect(result).toMatchObject({ changed: 1, replacementAudited: replaced ? 1 : 0, replaced: state[1], after: [fp('old-peer')] })
+
+      const row = await rowOf(clusterName)
+      expect(row).toEqual({ ...baseline, intent_id: result.recoveryIntent, enrollment_session_id: null, outbound_snapshot: null,
+        outbound_observed_at: originalAudit.last_observed_at })
+      expect(others(await table(), clusterName)).toEqual(others(before, clusterName))
+      const after = await audits()
+      expect(after).toHaveLength(auditsBefore.length + (replaced ? 1 : 0))
+      expect(after).toEqual(expect.arrayContaining(auditsBefore))
+      expect(after).toContainEqual(originalAudit)
+      expect(after.map(item => item.intent_id)).not.toContain(result.recoveryIntent)
+      if (replaced) expect(after.find(item => item.intent_id === state[1])).toMatchObject({ revoked_by: 'rotation-operator', route_id: clusterName })
+
+      // Before the first submission the registration status still answers, from the audited observation time.
+      const status = await registrationStatus()
+      expect(status).toMatchObject([200, { outbound: { connections: [{ clusterName, state: 'Current' }] } }])
+      if (state[1] !== oldIntent) expect(await submit('new-peer')).toBe(403)
+      const observed = Date.parse(originalAudit.last_observed_at)
+      for (const replayed of [observed - 1, observed]) expect(await submit('old-peer', new Date(replayed).toISOString())).toBe(409)
+      expect(await rowOf(clusterName)).toEqual(row)
+      expect(await submit('old-peer')).toBe(204)
+      expect(await rowOf(clusterName)).toMatchObject({ intent_id: result.recoveryIntent, activated_at: baseline.activated_at,
+        outbound_observed_at: expect.any(String) })
+      expect(await deregister(result.recoveryIntent)).toBe(true)
+      expect((await audits()).map(item => item.intent_id)).toContain(result.recoveryIntent)
+      expect(await submit('old-peer')).toBe(403)
+    })
+
+    it('restores a former Pull route whose pending replacement still reserves the UID and old certificate', async () => {
+      await pool.query('TRUNCATE ok_console.cluster_enrollments, ok_console.cluster_deregistration_audit')
+      const pullIntent = await pull('physical', outboundUid, pem('old'))
+      expect(await store.revoke({ routeId: 'physical', ...scope, subjectId: 'revoker', intent: pullIntent })).toBe(true)
+      const pullRoute = { id: 'physical', expectedClusterUid: outboundUid }
+      oldIntent = await begin({ pullRoute })
+      await grant(oldIntent, 'old-peer')
+      expect(await submit('old-peer')).toBe(204)
+      baseline = await rowOf('physical')
+      expect(baseline).toMatchObject({ outbound_cluster_name: clusterName, inventory_retired: true })
+      capturePath = join(captures, 'former-pull.json')
+      await captureRow()
+      expect(await deregister(oldIntent)).toBe(true)
+      const pending = await begin({ pullRoute })
+      await expect(run('inspect', { environment: scope.environmentId, tenant: scope.tenantId, route: 'physical' }))
+        .resolves.toMatchObject({ phase: 'pending', uid: outboundUid, peer: 'none', clusterName })
+      const { recoveryIntent } = await run('restore-outbound', restoreArgs('pending', pending, outboundUid, null))
+      expect(await rowOf('physical')).toEqual({ ...baseline, intent_id: recoveryIntent, enrollment_session_id: null,
+        outbound_snapshot: null })
+      expect(await submit('old-peer')).toBe(204)
+    })
+
+    it('refuses a second restore, an enrollment that was never deregistered and every foreign current state', async () => {
+      await refused('restore-outbound', restoreArgs('activated', oldIntent, outboundUid, 'old-peer'), /never deregistered/)
+      await deregister(oldIntent)
+      const intent = await begin()
+      await refused('restore-outbound', restoreArgs('pending', randomUUID(), null, null), /different intent than expected/)
+      await refused('restore-outbound', restoreArgs('bound', intent, null, null), /row is pending, not bound/)
+      await refused('restore-outbound', restoreArgs('pending', intent, outboundUid, null), /different cluster UID than expected/)
+      await grant(intent, 'new-peer')
+      await refused('restore-outbound', restoreArgs('bound', intent, outboundUid, 'third-peer'), /different peer than expected/)
+      await refused('restore-outbound', { ...restoreArgs('bound', intent, outboundUid, 'new-peer'), route: 'other' }, /different scope or route/)
+      await run('restore-outbound', restoreArgs('bound', intent, outboundUid, 'new-peer'))
+      await refused('restore-outbound', restoreArgs('bound', intent, outboundUid, 'new-peer'), /different intent than expected/)
+    })
+
+    it('restores the captured values and clears the replacement ones when every one of them differs', async () => {
+      await deregister(oldIntent)
+      const [{ last_observed_at: observed }] = await audits()
+      const intent = await begin()
+      await grant(intent, 'new-peer')
+      // An already revoked replacement: the Console statement does not run again, so only the restore can clear its values.
+      await deregister(intent)
+      const changed = { subject_id: 'someone-else', authorization_revision: 'later', authentication_method: 'Local', outbound_cluster_name: clusterName,
+        enrollment_session_id: 'later-session', terminal_grant_digest: 'later-digest', terminal_grant_challenge: 'later-challenge', terminal_grant_uid: uid,
+        terminal_grant_peer: fp('third-peer'), terminal_grant_expires_at: '2030-01-01T00:00:00+00:00', outbound_snapshot: { later: true } }
+      const names = Object.keys(changed)
+      await pool.query(`UPDATE ok_console.cluster_enrollments SET ${names.map((name, index) => `${name}=$${index + 2}`).join(', ')} WHERE intent_id=$1`,
+        [intent, ...Object.values(changed)])
+      expect(await rowOf(clusterName)).toMatchObject(changed)
+      const { recoveryIntent } = await run('restore-outbound', restoreArgs('revoked', intent, outboundUid, 'new-peer'))
+      const row = await rowOf(clusterName)
+      expect(row).toEqual({ ...baseline, intent_id: recoveryIntent, enrollment_session_id: null, outbound_snapshot: null, outbound_observed_at: observed })
+      for (const name of names.filter(item => item.startsWith('terminal_grant_'))) expect(row[name]).toBeNull()
+    })
+
+    it('refuses when the Console statement does not deregister the replacement', async () => {
+      await deregister(oldIntent)
+      const intent = await begin()
+      await pool.query(`CREATE FUNCTION skip_revoke() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+        CREATE TRIGGER skip_revoke BEFORE UPDATE ON ok_console.cluster_enrollments FOR EACH ROW EXECUTE FUNCTION skip_revoke()`)
+      try { await refused('restore-outbound', restoreArgs('pending', intent, null, null), /could not be deregistered/) } finally {
+        await pool.query('DROP TRIGGER skip_revoke ON ok_console.cluster_enrollments; DROP FUNCTION skip_revoke()')
+      }
+    })
+
+    it('refuses a replacement bound to another cluster and a row that changed its name or method', async () => {
+      await deregister(oldIntent)
+      const intent = await begin()
+      await grant(intent, 'new-peer', uid)
+      await refused('restore-outbound', restoreArgs('bound', intent, uid, 'new-peer'), /foreign cluster/)
+      await pool.query(`UPDATE ok_console.cluster_enrollments SET outbound_cluster_name='renamed' WHERE intent_id=$1`, [intent])
+      await refused('restore-outbound', restoreArgs('bound', intent, uid, 'new-peer'), /effective name/)
+      await pool.query('UPDATE ok_console.cluster_enrollments SET outbound_cluster_name=NULL WHERE intent_id=$1', [intent])
+      await pool.query(`UPDATE ok_console.cluster_enrollments SET connection_method='Pull' WHERE intent_id=$1`, [intent])
+      await refused('restore-outbound', restoreArgs('bound', intent, uid, 'new-peer'), /changed its method/)
+    })
+
+    it.each([
+      ['UID', async () => pull('holder', outboundUid, pem('foreign'))],
+      ['fingerprint', async () => pool.query(`UPDATE ok_console.cluster_enrollments SET peer_fingerprint=$1 WHERE route_id='other'`, [fp('old-peer')])],
+    ])('refuses when another active row holds the %s', async (_, occupy) => {
+      await deregister(oldIntent)
+      await occupy()
+      await refused('restore-outbound', restoreArgs('revoked', oldIntent, outboundUid, 'old-peer'), /Another active enrollment holds this UID or fingerprint/)
+    })
+
+    it.each(['console_cluster_enrollment_live_uid', 'console_cluster_enrollment_live_peer'])('refuses without the unique index %s', async (index) => {
+      await deregister(oldIntent)
+      const { rows: [{ definition }] } = await pool.query(`SELECT pg_get_indexdef(('ok_console.'||$1)::regclass) AS definition`, [index])
+      await pool.query(`DROP INDEX ok_console.${index}`)
+      try { await refused('restore-outbound', restoreArgs('revoked', oldIntent, outboundUid, 'old-peer'), /unique indexes/) } finally { await pool.query(definition) }
+    })
+
+    it.each(['intent_id', 'environment_id', 'tenant_id', 'route_id', 'connection_method', 'cluster_uid', 'registered_by', 'requested_at', 'activated_at'])(
+      'refuses when the audit entry differs in %s', async (column) => {
+        await deregister(oldIntent)
+        const value = { intent_id: randomUUID(), cluster_uid: uid, requested_at: '2020-01-01', activated_at: '2020-01-01', connection_method: 'Pull' }[column] ?? 'changed'
+        await pool.query(`UPDATE ok_console.cluster_deregistration_audit SET ${column}=$1`, [value])
+        await refused('restore-outbound', restoreArgs('revoked', oldIntent, outboundUid, 'old-peer'), /audit does not match/)
+      })
+
+    it.each([
+      ['no', 'NULL::timestamptz', /no last observation/],
+      ['an earlier', "outbound_observed_at - interval '1 millisecond'", /earlier than the captured/],
+      ['a future', "clock_timestamp() + interval '1 minute'", /in the future/],
+    ])('refuses when the audit entry has %s last observation', async (_, value, message) => {
+      await deregister(oldIntent)
+      await pool.query(`UPDATE ok_console.cluster_deregistration_audit SET last_observed_at=(SELECT ${value} FROM ok_console.cluster_enrollments WHERE intent_id=$1)`, [oldIntent])
+      await refused('restore-outbound', restoreArgs('revoked', oldIntent, outboundUid, 'old-peer'), message)
+    })
+
+    it('refuses a missing audit entry for the old or the current intent', async () => {
+      await deregister(oldIntent)
+      const intent = await begin()
+      await deregister(intent)
+      await pool.query('DELETE FROM ok_console.cluster_deregistration_audit WHERE intent_id=$1', [intent])
+      await refused('restore-outbound', restoreArgs('revoked', intent, null, null), /revoked without an audit entry/)
+      await pool.query('DELETE FROM ok_console.cluster_deregistration_audit')
+      await refused('restore-outbound', restoreArgs('revoked', intent, null, null), /audit does not match/)
+    })
+
+    it('refuses a capture that differs from the independent baseline', async () => {
+      await deregister(oldIntent)
+      const args = restoreArgs('revoked', oldIntent, outboundUid, 'old-peer')
+      await refused('restore-outbound', { ...args, environment: 'other' }, /different scope or route/)
+      await refused('restore-outbound', { ...args, tenant: 'other-tenant' }, /different scope or route/)
+      await refused('restore-outbound', { ...args, 'cluster-name': 'other' }, /different effective cluster name/)
+      await refused('restore-outbound', { ...args, uid }, /different cluster UID/)
+      await refused('restore-outbound', { ...args, intent: randomUUID() }, /different intent/)
+      await refused('restore-outbound', { ...args, fingerprint: fp('new-peer') }, /different certificate/)
+      chmodSync(capturePath, 0o640)
+      await refused('restore-outbound', args, /accessible to its owner only/)
+      chmodSync(capturePath, 0o600)
+      appendFileSync(capturePath, ' ')
+      await refused('restore-outbound', args, /recorded SHA-256/)
+      await refused('restore-outbound', { ...args, capture: join(captures, 'absent') }, /cannot be read/)
+    })
+
+    const forged = (change) => {
+      const content = JSON.stringify({ ...baseline, ...change })
+      const path = join(captures, `${randomUUID()}.json`)
+      writeFileSync(path, content, { mode: 0o600 })
+      return { ...restoreArgs('revoked', oldIntent, outboundUid, 'old-peer'), capture: path, 'capture-sha256': createHash('sha256').update(content).digest('hex') }
+    }
+    it('refuses a capture that is not an active Outbound row with one matching live client certificate', async () => {
+      await deregister(oldIntent)
+      await refused('restore-outbound', forged({ revoked_at: baseline.created_at }), /not active/)
+      await refused('restore-outbound', forged({ connection_method: 'Pull' }), /not an Outbound/)
+      await refused('restore-outbound', forged({ peer_fingerprint: fp('new-peer') }), /different certificate/)
+      await refused('restore-outbound', forged({ server_certificate: pem('new-peer') }), /different certificate/)
+      await refused('restore-outbound', forged({ server_certificate: pem('old-peer') + pem('new-peer') }), /different certificate/)
+      await refused('restore-outbound', { ...forged({ server_certificate: pem('expired-peer'), peer_fingerprint: fp('expired-peer') }),
+        fingerprint: fp('expired-peer') }, /recover forward/)
+    })
+
+    it('captures once into an owner-only file and refuses anything but the expected active row', async () => {
+      expect(statSync(capturePath).mode & 0o777).toBe(0o600)
+      expect(JSON.parse(readFileSync(capturePath, 'utf8'))).toEqual(baseline)
+      const args = { ...identity(), method: 'Outbound', out: join(captures, 'second.json') }
+      await refused('capture', { ...args, out: capturePath }, /already exists/)
+      await refused('capture', { ...args, method: 'Pull' }, /not a Pull/)
+      await refused('capture', { ...args, uid }, /different cluster UID/)
+      await refused('capture', { ...args, intent: randomUUID() }, /different intent/)
+      await refused('capture', { ...args, 'cluster-name': 'other' }, /different effective cluster name/)
+      await refused('capture', { ...args, fingerprint: fp('new-peer') }, /different certificate/)
+      await refused('capture', { ...args, out: join(captures, 'absent', 'row.json') }, /directory does not exist/)
+      await refused('capture', { ...args, out: join(capturePath, 'row.json') }, /mode 0700/)
+      const other = await rowOf('other')
+      await refused('capture', { ...args, method: 'Pull', route: 'other', 'cluster-name': 'other', uid: other.cluster_uid, intent: other.intent_id,
+        fingerprint: fp('new') }, /different certificate/)
+      mkdirSync(join(captures, 'open'), { mode: 0o755 })
+      await refused('capture', { ...args, out: join(captures, 'open', 'row.json') }, /mode 0700/)
+      await pool.query('UPDATE ok_console.cluster_enrollments SET peer_fingerprint=$1 WHERE intent_id=$2', [fp('third-peer'), oldIntent])
+      await refused('capture', args, /different certificate/)
+      expect(readdirSync(captures).sort()).toEqual(['open', 'row.json'])
+      expect(readdirSync(join(captures, 'open'))).toEqual([])
+    })
+
+    it('refuses a login that could not finish a rotation or a rollback', async () => {
+      const role = `rotation_${randomBytes(6).toString('hex')}`
+      const limited = await pool.connect()
+      try {
+        await limited.query(`CREATE ROLE ${role}; GRANT USAGE ON SCHEMA ok_console TO ${role}; GRANT SELECT ON ok_console.cluster_enrollments TO ${role}`)
+        const args = { ...identity(), method: 'Outbound', out: join(captures, 'limited.json') }
+        const attempt = async (message) => { await limited.query(`SET ROLE ${role}`); await refused('capture', args, message, limited); await limited.query('RESET ROLE') }
+        await attempt(/cannot update the enrollment table/)
+        // The documented runtime grants: append-only access to the audit table.
+        await limited.query(`GRANT INSERT, UPDATE ON ok_console.cluster_enrollments TO ${role}; GRANT INSERT ON ok_console.cluster_deregistration_audit TO ${role}`)
+        await attempt(/cannot read and append the deregistration audit/)
+        await limited.query(`GRANT SELECT ON ok_console.cluster_deregistration_audit TO ${role}`)
+        await limited.query(`SET ROLE ${role}`)
+        await expect(run('capture', args, limited)).resolves.toMatchObject({ captured: 1 })
+      } finally {
+        await limited.query(`RESET ROLE; DROP OWNED BY ${role}; DROP ROLE ${role}`)
+        limited.release()
+      }
+    })
+
+    it('runs as a command, prints one line and keeps sensitive values out of its output', async () => {
+      await pool.query(`UPDATE ok_console.cluster_enrollments SET terminal_grant_digest='grant-digest-marker' WHERE intent_id=$1`, [oldIntent])
+      const url = new URL(connectionString)
+      const env = { PATH: process.env.PATH, PGPORT: url.port || '5432', PGUSER: url.username, PGPASSWORD: decodeURIComponent(url.password), PGDATABASE: database }
+      const command = (operation, values, change = {}) => promisify(execFile)(process.execPath, [tool, operation, ...flags(values)], { env: { ...env, ...change } })
+        .then(({ stdout, stderr }) => ({ code: 0, stdout, stderr }), ({ code, stdout, stderr }) => ({ code, stdout, stderr }))
+      const out = join(captures, 'command.json')
+      const place = { environment: scope.environmentId, tenant: scope.tenantId, route: clusterName }
+      const results = [await command('inspect', place), await command('capture', { ...identity(), method: 'Outbound', out })]
+      for (const result of results) {
+        expect(result).toMatchObject({ code: 0, stderr: '' })
+        expect(result.stdout.trim().split('\n')).toHaveLength(1)
+      }
+      expect(JSON.parse(results[0].stdout)).toMatchObject({ phase: 'activated', intent: oldIntent, peer: fp('old-peer') })
+      const failures = [await command('inspect', { ...place, route: 'absent' }), await command('inspect', place, { PGPASSWORD: 'wrong-password-marker', PGDATABASE: 'absent' }),
+        await command('inspect', place, { PGHOST: 'db.example.test' }),
+        ...await Promise.all(['PGPORT', 'PGUSER', 'PGPASSWORD', 'PGDATABASE'].map(name => command('inspect', place, { [name]: '' })))]
+      expect(failures.map(({ code, stdout, stderr }) => [code, stdout, stderr])).toEqual([
+        [1, '', 'No enrollment row exists for this scope and route. Nothing was changed.\n'], [1, '', 'The database connection failed.\n'],
+        [1, '', 'Connect through a local port-forward; PGHOST must be unset or 127.0.0.1.\n'], ...Array(4).fill([1, '', 'Set PGPORT, PGUSER, PGPASSWORD and PGDATABASE.\n'])])
+      // The markers are really in the row, so their absence from the output means something.
+      for (const secret of secrets) {
+        expect(readFileSync(out, 'utf8')).toContain(secret)
+        for (const result of [...results, ...failures]) expect(result.stdout + result.stderr).not.toContain(secret)
+      }
+    })
+  })
+})

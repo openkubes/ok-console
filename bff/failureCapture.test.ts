@@ -79,7 +79,7 @@ it('intentional diagnostic failure', async () => {
 it('routes every repository certificate generator through the shared validity-margin fixture helper', () => {
   const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? walk(join(dir, entry.name)) : /\.(?:ts|mjs)$/.test(entry.name) ? [join(dir, entry.name)] : [])
   const generators = walk('bff').filter((path) => !path.endsWith('failureCapture.test.ts')).filter((path) => /openssl\(['"](?:req|genrsa)|execFileSync\(opensslBinary/.test(readFileSync(path, 'utf8')))
-  expect(generators.sort()).toEqual(['bff/d4TrustDiagnostics.test.ts', 'bff/observedStateMtls.test.ts', 'bff/security/d4R9.test.ts', 'bff/test-fixtures/certificates.mjs', 'bff/test-fixtures/d4R11OidcModes.mjs', 'bff/test-fixtures/oidcTokenEndpoint.mjs'])
+  expect(generators.sort()).toEqual(['bff/d4TrustDiagnostics.test.ts', 'bff/enrollmentRotation.integration.test.mjs', 'bff/observedStateMtls.test.ts', 'bff/security/d4R9.test.ts', 'bff/test-fixtures/certificates.mjs', 'bff/test-fixtures/d4R11OidcModes.mjs', 'bff/test-fixtures/oidcTokenEndpoint.mjs'])
   for (const path of generators.filter((path) => path.endsWith('.test.ts'))) {
     const source = readFileSync(path, 'utf8')
     expect(source).toContain('issueTestCertificate(')

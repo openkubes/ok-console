@@ -629,10 +629,12 @@ export const createSessionRuntime = async ({
       // ADR-046 amendment (two-role access): one isolated native issuer per explicitly enabled cluster. Optional and
       // independent of the OIDC kubeconfig and the Local gateway; a cluster without an enabled nativeIssuer has none.
       // It reuses the OIDC kubeconfig's target, freshness and reauthorization fence.
-      if (!isolatedLocal && [...profiles.values()].some(profile => profile.nativeIssuer?.enabled)) {
-        if (!await enrollmentLockReady(localPool)) {
-          throw new SessionRuntimeConfigurationError('Native access requires the reviewed enrollment lock function for its login.')
-        }
+      // Without the reviewed enrollment lock function (missing, unsafe or not granted), or if it cannot be checked, only
+      // native access stays off: no issuer starts and its routes are not registered. Every other path is unaffected.
+      const nativeEnabled = !isolatedLocal && [...profiles.values()].some(profile => profile.nativeIssuer?.enabled)
+      const nativeLock = nativeEnabled && await enrollmentLockReady(localPool).catch(() => false)
+      if (nativeEnabled && !nativeLock) console.error(JSON.stringify({ event: 'NATIVE_ACCESS_DISABLED', cause: 'ENROLLMENT_LOCK_UNAVAILABLE' }))
+      if (nativeLock) {
         const registry = createIssuerRegistry()
         await registry.sync(profiles)
         const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,

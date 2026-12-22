@@ -136,7 +136,7 @@ describe('kubeconfig runtime exclusions', () => {
 
 describe('standalone kubeconfig startup', () => {
   const start = async ({ document = () => JSON.stringify([entry]), configured = true, pepperFile = true,
-    pepperValue = true, local = true } = {}) => {
+    pepperValue = true, local = true, query = async (sql: string) => { void sql; return { rows: [{ allowed: true }] as unknown[] } } } = {}) => {
     const root = await mkdtemp(join(tmpdir(), 'ok-console-profile-test-'))
     const mountedEnrollment = join(root, 'enrollment.json')
     const certificate = join(root, 'public.pem')
@@ -158,7 +158,7 @@ describe('standalone kubeconfig startup', () => {
       return Buffer.from(files.get(path)!)
     })
     const pool = {
-      query: vi.fn(async () => ({ rows: [{ allowed: true }] })),
+      query: vi.fn(query),
       connect: vi.fn(),
       end: vi.fn(async () => {}),
     }
@@ -187,6 +187,42 @@ describe('standalone kubeconfig startup', () => {
       expect(runtime.kubeconfig?.prepare).toBeTypeOf('function')
       expect(fileReader.mock.calls.filter(([name]) => name === file)).toHaveLength(1)
     } finally { await runtime.close() }
+  })
+
+  // ADR-046 two-role access on the canonical split role model: an unavailable or unsafe enrollment lock function turns
+  // off native access only. The Console still starts with its kubeconfig, Local identity and enrollment paths.
+  describe('native access startup gate', () => {
+    const nativeEntry = () => JSON.stringify([{ ...entry, nativeIssuer: { enabled: true, enrollmentId: '00000000-0000-4000-8000-000000000001',
+      serviceAccount: { name: 'console-issuer', uid: '00000000-0000-4000-8000-000000000002' }, seedFile: '/run/secrets/ok-test-absent/seed',
+      accounts: [] } }])
+    const lockCheck = (ready: boolean | Error) => async (sql: string) => {
+      if (!sql.includes('native_lock_enrollment')) return { rows: [{ allowed: true }] }
+      if (ready instanceof Error) throw ready
+      return { rows: [{ ready }] }
+    }
+    it.each([
+      ['an unsafe or ungranted definer', lockCheck(false)],
+      ['a failed readiness query', lockCheck(Object.assign(new Error('permission denied'), { code: '42501' }))],
+    ] as const)('keeps every other path and disables only native access for %s', async (_name, query) => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const { startup } = await start({ document: nativeEntry, query })
+        const runtime = await startup
+        try {
+          expect(runtime.nativeAccessHandler).toBeNull()
+          expect(runtime.kubeconfig?.prepare).toBeTypeOf('function')
+          expect(runtime.localIdentityHandler).toBeTypeOf('function')
+          expect(runtime.enrollment?.project).toBeTypeOf('function')
+          expect(runtime.sessionStore).toBeTruthy()
+          expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'NATIVE_ACCESS_DISABLED', cause: 'ENROLLMENT_LOCK_UNAVAILABLE' }))
+        } finally { await runtime.close() }
+      } finally { log.mockRestore() }
+    })
+    it('enables native access when the reviewed definer is ready', async () => {
+      const { startup } = await start({ document: nativeEntry, query: lockCheck(true) })
+      const runtime = await startup
+      try { expect(runtime.nativeAccessHandler).toBeTypeOf('function') } finally { await runtime.close() }
+    })
   })
 
   it('registers no service for an explicit empty array', async () => {

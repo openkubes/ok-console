@@ -91,6 +91,27 @@ Canonical Local login uses the existing Console URL. The `/ok258-kubernetes` rou
 - Each downloaded kubeconfig carries a **30-day credential** (OK-261), independent of Local sign-out and Console or worker restarts. Each download or copy adds an independent credential up to the installation limit (OK-262, default 5); Administrators revoke individual credentials on the Users page and **Revoke kubeconfigs** revokes them all. Account disablement, access-profile changes, enrollment revocation and RBAC removal deny it at the next request. While the worker credential is unavailable, requests fail until the gateway recovers; the user credential is kept.
 - Use **one gateway-enabled canonical Console replica**. The gateway listener and its worker connection live in the Console process. Restore the ordinary replica count only after disabling the gateway. Apply `013_local_gateway_credentials.sql` and the updated `ok258-dev-grants.sql` before enabling this build.
 
+## Native access enrollment lock (RC.49, disposable qualification only)
+
+Native Developer credentials (ADR-046) lock their Pull enrollment row through `ok_console.native_lock_enrollment`, added by `018_native_enrollment_lock.sql`. The split issuing login keeps read-only enrollment access. On a disposable copy of the Shared DEV roles, the non-superuser owner of `ok_console.cluster_enrollments` (`ok_console`) applies the migration and grants `EXECUTE` in one transaction. The function then belongs to that owner and runs with its privileges. The `ok_console` schema stays owned by `postgres`. Do not run this as a superuser or change the function owner.
+
+```sql
+-- psql -v ON_ERROR_STOP=1 -v issuing_login=<split issuing login>, connected as the enrollment table owner
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+\i bff/security/postgres/018_native_enrollment_lock.sql
+GRANT EXECUTE ON FUNCTION ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text) TO :"issuing_login";
+SELECT p.proowner::regrole AS owner, p.prosecdef, p.proconfig,
+  has_function_privilege('public', p.oid, 'EXECUTE') AS public_execute,
+  has_function_privilege(:'issuing_login', p.oid, 'EXECUTE') AS login_execute
+FROM pg_proc p WHERE p.oid = to_regprocedure('ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)');
+-- Expect owner = the enrollment table owner, prosecdef = t, proconfig = {"search_path=pg_catalog, pg_temp"},
+-- public_execute = f and login_execute = t. Otherwise ROLLBACK.
+COMMIT;
+```
+
+`ok258-dev-grants.sql` with `canonical_local=true` checks the same shape and grants the same `EXECUTE`. If the function is missing, unsafe or not granted, the Console logs `NATIVE_ACCESS_DISABLED` and starts without native access. Its authentication, observation, kubeconfig and gateway paths are unaffected. Native transactions bound idle time between statements to 5 s (`idle_in_transaction_session_timeout`, a stricter server setting is kept), so a stalled or partitioned Console cannot hold the enrollment, account or session row locks. To roll back, revoke the grant. The additive function can stay.
+
 ## Disposable qualification
 
 ```sh

@@ -150,9 +150,16 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
           [native.routeId, native.enrollmentId, profile.clusterUid, environmentId, tenantId, row.server_certificate])
         if (enrolled?.locked !== true || row.intent_id !== native.enrollmentId) return false
         const digest = /^sha256:([A-Za-z0-9_-]{43})$/.exec(context.sessionId ?? '')?.[1]
-        const session = digest && await db.query(`SELECT 1 FROM ok_console.sessions WHERE session_digest = $1 AND revoked_at IS NULL
+        if (!digest) return false
+        // A Local session is locked directly (the canonical login sees its operator's sessions). An OIDC session goes
+        // through the narrowly scoped definer function (019), which matches only an active OIDC session.
+        if (subject.method === 'OIDC') {
+          const { rows: [session] } = await db.query(`SELECT ok_console.native_lock_session($1) AS locked`, [digest])
+          return session?.locked === true
+        }
+        const session = await db.query(`SELECT 1 FROM ok_console.sessions WHERE session_digest = $1 AND revoked_at IS NULL
             AND idle_expires_at > clock_timestamp() AND absolute_expires_at > clock_timestamp() FOR SHARE`, [digest])
-        return session?.rowCount === 1
+        return session.rowCount === 1
       } })
     } catch { delivered = false }
     if (!delivered || !issuer.ready() || registry.get(native.clusterId) !== issuer) {
@@ -169,6 +176,9 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     if (!profile) return
     // Interrupted issuance: never minted from, never deleted by name. A known anchor UID is queued for deletion; an
     // unknown one needs the administrator cleanup of the journaled name.
+    // A revoked or replaced enrollment withdraws every credential issued on it (issuance is already refused by 018).
+    await store.retire({ routeId: profile.nativeIssuer.routeId, enrollmentId: profile.nativeIssuer.enrollmentId,
+      clusterUid: profile.clusterUid, requestId: randomUUID() })
     for (const row of await store.interrupted(profile.clusterUid, INTERRUPTED_AFTER_SECONDS)) {
       await store.settle(row.grant_id, row.anchor_uid ? 'RevokePending' : 'CleanupRequired', { requestId: randomUUID(), reason: 'interrupted' })
     }

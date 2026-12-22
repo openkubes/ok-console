@@ -196,7 +196,7 @@ describe('standalone kubeconfig startup', () => {
       serviceAccount: { name: 'console-issuer', uid: '00000000-0000-4000-8000-000000000002' }, seedFile: '/run/secrets/ok-test-absent/seed',
       accounts: [] } }])
     const lockCheck = (ready: boolean | Error) => async (sql: string) => {
-      if (!sql.includes('native_lock_enrollment')) return { rows: [{ allowed: true }] }
+      if (!sql.includes('prosecdef')) return { rows: [{ allowed: true }] }
       if (ready instanceof Error) throw ready
       return { rows: [{ ready }] }
     }
@@ -215,7 +215,7 @@ describe('standalone kubeconfig startup', () => {
           expect(runtime.localIdentityHandler).toBeTypeOf('function')
           expect(runtime.enrollment?.project).toBeTypeOf('function')
           expect(runtime.sessionStore).toBeTruthy()
-          expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'NATIVE_ISSUANCE_DISABLED', cause: 'ENROLLMENT_LOCK_UNAVAILABLE' }))
+          expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'NATIVE_ISSUANCE_DISABLED', cause: 'LOCK_FUNCTIONS_UNAVAILABLE' }))
         } finally { await runtime.close() }
       } finally { log.mockRestore() }
     })

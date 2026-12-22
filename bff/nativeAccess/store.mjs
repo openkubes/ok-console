@@ -44,15 +44,18 @@ async function transaction(pool, fn) {
   }
 }
 
-// The issuing login may lock the enrollment row only through the 018 definer function. Native issuance stays off unless
-// that login can execute it, the function still runs as its definer with the pinned search path, its owner is not a
-// superuser and PUBLIC cannot execute it.
-export async function enrollmentLockReady(pool) {
-  const { rows: [row] } = await pgQuery(pool, `SELECT COALESCE(bool_and(has_function_privilege(p.oid, 'EXECUTE') AND p.prosecdef
-      AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND NOT o.rolsuper AND NOT o.rolbypassrls
-      AND NOT has_function_privilege('public', p.oid, 'EXECUTE')), false) AS ready
-    FROM pg_proc p JOIN pg_roles o ON o.oid = p.proowner
-    WHERE p.oid = to_regprocedure('ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)')`)
+// The issuing login may lock the enrollment row and an OIDC session row only through the 018 and 019 definer functions.
+// Native issuance stays off unless that login can execute both, each still runs as its definer with the pinned search
+// path, neither owner is a superuser and PUBLIC can execute neither.
+export const NATIVE_LOCK_FUNCTIONS = ['ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)',
+  'ok_console.native_lock_session(text)']
+export async function nativeLocksReady(pool) {
+  // IS TRUE per function: a NULL (for example a reset search path) counts as unsafe, never as absent from bool_and.
+  const { rows: [row] } = await pgQuery(pool, `SELECT count(*) = cardinality($1::text[]) AND COALESCE(bool_and((has_function_privilege(p.oid, 'EXECUTE')
+      AND p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND NOT o.rolsuper AND NOT o.rolbypassrls
+      AND NOT has_function_privilege('public', p.oid, 'EXECUTE')) IS TRUE), false) AS ready
+    FROM unnest($1::text[]) AS signature JOIN pg_proc p ON p.oid = to_regprocedure(signature) JOIN pg_roles o ON o.oid = p.proowner`,
+  [NATIVE_LOCK_FUNCTIONS])
   return row?.ready === true
 }
 
@@ -100,11 +103,12 @@ export function createNativeStore(pool, { installationId, environmentId, tenantI
             COALESCE((SELECT max_active_credentials FROM ok_console.local_credential_policy WHERE singleton), $3::int) AS limit`,
         [grant.account_id, grant.cluster_uid, DEFAULT_MAX_ACTIVE_CREDENTIALS])
         if (capacity.active >= capacity.limit) return { capped: true, limit: capacity.limit }
+        // The grant records the Console's environment and tenant; row security and the scope trigger (020) keep it there.
         await pgQuery(db, `INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, issued_at, expires_at,
-            route_id, cluster_uid, enrollment_id, service_account, service_account_uid, anchor_name, native_state)
-          VALUES ($1, 'native', $2, $3, clock_timestamp(), clock_timestamp() + make_interval(secs => $4), $5, $6, $7, $8, $9, $10, 'Starting')`,
+            route_id, cluster_uid, enrollment_id, service_account, service_account_uid, anchor_name, native_state, environment_id, tenant_id)
+          VALUES ($1, 'native', $2, $3, clock_timestamp(), clock_timestamp() + make_interval(secs => $4), $5, $6, $7, $8, $9, $10, 'Starting', $11, $12)`,
         [grant.grant_id, grant.account_id, grant.revision, grant.lifetime_seconds, grant.route_id, grant.cluster_uid, grant.enrollment_id,
-          grant.service_account, grant.service_account_uid, grant.anchor_name])
+          grant.service_account, grant.service_account_uid, grant.anchor_name, environmentId, tenantId])
         await audit(db, grant, { requestId, operation: 'native-journal', outcome: 'started', status: 202 })
         return { journaled: true }
       })
@@ -163,6 +167,22 @@ export function createNativeStore(pool, { installationId, environmentId, tenantI
             AND ($3::uuid IS NULL OR grant_id = $3::uuid)
           RETURNING ${NATIVE_COLUMNS}`, [accountId, clusterUid, grantId ?? null])
         await audited(rows, requestId, grantId ? 'native-revoke-one' : 'native-revoke', 'revoke-pending', 202)(db)
+        return rows.length
+      })
+    },
+
+    // Credentials of a cluster whose pinned enrollment is no longer active (revoked or replaced): queue their revocation,
+    // so the original issuer deletes their anchors before the route can be re-enrolled (020 guard). Audited per grant.
+    async retire({ routeId, enrollmentId, clusterUid, requestId }) {
+      return transaction(pool, async (db) => {
+        await durable(db)
+        const { rows } = await pgQuery(db, `UPDATE ok_console.local_gateway_credentials SET native_state = 'RevokePending',
+            revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked')
+          WHERE kind = 'native' AND route_id = $1 AND cluster_uid = $3::uuid AND native_state IN ('Starting', 'Issued')
+            AND NOT EXISTS (SELECT 1 FROM ok_console.cluster_enrollments e WHERE e.route_id = $1 AND e.intent_id = $2::uuid
+              AND e.cluster_uid = $3::uuid AND e.environment_id = $4 AND e.tenant_id = $5 AND e.revoked_at IS NULL)
+          RETURNING ${NATIVE_COLUMNS}`, [routeId, enrollmentId, clusterUid, environmentId, tenantId])
+        await audited(rows, requestId, 'native-enrollment-withdrawn', 'revoke-pending', 202)(db)
         return rows.length
       })
     },

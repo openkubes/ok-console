@@ -27,6 +27,7 @@ not approve any live change: applying it to a shared environment is a separate, 
 | `OK_CONSOLE_OIDC_CLIENT_SECRET_FILE` | Mounted Secret file with the client secret |
 | `OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE` | Mounted reviewed subject mapping (`version: v1`) |
 | `OK_CONSOLE_OIDC_TIMEOUT_SECONDS` | Optional, 1–30 (default 5) |
+| `OK_CONSOLE_OIDC_REQUIRED_AMR` | Optional, comma-separated authentication methods every sign-in must prove in its signed ID token's `amr` claim, for example `pwd,otp` (Keycloak AMR mapper with password and OTP references). Unset by default: no `amr` check. |
 | `OK_CONSOLE_LOCAL_ACCESS_MODE` | `breakglass` |
 | `OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE` | Mounted BreakGlass account file |
 | `OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE` | Mounted 32-byte base64 pepper (also keys the authentication audit) |

@@ -29,7 +29,10 @@ const validHashModes = {
   'valid-at-hash-rs384': { alg: 'RS384', atHash: 'ivvhCAIPPdiKaQfSrLGJMJd1tkSud_Nw' },
   'valid-at-hash-rs512': { alg: 'RS512', atHash: 'PU4Lv_pB-3RFN5930VbLjW8_I_y2tgLhbDJ9kF-QeUk' },
 }
-const modes = ['positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', ...Object.keys(validHashModes), 'missing-id-token', 'nonstring-sub', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
+// Sign-in assurance policy (OK_CONSOLE_OIDC_REQUIRED_AMR=pwd,otp): the signed amr claim per mode; undefined omits it.
+const REQUIRED_AMR = ['pwd', 'otp']
+const amrModes = { 'amr-mfa': ['otp', 'pwd'], 'amr-password-only': ['pwd'], 'amr-missing': undefined, 'amr-malformed': 'pwd otp', 'amr-non-string': ['pwd', 1] }
+const modes = [...Object.keys(amrModes), 'positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', ...Object.keys(validHashModes), 'missing-id-token', 'nonstring-sub', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
 
 
 let activeChild
@@ -158,6 +161,7 @@ export const createCallbackIssuer = async (root, mode = 'positive') => {
       if (vector) claims.at_hash = vector.atHash
       if (bound.mode === 'bad-at-hash') claims.at_hash = createHash('sha256').update(accessToken + '-different', 'ascii').digest().subarray(0, 16).toString('base64url')
       if (bound.mode === 'null-at-hash') claims.at_hash = null
+      if (amrModes[bound.mode] !== undefined) claims.amr = amrModes[bound.mode]
       if (bound.mode === 'non-ascii-at-hash') claims.at_hash = createHash('sha256').update(accessToken, 'utf8').digest().subarray(0, 16).toString('base64url')
       const payload = encode(claims)
       // Invalid algorithm modes still sign with RSA: only the declared algorithm changes.
@@ -201,7 +205,7 @@ const flow = async (root, mode) => {
     for (const method of Object.keys(originals)) console[method] = (...args) => lines.push(format(...args))
     let protocol
     try {
-      protocol = await createOidcProtocolClient({ issuer: fixture.issuer, clientId, clientSecret })
+      protocol = await createOidcProtocolClient({ issuer: fixture.issuer, clientId, clientSecret, ...(mode in amrModes ? { requiredAmr: REQUIRED_AMR } : {}) })
     } catch (error) {
       if (!['untrusted-tls', 'http-issuer'].includes(mode)) throw error
       // Discovery fails before a handler/session store can be constructed.
@@ -298,7 +302,7 @@ const flow = async (root, mode) => {
       return { start: { status: start.status, method: location.searchParams.get('code_challenge_method'), challengeMatches: location.searchParams.get('code_challenge') === challenge(transaction.codeVerifier), stateMatches: location.searchParams.get('state') === transaction.state, nonceMatches: location.searchParams.get('nonce') === transaction.nonce, redirectMatches: location.searchParams.get('redirect_uri') === redirectUri }, first, replay: second }
     }
     // Keep unexpected grants observable in assertion/mutation runs without printing raw cookies.
-    const initial = await login({ replay: mode === 'replay', allowSession: Boolean(validHashModes[mode]) || ['positive', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'jwks-rotation'].includes(mode) })
+    const initial = await login({ replay: mode === 'replay', allowSession: Boolean(validHashModes[mode]) || mode in amrModes || ['positive', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'jwks-rotation'].includes(mode) })
     if (mode !== 'jwks-rotation') return { mode, rejected: fixture.records.rejected, ...initial }
     setTime(1)
     const warm = (await login({ allowSession: true })).first

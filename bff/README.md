@@ -727,6 +727,7 @@ logging error text:
 | OAUTH_INVALID_RESPONSE with own token-response context lacking id_token | OIDC_ID_TOKEN_MISSING | Token endpoint omitted the required ID token. |
 | OAUTH_JWT_CLAIM_COMPARISON_FAILED | OAUTH_JWT_CLAIM_COMPARISON_FAILED | Library rejected an ID-token claim such as issuer, audience, nonce, or multi-audience authorized party. |
 | BFF ID-token claim policy | OIDC_ID_TOKEN_IAT_INVALID / OIDC_ID_TOKEN_AZP_INVALID / OIDC_ID_TOKEN_AT_HASH_INVALID | Issued-at, present authorized party, or present access-token hash did not meet the policy above. |
+| BFF sign-in assurance policy | OIDC_ID_TOKEN_AMR_INSUFFICIENT | `OK_CONSOLE_OIDC_REQUIRED_AMR` is set (for example `pwd,otp`) and the signed ID token's `amr` claim is missing, malformed or lacks a required method. No session is created. |
 | OAUTH_INVALID_RESPONSE (e.g. state check or wrong signature) | OAUTH_INVALID_RESPONSE | State, ID-token signature, or another response validation failed. |
 
 The same TLS codes appear on TRANSACTION_STORE, SESSION_STORE, AUDIT and LOCAL_ACCESS_FAILED lines over pg TLS.

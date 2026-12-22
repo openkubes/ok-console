@@ -404,11 +404,17 @@ export const createSessionRuntime = async ({
       )
       const redirectUri = `${expectedOrigin}/api/console/v0/auth/oidc/callback`
       const successRedirect = localRedirect(env.OK_CONSOLE_OIDC_SUCCESS_REDIRECT ?? '/', expectedOrigin)
+      // Optional: authentication methods every OIDC sign-in must prove in its signed ID token, e.g. "pwd,otp".
+      const requiredAmr = env.OK_CONSOLE_OIDC_REQUIRED_AMR === undefined ? [] : env.OK_CONSOLE_OIDC_REQUIRED_AMR.split(',')
+      if (requiredAmr.length > 8 || requiredAmr.some(value => !/^[A-Za-z0-9_-]{1,32}$/.test(value))) {
+        throw new SessionRuntimeConfigurationError('OK_CONSOLE_OIDC_REQUIRED_AMR must list one to eight authentication methods.')
+      }
       const discover = () => oidcProtocolFactory({
         issuer,
         clientId,
         clientSecret,
         timeoutSeconds: boundedInteger(env, 'OK_CONSOLE_OIDC_TIMEOUT_SECONDS', 5, 1, 30),
+        requiredAmr,
       })
       const protocol = await discover().catch((error) => { if (!ordinaryLocal || canonicalLocal) throw error; return null })
       const auditPepper = await secretFile(required(env, 'OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE'), 'OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE', fileReader)

@@ -215,10 +215,33 @@ describe('session runtime configuration', () => {
     })
 
     expect(oidcProtocolFactory).toHaveBeenCalledWith({
-      issuer: 'https://identity.example/', clientId: 'ok-console', clientSecret: 'client-secret', timeoutSeconds: 5,
+      issuer: 'https://identity.example/', clientId: 'ok-console', clientSecret: 'client-secret', timeoutSeconds: 5, requiredAmr: [],
     })
     expect(transactionStoreFactory).toHaveBeenCalled()
     expect(runtime.oidcHandler).toEqual(expect.any(Function))
+  })
+
+  it('passes an explicit sign-in assurance policy to the protocol client and rejects a malformed one', async () => {
+    const start = (requiredAmr: string) => {
+      const oidcProtocolFactory = vi.fn(async () => ({ marker: 'protocol' }))
+      return { oidcProtocolFactory, runtime: createSessionRuntime({
+        env: { ...baseEnv, OK_CONSOLE_OIDC_ENABLED: 'true', OK_CONSOLE_OIDC_PROVIDER_ID: 'provider-1',
+          OK_CONSOLE_OIDC_ISSUER: 'https://identity.example/', OK_CONSOLE_OIDC_CLIENT_ID: 'ok-console',
+          OK_CONSOLE_OIDC_CLIENT_SECRET_FILE: '/run/secrets/oidc-client-secret', OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE: '/run/secrets/oidc-subjects',
+          OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE: '/run/secrets/local-pepper', OK_CONSOLE_OIDC_REQUIRED_AMR: requiredAmr },
+        fileReader, poolFactory: () => ({ end: async () => {} }), storeFactory: () => ({ authorize: vi.fn(), create: vi.fn() }),
+        transactionStoreFactory: () => ({ create: vi.fn(), consume: vi.fn() }), oidcProtocolFactory,
+        authenticationAuditFactory: () => ({ record: vi.fn() }),
+      }) }
+    }
+    const enabled = start('pwd,otp')
+    await enabled.runtime
+    expect(enabled.oidcProtocolFactory).toHaveBeenCalledWith(expect.objectContaining({ requiredAmr: ['pwd', 'otp'] }))
+    for (const malformed of ['', 'pwd,', 'pwd, otp', 'a,b,c,d,e,f,g,h,i']) {
+      const rejected = start(malformed)
+      await expect(rejected.runtime).rejects.toThrow('OK_CONSOLE_OIDC_REQUIRED_AMR')
+      expect(rejected.oidcProtocolFactory).not.toHaveBeenCalled()
+    }
   })
 
   it('wires bootstrap only from mounted verifier mappings with durable throttle and audit ports', async () => {

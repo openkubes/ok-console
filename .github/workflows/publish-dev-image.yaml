@@ -37,8 +37,6 @@ jobs:
           --health-interval 2s
           --health-timeout 2s
           --health-retries 15
-    env:
-      OK_CONSOLE_TEST_POSTGRES_URL: postgresql://postgres:ok_console_test_only@127.0.0.1:5432/ok_console_test
     steps:
       - name: Check out the tagged revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -72,6 +70,8 @@ jobs:
       - name: Verify PostgreSQL suites serially
         # A non-database failure must not prevent the database suites from running.
         if: ${{ !cancelled() }}
+        env:
+          OK_CONSOLE_TEST_POSTGRES_URL: postgresql://postgres:ok_console_test_only@127.0.0.1:5432/ok_console_test
         run: |
           # Match verify.yaml's browser provisioning; all 26 cases include Chromium.
           sudo find /etc/apt/sources.list.d -maxdepth 1 -type f \

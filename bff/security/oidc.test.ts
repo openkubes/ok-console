@@ -84,6 +84,8 @@ describe('OIDC HTTP flow', () => {
       subject: { id: 'user-1', providerId: 'provider-1', subjectId: 'provider-subject-1', displayName: 'Mapped User', method: 'OIDC', assurance: ['Federated'] },
       scope: { environmentId: 'prod', tenantIds: ['platform'] },
       permissions: ['platform.read'], authorizationRevision: 'rbac-9',
+      // No amr in these claims: the session records no verified authentication methods.
+      verifiedAmr: [],
     })
     expect(target.result.status).toBe(303)
     expect(target.result.headers?.Location).toBe('/#/overview')

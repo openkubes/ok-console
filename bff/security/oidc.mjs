@@ -5,6 +5,7 @@ import { currentLifecycle, boundedCorrelation, startErrorCode } from '../diagnos
 import { deliverIssuedSession, RESPONSE_FAILED, WITHDRAWN_REASON } from './issuedSession.mjs'
 import * as client from 'openid-client'
 import { clearOidcTransactionCookie } from './oidcTransactionStore.mjs'
+import { normalizeAmr } from './session.mjs'
 
 const START_PATH = '/api/console/v0/auth/oidc/start'
 const CALLBACK_PATH = '/api/console/v0/auth/oidc/callback'
@@ -18,7 +19,11 @@ const ACCESS_TOKEN_DIGESTS = new Map([
 ])
 const invalidClaim = code => Object.assign(new Error('OIDC ID-token claim policy rejected the token.'), { code })
 
-const validateIdTokenPolicy = (tokens, claims, clientId) => {
+// Optional sign-in assurance policy (for example Keycloak password + OTP for Developers on Shared DEV): every required
+// authentication method must appear in the signed ID token's amr claim. Disabled (empty) by default.
+const validateIdTokenPolicy = (tokens, claims, clientId, requiredAmr) => {
+  const amr = normalizeAmr(claims.amr)
+  if (requiredAmr.length && (!amr || !requiredAmr.every(value => amr.includes(value)))) throw invalidClaim('OIDC_ID_TOKEN_AMR_INSUFFICIENT')
   if (!Number.isFinite(claims.iat) || claims.iat > Math.floor(Date.now() / 1000) + CLOCK_TOLERANCE_SECONDS) {
     throw invalidClaim('OIDC_ID_TOKEN_IAT_INVALID')
   }
@@ -58,7 +63,7 @@ const CALLBACK_STEPS = new Set(['TRANSACTION_STORE', 'TOKEN_EXCHANGE', 'SUBJECT_
 export { startErrorCode } from '../diagnostics.mjs'
 
 
-export const createOidcProtocolClient = async ({ issuer, clientId, clientSecret, timeoutSeconds = 5 }) => {
+export const createOidcProtocolClient = async ({ issuer, clientId, clientSecret, timeoutSeconds = 5, requiredAmr = [] }) => {
   const configuration = await client.discovery(
     new URL(issuer),
     clientId,
@@ -84,7 +89,7 @@ export const createOidcProtocolClient = async ({ issuer, clientId, clientSecret,
       if (typeof tokens.id_token !== 'string') throw new Error('OIDC ID Token is required.')
       const claims = tokens.claims()
       if (!claims || typeof claims.sub !== 'string') throw new Error('OIDC subject is required.')
-      validateIdTokenPolicy(tokens, claims, clientId)
+      validateIdTokenPolicy(tokens, claims, clientId, requiredAmr)
       return claims
     },
   }
@@ -194,7 +199,8 @@ export const createOidcHttpHandler = ({
       return true
     }
     step = 'SESSION_STORE'
-    const issued = await sessionStore.create(authorization)
+    // The verified amr of this signed ID token, kept apart from the mapping's assurance labels (none if malformed).
+    const issued = await sessionStore.create({ ...authorization, verifiedAmr: normalizeAmr(claims.amr) ?? [] })
     step = 'AUDIT'
     await audit({ method: 'OIDC', outcome: 'Granted', cause: 'VERIFIED', correlationId, reason: 'OIDC session established' })
     step = 'OTHER'

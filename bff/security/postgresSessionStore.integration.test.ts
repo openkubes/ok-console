@@ -12,6 +12,9 @@ import { createLocalAccessVerifier, PostgresLocalAccessAudit, PostgresLocalAcces
 import { PostgresSessionStore, SessionStoreError } from './postgresSessionStore.mjs'
 import { createLocalAccessHttpHandler } from './localAccessHttp.mjs'
 import { readSessionCookie } from './session.mjs'
+import { createStaticOidcIdentityMapper } from './oidc.mjs'
+import { AMR_LIMIT, sessionMeetsRequiredAmr } from './session.mjs'
+import { createNativeAccess } from '../nativeAccess/service.mjs'
 
 const connectionString = process.env.OK_CONSOLE_TEST_POSTGRES_URL
 const subject = {
@@ -64,6 +67,60 @@ suite('ADR-038 PostgreSQL Session Store conformance', () => {
     scope,
     permissions,
     authorizationRevision: 'mapping-revision-7',
+  })
+
+  // RC.49 Increment 3: OK_CONSOLE_OIDC_REQUIRED_AMR applies to persisted sessions, only through verified amr recorded at
+  // sign-in, never through assurance labels.
+  it('denies persisted OIDC sessions without the required verified amr, also for rotation and native issuance', async () => {
+    const mapper = (assurance: string[]) => createStaticOidcIdentityMapper({ providerId: 'keycloak', environmentId: scope.environmentId,
+      authorizationRevision: 'mapping-revision-7',
+      subjects: [{ providerSubject: 'dev-1', identityId: 'dev-1', displayName: 'Developer', assurance, tenantIds: scope.tenantIds, permissions }] })
+    const signIn = async (verifiedAmr?: string[], assurance = ['Federated']) =>
+      store.create({ ...await mapper(assurance)({ sub: 'dev-1' }) as never, ...(verifiedAmr ? { verifiedAmr } : {}) })
+    const legacy = await signIn()
+    const staticLabels = await signIn(undefined, ['Federated', 'amr:pwd', 'amr:otp', 'pwd', 'otp'])
+    const passwordOnly = await signIn(['pwd'])
+    const mfa = await signIn(['otp', 'pwd'])
+    const local = await store.create({ subject: { ...subject, method: 'Local', providerId: 'installation-local' }, scope, permissions, authorizationRevision: 'local:subject-01K34:1' })
+    expect((await store.resolve(mfa.cookie, { touch: false }))).toMatchObject({ verifiedAmr: ['otp', 'pwd'], subject: { assurance: ['Federated'] } })
+    expect((await store.resolve(legacy.cookie, { touch: false }))?.verifiedAmr).toEqual([])
+    // Create applies the same normalization and limits as the callback; only OIDC sessions carry verified amr.
+    for (const verifiedAmr of [Array.from({ length: AMR_LIMIT + 1 }, (_, index) => `m${index}`), ['x'.repeat(33)], ['pwd', 'pwd'], ['pwd otp']]) {
+      await expect(signIn(verifiedAmr)).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    }
+    await expect(store.create({ subject: { ...subject, method: 'Local' }, scope, permissions, authorizationRevision: 'r', verifiedAmr: ['otp'] } as never))
+      .rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    const policy = (requiredAmr: string[]) => new PostgresSessionStore({ allowedMethods: ['OIDC', 'BreakGlass', 'Bootstrap', 'Local'], pool, codec,
+      deploymentEpoch: 'epoch-test-1', authorizationRevisionValidator: async () => true,
+      contextValidator: async (context: Parameters<typeof sessionMeetsRequiredAmr>[0]) => sessionMeetsRequiredAmr(context, requiredAmr) })
+    const resolved = async (enforcing: PostgresSessionStore, issued: { cookie: string }) => Boolean(await enforcing.resolve(issued.cookie, { touch: false }))
+    // Disabled (default): every session keeps working.
+    const disabled = policy([])
+    for (const issued of [legacy, staticLabels, passwordOnly, mfa, local]) expect(await resolved(disabled, issued)).toBe(true)
+    // Enabled or tightened: legacy, static-label and insufficient OIDC sessions are denied.
+    const enabled = policy(['pwd', 'otp'])
+    expect(await Promise.all([legacy, staticLabels, passwordOnly, mfa, local].map(issued => resolved(enabled, issued))))
+      .toEqual([false, false, false, true, true])
+    const request = { permission: 'clusters.read', environmentId: scope.environmentId, tenantId: 'tenant-platform' }
+    expect((await enabled.authorizeContext(staticLabels.cookie, request)).decision).toMatchObject({ allowed: false, reason: 'INVALID_CONTEXT' })
+    expect((await enabled.authorizeContext(mfa.cookie, request)).decision).toMatchObject({ allowed: true })
+    // Rotation refuses a non-compliant session and carries the verified amr of a compliant one.
+    expect(await enabled.rotate(staticLabels.cookie)).toBeNull()
+    const rotated = await enabled.rotate(mfa.cookie)
+    expect(await enabled.resolve(rotated!.cookie, { touch: false })).toMatchObject({ verifiedAmr: ['otp', 'pwd'] })
+    // Native issuance authorizes through the same session store: a non-compliant session is refused (403) before any
+    // target lookup; a compliant one passes the session check (404: no native profile in this fixture).
+    const native = createNativeAccess({ profiles: new Map(), registry: { get: () => undefined, clusters: () => [] }, store: {},
+      kubeconfig: null, readCatalogue: async () => ({}), authorize: async () => ({ allowed: false }), sessions: enabled,
+      expectedOrigin: 'https://console.invalid', environmentId: scope.environmentId, tenantId: 'tenant-platform' } as never)
+    const availability = async (issued: { cookie: string }) => {
+      let status = 0
+      await native.handler({ request: { method: 'GET', url: '/api/console/v0/clusters/cluster-a/native-kubeconfig-availability', socket: {},
+        headers: { cookie: issued.cookie.split(';')[0] } }, response: { headersSent: false, writeHead: (code: number) => { status = code }, end: () => {} } } as never)
+      return status
+    }
+    expect([await availability(legacy), await availability(staticLabels), await availability(passwordOnly), await availability(rotated!)])
+      .toEqual([403, 403, 403, 404])
   })
 
   it('stores only a digest key, CSRF digest and encrypted context', async () => {

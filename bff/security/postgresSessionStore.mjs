@@ -11,6 +11,7 @@ import {
   readSessionCookie,
   sessionCookie,
   sessionLifetimesFor,
+  normalizeAmr,
   validateSessionCreationInput,
   validSessionString,
 } from './session.mjs'
@@ -72,6 +73,7 @@ const rowContext = (row, codec) => {
   try {
     payload = codec.decrypt({ keyId: row.key_id, ciphertext: row.context_envelope })
     validateSessionCreationInput(payload)
+    if (payload.verifiedAmr !== undefined && normalizeAmr(payload.verifiedAmr)?.length !== payload.verifiedAmr.length) throw new Error('Invalid amr.')
   } catch (error) {
     if (error instanceof SessionEnvelopeError || error instanceof Error) {
       throw new SessionStoreError('DECRYPT_FAILED')
@@ -87,6 +89,8 @@ const rowContext = (row, codec) => {
     subject: payload.subject,
     scope: payload.scope,
     permissions: payload.permissions,
+    // Only the OIDC callback records it; sessions from before it existed have none.
+    verifiedAmr: payload.verifiedAmr ?? [],
     authorizationRevision: row.authorization_revision,
     deploymentEpoch: row.deployment_epoch,
     session: {
@@ -142,15 +146,17 @@ export class PostgresSessionStore {
     this.now = now
   }
 
-  async create({ subject, scope, permissions, authorizationRevision }, database = this.pool) {
+  async create({ subject, scope, permissions, authorizationRevision, verifiedAmr = [] }, database = this.pool) {
     validateSessionCreationInput({ subject, scope, permissions })
+    const amr = normalizeAmr(verifiedAmr)
+    if (!amr || amr.length !== verifiedAmr.length || (amr.length && subject.method !== 'OIDC')) throw new SessionStoreError('INVALID_INPUT')
     if (!this.allowedMethods.includes(subject.method)) throw new SessionStoreError('INVALID_INPUT')
     assertStoreInput({ authorizationRevision, deploymentEpoch: this.deploymentEpoch })
     try {
       const clock = await pgQuery(database, 'SELECT clock_timestamp() AS database_now')
       const lifetime = this.lifetimesFor(subject.method)
       const values = issueValues({ random: this.random, lifetime, databaseNow: clock.rows[0].database_now })
-      const envelope = this.codec.encrypt({ subject, scope, permissions })
+      const envelope = this.codec.encrypt({ subject, scope, permissions, ...(amr.length ? { verifiedAmr: amr } : {}) })
       const result = await pgQuery(database, `
         INSERT INTO ok_console.sessions (
           session_digest, session_family_digest, context_envelope, key_id, csrf_digest,
@@ -284,6 +290,7 @@ export class PostgresSessionStore {
         subject: oldContext.subject,
         scope: oldContext.scope,
         permissions: oldContext.permissions,
+        ...(oldContext.verifiedAmr.length ? { verifiedAmr: oldContext.verifiedAmr } : {}),
       }
       const newSessionId = opaqueSessionValue(this.random)
       const csrfToken = opaqueSessionValue(this.random)

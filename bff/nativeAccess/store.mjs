@@ -44,15 +44,18 @@ async function transaction(pool, fn) {
   }
 }
 
-// The issuing login may lock the enrollment row only through the 018 definer function. Native issuance stays off unless
-// that login can execute it, the function still runs as its definer with the pinned search path, its owner is not a
-// superuser and PUBLIC cannot execute it.
-export async function enrollmentLockReady(pool) {
-  const { rows: [row] } = await pgQuery(pool, `SELECT COALESCE(bool_and(has_function_privilege(p.oid, 'EXECUTE') AND p.prosecdef
-      AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND NOT o.rolsuper AND NOT o.rolbypassrls
-      AND NOT has_function_privilege('public', p.oid, 'EXECUTE')), false) AS ready
-    FROM pg_proc p JOIN pg_roles o ON o.oid = p.proowner
-    WHERE p.oid = to_regprocedure('ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)')`)
+// The issuing login may lock the enrollment row and an OIDC session row only through the 018 and 019 definer functions.
+// Native issuance stays off unless that login can execute both, each still runs as its definer with the pinned search
+// path, neither owner is a superuser and PUBLIC can execute neither.
+export const NATIVE_LOCK_FUNCTIONS = ['ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)',
+  'ok_console.native_lock_session(text)']
+export async function nativeLocksReady(pool) {
+  // IS TRUE per function: a NULL (for example a reset search path) counts as unsafe, never as absent from bool_and.
+  const { rows: [row] } = await pgQuery(pool, `SELECT count(*) = cardinality($1::text[]) AND COALESCE(bool_and((has_function_privilege(p.oid, 'EXECUTE')
+      AND p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND NOT o.rolsuper AND NOT o.rolbypassrls
+      AND NOT has_function_privilege('public', p.oid, 'EXECUTE')) IS TRUE), false) AS ready
+    FROM unnest($1::text[]) AS signature JOIN pg_proc p ON p.oid = to_regprocedure(signature) JOIN pg_roles o ON o.oid = p.proowner`,
+  [NATIVE_LOCK_FUNCTIONS])
   return row?.ready === true
 }
 

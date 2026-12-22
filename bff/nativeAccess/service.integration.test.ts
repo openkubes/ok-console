@@ -1,6 +1,7 @@
 // @vitest-environment node
 // ADR-046 amendment (two-role access), increments 2–4b: native issuance, revocation and multi-cluster isolation against
 // real PostgreSQL and two independent TLS Kubernetes API fixtures with identical issuer subjects and audiences.
+// RC.49: the split issuing login runs under the real deploy/kubernetes/ok258-dev-grants.sql (canonical_local=true).
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { createServer } from 'node:https'
@@ -13,7 +14,7 @@ import { certificateFixture } from '../kubeconfig/fixtures'
 import { createKubeconfigService } from '../kubeconfig/http.mjs'
 import { createIssuer, createIssuerRegistry } from './issuer.mjs'
 import { accountIdOf, createNativeAccess, INTERRUPTED_AFTER_SECONDS } from './service.mjs'
-import { createNativeStore, enrollmentLockReady, NATIVE_IDLE_IN_TRANSACTION_MS } from './store.mjs'
+import { createNativeStore, NATIVE_IDLE_IN_TRANSACTION_MS, NATIVE_LOCK_FUNCTIONS, nativeLocksReady } from './store.mjs'
 
 const connectionString = process.env.OK_CONSOLE_TEST_POSTGRES_URL
 const suite = connectionString ? describe : describe.skip
@@ -89,6 +90,19 @@ function fakeCluster(name: string, tls: { cert: string, key: string }) {
   return { name, server, issuerUid, developers, secrets, minted, issuerToken, tamper, onAnchor: (fn: () => Promise<void>) => { beforeAnchorReply = fn } }
 }
 
+// deploy/kubernetes/ok258-dev-grants.sql resolved for canonical_local=true (as scripts/ok258-lab/seed.mjs resolves it for
+// false), so the pg driver applies exactly the reviewed statements.
+async function resolveGrants(variables: Record<string, string>) {
+  const script = (await readFile(new URL('../../deploy/kubernetes/ok258-dev-grants.sql', import.meta.url), 'utf8'))
+    .replace(/^\\if :\{\?\w+\}\n\\else\n\\set \w+ .*\n\\endif\n/gm, '')
+    .replace(/^\\if :canonical_local\n([\s\S]*?)^\\else\n[\s\S]*?^\\endif\n/gm, '$1')
+  if (/^\\/m.test(script)) throw new Error('Unresolved psql meta-command in the grants script.')
+  let resolved = script.replaceAll(':"runtime_role"', `"${variables.runtime_role}"`)
+  for (const [name, value] of Object.entries(variables)) resolved = resolved.replaceAll(`:'${name}'`, `'${value.replaceAll("'", "''")}'`)
+  if (/:'\w+'|:"\w+"/.test(resolved)) throw new Error('Unresolved psql variable in the grants script.')
+  return resolved
+}
+
 suite('native Developer credentials across two clusters (ADR-046 two-role access)', () => {
   const tls = certificateFixture(true)
   const clusters = [fakeCluster('alpha', tls), fakeCluster('beta', tls)]
@@ -100,13 +114,16 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   const disabled = randomUUID()
   const oidc = { providerId: 'keycloak', subjectId: 'f00d0000-0000-4000-8000-000000000001' }
   // The Shared DEV roles as read back for review: the ok_console schema belongs to the superuser; a non-superuser,
-  // non-BYPASSRLS login with schema CREATE owns cluster_enrollments; the split issuing login has schema USAGE only and
-  // reads enrollments without UPDATE (deploy/kubernetes/ok258-dev-grants.sql, canonical_local=true).
+  // non-BYPASSRLS login with schema CREATE owns cluster_enrollments and sessions; the split issuing login has schema
+  // USAGE only, reads enrollments without UPDATE and gets its grants and row security from the real grants script.
   const suffix = randomBytes(6).toString('hex')
   const canonicalRole = 'native_canonical_' + suffix
   const lockOwner = 'native_table_owner_' + suffix
-  const LOCK_FN = 'ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)'
+  const [LOCK_FN, SESSION_FN] = NATIVE_LOCK_FUNCTIONS
   let canonicalPool: pg.Pool
+  // The fixture sessions' deployment epoch is the canonical epoch; the Local developer is the approved operator.
+  const canonicalGrants = (overrides: Record<string, string> = {}) => resolveGrants({ runtime_role: canonicalRole, runtime_epoch: 'fixture',
+    canonical_epoch: 'fixture', canonical_local: 'true', operator_id: local, environment_id: ENV, tenant_id: TENANT, ...overrides })
 
   beforeAll(async () => {
     await maintenance.connect()
@@ -130,42 +147,38 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
       [`route-${cluster.name}`, enrollments[i].intent, local, ENV, TENANT, enrollments[i].uid])
     }
     const password = randomBytes(18).toString('hex')
-    // 018 is absent on Shared DEV: drop the superuser-applied copy and re-apply it with the documented sequence below.
-    await pool.query(`DROP FUNCTION ${LOCK_FN};
+    // 018 and 019 are absent on Shared DEV: drop the superuser-applied copies and re-apply them with the documented sequence.
+    await pool.query(`DROP FUNCTION ${LOCK_FN}; DROP FUNCTION ${SESSION_FN};
       CREATE ROLE ${lockOwner} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
       GRANT USAGE, CREATE ON SCHEMA ok_console TO ${lockOwner};
       ALTER TABLE ok_console.cluster_enrollments OWNER TO ${lockOwner};
-      CREATE ROLE ${canonicalRole} LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-      GRANT USAGE ON SCHEMA ok_console, ok_identity TO ${canonicalRole};
-      GRANT SELECT ON ok_console.cluster_enrollments TO ${canonicalRole};
-      GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.sessions TO ${canonicalRole};
-      GRANT INSERT ON ok_console.authentication_audit TO ${canonicalRole};
-      GRANT SELECT ON ok_identity.accounts, ok_identity.state TO ${canonicalRole};
-      GRANT UPDATE (revision) ON ok_identity.accounts TO ${canonicalRole};
-      GRANT INSERT ON ok_identity.audit, ok_console.local_gateway_audit TO ${canonicalRole};
-      GRANT USAGE ON SEQUENCE ok_identity.audit_event_id_seq, ok_console.authentication_audit_event_id_seq TO ${canonicalRole};
-      GRANT SELECT, INSERT, UPDATE ON ok_console.local_gateway_tokens, ok_console.local_gateway_credentials TO ${canonicalRole};
-      GRANT SELECT ON ok_console.local_credential_policy TO ${canonicalRole}`)
-    // The documented sequence, atomically as the enrollment owner: apply 018, grant EXECUTE to the issuing login only,
-    // verify the definer shape, commit. No other role is involved and nothing is granted to PUBLIC.
-    const migration = await readFile(new URL('../security/postgres/018_native_enrollment_lock.sql', import.meta.url), 'utf8')
+      ALTER TABLE ok_console.sessions OWNER TO ${lockOwner};
+      CREATE ROLE ${canonicalRole} LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`)
+    // The documented sequence, atomically as the table owner: apply 018 and 019, grant EXECUTE to the issuing login only,
+    // verify each definer shape, commit. No other role is involved and nothing is granted to PUBLIC.
     const sequence = await pool.connect()
     try {
       await sequence.query('BEGIN')
       await sequence.query(`SET LOCAL ROLE ${lockOwner}`)
-      await sequence.query(migration)
-      await sequence.query(`GRANT EXECUTE ON FUNCTION ${LOCK_FN} TO ${canonicalRole}`)
-      const { rows: [shape] } = await sequence.query(`SELECT p.proowner::regrole::text AS owner, p.prosecdef, p.proconfig,
-          has_function_privilege('public', p.oid, 'EXECUTE') AS public_execute,
-          has_function_privilege($2, p.oid, 'EXECUTE') AS login_execute
-        FROM pg_proc p WHERE p.oid = to_regprocedure($1)`, [LOCK_FN, canonicalRole])
-      expect(shape).toEqual({ owner: lockOwner, prosecdef: true, proconfig: ['search_path=pg_catalog, pg_temp'],
-        public_execute: false, login_execute: true })
+      for (const file of ['018_native_enrollment_lock.sql', '019_native_session_lock.sql']) {
+        await sequence.query(await readFile(new URL(`../security/postgres/${file}`, import.meta.url), 'utf8'))
+      }
+      for (const fn of NATIVE_LOCK_FUNCTIONS) {
+        await sequence.query(`GRANT EXECUTE ON FUNCTION ${fn} TO ${canonicalRole}`)
+        const { rows: [shape] } = await sequence.query(`SELECT p.proowner::regrole::text AS owner, p.prosecdef, p.proconfig,
+            has_function_privilege('public', p.oid, 'EXECUTE') AS public_execute,
+            has_function_privilege($2, p.oid, 'EXECUTE') AS login_execute
+          FROM pg_proc p WHERE p.oid = to_regprocedure($1)`, [fn, canonicalRole])
+        expect(shape).toEqual({ owner: lockOwner, prosecdef: true, proconfig: ['search_path=pg_catalog, pg_temp'],
+          public_execute: false, login_execute: true })
+      }
       await sequence.query('COMMIT')
     } catch (error) {
       await sequence.query('ROLLBACK')
       throw error
     } finally { sequence.release() }
+    // Then the real canonical grants script: privileges and row security of the split login.
+    await pool.query(await canonicalGrants())
     const login = new URL(connectionString!)
     login.pathname = '/' + database
     login.username = canonicalRole
@@ -212,8 +225,8 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   const ensureSession = (subjectId: string, method: string) => pool.query(`INSERT INTO ok_console.sessions (session_digest,
       session_family_digest, context_envelope, key_id, csrf_digest, authentication_method, authorization_revision, deployment_epoch,
       idle_lifetime_ms, issued_at, idle_expires_at, absolute_expires_at)
-    VALUES ($1, $1, 'fixture', 'fixture', $1, $2, 'fixture', 'fixture', 600000, now(), now() + interval '10 minutes', now() + interval '10 minutes')
-    ON CONFLICT (session_digest) DO NOTHING`, [sessionDigest(subjectId), method])
+    VALUES ($1, $1, 'fixture', 'fixture', $1, $2, $3, 'fixture', 600000, now(), now() + interval '10 minutes', now() + interval '10 minutes')
+    ON CONFLICT (session_digest) DO NOTHING`, [sessionDigest(subjectId), method, method === 'Local' ? `local:${subjectId}:fixture` : 'oidc'])
   const context = async (subject: { providerId: string, subjectId: string, method: string }) => ({
     apiVersion: SECURITY_CONTRACT_VERSION, kind: 'AuthorizationContext', sessionId: `sha256:${(await ensureSession(subject.subjectId, subject.method), sessionDigest(subject.subjectId))}`,
     authorizationRevision: subject.method === 'Local' ? `local:${subject.subjectId}:${await revisionOf(subject.subjectId)}` : 'oidc',
@@ -514,10 +527,10 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     } finally { offboarding.release() }
   })
   // Review P1 (second pass): a withdrawal committed after the external recheck, just before the issuance transaction.
-  const atDelivery = async (withdraw: () => Promise<void>, restore: () => Promise<void>, storePool: pg.Pool = pool) => {
+  const atDelivery = async (withdraw: () => Promise<void>, restore: () => Promise<void>, storePool: pg.Pool = pool, as = localDev) => {
     const { call, access, registry } = await setup([profileFor(0)], storePool, withdraw)
     let response
-    try { response = await call('POST', base('alpha')) } finally { await restore() }
+    try { response = await call('POST', base('alpha'), as) } finally { await restore() }
     expect(response.status).toBe(503)
     expect(response.body).toBe('')
     const row = await latest()
@@ -548,7 +561,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
 
   // Canonical split role model: the issuing login may read enrollments but never lock or change them directly.
   it('issues under the canonical split login, which locks its enrollment only through the 018 definer function', async () => {
-    await expect(enrollmentLockReady(canonicalPool)).resolves.toBe(true)
+    await expect(nativeLocksReady(canonicalPool)).resolves.toBe(true)
     const direct = await canonicalPool.connect()
     try {
       await direct.query('BEGIN')
@@ -615,7 +628,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     const { rows: [after] } = await pool.query(`SELECT proowner::regrole::text AS owner, has_function_privilege('public', oid, 'EXECUTE') AS public_execute
       FROM pg_proc WHERE oid = to_regprocedure($1)`, [LOCK_FN])
     expect(after).toEqual({ owner: lockOwner, public_execute: false })
-    await expect(enrollmentLockReady(canonicalPool)).resolves.toBe(true)
+    await expect(nativeLocksReady(canonicalPool)).resolves.toBe(true)
   })
   it('the server ends a stalled issuance transaction and releases its enrollment lock', async () => {
     const store = createNativeStore(canonicalPool, { installationId: 'test', environmentId: ENV, tenantId: TENANT })
@@ -669,20 +682,21 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     outsiderPool.on('error', () => {})
     try {
       // Not granted: neither directly nor through PUBLIC.
-      await expect(enrollmentLockReady(outsiderPool)).resolves.toBe(false)
+      await expect(nativeLocksReady(outsiderPool)).resolves.toBe(false)
       await expect(lockAs(outsiderPool)).rejects.toMatchObject({ code: '42501' })
       // Each unsafe definer shape withdraws readiness for the granted login, and is restored afterwards.
-      const unsafe: [string, string][] = [
-        [`GRANT EXECUTE ON FUNCTION ${LOCK_FN} TO PUBLIC`, `REVOKE EXECUTE ON FUNCTION ${LOCK_FN} FROM PUBLIC`],
-        [`ALTER FUNCTION ${LOCK_FN} SECURITY INVOKER`, `ALTER FUNCTION ${LOCK_FN} SECURITY DEFINER`],
-        [`ALTER FUNCTION ${LOCK_FN} RESET search_path`, `ALTER FUNCTION ${LOCK_FN} SET search_path = pg_catalog, pg_temp`],
-        [`ALTER FUNCTION ${LOCK_FN} OWNER TO CURRENT_USER`, `ALTER FUNCTION ${LOCK_FN} OWNER TO ${lockOwner}`],
-      ]
+      const unsafe: [string, string][] = NATIVE_LOCK_FUNCTIONS.flatMap((fn): [string, string][] => [
+        [`GRANT EXECUTE ON FUNCTION ${fn} TO PUBLIC`, `REVOKE EXECUTE ON FUNCTION ${fn} FROM PUBLIC`],
+        [`REVOKE EXECUTE ON FUNCTION ${fn} FROM ${canonicalRole}`, `GRANT EXECUTE ON FUNCTION ${fn} TO ${canonicalRole}`],
+        [`ALTER FUNCTION ${fn} SECURITY INVOKER`, `ALTER FUNCTION ${fn} SECURITY DEFINER`],
+        [`ALTER FUNCTION ${fn} RESET search_path`, `ALTER FUNCTION ${fn} SET search_path = pg_catalog, pg_temp`],
+        [`ALTER FUNCTION ${fn} OWNER TO CURRENT_USER`, `ALTER FUNCTION ${fn} OWNER TO ${lockOwner}`],
+      ])
       for (const [weaken, restore] of unsafe) {
         await pool.query(weaken)
-        try { await expect(enrollmentLockReady(canonicalPool)).resolves.toBe(false) } finally { await pool.query(restore) }
+        try { await expect(nativeLocksReady(canonicalPool)).resolves.toBe(false) } finally { await pool.query(restore) }
       }
-      await expect(enrollmentLockReady(canonicalPool)).resolves.toBe(true)
+      await expect(nativeLocksReady(canonicalPool)).resolves.toBe(true)
     } finally {
       await outsiderPool.end()
       await pool.query(`DROP OWNED BY ${outsider}; DROP ROLE ${outsider}`)
@@ -698,7 +712,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     before.registry.stopAll()
     await pool.query(`REVOKE EXECUTE ON FUNCTION ${LOCK_FN} FROM ${canonicalRole}`)
     try {
-      const ready = await enrollmentLockReady(canonicalPool)
+      const ready = await nativeLocksReady(canonicalPool)
       expect(ready).toBe(false)
       // The restarted runtime: same store login and a ready issuer, issuance gated on the failed probe.
       const { call, access, registry } = await setup([profileFor(0)], canonicalPool, async () => {}, () => ready)
@@ -725,7 +739,150 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
           { operation: 'native-revoke-one', outcome: 'revoke-pending' }, { operation: 'native-reconcile', outcome: 'revoked' }])
       } finally { registry.stopAll() }
     } finally { await pool.query(`GRANT EXECUTE ON FUNCTION ${LOCK_FN} TO ${canonicalRole}`) }
-    await expect(enrollmentLockReady(canonicalPool)).resolves.toBe(true)
+    await expect(nativeLocksReady(canonicalPool)).resolves.toBe(true)
+  })
+  // RC.49 Increment 2: OIDC Developers (Keycloak with MFA on Shared DEV) under the canonical split login and its real
+  // row security. The login sees only the Local operator's sessions and locks an OIDC session only through 019.
+  const lockSession = async (db: pg.Pool | pg.PoolClient, digest: string | null) =>
+    (await db.query('SELECT ok_console.native_lock_session($1) AS locked', [digest])).rows[0].locked
+  const setSession = (digest: string, assignments: string) => pool.query(`UPDATE ok_console.sessions SET ${assignments} WHERE session_digest = $1`, [digest])
+  const restoreSession = (digest: string) => setSession(digest, `revoked_at = NULL, revoke_reason = NULL,
+    idle_expires_at = now() + interval '10 minutes', absolute_expires_at = now() + interval '10 minutes'`)
+
+  it('issues to an OIDC Developer under the canonical split login, which locks the session only through the 019 definer', async () => {
+    await context(oidcDev)
+    // Row security: the OIDC session is invisible to the split login, so it cannot read or lock it directly.
+    expect((await canonicalPool.query('SELECT 1 FROM ok_console.sessions WHERE session_digest = $1', [sessionDigest(oidc.subjectId)])).rowCount).toBe(0)
+    const { call, access, registry } = await setup([profileFor(0)], canonicalPool)
+    try {
+      const issued = await call('POST', base('alpha'), oidcDev)
+      expect(issued.status).toBe(200)
+      const anchor = claims(tokenOf(issued.body))['kubernetes.io'].secret.name
+      const { rows: [row] } = await pool.query('SELECT grant_id, account_id, native_state FROM ok_console.local_gateway_credentials WHERE anchor_name = $1', [anchor])
+      expect([row.account_id, row.native_state]).toEqual([accountIdOf(oidcDev), 'Issued'])
+      // The Developer lists and revokes their own credential through the same login; the anchor is deleted by UID.
+      const listed = JSON.parse((await call('GET', base('alpha') + '-credentials', oidcDev)).body).credentials
+      expect(listed.map((c: { grantId: string }) => c.grantId)).toContain(row.grant_id)
+      expect(JSON.parse((await call('GET', base('alpha') + '-credentials')).body).credentials.map((c: { grantId: string }) => c.grantId))
+        .not.toContain(row.grant_id)
+      expect((await call('POST', `${base('alpha')}-revoke?grant=${row.grant_id}`)).status).toBe(404)
+      expect((await call('POST', `${base('alpha')}-revoke?grant=${row.grant_id}`, oidcDev)).status).toBe(202)
+      await access.reconcile()
+      expect(clusters[0].secrets.has(anchor)).toBe(false)
+      expect((await pool.query('SELECT native_state FROM ok_console.local_gateway_credentials WHERE grant_id = $1', [row.grant_id])).rows[0].native_state).toBe('Revoked')
+    } finally { registry.stopAll() }
+  })
+  it('returns no bearer under the canonical login when the OIDC Developer logs out at the delivery boundary', () => atDelivery(
+    async () => { await setSession(sessionDigest(oidc.subjectId), `revoked_at = now(), revoke_reason = 'LOGOUT'`) },
+    async () => { await restoreSession(sessionDigest(oidc.subjectId)) }, canonicalPool, oidcDev))
+  it('the session definer matches only one active OIDC session and returns no row data', async () => {
+    await context(oidcDev)
+    await context(localDev)
+    const digest = sessionDigest(oidc.subjectId)
+    await expect(lockSession(canonicalPool, digest)).resolves.toBe(true)
+    // Never a Local session (the operator's own is locked directly), an unknown, revoked or expired one.
+    await expect(lockSession(canonicalPool, sessionDigest(local))).resolves.toBe(false)
+    await expect(lockSession(canonicalPool, digestSessionValue('unknown'))).resolves.toBe(false)
+    await expect(lockSession(canonicalPool, null)).resolves.toBeNull()
+    for (const withdrawn of [`revoked_at = now(), revoke_reason = 'LOGOUT'`, `idle_expires_at = now() - interval '1 second'`,
+      `idle_expires_at = now() - interval '1 second', absolute_expires_at = now() - interval '1 second'`]) {
+      await setSession(digest, withdrawn)
+      try { await expect(lockSession(canonicalPool, digest)).resolves.toBe(false) } finally { await restoreSession(digest) }
+    }
+    const { rows: [shape] } = await pool.query(`SELECT prorettype::regtype::text AS returns, proretset, provolatile, proisstrict
+      FROM pg_proc WHERE oid = to_regprocedure($1)`, [SESSION_FN])
+    expect(shape).toEqual({ returns: 'boolean', proretset: false, provolatile: 'v', proisstrict: true })
+  })
+  it('the session definer holds the shared row lock until commit, so a logout waits for issuance', async () => {
+    await context(oidcDev)
+    const digest = sessionDigest(oidc.subjectId)
+    const holder = await canonicalPool.connect()
+    try {
+      await holder.query('BEGIN')
+      await expect(lockSession(holder, digest)).resolves.toBe(true)
+      const logout = pool.query(`UPDATE ok_console.sessions SET revoked_at = now(), revoke_reason = 'LOGOUT' WHERE session_digest = $1`, [digest])
+      const waited = await Promise.race([logout.then(() => false), new Promise(resolve => setTimeout(() => resolve(true), 300))])
+      expect(waited).toBe(true)
+      await holder.query('COMMIT')
+      await logout
+    } finally {
+      holder.release()
+      await restoreSession(digest)
+    }
+  })
+  it('credential row security: native credentials only on routes of this environment and tenant, never other Gateway credentials', async () => {
+    const other = randomUUID()
+    const hex = () => randomBytes(32).toString('hex')
+    const foreign = [['route-foreign-tenant', ENV, 'other-tenant'], ['route-foreign-env', 'other-env', TENANT]]
+    for (const [route, environment, tenant] of foreign) {
+      await pool.query(`INSERT INTO ok_console.cluster_enrollments (route_id, intent_id, subject_id, authorization_revision,
+          environment_id, tenant_id, expires_at, connection_method, cluster_uid, server_certificate, activated_at)
+        VALUES ($1, $2, $3, 'seed', $4, $5, now() + interval '10 minutes', 'Pull', $6, 'fixture-certificate', now())`,
+      [route, randomUUID(), local, environment, tenant, randomUUID()])
+    }
+    const nativeRow = (route: string) => [randomUUID(), other, hex(), route, randomUUID(), randomUUID(), 'dev-x', randomUUID(), `dev-x-cred-${hex().slice(0, 32)}`]
+    const insertNative = `INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, route_id, cluster_uid,
+      enrollment_id, service_account, service_account_uid, anchor_name, native_state) VALUES ($1, 'native', $2, $3, $4, $5, $6, $7, $8, $9, 'Starting')`
+    const insertGateway = `INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision) VALUES ($1, $2, $3, $4)`
+    const rows = { own: nativeRow('route-alpha'), tenant: nativeRow('route-foreign-tenant'), environment: nativeRow('route-foreign-env'),
+      unknown: nativeRow('route-unknown') }
+    const otherGateway = [randomUUID(), hex(), other, hex()]
+    const operatorGateway = [randomUUID(), hex(), local, hex()]
+    const created = [...Object.values(rows).map(row => row[0]), otherGateway[0], operatorGateway[0]]
+    try {
+      for (const row of Object.values(rows)) await pool.query(insertNative, row)
+      await pool.query(insertGateway, otherGateway)
+      await pool.query(insertGateway, operatorGateway)
+      const visible = async () => (await canonicalPool.query('SELECT grant_id FROM ok_console.local_gateway_credentials WHERE grant_id = ANY($1)',
+        [created])).rows.map(row => row.grant_id).sort()
+      // Reads: this tenant's native row and the Local operator's own Gateway credential only.
+      expect(await visible()).toEqual([rows.own[0], operatorGateway[0]].sort())
+      // Writes: nothing invisible changes; no row can be created or moved out of scope or turned into a Gateway credential.
+      for (const grant of [rows.tenant[0], rows.environment[0], rows.unknown[0], otherGateway[0]]) {
+        expect((await canonicalPool.query(`UPDATE ok_console.local_gateway_credentials SET revoked_at = now(), revoke_reason = 'Revoked'
+          WHERE grant_id = $1`, [grant])).rowCount).toBe(0)
+      }
+      for (const route of ['route-foreign-tenant', 'route-foreign-env', 'route-unknown']) {
+        await expect(canonicalPool.query(insertNative, nativeRow(route))).rejects.toMatchObject({ code: '42501' })
+      }
+      await expect(canonicalPool.query(insertGateway, [randomUUID(), hex(), other, hex()])).rejects.toMatchObject({ code: '42501' })
+      await expect(canonicalPool.query(`UPDATE ok_console.local_gateway_credentials SET route_id = 'route-foreign-tenant' WHERE grant_id = $1`,
+        [rows.own[0]])).rejects.toMatchObject({ code: '42501' })
+      await expect(canonicalPool.query(`UPDATE ok_console.local_gateway_credentials SET kind = 'gateway', token_digest = $2, native_state = NULL
+        WHERE grant_id = $1`, [rows.own[0], hex()])).rejects.toMatchObject({ code: '42501' })
+      // The native store sees the same scope: a foreign credential is neither listed nor revocable.
+      const store = createNativeStore(canonicalPool, { installationId: 'test', environmentId: ENV, tenantId: TENANT })
+      expect(await store.list(other, rows.tenant[5] as string)).toEqual([])
+      expect(await store.revoke(other, { clusterUid: rows.tenant[5] as string, requestId: randomUUID() })).toBe(0)
+      // Re-enrollment replaces intent and cluster under the same route: earlier credentials stay visible and revocable.
+      const replaced = randomUUID()
+      await pool.query('UPDATE ok_console.cluster_enrollments SET intent_id = $2, cluster_uid = $3 WHERE intent_id = $1', [enrollments[0].intent, replaced, randomUUID()])
+      try {
+        expect(await visible()).toContain(rows.own[0])
+        expect(await store.revoke(other, { clusterUid: rows.own[4] as string, requestId: randomUUID() })).toBe(1)
+      } finally {
+        await pool.query('UPDATE ok_console.cluster_enrollments SET intent_id = $1, cluster_uid = $2 WHERE intent_id = $3', [enrollments[0].intent, enrollments[0].uid, replaced])
+      }
+    } finally {
+      await pool.query('DELETE FROM ok_console.local_gateway_audit WHERE grant_id = ANY($1)', [created])
+      await pool.query('DELETE FROM ok_console.local_gateway_credentials WHERE grant_id = ANY($1)', [created])
+      await pool.query('DELETE FROM ok_console.cluster_enrollments WHERE route_id = ANY($1)', [foreign.map(([route]) => route)])
+    }
+  })
+  it('the grants script refuses an unscoped installation or an unreviewed session definer', async () => {
+    const attempt = async (sql: string) => {
+      const client = await pool.connect()
+      try { await client.query(sql) } finally { await client.query('ROLLBACK').catch(() => {}); client.release() }
+    }
+    await expect(attempt(await canonicalGrants({ tenant_id: '' }))).rejects.toThrow('Set environment_id and tenant_id')
+    await expect(attempt(await canonicalGrants({ environment_id: '' }))).rejects.toThrow('Set environment_id and tenant_id')
+    await pool.query(`GRANT EXECUTE ON FUNCTION ${SESSION_FN} TO PUBLIC`)
+    try {
+      await expect(attempt(await canonicalGrants())).rejects.toThrow('Apply 018 and 019')
+    } finally { await pool.query(`REVOKE EXECUTE ON FUNCTION ${SESSION_FN} FROM PUBLIC`) }
+    // Re-applying the reviewed script is idempotent and keeps issuance ready.
+    await attempt(await canonicalGrants())
+    await expect(nativeLocksReady(canonicalPool)).resolves.toBe(true)
   })
   it('returns no bearer when the Local account is deactivated at the delivery boundary', () => atDelivery(
     async () => { await pool.query('UPDATE ok_identity.accounts SET enabled = false WHERE id = $1', [local]) },

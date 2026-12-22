@@ -38,9 +38,11 @@ try {
     // The grants file uses psql conditionals since #230. The lab candidate is not the canonical Local pool,
     // so resolve them for canonical_local=false before sending the script through the pg driver.
     const grants = (await readFile(new URL('../../deploy/kubernetes/ok258-dev-grants.sql', import.meta.url), 'utf8'))
-      .replace(/^\\if :\{\?canonical_local\}\n\\else\n\\set canonical_local false\n\\endif\n/m, '')
+      .replace(/^\\if :\{\?(canonical_local|environment_id|tenant_id)\}\n\\else\n\\set \w+ .*\n\\endif\n/gm, '')
       .replace(/^\\if :canonical_local\n[\s\S]*?^\\else\n([\s\S]*?)^\\endif\n/gm, '$1')
       .replaceAll(":'canonical_local'", "'false'")
+      // The installation scope applies only to the canonical login's native credentials.
+      .replaceAll(":'environment_id'", "''").replaceAll(":'tenant_id'", "''")
     if (/^\\/m.test(grants)) throw new Error('Unresolved psql meta-command in the grants script.')
     const literal = value => "'" + value.replaceAll("'", "''") + "'"
     await database.query(grants.replace('BEGIN;', 'BEGIN; SET LOCAL standard_conforming_strings = off;')

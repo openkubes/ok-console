@@ -10,7 +10,7 @@ import { createKubeconfigService } from '../kubeconfig/http.mjs'
 import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { createIssuerRegistry } from '../nativeAccess/issuer.mjs'
 import { createNativeAccess } from '../nativeAccess/service.mjs'
-import { createNativeStore, enrollmentLockReady } from '../nativeAccess/store.mjs'
+import { createNativeStore, nativeLocksReady } from '../nativeAccess/store.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
@@ -629,13 +629,13 @@ export const createSessionRuntime = async ({
       // ADR-046 amendment (two-role access): one isolated native issuer per explicitly enabled cluster. Optional and
       // independent of the OIDC kubeconfig and the Local gateway; a cluster without an enabled nativeIssuer has none.
       // It reuses the OIDC kubeconfig's target, freshness and reauthorization fence.
-      // Fail closed for issuance, keep revocation operational: without the reviewed enrollment lock function (missing,
+      // Fail closed for issuance, keep revocation operational: without the reviewed lock functions (018, 019; missing,
       // unsafe or not granted), or if it cannot be checked at startup, no native credential is issued until a restart
       // passes the check. Listing, revocation and anchor reconciliation of credentials issued earlier stay available
       // with their unchanged issuer, audit, cluster and UID fences. Every other path is unaffected.
       const nativeEnabled = !isolatedLocal && [...profiles.values()].some(profile => profile.nativeIssuer?.enabled)
-      const nativeLock = nativeEnabled && await enrollmentLockReady(localPool).catch(() => false)
-      if (nativeEnabled && !nativeLock) console.error(JSON.stringify({ event: 'NATIVE_ISSUANCE_DISABLED', cause: 'ENROLLMENT_LOCK_UNAVAILABLE' }))
+      const nativeLock = nativeEnabled && await nativeLocksReady(localPool).catch(() => false)
+      if (nativeEnabled && !nativeLock) console.error(JSON.stringify({ event: 'NATIVE_ISSUANCE_DISABLED', cause: 'LOCK_FUNCTIONS_UNAVAILABLE' }))
       if (nativeEnabled) {
         const registry = createIssuerRegistry()
         await registry.sync(profiles)

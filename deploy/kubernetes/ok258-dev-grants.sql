@@ -1,11 +1,21 @@
 -- Apply 005_local_identity.sql and 011_local_gateway.sql first as the migration owner.
--- For canonical_local=true, also apply 018_native_enrollment_lock.sql first; its definer is checked below.
+-- For canonical_local=true, also apply 018_native_enrollment_lock.sql and 019_native_session_lock.sql first; their
+-- definers are checked below. Also set environment_id and tenant_id to the Console's own installation scope: native
+-- credentials of other accounts are visible only on enrollments of exactly that scope.
 -- Set runtime_role to a dedicated candidate login with no inherited application or ownership role.
 -- Set operator_id to the ordinary Local account UUID. The default uses a separate candidate epoch.
 -- Set canonical_local=true only for the in-process canonical Local pool, using the existing canonical epoch.
 \if :{?canonical_local}
 \else
 \set canonical_local false
+\endif
+\if :{?environment_id}
+\else
+\set environment_id ''
+\endif
+\if :{?tenant_id}
+\else
+\set tenant_id ''
 \endif
 -- Use the installation's UTF-8 database. Set canonical_epoch from the current canonical Console Deployment.
 BEGIN;
@@ -14,6 +24,8 @@ SELECT set_config('ok258.canonical_local', :'canonical_local', true);
 SELECT set_config('ok258.runtime_role', :'runtime_role', true);
 SELECT set_config('ok258.runtime_epoch', :'runtime_epoch', true);
 SELECT set_config('ok258.canonical_epoch', :'canonical_epoch', true);
+SELECT set_config('ok258.environment_id', :'environment_id', true);
+SELECT set_config('ok258.tenant_id', :'tenant_id', true);
 DO $ok258$
 DECLARE
   epoch text := current_setting('ok258.runtime_epoch');
@@ -63,13 +75,18 @@ BEGIN
        OR (polname = 'ok258_candidate' AND polroles IS DISTINCT FROM ARRAY[candidate]))) THEN
     RAISE EXCEPTION 'Review existing authentication row policies before installing OK-258';
   END IF;
-  -- Native issuance locks its enrollment row only through the 018 definer function: SECURITY DEFINER with the pinned
-  -- search path, owned by neither a superuser nor this login, and never executable by PUBLIC.
-  IF shared_epoch AND NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_roles o ON o.oid = p.proowner
-      WHERE p.oid = to_regprocedure('ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)')
-        AND p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND NOT o.rolsuper AND NOT o.rolbypassrls
-        AND p.proowner <> candidate AND NOT has_function_privilege('public', p.oid, 'EXECUTE')) THEN
-    RAISE EXCEPTION 'Apply 018_native_enrollment_lock.sql and review its definer before granting it';
+  -- Native issuance locks its enrollment row and an OIDC session row only through the 018 and 019 definer functions:
+  -- SECURITY DEFINER with the pinned search path, owned by neither a superuser nor this login, never executable by PUBLIC.
+  IF shared_epoch AND (SELECT count(*) FROM unnest(ARRAY['ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)',
+      'ok_console.native_lock_session(text)']) AS signature JOIN pg_proc p ON p.oid = to_regprocedure(signature)
+      JOIN pg_roles o ON o.oid = p.proowner
+      WHERE p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND NOT o.rolsuper AND NOT o.rolbypassrls
+        AND p.proowner <> candidate AND NOT has_function_privilege('public', p.oid, 'EXECUTE')) <> 2 THEN
+    RAISE EXCEPTION 'Apply 018 and 019 and review their definers before granting them';
+  END IF;
+  IF shared_epoch AND (current_setting('ok258.environment_id') !~ '^[A-Za-z0-9._-]{1,128}$'
+      OR current_setting('ok258.tenant_id') !~ '^[A-Za-z0-9._-]{1,128}$') THEN
+    RAISE EXCEPTION 'Set environment_id and tenant_id to the Console installation scope';
   END IF;
 END;
 $ok258$;
@@ -104,12 +121,21 @@ CREATE POLICY ok258_candidate ON ok_console.local_gateway_tokens TO :"runtime_ro
 ));
 ALTER TABLE ok_console.local_gateway_tokens ENABLE ROW LEVEL SECURITY;
 
--- OK-261: session-independent credentials. The candidate sees only the approved operator's credentials.
+-- OK-261: session-independent credentials. The candidate sees only the approved operator's credentials. The canonical
+-- login (ADR-046, RC.49) also reads and writes native credentials of other accounts (OIDC Developers), only for a route
+-- enrolled in this installation's environment and tenant (the enrollment key). Their Gateway credentials stay
+-- invisible. Re-enrollment replaces intent and cluster in place under the same key, so earlier rows stay revocable.
+-- Account and cluster separation within the installation are enforced by the Console (session subject, profile).
 DROP POLICY IF EXISTS ok258_existing_roles ON ok_console.local_gateway_credentials;
 DROP POLICY IF EXISTS ok258_candidate ON ok_console.local_gateway_credentials;
 CREATE POLICY ok258_existing_roles ON ok_console.local_gateway_credentials USING (current_user <> :'runtime_role');
 CREATE POLICY ok258_candidate ON ok_console.local_gateway_credentials TO :"runtime_role"
-  USING (account_id = :'operator_id'::uuid) WITH CHECK (account_id = :'operator_id'::uuid);
+  USING (account_id = :'operator_id'::uuid OR (:'canonical_local'::boolean AND kind = 'native' AND EXISTS (
+    SELECT 1 FROM ok_console.cluster_enrollments e WHERE e.route_id = local_gateway_credentials.route_id
+      AND e.environment_id = :'environment_id' AND e.tenant_id = :'tenant_id')))
+  WITH CHECK (account_id = :'operator_id'::uuid OR (:'canonical_local'::boolean AND kind = 'native' AND EXISTS (
+    SELECT 1 FROM ok_console.cluster_enrollments e WHERE e.route_id = local_gateway_credentials.route_id
+      AND e.environment_id = :'environment_id' AND e.tenant_id = :'tenant_id')));
 ALTER TABLE ok_console.local_gateway_credentials ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE IF NOT EXISTS ok_identity.ok258_login_throttle (LIKE ok_identity.login_throttle INCLUDING ALL);
@@ -120,6 +146,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.sessions TO :"runtime_role";
 REVOKE ALL ON ok_console.oidc_transactions FROM :"runtime_role";
 -- Native issuance (ADR-046): the shared enrollment row lock, without UPDATE on enrollments.
 GRANT EXECUTE ON FUNCTION ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text) TO :"runtime_role";
+-- Native issuance for OIDC Developers: the shared lock of their active OIDC session, without seeing any session row.
+GRANT EXECUTE ON FUNCTION ok_console.native_lock_session(text) TO :"runtime_role";
 \else
 GRANT SELECT, INSERT, DELETE ON ok_console.oidc_transactions TO :"runtime_role";
 \endif

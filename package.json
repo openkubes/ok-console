@@ -11,7 +11,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:non-postgres": "vitest run --exclude bff/security/postgresSessionStore.integration.test.ts --exclude bff/security/localIdentity.integration.test.mjs --exclude deploy/kubernetes/rehearse-ok170-session.test.ts --exclude bff/security/migrations.integration.test.ts --exclude bff/nativeAccess/service.integration.test.ts",
+    "test:non-postgres": "vitest run --exclude bff/security/postgresSessionStore.integration.test.ts --exclude bff/security/localIdentity.integration.test.mjs --exclude deploy/kubernetes/rehearse-ok170-session.test.ts --exclude bff/security/migrations.integration.test.ts --exclude bff/nativeAccess/service.integration.test.ts --exclude bff/security/localUserManagement.integration.test.mjs --exclude bff/accessGateway/store.integration.test.ts",
     "test:bff": "vitest run bff",
     "test:contract": "node --test contracts/presentation/v0alpha1/conformance.mjs && vitest run src/domain/presentationContract.test.ts",
     "test:deployment": "vitest run deploy/kubernetes",

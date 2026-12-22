@@ -121,8 +121,6 @@ jobs:
           --health-interval 2s
           --health-timeout 2s
           --health-retries 15
-    env:
-      OK_CONSOLE_TEST_POSTGRES_URL: postgresql://postgres:ok_console_test_only@127.0.0.1:5432/ok_console_test
     steps:
       - uses: actions/checkout@v4
         with:
@@ -159,6 +157,8 @@ jobs:
       - name: Test PostgreSQL suites serially
         # Run even if another test fails; keep its failure visible without losing DB evidence.
         if: ${{ !cancelled() }}
+        env:
+          OK_CONSOLE_TEST_POSTGRES_URL: postgresql://postgres:ok_console_test_only@127.0.0.1:5432/ok_console_test
         run: |
           VITE_CONSOLE_DATA_MODE=bff VITE_CONSOLE_AUTH_MODE=local pnpm build
           OK_CONSOLE_TEST_LOCAL_BROWSER=true pnpm test:postgres

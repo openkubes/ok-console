@@ -15,7 +15,7 @@ import { enrollmentSettings, OUTBOUND_OBSERVATION_PATH } from './enrollment/sett
 import { createKubeconfigService } from './kubeconfig/http.mjs'
 import { createConsoleServer } from './server.mjs'
 import { issueTestCertificate } from './test-fixtures/certificates.mjs'
-import { readTlsFile } from './tlsFiles.mjs'
+import { readTlsFile, requireTls13Leaf } from './tlsFiles.mjs'
 
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal()
@@ -65,6 +65,10 @@ beforeAll(() => {
   const unsupportedCurve = ['ec', '-pkeyopt', 'ec_paramgen_curve:secp256k1']
   issue('k1-client', 'client-ca', `extendedKeyUsage=clientAuth\nsubjectAltName=URI:${clientIdentity}\n`, undefined, unsupportedCurve)
   issue('k1-server', 'new-ca', `extendedKeyUsage=serverAuth\nsubjectAltName=${hostIdentity}\n`, undefined, unsupportedCurve)
+  execFileSync('openssl', ['genpkey', '-genparam', '-algorithm', 'DSA', '-pkeyopt', 'dsa_paramgen_bits:2048',
+    '-out', 'dsa-params.pem'], { cwd: root, stdio: 'ignore' })
+  issue('dsa-client', 'client-ca', `extendedKeyUsage=clientAuth\nsubjectAltName=URI:${clientIdentity}\n`, undefined, ['param:dsa-params.pem'])
+  issue('dsa-server', 'new-ca', `extendedKeyUsage=serverAuth\nsubjectAltName=${hostIdentity}\n`, undefined, ['param:dsa-params.pem'])
   for (const [kind, interval] of Object.entries(dates)) {
     issue(`${kind}-server`, 'new-ca', `extendedKeyUsage=serverAuth\nsubjectAltName=${hostIdentity}\n`, interval)
     issue(`${kind}-client`, 'client-ca', `extendedKeyUsage=clientAuth\nsubjectAltName=URI:${clientIdentity}\n`, interval)
@@ -213,6 +217,20 @@ const pull = async (onTestFinished, { initial = pair('old-client'), second = fal
     project: () => projection({ primary, scope, resource: '/clusters' }), tick: () => { monotonic += 30_000 } }
 }
 
+describe('TLS 1.3 leaf key allowlist', () => {
+  it.each([
+    ['rsa', undefined, true], ['rsa-pss', undefined, true], ['ed25519', undefined, true], ['ed448', undefined, true],
+    ['ec', 'prime256v1', true], ['ec', 'secp384r1', true], ['ec', 'secp521r1', true],
+    ['dsa', undefined, false], ['ec', 'secp256k1', false], ['ec', undefined, false],
+    ['x25519', undefined, false], [undefined, undefined, false],
+  ])('checks type %s and curve %s (accepted: %s)', (asymmetricKeyType, namedCurve, accepted) => {
+    const leaf = { publicKey: { asymmetricKeyType, ...(namedCurve ? { asymmetricKeyDetails: { namedCurve } } : {}) } }
+    const validate = () => requireTls13Leaf(leaf)
+    if (accepted) expect(validate).not.toThrow()
+    else expect(validate).toThrow('unsupported key type or curve')
+  })
+})
+
 describe('bounded TLS file reader', () => {
   it('checks the opened file, including its type and size', () => {
     const dir = mkdtempSync(join(root, 'bounds-'))
@@ -311,19 +329,21 @@ describe('enrolled Pull TLS reload', () => {
     })
   }
 
-  it('keeps the Pull leaf when a replacement uses secp256k1', async ({ onTestFinished }) => {
-    const warning = silence(onTestFinished)
-    const p = await pull(onTestFinished)
-    p.files.publish(pair('k1-client'))
-    p.tick()
-    await p.prepare()
-    expect(p.first.received).toEqual([fingerprint('old-client')])
-    expect(warning.mock.calls).toEqual([[pullWarning('pull')]])
-    p.files.publish(pair('new-client'))
-    p.tick()
-    await p.prepare()
-    expect(p.first.received.at(-1)).toBe(fingerprint('new-client'))
-  })
+  for (const [algorithm, leaf] of [['secp256k1', 'k1-client'], ['DSA-2048', 'dsa-client']]) {
+    it(`keeps the Pull leaf when a replacement uses ${algorithm}`, async ({ onTestFinished }) => {
+      const warning = silence(onTestFinished)
+      const p = await pull(onTestFinished)
+      p.files.publish(pair(leaf))
+      p.tick()
+      await p.prepare()
+      expect(p.first.received).toEqual([fingerprint('old-client')])
+      expect(warning.mock.calls).toEqual([[pullWarning('pull')]])
+      p.files.publish(pair('new-client'))
+      p.tick()
+      await p.prepare()
+      expect(p.first.received.at(-1)).toBe(fingerprint('new-client'))
+    })
+  }
 
   it('reloads a Pull key with leading EC PARAMETERS', async ({ onTestFinished }) => {
     const p = await pull(onTestFinished)
@@ -524,18 +544,20 @@ describe('Outbound receiver TLS reload', () => {
     })
   }
 
-  it('keeps the receiver leaf when a replacement uses secp256k1', async ({ onTestFinished }) => {
-    const tick = receiverClock(onTestFinished)
-    const warning = silence(onTestFinished)
-    const r = await receiver(onTestFinished)
-    r.files.publish(pair('k1-server'))
-    tick()
-    expect(await r.post()).toEqual({ status: 204, fp: fingerprint('old-server') })
-    expect(warning).toHaveBeenCalledTimes(1)
-    r.files.publish(pair('new-server'))
-    tick()
-    expect(await r.post()).toEqual({ status: 204, fp: fingerprint('new-server') })
-  })
+  for (const [algorithm, leaf] of [['secp256k1', 'k1-server'], ['DSA-2048', 'dsa-server']]) {
+    it(`keeps the receiver leaf when a replacement uses ${algorithm}`, async ({ onTestFinished }) => {
+      const tick = receiverClock(onTestFinished)
+      const warning = silence(onTestFinished)
+      const r = await receiver(onTestFinished)
+      r.files.publish(pair(leaf))
+      tick()
+      expect(await r.post()).toEqual({ status: 204, fp: fingerprint('old-server') })
+      expect(warning).toHaveBeenCalledTimes(1)
+      r.files.publish(pair('new-server'))
+      tick()
+      expect(await r.post()).toEqual({ status: 204, fp: fingerprint('new-server') })
+    })
+  }
 
   it('reloads a receiver key with leading EC PARAMETERS', async ({ onTestFinished }) => {
     const tick = receiverClock(onTestFinished)

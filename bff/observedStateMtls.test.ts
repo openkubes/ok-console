@@ -25,8 +25,8 @@ let server: Server
 let port: number
 const openssl = (...arguments_: string[]) => execFileSync('openssl', arguments_, { stdio: 'ignore' })
 
-const issue = (name: string, ca: string, usage: string, san: string, curve?: string) => {
-  if (curve) openssl('genpkey', '-algorithm', 'EC', '-pkeyopt', `ec_paramgen_curve:${curve}`, '-out', join(root, `${name}.key`))
+const issue = (name: string, ca: string, usage: string, san: string, keyOptions?: string[]) => {
+  if (keyOptions) openssl('genpkey', ...keyOptions, '-out', join(root, `${name}.key`))
   else openssl('genrsa', '-out', join(root, `${name}.key`), '2048')
   openssl('req', '-new', '-key', join(root, `${name}.key`), '-subj', `/CN=${name}`, '-out', join(root, `${name}.csr`))
   issueTestCertificate({ root, name, issuer: ca, selfSigned: name === ca, extensions: `extendedKeyUsage=${usage}\nsubjectAltName=${san}\n` })
@@ -47,8 +47,12 @@ beforeAll(async () => {
   issue('old-console', 'trusted-ca', 'clientAuth', 'URI:spiffe://openkubes.io/ns/openkubes-console/sa/ok-console-bff')
   issue('other-client', 'trusted-ca', 'clientAuth', 'URI:spiffe://openkubes.io/ns/other-namespace/sa/ok-console')
   issue('renewed-client', 'trusted-ca', 'clientAuth', 'URI:spiffe://openkubes.io/ns/openkubes-console/sa/ok-console')
-  issue('ec-client', 'trusted-ca', 'clientAuth', 'URI:spiffe://openkubes.io/ns/openkubes-console/sa/ok-console', 'prime256v1')
-  issue('k1-client', 'trusted-ca', 'clientAuth', 'URI:spiffe://openkubes.io/ns/openkubes-console/sa/ok-console', 'secp256k1')
+  const identity = 'URI:spiffe://openkubes.io/ns/openkubes-console/sa/ok-console'
+  issue('ec-client', 'trusted-ca', 'clientAuth', identity, ['-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:prime256v1'])
+  issue('k1-client', 'trusted-ca', 'clientAuth', identity, ['-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:secp256k1'])
+  const dsaParams = join(root, 'dsa-params.pem')
+  openssl('genpkey', '-genparam', '-algorithm', 'DSA', '-pkeyopt', 'dsa_paramgen_bits:2048', '-out', dsaParams)
+  issue('dsa-client', 'trusted-ca', 'clientAuth', identity, ['-paramfile', dsaParams])
   issue('pinned-server', 'pinned-server', 'serverAuth', 'DNS:localhost')
   issue('renewed-server', 'rogue-ca', 'serverAuth', 'DNS:localhost')
   const issueDated = (name: string, startDate: string, endDate: string, ca?: boolean) => {
@@ -253,21 +257,23 @@ describe('observed-state file-backed TLS reload', () => {
     })
   }
 
-  it('keeps the primary leaf when a replacement uses secp256k1', async ({ onTestFinished }) => {
-    const peer = await startPeer('localhost')
-    onTestFinished(peer.close)
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    onTestFinished(() => warning.mockRestore())
-    const files = projectedTls()
-    const fetch = createObservedStateMtlsFetchFromFiles(files)
-    files.publish({ cert: 'k1-client' })
-    files.tick()
-    expect(await (await fetch(peer.url)).text()).toBe(fingerprint('console-bff'))
-    expect(warning.mock.calls).toEqual([['Observed-state mTLS reload failed; keeping the last good material.']])
-    files.publish({ cert: 'renewed-client' })
-    files.tick()
-    expect(await (await fetch(peer.url)).text()).toBe(fingerprint('renewed-client'))
-  })
+  for (const [algorithm, leaf] of [['secp256k1', 'k1-client'], ['DSA-2048', 'dsa-client']]) {
+    it(`keeps the primary leaf when a replacement uses ${algorithm}`, async ({ onTestFinished }) => {
+      const peer = await startPeer('localhost')
+      onTestFinished(peer.close)
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      onTestFinished(() => warning.mockRestore())
+      const files = projectedTls()
+      const fetch = createObservedStateMtlsFetchFromFiles(files)
+      files.publish({ cert: leaf })
+      files.tick()
+      expect(await (await fetch(peer.url)).text()).toBe(fingerprint('console-bff'))
+      expect(warning.mock.calls).toEqual([['Observed-state mTLS reload failed; keeping the last good material.']])
+      files.publish({ cert: 'renewed-client' })
+      files.tick()
+      expect(await (await fetch(peer.url)).text()).toBe(fingerprint('renewed-client'))
+    })
+  }
 
   it('does not require a supported TLS 1.3 curve at primary startup', () => {
     const files = projectedTls()

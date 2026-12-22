@@ -62,13 +62,14 @@ export const requireMatchingPrivateKey = (leaf, key) => {
   if (!leaf.checkPrivateKey(createPrivateKey(key))) throw new Error('TLS private key does not match the leaf.')
 }
 
+const TLS13_KEY_TYPES = new Set(['rsa', 'rsa-pss', 'ed25519', 'ed448'])
 const TLS13_EC_CURVES = new Set(['prime256v1', 'secp384r1', 'secp521r1'])
 
 export const requireTls13Leaf = (leaf) => {
-  const key = leaf.publicKey
-  if (key.asymmetricKeyType === 'ec' && !TLS13_EC_CURVES.has(key.asymmetricKeyDetails?.namedCurve)) {
-    throw new Error('The TLS leaf uses an unsupported elliptic curve for TLS 1.3.')
-  }
+  const { asymmetricKeyType, asymmetricKeyDetails } = leaf.publicKey
+  const supported = asymmetricKeyType === 'ec' ? TLS13_EC_CURVES.has(asymmetricKeyDetails?.namedCurve)
+    : TLS13_KEY_TYPES.has(asymmetricKeyType)
+  if (!supported) throw new Error('The TLS leaf uses an unsupported key type or curve for TLS 1.3.')
 }
 
 export const createTlsPairReload = ({ certificateFile, privateKeyFile, matchesIdentity, publish, warning }) => {

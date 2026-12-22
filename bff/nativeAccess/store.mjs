@@ -13,20 +13,47 @@ export class DurableAuditUnavailable extends Error {
   constructor() { super('A durable native-access audit record could not be written.') }
 }
 
+// Native transactions hold the account, enrollment and session row locks. statement_timeout bounds each statement;
+// this bounds the time between statements (a stalled or partitioned client), so the server ends the transaction and
+// releases every lock. A stricter server setting is kept.
+export const NATIVE_IDLE_IN_TRANSACTION_MS = 5000
+
 async function transaction(pool, fn) {
   if (typeof pool.connect !== 'function') return fn(pool)
   const client = await pgConnect(pool)
   let failure
+  // pg-pool listens for errors only on idle clients. A connection the server ends while checked out (the idle bound
+  // below, a restart or failover) fails this transaction instead of escaping as an unhandled 'error' event.
+  const contained = (error) => { failure ??= error }
+  client.on?.('error', contained)
   try {
     await client.query('BEGIN')
+    await client.query(`SELECT set_config('idle_in_transaction_session_timeout', LEAST(NULLIF(setting::bigint, 0), $1::bigint)::text, true)
+      FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'`, [NATIVE_IDLE_IN_TRANSACTION_MS])
     const result = await fn(client)
     await client.query('COMMIT')
     return result
   } catch (error) {
-    failure = error
+    failure ??= error
     await client.query('ROLLBACK').catch(() => {})
     throw error
-  } finally { client.release(failure) }
+  } finally {
+    // A failed client is destroyed and keeps the listener for any late socket error; a healthy one returns clean.
+    if (!failure) client.removeListener?.('error', contained)
+    client.release(failure)
+  }
+}
+
+// The issuing login may lock the enrollment row only through the 018 definer function. Native issuance stays off unless
+// that login can execute it, the function still runs as its definer with the pinned search path, its owner is not a
+// superuser and PUBLIC cannot execute it.
+export async function enrollmentLockReady(pool) {
+  const { rows: [row] } = await pgQuery(pool, `SELECT COALESCE(bool_and(has_function_privilege(p.oid, 'EXECUTE') AND p.prosecdef
+      AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND NOT o.rolsuper AND NOT o.rolbypassrls
+      AND NOT has_function_privilege('public', p.oid, 'EXECUTE')), false) AS ready
+    FROM pg_proc p JOIN pg_roles o ON o.oid = p.proowner
+    WHERE p.oid = to_regprocedure('ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)')`)
+  return row?.ready === true
 }
 
 // Audit rows carry the Console's own environment and tenant: grants are only ever issued within that scope, and the

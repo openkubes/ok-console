@@ -13,7 +13,7 @@ import { certificateFixture } from '../kubeconfig/fixtures'
 import { createKubeconfigService } from '../kubeconfig/http.mjs'
 import { createIssuer, createIssuerRegistry } from './issuer.mjs'
 import { accountIdOf, createNativeAccess, INTERRUPTED_AFTER_SECONDS } from './service.mjs'
-import { createNativeStore } from './store.mjs'
+import { createNativeStore, enrollmentLockReady, NATIVE_IDLE_IN_TRANSACTION_MS } from './store.mjs'
 
 const connectionString = process.env.OK_CONSOLE_TEST_POSTGRES_URL
 const suite = connectionString ? describe : describe.skip
@@ -99,6 +99,14 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   const local = randomUUID()
   const disabled = randomUUID()
   const oidc = { providerId: 'keycloak', subjectId: 'f00d0000-0000-4000-8000-000000000001' }
+  // The Shared DEV roles as read back for review: the ok_console schema belongs to the superuser; a non-superuser,
+  // non-BYPASSRLS login with schema CREATE owns cluster_enrollments; the split issuing login has schema USAGE only and
+  // reads enrollments without UPDATE (deploy/kubernetes/ok258-dev-grants.sql, canonical_local=true).
+  const suffix = randomBytes(6).toString('hex')
+  const canonicalRole = 'native_canonical_' + suffix
+  const lockOwner = 'native_table_owner_' + suffix
+  const LOCK_FN = 'ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)'
+  let canonicalPool: pg.Pool
 
   beforeAll(async () => {
     await maintenance.connect()
@@ -121,11 +129,59 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
         VALUES ($1, $2, $3, 'seed', $4, $5, now() + interval '10 minutes', 'Pull', $6, 'fixture-certificate', now())`,
       [`route-${cluster.name}`, enrollments[i].intent, local, ENV, TENANT, enrollments[i].uid])
     }
+    const password = randomBytes(18).toString('hex')
+    // 018 is absent on Shared DEV: drop the superuser-applied copy and re-apply it with the documented sequence below.
+    await pool.query(`DROP FUNCTION ${LOCK_FN};
+      CREATE ROLE ${lockOwner} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+      GRANT USAGE, CREATE ON SCHEMA ok_console TO ${lockOwner};
+      ALTER TABLE ok_console.cluster_enrollments OWNER TO ${lockOwner};
+      CREATE ROLE ${canonicalRole} LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+      GRANT USAGE ON SCHEMA ok_console, ok_identity TO ${canonicalRole};
+      GRANT SELECT ON ok_console.cluster_enrollments TO ${canonicalRole};
+      GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.sessions TO ${canonicalRole};
+      GRANT INSERT ON ok_console.authentication_audit TO ${canonicalRole};
+      GRANT SELECT ON ok_identity.accounts, ok_identity.state TO ${canonicalRole};
+      GRANT UPDATE (revision) ON ok_identity.accounts TO ${canonicalRole};
+      GRANT INSERT ON ok_identity.audit, ok_console.local_gateway_audit TO ${canonicalRole};
+      GRANT USAGE ON SEQUENCE ok_identity.audit_event_id_seq, ok_console.authentication_audit_event_id_seq TO ${canonicalRole};
+      GRANT SELECT, INSERT, UPDATE ON ok_console.local_gateway_tokens, ok_console.local_gateway_credentials TO ${canonicalRole};
+      GRANT SELECT ON ok_console.local_credential_policy TO ${canonicalRole}`)
+    // The documented sequence, atomically as the enrollment owner: apply 018, grant EXECUTE to the issuing login only,
+    // verify the definer shape, commit. No other role is involved and nothing is granted to PUBLIC.
+    const migration = await readFile(new URL('../security/postgres/018_native_enrollment_lock.sql', import.meta.url), 'utf8')
+    const sequence = await pool.connect()
+    try {
+      await sequence.query('BEGIN')
+      await sequence.query(`SET LOCAL ROLE ${lockOwner}`)
+      await sequence.query(migration)
+      await sequence.query(`GRANT EXECUTE ON FUNCTION ${LOCK_FN} TO ${canonicalRole}`)
+      const { rows: [shape] } = await sequence.query(`SELECT p.proowner::regrole::text AS owner, p.prosecdef, p.proconfig,
+          has_function_privilege('public', p.oid, 'EXECUTE') AS public_execute,
+          has_function_privilege($2, p.oid, 'EXECUTE') AS login_execute
+        FROM pg_proc p WHERE p.oid = to_regprocedure($1)`, [LOCK_FN, canonicalRole])
+      expect(shape).toEqual({ owner: lockOwner, prosecdef: true, proconfig: ['search_path=pg_catalog, pg_temp'],
+        public_execute: false, login_execute: true })
+      await sequence.query('COMMIT')
+    } catch (error) {
+      await sequence.query('ROLLBACK')
+      throw error
+    } finally { sequence.release() }
+    const login = new URL(connectionString!)
+    login.pathname = '/' + database
+    login.username = canonicalRole
+    login.password = password
+    canonicalPool = new pg.Pool({ connectionString: login.toString(), max: 4, statement_timeout: 5000 })
+    canonicalPool.on('error', () => {})
   }, 30000)
   afterAll(async () => {
     for (const cluster of clusters) cluster.server.close()
+    await canonicalPool?.end()
     await pool?.end()
-    try { await maintenance.query(`DROP DATABASE IF EXISTS ${database}`) } finally { await maintenance.end() }
+    try {
+      await maintenance.query(`DROP DATABASE IF EXISTS ${database}`)
+      await maintenance.query(`DROP ROLE IF EXISTS ${canonicalRole}`)
+      await maintenance.query(`DROP ROLE IF EXISTS ${lockOwner}`)
+    } finally { await maintenance.end() }
   })
 
   // Identical issuer subject, audience and Developer ServiceAccount names on both clusters; only UIDs differ.
@@ -186,7 +242,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   }
 
   // beforeIssue runs after the final external recheck and before the issuance transaction (the later delivery boundary).
-  async function setup(profiles: ReturnType<typeof profileFor>[], storePool: unknown = pool, beforeIssue = async () => {}) {
+  async function setup(profiles: ReturnType<typeof profileFor>[], storePool: unknown = pool, beforeIssue = async () => {}, issuance = () => true) {
     const seeds = new Map(profiles.map((p, i) => [p.nativeIssuer.seedFile, clusters[i].issuerToken()]))
     const registry = createIssuerRegistry({ create: (p: ReturnType<typeof profileFor>) => createIssuer(p, { readSeed: async (path: string) => seeds.get(path) ?? '' }) })
     const profileMap = new Map(profiles.map(p => [p.nativeIssuer.routeId, p]))
@@ -206,7 +262,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     const store = { ...real, issue: async (...args: Parameters<typeof real.issue>) => { await beforeIssue(); return real.issue(...args) } }
     const access = createNativeAccess({ profiles: profileMap, registry, store, kubeconfig, authorize, expectedOrigin: ORIGIN,
       readCatalogue: async () => ({ environment: { id: ENV }, sourceHealth: { freshness: 'Current' }, metrics: [], evidence: [], placements: [], clusters: [] }),
-      environmentId: ENV, tenantId: TENANT, sessions: { resolve: async () => context(current) } })
+      environmentId: ENV, tenantId: TENANT, sessions: { resolve: async () => context(current) }, issuance })
     const call = async (method: string, path: string, as = localDev) => {
       current = as
       let status = 0
@@ -458,8 +514,8 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     } finally { offboarding.release() }
   })
   // Review P1 (second pass): a withdrawal committed after the external recheck, just before the issuance transaction.
-  const atDelivery = async (withdraw: () => Promise<void>, restore: () => Promise<void>) => {
-    const { call, access, registry } = await setup([profileFor(0)], pool, withdraw)
+  const atDelivery = async (withdraw: () => Promise<void>, restore: () => Promise<void>, storePool: pg.Pool = pool) => {
+    const { call, access, registry } = await setup([profileFor(0)], storePool, withdraw)
     let response
     try { response = await call('POST', base('alpha')) } finally { await restore() }
     expect(response.status).toBe(503)
@@ -481,6 +537,196 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   it('returns no bearer when the enrollment certificate is replaced at the delivery boundary', () => atDelivery(
     async () => { await pool.query(`UPDATE ok_console.cluster_enrollments SET server_certificate = 'replaced' WHERE intent_id = $1`, [enrollments[0].intent]) },
     async () => { await pool.query(`UPDATE ok_console.cluster_enrollments SET server_certificate = 'fixture-certificate' WHERE intent_id = $1`, [enrollments[0].intent]) }))
+  const revokeEnrollment = async () => { await pool.query('UPDATE ok_console.cluster_enrollments SET revoked_at = now() WHERE intent_id = $1', [enrollments[0].intent]) }
+  const restoreEnrollment = async () => {
+    await pool.query(`UPDATE ok_console.cluster_enrollments SET revoked_at = NULL, server_certificate = 'fixture-certificate' WHERE intent_id = $1`, [enrollments[0].intent])
+  }
+  const lockArgs = (certificate: string | null = 'fixture-certificate', overrides: Partial<Record<'route' | 'tenant', string>> = {}) =>
+    [overrides.route ?? 'route-alpha', enrollments[0].intent, enrollments[0].uid, ENV, overrides.tenant ?? TENANT, certificate]
+  const lockAs = async (db: pg.Pool | pg.PoolClient, ...args: Parameters<typeof lockArgs>) =>
+    (await db.query(`SELECT ok_console.native_lock_enrollment($1, $2, $3, $4, $5, $6) AS locked`, lockArgs(...args))).rows[0].locked
+
+  // Canonical split role model: the issuing login may read enrollments but never lock or change them directly.
+  it('issues under the canonical split login, which locks its enrollment only through the 018 definer function', async () => {
+    await expect(enrollmentLockReady(canonicalPool)).resolves.toBe(true)
+    const direct = await canonicalPool.connect()
+    try {
+      await direct.query('BEGIN')
+      await expect(direct.query('SELECT 1 FROM ok_console.cluster_enrollments WHERE intent_id = $1 FOR SHARE', [enrollments[0].intent]))
+        .rejects.toMatchObject({ code: '42501' })
+      await direct.query('ROLLBACK')
+      await expect(direct.query('UPDATE ok_console.cluster_enrollments SET revoked_at = now() WHERE intent_id = $1', [enrollments[0].intent]))
+        .rejects.toMatchObject({ code: '42501' })
+    } finally { direct.release() }
+    const { call, registry } = await setup([profileFor(0)], canonicalPool)
+    const issued = await call('POST', base('alpha'))
+    expect(issued.status).toBe(200)
+    const anchor = claims(tokenOf(issued.body))['kubernetes.io'].secret.name
+    const { rows: [row] } = await pool.query('SELECT native_state FROM ok_console.local_gateway_credentials WHERE anchor_name = $1', [anchor])
+    expect(row.native_state).toBe('Issued')
+    registry.stopAll()
+  })
+  it('returns no bearer under the canonical login when the enrollment is revoked at the delivery boundary', () =>
+    atDelivery(revokeEnrollment, restoreEnrollment, canonicalPool))
+  it('returns no bearer under the canonical login when the enrollment certificate is replaced at the delivery boundary', () => atDelivery(
+    async () => { await pool.query(`UPDATE ok_console.cluster_enrollments SET server_certificate = 'replaced' WHERE intent_id = $1`, [enrollments[0].intent]) },
+    restoreEnrollment, canonicalPool))
+  it('the definer function matches only the exact active Pull enrollment and returns no row data', async () => {
+    await expect(lockAs(canonicalPool)).resolves.toBe(true)
+    await expect(lockAs(canonicalPool, 'replaced')).resolves.toBe(false)
+    await expect(lockAs(canonicalPool, null)).resolves.toBeNull()
+    await expect(lockAs(canonicalPool, 'fixture-certificate', { tenant: 'other-tenant' })).resolves.toBe(false)
+    await expect(lockAs(canonicalPool, 'fixture-certificate', { route: 'route-beta' })).resolves.toBe(false)
+    await pool.query(`UPDATE ok_console.cluster_enrollments SET connection_method = 'Outbound' WHERE intent_id = $1`, [enrollments[0].intent])
+    try { await expect(lockAs(canonicalPool)).resolves.toBe(false) } finally {
+      await pool.query(`UPDATE ok_console.cluster_enrollments SET connection_method = 'Pull' WHERE intent_id = $1`, [enrollments[0].intent])
+    }
+    await revokeEnrollment()
+    try { await expect(lockAs(canonicalPool)).resolves.toBe(false) } finally { await restoreEnrollment() }
+    const { rows: [shape] } = await pool.query(`SELECT prorettype::regtype::text AS returns, proretset, provolatile, proisstrict
+      FROM pg_proc WHERE oid = to_regprocedure($1)`, [LOCK_FN])
+    expect(shape).toEqual({ returns: 'boolean', proretset: false, provolatile: 'v', proisstrict: true })
+  })
+  it('the definer function holds the shared row lock until commit, so a revocation waits for issuance', async () => {
+    const issuing = await canonicalPool.connect()
+    try {
+      await issuing.query('BEGIN')
+      await expect(lockAs(issuing)).resolves.toBe(true)
+      const revocation = pool.query('UPDATE ok_console.cluster_enrollments SET revoked_at = now() WHERE intent_id = $1', [enrollments[0].intent])
+      const waited = await Promise.race([revocation.then(() => false), new Promise(resolve => setTimeout(() => resolve(true), 300))])
+      expect(waited).toBe(true)
+      await issuing.query('COMMIT')
+      await revocation
+    } finally {
+      issuing.release()
+      await restoreEnrollment()
+    }
+  })
+  it('mirrors the Shared DEV roles: the issuing login has no schema CREATE and no enrollment UPDATE; re-applying 018 keeps owner and grants', async () => {
+    const { rows: [login] } = await pool.query(`SELECT has_schema_privilege($1, 'ok_console', 'CREATE') AS create,
+        has_schema_privilege($1, 'ok_console', 'USAGE') AS usage,
+        has_table_privilege($1, 'ok_console.cluster_enrollments', 'UPDATE') OR has_any_column_privilege($1, 'ok_console.cluster_enrollments', 'UPDATE') AS update,
+        (SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = 'ok_console') AS schema_owner,
+        (SELECT relowner::regrole::text FROM pg_class WHERE oid = 'ok_console.cluster_enrollments'::regclass) AS table_owner`, [canonicalRole])
+    expect(login).toMatchObject({ create: false, usage: true, update: false, table_owner: lockOwner })
+    expect(login.schema_owner).not.toBe(lockOwner)
+    // okdev and the init container re-apply every migration on start.
+    await pool.query(await readFile(new URL('../security/postgres/018_native_enrollment_lock.sql', import.meta.url), 'utf8'))
+    const { rows: [after] } = await pool.query(`SELECT proowner::regrole::text AS owner, has_function_privilege('public', oid, 'EXECUTE') AS public_execute
+      FROM pg_proc WHERE oid = to_regprocedure($1)`, [LOCK_FN])
+    expect(after).toEqual({ owner: lockOwner, public_execute: false })
+    await expect(enrollmentLockReady(canonicalPool)).resolves.toBe(true)
+  })
+  it('the server ends a stalled issuance transaction and releases its enrollment lock', async () => {
+    const store = createNativeStore(canonicalPool, { installationId: 'test', environmentId: ENV, tenantId: TENANT })
+    const grant = { grant_id: randomUUID(), account_id: local, revision: randomBytes(32).toString('hex'), lifetime_seconds: 600, route_id: 'route-alpha',
+      cluster_uid: enrollments[0].uid, enrollment_id: enrollments[0].intent, service_account: 'dev-a', service_account_uid: randomUUID(),
+      anchor_name: 'dev-a-cred-' + randomBytes(16).toString('hex') }
+    await expect(store.journal(grant, randomUUID())).resolves.toEqual({ journaled: true })
+    let locked = false
+    const started = Date.now()
+    try {
+      // A client that takes the lock and then stops sending (a stalled process or a network partition).
+      const issuing = store.issue(grant.grant_id, { requestId: randomUUID(), expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        authorized: async (db: pg.PoolClient) => {
+          locked = await lockAs(db)
+          await new Promise(resolve => setTimeout(resolve, NATIVE_IDLE_IN_TRANSACTION_MS + 2000))
+          return true
+        } })
+      const outcome = issuing.then(() => 'committed', () => 'ended')
+      while (!locked) await new Promise(resolve => setTimeout(resolve, 20))
+      // The revocation waits for the lock and lands once the server ends the idle transaction, before the client resumes.
+      const revoker = await pool.connect()
+      try {
+        await revoker.query(`SET statement_timeout = '${NATIVE_IDLE_IN_TRANSACTION_MS * 3}ms'`)
+        await revoker.query('UPDATE ok_console.cluster_enrollments SET revoked_at = now() WHERE intent_id = $1', [enrollments[0].intent])
+      } finally {
+        await revoker.query('RESET statement_timeout')
+        revoker.release()
+      }
+      const waited = Date.now() - started
+      expect(waited).toBeGreaterThanOrEqual(NATIVE_IDLE_IN_TRANSACTION_MS - 500)
+      expect(waited).toBeLessThan(NATIVE_IDLE_IN_TRANSACTION_MS + 1500)
+      await expect(outcome).resolves.toBe('ended')
+      const { rows: [row] } = await pool.query('SELECT native_state FROM ok_console.local_gateway_credentials WHERE grant_id = $1', [grant.grant_id])
+      expect(row.native_state).toBe('Starting')
+    } finally {
+      await restoreEnrollment()
+      await pool.query(`UPDATE ok_console.local_gateway_credentials SET native_state = 'Revoked', revoked_at = now(), revoke_reason = 'Revoked'
+        WHERE grant_id = $1`, [grant.grant_id])
+    }
+  }, 20000)
+  it('native issuance stays off unless the definer is narrowly scoped and granted to the issuing login', async () => {
+    const outsider = 'native_outsider_' + suffix
+    const password = randomBytes(18).toString('hex')
+    await pool.query(`CREATE ROLE ${outsider} LOGIN PASSWORD '${password}'; GRANT USAGE ON SCHEMA ok_console TO ${outsider};
+      GRANT SELECT ON ok_console.cluster_enrollments TO ${outsider}`)
+    const login = new URL(connectionString!)
+    login.pathname = '/' + database
+    login.username = outsider
+    login.password = password
+    const outsiderPool = new pg.Pool({ connectionString: login.toString(), max: 1, statement_timeout: 5000 })
+    outsiderPool.on('error', () => {})
+    try {
+      // Not granted: neither directly nor through PUBLIC.
+      await expect(enrollmentLockReady(outsiderPool)).resolves.toBe(false)
+      await expect(lockAs(outsiderPool)).rejects.toMatchObject({ code: '42501' })
+      // Each unsafe definer shape withdraws readiness for the granted login, and is restored afterwards.
+      const unsafe: [string, string][] = [
+        [`GRANT EXECUTE ON FUNCTION ${LOCK_FN} TO PUBLIC`, `REVOKE EXECUTE ON FUNCTION ${LOCK_FN} FROM PUBLIC`],
+        [`ALTER FUNCTION ${LOCK_FN} SECURITY INVOKER`, `ALTER FUNCTION ${LOCK_FN} SECURITY DEFINER`],
+        [`ALTER FUNCTION ${LOCK_FN} RESET search_path`, `ALTER FUNCTION ${LOCK_FN} SET search_path = pg_catalog, pg_temp`],
+        [`ALTER FUNCTION ${LOCK_FN} OWNER TO CURRENT_USER`, `ALTER FUNCTION ${LOCK_FN} OWNER TO ${lockOwner}`],
+      ]
+      for (const [weaken, restore] of unsafe) {
+        await pool.query(weaken)
+        try { await expect(enrollmentLockReady(canonicalPool)).resolves.toBe(false) } finally { await pool.query(restore) }
+      }
+      await expect(enrollmentLockReady(canonicalPool)).resolves.toBe(true)
+    } finally {
+      await outsiderPool.end()
+      await pool.query(`DROP OWNED BY ${outsider}; DROP ROLE ${outsider}`)
+    }
+  })
+  // Fail closed for issuance, keep revocation operational (review P1): a restart whose lock probe fails refuses issuance
+  // but still lists and revokes the credentials issued earlier, and deletes their anchors by UID with the healthy issuer.
+  it('a failed enrollment lock probe refuses issuance but keeps revocation and reconciliation of issued credentials', async () => {
+    const before = await setup([profileFor(0)], canonicalPool)
+    const issued = await before.call('POST', base('alpha'))
+    expect(issued.status).toBe(200)
+    const anchor = claims(tokenOf(issued.body))['kubernetes.io'].secret
+    before.registry.stopAll()
+    await pool.query(`REVOKE EXECUTE ON FUNCTION ${LOCK_FN} FROM ${canonicalRole}`)
+    try {
+      const ready = await enrollmentLockReady(canonicalPool)
+      expect(ready).toBe(false)
+      // The restarted runtime: same store login and a ready issuer, issuance gated on the failed probe.
+      const { call, access, registry } = await setup([profileFor(0)], canonicalPool, async () => {}, () => ready)
+      try {
+        expect(registry.get('cluster-alpha')?.ready()).toBe(true)
+        const [anchors, minted] = [clusters[0].secrets.size, clusters[0].minted.length]
+        expect((await call('GET', base('alpha') + '-availability')).status).toBe(404)
+        expect((await call('POST', base('alpha'))).status).toBe(404)
+        expect([clusters[0].secrets.size, clusters[0].minted.length]).toEqual([anchors, minted])
+        const listed = JSON.parse((await call('GET', base('alpha') + '-credentials')).body).credentials
+        const { rows: [grant] } = await pool.query('SELECT grant_id FROM ok_console.local_gateway_credentials WHERE anchor_name = $1', [anchor.name])
+        expect(listed.map((c: { grantId: string }) => c.grantId)).toContain(grant.grant_id)
+        // The owner's revocation queues and the reconciler confirms it with a UID-scoped DELETE.
+        const revoked = await call('POST', `${base('alpha')}-revoke?grant=${grant.grant_id}`)
+        expect([revoked.status, JSON.parse(revoked.body)]).toEqual([202, { queued: 1 }])
+        await access.reconcile()
+        expect(clusters[0].secrets.has(anchor.name)).toBe(false)
+        const { rows: [row] } = await pool.query(`SELECT native_state, revocation_confirmed_at IS NOT NULL AS confirmed
+          FROM ok_console.local_gateway_credentials WHERE grant_id = $1`, [grant.grant_id])
+        expect(row).toEqual({ native_state: 'Revoked', confirmed: true })
+        const { rows: audit } = await pool.query(`SELECT operation, outcome FROM ok_console.local_gateway_audit WHERE grant_id = $1
+          ORDER BY recorded_at`, [grant.grant_id])
+        expect(audit).toEqual([{ operation: 'native-journal', outcome: 'started' }, { operation: 'native-issue', outcome: 'issued' },
+          { operation: 'native-revoke-one', outcome: 'revoke-pending' }, { operation: 'native-reconcile', outcome: 'revoked' }])
+      } finally { registry.stopAll() }
+    } finally { await pool.query(`GRANT EXECUTE ON FUNCTION ${LOCK_FN} TO ${canonicalRole}`) }
+    await expect(enrollmentLockReady(canonicalPool)).resolves.toBe(true)
+  })
   it('returns no bearer when the Local account is deactivated at the delivery boundary', () => atDelivery(
     async () => { await pool.query('UPDATE ok_identity.accounts SET enabled = false WHERE id = $1', [local]) },
     async () => { await pool.query('UPDATE ok_identity.accounts SET enabled = true WHERE id = $1', [local]) }))

@@ -55,14 +55,16 @@ const anchorGone = result => result.status === 404 && result.json?.kind === 'Sta
 const definitelyRefused = status => status >= 400 && status < 500 && status !== 408
 
 export function createNativeAccess({ profiles, registry, store, kubeconfig, readCatalogue, authorize, sessions, expectedOrigin,
-  environmentId, tenantId, now = Date.now, allowPeer = () => true }) {
+  environmentId, tenantId, now = Date.now, allowPeer = () => true, issuance = () => true }) {
   const byCluster = new Map([...profiles.values()].filter(profile => profile.nativeIssuer).map(profile => [profile.nativeIssuer.clusterId, profile]))
   const request = { permission: 'clusters.read', environmentId, tenantId }
 
   // The authoritative target: the enabled profile with its ready issuer, verified by the OIDC kubeconfig's own fence
   // (catalogue ownership, the pinned active Pull enrollment, fresh verified observation, session reauthorization).
-  // Runs before the journal and again immediately before Issued is committed.
+  // Runs before the journal and again immediately before Issued is committed. Issuance alone also requires the
+  // enrollment lock check (018); revocation and reconciliation never depend on it.
   async function target(clusterId, incoming, context) {
+    if (issuance() !== true) return null
     const profile = byCluster.get(clusterId)
     const native = profile?.nativeIssuer
     const issuer = native?.enabled ? registry.get(clusterId) : undefined
@@ -142,11 +144,11 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
           if (account?.enabled !== true || `local:${grant.account_id}:${account.revision}` !== context.authorizationRevision) return false
         }
         const row = current.enrollment
-        const enrolled = await db.query(`SELECT 1 FROM ok_console.cluster_enrollments WHERE route_id = $1 AND intent_id = $2
-            AND cluster_uid = $3 AND environment_id = $4 AND tenant_id = $5 AND connection_method = 'Pull'
-            AND activated_at IS NOT NULL AND revoked_at IS NULL AND server_certificate = $6 FOR SHARE`,
-        [native.routeId, native.enrollmentId, profile.clusterUid, environmentId, tenantId, row.server_certificate])
-        if (enrolled.rowCount !== 1 || row.intent_id !== native.enrollmentId) return false
+        // The shared row lock goes through the narrowly scoped definer function (018), so the issuing login needs no
+        // UPDATE privilege on enrollments.
+        const { rows: [enrolled] } = await db.query(`SELECT ok_console.native_lock_enrollment($1, $2, $3, $4, $5, $6) AS locked`,
+          [native.routeId, native.enrollmentId, profile.clusterUid, environmentId, tenantId, row.server_certificate])
+        if (enrolled?.locked !== true || row.intent_id !== native.enrollmentId) return false
         const digest = /^sha256:([A-Za-z0-9_-]{43})$/.exec(context.sessionId ?? '')?.[1]
         const session = digest && await db.query(`SELECT 1 FROM ok_console.sessions WHERE session_digest = $1 AND revoked_at IS NULL
             AND idle_expires_at > clock_timestamp() AND absolute_expires_at > clock_timestamp() FOR SHARE`, [digest])

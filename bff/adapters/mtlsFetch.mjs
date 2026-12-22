@@ -7,7 +7,7 @@ import { createAttempt, attachAttempt } from '../diagnostics.mjs'
 
 import { sourceHttpError } from './sourceFailure.mjs'
 
-import { certificateIsCurrent, MIN_RELOADED_TLS_VERSION as MIN_TLS_VERSION, parseCertificates, readTlsFile, tlsFileState } from '../tlsFiles.mjs'
+import { certificateIsCurrent, MIN_RELOADED_TLS_VERSION as MIN_TLS_VERSION, parseCertificates, readTlsFile, requireMatchingPrivateKey, tlsFileState } from '../tlsFiles.mjs'
 
 const fetchWithTls = (tls) =>
   (input, options = {}) => new Promise((resolve, reject) => {
@@ -97,19 +97,19 @@ export const createObservedStateMtlsFetchFromFiles = ({
     }
     try {
       cert = readTlsFile(certificateFile)
-      leaf = parseCertificates(cert)[0]
+      leaf = new X509Certificate(parseCertificates(cert)[0])
     } catch {
       throw invalid('OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE')
     }
     if (requireCurrent) {
       const time = clock()
-      if (!certificateIsCurrent(new X509Certificate(leaf), time)) throw invalid('OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE')
+      if (!certificateIsCurrent(leaf, time)) throw invalid('OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE')
       if (!ca.some(pem => certificateIsCurrent(new X509Certificate(pem), time))) throw invalid('OK_CONSOLE_OBSERVED_STATE_CA_FILE')
     }
     let secureContext
     try {
       key = readTlsFile(privateKeyFile)
-      // This parses the private key and rejects key/leaf mismatches before publication.
+      requireMatchingPrivateKey(leaf, key)
       secureContext = createSecureContext({ ca, cert, key, minVersion: MIN_TLS_VERSION })
     } catch {
       // A key/leaf mismatch or a CA the context refuses lands here too; name both client files.

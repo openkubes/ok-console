@@ -484,11 +484,17 @@ request. A replacement client leaf must match the route's exact URI SAN. The
 Outbound receiver checks its selected server certificate and key every 30
 seconds, and requires the same exact DNS name or IP as at startup. Only new
 connections use the replacement; existing connections and enrolled peer
-fingerprint checks are unchanged. Invalid replacements leave the last good
-pair in service and log one warning per uninterrupted failure. An initially
-invalid Pull pair does not abort startup; that route cannot connect until it
-loads valid material. Installer CA files, the main HTTPS listener, and the
-local gateway listener do not reload; restart Console to update their TLS files.
+fingerprint checks are unchanged. Pull and receiver certificate and key files
+must contain only PEM; do not include command output such as `openssl x509 -text`.
+Reload validates the leaf's dates, identity and key match, but does not check
+its issuer or key usage. Normal TLS peer verification still applies. Invalid
+replacements leave the last good pair in service and log one warning per
+uninterrupted failure (including the route ID for Pull). Missing, empty,
+oversize or relative-path Pull files still abort startup. An initially malformed,
+mismatched, expired, not-yet-valid or wrong-identity Pull pair does not abort
+startup; that route cannot connect until it loads valid material. Installer CA
+files, the main HTTPS listener, and the local gateway listener do not reload;
+restart Console to update their TLS files.
 
 ### Known limitation: global sourceRevision
 

@@ -6,6 +6,7 @@ import { createServer, request } from 'node:https'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { connect } from 'node:tls'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createEnrollmentProjection } from './enrollment/project.mjs'
@@ -42,8 +43,8 @@ const dates = {
 }
 
 beforeAll(() => {
-  const issue = (name, issuer, extensions, dates_) => {
-    execFileSync('openssl', ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
+  const issue = (name, issuer, extensions, dates_, key = ['ec', '-pkeyopt', 'ec_paramgen_curve:P-256']) => {
+    execFileSync('openssl', ['req', '-new', '-newkey', ...key, '-nodes',
       '-subj', `/CN=${name}`, '-keyout', `${name}.key`, '-out', `${name}.csr`], { cwd: root, stdio: 'ignore' })
     issueTestCertificate({ root, name, issuer, selfSigned: name === issuer, extensions, ...dates_ })
   }
@@ -59,6 +60,8 @@ beforeAll(() => {
     ['two-uris', `${clientIdentity},URI:${otherIdentity}`]]) {
     issue(name, 'client-ca', `extendedKeyUsage=clientAuth\nsubjectAltName=URI:${uri}\n`)
   }
+  issue('rsa-client', 'client-ca', `extendedKeyUsage=clientAuth\nsubjectAltName=URI:${clientIdentity}\n`, undefined, ['rsa:2048'])
+  issue('rsa-server', 'new-ca', `extendedKeyUsage=serverAuth\nsubjectAltName=${hostIdentity}\n`, undefined, ['rsa:2048'])
   for (const [kind, interval] of Object.entries(dates)) {
     issue(`${kind}-server`, 'new-ca', `extendedKeyUsage=serverAuth\nsubjectAltName=${hostIdentity}\n`, interval)
     issue(`${kind}-client`, 'client-ca', `extendedKeyUsage=clientAuth\nsubjectAltName=URI:${clientIdentity}\n`, interval)
@@ -99,6 +102,21 @@ const changes = (kind, foreign) => {
     'foreign route pair': pair(foreign),
   }
 }
+
+const mixedPairs = (kind) => ({
+  'RSA cert + EC key': { cert: pem(`rsa-${kind}`), key: pem(`new-${kind}`, 'key') },
+  'EC cert + RSA key': { cert: pem(`new-${kind}`), key: pem(`rsa-${kind}`, 'key') },
+})
+const nonPem = (kind) => {
+  const material = pair(`new-${kind}`)
+  const text = Buffer.from('Certificate or key inspection output\n')
+  return {
+    'text before certificate PEM': { ...material, cert: Buffer.concat([text, material.cert]) },
+    'text after certificate PEM': { ...material, cert: Buffer.concat([material.cert, text]) },
+    'text before private key PEM': { ...material, key: Buffer.concat([text, material.key]) },
+  }
+}
+const pullWarning = route => `Enrolled Pull TLS reload failed for route ${route}; keeping any last good material.`
 
 const silence = onTestFinished => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -146,7 +164,7 @@ const producer = async (name, onTestFinished) => {
     renew: () => server.setSecureContext({ ...pair('new-server'), ...options }) }
 }
 
-const pull = async (onTestFinished, { initial = pair('old-client'), second = false } = {}) => {
+const pull = async (onTestFinished, { initial = pair('old-client'), second = false, productionClock = false } = {}) => {
   const directory = mkdtempSync(join(root, 'settings-'))
   const settings = join(directory, 'enrollment.json')
   const ca = join(root, 'client-ca.crt')
@@ -162,7 +180,16 @@ const pull = async (onTestFinished, { initial = pair('old-client'), second = fal
   writeFileSync(settings, JSON.stringify({ chart: { archive: 'https://example.test/chart', sha256: 'a'.repeat(64),
     image: `example.test/observer@sha256:${'b'.repeat(64)}` }, routes: routesJSON }))
   let monotonic = 0
-  const { routes } = await enrollmentSettings(settings, { ...ownership, readOnly: true, tlsReloadNow: () => monotonic })
+  if (productionClock) {
+    const descriptor = Object.getOwnPropertyDescriptor(performance, 'now')
+    Object.defineProperty(performance, 'now', { configurable: true, value: () => monotonic })
+    onTestFinished(() => {
+      if (descriptor) Object.defineProperty(performance, 'now', descriptor)
+      else delete performance.now
+    })
+  }
+  const { routes } = await enrollmentSettings(settings, { ...ownership, readOnly: true,
+    ...(productionClock ? {} : { tlsReloadNow: () => monotonic }) })
   const oldTrust = `${pem('old-ca')}\n${pem('new-ca')}`
   const newTrust = pem('new-ca').toString()
   const rows = [...routes.keys()].map(name => ({ route_id: name, cluster_uid: uidFor(name), connection_method: 'Pull',
@@ -239,6 +266,56 @@ describe('enrolled Pull TLS reload', () => {
     expect(p.first.received.at(-1)).toBe(fingerprint('new-client'))
   })
 
+  it('reloads through settings with the production monotonic clock', async ({ onTestFinished }) => {
+    const p = await pull(onTestFinished, { productionClock: true })
+    await p.prepare()
+    expect(p.first.received.at(-1)).toBe(fingerprint('old-client'))
+    p.files.publish(pair('new-client'))
+    p.tick()
+    await p.prepare()
+    expect(p.first.received.at(-1)).toBe(fingerprint('new-client'))
+  })
+
+  it('logs one distinguishable warning for each failing route', async ({ onTestFinished }) => {
+    const warning = silence(onTestFinished)
+    const p = await pull(onTestFinished, { second: true })
+    p.files.publish({})
+    p.otherFiles.publish({})
+    p.tick()
+    await p.project()
+    p.tick()
+    await p.project()
+    expect(warning.mock.calls.map(([line]) => line).sort()).toEqual([pullWarning('pull'), pullWarning('second')])
+  })
+
+  for (const direction of ['RSA cert + EC key', 'EC cert + RSA key']) {
+    it(`keeps the Pull leaf for ${direction}, then loads a matching RSA pair`, async ({ onTestFinished }) => {
+      const warning = silence(onTestFinished)
+      const p = await pull(onTestFinished)
+      p.files.publish(mixedPairs('client')[direction])
+      p.tick()
+      await p.prepare()
+      expect(p.first.received).toEqual([fingerprint('old-client')])
+      expect(warning.mock.calls).toEqual([[pullWarning('pull')]])
+      p.files.publish(pair('rsa-client'))
+      p.tick()
+      await p.prepare()
+      expect(p.first.received.at(-1)).toBe(fingerprint('rsa-client'))
+    })
+  }
+
+  it('refuses non-PEM text in Pull certificate and key files', async ({ onTestFinished }) => {
+    const warning = silence(onTestFinished)
+    const p = await pull(onTestFinished)
+    for (const [label, material] of Object.entries(nonPem('client'))) {
+      p.files.publish(material)
+      p.tick()
+      await p.prepare()
+      expect(p.first.received.at(-1), label).toBe(fingerprint('old-client'))
+    }
+    expect(warning.mock.calls).toEqual([[pullWarning('pull')]])
+  })
+
   it('retains the previous leaf through every invalid replacement and isolates two routes', async ({ onTestFinished }) => {
     const warning = silence(onTestFinished)
     const p = await pull(onTestFinished, { second: true })
@@ -253,7 +330,7 @@ describe('enrolled Pull TLS reload', () => {
     }
     expect(p.first.received).toHaveLength(2 * invalid.length)
     expect(p.other.received).toHaveLength(invalid.length)
-    expect(warning.mock.calls).toEqual([['Enrolled Pull TLS reload failed; keeping any last good material.']])
+    expect(warning.mock.calls).toEqual([[pullWarning('pull')]])
     p.files.publish(pair('new-client'))
     p.tick()
     await p.prepare()
@@ -401,6 +478,33 @@ describe('Outbound receiver TLS reload', () => {
     expect(r.receiveOutbound).toHaveBeenCalledTimes(3)
     await close(r.server)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  for (const direction of ['RSA cert + EC key', 'EC cert + RSA key']) {
+    it(`keeps the receiver leaf for ${direction}, then loads a matching RSA pair`, async ({ onTestFinished }) => {
+      const tick = receiverClock(onTestFinished)
+      const warning = silence(onTestFinished)
+      const r = await receiver(onTestFinished)
+      r.files.publish(mixedPairs('server')[direction])
+      tick()
+      expect(await r.post()).toEqual({ status: 204, fp: fingerprint('old-server') })
+      expect(warning).toHaveBeenCalledTimes(1)
+      r.files.publish(pair('rsa-server'))
+      tick()
+      expect(await r.post()).toEqual({ status: 204, fp: fingerprint('rsa-server') })
+    })
+  }
+
+  it('refuses non-PEM text in receiver certificate and key files', async ({ onTestFinished }) => {
+    const tick = receiverClock(onTestFinished)
+    const warning = silence(onTestFinished)
+    const r = await receiver(onTestFinished)
+    for (const [label, material] of Object.entries(nonPem('server'))) {
+      r.files.publish(material)
+      tick()
+      expect(await r.post(), label).toEqual({ status: 204, fp: fingerprint('old-server') })
+    }
+    expect(warning).toHaveBeenCalledTimes(1)
   })
 
   it('retains the old leaf for invalid files, foreign route pairs, and the wrong hostname', async ({ onTestFinished }) => {

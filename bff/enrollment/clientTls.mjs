@@ -2,7 +2,7 @@ import { performance } from 'node:perf_hooks'
 import { createObservedStateMtlsFetch } from '../adapters/mtlsFetch.mjs'
 import { createTlsPairReload, TLS_RELOAD_INTERVAL_MS } from '../tlsFiles.mjs'
 
-export const createEnrolledClientTls = ({ certificateFile, privateKeyFile, clientIdentity, now = () => performance.now() }) => {
+export const createEnrolledClientTls = ({ certificateFile, privateKeyFile, clientIdentity, routeId, now = () => performance.now() }) => {
   let active
   const reload = createTlsPairReload({
     certificateFile, privateKeyFile,
@@ -13,7 +13,7 @@ export const createEnrolledClientTls = ({ certificateFile, privateKeyFile, clien
       return uris?.length === 1 && uris[0] === `URI:${clientIdentity}`
     },
     publish: (pair) => { active = pair },
-    warning: 'Enrolled Pull TLS reload failed; keeping any last good material.',
+    warning: `Enrolled Pull TLS reload failed for route ${routeId}; keeping any last good material.`,
   })
   reload()
   let nextCheck = now() + TLS_RELOAD_INTERVAL_MS

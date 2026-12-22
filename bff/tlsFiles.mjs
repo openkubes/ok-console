@@ -1,4 +1,4 @@
-import { X509Certificate } from 'node:crypto'
+import { createPrivateKey, X509Certificate } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs'
 import { createSecureContext } from 'node:tls'
 
@@ -57,6 +57,14 @@ export const parseCertificates = (material) => {
 export const certificateIsCurrent = (certificate, time) =>
   Date.parse(certificate.validFrom) <= time && time <= Date.parse(certificate.validTo)
 
+export const requireMatchingPrivateKey = (leaf, key) => {
+  if (!/^-----BEGIN ((?:[A-Z]+ )?PRIVATE KEY)-----[A-Za-z0-9+/=\s]+-----END \1-----$/.test(key.toString('utf8').trim())) {
+    throw new Error('Invalid TLS private key PEM.')
+  }
+  // OpenSSL may load a context without pairing a certificate and key of different algorithms.
+  if (!leaf.checkPrivateKey(createPrivateKey(key))) throw new Error('TLS private key does not match the leaf.')
+}
+
 export const createTlsPairReload = ({ certificateFile, privateKeyFile, matchesIdentity, publish, warning }) => {
   const fileState = () => [tlsFileState(certificateFile, 'TLS certificate'), tlsFileState(privateKeyFile, 'TLS key')].join('|')
   let activeState
@@ -70,7 +78,7 @@ export const createTlsPairReload = ({ certificateFile, privateKeyFile, matchesId
         const key = readTlsFile(privateKeyFile)
         if (!certificateIsCurrent(leaf, Date.now()) || !matchesIdentity(leaf)) throw new Error('Invalid TLS leaf.')
         const pair = { cert, key, minVersion: MIN_RELOADED_TLS_VERSION }
-        // Parse the key and check that it matches the leaf before publishing.
+        requireMatchingPrivateKey(leaf, key)
         createSecureContext(pair)
         if (fileState() !== state) throw new Error('TLS files changed during load.')
         publish(pair)

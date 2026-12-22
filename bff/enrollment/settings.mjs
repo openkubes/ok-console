@@ -106,7 +106,7 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
     await boundedFile(route.clientCertificateFile)
     await boundedFile(route.clientKeyFile)
     const readClientTls = createEnrolledClientTls({ certificateFile: route.clientCertificateFile, privateKeyFile: route.clientKeyFile,
-      clientIdentity: route.clientIdentity, now: tlsReloadNow })
+      clientIdentity: route.clientIdentity, routeId: route.id, now: tlsReloadNow })
     names.add(route.clusterName)
     endpoints.add(endpoint.href)
     bound.set(route.id, { id: route.id, clusterName: route.clusterName, namespace, expectedClusterUid, hosting, stableEvidenceId, environmentId, tenantId,

@@ -10,6 +10,7 @@ type Result = {
   cookieStrings: string[]; status: number; error: string | null; cookieNames: string[]; onlyClearTransaction: boolean
   mappings: number; sessions: number; transactions: number; audit: { method: string; outcome: string; cause: string }[]
   leaks: string[]; tokenRequests: number; redemptions: number; signedTokens: number; jwks: number; diagnostic?: string
+  verifiedAmr: string[] | null
 }
 type Flow = { elapsedMs: number; fixtureError?: string; mode: string; rejected: string[]; start: { status: number; method: string; challengeMatches: boolean; stateMatches: boolean; nonceMatches: boolean; redirectMatches: boolean }; first: Result; replay?: Result; rotation?: Record<'warm' | 'earlyMiss' | 'refreshed' | 'beforeExpiry' | 'expired', Result> }
 const knownModes = ['amr-mfa', 'amr-password-only', 'amr-missing', 'amr-malformed', 'amr-non-string', 'positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'valid-at-hash-rs256', 'valid-at-hash-rs384', 'valid-at-hash-rs512', 'missing-id-token', 'nonstring-sub', 'untrusted-tls', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
@@ -122,7 +123,11 @@ it.each([
 
 // Developer MFA (OK_CONSOLE_OIDC_REQUIRED_AMR=pwd,otp): only a signed password + OTP sign-in creates a session.
 it('creates a session for a signed password and OTP sign-in when the assurance policy is enabled', () => {
-  granted(get('amr-mfa').first)
+  const { first } = get('amr-mfa')
+  granted(first)
+  // The session records exactly the verified amr of the signed ID token; without amr it records none.
+  expect(first.verifiedAmr).toEqual(['otp', 'pwd'])
+  expect(get('positive').first.verifiedAmr).toEqual([])
 })
 it.each(['amr-password-only', 'amr-missing', 'amr-malformed', 'amr-non-string'])('denies %s under the assurance policy before identity mapping', mode => {
   const { first, rejected } = get(mode)

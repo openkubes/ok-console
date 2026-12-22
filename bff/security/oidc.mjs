@@ -5,6 +5,7 @@ import { currentLifecycle, boundedCorrelation, startErrorCode } from '../diagnos
 import { deliverIssuedSession, RESPONSE_FAILED, WITHDRAWN_REASON } from './issuedSession.mjs'
 import * as client from 'openid-client'
 import { clearOidcTransactionCookie } from './oidcTransactionStore.mjs'
+import { normalizeAmr } from './session.mjs'
 
 const START_PATH = '/api/console/v0/auth/oidc/start'
 const CALLBACK_PATH = '/api/console/v0/auth/oidc/callback'
@@ -21,8 +22,8 @@ const invalidClaim = code => Object.assign(new Error('OIDC ID-token claim policy
 // Optional sign-in assurance policy (for example Keycloak password + OTP for Developers on Shared DEV): every required
 // authentication method must appear in the signed ID token's amr claim. Disabled (empty) by default.
 const validateIdTokenPolicy = (tokens, claims, clientId, requiredAmr) => {
-  if (requiredAmr.length && (!Array.isArray(claims.amr) || !claims.amr.every(value => typeof value === 'string')
-    || !requiredAmr.every(value => claims.amr.includes(value)))) throw invalidClaim('OIDC_ID_TOKEN_AMR_INSUFFICIENT')
+  const amr = normalizeAmr(claims.amr)
+  if (requiredAmr.length && (!amr || !requiredAmr.every(value => amr.includes(value)))) throw invalidClaim('OIDC_ID_TOKEN_AMR_INSUFFICIENT')
   if (!Number.isFinite(claims.iat) || claims.iat > Math.floor(Date.now() / 1000) + CLOCK_TOLERANCE_SECONDS) {
     throw invalidClaim('OIDC_ID_TOKEN_IAT_INVALID')
   }
@@ -38,15 +39,6 @@ const validateIdTokenPolicy = (tokens, claims, clientId, requiredAmr) => {
     if (claims.at_hash !== expected) throw invalidClaim('OIDC_ID_TOKEN_AT_HASH_INVALID')
   }
 }
-
-// A session records the methods its signed ID token proved (amr) as `amr:<method>` assurance. Every persisted session
-// is checked against the current policy, so a session from before the policy was enabled or tightened is denied.
-const AMR_VALUE = /^[A-Za-z0-9_-]{1,32}$/
-const verifiedAmr = claims => Array.isArray(claims.amr)
-  ? [...new Set(claims.amr.filter(value => typeof value === 'string' && AMR_VALUE.test(value)))].slice(0, 8).map(value => `amr:${value}`)
-  : []
-export const sessionMeetsRequiredAmr = (context, requiredAmr) => context?.subject?.method !== 'OIDC'
-  || requiredAmr.every(value => context.subject.assurance.includes(`amr:${value}`))
 
 const headers = (extra = {}) => ({
   'Cache-Control': 'no-store',
@@ -115,7 +107,7 @@ export const createStaticOidcIdentityMapper = ({ providerId, environmentId, auth
         subjectId: claims.sub,
         displayName: mapping.displayName,
         method: 'OIDC',
-        assurance: [...mapping.assurance, ...verifiedAmr(claims)],
+        assurance: [...mapping.assurance],
       },
       scope: { environmentId, tenantIds: [...mapping.tenantIds] },
       permissions: [...mapping.permissions],
@@ -207,7 +199,8 @@ export const createOidcHttpHandler = ({
       return true
     }
     step = 'SESSION_STORE'
-    const issued = await sessionStore.create(authorization)
+    // The verified amr of this signed ID token, kept apart from the mapping's assurance labels (none if malformed).
+    const issued = await sessionStore.create({ ...authorization, verifiedAmr: normalizeAmr(claims.amr) ?? [] })
     step = 'AUDIT'
     await audit({ method: 'OIDC', outcome: 'Granted', cause: 'VERIFIED', correlationId, reason: 'OIDC session established' })
     step = 'OTHER'

@@ -5,8 +5,11 @@ import {
   clearCsrfCookie,
   clearSessionCookie,
   CSRF_COOKIE,
+  AMR_LIMIT,
   InMemorySessionStore,
+  normalizeAmr,
   readSessionCookie,
+  sessionMeetsRequiredAmr,
   SESSION_COOKIE,
   validateCsrf,
 } from './session.mjs'
@@ -131,3 +134,27 @@ describe('OK-163 opaque server-side sessions', () => {
     expect(store.sessions.size).toBe(0)
   })
 })
+
+// RC.49 Increment 3: one amr normalization for the sign-in policy and persisted sessions.
+describe('verified amr', () => {
+  const values = (count: number) => Array.from({ length: count }, (_, index) => `m${index}`)
+  it('accepts only a bounded list of bounded method names and deduplicates it in order', () => {
+    expect(normalizeAmr(['pwd', 'otp', 'pwd'])).toEqual(['pwd', 'otp'])
+    expect(normalizeAmr([])).toEqual([])
+    expect(normalizeAmr(values(AMR_LIMIT))).toHaveLength(AMR_LIMIT)
+    expect(normalizeAmr(['x'.repeat(32)])).toEqual(['x'.repeat(32)])
+    for (const malformed of [values(AMR_LIMIT + 1), ['x'.repeat(33)], [''], ['pwd otp'], ['pwd', 1], 'pwd', null, undefined, { 0: 'pwd' }]) {
+      expect(normalizeAmr(malformed)).toBeNull()
+    }
+  })
+  it('never derives MFA from assurance labels, including static amr:<method> labels', () => {
+    const oidc = (assurance: string[], verifiedAmr?: string[]) => ({ subject: { method: 'OIDC', assurance }, ...(verifiedAmr ? { verifiedAmr } : {}) })
+    const policy = ['pwd', 'otp']
+    expect(sessionMeetsRequiredAmr(oidc(['Federated', 'amr:pwd', 'amr:otp', 'pwd', 'otp']), policy)).toBe(false)
+    expect(sessionMeetsRequiredAmr(oidc(['Federated'], ['pwd']), policy)).toBe(false)
+    expect(sessionMeetsRequiredAmr(oidc(['Federated'], ['otp', 'pwd']), policy)).toBe(true)
+    expect(sessionMeetsRequiredAmr(oidc(['Federated']), [])).toBe(true)
+    expect(sessionMeetsRequiredAmr({ subject: { method: 'Local', assurance: ['Password'] } }, policy)).toBe(true)
+  })
+})
+

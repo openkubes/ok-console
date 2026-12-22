@@ -26,10 +26,10 @@ import { createLocalAccessVerifier, PostgresLocalAccessAudit, PostgresLocalAcces
 import { PostgresAuthenticationAudit } from './authenticationAudit.mjs'
 import { createLocalAccessHttpHandler } from './localAccessHttp.mjs'
 import { createKdf } from './kdf.mjs'
-import { createOidcHttpHandler, createOidcProtocolClient, createStaticOidcIdentityMapper, sessionMeetsRequiredAmr } from './oidc.mjs'
+import { createOidcHttpHandler, createOidcProtocolClient, createStaticOidcIdentityMapper } from './oidc.mjs'
 import { PostgresOidcTransactionStore } from './oidcTransactionStore.mjs'
 import { PostgresSessionStore } from './postgresSessionStore.mjs'
-import { validateSessionCreationInput, validSessionString } from './session.mjs'
+import { sessionMeetsRequiredAmr, validateSessionCreationInput, validSessionString } from './session.mjs'
 
 const { Pool } = pg
 const MAX_SECRET_FILE_BYTES = 64 * 1_024

@@ -15,6 +15,18 @@ export const sessionLifetimesFor = (method) => method === 'OIDC'
 export const validSessionString = (value) => typeof value === 'string' && value.length > 0 && value.length <= 512
 const validStringArray = (value) => Array.isArray(value) && value.length <= 512 && value.every(validSessionString)
 
+// Authentication methods proved by a signed OIDC ID token (amr). One normalization for the sign-in policy and for
+// persisted sessions: an array of at most 16 values, each 1–32 of [A-Za-z0-9_-], deduplicated in order; anything else
+// is malformed (null). Kept apart from configured assurance labels, which never prove MFA.
+const AMR_VALUE = /^[A-Za-z0-9_-]{1,32}$/
+export const AMR_LIMIT = 16
+export const normalizeAmr = (value) => Array.isArray(value) && value.length <= AMR_LIMIT
+  && value.every(item => typeof item === 'string' && AMR_VALUE.test(item)) ? [...new Set(value)] : null
+// An OIDC session satisfies the policy only through the verified amr recorded at sign-in; a session without it
+// (created before this field existed) has none.
+export const sessionMeetsRequiredAmr = (context, requiredAmr) => context?.subject?.method !== 'OIDC'
+  || requiredAmr.every(value => (context.verifiedAmr ?? []).includes(value))
+
 export const validateSessionCreationInput = ({ subject, scope, permissions }) => {
   if (!subject
     || !validSessionString(subject.id)

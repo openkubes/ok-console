@@ -239,11 +239,12 @@ describe('session runtime configuration', () => {
     await enabled.runtime
     expect(enabled.oidcProtocolFactory).toHaveBeenCalledWith(expect.objectContaining({ requiredAmr: ['pwd', 'otp'] }))
     // Persisted sessions: every resolve, authorize and rotation re-checks the policy, so earlier sessions are denied.
-    const session = (method: string, assurance: string[]) => ({ subject: { method, assurance } })
+    const session = (method: string, assurance: string[], verifiedAmr?: string[]) => ({ subject: { method, assurance }, ...(verifiedAmr ? { verifiedAmr } : {}) })
     const validate = enabled.storeFactory.mock.calls[0][0].contextValidator
     await expect(validate(session('OIDC', ['Federated']))).resolves.toBe(false)
-    await expect(validate(session('OIDC', ['Federated', 'amr:pwd']))).resolves.toBe(false)
-    await expect(validate(session('OIDC', ['Federated', 'amr:pwd', 'amr:otp']))).resolves.toBe(true)
+    await expect(validate(session('OIDC', ['Federated', 'amr:pwd', 'amr:otp']))).resolves.toBe(false)
+    await expect(validate(session('OIDC', ['Federated'], ['pwd']))).resolves.toBe(false)
+    await expect(validate(session('OIDC', ['Federated'], ['pwd', 'otp']))).resolves.toBe(true)
     await expect(validate(session('BreakGlass', ['Password']))).resolves.toBe(true)
     for (const malformed of ['', 'pwd,', 'pwd, otp', 'a,b,c,d,e,f,g,h,i']) {
       const rejected = start(malformed)

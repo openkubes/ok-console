@@ -224,7 +224,10 @@ const flow = async (root, mode) => {
     } })
     const sessionMaterial = { session_id: [], csrf_token: [] }
     const createSession = sessionStore.create.bind(sessionStore)
+    // The verified amr the callback records for each session (kept apart from assurance labels).
+    const verifiedAmr = []
     sessionStore.create = async authorization => {
+      verifiedAmr.push(authorization.verifiedAmr)
       const issued = await createSession(authorization)
       sessionMaterial.session_id.push(generated.at(-2))
       sessionMaterial.csrf_token.push(generated.at(-1))
@@ -291,7 +294,7 @@ const flow = async (root, mode) => {
           return cookie
         })
         const diagnostic = lines.map(line => JSON.parse(line)).find(event => event.event === 'OIDC_CALLBACK_FAILED')?.errorCode
-        return { cookieStrings, status: result.status, error: result.body ? JSON.parse(result.body).error?.code : null, cookieNames: cookies.map(value => value.split('=')[0]), onlyClearTransaction: cookies.length === 1 && cookies[0] === clearedTransaction, mappings, sessions: sessionStore.sessions.size, transactions: transactions.size, audit: structuredClone(audit), leaks: scanLeaks(serialized, candidates), tokenRequests: fixture.records.tokenRequests, redemptions: fixture.records.redemptions, signedTokens: fixture.records.idTokens.length, jwks: fixture.records.jwks, diagnostic }
+        return { cookieStrings, status: result.status, error: result.body ? JSON.parse(result.body).error?.code : null, cookieNames: cookies.map(value => value.split('=')[0]), onlyClearTransaction: cookies.length === 1 && cookies[0] === clearedTransaction, mappings, sessions: sessionStore.sessions.size, transactions: transactions.size, audit: structuredClone(audit), leaks: scanLeaks(serialized, candidates), tokenRequests: fixture.records.tokenRequests, redemptions: fixture.records.redemptions, signedTokens: fixture.records.idTokens.length, jwks: fixture.records.jwks, diagnostic, verifiedAmr: verifiedAmr.at(-1) ?? null }
       }
       const first = snapshot(await invoke(callbackPath, url, cookie))
       let second

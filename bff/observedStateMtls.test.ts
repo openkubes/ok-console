@@ -3,7 +3,7 @@ import './test-fixtures/failureCapture'
 
 import { X509Certificate } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:https'
 import { TLSSocket } from 'node:tls'
 import { tmpdir } from 'node:os'
@@ -17,7 +17,7 @@ import { classifySourceFailure } from './adapters/sourceFailure.mjs'
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
-  return { ...actual, readFileSync: vi.fn(actual.readFileSync) }
+  return { ...actual, openSync: vi.fn(actual.openSync) }
 })
 
 const root = mkdtempSync(join(tmpdir(), 'ok-console-mtls-'))
@@ -307,17 +307,17 @@ describe('observed-state file-backed TLS reload', () => {
     const files = projectedTls()
     const fetch = createObservedStateMtlsFetchFromFiles(files)
     files.publish({ cert: 'renewed-client' })
-    const rotate = vi.mocked(readFileSync)
-    const read = rotate.getMockImplementation()!
+    const rotate = vi.mocked(openSync)
+    const open = rotate.getMockImplementation()!
     rotate.mockImplementation((...args) => {
-      const result = read(...args)
+      const fd = open(...args)
       if (args[0] === files.privateKeyFile) {
-        rotate.mockImplementation(read)
+        rotate.mockImplementation(open)
         files.publish({ cert: 'renewed-client' })
       }
-      return result
+      return fd
     })
-    onTestFinished(() => { rotate.mockImplementation(read) })
+    onTestFinished(() => { rotate.mockImplementation(open) })
     files.tick()
     expect(await (await fetch(peer.url)).text()).toBe(fingerprint('console-bff'))
     expect(warning).toHaveBeenCalledTimes(1)

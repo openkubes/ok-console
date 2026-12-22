@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
+import { createEnrolledClientTls } from './clientTls.mjs'
 
 export const CLUSTER_UID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 export const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
@@ -40,7 +41,7 @@ export function vmInventorySettings(value) {
   return { namespaces: [...namespaces] }
 }
 
-export async function enrollmentSettings(file, { issuer, environmentId, tenantId, readOnly = false }) {
+export async function enrollmentSettings(file, { issuer, environmentId, tenantId, readOnly = false, tlsReloadNow }) {
   const document = JSON.parse(await boundedFile(file))
   const { terminal, chart, routes = [], outbound } = document
   let terminalSettings
@@ -100,12 +101,16 @@ export async function enrollmentSettings(file, { issuer, environmentId, tenantId
     }
     const vmInventory = vmInventorySettings(route.vmInventory)
     const clientCa = await boundedFile(route.clientCaFile)
-    const clientCertificate = await boundedFile(route.clientCertificateFile)
-    const clientKey = await boundedFile(route.clientKeyFile)
+    // Keep the existing path and size gates, but let an initially invalid PEM
+    // pair recover on demand instead of turning it into a startup failure.
+    await boundedFile(route.clientCertificateFile)
+    await boundedFile(route.clientKeyFile)
+    const readClientTls = createEnrolledClientTls({ certificateFile: route.clientCertificateFile, privateKeyFile: route.clientKeyFile,
+      clientIdentity: route.clientIdentity, now: tlsReloadNow })
     names.add(route.clusterName)
     endpoints.add(endpoint.href)
     bound.set(route.id, { id: route.id, clusterName: route.clusterName, namespace, expectedClusterUid, hosting, stableEvidenceId, environmentId, tenantId,
-      endpoint, clientIdentity: route.clientIdentity, scopes, ingressPeers: route.ingressPeers, clientCa, clientCertificate, clientKey,
+      endpoint, clientIdentity: route.clientIdentity, scopes, ingressPeers: route.ingressPeers, clientCa, readClientTls,
       ...(vmInventory ? { vmInventory } : {}) })
   }
   const declarations = document.lifecycleBindings ?? []

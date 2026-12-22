@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { createObservedStateMtlsFetch } from '../adapters/mtlsFetch.mjs'
+import { createEnrolledRouteFetch } from '../enrollment/clientTls.mjs'
 import { DEFAULT_STALE_AFTER_MS, OpenKubesObservedStateAdapter } from '../adapters/openKubesObservedState.mjs'
 import { authorizedSnapshot } from '../authorizedSnapshot.mjs'
 import { ConsoleBffError } from '../contract.mjs'
@@ -53,9 +53,7 @@ const requireAccess = (condition, reason) => {
 
 const sourceFor = (route, row, now) => new OpenKubesObservedStateAdapter({
   url: route.endpoint, expectedClusterUid: row.cluster_uid, timeoutMs: 1800, now,
-  fetchImpl: createObservedStateMtlsFetch({
-    ca: row.server_certificate, certificate: route.clientCertificate, privateKey: route.clientKey,
-  }),
+  fetchImpl: createEnrolledRouteFetch(route, row),
 })
 
 const owns = (item, route) => item.ownership?.environmentId === route.environmentId &&

@@ -395,10 +395,12 @@ wait
 `, { mode: 0o700 })
     const controller = new AbortController()
     const running = runOperator(script, [mark], { signal: controller.signal, grace: 500, timeout: 2000 })
+    let published: number | undefined
     try {
       // Wait, within the existing bound, for a valid PID rather than for the file to exist.
       await expect.poll(() => readPid(mark) ?? 0, { timeout: 1000 }).toBeGreaterThan(1)
       const pid = readPid(mark)!
+      published = pid
       expect(pid).toBeGreaterThan(1)
       controller.abort()
       expect(await running).toBeNull()
@@ -427,6 +429,11 @@ wait
     } finally {
       controller.abort()
       await running
+      // After the assertions: if the runner failed to end the child, remove it so a failing run leaves nothing behind.
+      if (published) {
+        try { process.kill(published, 'SIGKILL') }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') console.error(error) }
+      }
       f.close()
     }
   })
@@ -456,13 +463,13 @@ wait
     const go = join(f.root, 'go')
     const script = join(f.root, 'publish')
     // The fixture's exact write and rename, gated in between so the boundary is observed deterministically. The gate
-    // itself is bounded: unreleased, the publisher gives up after about 5 s.
+    // itself is bounded: unreleased, the publisher gives up after about 3 s, before the test's own deadlines.
     writeFileSync(script, `#!/bin/sh
 true &
 ${markerWrite}
 : > "$2"
-i=0
-while [ ! -e "$3" ]; do i=$((i + 1)); [ "$i" -gt 500 ] && exit 9; sleep 0.01; done
+end=$(($(date +%s) + 3))
+while [ ! -e "$3" ]; do [ "$(date +%s)" -ge "$end" ] && exit 9; sleep 0.01; done
 ${markerPublish}
 `, { mode: 0o700 })
     // Its own process group, so cleanup reaches the whole test-owned tree; every wait below has a deadline.
@@ -486,7 +493,7 @@ ${markerPublish}
         try { process.kill(-child.pid, 'SIGKILL') }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
       }
-      await within(exited, 5000, 'publisher cleanup')
+      await within(exited, 4000, 'publisher cleanup')
       await expect.poll(groupAlive, { timeout: 2000 }).toBe(false)
     }
     try {
@@ -495,11 +502,11 @@ ${markerPublish}
       expect(readPid(mark)).toBeUndefined()
       expect(existsSync(mark + '.tmp')).toBe(true)
       writeFileSync(go, '')
-      expect(await within(exited, 5000, 'the released publisher')).toEqual({ code: 0, signal: null })
+      expect(await within(exited, 4000, 'the released publisher')).toEqual({ code: 0, signal: null })
       expect(readPid(mark)).toBeGreaterThan(1)
       expect(existsSync(mark + '.tmp')).toBe(false)
     } finally {
       try { await cleanup() } finally { f.close() }
     }
-  })
+  }, 10000)
 })

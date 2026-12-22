@@ -405,12 +405,17 @@ wait
       const hasExited = (pid: number) => {
         try { process.kill(pid, 0) }
         catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true; throw error }
-        // Without procfs (macOS), ask ps for the state instead of assuming the process exited.
+        // Without procfs (macOS), ask ps. Fail closed: only a zombie state or a confirmed ESRCH counts as exited, and a
+        // ps execution failure is surfaced rather than accepted as cleanup.
         if (!existsSync('/proc')) {
-          const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' })
+          const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 })
+          if (ps.error) throw ps.error
           const state = ps.stdout.trim()
-          if (ps.status !== 0 && state === '') return true
-          return state.startsWith('Z')
+          if (state) return state.startsWith('Z')
+          if (ps.status !== 1) throw new Error('ps failed with status ' + ps.status)
+          try { process.kill(pid, 0) }
+          catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true; throw error }
+          return false
         }
         let stat: string
         try { stat = readFileSync('/proc/' + pid + '/stat', 'utf8') }
@@ -450,28 +455,51 @@ wait
     const written = join(f.root, 'written')
     const go = join(f.root, 'go')
     const script = join(f.root, 'publish')
-    // The fixture's exact write and rename, gated in between so the boundary is observed deterministically.
+    // The fixture's exact write and rename, gated in between so the boundary is observed deterministically. The gate
+    // itself is bounded: unreleased, the publisher gives up after about 5 s.
     writeFileSync(script, `#!/bin/sh
 true &
 ${markerWrite}
 : > "$2"
-while [ ! -e "$3" ]; do sleep 0.01; done
+i=0
+while [ ! -e "$3" ]; do i=$((i + 1)); [ "$i" -gt 500 ] && exit 9; sleep 0.01; done
 ${markerPublish}
 `, { mode: 0o700 })
-    const child = spawn(script, [mark, written, go], { stdio: 'ignore' })
-    const exited = new Promise(resolve => child.once('close', resolve))
+    // Its own process group, so cleanup reaches the whole test-owned tree; every wait below has a deadline.
+    const child = spawn(script, [mark, written, go], { stdio: 'ignore', detached: true })
+    const exited = new Promise<{ code: number | null, signal: NodeJS.Signals | null } | { error: Error }>(resolve => {
+      child.once('error', error => resolve({ error }))
+      child.once('close', (code, signal) => resolve({ code, signal }))
+    })
+    const within = <T,>(promise: Promise<T>, ms: number, what: string) => {
+      let timer: NodeJS.Timeout | undefined
+      return Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(what + ' did not finish within ' + ms + ' ms')), ms) })])
+        .finally(() => clearTimeout(timer))
+    }
+    const groupAlive = () => {
+      try { process.kill(-child.pid!, 0); return true }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false; throw error }
+    }
+    // On every path: kill whatever remains of the publisher's process group, await its exit, and verify it is gone.
+    const cleanup = async () => {
+      if (child.pid && groupAlive()) {
+        try { process.kill(-child.pid, 'SIGKILL') }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
+      }
+      await within(exited, 5000, 'publisher cleanup')
+      await expect.poll(groupAlive, { timeout: 2000 }).toBe(false)
+    }
     try {
       await expect.poll(() => existsSync(written), { timeout: 1000 }).toBe(true)
       expect(existsSync(mark)).toBe(false)
       expect(readPid(mark)).toBeUndefined()
       expect(existsSync(mark + '.tmp')).toBe(true)
       writeFileSync(go, '')
-      expect(await exited).toBe(0)
+      expect(await within(exited, 5000, 'the released publisher')).toEqual({ code: 0, signal: null })
       expect(readPid(mark)).toBeGreaterThan(1)
       expect(existsSync(mark + '.tmp')).toBe(false)
     } finally {
-      child.kill('SIGKILL')
-      f.close()
+      try { await cleanup() } finally { f.close() }
     }
   })
 })

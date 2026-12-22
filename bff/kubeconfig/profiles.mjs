@@ -1,8 +1,9 @@
-import { X509Certificate } from 'node:crypto'
+import { createHash, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 
-const requiredKeys = ['routeId', 'clusterUid', 'apiServer', 'apiCa', 'oidcIssuer', 'oidcClientId']
-const optionalKeys = ['oidcIssuerCa', 'oidcIssuerSystemTrust']
+const requiredKeys = ['routeId', 'clusterUid', 'apiServer', 'apiCa']
+const oidcKeys = ['oidcIssuer', 'oidcClientId']
+const optionalKeys = ['oidcIssuerCa', 'oidcIssuerSystemTrust', 'nativeIssuer']
 const invalid = () => new Error('Invalid kubeconfig access profiles configuration.')
 
 function parseProfiles(text) {
@@ -45,6 +46,53 @@ const ca = (value) => {
   return Buffer.from(value).toString('base64')
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const DNS_LABEL = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/
+const API_AUDIENCE = 'https://kubernetes.default.svc.cluster.local'
+const exactKeys = (value, required, optional = []) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid()
+  const keys = Object.keys(value)
+  if (required.some(key => !keys.includes(key)) || keys.some(key => !required.includes(key) && !optional.includes(key))) throw invalid()
+  return value
+}
+const uuid = value => { if (typeof value !== 'string' || !UUID.test(value)) throw invalid(); return value }
+const label = value => { if (typeof value !== 'string' || !DNS_LABEL.test(value)) throw invalid(); return value }
+const serviceAccount = value => {
+  exactKeys(value, ['name', 'uid'])
+  return Object.freeze({ name: label(value.name), uid: uuid(value.uid) })
+}
+
+// ADR-046 amendment (two-role access): an optional, owner-controlled native issuer for this cluster. The profile is the
+// explicit enablement and the account mapping record; a ServiceAccount name or a successful TokenRequest is never one.
+function nativeIssuer(value, route) {
+  exactKeys(value, ['enabled', 'enrollmentId', 'serviceAccount', 'seedFile', 'accounts'], ['clusterName', 'audience', 'lifetimeSeconds'])
+  if (typeof value.enabled !== 'boolean') throw invalid()
+  if (typeof value.seedFile !== 'string' || !value.seedFile.startsWith('/') || hasControls(value.seedFile)) throw invalid()
+  const audience = value.audience ?? API_AUDIENCE
+  if (audience !== API_AUDIENCE) throw invalid()
+  const lifetimeSeconds = value.lifetimeSeconds ?? 28800
+  if (!Number.isInteger(lifetimeSeconds) || lifetimeSeconds < 600 || lifetimeSeconds > 86400) throw invalid()
+  // The native issuer serves the pinned Pull route's catalogue cluster only.
+  const clusterName = route?.clusterName
+  if (typeof clusterName !== 'string' || !DNS_LABEL.test(clusterName) ||
+    (value.clusterName !== undefined && value.clusterName !== clusterName)) throw invalid()
+  if (!Array.isArray(value.accounts) || value.accounts.length > 1000) throw invalid()
+  const subjects = new Set()
+  const accounts = value.accounts.map(entry => {
+    exactKeys(entry, ['providerId', 'subjectId', 'serviceAccount'], ['namespace'])
+    if (typeof entry.providerId !== 'string' || !entry.providerId || hasControls(entry.providerId)) throw invalid()
+    if (typeof entry.subjectId !== 'string' || !entry.subjectId || entry.subjectId.length > 255 || hasControls(entry.subjectId)) throw invalid()
+    const key = JSON.stringify([entry.providerId, entry.subjectId])
+    if (subjects.has(key)) throw invalid()
+    subjects.add(key)
+    return Object.freeze({ providerId: entry.providerId, subjectId: entry.subjectId, serviceAccount: serviceAccount(entry.serviceAccount),
+      ...(entry.namespace === undefined ? {} : { namespace: label(entry.namespace) }) })
+  })
+  if (new Set(accounts.map(item => item.serviceAccount.uid)).size !== accounts.length) throw invalid()
+  return { enabled: value.enabled, enrollmentId: uuid(value.enrollmentId), serviceAccount: serviceAccount(value.serviceAccount),
+    seedFile: value.seedFile, audience, lifetimeSeconds, clusterName, clusterId: `cluster-${clusterName}`, accounts: Object.freeze(accounts) }
+}
+
 export async function loadKubeconfigProfiles(file, routes, fileReader = readFile) {
   const profiles = new Map()
   if (file === undefined) return profiles
@@ -56,22 +104,40 @@ export async function loadKubeconfigProfiles(file, routes, fileReader = readFile
     if (!Array.isArray(document)) throw invalid()
     for (const entry of document) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw invalid()
-      if (Object.keys(entry).some(key => !requiredKeys.includes(key) && !optionalKeys.includes(key))) throw invalid()
+      if (requiredKeys.some(key => !Object.hasOwn(entry, key)) ||
+        Object.keys(entry).some(key => !requiredKeys.includes(key) && !oidcKeys.includes(key) && !optionalKeys.includes(key))) throw invalid()
       const { routeId, clusterUid, oidcClientId } = entry
-      // Only the parsed, UID-pinned Pull declarations can confer access.
+      const native = Object.hasOwn(entry, 'nativeIssuer')
+      const oidc = oidcKeys.some(key => Object.hasOwn(entry, key))
+      // A profile serves the OIDC kubeconfig, a native issuer, or both. OIDC profiles keep every existing check.
+      if (!oidc && !native) throw invalid()
+      if (oidc && oidcKeys.some(key => !Object.hasOwn(entry, key))) throw invalid()
+      // Only the parsed, UID-pinned Pull declarations can confer OIDC or native access.
       const route = routes.get(routeId)
+      if (typeof routeId !== 'string' || !routeId || hasControls(routeId)) throw invalid()
       if (!route?.expectedClusterUid || route.expectedClusterUid !== clusterUid) throw invalid()
-      if (typeof oidcClientId !== 'string' || !oidcClientId.trim() || hasControls(oidcClientId)) throw invalid()
       if (profiles.has(routeId)) throw invalid()
-      const issuerCa = Object.hasOwn(entry, 'oidcIssuerCa')
-      const systemTrust = Object.hasOwn(entry, 'oidcIssuerSystemTrust')
-      if (issuerCa === systemTrust || (systemTrust && entry.oidcIssuerSystemTrust !== true)) throw invalid()
-      profiles.set(routeId, Object.freeze({
-        clusterUid, oidcClientId, apiServer: https(entry.apiServer), apiCa: ca(entry.apiCa),
-        oidcIssuer: https(entry.oidcIssuer), ...(issuerCa ? { oidcIssuerCa: ca(entry.oidcIssuerCa) } : {}),
-      }))
+      const base = { clusterUid, apiServer: https(entry.apiServer), apiCa: ca(entry.apiCa) }
+      let oidcProfile = {}
+      if (oidc) {
+        if (typeof oidcClientId !== 'string' || !oidcClientId.trim() || hasControls(oidcClientId)) throw invalid()
+        const issuerCa = Object.hasOwn(entry, 'oidcIssuerCa')
+        const systemTrust = Object.hasOwn(entry, 'oidcIssuerSystemTrust')
+        if (issuerCa === systemTrust || (systemTrust && entry.oidcIssuerSystemTrust !== true)) throw invalid()
+        oidcProfile = { oidcClientId, oidcIssuer: https(entry.oidcIssuer), ...(issuerCa ? { oidcIssuerCa: ca(entry.oidcIssuerCa) } : {}) }
+      } else if (Object.hasOwn(entry, 'oidcIssuerCa') || Object.hasOwn(entry, 'oidcIssuerSystemTrust')) throw invalid()
+      let nativeProfile = {}
+      if (native) {
+        const parsed = nativeIssuer(entry.nativeIssuer, route)
+        // The generation pins this exact owner-approved native configuration: target, issuer identity and mappings.
+        const generation = createHash('sha256').update(JSON.stringify([routeId, base, parsed])).digest('hex')
+        nativeProfile = { nativeIssuer: Object.freeze({ ...parsed, routeId, generation, environmentId: route?.environmentId, tenantId: route?.tenantId }) }
+      }
+      profiles.set(routeId, Object.freeze({ ...base, ...oidcProfile, ...nativeProfile }))
     }
     if (new Set([...profiles.values()].map(profile => profile.clusterUid)).size !== profiles.size) throw invalid()
+    const nativeIds = [...profiles.values()].filter(profile => profile.nativeIssuer).map(profile => profile.nativeIssuer.clusterId)
+    if (new Set(nativeIds).size !== nativeIds.length) throw invalid()
     return profiles
   } catch {
     throw invalid()

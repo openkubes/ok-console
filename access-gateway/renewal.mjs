@@ -7,37 +7,46 @@ import { checkServerIdentity } from 'node:tls'
 // renewed token. The target RBAC grants `create` on serviceaccounts/token for this one ServiceAccount only.
 export const RENEWED_LIFETIME_SECONDS = 3600
 
-export function requestTokenRenewal(profile, credential) {
-  const [, , namespace, serviceAccount] = profile.credentialSubject.split(':')
-  const body = JSON.stringify({ apiVersion: 'authentication.k8s.io/v1', kind: 'TokenRequest',
-    spec: { audiences: [profile.credentialAudience], expirationSeconds: RENEWED_LIFETIME_SECONDS } })
+// One bounded JSON request to a pinned Kubernetes API: the target's CA, and its TLS leaf when one is pinned. Also used
+// by the native issuer (ADR-046 two-role access). Response bodies are never logged by callers.
+export function kubernetesRequest(target, { method, path, body, bearer, timeoutMs = 5000 }) {
+  const payload = body === undefined ? undefined : JSON.stringify(body)
   return new Promise((resolve, reject) => {
-    const upstream = request(new URL(profile.apiOrigin), {
-      method: 'POST', path: `/api/v1/namespaces/${namespace}/serviceaccounts/${serviceAccount}/token`,
-      ca: profile.apiCa, agent: false, minVersion: 'TLSv1.2', rejectUnauthorized: true, signal: AbortSignal.timeout(5000),
+    const upstream = request(new URL(target.apiOrigin), {
+      method, path, ca: target.apiCa, agent: false, minVersion: 'TLSv1.2', rejectUnauthorized: true,
+      signal: AbortSignal.timeout(timeoutMs),
       checkServerIdentity: (host, certificate) => checkServerIdentity(host, certificate) ??
-        (certificate.fingerprint256?.replaceAll(':', '').toLowerCase() === profile.apiLeafSha256
+        (target.apiLeafSha256 === undefined || certificate.fingerprint256?.replaceAll(':', '').toLowerCase() === target.apiLeafSha256
           ? undefined : new Error('Kubernetes TLS leaf mismatch.')),
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body),
-        Authorization: 'Bearer ' + credential },
+      headers: { Accept: 'application/json', Authorization: 'Bearer ' + bearer,
+        ...(payload === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }) },
     }, async response => {
       try {
         let length = 0
         const chunks = []
         for await (const chunk of response) {
           length += chunk.length
-          if (length > 65_536) throw new Error('TokenRequest response exceeds the limit.')
+          if (length > 65_536) throw new Error('Kubernetes response exceeds the limit.')
           chunks.push(chunk)
         }
-        if (response.statusCode !== 201 || response.headers['content-type']?.split(';')[0] !== 'application/json') {
-          throw new Error('The target refused credential renewal.')
-        }
-        const token = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.status?.token
-        if (typeof token !== 'string') throw new Error('Unexpected TokenRequest response.')
-        resolve(token)
+        const json = response.headers['content-type']?.split(';')[0] === 'application/json' && length
+          ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined
+        resolve({ status: response.statusCode, json })
       } catch (error) { reject(error) }
     })
     upstream.once('error', reject)
-    upstream.end(body)
+    upstream.end(payload)
   })
+}
+
+export async function requestTokenRenewal(profile, credential) {
+  const [, , namespace, serviceAccount] = profile.credentialSubject.split(':')
+  const { status, json } = await kubernetesRequest({ apiOrigin: profile.apiOrigin, apiCa: profile.apiCa, apiLeafSha256: profile.apiLeafSha256 }, {
+    method: 'POST', path: `/api/v1/namespaces/${namespace}/serviceaccounts/${serviceAccount}/token`, bearer: credential,
+    body: { apiVersion: 'authentication.k8s.io/v1', kind: 'TokenRequest',
+      spec: { audiences: [profile.credentialAudience], expirationSeconds: RENEWED_LIFETIME_SECONDS } } })
+  if (status !== 201 || json === undefined) throw new Error('The target refused credential renewal.')
+  const token = json?.status?.token
+  if (typeof token !== 'string') throw new Error('Unexpected TokenRequest response.')
+  return token
 }

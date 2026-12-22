@@ -1,0 +1,189 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from 'vitest'
+import { checkIssuerToken, createIssuer, createIssuerRegistry, IssuerUnavailable, issuerKey } from './issuer.mjs'
+
+const uid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const AUD = 'https://kubernetes.default.svc.cluster.local'
+const T0 = 1_800_000_000
+
+type Native = { clusterId: string, routeId: string, enrollmentId: string, serviceAccount: { name: string, uid: string },
+  audience: string, seedFile: string, generation: string, enabled: boolean, tenantId?: string }
+const profile = (n: number, overrides: Partial<Native> = {}) => ({
+  clusterUid: uid(100 + n), apiServer: `https://cluster-${n}.invalid:6443`, apiCa: Buffer.from(`ca-${n}`).toString('base64'),
+  nativeIssuer: { clusterId: `cluster-c${n}`, routeId: `route-${n}`, enrollmentId: uid(200 + n), tenantId: 'tenant',
+    // Identical subject and audience on every cluster: isolation must come from the bound identity, not the name.
+    serviceAccount: { name: 'console-issuer', uid: uid(300 + n) }, audience: AUD, seedFile: `/seed/${n}`,
+    generation: String(n).repeat(64).slice(0, 64), enabled: true, ...overrides },
+})
+const jwt = (claims: Record<string, unknown>) => ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'sig'].join('.')
+const token = (p: ReturnType<typeof profile>, { iat = T0, life = 3600, sub, saUid, aud }: { iat?: number, life?: number, sub?: string, saUid?: string, aud?: unknown } = {}) => jwt({
+  sub: sub ?? `system:serviceaccount:openkubes-system:${p.nativeIssuer.serviceAccount.name}`, aud: aud ?? [AUD], iat, nbf: iat, exp: iat + life,
+  'kubernetes.io': { namespace: 'openkubes-system', serviceaccount: { name: p.nativeIssuer.serviceAccount.name, uid: saUid ?? p.nativeIssuer.serviceAccount.uid } },
+})
+
+function harness(p: ReturnType<typeof profile>, seed: string, respond?: (target: { apiOrigin: string }, bearer: string) => Promise<unknown>) {
+  let clock = T0 * 1000
+  const timers: { fn: () => void, at: number }[] = []
+  const request = vi.fn(async (target: { apiOrigin: string }, options: { bearer: string }) =>
+    respond ? respond(target, options.bearer) : { status: 201, json: { status: { token: token(p, { iat: Math.floor(clock / 1000) }) } } })
+  const issuer = createIssuer(p, {
+    request, readSeed: async () => seed, now: () => clock,
+    schedule: (fn: () => void, ms: number) => { const timer = { fn, at: clock + ms }; timers.push(timer); return timer },
+    cancel: (timer: unknown) => { const i = timers.indexOf(timer as never); if (i >= 0) timers.splice(i, 1) },
+  })
+  const advance = async (ms: number) => {
+    clock += ms
+    for (const timer of timers.filter(t => t.at <= clock)) { timers.splice(timers.indexOf(timer), 1); timer.fn() }
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  return { issuer, request, advance, timers }
+}
+
+describe('native issuer custody checks', () => {
+  const p = profile(1)
+  it('accepts the exact issuer subject, ServiceAccount UID and audience within one hour', () => {
+    expect(checkIssuerToken(p.nativeIssuer, token(p), T0)).toMatchObject({ exp: T0 + 3600 })
+  })
+  it.each([
+    ['another ServiceAccount', { sub: 'system:serviceaccount:openkubes-system:other' }],
+    ['the same name on another cluster (UID)', { saUid: uid(999) }],
+    ['a foreign audience', { aud: ['vault'] }],
+    ['two audiences', { aud: [AUD, 'vault'] }],
+    ['a lifetime above one hour', { life: 3601 }],
+    ['an expired token', { iat: T0 - 7200 }],
+  ])('rejects %s', (_, overrides) => {
+    expect(() => checkIssuerToken(p.nativeIssuer, token(p, overrides), T0)).toThrow(IssuerUnavailable)
+  })
+  it('rejects a non-JWT seed', () => expect(() => checkIssuerToken(p.nativeIssuer, 'not-a-token', T0)).toThrow(IssuerUnavailable))
+})
+
+describe('native issuer lifecycle', () => {
+  it('starts from a valid seed and renews when one third of the lifetime remains, without credential reads', async () => {
+    const p = profile(1)
+    const { issuer, request, advance } = harness(p, token(p) + '\n')
+    expect(await issuer.start()).toBe(true)
+    await advance(2399_000)
+    expect(request).not.toHaveBeenCalled()
+    await advance(1_000)
+    expect(request).toHaveBeenCalledOnce()
+    expect(request.mock.calls[0][1]).toMatchObject({ method: 'POST', path: '/api/v1/namespaces/openkubes-system/serviceaccounts/console-issuer/token',
+      body: { spec: { audiences: [AUD], expirationSeconds: 3600 } } })
+    // Still ready after the seed has expired: each renewed token is renewed again at two thirds of its lifetime.
+    await advance(2000_000)
+    await advance(1000_000)
+    expect(request).toHaveBeenCalledTimes(2)
+    await advance(1000_000)
+    expect(issuer.ready()).toBe(true)
+  })
+
+  it('stays unready after a restart whose mounted seed has expired (operator reseed required)', async () => {
+    const p = profile(1)
+    const { issuer, request } = harness(p, token(p, { iat: T0 - 4000 }))
+    expect(await issuer.start()).toBe(false)
+    await expect(issuer.call({ method: 'GET', path: '/api' })).rejects.toThrow(IssuerUnavailable)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('rejects a renewed token bound to another identity and backs off while the current token is valid', async () => {
+    const p = profile(1)
+    let answer = token(p, { saUid: uid(999), iat: T0 })
+    const { issuer, request, advance } = harness(p, token(p), async () => ({ status: 201, json: { status: { token: answer } } }))
+    await issuer.start()
+    await advance(2400_000)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(issuer.ready()).toBe(true)
+    await advance(5_000)
+    expect(request).toHaveBeenCalledTimes(2)
+    answer = token(p, { iat: T0 + 2415 })
+    await advance(10_000)
+    expect(request).toHaveBeenCalledTimes(3)
+    // The original seed expires at T0+3600; the accepted renewal keeps the issuer ready beyond it.
+    await advance(1200_000)
+    expect(issuer.ready()).toBe(true)
+  })
+
+  it('discards a late renewal answer after stop (disable while in flight)', async () => {
+    const p = profile(1)
+    let release: (value: unknown) => void = () => {}
+    const { issuer, advance } = harness(p, token(p), () => new Promise(resolve => { release = resolve }))
+    await issuer.start()
+    await advance(2400_000)
+    issuer.stop()
+    release({ status: 201, json: { status: { token: token(p, { iat: T0 + 2400 }) } } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(issuer.ready()).toBe(false)
+    await expect(issuer.call({ method: 'GET', path: '/api' })).rejects.toThrow(IssuerUnavailable)
+  })
+
+  it('calls Kubernetes only with its own token and target', async () => {
+    const p = profile(1)
+    const seed = token(p)
+    const { issuer, request } = harness(p, seed, async () => ({ status: 201, json: {} }))
+    await issuer.start()
+    await issuer.call({ method: 'DELETE', path: '/x' })
+    expect(request.mock.calls[0][0]).toEqual({ apiOrigin: p.apiServer, apiCa: 'ca-1' })
+    expect(request.mock.calls[0][1]).toMatchObject({ bearer: seed })
+  })
+})
+
+describe('native issuer registry: one isolated issuer per enabled cluster', () => {
+  const tracked = () => {
+    const created: { profile: ReturnType<typeof profile>, stop: ReturnType<typeof vi.fn>, start: ReturnType<typeof vi.fn> }[] = []
+    const registry = createIssuerRegistry({ create: (p: ReturnType<typeof profile>) => {
+      const issuer = { profile: p, start: vi.fn(async () => true), stop: vi.fn(), ready: () => true, call: vi.fn() }
+      created.push(issuer)
+      return issuer
+    } })
+    return { registry, created }
+  }
+  const map = (...profiles: ReturnType<typeof profile>[]) => new Map(profiles.map(p => [p.nativeIssuer.routeId, p]))
+
+  it('creates one issuer per enabled cluster and none for disabled profiles', async () => {
+    const { registry, created } = tracked()
+    await registry.sync(map(profile(1), profile(2), profile(3, { enabled: false })))
+    expect(registry.clusters().sort()).toEqual(['cluster-c1', 'cluster-c2'])
+    expect(created.map(item => item.profile.nativeIssuer.clusterId).sort()).toEqual(['cluster-c1', 'cluster-c2'])
+    expect(registry.get('cluster-c3')).toBeUndefined()
+  })
+
+  it('stops a disabled or replaced cluster while the other keeps its issuer', async () => {
+    const { registry, created } = tracked()
+    await registry.sync(map(profile(1), profile(2)))
+    const [first, second] = [registry.get('cluster-c1'), registry.get('cluster-c2')]
+    await registry.sync(map(profile(1, { generation: 'f'.repeat(64) }), profile(2)))
+    expect((first as { stop: ReturnType<typeof vi.fn> }).stop).toHaveBeenCalledOnce()
+    expect(registry.get('cluster-c1')).not.toBe(first)
+    expect(registry.get('cluster-c2')).toBe(second)
+    await registry.sync(map(profile(1, { generation: 'f'.repeat(64) }), profile(2, { enabled: false })))
+    expect((second as { stop: ReturnType<typeof vi.fn> }).stop).toHaveBeenCalledOnce()
+    expect(registry.clusters()).toEqual(['cluster-c1'])
+    expect(created).toHaveLength(3)
+  })
+
+  it('binds each issuer to cluster UID, enrollment, issuer UID and generation', () => {
+    expect(issuerKey(profile(1))).not.toBe(issuerKey(profile(2)))
+    expect(issuerKey(profile(1))).not.toBe(issuerKey(profile(1, { enrollmentId: uid(9) })))
+    expect(issuerKey(profile(1))).not.toBe(issuerKey(profile(1, { serviceAccount: { name: 'console-issuer', uid: uid(9) } })))
+  })
+
+  it('routes seeds and requests per cluster: identical subject and audience never cross', async () => {
+    const [a, b] = [profile(1), profile(2)]
+    const seen: string[] = []
+    const make = (p: ReturnType<typeof profile>, other: ReturnType<typeof profile>) => createIssuer(p, {
+      readSeed: async (path: string) => path === p.nativeIssuer.seedFile ? token(p) : token(other),
+      request: async (target: { apiOrigin: string }) => { seen.push(target.apiOrigin); return { status: 200, json: {} } },
+      now: () => T0 * 1000, schedule: () => undefined, cancel: () => {},
+    })
+    const [ia, ib] = [make(a, b), make(b, a)]
+    await Promise.all([ia.start(), ib.start()])
+    await ia.call({ method: 'GET', path: '/a' })
+    await ib.call({ method: 'GET', path: '/b' })
+    expect(seen).toEqual([a.apiServer, b.apiServer])
+    // A seed belonging to cluster B is rejected by cluster A's issuer.
+    const swapped = createIssuer(a, { readSeed: async () => token(b), now: () => T0 * 1000, schedule: () => undefined, cancel: () => {} })
+    expect(await swapped.start()).toBe(false)
+    ia.stop()
+    await expect(ia.call({ method: 'GET', path: '/a' })).rejects.toThrow(IssuerUnavailable)
+    await expect(ib.call({ method: 'GET', path: '/b' })).resolves.toMatchObject({ status: 200 })
+  })
+})

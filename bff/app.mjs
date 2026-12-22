@@ -245,6 +245,7 @@ export const createConsoleBffHandler = ({
   expectedOrigin,
   oidcHandler = null,
   localAccessHandler = null,
+  nativeAccessHandler = null,
   localIdentityHandler = null,
   authenticationAudit = null,
   dryRunExecutor = null,
@@ -283,6 +284,7 @@ export const createConsoleBffHandler = ({
       if (localIdentityHandler && await localIdentityHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
       if (oidcHandler && await oidcHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
       if (localAccessHandler && await localAccessHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
+      if (nativeAccessHandler && await nativeAccessHandler({ request, response })) return
       if (await handleSessionHttp({
         request,
         response,

@@ -1,11 +1,25 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkCloseCli, equalProducerCases, fakeLive, fixture, journalFixture, live, roundFive, roundFour, roundThree, roundTwo, loadFixtureConfig as loadLiveConfig } from './fixtures/ok170-rehearsal/live-cases.mjs'
 import { sha256 } from './rehearse-ok170/common.mjs'
 import { runLive, runOperator } from './rehearse-ok170/live.mjs'
+
+// The operator fixture publishes its child's PID marker atomically: it writes a temporary file in the same directory,
+// then renames it into place. A reader therefore sees no marker or a complete one, never a freshly created empty file.
+const markerWrite = `printf '%s\\n' "$!" > "$1.tmp"`
+const markerPublish = `mv -f "$1.tmp" "$1"`
+// A marker is valid only when complete: one integer PID above 1 and a trailing newline. Anything else is not yet a PID.
+const readPid = (path: string) => {
+  let text: string
+  try { text = readFileSync(path, 'utf8') }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error }
+  const pid = Number(/^([1-9]\d{0,9})\n$/.exec(text)?.[1])
+  return Number.isSafeInteger(pid) && pid > 1 ? pid : undefined
+}
 
 function assertReadOnly(args: string[]) {
   if (args[0] === 'config') {
@@ -375,20 +389,29 @@ describe('OK-170 live', () => {
     writeFileSync(script, `#!/bin/sh
 trap 'wait; exit 8' TERM
 sleep 120 &
-echo "$!" > "$1"
+${markerWrite}
+${markerPublish}
 wait
 `, { mode: 0o700 })
     const controller = new AbortController()
     const running = runOperator(script, [mark], { signal: controller.signal, grace: 500, timeout: 2000 })
     try {
-      await expect.poll(() => existsSync(mark), { timeout: 1000 }).toBe(true)
-      const pid = Number(readFileSync(mark, 'utf8'))
+      // Wait, within the existing bound, for a valid PID rather than for the file to exist.
+      await expect.poll(() => readPid(mark) ?? 0, { timeout: 1000 }).toBeGreaterThan(1)
+      const pid = readPid(mark)!
       expect(pid).toBeGreaterThan(1)
       controller.abort()
       expect(await running).toBeNull()
       const hasExited = (pid: number) => {
         try { process.kill(pid, 0) }
         catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true; throw error }
+        // Without procfs (macOS), ask ps for the state instead of assuming the process exited.
+        if (!existsSync('/proc')) {
+          const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' })
+          const state = ps.stdout.trim()
+          if (ps.status !== 0 && state === '') return true
+          return state.startsWith('Z')
+        }
         let stat: string
         try { stat = readFileSync('/proc/' + pid + '/stat', 'utf8') }
         catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true; throw error }
@@ -399,6 +422,55 @@ wait
     } finally {
       controller.abort()
       await running
+      f.close()
+    }
+  })
+
+  it('never reads a PID marker before it is complete (publication race)', async () => {
+    const f = fixture()
+    const mark = join(f.root, 'race.pid')
+    try {
+      // The observed failure: the shell had created the marker but not yet written it. Number('') was 0.
+      writeFileSync(mark, '')
+      expect(readPid(mark)).toBeUndefined()
+      for (const text of ['4242', '0\n', '1\n', '-5\n', 'x\n', '42\n43\n', ' 42\n']) {
+        writeFileSync(mark, text)
+        expect(readPid(mark)).toBeUndefined()
+      }
+      // The bounded wait keeps polling through the incomplete state and resolves to the published PID.
+      writeFileSync(mark, '')
+      const later = setTimeout(() => { writeFileSync(mark + '.tmp', '4242\n'); renameSync(mark + '.tmp', mark) }, 100)
+      try { await expect.poll(() => readPid(mark) ?? 0, { timeout: 1000 }).toBe(4242) } finally { clearTimeout(later) }
+    } finally { f.close() }
+  })
+
+  it('publishes the operator PID marker atomically: absent until complete', async () => {
+    const f = fixture()
+    const mark = join(f.root, 'gated.pid')
+    const written = join(f.root, 'written')
+    const go = join(f.root, 'go')
+    const script = join(f.root, 'publish')
+    // The fixture's exact write and rename, gated in between so the boundary is observed deterministically.
+    writeFileSync(script, `#!/bin/sh
+true &
+${markerWrite}
+: > "$2"
+while [ ! -e "$3" ]; do sleep 0.01; done
+${markerPublish}
+`, { mode: 0o700 })
+    const child = spawn(script, [mark, written, go], { stdio: 'ignore' })
+    const exited = new Promise(resolve => child.once('close', resolve))
+    try {
+      await expect.poll(() => existsSync(written), { timeout: 1000 }).toBe(true)
+      expect(existsSync(mark)).toBe(false)
+      expect(readPid(mark)).toBeUndefined()
+      expect(existsSync(mark + '.tmp')).toBe(true)
+      writeFileSync(go, '')
+      expect(await exited).toBe(0)
+      expect(readPid(mark)).toBeGreaterThan(1)
+      expect(existsSync(mark + '.tmp')).toBe(false)
+    } finally {
+      child.kill('SIGKILL')
       f.close()
     }
   })

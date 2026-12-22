@@ -1,11 +1,25 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkCloseCli, equalProducerCases, fakeLive, fixture, journalFixture, live, roundFive, roundFour, roundThree, roundTwo, loadFixtureConfig as loadLiveConfig } from './fixtures/ok170-rehearsal/live-cases.mjs'
 import { sha256 } from './rehearse-ok170/common.mjs'
 import { runLive, runOperator } from './rehearse-ok170/live.mjs'
+
+// The operator fixture publishes its child's PID marker atomically: it writes a temporary file in the same directory,
+// then renames it into place. A reader therefore sees no marker or a complete one, never a freshly created empty file.
+const markerWrite = `printf '%s\\n' "$!" > "$1.tmp"`
+const markerPublish = `mv -f "$1.tmp" "$1"`
+// A marker is valid only when complete: one integer PID above 1 and a trailing newline. Anything else is not yet a PID.
+const readPid = (path: string) => {
+  let text: string
+  try { text = readFileSync(path, 'utf8') }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error }
+  const pid = Number(/^([1-9]\d{0,9})\n$/.exec(text)?.[1])
+  return Number.isSafeInteger(pid) && pid > 1 ? pid : undefined
+}
 
 function assertReadOnly(args: string[]) {
   if (args[0] === 'config') {
@@ -375,20 +389,44 @@ describe('OK-170 live', () => {
     writeFileSync(script, `#!/bin/sh
 trap 'wait; exit 8' TERM
 sleep 120 &
-echo "$!" > "$1"
+${markerWrite}
+${markerPublish}
 wait
 `, { mode: 0o700 })
     const controller = new AbortController()
     const running = runOperator(script, [mark], { signal: controller.signal, grace: 500, timeout: 2000 })
+    // Process group, start time and command line: a reused PID never matches, so the fallback below cannot reach an
+    // unrelated process.
+    const identity = (pid: number) => {
+      const ps = spawnSync('ps', ['-o', 'pgid=,lstart=,args=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 })
+      return ps.status === 0 && !ps.error ? ps.stdout.trim() || undefined : undefined
+    }
+    let published: { pid: number, identity: string } | undefined
     try {
-      await expect.poll(() => existsSync(mark), { timeout: 1000 }).toBe(true)
-      const pid = Number(readFileSync(mark, 'utf8'))
+      // Wait, within the existing bound, for a valid PID rather than for the file to exist.
+      await expect.poll(() => readPid(mark) ?? 0, { timeout: 1000 }).toBeGreaterThan(1)
+      const pid = readPid(mark)!
       expect(pid).toBeGreaterThan(1)
+      const owned = identity(pid)
+      expect(owned).toMatch(/sleep 120$/)
+      published = { pid, identity: owned! }
       controller.abort()
       expect(await running).toBeNull()
       const hasExited = (pid: number) => {
         try { process.kill(pid, 0) }
         catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true; throw error }
+        // Without procfs (macOS), ask ps. Fail closed: only a zombie state or a confirmed ESRCH counts as exited, and a
+        // ps execution failure is surfaced rather than accepted as cleanup.
+        if (!existsSync('/proc')) {
+          const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 })
+          if (ps.error) throw ps.error
+          const state = ps.stdout.trim()
+          if (ps.status === 0 && state) return state.startsWith('Z')
+          if (ps.status !== 1 || state) throw new Error('ps failed with status ' + ps.status)
+          try { process.kill(pid, 0) }
+          catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true; throw error }
+          return false
+        }
         let stat: string
         try { stat = readFileSync('/proc/' + pid + '/stat', 'utf8') }
         catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true; throw error }
@@ -398,8 +436,88 @@ wait
       expect(hasExited(pid)).toBe(true)
     } finally {
       controller.abort()
-      await running
-      f.close()
+      try { await running } finally {
+        try {
+          // After the assertions, and only if the identified test-owned child is still alive (a failing or mutated run).
+          if (published && identity(published.pid) === published.identity) process.kill(published.pid, 'SIGKILL')
+        } finally { f.close() }
+      }
     }
   })
+
+  it('never reads a PID marker before it is complete (publication race)', async () => {
+    const f = fixture()
+    const mark = join(f.root, 'race.pid')
+    try {
+      // The observed failure: the shell had created the marker but not yet written it. Number('') was 0.
+      writeFileSync(mark, '')
+      expect(readPid(mark)).toBeUndefined()
+      for (const text of ['4242', '0\n', '1\n', '-5\n', 'x\n', '42\n43\n', ' 42\n']) {
+        writeFileSync(mark, text)
+        expect(readPid(mark)).toBeUndefined()
+      }
+      // The bounded wait keeps polling through the incomplete state and resolves to the published PID.
+      writeFileSync(mark, '')
+      const later = setTimeout(() => { writeFileSync(mark + '.tmp', '4242\n'); renameSync(mark + '.tmp', mark) }, 100)
+      try { await expect.poll(() => readPid(mark) ?? 0, { timeout: 1000 }).toBe(4242) } finally { clearTimeout(later) }
+    } finally { f.close() }
+  })
+
+  it('publishes the operator PID marker atomically: absent until complete', async () => {
+    const f = fixture()
+    const mark = join(f.root, 'gated.pid')
+    const written = join(f.root, 'written')
+    const go = join(f.root, 'go')
+    const script = join(f.root, 'publish')
+    // The fixture's exact write and rename, gated in between so the boundary is observed deterministically. The gate
+    // itself is bounded: unreleased, the publisher gives up after about 3 s, before the test's own deadlines.
+    writeFileSync(script, `#!/bin/sh
+true &
+${markerWrite}
+: > "$2"
+end=$(($(date +%s) + 3))
+while [ ! -e "$3" ]; do [ "$(date +%s)" -ge "$end" ] && exit 9; sleep 0.01; done
+${markerPublish}
+`, { mode: 0o700 })
+    // Its own process group, so cleanup reaches the whole test-owned tree; every wait below has a deadline.
+    const child = spawn(script, [mark, written, go], { stdio: 'ignore', detached: true })
+    const exited = new Promise<{ code: number | null, signal: NodeJS.Signals | null } | { error: Error }>(resolve => {
+      child.once('error', error => resolve({ error }))
+      child.once('close', (code, signal) => resolve({ code, signal }))
+    })
+    const within = <T,>(promise: Promise<T>, ms: number, what: string) => {
+      let timer: NodeJS.Timeout | undefined
+      return Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(what + ' did not finish within ' + ms + ' ms')), ms) })])
+        .finally(() => clearTimeout(timer))
+    }
+    const groupAlive = (pgid: number) => {
+      try { process.kill(-pgid, 0); return true }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false; throw error }
+    }
+    // On every path, within one 3 s deadline: kill whatever remains of the publisher's process group, await its exit,
+    // and verify the group is gone. Without a PID (spawn failed) nothing is signalled and the spawn error is kept.
+    // Worst case: 1 s marker wait + 4 s release wait + 3 s cleanup = 8 s, inside the 10 s test limit.
+    const cleanup = async () => {
+      const deadline = Date.now() + 3000
+      const pgid = child.pid
+      if (pgid && groupAlive(pgid)) {
+        try { process.kill(-pgid, 'SIGKILL') }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
+      }
+      await within(exited, Math.max(1, deadline - Date.now()), 'publisher cleanup')
+      if (pgid) await expect.poll(() => groupAlive(pgid), { timeout: Math.max(1, deadline - Date.now()) }).toBe(false)
+    }
+    try {
+      await expect.poll(() => existsSync(written), { timeout: 1000 }).toBe(true)
+      expect(existsSync(mark)).toBe(false)
+      expect(readPid(mark)).toBeUndefined()
+      expect(existsSync(mark + '.tmp')).toBe(true)
+      writeFileSync(go, '')
+      expect(await within(exited, 4000, 'the released publisher')).toEqual({ code: 0, signal: null })
+      expect(readPid(mark)).toBeGreaterThan(1)
+      expect(existsSync(mark + '.tmp')).toBe(false)
+    } finally {
+      try { await cleanup() } finally { f.close() }
+    }
+  }, 10000)
 })

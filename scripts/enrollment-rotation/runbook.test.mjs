@@ -35,9 +35,10 @@ ht() {
   case "$*" in
     *"\${HT_FAILS:-nothing fails}"*) return 1 ;;
     history*) printf '%s' "$HISTORY" ;;
+    'get manifest'*'--revision 6') printf '%s\n' "$MANIFEST6" ;;
     'get manifest'*) printf '%s\n' "$MANIFEST" ;;
-    'get values'*'--revision 6'*) printf '%s' "$VALUES6" ;;
-    upgrade*) HISTORY="[$BASE,$OURS]" MANIFEST=new; [ -z "\${UPGRADE_FAILS:-}" ] || return 1; LIVE_SECRET=$NEW_SECRET ;;
+    upgrade*--dry-run=server*) [[ "$*" == *--hide-secret* ]] && printf '{"manifest":"%s"}' "\${RENDERED:-$*}" ;;
+    upgrade*) HISTORY="[$BASE,$OURS]"; [ -z "\${UPGRADE_FAILS:-}" ] || return 1; LIVE_SECRET=$NEW_SECRET ;;
     rollback*) HISTORY="[$BASE,$OURS,$ROLLBACK]" MANIFEST=\${ROLLED_BACK:-baseline} LIVE_SECRET=$OLD_SECRET ;;
   esac
 }
@@ -50,19 +51,18 @@ openssl() {
   if [[ "$*" == *-fingerprint* ]]; then echo "sha256 Fingerprint=$input"; fi
 }
 timeout() { shift; "$@"; }
-save_state() { printf '%s' "\${HELM_OURS:-}" > "$WORK/saved-helm"; }
+save_state() { printf '%s' "\${ROLLBACK_PHASE:-}" > "$WORK/saved-phase"; }
 row() { echo "$1" >> "$WORK/row.log"; [ "$1" = inspect ] || return 0; inspections=$(($(cat "$WORK/inspections" 2>/dev/null || echo 0) + 1)); echo "$inspections" > "$WORK/inspections"; answer "$inspections"; }
 sleep() { :; }
 NS=ns OBS=observer REV=5 OLD_SECRET=secret-old NEW_SECRET=secret-new IMAGE=image@1 OLD_FP=leaf-old INTENT=old NEW_INTENT=new EXPECTED_UID=uid CLUSTER=c OPERATOR=me CAPTURE_SHA=x UPGRADE=(upgrade) ID=() HOST=host
 BASE='{"revision":5,"status":"superseded"}' OURS='{"revision":6,"status":"deployed"}' ROLLBACK='{"revision":7,"status":"deployed"}'
-HELM_OURS="6 $(echo new | sha256sum | cut -d' ' -f1)"
-VALUES6='{"image":"image@1","tls":{"existingSecret":"secret-new"},"hosting":null}'
-HISTORY="[$BASE,$OURS]" MANIFEST=new LIVE_SECRET=$NEW_SECRET SERVED=leaf-new
+HISTORY="[$BASE,$OURS]" MANIFEST=baseline MANIFEST6=new LIVE_SECRET=$NEW_SECRET SERVED=leaf-new
 echo '{"image":"image@1","tls":{"existingSecret":"secret-old"}}' > "$WORK/values-before.json"
 echo baseline > "$WORK/manifest-before.yaml"
+echo new > "$WORK/manifest-expected.yaml"
 echo leaf-old > "$WORK/old.crt"
 `
-const BASELINE = `HISTORY='[{"revision":5,"status":"deployed"}]' MANIFEST=baseline LIVE_SECRET=$OLD_SECRET HELM_OURS=`
+const BASELINE = `HISTORY='[{"revision":5,"status":"deployed"}]' LIVE_SECRET=$OLD_SECRET`
 const inspected = (phase, intent, peer, uid = 'uid', times = {}) => JSON.stringify({ phase, intent, peer, uid, activatedAt: null, observedAt: null, ...times })
 const ROLLBACK_ROW = (...row) => `echo '${inspected(...row)}' > "$WORK/inspect-rollback.json"`
 
@@ -76,7 +76,7 @@ const run = (script, setup = '') => {
     const read = (name) => { try { return readFileSync(join(work, name), 'utf8') } catch { return '' } }
     const helm = read('helm.log')
     return { exit: status, status: stdout.trim(), stderr, rolledBack: helm.includes('rollback'), restored: read('row.log').includes('restore-outbound'),
-      pinned: read('row.log').includes('pin-'), saved: read('saved-helm') }
+      pinned: read('row.log').includes('pin-'), restoredFrom: read('row.args'), savedPhase: read('saved-phase') }
   } finally { rmSync(work, { recursive: true, force: true }) }
 }
 // One call as a condition, where Bash ignores `set -e`.
@@ -184,17 +184,17 @@ describe('remote leaf rotation runbook', { timeout: 30_000 }, () => {
     ['at_baseline', 'at_baseline', BASELINE, '0'],
     ['at_baseline: a later revision', 'at_baseline', `${BASELINE}; MANIFEST=new`, '1'],
     ['at_baseline: an unfinished revision', 'at_baseline', `${BASELINE}; HISTORY="\${HISTORY/deployed/pending-upgrade}"`, '1'],
-    ['at_baseline: a foreign revision with the same manifest', 'at_baseline', `${BASELINE}; HISTORY="[$BASE,$ROLLBACK]"`, '1'],
-    ['at_baseline: the rollback of our revision', 'at_baseline', 'HISTORY="[$BASE,$OURS,$ROLLBACK]" MANIFEST=baseline LIVE_SECRET=$OLD_SECRET', '0'],
-    ['record_helm', 'record_helm', 'HELM_OURS=', '0'],
-    ['record_helm: Helm did not change', 'record_helm', BASELINE, '1'],
-    ['record_helm: another revision came first', 'record_helm', 'HISTORY="[$BASE,$OURS,$ROLLBACK]"', '1'],
-    ['record_helm: foreign values', 'record_helm', `VALUES6='{"image":"image@2","tls":{"existingSecret":"secret-new"}}'`, '1'],
-    ['record_helm: a foreign Secret', 'record_helm', `VALUES6='{"image":"image@1","tls":{"existingSecret":"secret-foreign"}}'`, '1'],
-    ['record_helm: the values cannot be read', 'record_helm', `echo "$VALUES6" > "$WORK/values-now.json"; HT_FAILS='get values'`, '1'],
+    ['at_baseline: a foreign revision with the same manifest', 'at_baseline', `${BASELINE}; HISTORY="[$BASE,$OURS]" MANIFEST6=baseline`, '1'],
+    ['at_baseline: the rollback of our revision', 'at_baseline', 'HISTORY="[$BASE,$OURS,$ROLLBACK]" LIVE_SECRET=$OLD_SECRET', '0'],
     ['at_baseline: the manifest cannot be read', 'at_baseline', `${BASELINE}; cp "$WORK/manifest-before.yaml" "$WORK/manifest-now.yaml"; HT_FAILS='get manifest'`, '1'],
     ['at_baseline: the Deployment was edited', 'at_baseline', `${BASELINE}; LIVE_SECRET=other`, '1'],
     ['at_baseline: another image', 'at_baseline', `${BASELINE}; LIVE_IMAGE=other`, '1'],
+    ['at_baseline: a rollback of a foreign revision', 'at_baseline', 'HISTORY="[$BASE,$OURS,$ROLLBACK]" MANIFEST6=foreign LIVE_SECRET=$OLD_SECRET', '1'],
+    ['helm_ours', 'helm_ours', '', '0'],
+    ['helm_ours: a foreign revision', 'helm_ours', 'MANIFEST6=foreign', '1'],
+    ['helm_ours: no expected manifest was saved', 'helm_ours', 'rm "$WORK/manifest-expected.yaml"', '1'],
+    ['helm_ours: an empty expected manifest', 'helm_ours', ': > "$WORK/manifest-expected.yaml"; MANIFEST6=', '1'],
+    ['helm_ours: the revision cannot be read', 'helm_ours', `echo new > "$WORK/manifest-ours.yaml"; HT_FAILS='get manifest'`, '1'],
   ])('%s', (_, command, setup, status) => {
     expect(call(command, setup)).toMatchObject({ status })
   })
@@ -203,12 +203,12 @@ describe('remote leaf rotation runbook', { timeout: 30_000 }, () => {
     ['this rotation\'s revision', '', '0', true],
     ['a failed revision of this rotation', 'HISTORY="\${HISTORY/deployed/failed}" LIVE_SECRET=$OLD_SECRET', '0', true],
     ['nothing when Helm is at the baseline', BASELINE, '0', false],
-    ['nothing after its own finished rollback', 'HISTORY="[$BASE,$OURS,$ROLLBACK]" MANIFEST=baseline LIVE_SECRET=$OLD_SECRET', '0', false],
+    ['nothing after its own finished rollback', 'HISTORY="[$BASE,$OURS,$ROLLBACK]" LIVE_SECRET=$OLD_SECRET', '0', false],
     ['nothing after a foreign upgrade with the same chart and values', 'HISTORY="[$BASE,$OURS,$ROLLBACK]"', '1', false],
-    ['nothing when our revision has another manifest', 'MANIFEST=foreign', '1', false],
-    ['nothing when our revision was not recorded', 'HELM_OURS=', '1', false],
+    ['nothing after a foreign upgrade that took our revision number', 'MANIFEST6=foreign', '1', false],
+    ['nothing when no expected manifest was saved', 'rm "$WORK/manifest-expected.yaml"', '1', false],
     ['nothing when the history cannot be read', 'HT_FAILS=history', '1', false],
-    ['nothing when the manifest cannot be read', `echo new > "$WORK/manifest-now.yaml"; HT_FAILS='get manifest'`, '1', false],
+    ['nothing when the manifest cannot be read', `echo new > "$WORK/manifest-ours.yaml"; HT_FAILS='get manifest'`, '1', false],
     ['nothing after an edit of the live Secret name', 'LIVE_SECRET=secret-foreign', '1', false],
     ['nothing after an edit of the live image', 'LIVE_IMAGE=other', '1', false],
     ['nothing when the old Secret holds another leaf', 'OLD_LEAF=leaf-foreign', '1', false],
@@ -240,12 +240,18 @@ describe('remote leaf rotation runbook', { timeout: 30_000 }, () => {
     ['another leaf', '10:06:00', [inspected('bound', 'new', 'leaf-third')], '2'],
     ['another cluster', '10:06:00', [inspected('bound', 'new', 'leaf-new', 'third')], '2'],
     ['deregistered', '10:06:00', [inspected('revoked', 'new', 'leaf-new')], '2'],
-  ])('observed: %s', (_, time, rows, status) => {
+  ].flatMap(([name, ...rest]) => [[`${name} (workstation early)`, '01:00:00', ...rest], [`${name} (workstation late)`, '23:00:00', ...rest]]))('observed: %s', (_, wrong, time, rows, status) => {
     const answers = rows.map((row, index) => `${index + 1 === rows.length ? '*' : index + 1}) ${row ? `echo '${row}'` : 'return 1'} ;;`).join(' ')
-    const setup = `answer() { case $1 in ${answers} esac; }\ndate() { if [ "$*" = +%s ]; then command date -u -d 2027-01-08T${time}Z +%s; else command date "$@"; fi; }`
-    expect(call(`observed new leaf-new ${START} "$(epoch ${DEADLINE})"`, setup)).toMatchObject({ status })
+    const at = clock => `command date -u -d 2027-01-08T${clock}Z +%s`
+    // The workstation clock is hours off. It counts only while the database does not answer.
+    const local = rows.includes('') ? time : wrong
+    const setup = `answer() { case $1 in ${answers} esac | jq -c --argjson clock "$(${at(time)})" '.databaseEpoch = $clock'; }
+      date() { if [ "$*" = +%s ]; then ${at(local)}; else command date "$@"; fi; }`
+    const result = call(`{ result=0; ROLLBACK_PHASE=stale; observed new leaf-new ${START} "$(epoch ${DEADLINE})" || result=$?; save_state; (exit $result); }`, setup)
+    expect(result).toMatchObject({ status, savedPhase: status === '1' ? JSON.parse(rows.at(-1)).phase : '' })
   })
 
+  const RESTORED = `row() { echo "$1" >> "$WORK/row.log"; echo "$*" > "$WORK/row.args"; echo '{"recoveryIntent":"recovery"}'; }`
   const restore = blocks.find(block => block.includes('row restore-outbound'))
   it.each([
     ['the old enrollment', ['revoked', 'old', 'leaf-old'], '', true],
@@ -267,30 +273,57 @@ describe('remote leaf rotation runbook', { timeout: 30_000 }, () => {
     ['not the old enrollment while it is active', ['activated', 'old', 'leaf-old'], '', false],
     ['not the old intent with another leaf', ['revoked', 'old', 'leaf-third'], '', false],
     ['not the old intent on another cluster', ['revoked', 'old', 'leaf-old', 'third'], '', false],
-    ['nothing after a foreign Helm upgrade', ['bound', 'new', 'leaf-new'], 'MANIFEST=foreign', false],
+    ['nothing after a foreign Helm upgrade', ['bound', 'new', 'leaf-new'], 'MANIFEST6=foreign', false],
   ])('rollback D restores %s', (_, row, setup, restored) => {
-    const result = run(restore, `${setup}\n${ROLLBACK_ROW(...row)}\nrow() { echo "$1" >> "$WORK/row.log"; echo '{"recoveryIntent":"recovery"}'; }`)
+    const result = run(restore, `ROLLBACK_PHASE=${row[0]}\n${setup}\n${ROLLBACK_ROW(...row)}\n${RESTORED}`)
     expect(result).toMatchObject({ restored, exit: restored ? 0 : 1 })
+  })
+
+  it('rollback D restores only from the phase that allowed it', () => {
+    const activated = ROLLBACK_ROW('activated', 'new', 'leaf-new')
+    expect(run(restore, `ROLLBACK_PHASE=bound\n${activated}\n${RESTORED}`)).toMatchObject({ restored: false, exit: 1, stderr: expect.stringContaining('run observed again') })
+    expect(run(restore, `${activated}\n${RESTORED}`)).toMatchObject({ restored: false })
+    expect(run(restore, `ROLLBACK_PHASE=bound\n${ROLLBACK_ROW('bound', 'new', 'leaf-new')}\n${RESTORED}`).restoredFrom).toContain('--phase bound ')
+    expect(restore).toContain('--phase "$ROLLBACK_PHASE"')
   })
 
   it.each([
     ['restore_overlap', '', '0', true],
-    ['restore_overlap', 'MANIFEST=foreign', '1', false],
+    ['restore_overlap', 'MANIFEST6=foreign', '1', false],
     ['restore_old_pin', BASELINE, '0', true],
     ['restore_old_pin', '', '1', false],
   ])('%s changes the pin only in a safe Helm state (%s)', (command, setup, status, pinned) => {
     expect(call(command, `PIN=(); ${setup}`)).toMatchObject({ status, pinned })
   })
 
-  it('records this rotation\'s Helm revision after a successful and after a failed upgrade', () => {
+  it('saves the expected manifest before each upgrade and requires it afterwards', () => {
+    const preview = blocks.find(block => block.includes('UPGRADE=(upgrade')).split('\n').filter(line => /^(UPGRADE=|ht )/.test(line)).join('\n')
+    const read = 'cat "$WORK/manifest-expected.yaml"'
+    expect(run(`${preview}\n${read}`, 'rm "$WORK/manifest-expected.yaml"; CHART=chart').status).toMatch(/^upgrade observer chart -n ns --reuse-values --set-string tls\.existingSecret=secret-new --dry-run=server /)
+    expect(run(preview, 'CHART=chart; HT_FAILS=dry-run').exit).not.toBe(0)
+    const plan = blocks.find(block => block.includes('render "$WORK/values-plan.json"'))
+    expect(plan.trimEnd().split('\n').at(-1)).toBe('render "$WORK/values-plan.json" "$NEW_SECRET" > "$WORK/manifest-expected.yaml"')
+    expect(run('render values.json secret-new', 'CHART=chart').status).toMatch(/^upgrade observer chart -n ns --values values\.json --set-string tls\.existingSecret=secret-new --dry-run=server /)
+    const early = blocks.find(block => block.includes('render "$WORK/values-live.json"')).split('\n').find(line => line.startsWith('render '))
+    expect(run(early, 'CHART=chart RENDERED=baseline').exit).toBe(0)
+    expect(run(early, 'CHART=chart RENDERED=other').exit).not.toBe(0)
+
+    expect(call('helm_ours', 'rm "$WORK/manifest-expected.yaml"').stderr).toContain('stop: no expected manifest was saved')
     const upgrade = blocks.find(block => block.includes('ht "${UPGRADE[@]}" --wait'))
-    expect(run(upgrade, BASELINE)).toMatchObject({ exit: 0, saved: expect.stringMatching(/^6 [0-9a-f]{64}$/) })
-    expect(run(upgrade, `${BASELINE}; UPGRADE_FAILS=1`)).toMatchObject({ exit: 1, saved: expect.stringMatching(/^6 [0-9a-f]{64}$/) })
+    expect(run(upgrade, BASELINE)).toMatchObject({ exit: 0 })
+    expect(run(upgrade, `${BASELINE}; MANIFEST6=foreign`)).toMatchObject({ exit: 1, stderr: expect.stringContaining('not from this rotation') })
+    expect(run(upgrade, `${BASELINE}; UPGRADE_FAILS=1`)).toMatchObject({ exit: 1 })
+    expect(blocks.find(block => block.includes('observed "$NEW_INTENT"'))).toMatch(/^helm_ours$/m)
+  })
+
+  it('compares values without the Secret name and without nulls', () => {
+    expect(JSON.parse(run(`echo '{"b":null,"a":1,"tls":{"existingSecret":"x","clientIdentity":"y"}}' | plain`).status)).toEqual({ a: 1, tls: { clientIdentity: 'y' } })
   })
 
   it('takes the deadline from the intent and never from the time of a resume', () => {
     expect([...runbook.matchAll(/^(.*\bDEADLINE[:=].*)$/gm)].map(match => match[1])).toEqual([`DEADLINE=$(epoch "$(jq -er '.expiresAt' "$WORK/inspect-pending.json")")`])
-    expect([...runbook.matchAll(/^.*RECOVERY_DEADLINE[:=].*$/gm)].map(match => match[0])).toEqual([': "${RECOVERY_DEADLINE:=$(($(date +%s) + 300))}"'])
+    expect([...runbook.matchAll(/^.*RECOVERY_DEADLINE[:=].*$/gm)].map(match => match[0])).toEqual([
+      `test -n "\${RECOVERY_DEADLINE:-}" || RECOVERY_DEADLINE=$(row inspect "\${ID[@]}" | jq -er '.databaseEpoch + 300')`])
   })
 
   it('saves the state before every write, after the last new variable', () => {
@@ -316,6 +349,7 @@ describe('remote leaf rotation runbook', { timeout: 30_000 }, () => {
     expect(words(definitions).sort()).toEqual(functions.map(({ name }) => name).sort())
     const assigned = new Set([...blocks.join('\n').matchAll(/^(?:: "\$\{)?([A-Z][A-Z0-9_]*)(?==|:[=?])/gm)].map(match => match[1]))
     for (const used of ['PRIMARY', 'SUFFIX', 'PGUSER', 'KUBECONFIG']) assigned.delete(used)
+    assigned.add('ROLLBACK_PHASE')   // set by `observed`
     expect([...assigned].filter(name => !words(saved).includes(name))).toEqual([])
   })
 

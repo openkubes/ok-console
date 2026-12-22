@@ -133,9 +133,11 @@ function requireActive(row, args, method) {
 }
 
 async function inspect(client, args) {
+  // Read the clock before the row: a row that is not activated at a time after its expiry stays so.
+  const { rows: [server] } = await query(client, `SELECT current_setting('server_version') AS version,
+    floor(extract(epoch FROM clock_timestamp()))::int AS epoch`)
   const { row } = await readRow(client, args)
-  const { rows: [server] } = await query(client, `SELECT current_setting('server_version') AS version`)
-  return { serverVersion: server.version, method: row.connection_method, clusterName: effectiveName(row), phase: phaseOf(row),
+  return { serverVersion: server.version, databaseEpoch: server.epoch, method: row.connection_method, clusterName: effectiveName(row), phase: phaseOf(row),
     intent: row.intent_id, uid: row.cluster_uid ?? 'none', peer: row.peer_fingerprint ?? 'none',
     pins: fingerprints(row.server_certificate), activatedAt: row.activated_at, expiresAt: row.expires_at, observedAt: row.outbound_observed_at }
 }

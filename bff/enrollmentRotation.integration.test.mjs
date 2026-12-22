@@ -584,6 +584,39 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
       expect(await rowOf(clusterName)).toEqual({ ...baseline, intent_id: recoveryIntent, enrollment_session_id: null, outbound_snapshot: null, outbound_observed_at: observedAt })
     })
 
+    it('refuses when an activation commits while the restore waits for the lock, and reports the clock before the row', async () => {
+      await deregister(oldIntent)
+      const intent = await begin()
+      await grant(intent, 'new-peer')
+      const place = { environment: scope.environmentId, tenant: scope.tenantId, route: clusterName }
+      const statements = []
+      const recorded = { query: (text, values) => { statements.push(text); return client.query(text, values) } }
+      // The state that would authorize a rollback.
+      const { phase, databaseEpoch } = await run('inspect', place, recorded)
+      expect(phase).toBe('bound')
+      expect(Math.abs(databaseEpoch - (await pool.query('SELECT extract(epoch FROM clock_timestamp())::float8 AS now')).rows[0].now)).toBeLessThan(10)
+      expect(statements.findIndex(text => text.includes('clock_timestamp()'))).toBeLessThan(statements.findIndex(text => text.includes('FROM ok_console.cluster_enrollments')))
+      const producer = await pool.connect()
+      try {
+        await producer.query('BEGIN')
+        await producer.query(`UPDATE ok_console.cluster_enrollments SET activated_at=clock_timestamp(), outbound_observed_at=clock_timestamp()
+          WHERE intent_id=$1`, [intent])
+        const restore = run('restore-outbound', restoreArgs(phase, intent, outboundUid, 'new-peer')).then(() => 'restored', error => error.message)
+        await expect.poll(async () => (await pool.query(`SELECT count(*)::int AS count FROM pg_stat_activity
+          WHERE datname=$1 AND wait_event_type='Lock'`, [database])).rows[0].count, { timeout: 2_500, interval: 20 }).toBe(1)
+        const audited = await audits()
+        await producer.query('COMMIT')
+        const activated = await rowOf(clusterName)
+        expect(await restore).toMatch(/row is activated, not bound\. The database was not changed/)
+        expect(await rowOf(clusterName)).toEqual(activated)
+        expect(activated).toMatchObject({ intent_id: intent, revoked_at: null })
+        expect(await audits()).toEqual(audited)
+      } finally {
+        await producer.query('ROLLBACK').catch(() => {})
+        producer.release()
+      }
+    })
+
     it('refuses when the replacement submitted before the restore took the lock', async () => {
       await deregister(oldIntent)
       const intent = await begin()

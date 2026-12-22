@@ -12,6 +12,7 @@ import { createLocalAccessVerifier, PostgresLocalAccessAudit, PostgresLocalAcces
 import { PostgresSessionStore, SessionStoreError } from './postgresSessionStore.mjs'
 import { createLocalAccessHttpHandler } from './localAccessHttp.mjs'
 import { readSessionCookie } from './session.mjs'
+import { createStaticOidcIdentityMapper, sessionMeetsRequiredAmr } from './oidc.mjs'
 
 const connectionString = process.env.OK_CONSOLE_TEST_POSTGRES_URL
 const subject = {
@@ -64,6 +65,33 @@ suite('ADR-038 PostgreSQL Session Store conformance', () => {
     scope,
     permissions,
     authorizationRevision: 'mapping-revision-7',
+  })
+
+  // RC.49 Increment 3: OK_CONSOLE_OIDC_REQUIRED_AMR applies to persisted sessions, not only to new sign-ins.
+  it('denies persisted OIDC sessions without the required verified amr, keeps compliant OIDC and Local sessions', async () => {
+    const mapper = createStaticOidcIdentityMapper({ providerId: 'keycloak', environmentId: scope.environmentId, authorizationRevision: 'mapping-revision-7',
+      subjects: [{ providerSubject: 'dev-1', identityId: 'dev-1', displayName: 'Developer', assurance: ['Federated'], tenantIds: scope.tenantIds, permissions }] })
+    const fromSignIn = async (amr?: unknown) => store.create(await mapper({ sub: 'dev-1', ...(amr === undefined ? {} : { amr }) }) as never)
+    const beforePolicy = await fromSignIn()
+    const passwordOnly = await fromSignIn(['pwd'])
+    const mfa = await fromSignIn(['pwd', 'otp', 'pwd', 'not valid'])
+    const local = await store.create({ subject: { ...subject, method: 'Local', providerId: 'installation-local' }, scope, permissions, authorizationRevision: 'local:subject-01K34:1' })
+    expect((await store.resolve(mfa.cookie, { touch: false }))?.subject.assurance).toEqual(['Federated', 'amr:pwd', 'amr:otp'])
+    const policy = (requiredAmr: string[]) => new PostgresSessionStore({ allowedMethods: ['OIDC', 'BreakGlass', 'Bootstrap', 'Local'], pool, codec,
+      deploymentEpoch: 'epoch-test-1', authorizationRevisionValidator: async () => true,
+      contextValidator: async (context: Parameters<typeof sessionMeetsRequiredAmr>[0]) => sessionMeetsRequiredAmr(context, requiredAmr) })
+    const resolved = async (enforcing: PostgresSessionStore, issued: { cookie: string }) => Boolean(await enforcing.resolve(issued.cookie, { touch: false }))
+    // Disabled (default): every session keeps working.
+    const disabled = policy([])
+    for (const issued of [beforePolicy, passwordOnly, mfa, local]) expect(await resolved(disabled, issued)).toBe(true)
+    // Enabled or tightened: earlier and insufficient OIDC sessions are denied on resolve, authorize and rotation alike.
+    const enabled = policy(['pwd', 'otp'])
+    expect([await resolved(enabled, beforePolicy), await resolved(enabled, passwordOnly), await resolved(enabled, mfa), await resolved(enabled, local)])
+      .toEqual([false, false, true, true])
+    const request = { permission: 'clusters.read', environmentId: scope.environmentId, tenantId: 'tenant-platform' }
+    expect((await enabled.authorizeContext(passwordOnly.cookie, request)).decision).toMatchObject({ allowed: false, reason: 'INVALID_CONTEXT' })
+    expect((await enabled.authorizeContext(mfa.cookie, request)).decision).toMatchObject({ allowed: true })
+    expect(await enabled.rotate(passwordOnly.cookie)).toBeNull()
   })
 
   it('stores only a digest key, CSRF digest and encrypted context', async () => {

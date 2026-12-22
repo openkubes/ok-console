@@ -26,7 +26,7 @@ import { createLocalAccessVerifier, PostgresLocalAccessAudit, PostgresLocalAcces
 import { PostgresAuthenticationAudit } from './authenticationAudit.mjs'
 import { createLocalAccessHttpHandler } from './localAccessHttp.mjs'
 import { createKdf } from './kdf.mjs'
-import { createOidcHttpHandler, createOidcProtocolClient, createStaticOidcIdentityMapper } from './oidc.mjs'
+import { createOidcHttpHandler, createOidcProtocolClient, createStaticOidcIdentityMapper, sessionMeetsRequiredAmr } from './oidc.mjs'
 import { PostgresOidcTransactionStore } from './oidcTransactionStore.mjs'
 import { PostgresSessionStore } from './postgresSessionStore.mjs'
 import { validateSessionCreationInput, validSessionString } from './session.mjs'
@@ -345,6 +345,12 @@ export const createSessionRuntime = async ({
     query_timeout: queryTimeout,
     statement_timeout: statementTimeout,
   }
+  // Optional: authentication methods every OIDC sign-in must prove in its signed ID token, e.g. "pwd,otp". Enforced at
+  // sign-in and on every persisted OIDC session (sessionMeetsRequiredAmr), including sessions created before.
+  const requiredAmr = env.OK_CONSOLE_OIDC_REQUIRED_AMR === undefined ? [] : env.OK_CONSOLE_OIDC_REQUIRED_AMR.split(',')
+  if (requiredAmr.length > 8 || requiredAmr.some(value => !/^[A-Za-z0-9_-]{1,32}$/.test(value))) {
+    throw new SessionRuntimeConfigurationError('OK_CONSOLE_OIDC_REQUIRED_AMR must list one to eight authentication methods.')
+  }
   const pool = poolFactory({ ...poolOptions, connectionString })
   let localPool = pool
   pool.on?.('error', error => {
@@ -364,7 +370,8 @@ export const createSessionRuntime = async ({
         }
         return exactRevision(authorizationRevision)(input)
       },
-      contextValidator: async (context, database) => context.subject.method !== 'Local' || (ordinaryLocal && identity && await identity.current(context, database)),
+      contextValidator: async (context, database) => sessionMeetsRequiredAmr(context, requiredAmr)
+        && (context.subject.method !== 'Local' || Boolean(ordinaryLocal && identity && await identity.current(context, database))),
     })
   } catch (error) {
     await pool.end().catch(() => {})
@@ -404,11 +411,6 @@ export const createSessionRuntime = async ({
       )
       const redirectUri = `${expectedOrigin}/api/console/v0/auth/oidc/callback`
       const successRedirect = localRedirect(env.OK_CONSOLE_OIDC_SUCCESS_REDIRECT ?? '/', expectedOrigin)
-      // Optional: authentication methods every OIDC sign-in must prove in its signed ID token, e.g. "pwd,otp".
-      const requiredAmr = env.OK_CONSOLE_OIDC_REQUIRED_AMR === undefined ? [] : env.OK_CONSOLE_OIDC_REQUIRED_AMR.split(',')
-      if (requiredAmr.length > 8 || requiredAmr.some(value => !/^[A-Za-z0-9_-]{1,32}$/.test(value))) {
-        throw new SessionRuntimeConfigurationError('OK_CONSOLE_OIDC_REQUIRED_AMR must list one to eight authentication methods.')
-      }
       const discover = () => oidcProtocolFactory({
         issuer,
         clientId,

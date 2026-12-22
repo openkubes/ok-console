@@ -224,12 +224,13 @@ describe('session runtime configuration', () => {
   it('passes an explicit sign-in assurance policy to the protocol client and rejects a malformed one', async () => {
     const start = (requiredAmr: string) => {
       const oidcProtocolFactory = vi.fn(async () => ({ marker: 'protocol' }))
-      return { oidcProtocolFactory, runtime: createSessionRuntime({
+      const storeFactory = vi.fn((options: { contextValidator: (context: unknown) => Promise<boolean> }) => { void options; return { authorize: vi.fn(), create: vi.fn() } })
+      return { oidcProtocolFactory, storeFactory, runtime: createSessionRuntime({
         env: { ...baseEnv, OK_CONSOLE_OIDC_ENABLED: 'true', OK_CONSOLE_OIDC_PROVIDER_ID: 'provider-1',
           OK_CONSOLE_OIDC_ISSUER: 'https://identity.example/', OK_CONSOLE_OIDC_CLIENT_ID: 'ok-console',
           OK_CONSOLE_OIDC_CLIENT_SECRET_FILE: '/run/secrets/oidc-client-secret', OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE: '/run/secrets/oidc-subjects',
           OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE: '/run/secrets/local-pepper', OK_CONSOLE_OIDC_REQUIRED_AMR: requiredAmr },
-        fileReader, poolFactory: () => ({ end: async () => {} }), storeFactory: () => ({ authorize: vi.fn(), create: vi.fn() }),
+        fileReader, poolFactory: () => ({ end: async () => {} }), storeFactory,
         transactionStoreFactory: () => ({ create: vi.fn(), consume: vi.fn() }), oidcProtocolFactory,
         authenticationAuditFactory: () => ({ record: vi.fn() }),
       }) }
@@ -237,6 +238,13 @@ describe('session runtime configuration', () => {
     const enabled = start('pwd,otp')
     await enabled.runtime
     expect(enabled.oidcProtocolFactory).toHaveBeenCalledWith(expect.objectContaining({ requiredAmr: ['pwd', 'otp'] }))
+    // Persisted sessions: every resolve, authorize and rotation re-checks the policy, so earlier sessions are denied.
+    const session = (method: string, assurance: string[]) => ({ subject: { method, assurance } })
+    const validate = enabled.storeFactory.mock.calls[0][0].contextValidator
+    await expect(validate(session('OIDC', ['Federated']))).resolves.toBe(false)
+    await expect(validate(session('OIDC', ['Federated', 'amr:pwd']))).resolves.toBe(false)
+    await expect(validate(session('OIDC', ['Federated', 'amr:pwd', 'amr:otp']))).resolves.toBe(true)
+    await expect(validate(session('BreakGlass', ['Password']))).resolves.toBe(true)
     for (const malformed of ['', 'pwd,', 'pwd, otp', 'a,b,c,d,e,f,g,h,i']) {
       const rejected = start(malformed)
       await expect(rejected.runtime).rejects.toThrow('OK_CONSOLE_OIDC_REQUIRED_AMR')

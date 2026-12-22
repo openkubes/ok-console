@@ -39,6 +39,15 @@ const validateIdTokenPolicy = (tokens, claims, clientId, requiredAmr) => {
   }
 }
 
+// A session records the methods its signed ID token proved (amr) as `amr:<method>` assurance. Every persisted session
+// is checked against the current policy, so a session from before the policy was enabled or tightened is denied.
+const AMR_VALUE = /^[A-Za-z0-9_-]{1,32}$/
+const verifiedAmr = claims => Array.isArray(claims.amr)
+  ? [...new Set(claims.amr.filter(value => typeof value === 'string' && AMR_VALUE.test(value)))].slice(0, 8).map(value => `amr:${value}`)
+  : []
+export const sessionMeetsRequiredAmr = (context, requiredAmr) => context?.subject?.method !== 'OIDC'
+  || requiredAmr.every(value => context.subject.assurance.includes(`amr:${value}`))
+
 const headers = (extra = {}) => ({
   'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
@@ -106,7 +115,7 @@ export const createStaticOidcIdentityMapper = ({ providerId, environmentId, auth
         subjectId: claims.sub,
         displayName: mapping.displayName,
         method: 'OIDC',
-        assurance: [...mapping.assurance],
+        assurance: [...mapping.assurance, ...verifiedAmr(claims)],
       },
       scope: { environmentId, tenantIds: [...mapping.tenantIds] },
       permissions: [...mapping.permissions],

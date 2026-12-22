@@ -106,23 +106,56 @@ async function verifySessionEnd({ runtime, page, browser }: Awaited<ReturnType<t
   expect(oidcRequests).toEqual([])
 }
 
-test('public mock verifies recorded fixture claims, ownership and session end', async ({ viewport }) => {
+test('public mock verifies Pod evidence, abstention, ownership and session end', async ({ viewport }) => {
   const fixture = await setup(viewport)
   const { runtime, page, browser } = fixture
   try {
-    await page.getByRole('combobox', { name: 'Investigation scenario' }).selectOption('example-crashloop')
-    const result = page.waitForResponse((response) =>
+    const scenario = page.getByRole('combobox', { name: 'Investigation scenario' })
+    const investigate = page.getByRole('button', { name: 'Ask OKAI', exact: true })
+    const investigationResponse = () => page.waitForResponse((response) =>
       response.url().endsWith('/api/console/v0/investigations') && response.request().method() === 'POST')
-    await page.getByRole('button', { name: 'Ask OKAI', exact: true }).click()
+    await scenario.selectOption('example-crashloop')
+    const result = investigationResponse()
+    await scenario.focus()
+    await page.keyboard.press('Tab')
+    await expect(investigate).toBeFocused()
+    await page.keyboard.press('Enter')
     const reply = await result
     expect(reply.status()).toBe(201)
     const { data } = await reply.json()
-    expect(data.analysis.liveModel).toBe(false)
-    expect(data.source.liveClusterAccess).toBe(false)
-    await expect(page.getByRole('heading', { name: 'Investigation claims' })).toBeVisible()
-    await browser.context.addCookies(demoCookies(await runtime.issueFixtureSession()))
+    expect(data).toMatchObject({
+      outcome: 'completed', scenario: { fixture: 'example-crashloop@1', synthetic: true },
+      source: { liveClusterAccess: false }, analysis: { liveModel: false },
+    })
     const url = '/api/console/v0/investigations/' + data.investigationId
-    expect(await page.evaluate(async (path) => (await fetch(path)).status, url)).toBe(404)
+    const evidencePath = url + '/evidence/ev-status'
+    const claim = page.getByRole('listitem').filter({ hasText: 'The last run exited with code 2.' })
+    await expect(claim.getByText('supported', { exact: true })).toBeVisible()
+    await expect(claim.getByRole('link', { name: 'Evidence ev-status' })).toHaveAttribute('href', evidencePath)
+    const evidence = await page.evaluate(async (path) => (await fetch(path)).json(), evidencePath)
+    expect(evidence.data).toMatchObject({
+      id: 'ev-status', source: 'k8s_get_resources', integrity: 'verified', clusterBinding: 'bound', synthetic: true,
+      digest: data.evidence.find(({ id }: { id: string }) => id === 'ev-status').digest,
+    })
+    const recommendations = page.getByRole('region', { name: 'Recommendations' })
+    await expect(recommendations.getByText('Not executed', { exact: true })).toBeVisible()
+    await expect(recommendations.getByRole('button')).toHaveCount(0)
+    const accessibility = await new AxeBuilder({ page }).include('.okai-picker').include('.okai-results').analyze()
+    expect(accessibility.violations).toEqual([])
+
+    await scenario.selectOption('example-inconclusive')
+    const inconclusive = investigationResponse()
+    await investigate.click()
+    const inconclusiveReply = await inconclusive
+    expect(inconclusiveReply.status()).toBe(201)
+    expect((await inconclusiveReply.json()).data).toMatchObject({ outcome: 'inconclusive' })
+    await expect(page.getByRole('heading', { name: 'Investigation inconclusive' })).toBeVisible()
+    await expect(recommendations.getByText('No evidence-backed recommendation is available for this result.')).toBeVisible()
+
+    await browser.context.addCookies(demoCookies(await runtime.issueFixtureSession()))
+    for (const path of [url, evidencePath]) {
+      expect(await page.evaluate(async (target) => (await fetch(target)).status, path)).toBe(404)
+    }
     await verifySessionEnd(fixture)
   } finally { try { await browser.close() } finally { await close(runtime) } }
 })

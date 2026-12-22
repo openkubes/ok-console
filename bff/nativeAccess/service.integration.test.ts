@@ -122,9 +122,9 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   const disabled = randomUUID()
   const oidc = { providerId: 'keycloak', subjectId: 'f00d0000-0000-4000-8000-000000000001' }
   // The Shared DEV roles as read back for review: the ok_console schema and sessions belong to the superuser; the
-  // non-superuser, non-BYPASSRLS Console login (ok_console, here lockOwner) has schema CREATE, owns cluster_enrollments,
-  // reads and writes sessions and reads credentials; the split issuing login has schema USAGE only, reads enrollments
-  // without UPDATE and gets its grants and row security from the real grants script.
+  // non-superuser, non-BYPASSRLS Console login (ok_console, here lockOwner) has schema CREATE, owns cluster_enrollments
+  // and reads and writes sessions, but cannot read credentials (owned by postgres); the split issuing login has schema
+  // USAGE only, reads enrollments without UPDATE and gets its grants and row security from the real grants script.
   const suffix = randomBytes(6).toString('hex')
   const canonicalRole = 'native_canonical_' + suffix
   const lockOwner = 'native_table_owner_' + suffix
@@ -162,7 +162,6 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
       GRANT USAGE, CREATE ON SCHEMA ok_console TO ${lockOwner};
       ALTER TABLE ok_console.cluster_enrollments OWNER TO ${lockOwner};
       GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.sessions TO ${lockOwner};
-      GRANT SELECT ON ok_console.local_gateway_credentials TO ${lockOwner};
       CREATE ROLE ${canonicalRole} LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`)
     // The documented sequence, atomically as ok_console: apply 018 and 019, grant EXECUTE to the issuing login only,
     // verify each definer shape, commit. No other role is involved and nothing is granted to PUBLIC.
@@ -187,7 +186,9 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
       await sequence.query('ROLLBACK')
       throw error
     } finally { sequence.release() }
-    // Then the real canonical grants script: privileges and row security of the split login.
+    // The documented order: postgres replays 020 now that ok_console owns enrollments (granting the guard its columns),
+    // then applies the real canonical grants script: privileges and row security of the split login.
+    await pool.query(await readFile(new URL('../security/postgres/020_native_credential_scope.sql', import.meta.url), 'utf8'))
     await pool.query(await canonicalGrants())
     const login = new URL(connectionString!)
     login.pathname = '/' + database
@@ -825,8 +826,8 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   const insertNative = `INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, route_id, cluster_uid,
     enrollment_id, service_account, service_account_uid, anchor_name, native_state, environment_id, tenant_id)
     VALUES ($1, 'native', $2, $3, $4, $5, $6, 'dev-x', $7, $8, 'Starting', $9, $10)`
-  const nativeRow = (environment: string | null, tenant: string | null, account = randomUUID()) =>
-    [randomUUID(), account, hex(), 'route-alpha', enrollments[0].uid, enrollments[0].intent, randomUUID(), `dev-x-cred-${hex().slice(0, 32)}`, environment, tenant]
+  const nativeRow = (environment: string | null, tenant: string | null, account = randomUUID(), route = 'route-alpha', cluster = enrollments[0].uid) =>
+    [randomUUID(), account, hex(), route, cluster, enrollments[0].intent, randomUUID(), `dev-x-cred-${hex().slice(0, 32)}`, environment, tenant]
   const insertGateway = `INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision) VALUES ($1, $2, $3, $4)`
   // A pre-020 row: its scope was never recorded. Recreate that state by skipping 020's insert trigger (superuser only).
   const insertLegacy = async (row: unknown[]) => {
@@ -931,6 +932,74 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
       await pool.query('UPDATE ok_console.sessions SET revoked_at = NULL, revoke_reason = NULL WHERE session_digest = $1', [sessionDigest(local)])
     }
   })
+  // 020 under the Shared DEV ownership split: the enrollment writer (ok_console) reads only the guard's columns.
+  const MIGRATION_020 = new URL('../security/postgres/020_native_credential_scope.sql', import.meta.url)
+  const GUARD_COLUMNS = ['cluster_uid', 'environment_id', 'expires_at', 'kind', 'revocation_confirmed_at', 'route_id', 'tenant_id']
+  const replaceCluster = async (route: string) => {
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query(`SET LOCAL ROLE ${lockOwner}`)
+      await client.query('UPDATE ok_console.cluster_enrollments SET cluster_uid = $2 WHERE route_id = $1', [route, randomUUID()])
+    } finally {
+      await client.query('ROLLBACK').catch(() => {})
+      client.release()
+    }
+  }
+  it('020 installs and replays under the ownership split and grants the enrollment writer only the guard columns', async () => {
+    await pool.query(await readFile(MIGRATION_020, 'utf8'))
+    const { rows } = await pool.query(`SELECT attname, has_column_privilege($1, attrelid, attname, 'SELECT') AS writer,
+        has_column_privilege($2, attrelid, attname, 'UPDATE') AS login_update
+      FROM pg_attribute WHERE attrelid = 'ok_console.local_gateway_credentials'::regclass AND attnum > 0 AND NOT attisdropped`, [lockOwner, canonicalRole])
+    expect(rows.filter(row => row.writer).map(row => row.attname).sort()).toEqual(GUARD_COLUMNS)
+    const { rows: [table] } = await pool.query(`SELECT has_table_privilege($1, 'ok_console.local_gateway_credentials', 'SELECT') AS writer_table,
+        has_table_privilege($2, 'ok_console.cluster_enrollments', 'UPDATE') OR has_any_column_privilege($2, 'ok_console.cluster_enrollments', 'UPDATE') AS login_enrollment_update,
+        (SELECT relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user) FROM pg_class
+          WHERE oid = 'ok_console.local_gateway_credentials'::regclass) AS superuser_owns_credentials`,
+    [lockOwner, canonicalRole])
+    expect(table).toEqual({ writer_table: false, login_enrollment_update: false, superuser_owns_credentials: true })
+    // Without its column grant the writer cannot replace a cluster at all: the guard fails closed (42501), never open.
+    await pool.query(`INSERT INTO ok_console.cluster_enrollments (route_id, intent_id, subject_id, authorization_revision,
+        environment_id, tenant_id, expires_at, connection_method, cluster_uid, server_certificate, activated_at, revoked_at)
+      VALUES ('route-priv', $1, $2, 'seed', $3, $4, now() + interval '10 minutes', 'Pull', $5, 'fixture-certificate', now(), now())`,
+    [randomUUID(), local, ENV, TENANT, randomUUID()])
+    try {
+      await pool.query(`REVOKE SELECT ON ok_console.local_gateway_credentials FROM ${lockOwner}`)
+      try { await expect(replaceCluster('route-priv')).rejects.toMatchObject({ code: '42501' }) } finally { await pool.query(await readFile(MIGRATION_020, 'utf8')) }
+      await expect(replaceCluster('route-priv')).resolves.toBeUndefined()
+    } finally { await pool.query(`DELETE FROM ok_console.cluster_enrollments WHERE route_id = 'route-priv'`) }
+  })
+  it('the cluster guard blocks replacement while a credential could still authenticate, through the expiry grace window', async () => {
+    const route = 'route-guard'
+    const cluster = randomUUID()
+    await pool.query(`INSERT INTO ok_console.cluster_enrollments (route_id, intent_id, subject_id, authorization_revision,
+        environment_id, tenant_id, expires_at, connection_method, cluster_uid, server_certificate, activated_at, revoked_at)
+      VALUES ($1, $2, $3, 'seed', $4, $5, now() + interval '10 minutes', 'Pull', $6, 'fixture-certificate', now(), now())`,
+    [route, randomUUID(), local, ENV, TENANT, cluster])
+    const row = nativeRow(ENV, TENANT, randomUUID(), route, cluster)
+    await pool.query(insertNative, row)
+    const as = (assignments: string) => pool.query(`UPDATE ok_console.local_gateway_credentials SET issued_at = now() - interval '1 day',
+      anchor_uid = COALESCE(anchor_uid, gen_random_uuid()), ${assignments} WHERE grant_id = $1`, [row[0]])
+    try {
+      const cases: [string, string, boolean][] = [
+        ['a live grant', `expires_at = now() + interval '8 hours'`, false],
+        ['a nominally expired grant inside the grace window', `expires_at = now() - interval '1 minute'`, false],
+        ['a grant expired just inside the window', `expires_at = now() - interval '9 minutes'`, false],
+        ['a grant labelled Revoked without confirmed anchor deletion', `native_state = 'Revoked', expires_at = now() + interval '8 hours'`, false],
+        ['a grant expired beyond the grace window', `native_state = 'Issued', expires_at = now() - interval '11 minutes'`, true],
+        ['a confirmed revocation', `native_state = 'Revoked', revocation_confirmed_at = now(), expires_at = now() + interval '8 hours'`, true],
+      ]
+      for (const [name, assignments, allowed] of cases) {
+        await as(assignments)
+        const attempt = replaceCluster(route)
+        if (allowed) await expect(attempt, name).resolves.toBeUndefined()
+        else await expect(attempt, name).rejects.toMatchObject({ code: '55000' })
+      }
+    } finally {
+      await pool.query('DELETE FROM ok_console.local_gateway_credentials WHERE grant_id = $1', [row[0]])
+      await pool.query('DELETE FROM ok_console.cluster_enrollments WHERE route_id = $1', [route])
+    }
+  })
   // Cluster UID replacement (re-enrollment): issuance stops with the revoked enrollment, the original issuer revokes every
   // outstanding credential, and the route cannot be re-enrolled until Kubernetes confirms each anchor deletion.
   it('replacing a cluster UID first revokes its native credentials through the original issuer, and fails closed until confirmed', async () => {
@@ -965,7 +1034,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     // re-enrollment; record them as verified and deleted, as the administrator would, so only this test's grants remain.
     await pool.query(`UPDATE ok_console.local_gateway_credentials SET native_state = 'Revoked', revoked_at = COALESCE(revoked_at, now()),
       revoke_reason = COALESCE(revoke_reason, 'Revoked'), revocation_confirmed_at = now() WHERE kind = 'native' AND cluster_uid = $1
-      AND native_state <> 'Revoked'`, [original.uid])
+      AND revocation_confirmed_at IS NULL`, [original.uid])
     try {
       const tokens = [tokenOf((await call('POST', base('alpha'), oidcDev)).body), tokenOf((await call('POST', base('alpha'))).body)]
       for (const token of tokens) expect(await authenticate(token)).toBe(200)

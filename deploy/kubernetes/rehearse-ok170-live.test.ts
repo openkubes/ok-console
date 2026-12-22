@@ -395,13 +395,21 @@ wait
 `, { mode: 0o700 })
     const controller = new AbortController()
     const running = runOperator(script, [mark], { signal: controller.signal, grace: 500, timeout: 2000 })
-    let published: number | undefined
+    // Process group, start time and command line: a reused PID never matches, so the fallback below cannot reach an
+    // unrelated process.
+    const identity = (pid: number) => {
+      const ps = spawnSync('ps', ['-o', 'pgid=,lstart=,args=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 })
+      return ps.status === 0 && !ps.error ? ps.stdout.trim() || undefined : undefined
+    }
+    let published: { pid: number, identity: string } | undefined
     try {
       // Wait, within the existing bound, for a valid PID rather than for the file to exist.
       await expect.poll(() => readPid(mark) ?? 0, { timeout: 1000 }).toBeGreaterThan(1)
       const pid = readPid(mark)!
-      published = pid
       expect(pid).toBeGreaterThan(1)
+      const owned = identity(pid)
+      expect(owned).toMatch(/sleep 120$/)
+      published = { pid, identity: owned! }
       controller.abort()
       expect(await running).toBeNull()
       const hasExited = (pid: number) => {
@@ -413,8 +421,8 @@ wait
           const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 })
           if (ps.error) throw ps.error
           const state = ps.stdout.trim()
-          if (state) return state.startsWith('Z')
-          if (ps.status !== 1) throw new Error('ps failed with status ' + ps.status)
+          if (ps.status === 0 && state) return state.startsWith('Z')
+          if (ps.status !== 1 || state) throw new Error('ps failed with status ' + ps.status)
           try { process.kill(pid, 0) }
           catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true; throw error }
           return false
@@ -428,13 +436,12 @@ wait
       expect(hasExited(pid)).toBe(true)
     } finally {
       controller.abort()
-      await running
-      // After the assertions: if the runner failed to end the child, remove it so a failing run leaves nothing behind.
-      if (published) {
-        try { process.kill(published, 'SIGKILL') }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') console.error(error) }
+      try { await running } finally {
+        try {
+          // After the assertions, and only if the identified test-owned child is still alive (a failing or mutated run).
+          if (published && identity(published.pid) === published.identity) process.kill(published.pid, 'SIGKILL')
+        } finally { f.close() }
       }
-      f.close()
     }
   })
 
@@ -483,18 +490,22 @@ ${markerPublish}
       return Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(what + ' did not finish within ' + ms + ' ms')), ms) })])
         .finally(() => clearTimeout(timer))
     }
-    const groupAlive = () => {
-      try { process.kill(-child.pid!, 0); return true }
+    const groupAlive = (pgid: number) => {
+      try { process.kill(-pgid, 0); return true }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false; throw error }
     }
-    // On every path: kill whatever remains of the publisher's process group, await its exit, and verify it is gone.
+    // On every path, within one 3 s deadline: kill whatever remains of the publisher's process group, await its exit,
+    // and verify the group is gone. Without a PID (spawn failed) nothing is signalled and the spawn error is kept.
+    // Worst case: 1 s marker wait + 4 s release wait + 3 s cleanup = 8 s, inside the 10 s test limit.
     const cleanup = async () => {
-      if (child.pid && groupAlive()) {
-        try { process.kill(-child.pid, 'SIGKILL') }
+      const deadline = Date.now() + 3000
+      const pgid = child.pid
+      if (pgid && groupAlive(pgid)) {
+        try { process.kill(-pgid, 'SIGKILL') }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
       }
-      await within(exited, 4000, 'publisher cleanup')
-      await expect.poll(groupAlive, { timeout: 2000 }).toBe(false)
+      await within(exited, Math.max(1, deadline - Date.now()), 'publisher cleanup')
+      if (pgid) await expect.poll(() => groupAlive(pgid), { timeout: Math.max(1, deadline - Date.now()) }).toBe(false)
     }
     try {
       await expect.poll(() => existsSync(written), { timeout: 1000 }).toBe(true)

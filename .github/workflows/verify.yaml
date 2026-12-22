@@ -40,12 +40,13 @@ jobs:
           allowed_modes = {b'000000', b'100644'}
           image_extensions = {b'png', b'jpg', b'jpeg', b'webp', b'gif', b'svg', b'avif'}
           # Evidence can contain runbooks consumed as inputs by executable tests.
+          markdown_files = {b'README.md', b'contracts/presentation/v0alpha1/README.md'}
           markdown_dirs = (b'docs/architecture/', b'docs/development/', b'docs/security/')
           for metadata, path in zip(fields[::2], fields[1::2], strict=True):
               old_mode, new_mode, _ = metadata.removeprefix(b':').split(maxsplit=2)
               if old_mode not in allowed_modes or new_mode not in allowed_modes:
                   break
-              if path == b'README.md' or (path.startswith(markdown_dirs) and path.endswith(b'.md')):
+              if path in markdown_files or (path.startswith(markdown_dirs) and path.endswith(b'.md')):
                   continue
               if not (path.startswith(b'docs/images/') and b'.' in path.rsplit(b'/', 1)[-1]
                       and path.rsplit(b'.', 1)[-1].lower() in image_extensions):

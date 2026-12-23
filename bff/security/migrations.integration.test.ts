@@ -10,6 +10,25 @@ import { describe, expect, it } from 'vitest'
 const connectionString = process.env.OK_CONSOLE_TEST_POSTGRES_URL
 const suite = connectionString ? describe : describe.skip
 
+// psql in autocommit sends each top-level statement separately and commits it. Split the same way: semicolons outside
+// comments, quoted strings and dollar-quoted bodies.
+const topLevelStatements = (sql: string) => {
+  const statements: string[] = []
+  let start = 0
+  for (let i = 0; i < sql.length; i++) {
+    if (sql.startsWith('--', i)) i = sql.indexOf('\n', i) < 0 ? sql.length : sql.indexOf('\n', i)
+    else if (sql[i] === "'") i = sql.indexOf("'", i + 1)
+    else if (sql[i] === '$' && /^\$\w*\$/.test(sql.slice(i))) {
+      const tag = /^\$\w*\$/.exec(sql.slice(i))![0]
+      i = sql.indexOf(tag, i + tag.length) + tag.length - 1
+    } else if (sql[i] === ';') {
+      if (sql.slice(start, i).replace(/--.*$/gm, '').trim()) statements.push(sql.slice(start, i + 1))
+      start = i + 1
+    }
+  }
+  return statements
+}
+
 suite('PostgreSQL migrations are additive and re-applicable', () => {
   it('re-applies 001 onwards on a populated database without losing or rejecting rows', async () => {
     const directory = new URL('./postgres/', import.meta.url)
@@ -43,6 +62,77 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
         .rejects.toThrow(/audit_action_check/)
     } finally {
       try { await client.query('ROLLBACK') } finally { client.release(); await pool.end() }
+    }
+  }, 30000)
+
+  // RC.49 increment 5: an interrupted 020 (psql autocommit, lock timeout) must leave no partial change on an RC.48-shaped
+  // database, and a replay must complete it with the same preserved rows and exactly the seven guard column grants.
+  it('applies 020 atomically: an interrupted run changes nothing and a replay completes it', async () => {
+    const directory = new URL('./postgres/', import.meta.url)
+    const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
+    const sql = async (file: string) => readFile(new URL(file, directory), 'utf8')
+    for (const file of files.filter(name => /^01[89]_|^020_/.test(name))) expect(topLevelStatements(await sql(file)), file).toHaveLength(1)
+    const suffix = randomUUID().replaceAll('-', '').slice(0, 12)
+    const database = `ok_migration_020_${suffix}`
+    const writer = `ok_enrollment_writer_${suffix}`
+    const maintenance = new pg.Pool({ connectionString, max: 1 })
+    const isolated = new URL(connectionString!)
+    isolated.pathname = '/' + database
+    await maintenance.query(`CREATE DATABASE ${database}`)
+    await maintenance.query(`CREATE ROLE ${writer} NOLOGIN NOSUPERUSER`)
+    const pool = new pg.Pool({ connectionString: isolated.toString(), max: 2, statement_timeout: 10000 })
+    const applier = await pool.connect()
+    const locker = await pool.connect()
+    try {
+      for (const file of files.filter(name => name < '020_')) await applier.query(await sql(file))
+      await applier.query(`ALTER TABLE ok_console.cluster_enrollments OWNER TO ${writer}`)
+      const account = randomUUID()
+      await applier.query(`INSERT INTO ok_identity.accounts (id, username, salt, verifier, hash_profile) VALUES ($1, $2, 's', 'v', 'scrypt-v1')`,
+        [account, 'migration-' + suffix])
+      for (const [digest, revoked] of [['a', false], ['b', true]] as const) {
+        await applier.query(`INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision, revoked_at, revoke_reason)
+          VALUES ($1, $2, $3, $4, $5, $6)`, [randomUUID(), digest.repeat(64), account, digest.repeat(64), revoked ? new Date() : null, revoked ? 'Revoked' : null])
+      }
+      const rows = async () => (await applier.query(`SELECT to_jsonb(c) - 'environment_id' - 'tenant_id' AS row
+        FROM ok_console.local_gateway_credentials c ORDER BY grant_id`)).rows
+      const before = await rows()
+      const state = async () => (await applier.query(`SELECT
+          (SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'ok_console'
+            AND table_name = 'local_gateway_credentials' AND column_name IN ('environment_id', 'tenant_id')) AS columns,
+          (SELECT array_agg(tgname::text ORDER BY tgname) FROM pg_trigger WHERE tgname IN ('credential_identity_immutable', 'enrollment_cluster_guard')) AS triggers,
+          to_regprocedure('ok_console.credential_identity_immutable()') IS NOT NULL AS identity_function,
+          (SELECT array_agg(attname::text ORDER BY attname) FROM pg_attribute WHERE attrelid = 'ok_console.local_gateway_credentials'::regclass
+            AND attnum > 0 AND NOT attisdropped AND has_column_privilege($1, attrelid, attname, 'SELECT')) AS writer_columns,
+          has_table_privilege($1, 'ok_console.local_gateway_credentials', 'SELECT') AS writer_table`, [writer])).rows[0]
+      const untouched = await state()
+      expect(untouched).toEqual({ columns: 0, triggers: null, identity_function: false, writer_columns: null, writer_table: false })
+
+      // Interrupt: the enrollment trigger cannot get its lock, so the run fails after the credential changes started.
+      await locker.query('BEGIN; LOCK TABLE ok_console.cluster_enrollments IN ACCESS EXCLUSIVE MODE')
+      await applier.query(`SET lock_timeout = '300ms'`)
+      const interrupted = async () => { for (const statement of topLevelStatements(await sql('020_native_credential_scope.sql'))) await applier.query(statement) }
+      await expect(interrupted()).rejects.toThrow(/lock timeout/)
+      await locker.query('ROLLBACK')
+      await applier.query('RESET lock_timeout')
+      expect(await state()).toEqual(untouched)
+      expect(await rows()).toEqual(before)
+
+      // Replay, twice as on every restart: complete, idempotent and data-preserving.
+      await interrupted()
+      await interrupted()
+      expect(await state()).toEqual({ columns: 2, triggers: ['credential_identity_immutable', 'enrollment_cluster_guard'], identity_function: true,
+        writer_columns: ['cluster_uid', 'environment_id', 'expires_at', 'kind', 'revocation_confirmed_at', 'route_id', 'tenant_id'], writer_table: false })
+      expect(await rows()).toEqual(before)
+      expect(before.map(({ row }) => row.revoke_reason)).toContain('Revoked')
+    } finally {
+      try { await locker.query('ROLLBACK').catch(() => undefined) } finally {
+        locker.release()
+        applier.release()
+        await pool.end()
+        await maintenance.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
+        await maintenance.query(`DROP ROLE IF EXISTS ${writer}`)
+        await maintenance.end()
+      }
     }
   }, 30000)
 })

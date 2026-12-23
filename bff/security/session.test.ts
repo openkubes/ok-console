@@ -10,6 +10,7 @@ import {
   normalizeAmr,
   readSessionCookie,
   sessionMeetsRequiredAmr,
+  validRecordedAmr,
   SESSION_COOKIE,
   validateCsrf,
 } from './session.mjs'
@@ -155,6 +156,30 @@ describe('verified amr', () => {
     expect(sessionMeetsRequiredAmr(oidc(['Federated'], ['otp', 'pwd']), policy)).toBe(true)
     expect(sessionMeetsRequiredAmr(oidc(['Federated']), [])).toBe(true)
     expect(sessionMeetsRequiredAmr({ subject: { method: 'Local', assurance: ['Password'] } }, policy)).toBe(true)
+  })
+  // RC.49 Increment 7A: a present but malformed verifiedAmr fails closed, on read and in the policy check.
+  const malformedAmr = [{}, 1, true, false, null, '', 'pwd,otp', { includes: () => true, length: 2 }, { 0: 'pwd', 1: 'otp', length: 2 },
+    [], ['pwd', 'pwd'], ['otp', 'pwd', 'otp'], ['x'.repeat(33)], [''], ['pwd otp'], ['pwd', 1], values(AMR_LIMIT + 1)]
+  it('rejects a present but malformed recorded amr and accepts only what create writes', () => {
+    const oidc = { subject: { method: 'OIDC' } }
+    for (const verifiedAmr of malformedAmr) expect(validRecordedAmr({ ...oidc, verifiedAmr }), JSON.stringify(verifiedAmr) ?? String(verifiedAmr)).toBe(false)
+    expect(validRecordedAmr(oidc)).toBe(true)
+    expect(validRecordedAmr({ subject: { method: 'Local' } })).toBe(true)
+    expect(validRecordedAmr({ ...oidc, verifiedAmr: ['otp', 'pwd'] })).toBe(true)
+    expect(validRecordedAmr({ ...oidc, verifiedAmr: values(AMR_LIMIT) })).toBe(true)
+    expect(validRecordedAmr({ ...oidc, verifiedAmr: ['x'.repeat(32)] })).toBe(true)
+    // Only OIDC sessions record amr.
+    for (const method of ['Local', 'BreakGlass', 'Bootstrap']) expect(validRecordedAmr({ subject: { method }, verifiedAmr: ['pwd', 'otp'] })).toBe(false)
+  })
+  it('fails closed for a prebuilt OIDC context with malformed amr, with and without a policy', () => {
+    for (const verifiedAmr of malformedAmr.filter(value => !(Array.isArray(value) && value.length === 0))) {
+      const context = { subject: { method: 'OIDC', assurance: ['Federated'] }, verifiedAmr }
+      expect(sessionMeetsRequiredAmr(context, ['pwd', 'otp']), JSON.stringify(verifiedAmr) ?? String(verifiedAmr)).toBe(false)
+      expect(sessionMeetsRequiredAmr(context, []), JSON.stringify(verifiedAmr) ?? String(verifiedAmr)).toBe(false)
+    }
+    // The store resolves a legacy session to []: no amr, so it meets only an empty policy.
+    expect(sessionMeetsRequiredAmr({ subject: { method: 'OIDC' }, verifiedAmr: [] }, [])).toBe(true)
+    expect(sessionMeetsRequiredAmr({ subject: { method: 'OIDC' }, verifiedAmr: [] }, ['pwd', 'otp'])).toBe(false)
   })
 })
 

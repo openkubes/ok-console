@@ -12,6 +12,7 @@ import {
   sessionCookie,
   sessionLifetimesFor,
   normalizeAmr,
+  validRecordedAmr,
   validateSessionCreationInput,
   validSessionString,
 } from './session.mjs'
@@ -73,7 +74,7 @@ const rowContext = (row, codec) => {
   try {
     payload = codec.decrypt({ keyId: row.key_id, ciphertext: row.context_envelope })
     validateSessionCreationInput(payload)
-    if (payload.verifiedAmr !== undefined && normalizeAmr(payload.verifiedAmr)?.length !== payload.verifiedAmr.length) throw new Error('Invalid amr.')
+    if (!validRecordedAmr(payload)) throw new Error('Invalid amr.')
   } catch (error) {
     if (error instanceof SessionEnvelopeError || error instanceof Error) {
       throw new SessionStoreError('DECRYPT_FAILED')

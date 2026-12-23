@@ -22,10 +22,19 @@ const AMR_VALUE = /^[A-Za-z0-9_-]{1,32}$/
 export const AMR_LIMIT = 16
 export const normalizeAmr = (value) => Array.isArray(value) && value.length <= AMR_LIMIT
   && value.every(item => typeof item === 'string' && AMR_VALUE.test(item)) ? [...new Set(value)] : null
+// A decrypted session records verifiedAmr only as create writes it: absent (sessions from before the field, and every
+// non-OIDC session), or a non-empty, already normalized array on an OIDC session. Anything else is malformed.
+export const validRecordedAmr = ({ subject, verifiedAmr }) => verifiedAmr === undefined
+  || (subject?.method === 'OIDC' && Array.isArray(verifiedAmr) && verifiedAmr.length > 0
+    && normalizeAmr(verifiedAmr)?.length === verifiedAmr.length)
 // An OIDC session satisfies the policy only through the verified amr recorded at sign-in; a session without it
-// (created before this field existed) has none.
-export const sessionMeetsRequiredAmr = (context, requiredAmr) => context?.subject?.method !== 'OIDC'
-  || requiredAmr.every(value => (context.verifiedAmr ?? []).includes(value))
+// (created before this field existed) has none, and a malformed value fails closed.
+export const sessionMeetsRequiredAmr = (context, requiredAmr) => {
+  if (context?.subject?.method !== 'OIDC') return true
+  const recorded = context.verifiedAmr === undefined ? [] : context.verifiedAmr
+  const amr = normalizeAmr(recorded)
+  return amr !== null && amr.length === recorded.length && requiredAmr.every(value => amr.includes(value))
+}
 
 export const validateSessionCreationInput = ({ subject, scope, permissions }) => {
   if (!subject

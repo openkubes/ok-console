@@ -35,10 +35,13 @@ import { localUsersEnabled } from './identity/localUsersClient'
 // Excluded from production builds; fetched only when this local demo route opens.
 const GetKubeconfig = import.meta.env.DEV ? lazy(() => import('./kubeconfig/GetKubeconfig')) : null
 const WjaxClusterView = import.meta.env.DEV ? lazy(() => import('./wjax/WjaxClusterView')) : null
-const AskOkai = import.meta.env.MODE === 'okai-fixture' ? lazy(() => import('./investigations/AskOkai')) : null
-const WorkloadInvestigationLinks = import.meta.env.MODE === 'okai-fixture'
+const fixtureOkaiUi = import.meta.env.MODE === 'okai-fixture'
+const liveOkaiUi = import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff'
+  && import.meta.env.VITE_CONSOLE_AUTH_MODE === 'breakglass'
+const AskOkai = fixtureOkaiUi || liveOkaiUi ? lazy(() => import('./investigations/AskOkai')) : null
+const WorkloadInvestigationLinks = fixtureOkaiUi || liveOkaiUi
   ? lazy(() => import('./investigations/AskOkai').then(({ WorkloadInvestigationLinks }) => ({ default: WorkloadInvestigationLinks }))) : null
-const OkAiHub = import.meta.env.MODE === 'okai-fixture' ? lazy(() => import('./investigations/OkAiHub')) : null
+const OkAiHub = fixtureOkaiUi || liveOkaiUi ? lazy(() => import('./investigations/OkAiHub')) : null
 const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identity/UserProjectManagement')) : null
 
 type OkAiPage = 'ok-ai' | 'ask-okai'
@@ -84,7 +87,7 @@ const capabilitiesConfigured = (data: PlatformSnapshot) => data.capabilities.len
 
 const pageFromHash = (): Page => {
   const value = window.location.hash.replace('#/', '').split('/')[0] as Page
-  if (import.meta.env.MODE === 'okai-fixture' && (value === 'ok-ai' || value === 'ask-okai')) return value
+  if ((fixtureOkaiUi || liveOkaiUi) && (value === 'ok-ai' || value === 'ask-okai')) return value
   if (value === 'wjax' && wjaxLocalPreviewEnabled) return 'wjax'
   if (value === 'users' && wjaxLocalPreviewEnabled) return 'users'
   if ((value === 'local-users' || value === 'set-password') && localUsersEnabled) return value
@@ -877,9 +880,27 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const branding = useBranding()
   const terms = useBrandTerms()
   const policy = useDeploymentPolicy()
-  const demoAuthentication = import.meta.env.MODE === 'okai-fixture' && auth.mode === 'oidc'
-  const askOkaiAvailable = demoAuthentication && AskOkai && (policy.policy === 'fixture-read-only' || policy.policy === 'okai-functional-local-development')
+  const demoAuthentication = fixtureOkaiUi && auth.mode === 'oidc'
   const [session, setSession] = useState<PrototypeSession>()
+  const [pilotSession, setPilotSession] = useState<PrototypeSession>()
+  const livePilot = liveOkaiUi && policy.liveWorkloadPilot === true && session?.method === 'oidc'
+  const askOkaiAvailable = AskOkai && ((demoAuthentication &&
+    (policy.policy === 'fixture-read-only' || policy.policy === 'okai-functional-local-development'))
+    || (livePilot && pilotSession === session))
+  useEffect(() => {
+    if (!liveOkaiUi || !livePilot || !session) return
+    const controller = new AbortController()
+    void fetch('/api/console/v0/investigations/scenarios', {
+      credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
+    }).then(async (response) => response.ok ? response.json() : null).then((body) => {
+      if (!controller.signal.aborted && body?.kind === 'InvestigationScenarioList'
+        && Array.isArray(body.data?.scenarios)
+        && body.data.scenarios.some((scenario: { evidenceMode?: unknown }) => scenario?.evidenceMode === 'live')) {
+        setPilotSession(session)
+      }
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [livePilot, session])
   const [authStatus, setAuthStatus] = useState<'checking' | 'ready'>(auth.mode === 'prototype' ? 'ready' : 'checking')
   const [authError, setAuthError] = useState<string>()
   const [authAttempt, setAuthAttempt] = useState(0)
@@ -987,7 +1008,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   }, [])
 
   const entryTitle = demoAuthentication ? (authError ? 'Demo-Sitzung nicht verfügbar' : 'Demo-Sitzung beendet') : 'Sign in'
-  const okAiPageTitle = import.meta.env.MODE === 'okai-fixture'
+  const okAiPageTitle = fixtureOkaiUi || liveOkaiUi
     ? page === 'ok-ai' ? 'OK AI Hub' : page === 'ask-okai' ? 'Ask OKAI' : undefined
     : undefined
   const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
@@ -1018,10 +1039,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? <LocalUsers currentUsername={session.identity} onSessionEnded={endSession}/>
     : page === 'users' && wjaxLocalPreviewEnabled && UserProjectManagement
       ? <Suspense fallback={<p role="status">Loading identity & access preview…</p>}><UserProjectManagement/></Suspense>
-    : import.meta.env.MODE === 'okai-fixture' && okAiPageTitle
+    : (fixtureOkaiUi || liveOkaiUi) && okAiPageTitle
       ? okAiAccessible && OkAiHub
-        ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub/> : <AskOkai functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
-        : <p role="status">Fixture investigations are unavailable in this Console session.</p>
+        ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub/> : <AskOkai live={Boolean(livePilot)} functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
+        : <p role="status">Investigations are unavailable in this Console session.</p>
     : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions}/>
     : page === 'virtual-machines' ? <>
@@ -1052,7 +1073,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       {prototypesVisible() && <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>}
       <nav aria-label="Primary navigation">
         {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
-        {import.meta.env.MODE === 'okai-fixture' && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>AI capabilities</small></span></a>}
+        {(fixtureOkaiUi || liveOkaiUi) && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>AI capabilities</small></span></a>}
         {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}
       </nav>

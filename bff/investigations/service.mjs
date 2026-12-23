@@ -68,7 +68,7 @@ export const createInvestigationService = ({
       ...(typedEvidence ? { schema: provenance ? provenance.resultSchema : TYPED_RESULT_SCHEMA } : {}),
       scenario: { id: pack.scenario.id, title: pack.scenario.title, description: pack.scenario.description,
         fixture: pack.scenario.fixture, synthetic: true,
-        ...(workloadOutcome ? { evaluation: true } : source ? { evidenceMode: 'recorded' } : {}) },
+        ...(workloadOutcome ? { evaluation: true, ...(source?.kind === 'adr021-live-synthetic' ? { evidenceMode: 'live' } : {}) } : source ? { evidenceMode: 'recorded' } : {}) },
       target: structuredClone(pack.target),
       // Three different times are kept apart: source.observedAt is the fixture's recorded collection time,
       // startedAt/completedAt are this Console's evaluation time, and freshness is Unknown because nothing
@@ -119,15 +119,19 @@ export const createInvestigationService = ({
     try {
       const evaluated = await workloadEvaluation.evaluate({ scenarioId, context, correlationId, deadline, signal })
       if (!evaluated) return null
-      const { scenario, target, report, observedAt } = evaluated
+      const { scenario, target, report, observedAt, liveModel = false } = evaluated
+      const live = workloadEvaluation.live === true
       const { workloadOutcome, summary, ...verified } = report
       return formatResult({
         pack: { scenario, target, evidence: verified.evidence }, correlationId, startedAt, workloadOutcome, summary,
-        source: { kind: 'adr021-recorded-fixture', liveClusterAccess: false, observedAt, freshness: 'Unknown' },
+        source: { kind: live ? 'adr021-live-synthetic' : 'adr021-recorded-fixture', liveClusterAccess: live && liveModel, observedAt, freshness: 'Unknown' },
         verified: { ...verified, recommendations: [], outcome: workloadOutcome === 'abstained' ? 'inconclusive' : 'completed' },
-        analysis: { kind: 'recorded', liveModel: false },
+        analysis: { kind: live ? 'port-produced' : 'recorded', liveModel, ...(liveModel ? { producer: 'HolmesGPT · Claude Sonnet 5.5' } : {}) },
       })
-    } catch { throw sourceUnavailable() }
+    } catch (error) {
+      if (error instanceof ConsoleBffError) throw error
+      throw sourceUnavailable()
+    }
   }
 
   const evaluate = ({ scenarioId, correlationId, scope, deadline, signal, subject, context }) => {

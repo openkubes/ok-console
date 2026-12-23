@@ -136,6 +136,9 @@ export async function withShutdownSignal(action) {
 async function run(root, { recorded = false, mock = false }, signal, stop) {
   hint = 'Use a development shell for the functional demo.'
   if (process.env.NODE_ENV === 'production') throw new Error('Functional demo requires development.')
+  if (!mock && (process.env.OKAI_ADR021_URL || process.env.OKAI_ADR021_OPENAPI)) {
+    throw new Error('Use the public mock demo for the ADR-021 Profile B fixture.')
+  }
   const stopped = once(signal, 'abort')
   let bff, release, postgres, runtime, browser, provider, clean = false
   try {

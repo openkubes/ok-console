@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createOkaiDevServer, fixtureBrowserCookies, issueFixtureIdentity } from '../okai-dev.mjs'
+import { createProfileBInvestigation } from './adr021.mjs'
 
 const policy = 'okai-functional-local-development'
 const failureStates = new Set(['provider_unavailable', 'busy', 'timeout', 'rejected', 'restart_required'])
@@ -81,6 +82,12 @@ export async function createFunctionalBff({ directory, port = 58676, privateRunt
     OK_CONSOLE_AUTHORIZATION_REVISION: 'okai-functional-fixture',
   }
   await privateFile(env.OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE, 1024)
+  const investigateFixture = await createProfileBInvestigation({
+    origin: process.env.OKAI_ADR021_URL, openapi: process.env.OKAI_ADR021_OPENAPI,
+  })
+  if (investigateFixture && (!mock || tenant !== 'platform')) {
+    throw new Error('Profile B requires the public mock fixture and its platform tenant.')
+  }
   const recordedSource = recorded ? await privateRuntime.createRecordedPodSource(directory) : undefined
   let runtime
   try {
@@ -88,8 +95,14 @@ export async function createFunctionalBff({ directory, port = 58676, privateRunt
       env, tls,
       isolatedInvestigationTrial: {
         policy: mock ? 'fixture-read-only' : policy, selectPack: mock ? (packs) => packs : selectPack,
-        recordedSource, core: privateRuntime?.core,
-        presentation: Object.freeze({ ...presentation, staticRoot }),
+        recordedSource, core: privateRuntime?.core, investigateFixture,
+        presentation: Object.freeze({ ...presentation, staticRoot, ...(investigateFixture && {
+          startTimeoutMs: 5_000,
+          fixtureNotice: Object.freeze({
+            code: 'SYNTHETIC_FIXTURE',
+            message: 'ADR-021 Profile B returned scoped references over loopback HTTP. The Console verifies Pod claims against the recorded fixture.',
+          }),
+        }) }),
         direct: mock ? undefined : privateRuntime.createReasoning({ transport, timeoutMs }),
       },
     })

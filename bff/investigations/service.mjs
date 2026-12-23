@@ -19,7 +19,7 @@ export const fixtureObservedAt = (pack) => pack.evidence.map((item) => item.coll
 // no cluster client or durable storage. The isolated launcher can separately supply a mock reasoning port.
 export const createInvestigationService = ({
   packs, now = () => new Date(), newId = () => `inv-${randomUUID()}`, maxStored = MAX_STORED_INVESTIGATIONS, core,
-  evidenceSource = core?.createTypedFixtureSource(packs), direct, admitStart, presentation, recordedSource,
+  evidenceSource = core?.createTypedFixtureSource(packs), direct, admitStart, presentation, recordedSource, investigateFixture,
 }) => {
   const reasonWithinBudget = createReasoningBudget({ reasoning: direct?.reasoning ?? core?.deterministicReasoning, direct: Boolean(direct) })
   const invokeReasoning = core ? async (...args) => {
@@ -124,8 +124,11 @@ export const createInvestigationService = ({
       })
     }
     if (pack.schema !== INVESTIGATION_PACK_SCHEMA) return null
-    return formatResult({ ...details, verified: verifyInvestigation(pack),
-      analysis: { kind: 'recorded', producer: pack.analysis.producer, liveModel: false } })
+    const formatRecorded = (producer) => formatResult({ ...details, verified: verifyInvestigation(pack),
+      analysis: { kind: 'recorded', producer, liveModel: false } })
+    if (!investigateFixture) return formatRecorded(pack.analysis.producer)
+    return investigateFixture({ target: pack.target, correlationId, deadline, signal })
+      .then((receipt) => formatRecorded(pack.analysis.producer + ' · ' + receipt), () => { throw sourceUnavailable() })
   }
 
   function sourceCurrent(result, scope) {

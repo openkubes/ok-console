@@ -92,7 +92,7 @@ export const handleInvestigationHttp = async ({
     const warning = kind === 'InvestigationScenarioList' ? LIST_WARNING
       : presentation?.noticeBySchema?.[schema] ?? (schema === 'openkubes.console.investigation-result/v1alpha4' ? LOCAL_WARNING
         : schema === DIRECT_RESULT_SCHEMA ? MOCK_WARNING
-        : schema === TYPED_RESULT_SCHEMA ? TYPED_WARNING : FIXTURE_WARNING)
+        : schema === TYPED_RESULT_SCHEMA ? TYPED_WARNING : (presentation?.fixtureNotice ?? FIXTURE_WARNING))
     const payload = successResponse(kind, data, responseMeta({ correlationId, observedAt, freshness: 'Unknown', warnings: [warning] }))
     if (Buffer.byteLength(JSON.stringify(payload)) > MAX_RESPONSE_BYTES) throw unavailable()
     checkActive()

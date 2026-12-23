@@ -129,6 +129,11 @@ test('public mock verifies Pod evidence, abstention, ownership and session end',
     })
     const url = '/api/console/v0/investigations/' + data.investigationId
     const evidencePath = url + '/evidence/ev-status'
+    if (process.env.OKAI_ADR021_URL) {
+      expect(data.analysis.producer).toMatch(/ADR-021 Profile B \(OpenAPI 1\.1\.0\), invocation inv-profile-b-[0-9]+$/)
+      const notice = page.getByRole('region', { name: 'Investigation result' }).getByRole('note')
+      await expect(notice).toContainText('Profile B returned scoped references over loopback HTTP')
+    }
     const claim = page.getByRole('listitem').filter({ hasText: 'The last run exited with code 2.' })
     await expect(claim.getByText('supported', { exact: true })).toBeVisible()
     await expect(claim.getByRole('link', { name: 'Evidence ev-status' })).toHaveAttribute('href', evidencePath)

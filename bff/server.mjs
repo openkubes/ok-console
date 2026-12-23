@@ -72,7 +72,7 @@ export const createConsoleServer = async ({
   const investigationPacks = isolatedInvestigationTrial ? isolatedInvestigationTrial.selectPack(loadedPacks) : loadedPacks
   const investigationService = investigationPacks ? createInvestigationService({ packs: investigationPacks, direct, admitStart: isolatedInvestigationTrial?.admitStart,
     presentation: isolatedInvestigationTrial?.presentation, recordedSource: isolatedInvestigationTrial?.recordedSource,
-    core: isolatedInvestigationTrial?.core }) : null
+    core: isolatedInvestigationTrial?.core, investigateFixture: isolatedInvestigationTrial?.investigateFixture }) : null
   const ok162Source = createOk162SecondarySource(env)
   let observedStateSource
   const sessionRuntime = await sessionRuntimeFactory({ env, fixtureOidcSessions: fixtureInvestigations,

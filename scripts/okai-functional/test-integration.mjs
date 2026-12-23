@@ -10,6 +10,9 @@ import { loadPrivateRuntime } from './private-runtime.mjs'
 
 process.umask(0o077)
 const localRuntime = process.env.OKAI_TEST_LOCAL === '1'
+if (localRuntime && (process.env.OKAI_ADR021_URL || process.env.OKAI_ADR021_OPENAPI)) {
+  throw new Error('Use the public mock tests for the ADR-021 Profile B fixture.')
+}
 const root = await mkdtemp('/tmp/okai-test.')
 const controller = new AbortController()
 const { signal } = controller

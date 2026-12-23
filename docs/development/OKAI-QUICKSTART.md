@@ -59,6 +59,29 @@ make okai-stop
 
 The tests use disposable PostgreSQL and desktop and mobile Chromium. The interactive launcher keeps its private state at `~/.okai-console-dev` and uses loopback TCP ports 58676 and 58677. Ctrl+C shuts down the foreground demo. Once the prompt returns, start the demo again with the same Make target. If `make okai-status` reports an interrupted launcher, use `make okai-recover`. It refuses an active or ambiguous workspace.
 
+## Exercise the ADR-021 HTTP fixture
+
+Use the existing Platform Diagnostics Profile B stub and the accepted OpenAPI 1.1.0 file from OpenKubes platform revision `14189964cc496330a835d7fa1e1cbf3b6c997e48`. With Python 3 and a platform checkout containing that revision, export those files into a disposable directory and start the stub in one terminal.
+
+```sh
+profile_dir=$(mktemp -d)
+revision=14189964cc496330a835d7fa1e1cbf3b6c997e48
+diagnostics=platform/ai/platform-diagnostics
+git -C "$OPENKUBES_PLATFORM_CHECKOUT" show "${revision}:$diagnostics/contract/openapi.yaml" > "$profile_dir/openapi.yaml"
+git -C "$OPENKUBES_PLATFORM_CHECKOUT" show "${revision}:$diagnostics/profiles/stub/server.py" > "$profile_dir/server.py"
+printf '%s\n' "$profile_dir/openapi.yaml"
+python3 "$profile_dir/server.py" --port 8080
+```
+
+From the Console checkout, use the printed OpenAPI path. Run `make okai-test` for desktop and mobile checks or `make okai-demo` for interactive Chromium. Select **Example: container restarts after a missing setting** and **Example: restart cause remains uncertain**. The result notice identifies Profile B. The returned references confirm the scoped synthetic workload. The recorded fixture supplies the Pod facts, and its evidence links remain session-bound. An invalid, unavailable, or incomplete provider response prevents the investigation from publishing a result.
+
+```sh
+OKAI_ADR021_URL=http://127.0.0.1:8080 \
+  OKAI_ADR021_OPENAPI=/path/printed/above/openapi.yaml make okai-test
+```
+
+Use Ctrl+C to stop the Profile B process after the checks. The Console sends a fixture identity and uses its existing request deadline and cancellation. [Accepted ADR-021](https://github.com/openkubes/openkubes/blob/14189964cc496330a835d7fa1e1cbf3b6c997e48/architecture/decisions/ADR-Platform-021-read-only-platform-diagnostics-contract.md) · [Profile B](https://github.com/openkubes/openkubes/blob/14189964cc496330a835d7fa1e1cbf3b6c997e48/platform/ai/platform-diagnostics/profiles/stub/README.md).
+
 ## Enable the optional private runtime
 
 This opt-in profile requires an authorized private runtime checkout and the

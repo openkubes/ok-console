@@ -169,6 +169,49 @@ test('recorded workload evaluation through the authenticated ADR-021 boundary', 
   }
 })
 
+test('live Kind cluster selection through the authenticated ADR-021 boundary', async ({ viewport }) => {
+  const helperFile = process.env.OKAI_WP06_INTEGRATION_HELPER
+  test.skip(!helperFile, 'Requires the isolated Kind HTTPS qualification helper.')
+  test.setTimeout(155_000)
+  const helper = await import(pathToFileURL(helperFile!).href)
+  const probe = createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const address = probe.address()
+  await new Promise<void>((done) => probe.close(() => done()))
+  if (!address || typeof address === 'string' || !directory || !web) throw new Error('Invalid local review workspace')
+  const runtime = await createFunctionalBff({ directory, port: address.port, staticRoot: pathToFileURL(web + '/'),
+    workloadEvaluation: helper.createEvaluation })
+  try {
+    await listen(runtime)
+    const browser = await launchTrustedChromium(chromium, await readFile(join(directory, 'certificate.pem')),
+      { headless: true, viewport })
+    try {
+      await browser.context.route('**/*', route =>
+        new URL(route.request().url()).origin === runtime.origin ? route.continue() : route.abort())
+      await browser.context.addCookies(demoCookies(await runtime.issueFixtureSession()))
+      const page = browser.context.pages()[0]
+      await page.goto(runtime.origin + '/#/ask-okai')
+      const clusters = page.getByRole('combobox', { name: 'Cluster' })
+      await expect(clusters.locator('option')).toHaveText(['okai-wp06-a', 'okai-wp06-b'])
+      for (const [cluster, result] of [['okai-wp06-a', 'Workload healthy'], ['okai-wp06-b', 'Supported finding']]) {
+        await clusters.selectOption(cluster)
+        await expect(page.getByRole('combobox', { name: 'Investigation scenario' }))
+          .toHaveValue(cluster.endsWith('-a') ? 'kind-a-workload' : 'kind-b-workload')
+        const posted = page.waitForResponse(item =>
+          item.request().method() === 'POST' && item.url().endsWith('/api/console/v0/investigations'))
+        await page.getByRole('button', { name: 'Investigate', exact: true }).click()
+        const response = await posted
+        expect(response.status()).toBe(201)
+        const { data } = await response.json()
+        expect(data.target).toMatchObject({ cluster, workload: { name: 'wp01-healthy' } })
+        expect(data.analysis).toMatchObject({ liveModel: true })
+        expect(data.evidence.every((item: { integrity: string }) => item.integrity === 'facade_verified')).toBe(true)
+        await expect(page.getByRole('heading', { name: result })).toBeVisible()
+      }
+    } finally { await browser.close() }
+  } finally { try { await close(runtime) } finally { await helper.stop() } }
+})
+
 async function verifySessionEnd({ runtime, page, browser }: Awaited<ReturnType<typeof setup>>) {
   const oidcRequests: string[] = []
   page.on('request', (request) => {

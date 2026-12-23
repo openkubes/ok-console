@@ -882,6 +882,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const terms = useBrandTerms()
   const policy = useDeploymentPolicy()
   const demoAuthentication = fixtureOkaiUi && auth.mode === 'oidc'
+  const liveKindFixture = demoAuthentication && import.meta.env.VITE_OKAI_WP06_FIXTURE === 'true'
+    && policy.policy === 'fixture-read-only'
   const [session, setSession] = useState<PrototypeSession>()
   const [pilotSession, setPilotSession] = useState<PrototypeSession>()
   const livePilot = liveOkaiUi && policy.liveWorkloadPilot === true && session?.method === 'oidc'
@@ -1045,7 +1047,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? <Suspense fallback={<p role="status">Loading identity & access preview…</p>}><UserProjectManagement/></Suspense>
     : (fixtureOkaiUi || liveOkaiUi) && okAiPageTitle
       ? okAiAccessible && OkAiHub
-        ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub onAccessDenied={checkDemoSession}/> : <AskOkai live={Boolean(livePilot)} functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
+        ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub onAccessDenied={checkDemoSession}/> : <AskOkai live={Boolean(livePilot || liveKindFixture)} functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
         : <p role="status">Investigations are unavailable in this Console session.</p>
     : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions}/>

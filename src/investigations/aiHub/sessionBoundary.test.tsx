@@ -66,3 +66,27 @@ it('discards an in-flight result after the Console session cookie is replaced', 
   expect(screen.queryByRole('heading', { name: /^Insufficient evidence$/ })).toBeNull()
   expect(currentHistoryOwner()).toBe(sessionB)
 })
+
+it('selects only the authorized catalog entries for the chosen cluster', async () => {
+  ownerCookie()
+  const scenarios = ['a', 'b'].map(letter => ({
+    id: 'kind-' + letter + '-workload', title: 'Synthetic workload', synthetic: true,
+    evaluation: true, timeRange: 'PT1H', evidenceMode: 'live',
+    target: { cluster: 'okai-wp06-' + letter, namespace: 'okai-diagnostics-synthetic',
+      workload: { kind: 'Deployment', name: 'wp01-healthy' } },
+  }))
+  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') return new Response(null, { status: 503 })
+    return Response.json({ apiVersion: PRESENTATION_CONTRACT_VERSION, kind: 'InvestigationScenarioList', data: { scenarios } })
+  })
+  vi.stubGlobal('fetch', fetcher)
+  render(<AskOkai live onAccessDenied={() => {}}/>)
+  const cluster = await screen.findByRole('combobox', { name: 'Cluster' })
+  fireEvent.change(cluster, { target: { value: 'okai-wp06-b' } })
+  expect(screen.getByRole('combobox', { name: 'Investigation scenario' })).toHaveValue('kind-b-workload')
+  const scenario = screen.getByRole('combobox', { name: 'Investigation scenario' }) as HTMLSelectElement
+  expect(Array.from(scenario.options, option => option.value)).toEqual(['kind-b-workload'])
+  fireEvent.click(screen.getByRole('button', { name: /^Investigate$/ }))
+  await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST'
+    && init.body === '{"scenarioId":"kind-b-workload"}')).toBe(true))
+})

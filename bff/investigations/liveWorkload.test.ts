@@ -77,3 +77,26 @@ describe('WP04b Console boundary', () => {
     })
   })
 })
+
+it('binds duplicate workload names to their authorized Kind cluster', async () => {
+  const b = 'okai-wp06-b'
+  const other = { ...context, subject: { ...context.subject, subjectId: 'unapproved' } }
+  const investigate = vi.fn(async () => report())
+  const evaluation = createLiveWorkloadEvaluation({ pilot, investigate, issueToken: async () => 'synthetic', isolatedKind: true, now })
+  expect(evaluation.list(other)).toEqual([])
+  expect(evaluation.list(context).filter(item => item.target.workload.name === 'wp01-healthy')
+    .map(item => item.target.cluster)).toEqual(['okai-wp06-a', b, b])
+  await expect(evaluation.evaluate(input('wp01-healthy'))).resolves.toBeNull()
+  await expect(evaluation.evaluate(input('kind-b-workload'))).rejects.toThrow('unbound or stale')
+  expect(investigate).toHaveBeenCalledWith(expect.objectContaining({
+    payload: { cluster: b, namespace: target.namespace, workload: target.workload, time_range: 'PT1H' },
+  }))
+  const coverage = report({ cluster: b, summary: 'INSUFFICIENT_EVIDENCE: Stale source.',
+    evidence: [{ id: 'wp04b-coverage', source: 'wp04b-live-synthetic', type: 'coverage', status: 'available',
+      collected_at: end, uri: 'k8s://' + b + '/namespaces/' + target.namespace + '/workloads/wp01-healthy/coverage' }],
+  })
+  investigate.mockResolvedValueOnce(coverage)
+  await expect(evaluation.evaluate(input('kind-b-workload'))).resolves.toMatchObject({
+    liveModel: false, report: { workloadOutcome: 'abstained' },
+  })
+})

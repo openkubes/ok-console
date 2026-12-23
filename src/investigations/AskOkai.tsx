@@ -138,7 +138,10 @@ function validFunctionalResult(result: Result, target: Target) {
 function validWorkloadResult(result: Result, scenario: Scenario) {
   const { workloadOutcome, summary, evidence, hypotheses } = result
   const live = scenario.evidenceMode === 'live'
-  const liveCall = live && scenario.timeRange !== 'P730D'
+  const coverageOnly = workloadOutcome === 'abstained' && Array.isArray(evidence)
+    && evidence.length === 1 && evidence[0].type === 'coverage'
+  if (scenario.timeRange === 'P730D' && !coverageOnly) return false
+  const liveCall = live && !coverageOnly
   if (result.schema !== undefined || result.source.kind !== (live ? 'adr021-live-synthetic' : 'adr021-recorded-fixture')
     || result.scenario.evaluation !== true || result.analysis.kind !== (live ? 'port-produced' : 'recorded')
     || result.analysis.liveModel !== liveCall || result.source.liveClusterAccess !== liveCall
@@ -317,7 +320,10 @@ function InvestigationResult({ result, notice, owner, onAccessDenied }: { result
 
 // Applies every existing acceptance check, including the live-pilot checks, to a fresh or reopened result.
 function acceptResult(recorded: Result, meta: InvestigationEnvelope<Result>['meta'], scenario: Scenario, functional: boolean, live: boolean) {
-  const liveCall = live && scenario.timeRange !== 'P730D'
+  const coverageOnly = recorded.workloadOutcome === 'abstained' && Array.isArray(recorded.evidence)
+    && recorded.evidence.length === 1 && recorded.evidence[0].type === 'coverage'
+  if (scenario.timeRange === 'P730D' && !coverageOnly) throw new InvestigationMessage(REJECTED_RESULT)
+  const liveCall = live && !coverageOnly
   const workloadSource = recorded.source.kind === 'adr021-recorded-fixture' || recorded.source.kind === 'adr021-live-synthetic'
   const supported = (recorded.schema === undefined && recorded.source.kind === 'fixture' && recorded.analysis.kind === 'recorded')
     || (recorded.schema === TYPED_SCHEMA && recorded.source.kind === 'typed-fixture-projection' && recorded.analysis.kind === 'port-produced')
@@ -363,6 +369,17 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
   const [status, setStatus] = useState('')
   const running = useRef<AbortController | null>(null)
   const scenario = scenarios.find(({ id }) => id === selected)
+  const clusters = live ? [...new Set(scenarios.map(item => item.target.cluster))] : []
+  const visibleScenarios = clusters.length > 1
+    ? scenarios.filter(item => item.target.cluster === scenario?.target.cluster)
+    : scenarios
+
+  function selectScenario(id: string) {
+    setSelected(id)
+    setResult(undefined)
+    setError('')
+    setStatus('')
+  }
   useEffect(() => {
     setScenarios([])
     setSelected('')
@@ -484,12 +501,19 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
           <div><dt>Requested window</dt><dd>{scenario.timeRange === 'PT1H' ? 'Trailing hour' : 'Trailing 730 days'}</dd></div>
           <div><dt>Access</dt><dd><span className="okai-status" data-tone="success">read-only · scope verified</span></dd></div>
         </dl>}
+        {clusters.length > 1 && <div>
+          <label htmlFor="okai-cluster">Cluster</label>
+          <select id="okai-cluster" value={scenario?.target.cluster ?? ''} disabled={Boolean(pending)}
+            onChange={(event) => selectScenario(scenarios.find(item => item.target.cluster === event.target.value)?.id ?? '')}>
+            {clusters.map(cluster => <option key={cluster} value={cluster}>{cluster}</option>)}
+          </select>
+        </div>}
         <label htmlFor="okai-scenario">Investigation scenario</label>
         <div className="okai-picker-actions">
           <select id="okai-scenario" value={selected} disabled={Boolean(pending) || !scenarios.length}
-            onChange={(event) => { setSelected(event.target.value); setResult(undefined); setError(''); setStatus('') }}>
+            onChange={(event) => selectScenario(event.target.value)}>
             {!scenarios.length && <option value="">No scenarios available</option>}
-            {scenarios.map(({ id, title, target, evaluation: listed }) => <option value={id} key={id}>
+            {visibleScenarios.map(({ id, title, target, evaluation: listed }) => <option value={id} key={id}>
               {listed && validTarget(target) ? `${target.workload.name} · ${title}` : title}</option>)}
           </select>
           <button type="button" className="primary-button" onClick={() => void investigate()} disabled={Boolean(pending) || !selected}>Investigate</button>

@@ -1,5 +1,6 @@
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -185,11 +186,16 @@ test('live Kind cluster selection through the authenticated ADR-021 boundary', a
     await listen(runtime)
     const browser = await launchTrustedChromium(chromium, await readFile(join(directory, 'certificate.pem')),
       { headless: true, viewport })
+    const capture = process.env.OKAI_ACCEPTANCE_EVIDENCE
+    const receipt: unknown[] = []
+    const errors: string[] = []
+    if (capture) await browser.context.tracing.start({ screenshots: false, snapshots: false, sources: false })
     try {
       await browser.context.route('**/*', route =>
         new URL(route.request().url()).origin === runtime.origin ? route.continue() : route.abort())
       await browser.context.addCookies(demoCookies(await runtime.issueFixtureSession()))
       const page = browser.context.pages()[0]
+      page.on('pageerror', error => errors.push(error.name))
       await page.goto(runtime.origin + '/#/ask-okai')
       const clusters = page.getByRole('combobox', { name: 'Cluster' })
       await expect(clusters.locator('option')).toHaveText(['okai-wp06-a', 'okai-wp06-b'])
@@ -201,14 +207,65 @@ test('live Kind cluster selection through the authenticated ADR-021 boundary', a
           item.request().method() === 'POST' && item.url().endsWith('/api/console/v0/investigations'))
         await page.getByRole('button', { name: 'Investigate', exact: true }).click()
         const response = await posted
-        expect(response.status()).toBe(201)
-        const { data } = await response.json()
+        const body = await response.json()
+        const { data } = body
+        const safeString = (value: unknown) => typeof value === 'string' &&
+          /^[a-z0-9 .,:·_#–'’()-]{1,250}$/i.test(value) ? value : undefined
+        const observation = {
+          cluster, status: response.status(), kind: safeString(body.kind), apiVersion: typeof body.apiVersion === 'string' && /^[a-z0-9./]+$/.test(body.apiVersion) ? body.apiVersion : undefined,
+          errorCode: safeString(body.error?.code),
+          errorReasons: body.error?.details?.map((item: {reason?: string}) => safeString(item.reason)),
+          result: data && {
+            investigationId: safeString(data.investigationId), schema: safeString(data.schema), outcome: safeString(data.outcome),
+            workloadOutcome: safeString(data.workloadOutcome), summary: safeString(data.summary),
+            scenario: { id: safeString(data.scenario?.id), synthetic: data.scenario?.synthetic === true,
+              evaluation: data.scenario?.evaluation === true, evidenceMode: safeString(data.scenario?.evidenceMode) },
+            source: { kind: safeString(data.source?.kind), freshness: safeString(data.source?.freshness),
+              liveClusterAccess: data.source?.liveClusterAccess === true },
+            analysis: { kind: safeString(data.analysis?.kind), liveModel: data.analysis?.liveModel === true },
+            evidence: data.evidence?.map((item: Record<string, unknown>) => ({
+              id: safeString(item.id), type: safeString(item.type), origin: safeString(item.origin),
+              integrity: safeString(item.integrity), clusterBinding: safeString(item.clusterBinding) })),
+            hypothesisCount: data.hypotheses?.length,
+            warningCodes: body.meta?.warnings?.map((item: {code?: string}) => safeString(item.code)),
+          },
+        }
+        receipt.push(observation)
+        expect(response.status(), JSON.stringify(observation)).toBe(201)
         expect(data.target).toMatchObject({ cluster, workload: { name: 'wp01-healthy' } })
         expect(data.analysis).toMatchObject({ liveModel: true })
         expect(data.evidence.every((item: { integrity: string }) => item.integrity === 'facade_verified')).toBe(true)
-        await expect(page.getByRole('heading', { name: result })).toBeVisible()
+        try {
+          expect(data.workloadOutcome, 'Verified facade outcome before rendering')
+            .toBe(cluster.endsWith('-a') ? 'healthy' : 'supported')
+          await expect(page.getByRole('heading', { name: result })).toBeVisible()
+        } finally {
+          if (capture) receipt.push({ expected: result, headings: (await page.getByRole('heading').allTextContents()).map(safeString),
+            alerts: (await page.getByRole('alert').allTextContents()).map(safeString), errors: [...errors] })
+        }
       }
-    } finally { await browser.close() }
+    } finally {
+      try {
+        if (capture) {
+          await writeFile(join(capture, 'console-responses.json'), JSON.stringify(receipt, null, 2), { mode: 0o600 })
+          const raw = join(directory, 'protected-live-trace.zip')
+          try {
+            await browser.context.tracing.stop({ path: raw })
+            const text = execFileSync('unzip', ['-p', raw, 'trace.trace'], { encoding: 'utf8' })
+            // Keep action order and error types. The raw trace contains browser request metadata.
+            const trace = text.trim().split('\n').flatMap(line => {
+              const event = JSON.parse(line)
+              if (!['before', 'after', 'event'].includes(event.type)) return []
+              return [{ type: event.type, callId: event.callId, method: event.method,
+                startTime: event.startTime, endTime: event.endTime, error: event.error ? true : undefined }]
+            })
+            await writeFile(join(capture, 'browser-trace.json'), JSON.stringify(trace, null, 2), { mode: 0o600 })
+          } finally {
+            await rm(raw, { force: true })
+          }
+        }
+      } finally { await browser.close() }
+    }
   } finally { try { await close(runtime) } finally { await helper.stop() } }
 })
 

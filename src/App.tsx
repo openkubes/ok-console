@@ -18,6 +18,7 @@ import { PoweredBy, useBrandTerms, useBranding } from './branding/BrandingContex
 import { useDeploymentPolicy } from './deploymentPolicy'
 import DeveloperWorkspaces from './workspaces/DeveloperWorkspaces'
 import { consoleAuth, ConsoleAuthError, type ConsoleAuthClient } from './auth/authClient'
+import { clearInvestigationHistory } from './investigations/aiHub/history'
 import { consoleData, consoleDataMode } from './data/consoleData'
 import type { WorkloadDeployment, WorkloadInventory } from '../bff/workloadInventory.mjs'
 import type { VirtualMachineInventory } from '../bff/virtualMachineInventory.mjs'
@@ -881,6 +882,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const terms = useBrandTerms()
   const policy = useDeploymentPolicy()
   const demoAuthentication = fixtureOkaiUi && auth.mode === 'oidc'
+  const liveKindFixture = demoAuthentication && import.meta.env.VITE_OKAI_WP06_FIXTURE === 'true'
+    && policy.policy === 'fixture-read-only'
   const [session, setSession] = useState<PrototypeSession>()
   const [pilotSession, setPilotSession] = useState<PrototypeSession>()
   const livePilot = liveOkaiUi && policy.liveWorkloadPilot === true && session?.method === 'oidc'
@@ -928,6 +931,9 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       .finally(() => { if (active) setAuthStatus('ready') })
     return () => { active = false }
   }, [auth, authAttempt])
+
+  // Investigation history never outlives the session it belongs to: sign-out, session end, replacement or a new identity.
+  useEffect(() => { clearInvestigationHistory() }, [session])
 
   const signOut = async () => {
     setSigningOut(true)
@@ -1041,7 +1047,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? <Suspense fallback={<p role="status">Loading identity & access preview…</p>}><UserProjectManagement/></Suspense>
     : (fixtureOkaiUi || liveOkaiUi) && okAiPageTitle
       ? okAiAccessible && OkAiHub
-        ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub/> : <AskOkai live={Boolean(livePilot)} functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
+        ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub onAccessDenied={checkDemoSession}/> : <AskOkai live={Boolean(livePilot || liveKindFixture)} functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
         : <p role="status">Investigations are unavailable in this Console session.</p>
     : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions}/>
@@ -1073,7 +1079,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       {prototypesVisible() && <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>}
       <nav aria-label="Primary navigation">
         {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
-        {(fixtureOkaiUi || liveOkaiUi) && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>AI capabilities</small></span></a>}
+        {(fixtureOkaiUi || liveOkaiUi) && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>Investigate & verify</small></span></a>}
         {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}
       </nav>

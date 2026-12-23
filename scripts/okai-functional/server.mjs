@@ -83,10 +83,14 @@ export async function createFunctionalBff({ directory, port = 58676, privateRunt
     OK_CONSOLE_AUTHORIZATION_REVISION: 'okai-functional-fixture',
   }
   await privateFile(env.OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE, 1024)
+  const liveFixture = typeof workloadEvaluation === 'function'
   if (workloadEvaluation && (!mock || tenant !== 'platform' || process.env.OKAI_ADR021_URL
-    || process.env.OKAI_WP03_LOCAL_EVALUATION !== 'recorded')) {
-    throw new Error('The recorded workload evaluation requires explicit opt-in on the isolated platform fixture.')
+    || (liveFixture ? !process.env.OKAI_WP06_INTEGRATION_HELPER : process.env.OKAI_WP03_LOCAL_EVALUATION !== 'recorded'))) {
+    throw new Error('Workload evaluation requires explicit opt-in on the isolated platform fixture.')
   }
+  if (liveFixture) workloadEvaluation = await workloadEvaluation(Object.freeze({
+    origin: env.OK_CONSOLE_ORIGIN, deploymentEpoch: env.OK_CONSOLE_SESSION_EPOCH,
+  }))
   const investigateFixture = workloadEvaluation ? undefined : await createProfileBInvestigation({
     origin: process.env.OKAI_ADR021_URL, openapi: process.env.OKAI_ADR021_OPENAPI,
   })
@@ -108,7 +112,7 @@ export async function createFunctionalBff({ directory, port = 58676, privateRunt
             code: 'SYNTHETIC_FIXTURE',
             message: 'ADR-021 Profile B returned scoped references over loopback HTTP. The Console verifies Pod claims against the recorded fixture.',
           }),
-        }), ...(workloadEvaluation && { startTimeoutMs: 8_000, fixtureNotice: workloadEvaluation.notice }) }),
+        }), ...(workloadEvaluation && { startTimeoutMs: liveFixture ? 40_000 : 8_000, fixtureNotice: workloadEvaluation.notice }) }),
         direct: mock ? undefined : privateRuntime.createReasoning({ transport, timeoutMs }),
       },
     })

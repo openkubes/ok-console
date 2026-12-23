@@ -43,8 +43,11 @@ try {
     OKAI_FUNCTIONAL_TEST_STATIC_ROOT: assets }
   await run(['node_modules/vite/bin/vite.js', 'build', '--mode', 'okai-fixture', '--outDir', assets],
     { ...env, VITE_CONSOLE_DATA_MODE: 'bff', VITE_CONSOLE_AUTH_MODE: 'oidc', VITE_CONSOLE_PUBLIC_DEMO: 'false',
+      VITE_OKAI_WP06_FIXTURE: env.OKAI_WP06_INTEGRATION_HELPER ? 'true' : 'false',
       VITE_OKAI_POLICY_SHA256: privateRuntime?.POD_STATUS_POLICY.sha256 ?? '' })
-  const selection = workloadEvaluation ? ['maintained.okai.ts', '--grep', 'recorded workload evaluation']
+  const selection = env.OKAI_WP06_INTEGRATION_HELPER
+    ? ['maintained.okai.ts', '--grep', 'live Kind cluster selection', '--project=desktop']
+    : workloadEvaluation ? ['maintained.okai.ts', '--grep', 'recorded workload evaluation']
     : localRuntime ? ['maintained.okai.ts', '--grep', 'private local']
       : ['maintained.okai.ts', 'functional-tls.okai.ts', '--grep-invert', 'private local|recorded workload evaluation']
   await run(['node_modules/@playwright/test/cli.js', 'test', '-c', 'playwright.okai.config.ts',

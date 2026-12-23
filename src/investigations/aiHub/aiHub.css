@@ -1,0 +1,186 @@
+/* OK AI Hub (WP05). Design tokens v1 only; breakpoints follow the existing 720px and 540px rules. */
+.okai-mono { font-family: var(--ui-font-mono); font-size: 12px; }
+
+/* Source labels: where a piece of content comes from. Text carries the meaning; the border style reinforces it. */
+.okai-source { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--ui-border); border-radius: 999px;
+  background: var(--ui-surface); color: var(--ui-text-muted); font-size: 11px; font-weight: 700; line-height: 18px; white-space: nowrap; }
+.okai-source::before { content: ''; width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: currentColor; }
+.okai-source[data-source='backend'] { color: var(--ui-success); border-color: color-mix(in srgb, var(--ui-success) 40%, transparent); background: var(--ui-success-bg); }
+.okai-source[data-source='recorded'] { color: var(--ui-link); border-color: color-mix(in srgb, var(--ui-link) 35%, transparent); background: var(--ui-accent-soft); }
+.okai-source[data-source='mock'] { color: var(--ui-neutral); border-style: dashed; border-color: var(--ui-control-border); background: var(--ui-neutral-bg); }
+.okai-source[data-source='future'] { color: var(--ui-warning); border-style: dashed; border-color: color-mix(in srgb, var(--ui-warning) 45%, transparent); background: var(--ui-warning-bg); }
+.okai-source[data-source='mock']::before, .okai-source[data-source='future']::before { background: transparent; border: 1.5px solid currentColor; }
+
+.okai-legend { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: var(--ui-space-6) 0 0; padding-top: var(--ui-space-4); border-top: 1px solid var(--ui-border); }
+.okai-legend div { display: flex; align-items: center; gap: 8px; }
+.okai-legend dd { margin: 0; color: var(--ui-text-muted); font-size: 12px; }
+
+.okai-breadcrumbs ol { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 var(--ui-space-3); padding: 0; list-style: none; color: var(--ui-text-muted); font-size: 12px; }
+.okai-breadcrumbs li + li::before { content: '›'; margin-right: 6px; }
+.okai-breadcrumbs a, .okai-view .okai-breadcrumbs a { color: var(--ui-link); text-decoration: none; }
+.okai-breadcrumbs a:hover, .okai-view .okai-breadcrumbs a:hover { text-decoration: underline; }
+.okai-breadcrumbs [aria-current='page'] { color: var(--ui-text); font-weight: 700; }
+
+/* Banners reuse the data-warning composition with tone variants. */
+.okai-banner { display: flex; align-items: flex-start; gap: 12px; margin-bottom: var(--ui-space-4); padding: 12px 14px; border: 1px solid var(--ui-border);
+  border-inline-start-width: 3px; border-radius: var(--ui-radius); background: var(--ui-surface); color: var(--ui-text); }
+.okai-banner > div { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.okai-banner strong { font-size: 13px; }
+.okai-banner span:not(.okai-source):not(.live-dot) { color: inherit; font-size: 12px; line-height: 1.5; }
+.okai-banner .live-dot { margin-top: 5px; }
+.okai-banner[data-tone='success'] { border-color: color-mix(in srgb, var(--ui-success) 40%, transparent); background: var(--ui-success-bg); color: var(--ui-success); }
+.okai-banner[data-tone='warning'] { border-color: color-mix(in srgb, var(--ui-warning) 40%, transparent); background: var(--ui-warning-bg); color: var(--ui-warning); }
+.okai-banner[data-tone='danger'] { border-color: color-mix(in srgb, var(--ui-danger) 40%, transparent); background: var(--ui-danger-bg); color: var(--ui-danger); }
+.okai-banner[data-tone='info'] { border-color: color-mix(in srgb, var(--ui-link) 35%, transparent); background: var(--ui-accent-soft); color: var(--ui-link); }
+
+.okai-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: var(--ui-space-3); }
+.okai-section-head h2, .okai-section-head h3 { margin: 0; font-size: 16px; }
+.okai-section-head p { margin: 4px 0 0; color: var(--ui-text-muted); font-size: 13px; }
+.okai-empty { margin: 0; color: var(--ui-text-muted); font-size: 13px; line-height: 1.5; }
+.okai-empty a { color: var(--ui-link); }
+.okai-hub .text-button, .okai-view .text-button { color: var(--ui-link); font-size: 12px; font-weight: 700; text-decoration: none; }
+.okai-hub .text-button:hover, .okai-view .text-button:hover { text-decoration: underline; }
+:is(.okai-view, .okai-hub) :is(a.secondary-button, a.primary-button) { text-decoration: none; }
+:is(.okai-view, .okai-hub) a.secondary-button { color: var(--ui-text); }
+.okai-hub .eyebrow, .okai-view .eyebrow { margin: 0 0 6px; }
+
+/* Hub overview */
+.okai-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ui-space-4); margin-bottom: var(--ui-space-4); }
+.okai-tiles .metric { display: flex; min-height: 0; flex-direction: column; align-items: flex-start; gap: 4px; background: var(--ui-surface); border-color: var(--ui-border); }
+.okai-tiles .metric-top { align-self: stretch; gap: 12px; }
+.okai-tiles .metric strong { margin: 8px 0 0; font-size: 24px; }
+.okai-tiles .metric p { margin: 0 0 8px; color: var(--ui-text-muted); font-size: 12px; }
+.okai-hub-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.okai-hub-status--future { background: var(--ui-warning-bg); color: var(--ui-warning); }
+.okai-hub-status--unavailable { background: var(--ui-danger-bg); color: var(--ui-danger); }
+.okai-hub-columns { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--ui-space-4); margin-top: var(--ui-space-4); align-items: start; }
+.okai-hub-stack { display: grid; gap: var(--ui-space-4); }
+.okai-hub-columns .panel, .okai-hub > .panel { border-color: var(--ui-border); background: var(--ui-surface); }
+.okai-qualification, .okai-history, .okai-boundaries, .okai-workload-entry ul { margin: 0; padding: 0; list-style: none; }
+.okai-qualification li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 10px 0; border-top: 1px solid var(--ui-border); }
+.okai-qualification li > div, .okai-history li > div, .okai-workload-entry li > div { display: grid; gap: 2px; min-width: 0; }
+.okai-qualification strong, .okai-history strong, .okai-workload-entry strong { font-size: 13px; overflow-wrap: anywhere; }
+.okai-qualification small, .okai-history small, .okai-workload-entry small { color: var(--ui-text-muted); font-size: 12px; line-height: 1.4; }
+.okai-qualification-status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.okai-history li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 10px 0; border-top: 1px solid var(--ui-border); }
+.okai-history .okai-history-meta { grid-column: 1; }
+.okai-history .text-button, .okai-history-none { justify-self: end; font-size: 12px; }
+.okai-history-none { color: var(--ui-text-muted); }
+.okai-profile-line { display: grid; gap: 4px; margin: 0 0 10px; font-size: 13px; }
+.okai-profile-line span { color: var(--ui-text-muted); line-height: 1.5; }
+.okai-design-note p { margin: 0 0 12px; color: var(--ui-text-muted); font-size: 13px; }
+.okai-boundaries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ui-space-3); }
+.okai-boundaries li { display: grid; gap: 4px; padding: 12px; border: 1px dashed var(--ui-control-border); border-radius: var(--ui-radius); background: var(--ui-surface-raised); }
+.okai-boundaries strong { font-size: 13px; }
+.okai-boundaries span { color: var(--ui-text-muted); font-size: 12px; line-height: 1.5; }
+.okai-hub > .panel { margin-bottom: var(--ui-space-4); }
+
+/* Model profiles (design preview) */
+.okai-profiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ui-space-4); margin: 0 0 var(--ui-space-4); padding: 0; border: 0; }
+.okai-profile { display: grid; align-content: start; gap: 12px; border-color: var(--ui-border); background: var(--ui-surface); cursor: not-allowed; }
+.okai-profile[data-profile='hosted'] { box-shadow: inset 0 0 0 2px var(--ui-focus); }
+.okai-profile-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.okai-profile-head strong { flex: 1; font-size: 15px; }
+.okai-profile-summary { color: var(--ui-text-muted); font-size: 13px; line-height: 1.5; }
+.okai-profile-rows { display: grid; }
+.okai-profile-rows > span { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--ui-border); font-size: 12px; }
+.okai-profile-rows > span > span:first-child { color: var(--ui-text-muted); }
+.okai-profile .okai-source { justify-self: start; }
+.okai-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: var(--ui-space-4); }
+.okai-actions button:disabled { cursor: not-allowed; opacity: .6; }
+
+/* Remediation preview (future) */
+.okai-remediation { display: grid; gap: var(--ui-space-4); border-color: var(--ui-border); background: var(--ui-surface); }
+.okai-remediation .okai-section-head, .okai-remediation .okai-banner { margin: 0; }
+.okai-recommendation { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius); background: var(--ui-surface-raised); }
+.okai-recommendation > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.okai-recommendation > div + div { padding-top: 10px; border-top: 1px dashed var(--ui-border); color: var(--ui-text-muted); }
+.okai-recommendation code, .okai-proposal { font-family: var(--ui-font-mono); }
+.okai-review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; margin: 0; }
+.okai-review-grid dt { color: var(--ui-text-muted); font-size: 12px; }
+.okai-review-grid dd { margin: 3px 0 0; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+.okai-proposal { margin: 0; padding: 14px; overflow-x: auto; border: 1px solid var(--ui-border); border-radius: var(--ui-radius); background: var(--ui-bg); color: var(--ui-text); font-size: 12px; line-height: 1.6; }
+.okai-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius); color: var(--ui-text-muted); font-size: 13px; }
+.okai-remediation .okai-actions { margin: 0; }
+
+/* Ask OKAI: contextual target */
+.okai-context-card { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; margin: 0 0 var(--ui-space-4); padding: 14px 16px;
+  border: 1px solid var(--ui-border); border-radius: var(--ui-radius); background: var(--ui-surface-raised); }
+.okai-context-card > div { min-width: 0; }
+.okai-context-card dt { color: var(--ui-text-muted); font-size: 12px; }
+.okai-context-card dd { margin: 3px 0 0; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+
+/* Progress and cancellation */
+.okai-run { margin-top: var(--ui-space-4); padding: 21px; border: 1px solid var(--ui-border); border-radius: var(--ui-panel-radius); background: var(--ui-surface); }
+.okai-run > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: var(--ui-space-3); }
+.okai-run h2 { overflow-wrap: anywhere; }
+.okai-view .okai-cancel { border-color: color-mix(in srgb, var(--ui-danger) 50%, transparent); color: var(--ui-danger); }
+.okai-run .okai-progress { margin: 0 0 var(--ui-space-4); color: var(--ui-text); font-size: 13px; }
+.okai-run-scope { padding: 12px 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius); background: var(--ui-surface-raised); }
+.okai-run-scope-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.okai-run-scope ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; padding: 0; list-style: none; }
+.okai-run-scope li { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--ui-border); border-radius: 999px; background: var(--ui-surface); font-size: 12px; }
+.okai-run-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ui-link); animation: okai-pulse 1.4s ease-in-out infinite; }
+.okai-run-scope p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 12px; }
+.okai-run-scope p + p { margin-top: 8px; }
+@keyframes okai-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .okai-run-dot { animation: none; } }
+
+/* Result: finding, signals, evidence */
+.okai-finding .okai-summary-heading h2 { font-size: 20px; }
+.okai-finding .okai-summary-heading .eyebrow { margin-bottom: 4px; }
+.okai-view .okai-lead { margin: 12px 0 0; color: var(--ui-text); font-size: 15px; line-height: 1.5; }
+.okai-abstain { display: grid; gap: 4px; margin-top: 12px; padding: 12px 14px; border: 1px solid var(--ui-border); border-inline-start: 3px solid var(--ui-neutral); border-radius: var(--ui-radius); background: var(--ui-neutral-bg); color: var(--ui-text); }
+.okai-abstain span { color: var(--ui-text-muted); font-size: 13px; line-height: 1.5; }
+.okai-view .okai-recorded { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; font-size: 12px; }
+.okai-finding ul { margin: 0; padding: 0; list-style: none; }
+.okai-finding .okai-signals { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.okai-finding .okai-signals li { display: grid; align-content: start; justify-items: start; gap: 8px; padding: 12px; border: 1px solid var(--ui-border); border-top-width: 3px; border-radius: var(--ui-radius); background: var(--ui-surface-raised); }
+.okai-signals li[data-state='supports'], .okai-signals li[data-state='confirms'] { border-top-color: var(--ui-success); }
+.okai-signals li[data-state='contradicts'] { border-top-color: var(--ui-danger); }
+.okai-signals li[data-state='observed'] { border-top-color: var(--ui-link); }
+.okai-signals li[data-state='absent'] { border-style: dashed; background: transparent; }
+.okai-signals li[data-state='absent'] .okai-signal-label { color: var(--ui-text-muted); }
+.okai-signal-label { font-size: 13px; font-weight: 700; }
+.okai-signals small { color: var(--ui-text-muted); overflow-wrap: anywhere; }
+.okai-view .okai-correlation { margin: 12px 0 0; color: var(--ui-text-muted); font-size: 13px; }
+.okai-hypothesis-card { padding: 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius); }
+.okai-hypothesis-card + .okai-hypothesis-card { margin-top: 10px; }
+.okai-hypothesis-card > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.okai-hypothesis-card h3 { flex: 1; font-size: 14px; line-height: 1.4; }
+.okai-finding .okai-hypothesis-card li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 10px 0 0; margin-top: 10px; border-top: 1px dashed var(--ui-border); font-size: 13px; }
+.okai-fact { color: var(--ui-text-muted); font-size: 11px; }
+.okai-evidence-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.okai-finding .okai-evidence-list { display: grid; gap: 10px; }
+.okai-finding .okai-evidence-card { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--ui-border); border-inline-start: 3px solid var(--ui-link); border-radius: var(--ui-radius); background: var(--ui-surface-raised); }
+.okai-evidence-card[data-role='support'] { border-inline-start-color: var(--ui-success); }
+.okai-evidence-card[data-role='counter'] { border-inline-start-color: var(--ui-danger); }
+.okai-finding .okai-evidence-card > .okai-evidence-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; color: var(--ui-text-muted); font-size: 12px; }
+.okai-evidence-card a, .okai-evidence-card > strong { font-family: var(--ui-font-mono); font-size: 13px; font-weight: 700; }
+.okai-evidence-card small { color: var(--ui-text-muted); font-size: 12px; }
+.okai-subhead { margin: 14px 0 8px; color: var(--ui-text-muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.okai-view .okai-why { margin: 12px 0 0; padding: 10px 12px; border-radius: var(--ui-radius); background: var(--ui-warning-bg); color: var(--ui-warning); font-size: 12px; line-height: 1.5; }
+.okai-view .okai-gated { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; padding: 10px 12px; border: 1px dashed var(--ui-control-border); border-radius: var(--ui-radius); color: var(--ui-text-muted); font-size: 12px; line-height: 1.5; }
+.okai-next { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
+.okai-next > div:first-child { flex: 1 1 360px; }
+.okai-view .okai-next p { margin: 6px 0 0; font-size: 13px; line-height: 1.5; }
+.okai-next-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+/* Workloads: contextual entry */
+.okai-workload-entry { margin-top: var(--ui-space-4); }
+.okai-workload-entry li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px 16px; padding: 10px 0; border-top: 1px solid var(--ui-border); }
+.okai-workload-entry .secondary-button { text-decoration: none; }
+
+@media (max-width: 1120px) {
+  .okai-finding .okai-signals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .okai-tiles, .okai-hub-columns, .okai-profiles, .okai-evidence-columns, .okai-boundaries { grid-template-columns: minmax(0, 1fr); }
+  .okai-context-card, .okai-review-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .okai-finding .okai-signals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 540px) {
+  .okai-workload-entry li { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .okai-run, .okai-hub .panel, .okai-view .panel { padding: var(--ui-space-4); }
+  .okai-tiles .metric strong { font-size: 21px; }
+}

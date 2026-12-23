@@ -13,16 +13,32 @@ const HOUR = 60 * 60_000
 const HISTORY = 730 * 24 * HOUR
 const MAX_RESPONSE_BYTES = 64 * 1024
 const RELEASE_CLOSED = 'MODEL_RELEASE_CLOSED'
-const SCENARIOS = [
+const SCENARIOS = buildScenarios(CLUSTER, [
   ['wp01-healthy', 'Healthy Deployment', 'Deployment', 'wp01-healthy', 'PT1H'],
   ['wp01-crash', 'CrashLoopBackOff', 'Deployment', 'wp01-crash', 'PT1H'],
   ['wp01-image', 'ImagePullBackOff', 'Deployment', 'wp01-image', 'PT1H'],
   ['wp01-no-endpoints', 'Service without endpoints', 'Service', 'wp01-no-endpoints', 'PT1H'],
   ['wp01-healthy-history', 'Insufficient diagnostic evidence', 'Deployment', 'wp01-healthy', 'P730D'],
-].map(([id, title, kind, name, timeRange]) => Object.freeze({
-  id, title, timeRange, synthetic: true, evaluation: true, evidenceMode: 'live',
-  target: Object.freeze({ cluster: CLUSTER, namespace: NAMESPACE, workload: Object.freeze({ kind, name }) }),
-}))
+])
+
+const KIND_SCENARIOS = [
+  ...buildScenarios('okai-wp06-a', [
+    ['kind-a-workload', 'Synthetic workload', 'Deployment', 'wp01-healthy', 'PT1H'],
+    ['kind-a-image', 'Image pull', 'Deployment', 'wp06-image', 'PT1H'],
+  ]),
+  ...buildScenarios('okai-wp06-b', [
+    ['kind-b-workload', 'Synthetic workload', 'Deployment', 'wp01-healthy', 'PT1H'],
+    ['kind-b-service', 'Service endpoints', 'Service', 'wp06-service', 'PT1H'],
+    ['kind-b-history', 'Historical evidence', 'Deployment', 'wp01-healthy', 'P730D'],
+  ]),
+]
+
+function buildScenarios(cluster, entries) {
+  return entries.map(([id, title, kind, name, timeRange]) => Object.freeze({
+    id, title, timeRange, synthetic: true, evaluation: true, evidenceMode: 'live',
+    target: Object.freeze({ cluster, namespace: NAMESPACE, workload: Object.freeze({ kind, name }) }),
+  }))
+}
 
 const NOTICE = Object.freeze({ code: 'SYNTHETIC_FIXTURE',
   message: 'Live results use a point-in-time synthetic snapshot. The Console checked the scope of facade-verified evidence.' })
@@ -72,15 +88,16 @@ function invoke({ origin, payload, bearer, ca, signal, correlationId }) {
   })
 }
 
-export function createLiveWorkloadEvaluation({ pilot, investigate, issueToken, now = Date.now }) {
-  const registry = new Map(SCENARIOS.map(scenario => [scenario.id, scenario]))
+export function createLiveWorkloadEvaluation({ pilot, investigate, issueToken, now = Date.now, isolatedKind = false }) {
+  const scenarios = isolatedKind ? KIND_SCENARIOS : SCENARIOS
+  const registry = new Map(scenarios.map(scenario => [scenario.id, scenario]))
   const eligible = (context) => context?.subject?.method === 'OIDC'
     && context.subject.providerId === pilot.providerId && context.subject.subjectId === pilot.subjectId
     && context.deploymentEpoch === pilot.deploymentEpoch && typeof context.sessionId === 'string'
   const admits = (id, context) => registry.has(id) && eligible(context)
   return Object.freeze({
     notice: NOTICE, live: true, admits,
-    list: context => eligible(context) ? SCENARIOS : [],
+    list: context => eligible(context) ? scenarios : [],
     async evaluate({ scenarioId, context, correlationId, deadline, signal }) {
       if (!admits(scenarioId, context)) return null
       const started = now()
@@ -104,9 +121,9 @@ export function createLiveWorkloadEvaluation({ pilot, investigate, issueToken, n
         throw new Error('Private diagnostics returned an unbound or stale result')
       }
       const mapped = mapWorkloadReport(report, payload, { live: true })
-      const coverageOnly = scenario.timeRange === 'P730D'
-      if (coverageOnly && (mapped.workloadOutcome !== 'abstained'
-        || mapped.evidence.length !== 1 || mapped.evidence[0].type !== 'coverage')) {
+      const coverageOnly = mapped.workloadOutcome === 'abstained'
+        && mapped.evidence.length === 1 && mapped.evidence[0].type === 'coverage'
+      if (scenario.timeRange === 'P730D' && !coverageOnly) {
         throw new Error('The historical result used observations outside its coverage')
       }
       return { scenario, target, report: mapped, observedAt, liveModel: !coverageOnly }
@@ -128,11 +145,14 @@ export async function loadLiveWorkloadEvaluation(env) {
   const config = JSON.parse(await readFile(configPath, 'utf8'))
   const { providerId, subjectId, deploymentEpoch, privateKeyFile, caFile, facadeOrigin } = config
   const peer = URL.parse(facadeOrigin ?? '')
+  const isolatedKind = env.OK_CONSOLE_WP06_KIND_EVALUATION === 'true'
+  const authorizedPeer = isolatedKind
+    ? consoleOrigin.hostname === '127.0.0.1' && peer?.hostname === '127.0.0.1' && Boolean(peer.port)
+    : peer?.port === '8080' && /^[a-z0-9-]+\.okai-diagnostics-eval\.svc\.cluster\.local$/.test(peer.hostname)
   if (![providerId, subjectId, deploymentEpoch].every(v => typeof v === 'string' && v.length > 0 && v.length <= 256)
     || providerId !== env.OK_CONSOLE_OIDC_PROVIDER_ID || deploymentEpoch !== env.OK_CONSOLE_SESSION_EPOCH
     || !isAbsolute(privateKeyFile) || !isAbsolute(caFile)
-    || peer?.origin !== facadeOrigin || peer.protocol !== 'https:' || peer.port !== '8080'
-    || !/^[a-z0-9-]+\.okai-diagnostics-eval\.svc\.cluster\.local$/.test(peer.hostname)) {
+    || !peer || peer.origin !== facadeOrigin || peer.protocol !== 'https:' || !authorizedPeer) {
     throw new Error('Invalid WP04b pilot identity or credential reference')
   }
   const ca = await readFile(caFile)
@@ -142,7 +162,7 @@ export async function loadLiveWorkloadEvaluation(env) {
     .setAudience(AUDIENCE).setSubject('console-wp04b').setJti(randomUUID())
     .setIssuedAt().setExpirationTime('45s').sign(key)
   return createLiveWorkloadEvaluation({
-    pilot: { providerId, subjectId, deploymentEpoch }, issueToken,
+    pilot: { providerId, subjectId, deploymentEpoch }, issueToken, isolatedKind,
     investigate: args => invoke({ ...args, origin: facadeOrigin, ca }),
   })
 }

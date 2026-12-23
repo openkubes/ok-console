@@ -60,10 +60,29 @@ export function createHistoryStore(readOwner: () => Owner) {
 const store = createHistoryStore(() => typeof document === 'undefined' ? null : csrfToken(document.cookie))
 const EMPTY: readonly HistoryEntry[] = []
 
+function subscribeToOwner(listener: () => void) {
+  const cookies = (window as Window & { cookieStore?: EventTarget }).cookieStore
+  cookies?.addEventListener('change', listener)
+  window.addEventListener('focus', listener)
+  document.addEventListener('visibilitychange', listener)
+  return () => {
+    cookies?.removeEventListener('change', listener)
+    window.removeEventListener('focus', listener)
+    document.removeEventListener('visibilitychange', listener)
+  }
+}
+
+function subscribeToHistory(listener: () => void) {
+  const unsubscribe = store.subscribe(listener)
+  const unsubscribeOwner = subscribeToOwner(listener)
+  return () => { unsubscribe(); unsubscribeOwner() }
+}
+
 export const currentHistoryOwner = () => store.currentOwner()
+export const useInvestigationOwner = () => useSyncExternalStore(subscribeToOwner, currentHistoryOwner, () => null)
 export const recordInvestigation = (owner: Owner, entry: Omit<HistoryEntry, 'key'>) => store.record(owner, entry)
 export const clearInvestigationHistory = () => store.clear()
-export const useInvestigationHistory = () => useSyncExternalStore(store.subscribe, store.snapshot, () => EMPTY)
+export const useInvestigationHistory = () => useSyncExternalStore(subscribeToHistory, store.snapshot, () => EMPTY)
 
 export const HISTORY_TONE: Record<HistoryState, string | undefined> = {
   healthy: 'success', supported: 'success', completed: 'success',

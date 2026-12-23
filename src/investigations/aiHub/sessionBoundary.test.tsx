@@ -1,0 +1,68 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { PRESENTATION_CONTRACT_VERSION } from '../../domain/presentationContract'
+import AskOkai from '../AskOkai'
+import { clearInvestigationHistory, currentHistoryOwner, recordInvestigation, useInvestigationHistory } from './history'
+
+const sessionA = 'a'.repeat(48)
+const sessionB = 'b'.repeat(48)
+let cookie = sessionA
+const ownerCookie = () => vi.spyOn(document, 'cookie', 'get').mockImplementation(() => '__Host-ok_console_csrf=' + cookie)
+const entry = { scenarioTitle: 'CrashLoopBackOff', workload: 'Deployment wp01-crash', namespace: 'synthetic',
+  startedAt: '2026-12-23T14:00:00Z', durationMs: 1200, state: 'supported' as const }
+afterEach(() => {
+  cleanup()
+  clearInvestigationHistory()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  cookie = sessionA
+})
+
+it('clears mounted history when the Console session cookie is replaced', () => {
+  ownerCookie()
+  const cookies = new EventTarget()
+  vi.stubGlobal('cookieStore', cookies)
+  function History() {
+    return <p>{useInvestigationHistory().map(item => item.workload).join(', ') || 'empty'}</p>
+  }
+  render(<History/>)
+  act(() => recordInvestigation(currentHistoryOwner(), entry))
+  expect(screen.getByText('Deployment wp01-crash')).toBeVisible()
+  cookie = sessionB
+  act(() => cookies.dispatchEvent(new Event('change')))
+  act(() => recordInvestigation(sessionA, { ...entry, state: 'cancelled' }))
+  expect(currentHistoryOwner()).toBe(sessionB)
+  expect(screen.getByText('empty')).toBeVisible()
+})
+
+it('discards an in-flight result after the Console session cookie is replaced', async () => {
+  ownerCookie()
+  const target = { cluster: 'ok-shared', namespace: 'okai-diagnostics-synthetic', workload: { kind: 'Deployment', name: 'wp01-crash' } }
+  const scenario = { id: 'wp01-crash', title: 'CrashLoopBackOff', synthetic: true, evaluation: true,
+    timeRange: 'PT1H', evidenceMode: 'live', target }
+  let finish: (value: Response) => void = () => {}
+  const held = new Promise<Response>(resolve => { finish = resolve })
+  const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  vi.stubGlobal('fetch', vi.fn((_location: string, init?: RequestInit) => init?.method === 'POST' ? held :
+    Promise.resolve(json({ apiVersion: PRESENTATION_CONTRACT_VERSION, kind: 'InvestigationScenarioList', data: { scenarios: [scenario] } }))))
+  render(<AskOkai live onAccessDenied={() => {}}/>)
+  const button = await screen.findByRole('button', { name: /^Investigate$/ })
+  fireEvent.click(button)
+  expect(screen.getByRole('region', { name: 'Investigation progress' })).toBeVisible()
+  cookie = sessionB
+  finish(json({
+    apiVersion: PRESENTATION_CONTRACT_VERSION, kind: 'InvestigationResult',
+    meta: { warnings: [{ code: 'SYNTHETIC_FIXTURE', message: 'Live synthetic test' }] },
+    data: {
+      investigationId: 'inv-00000000-0000-4000-8000-000000000000', scenario, target, outcome: 'inconclusive', workloadOutcome: 'abstained',
+      source: { kind: 'adr021-live-synthetic', liveClusterAccess: true, freshness: 'Unknown', observedAt: '2026-12-23T14:00:00Z' },
+      analysis: { kind: 'port-produced', liveModel: true }, summary: 'Insufficient evidence.',
+      verification: { basis: 'insufficient', assessment: 'unverifiable' }, recommendations: [], hypotheses: [],
+      evidence: [{ id: 'wp04b-pod-status', type: 'pod-status', origin: 'Live synthetic', integrity: 'facade_verified', clusterBinding: 'bound' }],
+    },
+  }))
+  await waitFor(() => expect(button).toBeEnabled())
+  expect(screen.queryByRole('heading', { name: /^Insufficient evidence$/ })).toBeNull()
+  expect(currentHistoryOwner()).toBe(sessionB)
+})

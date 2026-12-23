@@ -145,9 +145,13 @@ test('recorded workload evaluation through the authenticated ADR-021 boundary', 
     }, { times: 1 })
     await button.click()
     await expect(page.getByRole('region', { name: 'Investigation progress' })).toBeVisible()
-    await browser.context.addCookies(demoCookies(await runtime.issueFixtureSession('fixture-operator')))
-    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
-    releaseHeld()
+    try {
+      await browser.context.addCookies(demoCookies(await runtime.issueFixtureSession('fixture-operator')))
+      await expect(page.getByRole('region', { name: 'Investigation progress' })).toHaveCount(0)
+    } finally {
+      releaseHeld()
+    }
+    await expect(page.getByRole('region', { name: 'Investigation result' })).toHaveCount(0)
     await page.evaluate(() => { window.location.hash = '#/ok-ai/history' })
     await expect(page.getByText('No investigations in this session yet.')).toBeVisible()
     await expect(page.getByText('0 this session')).toBeVisible()

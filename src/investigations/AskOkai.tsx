@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { csrfToken } from '../auth/authClient'
 import { formatObservedAt } from '../formatObservedAt'
 import { PRESENTATION_CONTRACT_VERSION } from '../domain/presentationContract'
-import { currentHistoryOwner, recordInvestigation, type HistoryState } from './aiHub/history'
+import { currentHistoryOwner, recordInvestigation, useInvestigationOwner, type HistoryState } from './aiHub/history'
 import { InvestigationProgress } from './aiHub/InvestigationProgress'
 import { Breadcrumbs, SourceLabel } from './aiHub/labels'
 import { WorkloadFinding } from './aiHub/WorkloadFinding'
@@ -190,7 +190,7 @@ async function request<T>(path: string, kind: string, init: RequestInit, onAcces
   return payload
 }
 
-function InvestigationResult({ result, notice, onAccessDenied }: { result: Result; notice: string; onAccessDenied: () => void }) {
+function InvestigationResult({ result, notice, owner, onAccessDenied }: { result: Result; notice: string; owner: string; onAccessDenied: () => void }) {
   const [selectedEvidence, setSelectedEvidence] = useState<{ id: string; href: string }>()
   const [inspection, setInspection] = useState<{ id: string; details?: EvidenceDetails; failed?: boolean }>()
   useEffect(() => {
@@ -198,14 +198,16 @@ function InvestigationResult({ result, notice, onAccessDenied }: { result: Resul
     const controller = new AbortController()
     request<EvidenceDetails>(selectedEvidence.href, 'InvestigationEvidence', { signal: controller.signal }, onAccessDenied)
       .then(({ data }) => {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || currentHistoryOwner() !== owner) return
         if (data.id !== selectedEvidence.id || data.origin !== (result.source.kind === 'adr021-live-synthetic' ? 'Live synthetic' : 'Recorded synthetic') || data.status !== 'available'
           || !Number.isFinite(Date.parse(data.collectedAt))) throw new InvestigationMessage(REJECTED_RESULT)
         setInspection({ id: selectedEvidence.id, details: data })
       })
-      .catch(() => { if (!controller.signal.aborted) setInspection({ id: selectedEvidence.id, failed: true }) })
+      .catch(() => {
+        if (!controller.signal.aborted && currentHistoryOwner() === owner) setInspection({ id: selectedEvidence.id, failed: true })
+      })
     return () => controller.abort()
-  }, [selectedEvidence, onAccessDenied, result.source.kind])
+  }, [selectedEvidence, onAccessDenied, owner, result.source.kind])
   const linkFor = (id: string) => result.evidence.some((item) => item.id === id) ? evidencePath(result.investigationId, id) : undefined
   const producer = result.analysis.producer
   const functional = ollamaProducer(producer)
@@ -350,9 +352,11 @@ const workloadName = (scenario: Scenario) => validTarget(scenario.target)
 const REOPEN = /^#\/ask-okai\/result\/(inv-[0-9a-f-]{36})$/
 
 export default function AskOkai({ functional = false, live = false, onAccessDenied }: { functional?: boolean; live?: boolean; onAccessDenied: () => void }) {
+  const sessionOwner = useInvestigationOwner()
   const [scenarios, setScenarios] = useState<Scenario[]>([])
   const [selected, setSelected] = useState('')
-  const [result, setResult] = useState<{ data: Result; notice: string }>()
+  const [storedResult, setResult] = useState<{ data: Result; notice: string; owner: string }>()
+  const result = storedResult?.owner === sessionOwner ? storedResult : undefined
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [pending, setPending] = useState<{ startedAt: number }>()
@@ -360,10 +364,18 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
   const running = useRef<AbortController | null>(null)
   const scenario = scenarios.find(({ id }) => id === selected)
   useEffect(() => {
+    setScenarios([])
+    setSelected('')
+    setResult(undefined)
+    setLoading(true)
+    setPending(undefined)
+    setError('')
+    setStatus('')
     const controller = new AbortController()
+    const active = () => !controller.signal.aborted && currentHistoryOwner() === sessionOwner
     request<{ scenarios: Scenario[] }>(`${INVESTIGATIONS}/scenarios`, 'InvestigationScenarioList', { signal: controller.signal }, onAccessDenied)
       .then(async ({ data: { scenarios: items } }) => {
-        if (controller.signal.aborted) return
+        if (!active()) return
         const curated = items.filter(({ id, synthetic }) => synthetic === true && EVIDENCE_ID.test(id))
           .filter((item) => (!functional && !item.evaluation) || validTarget(item.target))
           .filter(item => live === (item.evidenceMode === 'live'))
@@ -371,29 +383,29 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
         setScenarios(curated)
         setSelected(curated.find((item) => item.evaluation && item.id === contextualId)?.id ?? curated[0]?.id ?? '')
         const reopen = REOPEN.exec(window.location.hash)?.[1]
-        if (!reopen || !RESULT_ID.test(reopen)) return
+        if (!sessionOwner || !reopen || !RESULT_ID.test(reopen)) return
         // Session history: the BFF returns a stored result only to the session that created it.
         try {
           const { data, meta } = await request<Result>(`${INVESTIGATIONS}/${reopen}`, 'InvestigationResult', { signal: controller.signal }, onAccessDenied)
           const owner = curated.find((item) => item.id === data?.scenario?.id)
           if (!owner || data.investigationId !== reopen) throw new InvestigationMessage(REJECTED_RESULT)
           const accepted = acceptResult(data, meta, owner, functional, live)
-          if (controller.signal.aborted) return
+          if (!active()) return
           setSelected(owner.id)
-          setResult(accepted)
+          setResult({ ...accepted, owner: sessionOwner })
           setStatus('Reopened from this session’s history.')
         } catch {
-          if (!controller.signal.aborted) setError('This investigation result is no longer available in this session.')
+          if (active()) setError('This investigation result is no longer available in this session.')
         }
       })
-      .catch((problem: Error) => { if (!controller.signal.aborted) setError(problem instanceof InvestigationMessage ? problem.message : 'Fixture scenarios could not be loaded.') })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+      .catch((problem: Error) => { if (active()) setError(problem instanceof InvestigationMessage ? problem.message : 'Fixture scenarios could not be loaded.') })
+      .finally(() => { if (active()) setLoading(false) })
     return () => {
       controller.abort()
       running.current?.abort()
       running.current = null
     }
-  }, [functional, live, onAccessDenied])
+  }, [functional, live, onAccessDenied, sessionOwner])
 
   async function investigate() {
     if (running.current || !scenario) return
@@ -412,7 +424,7 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
     const signal = AbortSignal.any([controller.signal, deadline])
     const startedAt = performance.now()
     // Bound to the session that started the investigation; a late write after a session change is dropped.
-    const owner = currentHistoryOwner()
+    const owner = token
     const history = (state: HistoryState, investigationId?: string) => recordInvestigation(owner, {
       investigationId, state, scenarioTitle: scenario.title, workload: workloadName(scenario), namespace: scenario.target?.namespace ?? '—',
       startedAt: new Date(Date.now() - (performance.now() - startedAt)).toISOString(), durationMs: performance.now() - startedAt,
@@ -425,13 +437,13 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
       }, onAccessDenied)
       const accepted = acceptResult(recorded, meta, scenario, functional, live)
       signal.throwIfAborted()
-      if (!controller.signal.aborted) {
-        setResult(accepted)
+      if (!controller.signal.aborted && currentHistoryOwner() === owner) {
+        setResult({ ...accepted, owner })
         history(recorded.workloadOutcome ?? recorded.outcome, recorded.investigationId)
       }
     } catch (problem) {
       if (controller.signal.aborted) history('cancelled')
-      else {
+      else if (currentHistoryOwner() === owner) {
         history('failed')
         setError(deadline.aborted ? FAILURE_MESSAGES.get('timeout')!
           : problem instanceof InvestigationMessage ? problem.message : REJECTED_RESULT)
@@ -505,7 +517,7 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
         running.current?.abort()
         setStatus('Investigation cancelled.')
       }}/>}
-    {result && <InvestigationResult key={result.data.investigationId} result={result.data} notice={result.notice} onAccessDenied={onAccessDenied}/>}
+    {result && <InvestigationResult key={result.data.investigationId} result={result.data} notice={result.notice} owner={result.owner} onAccessDenied={onAccessDenied}/>}
   </div>
 }
 

@@ -123,6 +123,48 @@ suite('ADR-038 PostgreSQL Session Store conformance', () => {
       .toEqual([403, 403, 403, 404])
   })
 
+  // RC.49 Increment 7A: the read boundary rejects a decrypted envelope whose verifiedAmr is present but malformed, as it
+  // rejects any other invalid context; legacy envelopes without the field stay readable and fail only the policy.
+  it('fails closed on a stored envelope with present but malformed verifiedAmr', async () => {
+    const oidc = { ...subject, method: 'OIDC', providerId: 'keycloak' }
+    const reseal = async (issued: { cookie: string }, change: (payload: Record<string, unknown>) => Record<string, unknown>) => {
+      const { rows: [row] } = await pool.query('SELECT session_digest, key_id, context_envelope FROM ok_console.sessions ORDER BY issued_at DESC LIMIT 1')
+      const payload = codec.decrypt({ keyId: row.key_id, ciphertext: row.context_envelope }) as Record<string, unknown>
+      const sealed = codec.encrypt(change(payload))
+      await pool.query('UPDATE ok_console.sessions SET context_envelope = $1, key_id = $2 WHERE session_digest = $3', [sealed.ciphertext, sealed.keyId, row.session_digest])
+      return issued
+    }
+    const enforcing = new PostgresSessionStore({ allowedMethods: ['OIDC', 'BreakGlass', 'Bootstrap', 'Local'], pool, codec,
+      deploymentEpoch: 'epoch-test-1', authorizationRevisionValidator: async () => true,
+      contextValidator: async (context: Parameters<typeof sessionMeetsRequiredAmr>[0]) => sessionMeetsRequiredAmr(context, ['pwd', 'otp']) })
+    const request = { permission: 'clusters.read', environmentId: scope.environmentId, tenantId: 'tenant-platform' }
+    for (const verifiedAmr of [{}, 1, true, null, '', 'pwd,otp', { includes: () => true, length: 2 }, [], ['pwd', 'pwd', 'otp'],
+      ['x'.repeat(33)], ['pwd otp'], ['pwd', 1], Array.from({ length: AMR_LIMIT + 1 }, (_, index) => `m${index}`)]) {
+      const label = JSON.stringify(verifiedAmr) ?? String(verifiedAmr)
+      const issued = await reseal(await store.create({ subject: oidc, scope, permissions, authorizationRevision: 'r', verifiedAmr: ['otp', 'pwd'] } as never),
+        payload => ({ ...payload, verifiedAmr }))
+      await expect(store.resolve(issued.cookie, { touch: false }), label).rejects.toMatchObject({ code: 'DECRYPT_FAILED' })
+      await expect(enforcing.rotate(issued.cookie), label).rejects.toMatchObject({ code: 'DECRYPT_FAILED' })
+      await expect(enforcing.authorizeContext(issued.cookie, request), label).rejects.toMatchObject({ code: 'DECRYPT_FAILED' })
+    }
+    // A non-OIDC envelope never records amr.
+    const local = await reseal(await store.create({ subject: { ...subject, method: 'Local', providerId: 'installation-local' }, scope, permissions,
+      authorizationRevision: 'r' } as never), payload => ({ ...payload, verifiedAmr: ['pwd', 'otp'] }))
+    await expect(store.resolve(local.cookie, { touch: false })).rejects.toMatchObject({ code: 'DECRYPT_FAILED' })
+    // Legacy: the field absent stays compatible; it resolves to [] and only an active policy denies it.
+    const legacy = await reseal(await store.create({ subject: oidc, scope, permissions, authorizationRevision: 'r', verifiedAmr: ['otp', 'pwd'] } as never),
+      payload => { delete payload.verifiedAmr; return payload })
+    expect((await store.resolve(legacy.cookie, { touch: false }))?.verifiedAmr).toEqual([])
+    expect(await enforcing.resolve(legacy.cookie, { touch: false })).toBeNull()
+    expect(await enforcing.rotate(legacy.cookie)).toBeNull()
+    // Valid signed amr is read back exactly and survives rotation twice.
+    const valid = await store.create({ subject: oidc, scope, permissions, authorizationRevision: 'r', verifiedAmr: ['otp', 'pwd'] } as never)
+    const once = await enforcing.rotate(valid.cookie)
+    const twice = await enforcing.rotate(once!.cookie)
+    expect(await enforcing.resolve(twice!.cookie, { touch: false })).toMatchObject({ verifiedAmr: ['otp', 'pwd'] })
+    expect((await enforcing.authorizeContext(twice!.cookie, request)).decision).toMatchObject({ allowed: true })
+  })
+
   it('stores only a digest key, CSRF digest and encrypted context', async () => {
     const issued = await issue()
     const rawSession = readSessionCookie(issued.cookie)

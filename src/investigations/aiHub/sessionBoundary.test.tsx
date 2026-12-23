@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { PRESENTATION_CONTRACT_VERSION } from '../../domain/presentationContract'
-import AskOkai, { validWorkloadResult } from '../AskOkai'
+import AskOkai from '../AskOkai'
 import { clearInvestigationHistory, currentHistoryOwner, recordInvestigation, useInvestigationHistory } from './history'
 
 const sessionA = 'a'.repeat(48)
@@ -110,21 +110,16 @@ const historicalReport = {
     integrity: 'facade_verified' as const, clusterBinding: 'bound' as const }],
 }
 
-it('validates workload reports against historical coverage independently of general acceptance', () => {
-  expect(validWorkloadResult(historicalReport, { ...historicalScenario, timeRange: 'PT1H' })).toBe(true)
-  expect(validWorkloadResult(historicalReport, historicalScenario)).toBe(false)
-})
-
-it('rejects a historical report carrying live signals at the general acceptance boundary', async () => {
+it.each([false, true])('rejects live signals in a historical result, evaluation %s', async evaluation => {
   ownerCookie()
-  // Non-evaluation fixture results do not pass through validWorkloadResult.
-  const scenario = { ...historicalScenario, evaluation: false }
-  const data = {
+  const scenario = { ...historicalScenario, evaluation }
+  const fixture = {
     ...historicalReport, scenario, outcome: 'completed', workloadOutcome: 'healthy',
     source: { ...historicalReport.source, kind: 'fixture' },
     analysis: { ...historicalReport.analysis, kind: 'recorded' },
     evidence: [],
   }
+  const data = evaluation ? { ...historicalReport, scenario } : fixture
   vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'POST'
     ? Response.json({ apiVersion: PRESENTATION_CONTRACT_VERSION, kind: 'InvestigationResult', data,
       meta: { warnings: [{ code: 'SYNTHETIC_FIXTURE', message: 'Fixture test' }] } })

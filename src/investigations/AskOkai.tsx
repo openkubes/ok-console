@@ -135,7 +135,7 @@ function validFunctionalResult(result: Result, target: Target) {
       item.id === factRef?.split('#')[0] && item.integrity === 'verified' && item.clusterBinding === 'bound'))
 }
 
-export function validWorkloadResult(result: Result, scenario: Scenario) {
+function validWorkloadResult(result: Result, scenario: Scenario) {
   const { workloadOutcome, summary, evidence, hypotheses } = result
   const live = scenario.evidenceMode === 'live'
   const coverageOnly = workloadOutcome === 'abstained' && Array.isArray(evidence)
@@ -322,7 +322,9 @@ function InvestigationResult({ result, notice, owner, onAccessDenied }: { result
 function acceptResult(recorded: Result, meta: InvestigationEnvelope<Result>['meta'], scenario: Scenario, functional: boolean, live: boolean) {
   const coverageOnly = recorded.workloadOutcome === 'abstained' && Array.isArray(recorded.evidence)
     && recorded.evidence.length === 1 && recorded.evidence[0].type === 'coverage'
-  if (scenario.timeRange === 'P730D' && !coverageOnly) throw new InvestigationMessage(REJECTED_RESULT)
+  if (scenario.evaluation !== true && scenario.timeRange === 'P730D' && !coverageOnly) {
+    throw new InvestigationMessage(REJECTED_RESULT)
+  }
   const liveCall = live && !coverageOnly
   const workloadSource = recorded.source.kind === 'adr021-recorded-fixture' || recorded.source.kind === 'adr021-live-synthetic'
   const supported = (recorded.schema === undefined && recorded.source.kind === 'fixture' && recorded.analysis.kind === 'recorded')

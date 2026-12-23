@@ -40,6 +40,16 @@ it.each([
   for (const [file, contents] of textAssets) expect(contents.match(excluded)?.[0], file).toBeUndefined()
 }, 30_000)
 
+it('ships the Dev breakglass pilot UI and its backend policy and scenario gates', async () => {
+  const { textAssets } = await scanBuild('production', 'bff', 'breakglass')
+  const chunks = textAssets.filter(([file]) => file.endsWith('.js')).map(([, contents]) => contents).join('\n')
+  expect(chunks).toContain('Ask OKAI')
+  expect(chunks).toContain('OK AI Hub')
+  expect(chunks).toContain('liveWorkloadPilot')
+  expect(chunks).toContain('/investigations/scenarios')
+  expect(chunks).not.toContain('HolmesGPT · Claude Sonnet 5.5')
+}, 30_000)
+
 it('checks the scanner against an isolated build and excludes real release configuration even there', async () => {
   const { textAssets } = await scanBuild('okai-fixture', 'bff', 'oidc')
   const js = textAssets.filter(([file]) => file.endsWith('.js')).map(([, contents]) => contents).join('\n')

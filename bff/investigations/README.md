@@ -21,6 +21,14 @@ Under `OK_CONSOLE_DEPLOYMENT_POLICY=fixture-read-only` the only investigation wr
 (`FIXTURE_EVALUATION_WRITES`). A start evaluates the selected synthetic pack and requires an authorized session,
 a matching Console origin and CSRF verification.
 
+## Shared Dev pilot build
+
+The signed Dev `bff/breakglass` build includes the WP04b pilot UI. The Console
+lists the synthetic scenarios only when the explicit backend pilot policy is
+enabled and the existing OIDC pilot session is authorized. The live composition
+defaults off. Provider and model provenance stays in the server-side result.
+The other standard build profiles exclude the pilot UI.
+
 ## Verification
 
 Each claim cites one fact as `<evidence_id>#<json-pointer>` (`fact_refs` of the platform-diagnostics 1.2.0 draft) and states an assertion

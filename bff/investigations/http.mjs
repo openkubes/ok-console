@@ -45,6 +45,13 @@ const unavailable = (detail) => new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', '
   !detail, detail ? { details: [{ reason: 'REASONING_UNAVAILABLE', ...detail }] } : {})
 const forbidden = () => new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot use fixture investigations.')
 
+const operatorResult = (result) => {
+  if (result.source.kind !== 'adr021-live-synthetic') return result
+  const analysis = { ...result.analysis }
+  delete analysis.producer
+  return { ...result, analysis }
+}
+
 const ownerFor = ({ context, decision }) => {
   const subject = context?.subject
   const scope = decision?.scope
@@ -135,7 +142,7 @@ export const handleInvestigationHttp = async ({
       if (service.recheckStart && !service.recheckStart(scenarioId, current.context)) throw forbidden()
 
       const { result } = evaluated
-      const payload = boundedResponse('InvestigationResult', result, result.source.observedAt)
+      const payload = boundedResponse('InvestigationResult', operatorResult(result), result.source.observedAt)
       if (!service.commit(evaluated, current.owner, current.context.session.absoluteExpiresAt, current.scope)) throw unavailable()
       send(201, payload)
       return
@@ -150,7 +157,7 @@ export const handleInvestigationHttp = async ({
     if (resultMatch) {
       const result = service.get(resultMatch[1], admitted.owner, admitted.scope)
       if (!result) throw new ConsoleBffError(404, 'NOT_FOUND', 'The requested investigation was not found.')
-      send(200, boundedResponse('InvestigationResult', result, result.source.observedAt))
+      send(200, boundedResponse('InvestigationResult', operatorResult(result), result.source.observedAt))
       return
     }
     const evidenceMatch = EVIDENCE_PATH.exec(pathname)

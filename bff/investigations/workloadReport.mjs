@@ -27,7 +27,7 @@ export function mapWorkloadReport(report, payload, { live = false } = {}) {
     }
     refs.set(ref.id, {
       id: ref.id, type: ref.type, source: ref.source, uri: ref.uri, collectedAt: ref.collected_at,
-      integrity: 'verified', clusterBinding: 'bound', origin, status: ref.status,
+      integrity: live ? 'facade_verified' : 'verified', clusterBinding: 'bound', origin, status: ref.status,
     })
   }
   const hypotheses = report.probable_causes.map((cause, index) => {

@@ -12,6 +12,7 @@ const NAMESPACE = 'okai-diagnostics-synthetic'
 const HOUR = 60 * 60_000
 const HISTORY = 730 * 24 * HOUR
 const MAX_RESPONSE_BYTES = 64 * 1024
+const RELEASE_CLOSED = 'MODEL_RELEASE_CLOSED'
 const SCENARIOS = [
   ['wp01-healthy', 'Healthy Deployment', 'Deployment', 'wp01-healthy', 'PT1H'],
   ['wp01-crash', 'CrashLoopBackOff', 'Deployment', 'wp01-crash', 'PT1H'],
@@ -24,7 +25,7 @@ const SCENARIOS = [
 }))
 
 const NOTICE = Object.freeze({ code: 'SYNTHETIC_FIXTURE',
-  message: 'This evaluation uses approved synthetic workloads. The Console verified the evidence references.' })
+  message: 'Live results use a point-in-time synthetic snapshot. The Console checked the scope of facade-verified evidence.' })
 
 function invoke({ origin, payload, bearer, ca, signal, correlationId }) {
   const bytes = JSON.stringify(payload)
@@ -34,11 +35,9 @@ function invoke({ origin, payload, bearer, ca, signal, correlationId }) {
       headers: { Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(bytes), 'X-Request-Id': correlationId },
     }, (response) => {
-      if (response.statusCode !== 200 || response.headers['content-type']?.split(';')[0] !== 'application/json') {
+      if (![200, 403].includes(response.statusCode) || response.headers['content-type']?.split(';')[0] !== 'application/json') {
         response.destroy()
-        reject(response.statusCode === 403
-          ? new ConsoleBffError(403, 'FORBIDDEN', 'The synthetic model evaluation is not authorized.')
-          : new Error('Private diagnostics provider rejected the request'))
+        reject(new Error('Private diagnostics provider rejected the request'))
         return
       }
       const chunks = []
@@ -57,6 +56,13 @@ function invoke({ origin, payload, bearer, ca, signal, correlationId }) {
           const report = JSON.parse(Buffer.concat(chunks).toString('utf8'))
           if (report.invocation_id !== response.headers['x-invocation-id']
             || !/^inv-[0-9a-f]{32}$/.test(report.invocation_id)) throw new Error('Invalid diagnostics invocation identity')
+          if (response.statusCode === 403) {
+            if (report.code === 'model_release_closed') {
+              throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'Hosted model data release is closed.',
+                false, { details: [{ reason: RELEASE_CLOSED }] })
+            }
+            throw new ConsoleBffError(403, 'FORBIDDEN', 'The synthetic evaluation is not authorized.')
+          }
           resolve(report)
         } catch (error) { reject(error) }
       })

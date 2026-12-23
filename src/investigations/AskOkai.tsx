@@ -93,6 +93,7 @@ class InvestigationMessage extends Error {}
 const label = (value: string) => value.replaceAll('_', ' ')
 const STATUS_TONES = new Map([
   ['fully_supported', 'success'], ['consistent', 'success'], ['supported', 'success'], ['verified', 'success'],
+  ['facade_verified', 'success'],
   ['partially_supported', 'warning'], ['unsupported', 'warning'], ['unverifiable', 'warning'], ['withheld', 'warning'],
   ['check_failed', 'danger'], ['inconsistent', 'danger'], ['contradicted', 'danger'], ['invalid', 'danger'],
   ['rejected', 'danger'], ['mismatch', 'danger'],
@@ -139,7 +140,7 @@ function validWorkloadResult(result: Result, scenario: Scenario) {
     || !validTarget(result.target) || !sameTarget(result.target, scenario.target)
     || typeof summary !== 'string' || !Array.isArray(evidence) || !Array.isArray(hypotheses)) return false
   if (!evidence.every((item) => EVIDENCE_ID.test(item.id) && item.origin === (live ? 'Live synthetic' : 'Recorded synthetic')
-    && item.integrity === 'verified' && item.clusterBinding === 'bound')) return false
+    && item.integrity === (live ? 'facade_verified' : 'verified') && item.clusterBinding === 'bound')) return false
   switch (workloadOutcome) {
     case 'healthy': return result.outcome === 'completed' && hypotheses.length === 0
     case 'supported': return result.outcome === 'completed' && hypotheses.length > 0
@@ -161,6 +162,11 @@ async function request<T>(path: string, kind: string, init: RequestInit, onAcces
   if (!response.ok) {
     if (response.status === 503) {
       const fault = await response.json().catch(() => null)
+      if (fault?.apiVersion === PRESENTATION_CONTRACT_VERSION && fault.kind === 'Error'
+        && fault.error?.code === 'SOURCE_UNAVAILABLE' && Array.isArray(fault.error.details)
+        && fault.error.details.some((detail: { reason?: string } | null) => detail?.reason === 'MODEL_RELEASE_CLOSED')) {
+        throw new InvestigationMessage('Hosted model data release is closed for this workload.')
+      }
       if (fault?.apiVersion === PRESENTATION_CONTRACT_VERSION && fault.kind === 'Error'
         && fault.error?.code === 'SOURCE_UNAVAILABLE'
         && Array.isArray(fault.error.details)
@@ -225,7 +231,6 @@ function InvestigationResult({ result, notice, onAccessDenied }: { result: Resul
           <div><dt>Local model</dt><dd>{producer.model} · {producer.quantization}</dd></div>
           <div><dt>Provider</dt><dd>Ollama {producer.version}</dd></div>
         </>}
-        {result.source.kind === 'adr021-live-synthetic' && result.analysis.liveModel && <div><dt>Provider</dt><dd>{String(producer)}</dd></div>}
         {recorded && <>
           <div><dt>Recorded source</dt><dd>{recorded.target.cluster} / {recorded.target.namespace} / {recorded.target.workload.name}</dd></div>
           <div><dt>Pod UID</dt><dd>{recorded.target.workload.uid}</dd></div>

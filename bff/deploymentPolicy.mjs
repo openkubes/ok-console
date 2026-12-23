@@ -83,7 +83,7 @@ export const deploymentPolicyAllows = (policy, method, pathname) => {
   try { path = decodeURIComponent(pathname).toLowerCase() } catch { return false }
   if (/\/operations(?:\/|$)/.test(path)) return false
   if (policy.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY && /\/investigations(?:\/|$)/.test(path)) {
-    if (policy.liveWorkloadPilot !== true) return false
+    if (policy.liveWorkloadPilot !== true || pathname !== path) return false
     return (method === 'POST' && pathname === `${API_ROOT}/investigations`)
       || (method === 'GET' && pathname.startsWith(`${API_ROOT}/investigations/`))
   }

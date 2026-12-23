@@ -67,7 +67,7 @@ test('recorded workload evaluation through the authenticated ADR-021 boundary', 
     await page.goto(runtime.origin + '/#/workloads')
     await page.getByRole('link', { name: /Investigate .*\/wp01-crash with OK AI/ }).click()
     const scenario = page.getByRole('combobox', { name: 'Investigation scenario' })
-    const button = page.getByRole('button', { name: 'Ask OKAI', exact: true })
+    const button = page.getByRole('button', { name: 'Investigate', exact: true })
     await expect(scenario).toHaveValue('wp01-crash')
     await expect(page.getByLabel('Selected workload context')).toContainText('wp01-crash')
     await button.click()
@@ -76,6 +76,7 @@ test('recorded workload evaluation through the authenticated ADR-021 boundary', 
     await expect(page.getByRole('region', { name: 'Investigation result' })).toHaveCount(0)
     await page.waitForTimeout(450)
     await expect(page.getByRole('region', { name: 'Investigation result' })).toHaveCount(0)
+    await expect(page.getByRole('region', { name: 'Investigation progress' })).toHaveCount(0)
     await screenshot('cancelled')
 
     let evidencePath = ''
@@ -96,7 +97,7 @@ test('recorded workload evaluation through the authenticated ADR-021 boundary', 
       expect(data).toMatchObject({ workloadOutcome: outcome, scenario: { id, evaluation: true },
         source: { liveClusterAccess: false }, analysis: { liveModel: false } })
       await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible()
-      await expect(page.getByText(/· Recorded synthetic/).first()).toBeVisible()
+      await expect(page.getByText('Recorded synthetic · target-bound').first()).toBeVisible()
       if (id === 'wp01-crash') {
         await expect(page.getByText('No counter-evidence found in the recorded capture.')).toBeVisible()
         const supporting = page.getByRole('link', { name: 'wp02-pod-status', exact: true })
@@ -109,6 +110,11 @@ test('recorded workload evaluation through the authenticated ADR-021 boundary', 
       }
       if (['wp01-crash', 'wp01-healthy-history'].includes(id)) await screenshot(id)
     }
+    // History is kept in tab memory only, so navigate inside the app instead of reloading.
+    await page.evaluate(() => { window.location.hash = '#/ok-ai/history' })
+    await page.getByRole('link', { name: /Open result for Deployment wp01-crash/ }).click()
+    await expect(page.getByText('Reopened from this session’s history.')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Supported finding', exact: true })).toBeVisible()
     const extraFields = await page.evaluate(async (url) => {
       const token = document.cookie.match(/__Host-ok_console_csrf=([^;]+)/)?.[1] ?? ''
       return (await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
@@ -160,7 +166,7 @@ async function verifySessionEnd({ runtime, page, browser }: Awaited<ReturnType<t
   await browser.context.addCookies(demoCookies(session))
   await page.goto(runtime.origin + '/#/ask-okai')
   await page.reload()
-  const investigate = page.getByRole('button', { name: 'Ask OKAI', exact: true })
+  const investigate = page.getByRole('button', { name: 'Investigate', exact: true })
   await expect(investigate).toBeEnabled()
   await page.route('**/api/console/v0/investigations', (route) => route.continue({
     headers: { ...route.request().headers(), 'x-csrf-token': 'invalid' },
@@ -199,7 +205,7 @@ test('public mock verifies Pod evidence, abstention, ownership and session end',
   const { runtime, page, browser } = fixture
   try {
     const scenario = page.getByRole('combobox', { name: 'Investigation scenario' })
-    const investigate = page.getByRole('button', { name: 'Ask OKAI', exact: true })
+    const investigate = page.getByRole('button', { name: 'Investigate', exact: true })
     const investigationResponse = () => page.waitForResponse((response) =>
       response.url().endsWith('/api/console/v0/investigations') && response.request().method() === 'POST')
     await scenario.selectOption('example-crashloop')
@@ -294,7 +300,7 @@ test('public mock uses Console status, notice and alert tokens in all three them
 
     await expect(shell).toHaveAttribute('data-ui', 'solar')
     await page.getByRole('combobox', { name: 'Investigation scenario' }).selectOption('example-crashloop')
-    const investigate = page.getByRole('button', { name: 'Ask OKAI', exact: true })
+    const investigate = page.getByRole('button', { name: 'Investigate', exact: true })
     const investigationRoute = '**/api/console/v0/investigations'
     const realResult = page.waitForResponse((response) =>
       new URL(response.url()).pathname === '/api/console/v0/investigations' && response.request().method() === 'POST')
@@ -337,7 +343,7 @@ test('public mock uses Console status, notice and alert tokens in all three them
   } finally { try { await browser.close() } finally { await close(runtime) } }
 })
 
-test('OK AI Hub links only the available capability and uses Console themes', async ({ viewport }) => {
+test('OK AI Hub labels capability states and uses Console themes', async ({ viewport }) => {
   const { runtime, page, browser } = await setup(viewport)
   try {
     const scenario = page.getByRole('combobox', { name: 'Investigation scenario' })
@@ -352,11 +358,16 @@ test('OK AI Hub links only the available capability and uses Console themes', as
     const available = cards.first()
     await expect(available).toHaveAccessibleName('Ask OKAI')
     await expect(cards).toHaveCount(4)
-    for (const name of ['AI Coding', 'AI Operations', 'MCP Toolkit']) {
+    for (const name of ['AI Coding', 'MCP Toolkit']) {
       await expect(hub.getByRole('article', { name }).getByText('Planned', { exact: true })).toBeVisible()
+      await expect(hub.getByRole('article', { name }).getByRole('link')).toHaveCount(0)
     }
+    // AI Operations links only to the clearly labelled future remediation preview.
+    const operations = hub.getByRole('article', { name: 'AI Operations' })
+    await expect(operations.getByText('Preview', { exact: true })).toBeVisible()
+    await expect(operations.getByRole('link')).toHaveAttribute('href', '#/ok-ai/remediation')
     await expect(hub.getByRole('button')).toHaveCount(0)
-    await expect(hub.getByRole('link')).toHaveCount(1)
+    await expect(hub.getByText('Diagnostics available')).toBeVisible()
     const investigate = available.getByRole('link', { name: 'Open Ask OKAI' })
 
     const stacked = await menu.isVisible()
@@ -406,7 +417,7 @@ test('private local profile verifies a recorded restart and session end', async 
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /^OK AI\b/ }).click()
     await page.getByRole('link', { name: 'Open Ask OKAI' }).click()
     await page.getByRole('combobox', { name: 'Investigation scenario' }).selectOption('recorded-restarts')
-    await page.getByRole('button', { name: 'Ask OKAI', exact: true }).click()
+    await page.getByRole('button', { name: 'Investigate', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Repeated container restarts' })).toBeVisible({ timeout: 100_000 })
     await expect(page.getByText('Signature and evidence digest verified')).toBeVisible()
     await verifySessionEnd(fixture)

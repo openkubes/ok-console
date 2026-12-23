@@ -16,6 +16,7 @@ import { loadBrandingDirectory } from './brandingRuntime.mjs'
 import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, DEPLOYMENT_POLICY_OBSERVED_READ_ONLY, canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
 import { loadInvestigationPacks } from './investigations/pack.mjs'
 import { createInvestigationService } from './investigations/service.mjs'
+import { loadLiveWorkloadEvaluation } from './investigations/liveWorkload.mjs'
 import { createTlsPairReload, MIN_RELOADED_TLS_VERSION, TLS_RELOAD_INTERVAL_MS } from './tlsFiles.mjs'
 
 const receiverIdentityMatches = (leaf, hostname) => isIP(hostname)
@@ -46,9 +47,13 @@ export const createConsoleServer = async ({
     || env.OK_CONSOLE_OBSERVED_STATE_URL !== undefined)) {
     throw new Error('A local investigation composition requires the isolated fixture entry point.')
   }
+  const liveWorkload = await loadLiveWorkloadEvaluation(env)
+  if (liveWorkload && (fixtureInvestigations || basePolicy?.name === DEPLOYMENT_POLICY_FIXTURE_READ_ONLY)) {
+    throw new Error('WP04b cannot use the fixture deployment policy')
+  }
   const deploymentPolicy = isolatedInvestigationTrial
     ? Object.freeze({ ...basePolicy, name: isolatedInvestigationTrial.policy })
-    : basePolicy
+    : liveWorkload ? Object.freeze({ ...(basePolicy ?? { name: 'default', clusterLifecycle: true }), liveWorkloadPilot: true }) : basePolicy
   const packsDir = env.OK_CONSOLE_INVESTIGATION_PACKS_DIR
   if (fixtureInvestigations) {
     if (!['development', 'test'].includes(env.NODE_ENV) || host !== '127.0.0.1'
@@ -73,16 +78,18 @@ export const createConsoleServer = async ({
   const investigationService = investigationPacks ? createInvestigationService({ packs: investigationPacks, direct, admitStart: isolatedInvestigationTrial?.admitStart,
     presentation: isolatedInvestigationTrial?.presentation, recordedSource: isolatedInvestigationTrial?.recordedSource,
     core: isolatedInvestigationTrial?.core, investigateFixture: isolatedInvestigationTrial?.investigateFixture,
-    workloadEvaluation: isolatedInvestigationTrial?.workloadEvaluation }) : null
+    workloadEvaluation: isolatedInvestigationTrial?.workloadEvaluation }) : liveWorkload
+    ? createInvestigationService({ packs: new Map(), workloadEvaluation: liveWorkload, presentation: { startTimeoutMs: 42_000, fixtureNotice: liveWorkload.notice } })
+    : null
   const ok162Source = createOk162SecondarySource(env)
   let observedStateSource
   const sessionRuntime = await sessionRuntimeFactory({ env, fixtureOidcSessions: fixtureInvestigations,
     readCatalogue: () => observedStateSource.readSnapshot() })
-  if (fixtureInvestigations && (!investigationService || sessionRuntime.mode !== 'postgres'
+  if ((fixtureInvestigations || liveWorkload) && (!investigationService || sessionRuntime.mode !== 'postgres'
     || sessionRuntime.prototypeEnabled || typeof sessionRuntime.investigationAuthorizer !== 'function'
     || sessionRuntime.expectedOrigin !== env.OK_CONSOLE_ORIGIN)) {
     await sessionRuntime.close?.()
-    throw new Error('Fixture investigations require the validated development session runtime.')
+    throw new Error('Investigations require the validated session runtime.')
   }
   const dryRunExecutor = env.OK_CONSOLE_DRY_RUN_URL
     ? dryRunFactory({ url: env.OK_CONSOLE_DRY_RUN_URL })

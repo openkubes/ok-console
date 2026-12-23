@@ -6,58 +6,14 @@ import { createInterface } from 'node:readline'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { digestSessionValue, readSessionCookie } from '../../bff/security/session.mjs'
 import { createAdr021Client } from './adr021.mjs'
+import { mapWorkloadReport } from '../../bff/investigations/workloadReport.mjs'
+
+export { mapWorkloadReport }
 
 const ISSUER = 'https://console.example.test/okai-local-evaluation'
 const AUDIENCE = 'okai-workload-evaluation'
-const SIGNALS = new Set(['deployment-status', 'pod-status', 'event-observation', 'service-endpoints', 'coverage'])
-const HEALTHY = 'The Deployment has the requested number of ready replicas.'
 const NOTICE = Object.freeze({ code: 'SYNTHETIC_FIXTURE',
   message: 'Recorded synthetic evidence and replayed model decision. No live cluster or model was contacted.' })
-
-export function mapWorkloadReport(report, payload) {
-  const refs = new Map()
-  const scope = [payload.cluster, payload.namespace, payload.workload].map(encodeURIComponent)
-  const uri = `k8s://${scope[0]}/namespaces/${scope[1]}/workloads/${scope[2]}/`
-  for (const ref of report.evidence) {
-    const collected = Date.parse(ref.collected_at)
-    if (refs.has(ref.id) || !SIGNALS.has(ref.type) || ref.id !== 'wp02-' + ref.type
-      || ref.source !== 'wp02-recorded-fixture' || ref.status !== 'available' || ref.uri !== uri + ref.type
-      || !Number.isFinite(collected) || collected < Date.parse(report.effective_time_range.start)
-      || collected > Date.parse(report.effective_time_range.end)) {
-      throw new Error('Unbound evaluation evidence')
-    }
-    refs.set(ref.id, {
-      id: ref.id, type: ref.type, source: ref.source, uri: ref.uri, collectedAt: ref.collected_at,
-      integrity: 'verified', clusterBinding: 'bound', origin: 'Recorded synthetic', status: ref.status,
-    })
-  }
-  const hypotheses = report.probable_causes.map((cause, index) => {
-    const support = new Set(cause.evidence_refs)
-    const counter = new Set(cause.contradicting_evidence_refs)
-    if (!support.size || [...support].some((id) => !refs.has(id))
-      || [...counter].some((id) => !refs.has(id) || support.has(id))
-      || (cause.counter_evidence_status === 'found') !== (counter.size > 0)) {
-      throw new Error('Unverified evaluation finding')
-    }
-    return {
-      id: `finding-${index + 1}`, statement: cause.hypothesis, status: 'supported',
-      claims: [...support].map((id) => ({ id, statement: 'Supporting observation', status: 'supported', factRef: id })),
-      counters: [...counter],
-      counterEvidenceStatus: cause.counter_evidence_status,
-    }
-  })
-  const abstained = report.summary.startsWith('INSUFFICIENT_EVIDENCE:')
-  const healthy = report.summary === HEALTHY
-  if ((healthy || abstained) === Boolean(hypotheses.length)
-    || (healthy && !refs.has('wp02-deployment-status'))) throw new Error('Ambiguous workload result')
-  return {
-    workloadOutcome: abstained ? 'abstained' : healthy ? 'healthy' : 'supported',
-    summary: report.summary,
-    hypotheses,
-    evidence: [...refs.values()],
-    verification: { basis: abstained ? 'insufficient' : 'established', assessment: abstained ? 'unverifiable' : 'supported' },
-  }
-}
 
 export function createWorkloadEvaluation({ scenarios, investigate, issueToken }) {
   const registry = new Map(scenarios.map((item) => [item.id, Object.freeze({ ...item, evaluation: true, synthetic: true })]))

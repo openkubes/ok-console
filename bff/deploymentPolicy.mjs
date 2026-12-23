@@ -82,7 +82,11 @@ export const deploymentPolicyAllows = (policy, method, pathname) => {
   let path
   try { path = decodeURIComponent(pathname).toLowerCase() } catch { return false }
   if (/\/operations(?:\/|$)/.test(path)) return false
-  if (policy.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY && /\/investigations(?:\/|$)/.test(path)) return false
+  if (policy.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY && /\/investigations(?:\/|$)/.test(path)) {
+    if (policy.liveWorkloadPilot !== true || pathname !== path) return false
+    return (method === 'POST' && pathname === `${API_ROOT}/investigations`)
+      || (method === 'GET' && pathname.startsWith(`${API_ROOT}/investigations/`))
+  }
   if (method === 'GET' || method === 'HEAD') return true
   if (policy.enrollment === true && ((method === 'POST' && pathname === `${API_ROOT}/enrollment/terminal`) ||
     (['POST', 'DELETE'].includes(method) && pathname === `${API_ROOT}/enrollment`))) return true
@@ -95,5 +99,6 @@ export const deploymentPolicyDocument = (policy) => ({
   policy: policy?.name ?? 'default',
   clusterLifecycle: policy ? policy.clusterLifecycle : true,
   ...(policy?.enrollment ? { enrollment: true } : {}),
+  ...(policy?.liveWorkloadPilot === true ? { liveWorkloadPilot: true } : {}),
   ...(policy?.canonicalLocalLogin ? { canonicalLocalLogin: true } : {}),
 })

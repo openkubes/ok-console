@@ -12,7 +12,7 @@ const RESULT_ID = /^inv-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const EVIDENCE_ID = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 type Target = { cluster: string; namespace: string; clusterUid?: string; namespaceUid?: string; workload: { kind: string; name: string; uid?: string } }
-type Scenario = { id: string; title: string; synthetic: true; target: Target; evidenceMode?: 'recorded'
+type Scenario = { id: string; title: string; synthetic: true; target: Target; evidenceMode?: 'recorded' | 'live'
   evaluation?: true; timeRange?: string }
 type InvestigationEnvelope<T> = { data: T; meta?: { warnings?: { code: string; message: string }[] } }
 type Claim = { id: string; statement: string; status: string; factRef: string | null; observed?: unknown }
@@ -28,19 +28,19 @@ type Result = {
   scenario: Scenario
   target: Target
   schema?: typeof TYPED_SCHEMA | typeof FUNCTIONAL_SCHEMA | typeof RECORDED_SCHEMA
-  source: { kind: 'fixture' | 'typed-fixture-projection' | 'recorded-synthetic-pod' | 'adr021-recorded-fixture'; liveClusterAccess: false; freshness: 'Unknown'
+  source: { kind: 'fixture' | 'typed-fixture-projection' | 'recorded-synthetic-pod' | 'adr021-recorded-fixture' | 'adr021-live-synthetic'; liveClusterAccess: boolean; freshness: 'Unknown'
     observedAt: string; envelopeSchema?: string; canonicalization?: string; signerTrust?: string; provenance?: RecordedProvenance; provenanceVerification?: 'verified'; envelopeDigest?: string }
   analysis: { diagnosisCode?: string; kind: 'recorded' | 'port-produced'; liveModel: boolean; producer?: string | OllamaProducer }
   outcome: 'completed' | 'inconclusive'
   verification: { basis: string; assessment: string }
   hypotheses: { id: string; statement: string; status: string; claims: Claim[]; counters?: string[]
     counterEvidenceStatus?: 'found' | 'none_found' | 'not_checked' }[]
-  evidence: { id: string; type: string; integrity: string; clusterBinding: string; origin?: 'Recorded synthetic' }[]
+  evidence: { id: string; type: string; integrity: string; clusterBinding: string; origin?: 'Recorded synthetic' | 'Live synthetic' }[]
   recommendations: { id: string; text: string; actionClass: string; eligible: boolean; executionStatus: 'not_executed' }[]
   workloadOutcome?: 'healthy' | 'supported' | 'abstained'
   summary?: string
 }
-type EvidenceDetails = { id: string; type: string; source: string; origin: 'Recorded synthetic'; collectedAt: string; status: 'available' }
+type EvidenceDetails = { id: string; type: string; source: string; origin: 'Recorded synthetic' | 'Live synthetic'; collectedAt: string; status: 'available' }
 
 const ollamaProducer = (producer: Result['analysis']['producer']): producer is OllamaProducer =>
   typeof producer === 'object' && producer?.kind === 'local-model' && producer.transport === 'ollama-chat'
@@ -93,6 +93,7 @@ class InvestigationMessage extends Error {}
 const label = (value: string) => value.replaceAll('_', ' ')
 const STATUS_TONES = new Map([
   ['fully_supported', 'success'], ['consistent', 'success'], ['supported', 'success'], ['verified', 'success'],
+  ['facade_verified', 'success'],
   ['partially_supported', 'warning'], ['unsupported', 'warning'], ['unverifiable', 'warning'], ['withheld', 'warning'],
   ['check_failed', 'danger'], ['inconsistent', 'danger'], ['contradicted', 'danger'], ['invalid', 'danger'],
   ['rejected', 'danger'], ['mismatch', 'danger'],
@@ -131,12 +132,15 @@ function validFunctionalResult(result: Result, target: Target) {
 
 function validWorkloadResult(result: Result, scenario: Scenario) {
   const { workloadOutcome, summary, evidence, hypotheses } = result
-  if (result.schema !== undefined || result.source.kind !== 'adr021-recorded-fixture'
-    || result.scenario.evaluation !== true || result.analysis.kind !== 'recorded' || result.analysis.liveModel !== false
+  const live = scenario.evidenceMode === 'live'
+  const liveCall = live && scenario.timeRange !== 'P730D'
+  if (result.schema !== undefined || result.source.kind !== (live ? 'adr021-live-synthetic' : 'adr021-recorded-fixture')
+    || result.scenario.evaluation !== true || result.analysis.kind !== (live ? 'port-produced' : 'recorded')
+    || result.analysis.liveModel !== liveCall || result.source.liveClusterAccess !== liveCall
     || !validTarget(result.target) || !sameTarget(result.target, scenario.target)
     || typeof summary !== 'string' || !Array.isArray(evidence) || !Array.isArray(hypotheses)) return false
-  if (!evidence.every((item) => EVIDENCE_ID.test(item.id) && item.origin === 'Recorded synthetic'
-    && item.integrity === 'verified' && item.clusterBinding === 'bound')) return false
+  if (!evidence.every((item) => EVIDENCE_ID.test(item.id) && item.origin === (live ? 'Live synthetic' : 'Recorded synthetic')
+    && item.integrity === (live ? 'facade_verified' : 'verified') && item.clusterBinding === 'bound')) return false
   switch (workloadOutcome) {
     case 'healthy': return result.outcome === 'completed' && hypotheses.length === 0
     case 'supported': return result.outcome === 'completed' && hypotheses.length > 0
@@ -158,6 +162,11 @@ async function request<T>(path: string, kind: string, init: RequestInit, onAcces
   if (!response.ok) {
     if (response.status === 503) {
       const fault = await response.json().catch(() => null)
+      if (fault?.apiVersion === PRESENTATION_CONTRACT_VERSION && fault.kind === 'Error'
+        && fault.error?.code === 'SOURCE_UNAVAILABLE' && Array.isArray(fault.error.details)
+        && fault.error.details.some((detail: { reason?: string } | null) => detail?.reason === 'MODEL_RELEASE_CLOSED')) {
+        throw new InvestigationMessage('Hosted model data release is closed for this workload.')
+      }
       if (fault?.apiVersion === PRESENTATION_CONTRACT_VERSION && fault.kind === 'Error'
         && fault.error?.code === 'SOURCE_UNAVAILABLE'
         && Array.isArray(fault.error.details)
@@ -185,13 +194,13 @@ function InvestigationResult({ result, notice, onAccessDenied }: { result: Resul
     request<EvidenceDetails>(selectedEvidence.href, 'InvestigationEvidence', { signal: controller.signal }, onAccessDenied)
       .then(({ data }) => {
         if (controller.signal.aborted) return
-        if (data.id !== selectedEvidence.id || data.origin !== 'Recorded synthetic' || data.status !== 'available'
+        if (data.id !== selectedEvidence.id || data.origin !== (result.source.kind === 'adr021-live-synthetic' ? 'Live synthetic' : 'Recorded synthetic') || data.status !== 'available'
           || !Number.isFinite(Date.parse(data.collectedAt))) throw new InvestigationMessage(REJECTED_RESULT)
         setInspection({ id: selectedEvidence.id, details: data })
       })
       .catch(() => { if (!controller.signal.aborted) setInspection({ id: selectedEvidence.id, failed: true }) })
     return () => controller.abort()
-  }, [selectedEvidence, onAccessDenied])
+  }, [selectedEvidence, onAccessDenied, result.source.kind])
   const linkFor = (id: string) => result.evidence.some((item) => item.id === id) ? evidencePath(result.investigationId, id) : undefined
   const producer = result.analysis.producer
   const functional = ollamaProducer(producer)
@@ -251,7 +260,7 @@ function InvestigationResult({ result, notice, onAccessDenied }: { result: Resul
         {Boolean(hypothesis.counters?.length) && <><h4>Counter-evidence</h4>
           <ul>{hypothesis.counters?.map((id) => <li key={id}><a href={linkFor(id)}>Evidence {id}</a></li>)}</ul>
         </>}
-        {hypothesis.counterEvidenceStatus === 'none_found' && <p>No counter-evidence found in the recorded capture.</p>}
+        {hypothesis.counterEvidenceStatus === 'none_found' && <p>No counter-evidence found in the evaluated observations.</p>}
       </div>)}
     </section>}
     <section className="panel" aria-labelledby="okai-evidence">
@@ -292,7 +301,7 @@ function InvestigationResult({ result, notice, onAccessDenied }: { result: Resul
   </div>
 }
 
-export default function AskOkai({ functional = false, onAccessDenied }: { functional?: boolean; onAccessDenied: () => void }) {
+export default function AskOkai({ functional = false, live = false, onAccessDenied }: { functional?: boolean; live?: boolean; onAccessDenied: () => void }) {
   const [scenarios, setScenarios] = useState<Scenario[]>([])
   const [selected, setSelected] = useState('')
   const [result, setResult] = useState<{ data: Result; notice: string }>()
@@ -309,6 +318,7 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
         if (controller.signal.aborted) return
         const curated = items.filter(({ id, synthetic }) => synthetic === true && EVIDENCE_ID.test(id))
           .filter((item) => (!functional && !item.evaluation) || validTarget(item.target))
+          .filter(item => live === (item.evidenceMode === 'live'))
         const contextualId = /^#\/ask-okai\/([a-z0-9][a-z0-9-]{0,62})$/.exec(window.location.hash)?.[1]
         setScenarios(curated)
         setSelected(curated.find((item) => item.evaluation && item.id === contextualId)?.id ?? curated[0]?.id ?? '')
@@ -320,7 +330,7 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
       running.current?.abort()
       running.current = null
     }
-  }, [functional, onAccessDenied])
+  }, [functional, live, onAccessDenied])
 
   async function investigate() {
     if (running.current || !scenario) return
@@ -330,7 +340,7 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
     setResult(undefined)
     if (!token) {
       onAccessDenied()
-      setError('The session is missing its request verification token. Restart the local demo.')
+      setError('The session is missing its request verification token. Sign in again.')
       return
     }
     const controller = new AbortController()
@@ -343,6 +353,8 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
         body: JSON.stringify({ scenarioId: selected }), signal,
       }, onAccessDenied)
+      const liveCall = live && scenario.timeRange !== 'P730D'
+      const workloadSource = recorded.source.kind === 'adr021-recorded-fixture' || recorded.source.kind === 'adr021-live-synthetic'
       const supported = (recorded.schema === undefined && recorded.source.kind === 'fixture' && recorded.analysis.kind === 'recorded')
         || (recorded.schema === TYPED_SCHEMA && recorded.source.kind === 'typed-fixture-projection' && recorded.analysis.kind === 'port-produced')
         || (recorded.schema === FUNCTIONAL_SCHEMA && recorded.source.kind === 'typed-fixture-projection'
@@ -352,9 +364,9 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
         || (scenario.evaluation === true && validWorkloadResult(recorded, scenario))
       if (!supported || (functional !== isFunctionalResult(recorded.schema))
         || recorded.scenario.synthetic !== true || recorded.scenario.id !== selected
-        || recorded.source.freshness !== 'Unknown' || recorded.source.liveClusterAccess !== false
-        || recorded.analysis.liveModel !== isFunctionalResult(recorded.schema)
-        || (recorded.source.kind === 'adr021-recorded-fixture') !== (scenario.evaluation === true)
+        || recorded.source.freshness !== 'Unknown' || recorded.source.liveClusterAccess !== liveCall
+        || recorded.analysis.liveModel !== (liveCall || isFunctionalResult(recorded.schema))
+        || workloadSource !== (scenario.evaluation === true)
         || !RESULT_ID.test(recorded.investigationId)
         || !['completed', 'inconclusive'].includes(recorded.outcome)) {
         throw new InvestigationMessage(REJECTED_RESULT)
@@ -381,7 +393,8 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
     }
   }
 
-  const subtitle = scenario?.evaluation ? 'Local evaluation · Recorded synthetic evidence'
+  const subtitle = live ? 'OK Shared Dev evaluation · Live synthetic evidence'
+    : scenario?.evaluation ? 'Local evaluation · Recorded synthetic evidence'
     : result?.data.schema === RECORDED_SCHEMA ? 'Recorded synthetic Pod evidence · Local model-assisted analysis'
     : (result?.data.schema === FUNCTIONAL_SCHEMA) ? 'Synthetic fixture · Local model-assisted analysis'
     : result?.data.schema === TYPED_SCHEMA ? 'Synthetic fixture · Deterministic analysis'
@@ -410,11 +423,11 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
         {(functional || scenario?.evaluation) && validTarget(scenario?.target) && <dl className="okai-metadata okai-context" aria-label="Selected workload context">
           <div><dt>Workload</dt><dd>{scenario.target.workload.kind} / {scenario.target.workload.name}</dd></div>
           <div><dt>Namespace</dt><dd>{scenario.target.namespace}</dd></div>
-          <div><dt>Fixture cluster</dt><dd>{scenario.target.cluster}</dd></div>
+          <div><dt>{live ? 'Cluster' : 'Fixture cluster'}</dt><dd>{scenario.target.cluster}</dd></div>
           {scenario.evaluation && <div><dt>Requested window</dt><dd>{scenario.timeRange === 'PT1H' ? 'Trailing hour' : 'Trailing 730 days'}</dd></div>}
         </dl>}
       </>}
-      {pending && <p className="okai-progress" role="status">{functional ? 'Evaluating the fixture and verifying evidence…' : 'Evaluating the synthetic fixture…'}</p>}
+      {pending && <p className="okai-progress" role="status">{live ? 'Checking the approved workload and verifying evidence…' : functional ? 'Evaluating the fixture and verifying evidence…' : 'Evaluating the synthetic fixture…'}</p>}
       {error && <p role="alert">{error}</p>}
       {status && <p role="status">{status}</p>}
     </section>
@@ -436,7 +449,7 @@ export function WorkloadInvestigationLinks({ onAccessDenied }: { onAccessDenied:
   }, [onAccessDenied])
   if (!scenarios.length) return null
   return <section className="panel" aria-labelledby="okai-evaluation-workloads">
-    <h2 id="okai-evaluation-workloads">Recorded evaluation workloads</h2>
+    <h2 id="okai-evaluation-workloads">{scenarios.some(item => item.evidenceMode === 'live') ? 'Synthetic evaluation workloads' : 'Recorded evaluation workloads'}</h2>
     <ul>{scenarios.filter(({ timeRange }) => timeRange === 'PT1H').map(({ id, target }) =>
       <li key={id}><a href={`#/ask-okai/${id}`}>Investigate {target.namespace}/{target.workload.name} with OK AI</a></li>)}</ul>
   </section>

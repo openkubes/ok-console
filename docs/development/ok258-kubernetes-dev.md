@@ -114,7 +114,8 @@ FROM pg_proc p WHERE p.oid IN (to_regprocedure('ok_console.native_lock_enrollmen
 -- public_execute = f and login_execute = t. Otherwise ROLLBACK.
 COMMIT;
 -- Then, connected as postgres: \i bff/security/postgres/020_native_credential_scope.sql, then ok258-dev-grants.sql.
--- Both are idempotent; 020 replays without changing grants beyond the guard columns.
+-- Both are idempotent; 020 replays without changing grants beyond the guard columns. 020 is one atomic statement:
+-- an interrupted run changes nothing, so recover by running it again.
 ```
 
 `ok258-dev-grants.sql` with `canonical_local=true` checks the same shape for both and grants the same `EXECUTE`. It now also requires `environment_id` and `tenant_id` (the Console's `OK_CONSOLE_ENVIRONMENT_ID` and `OK_CONSOLE_TENANT_ID`): the canonical login then reads and writes native credentials recorded in exactly that environment and tenant, and only the operator's Gateway credentials. It refuses to run while native credentials without a recorded scope are outstanding. If either function is missing, unsafe or not granted, the Console logs `NATIVE_ISSUANCE_DISABLED` and issues no native credential until a restart passes the check. Listing, revocation and UID-scoped anchor reconciliation of credentials issued earlier stay available. Its authentication, observation, kubeconfig and gateway paths are unaffected. Native transactions bound idle time between statements to 5 s (`idle_in_transaction_session_timeout`, a stricter server setting is kept), so a stalled or partitioned Console cannot hold the enrollment, account or session row locks. To stop issuance, revoke either grant and restart; revocation keeps working. The additive functions can stay.

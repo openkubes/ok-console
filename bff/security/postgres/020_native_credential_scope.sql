@@ -11,6 +11,13 @@
 --    10 minutes after its expiry. Kubernetes accepted tokens up to about exp + 60 s (ADR-046 E1 evidence), and the stored
 --    expiry can precede the signed one by the 300 s issuance bound. The Console revokes them through the original issuer
 --    once the enrollment is revoked; until then re-enrollment fails closed (55000).
+--
+-- One DO statement applies all of it atomically, even outside a transaction (psql autocommit): an interrupted or failed
+-- run (lock timeout, cancel, lost connection) leaves no partial change, and replaying it completes the migration.
+DO $migration$
+DECLARE
+  writer oid := (SELECT relowner FROM pg_class WHERE oid = 'ok_console.cluster_enrollments'::regclass);
+BEGIN
 ALTER TABLE ok_console.local_gateway_credentials
   ADD COLUMN IF NOT EXISTS environment_id text,
   ADD COLUMN IF NOT EXISTS tenant_id text;
@@ -59,13 +66,9 @@ CREATE TRIGGER enrollment_cluster_guard BEFORE UPDATE OF cluster_uid OR DELETE O
 -- The guard runs with the enrollment writer's rights. Where that writer (the non-superuser owner of cluster_enrollments,
 -- on Shared DEV ok_console) cannot read credentials, grant it exactly the columns the guard reads: no account, token,
 -- anchor or state data.
-DO $grant$
-DECLARE
-  writer oid := (SELECT relowner FROM pg_class WHERE oid = 'ok_console.cluster_enrollments'::regclass);
-BEGIN
   IF NOT (SELECT rolsuper FROM pg_roles WHERE oid = writer) THEN
     EXECUTE format('GRANT SELECT (kind, route_id, cluster_uid, environment_id, tenant_id, expires_at, revocation_confirmed_at)
       ON ok_console.local_gateway_credentials TO %I', (SELECT rolname FROM pg_roles WHERE oid = writer));
   END IF;
 END
-$grant$;
+$migration$;

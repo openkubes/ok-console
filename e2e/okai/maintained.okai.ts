@@ -70,6 +70,8 @@ test('recorded workload evaluation through the authenticated ADR-021 boundary', 
     const button = page.getByRole('button', { name: 'Investigate', exact: true })
     await expect(scenario).toHaveValue('wp01-crash')
     await expect(page.getByLabel('Selected workload context')).toContainText('wp01-crash')
+    // The recorded evaluation replays a decision; it must not claim a model data release.
+    await expect(page.getByText('None · recorded decision replayed')).toBeVisible()
     await button.click()
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(page.getByText('Investigation cancelled.')).toBeVisible()
@@ -108,6 +110,9 @@ test('recorded workload evaluation through the authenticated ADR-021 boundary', 
         expect(evidence.data).toMatchObject({ origin: 'Recorded synthetic', status: 'available', synthetic: true })
         await expect(page.getByRole('heading', { name: 'Evidence details' })).toBeVisible()
       }
+      if (id === 'wp01-healthy-history') {
+        await expect(page.getByText('Only observation coverage was returned for the requested window, so no signal could support a claim.')).toBeVisible()
+      }
       if (['wp01-crash', 'wp01-healthy-history'].includes(id)) await screenshot(id)
     }
     // History is kept in tab memory only, so navigate inside the app instead of reloading.
@@ -126,7 +131,29 @@ test('recorded workload evaluation through the authenticated ADR-021 boundary', 
     }), { times: 1 })
     await button.click()
     await expect(page.getByRole('alert')).toContainText('Access to this fixture investigation was denied.')
+
+    // Same-tab session replacement: neither the previous session's history nor its late cancellation write is shown.
+    await page.evaluate(() => { window.location.hash = '#/ok-ai/history' })
+    await expect(page.getByRole('link', { name: /Open result for/ }).first()).toBeVisible()
+    await page.evaluate(() => { window.location.hash = '#/ask-okai/wp01-crash' })
+    await expect(scenario).toHaveValue('wp01-crash')
+    let releaseHeld = () => {}
+    const held = new Promise<void>((done) => { releaseHeld = done })
+    await page.route('**/api/console/v0/investigations', async (route) => {
+      await held
+      await route.continue().catch(() => {})
+    }, { times: 1 })
+    await button.click()
+    await expect(page.getByRole('region', { name: 'Investigation progress' })).toBeVisible()
     await browser.context.addCookies(demoCookies(await runtime.issueFixtureSession('fixture-operator')))
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    releaseHeld()
+    await page.evaluate(() => { window.location.hash = '#/ok-ai/history' })
+    await expect(page.getByText('No investigations in this session yet.')).toBeVisible()
+    await expect(page.getByText('0 this session')).toBeVisible()
+    await expect(page.getByRole('link', { name: /Open result for/ })).toHaveCount(0)
+    await page.evaluate(() => { window.location.hash = '#/ok-ai' })
+    await expect(page.getByText('0 completed · 0 abstained · 0 without result')).toBeVisible()
     expect(await page.evaluate(async (url) => (await fetch(url)).status, evidencePath)).toBe(404)
     expect(await page.evaluate(async (url) => {
       const token = document.cookie.match(/__Host-ok_console_csrf=([^;]+)/)?.[1] ?? ''
@@ -382,6 +409,7 @@ test('OK AI Hub labels capability states and uses Console themes', async ({ view
       expect(codingCard.x).toBeGreaterThanOrEqual(askCard.x + askCard.width)
     }
 
+    await expect(available.getByText('Available', { exact: true })).toBeVisible()
     for (const [id, name] of [['solar', 'Solarized Light'], ['dark', 'Midnight'], ['light', 'Light (Ice Blue)']]) {
       const radio = page.getByRole('group', { name: 'Appearance' }).getByRole('radio', { name, exact: true })
       await radio.focus()
@@ -392,6 +420,18 @@ test('OK AI Hub labels capability states and uses Console themes', async ({ view
       const result = await new AxeBuilder({ page }).include('.okai-hub').withRules(['color-contrast']).analyze()
       expect(result.violations).toEqual([])
     }
+
+    // The capability state follows the actual service check rather than always reading "Available".
+    const scenariosRoute = '**/api/console/v0/investigations/scenarios'
+    await page.route(scenariosRoute, (route) => route.fulfill({ status: 503, json: {} }))
+    await page.evaluate(() => { window.location.hash = '#/workloads' })
+    await page.evaluate(() => { window.location.hash = '#/ok-ai' })
+    await expect(hub.getByText('OK AI is unavailable')).toBeVisible()
+    await expect(available.getByText('Unavailable', { exact: true })).toBeVisible()
+    await page.unroute(scenariosRoute)
+    await page.evaluate(() => { window.location.hash = '#/workloads' })
+    await page.evaluate(() => { window.location.hash = '#/ok-ai' })
+    await expect(available.getByText('Available', { exact: true })).toBeVisible()
 
     await investigate.focus()
     await page.keyboard.press('Enter')

@@ -18,6 +18,7 @@ import { PoweredBy, useBrandTerms, useBranding } from './branding/BrandingContex
 import { useDeploymentPolicy } from './deploymentPolicy'
 import DeveloperWorkspaces from './workspaces/DeveloperWorkspaces'
 import { consoleAuth, ConsoleAuthError, type ConsoleAuthClient } from './auth/authClient'
+import { clearInvestigationHistory } from './investigations/aiHub/history'
 import { consoleData, consoleDataMode } from './data/consoleData'
 import type { WorkloadDeployment, WorkloadInventory } from '../bff/workloadInventory.mjs'
 import type { VirtualMachineInventory } from '../bff/virtualMachineInventory.mjs'
@@ -928,6 +929,9 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       .finally(() => { if (active) setAuthStatus('ready') })
     return () => { active = false }
   }, [auth, authAttempt])
+
+  // Investigation history never outlives the session it belongs to: sign-out, session end, replacement or a new identity.
+  useEffect(() => { clearInvestigationHistory() }, [session])
 
   const signOut = async () => {
     setSigningOut(true)

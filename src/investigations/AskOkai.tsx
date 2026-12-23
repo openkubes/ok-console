@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { csrfToken } from '../auth/authClient'
 import { formatObservedAt } from '../formatObservedAt'
 import { PRESENTATION_CONTRACT_VERSION } from '../domain/presentationContract'
-import { recordInvestigation, type HistoryState } from './aiHub/history'
+import { currentHistoryOwner, recordInvestigation, type HistoryState } from './aiHub/history'
 import { InvestigationProgress } from './aiHub/InvestigationProgress'
 import { Breadcrumbs, SourceLabel } from './aiHub/labels'
 import { WorkloadFinding } from './aiHub/WorkloadFinding'
@@ -411,7 +411,9 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
     const deadline = AbortSignal.timeout(CLIENT_DEADLINE_MS)
     const signal = AbortSignal.any([controller.signal, deadline])
     const startedAt = performance.now()
-    const history = (state: HistoryState, investigationId?: string) => recordInvestigation({
+    // Bound to the session that started the investigation; a late write after a session change is dropped.
+    const owner = currentHistoryOwner()
+    const history = (state: HistoryState, investigationId?: string) => recordInvestigation(owner, {
       investigationId, state, scenarioTitle: scenario.title, workload: workloadName(scenario), namespace: scenario.target?.namespace ?? '—',
       startedAt: new Date(Date.now() - (performance.now() - startedAt)).toISOString(), durationMs: performance.now() - startedAt,
     })
@@ -488,7 +490,7 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
         {evaluation && <dl className="okai-metadata">
           <div><dt>Investigation mode</dt><dd>Read-only · target-scoped</dd></div>
           <div><dt>Session</dt><dd>Result bound to this session</dd></div>
-          <div><dt>Data release</dt><dd>{liveEvidence ? 'Separately approved · target only' : 'Approved target only'}</dd></div>
+          <div><dt>Model data release</dt><dd>{liveEvidence ? 'Requires a separate approval · target only' : 'None · recorded decision replayed'}</dd></div>
         </dl>}
       </>}
       {pending && !evaluation && <p className="okai-progress" role="status">{functional ? 'Evaluating the fixture and verifying evidence…' : 'Evaluating the synthetic fixture…'}</p>}
@@ -496,7 +498,7 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
       {status && <p role="status">{status}</p>}
     </section>
     {pending && evaluation && <InvestigationProgress workload={scenario && workloadName(scenario)} startedAt={pending.startedAt}
-      deadlineMs={CLIENT_DEADLINE_MS} signals message={liveEvidence
+      deadlineMs={CLIENT_DEADLINE_MS} signals coverageOnly={scenario?.timeRange === 'P730D'} message={liveEvidence
         ? 'Checking the approved workload and verifying the evidence…'
         : 'Reading authorized, read-only observations for this target and verifying the evidence…'}
       onCancel={() => {

@@ -77,6 +77,7 @@ export function WorkloadFinding({ result, notice, linkFor, inspect, selected, in
     if (result.workloadOutcome === 'healthy' && type === 'deployment-status') return 'confirms'
     return 'observed'
   }
+  const coverageOnly = result.evidence.length > 0 && result.evidence.every((item) => item.type === 'coverage')
   const signals = SIGNALS.map(({ type, label }) => ({ type, label, state: stateOf(type), id: collected.get(type)?.id }))
   const cited = signals.filter(({ state }) => state === 'supports' || state === 'confirms').length
   const counterStatus = result.hypotheses.map((item) => item.counterEvidenceStatus)
@@ -122,7 +123,9 @@ export function WorkloadFinding({ result, notice, linkFor, inspect, selected, in
         <small className="okai-mono">{id ?? '—'}</small>
       </li>)}</ul>
       <p className="okai-correlation">{result.workloadOutcome === 'abstained'
-        ? 'Only observation coverage was available for the requested window, so no signal could support a claim.'
+        ? coverageOnly
+          ? 'Only observation coverage was returned for the requested window, so no signal could support a claim.'
+          : `${plural(result.evidence.length, 'verified observation')} ${result.evidence.length === 1 ? 'was' : 'were'} returned, but they do not support a finding. No claim was asserted.`
         : result.workloadOutcome === 'healthy'
           ? 'Deployment status confirms the requested ready replicas. No probable cause was asserted.'
           : `${cited} of ${result.evidence.length} collected signals support the finding. ${counterChecked

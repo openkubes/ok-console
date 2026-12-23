@@ -82,7 +82,8 @@ function Overview({ health }: { health: ServiceHealth }) {
       <article className="panel okai-hub-card" aria-labelledby="okai-hub-ask">
         <header>
           <h2 id="okai-hub-ask">Ask OKAI</h2>
-          <span className="okai-hub-status okai-hub-status--available">Available</span>
+          <span className={`okai-hub-status${health.state === 'available' ? ' okai-hub-status--available' : health.state === 'checking' ? '' : ' okai-hub-status--unavailable'}`}>
+            {health.state === 'available' ? 'Available' : health.state === 'checking' ? 'Checking' : health.state === 'denied' ? 'Access denied' : 'Unavailable'}</span>
         </header>
         <p>Investigate one Kubernetes workload. Every finding is backed by verified evidence, or OK AI abstains.</p>
         <div className="okai-hub-actions">
@@ -119,7 +120,7 @@ function Overview({ health }: { health: ServiceHealth }) {
         <section className="panel" aria-labelledby="okai-model">
           <div className="okai-section-head"><h2 id="okai-model">Model profile</h2><SourceLabel kind="recorded"/></div>
           <p className="okai-profile-line">{health.state === 'available' && health.live
-            ? <><strong>Hosted · live synthetic pilot</strong><span>Model data release is separately approved, time-bounded and limited to the approved targets.</span></>
+            ? <><strong>Hosted · live synthetic pilot</strong><span>Each model call requires a separate, time-bounded data-release approval for the approved targets. Without it, investigations stop before any data is released.</span></>
             : <><strong>Hosted · recorded replay</strong><span>Qualified decisions replayed locally. Data release: synthetic target only.</span></>}</p>
           <a className="text-button" href="#/ok-ai/models">Review model profiles</a>
         </section>

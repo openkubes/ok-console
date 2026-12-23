@@ -1,7 +1,11 @@
 import { useSyncExternalStore } from 'react'
+import { csrfToken } from '../../auth/authClient'
 
-// Investigation history for this browser tab. Only metadata is kept here; reopening a result fetches it from the
-// Console BFF, which returns it only to the owning session. Nothing is written to browser storage.
+// Investigation history for this browser tab, bound to the authenticated Console session.
+// Only metadata is kept; reopening a result fetches it from the BFF, which serves it only to the owning session.
+// The owner is the session's CSRF value, which the BFF issues per session: a different value means a different
+// session, so previous metadata is discarded before anything is shown, and late writes from an earlier session
+// are dropped. The Console also clears the store whenever its session ends or changes. Nothing is persisted.
 export type HistoryState = 'healthy' | 'supported' | 'abstained' | 'completed' | 'inconclusive' | 'cancelled' | 'failed'
 export type HistoryEntry = {
   key: string
@@ -13,21 +17,53 @@ export type HistoryEntry = {
   durationMs: number
   state: HistoryState
 }
+type Owner = string | null
 
 const LIMIT = 25
-let entries: readonly HistoryEntry[] = []
-const listeners = new Set<() => void>()
-const subscribe = (listener: () => void) => {
-  listeners.add(listener)
-  return () => { listeners.delete(listener) }
+
+export function createHistoryStore(readOwner: () => Owner) {
+  let owner: Owner = null
+  let entries: readonly HistoryEntry[] = []
+  const listeners = new Set<() => void>()
+  const notify = () => listeners.forEach((listener) => listener())
+  const reset = (next: Owner) => {
+    owner = next
+    entries = []
+  }
+  // Returns the entries of the current session only; another session's metadata is discarded first.
+  const snapshot = () => {
+    const current = readOwner()
+    if (current !== owner) reset(current)
+    return entries
+  }
+  return {
+    currentOwner: readOwner,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    snapshot,
+    clear() {
+      reset(null)
+      notify()
+    },
+    record(by: Owner, entry: Omit<HistoryEntry, 'key'>) {
+      const current = readOwner()
+      if (by === null || by !== current) return
+      if (current !== owner) reset(current)
+      entries = [{ ...entry, key: `${entry.startedAt}-${entries.length}` }, ...entries].slice(0, LIMIT)
+      notify()
+    },
+  }
 }
 
-export function recordInvestigation(entry: Omit<HistoryEntry, 'key'>) {
-  entries = [{ ...entry, key: `${entry.startedAt}-${entries.length}` }, ...entries].slice(0, LIMIT)
-  listeners.forEach((listener) => listener())
-}
+const store = createHistoryStore(() => typeof document === 'undefined' ? null : csrfToken(document.cookie))
+const EMPTY: readonly HistoryEntry[] = []
 
-export const useInvestigationHistory = () => useSyncExternalStore(subscribe, () => entries)
+export const currentHistoryOwner = () => store.currentOwner()
+export const recordInvestigation = (owner: Owner, entry: Omit<HistoryEntry, 'key'>) => store.record(owner, entry)
+export const clearInvestigationHistory = () => store.clear()
+export const useInvestigationHistory = () => useSyncExternalStore(store.subscribe, store.snapshot, () => EMPTY)
 
 export const HISTORY_TONE: Record<HistoryState, string | undefined> = {
   healthy: 'success', supported: 'success', completed: 'success',

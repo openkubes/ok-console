@@ -9,8 +9,8 @@ const clock = (ms: number) => {
 
 // Progress for a running investigation. The diagnostics contract reports no per-signal activity, so the panel
 // shows the authorized signal scope and the bounded run, never provider reasoning.
-export function InvestigationProgress({ workload, startedAt, deadlineMs, message, signals, onCancel }: {
-  workload?: string; startedAt: number; deadlineMs: number; message: string; signals: boolean; onCancel?: () => void
+export function InvestigationProgress({ workload, startedAt, deadlineMs, message, signals, coverageOnly = false, onCancel }: {
+  workload?: string; startedAt: number; deadlineMs: number; message: string; signals: boolean; coverageOnly?: boolean; onCancel?: () => void
 }) {
   const [now, setNow] = useState(() => performance.now())
   useEffect(() => {
@@ -27,8 +27,12 @@ export function InvestigationProgress({ workload, startedAt, deadlineMs, message
     </header>
     <p className="okai-progress" role="status">{message}</p>
     {signals && <div className="okai-run-scope">
-      <div className="okai-run-scope-head"><strong>Signal scope</strong><SourceLabel kind="backend">Authorized for this target</SourceLabel></div>
-      <ul>{SIGNALS.map(({ type, label }) => <li key={type}><span aria-hidden="true" className="okai-run-dot"/>{label}</li>)}</ul>
+      {coverageOnly
+        ? <><div className="okai-run-scope-head"><strong>Historical window</strong></div>
+          <p>Only observation coverage is checked for this window. No current resource is read.</p></>
+        : <><div className="okai-run-scope-head"><strong>Signal kinds</strong></div>
+          <ul>{SIGNALS.map(({ type, label }) => <li key={type}><span aria-hidden="true" className="okai-run-dot"/>{label}</li>)}</ul>
+          <p>Kinds the diagnostics contract can read. The result lists the observations actually collected for this target.</p></>}
       <p>Per-signal progress is not reported by the current diagnostics contract. <SourceLabel kind="future"/></p>
     </div>}
     <dl className="okai-metadata">

@@ -52,6 +52,7 @@
 .okai-tiles .metric p { margin: 0 0 8px; color: var(--ui-text-muted); font-size: 12px; }
 .okai-hub-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .okai-hub-status--future { background: var(--ui-warning-bg); color: var(--ui-warning); }
+.okai-hub-status--unavailable { background: var(--ui-danger-bg); color: var(--ui-danger); }
 .okai-hub-columns { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--ui-space-4); margin-top: var(--ui-space-4); align-items: start; }
 .okai-hub-stack { display: grid; gap: var(--ui-space-4); }
 .okai-hub-columns .panel, .okai-hub > .panel { border-color: var(--ui-border); background: var(--ui-surface); }
@@ -121,6 +122,7 @@
 .okai-run-scope li { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--ui-border); border-radius: 999px; background: var(--ui-surface); font-size: 12px; }
 .okai-run-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ui-link); animation: okai-pulse 1.4s ease-in-out infinite; }
 .okai-run-scope p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 12px; }
+.okai-run-scope p + p { margin-top: 8px; }
 @keyframes okai-pulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .okai-run-dot { animation: none; } }
 

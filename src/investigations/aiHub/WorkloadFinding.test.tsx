@@ -53,3 +53,21 @@ it('does not treat unknown integrity as verified', () => {
   render(<WorkloadFinding result={result} notice="Synthetic notice." linkFor={() => undefined} inspect={() => {}}/>)
   expect(screen.getByText('unverified · bound')).toHaveAttribute('data-tone', 'warning')
 })
+
+const abstained = (types: string[]): WorkloadFindingResult & { workloadOutcome: 'abstained' } => ({
+  ...finding(true), workloadOutcome: 'abstained', summary: 'INSUFFICIENT_EVIDENCE: The authorized observations do not support a finding.',
+  hypotheses: [],
+  evidence: types.map((type) => ({ id: 'wp04b-' + type, type, integrity: 'facade_verified', clusterBinding: 'bound', origin: 'Live synthetic' })),
+})
+
+it('explains a coverage-only abstention as coverage-only', () => {
+  render(<WorkloadFinding result={abstained(['coverage'])} notice="Synthetic notice." linkFor={() => undefined} inspect={() => {}}/>)
+  expect(screen.getByText(/Only observation coverage was returned/)).toBeVisible()
+})
+
+it('explains an abstention from the observations it actually returned', () => {
+  render(<WorkloadFinding result={abstained(['coverage', 'pod-status', 'deployment-status'])} notice="Synthetic notice." linkFor={() => undefined} inspect={() => {}}/>)
+  expect(screen.getByText('3 verified observations were returned, but they do not support a finding. No claim was asserted.')).toBeVisible()
+  expect(screen.queryByText(/Only observation coverage/)).toBeNull()
+  expect(screen.getByText('No claim asserted')).toBeVisible()
+})

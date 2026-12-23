@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { kubernetesRequest } from '../../access-gateway/renewal.mjs'
 
@@ -37,9 +38,11 @@ export function checkIssuerToken(native, token, seconds) {
 
 export const targetOf = profile => ({ apiOrigin: profile.apiServer, apiCa: Buffer.from(profile.apiCa, 'base64').toString('utf8') })
 
-// The identity this issuer is bound to. A different key is a different issuer: old state is never reused.
+// The identity this issuer is bound to, including the pinned target (API endpoint and CA). A different key is a
+// different issuer: old token, timer and target are never reused.
 export const issuerKey = profile => JSON.stringify([profile.nativeIssuer.routeId, profile.nativeIssuer.tenantId ?? null,
-  profile.nativeIssuer.enrollmentId, profile.clusterUid, profile.nativeIssuer.serviceAccount.uid, profile.nativeIssuer.generation])
+  profile.nativeIssuer.enrollmentId, profile.clusterUid, profile.nativeIssuer.serviceAccount.uid, profile.nativeIssuer.generation,
+  profile.apiServer, createHash('sha256').update(String(profile.apiCa)).digest('hex')])
 
 export function createIssuer(profile, { request = kubernetesRequest, readSeed = path => readFile(path, 'utf8'),
   now = Date.now, schedule = (fn, ms) => setTimeout(fn, ms), cancel = clearTimeout } = {}) {

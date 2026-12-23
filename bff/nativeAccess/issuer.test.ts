@@ -115,6 +115,52 @@ describe('native issuer lifecycle', () => {
     await expect(issuer.call({ method: 'GET', path: '/api' })).rejects.toThrow(IssuerUnavailable)
   })
 
+  // RC.49 Increment 4: transient Kubernetes API failures during renewal.
+  it('retries a failed renewal with bounded backoff while its token is valid and recovers on success', async () => {
+    const p = profile(1)
+    const failures = [Object.assign(new Error('ECONNRESET'), { code: 'ECONNRESET' }), { status: 503, json: {} }, { status: 500, json: {} }]
+    const { issuer, request, advance, timers } = harness(p, token(p), async () => {
+      const next = failures.shift()
+      if (next instanceof Error) throw next
+      return next ?? { status: 201, json: { status: { token: token(p, { iat: T0 + 2435 }) } } }
+    })
+    await issuer.start()
+    await advance(2400_000)
+    // Exponential backoff from 5 s: 5 s, 10 s, 20 s; the issuer stays ready on its current token throughout.
+    for (const [delay, calls] of [[5_000, 2], [10_000, 3], [20_000, 4]] as const) {
+      expect(issuer.ready()).toBe(true)
+      expect(timers.map(timer => timer.at - T0 * 1000)).toEqual([2400_000 + [0, 5_000, 15_000, 35_000][calls - 1]])
+      await advance(delay)
+      expect(request).toHaveBeenCalledTimes(calls)
+    }
+    // Recovered: the next renewal is planned from the new token (iat + 2/3 of an hour) and the failure count resets,
+    // so a later failure backs off from 5 s again.
+    expect(issuer.ready()).toBe(true)
+    expect(timers.map(timer => timer.at)).toEqual([(T0 + 2435 + 2400) * 1000])
+    failures.push({ status: 503, json: {} })
+    await advance(2400_000)
+    expect(request).toHaveBeenCalledTimes(5)
+    expect(timers.map(timer => timer.at)).toEqual([(T0 + 2435 + 2400 + 5) * 1000])
+    expect(issuer.ready()).toBe(true)
+  })
+
+  it('fails closed after its token expires without a successful renewal, with no retry afterwards', async () => {
+    const p = profile(1)
+    const { issuer, request, advance, timers } = harness(p, token(p), async () => ({ status: 503, json: {} }))
+    await issuer.start()
+    let elapsed = 0
+    while (elapsed < 3700_000) { await advance(5_000); elapsed += 5_000 }
+    // Bounded: 5 s doubling to the 300 s cap, never past the token's last usable moment.
+    expect(request.mock.calls.length).toBeGreaterThan(3)
+    expect(request.mock.calls.length).toBeLessThan(15)
+    expect(issuer.ready()).toBe(false)
+    expect(timers).toEqual([])
+    await expect(issuer.call({ method: 'GET', path: '/api' })).rejects.toThrow(IssuerUnavailable)
+    const calls = request.mock.calls.length
+    await advance(3600_000)
+    expect(request).toHaveBeenCalledTimes(calls)
+  })
+
   it('calls Kubernetes only with its own token and target', async () => {
     const p = profile(1)
     const seed = token(p)
@@ -160,10 +206,39 @@ describe('native issuer registry: one isolated issuer per enabled cluster', () =
     expect(created).toHaveLength(3)
   })
 
-  it('binds each issuer to cluster UID, enrollment, issuer UID and generation', () => {
+  it('binds each issuer to cluster UID, enrollment, issuer UID, generation and the pinned target', () => {
     expect(issuerKey(profile(1))).not.toBe(issuerKey(profile(2)))
+    expect(issuerKey(profile(1))).toBe(issuerKey(profile(1)))
+    // A changed API endpoint or CA (for example after a certificate change) is a different issuer, never the old state.
+    expect(issuerKey(profile(1))).not.toBe(issuerKey({ ...profile(1), apiServer: 'https://cluster-1-new.invalid:6443' }))
+    expect(issuerKey(profile(1))).not.toBe(issuerKey({ ...profile(1), apiCa: Buffer.from('ca-1-rotated').toString('base64') }))
     expect(issuerKey(profile(1))).not.toBe(issuerKey(profile(1, { enrollmentId: uid(9) })))
     expect(issuerKey(profile(1))).not.toBe(issuerKey(profile(1, { serviceAccount: { name: 'console-issuer', uid: uid(9) } })))
+  })
+
+  it('replaces the issuer when only its pinned target changes, and stops the old one first', async () => {
+    const { registry, created } = tracked()
+    await registry.sync(map(profile(1), profile(2)))
+    const [first, second] = [registry.get('cluster-c1'), registry.get('cluster-c2')]
+    const rotated = { ...profile(1), apiCa: Buffer.from('ca-1-rotated').toString('base64') }
+    await registry.sync(map(rotated, profile(2)))
+    expect((first as { stop: ReturnType<typeof vi.fn> }).stop).toHaveBeenCalledOnce()
+    expect(registry.get('cluster-c1')?.profile).toBe(rotated)
+    expect(registry.get('cluster-c2')).toBe(second)
+    expect(created).toHaveLength(3)
+  })
+
+  it('an expired or foreign seed on one cluster leaves the other cluster ready', async () => {
+    const [a, b] = [profile(1), profile(2)]
+    const seeds = new Map([[a.nativeIssuer.seedFile, token(a, { iat: T0 - 4000 })], [b.nativeIssuer.seedFile, token(b)]])
+    const registry = createIssuerRegistry({ create: (p: ReturnType<typeof profile>) => createIssuer(p, {
+      readSeed: async (path: string) => seeds.get(path) ?? '', request: async () => ({ status: 200, json: {} }),
+      now: () => T0 * 1000, schedule: () => undefined, cancel: () => {} }) })
+    await registry.sync(map(a, b))
+    expect([registry.get('cluster-c1')?.ready(), registry.get('cluster-c2')?.ready()]).toEqual([false, true])
+    await expect(registry.get('cluster-c1')!.call({ method: 'GET', path: '/a' })).rejects.toThrow(IssuerUnavailable)
+    await expect(registry.get('cluster-c2')!.call({ method: 'GET', path: '/b' })).resolves.toMatchObject({ status: 200 })
+    registry.stopAll()
   })
 
   it('routes seeds and requests per cluster: identical subject and audience never cross', async () => {

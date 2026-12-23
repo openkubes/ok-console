@@ -12,7 +12,8 @@ const RESULT_ID = /^inv-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const EVIDENCE_ID = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 type Target = { cluster: string; namespace: string; clusterUid?: string; namespaceUid?: string; workload: { kind: string; name: string; uid?: string } }
-type Scenario = { id: string; title: string; synthetic: true; target: Target; evidenceMode?: 'recorded' }
+type Scenario = { id: string; title: string; synthetic: true; target: Target; evidenceMode?: 'recorded'
+  evaluation?: true; timeRange?: string }
 type InvestigationEnvelope<T> = { data: T; meta?: { warnings?: { code: string; message: string }[] } }
 type Claim = { id: string; statement: string; status: string; factRef: string | null; observed?: unknown }
 type OllamaProducer = { kind: 'local-model'; transport: 'ollama-chat'; model: string; version: string
@@ -27,15 +28,19 @@ type Result = {
   scenario: Scenario
   target: Target
   schema?: typeof TYPED_SCHEMA | typeof FUNCTIONAL_SCHEMA | typeof RECORDED_SCHEMA
-  source: { kind: 'fixture' | 'typed-fixture-projection' | 'recorded-synthetic-pod'; liveClusterAccess: false; freshness: 'Unknown'
+  source: { kind: 'fixture' | 'typed-fixture-projection' | 'recorded-synthetic-pod' | 'adr021-recorded-fixture'; liveClusterAccess: false; freshness: 'Unknown'
     observedAt: string; envelopeSchema?: string; canonicalization?: string; signerTrust?: string; provenance?: RecordedProvenance; provenanceVerification?: 'verified'; envelopeDigest?: string }
   analysis: { diagnosisCode?: string; kind: 'recorded' | 'port-produced'; liveModel: boolean; producer?: string | OllamaProducer }
   outcome: 'completed' | 'inconclusive'
   verification: { basis: string; assessment: string }
-  hypotheses: { id: string; statement: string; status: string; claims: Claim[] }[]
-  evidence: { id: string; type: string; integrity: string; clusterBinding: string }[]
+  hypotheses: { id: string; statement: string; status: string; claims: Claim[]; counters?: string[]
+    counterEvidenceStatus?: 'found' | 'none_found' | 'not_checked' }[]
+  evidence: { id: string; type: string; integrity: string; clusterBinding: string; origin?: 'Recorded synthetic' }[]
   recommendations: { id: string; text: string; actionClass: string; eligible: boolean; executionStatus: 'not_executed' }[]
+  workloadOutcome?: 'healthy' | 'supported' | 'abstained'
+  summary?: string
 }
+type EvidenceDetails = { id: string; type: string; source: string; origin: 'Recorded synthetic'; collectedAt: string; status: 'available' }
 
 const ollamaProducer = (producer: Result['analysis']['producer']): producer is OllamaProducer =>
   typeof producer === 'object' && producer?.kind === 'local-model' && producer.transport === 'ollama-chat'
@@ -124,6 +129,22 @@ function validFunctionalResult(result: Result, target: Target) {
       item.id === factRef?.split('#')[0] && item.integrity === 'verified' && item.clusterBinding === 'bound'))
 }
 
+function validWorkloadResult(result: Result, scenario: Scenario) {
+  const { workloadOutcome, summary, evidence, hypotheses } = result
+  if (result.schema !== undefined || result.source.kind !== 'adr021-recorded-fixture'
+    || result.scenario.evaluation !== true || result.analysis.kind !== 'recorded' || result.analysis.liveModel !== false
+    || !validTarget(result.target) || !sameTarget(result.target, scenario.target)
+    || typeof summary !== 'string' || !Array.isArray(evidence) || !Array.isArray(hypotheses)) return false
+  if (!evidence.every((item) => EVIDENCE_ID.test(item.id) && item.origin === 'Recorded synthetic'
+    && item.integrity === 'verified' && item.clusterBinding === 'bound')) return false
+  switch (workloadOutcome) {
+    case 'healthy': return result.outcome === 'completed' && hypotheses.length === 0
+    case 'supported': return result.outcome === 'completed' && hypotheses.length > 0
+    case 'abstained': return result.outcome === 'inconclusive' && hypotheses.length === 0
+    default: return false
+  }
+}
+
 async function request<T>(path: string, kind: string, init: RequestInit, onAccessDenied: () => void): Promise<InvestigationEnvelope<T>> {
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', ...init }).catch(() => {
     init.signal?.throwIfAborted()
@@ -155,23 +176,44 @@ async function request<T>(path: string, kind: string, init: RequestInit, onAcces
   return payload
 }
 
-function InvestigationResult({ result, notice }: { result: Result; notice: string }) {
+function InvestigationResult({ result, notice, onAccessDenied }: { result: Result; notice: string; onAccessDenied: () => void }) {
+  const [selectedEvidence, setSelectedEvidence] = useState<{ id: string; href: string }>()
+  const [inspection, setInspection] = useState<{ id: string; details?: EvidenceDetails; failed?: boolean }>()
+  useEffect(() => {
+    if (!selectedEvidence) return
+    const controller = new AbortController()
+    request<EvidenceDetails>(selectedEvidence.href, 'InvestigationEvidence', { signal: controller.signal }, onAccessDenied)
+      .then(({ data }) => {
+        if (controller.signal.aborted) return
+        if (data.id !== selectedEvidence.id || data.origin !== 'Recorded synthetic' || data.status !== 'available'
+          || !Number.isFinite(Date.parse(data.collectedAt))) throw new InvestigationMessage(REJECTED_RESULT)
+        setInspection({ id: selectedEvidence.id, details: data })
+      })
+      .catch(() => { if (!controller.signal.aborted) setInspection({ id: selectedEvidence.id, failed: true }) })
+    return () => controller.abort()
+  }, [selectedEvidence, onAccessDenied])
   const linkFor = (id: string) => result.evidence.some((item) => item.id === id) ? evidencePath(result.investigationId, id) : undefined
   const producer = result.analysis.producer
   const functional = ollamaProducer(producer)
   const recorded = result.schema === RECORDED_SCHEMA ? result.source.provenance : undefined
+  const workloadTitle = result.workloadOutcome === 'healthy' ? 'Workload healthy'
+    : result.workloadOutcome === 'supported' ? 'Supported finding'
+      : result.workloadOutcome === 'abstained' ? 'Insufficient evidence' : undefined
   const recommendations = result.recommendations.filter((item) => item.eligible && item.executionStatus === 'not_executed'
     && (!functional || (result.verification.assessment === 'fully_supported' && item.actionClass === 'read_only_check')))
   return <div className="okai-results">
     <section className="panel okai-summary" aria-label="Investigation result">
       <div className="okai-summary-heading">
-        <div><h2>{result.outcome === 'completed'
+        <div><h2>{workloadTitle ?? (result.outcome === 'completed'
             ? (functional ? 'Repeated container restarts' : 'Investigation complete')
-            : (functional ? 'Insufficient evidence' : 'Investigation inconclusive')}</h2>
+            : (functional ? 'Insufficient evidence' : 'Investigation inconclusive'))}</h2>
           <p>{result.scenario.title}</p></div>
         <InvestigationStatus status={result.verification.assessment}/>
       </div>
       <div className="okai-notice" role="note">{notice}</div>
+      {result.workloadOutcome && result.workloadOutcome !== 'supported' && <p>
+        {result.workloadOutcome === 'abstained' ? 'The authorized observations do not support a finding.' : result.summary}
+      </p>}
       <dl className="okai-metadata">
         <div><dt>Evidence basis</dt><dd>{label(result.verification.basis)}</dd></div>
         <div><dt>{recorded ? 'Capture time' : 'Fixture collected'}</dt><dd><time dateTime={result.source.observedAt}>{formatObservedAt(result.source.observedAt)}</time></dd></div>
@@ -191,7 +233,7 @@ function InvestigationResult({ result, notice }: { result: Result; notice: strin
         </>}
       </dl>
     </section>
-    <section className="panel" aria-labelledby="okai-claims">
+    {(!workloadTitle || result.hypotheses.length > 0) && <section className="panel" aria-labelledby="okai-claims">
       <h2 id="okai-claims">Investigation claims</h2>
       {result.hypotheses.map((hypothesis) => <div className="okai-hypothesis" key={hypothesis.id}>
         <h3>{hypothesis.statement}</h3><InvestigationStatus status={hypothesis.status}/>
@@ -206,28 +248,47 @@ function InvestigationResult({ result, notice }: { result: Result; notice: strin
             <InvestigationStatus status={claim.status}/>
           </li>
         })}</ul>
+        {Boolean(hypothesis.counters?.length) && <><h4>Counter-evidence</h4>
+          <ul>{hypothesis.counters?.map((id) => <li key={id}><a href={linkFor(id)}>Evidence {id}</a></li>)}</ul>
+        </>}
+        {hypothesis.counterEvidenceStatus === 'none_found' && <p>No counter-evidence found in the recorded capture.</p>}
       </div>)}
-    </section>
+    </section>}
     <section className="panel" aria-labelledby="okai-evidence">
       <h2 id="okai-evidence">Evidence</h2>
       <ul>{result.evidence.map((item) => {
         const link = linkFor(item.id)
         return <li key={item.id}>
-          <div>{link ? <a href={link}>{item.id}</a> : <strong>{item.id}</strong>}<small>{item.type}</small></div>
+          <div>{link ? <a href={link} onClick={workloadTitle ? (event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            event.preventDefault()
+            setInspection(undefined)
+            setSelectedEvidence({ id: item.id, href: link })
+          } : undefined}>{item.id}</a> : <strong>{item.id}</strong>}<small>{item.type}{item.origin && ` · ${item.origin}`}</small></div>
           <InvestigationStatus status={item.clusterBinding === 'bound' ? item.integrity : item.clusterBinding}>
             {label(item.integrity)} · {label(item.clusterBinding)}
           </InvestigationStatus>
         </li>
       })}</ul>
+      {selectedEvidence && <div className="okai-notice" aria-live="polite">
+        <h3>Evidence details</h3>
+        {inspection?.id !== selectedEvidence.id ? <p>Loading evidence…</p>
+          : inspection.failed || !inspection.details ? <p>Evidence is unavailable.</p>
+            : <dl className="okai-metadata">
+              <div><dt>Source</dt><dd>{inspection.details.origin}</dd></div>
+              <div><dt>Observation</dt><dd>{inspection.details.type}</dd></div>
+              <div><dt>Collected</dt><dd><time dateTime={inspection.details.collectedAt}>{formatObservedAt(inspection.details.collectedAt)}</time></dd></div>
+            </dl>}
+      </div>}
     </section>
-    <section className="panel" aria-labelledby="okai-guidance">
+    {!workloadTitle && <section className="panel" aria-labelledby="okai-guidance">
       <h2 id="okai-guidance">Recommendations</h2>
       {recommendations.length > 0
         ? <ul>{recommendations.map((item) => <li key={item.id}>
           <strong>{item.text}</strong><span className="okai-status">Not executed</span>
         </li>)}</ul>
         : <p>No evidence-backed recommendation is available for this result.</p>}
-    </section>
+    </section>}
   </div>
 }
 
@@ -238,6 +299,7 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [pending, setPending] = useState(false)
+  const [status, setStatus] = useState('')
   const running = useRef<AbortController | null>(null)
   const scenario = scenarios.find(({ id }) => id === selected)
   useEffect(() => {
@@ -246,15 +308,17 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
       .then(({ data: { scenarios: items } }) => {
         if (controller.signal.aborted) return
         const curated = items.filter(({ id, synthetic }) => synthetic === true && EVIDENCE_ID.test(id))
-          .filter((item) => !functional || validTarget(item.target))
+          .filter((item) => (!functional && !item.evaluation) || validTarget(item.target))
+        const contextualId = /^#\/ask-okai\/([a-z0-9][a-z0-9-]{0,62})$/.exec(window.location.hash)?.[1]
         setScenarios(curated)
-        setSelected(curated[0]?.id ?? '')
+        setSelected(curated.find((item) => item.evaluation && item.id === contextualId)?.id ?? curated[0]?.id ?? '')
       })
       .catch((problem: Error) => { if (!controller.signal.aborted) setError(problem instanceof InvestigationMessage ? problem.message : 'Fixture scenarios could not be loaded.') })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => {
       controller.abort()
       running.current?.abort()
+      running.current = null
     }
   }, [functional, onAccessDenied])
 
@@ -262,6 +326,7 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
     if (running.current || !scenario) return
     const token = csrfToken(document.cookie)
     setError('')
+    setStatus('')
     setResult(undefined)
     if (!token) {
       onAccessDenied()
@@ -284,10 +349,12 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
           && recorded.analysis.kind === 'port-produced' && ollamaProducer(recorded.analysis.producer))
         || (recorded.schema === RECORDED_SCHEMA && recorded.source.kind === 'recorded-synthetic-pod'
           && recorded.analysis.kind === 'port-produced' && ollamaProducer(recorded.analysis.producer))
+        || (scenario.evaluation === true && validWorkloadResult(recorded, scenario))
       if (!supported || (functional !== isFunctionalResult(recorded.schema))
         || recorded.scenario.synthetic !== true || recorded.scenario.id !== selected
         || recorded.source.freshness !== 'Unknown' || recorded.source.liveClusterAccess !== false
         || recorded.analysis.liveModel !== isFunctionalResult(recorded.schema)
+        || (recorded.source.kind === 'adr021-recorded-fixture') !== (scenario.evaluation === true)
         || !RESULT_ID.test(recorded.investigationId)
         || !['completed', 'inconclusive'].includes(recorded.outcome)) {
         throw new InvestigationMessage(REJECTED_RESULT)
@@ -307,12 +374,15 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
       if (!controller.signal.aborted) setError(deadline.aborted ? FAILURE_MESSAGES.get('timeout')!
         : problem instanceof InvestigationMessage ? problem.message : REJECTED_RESULT)
     } finally {
-      running.current = null
-      if (!controller.signal.aborted) setPending(false)
+      if (running.current === controller) {
+        running.current = null
+        setPending(false)
+      }
     }
   }
 
-  const subtitle = result?.data.schema === RECORDED_SCHEMA ? 'Recorded synthetic Pod evidence · Local model-assisted analysis'
+  const subtitle = scenario?.evaluation ? 'Local evaluation · Recorded synthetic evidence'
+    : result?.data.schema === RECORDED_SCHEMA ? 'Recorded synthetic Pod evidence · Local model-assisted analysis'
     : (result?.data.schema === FUNCTIONAL_SCHEMA) ? 'Synthetic fixture · Local model-assisted analysis'
     : result?.data.schema === TYPED_SCHEMA ? 'Synthetic fixture · Deterministic analysis'
       : result ? 'Synthetic fixture · Recorded analysis' : functional ? 'Investigate a synthetic Pod status snapshot using the local model.' : 'Synthetic fixture analysis'
@@ -327,21 +397,47 @@ export default function AskOkai({ functional = false, onAccessDenied }: { functi
         <label htmlFor="okai-scenario">Investigation scenario</label>
         <div className="okai-picker-actions">
           <select id="okai-scenario" value={selected} disabled={pending || !scenarios.length}
-            onChange={(event) => { setSelected(event.target.value); setResult(undefined); setError('') }}>
+            onChange={(event) => { setSelected(event.target.value); setResult(undefined); setError(''); setStatus('') }}>
             {!scenarios.length && <option value="">No scenarios available</option>}
             {scenarios.map(({ id, title }) => <option value={id} key={id}>{title}</option>)}
           </select>
           <button type="button" className="primary-button" onClick={() => void investigate()} disabled={pending || !selected}>Ask OKAI</button>
+          {pending && scenario?.evaluation && <button type="button" className="secondary-button" onClick={() => {
+            running.current?.abort()
+            setStatus('Investigation cancelled.')
+          }}>Cancel</button>}
         </div>
-        {functional && validTarget(scenario?.target) && <dl className="okai-metadata okai-context" aria-label="Selected workload context">
+        {(functional || scenario?.evaluation) && validTarget(scenario?.target) && <dl className="okai-metadata okai-context" aria-label="Selected workload context">
           <div><dt>Workload</dt><dd>{scenario.target.workload.kind} / {scenario.target.workload.name}</dd></div>
           <div><dt>Namespace</dt><dd>{scenario.target.namespace}</dd></div>
           <div><dt>Fixture cluster</dt><dd>{scenario.target.cluster}</dd></div>
+          {scenario.evaluation && <div><dt>Requested window</dt><dd>{scenario.timeRange === 'PT1H' ? 'Trailing hour' : 'Trailing 730 days'}</dd></div>}
         </dl>}
       </>}
       {pending && <p className="okai-progress" role="status">{functional ? 'Evaluating the fixture and verifying evidence…' : 'Evaluating the synthetic fixture…'}</p>}
       {error && <p role="alert">{error}</p>}
+      {status && <p role="status">{status}</p>}
     </section>
-    {result && <InvestigationResult result={result.data} notice={result.notice}/>}
+    {result && <InvestigationResult key={result.data.investigationId} result={result.data} notice={result.notice} onAccessDenied={onAccessDenied}/>}
   </div>
+}
+
+export function WorkloadInvestigationLinks({ onAccessDenied }: { onAccessDenied: () => void }) {
+  const [scenarios, setScenarios] = useState<Scenario[]>([])
+  useEffect(() => {
+    const controller = new AbortController()
+    request<{ scenarios: Scenario[] }>(`${INVESTIGATIONS}/scenarios`, 'InvestigationScenarioList',
+      { signal: controller.signal }, onAccessDenied)
+      .then(({ data }) => {
+        if (!controller.signal.aborted) setScenarios(data.scenarios.filter((item) =>
+          item.evaluation && EVIDENCE_ID.test(item.id) && validTarget(item.target)))
+      }).catch(() => {})
+    return () => controller.abort()
+  }, [onAccessDenied])
+  if (!scenarios.length) return null
+  return <section className="panel" aria-labelledby="okai-evaluation-workloads">
+    <h2 id="okai-evaluation-workloads">Recorded evaluation workloads</h2>
+    <ul>{scenarios.filter(({ timeRange }) => timeRange === 'PT1H').map(({ id, target }) =>
+      <li key={id}><a href={`#/ask-okai/${id}`}>Investigate {target.namespace}/{target.workload.name} with OK AI</a></li>)}</ul>
+  </section>
 }

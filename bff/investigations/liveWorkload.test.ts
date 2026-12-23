@@ -1,3 +1,8 @@
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, it, vi } from 'vitest'
 import { createLiveWorkloadEvaluation, loadLiveWorkloadEvaluation } from './liveWorkload.mjs'
 
@@ -99,4 +104,43 @@ it('binds duplicate workload names to their authorized Kind cluster', async () =
   await expect(evaluation.evaluate(input('kind-b-workload'))).resolves.toMatchObject({
     liveModel: false, report: { workloadOutcome: 'abstained' },
   })
+})
+
+it('rejects live signals in a historical response even when its scope and timing match', async () => {
+  const evaluation = createLiveWorkloadEvaluation({
+    pilot, investigate: async () => report({ effective_time_range: { start: '2024-12-23T14:00:00.000Z', end } }),
+    issueToken: async () => 'synthetic', now,
+  })
+  await expect(evaluation.evaluate(input('wp01-healthy-history'))).rejects.toThrow('outside its coverage')
+})
+
+it('allows the isolated Kind facade only from a loopback Console origin', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'okai-kind-gate-'))
+  try {
+    const privateKeyFile = join(directory, 'fixture-key.pem')
+    const caFile = join(directory, 'fixture-ca.pem')
+    const configPath = join(directory, 'config.json')
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    await writeFile(privateKeyFile, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
+    await writeFile(caFile, 'fixture CA read during composition only')
+    await writeFile(configPath, JSON.stringify({
+      ...pilot, privateKeyFile, caFile, facadeOrigin: 'https://127.0.0.1:58422',
+    }))
+    const env = {
+      OK_CONSOLE_WP04B_CONFIG_FILE: configPath,
+      OK_CONSOLE_WP06_KIND_EVALUATION: 'true',
+      OK_CONSOLE_PROFILE: 'ok-kubernetes-dev',
+      OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes',
+      OK_CONSOLE_SESSION_STORE_MODE: 'postgres',
+      OK_CONSOLE_OIDC_ENABLED: 'true',
+      OK_CONSOLE_OIDC_PROVIDER_ID: pilot.providerId,
+      OK_CONSOLE_SESSION_EPOCH: pilot.deploymentEpoch,
+      OK_CONSOLE_ORIGIN: 'https://127.0.0.1:58421',
+    }
+    await expect(loadLiveWorkloadEvaluation(env)).resolves.toMatchObject({ live: true })
+    await expect(loadLiveWorkloadEvaluation({ ...env, OK_CONSOLE_ORIGIN: 'https://shared.example.test' }))
+      .rejects.toThrow('Invalid WP04b pilot identity or credential reference')
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })

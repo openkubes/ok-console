@@ -135,7 +135,7 @@ function validFunctionalResult(result: Result, target: Target) {
       item.id === factRef?.split('#')[0] && item.integrity === 'verified' && item.clusterBinding === 'bound'))
 }
 
-function validWorkloadResult(result: Result, scenario: Scenario) {
+export function validWorkloadResult(result: Result, scenario: Scenario) {
   const { workloadOutcome, summary, evidence, hypotheses } = result
   const live = scenario.evidenceMode === 'live'
   const coverageOnly = workloadOutcome === 'abstained' && Array.isArray(evidence)

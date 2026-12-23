@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { PRESENTATION_CONTRACT_VERSION } from '../../domain/presentationContract'
-import AskOkai from '../AskOkai'
+import AskOkai, { validWorkloadResult } from '../AskOkai'
 import { clearInvestigationHistory, currentHistoryOwner, recordInvestigation, useInvestigationHistory } from './history'
 
 const sessionA = 'a'.repeat(48)
@@ -89,4 +89,47 @@ it('selects only the authorized catalog entries for the chosen cluster', async (
   fireEvent.click(screen.getByRole('button', { name: /^Investigate$/ }))
   await waitFor(() => expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST'
     && init.body === '{"scenarioId":"kind-b-workload"}')).toBe(true))
+})
+
+const historicalScenario = {
+  id: 'kind-b-history', title: 'Historical coverage', synthetic: true as const, evaluation: true as const,
+  timeRange: 'P730D' as const, evidenceMode: 'live' as const,
+  target: { cluster: 'okai-wp06-b', namespace: 'okai-diagnostics-synthetic',
+    workload: { kind: 'Deployment' as const, name: 'wp01-healthy' } },
+}
+const historicalReport = {
+  investigationId: 'inv-00000000-0000-4000-8000-000000000000',
+  scenario: historicalScenario, target: historicalScenario.target,
+  outcome: 'inconclusive' as const, workloadOutcome: 'abstained' as const,
+  source: { kind: 'adr021-live-synthetic' as const, liveClusterAccess: true, freshness: 'Unknown' as const,
+    observedAt: '2026-12-23T14:00:00Z' },
+  analysis: { kind: 'port-produced' as const, liveModel: true }, summary: 'Insufficient evidence.',
+  verification: { basis: 'insufficient' as const, assessment: 'unverifiable' as const },
+  recommendations: [], hypotheses: [],
+  evidence: [{ id: 'wp04b-deployment-status', type: 'deployment-status', origin: 'Live synthetic' as const,
+    integrity: 'facade_verified' as const, clusterBinding: 'bound' as const }],
+}
+
+it('validates workload reports against historical coverage independently of general acceptance', () => {
+  expect(validWorkloadResult(historicalReport, { ...historicalScenario, timeRange: 'PT1H' })).toBe(true)
+  expect(validWorkloadResult(historicalReport, historicalScenario)).toBe(false)
+})
+
+it('rejects a historical report carrying live signals at the general acceptance boundary', async () => {
+  ownerCookie()
+  // Non-evaluation fixture results do not pass through validWorkloadResult.
+  const scenario = { ...historicalScenario, evaluation: false }
+  const data = {
+    ...historicalReport, scenario, outcome: 'completed', workloadOutcome: 'healthy',
+    source: { ...historicalReport.source, kind: 'fixture' },
+    analysis: { ...historicalReport.analysis, kind: 'recorded' },
+    evidence: [],
+  }
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'POST'
+    ? Response.json({ apiVersion: PRESENTATION_CONTRACT_VERSION, kind: 'InvestigationResult', data,
+      meta: { warnings: [{ code: 'SYNTHETIC_FIXTURE', message: 'Fixture test' }] } })
+    : Response.json({ apiVersion: PRESENTATION_CONTRACT_VERSION, kind: 'InvestigationScenarioList', data: { scenarios: [scenario] } })))
+  render(<AskOkai live onAccessDenied={() => {}}/>)
+  fireEvent.click(await screen.findByRole('button', { name: /^Investigate$/ }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('incompatible fixture result')
 })

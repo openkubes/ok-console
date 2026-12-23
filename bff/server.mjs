@@ -79,7 +79,7 @@ export const createConsoleServer = async ({
     presentation: isolatedInvestigationTrial?.presentation, recordedSource: isolatedInvestigationTrial?.recordedSource,
     core: isolatedInvestigationTrial?.core, investigateFixture: isolatedInvestigationTrial?.investigateFixture,
     workloadEvaluation: isolatedInvestigationTrial?.workloadEvaluation }) : liveWorkload
-    ? createInvestigationService({ packs: new Map(), workloadEvaluation: liveWorkload, presentation: { startTimeoutMs: 42_000 } })
+    ? createInvestigationService({ packs: new Map(), workloadEvaluation: liveWorkload, presentation: { startTimeoutMs: 42_000, fixtureNotice: liveWorkload.notice } })
     : null
   const ok162Source = createOk162SecondarySource(env)
   let observedStateSource

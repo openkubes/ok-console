@@ -96,7 +96,8 @@ export const createInvestigationService = ({
     return { result, pack: typedEvidence ? { evidence: [typedEvidence] } : pack }
   }
 
-  const sourceUnavailable = () => new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The synthetic evidence is unavailable.', false)
+  const sourceUnavailable = () => new ConsoleBffError(503, 'SOURCE_UNAVAILABLE',
+    workloadEvaluation?.live ? 'The live synthetic evidence is unavailable.' : 'The synthetic evidence is unavailable.', false)
 
   async function evaluateRecorded({ scenarioId, correlationId, scope, deadline, signal, subject }) {
     let entry

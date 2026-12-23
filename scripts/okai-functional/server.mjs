@@ -47,7 +47,8 @@ async function privateFile(file, limit) {
   return readFile(file)
 }
 
-export async function createFunctionalBff({ directory, port = 58676, privateRuntime, transport, timeoutMs, staticRoot = presentation.staticRoot, recorded = false, tenant = 'platform' } = {}) {
+export async function createFunctionalBff({ directory, port = 58676, privateRuntime, transport, timeoutMs, staticRoot = presentation.staticRoot,
+  recorded = false, tenant = 'platform', workloadEvaluation } = {}) {
   const mock = !privateRuntime
   if (!['platform', 'tenant-b'].includes(tenant)) throw new Error('Unknown synthetic tenant.')
   if (mock ? (transport !== undefined || recorded) : (typeof transport !== 'function')) {
@@ -82,7 +83,11 @@ export async function createFunctionalBff({ directory, port = 58676, privateRunt
     OK_CONSOLE_AUTHORIZATION_REVISION: 'okai-functional-fixture',
   }
   await privateFile(env.OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE, 1024)
-  const investigateFixture = await createProfileBInvestigation({
+  if (workloadEvaluation && (!mock || tenant !== 'platform' || process.env.OKAI_ADR021_URL
+    || process.env.OKAI_WP03_LOCAL_EVALUATION !== 'recorded')) {
+    throw new Error('The recorded workload evaluation requires explicit opt-in on the isolated platform fixture.')
+  }
+  const investigateFixture = workloadEvaluation ? undefined : await createProfileBInvestigation({
     origin: process.env.OKAI_ADR021_URL, openapi: process.env.OKAI_ADR021_OPENAPI,
   })
   if (investigateFixture && (!mock || tenant !== 'platform')) {
@@ -94,15 +99,16 @@ export async function createFunctionalBff({ directory, port = 58676, privateRunt
     runtime = await createOkaiDevServer({
       env, tls,
       isolatedInvestigationTrial: {
-        policy: mock ? 'fixture-read-only' : policy, selectPack: mock ? (packs) => packs : selectPack,
-        recordedSource, core: privateRuntime?.core, investigateFixture,
+        policy: mock ? 'fixture-read-only' : policy,
+        selectPack: workloadEvaluation ? () => new Map() : mock ? (packs) => packs : selectPack,
+        recordedSource, core: privateRuntime?.core, investigateFixture, workloadEvaluation,
         presentation: Object.freeze({ ...presentation, staticRoot, ...(investigateFixture && {
           startTimeoutMs: 5_000,
           fixtureNotice: Object.freeze({
             code: 'SYNTHETIC_FIXTURE',
             message: 'ADR-021 Profile B returned scoped references over loopback HTTP. The Console verifies Pod claims against the recorded fixture.',
           }),
-        }) }),
+        }), ...(workloadEvaluation && { startTimeoutMs: 8_000, fixtureNotice: workloadEvaluation.notice }) }),
         direct: mock ? undefined : privateRuntime.createReasoning({ transport, timeoutMs }),
       },
     })
@@ -114,6 +120,7 @@ export async function createFunctionalBff({ directory, port = 58676, privateRunt
     ...runtime, origin: env.OK_CONSOLE_ORIGIN, certificate: tls.cert, closeRecorded: recordedSource?.close,
     issueFixtureSession: async (subject) => {
       const issued = await issueFixtureIdentity(runtime, env, subject)
+      if (subject === undefined) workloadEvaluation?.bindSession(issued)
       const [session] = fixtureBrowserCookies(issued, env.OK_CONSOLE_ORIGIN)
       return { origin: env.OK_CONSOLE_ORIGIN, cookie: session.name + '=' + session.value, csrfToken: issued.csrfToken }
     },

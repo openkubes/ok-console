@@ -20,6 +20,7 @@ export const fixtureObservedAt = (pack) => pack.evidence.map((item) => item.coll
 export const createInvestigationService = ({
   packs, now = () => new Date(), newId = () => `inv-${randomUUID()}`, maxStored = MAX_STORED_INVESTIGATIONS, core,
   evidenceSource = core?.createTypedFixtureSource(packs), direct, admitStart, presentation, recordedSource, investigateFixture,
+  workloadEvaluation,
 }) => {
   const reasonWithinBudget = createReasoningBudget({ reasoning: direct?.reasoning ?? core?.deterministicReasoning, direct: Boolean(direct) })
   const invokeReasoning = core ? async (...args) => {
@@ -50,7 +51,7 @@ export const createInvestigationService = ({
     return () => { activeRequests -= 1 }
   }
 
-  const listScenarios = (scope) => Array.from(packs.values(), ({ pack, packDigest }) => ({
+  const listScenarios = (scope, context) => Array.from(packs.values(), ({ pack, packDigest }) => ({
     id: pack.scenario.id,
     title: pack.scenario.title,
     description: pack.scenario.description,
@@ -59,13 +60,15 @@ export const createInvestigationService = ({
     target: structuredClone(pack.target),
     packDigest,
     fixtureObservedAt: fixtureObservedAt(pack),
-  })).concat(recordedSource?.list(scope) ?? [])
+  })).concat(recordedSource?.list(scope) ?? [], workloadEvaluation?.list(context) ?? [])
 
-  const formatResult = ({ pack, packDigest, correlationId, startedAt, verified, analysis, typedEvidence, provenance, source }) => {
+  const formatResult = ({ pack, packDigest, correlationId, startedAt, verified, analysis, typedEvidence, provenance, source, workloadOutcome, summary }) => {
     const investigationId = newId()
     const deterministic = {
       ...(typedEvidence ? { schema: provenance ? provenance.resultSchema : TYPED_RESULT_SCHEMA } : {}),
-      scenario: { id: pack.scenario.id, title: pack.scenario.title, description: pack.scenario.description, fixture: pack.scenario.fixture, synthetic: true, ...(source ? { evidenceMode: 'recorded' } : {}) },
+      scenario: { id: pack.scenario.id, title: pack.scenario.title, description: pack.scenario.description,
+        fixture: pack.scenario.fixture, synthetic: true,
+        ...(workloadOutcome ? { evaluation: true } : source ? { evidenceMode: 'recorded' } : {}) },
       target: structuredClone(pack.target),
       // Three different times are kept apart: source.observedAt is the fixture's recorded collection time,
       // startedAt/completedAt are this Console's evaluation time, and freshness is Unknown because nothing
@@ -78,6 +81,7 @@ export const createInvestigationService = ({
       verification: verified.verification,
       recommendations: verified.recommendations,
       outcome: verified.outcome,
+      ...(workloadOutcome ? { workloadOutcome, summary } : {}),
     }
     const result = {
       investigationId,
@@ -110,7 +114,24 @@ export const createInvestigationService = ({
       typedEvidence: evaluation.evidence, provenance: { ...direct, resultSchema: recordedSource.resultSchema } })
   }
 
-  const evaluate = ({ scenarioId, correlationId, scope, deadline, signal, subject }) => {
+  async function evaluateWorkload({ scenarioId, context, correlationId, deadline, signal }) {
+    const startedAt = now().toISOString()
+    try {
+      const evaluated = await workloadEvaluation.evaluate({ scenarioId, context, correlationId, deadline, signal })
+      if (!evaluated) return null
+      const { scenario, target, report, observedAt } = evaluated
+      const { workloadOutcome, summary, ...verified } = report
+      return formatResult({
+        pack: { scenario, target, evidence: verified.evidence }, correlationId, startedAt, workloadOutcome, summary,
+        source: { kind: 'adr021-recorded-fixture', liveClusterAccess: false, observedAt, freshness: 'Unknown' },
+        verified: { ...verified, recommendations: [], outcome: workloadOutcome === 'abstained' ? 'inconclusive' : 'completed' },
+        analysis: { kind: 'recorded', liveModel: false },
+      })
+    } catch { throw sourceUnavailable() }
+  }
+
+  const evaluate = ({ scenarioId, correlationId, scope, deadline, signal, subject, context }) => {
+    if (workloadEvaluation) return evaluateWorkload({ scenarioId, context, correlationId, deadline, signal })
     const entry = packs.get(scenarioId)
     if (!entry) return recordedSource ? evaluateRecorded({ scenarioId, correlationId, scope, deadline, signal, subject }) : null
     const { pack, packDigest } = entry
@@ -177,6 +198,7 @@ export const createInvestigationService = ({
       integrity: verdict.integrity,
       clusterBinding: verdict.clusterBinding,
       synthetic: true,
+      ...(item.origin ? { origin: item.origin, status: item.status } : {}),
       ...(stored.result.source.kind === 'recorded-synthetic-pod' ? {
         provenance: stored.result.source.provenance, envelopeDigest: stored.result.source.envelopeDigest,
         provenanceVerification: 'verified',
@@ -188,5 +210,6 @@ export const createInvestigationService = ({
     return includeRepresentation ? { data, resultSchema: stored.result.schema } : data
   }
 
-  return { listScenarios, begin, evaluate, commit, get, evidence, admitStart, presentation }
+  return { listScenarios, begin, evaluate, commit, get, evidence,
+    admitStart: workloadEvaluation?.admits ?? admitStart, recheckStart: workloadEvaluation?.admits, presentation }
 }

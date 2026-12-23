@@ -36,6 +36,8 @@ import { localUsersEnabled } from './identity/localUsersClient'
 const GetKubeconfig = import.meta.env.DEV ? lazy(() => import('./kubeconfig/GetKubeconfig')) : null
 const WjaxClusterView = import.meta.env.DEV ? lazy(() => import('./wjax/WjaxClusterView')) : null
 const AskOkai = import.meta.env.MODE === 'okai-fixture' ? lazy(() => import('./investigations/AskOkai')) : null
+const WorkloadInvestigationLinks = import.meta.env.MODE === 'okai-fixture'
+  ? lazy(() => import('./investigations/AskOkai').then(({ WorkloadInvestigationLinks }) => ({ default: WorkloadInvestigationLinks }))) : null
 const OkAiHub = import.meta.env.MODE === 'okai-fixture' ? lazy(() => import('./investigations/OkAiHub')) : null
 const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identity/UserProjectManagement')) : null
 
@@ -1026,7 +1028,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <PageTitle eyebrow="Infrastructure inventory" title="Virtual Machines" description="Read-only virtual machine inventory across the connected infrastructure clusters visible to you."/>
       <VirtualMachineInventoryView {...vmCoverage} showClusters/>
     </>
-    : page === 'workloads' ? <Workloads claims={data.claims} data={data} openEvidence={setSelectedEvidence} onSessionEnded={endSession}/>
+    : page === 'workloads' ? <>
+      <Workloads claims={data.claims} data={data} openEvidence={setSelectedEvidence} onSessionEnded={endSession}/>
+      {okAiAccessible && WorkloadInvestigationLinks && <Suspense fallback={null}><WorkloadInvestigationLinks onAccessDenied={checkDemoSession}/></Suspense>}
+    </>
     : page === 'workspaces' ? <DeveloperWorkspaces/>
     : page === 'agents' ? <Agents data={data} openEvidence={setSelectedEvidence}/>
     : page === 'capabilities' ? <Capabilities data={data} openEvidence={setSelectedEvidence}/>

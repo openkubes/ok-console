@@ -1,4 +1,4 @@
-// Dev-only client for the platform-owned Profile B loopback fixture.
+// Shared client for the platform-owned local ADR-021 evaluation endpoints.
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { request } from 'node:http'
@@ -11,13 +11,13 @@ const OPENAPI_1_1_0 = 'a8cff55430159bf54ef399566f8af821eaa295115134205af01c25fb0
 const MAX_RESPONSE_BYTES = 64 * 1024
 const PROFILE_B_EVIDENCE = new Set(['events', 'logs', 'describe'])
 
-async function readProfileB(url, payload, correlationId, signal) {
+async function readInvestigation(url, payload, correlationId, signal, bearer) {
   const response = await new Promise((resolve, reject) => {
     const body = JSON.stringify(payload)
     const outbound = request(url, {
       method: 'POST', agent: false, signal,
       headers: {
-        Authorization: 'Bearer profile-b-offline-fixture',
+        Authorization: 'Bearer ' + bearer,
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(body),
         'X-Request-Id': correlationId,
@@ -28,13 +28,13 @@ async function readProfileB(url, payload, correlationId, signal) {
   })
   try {
     if (response.statusCode !== 200 || response.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
-      throw new Error('Profile B did not return a JSON workload investigation.')
+      throw new Error('ADR-021 did not return a JSON workload investigation.')
     }
     const chunks = []
     let size = 0
     for await (const chunk of response) {
       size += chunk.length
-      if (size > MAX_RESPONSE_BYTES) throw new Error('Profile B response exceeds the fixture limit.')
+      if (size > MAX_RESPONSE_BYTES) throw new Error('ADR-021 response exceeds the fixture limit.')
       chunks.push(chunk)
     }
     return { report: JSON.parse(Buffer.concat(chunks).toString('utf8')), invocationId: response.headers['x-invocation-id'] }
@@ -58,15 +58,14 @@ function validEvidence(report, target) {
     (cause.counter_evidence_status === 'found') === (cause.contradicting_evidence_refs.length > 0))
 }
 
-export async function createProfileBInvestigation({ origin, openapi }) {
-  if (!origin && !openapi) return undefined
+export async function createAdr021Client({ origin, openapi }) {
   if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin ?? '') || !openapi) {
-    throw new Error('Configure Profile B with an explicit HTTP loopback origin and the pinned OpenAPI file.')
+    throw new Error('Configure ADR-021 with an explicit HTTP loopback origin and the pinned OpenAPI file.')
   }
   const url = new URL(OPERATION, origin)
   const bytes = await readFile(openapi)
   if (createHash('sha256').update(bytes).digest('hex') !== OPENAPI_1_1_0) {
-    throw new Error('Profile B requires the accepted ADR-021 OpenAPI 1.1.0 file.')
+    throw new Error('The local evaluation requires the accepted ADR-021 OpenAPI 1.1.0 file.')
   }
   const document = load(bytes.toString('utf8'))
   const operation = document.paths[OPERATION].post
@@ -76,20 +75,29 @@ export async function createProfileBInvestigation({ origin, openapi }) {
   const validInput = compile(operation.requestBody.content['application/json'].schema)
   const validReport = compile(operation.responses['200'].content['application/json'].schema)
 
-  return async ({ target, correlationId, deadline, signal }) => {
-    const payload = { cluster: target.cluster, namespace: target.namespace, workload: target.workload.name }
+  return async ({ payload, correlationId, deadline, signal, bearer }) => {
     const remaining = Math.ceil(deadline - performance.now())
-    if (remaining <= 0 || !validInput(payload)) throw new Error('Profile B request could not be admitted.')
+    if (remaining <= 0 || !validInput(payload)) throw new Error('ADR-021 request could not be admitted.')
     const budget = AbortSignal.any([signal, AbortSignal.timeout(remaining)])
     budget.throwIfAborted()
-    const { report, invocationId } = await readProfileB(url, payload, correlationId, budget)
+    const { report, invocationId } = await readInvestigation(url, payload, correlationId, budget, bearer)
     if (!validReport(report) || report.invocation_id !== invocationId ||
-      !Object.entries(payload).every(([key, value]) => report[key] === value) ||
-      Date.parse(report.effective_time_range.start) > Date.parse(report.effective_time_range.end) ||
-      !validEvidence(report, payload)) {
-      throw new Error('Profile B returned an invalid or insufficient workload investigation.')
+      !['cluster', 'namespace', 'workload'].every((key) => report[key] === payload[key]) ||
+      Date.parse(report.effective_time_range.start) > Date.parse(report.effective_time_range.end)) {
+      throw new Error('ADR-021 returned an invalid or unbound workload investigation.')
     }
     budget.throwIfAborted()
-    return 'ADR-021 Profile B (OpenAPI 1.1.0), invocation ' + invocationId
+    return report
+  }
+}
+
+export async function createProfileBInvestigation({ origin, openapi }) {
+  if (!origin && !openapi) return undefined
+  const investigate = await createAdr021Client({ origin, openapi })
+  return async ({ target, correlationId, deadline, signal }) => {
+    const payload = { cluster: target.cluster, namespace: target.namespace, workload: target.workload.name }
+    const report = await investigate({ payload, correlationId, deadline, signal, bearer: 'profile-b-offline-fixture' })
+    if (!validEvidence(report, payload)) throw new Error('Profile B returned invalid or insufficient evidence.')
+    return 'ADR-021 Profile B (OpenAPI 1.1.0), invocation ' + report.invocation_id
   }
 }

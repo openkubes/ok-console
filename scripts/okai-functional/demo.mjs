@@ -136,11 +136,15 @@ export async function withShutdownSignal(action) {
 async function run(root, { recorded = false, mock = false }, signal, stop) {
   hint = 'Use a development shell for the functional demo.'
   if (process.env.NODE_ENV === 'production') throw new Error('Functional demo requires development.')
+  const workloadMode = process.env.OKAI_WP03_LOCAL_EVALUATION
+  if (workloadMode !== undefined && (!mock || workloadMode !== 'recorded' || process.env.OKAI_ADR021_URL)) {
+    throw new Error('Use the explicit recorded workload evaluation with the synthetic demo.')
+  }
   if (!mock && (process.env.OKAI_ADR021_URL || process.env.OKAI_ADR021_OPENAPI)) {
     throw new Error('Use the public mock demo for the ADR-021 Profile B fixture.')
   }
   const stopped = once(signal, 'abort')
-  let bff, release, postgres, runtime, browser, provider, clean = false
+  let bff, release, postgres, runtime, browser, provider, workload, clean = false
   try {
     hint = 'Install the local repository dependencies with Node 24.'
     bff = await import('./server.mjs')
@@ -167,9 +171,15 @@ async function run(root, { recorded = false, mock = false }, signal, stop) {
     postgres = await startSupervisedDatabase(root, fixture)
     await prepareDatabase(root, fixture, postgres, signal)
     signal.throwIfAborted()
+    if (workloadMode) {
+      hint = 'Check the pinned WP03 evaluation inputs and the local facade virtual environment.'
+      const { startRecordedWorkloadEvaluation } = await import('./workload-evaluation.mjs')
+      workload = await startRecordedWorkloadEvaluation()
+      signal.throwIfAborted()
+    }
     hint = `Check the fixture session database and that loopback port ${bffPort} is free.`
     runtime = await bff.createFunctionalBff({ directory: fixture.directory, port: bffPort,
-      privateRuntime, transport: provider?.transport, recorded })
+      privateRuntime, transport: provider?.transport, recorded, workloadEvaluation: workload?.evaluation })
     if (!await runtime.sessionRuntime.ready()) throw new Error('Fixture database unavailable.')
     signal.throwIfAborted()
     await bff.listen(runtime)
@@ -188,11 +198,16 @@ async function run(root, { recorded = false, mock = false }, signal, stop) {
     const page = context.pages()[0]
     await page.goto(runtime.origin + '/#/ask-okai')
     await page.getByRole('combobox', { name: 'Investigation scenario' }).waitFor({ timeout: 8000 })
+    if (workload) {
+      await page.getByRole('option', { name: 'Healthy Deployment' }).waitFor({ state: 'attached', timeout: 8000 })
+      await page.goto(runtime.origin + '/#/ok-ai')
+    }
     signal.throwIfAborted()
     console.log('Ask OKAI synthetic fixture demo is running at ' + runtime.origin + '.')
     await Promise.race([
       stopped, postgres.exited.then(() => { throw new Error('Fixture PostgreSQL exited.') }),
       ...(provider ? [provider.exited.then(() => { throw new Error('Dedicated Ollama exited.') })] : []),
+      ...(workload ? [workload.exited.then(() => { throw new Error('Evaluation facade exited.') })] : []),
     ])
   } catch (error) {
     if (!signal.aborted) throw error
@@ -201,7 +216,9 @@ async function run(root, { recorded = false, mock = false }, signal, stop) {
       try {
         try { await browser?.close() } finally { if (runtime) await bff.close(runtime) }
       } finally {
-        try { await postgres?.stop() } finally { await provider?.stop() }
+        try { await postgres?.stop() } finally {
+          try { await provider?.stop() } finally { await workload?.stop() }
+        }
       }
       clean = true
     } finally {

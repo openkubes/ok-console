@@ -10,6 +10,7 @@ import { loadPrivateRuntime } from './private-runtime.mjs'
 
 process.umask(0o077)
 const localRuntime = process.env.OKAI_TEST_LOCAL === '1'
+const workloadEvaluation = process.env.OKAI_WP03_LOCAL_EVALUATION === 'recorded'
 if (localRuntime && (process.env.OKAI_ADR021_URL || process.env.OKAI_ADR021_OPENAPI)) {
   throw new Error('Use the public mock tests for the ADR-021 Profile B fixture.')
 }
@@ -43,8 +44,9 @@ try {
   await run(['node_modules/vite/bin/vite.js', 'build', '--mode', 'okai-fixture', '--outDir', assets],
     { ...env, VITE_CONSOLE_DATA_MODE: 'bff', VITE_CONSOLE_AUTH_MODE: 'oidc', VITE_CONSOLE_PUBLIC_DEMO: 'false',
       VITE_OKAI_POLICY_SHA256: privateRuntime?.POD_STATUS_POLICY.sha256 ?? '' })
-  const selection = localRuntime ? ['maintained.okai.ts', '--grep', 'private local']
-    : ['maintained.okai.ts', 'functional-tls.okai.ts', '--grep-invert', 'private local']
+  const selection = workloadEvaluation ? ['maintained.okai.ts', '--grep', 'recorded workload evaluation']
+    : localRuntime ? ['maintained.okai.ts', '--grep', 'private local']
+      : ['maintained.okai.ts', 'functional-tls.okai.ts', '--grep-invert', 'private local|recorded workload evaluation']
   await run(['node_modules/@playwright/test/cli.js', 'test', '-c', 'playwright.okai.config.ts',
     ...selection, '--output', join(root, 'browser')], env)
 } catch {

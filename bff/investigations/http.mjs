@@ -126,10 +126,13 @@ export const handleInvestigationHttp = async ({
       if (ready.owner !== admitted.owner) throw forbidden()
       if (service.admitStart && !service.admitStart(scenarioId, ready.context)) throw forbidden()
       checkActive()
-      const evaluated = await service.evaluate({ scenarioId, correlationId, scope: admitted.scope, subject: admitted.subject, deadline, signal })
+      const evaluated = await service.evaluate({
+        scenarioId, correlationId, scope: ready.scope, subject: ready.subject, context: ready.context, deadline, signal,
+      })
       if (!evaluated) throw new ConsoleBffError(404, 'NOT_FOUND', 'No synthetic investigation scenario exists with this id.')
       const current = await authorize()
       if (current.owner !== admitted.owner) throw forbidden()
+      if (service.recheckStart && !service.recheckStart(scenarioId, current.context)) throw forbidden()
 
       const { result } = evaluated
       const payload = boundedResponse('InvestigationResult', result, result.source.observedAt)
@@ -139,7 +142,7 @@ export const handleInvestigationHttp = async ({
     }
 
     if (pathname === SCENARIOS_PATH) {
-      const scenarios = service.listScenarios(admitted.scope)
+      const scenarios = service.listScenarios(admitted.scope, admitted.context)
       send(200, boundedResponse('InvestigationScenarioList', { scenarios }, scenarios.map((scenario) => scenario.fixtureObservedAt).sort().at(-1)))
       return
     }

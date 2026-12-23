@@ -11,12 +11,13 @@ import { launchTrustedChromium } from '../../scripts/okai-functional/browser-tru
 import { demoCookies } from '../../scripts/okai-functional/demo.mjs'
 import { loadPrivateRuntime } from '../../scripts/okai-functional/private-runtime.mjs'
 import { close, createFunctionalBff, listen } from '../../scripts/okai-functional/server.mjs'
+import { startRecordedWorkloadEvaluation } from '../../scripts/okai-functional/workload-evaluation.mjs'
 
 const directory = process.env.OKAI_FUNCTIONAL_DIRECTORY
 const web = process.env.OKAI_FUNCTIONAL_TEST_STATIC_ROOT
 test.skip(!directory || !web, 'Use make okai-test to prepare the disposable fixture environment.')
 
-async function setup(viewport: { width: number; height: number } | null, local = false) {
+async function setup(viewport: { width: number; height: number } | null, local = false, workload = false) {
   const probe = createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
   const address = probe.address()
@@ -25,11 +26,12 @@ async function setup(viewport: { width: number; height: number } | null, local =
   const privateRuntime = local ? await loadPrivateRuntime() : undefined
   const provider = privateRuntime ? await privateRuntime.startDedicatedProvider(directory, AbortSignal.timeout(45_000),
     new URL('../../scripts/okai-functional/workspace.mjs', import.meta.url).href) : undefined
+  const evaluation = workload ? await startRecordedWorkloadEvaluation() : undefined
   let runtime
   let browser
   try {
     runtime = await createFunctionalBff({ directory, privateRuntime, transport: provider?.transport,
-      recorded: local, port: address.port, staticRoot: pathToFileURL(web + '/') })
+      recorded: local, port: address.port, staticRoot: pathToFileURL(web + '/'), workloadEvaluation: evaluation?.evaluation })
     await listen(runtime)
     browser = await launchTrustedChromium(chromium, await readFile(join(directory, 'certificate.pem')), { headless: true, viewport })
     const page = browser.context.pages()[0]
@@ -37,12 +39,98 @@ async function setup(viewport: { width: number; height: number } | null, local =
       new URL(route.request().url()).origin === runtime.origin ? route.continue() : route.abort())
     await browser.context.addCookies(demoCookies(await runtime.issueFixtureSession()))
     await page.goto(runtime.origin + '/#/ask-okai')
-    return { runtime, page, browser, provider }
+    return { runtime, page, browser, provider, evaluation }
   } catch (error) {
-    try { await browser?.close() } finally { try { if (runtime) await close(runtime) } finally { await provider?.stop() } }
+    try { await browser?.close() } finally {
+      try { if (runtime) await close(runtime) } finally {
+        await evaluation?.stop()
+        await provider?.stop()
+      }
+    }
     throw error
   }
 }
+
+test('recorded workload evaluation through the authenticated ADR-021 boundary', async ({ viewport }, testInfo) => {
+  test.skip(process.env.OKAI_WP03_LOCAL_EVALUATION !== 'recorded', 'Requires explicit local evaluation opt-in.')
+  const { runtime, page, browser, evaluation } = await setup(viewport, false, true)
+  const evidenceDir = process.env.OKAI_WP03_EVIDENCE
+  async function screenshot(name: string) {
+    if (evidenceDir) await page.screenshot({ path: join(evidenceDir, `${testInfo.project.name}-${name}.png`), fullPage: true })
+  }
+  const path = '/api/console/v0/investigations'
+  try {
+    await page.goto(runtime.origin + '/#/ok-ai')
+    await expect(page.getByRole('heading', { name: 'OK AI Hub' })).toBeVisible()
+    await screenshot('hub')
+    await page.getByRole('link', { name: 'Open Ask OKAI' }).click()
+    await page.goto(runtime.origin + '/#/workloads')
+    await page.getByRole('link', { name: /Investigate .*\/wp01-crash with OK AI/ }).click()
+    const scenario = page.getByRole('combobox', { name: 'Investigation scenario' })
+    const button = page.getByRole('button', { name: 'Ask OKAI', exact: true })
+    await expect(scenario).toHaveValue('wp01-crash')
+    await expect(page.getByLabel('Selected workload context')).toContainText('wp01-crash')
+    await button.click()
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(page.getByText('Investigation cancelled.')).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Investigation result' })).toHaveCount(0)
+    await page.waitForTimeout(450)
+    await expect(page.getByRole('region', { name: 'Investigation result' })).toHaveCount(0)
+    await screenshot('cancelled')
+
+    let evidencePath = ''
+    const scenarios = [
+      ['wp01-healthy', 'Workload healthy', 'healthy'],
+      ['wp01-crash', 'Supported finding', 'supported'],
+      ['wp01-image', 'Supported finding', 'supported'],
+      ['wp01-no-endpoints', 'Supported finding', 'supported'],
+      ['wp01-healthy-history', 'Insufficient evidence', 'abstained'],
+    ]
+    for (const [id, heading, outcome] of scenarios) {
+      await scenario.selectOption(id)
+      const response = page.waitForResponse((reply) => reply.url().endsWith(path) && reply.request().method() === 'POST')
+      await button.click()
+      const reply = await response
+      expect(reply.status()).toBe(201)
+      const { data } = await reply.json()
+      expect(data).toMatchObject({ workloadOutcome: outcome, scenario: { id, evaluation: true },
+        source: { liveClusterAccess: false }, analysis: { liveModel: false } })
+      await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible()
+      await expect(page.getByText(/· Recorded synthetic/).first()).toBeVisible()
+      if (id === 'wp01-crash') {
+        await expect(page.getByText('No counter-evidence found in the recorded capture.')).toBeVisible()
+        const supporting = page.getByRole('link', { name: 'wp02-pod-status', exact: true })
+        evidencePath = (await supporting.getAttribute('href'))!
+        const evidenceResponse = page.waitForResponse((response) => response.url().endsWith(evidencePath))
+        await supporting.click()
+        const evidence = await (await evidenceResponse).json()
+        expect(evidence.data).toMatchObject({ origin: 'Recorded synthetic', status: 'available', synthetic: true })
+        await expect(page.getByRole('heading', { name: 'Evidence details' })).toBeVisible()
+      }
+      if (['wp01-crash', 'wp01-healthy-history'].includes(id)) await screenshot(id)
+    }
+    const extraFields = await page.evaluate(async (url) => {
+      const token = document.cookie.match(/__Host-ok_console_csrf=([^;]+)/)?.[1] ?? ''
+      return (await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+        body: JSON.stringify({ scenarioId: 'wp01-healthy', workload: 'unrelated' }) })).status
+    }, path)
+    expect(extraFields).toBe(400)
+    await page.route('**/api/console/v0/investigations', (route) => route.continue({
+      headers: { ...route.request().headers(), 'x-csrf-token': 'invalid' },
+    }), { times: 1 })
+    await button.click()
+    await expect(page.getByRole('alert')).toContainText('Access to this fixture investigation was denied.')
+    await browser.context.addCookies(demoCookies(await runtime.issueFixtureSession('fixture-operator')))
+    expect(await page.evaluate(async (url) => (await fetch(url)).status, evidencePath)).toBe(404)
+    expect(await page.evaluate(async (url) => {
+      const token = document.cookie.match(/__Host-ok_console_csrf=([^;]+)/)?.[1] ?? ''
+      return (await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+        body: JSON.stringify({ scenarioId: 'wp01-healthy' }) })).status
+    }, path)).toBe(403)
+  } finally {
+    try { await browser.close() } finally { try { await close(runtime) } finally { await evaluation?.stop() } }
+  }
+})
 
 async function verifySessionEnd({ runtime, page, browser }: Awaited<ReturnType<typeof setup>>) {
   const oidcRequests: string[] = []

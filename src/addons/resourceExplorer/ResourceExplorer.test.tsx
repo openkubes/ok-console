@@ -124,10 +124,12 @@ describe('Resource Explorer', () => {
       .map(row => [row.querySelector('th')?.textContent, row.querySelector('td')?.textContent])
     expect(fields.map(([field]) => field)).toEqual(['Namespace', 'Deployment', 'ReplicaSet', 'Phase', 'Readiness', 'UID', 'Resource version', 'Observed'])
     expect(fields.slice(0, 5)).toEqual([['Namespace', 'shop'], ['Deployment', 'web'], ['ReplicaSet', 'web-rs'], ['Phase', 'Running'], ['Readiness', 'Pending']])
+    expect(screen.getByRole('dialog', { name: 'web-2' })).toBeInTheDocument()
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Containers & events' }))
     expect(within(detail).getByRole('region', { name: 'web-2 containers' })).toBeInTheDocument()
     expect(within(detail).getAllByRole('region', { name: 'Kubernetes events' }).length).toBeGreaterThan(0)
     expect(document.body.textContent).not.toMatch(/apiVersion|metadata:|spec:|kind: Pod/)
-    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole('button', { name: 'Close web-2' }))
     expect(screen.queryByRole('region', { name: 'web-2 details' })).not.toBeInTheDocument()
   })
 

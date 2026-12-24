@@ -63,19 +63,33 @@ test('lists, filters and details the released Pods in every theme and viewport',
 
   await explorer.getByRole('combobox', { name: 'Namespace', exact: true }).selectOption('jobs')
   await expect(explorer.getByText('2 of 3 Pods')).toBeVisible()
-  await table.getByRole('button', { name: 'worker-7d9-abc' }).click()
+  const podButton = table.getByRole('button', { name: 'worker-7d9-abc' })
+  await podButton.click()
+  // The Pod detail is a side drawer with tabs; the Pod is part of the Explorer address.
+  await expect(page.getByRole('dialog', { name: 'worker-7d9-abc' })).toBeVisible()
+  await expect(page).toHaveURL(/#\/addons\/resource-explorer\?.*pod=worker-7d9-abc-uid/)
   const detail = explorer.getByRole('region', { name: 'worker-7d9-abc details' })
   await expect(detail).toContainText('It is not the Kubernetes object')
   await expect(detail.getByRole('region', { name: 'worker-7d9-abc released fields' })).toContainText('worker-rs')
+  await detail.getByRole('tab', { name: 'Containers & events' }).click()
   await expect(detail.getByRole('cell', { name: 'CrashLoopBackOff' })).toBeVisible()
   await expect(page.locator('body')).not.toContainText(/apiVersion|kind: Pod/)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(podButton).toBeFocused()
+  await expect(page).not.toHaveURL(/pod=/)
 
   for (const theme of ['Solarized Light', 'Light (Ice Blue)', 'Midnight']) {
     const name = theme.split(' ')[0].toLowerCase()
     await page.locator(`label[title="${theme}"]`).click()
+    // Each theme is checked with the Pod drawer open, then without it for the navigation.
+    await podButton.click()
+    await expect(detail.getByRole('region', { name: 'worker-7d9-abc released fields' })).toBeVisible()
     await noHorizontalOverflow(page)
     await assertWcagAa(page, testInfo, `resource-explorer-${name}`)
     await page.screenshot({ path: testInfo.outputPath(`resource-explorer-${name}.png`), fullPage: true })
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
     if (testInfo.project.name === 'chromium-compact') {
       // The expanded mobile navigation, with Add-ons marked as the current location.
       await openPrimaryNavigation(page)

@@ -6,6 +6,8 @@ import { PodDetail } from '../../workloadInventory'
 import type { AddOnPageProps } from '../contract'
 import { DataTable, type Column } from '../../ui/DataTable'
 import { StateMessage } from '../../ui/StateMessage'
+import { Drawer } from '../../ui/Drawer'
+import { Tabs } from '../../ui/Tabs'
 import { MAX_DEPLOYMENTS, MAX_PODS_PER_DEPLOYMENT, podRows, reachesBound, readyContainers, restarts, type ObservedInventory } from './pods'
 
 type View = { namespace: string; podUid: string }
@@ -31,9 +33,9 @@ const writeAddress = (address: Address, push: boolean) => {
 type Row = ReturnType<typeof podRows>[number]
 
 // Kite-style list: sortable columns over the released fields only; the Pod name opens its read-only detail.
-const columns = (openUid: string | undefined, detailId: string, open: (uid: string) => void): Column<Row>[] => [
+const columns = (openUid: string | undefined, open: (uid: string) => void): Column<Row>[] => [
   { id: 'pod', header: 'Pod', rowHeader: true, sortValue: row => row.pod.name, cell: ({ pod }) => <button type="button" className="text-button"
-    aria-expanded={openUid === pod.uid} aria-controls={openUid === pod.uid ? detailId : undefined}
+    aria-expanded={openUid === pod.uid} aria-haspopup="dialog"
     onClick={() => open(openUid === pod.uid ? '' : pod.uid)}>{pod.name}</button> },
   { id: 'namespace', header: 'Namespace', sortValue: row => row.deployment.namespace, cell: row => row.deployment.namespace },
   { id: 'deployment', header: 'Deployment', sortValue: row => row.deployment.name, cell: row => row.deployment.name },
@@ -42,6 +44,9 @@ const columns = (openUid: string | undefined, detailId: string, open: (uid: stri
   { id: 'ready', header: 'Ready', cell: row => readyContainers(row.pod) },
   { id: 'restarts', header: 'Restarts', sortValue: row => { const value = Number(restarts(row.pod)); return Number.isFinite(value) ? value : -1 }, cell: row => restarts(row.pod) },
 ]
+
+const DETAIL_TABS = ['Overview', 'Containers & events'] as const
+type DetailTab = typeof DETAIL_TABS[number]
 
 function PodTable({ inventory, clusterName, view, onView }: { inventory: ObservedInventory; clusterName: string; view: View; onView: (view: View) => void }) {
   const id = useId()
@@ -56,6 +61,10 @@ function PodTable({ inventory, clusterName, view, onView }: { inventory: Observe
   // A Pod that is no longer released, or hidden by the filter, closes its detail.
   const selected = shown.find(row => row.pod.uid === podUid)
   const detailId = `${id}-detail`
+  // Every opened Pod starts on Overview; the chosen tab belongs to that Pod only.
+  const [tabFor, setTabFor] = useState<{ uid: string, tab: DetailTab }>()
+  const tab: DetailTab = selected && tabFor?.uid === selected.pod.uid ? tabFor.tab : 'Overview'
+  const setTab = (next: DetailTab) => { if (selected) setTabFor({ uid: selected.pod.uid, tab: next }) }
   return <>
     <div className="workload-filters" role="group" aria-label="Pod filters">
       <label className="workload-filter"><span>Namespace</span>
@@ -70,22 +79,26 @@ function PodTable({ inventory, clusterName, view, onView }: { inventory: Observe
       This inventory reached the limit of {MAX_DEPLOYMENTS} Deployments or {MAX_PODS_PER_DEPLOYMENT} Pods per Deployment. Some Pods may not be listed.
     </p>}
     {!rows.length ? <StateMessage kind="empty">No Deployment-owned Pods were observed on {clusterName}.</StateMessage>
-      : <DataTable label={`Pods on ${clusterName}`} rows={shown} rowKey={row => row.pod.uid} columns={columns(selected?.pod.uid, detailId, setPodUid)}/>}
-    {selected && <section className="workload-inventory-detail" aria-label={`${selected.pod.name} details`}>
-      <h2>{selected.pod.name}</h2>
-      <p className="workload-scope-note">Read-only summary released by the Console server. It is not the Kubernetes object: labels, specification, node and addresses are not released.</p>
-      <div className="workload-detail-table" role="region" tabIndex={0} aria-label={`${selected.pod.name} released fields`}>
-        <table>
-          <caption className="sr-only">Released fields</caption>
-          <tbody>{([
-            ['Namespace', selected.deployment.namespace], ['Deployment', selected.deployment.name],
-            ['ReplicaSet', selected.pod.replicaSet], ['Phase', selected.pod.phase], ['Readiness', selected.pod.readiness],
-            ['UID', selected.pod.uid], ['Resource version', selected.pod.resourceVersion], ['Observed', formatObservedAt(inventory.observedAt)],
-          ] as const).map(([field, value]) => <tr key={field}><th scope="row">{field}</th><td>{value}</td></tr>)}</tbody>
-        </table>
-      </div>
-      <PodDetail deployment={selected.deployment} pod={selected.pod} inventory={inventory} id={detailId}/>
-    </section>}
+      : <DataTable label={`Pods on ${clusterName}`} rows={shown} rowKey={row => row.pod.uid} columns={columns(selected?.pod.uid, setPodUid)}/>}
+    {selected && <Drawer id={detailId} eyebrow="Pod" title={selected.pod.name} closeLabel={`Close ${selected.pod.name}`} onClose={() => { setTabFor(undefined); setPodUid('') }}>
+      <section className="workload-inventory-detail" aria-label={`${selected.pod.name} details`}>
+        <Tabs id={`${detailId}-tabs`} label={`${selected.pod.name} detail`} tabs={DETAIL_TABS} value={tab} onChange={setTab}>
+          {tab === 'Overview' ? <>
+            <p className="workload-scope-note">Read-only summary released by the Console server. It is not the Kubernetes object: labels, specification, node and addresses are not released.</p>
+            <div className="workload-detail-table" role="region" tabIndex={0} aria-label={`${selected.pod.name} released fields`}>
+              <table>
+                <caption className="sr-only">Released fields</caption>
+                <tbody>{([
+                  ['Namespace', selected.deployment.namespace], ['Deployment', selected.deployment.name],
+                  ['ReplicaSet', selected.pod.replicaSet], ['Phase', selected.pod.phase], ['Readiness', selected.pod.readiness],
+                  ['UID', selected.pod.uid], ['Resource version', selected.pod.resourceVersion], ['Observed', formatObservedAt(inventory.observedAt)],
+                ] as const).map(([field, value]) => <tr key={field}><th scope="row">{field}</th><td>{value}</td></tr>)}</tbody>
+              </table>
+            </div>
+          </> : <PodDetail deployment={selected.deployment} pod={selected.pod} inventory={inventory} id={`${detailId}-containers`}/>}
+        </Tabs>
+      </section>
+    </Drawer>}
   </>
 }
 
@@ -101,8 +114,8 @@ export default function ResourceExplorer({ data, generation, onSessionEnded }: A
   const view = stored.clusterId === cluster?.id ? stored : { namespace: '', podUid: '' }
   const setClusterId = (id: string) => { setClusterIdState(id); writeAddress({ cluster: id, namespace: '', pod: '' }, false) }
   const setView = (next: View & { clusterId?: string }) => {
-    // Opening or closing a Pod is a step Back can return to; narrowing by namespace replaces the current entry.
-    writeAddress({ cluster: next.clusterId, namespace: next.namespace, pod: next.podUid }, next.podUid !== stored.podUid)
+    // Opening a Pod is a step Back returns from; closing it or narrowing by namespace replaces the current entry.
+    writeAddress({ cluster: next.clusterId, namespace: next.namespace, pod: next.podUid }, Boolean(next.podUid) && next.podUid !== stored.podUid)
     setStored(next)
   }
   useEffect(() => {

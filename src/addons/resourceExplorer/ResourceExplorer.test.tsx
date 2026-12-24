@@ -43,7 +43,47 @@ const enrolled = ({ children }: { children: ReactNode }) =>
   <DeploymentPolicyProvider policy={{ ...DEFAULT_DEPLOYMENT_POLICY, enrollmentAvailable: true }}>{children}</DeploymentPolicyProvider>
 const rowNames = () => within(screen.getByRole('region', { name: /^Pods on / })).getAllByRole('row').slice(1).map(row => row.querySelector('th')?.textContent)
 
-afterEach(() => { cleanup(); delete consoleData.getWorkloadInventory })
+// The Explorer keeps its view in the address; every test starts without one.
+afterEach(() => { cleanup(); delete consoleData.getWorkloadInventory; window.history.replaceState(null, '', '#/addons/resource-explorer') })
+
+describe('Resource Explorer address', () => {
+  it('restores cluster, namespace and Pod from the address and writes filter changes back', () => {
+    const data = snapshot(shopInventory)
+    window.history.replaceState(null, '', `#/addons/resource-explorer?cluster=${data.clusters[0].id}&namespace=shop&pod=web-2-uid`)
+    render(<ResourceExplorer data={data} generation={20} onSessionEnded={vi.fn()}/>)
+    expect(rowNames()).toEqual(['web-1', 'web-2'])
+    expect(screen.getByRole('region', { name: 'web-2 details' })).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: '' } })
+    expect(window.location.hash).toBe(`#/addons/resource-explorer?cluster=${data.clusters[0].id}&pod=web-2-uid`)
+  })
+
+  it('ignores address values that are not released: unknown cluster, namespace or Pod select nothing', () => {
+    const data = snapshot(shopInventory)
+    window.history.replaceState(null, '', '#/addons/resource-explorer?namespace=elsewhere&pod=not-released')
+    render(<ResourceExplorer data={data} generation={21} onSessionEnded={vi.fn()}/>)
+    expect(rowNames()).toHaveLength(3)
+    expect(screen.queryByRole('region', { name: /details$/ })).not.toBeInTheDocument()
+    cleanup()
+    window.history.replaceState(null, '', '#/addons/resource-explorer?cluster=cluster-not-released')
+    render(<ResourceExplorer data={data} generation={22} onSessionEnded={vi.fn()}/>)
+    expect(screen.getByRole('status')).toHaveTextContent('no longer available to this session')
+  })
+
+  it('makes opening a Pod a history step that Back returns from', async () => {
+    render(<ResourceExplorer data={snapshot(shopInventory)} generation={23} onSessionEnded={vi.fn()}/>)
+    const before = window.history.length
+    fireEvent.click(screen.getByRole('button', { name: 'api-1' }))
+    expect(window.location.hash).toContain('pod=api-1-uid')
+    expect(window.history.length).toBe(before + 1)
+    await act(async () => {
+      const back = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }))
+      window.history.back()
+      await back
+    })
+    expect(screen.queryByRole('region', { name: 'api-1 details' })).not.toBeInTheDocument()
+    expect(window.location.hash).not.toContain('pod=')
+  })
+})
 
 describe('Resource Explorer', () => {
   it('lists the released Deployment-owned Pods of one cluster and states the coverage', () => {

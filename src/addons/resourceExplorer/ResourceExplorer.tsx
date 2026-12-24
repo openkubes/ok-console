@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { Cluster } from '../../domain/contracts'
 import { formatObservedAt } from '../../formatObservedAt'
 import { useWorkloadInventory } from '../../useWorkloadInventory'
@@ -9,6 +9,25 @@ import { StateMessage } from '../../ui/StateMessage'
 import { MAX_DEPLOYMENTS, MAX_PODS_PER_DEPLOYMENT, podRows, reachesBound, readyContainers, restarts, type ObservedInventory } from './pods'
 
 type View = { namespace: string; podUid: string }
+type Address = { cluster?: string, namespace: string, pod: string }
+
+// The view lives in the address after the add-on id, so it survives a reload and can be shared; browser Back steps
+// through opened Pods. Values are only selections: the cluster must be in the released snapshot and a Pod must be
+// released and visible, otherwise nothing is selected.
+const readAddress = (): Address => {
+  const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
+  return { cluster: query.get('cluster') ?? undefined, namespace: query.get('namespace') ?? '', pod: query.get('pod') ?? '' }
+}
+const writeAddress = (address: Address, push: boolean) => {
+  const query = new URLSearchParams()
+  if (address.cluster) query.set('cluster', address.cluster)
+  if (address.namespace) query.set('namespace', address.namespace)
+  if (address.pod) query.set('pod', address.pod)
+  const base = window.location.hash.split('?')[0] || '#/addons/resource-explorer'
+  const next = query.size ? `${base}?${query}` : base
+  if (next === window.location.hash) return
+  window.history[push ? 'pushState' : 'replaceState'](window.history.state, '', next)
+}
 type Row = ReturnType<typeof podRows>[number]
 
 // Kite-style list: sortable columns over the released fields only; the Pod name opens its read-only detail.
@@ -31,14 +50,16 @@ function PodTable({ inventory, clusterName, view, onView }: { inventory: Observe
   const setPodUid = (value: string) => onView({ ...view, podUid: value })
   const rows = podRows(inventory)
   const namespaces = [...new Set(rows.map(row => row.deployment.namespace))].sort()
-  const shown = rows.filter(row => !namespace || row.deployment.namespace === namespace)
+  // A namespace from the address that this inventory does not contain filters nothing.
+  const effectiveNamespace = namespaces.includes(namespace) ? namespace : ''
+  const shown = rows.filter(row => !effectiveNamespace || row.deployment.namespace === effectiveNamespace)
   // A Pod that is no longer released, or hidden by the filter, closes its detail.
   const selected = shown.find(row => row.pod.uid === podUid)
   const detailId = `${id}-detail`
   return <>
     <div className="workload-filters" role="group" aria-label="Pod filters">
       <label className="workload-filter"><span>Namespace</span>
-        <select value={namespace} onChange={event => setNamespace(event.target.value)}>
+        <select value={effectiveNamespace} onChange={event => setNamespace(event.target.value)}>
           <option value="">All namespaces</option>
           {namespaces.map(item => <option key={item}>{item}</option>)}
         </select>
@@ -69,14 +90,30 @@ function PodTable({ inventory, clusterName, view, onView }: { inventory: Observe
 }
 
 export default function ResourceExplorer({ data, generation, onSessionEnded }: AddOnPageProps) {
-  const [clusterId, setClusterId] = useState<string>()
+  const [initial] = useState(readAddress)
+  const [clusterId, setClusterIdState] = useState<string | undefined>(initial.cluster)
   const effectiveId = clusterId ?? data.overview?.workloadInventory?.clusterId ?? data.clusters[0]?.id
   // Only clusters in the released snapshot can be selected. A cluster that leaves the scope selects nothing.
   const cluster: Cluster | undefined = data.clusters.find(item => item.id === effectiveId)
   const { inventory, liveInventory, loading, denied } = useWorkloadInventory(data, generation, cluster, onSessionEnded)
   // Filter and open Pod belong to the selected cluster and survive revalidation, which withholds the rows meanwhile.
-  const [stored, setView] = useState<View & { clusterId?: string }>({ namespace: '', podUid: '' })
+  const [stored, setStored] = useState<View & { clusterId?: string }>({ namespace: initial.namespace, podUid: initial.pod, clusterId: initial.cluster ?? effectiveId })
   const view = stored.clusterId === cluster?.id ? stored : { namespace: '', podUid: '' }
+  const setClusterId = (id: string) => { setClusterIdState(id); writeAddress({ cluster: id, namespace: '', pod: '' }, false) }
+  const setView = (next: View & { clusterId?: string }) => {
+    // Opening or closing a Pod is a step Back can return to; narrowing by namespace replaces the current entry.
+    writeAddress({ cluster: next.clusterId, namespace: next.namespace, pod: next.podUid }, next.podUid !== stored.podUid)
+    setStored(next)
+  }
+  useEffect(() => {
+    const restore = () => {
+      const address = readAddress()
+      setClusterIdState(address.cluster)
+      setStored({ namespace: address.namespace, podUid: address.pod, clusterId: address.cluster ?? data.overview?.workloadInventory?.clusterId ?? data.clusters[0]?.id })
+    }
+    window.addEventListener('popstate', restore)
+    return () => window.removeEventListener('popstate', restore)
+  }, [data])
   const name = cluster?.name ?? ''
   const state = !cluster ? <StateMessage kind="unavailable">The selected cluster is no longer available to this session. Select another cluster.</StateMessage>
     : loading ? <StateMessage kind="loading">Loading the Pod inventory of {name}…</StateMessage>

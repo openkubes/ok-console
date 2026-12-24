@@ -8,13 +8,21 @@ export const BROWSER_OBSERVATION_CEILING_MS = 60_000
 export const SNAPSHOT_POLL_MS = 30_000
 export const USER_INPUT_IDLE_MS = 4 * 60_000
 
-type Observation<T> = { data: T; startedAt: number; wallStart: number; generation: number }
+// An observation belongs to the session that requested it: a replaced session never renders it.
+type Observation<T> = { data: T; startedAt: number; wallStart: number; generation: number; session: unknown }
 type Cap = { generation: number; verdict: Cluster['freshness']; released?: string[] }
+// Generations are unique across sessions, so a generation identifies one accepted snapshot of one session.
+let generations = 0
 const failure = (cause: unknown) => cause instanceof ConsoleDataError ? cause : new ConsoleDataError('Platform data could not be loaded.', 'INTERNAL_ERROR', true)
 
-export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onSessionEnded?: () => void, includeVMInventory = false) {
-  const [result, setResult] = useState<Observation<PlatformSnapshot>>()
-  const [detail, setDetail] = useState<Observation<Cluster>>()
+/** `session` is the current session (any truthy value enables reads); replacing it starts a new observation epoch. */
+export function useObservationSnapshot(session: unknown, selected?: Cluster, onSessionEnded?: () => void, includeVMInventory = false) {
+  const enabled = Boolean(session)
+  const [stored, setResult] = useState<Observation<PlatformSnapshot>>()
+  const [storedDetail, setDetail] = useState<Observation<Cluster>>()
+  // Bound at render time: the reset below runs only after the first render with a replaced session.
+  const result = stored?.session === session ? stored : undefined
+  const detail = storedDetail?.session === session ? storedDetail : undefined
   const [caps, setCaps] = useState<Record<string, Cap>>({})
   const [error, setError] = useState<ConsoleDataError>()
   const [detailError, setDetailError] = useState<ConsoleDataError>()
@@ -38,7 +46,6 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
 
   useEffect(() => {
     let active = true // This closure is a session epoch; all callbacks check it.
-    let generation = 0
     let inFlight = false
     let pending: 'user' | undefined
     let lastInput = performance.now()
@@ -77,7 +84,7 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       }
       inFlight = true
       pending = undefined
-      const request = ++generation
+      const request = ++generations
       const startedAt = lastStarted = performance.now()
       const wallStart = Date.now()
       const cluster = selectedRef.current
@@ -91,7 +98,7 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       const snapshotRequest = snapshot.then(data => {
         if (!active) return
         lastSuccess = startedAt; lastWallStart = wallStart
-        setResult({ data, startedAt, wallStart, generation: request })
+        setResult({ data, startedAt, wallStart, generation: request, session })
         setWallAged(false); setFailed(false); setError(undefined)
 
       }).catch(cause => handleFailure(cause, false))
@@ -101,7 +108,7 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
         if (!active || selection !== selectionEpoch.current.value) return
         const value = data ?? { ...cluster, freshness: 'Unknown' as const }
         lastDetailWallStart = detailWallStart
-        setDetail({ data: value, startedAt: detailStart, wallStart: detailWallStart, generation: request })
+        setDetail({ data: value, startedAt: detailStart, wallStart: detailWallStart, generation: request, session })
         setDetailWallAged(false); setDetailFailed(false); setDetailError(undefined)
         const verdict = conservativeVerdict(value.freshness, lifecycleObservationVerdict(value))
         setCaps(previous => ({ ...previous, [cluster.id]: { generation: request, verdict }, [cluster.name]: { generation: request, verdict } }))
@@ -165,7 +172,7 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       window.removeEventListener('online', visibleRefresh)
       document.removeEventListener('visibilitychange', visibleRefresh)
     }
-  }, [enabled])
+  }, [session, enabled])
   useEffect(() => {
     if (includeVMInventory && enabled && consoleDataMode === 'bff' && !requestedVMInventory.current) refreshRef.current()
   }, [includeVMInventory, enabled])

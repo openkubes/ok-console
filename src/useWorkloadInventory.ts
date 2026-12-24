@@ -7,35 +7,45 @@ import type { Cluster, PlatformSnapshot } from './domain/contracts'
 
 type RemoteInventory = { key: string; inventory?: WorkloadInventory; denied?: boolean }
 
-/** The authorized workload inventory of one cluster, or of the primary cluster for 'all'. The BFF decides what is released. */
-export function useWorkloadInventory(data: PlatformSnapshot, scope: Cluster | 'all' | undefined, onSessionEnded: () => void) {
+/**
+ * The authorized workload inventory of one cluster, or of the primary cluster for 'all'. The BFF decides what is released.
+ * The primary cluster's inventory arrives with the overview; other clusters are read per cluster when their summary is Current.
+ * `generation` identifies the accepted, session-bound snapshot (useObservationSnapshot); it changes on every accepted
+ * refresh and on session replacement, so each one requires a new authorized read of a selected cluster.
+ */
+export function useWorkloadInventory(data: PlatformSnapshot, generation: number, scope: Cluster | 'all' | undefined, onSessionEnded: () => void) {
   const { enrollmentAvailable } = useDeploymentPolicy()
-  const [remote, setRemote] = useState<RemoteInventory>()
   const primaryInventory = data.overview?.workloadInventory
   const selected = scope === 'all' ? undefined : scope
   const remoteId = data.source === 'bff' && (enrollmentAvailable ||
     (selected?.id === 'cluster-ok-ai' && selected.id !== primaryInventory?.clusterId)) ? selected?.id : undefined
-  const snapshotKey = remoteId && selected?.freshness === 'Current' ? `${remoteId}:${data.generatedAt}` : undefined
+  // Rows need an explicit Current verdict. Unknown and Stale withhold them, including a snapshot that aged past the
+  // browser ceiling or whose refresh failed, for example with 403.
+  const current = (remoteId || data.freshness === 'Current') && (!selected || selected.freshness === 'Current')
+  // Producer timestamps repeat across snapshots, so they do not identify a read.
+  const requestKey = remoteId && current ? `${generation}:${remoteId}` : undefined
+  const [remote, setRemote] = useState<RemoteInventory>()
+  const [remoteFor, setRemoteFor] = useState(requestKey)
+  // A new session, snapshot or selection withholds the previous answer during this render, also when an earlier cluster
+  // is selected again: only the read started for the current key can be shown.
+  if (remoteFor !== requestKey) { setRemoteFor(requestKey); setRemote(undefined) }
   useEffect(() => {
-    if (!remoteId || !snapshotKey || !consoleData.getWorkloadInventory) return
-    // The adapter aborts the controller itself on a 401, so obsolescence is tracked separately:
-    // only a request for the current cluster, snapshot and mount may end the session or set state.
-    let current = true
+    if (!remoteId || !requestKey || !consoleData.getWorkloadInventory) return
+    let active = true // The adapter aborts its controller itself on 401, so the signal cannot tell an obsolete request.
     const controller = new AbortController()
     void consoleData.getWorkloadInventory(remoteId, controller).then((inventory) => {
-      if (current) setRemote({ key: snapshotKey, inventory })
+      if (active) setRemote({ key: requestKey, inventory })
     }).catch((error: unknown) => {
-      if (!current) return
+      if (!active) return
       if (error instanceof ConsoleDataError && error.code === 'UNAUTHENTICATED') onSessionEnded()
-      else setRemote({ key: snapshotKey, denied: error instanceof ConsoleDataError && error.code === 'FORBIDDEN' })
+      else setRemote({ key: requestKey, denied: error instanceof ConsoleDataError && error.code === 'FORBIDDEN' })
     })
-    return () => { current = false; controller.abort() }
-  }, [remoteId, snapshotKey, onSessionEnded])
-  const settled = remote?.key === snapshotKey ? remote : undefined
-  const inventory = remoteId
-    ? settled?.inventory
+    return () => { active = false; controller.abort() }
+  }, [remoteId, requestKey, onSessionEnded])
+  const settled = remote?.key === requestKey ? remote : undefined
+  const inventory = remoteId ? settled?.inventory
     : (scope === 'all' || selected?.id === primaryInventory?.clusterId ? primaryInventory : undefined)
-  const loading = Boolean(snapshotKey && remote?.key !== snapshotKey && consoleData.getWorkloadInventory)
-  const liveInventory = inventory?.status === 'observed' && (remoteId || data.freshness !== 'Stale') ? inventory : undefined
+  const loading = Boolean(requestKey && !settled && consoleData.getWorkloadInventory)
+  const liveInventory = current && inventory?.status === 'observed' ? inventory : undefined
   return { inventory, liveInventory, remote: Boolean(remoteId), loading, denied: Boolean(remoteId && settled?.denied) }
 }

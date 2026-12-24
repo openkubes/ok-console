@@ -15,6 +15,9 @@ export const ADD_ON_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 export type AddOnPageProps = {
   // The snapshot the BFF released to this session. An add-on reads nothing beyond it and existing BFF reads.
   data: PlatformSnapshot
+  // Identifies that snapshot: it changes on every accepted refresh and on session replacement. Pass it to the
+  // shared read hooks so that each snapshot requires its own authorized read.
+  generation: number
   // Call when the BFF answers 401, as the built-in pages do. The Console ends the session it was given for.
   onSessionEnded: () => void
 }

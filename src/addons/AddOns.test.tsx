@@ -52,14 +52,14 @@ describe('add-on routing', () => {
 describe('Add-ons catalog', () => {
   it('shows an empty catalog when the release includes no add-ons', () => {
     navigate('#/addons')
-    render(<AddOns data={data} session={session} onSessionEnded={vi.fn()} addOns={[]}/>)
+    render(<AddOns data={data} generation={1} session={session} onSessionEnded={vi.fn()} addOns={[]}/>)
     expect(screen.getByRole('heading', { level: 1, name: 'Add-ons' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'No add-ons available' })).toBeInTheDocument()
   })
 
   it('lists registered add-ons and opens one from the catalog', () => {
     navigate('#/addons')
-    render(<AddOns data={data} session={session} onSessionEnded={vi.fn()} addOns={[sample('first', 'First'), sample('second', 'Second')]}/>)
+    render(<AddOns data={data} generation={1} session={session} onSessionEnded={vi.fn()} addOns={[sample('first', 'First'), sample('second', 'Second')]}/>)
     const catalog = screen.getByRole('region', { name: 'Available add-ons' })
     expect(Array.from(catalog.querySelectorAll('h2'), (heading) => heading.textContent)).toEqual(['First', 'Second'])
     expect(screen.getByRole('link', { name: 'Open Second' })).toHaveAttribute('href', '#/addons/second')
@@ -74,7 +74,7 @@ describe('Add-ons catalog', () => {
 
   it.each(['#/addons/missing', '#/addons/first/extra', '#/addons/first/', '#/addons/'])('falls back to the catalog for %s', (hash) => {
     navigate(hash)
-    render(<AddOns data={data} session={session} onSessionEnded={vi.fn()} addOns={[sample('first', 'First')]}/>)
+    render(<AddOns data={data} generation={1} session={session} onSessionEnded={vi.fn()} addOns={[sample('first', 'First')]}/>)
     expect(screen.queryByRole('heading', { name: 'First page' })).not.toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('This add-on is not part of this Console release.')
     expect(screen.getByRole('link', { name: 'Open First' })).toBeInTheDocument()
@@ -102,7 +102,7 @@ describe('add-on session binding', () => {
   it('passes the current session end to the add-on page', () => {
     const onSessionEnded = vi.fn()
     navigate('#/addons/first')
-    render(<AddOns data={data} session={session} onSessionEnded={onSessionEnded} addOns={[sample('first', 'First')]}/>)
+    render(<AddOns data={data} generation={1} session={session} onSessionEnded={onSessionEnded} addOns={[sample('first', 'First')]}/>)
     fireEvent.click(screen.getByRole('button', { name: 'Simulate 401' }))
     expect(onSessionEnded).toHaveBeenCalledOnce()
   })
@@ -118,10 +118,10 @@ describe('add-on session binding', () => {
     }
     const onSessionEnded = vi.fn()
     navigate('#/addons/probe')
-    const view = render(<AddOns data={data} session={session} onSessionEnded={onSessionEnded} addOns={[probe]}/>)
-    view.rerender(<AddOns data={data} session={session} onSessionEnded={onSessionEnded} addOns={[probe]}/>)
+    const view = render(<AddOns data={data} generation={1} session={session} onSessionEnded={onSessionEnded} addOns={[probe]}/>)
+    view.rerender(<AddOns data={data} generation={1} session={session} onSessionEnded={onSessionEnded} addOns={[probe]}/>)
     expect(ends).toHaveLength(1)
-    view.rerender(<AddOns data={data} session={{ identity: 'Session B' }} onSessionEnded={onSessionEnded} addOns={[probe]}/>)
+    view.rerender(<AddOns data={data} generation={1} session={{ identity: 'Session B' }} onSessionEnded={onSessionEnded} addOns={[probe]}/>)
     expect(ends).toHaveLength(2)
     act(() => ends[0]())
     expect(onSessionEnded).not.toHaveBeenCalled()

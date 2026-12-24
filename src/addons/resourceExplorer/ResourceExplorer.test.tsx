@@ -48,7 +48,7 @@ afterEach(() => { cleanup(); delete consoleData.getWorkloadInventory })
 describe('Resource Explorer', () => {
   it('lists the released Deployment-owned Pods of one cluster and states the coverage', () => {
     const data = snapshot(shopInventory)
-    render(<ResourceExplorer data={data} onSessionEnded={vi.fn()}/>)
+    render(<ResourceExplorer data={data} generation={1} onSessionEnded={vi.fn()}/>)
     expect(screen.getByRole('heading', { level: 1, name: 'Resource Explorer' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Cluster' })).toHaveValue(data.clusters[0].id)
     expect(screen.getByRole('note')).toHaveTextContent('Shows Pods that Deployments own')
@@ -64,7 +64,7 @@ describe('Resource Explorer', () => {
   })
 
   it('filters by namespace in the view only and closes a detail the filter hides', () => {
-    render(<ResourceExplorer data={snapshot(shopInventory)} onSessionEnded={vi.fn()}/>)
+    render(<ResourceExplorer data={snapshot(shopInventory)} generation={2} onSessionEnded={vi.fn()}/>)
     fireEvent.click(screen.getByRole('button', { name: 'api-1' }))
     expect(screen.getByRole('region', { name: 'api-1 details' })).toBeInTheDocument()
     fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: 'shop' } })
@@ -74,7 +74,7 @@ describe('Resource Explorer', () => {
   })
 
   it('shows only released fields in the Pod detail and no Kubernetes object representation', () => {
-    render(<ResourceExplorer data={snapshot(shopInventory)} onSessionEnded={vi.fn()}/>)
+    render(<ResourceExplorer data={snapshot(shopInventory)} generation={3} onSessionEnded={vi.fn()}/>)
     const toggle = screen.getByRole('button', { name: 'web-2' })
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
@@ -94,26 +94,26 @@ describe('Resource Explorer', () => {
   it('warns when the inventory reaches the projection bound', () => {
     const data = snapshot(clusterId => observed(clusterId,
       Array.from({ length: MAX_DEPLOYMENTS }, (_, index) => deployment(`app-${index}`, 'ns', [{ name: `app-${index}-pod` }]))))
-    render(<ResourceExplorer data={data} onSessionEnded={vi.fn()}/>)
+    render(<ResourceExplorer data={data} generation={4} onSessionEnded={vi.fn()}/>)
     expect(screen.getByText(/Some Pods may not be listed/)).toBeInTheDocument()
   })
 
   it('withholds rows when the observation is stale, unavailable or not released', () => {
     const stale = snapshot(shopInventory)
     stale.freshness = 'Stale'
-    const view = render(<ResourceExplorer data={stale} onSessionEnded={vi.fn()}/>)
+    const view = render(<ResourceExplorer data={stale} generation={5} onSessionEnded={vi.fn()}/>)
     expect(screen.getByRole('status')).toHaveTextContent('is not current. Pods are withheld')
     expect(screen.queryByRole('region', { name: /^Pods on / })).not.toBeInTheDocument()
-    view.rerender(<ResourceExplorer data={snapshot(clusterId => ({ schema: 'openkubes.workload-inventory/v1', clusterId, status: 'unavailable' }))} onSessionEnded={vi.fn()}/>)
+    view.rerender(<ResourceExplorer data={snapshot(clusterId => ({ schema: 'openkubes.workload-inventory/v1', clusterId, status: 'unavailable' }))} generation={6} onSessionEnded={vi.fn()}/>)
     expect(screen.getByRole('status')).toHaveTextContent('reports its workload inventory as unavailable')
-    view.rerender(<ResourceExplorer data={snapshot()} onSessionEnded={vi.fn()}/>)
+    view.rerender(<ResourceExplorer data={snapshot()} generation={7} onSessionEnded={vi.fn()}/>)
     expect(screen.getByRole('status')).toHaveTextContent('No Pod inventory is released for')
     expect(screen.queryByRole('region', { name: /^Pods on / })).not.toBeInTheDocument()
   })
 
   it('clears released rows when the selected cluster leaves the authorized scope or another cluster is selected', () => {
     const data = snapshot(shopInventory)
-    const view = render(<ResourceExplorer data={data} onSessionEnded={vi.fn()}/>)
+    const view = render(<ResourceExplorer data={data} generation={8} onSessionEnded={vi.fn()}/>)
     expect(rowNames()).toHaveLength(3)
     fireEvent.change(screen.getByRole('combobox', { name: 'Cluster' }), { target: { value: data.clusters[1].id } })
     expect(screen.queryByRole('region', { name: /^Pods on / })).not.toBeInTheDocument()
@@ -121,7 +121,7 @@ describe('Resource Explorer', () => {
     expect(rowNames()).toHaveLength(3)
     const narrowed = snapshot(shopInventory)
     narrowed.clusters = narrowed.clusters.slice(1)
-    view.rerender(<ResourceExplorer data={narrowed} onSessionEnded={vi.fn()}/>)
+    view.rerender(<ResourceExplorer data={narrowed} generation={9} onSessionEnded={vi.fn()}/>)
     expect(screen.getByRole('status')).toHaveTextContent('no longer available to this session')
     expect(screen.queryByRole('region', { name: /^Pods on / })).not.toBeInTheDocument()
     expect(document.body.textContent).not.toContain('web-1')
@@ -133,7 +133,7 @@ describe('Resource Explorer', () => {
     const read = vi.fn(async (clusterId: string) => observed(clusterId, [deployment('worker', 'jobs', [{ name: 'worker-1' }])]))
     consoleData.getWorkloadInventory = read
     const onSessionEnded = vi.fn()
-    render(<ResourceExplorer data={data} onSessionEnded={onSessionEnded}/>, { wrapper: enrolled })
+    render(<ResourceExplorer data={data} generation={10} onSessionEnded={onSessionEnded}/>, { wrapper: enrolled })
     fireEvent.change(screen.getByRole('combobox', { name: 'Cluster' }), { target: { value: other.id } })
     expect(screen.getByRole('status')).toHaveTextContent(`Loading the Pod inventory of ${other.name}`)
     expect(await screen.findByRole('button', { name: 'worker-1' })).toBeInTheDocument()

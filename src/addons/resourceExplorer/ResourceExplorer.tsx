@@ -61,12 +61,12 @@ function PodTable({ inventory, clusterName }: { inventory: ObservedInventory; cl
   </>
 }
 
-export default function ResourceExplorer({ data, onSessionEnded }: AddOnPageProps) {
+export default function ResourceExplorer({ data, generation, onSessionEnded }: AddOnPageProps) {
   const [clusterId, setClusterId] = useState<string>()
   const effectiveId = clusterId ?? data.overview?.workloadInventory?.clusterId ?? data.clusters[0]?.id
   // Only clusters in the released snapshot can be selected. A cluster that leaves the scope selects nothing.
   const cluster: Cluster | undefined = data.clusters.find(item => item.id === effectiveId)
-  const { inventory, liveInventory, loading, denied } = useWorkloadInventory(data, cluster, onSessionEnded)
+  const { inventory, liveInventory, loading, denied } = useWorkloadInventory(data, generation, cluster, onSessionEnded)
   const name = cluster?.name ?? ''
   const state = !cluster ? <p role="status">The selected cluster is no longer available to this session. Select another cluster.</p>
     : loading ? <p role="status">Loading the Pod inventory of {name}…</p>

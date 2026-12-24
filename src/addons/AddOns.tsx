@@ -41,16 +41,16 @@ const sessionKey = (session: object) => {
   return key
 }
 
-function AddOnPage({ addOn, data, session, currentSession, onSessionEnded }: {
-  addOn: AddOn; data: PlatformSnapshot; session: object; currentSession: RefObject<object | undefined>; onSessionEnded: () => void
+function AddOnPage({ addOn, data, generation, session, currentSession, onSessionEnded }: {
+  addOn: AddOn; data: PlatformSnapshot; generation: number; session: object; currentSession: RefObject<object | undefined>; onSessionEnded: () => void
 }) {
   // A late authentication failure from an earlier session must never end the current one.
   const ended = useCallback(() => { if (currentSession.current === session) onSessionEnded() }, [currentSession, session, onSessionEnded])
-  return <addOn.Page data={data} onSessionEnded={ended}/>
+  return <addOn.Page data={data} generation={generation} onSessionEnded={ended}/>
 }
 
-export function AddOns({ data, session, onSessionEnded, addOns = registeredAddOns }: {
-  data: PlatformSnapshot; session: object; onSessionEnded: () => void; addOns?: readonly AddOn[]
+export function AddOns({ data, generation, session, onSessionEnded, addOns = registeredAddOns }: {
+  data: PlatformSnapshot; generation: number; session: object; onSessionEnded: () => void; addOns?: readonly AddOn[]
 }) {
   const { addOn, unknown } = useSelectedAddOn(addOns)
   // The session this host currently serves; none once the host is gone.
@@ -61,7 +61,7 @@ export function AddOns({ data, session, onSessionEnded, addOns = registeredAddOn
   }, [session])
   if (!addOn) return <AddOnsCatalog addOns={addOns} unknown={unknown}/>
   return <Suspense fallback={<p role="status">Loading {addOn.name}…</p>}>
-    <AddOnPage key={`${addOn.id}:${sessionKey(session)}`} addOn={addOn} data={data} session={session}
+    <AddOnPage key={`${addOn.id}:${sessionKey(session)}`} addOn={addOn} data={data} generation={generation} session={session}
       currentSession={currentSession} onSessionEnded={onSessionEnded}/>
   </Suspense>
 }

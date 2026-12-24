@@ -142,9 +142,15 @@ OKDEV_WORKLOAD_CLUSTER=feature-x-workload
 | `OKDEV_MGMT_CLUSTER` / `OKDEV_WORKLOAD_CLUSTER` | `ok-local-mgmt` / `ok-local-workload` |
 | `OKDEV_OUTBOUND_PORT` / `OKDEV_GATEWAY_PORT` / `OKDEV_PRODUCER_PORT` | `8789` / `8790` / `8791` |
 | `OKDEV_GATEWAY_OPERATOR` | the only enabled Super Admin |
+| `OKDEV_CLUSTERS` | `kind`; `none` runs without clusters on recorded fixture observations |
 
 A second worktree environment needs its own cluster names and ports, for example
 `OKDEV_MGMT_CLUSTER=feature-x-mgmt`. okdev refuses to adopt a kind cluster it did not create.
+
+A second environment that only needs accounts, sessions and the UI (for example a disposable
+QA instance) can skip clusters entirely with `OKDEV_CLUSTERS=none`. It gets its own PostgreSQL,
+state and Local accounts, shows the recorded fixture observations, and creates or changes no kind
+cluster. Get Kubeconfig and Register need `kind`.
 
 A taken port is reported before anything is created.
 

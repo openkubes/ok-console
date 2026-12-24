@@ -42,6 +42,14 @@ export const startOidc = async (page: Page) => {
   return new URL(request.url())
 }
 
+/** F-3: Keycloak's RP-initiated logout without id_token_hint asks once, then returns to the Console origin. */
+export const confirmIdentityProviderLogout = async (page: Page) => {
+  const { issuerOrigin, origin } = harness()
+  await page.waitForURL(url => url.href.startsWith(issuerOrigin) && url.pathname.endsWith('/protocol/openid-connect/logout'))
+  await page.locator('#kc-logout').click()
+  await page.waitForURL(`${origin}/`)
+}
+
 export const submitKeycloakLogin = async (page: Page, username: string, password: string) => {
   await page.locator('#username').fill(username)
   await page.locator('#password').fill(password)

@@ -20,7 +20,8 @@ export type ConsoleAuthClient = {
   restoreSession: () => Promise<PrototypeSession | null>
   startOidc: () => void
   authenticateLocal: (credentials: LocalAccessCredentials, method?: 'Local') => Promise<PrototypeSession>
-  logout: () => Promise<void>
+  /** endIdentityProviderSession (F-3): after a confirmed revocation, also end the federated IdP session. */
+  logout: (options?: { endIdentityProviderSession?: boolean }) => Promise<void>
 }
 
 const API_ROOT = '/api/console/v0'
@@ -135,8 +136,11 @@ export const createConsoleAuthClient = ({
       throw new ConsoleAuthError('The authentication service returned an incompatible session.', false)
     }
   },
-  logout: async () => {
+  logout: async (options) => {
     if (mode === 'prototype') return
+    // F-3: the Console session is revoked first; only then does the browser leave for the identity provider.
+    const federated = options?.endIdentityProviderSession === true && (mode === 'oidc' || mode === 'breakglass' || mode === 'local-oidc')
+    const endIdentityProviderSession = () => { if (federated) navigate(`${API_ROOT}/auth/oidc/logout`) }
     const token = csrfToken(readCookie())
     if (!token) {
       // The CSRF cookie expires together with the session, so a missing token usually means the session has already
@@ -147,7 +151,7 @@ export const createConsoleAuthClient = ({
       } catch {
         throw new ConsoleAuthError('Sign-out could not reach the authentication service.', true)
       }
-      if (current.status === 401) return
+      if (current.status === 401) { endIdentityProviderSession(); return }
       throw new ConsoleAuthError('The session cannot be signed out safely. Refresh and try again.', true)
     }
     let response: Response
@@ -160,10 +164,10 @@ export const createConsoleAuthClient = ({
     } catch {
       throw new ConsoleAuthError('Sign-out could not reach the authentication service.', true)
     }
-    if (response.status === 204 || response.status === 401) return
+    if (response.status === 204 || response.status === 401) { endIdentityProviderSession(); return }
     if (response.status === 503) {
       const body = await response.json().catch(() => null)
-      if (body?.kind === 'SecurityError' && body.error?.code === 'SESSION_REVOKED_AUDIT_FAILED') return
+      if (body?.kind === 'SecurityError' && body.error?.code === 'SESSION_REVOKED_AUDIT_FAILED') { endIdentityProviderSession(); return }
     }
     throw new ConsoleAuthError('The authentication service did not confirm sign-out.', response.status >= 500)
   },

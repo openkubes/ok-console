@@ -113,6 +113,26 @@ describe('Console auth client', () => {
     expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/console/v0/auth/session', expect.objectContaining({ method: 'GET' }))
   })
 
+  it('F-3: ends the identity provider session only after the Console session is revoked', async () => {
+    const csrf = () => '__Host-ok_console_csrf=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    const order: string[] = []
+    const navigate = vi.fn((url: string) => { order.push(`navigate ${url}`) })
+    const revoked = vi.fn(async () => { order.push('DELETE'); return new Response(null, { status: 204 }) })
+    await createConsoleAuthClient({ mode: 'oidc', fetcher: revoked, navigate, readCookie: csrf }).logout({ endIdentityProviderSession: true })
+    expect(order).toEqual(['DELETE', 'navigate /api/console/v0/auth/oidc/logout'])
+
+    // A refused or failed revocation never leaves for the identity provider.
+    const refused = vi.fn(async () => new Response(null, { status: 403 }))
+    navigate.mockClear()
+    await expect(createConsoleAuthClient({ mode: 'oidc', fetcher: refused, navigate, readCookie: csrf }).logout({ endIdentityProviderSession: true })).rejects.toBeInstanceOf(ConsoleAuthError)
+    expect(navigate).not.toHaveBeenCalled()
+
+    // Local, Bootstrap and BreakGlass sessions (no flag) and local-only modes keep the Console-only sign-out.
+    await createConsoleAuthClient({ mode: 'breakglass', fetcher: vi.fn(async () => new Response(null, { status: 204 })), navigate, readCookie: csrf }).logout()
+    await createConsoleAuthClient({ mode: 'local', fetcher: vi.fn(async () => new Response(null, { status: 204 })), navigate, readCookie: csrf }).logout({ endIdentityProviderSession: true })
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
   it('treats sign-out without a CSRF token as signed out once the session has ended', async () => {
     const fetcher = vi.fn(async () => new Response('{}', { status: 401 }))
     const auth = createConsoleAuthClient({ mode: 'local', fetcher, readCookie: () => '' })

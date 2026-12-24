@@ -929,7 +929,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     setSigningOut(true)
     setSignOutError(undefined)
     try {
-      await auth.logout()
+      await auth.logout({ endIdentityProviderSession: session?.method === 'oidc' })
       setSelectedCluster(undefined); setClusterRoute(undefined)
       setClusterList(initialClusterList)
       setReturnToClusterId(undefined)

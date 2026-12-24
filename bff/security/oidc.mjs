@@ -9,6 +9,8 @@ import { normalizeAmr } from './session.mjs'
 
 const START_PATH = '/api/console/v0/auth/oidc/start'
 const CALLBACK_PATH = '/api/console/v0/auth/oidc/callback'
+// F-3: after the Console session is revoked, the browser ends the identity provider session here.
+const LOGOUT_PATH = '/api/console/v0/auth/oidc/logout'
 const CLOCK_TOLERANCE_SECONDS = 30
 const ACCESS_TOKEN_DIGESTS = new Map([
   ['RS256', 'sha256'], ['PS256', 'sha256'], ['ES256', 'sha256'],
@@ -84,6 +86,9 @@ export const createOidcProtocolClient = async ({ issuer, clientId, clientSecret,
     nonce: client.randomNonce,
     challenge: client.calculatePKCECodeChallenge,
     authorizationUrl: (parameters) => client.buildAuthorizationUrl(configuration, parameters),
+    // RP-initiated logout (OpenID Connect RP-Initiated Logout 1.0) without id_token_hint: no ID token is kept.
+    endSessionUrl: (postLogoutRedirectUri) => configuration.serverMetadata().end_session_endpoint
+      ? client.buildEndSessionUrl(configuration, { post_logout_redirect_uri: postLogoutRedirectUri }) : undefined,
     exchange: async (currentUrl, checks) => {
       const tokens = await client.authorizationCodeGrant(configuration, currentUrl, checks)
       if (typeof tokens.id_token !== 'string') throw new Error('OIDC ID Token is required.')
@@ -125,7 +130,7 @@ export const createOidcHttpHandler = ({
   successRedirect = '/',
   audit = async () => {},
 }) => async ({ request, response, pathname, correlationId }) => {
-  if (pathname !== START_PATH && pathname !== CALLBACK_PATH) return false
+  if (pathname !== START_PATH && pathname !== CALLBACK_PATH && pathname !== LOGOUT_PATH) return false
   if (boundedCorrelation(correlationId) === 'OTHER') {
     console.error(JSON.stringify({ stage: currentLifecycle()?.stages.at(-1)?.stage ?? 'REQUEST_RECEIVED', correlationId: 'OTHER', event: pathname === START_PATH ? 'OIDC_START_FAILED' : 'OIDC_CALLBACK_FAILED', cause: 'WIRING', errorCode: 'CORRELATION_MISSING' }))
     boundedError(response, 503, 'OIDC_UNAVAILABLE')
@@ -134,6 +139,22 @@ export const createOidcHttpHandler = ({
   response.setHeader?.('X-Correlation-ID', correlationId)
   if (request.method !== 'GET') {
     boundedError(response, 405, 'METHOD_NOT_ALLOWED')
+    return true
+  }
+
+  if (pathname === LOGOUT_PATH) {
+    // No input is read: the target is the discovered end_session_endpoint with this client's ID and the fixed
+    // Console origin as post-logout redirect, so the route cannot redirect anywhere else. It changes no Console
+    // state; the Console session was already revoked through the CSRF-protected session endpoint.
+    let location = new URL('/', redirectUri).href
+    try {
+      const endSession = protocol.endSessionUrl?.(location)
+      if (endSession) location = endSession.href
+    } catch {
+      console.error(JSON.stringify({ stage: currentLifecycle()?.stages.at(-1)?.stage ?? 'REQUEST_RECEIVED', correlationId: boundedCorrelation(correlationId), event: 'OIDC_LOGOUT_UNAVAILABLE' }))
+    }
+    response.writeHead(303, { Location: location, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' })
+    response.end()
     return true
   }
 

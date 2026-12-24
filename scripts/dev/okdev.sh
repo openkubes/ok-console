@@ -30,6 +30,9 @@ STATE_ROOT=${OKDEV_STATE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/ok-console-
 STATE=${OKDEV_STATE_DIR:-$STATE_ROOT/$NAME}
 PG_PORT=${OKDEV_PG_PORT:-55432}
 BFF_PORT=${OKDEV_BFF_PORT:-8787}
+# kind (default): the two persistent local clusters. none: recorded fixture observations only, so a
+# disposable second environment (for example a QA instance) never touches the clusters of another one.
+CLUSTERS=${OKDEV_CLUSTERS:-kind}
 PG_CONTAINER=${OKDEV_PG_CONTAINER:-okdev-$NAME-pg}
 PG_VOLUME=${OKDEV_PG_VOLUME:-okdev-$NAME-pgdata}
 KIND_PREFIX=${OKDEV_KIND_PREFIX:-okdev-$NAME}
@@ -47,6 +50,7 @@ for port in "$PG_PORT" "$BFF_PORT"; do
   [[ $port =~ ^[0-9]+$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || die "Ports must be 1024-65535."
 done
 [ "$PG_PORT" != "$BFF_PORT" ] || die "OKDEV_PG_PORT and OKDEV_BFF_PORT must differ."
+case "$CLUSTERS" in kind|none) ;; *) die "OKDEV_CLUSTERS must be kind or none." ;; esac
 
 # Use a working Node (CI uses 22); Homebrew's unversioned node can break on upgrades.
 resolve_node() {
@@ -79,7 +83,7 @@ state dir       $STATE
 console         $ORIGIN
 postgres        127.0.0.1:$PG_PORT  container=$PG_CONTAINER volume=$PG_VOLUME
 kind prefix     $KIND_PREFIX (disposable qualification)
-clusters        $MGMT (primary Producer 127.0.0.1:$PRODUCER_PORT), $WORKLOAD
+clusters        $([ "$CLUSTERS" = none ] && echo "none (recorded fixture observations)" || echo "$MGMT (primary Producer 127.0.0.1:$PRODUCER_PORT), $WORKLOAD")
 outbound        https://$RECEIVER_HOST:$OUTBOUND_PORT  gateway 127.0.0.1:$GATEWAY_PORT
 node            $NODE_BIN/node ($(node --version))
 evidence root   $EVIDENCE_ROOT
@@ -212,7 +216,7 @@ OK_CONSOLE_OIDC_ENABLED=false
 OK_CONSOLE_LOCAL_ACCESS_MODE=$access
 OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE=$STATE/identity/bootstrap.json
 # Live observations only (no fixture data): primary catalogue from $MGMT, Outbound registrations.
-$(cluster_env)
+$(if [ "$CLUSTERS" = none ]; then echo OK_CONSOLE_OBSERVED_STATE_MODE=fixture; else cluster_env; fi)
 EOF
   say "exceptional local access: $access"
 }
@@ -231,7 +235,9 @@ cmd_up() {
   [ -f "$STATE/identity/bootstrap.json" ] || die "Not initialized; run 'make dev-init' first."
   # Checked before migrate: migrations replay only while no BFF (an audit writer) runs.
   if [ -n "$(bff_pid || true)" ]; then say "BFF already running (pid $(bff_pid)); use 'make dev-restart' to reload."; return; fi
-  ensure_state; ensure_pg; migrate; ensure_clusters; write_enrollment; configure_gateway; write_env
+  ensure_state; ensure_pg; migrate
+  if [ "$CLUSTERS" = kind ]; then ensure_clusters; write_enrollment; configure_gateway; fi
+  write_env
   port_busy "$BFF_PORT" && die "Port $BFF_PORT is in use; set OKDEV_BFF_PORT."
   if [ "${OKDEV_SKIP_BUILD:-false}" != true ]; then
     say "building the Console (bff data mode, local auth mode)"
@@ -275,7 +281,7 @@ cmd_status() {
   if [ -n "$pid" ]; then echo "bff             running (pid $pid)"; else echo "bff             stopped"; fi
   if owned_container; then echo "postgres        $(docker inspect -f '{{.State.Status}}' "$PG_CONTAINER")"; else echo "postgres        absent"; fi
   if owned_volume; then echo "volume          present"; else echo "volume          absent"; fi
-  cluster_status
+  [ "$CLUSTERS" = none ] || cluster_status
   if [ -n "$pid" ]; then
     echo "ready           $(curl -s -o /dev/null -w '%{http_code}' --cacert "$STATE/tls/ca.pem" "$ORIGIN/health/ready" || echo unreachable)"
   fi

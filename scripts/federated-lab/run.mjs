@@ -12,7 +12,7 @@
 import { createRequire } from 'node:module'
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer as createNetServer } from 'node:net'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -40,8 +40,27 @@ const names = { keycloak: `okfed-kc-${id}`, postgres: `okfed-pg-${id}`, kind: `o
 const D = mkdtempSync(`${tmpdir()}/okfed-`)
 const evidence = process.argv[2]
 const out = { run: id, startedAt: new Date().toISOString(), checks: {}, notes: [] }
-const users = { alice: randomUUID(), bob: randomUUID(), carol: randomUUID() }
-const pw = Object.fromEntries(['alice', 'bob', 'carol', 'admin', 'pg'].map(name => [name, randomBytes(18).toString('base64url')]))
+const users = { alice: randomUUID(), bob: randomUUID(), carol: randomUUID(), dave: randomUUID() }
+// Synthetic TOTP seeds (RFC 6238, SHA1, 6 digits, 30 s). dave has no OTP: his tokens carry amr [pwd] only.
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+const seeds = Object.fromEntries(['alice', 'bob', 'carol'].map(name => [name, Array.from(randomBytes(20), b => B32[b % 32]).join('')]))
+const totp = seed => {
+  const bits = [...seed].map(c => B32.indexOf(c).toString(2).padStart(5, '0')).join('')
+  const key = Buffer.from(bits.match(/.{8}/g).map(b => parseInt(b, 2)))
+  const counter = Buffer.alloc(8); counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)))
+  const h = createHmac('sha1', key).update(counter).digest(); const o = h[19] & 15
+  return String((h.readUInt32BE(o) & 0x7fffffff) % 1e6).padStart(6, '0')
+}
+const seedOf = username => seeds[username.replace(/^dev-/, '')]
+// Keycloak login form: password, then the OTP step when the account has an OTP credential.
+const keycloakLogin = async (page, username, password) => {
+  await page.locator('#username').fill(username); await page.locator('#password').fill(password); await page.locator('#kc-login').click()
+  const seed = seedOf(username)
+  if (seed && await page.locator('#otp').waitFor({ timeout: 10_000 }).then(() => true, () => false)) {
+    await page.locator('#otp').fill(totp(seed)); await page.locator('#kc-login').click()
+  }
+}
+const pw = Object.fromEntries(['alice', 'bob', 'carol', 'dave', 'admin', 'pg'].map(name => [name, randomBytes(18).toString('base64url')]))
 const children = []
 
 const left = () => Math.max(1000, DEADLINE - Date.now())
@@ -79,6 +98,8 @@ const tls = () => {
 // --- Keycloak realm: the Console's confidential client and a public kubelogin client for the Kubernetes API.
 const realm = (consoleOrigin) => ({
   realm: REALM, enabled: true, sslRequired: 'external', accessTokenLifespan: 120,
+  // Lab only: one TOTP code may serve several logins in its window (replay refusal is an ADR-046 M2 check, not in scope here).
+  otpPolicyType: 'totp', otpPolicyAlgorithm: 'HmacSHA1', otpPolicyDigits: 6, otpPolicyPeriod: 30, otpPolicyCodeReusable: true,
   groups: [{ name: 'lab-developers' }],
   clientScopes: [{ name: 'groups', protocol: 'openid-connect', attributes: { 'include.in.token.scope': 'true' },
     protocolMappers: [{ name: 'groups', protocol: 'openid-connect', protocolMapper: 'oidc-group-membership-mapper',
@@ -89,9 +110,10 @@ const realm = (consoleOrigin) => ({
     { clientId: 'ok-kubernetes-lab', publicClient: true, standardFlowEnabled: true, directAccessGrantsEnabled: false,
       redirectUris: ['http://127.0.0.1:8000'], attributes: { 'pkce.code.challenge.method': 'S256' }, defaultClientScopes: ['groups', 'basic', 'profile'] },
   ],
-  users: [['alice', ['/lab-developers']], ['bob', []], ['carol', ['/lab-developers']]].map(([name, groups]) => ({
+  users: [['alice', ['/lab-developers']], ['bob', []], ['carol', ['/lab-developers']], ['dave', ['/lab-developers']]].map(([name, groups]) => ({
     id: users[name], username: `dev-${name}`, enabled: true, email: `${name}@example.invalid`, emailVerified: true, firstName: name, lastName: 'Lab',
-    groups, credentials: [{ type: 'password', value: pw[name], temporary: false }] })),
+    groups, credentials: [{ type: 'password', value: pw[name], temporary: false }, ...(seeds[name] ? [{ type: 'otp', userLabel: 'lab', secretData: JSON.stringify({ value: seeds[name] }),
+      credentialData: JSON.stringify({ subType: 'totp', digits: 6, period: 30, algorithm: 'HmacSHA1', counter: 0, secretEncoding: 'BASE32' }) }] : [])] })),
 })
 
 const startProcess = (label, command, args, env) => {
@@ -122,7 +144,7 @@ const kubectlAs = async (browser, kubeconfig, username, password, args) => {
     const context = await browser.newContext({ ignoreHTTPSErrors: true })
     const page = await context.newPage()
     await page.goto(readFileSync(`${D}/login-url`, 'utf8').trim())
-    await page.locator('#username').fill(username); await page.locator('#password').fill(password); await page.locator('#kc-login').click()
+    await keycloakLogin(page, username, password)
     await page.waitForURL(/127\.0\.0\.1:8000/, { timeout: 20_000 }).catch(() => {})
     await context.close()
   }
@@ -138,7 +160,7 @@ const consoleDownload = async (browser, origin, username, password, shots, metho
     await page.goto(`${origin}/`)
     await page.getByRole('button', { name: /Continue with OpenKubes Identity/ }).click()
     await page.getByRole('button', { name: /Continue to identity provider/ }).click()
-    await page.locator('#username').fill(username); await page.locator('#password').fill(password); await page.locator('#kc-login').click()
+    await keycloakLogin(page, username, password)
     const signedIn = await page.getByRole('button', { name: /^Sign out of / }).waitFor({ timeout: 20_000 }).then(() => true, () => false)
     if (!signedIn) {
       if (shots) await page.screenshot({ path: `${shots}-denied.png` })
@@ -197,6 +219,9 @@ jwt:
     certificateAuthority: |
 ${ca.trim().split('\n').map(line => `      ${line}`).join('\n')}
   claimValidationRules:
+  # ADR-046: MFA enforced by the API server, a signed amr list containing otp.
+  - expression: "has(claims.amr) && type(claims.amr) == list && dyn(claims.amr).exists(m, type(m) == string && m == 'otp')"
+    message: "MFA required: signed amr must contain otp"
   - expression: "claims.azp == 'ok-kubernetes-lab'"
     message: "authorized party must be ok-kubernetes-lab"
   claimMappings:
@@ -233,6 +258,26 @@ nodes:
 `, 0o644)
   await until('Keycloak discovery', async () => { sh('curl', ['-sf', '--cacert', 'ca.pem', `${issuer}/.well-known/openid-configuration`, '-o', '/dev/null']); return true }, 240_000, 2000)
   log('keycloak ready')
+  // Signed MFA for the kubelogin client only (ADR-046; mirrors the rc49 signed-MFA qualification): a copy of the browser
+  // flow whose password and OTP steps carry the amr reference values, bound to ok-kubernetes-lab, plus an amr mapper.
+  const kcToken = () => JSON.parse(sh('curl', ['-sf', '--cacert', 'ca.pem', '-d', 'grant_type=password', '-d', 'client_id=admin-cli', '-d', 'username=admin',
+    '--data-urlencode', `password=${pw.admin}`, `https://localhost:${ports.keycloak}/realms/master/protocol/openid-connect/token`])).access_token
+  const adminToken = kcToken()
+  const kc = (method, path, body) => sh('curl', ['-sf', '--cacert', 'ca.pem', '-X', method, '-H', `Authorization: Bearer ${adminToken}`, '-H', 'Content-Type: application/json',
+    ...(body ? ['-d', JSON.stringify(body)] : []), `https://localhost:${ports.keycloak}/admin/realms/${REALM}${path}`])
+  const flow = 'okfed-signed-mfa'
+  kc('POST', '/authentication/flows/browser/copy', { newName: flow })
+  const executions = JSON.parse(kc('GET', `/authentication/flows/${flow}/executions`))
+  for (const [provider, method] of [['auth-username-password-form', 'pwd'], ['auth-otp-form', 'otp']]) {
+    const execution = executions.find(item => item.providerId === provider)
+    kc('POST', `/authentication/executions/${execution.id}/config`, { alias: `${flow}-${method}`, config: { 'default.reference.value': method, 'default.reference.maxAge': '900' } })
+  }
+  const flowId = JSON.parse(kc('GET', '/authentication/flows')).find(item => item.alias === flow).id
+  const [kubeClient] = JSON.parse(kc('GET', '/clients?clientId=ok-kubernetes-lab'))
+  kc('PUT', `/clients/${kubeClient.id}`, { ...kubeClient, authenticationFlowBindingOverrides: { browser: flowId } })
+  kc('POST', `/clients/${kubeClient.id}/protocol-mappers/models`, { name: 'signed amr', protocol: 'openid-connect', protocolMapper: 'oidc-amr-mapper',
+    config: { 'id.token.claim': 'true', 'access.token.claim': 'false', 'introspection.token.claim': 'false', 'userinfo.token.claim': 'false' } })
+  log('signed MFA configured for ok-kubernetes-lab')
   const admin = `${D}/admin.kubeconfig`
   // kind's control-plane start is occasionally slow on a loaded workstation: keep the node on failure, record why, retry once.
   for (let attempt = 1; ; attempt++) {
@@ -412,7 +457,11 @@ nodes:
     const whoamiWith = () => sh('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--cacert', 'api-ca.pem', '-H', `Authorization: Bearer ${idToken}`,
       '-X', 'POST', '-H', 'Content-Type: application/json', '-d', '{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}', `${server.href}apis/authentication.k8s.io/v1/selfsubjectreviews`])
     const before = idToken ? whoamiWith() : 'no-token'
-    check('token.validBeforeExpiry', before === '201', { before, lifetime: claims.exp && claims.iat ? claims.exp - claims.iat : undefined, aud: claims.aud, azp: claims.azp })
+    check('token.validBeforeExpiry', before === '201', { before, lifetime: claims.exp && claims.iat ? claims.exp - claims.iat : undefined, aud: claims.aud, azp: claims.azp, amr: claims.amr })
+    check('token.signedAmrContainsOtp', Array.isArray(claims.amr) && claims.amr.includes('otp') && claims.amr.includes('pwd'), claims.amr)
+    // A lab-developers member without OTP gets a token with amr [pwd]: the API server rejects it (ADR-046 MFA rule).
+    const daveRun = await kubectlAs(browser, aliceConfig, 'dev-dave', pw.dave, ['-n', 'team-a', 'get', 'pods'])
+    check('kubernetes.mfaRequired.passwordOnlyUnauthorized', daveRun.code !== 0 && /Unauthorized|must be logged in/i.test(daveRun.stderr), daveRun.stderr)
     if (idToken) {
       const wait = Math.max(0, claims.exp * 1000 - Date.now()) + 5000
       log(`waiting ${Math.round(wait / 1000)} s for token expiry`)

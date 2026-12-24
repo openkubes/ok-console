@@ -148,11 +148,14 @@ it('does not restore fixture evidence when a prior-session response arrives late
   expect(screen.queryByRole('heading', { name: 'Supported finding' })).toBeNull()
 })
 
-it.each(['missing', 'contradictory'])('abstains when a cited ref is %s', async problem => {
+it.each(['missing', 'contradictory', 'masked by a duplicate', 'ambiguous'])('abstains when a cited ref is %s', async problem => {
   setLocation('#/ask-okai/' + mgmt.id)
   const result = observation()
   if (problem === 'missing') result.evidence = result.evidence.filter(item => item.id !== 'wp04b-pod-status')
-  else Object.assign(result.hypotheses[0], { counters: ['wp04b-pod-status'], counterEvidenceStatus: 'found' })
+  else if (problem === 'contradictory') {
+    Object.assign(result.hypotheses[0], { counters: ['wp04b-pod-status'], counterEvidenceStatus: 'found' })
+  } else if (problem === 'masked by a duplicate') result.evidence = [coverage(), coverage()]
+  else result.evidence.push({ ...coverage(), type: 'deployment-status' })
   const fetcher = serve(result)
   render(<AskOkai onAccessDenied={denied}/>)
   fireEvent.click(await screen.findByRole('button', { name: /^Investigate$/ }))
@@ -161,6 +164,9 @@ it.each(['missing', 'contradictory'])('abstains when a cited ref is %s', async p
   fireEvent.click(within(panel).getByRole('button', { name: 'What evidence supports this result?' }))
   expect(within(panel).getByText(/^Abstained\./)).toBeVisible()
   expect(within(panel).queryByRole('button', { name: 'Evidence wp04b-pod-status' })).toBeNull()
+  if (problem === 'masked by a duplicate' || problem === 'ambiguous') {
+    expect(within(panel).queryByRole('list', { name: 'Verified citations' })).toBeNull()
+  }
   expect(fetcher).toHaveBeenCalledTimes(count)
 })
 

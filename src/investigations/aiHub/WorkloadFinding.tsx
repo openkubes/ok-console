@@ -62,8 +62,12 @@ function FixtureFollowUp({ result, linkFor, inspect }: {
   inspect: (id: string, href: string) => void
 }) {
   const [asked, setAsked] = useState(false)
-  const verified = result.evidence.filter(item => item.origin === 'Recorded synthetic'
-    && item.integrity === 'verified' && item.clusterBinding === 'bound' && Boolean(linkFor(item.id)))
+  // Citation URLs address evidence by ID. Even a duplicate that is not verified makes that result ambiguous.
+  const uniqueEvidenceIds = new Set(result.evidence.map(item => item.id)).size === result.evidence.length
+  const verified = uniqueEvidenceIds
+    ? result.evidence.filter(item => item.origin === 'Recorded synthetic'
+      && item.integrity === 'verified' && item.clusterBinding === 'bound' && Boolean(linkFor(item.id)))
+    : []
   const claims = result.hypotheses.flatMap(hypothesis => hypothesis.claims).filter(claim => claim.status === 'supported')
   const references = new Set(claims.map(claim => claim.factRef?.split('#')[0]))
   const counters = new Set(result.hypotheses.flatMap(hypothesis => hypothesis.counters ?? []))

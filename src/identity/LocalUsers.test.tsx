@@ -7,6 +7,10 @@ import { LocalUsersError, type KubeconfigCredential, type LocalUser } from './lo
 const admin: LocalUser = { id: '00000000-0000-4000-8000-000000000001', username: 'admin-one', enabled: true, administrator: true, superAdmin: true, createdAt: '2026-12-18T10:00:00Z', resetPending: false }
 const bob: LocalUser = { id: '00000000-0000-4000-8000-000000000002', username: 'bob', enabled: true, administrator: false, createdAt: '2026-12-18T11:00:00Z', resetPending: true }
 const issued = (user: LocalUser) => ({ user, resetCode: 'ABCD-EFGH-JKMN-PQRS-TVWX', resetExpiresAt: '2026-12-18T12:15:00Z' })
+const manage = async (username: string) => {
+  fireEvent.click(await screen.findByRole('button', { name: `Manage ${username}` }))
+  return screen.getByRole('dialog', { name: username })
+}
 const client = (overrides = {}) => ({
   list: vi.fn(async () => [admin, bob]),
   create: vi.fn(async (username: string) => issued({ ...bob, username })),
@@ -28,11 +32,42 @@ describe('OK-260 Users page', () => {
     const table = await screen.findByRole('region', { name: 'Local user accounts' })
     const [, selfRow, bobRow] = within(table).getAllByRole('row')
     expect(within(selfRow).getByText('You')).toBeInTheDocument()
-    expect(within(selfRow).getByRole('combobox', { name: 'Role for admin-one' })).toBeDisabled()
-    // Only the own credential inventory; no account actions on the signed-in administrator.
-    expect(within(selfRow).getAllByRole('button').map(button => button.textContent)).toEqual(['Kubeconfigs'])
+    expect(within(selfRow).getByText('Super Admin')).toBeInTheDocument()
     expect(within(bobRow).getByText('Password setup pending')).toBeInTheDocument()
-    expect(within(bobRow).getByRole('button', { name: 'Reset password' })).toBeEnabled()
+    // The signed-in administrator manages only its own credential inventory, no account actions.
+    const self = await manage('admin-one')
+    expect(within(self).getByRole('combobox', { name: 'Role for admin-one' })).toBeDisabled()
+    expect(within(self).queryByRole('button', { name: 'Reset password' })).toBeNull()
+    expect(within(self).queryByRole('button', { name: 'Disable' })).toBeNull()
+    expect(within(self).getByRole('tab', { name: 'Kubeconfigs' })).toBeInTheDocument()
+    fireEvent.click(within(self).getByRole('button', { name: 'Close admin-one' }))
+    expect(within(await manage('bob')).getByRole('button', { name: 'Reset password' })).toBeEnabled()
+  })
+
+  it('searches and filters the directory', async () => {
+    const carol: LocalUser = { ...bob, id: '00000000-0000-4000-8000-000000000004', username: 'carol', enabled: false, resetPending: false }
+    render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={client({ list: vi.fn(async () => [admin, bob, carol]) })}/>)
+    const table = await screen.findByRole('region', { name: 'Local user accounts' })
+    const names = () => within(table).queryAllByRole('rowheader').map(cell => cell.firstChild?.textContent)
+    expect(names()).toEqual(['admin-one', 'bob', 'carol'])
+    fireEvent.click(screen.getByRole('button', { name: 'Disabled · 1' }))
+    expect(names()).toEqual(['carol'])
+    fireEvent.click(screen.getByRole('button', { name: 'Administrators · 1' }))
+    expect(names()).toEqual(['admin-one'])
+    fireEvent.click(screen.getByRole('button', { name: 'All · 3' }))
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search users' }), { target: { value: 'BO' } })
+    expect(names()).toEqual(['bob'])
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search users' }), { target: { value: 'zed' } })
+    expect(within(table).getByText('No accounts match “zed”.')).toBeInTheDocument()
+  })
+
+  it('states the deactivated account and its ended credentials in the drawer', async () => {
+    render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={client({ list: vi.fn(async () => [admin, { ...bob, enabled: false }]) })}/>)
+    const drawer = await manage('bob')
+    expect(within(drawer).getByText(/sign-in is blocked and its sessions were ended. Its kubeconfig credentials were revoked/)).toBeInTheDocument()
+    expect(within(drawer).getByRole('button', { name: 'Enable' })).toBeInTheDocument()
+    fireEvent.keyDown(drawer, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('inspects and revokes one kubeconfig credential of a user without exposing tokens (OK-214 S1)', async () => {
@@ -45,7 +80,7 @@ describe('OK-260 Users page', () => {
       revokeCredential: vi.fn(async () => ({ user: bob, credentials: [{ ...first, state: 'Revoked' as const, revokedAt: '2026-12-20T11:00:00Z' }, second] })),
     })
     render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={api}/>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Kubeconfigs of bob' }))
+    fireEvent.click(within(await manage('bob')).getByRole('tab', { name: 'Kubeconfigs' }))
     const list = await screen.findByRole('region', { name: 'Kubeconfig credentials of bob' })
     expect(api.credentials).toHaveBeenCalledWith(bob.id)
     expect(within(list).getAllByRole('button', { name: /^Revoke Credential/ })).toHaveLength(2)
@@ -61,16 +96,18 @@ describe('OK-260 Users page', () => {
     const plainAdmin = { ...admin, id: '00000000-0000-4000-8000-000000000003', username: 'admin-two', superAdmin: false }
     render(<LocalUsers currentUsername="admin-two" onSessionEnded={vi.fn()} client={client({ list: vi.fn(async () => [admin, plainAdmin, bob]) })}/>)
     await screen.findByRole('region', { name: 'Local user accounts' })
-    expect(screen.queryByRole('button', { name: 'Kubeconfigs of admin-one' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Kubeconfigs of bob' })).toBeInTheDocument()
+    expect(within(await manage('admin-one')).queryByRole('tab', { name: 'Kubeconfigs' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close admin-one' }))
+    expect(within(await manage('bob')).getByRole('tab', { name: 'Kubeconfigs' })).toBeInTheDocument()
   })
 
   it('creates a user and shows the one-time code once', async () => {
     const api = client()
     render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={api}/>)
-    fireEvent.change(await screen.findByLabelText('Username'), { target: { value: 'Carol' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Create user' }))
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'Carol' } })
     fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'Administrator' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Create user' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
     expect(api.create).toHaveBeenCalledWith('carol', 'Administrator')
     const notice = await screen.findByRole('alertdialog', { name: 'Activation code for carol' })
     expect(within(notice).getByLabelText('Activation code')).toHaveTextContent('ABCD-EFGH-JKMN-PQRS-TVWX')
@@ -78,21 +115,24 @@ describe('OK-260 Users page', () => {
     expect(within(notice).getByRole('link')).toHaveAttribute('href', expect.stringMatching(/#\/set-password\/carol$/))
     fireEvent.click(within(notice).getByRole('button', { name: 'Done' }))
     expect(screen.queryByText('ABCD-EFGH-JKMN-PQRS-TVWX')).toBeNull()
+    expect(screen.queryByLabelText('Username')).toBeNull()
   })
 
   it('requires a second click to disable and reports conflicts', async () => {
     const api = client({ disable: vi.fn(async () => { throw new LocalUsersError('The last enabled administrator cannot be disabled.', 409) }) })
     render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={api}/>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Disable' }))
+    const drawer = await manage('bob')
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Disable' }))
     expect(api.disable).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm disable' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('The last enabled administrator cannot be disabled.')
+    expect(within(drawer).getByText(/ends all of their kubeconfig credentials/)).toBeInTheDocument()
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Confirm disable' }))
+    expect(await within(drawer).findByRole('alert')).toHaveTextContent('The last enabled administrator cannot be disabled.')
   })
 
-  it('changes a role from the table', async () => {
+  it('changes a role from the user drawer', async () => {
     const api = client()
     render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={api}/>)
-    fireEvent.change(await screen.findByRole('combobox', { name: 'Role for bob' }), { target: { value: 'Administrator' } })
+    fireEvent.change(within(await manage('bob')).getByRole('combobox', { name: 'Role for bob' }), { target: { value: 'Administrator' } })
     expect(api.setRole).toHaveBeenCalledWith(bob.id, 'Administrator')
     expect(await screen.findByText('bob is now Administrator. Their sessions were signed out.')).toBeInTheDocument()
   })
@@ -163,7 +203,9 @@ describe('OK-261 credential lifetime policy', () => {
     render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={api}/>)
     expect(await screen.findByText('Only a Super Admin can change this policy.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save policy' })).toBeNull()
-    expect(screen.getByRole('combobox', { name: 'Role for root' })).toBeDisabled()
+    expect(within(await manage('root')).getByRole('combobox', { name: 'Role for root' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Close root' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create user' }))
     expect(within(screen.getByLabelText('Role')).queryByRole('option', { name: 'Super Admin' })).toBeNull()
   })
 })

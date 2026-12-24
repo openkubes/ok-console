@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { createLocalUsersClient, LocalUsersError, type CredentialPolicy, type IssuedReset, type KubeconfigCredential, type LocalUser, type Role } from './localUsersClient'
 import { CredentialList } from '../kubeconfig/CredentialList'
 import { credentialName } from '../kubeconfig/credentialName'
+import { Drawer } from '../ui/Drawer'
+import { Tabs } from '../ui/Tabs'
 import './localUsers.css'
 
 type Client = ReturnType<typeof createLocalUsersClient>
@@ -78,7 +80,7 @@ function CredentialLifetime({ client, editable, onSessionEnded }: { client: Clie
 }
 
 // OK-214 S1: an Administrator inspects a user's kubeconfig credentials (metadata only) and revokes them individually.
-function UserCredentials({ client, user, onClose, onSessionEnded }: { client: Client, user: LocalUser, onClose: () => void, onSessionEnded: () => void }) {
+function UserCredentials({ client, user, onSessionEnded }: { client: Client, user: LocalUser, onSessionEnded: () => void }) {
   const [credentials, setCredentials] = useState<KubeconfigCredential[]>()
   const [confirming, setConfirming] = useState<KubeconfigCredential>()
   const [busy, setBusy] = useState<string>()
@@ -102,9 +104,7 @@ function UserCredentials({ client, user, onClose, onSessionEnded }: { client: Cl
       client.credentials(user.id).then(result => setCredentials(result.credentials)).catch(() => {})
     } finally { setBusy(undefined); setConfirming(undefined) }
   }
-  return <section className="panel local-users-section" aria-labelledby="user-credentials-title">
-    <div className="panel-title"><div><span className="eyebrow">Kubeconfig credentials</span><h2 id="user-credentials-title">{user.username}</h2></div>
-      <button type="button" className="secondary-button" onClick={onClose}>Close</button></div>
+  return <section className="local-users-drawer-section" aria-label={`Kubeconfig credentials of ${user.username}`}>
     <p>Kubeconfig credentials {user.username} obtained on the cluster page. Tokens are never shown. Revoking one credential leaves the others valid; disable the account to end all of them.</p>
     {credentials === undefined && !message && <p role="status">Loading credentials…</p>}
     {credentials && <CredentialList credentials={credentials} owner={user.username} busy={busy} onRevoke={setConfirming}/>}
@@ -150,6 +150,13 @@ function ChangePassword({ client, onSessionEnded }: { client: Client, onSessionE
   </section>
 }
 
+type Filter = 'All' | 'Enabled' | 'Disabled' | 'Administrators'
+const FILTERS: readonly Filter[] = ['All', 'Enabled', 'Disabled', 'Administrators']
+const matches = (user: LocalUser, filter: Filter) => filter === 'All' || (filter === 'Enabled' ? user.enabled
+  : filter === 'Disabled' ? !user.enabled : user.administrator || user.superAdmin === true)
+const DRAWER_TABS = ['Account', 'Kubeconfigs'] as const
+type DrawerTab = typeof DRAWER_TABS[number]
+
 export default function LocalUsers({ currentUsername, onSessionEnded, client: provided }: { currentUsername: string, onSessionEnded: () => void, client?: Client }) {
   const client = useMemo(() => provided ?? createLocalUsersClient(), [provided])
   const [users, setUsers] = useState<LocalUser[]>()
@@ -159,9 +166,13 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
   const [issued, setIssued] = useState<IssuedReset & { reason: string }>()
   const [confirmingDisable, setConfirmingDisable] = useState<string>()
   const [busy, setBusy] = useState<string>()
+  const [creating, setCreating] = useState(false)
   const [username, setUsername] = useState('')
   const [role, setRole] = useState<Role>('Reader')
-  const [inspecting, setInspecting] = useState<string>()
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<Filter>('All')
+  const [selectedId, setSelectedId] = useState<string>()
+  const [tab, setTab] = useState<DrawerTab>('Account')
 
   const load = useCallback(async () => {
     try {
@@ -181,9 +192,11 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
       if ('resetCode' in result && reason) setIssued({ ...result, reason })
       setNotice(success(result.user))
       await load()
+      return true
     } catch (failure) {
-      if (failure instanceof LocalUsersError && failure.status === 401) return onSessionEnded()
+      if (failure instanceof LocalUsersError && failure.status === 401) { onSessionEnded(); return false }
       setError(failure instanceof Error ? failure.message : 'The change could not be completed.')
+      return false
     } finally { setBusy(undefined); setConfirmingDisable(undefined) }
   }
 
@@ -191,68 +204,111 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
     event.preventDefault()
     const name = username.trim().toLowerCase()
     if (!USERNAME.test(name)) return setError('Usernames are 3–32 characters: lowercase letters, digits, “.”, “_” or “-”, starting with a letter.')
-    await run('create', async () => {
-      const created = await client.create(name, role)
+    const created = await run('create', async () => {
+      const result = await client.create(name, role)
       // Super Admin is granted by a Super Admin after creation, through the audited role change.
-      return role === 'Super Admin' ? { ...created, user: (await client.setRole(created.user.id, role)).user } : created
+      return role === 'Super Admin' ? { ...result, user: (await client.setRole(result.user.id, role)).user } : result
     }, (user) => `Created ${user.username} as ${role}.`, 'New account')
-    setUsername(''); setRole('Reader')
+    if (created) { setUsername(''); setRole('Reader'); setCreating(false) }
   }
 
+  const open = (user: LocalUser, next: DrawerTab = 'Account') => {
+    setSelectedId(user.id); setTab(next); setConfirmingDisable(undefined); setError(undefined); setNotice('')
+  }
+  const closeDrawer = () => { setSelectedId(undefined); setConfirmingDisable(undefined) }
+
   const selfSuper = users?.find((user) => user.username === currentUsername)?.superAdmin === true
-  return <div className="local-users">
-    <header className="page-title"><div><span className="eyebrow">Access</span><h1>Users</h1><p>Local accounts for this Console. Console roles control what a user can see and do in the Console. They grant no Kubernetes access; each cluster's own RBAC decides that.</p></div></header>
+  const selected = users?.find(user => user.id === selectedId)
+  const needle = query.trim().toLowerCase()
+  const visible = users?.filter(user => matches(user, filter) && (!needle || user.username.includes(needle))) ?? []
+  // Feedback renders where the operator is working: inside the open drawer, otherwise on the page.
+  const feedback = <>
     <div className="local-users-status" role="status" aria-live="polite">{notice}</div>
     {error && <p className="local-users-error" role="alert">{error}</p>}
     {issued && <ResetCodeNotice issued={issued} onDone={() => setIssued(undefined)}/>}
+  </>
+
+  return <div className="local-users">
+    <header className="page-title"><div><span className="eyebrow">Access</span><h1>Users</h1><p>Local accounts for this Console. Console roles control what a user can see and do in the Console. They grant no Kubernetes access; each cluster's own RBAC decides that.</p></div>
+      {access === 'admin' && users && <button type="button" className="primary-button" aria-expanded={creating} onClick={() => { setCreating(!creating); setError(undefined) }}>{creating ? 'Cancel' : 'Create user'}</button>}</header>
+    {!selected && feedback}
     {access === 'loading' && <p role="status">Loading users…</p>}
     {access === 'denied' && <aside className="panel local-users-section"><strong>User administration requires the Administrator role.</strong><p>You can still change your own password below.</p></aside>}
     {access === 'unavailable' && <aside className="panel local-users-section" role="alert"><strong>User management is temporarily unavailable.</strong><p><button type="button" className="secondary-button" onClick={() => { setAccess('loading'); void load() }}>Retry</button></p></aside>}
     {access === 'admin' && users && <>
-      <section className="panel local-users-section" aria-labelledby="create-user-title">
+      {creating && <section className="panel local-users-section" aria-labelledby="create-user-title">
         <div className="panel-title"><div><span className="eyebrow">New account</span><h2 id="create-user-title">Create user</h2></div></div>
         <p>The new user sets their own password with a one-time activation code. Usernames cannot be changed later.</p>
         <form className="local-users-form local-users-create" onSubmit={create}>
-          <label><span>Username</span><input value={username} onChange={(event) => setUsername(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={32} required/></label>
+          <label><span>Username</span><input value={username} onChange={(event) => setUsername(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={32} required autoFocus/></label>
           <label><span>Role</span><select value={role} onChange={(event) => setRole(event.target.value as Role)}><option>Reader</option><option>Administrator</option>{selfSuper && <option>Super Admin</option>}</select></label>
-          <div><button type="submit" className="primary-button" disabled={busy === 'create'}>{busy === 'create' ? 'Creating…' : 'Create user'}</button></div>
+          <div><button type="submit" className="primary-button" disabled={busy === 'create'}>{busy === 'create' ? 'Creating…' : 'Create account'}</button></div>
         </form>
-      </section>
+      </section>}
       <section className="panel local-users-section" aria-labelledby="users-title">
         <div className="panel-title"><div><span className="eyebrow">{users.length} {users.length === 1 ? 'account' : 'accounts'}</span><h2 id="users-title">Local users</h2></div></div>
+        <div className="local-users-toolbar">
+          <label className="local-users-search"><span className="sr-only">Search users</span><input type="search" placeholder="Search by username" value={query} onChange={event => setQuery(event.target.value)}/></label>
+          <div className="local-users-filters" role="group" aria-label="Filter users">
+            {FILTERS.map(item => <button key={item} type="button" className={`filter-chip ${filter === item ? 'active' : ''}`} aria-pressed={filter === item} onClick={() => setFilter(item)}>
+              {item} · {users.filter(user => matches(user, item)).length}</button>)}
+          </div>
+        </div>
         <div className="local-users-table" role="region" aria-label="Local user accounts" tabIndex={0}><table>
           <thead><tr><th scope="col">Username</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
-          <tbody>{users.map((user) => {
+          <tbody>{visible.map((user) => {
             const self = user.username === currentUsername
-            const pending = busy?.endsWith(user.id)
-            return <tr key={user.id}>
+            return <tr key={user.id} className="local-users-row" onClick={event => { if (!(event.target as HTMLElement).closest('button')) open(user) }}>
               <th scope="row">{user.username}{self && <small>You</small>}</th>
-              <td><select aria-label={`Role for ${user.username}`} value={roleOf(user)} disabled={self || pending || (user.superAdmin && !selfSuper)}
-                onChange={(event) => run(`role:${user.id}`, () => client.setRole(user.id, event.target.value as Role), (changed) => `${changed.username} is now ${roleOf(changed)}. Their sessions were signed out.`)}>
-                <option>Reader</option><option>Administrator</option><option disabled={!selfSuper}>Super Admin</option></select></td>
+              <td>{roleOf(user)}</td>
               <td><span className={`status ${user.enabled ? 'status-ready' : 'status-failed'}`}>{user.enabled ? 'Enabled' : 'Disabled'}</span>{user.resetPending && user.enabled && <small>Password setup pending</small>}</td>
               <td>{formatTime(user.createdAt)}</td>
               <td><div className="local-users-actions">
-                {!(user.superAdmin && !selfSuper) && <button type="button" className="secondary-button" aria-pressed={inspecting === user.id}
-                  aria-label={`Kubeconfigs of ${user.username}`} onClick={() => setInspecting(inspecting === user.id ? undefined : user.id)}>Kubeconfigs</button>}
-                {!self && <>
-                {user.enabled && <button type="button" className="secondary-button" disabled={pending} onClick={() => run(`reset:${user.id}`, () => client.reset(user.id), (changed) => `Issued a one-time code for ${changed.username}. Their sessions were signed out.`, 'Password reset')}>Reset password</button>}
-                {user.enabled
-                  ? confirmingDisable === user.id
-                    ? <button type="button" className="secondary-button local-users-danger" disabled={pending} onClick={() => run(`disable:${user.id}`, () => client.disable(user.id), (changed) => `Disabled ${changed.username} and signed out their sessions.`)}>Confirm disable</button>
-                    : <button type="button" className="secondary-button" disabled={pending} onClick={() => setConfirmingDisable(user.id)}>Disable</button>
-                  : <button type="button" className="secondary-button" disabled={pending} onClick={() => run(`enable:${user.id}`, () => client.enable(user.id), (changed) => `Enabled ${changed.username}. They set a new password with the one-time code.`, 'Account enabled')}>Enable</button>}
-              </>}</div></td>
+                <button type="button" className="secondary-button" aria-label={`Manage ${user.username}`} onClick={() => open(user)}>Manage</button>
+              </div></td>
             </tr>
           })}</tbody>
-        </table></div>
+        </table>
+        {visible.length === 0 && <p className="local-users-empty" role="status">No accounts match {needle ? `“${query.trim()}”` : 'this filter'}.</p>}</div>
       </section>
     </>}
-    {access === 'admin' && users && (() => {
-      const selected = users.find(user => user.id === inspecting)
-      return selected && <UserCredentials client={client} user={selected} onClose={() => setInspecting(undefined)} onSessionEnded={onSessionEnded}/>
-    })()}
     {access === 'admin' && users && <CredentialLifetime client={client} editable={selfSuper} onSessionEnded={onSessionEnded}/>}
     <ChangePassword client={client} onSessionEnded={onSessionEnded}/>
+    {selected && (() => {
+      const self = selected.username === currentUsername
+      const pending = busy?.endsWith(selected.id)
+      const protectedSuper = selected.superAdmin === true && !selfSuper
+      const tabs: readonly DrawerTab[] = protectedSuper ? DRAWER_TABS.filter(item => item !== 'Kubeconfigs') : DRAWER_TABS
+      return <Drawer id="local-user" eyebrow="Local account" title={selected.username} closeLabel={`Close ${selected.username}`} onClose={closeDrawer}>
+        <div className="local-users-drawer-status"><span className={`status ${selected.enabled ? 'status-ready' : 'status-failed'}`}>{selected.enabled ? 'Enabled' : 'Disabled'}</span><span>{roleOf(selected)}{self ? ' · You' : ''}</span></div>
+        {feedback}
+        <Tabs id="local-user" label={`Account ${selected.username}`} tabs={tabs} value={tabs.includes(tab) ? tab : 'Account'} onChange={setTab}>
+          {(tabs.includes(tab) ? tab : 'Account') === 'Account' ? <section className="local-users-drawer-section" aria-label={`Account ${selected.username}`}>
+            <p>{selected.enabled
+              ? selected.resetPending ? 'Password setup pending: the account signs in after its one-time code is redeemed.' : 'Signs in with a password. Console roles grant no Kubernetes access.'
+              : 'Disabled: sign-in is blocked and its sessions were ended. Its kubeconfig credentials were revoked; the Kubeconfigs tab shows the state of each one.'}</p>
+            <dl className="local-users-details">
+              <div><dt>Role</dt><dd><select aria-label={`Role for ${selected.username}`} value={roleOf(selected)} disabled={self || pending || protectedSuper}
+                onChange={(event) => run(`role:${selected.id}`, () => client.setRole(selected.id, event.target.value as Role), (changed) => `${changed.username} is now ${roleOf(changed)}. Their sessions were signed out.`)}>
+                <option>Reader</option><option>Administrator</option><option disabled={!selfSuper}>Super Admin</option></select></dd></div>
+              <div><dt>Status</dt><dd>{selected.enabled ? 'Enabled' : 'Disabled'}{selected.resetPending && selected.enabled ? ' · Password setup pending' : ''}</dd></div>
+              <div><dt>Created</dt><dd>{formatTime(selected.createdAt)}</dd></div>
+            </dl>
+            {self ? <p className="local-users-hint">Your own role and status are changed by another administrator. Change your password below the user list.</p>
+              : <div className="local-users-actions local-users-drawer-actions">
+                {selected.enabled && <button type="button" className="secondary-button" disabled={pending} onClick={() => run(`reset:${selected.id}`, () => client.reset(selected.id), (changed) => `Issued a one-time code for ${changed.username}. Their sessions were signed out.`, 'Password reset')}>Reset password</button>}
+                {selected.enabled
+                  ? confirmingDisable === selected.id
+                    ? <><button type="button" className="secondary-button local-users-danger" disabled={pending} onClick={() => run(`disable:${selected.id}`, () => client.disable(selected.id), (changed) => `Disabled ${changed.username} and signed out their sessions.`)}>Confirm disable</button>
+                      <button type="button" className="secondary-button" disabled={pending} onClick={() => setConfirmingDisable(undefined)}>Cancel</button></>
+                    : <button type="button" className="secondary-button" disabled={pending} onClick={() => setConfirmingDisable(selected.id)}>Disable</button>
+                  : <button type="button" className="secondary-button" disabled={pending} onClick={() => run(`enable:${selected.id}`, () => client.enable(selected.id), (changed) => `Enabled ${changed.username}. They set a new password with the one-time code.`, 'Account enabled')}>Enable</button>}
+              </div>}
+            {confirmingDisable === selected.id && <p className="local-users-warning">Disabling signs {selected.username} out everywhere and ends all of their kubeconfig credentials.</p>}
+          </section>
+            : <UserCredentials client={client} user={selected} onSessionEnded={onSessionEnded}/>}
+        </Tabs>
+      </Drawer>
+    })()}
   </div>
 }

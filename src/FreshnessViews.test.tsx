@@ -213,14 +213,22 @@ it('polls at 30 seconds while visible; failures immediately retain only Last obs
   fresh()
   expect(getSnapshot).toHaveLastResolvedWith(snapshot)
 })
-it('60 second monotonic ceiling demotes even with all refetches hanging and wall clock moving backwards', async () => {
+it('60 second monotonic ceiling demotes even with all refetches hanging and the wall clock standing still', async () => {
+  await timers()
+  const { getSnapshot } = await mount()
+  widget(); fresh()
+  getSnapshot.mockImplementation(() => new Promise<PlatformSnapshot>(() => {}))
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+  await advance(59_999); fresh()
+  await advance(1); noCurrency()
+})
+it('a wall clock moving backwards is a discontinuity and demotes without waiting for the monotonic ceiling', async () => {
   await timers()
   const { getSnapshot } = await mount()
   widget(); fresh()
   getSnapshot.mockImplementation(() => new Promise<PlatformSnapshot>(() => {}))
   vi.spyOn(Date, 'now').mockReturnValue(0)
-  await advance(59_999); fresh()
-  await advance(1); noCurrency()
+  await advance(1_000); noCurrency()
 })
 it('ceiling starts at initiation, including a slow successful fetch', async () => {
   await timers()
@@ -406,7 +414,9 @@ it('R2 automatic trigger bursts never queue a follow-up while a refresh is in fl
   const { getSnapshot, snapshot } = await mount()
   let resolve!: (value: PlatformSnapshot) => void
   getSnapshot.mockImplementationOnce(() => new Promise(done => { resolve = done }))
-  await navigate(); await navigate(); await navigate()
+  // The burst stays within the in-flight request's observation ceiling: an expired response is rejected and read again.
+  await navigate(); await navigate()
+  act(() => { for (const event of ['hashchange', 'focus', 'online']) window.dispatchEvent(new Event(event)) })
   expect(getSnapshot).toHaveBeenCalledTimes(2)
   await act(async () => { resolve(snapshot) })
   expect(getSnapshot).toHaveBeenCalledTimes(2)

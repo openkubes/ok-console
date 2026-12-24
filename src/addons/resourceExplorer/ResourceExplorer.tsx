@@ -6,10 +6,13 @@ import { PodDetail } from '../../workloadInventory'
 import type { AddOnPageProps } from '../contract'
 import { MAX_DEPLOYMENTS, MAX_PODS_PER_DEPLOYMENT, podRows, reachesBound, readyContainers, restarts, type ObservedInventory } from './pods'
 
-function PodTable({ inventory, clusterName }: { inventory: ObservedInventory; clusterName: string }) {
+type View = { namespace: string; podUid: string }
+
+function PodTable({ inventory, clusterName, view, onView }: { inventory: ObservedInventory; clusterName: string; view: View; onView: (view: View) => void }) {
   const id = useId()
-  const [namespace, setNamespace] = useState('')
-  const [podUid, setPodUid] = useState('')
+  const { namespace, podUid } = view
+  const setNamespace = (value: string) => onView({ ...view, namespace: value })
+  const setPodUid = (value: string) => onView({ ...view, podUid: value })
   const rows = podRows(inventory)
   const namespaces = [...new Set(rows.map(row => row.deployment.namespace))].sort()
   const shown = rows.filter(row => !namespace || row.deployment.namespace === namespace)
@@ -67,6 +70,9 @@ export default function ResourceExplorer({ data, generation, onSessionEnded }: A
   // Only clusters in the released snapshot can be selected. A cluster that leaves the scope selects nothing.
   const cluster: Cluster | undefined = data.clusters.find(item => item.id === effectiveId)
   const { inventory, liveInventory, loading, denied } = useWorkloadInventory(data, generation, cluster, onSessionEnded)
+  // Filter and open Pod belong to the selected cluster and survive revalidation, which withholds the rows meanwhile.
+  const [stored, setView] = useState<View & { clusterId?: string }>({ namespace: '', podUid: '' })
+  const view = stored.clusterId === cluster?.id ? stored : { namespace: '', podUid: '' }
   const name = cluster?.name ?? ''
   const state = !cluster ? <p role="status">The selected cluster is no longer available to this session. Select another cluster.</p>
     : loading ? <p role="status">Loading the Pod inventory of {name}…</p>
@@ -93,7 +99,8 @@ export default function ResourceExplorer({ data, generation, onSessionEnded }: A
         and {MAX_PODS_PER_DEPLOYMENT} Pods per Deployment. Standalone Pods and Pods of other controllers are not included.
         The namespace filter only narrows this view.
       </p>
-      {state ?? (liveInventory && cluster && <PodTable key={cluster.id} inventory={liveInventory} clusterName={name}/>)}
+      {state ?? (liveInventory && cluster && <PodTable key={cluster.id} inventory={liveInventory} clusterName={name}
+        view={view} onView={next => setView({ ...next, clusterId: cluster.id })}/>)}
     </section>
   </>
 }

@@ -402,11 +402,15 @@ const workloadEvidenceFor = (data: PlatformSnapshot, inventory: Extract<Workload
 function ClusterWorkloads({ cluster, data, workloads, openEvidence }: {
   cluster: Cluster; data: PlatformSnapshot; workloads: ReturnType<typeof useWorkloadInventory>; openEvidence: (e: EvidenceRef) => void
 }) {
-  const { inventory, liveInventory } = workloads
+  const { inventory, liveInventory, loading } = workloads
   if (liveInventory) {
     return <KubernetesWorkloadInventory key={liveInventory.clusterId} clusterName={cluster.name} inventory={liveInventory}
       evidenceFor={workloadEvidenceFor(data, liveInventory, cluster.name, openEvidence)}/>
   }
+  if (loading) return <section className="panel" role="status">
+    <h2>Refreshing workload inventory</h2>
+    <p>{`The workload inventory of ${cluster.name} is shown again when the Console server releases the current observation.`}</p>
+  </section>
   const unavailable = inventory?.status !== 'observed'
   return <section className="panel" role="status">
     <h2>{unavailable ? 'Workload inventory unavailable' : 'Workload inventory is stale'}</h2>
@@ -420,7 +424,7 @@ function ClusterDetail({ cluster, data, generation, detailError, close, openEvid
   const [selectedTab, setTab] = useState<ClusterTab>('Overview')
   const vmInventory = useClusterVirtualMachines(cluster, data)
   const workloads = useWorkloadInventory(data, generation, cluster, onSessionEnded)
-  const tabs: readonly ClusterTab[] = [...clusterTabs(workloads.inventory !== undefined), ...(vmInventory ? ['Virtual Machines' as const] : [])]
+  const tabs: readonly ClusterTab[] = [...clusterTabs(workloads.available), ...(vmInventory ? ['Virtual Machines' as const] : [])]
   const tab = tabs.includes(selectedTab) ? selectedTab : 'Overview'
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [cluster.id])

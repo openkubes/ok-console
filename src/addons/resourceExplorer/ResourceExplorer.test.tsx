@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WorkloadDeployment, WorkloadInventory } from '../../../bff/workloadInventory.mjs'
@@ -148,5 +148,26 @@ describe('Resource Explorer', () => {
     read.mockRejectedValueOnce(new ConsoleDataError('Session ended', 'UNAUTHENTICATED', false))
     fireEvent.change(screen.getByRole('combobox', { name: 'Cluster' }), { target: { value: other.id } })
     await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledOnce())
+  })
+  it('keeps the namespace filter and open Pod across revalidation while withholding rows until the new read answers', async () => {
+    const data = snapshot(shopInventory)
+    const other = data.clusters[1]
+    let answer!: (value: WorkloadInventory) => void
+    const released = observed(other.id, [deployment('worker', 'jobs', [{ name: 'worker-1' }]), deployment('web', 'shop', [{ name: 'web-9' }])])
+    const read = vi.fn(async () => released)
+    consoleData.getWorkloadInventory = read
+    const view = render(<ResourceExplorer data={data} generation={1} onSessionEnded={vi.fn()}/>, { wrapper: enrolled })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Cluster' }), { target: { value: other.id } })
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Namespace' }), { target: { value: 'jobs' } })
+    fireEvent.click(screen.getByRole('button', { name: 'worker-1' }))
+    expect(rowNames()).toEqual(['worker-1'])
+    read.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    view.rerender(<ResourceExplorer data={snapshot(shopInventory)} generation={2} onSessionEnded={vi.fn()}/>)
+    expect(screen.getByRole('status')).toHaveTextContent(`Loading the Pod inventory of ${other.name}`)
+    expect(screen.queryByRole('button', { name: 'worker-1' })).not.toBeInTheDocument()
+    await act(async () => { answer(released) })
+    expect(screen.getByRole('combobox', { name: 'Namespace' })).toHaveValue('jobs')
+    expect(rowNames()).toEqual(['worker-1'])
+    expect(screen.getByRole('region', { name: 'worker-1 details' })).toBeInTheDocument()
   })
 })

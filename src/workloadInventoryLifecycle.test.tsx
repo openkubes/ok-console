@@ -1,4 +1,4 @@
-import { act, cleanup, render, renderHook, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkloadInventory } from '../bff/workloadInventory.mjs'
@@ -17,7 +17,7 @@ import { useWorkloadInventory } from './useWorkloadInventory'
 // Acceptance tests for the WP03 independent review (F02): the review's witnesses, asserted as the required behavior.
 vi.mock('./data/consoleData', () => ({
   consoleDataMode: 'bff',
-  consoleData: { getSnapshot: vi.fn(), getWorkloadInventory: vi.fn() },
+  consoleData: { getSnapshot: vi.fn(), getCluster: vi.fn(), getWorkloadInventory: vi.fn() },
 }))
 
 const inventory = (clusterId: string, pod: string): WorkloadInventory => ({
@@ -63,8 +63,9 @@ let visibility: DocumentVisibilityState = 'visible'
 beforeEach(() => {
   visibility = 'visible'
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+  vi.stubGlobal('scrollTo', vi.fn())
 })
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); vi.restoreAllMocks(); window.location.hash = '' })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); window.location.hash = '' })
 
 describe('F02 session replacement', () => {
   it('withholds the previous session snapshot at once and ignores its late response', async () => {
@@ -190,5 +191,143 @@ describe('F02 denied and aged primary snapshots', () => {
     expect(view.result.current.pods).toBeUndefined()
     await resume.resolve(snapshot('revalidated-pod'))
     expect(view.result.current.pods).toEqual(['revalidated-pod'])
+  })
+})
+
+// Controlled clocks: the monotonic clock only moves with the timers, the wall clock can be set on its own.
+const clocks = () => vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+const show = (state: DocumentVisibilityState) => act(async () => { visibility = state; document.dispatchEvent(new Event('visibilitychange')) })
+
+describe('F02 browser resume and clock discontinuities', () => {
+  it('keeps rows withheld when a response started before a suspend arrives after resume, then recovers with a fresh read', async () => {
+    clocks()
+    getSnapshot.mockResolvedValueOnce(snapshot('before-suspend-pod'))
+    const view = renderHook(() => useReleasedPods(true, vi.fn()))
+    await settle()
+    expect(view.result.current.pods).toEqual(['before-suspend-pod'])
+    const presuspend = pending()
+    act(() => view.result.current.observation.refresh())
+    await show('hidden')
+    const monotonic = performance.now()
+    vi.setSystemTime(Date.now() + BROWSER_OBSERVATION_CEILING_MS + 1_000)
+    expect(performance.now()).toBe(monotonic)
+    const fresh = pending()
+    await show('visible')
+    expect(view.result.current.pods).toBeUndefined()
+    // The delayed success wins the race with any resumed timer: it must not reset or extend the expired window.
+    await presuspend.resolve(snapshot('delayed-pod'))
+    expect(view.result.current.observation.data?.freshness).toBe('Stale')
+    expect(view.result.current.pods).toBeUndefined()
+    expect(getSnapshot).toHaveBeenCalledTimes(3)
+    await fresh.resolve(snapshot('fresh-pod'))
+    expect(view.result.current.pods).toEqual(['fresh-pod'])
+  })
+
+  it('rejects an expired response that arrives before any watchdog tick or browser event', async () => {
+    clocks()
+    getSnapshot.mockResolvedValueOnce(snapshot('first-pod'))
+    const view = renderHook(() => useReleasedPods(true, vi.fn()))
+    await settle()
+    const late = pending()
+    act(() => view.result.current.observation.refresh())
+    vi.setSystemTime(Date.now() + BROWSER_OBSERVATION_CEILING_MS + 1_000)
+    const fresh = pending()
+    await late.resolve(snapshot('late-pod'))
+    expect(view.result.current.pods).toBeUndefined()
+    expect(getSnapshot).toHaveBeenCalledTimes(3)
+    await fresh.resolve(snapshot('fresh-pod'))
+    expect(view.result.current.pods).toEqual(['fresh-pod'])
+  })
+
+  it('withholds rows at render time after a wall-clock gap, without timers or events', async () => {
+    clocks()
+    getSnapshot.mockResolvedValueOnce(snapshot('first-pod'))
+    const view = renderHook(() => useReleasedPods(true, vi.fn()))
+    await settle()
+    expect(view.result.current.pods).toEqual(['first-pod'])
+    vi.setSystemTime(Date.now() + BROWSER_OBSERVATION_CEILING_MS)
+    view.rerender()
+    expect(view.result.current.pods).toBeUndefined()
+  })
+
+  it('expires rows on the monotonic clock while the wall clock stands still', async () => {
+    clocks()
+    getSnapshot.mockResolvedValueOnce(snapshot('first-pod')).mockImplementation(() => new Promise(() => {}))
+    const view = renderHook(() => useReleasedPods(true, vi.fn()))
+    await settle()
+    const wall = Date.now()
+    await act(async () => { await vi.advanceTimersByTimeAsync(BROWSER_OBSERVATION_CEILING_MS) })
+    vi.setSystemTime(wall)
+    view.rerender()
+    expect(view.result.current.pods).toBeUndefined()
+  })
+
+  it('treats a wall clock that runs backwards as expired and ignores a response started before the jump', async () => {
+    clocks()
+    getSnapshot.mockResolvedValueOnce(snapshot('first-pod'))
+    const view = renderHook(() => useReleasedPods(true, vi.fn()))
+    await settle()
+    const before = pending()
+    act(() => view.result.current.observation.refresh())
+    vi.setSystemTime(Date.now() - 3_600_000)
+    view.rerender()
+    expect(view.result.current.pods).toBeUndefined()
+    const fresh = pending()
+    await before.resolve(snapshot('before-jump-pod'))
+    expect(view.result.current.pods).toBeUndefined()
+    expect(getSnapshot).toHaveBeenCalledTimes(3)
+    await fresh.resolve(snapshot('after-jump-pod'))
+    expect(view.result.current.pods).toEqual(['after-jump-pod'])
+  })
+
+  it('reads again on return after a backwards wall-clock jump although the monotonic clock shows no gap', async () => {
+    clocks()
+    getSnapshot.mockResolvedValueOnce(snapshot('first-pod'))
+    const view = renderHook(() => useReleasedPods(true, vi.fn()))
+    await settle()
+    vi.setSystemTime(Date.now() - 3_600_000)
+    await show('hidden')
+    const fresh = pending()
+    await show('visible')
+    expect(getSnapshot).toHaveBeenCalledTimes(2)
+    expect(view.result.current.pods).toBeUndefined()
+    await fresh.resolve(snapshot('after-jump-pod'))
+    expect(view.result.current.pods).toEqual(['after-jump-pod'])
+  })
+})
+
+describe('Workloads navigation during revalidation', () => {
+  it('keeps the selected cluster Workloads tab during a same-timestamp refresh, withholding rows until the BFF answers', async () => {
+    clocks()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })))
+    const data = snapshot()
+    data.overview!.workloadInventory = undefined
+    const cluster = data.clusters[0]
+    cluster.readiness = 'Ready'
+    getSnapshot.mockImplementation(async () => structuredClone(data))
+    vi.mocked(consoleData.getCluster).mockResolvedValue(cluster)
+    const read = vi.mocked(consoleData.getWorkloadInventory!)
+    read.mockResolvedValueOnce(inventory(cluster.id, 'released-pod'))
+    let deny!: (cause: unknown) => void
+    read.mockImplementationOnce(() => new Promise((_, fail) => { deny = fail }))
+    const auth = { mode: 'oidc', activeMethods: ['oidc'], restoreSession: vi.fn(async () => ({ identity: 'Review User', method: 'oidc' })),
+      startOidc: vi.fn(), authenticateLocal: vi.fn(), logout: vi.fn() } as unknown as ConsoleAuthClient
+    window.location.hash = '#/clusters'
+    render(<App auth={auth}/>, { wrapper: enrolled })
+    await settle(); await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    fireEvent.click(screen.getByRole('button', { name: `Open ${cluster.name}` }))
+    await settle(); await settle()
+    fireEvent.click(screen.getByRole('tab', { name: 'Workloads' }))
+    expect(screen.getByRole('button', { name: /^app Deployment/ })).toBeVisible()
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_001) })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('tab', { name: 'Workloads' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tabpanel', { name: 'Workloads' })).toHaveTextContent('Refreshing workload inventory')
+    expect(screen.queryByRole('button', { name: /^app Deployment/ })).not.toBeInTheDocument()
+    // A denial still removes the view; it was never an authorization boundary.
+    await act(async () => { deny(new ConsoleDataError('Forbidden', 'FORBIDDEN', false)) })
+    expect(screen.queryByRole('tab', { name: 'Workloads' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('button', { name: /^app Deployment/ })).not.toBeInTheDocument()
   })
 })

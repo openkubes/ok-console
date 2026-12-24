@@ -14,6 +14,7 @@ import { useConnectedVirtualMachines } from './useConnectedVirtualMachines'
 import { KubernetesWorkloadInventory } from './workloadInventory'
 import { useWorkloadInventory } from './useWorkloadInventory'
 import AuthEntry, { type PrototypeSession } from './auth/AuthEntry'
+import { sessionMethodLabel } from './auth/sessionLabel'
 import DiagnosticWidget from './DiagnosticWidget'
 import { PoweredBy, useBrandTerms, useBranding } from './branding/BrandingContext'
 import { useDeploymentPolicy } from './deploymentPolicy'
@@ -863,9 +864,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const [session, setSession] = useState<PrototypeSession>()
   const [pilotSession, setPilotSession] = useState<PrototypeSession>()
   const livePilot = liveOkaiUi && policy.liveWorkloadPilot === true && session?.method === 'oidc'
-  const askOkaiAvailable = AskOkai && ((demoAuthentication &&
-    (policy.policy === 'fixture-read-only' || policy.policy === 'okai-functional-local-development'))
-    || (livePilot && pilotSession === session))
+  // An OIDC session is a fixture identity only in the explicit fixture build under a fixture policy.
+  const fixtureIdentity = demoAuthentication
+    && (policy.policy === 'fixture-read-only' || policy.policy === 'okai-functional-local-development')
+  const askOkaiAvailable = AskOkai && (fixtureIdentity || (livePilot && pilotSession === session))
   useEffect(() => {
     if (!liveOkaiUi || !livePilot || !session) return
     const controller = new AbortController()
@@ -1064,7 +1066,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <div className="sidebar-spacer"/>
       {policy.clusterLifecycleAvailable || policy.enrollmentAvailable ? <div className="cluster-quick-actions"><a href="#/register" className={`create-nav register-nav ${page === 'register' ? 'active' : ''}`}><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Connect external infrastructure</small></span></a></div> : null}
       <PoweredBy className="sidebar-powered-by"/>
-      <div className="sidebar-footer"><div className="avatar">{session.identity.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase()}</div><span><strong>{session.identity}</strong><small>{signOutError ?? (publicDemo ? 'Simulated Session' : session.method === 'oidc' ? (askOkaiAvailable ? 'Fixture identity' : 'Federated identity') : session.exceptionalMethod === 'Bootstrap' ? 'Bootstrap session' : session.exceptionalMethod === 'BreakGlass' ? 'Break-glass session' : 'Local session')}</small></span><button className="signout-button" aria-label={`Sign out of ${branding.productName}`} disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>
+      <div className="sidebar-footer"><div className="avatar">{session.identity.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase()}</div><span><strong>{session.identity}</strong><small>{signOutError ?? sessionMethodLabel(session, { simulated: publicDemo, fixtureIdentity })}</small></span><button className="signout-button" aria-label={`Sign out of ${branding.productName}`} disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>
     </aside>
     {menuOpen && <button className="nav-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)}/>}
     <div className="main-column">

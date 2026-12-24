@@ -20,6 +20,9 @@ const SCENARIOS = buildScenarios(CLUSTER, [
   ['wp01-no-endpoints', 'Service without endpoints', 'Service', 'wp01-no-endpoints', 'PT1H'],
   ['wp01-healthy-history', 'Insufficient diagnostic evidence', 'Deployment', 'wp01-healthy', 'P730D'],
 ])
+const OK_MGMT_SCENARIOS = buildScenarios('ok-mgmt', [
+  ['ok-mgmt-synthetic-deployment', 'OK Mgmt synthetic Deployment', 'Deployment', 'wp01-healthy', 'PT1H'],
+])
 
 const KIND_SCENARIOS = [
   ...buildScenarios('okai-wp06-a', [
@@ -88,8 +91,11 @@ function invoke({ origin, payload, bearer, ca, signal, correlationId }) {
   })
 }
 
-export function createLiveWorkloadEvaluation({ pilot, investigate, issueToken, now = Date.now, isolatedKind = false }) {
-  const scenarios = isolatedKind ? KIND_SCENARIOS : SCENARIOS
+export function createLiveWorkloadEvaluation({
+  pilot, investigate, issueToken, now = Date.now, isolatedKind = false, okMgmtSyntheticEvaluation = false,
+}) {
+  const scenarios = isolatedKind ? KIND_SCENARIOS
+    : okMgmtSyntheticEvaluation ? [...SCENARIOS, ...OK_MGMT_SCENARIOS] : SCENARIOS
   const registry = new Map(scenarios.map(scenario => [scenario.id, scenario]))
   const eligible = (context) => context?.subject?.method === 'OIDC'
     && context.subject.providerId === pilot.providerId && context.subject.subjectId === pilot.subjectId
@@ -143,9 +149,13 @@ export async function loadLiveWorkloadEvaluation(env) {
     throw new Error('WP04b requires the authenticated OK Shared Dev observed-state entry point')
   }
   const config = JSON.parse(await readFile(configPath, 'utf8'))
-  const { providerId, subjectId, deploymentEpoch, privateKeyFile, caFile, facadeOrigin } = config
+  const { providerId, subjectId, deploymentEpoch, privateKeyFile, caFile, facadeOrigin,
+    okMgmtSyntheticEvaluation = false } = config
   const peer = URL.parse(facadeOrigin ?? '')
   const isolatedKind = env.OK_CONSOLE_WP06_KIND_EVALUATION === 'true'
+  if (typeof okMgmtSyntheticEvaluation !== 'boolean' || (okMgmtSyntheticEvaluation && isolatedKind)) {
+    throw new Error('Invalid OK Mgmt synthetic evaluation configuration')
+  }
   const authorizedPeer = isolatedKind
     ? consoleOrigin.hostname === '127.0.0.1' && peer?.hostname === '127.0.0.1' && Boolean(peer.port)
     : peer?.port === '8080' && /^[a-z0-9-]+\.okai-diagnostics-eval\.svc\.cluster\.local$/.test(peer.hostname)
@@ -162,7 +172,7 @@ export async function loadLiveWorkloadEvaluation(env) {
     .setAudience(AUDIENCE).setSubject('console-wp04b').setJti(randomUUID())
     .setIssuedAt().setExpirationTime('45s').sign(key)
   return createLiveWorkloadEvaluation({
-    pilot: { providerId, subjectId, deploymentEpoch }, issueToken, isolatedKind,
+    pilot: { providerId, subjectId, deploymentEpoch }, issueToken, isolatedKind, okMgmtSyntheticEvaluation,
     investigate: args => invoke({ ...args, origin: facadeOrigin, ca }),
   })
 }

@@ -14,6 +14,13 @@ export type KubeconfigCredential = {
   kind?: 'native',
 }
 
+/** D3 directory: owner-controlled configuration, read-only. */
+export type FederatedSubject = { identityId: string, displayName: string, providerId: string, subjectId: string, permissions: string[], tenantIds: string[] }
+export type KubernetesAccount = { clusterId: string, clusterName: string, providerId: string, subjectId: string, serviceAccount: string, namespace: string | null }
+export type Directory = { federated: FederatedSubject[], kubernetesAccounts: KubernetesAccount[] }
+/** Native mappings name a Local account by this provider ID and the account ID (ADR-046 two-role access). */
+export const LOCAL_PROVIDER_ID = 'installation-local'
+
 export const localUsersEnabled = ['local', 'local-oidc'].includes(String(import.meta.env.VITE_CONSOLE_AUTH_MODE))
 
 export class LocalUsersError extends Error {
@@ -52,6 +59,10 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
   }
   return {
     list: async () => (await request<{ users: LocalUser[] }>('list')).users,
+    // An older BFF without the directory answers 404: the directory then shows Local accounts only.
+    directory: async (): Promise<Directory | undefined> => {
+      try { return await request<Directory>('directory') } catch (failure) { if (failure instanceof LocalUsersError && failure.status === 404) return undefined; throw failure }
+    },
     create: (username: string, role: Role) => request<IssuedReset>('create', { username, consoleReader: true, administrator: role !== 'Reader' }, 'That username is already taken or the account limit is reached.'),
     setRole: (id: string, role: Role) => request<{ user: LocalUser }>('set-role', { id, role }, 'The last enabled administrator or Super Admin and your own account cannot be demoted.'),
     policy: async () => (await request<{ policy: CredentialPolicy }>('policy')).policy,

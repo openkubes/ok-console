@@ -31,8 +31,8 @@ const validId = (value) => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(v
 
 export class LocalIdentity {
   constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
-    credentialRevision = async () => undefined }) {
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision })
+    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }) }) {
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory })
   }
   // Slots held by derivations, including timed-out ones whose worker has not exited yet.
   get hashing() { return this.kdf.held }
@@ -95,6 +95,9 @@ export class LocalIdentity {
       if (operation === 'recover' && !lockedState.rows[0].initialized) throw new IdentityError(409)
       const actorRow = await this.actor(db, context, permission)
       if (operation === 'policy') return { policy: await this.policy(db) }
+      // Unified user directory (D3): owner-controlled configuration only, read-only. Federated subjects come from the
+      // OIDC subject mapping file, Kubernetes accounts from the native issuer mappings of the kubeconfig profiles.
+      if (operation === 'directory') return this.directory()
       if (operation === 'set-policy') return this.setPolicy(db, context, input, correlationId)
       if (operation === 'list') {
         const result = await db.query('SELECT id,username,enabled,administrator,super_admin,created_at,reset_digest FROM ok_identity.accounts ORDER BY username LIMIT 1000')

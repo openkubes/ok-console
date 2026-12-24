@@ -64,3 +64,8 @@
 .local-users-hint { margin: 16px 0 0; color: var(--muted); font-size: 12px; }
 .ui-drawer .local-users-code { margin-top: 14px; }
 .ui-drawer .local-users-warning { margin-top: 12px; }
+/* D3 directory: read-only cluster account mappings. */
+.local-users-drawer-subsection { margin-top: 18px; }
+.local-users-drawer-subsection h3 { margin: 0; font-size: 13px; }
+.local-users-mappings { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
+.local-users-mappings li { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; }

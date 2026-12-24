@@ -398,6 +398,9 @@ export const createSessionRuntime = async ({
   let enrollmentOidc
   let authenticationAudit = null
   let authenticationAuditPepper
+  // Read-only user directory projections (configuration, never secrets): see LocalIdentity 'directory'.
+  let directoryFederated = []
+  let directoryKubernetesAccounts = []
   if (env.OK_CONSOLE_OIDC_ENABLED === 'true') {
     try {
       const providerId = required(env, 'OK_CONSOLE_OIDC_PROVIDER_ID')
@@ -409,6 +412,8 @@ export const createSessionRuntime = async ({
         providerId,
         environmentId,
       )
+      directoryFederated = subjects.map(item => ({ identityId: item.identityId, displayName: item.displayName, providerId,
+        subjectId: item.providerSubject, permissions: [...item.permissions], tenantIds: [...item.tenantIds] }))
       const redirectUri = `${expectedOrigin}/api/console/v0/auth/oidc/callback`
       const successRedirect = localRedirect(env.OK_CONSOLE_OIDC_SUCCESS_REDIRECT ?? '/', expectedOrigin)
       const discover = () => oidcProtocolFactory({
@@ -552,6 +557,7 @@ export const createSessionRuntime = async ({
           ? ['Password', 'KubernetesDevelopment']
           : ['Password', 'ClientCertificate', 'KubernetesDevelopment'] } : {}),
         scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision,
+        directory: () => ({ federated: directoryFederated, kubernetesAccounts: directoryKubernetesAccounts }),
         // Administrators see credentials of an earlier access-profile revision as Inactive (OK-214 S1).
         ...(accessFile ? { credentialRevision: async () => (await loadAccessProfile(accessFile)).revision } : {}) })
       localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, allowPeer: allowLocalPeer, management: !kubernetesLocal,
@@ -630,6 +636,9 @@ export const createSessionRuntime = async ({
         }
       }
       const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader)
+      directoryKubernetesAccounts = [...profiles.values()].flatMap(profile => (profile.nativeIssuer?.accounts ?? []).map(account => ({
+        clusterId: profile.nativeIssuer.clusterId, clusterName: profile.nativeIssuer.clusterName, providerId: account.providerId,
+        subjectId: account.subjectId, serviceAccount: account.serviceAccount.name, namespace: account.namespace ?? null })))
       if (profiles.size) kubeconfig = createKubeconfigService({
         profiles, routes: settings.routes, store, pepper: authenticationAuditPepper,
         primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,

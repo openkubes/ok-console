@@ -106,3 +106,44 @@ describe('ordinary throttle pool boundary', () => {
     }
   })
 })
+
+describe('D3 unified user directory (read-only configuration projection)', () => {
+  const origin = 'https://127.0.0.1:8787'
+  const scope = { environmentId: 'community-preview', tenantIds: ['platform'] }
+  const projection = {
+    federated: [{ identityId: 'operator-1', displayName: 'Federated Operator', providerId: 'keycloak', subjectId: 'sub-1', permissions: ['clusters.read'], tenantIds: ['platform'] }],
+    kubernetesAccounts: [{ clusterId: 'cluster-e1', clusterName: 'e1', providerId: 'installation-local', subjectId: 'local-2', serviceAccount: 'dev-a', namespace: 'app-a' }],
+  }
+  // A pool answering the two queries the directory runs: the singleton state lock and the actor's account row.
+  const poolFor = (row) => ({ connect: async () => ({ release: () => {}, query: async (sql) =>
+    sql.startsWith('SELECT * FROM ok_identity.state') ? { rowCount: 1, rows: [{ initialized: true }] }
+      : sql.startsWith('SELECT * FROM ok_identity.accounts WHERE id=$1') ? { rows: row ? [row] : [] } : { rows: [], rowCount: 0 } }) })
+  const context = (permissions = ['local.users.admin']) => ({ subject: { id: 'admin-1', method: 'Local' }, scope, permissions, authorizationRevision: 'local:admin-1:3' })
+  const identity = async (row) => {
+    const { LocalIdentity } = await import('./localIdentity.mjs')
+    return new LocalIdentity({ pool: poolFor(row), sessions: {}, throttle: {}, scope, authorizationRevision: 'x', directory: () => projection })
+  }
+  it('returns the configured federated subjects and Kubernetes accounts to an enabled Local administrator only', async () => {
+    const admin = { id: 'admin-1', enabled: true, administrator: true, revision: 3 }
+    expect(await (await identity(admin)).manage('directory', context(), {}, 'corr')).toEqual(projection)
+    await expect((await identity({ ...admin, administrator: false })).manage('directory', context(), {}, 'corr')).rejects.toMatchObject({ status: 403 })
+    await expect((await identity({ ...admin, enabled: false })).manage('directory', context(), {}, 'corr')).rejects.toMatchObject({ status: 403 })
+    await expect((await identity(admin)).manage('directory', context(['clusters.read']), {}, 'corr')).rejects.toMatchObject({ status: 403 })
+  })
+  it('is a session-bound GET: no session 401, POST 405', async () => {
+    const manage = vi.fn(async () => projection)
+    const respond = async (sessions, method) => {
+      let status, body
+      const response = { writeHead: (code) => { status = code }, end: (text) => { body = text }, headersSent: false }
+      const request = Object.assign((async function* () { yield Buffer.from('{}') })(), { method, headers: { origin, cookie: 'c', 'content-type': 'application/json' }, socket: {} })
+      await createLocalIdentityHttp({ identity: { manage }, sessions, expectedOrigin: origin })({ request, response, pathname: '/api/console/v0/local-identity/directory', correlationId: 'test' })
+      return { status, body }
+    }
+    expect((await respond({ resolve: async () => null }, 'GET')).status).toBe(401)
+    expect((await respond({ resolve: async () => context() }, 'POST')).status).toBe(405)
+    const ok = await respond({ resolve: async () => context() }, 'GET')
+    expect(ok.status).toBe(200)
+    expect(JSON.parse(ok.body)).toEqual(projection)
+    expect(manage).toHaveBeenCalledWith('directory', expect.objectContaining({ subject: expect.objectContaining({ id: 'admin-1' }) }), {}, 'test')
+  })
+})

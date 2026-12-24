@@ -27,8 +27,8 @@ export const localIdentityPeer = (env, socket) => env.OK_CONSOLE_PROFILE !== KUB
 const ROOT = '/api/console/v0/local-identity'
 // Public operations authenticate by credential; every other operation requires a session.
 const PUBLIC = new Set(['login', 'redeem'])
-const OPERATIONS = new Set(['login','initialize','create','list','disable','recover','enable','set-role','reset','redeem','change-password','policy','set-policy','credentials','revoke-credential'])
-const READS = new Set(['list', 'policy'])
+const OPERATIONS = new Set(['directory','login','initialize','create','list','disable','recover','enable','set-role','reset','redeem','change-password','policy','set-policy','credentials','revoke-credential'])
+const READS = new Set(['list', 'policy', 'directory'])
 const REJECTION = JSON.stringify({ error: { code: 'LOCAL_IDENTITY_REJECTED', message: 'Local identity request could not be completed.' } })
 
 export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, audit = async () => {}, allowPeer = () => true, management = true, ready = async () => true }) => async ({ request, response, pathname, correlationId }) => {

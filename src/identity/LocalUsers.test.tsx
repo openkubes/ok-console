@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest'
 import LocalUsers from './LocalUsers'
 import SetPassword from './SetPassword'
-import { LocalUsersError, type KubeconfigCredential, type LocalUser } from './localUsersClient'
+import { LocalUsersError, type Directory, type KubeconfigCredential, type LocalUser } from './localUsersClient'
 
 const admin: LocalUser = { id: '00000000-0000-4000-8000-000000000001', username: 'admin-one', enabled: true, administrator: true, superAdmin: true, createdAt: '2026-12-18T10:00:00Z', resetPending: false }
 const bob: LocalUser = { id: '00000000-0000-4000-8000-000000000002', username: 'bob', enabled: true, administrator: false, createdAt: '2026-12-18T11:00:00Z', resetPending: true }
@@ -13,6 +13,7 @@ const manage = async (username: string) => {
 }
 const client = (overrides = {}) => ({
   list: vi.fn(async () => [admin, bob]),
+  directory: vi.fn(async (): Promise<Directory | undefined> => undefined),
   create: vi.fn(async (username: string) => issued({ ...bob, username })),
   setRole: vi.fn(async () => ({ user: { ...bob, administrator: true } })),
   disable: vi.fn(async () => ({ user: { ...bob, enabled: false } })),
@@ -152,6 +153,29 @@ describe('OK-260 Users page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
     await waitFor(() => expect(onSessionEnded).toHaveBeenCalled())
     expect(api.changePassword).toHaveBeenCalledWith('old password value!', 'a brand new password')
+  })
+
+  it('lists federated identities and each user\'s Kubernetes accounts read-only from the directory (D3)', async () => {
+    const directory: Directory = {
+      federated: [{ identityId: 'op-1', displayName: 'Federated Operator', providerId: 'keycloak', subjectId: 'sub-1', permissions: ['clusters.read'], tenantIds: ['platform'] }],
+      kubernetesAccounts: [
+        { clusterId: 'cluster-e1', clusterName: 'e1', providerId: 'installation-local', subjectId: bob.id, serviceAccount: 'dev-bob', namespace: 'app-bob' },
+        { clusterId: 'cluster-e1', clusterName: 'e1', providerId: 'keycloak', subjectId: 'sub-1', serviceAccount: 'dev-op', namespace: null },
+      ],
+    }
+    render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={client({ directory: vi.fn(async () => directory) })}/>)
+    const federated = await screen.findByRole('region', { name: 'Federated user identities' })
+    const [, row] = within(federated).getAllByRole('row')
+    expect(row).toHaveTextContent('Federated Operator')
+    expect(row).toHaveTextContent('clusters.read')
+    expect(row).toHaveTextContent('e1: dev-op')
+    expect(within(federated).queryByRole('button')).toBeNull()
+    const drawer = await manage('bob')
+    const accounts = within(drawer).getByRole('region', { name: 'Kubernetes accounts of bob' })
+    expect(accounts).toHaveTextContent('e1')
+    expect(accounts).toHaveTextContent('ServiceAccount dev-bob in app-bob')
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close bob' }))
+    expect(within(await manage('admin-one')).getByText(/No Kubernetes account is mapped on any cluster/)).toBeInTheDocument()
   })
 
   it('ends the session when the list reports an expired session', async () => {

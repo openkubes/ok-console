@@ -385,6 +385,15 @@ describe('OpenKubes Console', () => {
     }
   })
 
+  it('groups Add-ons under Extensions after the product pages (ADR-049)', async () => {
+    await renderSignedIn()
+    const nav = screen.getByRole('navigation', { name: 'Primary navigation' })
+    const text = nav.textContent ?? ''
+    expect(text.indexOf('Extensions')).toBeGreaterThan(text.indexOf('Evidence & Audit'))
+    expect(text.indexOf('Add-ons')).toBeGreaterThan(text.indexOf('Extensions'))
+    expect(within(nav).queryByText('Administration')).toBeNull()
+  })
+
   it('offers no Create Cluster: provisioning belongs to OK CLI and GitOps', async () => {
     window.location.hash = '#/create'
     await renderSignedIn()

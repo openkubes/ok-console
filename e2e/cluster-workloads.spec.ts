@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 import { assertWcagAa, openPrimaryNavigation, signInPrototype } from './support'
+import { E2E_CURRENT_ORIGIN } from './ports'
 
 // The pinned-clock current fixture keeps every cluster summary Current, which the per-cluster read requires.
-test.use({ baseURL: 'http://127.0.0.1:8789' })
+test.use({ baseURL: E2E_CURRENT_ORIGIN })
 
 const deployment = (name: string, namespace: string, readiness: 'Ready' | 'Pending', pods: unknown[] = [], replicaSets: unknown[] = []) => ({
   name, uid: `${name}-uid`, namespace, resourceVersion: '19', readiness,

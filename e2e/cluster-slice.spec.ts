@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { assertWcagAa, openPrimaryNavigation, signInPrototype } from './support'
+import { E2E_CURRENT_ORIGIN } from './ports'
 
 const appearances = [
   { id: 'light', name: 'Light (Ice Blue)', scheme: 'light' },
@@ -72,7 +73,7 @@ test('searches and filters the responsive cluster list, then returns from Eviden
 })
 
 test.describe('current BFF cluster observations', () => {
-  test.use({ baseURL: 'http://127.0.0.1:8789' })
+  test.use({ baseURL: E2E_CURRENT_ORIGIN })
   test('derives Ready and Attention from the current authorized rows', async ({ page }) => {
     await signInPrototype(page)
     await openPrimaryNavigation(page)

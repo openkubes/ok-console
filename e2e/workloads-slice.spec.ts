@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { assertWcagAa, openPrimaryNavigation, signInPrototype } from './support'
+import { E2E_CURRENT_ORIGIN } from './ports'
 
-test.use({ baseURL: 'http://127.0.0.1:8789' })
+test.use({ baseURL: E2E_CURRENT_ORIGIN })
 
 test('places the cluster selector before live inventory and switches the inventory scope', async ({ page }, testInfo) => {
   await page.route(/\/api\/console\/v0\/overview(?:\?|$)/, async route => {

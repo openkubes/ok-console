@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 import { assertWcagAa, openPrimaryNavigation, signInPrototype } from './support'
+import { E2E_CURRENT_ORIGIN } from './ports'
 
 // The pinned-clock current fixture keeps every cluster summary Current, which the per-cluster read requires.
-test.use({ baseURL: 'http://127.0.0.1:8789' })
+test.use({ baseURL: E2E_CURRENT_ORIGIN })
 
 const pod = (name: string, replicaSet: string, readiness: 'Ready' | 'Pending', restartCount: number) => ({
   name, uid: `${name}-uid`, resourceVersion: '23', replicaSet, replicaSetUid: `${replicaSet}-uid`, phase: 'Running', readiness,
@@ -48,7 +49,7 @@ const openExplorer = async (page: Page) => {
 
 test('lists, filters and details the released Pods in every theme and viewport', async ({ page }, testInfo) => {
   const foreign: string[] = []
-  page.on('request', request => { if (!request.url().startsWith('http://127.0.0.1:8789/')) foreign.push(request.url()) })
+  page.on('request', request => { if (!request.url().startsWith(`${E2E_CURRENT_ORIGIN}/`)) foreign.push(request.url()) })
   await routeInventories(page)
   await signInPrototype(page)
   await openExplorer(page)

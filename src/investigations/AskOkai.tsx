@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { csrfToken } from '../auth/authClient'
 import { formatObservedAt } from '../formatObservedAt'
 import { PRESENTATION_CONTRACT_VERSION } from '../domain/presentationContract'
@@ -69,6 +69,8 @@ const REJECTED_RESULT = 'The Console returned an incompatible fixture result.'
 const validTarget = (target: Target | undefined): target is Target => Boolean(target
   && [target.cluster, target.namespace, target.workload?.kind, target.workload?.name]
     .every((value) => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/.test(value)))
+const targetLabel = ({ cluster, namespace, workload }: Target) =>
+  `${cluster} / ${namespace} / ${workload.kind} / ${workload.name}`
 const sameTarget = (left: Target, right: Target) => left.cluster === right.cluster && left.namespace === right.namespace
   && left.workload.kind === right.workload.kind && left.workload.name === right.workload.name
 
@@ -199,7 +201,9 @@ function InvestigationResult({ result, notice, owner, onAccessDenied }: { result
   useEffect(() => {
     if (!selectedEvidence) return
     const controller = new AbortController()
-    request<EvidenceDetails>(selectedEvidence.href, 'InvestigationEvidence', { signal: controller.signal }, onAccessDenied)
+    request<EvidenceDetails>(selectedEvidence.href, 'InvestigationEvidence', { signal: controller.signal }, () => {
+      if (currentHistoryOwner() === owner) onAccessDenied()
+    })
       .then(({ data }) => {
         if (controller.signal.aborted || currentHistoryOwner() !== owner) return
         if (data.id !== selectedEvidence.id || data.origin !== (result.source.kind === 'adr021-live-synthetic' ? 'Live synthetic' : 'Recorded synthetic') || data.status !== 'available'
@@ -359,9 +363,23 @@ const workloadName = (scenario: Scenario) => validTarget(scenario.target)
   ? `${scenario.target.workload.kind} ${scenario.target.workload.name}` : scenario.title
 const REOPEN = /^#\/ask-okai\/result\/(inv-[0-9a-f-]{36})$/
 
-export default function AskOkai({ functional = false, live = false, onAccessDenied }: { functional?: boolean; live?: boolean; onAccessDenied: () => void }) {
+const investigationLocation = () => window.location.hash
+const subscribeToLocation = (listener: () => void) => {
+  window.addEventListener('hashchange', listener)
+  return () => window.removeEventListener('hashchange', listener)
+}
+
+type AskOkaiProps = { functional?: boolean; live?: boolean; onAccessDenied: () => void }
+
+export default function AskOkai(props: AskOkaiProps) {
+  const location = useSyncExternalStore(subscribeToLocation, investigationLocation, () => '')
+  return <AskOkaiSelection key={location} location={location} {...props}/>
+}
+
+function AskOkaiSelection({ functional = false, live = false, onAccessDenied, location }: AskOkaiProps & { location: string }) {
   const sessionOwner = useInvestigationOwner()
-  const [scenarios, setScenarios] = useState<Scenario[]>([])
+  const [catalog, setCatalog] = useState<{ owner: string | null; scenarios: Scenario[] }>()
+  const scenarios = catalog?.owner === sessionOwner ? catalog.scenarios : []
   const [selected, setSelected] = useState('')
   const [storedResult, setResult] = useState<{ data: Result; notice: string; owner: string }>()
   const result = storedResult?.owner === sessionOwner ? storedResult : undefined
@@ -372,7 +390,7 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
   const running = useRef<AbortController | null>(null)
   const scenario = scenarios.find(({ id }) => id === selected)
   const clusters = live ? [...new Set(scenarios.map(item => item.target.cluster))] : []
-  const visibleScenarios = clusters.length > 1
+  const visibleScenarios = clusters.length > 1 && scenario
     ? scenarios.filter(item => item.target.cluster === scenario?.target.cluster)
     : scenarios
 
@@ -383,7 +401,7 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
     setStatus('')
   }
   useEffect(() => {
-    setScenarios([])
+    setCatalog(undefined)
     setSelected('')
     setResult(undefined)
     setLoading(true)
@@ -392,20 +410,26 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
     setStatus('')
     const controller = new AbortController()
     const active = () => !controller.signal.aborted && currentHistoryOwner() === sessionOwner
-    request<{ scenarios: Scenario[] }>(`${INVESTIGATIONS}/scenarios`, 'InvestigationScenarioList', { signal: controller.signal }, onAccessDenied)
+      && investigationLocation() === location
+    const denied = () => { if (active()) onAccessDenied() }
+    request<{ scenarios: Scenario[] }>(`${INVESTIGATIONS}/scenarios`, 'InvestigationScenarioList', { signal: controller.signal }, denied)
       .then(async ({ data: { scenarios: items } }) => {
         if (!active()) return
         const curated = items.filter(({ id, synthetic }) => synthetic === true && EVIDENCE_ID.test(id))
           .filter((item) => (!functional && !item.evaluation) || validTarget(item.target))
           .filter(item => live === (item.evidenceMode === 'live'))
-        const contextualId = /^#\/ask-okai\/([a-z0-9][a-z0-9-]{0,62})$/.exec(window.location.hash)?.[1]
-        setScenarios(curated)
-        setSelected(curated.find((item) => item.evaluation && item.id === contextualId)?.id ?? curated[0]?.id ?? '')
-        const reopen = REOPEN.exec(window.location.hash)?.[1]
+        const contextualId = /^#\/ask-okai\/([a-z0-9][a-z0-9-]{0,62})$/.exec(location)?.[1]
+        const contextualScenario = curated.find((item) => item.evaluation && item.id === contextualId)
+        setCatalog({ owner: sessionOwner, scenarios: curated })
+        setSelected(contextualId ? contextualScenario?.id ?? '' : curated[0]?.id ?? '')
+        if (contextualId && !contextualScenario) {
+          setError('This investigation scenario is unavailable in this session.')
+        }
+        const reopen = REOPEN.exec(location)?.[1]
         if (!sessionOwner || !reopen || !RESULT_ID.test(reopen)) return
         // Session history: the BFF returns a stored result only to the session that created it.
         try {
-          const { data, meta } = await request<Result>(`${INVESTIGATIONS}/${reopen}`, 'InvestigationResult', { signal: controller.signal }, onAccessDenied)
+          const { data, meta } = await request<Result>(`${INVESTIGATIONS}/${reopen}`, 'InvestigationResult', { signal: controller.signal }, denied)
           const owner = curated.find((item) => item.id === data?.scenario?.id)
           if (!owner || data.investigationId !== reopen) throw new InvestigationMessage(REJECTED_RESULT)
           const accepted = acceptResult(data, meta, owner, functional, live)
@@ -424,10 +448,10 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
       running.current?.abort()
       running.current = null
     }
-  }, [functional, live, onAccessDenied, sessionOwner])
+  }, [functional, live, location, onAccessDenied, sessionOwner])
 
   async function investigate() {
-    if (running.current || !scenario) return
+    if (running.current || !scenario || currentHistoryOwner() !== sessionOwner || investigationLocation() !== location) return
     const token = csrfToken(document.cookie)
     setError('')
     setStatus('')
@@ -444,6 +468,7 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
     const startedAt = performance.now()
     // Bound to the session that started the investigation; a late write after a session change is dropped.
     const owner = token
+    const current = () => currentHistoryOwner() === owner && investigationLocation() === location
     const history = (state: HistoryState, investigationId?: string) => recordInvestigation(owner, {
       investigationId, state, scenarioTitle: scenario.title, workload: workloadName(scenario), namespace: scenario.target?.namespace ?? '—',
       startedAt: new Date(Date.now() - (performance.now() - startedAt)).toISOString(), durationMs: performance.now() - startedAt,
@@ -453,16 +478,17 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
       const { data: recorded, meta } = await request<Result>(INVESTIGATIONS, 'InvestigationResult', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
         body: JSON.stringify({ scenarioId: selected }), signal,
-      }, onAccessDenied)
+      }, () => { if (current()) onAccessDenied() })
       const accepted = acceptResult(recorded, meta, scenario, functional, live)
       signal.throwIfAborted()
-      if (!controller.signal.aborted && currentHistoryOwner() === owner) {
+      if (!controller.signal.aborted && current()) {
         setResult({ ...accepted, owner })
         history(recorded.workloadOutcome ?? recorded.outcome, recorded.investigationId)
       }
     } catch (problem) {
+      if (!current()) return
       if (controller.signal.aborted) history('cancelled')
-      else if (currentHistoryOwner() === owner) {
+      else {
         history('failed')
         setError(deadline.aborted ? FAILURE_MESSAGES.get('timeout')!
           : problem instanceof InvestigationMessage ? problem.message : REJECTED_RESULT)
@@ -507,6 +533,7 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
           <label htmlFor="okai-cluster">Cluster</label>
           <select id="okai-cluster" value={scenario?.target.cluster ?? ''} disabled={Boolean(pending)}
             onChange={(event) => selectScenario(scenarios.find(item => item.target.cluster === event.target.value)?.id ?? '')}>
+            {!scenario && <option value="">Select a cluster</option>}
             {clusters.map(cluster => <option key={cluster} value={cluster}>{cluster}</option>)}
           </select>
         </div>}
@@ -514,11 +541,11 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
         <div className="okai-picker-actions">
           <select id="okai-scenario" value={selected} disabled={Boolean(pending) || !scenarios.length}
             onChange={(event) => selectScenario(event.target.value)}>
-            {!scenarios.length && <option value="">No scenarios available</option>}
+            {!selected && <option value="">{scenarios.length ? 'Select an investigation scenario' : 'No scenarios available'}</option>}
             {visibleScenarios.map(({ id, title, target, evaluation: listed }) => <option value={id} key={id}>
-              {listed && validTarget(target) ? `${target.workload.name} · ${title}` : title}</option>)}
+              {listed && validTarget(target) ? `${targetLabel(target)} · ${title}` : title}</option>)}
           </select>
-          <button type="button" className="primary-button" onClick={() => void investigate()} disabled={Boolean(pending) || !selected}>Investigate</button>
+          <button type="button" className="primary-button" onClick={() => void investigate()} disabled={Boolean(pending) || !scenario}>Investigate</button>
         </div>
         {functional && !evaluation && validTarget(scenario?.target) && <dl className="okai-metadata okai-context" aria-label="Selected workload context">
           <div><dt>Workload</dt><dd>{scenario.target.workload.kind} / {scenario.target.workload.name}</dd></div>
@@ -548,17 +575,20 @@ export default function AskOkai({ functional = false, live = false, onAccessDeni
 }
 
 export function WorkloadInvestigationLinks({ onAccessDenied }: { onAccessDenied: () => void }) {
-  const [scenarios, setScenarios] = useState<Scenario[]>([])
+  const owner = useInvestigationOwner()
+  const [catalog, setCatalog] = useState<{ owner: string; scenarios: Scenario[] }>()
+  const scenarios = catalog?.owner === owner ? catalog.scenarios : []
   useEffect(() => {
+    if (!owner) return
     const controller = new AbortController()
     request<{ scenarios: Scenario[] }>(`${INVESTIGATIONS}/scenarios`, 'InvestigationScenarioList',
-      { signal: controller.signal }, onAccessDenied)
+      { signal: controller.signal }, () => { if (currentHistoryOwner() === owner) onAccessDenied() })
       .then(({ data }) => {
-        if (!controller.signal.aborted) setScenarios(data.scenarios.filter((item) =>
-          item.evaluation && EVIDENCE_ID.test(item.id) && validTarget(item.target)))
+        if (!controller.signal.aborted && currentHistoryOwner() === owner) setCatalog({ owner, scenarios: data.scenarios.filter((item) =>
+          item.synthetic === true && item.evaluation && EVIDENCE_ID.test(item.id) && validTarget(item.target)) })
       }).catch(() => {})
     return () => controller.abort()
-  }, [onAccessDenied])
+  }, [onAccessDenied, owner])
   if (!scenarios.length) return null
   const liveEvidence = scenarios.some(item => item.evidenceMode === 'live')
   return <section className="panel okai-workload-entry" aria-labelledby="okai-evaluation-workloads">
@@ -568,9 +598,8 @@ export function WorkloadInvestigationLinks({ onAccessDenied }: { onAccessDenied:
       {liveEvidence ? <SourceLabel kind="backend">Live synthetic</SourceLabel> : <SourceLabel kind="recorded"/>}
     </div>
     <ul>{scenarios.filter(({ timeRange }) => timeRange === 'PT1H').map(({ id, title, target }) => <li key={id}>
-      <div><strong>{target.workload.kind} / {target.workload.name}</strong><small>{target.namespace}</small></div>
-      <span className="okai-status" data-tone={title === 'Healthy Deployment' ? 'success' : 'warning'}>{title}</span>
-      <a className="secondary-button" href={`#/ask-okai/${id}`} aria-label={`Investigate ${target.namespace}/${target.workload.name} with OK AI`}>Investigate</a>
+      <div><strong>{targetLabel(target)}</strong><small>Synthetic case · {title}</small></div>
+      <a className="secondary-button" href={`#/ask-okai/${id}`} aria-label={`Open investigation for ${targetLabel(target)}`}>Open investigation</a>
     </li>)}</ul>
   </section>
 }

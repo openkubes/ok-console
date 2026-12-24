@@ -66,7 +66,7 @@ test('recorded workload evaluation through the authenticated ADR-021 boundary', 
     await screenshot('hub')
     await page.getByRole('link', { name: 'Open Ask OKAI' }).click()
     await page.goto(runtime.origin + '/#/workloads')
-    await page.getByRole('link', { name: /Investigate .*\/wp01-crash with OK AI/ }).click()
+    await page.getByRole('link', { name: /^Open investigation for .* \/ Deployment \/ wp01-crash$/ }).click()
     const scenario = page.getByRole('combobox', { name: 'Investigation scenario' })
     const button = page.getByRole('button', { name: 'Investigate', exact: true })
     await expect(scenario).toHaveValue('wp01-crash')

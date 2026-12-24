@@ -22,6 +22,8 @@ vi.mock('node:https', async (importOriginal) => ({
 const origin = 'https://console.example.test'
 const facade = 'https://facade.okai-diagnostics-eval.svc.cluster.local:8080'
 const path = '/api/console/v0/investigations'
+const sharedScenario = 'wp01-healthy'
+const mgmtScenario = 'ok-mgmt-synthetic-deployment'
 const scope = { environmentId: 'approved-env', tenantIds: ['approved-tenant'] }
 const servers: Server[] = []
 const directories: string[] = []
@@ -35,7 +37,9 @@ afterEach(async () => {
   vi.resetAllMocks()
 })
 
-async function setup({ enabled = true, authorizer = true } = {}) {
+async function setup({ enabled = true, authorizer = true, isolatedKind = false, okMgmtSyntheticEvaluation }: {
+  enabled?: boolean; authorizer?: boolean; isolatedKind?: boolean; okMgmtSyntheticEvaluation?: unknown
+} = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'okai-live-composition-'))
   directories.push(dir)
   const key = generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -45,7 +49,8 @@ async function setup({ enabled = true, authorizer = true } = {}) {
   const identity = { providerId: 'approved-provider', subjectId: 'pilot', deploymentEpoch: 'approved-epoch' }
   await writeFile(privateKeyFile, key.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o440 })
   await writeFile(caFile, 'offline-test-ca')
-  await writeFile(config, JSON.stringify({ ...identity, privateKeyFile, caFile, facadeOrigin: facade }))
+  await writeFile(config, JSON.stringify({ ...identity, privateKeyFile, caFile, facadeOrigin: facade,
+    okMgmtSyntheticEvaluation }))
   const store = new InMemorySessionStore()
   const issue = (subjectId = identity.subjectId) => {
     const session = store.create({
@@ -74,6 +79,7 @@ async function setup({ enabled = true, authorizer = true } = {}) {
       OK_CONSOLE_OBSERVED_STATE_CA_FILE: caFile, OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE: caFile,
       OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE: privateKeyFile,
       ...(enabled && { OK_CONSOLE_WP04B_CONFIG_FILE: config }),
+      ...(isolatedKind && { OK_CONSOLE_WP06_KIND_EVALUATION: 'true' }),
     },
     serverFactory: createServer, sourceFactory: () => ({ readSnapshot: vi.fn() }),
     sessionRuntimeFactory: async () => ({ mode: 'postgres', expectedOrigin: origin, authorizer: prototypeAuthorizer,
@@ -85,8 +91,9 @@ async function setup({ enabled = true, authorizer = true } = {}) {
   await new Promise<void>((resolve) => runtime.server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${(runtime.server.address() as AddressInfo).port}`
   const get = (route: string, headers = issue()) => fetch(base + route, { headers })
-  const start = (headers = issue(), at = path) => fetch(base + at, { method: 'POST',
-    headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ scenarioId: 'wp01-healthy' }) })
+  const start = (headers = issue(), at = path, body: Record<string, string> = { scenarioId: sharedScenario }) =>
+    fetch(base + at, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify(body) })
   return { runtime, get, start, authorize, issue, store, key: key.publicKey }
 }
 
@@ -186,5 +193,69 @@ describe('WP04b production Console composition', () => {
     expect((await response.json()).error).toMatchObject({
       code: 'SOURCE_UNAVAILABLE', details: [{ reason: 'MODEL_RELEASE_CLOSED' }],
     })
+  })
+
+  it('keeps OK Mgmt off by default and rejects a non-boolean flag', async () => {
+    const app = await setup()
+    const received = provider(200, healthy)
+    expect((await app.start!(app.issue!(), path, { scenarioId: mgmtScenario })).status).toBe(403)
+    expect(received).not.toHaveBeenCalled()
+    const invalid = await setup({ authorizer: false, okMgmtSyntheticEvaluation: 'true' })
+    await expect(invalid.compose!()).rejects.toThrow('Invalid OK Mgmt synthetic evaluation configuration')
+    const mixed = await setup({ authorizer: false, isolatedKind: true, okMgmtSyntheticEvaluation: true })
+    await expect(mixed.compose!()).rejects.toThrow('Invalid OK Mgmt synthetic evaluation configuration')
+  })
+
+  it('maps one opt-in server-owned target and preserves closed-release denial on both clusters', async () => {
+    const app = await setup({ okMgmtSyntheticEvaluation: true })
+    const session = app.issue!()
+    const received = provider(403, () => ({ invocation_id: invocation, code: 'model_release_closed' }))
+    const { data } = await (await app.get!(path + '/scenarios', session)).json()
+    expect(data.scenarios).toHaveLength(6)
+    expect(data.scenarios.find(({ id }: { id: string }) => id === mgmtScenario)).toMatchObject({
+      target: { cluster: 'ok-mgmt', namespace: target.namespace, workload: { kind: 'Deployment', name: target.workload } },
+    })
+    expect((await app.start!(app.issue!('different-user'), path, { scenarioId: mgmtScenario })).status).toBe(403)
+    expect((await app.start!(session, path, { scenarioId: mgmtScenario, cluster: 'ok-shared' })).status).toBe(400)
+    expect(received).not.toHaveBeenCalled()
+    for (const id of [sharedScenario, mgmtScenario]) {
+      const response = await app.start!(session, path, { scenarioId: id })
+      expect(response.status).toBe(503)
+      expect((await response.json()).error).toMatchObject({
+        code: 'SOURCE_UNAVAILABLE', details: [{ reason: 'MODEL_RELEASE_CLOSED' }],
+      })
+    }
+    expect(received.mock.calls.map(([, , body]) => body)).toEqual([
+      { ...target, time_range: 'PT1H' },
+      { ...target, cluster: 'ok-mgmt', time_range: 'PT1H' },
+    ])
+  })
+
+  it('rejects crossed evidence and suppresses a valid OK Mgmt result after session revocation', async () => {
+    const app = await setup({ okMgmtSyntheticEvaluation: true })
+    const session = app.issue!()
+    const startMgmt = () => app.start!(session, path, { scenarioId: mgmtScenario })
+    provider(200, () => ({ ...healthy(), cluster: 'ok-mgmt' }))
+    expect((await startMgmt()).status).toBe(503)
+
+    const mgmt = () => {
+      const report = healthy()
+      return { ...report, cluster: 'ok-mgmt', evidence: report.evidence.map(ref => ({
+        ...ref, uri: ref.uri.replace('k8s://ok-shared/', 'k8s://ok-mgmt/'),
+      })) }
+    }
+    provider(200, mgmt)
+    const success = await startMgmt()
+    expect(success.status).toBe(201)
+    const { data } = await success.json()
+    expect(data.target.cluster).toBe('ok-mgmt')
+    expect(data.evidence[0].integrity).toBe('facade_verified')
+    expect((await app.get!(data.evidence[0].href, app.issue!())).status).toBe(404)
+    expect((await app.get!(data.evidence[0].href, session)).status).toBe(200)
+
+    app.authorize!.mockClear()
+    provider(200, () => { app.store!.revoke(session.cookie); return mgmt() })
+    expect((await startMgmt()).status).toBe(403)
+    expect(app.authorize).toHaveBeenCalledTimes(3)
   })
 })

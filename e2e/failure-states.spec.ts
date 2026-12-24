@@ -11,7 +11,7 @@ test('default recorded fixtures show Unknown without failure injection', async (
   await expect(clusters.locator('.live-dot')).toHaveCount(0)
   await expect(page.getByRole('region', { name: 'Platform metrics' })).toContainText('Unavailable')
   await page.goto('/#/clusters')
-  const management = page.locator('.table-row.cluster-columns').filter({ hasText: 'ok-mgmt' })
+  const management = page.locator('.cluster-table .table-row').filter({ hasText: 'ok-mgmt' })
   await expect(management).toContainText('Unknown')
   await management.getByRole('button', { name: 'Open ok-mgmt' }).click()
   await expect(page.locator('.title-actions .status')).toHaveText('Unknown')

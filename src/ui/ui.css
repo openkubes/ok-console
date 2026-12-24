@@ -20,3 +20,10 @@ th[aria-sort="none"] .ui-table-sort-mark { opacity: .35; }
 .ui-state-loading .ui-state-mark { animation: ui-state-pulse 1.2s ease-in-out infinite; }
 @keyframes ui-state-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .ui-state-loading .ui-state-mark { animation: none; } }
+/* Rows that keep legacy list classes (for example .table-row) stay table rows. */
+.ui-table tr.table-row { display: table-row; min-height: 0; padding: 0; font-size: inherit; }
+.ui-table.table-panel { overflow-x: auto; }
+.ui-table tr.management-row > * { background: var(--ui-accent-soft, rgba(232, 240, 255, .8)); }
+/* Wide lists scroll horizontally on narrow screens instead of breaking words. */
+.ui-table tr.table-row { overflow-wrap: normal; }
+.ui-table.cluster-table table { min-width: 760px; }

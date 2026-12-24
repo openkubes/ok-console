@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { assertUnavailableMetrics, assertCurrentFixture, injectBffFailure, signInPrototype, openKubesHeaders } from './support'
+import { E2E_CURRENT_ORIGIN } from './ports'
 
 test('default recorded fixtures show Unknown without failure injection', async ({ page }) => {
   await signInPrototype(page)
@@ -20,7 +21,7 @@ test('default recorded fixtures show Unknown without failure injection', async (
 
 for (const failure of ['stale', 'degraded'] as const) {
   test.describe(`${failure} injection on current fixtures`, () => {
-    test.use({ baseURL: 'http://127.0.0.1:8789' })
+    test.use({ baseURL: E2E_CURRENT_ORIGIN })
     test(`${failure} observations remain usable and visibly qualified`, async ({ page }) => {
       await assertCurrentFixture(page)
       await injectBffFailure(page, failure)

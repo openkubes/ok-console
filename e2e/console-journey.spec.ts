@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { assertWcagAa, openPrimaryNavigation, signInPrototype } from './support'
+import { E2E_ORIGIN } from './ports'
 
 const expectOverview = async (page: Page) => {
   await expect(page.getByText('Console BFF')).toBeVisible()
@@ -39,7 +40,7 @@ test('sign-in to Overview, Clusters, Detail, and Evidence uses the same-origin B
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
   expect(apiResponses.length).toBeGreaterThanOrEqual(5)
-  expect(apiResponses.every(({ url, status }) => new URL(url).origin === 'http://127.0.0.1:8787' && status === 200)).toBe(true)
+  expect(apiResponses.every(({ url, status }) => new URL(url).origin === E2E_ORIGIN && status === 200)).toBe(true)
 })
 
 test('Overview has no automated WCAG A/AA violations', async ({ page }, testInfo) => {

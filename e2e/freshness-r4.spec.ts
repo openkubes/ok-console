@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { normalizeOpenKubesObservedState } from '../bff/adapters/openKubesObservedState.mjs'
 import { createConsoleBffHandler, prototypeAuthorizer } from '../bff/app.mjs'
 import { assertCurrentFixture, injectBffFailure, signInPrototype, openKubesHeaders } from './support'
+import { E2E_CURRENT_ORIGIN } from './ports'
 
 const serve = async (page: Page, kind: 'mixed' | 'mixed-envelope' | 'mixed-capability' | 'item' | 'envelope' | 'deployment' | 'deployment-unlisted' | 'unreferenced' | 'fresh' | 'future' | 'immutable' | 'immutable-future' | 'immutable-current') => {
   const golden = JSON.parse((await readFile(new URL('../bff/openKubesObservedState.fixtures.json', import.meta.url), 'utf8')).replaceAll('openkubes-management', 'community-preview'))
@@ -53,7 +54,7 @@ const serve = async (page: Page, kind: 'mixed' | 'mixed-envelope' | 'mixed-capab
 
 for (const kind of ['item', 'envelope', 'injection', 'fresh', 'deployment', 'deployment-unlisted', 'unreferenced'] as const) {
   test.describe(`${kind} fixtures`, () => {
-    if (kind === 'injection') test.use({ baseURL: 'http://127.0.0.1:8789' })
+    if (kind === 'injection') test.use({ baseURL: E2E_CURRENT_ORIGIN })
     test(`J1 ${kind}: cluster lifecycle framing`, async ({ page }) => {
       const fixture = kind === 'injection' ? undefined : await serve(page, kind)
       try {

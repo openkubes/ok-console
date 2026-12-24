@@ -1,4 +1,5 @@
 import { defineConfig } from '@playwright/test'
+import { E2E_CURRENT_ORIGIN, E2E_CURRENT_PORT, E2E_ORIGIN, E2E_PORT } from './e2e/ports'
 
 export default defineConfig({
   testDir: './e2e',
@@ -14,7 +15,7 @@ export default defineConfig({
   ],
   expect: { timeout: 10_000 },
   use: {
-    baseURL: 'http://127.0.0.1:8787',
+    baseURL: E2E_ORIGIN,
     colorScheme: 'light',
     locale: 'en-US',
     reducedMotion: 'reduce',
@@ -25,13 +26,15 @@ export default defineConfig({
   },
   webServer: [{
     command: 'pnpm e2e:serve',
-    url: 'http://127.0.0.1:8787/health/ready',
+    env: { OK_E2E_PORT: String(E2E_PORT) },
+    url: `${E2E_ORIGIN}/health/ready`,
     reuseExistingServer: !process.env.CI,
     timeout: 30_000,
   }, {
     command: 'node e2e/current-fixture-server.mjs',
+    env: { OK_E2E_CURRENT_PORT: String(E2E_CURRENT_PORT) },
     gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
-    url: 'http://127.0.0.1:8789/health/ready',
+    url: `${E2E_CURRENT_ORIGIN}/health/ready`,
     reuseExistingServer: false,
     timeout: 30_000,
   }],

@@ -30,7 +30,7 @@ try {
       OK_CONSOLE_DEV_PROTOTYPE_ENABLED: 'true',
       OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION: 'true',
       OK_CONSOLE_BFF_HOST: '127.0.0.1',
-      OK_CONSOLE_BFF_PORT: '8789',
+      OK_CONSOLE_BFF_PORT: process.env.OK_E2E_CURRENT_PORT ?? '8789',
     },
     sourceFactory: env => createObservedStateSource(env, {
       fixtureUrl: pathToFileURL(fixturePath), now: () => new Date(fixture.observedAt),

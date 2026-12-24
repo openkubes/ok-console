@@ -54,6 +54,10 @@ for (const failure of ['forbidden', 'unavailable', 'incompatible'] as const) {
     await expect(alert).toContainText(/Correlation ID corr-[0-9a-f-]+/)
     await expect(alert).not.toContainText(/stack|exception|postgres|observed-state|cookie|authorization header/i)
     if (failure === 'unavailable') await expect(page.getByRole('button', { name: 'Retry safely' })).toBeVisible()
+    // F-2: the failure view replaces the shell, so it must keep the session's own exit.
+    await alert.getByRole('button', { name: /Sign out of/ }).click()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Continue with OpenKubes Identity' })).toBeVisible()
   })
 }
 

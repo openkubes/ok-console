@@ -215,8 +215,10 @@ function DemoSessionNotice({ title }: { title: string }) {
   </main>
 }
 
-function LoadFailure({ error, retry }: { error: ConsoleDataError; retry: () => void }) {
-  return <main className="loading load-failure" role="alert"><BrandMark/><span className="eyebrow">Read-only Console</span><h1>Platform data is unavailable</h1><p>{error.message}</p><small>{error.code}{error.correlationId ? ` · Correlation ID ${error.correlationId}` : ''}</small>{error.retryable && <button className="primary-button" onClick={retry}>Retry safely</button>}</main>
+// `account` is the signed-in session's exit (F-2): a FORBIDDEN or unavailable observation replaces the shell, so the
+// sidebar sign-out is gone and this is the only way to end the session or switch accounts.
+function LoadFailure({ error, retry, account }: { error: ConsoleDataError; retry: () => void; account?: ReactNode }) {
+  return <main className="loading load-failure" role="alert"><BrandMark/><span className="eyebrow">Read-only Console</span><h1>Platform data is unavailable</h1><p>{error.message}</p><small>{error.code}{error.correlationId ? ` · Correlation ID ${error.correlationId}` : ''}</small>{error.retryable && <button className="primary-button" onClick={retry}>Retry safely</button>}{account}</main>
 }
 
 function EmptyState({ title, description }: { title: string; description: string }) {
@@ -1003,10 +1005,12 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   if (!session && demoAuthentication) return <DemoSessionNotice title={entryTitle}/>
   if (!session && page === 'set-password' && localUsersEnabled) return <SetPassword onDone={() => { window.location.hash = '#/overview' }}/>
   if (!session) return <AuthEntry onAuthenticated={setSession} authMode={auth.mode} onStartOidc={auth.startOidc} onAuthenticateLocal={auth.authenticateLocal} onAuthenticateOrdinary={policy.canonicalLocalLogin && auth.mode === 'breakglass' ? credentials => auth.authenticateLocal(credentials, 'Local') : undefined} serviceError={authError} onRetry={() => setAuthAttempt((attempt) => attempt + 1)}/>
-  if (observation.error && !data) return <LoadFailure error={observation.error} retry={observation.retry}/>
+  const publicDemo = publicDemoBuild() && auth.mode === 'prototype' && consoleDataMode === 'fixture'
+  // The signed-in identity and its sign-out, shared by the sidebar and the failure view that replaces the shell.
+  const sessionAccount = (className: string) => <div className={className}><div className="avatar">{session.identity.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase()}</div><span><strong>{session.identity}</strong><small>{signOutError ?? sessionMethodLabel(session, { simulated: publicDemo, fixtureIdentity })}</small></span><button className="signout-button" aria-label={`Sign out of ${branding.productName}`} disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>
+  if (observation.error && !data) return <LoadFailure error={observation.error} retry={observation.retry} account={sessionAccount('sidebar-footer load-failure-account')}/>
   if (!data) return <EmptyLoading/>
   const latestShellCluster = shellCluster && (effectiveDetail?.id === shellCluster.id ? effectiveDetail : data.clusters.find(item => item.id === shellCluster.id) ?? { ...shellCluster, freshness: 'Unknown' as const })
-  const publicDemo = publicDemoBuild() && auth.mode === 'prototype' && consoleDataMode === 'fixture'
   // Live observation behind real authentication carries no prototype wording.
   const live = consoleDataMode === 'bff' && auth.mode !== 'prototype'
   const activePage = selectedCluster ? 'clusters' : page
@@ -1066,7 +1070,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <div className="sidebar-spacer"/>
       {policy.clusterLifecycleAvailable || policy.enrollmentAvailable ? <div className="cluster-quick-actions"><a href="#/register" className={`create-nav register-nav ${page === 'register' ? 'active' : ''}`}><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Connect external infrastructure</small></span></a></div> : null}
       <PoweredBy className="sidebar-powered-by"/>
-      <div className="sidebar-footer"><div className="avatar">{session.identity.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase()}</div><span><strong>{session.identity}</strong><small>{signOutError ?? sessionMethodLabel(session, { simulated: publicDemo, fixtureIdentity })}</small></span><button className="signout-button" aria-label={`Sign out of ${branding.productName}`} disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>
+      {sessionAccount('sidebar-footer')}
     </aside>
     {menuOpen && <button className="nav-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)}/>}
     <div className="main-column">

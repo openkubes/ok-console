@@ -46,6 +46,10 @@ describe('add-on routing', () => {
     for (const hash of ['#/addons/', '#/addons/pods/', '#/addons/pods/extra', '#/addons/pods/extra/more', '#/addons/Pods', '#/addons/..'])
       expect(addOnRoute(hash), hash).toEqual({ kind: 'invalid' })
     expect(addOnRoute('#/workloads/pods')).toEqual({ kind: 'catalog' })
+    // An add-on's own view state may follow its id as a query; the id still matches exactly.
+    expect(addOnRoute('#/addons/pods?cluster=a&namespace=b')).toEqual({ kind: 'add-on', id: 'pods' })
+    expect(addOnRoute('#/addons?x=1')).toEqual({ kind: 'catalog' })
+    expect(addOnRoute('#/addons/pods/extra?x=1')).toEqual({ kind: 'invalid' })
   })
 })
 

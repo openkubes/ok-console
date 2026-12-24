@@ -908,6 +908,41 @@ describe('negotiated workload inventory', () => {
     expect(requests).toEqual([undefined, 'v1', 'v1', undefined])
   })
 
+  it('releases the workload inventory only to identities that hold clusters.read', async () => {
+    const envelope = await inventoryEnvelope()
+    assignClusterTenant(envelope, 'cluster-ok-shared', 'hosting-team')
+    const requests: (string | undefined)[] = []
+    const url = await listen(createServer((request, response) => {
+      requests.push(request.headers[header] as string | undefined)
+      response.writeHead(200, { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' })
+      response.end(JSON.stringify(envelope))
+    }))
+    const server = await listen(createServer(createConsoleBffHandler({
+      source: new OpenKubesObservedStateAdapter({ url, now }), now,
+      authorizer: async (input: Parameters<typeof prototypeAuthorizer>[0] & { request: import('node:http').IncomingMessage }) => {
+        const authorization = await prototypeAuthorizer(input)
+        const permissions = input.request.headers['x-test-platform-only'] ? ['platform.read'] : authorization.identity.permissions
+        return {
+          allowed: permissions.includes(input.permission), identity: { ...authorization.identity, permissions },
+          scope: { environmentId: envelope.data.environment.id, tenantIds: ['hosting-team'] },
+        }
+      },
+    })))
+    const request = (path: string, headers: Record<string, string>) => fetch(`${server}/api/console/v0/${path}`, { headers })
+    const platformOnly = { [header]: 'v1', 'x-test-platform-only': 'yes' }
+    // The same identity cannot list clusters, so it cannot receive their Pods through the overview either.
+    expect((await request('clusters', platformOnly)).status).toBe(403)
+    const withheld = await request('overview', platformOnly)
+    expect(withheld.status).toBe(200)
+    const body = await withheld.json()
+    expect(body.data).not.toHaveProperty('workloadInventory')
+    expect(JSON.stringify(body)).not.toContain('app.test-pod')
+    const released = await (await request('overview', { [header]: 'v1' })).json()
+    expect(released.data.workloadInventory).toMatchObject({ clusterId: 'cluster-ok-shared', status: 'observed' })
+    // The source is not even asked for the inventory without clusters.read.
+    expect(requests).toEqual([undefined, 'v1'])
+  })
+
   it('withholds stale or malformed inventory and keeps the existing cluster projection', async () => {
     const envelope = await inventoryEnvelope()
     envelope.data.workloadInventory.observedAt = '2026-10-22T10:00:00Z'

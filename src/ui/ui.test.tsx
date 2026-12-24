@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { Drawer } from './Drawer'
@@ -53,5 +53,68 @@ describe('Tabs', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Two' }))
     expect(screen.getByRole('tabpanel', { name: 'Two' })).toHaveTextContent('Panel Two')
     expect(screen.getByRole('tab', { name: 'One' })).toHaveAttribute('tabindex', '-1')
+  })
+})
+
+describe('DataTable', () => {
+  type Item = { id: string, name: string, count: number }
+  const items: Item[] = [{ id: '1', name: 'beta', count: 10 }, { id: '2', name: 'Alpha', count: 2 }, { id: '3', name: 'gamma', count: 7 }]
+  const columns = [
+    { id: 'name', header: 'Name', rowHeader: true, sortValue: (row: Item) => row.name, cell: (row: Item) => <button type="button">{row.name}</button> },
+    { id: 'count', header: 'Count', sortValue: (row: Item) => row.count, cell: (row: Item) => row.count },
+    { id: 'note', header: 'Note', cell: () => 'x' },
+  ]
+  const names = () => screen.getAllByRole('rowheader').map(cell => cell.textContent)
+
+  it('keeps the given order, then sorts ascending and descending with aria-sort', async () => {
+    const { DataTable } = await import('./DataTable')
+    render(<DataTable label="Items" rows={items} rowKey={row => row.id} columns={columns}/>)
+    expect(screen.getByRole('region', { name: 'Items' })).toBeInTheDocument()
+    expect(names()).toEqual(['beta', 'Alpha', 'gamma'])
+    expect(screen.getByRole('columnheader', { name: /Note/ })).not.toHaveAttribute('aria-sort')
+    fireEvent.click(screen.getByRole('button', { name: /^Name/ }))
+    expect(names()).toEqual(['Alpha', 'beta', 'gamma'])
+    expect(screen.getByRole('columnheader', { name: /Name/ })).toHaveAttribute('aria-sort', 'ascending')
+    fireEvent.click(screen.getByRole('button', { name: /^Name/ }))
+    expect(names()).toEqual(['gamma', 'beta', 'Alpha'])
+    fireEvent.click(screen.getByRole('button', { name: /^Count/ }))
+    expect(names()).toEqual(['Alpha', 'gamma', 'beta'])
+    expect(screen.getByRole('columnheader', { name: /Name/ })).toHaveAttribute('aria-sort', 'none')
+  })
+
+  it('moves focus between rows with Arrow keys, Home and End, and opens rows on click but not on their buttons', async () => {
+    const { DataTable } = await import('./DataTable')
+    const onRowClick = vi.fn()
+    render(<DataTable label="Items" rows={items} rowKey={row => row.id} columns={columns} onRowClick={onRowClick}/>)
+    const first = screen.getByRole('button', { name: 'beta' })
+    first.focus()
+    fireEvent.keyDown(first, { key: 'ArrowDown' })
+    expect(screen.getByRole('button', { name: 'Alpha' })).toHaveFocus()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Alpha' }), { key: 'End' })
+    expect(screen.getByRole('button', { name: 'gamma' })).toHaveFocus()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'gamma' }), { key: 'Home' })
+    expect(first).toHaveFocus()
+    fireEvent.click(screen.getAllByRole('cell')[0])
+    expect(onRowClick).toHaveBeenCalledWith(items[0])
+    fireEvent.click(first)
+    expect(onRowClick).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the empty state inside the region', async () => {
+    const { DataTable } = await import('./DataTable')
+    render(<DataTable label="Items" rows={[] as Item[]} rowKey={row => row.id} columns={columns} empty="Nothing here."/>)
+    expect(within(screen.getByRole('region', { name: 'Items' })).getByRole('status')).toHaveTextContent('Nothing here.')
+  })
+})
+
+describe('StateMessage', () => {
+  it('announces denial as an alert and every other state politely', async () => {
+    const { StateMessage } = await import('./StateMessage')
+    const { rerender } = render(<StateMessage kind="denied">Not permitted.</StateMessage>)
+    expect(screen.getByRole('alert')).toHaveTextContent('Not permitted.')
+    for (const kind of ['loading', 'empty', 'unavailable', 'stale'] as const) {
+      rerender(<StateMessage kind={kind}>{kind}</StateMessage>)
+      expect(screen.getByRole('status')).toHaveTextContent(kind)
+    }
   })
 })

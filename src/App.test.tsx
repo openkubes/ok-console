@@ -883,6 +883,38 @@ describe('Add-ons navigation', () => {
     } finally { request.mockRestore() }
   })
 
+  it('opens the Resource Explorer from the catalog with the Pods the snapshot released', async () => {
+    const snapshot = currentSnapshot()
+    const shared = snapshot.clusters.find(cluster => cluster.name === 'ok-shared')!
+    snapshot.overview!.workloadInventory = {
+      schema: 'openkubes.workload-inventory/v1', clusterId: shared.id, status: 'observed', observedAt: snapshot.generatedAt, deployments: [{
+        name: 'console-host', namespace: 'observations', uid: 'console-host-uid', resourceVersion: '19', readiness: 'Ready',
+        desiredReplicas: 1, availableReplicas: 1, events: null,
+        replicaSets: [{ name: 'console-host-rs', uid: 'console-host-rs-uid', resourceVersion: '20', readiness: 'Ready' }],
+        pods: [{ name: 'console-host-pod', uid: 'console-host-pod-uid', resourceVersion: '21', replicaSet: 'console-host-rs',
+          replicaSetUid: 'console-host-rs-uid', phase: 'Running', readiness: 'Ready', events: null,
+          containers: [{ name: 'console', state: 'running', reason: null, ready: true, restartCount: 0 }] }],
+      }],
+    }
+    const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+    try {
+      window.location.hash = '#/addons'
+      await renderSignedIn()
+      const navigation = screen.getByRole('navigation', { name: 'Primary navigation' })
+      fireEvent.click(await screen.findByRole('link', { name: 'Open Resource Explorer' }))
+      expect(await screen.findByRole('heading', { level: 1, name: 'Resource Explorer' })).toBeInTheDocument()
+      expect(within(navigation).getByRole('link', { name: /Add-ons/ })).toHaveAttribute('aria-current', 'location')
+      expect(screen.getByRole('combobox', { name: 'Cluster' })).toHaveValue(shared.id)
+      expect(await screen.findByRole('button', { name: 'console-host-pod' })).toBeInTheDocument()
+
+      // Exact routing: a trailing segment opens no add-on.
+      window.location.hash = '#/addons/resource-explorer/extra'; fireEvent(window, new Event('hashchange'))
+      expect(await screen.findByText('This add-on is not part of this Console release.')).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Resource Explorer', level: 1 })).not.toBeInTheDocument()
+      expect(within(navigation).getByRole('link', { name: /Add-ons/ })).toHaveAttribute('aria-current', 'page')
+    } finally { observation.mockRestore() }
+  })
+
   it('opens the catalog directly from its route', async () => {
     window.location.hash = '#/addons'
     await renderSignedIn()

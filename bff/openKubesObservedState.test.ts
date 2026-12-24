@@ -943,6 +943,69 @@ describe('negotiated workload inventory', () => {
     expect(requests).toEqual([undefined, 'v1'])
   })
 
+  it('denies direct Resource Explorer inventory reads that the session, permissions or scope do not allow', async () => {
+    const envelope = await inventoryEnvelope()
+    assignClusterTenant(envelope, 'cluster-ok-shared', 'hosting-team')
+    const url = await listen(createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' })
+      response.end(JSON.stringify(envelope))
+    }))
+    const server = await listen(createServer(createConsoleBffHandler({
+      source: new OpenKubesObservedStateAdapter({ url, now }), now,
+      enrollment: { project: async (input: { primary: unknown }) => input.primary },
+      authorizer: async (input: Parameters<typeof prototypeAuthorizer>[0] & { request: import('node:http').IncomingMessage }) => {
+        const headers = input.request.headers
+        // The session decision (expiry, revocation, verified AMR) is made by the existing session runtime.
+        if (typeof headers['x-test-ended'] === 'string') return { allowed: false, reason: headers['x-test-ended'], identity: null }
+        const authorization = await prototypeAuthorizer(input)
+        const permissions = authorization.identity.permissions.filter((permission: string) => permission !== headers['x-test-without'])
+        return {
+          allowed: permissions.includes(input.permission), identity: { ...authorization.identity, permissions },
+          scope: { environmentId: envelope.data.environment.id, tenantIds: [headers['x-test-tenant'] ?? 'hosting-team'] },
+        }
+      },
+    } as Parameters<typeof createConsoleBffHandler>[0])))
+    const read = async (query: string, extra: Record<string, string> = {}) => {
+      const response = await fetch(`${server}/api/console/v0/overview${query}`, { headers: { [header]: 'v1', ...extra } })
+      const body = await response.json()
+      return { status: response.status, body, text: JSON.stringify(body) }
+    }
+    // The Resource Explorer's two reads: the primary inventory and one selected cluster.
+    for (const query of ['', '?workloadClusterId=cluster-ok-shared']) {
+      const allowed = await read(query)
+      expect(allowed.status, query).toBe(200)
+      expect(allowed.body.data.workloadInventory).toMatchObject({ clusterId: 'cluster-ok-shared', status: 'observed' })
+      for (const reason of ['INVALID_CONTEXT', 'SESSION_EXPIRED', 'SESSION_REVOKED', 'SESSION_CHANGED', 'AUTHORIZATION_REVISION_STALE']) {
+        const ended = await read(query, { 'x-test-ended': reason })
+        expect(ended.status, `${query} ${reason}`).toBe(401)
+        expect(ended.text).not.toContain('app.test-pod')
+      }
+      const withoutPlatform = await read(query, { 'x-test-without': 'platform.read' })
+      expect(withoutPlatform.status, query).toBe(403)
+      expect(withoutPlatform.text).not.toContain('app.test-pod')
+      const otherTenant = await read(query, { 'x-test-tenant': 'platform' })
+      expect(otherTenant.status, query).toBe(200)
+      expect(otherTenant.body.data).not.toHaveProperty('workloadInventory')
+      expect(otherTenant.text).not.toContain('app.test-pod')
+    }
+    expect((await read('', { 'x-test-without': 'clusters.read' })).body.data).not.toHaveProperty('workloadInventory')
+    const selectedWithoutClusters = await read('?workloadClusterId=cluster-ok-shared', { 'x-test-without': 'clusters.read' })
+    expect(selectedWithoutClusters.status).toBe(403)
+    expect(selectedWithoutClusters.text).not.toContain('app.test-pod')
+    // Another or unknown cluster never receives this cluster's inventory; malformed selectors are rejected.
+    for (const other of ['cluster-ok-mgmt', 'cluster-unknown']) {
+      const result = await read(`?workloadClusterId=${other}`)
+      expect(result.status, other).toBe(200)
+      expect(result.body.data).not.toHaveProperty('workloadInventory')
+    }
+    for (const query of ['?workloadClusterId=cluster-ok-shared&workloadClusterId=cluster-ok-mgmt', '?workloadClusterId=ok-shared',
+      '?workloadClusterId=cluster-OK', '?workloadClusterId=cluster-ok-shared/../x']) {
+      expect((await read(query)).status, query).toBe(400)
+    }
+    const withoutHeader = await fetch(`${server}/api/console/v0/overview?workloadClusterId=cluster-ok-shared`)
+    expect(withoutHeader.status).toBe(400)
+  })
+
   it('withholds stale or malformed inventory and keeps the existing cluster projection', async () => {
     const envelope = await inventoryEnvelope()
     envelope.data.workloadInventory.observedAt = '2026-10-22T10:00:00Z'

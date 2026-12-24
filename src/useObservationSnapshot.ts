@@ -8,13 +8,49 @@ export const BROWSER_OBSERVATION_CEILING_MS = 60_000
 export const SNAPSHOT_POLL_MS = 30_000
 export const USER_INPUT_IDLE_MS = 4 * 60_000
 
-type Observation<T> = { data: T; startedAt: number; wallStart: number; generation: number }
+// An observation belongs to the session that requested it: a replaced session never renders it.
+type Observation<T> = { data: T; startedAt: number; wallStart: number; generation: number; session: unknown }
 type Cap = { generation: number; verdict: Cluster['freshness']; released?: string[] }
+// Time since a request started, on both clocks: the monotonic clock can stand still across a suspend, the wall
+// clock can jump. A wall clock that runs backwards is a discontinuity and counts as unbounded age.
+const elapsed = (startedAt: number, wallStart: number) => {
+  const wall = Date.now() - wallStart
+  return wall < 0 ? Infinity : Math.max(performance.now() - startedAt, wall)
+}
+// An observation is valid for the ceiling from its request start; nothing accepted later can extend that window.
+const expired = (startedAt: number, wallStart: number) =>
+  consoleDataMode === 'bff' && elapsed(startedAt, wallStart) >= BROWSER_OBSERVATION_CEILING_MS
+// Expiry is irreversible. A mark is one past the newest generation, accepted or still in flight, that any
+// freshness check has observed as expired. Generations below it never become eligible again, whatever the clocks
+// say later. Marks and generation numbers only grow, so only a read started after the observation can restore rows.
+type Clocked = { generation: number; startedAt: number; wallStart: number }
+type Marks = { snapshot: number; detail: number }
+type Watched = { result?: Clocked; detail?: Clocked; snapshotRequest?: Clocked; detailRequest?: Clocked }
+const invalidateExpired = (marks: Marks, kind: keyof Marks, ...items: (Clocked | undefined)[]) => {
+  for (const item of items) if (item && expired(item.startedAt, item.wallStart)) marks[kind] = Math.max(marks[kind], item.generation + 1)
+}
+// One observation of the accepted results and the request in flight; every path that checks freshness calls it.
+const observeExpiry = (marks: Marks, watched: Watched) => {
+  invalidateExpired(marks, 'snapshot', watched.result, watched.snapshotRequest)
+  invalidateExpired(marks, 'detail', watched.detail, watched.detailRequest)
+}
+// Generations are unique across sessions, so a generation identifies one accepted snapshot of one session.
+let generations = 0
 const failure = (cause: unknown) => cause instanceof ConsoleDataError ? cause : new ConsoleDataError('Platform data could not be loaded.', 'INTERNAL_ERROR', true)
 
-export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onSessionEnded?: () => void, includeVMInventory = false) {
-  const [result, setResult] = useState<Observation<PlatformSnapshot>>()
-  const [detail, setDetail] = useState<Observation<Cluster>>()
+/** `session` is the current session (any truthy value enables reads); replacing it starts a new observation epoch. */
+export function useObservationSnapshot(session: unknown, selected?: Cluster, onSessionEnded?: () => void, includeVMInventory = false) {
+  const enabled = Boolean(session)
+  const [stored, setResult] = useState<Observation<PlatformSnapshot>>()
+  const [storedDetail, setDetail] = useState<Observation<Cluster>>()
+  // Bound at render time: the reset below runs only after the first render with a replaced session.
+  const result = stored?.session === session ? stored : undefined
+  const detail = storedDetail?.session === session ? storedDetail : undefined
+  // Shared by acceptance, render, watchdog and resume: the invalidation marks, the accepted observations of this
+  // session and the request in flight.
+  const marks = useRef<Marks>({ snapshot: 0, detail: 0 })
+  const watched = useRef<Watched>({})
+  watched.current = { ...watched.current, result, detail }
   const [caps, setCaps] = useState<Record<string, Cap>>({})
   const [error, setError] = useState<ConsoleDataError>()
   const [detailError, setDetailError] = useState<ConsoleDataError>()
@@ -38,14 +74,16 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
 
   useEffect(() => {
     let active = true // This closure is a session epoch; all callbacks check it.
-    let generation = 0
+    watched.current = { ...watched.current, snapshotRequest: undefined, detailRequest: undefined }
     let inFlight = false
     let pending: 'user' | undefined
+    let lastWallStarted = -Infinity
     let lastInput = performance.now()
     let idle = false
     let lastSuccess = -Infinity
     let lastStarted = -Infinity
     let lastWallStart = -Infinity
+    let lastDetailStart = -Infinity
     let lastDetailWallStart = -Infinity
     let controller: AbortController | undefined
     let idleTimer: number | undefined
@@ -69,6 +107,7 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       if (isDetail) { setDetailFailed(true); setDetailError(err) }
       else { setFailed(true); setError(err) }
     }
+    const readAgain = () => { if (!idle && document.visibilityState === 'visible') pending = 'user' }
     const refresh = (kind: 'auto' | 'user' | 'retry' = 'user') => {
       if (!active || (kind === 'auto' && idle)) return
       if (inFlight) {
@@ -77,9 +116,10 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       }
       inFlight = true
       pending = undefined
-      const request = ++generation
+      const request = ++generations
       const startedAt = lastStarted = performance.now()
-      const wallStart = Date.now()
+      const wallStart = lastWallStarted = Date.now()
+      watched.current = { ...watched.current, snapshotRequest: { generation: request, startedAt, wallStart }, detailRequest: undefined }
       const cluster = selectedRef.current
       const selection = selectionEpoch.current.value
       const scope = controller = new AbortController()
@@ -90,18 +130,25 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
         : consoleData.getSnapshot(scope)
       const snapshotRequest = snapshot.then(data => {
         if (!active) return
+        // A response that outlived its request deadline (for example across a suspend) is not accepted: the
+        // previous observation stays withheld and a new authorized read follows, now or on the next input or return.
+        invalidateExpired(marks.current, 'snapshot', { generation: request, startedAt, wallStart })
+        if (request < marks.current.snapshot) { setWallAged(true); readAgain(); return }
         lastSuccess = startedAt; lastWallStart = wallStart
-        setResult({ data, startedAt, wallStart, generation: request })
+        setResult({ data, startedAt, wallStart, generation: request, session })
         setWallAged(false); setFailed(false); setError(undefined)
 
       }).catch(cause => handleFailure(cause, false))
       const detailStart = performance.now()
       const detailWallStart = Date.now()
+      if (cluster && consoleDataMode === 'bff') watched.current = { ...watched.current, detailRequest: { generation: request, startedAt: detailStart, wallStart: detailWallStart } }
       const detailRequest = cluster && consoleDataMode === 'bff' ? consoleData.getCluster(cluster.id, scope).then(data => {
         if (!active || selection !== selectionEpoch.current.value) return
+        invalidateExpired(marks.current, 'detail', { generation: request, startedAt: detailStart, wallStart: detailWallStart })
+        if (request < marks.current.detail) { setDetailWallAged(true); readAgain(); return }
         const value = data ?? { ...cluster, freshness: 'Unknown' as const }
-        lastDetailWallStart = detailWallStart
-        setDetail({ data: value, startedAt: detailStart, wallStart: detailWallStart, generation: request })
+        lastDetailStart = detailStart; lastDetailWallStart = detailWallStart
+        setDetail({ data: value, startedAt: detailStart, wallStart: detailWallStart, generation: request, session })
         setDetailWallAged(false); setDetailFailed(false); setDetailError(undefined)
         const verdict = conservativeVerdict(value.freshness, lifecycleObservationVerdict(value))
         setCaps(previous => ({ ...previous, [cluster.id]: { generation: request, verdict }, [cluster.name]: { generation: request, verdict } }))
@@ -112,6 +159,7 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       void Promise.allSettled([snapshotRequest, detailRequest]).then(() => {
         if (!active) return
         inFlight = false; setLoading(false)
+        watched.current = { ...watched.current, snapshotRequest: undefined, detailRequest: undefined }
         const followUp = pending
         pending = undefined
         if (followUp) refresh(followUp)
@@ -121,14 +169,16 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
     refresh()
     if (consoleDataMode !== 'bff') return () => { active = false; controller?.abort() }
     const checkWall = () => {
-      if (Date.now() - lastWallStart >= BROWSER_OBSERVATION_CEILING_MS) setWallAged(true)
-      if (Date.now() - lastDetailWallStart >= BROWSER_OBSERVATION_CEILING_MS) setDetailWallAged(true)
+      observeExpiry(marks.current, watched.current)
+      if (elapsed(lastSuccess, lastWallStart) >= BROWSER_OBSERVATION_CEILING_MS) setWallAged(true)
+      if (elapsed(lastDetailStart, lastDetailWallStart) >= BROWSER_OBSERVATION_CEILING_MS) setDetailWallAged(true)
       setTick(value => value + 1)
     }
     checkWallRef.current = checkWall
     const visibleRefresh = () => {
       checkWall()
-      if (document.visibilityState === 'visible' && performance.now() - Math.max(lastSuccess, lastStarted) > SNAPSHOT_POLL_MS) refresh('auto')
+      // Both clocks decide: after a suspend the monotonic clock alone may not show that a read is due.
+      if (document.visibilityState === 'visible' && elapsed(Math.max(lastSuccess, lastStarted), lastWallStarted) > SNAPSHOT_POLL_MS) refresh('auto')
     }
     const stopIdle = () => {
       idle = true
@@ -141,7 +191,7 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       lastInput = performance.now()
       const wasIdle = idle
       idle = false
-      if (wasIdle && !inFlight && performance.now() - lastSuccess > SNAPSHOT_POLL_MS) refresh()
+      if (wasIdle && !inFlight && elapsed(lastSuccess, lastWallStart) > SNAPSHOT_POLL_MS) refresh()
     }
     poll = window.setInterval(() => {
       checkWall()
@@ -165,7 +215,7 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       window.removeEventListener('online', visibleRefresh)
       document.removeEventListener('visibilitychange', visibleRefresh)
     }
-  }, [enabled])
+  }, [session, enabled])
   useEffect(() => {
     if (includeVMInventory && enabled && consoleDataMode === 'bff' && !requestedVMInventory.current) refreshRef.current()
   }, [includeVMInventory, enabled])
@@ -196,8 +246,13 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
       return next
     })
   }, [result, caps])
-  const aged = consoleDataMode === 'bff' && (failed || wallAged || !!result && performance.now() - result.startedAt >= BROWSER_OBSERVATION_CEILING_MS)
-  const detailAged = consoleDataMode === 'bff' && (detailFailed || detailWallAged || !!detail && performance.now() - detail.startedAt >= BROWSER_OBSERVATION_CEILING_MS)
+  // Observed on every render with both clocks, so eligibility does not depend on a watchdog or browser event;
+  // once invalidated, a generation stays withheld even if a later clock correction would make it look young.
+  observeExpiry(marks.current, watched.current)
+  const invalidated = !!result && result.generation < marks.current.snapshot
+  const detailInvalidated = !!detail && detail.generation < marks.current.detail
+  const aged = consoleDataMode === 'bff' && (failed || wallAged || invalidated)
+  const detailAged = consoleDataMode === 'bff' && (detailFailed || detailWallAged || detailInvalidated)
   const rawData = result?.data
   const data = rawData && {
     ...rawData,
@@ -225,10 +280,11 @@ export function useObservationSnapshot(enabled: boolean, selected?: Cluster, onS
     if (!enabled || consoleDataMode !== 'bff' || !snapshotCurrent && !detailCurrent) return
     let timer: number | undefined
     const check = () => {
-      // Wall time catches suspend gaps even when the monotonic ceiling has not elapsed.
+      // Wall time catches suspend gaps and discontinuities even when the monotonic ceiling has not elapsed.
       // Do not call a setter on quiet ticks: even a repeated value can schedule a render.
-      if (snapshotCurrent && result && !wallAged && Date.now() - result.wallStart >= BROWSER_OBSERVATION_CEILING_MS) setWallAged(true)
-      if (detailCurrent && detail && !detailWallAged && Date.now() - detail.wallStart >= BROWSER_OBSERVATION_CEILING_MS) setDetailWallAged(true)
+      observeExpiry(marks.current, watched.current)
+      if (snapshotCurrent && result && !wallAged && result.generation < marks.current.snapshot) setWallAged(true)
+      if (detailCurrent && detail && !detailWallAged && detail.generation < marks.current.detail) setDetailWallAged(true)
     }
     const watch = () => {
       window.clearInterval(timer)

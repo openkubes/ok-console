@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { platformFixture } from '../data/fixtures'
 import { AddOns, AddOnsNavLink } from './AddOns'
 import { ADD_ON_ID, ADD_ON_PERMISSIONS, type AddOn, type AddOnPageProps } from './contract'
 import { addOns } from './registry'
-import { selectedAddOnId } from './routes'
+import { addOnRoute } from './routes'
 
 const navigate = (hash: string) => act(() => {
   window.location.hash = hash
@@ -15,10 +16,14 @@ const sample = (id: string, name: string): AddOn => ({
   Page: ({ onSessionEnded }: AddOnPageProps) => <section><h1>{name} page</h1><button onClick={onSessionEnded}>Simulate 401</button></section>,
 })
 
+const data = platformFixture
+const session = { identity: 'Session A' }
+
 afterEach(() => { cleanup(); window.location.hash = '' })
 
 describe('add-on registry', () => {
   it('registers only well-formed, unique, read-only add-ons', () => {
+    expect(addOns.length).toBeGreaterThan(0)
     expect(new Set(addOns.map((addOn) => addOn.id)).size).toBe(addOns.length)
     for (const addOn of addOns) {
       expect(addOn.id).toMatch(ADD_ON_ID)
@@ -35,25 +40,26 @@ describe('add-on registry', () => {
 })
 
 describe('add-on routing', () => {
-  it('selects an add-on only from #/addons/<id>', () => {
-    expect(selectedAddOnId('#/addons')).toBeUndefined()
-    expect(selectedAddOnId('#/addons/')).toBeUndefined()
-    expect(selectedAddOnId('#/addons/pods')).toBe('pods')
-    expect(selectedAddOnId('#/workloads/pods')).toBeUndefined()
+  it('matches the catalog and one add-on exactly and rejects anything else below #/addons', () => {
+    expect(addOnRoute('#/addons')).toEqual({ kind: 'catalog' })
+    expect(addOnRoute('#/addons/pods')).toEqual({ kind: 'add-on', id: 'pods' })
+    for (const hash of ['#/addons/', '#/addons/pods/', '#/addons/pods/extra', '#/addons/pods/extra/more', '#/addons/Pods', '#/addons/..'])
+      expect(addOnRoute(hash), hash).toEqual({ kind: 'invalid' })
+    expect(addOnRoute('#/workloads/pods')).toEqual({ kind: 'catalog' })
   })
 })
 
 describe('Add-ons catalog', () => {
   it('shows an empty catalog when the release includes no add-ons', () => {
     navigate('#/addons')
-    render(<AddOns onSessionEnded={vi.fn()} addOns={[]}/>)
+    render(<AddOns data={data} generation={1} session={session} onSessionEnded={vi.fn()} addOns={[]}/>)
     expect(screen.getByRole('heading', { level: 1, name: 'Add-ons' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'No add-ons available' })).toBeInTheDocument()
   })
 
   it('lists registered add-ons and opens one from the catalog', () => {
     navigate('#/addons')
-    render(<AddOns onSessionEnded={vi.fn()} addOns={[sample('first', 'First'), sample('second', 'Second')]}/>)
+    render(<AddOns data={data} generation={1} session={session} onSessionEnded={vi.fn()} addOns={[sample('first', 'First'), sample('second', 'Second')]}/>)
     const catalog = screen.getByRole('region', { name: 'Available add-ons' })
     expect(Array.from(catalog.querySelectorAll('h2'), (heading) => heading.textContent)).toEqual(['First', 'Second'])
     expect(screen.getByRole('link', { name: 'Open Second' })).toHaveAttribute('href', '#/addons/second')
@@ -66,9 +72,10 @@ describe('Add-ons catalog', () => {
     expect(screen.getByRole('region', { name: 'Available add-ons' })).toBeInTheDocument()
   })
 
-  it('falls back to the catalog for an add-on that is not registered', () => {
-    navigate('#/addons/missing')
-    render(<AddOns onSessionEnded={vi.fn()} addOns={[sample('first', 'First')]}/>)
+  it.each(['#/addons/missing', '#/addons/first/extra', '#/addons/first/', '#/addons/'])('falls back to the catalog for %s', (hash) => {
+    navigate(hash)
+    render(<AddOns data={data} generation={1} session={session} onSessionEnded={vi.fn()} addOns={[sample('first', 'First')]}/>)
+    expect(screen.queryByRole('heading', { name: 'First page' })).not.toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('This add-on is not part of this Console release.')
     expect(screen.getByRole('link', { name: 'Open First' })).toBeInTheDocument()
   })
@@ -81,18 +88,48 @@ describe('Add-ons catalog', () => {
     expect(link).toHaveAttribute('aria-current', 'page')
     navigate('#/addons/first')
     expect(link).toHaveAttribute('aria-current', 'location')
-    navigate('#/addons/missing')
-    expect(link).toHaveAttribute('aria-current', 'page')
+    for (const hash of ['#/addons/missing', '#/addons/first/extra']) {
+      navigate(hash)
+      expect(link).toHaveAttribute('aria-current', 'page')
+    }
     cleanup()
     render(<AddOnsNavLink active={false} icon={null} addOns={registered}/>)
     expect(screen.getByRole('link', { name: /Add-ons/ })).not.toHaveAttribute('aria-current')
   })
+})
 
-  it('passes the Console session end to the add-on page', () => {
+describe('add-on session binding', () => {
+  it('passes the current session end to the add-on page', () => {
     const onSessionEnded = vi.fn()
     navigate('#/addons/first')
-    render(<AddOns onSessionEnded={onSessionEnded} addOns={[sample('first', 'First')]}/>)
+    render(<AddOns data={data} generation={1} session={session} onSessionEnded={onSessionEnded} addOns={[sample('first', 'First')]}/>)
     fireEvent.click(screen.getByRole('button', { name: 'Simulate 401' }))
+    expect(onSessionEnded).toHaveBeenCalledOnce()
+  })
+
+  it('remounts the page for a replaced session and ignores a late session end from the earlier one', () => {
+    const ends: Array<() => void> = []
+    const probe: AddOn = {
+      id: 'probe', name: 'Probe', description: 'Probe', requiredPermission: 'clusters.read',
+      Page: ({ onSessionEnded }: AddOnPageProps) => {
+        if (!ends.includes(onSessionEnded)) ends.push(onSessionEnded)
+        return <p>Probe page</p>
+      },
+    }
+    const onSessionEnded = vi.fn()
+    navigate('#/addons/probe')
+    const view = render(<AddOns data={data} generation={1} session={session} onSessionEnded={onSessionEnded} addOns={[probe]}/>)
+    view.rerender(<AddOns data={data} generation={1} session={session} onSessionEnded={onSessionEnded} addOns={[probe]}/>)
+    expect(ends).toHaveLength(1)
+    view.rerender(<AddOns data={data} generation={1} session={{ identity: 'Session B' }} onSessionEnded={onSessionEnded} addOns={[probe]}/>)
+    expect(ends).toHaveLength(2)
+    act(() => ends[0]())
+    expect(onSessionEnded).not.toHaveBeenCalled()
+    act(() => ends[1]())
+    expect(onSessionEnded).toHaveBeenCalledOnce()
+    // Once the host is gone (the Console signed out), no page may end a later session.
+    view.unmount()
+    act(() => ends[1]())
     expect(onSessionEnded).toHaveBeenCalledOnce()
   })
 })

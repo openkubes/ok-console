@@ -59,6 +59,26 @@ function FilterSelect({ name, value, options, onChange }: {
   </label>
 }
 
+/** One observed Pod's containers and events, exactly as released by the bounded inventory. */
+export function PodDetail({ deployment, pod, inventory, id }: {
+  deployment: WorkloadDeployment; pod: WorkloadPod; inventory: Extract<WorkloadInventory, { status: 'observed' }>; id: string
+}) {
+  return <section className="workload-pod-detail" id={id} aria-label="Pod details">
+    <h4>{pod.name} containers</h4>
+    {!pod.containers.length ? <p>Container status is unavailable.</p> : <div className="workload-detail-table" role="region" tabIndex={0} aria-label={`${pod.name} containers`}>
+      <table>
+        <thead><tr><th>Container</th><th>State</th><th>Reason</th><th>Ready</th><th>Restarts</th></tr></thead>
+        <tbody>{pod.containers.map(item => <tr key={item.name}>
+          <th scope="row">{item.name}</th><td>{item.state}</td><td>{label(item.reason)}</td>
+          <td>{item.ready === null ? 'Unknown' : item.ready ? 'Yes' : 'No'}</td><td>{label(item.restartCount)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+    <Events events={pod.events}/>
+    <InvestigationContext deployment={deployment} pod={pod} observedAt={inventory.observedAt} clusterId={inventory.clusterId}/>
+  </section>
+}
+
 function DeploymentDetail({ deployment, inventory, id }: {
   deployment: WorkloadDeployment; inventory: Extract<WorkloadInventory, { status: 'observed' }>; id: string
 }) {
@@ -78,20 +98,7 @@ function DeploymentDetail({ deployment, inventory, id }: {
         </tr>)}</tbody>
       </table>
     </div>}
-    {pod && <section className="workload-pod-detail" id={podDetailId} aria-label="Pod details">
-      <h4>{pod.name} containers</h4>
-      {!pod.containers.length ? <p>Container status is unavailable.</p> : <div className="workload-detail-table" role="region" tabIndex={0} aria-label={`${pod.name} containers`}>
-        <table>
-          <thead><tr><th>Container</th><th>State</th><th>Reason</th><th>Ready</th><th>Restarts</th></tr></thead>
-          <tbody>{pod.containers.map(item => <tr key={item.name}>
-            <th scope="row">{item.name}</th><td>{item.state}</td><td>{label(item.reason)}</td>
-            <td>{item.ready === null ? 'Unknown' : item.ready ? 'Yes' : 'No'}</td><td>{label(item.restartCount)}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>}
-      <Events events={pod.events}/>
-      <InvestigationContext deployment={deployment} pod={pod} observedAt={inventory.observedAt} clusterId={inventory.clusterId}/>
-    </section>}
+    {pod && <PodDetail deployment={deployment} pod={pod} inventory={inventory} id={podDetailId}/>}
     <Events events={deployment.events}/>
     <InvestigationContext deployment={deployment} observedAt={inventory.observedAt} clusterId={inventory.clusterId}/>
   </section>

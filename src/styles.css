@@ -585,3 +585,16 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   .auth-story-foot { display: none; }
 }
 /* OK-214 S1 / OK-262: own kubeconfig credentials below the cluster title actions. */
+
+/* Add-ons catalog (ADR-049): one card for every registered add-on. */
+.addon-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.addon-card { display: flex; flex-direction: column; }
+.addon-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.addon-card-icon { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--ui-accent-soft, var(--blue-soft)); color: var(--ui-link, var(--blue)); }
+.addon-maturity { padding: 3px 9px; border-radius: 20px; font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.addon-maturity-preview { background: var(--ui-accent-soft, var(--blue-soft)); color: var(--ui-link, var(--blue)); }
+.addon-maturity-available { background: var(--green-soft, #e6f4ea); color: var(--green, #1e7b34); }
+.addon-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 0; padding: 0; list-style: none; }
+.addon-tags li { padding: 3px 8px; border: 1px solid var(--ui-border, var(--line)); border-radius: 20px; color: var(--ui-text-muted, var(--muted)); font-size: 10px; font-weight: 700; }
+.addon-card footer { margin-top: auto; padding-top: 8px; }
+.addon-back { margin-bottom: 8px; }

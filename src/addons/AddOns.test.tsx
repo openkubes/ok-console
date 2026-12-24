@@ -1,8 +1,8 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { platformFixture } from '../data/fixtures'
 import { AddOns, AddOnsNavLink } from './AddOns'
-import { ADD_ON_ID, ADD_ON_PERMISSIONS, type AddOn, type AddOnPageProps } from './contract'
+import { ADD_ON_ID, ADD_ON_MATURITIES, ADD_ON_PERMISSIONS, type AddOn, type AddOnPageProps } from './contract'
 import { addOns } from './registry'
 import { addOnRoute } from './routes'
 
@@ -30,6 +30,8 @@ describe('add-on registry', () => {
       expect(ADD_ON_PERMISSIONS).toContain(addOn.requiredPermission)
       expect(addOn.name.trim()).not.toBe('')
       expect(addOn.description.trim()).not.toBe('')
+      if (addOn.maturity) expect(ADD_ON_MATURITIES).toContain(addOn.maturity)
+      expect((addOn.capabilities ?? []).length).toBeLessThanOrEqual(4)
     }
   })
 
@@ -54,6 +56,14 @@ describe('add-on routing', () => {
 })
 
 describe('Add-ons catalog', () => {
+  it('presents maturity and capability tags from the contract on the card', () => {
+    navigate('#/addons')
+    render(<AddOns data={data} generation={1} session={session} onSessionEnded={vi.fn()} addOns={[{ ...sample('first', 'First'), maturity: 'Preview', capabilities: ['Pods', 'Read-only'] }]}/>)
+    const card = screen.getByRole('article', { name: 'First' })
+    expect(card).toHaveTextContent('Preview')
+    expect(within(card).getByRole('list', { name: 'First shows' })).toHaveTextContent('PodsRead-only')
+  })
+
   it('shows an empty catalog when the release includes no add-ons', () => {
     navigate('#/addons')
     render(<AddOns data={data} generation={1} session={session} onSessionEnded={vi.fn()} addOns={[]}/>)
@@ -70,6 +80,8 @@ describe('Add-ons catalog', () => {
 
     navigate('#/addons/second')
     expect(screen.getByRole('heading', { name: 'Second page' })).toBeInTheDocument()
+    // Every add-on page offers the same way back to the catalog.
+    expect(screen.getByRole('link', { name: '← All add-ons' })).toHaveAttribute('href', '#/addons')
     expect(screen.queryByRole('region', { name: 'Available add-ons' })).not.toBeInTheDocument()
 
     navigate('#/addons')

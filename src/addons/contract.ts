@@ -22,10 +22,17 @@ export type AddOnPageProps = {
   onSessionEnded: () => void
 }
 
+// Presentation only: how mature the add-on is in this release, and a few words on what it shows.
+export const ADD_ON_MATURITIES = ['Preview', 'Available'] as const
+export type AddOnMaturity = typeof ADD_ON_MATURITIES[number]
+
 export type AddOn = {
   id: string
   name: string
   description: string
   requiredPermission: AddOnPermission
+  maturity?: AddOnMaturity
+  /** Up to four short tags, for example "Pods" or "Read-only". */
+  capabilities?: readonly string[]
   Page: ComponentType<AddOnPageProps>
 }

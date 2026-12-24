@@ -1099,7 +1099,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <nav aria-label="Primary navigation">
         {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
         {(fixtureOkaiUi || liveOkaiUi) && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>Investigate & verify</small></span></a>}
+        {/* ADR-049: Add-ons after the product pages, above administration and the account area. */}
+        <span className="nav-group">Extensions</span>
         <AddOnsNavLink active={activePage === 'addons'} icon={<Icon name="addons"/>}/>
+        {((localUsersEnabled && session.method === 'local' && !session.exceptionalMethod) || wjaxLocalPreviewEnabled) && <span className="nav-group">Administration</span>}
         {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}
       </nav>

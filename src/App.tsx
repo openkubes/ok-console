@@ -32,6 +32,7 @@ import { wjaxLocalPreviewEnabled } from './wjax/localPreview'
 import LocalUsers from './identity/LocalUsers'
 import SetPassword from './identity/SetPassword'
 import { localUsersEnabled } from './identity/localUsersClient'
+import { AddOns, AddOnsNavLink } from './addons/AddOns'
 
 // Excluded from production builds; fetched only when this local demo route opens.
 const GetKubeconfig = import.meta.env.DEV ? lazy(() => import('./kubeconfig/GetKubeconfig')) : null
@@ -46,7 +47,7 @@ const OkAiHub = fixtureOkaiUi || liveOkaiUi ? lazy(() => import('./investigation
 const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identity/UserProjectManagement')) : null
 
 type OkAiPage = 'ok-ai' | 'ask-okai'
-type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'register' | 'register-lifecycle'
+type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'register' | 'register-lifecycle' | 'addons'
 type IconName = Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-users' | 'set-password' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise'
 
 const APPEARANCES = [
@@ -92,6 +93,7 @@ const pageFromHash = (): Page => {
   if (value === 'wjax' && wjaxLocalPreviewEnabled) return 'wjax'
   if (value === 'users' && wjaxLocalPreviewEnabled) return 'users'
   if ((value === 'local-users' || value === 'set-password') && localUsersEnabled) return value
+  if (value === 'addons') return 'addons'
   return [...navigation().map((item) => item.id), 'register', 'register-lifecycle'].includes(value) ? value : 'overview'
 }
 
@@ -101,6 +103,7 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
 
     overview: <><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></>,
     clusters: <><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></>,
+    addons: <><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 14v7M14 17.5h7"/></>,
     'virtual-machines': <><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4M7 8h10m-10 4h3"/></>,
     workloads: <><path d="M4 5h16v14H4z"/><path d="M4 9h16M8 3v4M16 3v4"/></>,
     agents: <><circle cx="12" cy="8" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2M8 8H5m14 0h-3M12 4V2"/><circle cx="10.5" cy="8" r=".5" fill="currentColor"/><circle cx="13.5" cy="8" r=".5" fill="currentColor"/></>,
@@ -1017,7 +1020,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const okAiPageTitle = fixtureOkaiUi || liveOkaiUi
     ? page === 'ok-ai' ? 'OK AI Hub' : page === 'ask-okai' ? 'Ask OKAI' : undefined
     : undefined
-  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
+  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : page === 'addons' ? 'Add-ons' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
   const vmCoverage = useConnectedVirtualMachines(session ? data : undefined, page === 'virtual-machines', session, endSession)
@@ -1049,6 +1052,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? okAiAccessible && OkAiHub
         ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub onAccessDenied={checkDemoSession}/> : <AskOkai live={Boolean(livePilot || liveKindFixture)} functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
         : <p role="status">Investigations are unavailable in this Console session.</p>
+    : page === 'addons' ? <AddOns onSessionEnded={endSession}/>
     : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions}/>
     : page === 'virtual-machines' ? <>
@@ -1080,6 +1084,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <nav aria-label="Primary navigation">
         {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
         {(fixtureOkaiUi || liveOkaiUi) && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>Investigate & verify</small></span></a>}
+        <AddOnsNavLink active={activePage === 'addons'} icon={<Icon name="addons"/>}/>
         {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}
       </nav>

@@ -861,6 +861,35 @@ describe('Identity & access preview navigation', () => {
   })
 })
 
+describe('Add-ons navigation', () => {
+  it('keeps a permanent Add-ons entry after the primary pages and above the account area', async () => {
+    const request = vi.spyOn(globalThis, 'fetch')
+    try {
+      await renderSignedIn()
+      const navigation = screen.getByRole('navigation', { name: 'Primary navigation' })
+      const links = within(navigation).getAllByRole('link')
+      const addOns = within(navigation).getByRole('link', { name: /Add-ons/ })
+      expect(links.at(-1)).toBe(addOns)
+      expect(addOns).toHaveAttribute('href', '#/addons')
+      expect(addOns).toHaveTextContent('Built-in extensions')
+      const account = screen.getByRole('button', { name: /Sign out of OpenKubes Console/i })
+      expect(addOns.compareDocumentPosition(account) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+      fireEvent.click(addOns)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Add-ons' })).toBeInTheDocument()
+      expect(addOns).toHaveAttribute('aria-current', 'page')
+      expect(document.title).toMatch(/^Add-ons · /)
+      expect(request).not.toHaveBeenCalled()
+    } finally { request.mockRestore() }
+  })
+
+  it('opens the catalog directly from its route', async () => {
+    window.location.hash = '#/addons'
+    await renderSignedIn()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Add-ons' })).toBeInTheDocument()
+  })
+})
+
 it.each(['mixed', 'envelope', 'capability', 'unloaded-capability', 'missing-detail'] as const)('per-cluster %s rows and cards preserve the list banner', async scenario => {
   dataMode.value = 'bff'
   const data = structuredClone(platformFixture)

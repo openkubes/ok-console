@@ -102,7 +102,10 @@ if (mode === 'oidc-recovered' || mode === 'canonical-oidc') {
       console.log('PASS browser retried a transient fixture observation failure')
     }
     await clusterButton.click({ timeout: 16_000 })
-    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download kubeconfig', exact: true }).click({ timeout: 15_000 })])
+    // Unified Cluster Access: the Local Gateway method is one region of the cluster's Access tab.
+    await page.getByRole('button', { name: 'Get kubeconfig', exact: true }).click({ timeout: 15_000 })
+    const localGateway = page.getByRole('region', { name: 'Local Gateway access' })
+    const [download] = await Promise.all([page.waitForEvent('download'), localGateway.getByRole('button', { name: 'Download kubeconfig', exact: true }).click({ timeout: 15_000 })])
     const file = root + '/operator.kubeconfig'
     await download.saveAs(file)
     await chmod(file, 0o600)

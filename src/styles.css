@@ -598,3 +598,15 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .addon-tags li { padding: 3px 8px; border: 1px solid var(--ui-border, var(--line)); border-radius: 20px; color: var(--ui-text-muted, var(--muted)); font-size: 10px; font-weight: 700; }
 .addon-card footer { margin-top: auto; padding-top: 8px; }
 .addon-back { margin-bottom: 8px; }
+/* Unified Cluster Access: one row per Get Kubeconfig method. */
+.cluster-access { margin-top: 4px; }
+.cluster-access-intro { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.cluster-access-methods { display: grid; gap: 12px; margin-top: 16px; }
+.cluster-access-method { padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.cluster-access-method.is-available { border-left: 3px solid var(--green); }
+.cluster-access-method header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.cluster-access-method h3 { margin: 0; font-size: 15px; }
+.cluster-access-method p { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.cluster-access-method .cluster-access-status { color: inherit; font-weight: 700; }
+.cluster-access-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.cluster-access-method .cluster-access-notice { padding: 8px 12px; border-left: 3px solid var(--blue); border-radius: 8px; background: var(--blue-soft); color: inherit; }

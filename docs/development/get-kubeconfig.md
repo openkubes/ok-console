@@ -1,12 +1,25 @@
 # Get kubeconfig for a DEV cluster
 
-Sign in to the DEV Console, open the cluster, and select **Download kubeconfig** (or **Copy kubeconfig**). The
+Sign in to the DEV Console, open the cluster, select **Get kubeconfig** and, under **Federated OIDC access**, **Download kubeconfig** (or **Copy kubeconfig**). The
 action is available for an explicitly enabled profile with a current, active
 Pull enrollment. Both the source and its cluster evidence must be current within
 the five-minute freshness window. The file contains the cluster's public API endpoint and CA,
 plus instructions for a fixed OIDC exec plugin. It contains no login credentials.
 The Console's primary hosting-observation route is ineligible for downloads when its UID matches `OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID` and its endpoint matches the primary observation endpoint.
 The availability endpoint returns a generic HTTP 404 for an ineligible cluster in place of `{available:false}` to keep eligibility denials uniform.
+
+## Cluster access in the Console
+
+**Get kubeconfig** opens the cluster's **Access** tab. It lists the three methods, each with its own state:
+
+| Method | Kubeconfig | States the Console can show |
+| --- | --- | --- |
+| Native Kubernetes access | ServiceAccount token for the account mapped to you; expires on its own; revocable | Available (with lifetime), Not provisioned on this cluster, Not offered |
+| Local Gateway access | Console-issued gateway token (Local accounts); revocable; installation policy sets the lifetime | Available, Temporarily unavailable, For Local accounts only, Not offered |
+| Federated OIDC access | No credentials; kubelogin signs in through the identity provider | Available, Not offered |
+
+The states come from the existing availability routes, which keep their denials generic on purpose. Kubernetes RBAC
+on the cluster stays the authority for every method.
 
 ## Operator prerequisites
 

@@ -396,7 +396,9 @@ export const createConsoleBffHandler = ({
           throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot read the requested inventory.')
         }
       }
-      const includeWorkloadInventory = wantsWorkloadInventory && (!selectInventory || inventoryClusterId !== PILOT_CLUSTER_ID)
+      // Pod and Deployment summaries are cluster detail: like the VM inventory and the selector, they require clusters.read.
+      const includeWorkloadInventory = wantsWorkloadInventory && authorization.identity.permissions.includes('clusters.read') &&
+        (!selectInventory || inventoryClusterId !== PILOT_CLUSTER_ID)
       const wantsVMInventory = overview && request.headers[VM_INVENTORY_HEADER] === 'v1'
       const selectedVMClusters = url.searchParams.getAll('vmClusterId')
       const selectVMInventory = overview && selectedVMClusters.length > 0

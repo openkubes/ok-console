@@ -46,6 +46,30 @@ Only `make dev-reset` deletes anything. Details and settings are in
 [local-dev.md](local-dev.md). If your default `node` is broken, okdev uses Homebrew `node@22`.
 The variables are listed in [`.okdev.env.example`](../../.okdev.env.example).
 
+## Ownership
+
+Claude Code is the implementation agent for User Access Management and User Management,
+Console UI/UX and navigation, Add-ons and the Resource Explorer, and development tooling. It
+implements, tests, self-reviews and opens focused PRs. There are no routine handovers between
+agents. The maintainer approves merges, release tags and every deployment to ok-shared. An
+independent qualification (Codex) is requested only for security-critical changes and formal
+releases.
+
+## Development fast path
+
+Use the cheapest loop that covers the change. Escalate only when the change crosses the boundary.
+
+| Change touches | Loop | Typical feedback |
+| --- | --- | --- |
+| UI only | `pnpm dev` (fixture data, hot reload on save) | under 1 s |
+| Any logic | `pnpm exec vitest run <paths>`; all frontend tests: `pnpm exec vitest run src` | seconds |
+| Sign-in, session or a browser flow | `pnpm test:e2e:oidc` (disposable Keycloak and PostgreSQL, ports chosen at run time), or `pnpm exec playwright test <spec>` when ports 8787 and 8789 are free | minutes |
+| BFF, PostgreSQL or a real cluster | `make dev-restart` in the worktree (see step 1 below) | one production build plus restart |
+| Container behaviour | `docker build --build-arg VCS_REF="$(git rev-parse HEAD)" --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=breakglass --tag ok-console:dev-"$(git rev-parse --short=12 HEAD)" .` on a clean, committed tree | cached rebuilds are fast |
+
+Local images stay local. Nothing in the fast path pushes to a registry or deploys. Only the
+signed `dev-*` tag pipeline below publishes images, and only the maintainer starts it.
+
 ## From a local change to the ok-shared DEV Console
 
 1. **Branch.** Create a worktree from `main`, for example
@@ -68,7 +92,7 @@ The variables are listed in [`.okdev.env.example`](../../.okdev.env.example).
 6. **ok-shared.** A reviewed PR pins that digest in `deploy/kubernetes/overlays/ok-shared-live`.
    The migration owner applies any new migrations first. Then only the Console Deployment is
    applied. See [Updating the DEV Console on ok-shared](../../deploy/kubernetes/README.md#updating-the-dev-console-on-ok-shared).
-   Codex performs this integration for now.
+   This happens only with the maintainer's approval, and only with a signed digest.
 7. **Evidence.** Keep run evidence under `~/Engineering-Evidence/` and link it from Jira.
    Remove merged worktrees.
 

@@ -41,3 +41,26 @@
 /* OK-214 S1: confirmation before revoking one kubeconfig credential. */
 .local-users-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding: 10px 14px; border-left: 3px solid var(--red); border-radius: 10px; background: var(--red-soft); }
 .local-users-confirm p { flex: 1 1 260px; margin: 0; font-size: 13px; }
+/* Users directory: toolbar, clickable rows and the per-user drawer. */
+.local-users-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
+.local-users-search { flex: 1 1 220px; }
+.local-users-search input { width: 100%; min-height: 38px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: inherit; font: inherit; font-size: 13px; }
+.local-users-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.local-users-filters .filter-chip { cursor: pointer; font-weight: 700; }
+.local-users-row { cursor: pointer; }
+.local-users-row:hover > * { background: var(--ui-surface-raised, rgba(0, 0, 0, .03)); }
+.local-users-empty { margin: 0; padding: 18px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+.ui-drawer { width: min(560px, 100%); }
+.ui-drawer .tabs { margin-top: 18px; }
+.ui-tab-panel { padding-top: 6px; }
+.local-users-drawer-status { display: flex; align-items: center; gap: 10px; margin-top: 16px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.local-users-drawer-section > p { margin: 14px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.local-users-details { margin: 14px 0 0; }
+.local-users-details > div { display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.local-users-details dt { color: var(--muted); font-size: 11px; font-weight: 800; }
+.local-users-details dd { margin: 0; }
+.local-users-details select { min-height: 36px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: inherit; font: inherit; }
+.local-users-drawer-actions { justify-content: flex-start; margin-top: 16px; }
+.local-users-hint { margin: 16px 0 0; color: var(--muted); font-size: 12px; }
+.ui-drawer .local-users-code { margin-top: 14px; }
+.ui-drawer .local-users-warning { margin-top: 12px; }

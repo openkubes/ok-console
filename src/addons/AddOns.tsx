@@ -15,20 +15,29 @@ const useSelectedAddOn = (addOns: readonly AddOn[]) => {
   return { addOn, unknown: route.kind === 'invalid' || (route.kind === 'add-on' && !addOn) }
 }
 
+const AddOnIcon = () => <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg>
+
+// One card for every catalog entry: the registry decides what is listed, the card only presents the contract fields.
+export function AddOnCard({ addOn }: { addOn: AddOn }) {
+  return <article className="capability-card addon-card" aria-labelledby={`addon-${addOn.id}`}>
+    <header className="addon-card-head"><span className="addon-card-icon"><AddOnIcon/></span>
+      {addOn.maturity && <span className={`addon-maturity addon-maturity-${addOn.maturity.toLowerCase()}`}>{addOn.maturity}</span>}</header>
+    <h2 id={`addon-${addOn.id}`}>{addOn.name}</h2>
+    <p>{addOn.description}</p>
+    {addOn.capabilities?.length ? <ul className="addon-tags" aria-label={`${addOn.name} shows`}>{addOn.capabilities.slice(0, 4).map(tag => <li key={tag}>{tag}</li>)}</ul> : null}
+    <dl><div><dt>Source</dt><dd>Built-in</dd></div><div><dt>Permission</dt><dd>{addOn.requiredPermission}</dd></div></dl>
+    <footer><a className="text-button" href={addOnHref(addOn.id)}>Open {addOn.name}</a></footer>
+  </article>
+}
+
 function AddOnsCatalog({ addOns, unknown }: { addOns: readonly AddOn[]; unknown: boolean }) {
   return <>
     <header className="page-title"><div><span className="eyebrow">Console</span><h1>Add-ons</h1><p>Add-ons are built into this Console release by OpenKubes. They show only data that the Console server releases to your session.</p></div></header>
     {unknown && <p role="status">This add-on is not part of this Console release.</p>}
     {addOns.length === 0
       ? <div className="empty-state"><h2>No add-ons available</h2><p>This Console release includes no add-ons.</p></div>
-      : <section className="capability-grid" aria-label="Available add-ons">{addOns.map((addOn) =>
-        <article className="capability-card" key={addOn.id}>
-          <h2>{addOn.name}</h2>
-          <p>{addOn.description}</p>
-          <dl><div><dt>Source</dt><dd>Built-in</dd></div><div><dt>Permission</dt><dd>{addOn.requiredPermission}</dd></div></dl>
-          <footer><a className="text-button" href={addOnHref(addOn.id)}>Open {addOn.name}</a></footer>
-        </article>)}
-      </section>}
+      : <section className="capability-grid addon-grid" aria-label="Available add-ons">{addOns.map((addOn) => <AddOnCard key={addOn.id} addOn={addOn}/>)}</section>}
   </>
 }
 
@@ -46,7 +55,10 @@ function AddOnPage({ addOn, data, generation, session, currentSession, onSession
 }) {
   // A late authentication failure from an earlier session must never end the current one.
   const ended = useCallback(() => { if (currentSession.current === session) onSessionEnded() }, [currentSession, session, onSessionEnded])
-  return <addOn.Page data={data} generation={generation} onSessionEnded={ended}/>
+  return <>
+    <a className="back-button addon-back" href="#/addons">← All add-ons</a>
+    <addOn.Page data={data} generation={generation} onSessionEnded={ended}/>
+  </>
 }
 
 export function AddOns({ data, generation, session, onSessionEnded, addOns = registeredAddOns }: {

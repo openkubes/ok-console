@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { formatObservedAt } from '../../formatObservedAt'
 import { SourceLabel } from './labels'
 import { SIGNALS, signalLabel } from './signals'
@@ -56,6 +56,47 @@ function EvidenceCard({ item, role, href, onOpen }: { item: Evidence; role: 'sup
   </li>
 }
 
+function FixtureFollowUp({ result, linkFor, inspect }: {
+  result: WorkloadFindingResult
+  linkFor: (id: string) => string | undefined
+  inspect: (id: string, href: string) => void
+}) {
+  const [asked, setAsked] = useState(false)
+  const verified = result.evidence.filter(item => item.origin === 'Recorded synthetic'
+    && item.integrity === 'verified' && item.clusterBinding === 'bound' && Boolean(linkFor(item.id)))
+  const claims = result.hypotheses.flatMap(hypothesis => hypothesis.claims).filter(claim => claim.status === 'supported')
+  const references = new Set(claims.map(claim => claim.factRef?.split('#')[0]))
+  const counters = new Set(result.hypotheses.flatMap(hypothesis => hypothesis.counters ?? []))
+  const supporting = verified.filter(item => references.has(item.id) && !counters.has(item.id))
+  const replicas = verified.find(item => item.type === 'deployment-status')
+  const canExplain = result.verification.basis === 'established' && Number.isFinite(Date.parse(result.source.observedAt))
+  const supported = canExplain && result.workloadOutcome === 'supported' && references.size > 0
+    && supporting.length === references.size && counters.size === 0
+  const healthy = canExplain && result.workloadOutcome === 'healthy' && replicas
+  const citations = supported ? supporting : healthy ? [healthy] : verified.filter(item => item.type === 'coverage' && !counters.has(item.id))
+  return <section className="panel" aria-labelledby="okai-fixture-follow-up">
+    <h2 id="okai-fixture-follow-up">Recorded evidence follow-up</h2>
+    <p>Local fixture replay. The answer uses this investigation’s recorded evidence.</p>
+    <button type="button" className="secondary-button" aria-expanded={asked}
+      aria-controls={asked ? 'okai-fixture-answer' : undefined} onClick={() => setAsked(true)}>
+      What evidence supports this result?
+    </button>
+    {asked && <div id="okai-fixture-answer" className="okai-notice" aria-live="polite">
+      {supported ? <ul>{claims.map((claim, index) => <li key={index}>{claim.statement}</li>)}</ul>
+        : healthy ? <p>The verified Deployment status confirms the requested ready replicas at capture time.</p>
+          : <p>Abstained. The verified observations do not support an explanation for this result.</p>}
+      <p>Recorded capture <time dateTime={result.source.observedAt}>{formatObservedAt(result.source.observedAt)}</time>
+        {' · '}Current freshness unknown</p>
+      {citations.length > 0 && <ul aria-label="Verified citations">{citations.map(item => {
+        const href = linkFor(item.id)
+        return <li key={item.id}>{href
+          ? <button type="button" className="text-button" onClick={() => inspect(item.id, href)}>Evidence {item.id}</button>
+          : item.id} · verified · target-bound</li>
+      })}</ul>}
+    </div>}
+  </section>
+}
+
 export function WorkloadFinding({ result, notice, linkFor, inspect, selected, inspection }: {
   result: WorkloadFindingResult & { workloadOutcome: 'healthy' | 'supported' | 'abstained' }
   notice: string
@@ -106,6 +147,7 @@ export function WorkloadFinding({ result, notice, linkFor, inspect, selected, in
         : <p className="okai-lead">{result.summary}</p>}
       <p className="okai-recorded"><SourceLabel kind={live ? 'backend' : 'recorded'}>{live ? 'Live synthetic' : 'Recorded synthetic'}</SourceLabel><span role="note">{notice}</span></p>
       <dl className="okai-metadata">
+        <div><dt>Cluster</dt><dd>{result.target.cluster}</dd></div>
         <div><dt>Workload</dt><dd>{workload}</dd></div>
         <div><dt>Namespace</dt><dd>{result.target.namespace}</dd></div>
         <div><dt>Capture time</dt><dd><time dateTime={result.source.observedAt}>{formatObservedAt(result.source.observedAt)}</time></dd></div>
@@ -114,6 +156,9 @@ export function WorkloadFinding({ result, notice, linkFor, inspect, selected, in
         <div><dt>Verification</dt><dd>{live ? 'Facade-verified · scope checked by Console' : 'Independent · fail-closed'}</dd></div>
       </dl>
     </section>
+
+    {import.meta.env.DEV && import.meta.env.MODE === 'okai-fixture' && result.source.kind === 'adr021-recorded-fixture'
+      && !result.source.liveClusterAccess && <FixtureFollowUp result={result} linkFor={linkFor} inspect={inspect}/>}
 
     <section className="panel" aria-labelledby="okai-signals">
       <div className="okai-section-head"><h2 id="okai-signals">Correlated signals</h2><SourceLabel kind="backend">From this result</SourceLabel></div>

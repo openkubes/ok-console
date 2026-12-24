@@ -1108,6 +1108,29 @@ it('keeps the cluster controls and focus when returning from details in fixture 
   expect(screen.getByRole('button', { name: 'Open ok-shared' })).toHaveFocus()
 })
 
+it('gives cluster details their own address that survives a reload', async () => {
+  window.location.hash = '#/clusters'
+  await renderSignedIn()
+  fireEvent.click(screen.getByRole('button', { name: 'Open ok-shared' }))
+  expect(await screen.findByRole('heading', { name: 'ok-shared', level: 1 })).toBeInTheDocument()
+  await waitFor(() => expect(window.location.hash).toBe('#/clusters/cluster-ok-shared'))
+  cleanup()
+  // A reload, bookmark or shared link opens the same detail once the session's catalogue is loaded.
+  await renderSignedIn()
+  expect(await screen.findByRole('heading', { name: 'ok-shared', level: 1 })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '← All clusters' }))
+  await waitFor(() => expect(window.location.hash).toBe('#/clusters'))
+  expect(screen.getByRole('heading', { name: 'Clusters', level: 1 })).toBeInTheDocument()
+})
+
+it('falls back to the cluster list for an address this session cannot see', async () => {
+  window.location.hash = '#/clusters/cluster-not-released'
+  await renderSignedIn()
+  await waitFor(() => expect(window.location.hash).toBe('#/clusters'))
+  expect(await screen.findByText('That cluster is not available in this session.')).toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: 'cluster-not-released' })).toBeNull()
+})
+
 it('shows a cluster-specific Virtual Machines tab only when that cluster reports VM inventory', async () => {
   const snapshot = currentSnapshot()
   const shared = snapshot.clusters.find(cluster => cluster.name === 'ok-shared')!

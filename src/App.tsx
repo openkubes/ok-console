@@ -89,6 +89,14 @@ const navigation = (data?: PlatformSnapshot) => NAV.filter((item) => {
 const capabilitiesConfigured = (data: PlatformSnapshot) => data.capabilities.length > 0 ||
   data.clusters.some((cluster) => (cluster.capabilityDetails?.length ?? 0) > 0)
 
+// Cluster detail has its own address, #/clusters/<id>, so it survives reload and can be shared or bookmarked.
+const clusterIdFromHash = () => {
+  const [route, id] = window.location.hash.replace('#/', '').split('/')
+  if (route !== 'clusters' || !id) return undefined
+  try { return decodeURIComponent(id) } catch { return undefined }
+}
+const clusterHash = (id: string) => `#/clusters/${encodeURIComponent(id)}`
+
 const pageFromHash = (): Page => {
   const value = window.location.hash.replace('#/', '').split('/')[0] as Page
   if ((fixtureOkaiUi || liveOkaiUi) && (value === 'ok-ai' || value === 'ask-okai')) return value
@@ -891,6 +899,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const [signOutError, setSignOutError] = useState<string>()
   const [page, setPage] = useState<Page>(pageFromHash)
   const [selectedCluster, setSelectedCluster] = useState<Cluster>()
+  const [clusterRoute, setClusterRoute] = useState(clusterIdFromHash)
+  const ownClusterHash = useRef<string | undefined>(undefined)
   const [clusterList, setClusterList] = useState(initialClusterList)
   const [returnToClusterId, setReturnToClusterId] = useState<string>()
   const [shellCluster, setShellCluster] = useState<Cluster>()
@@ -920,7 +930,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     setSignOutError(undefined)
     try {
       await auth.logout()
-      setSelectedCluster(undefined)
+      setSelectedCluster(undefined); setClusterRoute(undefined)
       setClusterList(initialClusterList)
       setReturnToClusterId(undefined)
       setSelectedEvidence(undefined)
@@ -936,7 +946,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   }
 
   const endSession = useCallback(() => {
-    setSelectedCluster(undefined); setSelectedEvidence(undefined); setShellCluster(undefined)
+    setSelectedCluster(undefined); setClusterRoute(undefined); setSelectedEvidence(undefined); setShellCluster(undefined)
     setClusterList(initialClusterList); setReturnToClusterId(undefined)
     setAppearance(DEFAULT_APPEARANCE)
     setSession(undefined); setAuthError(demoAuthentication ? undefined : 'Your session ended. Sign in again.')
@@ -956,7 +966,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       setConnectionNotice(`${cluster.name} was deregistered from Console observation.`)
       if (selectedCluster?.id === id) {
         setSelectedCluster(undefined)
-        if (page !== 'clusters') window.location.hash = '#/clusters'
+        setClusterRoute(undefined)
+        window.location.hash = '#/clusters'
       }
       observation.refresh()
     }}/>
@@ -974,12 +985,36 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       title: evidenceTitle(item),
     })),
   })
-  const openCluster = (cluster: Cluster) => setSelectedCluster(cluster)
+  const openCluster = (cluster: Cluster) => {
+    setSelectedCluster(cluster)
+    setClusterRoute(cluster.id)
+    if (window.location.hash !== clusterHash(cluster.id)) {
+      ownClusterHash.current = clusterHash(cluster.id)
+      window.location.hash = clusterHash(cluster.id)
+    }
+  }
+  // A cluster address opened directly (reload, bookmark, link) resolves once this session's catalogue is
+  // loaded. A cluster the session cannot see falls back to the list; nothing is fetched by guessing.
+  useEffect(() => {
+    if (!clusterRoute || !data || selectedCluster?.id === clusterRoute) return
+    const cluster = data.clusters.find(item => item.id === clusterRoute)
+    if (cluster) setSelectedCluster(cluster)
+    else {
+      setConnectionNotice('That cluster is not available in this session.')
+      window.location.replace('#/clusters')
+    }
+  }, [clusterRoute, data, selectedCluster])
   useEffect(() => {
     const onHash = () => {
+      // The address change that opening a cluster caused itself is not a navigation: keep the view as is.
+      if (ownClusterHash.current === window.location.hash) { ownClusterHash.current = undefined; return }
+      ownClusterHash.current = undefined
+      const routeId = clusterIdFromHash()
       setPage(pageFromHash())
-      setSelectedCluster(undefined)
-      setReturnToClusterId(undefined)
+      setClusterRoute(routeId)
+      setSelectedCluster(current => current && current.id === routeId ? current : undefined)
+      // Returning from a detail to the list keeps the focus target of the cluster just closed.
+      setReturnToClusterId(current => window.location.hash === '#/clusters' ? current : undefined)
       setShellCluster(undefined)
       setMenuOpen(false)
       window.scrollTo({ top: 0, behavior: 'auto' })
@@ -1019,7 +1054,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     ? <ClusterDetail cluster={effectiveDetail ?? selectedCluster} data={data} generation={observation.generation} detailError={clusterDetailError} kubeconfigEnabled={data.source === 'bff' && auth.mode !== 'prototype'} preferLocalKubeconfig={session.method === 'local' && !session.exceptionalMethod} connectionActions={connectionActions(selectedCluster)} onSessionEnded={endSession} close={() => {
         setReturnToClusterId(selectedCluster.id)
         setSelectedCluster(undefined)
-        if (page !== 'clusters') window.location.hash = '#/clusters'
+        setClusterRoute(undefined)
+        window.location.hash = '#/clusters'
       }} openEvidence={setSelectedEvidence} openShell={(cluster) => { setSelectedEvidence(undefined); setShellCluster(cluster) }}/>
     : page === 'wjax' && wjaxLocalPreviewEnabled && WjaxClusterView
       ? <Suspense fallback={<p role="status">Loading local Kubernetes view…</p>}><WjaxClusterView/></Suspense>

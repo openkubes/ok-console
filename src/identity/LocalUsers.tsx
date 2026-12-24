@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { createLocalUsersClient, LocalUsersError, type CredentialPolicy, type IssuedReset, type KubeconfigCredential, type LocalUser, type Role } from './localUsersClient'
 import { CredentialList } from '../kubeconfig/CredentialList'
 import { credentialName } from '../kubeconfig/credentialName'
+import { DataTable } from '../ui/DataTable'
 import { Drawer } from '../ui/Drawer'
+import { StateMessage } from '../ui/StateMessage'
 import { Tabs } from '../ui/Tabs'
 import './localUsers.css'
 
@@ -232,7 +234,7 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
     <header className="page-title"><div><span className="eyebrow">Access</span><h1>Users</h1><p>Local accounts for this Console. Console roles control what a user can see and do in the Console. They grant no Kubernetes access; each cluster's own RBAC decides that.</p></div>
       {access === 'admin' && users && <button type="button" className="primary-button" aria-expanded={creating} onClick={() => { setCreating(!creating); setError(undefined) }}>{creating ? 'Cancel' : 'Create user'}</button>}</header>
     {!selected && feedback}
-    {access === 'loading' && <p role="status">Loading users…</p>}
+    {access === 'loading' && <StateMessage kind="loading">Loading users…</StateMessage>}
     {access === 'denied' && <aside className="panel local-users-section"><strong>User administration requires the Administrator role.</strong><p>You can still change your own password below.</p></aside>}
     {access === 'unavailable' && <aside className="panel local-users-section" role="alert"><strong>User management is temporarily unavailable.</strong><p><button type="button" className="secondary-button" onClick={() => { setAccess('loading'); void load() }}>Retry</button></p></aside>}
     {access === 'admin' && users && <>
@@ -254,22 +256,17 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
               {item} · {users.filter(user => matches(user, item)).length}</button>)}
           </div>
         </div>
-        <div className="local-users-table" role="region" aria-label="Local user accounts" tabIndex={0}><table>
-          <thead><tr><th scope="col">Username</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
-          <tbody>{visible.map((user) => {
-            const self = user.username === currentUsername
-            return <tr key={user.id} className="local-users-row" onClick={event => { if (!(event.target as HTMLElement).closest('button')) open(user) }}>
-              <th scope="row">{user.username}{self && <small>You</small>}</th>
-              <td>{roleOf(user)}</td>
-              <td><span className={`status ${user.enabled ? 'status-ready' : 'status-failed'}`}>{user.enabled ? 'Enabled' : 'Disabled'}</span>{user.resetPending && user.enabled && <small>Password setup pending</small>}</td>
-              <td>{formatTime(user.createdAt)}</td>
-              <td><div className="local-users-actions">
-                <button type="button" className="secondary-button" aria-label={`Manage ${user.username}`} onClick={() => open(user)}>Manage</button>
-              </div></td>
-            </tr>
-          })}</tbody>
-        </table>
-        {visible.length === 0 && <p className="local-users-empty" role="status">No accounts match {needle ? `“${query.trim()}”` : 'this filter'}.</p>}</div>
+        <DataTable label="Local user accounts" rows={visible} rowKey={user => user.id} onRowClick={user => open(user)}
+          empty={<>No accounts match {needle ? `“${query.trim()}”` : 'this filter'}.</>}
+          columns={[
+            { id: 'username', header: 'Username', rowHeader: true, sortValue: user => user.username,
+              cell: user => <>{user.username}{user.username === currentUsername && <small>You</small>}</> },
+            { id: 'role', header: 'Role', sortValue: user => roleOf(user), cell: user => roleOf(user) },
+            { id: 'status', header: 'Status', sortValue: user => user.enabled ? 'Enabled' : 'Disabled', cell: user => <><span className={`status ${user.enabled ? 'status-ready' : 'status-failed'}`}>{user.enabled ? 'Enabled' : 'Disabled'}</span>{user.resetPending && user.enabled && <small>Password setup pending</small>}</> },
+            { id: 'created', header: 'Created', sortValue: user => user.createdAt ? Date.parse(user.createdAt) : 0, cell: user => formatTime(user.createdAt) },
+            { id: 'actions', header: 'Actions', hiddenHeader: true, cell: user => <div className="local-users-actions">
+              <button type="button" className="secondary-button" aria-label={`Manage ${user.username}`} onClick={() => open(user)}>Manage</button></div> },
+          ]}/>
       </section>
     </>}
     {access === 'admin' && users && <CredentialLifetime client={client} editable={selfSuper} onSessionEnded={onSessionEnded}/>}

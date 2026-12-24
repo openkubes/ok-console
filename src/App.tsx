@@ -12,6 +12,7 @@ import { useObservationSnapshot } from './useObservationSnapshot'
 import { VirtualMachineInventoryView } from './virtualMachineInventory'
 import { useConnectedVirtualMachines } from './useConnectedVirtualMachines'
 import { KubernetesWorkloadInventory } from './workloadInventory'
+import { useWorkloadInventory } from './useWorkloadInventory'
 import AuthEntry, { type PrototypeSession } from './auth/AuthEntry'
 import DiagnosticWidget from './DiagnosticWidget'
 import { PoweredBy, useBrandTerms, useBranding } from './branding/BrandingContext'
@@ -390,35 +391,6 @@ function useClusterVirtualMachines(cluster: Cluster, data: PlatformSnapshot) {
 // One cluster's workload inventory through the existing read paths: the primary cluster's inventory
 // arrives with the overview, other clusters are read per cluster when their summary is Current.
 // 'all' is the global page's All clusters scope, which carries the primary inventory only.
-function useWorkloadInventory(data: PlatformSnapshot, scope: Cluster | 'all' | undefined, onSessionEnded: () => void) {
-  const { enrollmentAvailable } = useDeploymentPolicy()
-  const [remote, setRemote] = useState<{ key: string; inventory?: WorkloadInventory }>()
-  const primaryInventory = data.overview?.workloadInventory
-  const selected = scope === 'all' ? undefined : scope
-  const remoteId = data.source === 'bff' && (enrollmentAvailable ||
-    (selected?.id === 'cluster-ok-ai' && selected.id !== primaryInventory?.clusterId)) ? selected?.id : undefined
-  const snapshotKey = remoteId && selected?.freshness === 'Current' ? `${remoteId}:${data.generatedAt}` : undefined
-  useEffect(() => {
-    if (!remoteId || !snapshotKey || !consoleData.getWorkloadInventory) return
-    const controller = new AbortController()
-    void consoleData.getWorkloadInventory(remoteId, controller).then((inventory) => {
-      if (!controller.signal.aborted) setRemote({ key: snapshotKey, inventory })
-    }).catch((error: unknown) => {
-      if (!controller.signal.aborted) {
-        if (error instanceof ConsoleDataError && error.code === 'UNAUTHENTICATED') onSessionEnded()
-        else setRemote({ key: snapshotKey })
-      }
-    })
-    return () => controller.abort()
-  }, [remoteId, snapshotKey, onSessionEnded])
-  const inventory = remoteId
-    ? (remote?.key === snapshotKey ? remote?.inventory : undefined)
-    : (scope === 'all' || selected?.id === primaryInventory?.clusterId ? primaryInventory : undefined)
-  const loading = Boolean(snapshotKey && remote?.key !== snapshotKey && consoleData.getWorkloadInventory)
-  const liveInventory = inventory?.status === 'observed' && (remoteId || data.freshness !== 'Stale') ? inventory : undefined
-  return { inventory, liveInventory, remote: Boolean(remoteId), loading }
-}
-
 // Evidence for an observed Deployment: its placement claim, matched to the exact observed resourceVersion.
 const workloadEvidenceFor = (data: PlatformSnapshot, inventory: Extract<WorkloadInventory, { status: 'observed' }>,
   clusterName: string | undefined, openEvidence: (e: EvidenceRef) => void) => (deployment: WorkloadDeployment) => {
@@ -1052,7 +1024,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? okAiAccessible && OkAiHub
         ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub onAccessDenied={checkDemoSession}/> : <AskOkai live={Boolean(livePilot || liveKindFixture)} functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
         : <p role="status">Investigations are unavailable in this Console session.</p>
-    : page === 'addons' ? <AddOns onSessionEnded={endSession}/>
+    : page === 'addons' ? <AddOns data={data} session={session} onSessionEnded={endSession}/>
     : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions}/>
     : page === 'virtual-machines' ? <>

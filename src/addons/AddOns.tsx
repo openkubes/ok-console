@@ -1,7 +1,8 @@
-import { Suspense, useSyncExternalStore, type ReactNode } from 'react'
+import { Suspense, useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import type { PlatformSnapshot } from '../domain/contracts'
 import type { AddOn } from './contract'
 import { addOns as registeredAddOns } from './registry'
-import { addOnHref, selectedAddOnId } from './routes'
+import { addOnHref, addOnRoute } from './routes'
 
 const subscribe = (onChange: () => void) => {
   window.addEventListener('hashchange', onChange)
@@ -9,8 +10,9 @@ const subscribe = (onChange: () => void) => {
 }
 const currentHash = () => window.location.hash
 const useSelectedAddOn = (addOns: readonly AddOn[]) => {
-  const id = selectedAddOnId(useSyncExternalStore(subscribe, currentHash))
-  return { id, addOn: id === undefined ? undefined : addOns.find((item) => item.id === id) }
+  const route = addOnRoute(useSyncExternalStore(subscribe, currentHash))
+  const addOn = route.kind === 'add-on' ? addOns.find((item) => item.id === route.id) : undefined
+  return { addOn, unknown: route.kind === 'invalid' || (route.kind === 'add-on' && !addOn) }
 }
 
 function AddOnsCatalog({ addOns, unknown }: { addOns: readonly AddOn[]; unknown: boolean }) {
@@ -30,10 +32,38 @@ function AddOnsCatalog({ addOns, unknown }: { addOns: readonly AddOn[]; unknown:
   </>
 }
 
-export function AddOns({ onSessionEnded, addOns = registeredAddOns }: { onSessionEnded: () => void; addOns?: readonly AddOn[] }) {
-  const { id, addOn } = useSelectedAddOn(addOns)
-  if (!addOn) return <AddOnsCatalog addOns={addOns} unknown={id !== undefined}/>
-  return <Suspense fallback={<p role="status">Loading {addOn.name}…</p>}><addOn.Page key={addOn.id} onSessionEnded={onSessionEnded}/></Suspense>
+// Each session gets its own page instance: a new or replaced session remounts the page, which cancels its requests.
+const sessionKeys = new WeakMap<object, number>()
+let nextSessionKey = 0
+const sessionKey = (session: object) => {
+  let key = sessionKeys.get(session)
+  if (key === undefined) { key = ++nextSessionKey; sessionKeys.set(session, key) }
+  return key
+}
+
+function AddOnPage({ addOn, data, session, currentSession, onSessionEnded }: {
+  addOn: AddOn; data: PlatformSnapshot; session: object; currentSession: RefObject<object | undefined>; onSessionEnded: () => void
+}) {
+  // A late authentication failure from an earlier session must never end the current one.
+  const ended = useCallback(() => { if (currentSession.current === session) onSessionEnded() }, [currentSession, session, onSessionEnded])
+  return <addOn.Page data={data} onSessionEnded={ended}/>
+}
+
+export function AddOns({ data, session, onSessionEnded, addOns = registeredAddOns }: {
+  data: PlatformSnapshot; session: object; onSessionEnded: () => void; addOns?: readonly AddOn[]
+}) {
+  const { addOn, unknown } = useSelectedAddOn(addOns)
+  // The session this host currently serves; none once the host is gone.
+  const currentSession = useRef<object | undefined>(session)
+  useEffect(() => {
+    currentSession.current = session
+    return () => { currentSession.current = undefined }
+  }, [session])
+  if (!addOn) return <AddOnsCatalog addOns={addOns} unknown={unknown}/>
+  return <Suspense fallback={<p role="status">Loading {addOn.name}…</p>}>
+    <AddOnPage key={`${addOn.id}:${sessionKey(session)}`} addOn={addOn} data={data} session={session}
+      currentSession={currentSession} onSessionEnded={onSessionEnded}/>
+  </Suspense>
 }
 
 // The permanent sidebar entry. The catalog is the current page; an open add-on is a location within Add-ons.

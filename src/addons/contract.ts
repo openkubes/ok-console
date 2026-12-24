@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react'
+import type { PlatformSnapshot } from '../domain/contracts'
 
 // First-party Console Add-ons. OpenKubes owns this contract. Add-ons are compiled into the Console and
 // listed in a static registry. There is no loader, manifest, remote code, SDK or per-installation enablement.
@@ -12,7 +13,9 @@ export type AddOnPermission = typeof ADD_ON_PERMISSIONS[number]
 export const ADD_ON_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 
 export type AddOnPageProps = {
-  // Call when the BFF answers 401, as the built-in pages do. The Console ends the session.
+  // The snapshot the BFF released to this session. An add-on reads nothing beyond it and existing BFF reads.
+  data: PlatformSnapshot
+  // Call when the BFF answers 401, as the built-in pages do. The Console ends the session it was given for.
   onSessionEnded: () => void
 }
 

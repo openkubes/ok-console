@@ -1,7 +1,14 @@
+import { ADD_ON_ID } from './contract'
+
 export const addOnHref = (id: string) => `#/addons/${id}`
 
-// '#/addons/<id>' selects an add-on page. '#/addons' and anything else show the catalog.
-export const selectedAddOnId = (hash: string) => {
-  const [, page, id] = hash.split('/')
-  return page === 'addons' && id ? id : undefined
+export type AddOnRoute = { kind: 'catalog' } | { kind: 'add-on'; id: string } | { kind: 'invalid' }
+
+// Exact matching: '#/addons' is the catalog and '#/addons/<id>' one add-on. Anything else below '#/addons',
+// such as trailing segments, a trailing slash or a malformed id, selects no add-on.
+export const addOnRoute = (hash: string): AddOnRoute => {
+  if (hash === '#/addons') return { kind: 'catalog' }
+  const [, page, id, ...rest] = hash.split('/')
+  if (page !== 'addons') return { kind: 'catalog' }
+  return id !== undefined && rest.length === 0 && ADD_ON_ID.test(id) ? { kind: 'add-on', id } : { kind: 'invalid' }
 }

@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { WorkloadDeployment, WorkloadInventory } from '../../../bff/workloadInventory.mjs'
+import type { ResourceInventory } from '../../../bff/resourceInventory.mjs'
+import type { WorkloadInventory } from '../../../bff/workloadInventory.mjs'
 import overviewExample from '../../../contracts/presentation/v0alpha1/examples/platform-overview.json'
 import { ConsoleDataError } from '../../data/bffAdapter'
 import { consoleData } from '../../data/consoleData'
@@ -9,250 +10,289 @@ import { platformFixture } from '../../data/fixtures'
 import { DEFAULT_DEPLOYMENT_POLICY, DeploymentPolicyProvider } from '../../deploymentPolicy'
 import type { PlatformSnapshot } from '../../domain/contracts'
 import type { PlatformOverviewData } from '../../domain/presentationContract'
-import { MAX_DEPLOYMENTS } from './pods'
+import { resourceInventoryFixture } from './fixture'
+import { KINDS } from './model'
 import ResourceExplorer from './ResourceExplorer'
 
 const observedAt = '2026-12-24T10:00:00Z'
-const deployment = (name: string, namespace: string, pods: Array<{ name: string; ready?: boolean | null; restarts?: number | null }>): WorkloadDeployment => ({
-  name, uid: `${namespace}-${name}-uid`, resourceVersion: '7', namespace, readiness: 'Ready', desiredReplicas: pods.length, availableReplicas: pods.length,
-  replicaSets: [{ name: `${name}-rs`, uid: `${namespace}-${name}-rs-uid`, resourceVersion: '8', readiness: 'Ready' }],
-  pods: pods.map(pod => ({
-    name: pod.name, uid: `${pod.name}-uid`, resourceVersion: '9', replicaSet: `${name}-rs`, replicaSetUid: `${namespace}-${name}-rs-uid`,
-    phase: 'Running', readiness: pod.ready === false ? 'Pending' : 'Ready',
-    containers: [{ name: 'app', state: 'running', reason: null, ready: pod.ready ?? true, restartCount: pod.restarts === undefined ? 0 : pod.restarts }],
-    events: [{ uid: `${pod.name}-event`, type: 'Normal', reason: 'Started', count: 1, observedAt }],
-  })),
-  events: null,
-})
-const observed = (clusterId: string, deployments: WorkloadDeployment[]): WorkloadInventory =>
-  ({ schema: 'openkubes.workload-inventory/v1', clusterId, status: 'observed', observedAt, deployments })
-
-const snapshot = (inventory?: (clusterId: string) => WorkloadInventory): PlatformSnapshot => {
+type Result = { resources?: ResourceInventory, workload?: WorkloadInventory }
+const snapshot = (source: 'bff' | 'fixture' = 'bff'): PlatformSnapshot => {
   const data = structuredClone(platformFixture)
-  Object.assign(data, { source: 'bff', freshness: 'Current', generatedAt: observedAt })
+  Object.assign(data, { source, freshness: 'Current', generatedAt: observedAt })
   for (const cluster of data.clusters) cluster.freshness = 'Current'
   data.overview = structuredClone(overviewExample.data) as PlatformOverviewData
-  if (inventory) data.overview.workloadInventory = inventory(data.clusters[0].id)
   return data
 }
-const shopInventory = (clusterId: string) => observed(clusterId, [
-  deployment('web', 'shop', [{ name: 'web-1' }, { name: 'web-2', ready: false, restarts: 3 }]),
-  deployment('api', 'core', [{ name: 'api-1', restarts: null }]),
-])
-const enrolled = ({ children }: { children: ReactNode }) =>
-  <DeploymentPolicyProvider policy={{ ...DEFAULT_DEPLOYMENT_POLICY, enrollmentAvailable: true }}>{children}</DeploymentPolicyProvider>
-const rowNames = () => within(screen.getByRole('region', { name: /^Pods on / })).getAllByRole('row').slice(1).map(row => row.querySelector('th')?.textContent)
+const original = consoleData.getResourceInventory
+const serve = (result: (clusterId: string) => Result | Promise<Result>) => {
+  const read = vi.fn(async (clusterId: string) => result(clusterId))
+  consoleData.getResourceInventory = read as typeof consoleData.getResourceInventory
+  return read
+}
+const full = (mutate: (inventory: ReturnType<typeof resourceInventoryFixture>) => void = () => {}) => (clusterId: string) => {
+  const inventory = resourceInventoryFixture(clusterId, observedAt)
+  mutate(inventory)
+  return { resources: inventory }
+}
+const show = async (data = snapshot(), generation = 1, onSessionEnded = vi.fn(), wrapper?: ({ children }: { children: ReactNode }) => ReactNode) => {
+  render(<ResourceExplorer data={data} generation={generation} onSessionEnded={onSessionEnded}/>, wrapper ? { wrapper } : undefined)
+  await waitFor(() => expect(screen.queryByText(/Loading the resource inventory/)).not.toBeInTheDocument())
+}
+const kinds = () => screen.getByRole('navigation', { name: 'Resource kinds' })
+const openKind = (label: string) => fireEvent.click(within(kinds()).getByRole('button', { name: new RegExp(`^${label}`) }))
+const rowNames = (label: RegExp) => within(screen.getByRole('region', { name: label })).getAllByRole('row').slice(1).map(row => row.querySelector('th')?.textContent)
+const drawer = () => screen.getByRole('dialog')
+const tab = (name: string) => fireEvent.click(within(drawer()).getByRole('tab', { name }))
 
-// The Explorer keeps its view in the address; every test starts without one.
-afterEach(() => { cleanup(); delete consoleData.getWorkloadInventory; window.history.replaceState(null, '', '#/addons/resource-explorer') })
+afterEach(() => { cleanup(); consoleData.getResourceInventory = original; window.history.replaceState(null, '', '#/addons/resource-explorer') })
 
-describe('Resource Explorer address', () => {
-  it('restores cluster, namespace and Pod from the address and writes filter changes back', () => {
-    const data = snapshot(shopInventory)
-    window.history.replaceState(null, '', `#/addons/resource-explorer?cluster=${data.clusters[0].id}&namespace=shop&pod=web-2-uid`)
-    render(<ResourceExplorer data={data} generation={20} onSessionEnded={vi.fn()}/>)
-    expect(rowNames()).toEqual(['web-1', 'web-2'])
-    expect(screen.getByRole('region', { name: 'web-2 details' })).toBeInTheDocument()
-    fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: '' } })
-    expect(window.location.hash).toBe(`#/addons/resource-explorer?cluster=${data.clusters[0].id}&pod=web-2-uid`)
+describe('Resource Explorer: all kinds of the default resource inventory', () => {
+  it('navigates all twelve kinds with counts and a consistent table', async () => {
+    serve(full())
+    await show()
+    const buttons = within(kinds()).getAllByRole('button')
+    expect(buttons.map(button => button.firstChild?.textContent)).toEqual(KINDS.map(kind => kind.label))
+    expect(within(kinds()).getByRole('button', { name: 'Pods 7' })).toHaveAttribute('aria-pressed', 'true')
+    for (const kind of KINDS) {
+      openKind(kind.label)
+      const table = screen.getByRole('region', { name: new RegExp(`^${kind.label} on `) })
+      const headers = within(table).getAllByRole('columnheader').map(header => header.textContent?.replace(/[▲▼↕]/g, ''))
+      expect(headers[0]).toBe('Name')
+      expect(headers).toContain('Status')
+      expect(headers.at(-1)).toBe('Age')
+      expect(headers.includes('Namespace')).toBe(kind.namespaced)
+    }
+    expect(rowNames(/^Nodes on /)).toEqual(['control-plane-1', 'worker-1', 'worker-2'])
+    expect(within(screen.getByRole('button', { name: 'worker-2' }).closest('tr')!).getByText('Unknown')).toHaveClass('status-unknown')
   })
 
-  it('ignores address values that are not released: unknown cluster, namespace or Pod select nothing', () => {
-    const data = snapshot(shopInventory)
-    window.history.replaceState(null, '', '#/addons/resource-explorer?namespace=elsewhere&pod=not-released')
-    render(<ResourceExplorer data={data} generation={21} onSessionEnded={vi.fn()}/>)
-    expect(rowNames()).toHaveLength(3)
-    expect(screen.queryByRole('region', { name: /details$/ })).not.toBeInTheDocument()
+  it('shows status badges derived from released fields', async () => {
+    serve(full())
+    await show()
+    const pods = screen.getByRole('region', { name: /^Pods on / })
+    const row = (name: string) => within(pods).getByRole('button', { name }).closest('tr')!
+    expect(within(row('api-5f6b8-kq2xz')).getByText('CrashLoopBackOff')).toHaveClass('status-failed')
+    expect(within(row('web-7c9d5-abcde')).getByText('Running')).toHaveClass('status-ready')
+    expect(within(row('nightly-report-29012400-xk2mt')).getByText('Completed')).toHaveClass('status-ready')
+    expect(within(row('reindex-pv8qd')).getByText('Pending')).toHaveClass('status-pending')
+    openKind('Deployments')
+    expect(within(screen.getByRole('region', { name: /^Deployments on / })).getByText('Unavailable')).toHaveClass('status-failed')
+  })
+
+  it('filters by namespace and name in the view only and writes the namespace to the address', async () => {
+    serve(full())
+    await show()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: 'demo' } })
+    expect(rowNames(/^Pods on /)).toEqual(['web-7c9d5-abcde', 'web-7c9d5-fghij', 'db-0'])
+    expect(screen.getByText('3 of 7 Pods')).toBeInTheDocument()
+    expect(window.location.hash).toContain('namespace=demo')
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'db' } })
+    expect(rowNames(/^Pods on /)).toEqual(['db-0'])
+    openKind('Nodes')
+    expect(screen.getByText('Nodes are cluster-scoped: the namespace filter does not apply.')).toBeInTheDocument()
+    expect(rowNames(/^Nodes on /)).toHaveLength(3)
+  })
+
+  it('opens a detail drawer with released fields only, and navigates Deployment → ReplicaSet → Pod → Service', async () => {
+    serve(full())
+    await show()
+    openKind('Deployments')
+    fireEvent.click(screen.getByRole('button', { name: 'web' }))
+    expect(drawer()).toHaveAccessibleName('web')
+    expect(within(drawer()).getByRole('region', { name: 'web released fields' })).toHaveTextContent('RollingUpdate')
+    expect(drawer()).not.toHaveTextContent(/apiVersion|annotations:|env:|podIP/)
+    tab('Conditions')
+    expect(within(drawer()).getByText('MinimumReplicasAvailable')).toBeInTheDocument()
+    tab('Related')
+    expect(within(drawer()).getByText('ScalingReplicaSet')).toBeInTheDocument()
+    fireEvent.click(within(drawer()).getByRole('button', { name: 'web-7c9d5' }))
+    expect(drawer()).toHaveAccessibleName('web-7c9d5')
+    expect(window.location.hash).toContain('kind=replicasets')
+    tab('Related')
+    fireEvent.click(within(drawer()).getByRole('button', { name: 'web-7c9d5-abcde' }))
+    expect(drawer()).toHaveAccessibleName('web-7c9d5-abcde')
+    expect(window.location.hash).toContain('pod=web-7c9d5-abcde-uid')
+    tab('Containers')
+    expect(within(drawer()).getByText('ghcr.io/openkubes/demo-web:1.4.2')).toBeInTheDocument()
+    tab('Related')
+    const relations = within(drawer()).getByRole('list', { name: 'web-7c9d5-abcde relationships' })
+    expect(relations).toHaveTextContent('Selected by')
+    expect(relations).toHaveTextContent('Runs on')
+    fireEvent.click(within(relations).getByRole('button', { name: 'web' }))
+    expect(drawer()).toHaveAccessibleName('web')
+    expect(screen.getByRole('region', { name: /^Services on / })).toBeInTheDocument()
+    tab('Ports')
+    expect(within(drawer()).getByRole('cell', { name: '8080' })).toBeInTheDocument()
+    tab('Related')
+    expect(within(drawer()).getByRole('list', { name: 'web relationships' })).toHaveTextContent('Selects')
+    tab('Labels')
+    expect(within(drawer()).getByRole('region', { name: 'web labels' })).toHaveTextContent('app')
+    fireEvent.keyDown(drawer(), { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('links CronJob → Job → Pod; an owner that is not released stays text', async () => {
+    serve(full(inventory => { inventory.kinds.replicasets = { status: 'withheld', truncated: false, items: [] } }))
+    await show()
+    openKind('CronJobs')
+    fireEvent.click(screen.getByRole('button', { name: 'nightly-report' }))
+    tab('Related')
+    fireEvent.click(within(drawer()).getByRole('button', { name: 'nightly-report-29012400' }))
+    tab('Related')
+    expect(within(drawer()).getByRole('button', { name: 'nightly-report' })).toBeInTheDocument()
+    expect(within(drawer()).getByRole('button', { name: 'nightly-report-29012400-xk2mt' })).toBeInTheDocument()
+    fireEvent.keyDown(drawer(), { key: 'Escape' })
+    openKind('Pods')
+    fireEvent.click(screen.getByRole('button', { name: 'web-7c9d5-abcde' }))
+    tab('Related')
+    expect(within(drawer()).getByText('(not released to this view)')).toBeInTheDocument()
+    expect(within(drawer()).queryByRole('button', { name: 'web-7c9d5' })).not.toBeInTheDocument()
+  })
+
+  it('states forbidden, unavailable, withheld and truncated kinds honestly', async () => {
+    serve(full(inventory => {
+      inventory.kinds.jobs = { status: 'forbidden', truncated: false, items: [] }
+      inventory.kinds.cronjobs = { status: 'unavailable', truncated: false, items: [] }
+      inventory.kinds.nodes = { status: 'withheld', truncated: false, items: [] }
+      inventory.kinds.services = { status: 'withheld', truncated: false, items: [] }
+      inventory.kinds.pods.truncated = true
+    }))
+    await show()
+    expect(within(kinds()).getByRole('button', { name: 'Pods 7+' })).toBeInTheDocument()
+    expect(screen.getByText(/reached a bound for Pods/)).toBeInTheDocument()
+    openKind('Jobs')
+    expect(screen.getByRole('status')).toHaveTextContent('not permitted to list Jobs. None are shown; this does not mean that none exist.')
+    openKind('CronJobs')
+    expect(screen.getByRole('status')).toHaveTextContent('CronJobs were not reported for this cluster')
+    openKind('Nodes')
+    expect(screen.getByRole('alert')).toHaveTextContent('Nodes are cluster-scoped and are not released to sessions limited to assigned namespaces.')
+    openKind('Services')
+    expect(screen.getByRole('alert')).toHaveTextContent('Kubernetes does not allow listing Services in any namespace assigned to you')
+    expect(screen.queryByRole('region', { name: /^Services on / })).not.toBeInTheDocument()
+  })
+
+  it('restores cluster, kind, namespace and item from the address and ignores values that are not released', async () => {
+    serve(full())
+    const data = snapshot()
+    window.history.replaceState(null, '', `#/addons/resource-explorer?cluster=${data.clusters[1].id}&namespace=demo&kind=services&item=web-svc-uid`)
+    await show(data)
+    expect(screen.getByRole('combobox', { name: 'Cluster' })).toHaveValue(data.clusters[1].id)
+    expect(drawer()).toHaveAccessibleName('web')
+    expect(rowNames(/^Services on /)).toEqual(['web', 'db'])
+    cleanup()
+    window.history.replaceState(null, '', '#/addons/resource-explorer?kind=secrets&namespace=elsewhere&pod=not-released')
+    await show(data, 2)
+    expect(within(kinds()).getByRole('button', { name: /^Pods/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(rowNames(/^Pods on /)).toHaveLength(7)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     cleanup()
     window.history.replaceState(null, '', '#/addons/resource-explorer?cluster=cluster-not-released')
-    render(<ResourceExplorer data={data} generation={22} onSessionEnded={vi.fn()}/>)
+    await show(data, 3)
     expect(screen.getByRole('status')).toHaveTextContent('no longer available to this session')
   })
 
-  it('makes opening a Pod a history step that Back returns from', async () => {
-    render(<ResourceExplorer data={snapshot(shopInventory)} generation={23} onSessionEnded={vi.fn()}/>)
+  it('makes opening an item a history step that Back returns from', async () => {
+    serve(full())
+    await show()
     const before = window.history.length
-    fireEvent.click(screen.getByRole('button', { name: 'api-1' }))
-    expect(window.location.hash).toContain('pod=api-1-uid')
+    fireEvent.click(screen.getByRole('button', { name: 'db-0' }))
+    expect(window.location.hash).toContain('pod=db-0-uid')
     expect(window.history.length).toBe(before + 1)
     await act(async () => {
       const back = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }))
       window.history.back()
       await back
     })
-    expect(screen.queryByRole('region', { name: 'api-1 details' })).not.toBeInTheDocument()
-    expect(window.location.hash).not.toContain('pod=')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })
 
-describe('Resource Explorer', () => {
-  it('lists the released Deployment-owned Pods of one cluster and states the coverage', () => {
-    const data = snapshot(shopInventory)
-    render(<ResourceExplorer data={data} generation={1} onSessionEnded={vi.fn()}/>)
-    expect(screen.getByRole('heading', { level: 1, name: 'Resource Explorer' })).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Cluster' })).toHaveValue(data.clusters[0].id)
-    expect(screen.getByRole('note')).toHaveTextContent('Shows Pods that Deployments own')
-    expect(screen.getByRole('note')).toHaveTextContent('up to 24 Deployments and 40 Pods per Deployment')
-    expect(screen.getByRole('note')).toHaveTextContent('The namespace filter only narrows this view.')
-    expect(rowNames()).toEqual(['api-1', 'web-1', 'web-2'])
-    const web2 = screen.getByRole('button', { name: 'web-2' }).closest('tr')!
-    expect(Array.from(web2.querySelectorAll('td'), cell => cell.textContent)).toEqual(['shop', 'web', 'Running', 'Pending', '0/1', '3'])
-    const api = screen.getByRole('button', { name: 'api-1' }).closest('tr')!
-    expect(api.querySelectorAll('td')[5].textContent).toBe('Unknown')
-    expect(screen.getByText('3 of 3 Pods')).toBeInTheDocument()
-    expect(screen.queryByText(/Some Pods may not be listed/)).not.toBeInTheDocument()
+describe('Resource Explorer: reads, fallback and non-data states', () => {
+  it('reads the primary cluster through the overview and enrolled clusters through the selector', async () => {
+    const read = serve(full())
+    await show()
+    expect(read).toHaveBeenCalledWith(snapshot().clusters[0].id, false, expect.any(AbortController))
+    cleanup()
+    const enrolled = ({ children }: { children: ReactNode }) =>
+      <DeploymentPolicyProvider policy={{ ...DEFAULT_DEPLOYMENT_POLICY, enrollmentAvailable: true }}>{children}</DeploymentPolicyProvider>
+    const selected = serve(full())
+    await show(snapshot(), 2, vi.fn(), enrolled)
+    expect(selected).toHaveBeenCalledWith(snapshot().clusters[0].id, true, expect.any(AbortController))
   })
 
-  it('filters by namespace in the view only and closes a detail the filter hides', () => {
-    render(<ResourceExplorer data={snapshot(shopInventory)} generation={2} onSessionEnded={vi.fn()}/>)
-    fireEvent.click(screen.getByRole('button', { name: 'api-1' }))
-    expect(screen.getByRole('region', { name: 'api-1 details' })).toBeInTheDocument()
+  it('shows the released Producer\'s workload inventory as Deployments, ReplicaSets, Pods and Events', async () => {
+    serve(clusterId => ({ workload: { schema: 'openkubes.workload-inventory/v1', clusterId, status: 'observed', observedAt, deployments: [{
+      name: 'web', uid: 'web-uid', resourceVersion: '1', namespace: 'shop', readiness: 'Ready', desiredReplicas: 1, availableReplicas: 1, events: null,
+      replicaSets: [{ name: 'web-rs', uid: 'web-rs-uid', resourceVersion: '1', readiness: 'Ready' }],
+      pods: [{ name: 'web-1', uid: 'web-1-uid', resourceVersion: '1', replicaSet: 'web-rs', replicaSetUid: 'web-rs-uid', phase: 'Running', readiness: 'Ready',
+        containers: [{ name: 'app', state: 'running', reason: null, ready: true, restartCount: 2 }], events: [{ uid: 'e1', type: 'Warning', reason: 'BackOff', count: 3, observedAt }] }],
+    }] } }))
+    await show()
+    expect(screen.getByText(/reports the workload inventory only/)).toBeInTheDocument()
+    expect(rowNames(/^Pods on /)).toEqual(['web-1'])
+    openKind('Events')
+    expect(rowNames(/^Events on /)).toHaveLength(1)
+    openKind('Services')
+    expect(screen.getByRole('status')).toHaveTextContent('Services were not reported for this cluster')
+    openKind('Pods')
+    fireEvent.click(screen.getByRole('button', { name: 'web-1' }))
+    tab('Related')
+    fireEvent.click(within(drawer()).getByRole('button', { name: 'web-rs' }))
+    expect(drawer()).toHaveAccessibleName('web-rs')
+  })
+
+  it('prefers the resource inventory when both are released', async () => {
+    serve(clusterId => ({ ...full()(clusterId), workload: { schema: 'openkubes.workload-inventory/v1', clusterId, status: 'observed', observedAt, deployments: [] } }))
+    await show()
+    expect(screen.queryByText(/reports the workload inventory only/)).not.toBeInTheDocument()
+    expect(rowNames(/^Pods on /)).toHaveLength(7)
+  })
+
+  it('withholds rows for a stale observation, an unavailable inventory, 403 and nothing released; 401 ends the session', async () => {
+    const read = serve(full())
+    const stale = snapshot()
+    stale.clusters[0].freshness = 'Stale'
+    await show(stale)
+    expect(screen.getByRole('status')).toHaveTextContent('not current')
+    expect(read).not.toHaveBeenCalled()
+    cleanup()
+    serve(clusterId => ({ resources: { schema: 'openkubes.resource-inventory/v1', clusterId, status: 'unavailable' } }))
+    await show(snapshot(), 2)
+    expect(screen.getByRole('status')).toHaveTextContent('reports its resource inventory as unavailable')
+    cleanup()
+    serve(() => { throw new ConsoleDataError('denied', 'FORBIDDEN', false) })
+    await show(snapshot(), 3)
+    expect(screen.getByRole('alert')).toHaveTextContent('not permitted to read the resource inventory')
+    cleanup()
+    serve(() => ({}))
+    await show(snapshot(), 4)
+    expect(screen.getByRole('status')).toHaveTextContent('No resource inventory is released')
+    cleanup()
+    const ended = vi.fn()
+    serve(() => { throw new ConsoleDataError('ended', 'UNAUTHENTICATED', false) })
+    render(<ResourceExplorer data={snapshot()} generation={5} onSessionEnded={ended}/>)
+    await waitFor(() => expect(ended).toHaveBeenCalled())
+  })
+
+  it('withholds the previous answer while a new snapshot is read again, then restores the view', async () => {
+    let release: () => void = () => {}
+    serve(full())
+    const { rerender } = render(<ResourceExplorer data={snapshot()} generation={10} onSessionEnded={vi.fn()}/>)
+    await screen.findByRole('region', { name: /^Pods on / })
     fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: 'shop' } })
-    expect(rowNames()).toEqual(['web-1', 'web-2'])
-    expect(screen.getByText('2 of 3 Pods')).toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'api-1 details' })).not.toBeInTheDocument()
-  })
-
-  it('shows only released fields in the Pod detail and no Kubernetes object representation', () => {
-    render(<ResourceExplorer data={snapshot(shopInventory)} generation={3} onSessionEnded={vi.fn()}/>)
-    const toggle = screen.getByRole('button', { name: 'web-2' })
-    fireEvent.click(toggle)
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    const detail = screen.getByRole('region', { name: 'web-2 details' })
-    expect(detail).toHaveTextContent('It is not the Kubernetes object')
-    const fields = within(within(detail).getByRole('region', { name: 'web-2 released fields' })).getAllByRole('row')
-      .map(row => [row.querySelector('th')?.textContent, row.querySelector('td')?.textContent])
-    expect(fields.map(([field]) => field)).toEqual(['Namespace', 'Deployment', 'ReplicaSet', 'Phase', 'Readiness', 'UID', 'Resource version', 'Observed'])
-    expect(fields.slice(0, 5)).toEqual([['Namespace', 'shop'], ['Deployment', 'web'], ['ReplicaSet', 'web-rs'], ['Phase', 'Running'], ['Readiness', 'Pending']])
-    expect(screen.getByRole('dialog', { name: 'web-2' })).toBeInTheDocument()
-    fireEvent.click(within(detail).getByRole('tab', { name: 'Containers & events' }))
-    expect(within(detail).getByRole('region', { name: 'web-2 containers' })).toBeInTheDocument()
-    expect(within(detail).getAllByRole('region', { name: 'Kubernetes events' }).length).toBeGreaterThan(0)
-    expect(document.body.textContent).not.toMatch(/apiVersion|metadata:|spec:|kind: Pod/)
-    fireEvent.click(screen.getByRole('button', { name: 'Close web-2' }))
-    expect(screen.queryByRole('region', { name: 'web-2 details' })).not.toBeInTheDocument()
-  })
-
-  it('warns when the inventory reaches the projection bound', () => {
-    const data = snapshot(clusterId => observed(clusterId,
-      Array.from({ length: MAX_DEPLOYMENTS }, (_, index) => deployment(`app-${index}`, 'ns', [{ name: `app-${index}-pod` }]))))
-    render(<ResourceExplorer data={data} generation={4} onSessionEnded={vi.fn()}/>)
-    expect(screen.getByText(/Some Pods may not be listed/)).toBeInTheDocument()
-  })
-
-  it('withholds rows when the observation is stale, unavailable or not released', () => {
-    const stale = snapshot(shopInventory)
-    stale.freshness = 'Stale'
-    const view = render(<ResourceExplorer data={stale} generation={5} onSessionEnded={vi.fn()}/>)
-    expect(screen.getByRole('status')).toHaveTextContent('is not current. Pods are withheld')
+    serve(clusterId => new Promise<Result>(resolve => { release = () => resolve(full()(clusterId)) }))
+    rerender(<ResourceExplorer data={snapshot()} generation={11} onSessionEnded={vi.fn()}/>)
     expect(screen.queryByRole('region', { name: /^Pods on / })).not.toBeInTheDocument()
-    view.rerender(<ResourceExplorer data={snapshot(clusterId => ({ schema: 'openkubes.workload-inventory/v1', clusterId, status: 'unavailable' }))} generation={6} onSessionEnded={vi.fn()}/>)
-    expect(screen.getByRole('status')).toHaveTextContent('reports its workload inventory as unavailable')
-    view.rerender(<ResourceExplorer data={snapshot()} generation={7} onSessionEnded={vi.fn()}/>)
-    expect(screen.getByRole('status')).toHaveTextContent('No Pod inventory is released for')
-    expect(screen.queryByRole('region', { name: /^Pods on / })).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Loading the resource inventory')
+    await act(async () => release())
+    expect(rowNames(/^Pods on /)).toEqual(['api-5f6b8-kq2xz', 'node-agent-x7k2p'])
   })
 
-  it('clears released rows when the selected cluster leaves the authorized scope or another cluster is selected', () => {
-    const data = snapshot(shopInventory)
-    const view = render(<ResourceExplorer data={data} generation={8} onSessionEnded={vi.fn()}/>)
-    expect(rowNames()).toHaveLength(3)
-    fireEvent.change(screen.getByRole('combobox', { name: 'Cluster' }), { target: { value: data.clusters[1].id } })
-    expect(screen.queryByRole('region', { name: /^Pods on / })).not.toBeInTheDocument()
-    fireEvent.change(screen.getByRole('combobox', { name: 'Cluster' }), { target: { value: data.clusters[0].id } })
-    expect(rowNames()).toHaveLength(3)
-    const narrowed = snapshot(shopInventory)
-    narrowed.clusters = narrowed.clusters.slice(1)
-    view.rerender(<ResourceExplorer data={narrowed} generation={9} onSessionEnded={vi.fn()}/>)
-    expect(screen.getByRole('status')).toHaveTextContent('no longer available to this session')
-    expect(screen.queryByRole('region', { name: /^Pods on / })).not.toBeInTheDocument()
-    expect(document.body.textContent).not.toContain('web-1')
-  })
-
-  it('reads another enrolled cluster through the existing BFF read and handles 403 and 401', async () => {
-    const data = snapshot(shopInventory)
-    const other = data.clusters[1]
-    const read = vi.fn(async (clusterId: string) => observed(clusterId, [deployment('worker', 'jobs', [{ name: 'worker-1' }])]))
-    consoleData.getWorkloadInventory = read
-    const onSessionEnded = vi.fn()
-    render(<ResourceExplorer data={data} generation={10} onSessionEnded={onSessionEnded}/>, { wrapper: enrolled })
-    fireEvent.change(screen.getByRole('combobox', { name: 'Cluster' }), { target: { value: other.id } })
-    expect(screen.getByRole('status')).toHaveTextContent(`Loading the Pod inventory of ${other.name}`)
-    expect(await screen.findByRole('button', { name: 'worker-1' })).toBeInTheDocument()
-    expect(read).toHaveBeenLastCalledWith(other.id, expect.any(AbortController))
-
-    read.mockRejectedValueOnce(new ConsoleDataError('Forbidden', 'FORBIDDEN', false))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Cluster' }), { target: { value: data.clusters[2].id } })
-    expect(await screen.findByRole('alert')).toHaveTextContent(`not permitted to read the Pod inventory of ${data.clusters[2].name}`)
-    expect(screen.queryByRole('button', { name: 'worker-1' })).not.toBeInTheDocument()
-    expect(onSessionEnded).not.toHaveBeenCalled()
-
-    read.mockRejectedValueOnce(new ConsoleDataError('Session ended', 'UNAUTHENTICATED', false))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Cluster' }), { target: { value: other.id } })
-    await vi.waitFor(() => expect(onSessionEnded).toHaveBeenCalledOnce())
-  })
-  it('keeps the namespace filter and open Pod across revalidation while withholding rows until the new read answers', async () => {
-    const data = snapshot(shopInventory)
-    const other = data.clusters[1]
-    let answer!: (value: WorkloadInventory) => void
-    const released = observed(other.id, [deployment('worker', 'jobs', [{ name: 'worker-1' }]), deployment('web', 'shop', [{ name: 'web-9' }])])
-    const read = vi.fn(async () => released)
-    consoleData.getWorkloadInventory = read
-    const view = render(<ResourceExplorer data={data} generation={1} onSessionEnded={vi.fn()}/>, { wrapper: enrolled })
-    fireEvent.change(screen.getByRole('combobox', { name: 'Cluster' }), { target: { value: other.id } })
-    fireEvent.change(await screen.findByRole('combobox', { name: 'Namespace' }), { target: { value: 'jobs' } })
-    fireEvent.click(screen.getByRole('button', { name: 'worker-1' }))
-    expect(rowNames()).toEqual(['worker-1'])
-    read.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
-    view.rerender(<ResourceExplorer data={snapshot(shopInventory)} generation={2} onSessionEnded={vi.fn()}/>)
-    expect(screen.getByRole('status')).toHaveTextContent(`Loading the Pod inventory of ${other.name}`)
-    expect(screen.queryByRole('button', { name: 'worker-1' })).not.toBeInTheDocument()
-    await act(async () => { answer(released) })
-    expect(screen.getByRole('combobox', { name: 'Namespace' })).toHaveValue('jobs')
-    expect(rowNames()).toEqual(['worker-1'])
-    expect(screen.getByRole('region', { name: 'worker-1 details' })).toBeInTheDocument()
-  })
-})
-
-describe('Resource Explorer kinds over the released inventory', () => {
-  const kindRows = (label: RegExp) => within(screen.getByRole('region', { name: label })).getAllByRole('row').slice(1).map(row => row.querySelector('th')?.textContent)
-
-  it('lists Deployments with replica, ReplicaSet and Pod counts and opens a Deployment drawer with its Pods and events', () => {
-    const data = snapshot(shopInventory)
-    render(<ResourceExplorer data={data} generation={30} onSessionEnded={vi.fn()}/>)
-    fireEvent.click(screen.getByRole('button', { name: 'Deployments' }))
-    expect(screen.getByRole('button', { name: 'Deployments' })).toHaveAttribute('aria-pressed', 'true')
-    expect(kindRows(/^Deployments on /)).toEqual(['api', 'web'])
-    expect(window.location.hash).toContain('kind=deployments')
-    const web = screen.getByRole('button', { name: 'web' }).closest('tr')!
-    expect(web).toHaveTextContent('2/2')
-    fireEvent.click(screen.getByRole('button', { name: 'web' }))
-    const detail = screen.getByRole('region', { name: 'web details' })
-    expect(within(detail).getByRole('region', { name: 'web released fields' })).toHaveTextContent('shop')
-    expect(window.location.hash).toContain('item=shop-web-uid')
-    fireEvent.click(within(detail).getByRole('tab', { name: 'Pods' }))
-    expect(within(detail).getByRole('region', { name: 'Pods of web' })).toHaveTextContent('web-2')
-    fireEvent.click(within(detail).getByRole('tab', { name: 'Events' }))
-    expect(within(detail).getByRole('region', { name: 'Kubernetes events' })).toBeInTheDocument()
-    expect(document.body.textContent).not.toMatch(/apiVersion|metadata:|spec:/)
-    fireEvent.click(screen.getByRole('button', { name: 'Close web' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
-  })
-
-  it('lists ReplicaSets with their Pods and applies the shared namespace filter', () => {
-    render(<ResourceExplorer data={snapshot(shopInventory)} generation={31} onSessionEnded={vi.fn()}/>)
-    fireEvent.click(screen.getByRole('button', { name: 'ReplicaSets' }))
-    expect(kindRows(/^ReplicaSets on /)).toEqual(['api-rs', 'web-rs'])
-    fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: 'shop' } })
-    expect(kindRows(/^ReplicaSets on /)).toEqual(['web-rs'])
-    expect(screen.getByRole('button', { name: 'web-rs' }).closest('tr')).toHaveTextContent('2')
-    fireEvent.click(screen.getByRole('button', { name: 'Pods' }))
-    expect(rowNames()).toEqual(['web-1', 'web-2'])
-  })
-
-  it('restores the kind and item from the address', () => {
-    window.history.replaceState(null, '', '#/addons/resource-explorer?kind=deployments&item=core-api-uid')
-    render(<ResourceExplorer data={snapshot(shopInventory)} generation={32} onSessionEnded={vi.fn()}/>)
-    expect(screen.getByRole('dialog', { name: 'api' })).toBeInTheDocument()
+  it('labels fixture mode as sample data', async () => {
+    consoleData.getResourceInventory = original
+    await show(snapshot('fixture'))
+    expect(screen.getByText(/Sample data · Observed/)).toBeInTheDocument()
+    expect(screen.getAllByRole('note')[0]).toHaveTextContent('Fixture mode: illustrative sample data')
+    expect(within(kinds()).getAllByRole('button')).toHaveLength(12)
   })
 })

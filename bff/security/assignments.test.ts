@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { assignedScope, gatewayAssignment, nativeAssignments, restrictSnapshot, UNRESTRICTED_INVENTORY, WITHHELD } from './assignments.mjs'
+import { assignedScope, gatewayAssignment, nativeAssignments, RESOURCES, restrictSnapshot, UNRESTRICTED_INVENTORY, WITHHELD } from './assignments.mjs'
+import { NAMESPACED_KINDS } from '../resourceInventory.mjs'
+import { resourceInventoryFixture } from '../../src/addons/resourceExplorer/fixture'
 
 const scope = { environmentId: 'dev', tenantIds: ['operators'] }
 const own = { environmentId: 'dev', tenantId: 'operators' }
@@ -94,6 +96,71 @@ describe('R1 release filter', () => {
     const result = restrictSnapshot(value, local('dev-1'), scope, entries, () => true)
     expect(result.workloadInventory).toBeUndefined()
     expect(restrictSnapshot(snapshot(), local('nobody'), scope, entries, () => true).clusters).toEqual([])
+  })
+})
+
+describe('R1 over the default resource inventory (every kind)', () => {
+  type Inventory = ReturnType<typeof resourceInventoryFixture>
+  const cluster = (id: string) => ({ id, name: id, role: 'Workload cluster', evidenceId: `ev-${id}`, capabilities: [], lifecycle: [] })
+  const snapshot = (inventory: Inventory = resourceInventoryFixture('cluster-a')) => ({
+    clusters: [cluster('cluster-a'), cluster('cluster-x')], placements: [], evidence: [], metrics: {}, resourceInventory: inventory,
+  })
+  // dev-1 is assigned demo and batch on cluster-a; shop is not assigned.
+  const entries = ['demo', 'batch'].map(namespace => ({ method: 'Local', identityId: 'dev-1', clusterId: 'cluster-a', namespace, ...own }))
+  const released = (permitted: (cluster: string, namespace: string, key: string) => boolean, inventory?: Inventory) =>
+    restrictSnapshot(snapshot(inventory), local('dev-1'), scope, entries, permitted).resourceInventory as Inventory
+  const names = (inventory: Inventory, kind: keyof Inventory['kinds']) => inventory.kinds[kind].items.map(item => `${'namespace' in item ? item.namespace : ''}/${item.name}`)
+
+  it('covers every namespaced kind of the contract with an exact group/resource', () => {
+    expect(NAMESPACED_KINDS.every(kind => Object.hasOwn(RESOURCES, kind))).toBe(true)
+    expect(RESOURCES.cronjobs).toEqual({ group: 'batch', resource: 'cronjobs' })
+    expect(RESOURCES.persistentvolumeclaims).toEqual({ group: '', resource: 'persistentvolumeclaims' })
+  })
+
+  it('returns the inventory unchanged for inventory.all, nodes and unassigned namespaces included', () => {
+    const value = snapshot()
+    expect(restrictSnapshot(value, local('op', ['clusters.read', UNRESTRICTED_INVENTORY]), scope, []).resourceInventory).toBe(value.resourceInventory)
+  })
+
+  it.each(NAMESPACED_KINDS)('%s: shows assigned+allowed rows, hides unassigned and denied namespaces', (kind) => {
+    const full = resourceInventoryFixture('cluster-a')
+    // Kubernetes allows the kind in demo only, and also in shop (not assigned: must stay hidden).
+    const inventory = released((clusterId, namespace, key) => clusterId === 'cluster-a' && key === kind && (namespace === 'demo' || namespace === 'shop'))
+    const expected = full.kinds[kind].items.filter(item => item.namespace === 'demo').map(item => `demo/${item.name}`)
+    expect(inventory.kinds[kind]).toMatchObject({ status: 'observed', truncated: false })
+    expect(names(inventory, kind)).toEqual(expected)
+    // Every other namespaced kind has no allowed namespace: withheld, never an empty "observed" list.
+    for (const other of NAMESPACED_KINDS.filter(item => item !== kind)) expect(inventory.kinds[other]).toEqual({ status: 'withheld', truncated: false, items: [] })
+  })
+
+  it('withholds nodes, lists only assigned namespaces and clears cluster-wide truncation hints', () => {
+    const full = resourceInventoryFixture('cluster-a')
+    full.kinds.pods.truncated = true
+    const inventory = released(() => true, full)
+    expect(inventory.kinds.nodes).toEqual({ status: 'withheld', truncated: false, items: [] })
+    expect(names(inventory, 'namespaces')).toEqual(['/demo', '/batch'])
+    expect(inventory.kinds.pods.truncated).toBe(false)
+    expect(names(inventory, 'pods').every(name => /^(demo|batch)\//.test(name))).toBe(true)
+    expect(JSON.stringify(inventory)).not.toContain('"shop"')
+    expect(JSON.stringify(inventory)).not.toContain('worker-2-uid')
+  })
+
+  it('keeps forbidden/unavailable kinds honest and releases nothing without decisions', () => {
+    const full = resourceInventoryFixture('cluster-a')
+    full.kinds.events = { status: 'forbidden', truncated: false, items: [] }
+    full.kinds.nodes = { status: 'unavailable', truncated: false, items: [] }
+    const inventory = released(() => false, full)
+    expect(inventory.kinds.events.status).toBe('forbidden')
+    expect(inventory.kinds.nodes.status).toBe('unavailable')
+    for (const kind of NAMESPACED_KINDS.filter(item => item !== 'events')) expect(inventory.kinds[kind].status).toBe('withheld')
+    expect(names(inventory, 'namespaces')).toEqual(['/demo', '/batch'])
+  })
+
+  it('releases nothing of an unassigned cluster and passes an unavailable inventory through', () => {
+    const foreign = resourceInventoryFixture('cluster-x')
+    expect(released(() => true, foreign)).toBeUndefined()
+    const unavailable = { schema: 'openkubes.resource-inventory/v1', clusterId: 'cluster-a', status: 'unavailable' } as unknown as Inventory
+    expect(released(() => true, unavailable)).toEqual(unavailable)
   })
 })
 

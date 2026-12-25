@@ -1,117 +1,173 @@
 import { useEffect, useState } from 'react'
 import type { Cluster } from '../../domain/contracts'
 import { formatObservedAt } from '../../formatObservedAt'
-import { useWorkloadInventory } from '../../useWorkloadInventory'
 import type { AddOnPageProps } from '../contract'
-import { StateMessage } from '../../ui/StateMessage'
+import { DataTable } from '../../ui/DataTable'
 import { ScopeSelect } from '../../ui/ScopeSelect'
-import { KindList } from './kinds'
-import { deploymentsKind, podsKind, replicaSetsKind } from './kindDescriptors'
-import { MAX_DEPLOYMENTS, MAX_PODS_PER_DEPLOYMENT, type ObservedInventory } from './pods'
+import { StateMessage } from '../../ui/StateMessage'
+import { columnsFor } from './kindViews'
+import { entry, isKind, itemNamespace, KINDS, kindMeta, namespacesOf, type AnyItem, type Link, type ObservedResourceInventory, type ResourceKindKey } from './model'
+import { ResourceDetail } from './ResourceDetail'
+import { useResourceInventory } from './useResourceInventory'
+import '../../workloadInventory.css'
+import './resourceExplorer.css'
 
-type Kind = 'pods' | 'deployments' | 'replicasets'
-const KINDS: { id: Kind, label: string }[] = [{ id: 'pods', label: 'Pods' }, { id: 'deployments', label: 'Deployments' }, { id: 'replicasets', label: 'ReplicaSets' }]
-type View = { namespace: string; podUid: string; kind?: Kind; item?: string }
-type Address = { cluster?: string, namespace: string, pod: string, kind?: Kind, item?: string }
+type View = { kind: ResourceKindKey, namespace: string, item: string, search: string }
+type Address = Omit<View, 'search'> & { cluster?: string }
+const DEFAULT_KIND: ResourceKindKey = 'pods'
 
-// The view lives in the address after the add-on id, so it survives a reload and can be shared; browser Back steps
-// through opened Pods. Values are only selections: the cluster must be in the released snapshot and a Pod must be
-// released and visible, otherwise nothing is selected.
+// The view lives in the address after the add-on id, so it survives a reload and can be shared; Back steps through
+// opened items. Values are only selections: a cluster must be in the released snapshot and an item must be released
+// and visible, otherwise nothing is selected. Pods keep their own parameter (pod=) so earlier links still work.
 const readAddress = (): Address => {
   const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
-  const kind = KINDS.find(item => item.id === query.get('kind'))?.id
-  return { cluster: query.get('cluster') ?? undefined, namespace: query.get('namespace') ?? '', pod: query.get('pod') ?? '',
-    kind: kind === 'pods' ? undefined : kind, item: query.get('item') ?? '' }
+  const requested = query.get('kind')
+  const kind = isKind(requested) ? requested : DEFAULT_KIND
+  return { cluster: query.get('cluster') ?? undefined, namespace: query.get('namespace') ?? '', kind,
+    item: (kind === 'pods' ? query.get('pod') : query.get('item')) ?? '' }
 }
 const writeAddress = (address: Address, push: boolean) => {
   const query = new URLSearchParams()
   if (address.cluster) query.set('cluster', address.cluster)
   if (address.namespace) query.set('namespace', address.namespace)
-  if (address.kind && address.kind !== 'pods') query.set('kind', address.kind)
-  if (address.pod) query.set('pod', address.pod)
-  if (address.item) query.set('item', address.item)
+  if (address.kind !== DEFAULT_KIND) query.set('kind', address.kind)
+  if (address.item) query.set(address.kind === 'pods' ? 'pod' : 'item', address.item)
   const base = window.location.hash.split('?')[0] || '#/addons/resource-explorer'
   const next = query.size ? `${base}?${query}` : base
   if (next === window.location.hash) return
   window.history[push ? 'pushState' : 'replaceState'](window.history.state, '', next)
 }
-// One view for every kind: the shared namespace filter over the released inventory, then the kind's list and drawer.
-const DESCRIPTORS = { pods: podsKind, deployments: deploymentsKind, replicasets: replicaSetsKind } as const
 
-function KindView({ kind, inventory, clusterName, view, onView }: { kind: Kind, inventory: ObservedInventory, clusterName: string, view: View, onView: (view: View) => void }) {
-  const namespaces = [...new Set(inventory.deployments.map(deployment => deployment.namespace))].sort()
-  // A namespace from the address that this inventory does not contain filters nothing.
-  const namespace = namespaces.includes(view.namespace) ? view.namespace : ''
-  // Pods keep their own address parameter (pod=), so earlier links still open the same Pod.
-  const item = (kind === 'pods' ? view.podUid : view.item) ?? ''
-  const onItem = (key: string) => onView(kind === 'pods' ? { ...view, podUid: key } : { ...view, item: key })
-  const descriptor = DESCRIPTORS[kind]
-  return <>
-    <div className="workload-filters" role="group" aria-label={`${descriptor.singular} filters`}>
-      <ScopeSelect label="Namespace" value={namespace} onChange={value => onView({ ...view, namespace: value })}
-        all={{ value: '', label: 'All namespaces' }} options={namespaces.map(name => ({ value: name, label: name }))}/>
+// Why a kind shows no rows, in words that do not imply that nothing exists.
+function KindState({ kind, status }: { kind: ResourceKindKey, status: string }) {
+  const meta = kindMeta(kind)
+  if (status === 'forbidden') return <StateMessage kind="unavailable">This cluster's Producer is not permitted to list {meta.label}. None are shown; this does not mean that none exist.</StateMessage>
+  if (status === 'withheld') return <StateMessage kind="denied">{kind === 'nodes'
+    ? 'Nodes are cluster-scoped and are not released to sessions limited to assigned namespaces.'
+    : `${meta.label} are not released to this session: Kubernetes does not allow listing ${meta.label} in any namespace assigned to you.`}</StateMessage>
+  return <StateMessage kind="unavailable">{meta.label} were not reported for this cluster: the API is unavailable or the cluster's Producer does not report this kind.</StateMessage>
+}
+
+function KindNavigation({ inventory, kind, onKind }: { inventory: ObservedResourceInventory, kind: ResourceKindKey, onKind: (kind: ResourceKindKey) => void }) {
+  const groups = [...new Set(KINDS.map(item => item.group))]
+  return <nav className="resource-kinds" aria-label="Resource kinds">
+    {groups.map(group => <div key={group} className="resource-kind-group" role="group" aria-label={group}>
+      <span className="resource-kind-group-label" aria-hidden="true">{group}</span>
+      {KINDS.filter(item => item.group === group).map(item => {
+        const value = entry(inventory, item.key)
+        const note = value.status === 'observed' ? `${value.items.length}${value.truncated ? '+' : ''}` : value.status
+        return <button key={item.key} type="button" className={`resource-kind${kind === item.key ? ' active' : ''}`} aria-pressed={kind === item.key}
+          onClick={() => onKind(item.key)}>
+          <span>{item.label}</span><span className={`resource-kind-count${value.status === 'observed' ? '' : ' muted'}`}>{note}</span>
+        </button>
+      })}
+    </div>)}
+  </nav>
+}
+
+function KindView({ inventory, clusterName, view, onView, onOpen }: {
+  inventory: ObservedResourceInventory, clusterName: string, view: View, onView: (view: View, push?: boolean) => void, onOpen: (link: Link) => void,
+}) {
+  const meta = kindMeta(view.kind)
+  const value = entry(inventory, view.kind)
+  const all = value.items as AnyItem[]
+  const search = view.search.trim().toLowerCase()
+  const inNamespace = (item: AnyItem) => !view.namespace || (meta.namespaced ? itemNamespace(item) === view.namespace
+    : view.kind !== 'namespaces' || item.name === view.namespace)
+  const rows = all.filter(item => inNamespace(item) && (!search || item.name.toLowerCase().includes(search)))
+  const selected = rows.find(item => item.uid === view.item)
+  const columns = columnsFor(view.kind, meta.namespaced, inventory.observedAt, item => <button type="button" className="text-button"
+    aria-expanded={view.item === item.uid} aria-haspopup="dialog" onClick={() => onOpen({ kind: view.kind, uid: item.uid, name: item.name })}>{item.name}</button>)
+  const narrowed = [view.namespace && `namespace ${view.namespace}`, search && `"${view.search.trim()}"`].filter(Boolean).join(' and ')
+  return <section className="resource-kind-view" aria-label={meta.label}>
+    <div className="resource-kind-header">
+      <h2>{meta.label}</h2>
+      {value.status === 'observed' && <span className="workload-count" aria-live="polite">{rows.length} of {all.length} {meta.label}</span>}
     </div>
-    {kind === 'pods' ? <KindList kind={podsKind} inventory={inventory} clusterName={clusterName} namespace={namespace} item={item} onItem={onItem}/>
-      : kind === 'deployments' ? <KindList kind={deploymentsKind} inventory={inventory} clusterName={clusterName} namespace={namespace} item={item} onItem={onItem}/>
-        : <KindList kind={replicaSetsKind} inventory={inventory} clusterName={clusterName} namespace={namespace} item={item} onItem={onItem}/>}
-  </>
+    {value.status !== 'observed' ? <KindState kind={view.kind} status={value.status}/> : <>
+      {value.truncated && <p className="data-warning" role="note">The inventory reached a bound for {meta.label}: some {meta.label} or some of their details (labels, containers, ports) are not listed.</p>}
+      {view.kind === 'nodes' && view.namespace && <p className="workload-scope-note" role="note">Nodes are cluster-scoped: the namespace filter does not apply.</p>}
+      {!all.length ? <StateMessage kind="empty">No {meta.label} were observed on {clusterName}{meta.namespaced ? ' in the namespaces released to this session' : ''}.</StateMessage>
+        : <DataTable label={`${meta.label} on ${clusterName}`} rows={rows} rowKey={item => item.uid} columns={columns} empty={`No ${meta.label} match ${narrowed || 'this view'}.`}/>}
+    </>}
+    {selected && <ResourceDetail key={selected.uid} inventory={inventory} kind={view.kind} item={selected} onNavigate={onOpen}
+      onClose={() => onView({ ...view, item: '' })}/>}
+  </section>
 }
 
 export default function ResourceExplorer({ data, generation, onSessionEnded }: AddOnPageProps) {
   const [initial] = useState(readAddress)
   const [clusterId, setClusterIdState] = useState<string | undefined>(initial.cluster)
-  const effectiveId = clusterId ?? data.overview?.workloadInventory?.clusterId ?? data.clusters[0]?.id
+  const defaultId = data.overview?.workloadInventory?.clusterId ?? data.clusters[0]?.id
+  const effectiveId = clusterId ?? defaultId
   // Only clusters in the released snapshot can be selected. A cluster that leaves the scope selects nothing.
   const cluster: Cluster | undefined = data.clusters.find(item => item.id === effectiveId)
-  const { inventory, liveInventory, loading, denied } = useWorkloadInventory(data, generation, cluster, onSessionEnded)
-  // Filter and open Pod belong to the selected cluster and survive revalidation, which withholds the rows meanwhile.
-  const [stored, setStored] = useState<View & { clusterId?: string }>({ namespace: initial.namespace, podUid: initial.pod, kind: initial.kind, item: initial.item, clusterId: initial.cluster ?? effectiveId })
-  const view: View = stored.clusterId === cluster?.id ? stored : { namespace: '', podUid: '', kind: stored.kind }
-  const kind: Kind = view.kind ?? 'pods'
-  const setClusterId = (id: string) => { setClusterIdState(id); writeAddress({ cluster: id, namespace: '', pod: '' }, false) }
-  const setView = (next: View & { clusterId?: string }) => {
-    // Opening a Pod is a step Back returns from; closing it or narrowing by namespace replaces the current entry.
-    const opened = (Boolean(next.podUid) && next.podUid !== stored.podUid) || (Boolean(next.item) && next.item !== stored.item)
-    writeAddress({ cluster: next.clusterId, namespace: next.namespace, pod: next.podUid, kind: next.kind, item: next.item }, opened)
-    setStored(next)
+  const inventory = useResourceInventory(data, generation, cluster, onSessionEnded)
+  const [stored, setStored] = useState<View & { clusterId?: string }>({ kind: initial.kind, namespace: initial.namespace, item: initial.item, search: '', clusterId: initial.cluster ?? effectiveId })
+  // Filter and open item belong to the selected cluster and survive revalidation, which withholds the rows meanwhile.
+  const view: View = stored.clusterId === cluster?.id ? stored : { kind: stored.kind, namespace: '', item: '', search: '' }
+  const setClusterId = (id: string) => {
+    setClusterIdState(id)
+    setStored({ kind: view.kind, namespace: '', item: '', search: '', clusterId: id })
+    writeAddress({ cluster: id, kind: view.kind, namespace: '', item: '' }, false)
+  }
+  const setView = (next: View, push = false) => {
+    writeAddress({ cluster: cluster?.id, kind: next.kind, namespace: next.namespace, item: next.item }, push)
+    setStored({ ...next, clusterId: cluster?.id })
+  }
+  // Opening an item (from a row or a relationship) is a step Back returns from.
+  const open = (link: Link) => {
+    const namespace = view.namespace && link.namespace && link.namespace !== view.namespace ? '' : view.namespace
+    setView({ kind: link.kind, item: link.uid, namespace, search: link.kind === view.kind ? view.search : '' }, link.uid !== view.item || link.kind !== view.kind)
   }
   useEffect(() => {
     const restore = () => {
       const address = readAddress()
       setClusterIdState(address.cluster)
-      setStored({ namespace: address.namespace, podUid: address.pod, kind: address.kind, item: address.item, clusterId: address.cluster ?? data.overview?.workloadInventory?.clusterId ?? data.clusters[0]?.id })
+      setStored({ kind: address.kind, namespace: address.namespace, item: address.item, search: '',
+        clusterId: address.cluster ?? data.overview?.workloadInventory?.clusterId ?? data.clusters[0]?.id })
     }
     window.addEventListener('popstate', restore)
     return () => window.removeEventListener('popstate', restore)
   }, [data])
   const name = cluster?.name ?? ''
+  const live = inventory.live
   const state = !cluster ? <StateMessage kind="unavailable">The selected cluster is no longer available to this session. Select another cluster.</StateMessage>
-    : loading ? <StateMessage kind="loading">Loading the Pod inventory of {name}…</StateMessage>
-      : denied ? <StateMessage kind="denied">This session is not permitted to read the Pod inventory of {name}.</StateMessage>
-        : liveInventory ? null
-          : inventory?.status === 'observed' || cluster.freshness !== 'Current'
-            ? <StateMessage kind="stale">The observation of {name} is not current. Pods are withheld until a current observation is available.</StateMessage>
-            : inventory?.status === 'unavailable' ? <StateMessage kind="unavailable">{name} reports its workload inventory as unavailable.</StateMessage>
-              : <StateMessage kind="empty">No Pod inventory is released for {name} to this session.</StateMessage>
+    : inventory.stale ? <StateMessage kind="stale">The observation of {name} is not current. Resources are withheld until a current observation is available.</StateMessage>
+      : inventory.loading ? <StateMessage kind="loading">Loading the resource inventory of {name}…</StateMessage>
+        : inventory.denied ? <StateMessage kind="denied">This session is not permitted to read the resource inventory of {name}.</StateMessage>
+          : inventory.failed ? <StateMessage kind="unavailable">The resource inventory of {name} could not be read. It is read again with the next refresh.</StateMessage>
+            : live ? null
+              : inventory.unavailable ? <StateMessage kind="unavailable">{name} reports its resource inventory as unavailable.</StateMessage>
+                : <StateMessage kind="empty">No resource inventory is released for {name} to this session.</StateMessage>
+  const namespaces = live ? namespacesOf(live) : []
+  const namespace = namespaces.includes(view.namespace) ? view.namespace : ''
   return <>
-    <header className="page-title"><div><span className="eyebrow">Add-on</span><h1>Resource Explorer</h1><p>Read-only Pods, Deployments and ReplicaSets for one cluster at a time.</p></div></header>
-    <section className="workload-inventory" aria-label="Resource Explorer">
-      <div className="workload-filters" role="group" aria-label="Cluster selection">
+    <header className="page-title"><div><span className="eyebrow">Add-on</span><h1>Resource Explorer</h1>
+      <p>Read-only Kubernetes resources of one cluster: workloads, networking, storage, events, namespaces and nodes.</p></div></header>
+    <section className="workload-inventory resource-explorer" aria-label="Resource Explorer">
+      <div className="workload-filters" role="group" aria-label="Scope">
         <ScopeSelect label="Cluster" value={cluster ? effectiveId ?? '' : ''} onChange={setClusterId} placeholder="Select a cluster"
           options={data.clusters.map(item => ({ value: item.id, label: item.name }))}/>
-        {liveInventory && <small>Observed {formatObservedAt(liveInventory.observedAt)}</small>}
+        {live && <ScopeSelect label="Namespace" value={namespace} onChange={value => setView({ ...view, namespace: value, item: '' })}
+          all={{ value: '', label: 'All namespaces' }} options={namespaces.map(item => ({ value: item, label: item }))}/>}
+        {live && <label className="workload-filter resource-search"><span>Name</span>
+          <input type="search" value={view.search} placeholder="Filter by name" onChange={event => setView({ ...view, search: event.target.value })}/></label>}
+        {live && <small className="resource-observed">{inventory.sample ? 'Sample data · ' : ''}Observed {formatObservedAt(live.observedAt)}</small>}
       </div>
       <p className="workload-scope-note" role="note">
-        Shows Pods that Deployments own, as the Console server releases them for one cluster: up to {MAX_DEPLOYMENTS} Deployments
-        and {MAX_PODS_PER_DEPLOYMENT} Pods per Deployment. Standalone Pods and Pods of other controllers are not included.
-        The namespace filter only narrows this view.
+        {inventory.sample ? 'Fixture mode: illustrative sample data, not an observation of a real cluster. ' : ''}
+        The Console server releases a closed, bounded summary per kind (never Secrets, ConfigMaps, specifications, annotations,
+        environment or messages). Sessions limited to assigned namespaces see only what Kubernetes allows them to list there.
+        Filters only narrow this view.
       </p>
-      {!state && liveInventory && cluster && <div className="workload-filters" role="group" aria-label="Resource kind">
-        {KINDS.map(item => <button key={item.id} type="button" className={`filter-chip${kind === item.id ? ' active' : ''}`} aria-pressed={kind === item.id}
-          onClick={() => setView({ namespace: view.namespace, podUid: '', item: '', kind: item.id, clusterId: cluster.id })}>{item.label}</button>)}
-      </div>}
-      {state ?? (liveInventory && cluster && <KindView key={`${cluster.id}:${kind}`} kind={kind} inventory={liveInventory} clusterName={name} view={view}
-          onView={next => setView({ ...next, kind, clusterId: cluster.id })}/>)}
+      {live && inventory.legacy && <p className="data-warning" role="note">
+        This cluster's Producer reports the workload inventory only: Deployments, ReplicaSets, Pods and their Events. Other kinds appear once the Producer is updated.
+      </p>}
+      {state ?? (live && cluster && <div className="resource-explorer-layout">
+        <KindNavigation inventory={live} kind={view.kind} onKind={kind => setView({ ...view, kind, item: '', search: '' })}/>
+        <KindView key={`${cluster.id}:${view.kind}`} inventory={live} clusterName={name} view={{ ...view, namespace }} onView={setView} onOpen={open}/>
+      </div>)}
     </section>
   </>
 }

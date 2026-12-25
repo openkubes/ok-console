@@ -1,5 +1,6 @@
 import { normalizeVirtualMachineInventory, type VirtualMachineInventory } from '../../bff/virtualMachineInventory.mjs'
 import { normalizeWorkloadInventory, type WorkloadInventory } from '../../bff/workloadInventory.mjs'
+import { normalizeResourceInventory, type ResourceInventory } from '../../bff/resourceInventory.mjs'
 
 export const PRESENTATION_CONTRACT_VERSION = 'console.openkubes.io/v0alpha1' as const
 
@@ -136,6 +137,7 @@ export interface PlatformOverviewData {
   configuredMetrics?: MetricCategory[]
   managementPlane: ClusterSummaryData | null
   workloadInventory?: WorkloadInventory
+  resourceInventory?: ResourceInventory
   virtualMachineInventory?: VirtualMachineInventory
   recentPlacements: Array<{
     id: string
@@ -351,6 +353,10 @@ const validateData = (kind: PresentationKind, value: unknown, errors: string[]) 
       if (value.virtualMachineInventory !== undefined) {
         try { normalizeVirtualMachineInventory(value.virtualMachineInventory) }
         catch { errors.push('data.virtualMachineInventory is invalid') }
+      }
+      if (value.resourceInventory !== undefined) {
+        try { normalizeResourceInventory(value.resourceInventory, { released: true }) }
+        catch { errors.push('data.resourceInventory is invalid') }
       }
       if (value.workloadInventory !== undefined) {
         try { normalizeWorkloadInventory(value.workloadInventory) }

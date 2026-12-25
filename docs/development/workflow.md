@@ -111,9 +111,15 @@ signed `dev-*` tag pipeline below publishes images, and only the maintainer star
   Producer image is the pre-release rc.32 from `ghcr.io`, and the demo image comes from
   Docker Hub, all digest-pinned. The first run needs network access, and Docker Hub rate
   limits may apply.
-- **Outbound inventory scope.** The registration contract fixes the Outbound Producer's
-  workload inventory to its own namespace. The demo Deployments are therefore visible with
-  `kubectl`, but not in the Console inventory.
+- **Resource inventory.** Every registered cluster, Outbound or Pull, reports the same default
+  resource inventory (`openkubes.resource-inventory/v1`: Nodes, Namespaces, Pods, Deployments,
+  ReplicaSets, StatefulSets, DaemonSets, Services, Jobs, CronJobs, PVCs, Events) once its
+  Producer supports it (chart 0.8.0 or newer). There is no per-namespace or per-Deployment
+  scope. A Super Admin sees everything; a Developer sees only assigned namespaces, and only
+  the kinds Kubernetes RBAC lets them list there (R1). Nodes are withheld from Developers.
+  The released Producer pinned by okdev (chart 0.5.0) reports no resource inventory, so the
+  Resource Explorer shows only what its workload inventory carries until okdev moves to the
+  new chart.
 - **Partial-data banner.** The local primary Producer reports `partial` because no
   management plane is configured. The Console shows "Platform data is partially degraded".
   This is a genuine signal and is intentionally not hidden.

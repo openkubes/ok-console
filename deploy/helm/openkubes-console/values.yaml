@@ -18,7 +18,9 @@ replicaCount: 1
 console:
   # Exact external HTTPS origin users open, e.g. https://console.example.com (required).
   origin: ""
-  environmentId: standalone
+  # Must equal the environment of the observation the Console reads (sessions are scoped to it). Empty: the built-in
+  # sample observation's environment (community-preview) without a Producer; required with a Producer (its environmentId).
+  environmentId: ""
   tenantId: platform
   # Changing the epoch or the revision invalidates every existing session.
   sessionEpoch: ""            # default: <release>-1

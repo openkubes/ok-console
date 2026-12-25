@@ -81,7 +81,7 @@ spec:
             - { name: OK_CONSOLE_BFF_PORT, value: "8787" }
             - { name: OK_CONSOLE_SESSION_STORE_MODE, value: postgres }
             - { name: OK_CONSOLE_ORIGIN, value: {{ include "okc.origin" . | quote }} }
-            - { name: OK_CONSOLE_ENVIRONMENT_ID, value: {{ .Values.console.environmentId | quote }} }
+            - { name: OK_CONSOLE_ENVIRONMENT_ID, value: {{ include "okc.environmentId" . | quote }} }
             - { name: OK_CONSOLE_TENANT_ID, value: {{ .Values.console.tenantId | quote }} }
             - { name: OK_CONSOLE_SESSION_EPOCH, value: {{ .Values.console.sessionEpoch | default (printf "%s-1" .Release.Name) | quote }} }
             - { name: OK_CONSOLE_AUTHORIZATION_REVISION, value: {{ .Values.console.authorizationRevision | quote }} }

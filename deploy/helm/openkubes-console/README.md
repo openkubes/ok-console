@@ -61,7 +61,7 @@ secrets, so they are generated once and preserved across upgrades like every oth
 | --- | --- | --- |
 | `image.digest` / `image.tag` | — | Exactly one is required. Prefer `digest`. |
 | `console.origin` | — | Exact external HTTPS origin (required). |
-| `console.environmentId`, `console.tenantId` | `standalone`, `platform` | Authorization scope. |
+| `console.environmentId`, `console.tenantId` | sample observation's (`community-preview`), `platform` | Authorization scope. Sessions only see observations of this environment: without a Producer it must be the built-in sample's `community-preview` (the default); with a Producer set it to the Producer's `environmentId` (required). |
 | `console.sessionEpoch`, `console.authorizationRevision` | `<release>-1`, `v1` | Changing either ends all sessions. |
 | `identity.local.enabled` | `true` | Local accounts with mandatory MFA. When enabled, the Console serves HTTPS itself with a certificate from the chart CA. |
 | `identity.oidc.*` | off | `issuer`, `clientId` and `providerId`, plus `existingSecret` holding the keys `client-secret` and `subjects.json`. Optional: `caSecret` (key `ca.crt`) and `requiredAmr`. |

@@ -78,3 +78,13 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- if not (regexMatch "^[a-z_][a-z0-9_]{0,62}$" $role) -}}{{- fail "PostgreSQL role and database names must be lowercase identifiers" -}}{{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "okc.environmentId" -}}
+{{- if .Values.console.environmentId -}}
+{{ .Values.console.environmentId }}
+{{- else if .Values.producer.enabled -}}
+{{- fail "console.environmentId is required with the Producer (the Producer's environmentId)" -}}
+{{- else -}}
+community-preview
+{{- end -}}
+{{- end -}}

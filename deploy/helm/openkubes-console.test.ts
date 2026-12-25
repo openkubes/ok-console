@@ -198,6 +198,9 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
       'OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE', 'OK_CONSOLE_LOCAL_CANONICAL', 'OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE']) expect(env[name], name).toBeUndefined()
     expect(env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED).toBe('false')
     expect(env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION).toBe('false')
+    // Without a Producer, sessions must be scoped to the built-in sample observation's environment or every read is 403.
+    const sample = JSON.parse(readFileSync(fileURLToPath(new URL('../../bff/fixtures/observed-state.json', import.meta.url)), 'utf8'))
+    expect(env.OK_CONSOLE_ENVIRONMENT_ID).toBe(sample.environment.id)
   })
 
   it('applies every migration okdev applies, from the image, in the same order', () => {
@@ -214,5 +217,6 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
     expect(renderFails(['bundled-values.yaml'], ['postgresql.mode=sqlite'])).toMatch(/bundled or external/)
     expect(renderFails(['external-values.yaml'], ['postgresql.external.existingSecret='])).toMatch(/existingSecret is required/)
     expect(renderFails(['bundled-values.yaml'], ['producer.enabled=true'])).toMatch(/clientTlsSecret is required/)
+    expect(renderFails(['bundled-values.yaml'], ['producer.enabled=true', 'producer.clientTlsSecret=x'])).toMatch(/environmentId is required/)
   })
 })

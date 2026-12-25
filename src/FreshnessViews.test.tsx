@@ -552,12 +552,8 @@ it('integration non-observation chips never reuse the live observation dot', asy
   expect(document.querySelector('.environment .live-dot')).toBeNull()
   act(() => { window.location.hash = '#/register'; window.dispatchEvent(new HashChangeEvent('hashchange')) })
   await act(async () => {})
-  fireEvent.change(screen.getByRole('combobox', { name: 'External management engine' }), { target: { value: 'NVIDIA Kubernetes Engine (NVKE)' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Run safe discovery' }))
-  expect(screen.getByText('Simulated fixture')).toBeVisible()
-  expect(document.querySelector('.fixture-label .live-dot')).toBeNull()
-  expect(screen.getByText('NVKE-managed Kubernetes cluster · simulated')).toBeVisible()
-  expect(screen.getByText('Unverified demo metadata')).toBeVisible()
+  expect(screen.getByRole('note', { name: 'Cluster registration not configured' })).toBeVisible()
+  expect(document.querySelector('.live-dot')).toBeNull()
 })
 
 it.each(['Stale', 'Unknown'] as const)('R2 B1 %s single-cluster list suppresses Ready row and filter chips', async freshness => {

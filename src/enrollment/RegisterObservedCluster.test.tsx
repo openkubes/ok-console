@@ -31,7 +31,7 @@ async function connect() {
 
 describe('Register Existing Cluster onboarding', () => {
   it('starts at Connect with distribution-independent prerequisites and no lifecycle prototype', async () => {
-    render(<RegisterObservedCluster lifecycleAvailable openRegisteredCluster={vi.fn()}/>)
+    render(<RegisterObservedCluster openRegisteredCluster={vi.fn()}/>)
     await screen.findByLabelText(/^Cluster name/)
     expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(expect.arrayContaining(['1Connect', '2Install', '3Verify']))
     expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent('Connect')

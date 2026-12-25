@@ -35,7 +35,7 @@ import type { VirtualMachineInventory } from '../bff/virtualMachineInventory.mjs
 import { platformFixture } from './data/fixtures'
 import { previewContentEnabled, prototypesVisible } from './previewContent'
 import { ConsoleDataError } from './data/bffAdapter'
-import type { AgentDefinition, Capability, Cluster, EvidenceRef, ExternalClusterConnection, ExternalClusterManagementMode, ExternalClusterRegistrationDraft, PlatformSnapshot, Readiness, WorkloadClaim } from './domain/contracts'
+import type { AgentDefinition, Capability, Cluster, EvidenceRef, PlatformSnapshot, Readiness, WorkloadClaim } from './domain/contracts'
 
 import { kubeconfigClusterId, localKubeconfig, localKubeconfigCluster } from './kubeconfig/localConfig'
 import { wjaxLocalPreviewEnabled } from './wjax/localPreview'
@@ -64,8 +64,8 @@ const OkAiHub = fixtureOkaiUi || liveOkaiUi ? lazy(() => import('./investigation
 const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identity/UserProjectManagement')) : null
 
 type OkAiPage = 'ok-ai' | 'ask-okai'
-type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'register' | 'register-lifecycle' | 'addons' | 'settings' | 'gitops-skills'
-type IconName = Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-users' | 'set-password' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise' | 'panel'
+type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'register' | 'addons' | 'settings' | 'gitops-skills'
+type IconName = Exclude<Page, 'wjax' | 'local-users' | 'set-password' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise' | 'panel'
 
 const APPEARANCES = [
   { id: 'light', label: 'Light (Ice Blue)', icon: 'sun' },
@@ -78,7 +78,7 @@ const DEFAULT_APPEARANCE: Appearance = 'solar'
 
 const publicDemoBuild = () => import.meta.env.VITE_CONSOLE_PUBLIC_DEMO === 'true'
 
-const NAV: Array<{ id: Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-users' | 'set-password' | OkAiPage>; label: string; caption: string; planned?: boolean }> = [
+const NAV: Array<{ id: Exclude<Page, 'wjax' | 'local-users' | 'set-password' | OkAiPage>; label: string; caption: string; planned?: boolean }> = [
   { id: 'overview', label: 'Platform Overview', caption: 'Fleet & posture' },
   { id: 'clusters', label: 'Clusters', caption: 'Health, resources & access' },
   { id: 'virtual-machines', label: 'Virtual Machines', caption: 'Infrastructure inventory' },
@@ -130,7 +130,7 @@ const pageFromHash = (): Page => {
   if ((value === 'local-users' || value === 'set-password') && localUsersEnabled) return value
   if (value === 'addons') return 'addons'
   if (value === 'settings') return 'settings'
-  return [...navigation().map((item) => item.id), 'register', 'register-lifecycle'].includes(value) ? value : 'overview'
+  return [...navigation().map((item) => item.id), 'register'].includes(value) ? value : 'overview'
 }
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
@@ -721,88 +721,17 @@ function Evidence({ data, openEvidence }: { data: PlatformSnapshot; openEvidence
     <div className="evidence-explainer"><div><span className="legend observation"/><strong>Observation</strong><small>Freshness-bound observation</small></div><div><span className="legend transition"/><strong>Transition</strong><small>Immutable historical outcome</small></div><div><span className="legend authorization"/><strong>Authorization</strong><small>Explicit authority decision</small></div></div><div className="filter-bar">{(['All', 'Observation', 'Transition', 'Authorization'] as const).map((item) => <button className={`filter-chip ${filter === item ? 'active' : ''}`} onClick={() => setFilter(item)} key={item}>{item}</button>)}</div><EvidenceList fixture={data.source !== 'bff'} evidence={items} onSelect={openEvidence}/></>
 }
 
-const registrationSteps = ['Connect', 'Discover', 'Scope', 'Review', 'Authorize', 'Evidence'] as const
-
-function LifecycleUnavailable() {
+// Register Existing Cluster needs the enrollment service (Outbound or Pull). Without it the Console says so plainly
+// and offers no simulated registration.
+function RegistrationNotConfigured() {
   const { policy } = useDeploymentPolicy()
-  return <section className="panel lifecycle-unavailable" role="note" aria-label="Cluster lifecycle not available">
-    <span className="eyebrow">Not available in this installation</span>
-    <h2>Registering clusters is not part of this installation</h2>
-    <p>{import.meta.env.MODE === 'okai-fixture' && policy === 'okai-functional-local-development' ? 'Ask OKAI uses a local model and synthetic fixtures. Cluster access is disabled.' : policy === 'fixture-read-only' ? 'This installation runs under the fixture-read-only deployment policy. It shows simulated fixture data and cannot create, register, or contact any cluster; the server refuses such requests.' : policy === 'observed-read-only' ? 'This Console shows read-only observations from its configured source. Cluster lifecycle actions are disabled.' : 'The deployment policy of this installation could not be confirmed, so cluster lifecycle actions stay unavailable.'}</p>
+  return <section className="panel lifecycle-unavailable" role="note" aria-label="Cluster registration not configured">
+    <span className="eyebrow">Not configured</span>
+    <h2>Cluster registration is not configured in this installation</h2>
+    <p>{import.meta.env.MODE === 'okai-fixture' && policy === 'okai-functional-local-development' ? 'Ask OKAI uses a local model and synthetic fixtures. Cluster access is disabled.'
+      : policy === 'fixture-read-only' ? 'This installation shows sample data only and cannot register or contact any cluster.'
+        : 'Registering an existing cluster needs the enrollment service. An administrator enables it in the Helm values (registration.enabled); the chart README describes the steps.'}</p>
   </section>
-}
-
-function LifecycleRegistrationDraft({ prototype = false }: { prototype?: boolean }) {
-  const [step, setStep] = useState(0)
-  const [name, setName] = useState('external-production-eu')
-  const [externalEngine, setExternalEngine] = useState('Generic Kubernetes')
-  const isNvkeRegistration = externalEngine === 'NVIDIA Kubernetes Engine (NVKE)'
-  const [environment, setEnvironment] = useState<ExternalClusterRegistrationDraft['environment']>('Production')
-  const [connection, setConnection] = useState<ExternalClusterConnection>('Agent')
-  const [managementMode, setManagementMode] = useState<ExternalClusterManagementMode>('ObserveOnly')
-  const [confirmed, setConfirmed] = useState(false)
-  const draft: ExternalClusterRegistrationDraft = {
-    apiVersion: 'clusters.openkubes.io/v1alpha1',
-    kind: 'ExternalClusterRegistration',
-    clusterName: name || 'external-cluster-name',
-    environment,
-    ownership: 'External',
-    connection,
-    managementMode,
-  }
-  const managementModeLabel = managementMode === 'ObserveOnly' ? 'Observe only' : managementMode === 'ManagedOperations' ? 'Managed operations' : 'Full adoption'
-  const contract = `apiVersion: ${draft.apiVersion}\nkind: ${draft.kind}\nmetadata:\n  name: ${draft.clusterName}\nspec:\n  ownership: ${draft.ownership}\n  environment: ${draft.environment}\n  connection:\n    type: ${draft.connection}\n    direction: ${draft.connection === 'Agent' ? 'Outbound' : 'Federated'}\n  managementMode: ${draft.managementMode}\n  identity:\n    joinKey: ${draft.clusterName}${isNvkeRegistration ? '\n  externalManagementEngine: nvidia-nvke # demo-only extension, not a normative API field' : ''}`
-  const next = () => setStep((current) => Math.min(current + 1, registrationSteps.length - 1))
-  const reset = () => { setStep(0); setConfirmed(false); setManagementMode('ObserveOnly') }
-  return <>
-    <PageTitle eyebrow="External fleet" title={prototype ? 'Register Existing Cluster' : 'Lifecycle Registration Draft'} description="Discover an existing Kubernetes cluster without silently taking lifecycle ownership." action={<span className="prototype-badge">Prototype · no connection</span>}/>
-    <ol className="stepper registration-stepper">{registrationSteps.map((item, index) => <li className={index === step ? 'active' : index < step ? 'done' : ''} key={item}><span>{index < step ? '✓' : index + 1}</span><strong>{item}</strong></li>)}</ol>
-    <div className="create-layout registration-layout">
-      <section className="panel create-main registration-main">
-        {step === 0 && <>
-          <div className="panel-title"><div><span className="eyebrow">Step 1 · Connection intent</span><h2>Identify the existing cluster</h2></div><span className="ownership-badge">External ownership</span></div>
-          <div className="form-grid"><label><span>Cluster identity</span><input value={name} onChange={(event) => setName(event.target.value)}/><small>Stable DNS-compatible join key from ADR-013</small></label><label><span>Environment</span><select value={environment} onChange={(event) => setEnvironment(event.target.value as ExternalClusterRegistrationDraft['environment'])}><option>Development</option><option>Staging</option><option>Production</option></select><small>Used for Policy and Evidence context</small></label><label><span>External management engine</span><select aria-label="External management engine" value={externalEngine} onChange={(event) => setExternalEngine(event.target.value)}><option>Generic Kubernetes</option><option>NVIDIA Kubernetes Engine (NVKE)</option></select><small>Demo metadata only · does not connect to the engine</small></label></div>
-          {isNvkeRegistration && <div className="prototype-warning"><strong>NVKE-managed cluster · simulated registration.</strong> NVIDIA retains lifecycle ownership. OpenKubes defaults to observe-only; this preview does not contact NVKE or verify GPU capabilities.</div>}
-          <fieldset className="connection-fieldset"><legend>Connection method</legend><div className="connection-options">
-            <label className={connection === 'Agent' ? 'selected' : ''}><input type="radio" name="connection" checked={connection === 'Agent'} onChange={() => setConnection('Agent')}/><span className="connection-icon"><Icon name="register"/></span><span><strong>Outbound Connector</strong><small>Recommended · mTLS · no inbound firewall rule</small></span><em>Recommended</em></label>
-            <label className={connection === 'OIDC' ? 'selected' : ''}><input type="radio" name="connection" checked={connection === 'OIDC'} onChange={() => setConnection('OIDC')}/><span className="connection-icon"><Icon name="shield"/></span><span><strong>OIDC Federation</strong><small>Short-lived identity through an existing trust provider</small></span><em>Advanced</em></label>
-            <label className="disabled"><input type="radio" name="connection" disabled/><span className="connection-icon"><Icon name="code"/></span><span><strong>Upload kubeconfig</strong><small>Long-lived credentials are not accepted in the browser</small></span><em>Unavailable</em></label>
-          </div></fieldset>
-        </>}
-        {step === 1 && <>
-          <div className="panel-title"><div><span className="eyebrow">Step 2 · Read-only discovery</span><h2>Review discovered cluster facts</h2></div><span className="fixture-label">Simulated fixture</span></div>
-          <div className="discovery-hero"><span className="cluster-symbol"><Icon name="cube" size={21}/></span><div><strong>{name}</strong><small>{isNvkeRegistration ? 'NVKE-managed Kubernetes cluster · simulated' : 'Existing upstream Kubernetes cluster'}</small></div><StatusBadge status="Ready"/></div>
-          <div className="discovery-grid"><div><span>Kubernetes</span><strong>v1.31.8</strong><small>Supported presentation</small></div><div><span>Nodes</span><strong>5</strong><small>3 control plane · 2 worker</small></div><div><span>Distribution</span><strong>{isNvkeRegistration ? 'NVKE-managed' : 'Upstream'}</strong><small>{isNvkeRegistration ? 'Unverified demo metadata' : 'Provider neutral'}</small></div><div><span>Endpoint</span><strong>Reachable</strong><small>Read-only probe</small></div></div>
-          <div className="capability-assessment"><div className="panel-title"><div><span className="eyebrow">Capability assessment</span><h3>Observed, not installed</h3></div></div><div><span><Icon name="check"/>StorageClass API</span><strong>Observed</strong></div><div><span><Icon name="check"/>Ingress API</span><strong>Observed</strong></div><div><span><Icon name="clock"/>OpenKubes Evidence</span><strong>Not enrolled</strong></div></div>
-          <div className="prototype-warning"><strong>No cluster was contacted.</strong> Discovery values are deterministic prototype fixtures and do not establish readiness.</div>
-        </>}
-        {step === 2 && <>
-          <div className="panel-title"><div><span className="eyebrow">Step 3 · Least authority</span><h2>Choose the management scope</h2></div></div>
-          <p className="section-intro">Registration does not transfer lifecycle ownership. Additional authority must be explicit, reviewable, and revocable.</p>
-          <div className="scope-options">
-            <label className={managementMode === 'ObserveOnly' ? 'selected' : ''}><input type="radio" name="management-mode" checked={managementMode === 'ObserveOnly'} onChange={() => setManagementMode('ObserveOnly')}/><span className="scope-icon read"><Icon name="evidence"/></span><span><strong>Observe only</strong><small>Inventory, Conditions, Capabilities, and redaction-safe Evidence</small></span><em>Recommended</em></label>
-            <label className={managementMode === 'ManagedOperations' ? 'selected' : ''}><input type="radio" name="management-mode" checked={managementMode === 'ManagedOperations'} onChange={() => setManagementMode('ManagedOperations')}/><span className="scope-icon approval"><Icon name="shield"/></span><span><strong>Managed operations</strong><small>Approved Day-2 operations through Review → Authorization → Execution</small></span><em>Explicit grants</em></label>
-            <label className="disabled"><input type="radio" name="management-mode" disabled/><span className="scope-icon blocked"><Icon name="x"/></span><span><strong>Full adoption</strong><small>Requires a separate lifecycle ownership and migration Contract</small></span><em>NO-GO</em></label>
-          </div>
-          <div className="permissions-note"><Icon name="shield"/><div><strong>Credential boundary</strong><p>No raw kubeconfig, cluster-admin role, or secret value enters the browser. Connection identity remains short-lived and independently revocable.</p></div></div>
-        </>}
-        {step === 3 && <>
-          <div className="panel-title"><div><span className="eyebrow">Step 4 · Exact artifact review</span><h2>Review ExternalClusterRegistration</h2></div><span className="digest">sha256:register…31d8</span></div>
-          <div className="review-summary"><div><span>Cluster</span><strong>{name}</strong></div><div><span>Ownership</span><strong>External</strong></div><div><span>Management</span><strong>{managementModeLabel}</strong></div></div>
-          <pre className="contract-preview registration-contract"><code>{contract}</code></pre>
-          <div className="no-go"><Icon name="shield"/><div><strong>NO-GO checks</strong><p>Unknown identity, unsupported Kubernetes version, stale discovery, expanded authority, changed payload digest, or missing server-side Policy prevents registration.</p></div></div>
-        </>}
-        {step === 4 && <>
-          <div className="authority-card"><div className="authority-icon"><Icon name="shield" size={32}/></div><span className="eyebrow">Step 5 · Authority boundary</span><h2>Authorize this exact registration artifact</h2><p>A production Console would bind a single-use grant to the reviewed payload digest. Registration writes only to the OpenKubes management plane and does not mutate the external cluster.</p><dl><div><dt>Operation</dt><dd>RegisterExternalCluster</dd></div><div><dt>Payload digest</dt><dd>sha256:register…31d8</dd></div><div><dt>Initial authority</dt><dd>{managementModeLabel}</dd></div></dl><label className="confirm-box"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)}/><span>I reviewed this exact ExternalClusterRegistration and its authority scope.</span></label><div className="prototype-warning"><strong>No request will be sent.</strong> This prototype creates no credential, connector, Secret, ProviderConfig, or backend resource.</div></div>
-        </>}
-        {step === 5 && <>
-          <div className="success-state registration-success"><span><Icon name="check" size={32}/></span><div className="eyebrow">Step 6 · Prototype Evidence</div><h2>Registration journey validated</h2><p>The external cluster remains externally owned. A production reconciliation would now expose current Conditions and correlated Evidence without inventing readiness.</p><div className="mock-receipt"><div><span>Cluster</span><strong>{name}</strong></div><div><span>Ownership</span><strong>External · unchanged</strong></div><div><span>Management</span><strong>{managementModeLabel}</strong></div><div><span>Correlation</span><strong>register/{name}/prototype-01</strong></div><div><span>Result</span><strong>Simulated only · no resource created</strong></div></div></div>
-        </>}
-        <footer className="form-actions"><button className="secondary-button" disabled={step === 0} onClick={() => setStep(step - 1)}>Back</button>{step < 5 ? <button className="primary-button" disabled={(step === 0 && !name.trim()) || (step === 4 && !confirmed)} onClick={next}>{step === 0 ? 'Run safe discovery' : step === 1 ? 'Review management scope' : step === 2 ? 'Generate registration' : step === 3 ? 'Continue to authorization' : 'Authorize prototype'}<Icon name="arrow"/></button> : <button className="primary-button" onClick={reset}>Register another cluster</button>}</footer>
-      </section>
-      <aside className="panel guardrail-panel registration-guardrails"><span className="eyebrow">External cluster contract</span><h2>Ownership stays explicit</h2><ul><li><Icon name="check"/>Registration is not lifecycle adoption.</li><li><Icon name="check"/>Observe-only is the safe default.</li><li><Icon name="check"/>No browser kubeconfig upload.</li><li><Icon name="check"/>Authority remains revocable.</li><li><Icon name="check"/>Discovery never implies readiness.</li></ul><div className="contract-meta"><span>Presentation mapping</span><strong>console.openkubes.io/v0alpha1</strong><span>Candidate registration shape</span><strong>clusters.openkubes.io/v1alpha1</strong><span>Normative registration basis</span><strong>ADR-Platform-013</strong></div></aside>
-    </div>
-  </>
 }
 
 type ShellEntry = {
@@ -958,10 +887,9 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const liveKindFixture = demoAuthentication && import.meta.env.VITE_OKAI_WP06_FIXTURE === 'true'
     && policy.policy === 'fixture-read-only'
   const [session, setSession] = useState<PrototypeSession>()
-  // Where enrollment exists, register entries appear only for sessions the server authorizes to register; builds
-  // without enrollment keep the lifecycle preview entry.
+  // Register entries appear only where enrollment exists, for sessions the server authorizes to register.
   const canRegisterEnrollment = useCanRegister(Boolean(session) && policy.enrollmentAvailable === true, session ? `${session.method}:${session.identity}` : undefined)
-  const canRegister = policy.enrollmentAvailable ? canRegisterEnrollment : policy.clusterLifecycleAvailable
+  const canRegister = policy.enrollmentAvailable === true && canRegisterEnrollment
   const [pilotSession, setPilotSession] = useState<PrototypeSession>()
   const [settingsRevision, setSettingsRevision] = useState(0)
   const product = productUi && Boolean(ObservedAsk && policy.observedOkai && session && !session.exceptionalMethod)
@@ -1129,7 +1057,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const okAiPageTitle = fixtureOkaiUi || liveOkaiUi || productUi
     ? page === 'ok-ai' ? 'OK AI Hub' : page === 'ask-okai' ? 'Ask OKAI' : undefined
     : undefined
-  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : page === 'addons' ? 'Add-ons' : page === 'settings' ? 'Settings' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
+  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'addons' ? 'Add-ons' : page === 'settings' ? 'Settings' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
   const vmCoverage = useConnectedVirtualMachines(session ? data : undefined, page === 'virtual-machines', session, endSession)
@@ -1196,14 +1124,13 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     : page === 'agents' ? <Agents data={data} openEvidence={setSelectedEvidence}/>
     : page === 'capabilities' ? <Capabilities data={data} openEvidence={setSelectedEvidence}/>
     : page === 'evidence' ? <Evidence data={data} openEvidence={setSelectedEvidence}/>
-    : page === 'register' && policy.enrollmentAvailable ? <RegisterObservedCluster lifecycleAvailable={policy.clusterLifecycleAvailable}
+    : page === 'register' && policy.enrollmentAvailable ? <RegisterObservedCluster
       openRegisteredCluster={async name => {
         const cluster = await consoleData.getCluster(`cluster-${name}`, new AbortController())
         if (!cluster) throw new Error('The cluster detail is not available yet.')
         openCluster(cluster)
       }}/>
-    : !policy.clusterLifecycleAvailable ? <LifecycleUnavailable/>
-    : <LifecycleRegistrationDraft prototype={page === 'register'}/>
+    : <RegistrationNotConfigured/>
 
   return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>

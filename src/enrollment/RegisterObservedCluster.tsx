@@ -30,10 +30,7 @@ async function loadOptions(signal: AbortSignal): Promise<Options> {
   return response.json()
 }
 
-// lifecycleAvailable is accepted until App.tsx drops it (after the OKAI merge); the lifecycle prototype is no longer linked.
-export function RegisterObservedCluster({ openRegisteredCluster }: {
-  lifecycleAvailable?: boolean; openRegisteredCluster: (name: string) => Promise<void>
-}) {
+export function RegisterObservedCluster({ openRegisteredCluster }: { openRegisteredCluster: (name: string) => Promise<void> }) {
   const [options, setOptions] = useState<Options>()
   const [method, setMethod] = useState<'Outbound' | 'Pull'>('Outbound')
   const [routeId, setRouteId] = useState('')

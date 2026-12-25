@@ -4,12 +4,13 @@ import { formatObservedAt } from '../../formatObservedAt'
 import { Events } from '../../workloadInventory'
 import type { Column } from '../../ui/DataTable'
 import { PodList } from './kinds'
-import type { ObservedInventory } from './pods'
+import { PodDetail } from '../../workloadInventory'
+import { MAX_DEPLOYMENTS, MAX_PODS_PER_DEPLOYMENT, podRows, reachesBound, readyContainers, restarts, type ObservedInventory, type PodRow } from './pods'
 
 // A resource kind of the Resource Explorer, described over the projection the Console server already releases
 // (ADR-049: the descriptor exists because more than one kind does). A kind never reads anything beyond its rows.
 export type ResourceKind<T> = {
-  id: 'deployments' | 'replicasets'
+  id: 'pods' | 'deployments' | 'replicasets'
   label: string
   singular: string
   rows: (inventory: ObservedInventory) => T[]
@@ -18,10 +19,37 @@ export type ResourceKind<T> = {
   namespace: (row: T) => string
   columns: Column<T>[]
   fields: (row: T, inventory: ObservedInventory) => [string, ReactNode][]
-  tabs: { name: string, render: (row: T) => ReactNode }[]
+  tabs: { name: string, render: (row: T, inventory: ObservedInventory) => ReactNode }[]
+  /** What the Overview says is not released. */
+  scopeNote?: string
+  /** Shown when the inventory holds no rows of this kind at all. */
+  empty?: (clusterName: string) => string
+  /** A note above the list, for example when the projection reached a bound. */
+  warning?: (inventory: ObservedInventory) => ReactNode
 }
 
 const status = (value: string) => <span className={`status status-${value.toLowerCase()}`}>{value}</span>
+export const podsKind: ResourceKind<PodRow> = {
+  id: 'pods', label: 'Pods', singular: 'Pod',
+  rows: podRows, key: row => row.pod.uid, name: row => row.pod.name, namespace: row => row.deployment.namespace,
+  columns: [
+    { id: 'namespace', header: 'Namespace', sortValue: row => row.deployment.namespace, cell: row => row.deployment.namespace },
+    { id: 'deployment', header: 'Deployment', sortValue: row => row.deployment.name, cell: row => row.deployment.name },
+    { id: 'phase', header: 'Phase', sortValue: row => row.pod.phase, cell: row => row.pod.phase },
+    { id: 'readiness', header: 'Readiness', sortValue: row => row.pod.readiness, cell: row => status(row.pod.readiness) },
+    { id: 'ready', header: 'Ready', cell: row => readyContainers(row.pod) },
+    { id: 'restarts', header: 'Restarts', sortValue: row => { const value = Number(restarts(row.pod)); return Number.isFinite(value) ? value : -1 }, cell: row => restarts(row.pod) },
+  ],
+  fields: (row, inventory) => [['Namespace', row.deployment.namespace], ['Deployment', row.deployment.name], ['ReplicaSet', row.pod.replicaSet],
+    ['Phase', row.pod.phase], ['Readiness', row.pod.readiness], ['UID', row.pod.uid], ['Resource version', row.pod.resourceVersion], ['Observed', formatObservedAt(inventory.observedAt)]],
+  tabs: [{ name: 'Containers & events', render: (row, inventory) => <PodDetail deployment={row.deployment} pod={row.pod} inventory={inventory} id={`pod-${row.pod.uid}-containers`}/> }],
+  scopeNote: 'labels, specification, node and addresses are not released.',
+  empty: clusterName => `No Deployment-owned Pods were observed on ${clusterName}.`,
+  warning: inventory => reachesBound(inventory) ? <p className="data-warning" role="note">
+    This inventory reached the limit of {MAX_DEPLOYMENTS} Deployments or {MAX_PODS_PER_DEPLOYMENT} Pods per Deployment. Some Pods may not be listed.
+  </p> : null,
+}
+
 export const deploymentsKind: ResourceKind<WorkloadDeployment> = {
   id: 'deployments', label: 'Deployments', singular: 'Deployment',
   rows: inventory => [...inventory.deployments].sort((a, b) => a.namespace.localeCompare(b.namespace) || a.name.localeCompare(b.name)),

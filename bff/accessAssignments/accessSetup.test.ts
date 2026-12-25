@@ -82,7 +82,7 @@ describe('access setup: writer, issuer and owner switch', () => {
     expect(rules.some(rule => ['roles', 'clusterroles'].some(resource => rule.resources.includes(resource)) && rule.verbs.some(verb => verb !== 'bind'))).toBe(false)
     // ServiceAccount writes only in openkubes-access; RoleBinding writes create/delete only (never update).
     expect(find(objects, 'Role', 'console-writer')).toMatchObject({ metadata: { namespace: 'openkubes-access' },
-      rules: [{ apiGroups: [''], resources: ['serviceaccounts'], verbs: ['create', 'delete'] }] })
+      rules: [{ apiGroups: [''], resources: ['serviceaccounts'], verbs: ['create', 'delete', 'list'] }] })
     expect(rules.find(rule => rule.resources.includes('rolebindings'))!.verbs).toEqual(['create', 'delete', 'list'])
     expect(subjectsOf(objects, 'openkubes-access-writer')).toEqual([{ kind: 'ServiceAccount', name: 'console-writer', namespace: 'openkubes-system' }])
   })

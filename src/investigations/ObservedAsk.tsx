@@ -109,7 +109,7 @@ function Chat({ owner, endSession }: { owner: string; endSession: () => void }) 
     setBusy(true); setCheckingSource(citation); setNotice(citation ? 'Verifying source…' : 'Waiting for the model…')
     try {
       const data = await request('/' + proposal.id + (citation ? '/evidence/replicas' : '/turn'), controller.signal,
-        citation ? undefined : { question, ...(!messages.length && { decision: proposal.decision }),
+        citation ? undefined : { question: question.replace(/\s+/g, ' ').trim(), ...(!messages.length && { decision: proposal.decision }),
           ...(proposal.provider !== 'ollama' && { consent: true }) })
       if (seq !== generation.current) return
       if (Date.now() >= proposal.expires || performance.now() >= deadline.current || data.expires !== proposal.expires) {

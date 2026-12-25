@@ -76,6 +76,18 @@ it('uses free text on every hosted turn, keeps references off model prose and fe
   expect(screen.queryByRole('log')).toBeNull()
   expect(screen.queryByText(/approved source/)).toBeNull()
 })
+it('sends a multiline draft as one line: line breaks become spaces at submission only', async()=>{
+  const {end,fetcher}=setup()
+  render(<ObservedAsk endSession={end}/>)
+  const input=await screen.findByRole('textbox',{name:'Your question'})
+  fireEvent.change(input,{target:{value:'Why the\ndiscrepancy?\n\n\tSince when?'}})
+  expect(input).toHaveValue('Why the\ndiscrepancy?\n\n\tSince when?')
+  fireEvent.click(screen.getByRole('button',{name:'Approve and ask Anthropic'}))
+  await screen.findByText(/A readiness probe/)
+  const [body]=fetcher.mock.calls.filter(([url])=>url.endsWith('/turn')).map(([,init])=>JSON.parse(String(init?.body)))
+  expect(body.question).toBe('Why the discrepancy? Since when?')
+  expect([...body.question].some(char=>char.charCodeAt(0)<32||char.charCodeAt(0)===127)).toBe(false)
+})
 it('purges immediately on session replacement and ignores a late prior answer', async()=>{
   const {end,events,fetcher,reply,proposal}=setup()
   render(<ObservedAsk endSession={end}/>)

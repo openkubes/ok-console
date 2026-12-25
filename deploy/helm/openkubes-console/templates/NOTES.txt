@@ -1,5 +1,5 @@
 OpenKubes Console {{ .Chart.AppVersion }} · release {{ .Release.Name }} in namespace {{ .Release.Namespace }}
-PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled" "disabled" .Values.identity.local.enabled }} · OIDC: {{ ternary "enabled" "disabled" .Values.identity.oidc.enabled }} · Producer: {{ ternary "enabled" "disabled (sample observation)" .Values.producer.enabled }}
+PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled" "disabled" .Values.identity.local.enabled }} · OIDC: {{ ternary "enabled" "disabled" .Values.identity.oidc.enabled }} · Observation: {{ if .Values.observer.enabled }}this cluster (bundled observer){{ else if .Values.producer.enabled }}external Producer{{ else }}sample data{{ end }}
 
 1. Wait for the migrations and the Console:
 

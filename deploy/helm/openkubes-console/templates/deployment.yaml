@@ -19,7 +19,7 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- if hasPrefix "OK_CONSOLE_OKAI_" .name }}{{ fail "Use okai values instead of overriding OKAI in console.extraEnv" }}{{ end -}}
 {{- end -}}
 {{- if $ai.enabled -}}
-{{- if or (ne (int .Values.replicaCount) 1) (not .Values.producer.enabled) (not .Values.producer.clusterUid) (not $ai.profiles) (not (has $ai.management (list "deployment" "console"))) -}}
+{{- if or (ne (int .Values.replicaCount) 1) (not (include "okc.observed" .)) (not .Values.producer.clusterUid) (not $ai.profiles) (not (has $ai.management (list "deployment" "console"))) -}}
 {{- fail "OKAI requires one replica, a UID-pinned Producer, management mode and approved profiles" -}}
 {{- end -}}
 {{- if and (eq $ai.management "console") $ai.existingSecret }}{{ fail "Console management cannot import a deployment API key" }}{{ end -}}
@@ -256,9 +256,9 @@ spec:
             - { name: NODE_EXTRA_CA_CERTS, value: /run/secrets/ok-console/oidc-ca/ca.crt }
             {{- end }}
             {{- end }}
-            {{- if .Values.producer.enabled }}
+            {{- if include "okc.observed" . }}
             - { name: OK_CONSOLE_OBSERVED_STATE_MODE, value: openkubes }
-            - { name: OK_CONSOLE_OBSERVED_STATE_URL, value: {{ printf "https://%s.%s.svc:%v/api/console-observed-state/v0alpha2" .Values.producer.serviceName .Release.Namespace .Values.producer.port | quote }} }
+            - { name: OK_CONSOLE_OBSERVED_STATE_URL, value: {{ printf "https://%s.%s.svc:%v/api/console-observed-state/v0alpha2" (include "okc.producerService" .) .Release.Namespace (include "okc.producerPort" .) | quote }} }
             - { name: OK_CONSOLE_OBSERVED_STATE_CA_FILE, value: /run/secrets/ok-console/observed-state/ca.crt }
             - { name: OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE, value: /run/secrets/ok-console/observed-state/tls.crt }
             - { name: OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE, value: /run/secrets/ok-console/observed-state/tls.key }
@@ -299,7 +299,7 @@ spec:
             - { name: oidc-ca, mountPath: /run/secrets/ok-console/oidc-ca, readOnly: true }
             {{- end }}
             {{- end }}
-            {{- if .Values.producer.enabled }}
+            {{- if include "okc.observed" . }}
             - { name: observed-state, mountPath: /run/secrets/ok-console/observed-state, readOnly: true }
             {{- end }}
             {{- if $registration.enabled }}
@@ -377,10 +377,10 @@ spec:
             items: [{ key: ca.crt, path: ca.crt }]
         {{- end }}
         {{- end }}
-        {{- if .Values.producer.enabled }}
+        {{- if include "okc.observed" . }}
         - name: observed-state
           secret:
-            secretName: {{ .Values.producer.clientTlsSecret }}
+            secretName: {{ include "okc.producerClientSecret" . }}
             defaultMode: 0440
             items:
               - { key: ca.crt, path: ca.crt }

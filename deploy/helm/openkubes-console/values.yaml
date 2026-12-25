@@ -77,7 +77,27 @@ security:
   idleMinutes: 60           # default and ceiling for the idle timeout
   maximumMinutes: 480       # default and ceiling for the session lifetime; idleMinutes <= maximumMinutes <= 1440
 
-# Observed-state Producer (Console -> Producer mutual TLS). Off by default: without it the Console
+# Observe this cluster out of the box: the bundled observed-state Producer (dependency "observer"), read-only, with a
+# trust generated for this installation (a dedicated CA, the Producer's server certificate and the Console's client
+# certificate; local identity dns:ok-console.local.svc). One bundled observer per namespace. Set enabled: false to
+# use the sample observation or an external Producer (producer.*).
+observer:
+  enabled: true
+  nameOverride: ok-console-observer       # fixed: the Console and the generated trust refer to it
+  image: ""                               # digest-pinned Producer image; the release sets the default
+  clusterName: local
+  environmentId: local
+  tenantId: platform
+  clusterRole: management                 # this cluster runs the Console
+  tls:
+    existingSecret: ok-console-observer-tls
+    clientIdentity: dns:ok-console.local.svc
+  ingress:
+    from:
+      - podSelector:
+          matchLabels: { app.kubernetes.io/component: console }
+
+# External observed-state Producer (Console -> Producer mutual TLS). Off by default: without it the Console
 # serves its built-in sample observation. Enable it after installing the signed
 # openkubes-observed-state-producer chart in this namespace (see README.md).
 producer:

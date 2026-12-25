@@ -156,25 +156,35 @@ To rotate everything, delete `<release>-tls` and run `helm upgrade`, then `kubec
 Tools that render without cluster access (`helm template`, some GitOps controllers) cannot `lookup`. They would
 generate new values on every render, so use `helm install` / `helm upgrade` for this chart.
 
-## Producer (observed state)
+## Observation of this cluster (bundled observer)
 
-The Producer is off by default. Without it the Console serves its built-in sample observation, not live cluster
-data. To observe the cluster:
+By default the chart installs the read-only observed-state Producer as the dependency `observer`, so the Console shows
+live data from the cluster it runs on. No separate installation or certificates are needed.
+- **Trust.** The chart generates a dedicated CA for each installation. It issues exactly two certificates:
+  - the observer's server certificate, for its Service names;
+  - the Console's client certificate, with exactly one DNS SAN, the local identity `dns:ok-console.local.svc`, and no
+    URI SAN.
 
-1. Install the signed `openkubes-observed-state-producer` chart (openkubes releases, 0.5.0) in the same namespace,
-   in pull mode:
+  The CA key is discarded after issuance, so no further certificate can be minted. Upgrades reuse the stored
+  certificates.
+- **Authentication.** The observer trusts only this CA. Another installation's Console fails the TLS handshake. A
+  SPIFFE workload certificate never satisfies the local identity.
+- **Access.** The observer reads the cluster with list-only RBAC: no Secrets or ConfigMaps. It accepts connections
+  only from Console pods.
+- **Limits.** One bundled observer per namespace (fixed name `ok-console-observer`). `observer.image` is the
+  digest-pinned Producer image the release sets.
+
+### External Producer
+
+Remote clusters join through Register Existing Cluster. To use a separately installed Producer for this cluster
+instead, set `observer.enabled=false` and `producer.enabled=true`:
+1. Install the signed `openkubes-observed-state-producer` chart in the same namespace, in pull mode:
    - set `tls.existingSecret` to a Secret holding the keys `tls.crt`, `tls.key` and `client-ca.crt`;
    - set `tls.clientIdentity` to the Console's SPIFFE URI;
-   - set `ingress.from` to the Console pods
-     (`app.kubernetes.io/instance: <release>`, `app.kubernetes.io/component: console`).
-2. Create the Console client Secret with the keys `ca.crt` (Producer server CA), `tls.crt` and `tls.key`. `tls.crt`
-   carries exactly that SPIFFE URI SAN.
-3. Upgrade with `producer.enabled=true`, `producer.serviceName=<producer release>` and
-   `producer.clientTlsSecret=<secret>`.
-
-The chart CA cannot issue this material. The Producer authenticates the Console by a URI SAN, and Helm's
-certificate functions cannot write URI SANs. Issue it with openssl, as `scripts/dev/okdev-clusters.sh`
-(`issue_leaf`) does, or with your PKI.
+   - set `ingress.from` to the Console pods.
+2. Create the Console client Secret with the keys `ca.crt`, `tls.crt` and `tls.key`. `tls.crt` carries exactly that
+   SPIFFE URI SAN. Issue it with openssl (`scripts/dev/okdev-clusters.sh`, `issue_leaf`) or with your PKI.
+3. Set `producer.serviceName=<producer release>`, `producer.clientTlsSecret=<secret>` and `console.environmentId`.
 
 ## Add-ons
 Add-ons are compiled into the Console image. `addOns.enabled` decides which of them this installation shows (default:

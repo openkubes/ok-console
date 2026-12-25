@@ -54,11 +54,11 @@ spec:
       {{- end }}
       ports: [{ protocol: TCP, port: {{ $dbPort }} }]
     {{- end }}
-    {{- if .Values.producer.enabled }}
+    {{- if include "okc.observed" . }}
     - to:
         - podSelector:
-            matchLabels: { app.kubernetes.io/instance: {{ .Values.producer.serviceName | quote }} }
-      ports: [{ protocol: TCP, port: {{ .Values.producer.port }} }]
+            matchLabels: { app.kubernetes.io/instance: {{ include "okc.producerService" . | quote }} }
+      ports: [{ protocol: TCP, port: {{ include "okc.producerPort" . }} }]
     {{- end }}
     {{- with .Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}

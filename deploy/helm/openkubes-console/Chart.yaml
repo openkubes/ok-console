@@ -9,3 +9,11 @@ home: https://github.com/openkubes/ok-console
 sources:
   - https://github.com/openkubes/ok-console
 keywords: [openkubes, console]
+dependencies:
+  # Observe this cluster out of the box (observer.enabled). Vendored in charts/ from openkubes
+  # platform/console/observed-state-producer/chart; published as oci://ghcr.io/openkubes/charts.
+  - name: openkubes-observed-state-producer
+    version: 0.9.0
+    repository: oci://ghcr.io/openkubes/charts
+    alias: observer
+    condition: observer.enabled

@@ -1,5 +1,6 @@
 import { createHash, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { CREDENTIAL_MAX_SECONDS } from '../accessAssignments/accessSetup.mjs'
 
 const requiredKeys = ['routeId', 'clusterUid', 'apiServer', 'apiCa']
 const oidcKeys = ['oidcIssuer', 'oidcClientId']
@@ -112,8 +113,9 @@ function nativeIssuer(value, route) {
   if (typeof value.seedFile !== 'string' || !value.seedFile.startsWith('/') || hasControls(value.seedFile)) throw invalid()
   const audience = value.audience ?? API_AUDIENCE
   if (audience !== API_AUDIENCE) throw invalid()
-  const lifetimeSeconds = value.lifetimeSeconds ?? 28800
-  if (!Number.isInteger(lifetimeSeconds) || lifetimeSeconds < 600 || lifetimeSeconds > 86400) throw invalid()
+  // One Native Access kubeconfig lifetime policy (Super Admin and Developer alike): 10 min–1 h, default 1 h.
+  const lifetimeSeconds = value.lifetimeSeconds ?? CREDENTIAL_MAX_SECONDS
+  if (!Number.isInteger(lifetimeSeconds) || lifetimeSeconds < 600 || lifetimeSeconds > CREDENTIAL_MAX_SECONDS) throw invalid()
   // The native issuer serves the pinned route's catalogue cluster only: the Pull route's, or the Outbound cluster name.
   const clusterName = route?.clusterName
   if (typeof clusterName !== 'string' || !DNS_LABEL.test(clusterName) ||

@@ -208,7 +208,7 @@ if [ -n "${OWNER_KUBECONFIG:-}" ]; then
   bound --duration=10m >/dev/null 2>"$OUT/last" && pass "Issuer guard: bound, API audience, 10 min allowed" || fail "Issuer guard: bound, API audience, 10 min allowed"
   expect_refused "Issuer guard: unbound token refused" "anchor|denied" -- issuer create token "$DEV_SA" --duration=10m
   expect_refused "Issuer guard: token for another audience refused" "audience|denied" -- bound --duration=10m --audience=vault
-  expect_refused "Issuer guard: token beyond 24 h refused" "24 hours|denied" -- bound --duration=48h
+  expect_refused "Issuer guard: token beyond 1 h refused" "one hour|denied" -- bound --duration=2h
   expect_refused "Issuer guard: token for a non-Console ServiceAccount refused" "Console ServiceAccounts|denied" -- issuer create token default --duration=10m
   data_anchor() { anchor "$DEV_SA-cred-$(printf %032x 1)" Opaque 'data: {k: dg==}' | issuer create -f -; }
   expect_refused "Issuer guard: anchor with data refused" "empty Opaque|denied" -- data_anchor

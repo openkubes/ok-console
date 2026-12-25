@@ -32,9 +32,10 @@ export const DEVELOPER_PREFIX = 'ok-dev-'
 export const USABLE_ANNOTATION = 'access.openkubes.io/developer-usable-serviceaccounts'
 export const POD_SECURITY_ENFORCE = 'pod-security.kubernetes.io/enforce'
 // Upper bounds Kubernetes enforces on the issuer: its own and the writer's tokens (seed and self-renewal), and the
-// credentials it mints (the per-cluster lifetime is 10 min–24 h).
+// credentials it mints. One Native Access kubeconfig lifetime policy for Super Admins and Developers (founder decision
+// 2026-12-25): at most one hour; a cluster profile may choose 10 min–1 h.
 export const SELF_TOKEN_MAX_SECONDS = 3600
-export const CREDENTIAL_MAX_SECONDS = 86400
+export const CREDENTIAL_MAX_SECONDS = 3600
 
 const READ = Object.freeze(['get', 'list', 'watch'])
 const WRITE = Object.freeze(['create', 'update', 'patch', 'delete'])
@@ -209,7 +210,7 @@ function developerWorkloadGuard(list) {
 //     openkubes-system/console-issuer or console-writer, whoever asks (the owner's seed and the self-renewal),
 //     carries exactly the API audience and lives at most one hour.
 //  2. Issued credentials: the issuer's TokenRequests in openkubes-access are only for Console ServiceAccounts
-//     (ok-dev-*, ok-super-admin), with exactly the API audience, an explicit lifetime of at most 24 h, and bound to a
+//     (ok-dev-*, ok-super-admin), with exactly the API audience, an explicit lifetime of at most 1 h, and bound to a
 //     Secret named `<serviceaccount>-cred-<32 hex>`. Kubernetes itself checks that the bound Secret exists with the
 //     given UID. The issuer's Secrets there are only empty Opaque anchors of that shape, labelled with their
 //     ServiceAccount; it creates and deletes them, never updates.
@@ -251,7 +252,7 @@ function issuerCredentialGuard() {
       { expression: `!variables.token || (has(object.spec.audiences) && object.spec.audiences == ${cel([API_AUDIENCE])})`,
         message: 'Issued credentials carry exactly the API audience.' },
       { expression: `!variables.token || (has(object.spec.expirationSeconds) && object.spec.expirationSeconds <= ${CREDENTIAL_MAX_SECONDS})`,
-        message: 'Issued credentials live at most 24 hours.' },
+        message: 'Issued credentials live at most one hour.' },
       { expression: "!variables.token || (has(object.spec.boundObjectRef) && object.spec.boundObjectRef.kind == 'Secret' && " +
         "object.spec.boundObjectRef.apiVersion == 'v1' && has(object.spec.boundObjectRef.uid) && object.spec.boundObjectRef.uid != '' && " +
         "object.spec.boundObjectRef.name.startsWith(request.name + '-cred-') && object.spec.boundObjectRef.name.matches('" + ANCHOR + "'))",

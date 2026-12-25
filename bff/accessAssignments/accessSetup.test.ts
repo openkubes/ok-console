@@ -204,7 +204,7 @@ describe('access setup: issuer guards (OK-269 A)', () => {
       'has(object.spec.expirationSeconds) && object.spec.expirationSeconds <= 3600'])
   })
 
-  it('issued credentials: only Console ServiceAccounts, API audience, at most 24 h, bound to their own anchor; anchors are empty Opaque Secrets', () => {
+  it('issued credentials: only Console ServiceAccounts, API audience, at most 1 h, bound to their own anchor; anchors are empty Opaque Secrets', () => {
     const guard = policy('openkubes-access-issuer-guard')
     expect(guard.matchConstraints.namespaceSelector).toEqual(inNamespace('openkubes-access'))
     expect(guard.matchConstraints.resourceRules.map(rule => [rule.resources, rule.operations])).toEqual([
@@ -212,7 +212,7 @@ describe('access setup: issuer guards (OK-269 A)', () => {
     expect(guard.matchConditions).toEqual([{ name: 'issuer', expression: "request.userInfo.username == 'system:serviceaccount:openkubes-system:console-issuer'" }])
     const all = JSON.stringify(guard.validations)
     for (const fragment of ["request.name.startsWith('ok-dev-') || request.name == 'ok-super-admin'", 'object.spec.audiences == [\\"https://kubernetes.default.svc.cluster.local\\"]',
-      'object.spec.expirationSeconds <= 86400', "object.spec.boundObjectRef.kind == 'Secret'", "object.spec.boundObjectRef.name.startsWith(request.name + '-cred-')",
+      'object.spec.expirationSeconds <= 3600', "object.spec.boundObjectRef.kind == 'Secret'", "object.spec.boundObjectRef.name.startsWith(request.name + '-cred-')",
       "object.spec.boundObjectRef.uid != ''", "request.operation != 'UPDATE'", "object.type == 'Opaque'", 'size(object.data) == 0', 'openkubes.io/credential-anchor']) {
       expect(all).toContain(fragment.replaceAll("'", "'"))
     }

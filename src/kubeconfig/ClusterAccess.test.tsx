@@ -211,7 +211,7 @@ describe('native Developer credentials (ADR-046 two-role access)', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     vi.spyOn(document, 'cookie', 'get').mockReturnValue(`__Host-ok_console_csrf=${'c'.repeat(43)}`)
     const fetcher = vi.fn(async (url: string) => {
-      if (url === `${native}-availability`) return new Response('{"available":true,"lifetimeSeconds":28800}')
+      if (url === `${native}-availability`) return new Response('{"available":true,"lifetimeSeconds":3600}')
       if (url === native) return new Response('{}', { headers: { 'Content-Type': 'application/yaml',
         'Content-Disposition': 'attachment; filename="e1.kubeconfig"', 'X-Credential-Expires-At': '2026-12-22T06:00:00.000Z' } })
       if (url === `${native}-revoke`) return new Response('{"queued":1}', { status: 202 })
@@ -219,7 +219,7 @@ describe('native Developer credentials (ADR-046 two-role access)', () => {
     })
     vi.stubGlobal('fetch', fetcher)
     render(<ClusterAccess clusterId="cluster-dev-example"/>)
-    expect(await screen.findByText('Available. Each kubeconfig is valid for 8 h.')).toBeInTheDocument()
+    expect(await screen.findByText('Available. Each kubeconfig is valid for 1 h.')).toBeInTheDocument()
     fireEvent.click(await row('Native Kubernetes access').findByRole('button', { name: 'Download kubeconfig' }))
     await screen.findByText(/^Kubeconfig downloaded\. It works until .*Store it with mode 0600 \(chmod 600 e1\.kubeconfig\)\.$/)
     expect(fetcher).toHaveBeenCalledWith(native, expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': 'c'.repeat(43) } }))

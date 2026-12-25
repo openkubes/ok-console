@@ -6,6 +6,7 @@ import { SessionEnvelopeCodec } from './envelope.mjs'
 import { PostgresSessionStore } from './postgresSessionStore.mjs'
 import { PostgresLocalAccessThrottle } from './localAccess.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
+import { totpCode, totpStep } from './totp.mjs'
 
 // OK-260 Local User Management on real PostgreSQL. Disposable database only: tables are truncated.
 const url = process.env.OK_CONSOLE_TEST_POSTGRES_URL
@@ -14,13 +15,25 @@ const password = 'Disposable test credential 260!'
 const newPassword = 'Replacement test credential 260!'
 const scope = { environmentId: 'community-preview', tenantIds: ['platform'] }
 const bootstrap = { subject: { id: 'named-bootstrap', method: 'Bootstrap' }, scope, permissions: ['local.users.initialize'], authorizationRevision: 'mapping-1' }
-const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit', '005_local_identity', '012_local_user_management', '013_local_gateway_credentials', '014_credential_lifetime_policy', '015_credential_inventory', '016_multiple_credentials', '017_native_access']
+const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit', '005_local_identity', '012_local_user_management', '013_local_gateway_credentials', '014_credential_lifetime_policy', '015_credential_inventory', '016_multiple_credentials', '017_native_access', '021_local_mfa']
 
 suite('OK-260 Local User Management on PostgreSQL', () => {
   let admin, runtime, sessions, identity
   const logged = []
   const status = (promise) => promise.then(() => 200, (error) => error.status)
-  const login = async (username, value = password) => sessions.resolve((await identity.login({ username, password: value }, 'test')).cookie)
+  // Mandatory Local TOTP: a confirmed factor (sealed as enrolment seals it) and a test clock that moves one step per code.
+  const totpSecret = Buffer.alloc(20, 9)
+  let now = Date.now()
+  const creds = async (username, value = password) => {
+    const row = (await admin.query('SELECT id FROM ok_identity.accounts WHERE username=$1', [username])).rows[0]
+    if (row) {
+      const sealed = identity.sealTotp(row, totpSecret)
+      await admin.query('UPDATE ok_identity.accounts SET totp_key_id=$2,totp_secret=$3,totp_confirmed=true WHERE id=$1 AND NOT totp_confirmed', [row.id, sealed.keyId, sealed.ciphertext])
+    }
+    now += 30_000
+    return { username, password: value, code: totpCode(totpSecret, totpStep(now)) }
+  }
+  const login = async (username, value = password) => sessions.resolve((await identity.login(await creds(username, value), 'test')).cookie)
   const manage = (operation, context, input) => identity.manage(operation, context, input, 'test')
   const account = async (username) => (await admin.query('SELECT * FROM ok_identity.accounts WHERE username=$1', [username])).rows[0]
 
@@ -50,8 +63,9 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
     runtimeUrl.password = 'disposable-runtime-only'
     runtime = new pg.Pool({ connectionString: runtimeUrl.toString(), max: 10 })
     sessions = new PostgresSessionStore({ allowedMethods: ['Bootstrap', 'Local'], pool: runtime, codec: new SessionEnvelopeCodec({ primaryKeyId: 'k', keys: { k: Buffer.alloc(32, 1) } }), deploymentEpoch: 'test-epoch', authorizationRevisionValidator: async () => true })
-    identity = new LocalIdentity({ pool: runtime, sessions, throttle: new PostgresLocalAccessThrottle({ pool: ordinaryThrottlePool(runtime), pepper: Buffer.alloc(32, 2) }), scope, authorizationRevision: 'mapping-1' })
-    sessions.contextValidator = (context, db) => identity.current(context, db)
+    identity = new LocalIdentity({ pool: runtime, sessions, throttle: new PostgresLocalAccessThrottle({ pool: ordinaryThrottlePool(runtime), pepper: Buffer.alloc(32, 2) }), scope, authorizationRevision: 'mapping-1',
+      codec: sessions.codec, clock: () => now })
+    sessions.contextValidator = (context, db, options) => identity.current(context, db, options)
     for (const level of ['log', 'info', 'warn', 'error']) vi.spyOn(console, level).mockImplementation((...args) => { logged.push(args.join(' ')) })
   }, 30000)
   beforeEach(async () => {
@@ -74,7 +88,7 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
     expect(created.resetCode).toMatch(/^([0-9A-HJKMNP-TV-Z]{4}-){4}[0-9A-HJKMNP-TV-Z]{4}$/)
     expect(created.user).toMatchObject({ username: 'alice', administrator: false, enabled: true, resetPending: true })
     expect(Date.parse(created.resetExpiresAt) - Date.now()).toBeGreaterThan(14 * 60_000)
-    expect(await status(identity.login({ username: 'alice', password }, 't'))).toBe(401)
+    expect(await status(identity.login(await creds('alice'), 't'))).toBe(401)
     expect(await status(identity.redeem({ username: 'alice', code: 'AAAA-AAAA-AAAA-AAAA-AAAA', password: newPassword }, 't'))).toBe(401)
     expect(await status(identity.redeem({ username: 'admin-one', code: created.resetCode, password: newPassword }, 't'))).toBe(401)
     // Codes are accepted case-insensitively and without separators.
@@ -101,7 +115,7 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
   it('changes roles with session revocation and the last-admin and self guards', async () => {
     const actor = await login('admin-one')
     const { user: bob } = await manage('create', actor, { username: 'bob', password, consoleReader: true })
-    const readerSession = await identity.login({ username: 'bob', password }, 't')
+    const readerSession = await identity.login(await creds('bob'), 't')
     const promoted = await manage('set-role', actor, { id: bob.id, role: 'Administrator' })
     expect(promoted.user).toMatchObject({ administrator: true })
     expect(await sessions.resolve(readerSession.cookie)).toBeNull()
@@ -126,10 +140,10 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
   it('reset revokes sessions and the old password; enable requires a new code', async () => {
     const actor = await login('admin-one')
     const { user: dave } = await manage('create', actor, { username: 'dave', password, consoleReader: true })
-    const daveSession = await identity.login({ username: 'dave', password }, 't')
+    const daveSession = await identity.login(await creds('dave'), 't')
     const reset = await manage('reset', actor, { id: dave.id })
     expect(await sessions.resolve(daveSession.cookie)).toBeNull()
-    expect(await status(identity.login({ username: 'dave', password }, 't'))).toBe(401)
+    expect(await status(identity.login(await creds('dave'), 't'))).toBe(401)
     // A second reset replaces the first code.
     const again = await manage('reset', actor, { id: dave.id })
     expect(await status(identity.redeem({ username: 'dave', code: reset.resetCode, password: newPassword }, 't'))).toBe(401)
@@ -138,7 +152,7 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
     expect(await status(manage('reset', actor, { id: dave.id }))).toBe(409)
     const enabled = await manage('enable', actor, { id: dave.id })
     expect(enabled.user).toMatchObject({ enabled: true, resetPending: true })
-    expect(await status(identity.login({ username: 'dave', password }, 't'))).toBe(401)
+    expect(await status(identity.login(await creds('dave'), 't'))).toBe(401)
     await identity.redeem({ username: 'dave', code: enabled.resetCode, password: newPassword }, 't')
     expect(await login('dave', newPassword)).not.toBeNull()
     expect(await status(manage('enable', actor, { id: dave.id }))).toBe(409)
@@ -153,7 +167,7 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
     expect(await status(identity.changePassword(erin, { currentPassword: password, newPassword: 'short' }, 't'))).toBe(400)
     expect(await identity.changePassword(erin, { currentPassword: password, newPassword }, 't')).toEqual({ changed: true })
     expect(await status(identity.changePassword(erin, { currentPassword: newPassword, newPassword: password }, 't'))).toBe(403)
-    expect(await status(identity.login({ username: 'erin', password }, 't'))).toBe(401)
+    expect(await status(identity.login(await creds('erin'), 't'))).toBe(401)
     expect(await login('erin', newPassword)).not.toBeNull()
     expect(await status(identity.changePassword(bootstrap, { currentPassword: password, newPassword }, 't'))).toBe(403)
   })

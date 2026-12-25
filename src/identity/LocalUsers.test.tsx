@@ -19,6 +19,7 @@ const client = (overrides = {}) => ({
   disable: vi.fn(async () => ({ user: { ...bob, enabled: false } })),
   enable: vi.fn(async () => issued(bob)),
   reset: vi.fn(async () => issued(bob)),
+  resetMfa: vi.fn(async () => ({ user: { ...bob, mfaEnrolled: false } })),
   changePassword: vi.fn(async () => ({ changed: true as const })),
   policy: vi.fn(async () => ({ lifetimeDays: 30 as number | null, updatedAt: '2026-12-19T10:00:00Z' })),
   setPolicy: vi.fn(async (lifetimeDays: number | null) => ({ lifetimeDays, updatedAt: '2026-12-19T11:00:00Z' })),
@@ -128,6 +129,17 @@ describe('OK-260 Users page', () => {
     expect(within(drawer).getByText(/ends all of their kubeconfig credentials/)).toBeInTheDocument()
     fireEvent.click(within(drawer).getByRole('button', { name: 'Confirm disable' }))
     expect(await within(drawer).findByRole('alert')).toHaveTextContent('The last enabled administrator cannot be disabled.')
+  })
+
+  it('resets another user\'s authenticator and offers no reset without an enrolled factor', async () => {
+    const enrolledBob = { ...bob, resetPending: false, mfaEnrolled: true }
+    const api = client({ list: vi.fn(async () => [{ ...admin, mfaEnrolled: true }, enrolledBob]) })
+    render(<LocalUsers currentUsername="admin-one" onSessionEnded={vi.fn()} client={api}/>)
+    const drawer = await manage('bob')
+    expect(within(drawer).getByText('Enrolled (TOTP)')).toBeInTheDocument()
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Reset MFA' }))
+    expect(api.resetMfa).toHaveBeenCalledWith(bob.id)
+    expect(await screen.findByText(/Reset the authenticator of bob/)).toBeInTheDocument()
   })
 
   it('changes a role from the user drawer', async () => {

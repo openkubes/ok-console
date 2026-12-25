@@ -12,6 +12,7 @@ import { handleSessionHttp } from './httpSession.mjs'
 import { digestSessionValue } from './session.mjs'
 import { pgQuery } from './pgFailure.mjs'
 import { startErrorCode } from './oidc.mjs'
+import { SessionEnvelopeCodec } from './envelope.mjs'
 const exec = promisify(execFile)
 const id = 'corr-00000000-0000-4000-8000-000000000001'
 const cookie = '__Host-ok_console_session=' + 'a'.repeat(43)
@@ -60,7 +61,7 @@ it('J3 local identity transaction evicts a timed-out session-create client witho
     socket.write(complete)
   })
   const sessions = new PostgresSessionStore({ allowedMethods: ['OIDC', 'BreakGlass', 'Bootstrap', 'Local'], pool, codec, deploymentEpoch: 'epoch-123' })
-  const identity = new LocalIdentity({ pool, sessions })
+  const identity = new LocalIdentity({ pool, sessions, codec: new SessionEnvelopeCodec({ primaryKeyId: 'k', keys: { k: Buffer.alloc(32, 1) } }) })
   const input = {
     subject: { id: 'u1', providerId: 'installation-local', subjectId: 'u1', displayName: 'u1', method: 'Local', assurance: ['Password', 'LocalDevelopment'] },
     scope: { environmentId: 'env', tenantIds: ['platform'] }, permissions: ['platform.read'], authorizationRevision: 'local:u1:1',
@@ -74,7 +75,7 @@ it('J3 local identity transaction evicts a timed-out session-create client witho
 })
 it('J3 local identity successful transaction returns its healthy client to the pool', async () => {
   const { pool, count } = await serve(socket => socket.write(complete))
-  const identity = new LocalIdentity({ pool })
+  const identity = new LocalIdentity({ pool, codec: new SessionEnvelopeCodec({ primaryKeyId: 'k', keys: { k: Buffer.alloc(32, 1) } }) })
   await expect(identity.transaction(db => db.query('SELECT 1'))).resolves.toMatchObject({ command: 'SELECT' })
   expect(pool.idleCount).toBe(1)
   await expect(pool.query('SELECT 1')).resolves.toMatchObject({ command: 'SELECT' })

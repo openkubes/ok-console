@@ -43,9 +43,47 @@ Open the printed origin (default `https://127.0.0.1:8787`) and sign in as `alice
 The browser must trust the per-environment CA printed by `dev-up`. Import it into a
 dedicated browser profile rather than your system keychain.
 
+### Local TOTP (mandatory)
+
+Every Local account signs in with password **and** an authenticator code (RFC 6238 TOTP: SHA-1, 6 digits, 30 s).
+An account without an authenticator gets a session that can only enrol one: sign in with the code field left
+empty, choose **Show authenticator secret**, add it to an authenticator app, and confirm with a code. Then sign in
+again with the *next* code; each 30-second code is accepted once.
+
+Because `make dev-admin create …` signs in as the named administrator, enrol that administrator in the browser
+first. For development and QA accounts you may keep the secret in a private file instead of a phone app, and
+compute codes from it. Never commit the file, paste it into tickets or log a code:
+
+```sh
+umask 077
+pbpaste | node scripts/dev/localTotp.mjs save ~/.okdev-secrets/dev-admin.totp   # the setup key shown once at enrolment
+node scripts/dev/localTotp.mjs code ~/.okdev-secrets/dev-admin.totp             # current code; the file must be 0600
+```
+
+Automation (labs, e2e) uses `signInWithTotp()` from the same module: it enrols an account on its first sign-in,
+writes the secret to the given 0600 file and waits for a fresh time step between sign-ins. An administrator can
+reset another account's authenticator (**Users → Manage → Reset MFA**); that signs the account out and it enrols
+again at the next sign-in (delete its stale secret file). Bootstrap recovery also clears the administrator's
+authenticator. The OK-258 Kubernetes profile keeps its client-certificate possession factor and needs no TOTP.
+
+### Attended first administrator (bootstrap-admin)
+
+Instead of `make dev-admin ARGS="initialize …"` through the Bootstrap account, the first administrator can be created
+with the attended command a Helm installation uses inside the Console pod. It connects with the Console's own database
+configuration, requires a terminal, reads the username and password from a hidden prompt and refuses once any
+administrator exists:
+
+```sh
+set -a; . "$(make -s dev-config | awk '/^state dir/ {print $3}')/ok-local.env"; set +a   # paths only, no secrets
+node bff/cli/bootstrapAdmin.mjs --reason "Initial dev installation"
+# In a pod: kubectl exec -it <console-pod> -- /nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason "Initial installation"
+```
+
+The audit record (`Initialized`, actor `bootstrap`, reason and host) is written in the same transaction.
+
 | Command | Effect |
 | --- | --- |
-| `make dev-up` | Starts PostgreSQL, the local clusters and the BFF; applies idempotent migrations 001–014; rebuilds `dist/` unless `OKDEV_SKIP_BUILD=true` |
+| `make dev-up` | Starts PostgreSQL, the local clusters and the BFF; applies idempotent migrations 001–021; rebuilds `dist/` unless `OKDEV_SKIP_BUILD=true` |
 | `make dev-restart` | Stops the BFF, rebuilds and starts it again. Use after frontend or BFF changes, and after registering the workload cluster |
 | `make dev-down` | Stops the BFF and the PostgreSQL container. **The database volume, credentials and both kind clusters are kept** |
 | `make dev-env` | Prints the shell settings for running the Console's install command against the workload cluster |
@@ -108,7 +146,7 @@ default 8795) to add a third kind cluster for **Native Kubernetes access** (ADR-
    (`create localsubjectaccessreviews` in `demo`) that lets the Console verify Developer inventory with Kubernetes.
 2. As a Local administrator, open **Register Existing Cluster**, choose **Private mTLS pull** and the native cluster, and
    run the install command in an attended terminal:
-   `eval "$(OKDEV_ENV_CLUSTER=<name> make -s dev-env)"`. The installer asks for the administrator's username and password.
+   `eval "$(OKDEV_ENV_CLUSTER=<name> make -s dev-env)"`. The installer asks for the administrator's username, password and authenticator code.
 3. `make dev-restart` again. okdev writes the native issuer profile (with a fresh one-hour issuer seed) and the Developer
    can download **Native Kubernetes access** on that cluster's Access tab.
 

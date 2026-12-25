@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createKdf, KdfUnavailableError } from './kdf.mjs'
 import { createLocalAccessVerifier } from './localAccess.mjs'
 import { LocalIdentity } from './localIdentity.mjs'
+import { SessionEnvelopeCodec } from './envelope.mjs'
 
 const FAST = { N: 1024, r: 8, p: 1 }
 const salt = Buffer.alloc(16, 7)
@@ -214,7 +215,7 @@ describe('login paths use the bounded derivation', () => {
     const reservation = { blocked: false, principalWindow: '1', globalWindow: '2' }
     const throttle = { reserve: vi.fn(async () => reservation), release: vi.fn(async () => ({ released: true })), success: vi.fn() }
     const pool = { query: vi.fn(async () => ({ rows: [] })) }
-    const identity = new LocalIdentity({ pool, sessions: {}, throttle, scope: {}, authorizationRevision: 'r', kdf })
+    const identity = new LocalIdentity({ pool, sessions: {}, throttle, scope: {}, authorizationRevision: 'r', kdf, codec: new SessionEnvelopeCodec({ primaryKeyId: 'k', keys: { k: Buffer.alloc(32, 1) } }) })
     await expect(identity.login({ username: 'admin-one', password: 'correct horse battery staple' }, 'c')).rejects.toMatchObject({ status: 503 })
     expect(throttle.release).toHaveBeenCalledExactlyOnceWith('ordinary:admin-one', reservation)
     expect(throttle.success).not.toHaveBeenCalled()
@@ -222,7 +223,7 @@ describe('login paths use the bounded derivation', () => {
 
   it('maps an ordinary-login KDF deadline to 503 and frees the slot after the worker exits', async () => {
     const kdf = kdfFor({ slots: 2, deadlineMs: 100, workerFactory: stuckFactory })
-    const identity = new LocalIdentity({ pool: {}, sessions: {}, throttle: {}, scope: {}, authorizationRevision: 'r', kdf })
+    const identity = new LocalIdentity({ pool: {}, sessions: {}, throttle: {}, scope: {}, authorizationRevision: 'r', kdf, codec: new SessionEnvelopeCodec({ primaryKeyId: 'k', keys: { k: Buffer.alloc(32, 1) } }) })
     await expect(identity.hash('password', salt)).rejects.toMatchObject({ status: 503 })
     expect(identity.hashing).toBe(1)
     await until(() => identity.hashing === 0)

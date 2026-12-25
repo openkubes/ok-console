@@ -10,7 +10,7 @@ const connectionString = process.env.OK_CONSOLE_TEST_POSTGRES_URL
 const suite = connectionString ? describe : describe.skip
 const MIGRATIONS = ['001_console_sessions', '002_oidc_transactions', '003_local_access_throttle', '004_local_access_audit',
   '005_local_identity', '006_cluster_enrollments', '007_enrollment_authentication_method', '008_outbound_enrollment',
-  '009_enrollment_lifecycle', '010_pull_to_outbound', '011_local_gateway', '012_local_user_management', '013_local_gateway_credentials', '014_credential_lifetime_policy', '015_credential_inventory', '016_multiple_credentials', '017_native_access']
+  '009_enrollment_lifecycle', '010_pull_to_outbound', '011_local_gateway', '012_local_user_management', '013_local_gateway_credentials', '014_credential_lifetime_policy', '015_credential_inventory', '016_multiple_credentials', '017_native_access', '021_local_mfa']
 
 suite('PostgreSQL Local gateway credentials (OK-261)', () => {
   it('issues 30-day credentials independent of sessions, keeps earlier ones (OK-262), revokes and expires them', async () => {

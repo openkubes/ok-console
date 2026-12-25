@@ -27,7 +27,10 @@ export const localIdentityPeer = (env, socket) => env.OK_CONSOLE_PROFILE !== KUB
 const ROOT = '/api/console/v0/local-identity'
 // Public operations authenticate by credential; every other operation requires a session.
 const PUBLIC = new Set(['login', 'redeem'])
-const OPERATIONS = new Set(['directory','login','initialize','create','list','disable','recover','enable','set-role','reset','redeem','change-password','policy','set-policy','credentials','revoke-credential'])
+const OPERATIONS = new Set(['directory','login','initialize','create','list','disable','recover','enable','set-role','reset','redeem','change-password','policy','set-policy','credentials','revoke-credential',
+  'mfa-enrol','mfa-confirm','reset-mfa'])
+// The only operations an enrolment-limited session (Local account without a confirmed TOTP factor) can call.
+const ENROLMENT = new Set(['mfa-enrol', 'mfa-confirm'])
 const READS = new Set(['list', 'policy', 'directory'])
 const REJECTION = JSON.stringify({ error: { code: 'LOCAL_IDENTITY_REJECTED', message: 'Local identity request could not be completed.' } })
 
@@ -44,7 +47,7 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
     if (method === 'POST' && request.headers.origin !== expectedOrigin) throw new IdentityError(403)
     let context
     if (!PUBLIC.has(operation)) {
-      context = await sessions.resolve(request.headers.cookie, { touch: false })
+      context = await sessions.resolve(request.headers.cookie, { touch: false, ...(ENROLMENT.has(operation) ? { enrolment: true } : {}) })
       if (!context) throw new IdentityError(401)
       if (method === 'POST' && !validateCsrf({ method, origin: request.headers.origin, expectedOrigin, token: request.headers['x-csrf-token'], context })) throw new IdentityError(403)
     }
@@ -69,7 +72,8 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
         response,
         write: () => {
           response.writeHead(200, { ...headers, 'Set-Cookie': [issued.cookie, issued.csrfCookie] })
-          response.end(JSON.stringify(issued.session))
+          // An enrolment-limited session carries no projection: the client only enrols and then signs in again.
+          response.end(JSON.stringify(issued.mfaEnrolmentRequired ? { mfaEnrolmentRequired: true } : issued.session))
         },
         revoke: () => sessions.revoke(issued.cookie, RESPONSE_FAILED),
         audit: () => audit({ method: 'Local', outcome: 'Revoked', cause: RESPONSE_FAILED, correlationId, reason: WITHDRAWN_REASON }),
@@ -82,6 +86,8 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
     } else {
       const result = operation === 'redeem' ? await identity.redeem(input, correlationId)
         : operation === 'change-password' ? await identity.changePassword(context, input, correlationId)
+        : operation === 'mfa-enrol' ? await identity.enrolMfa(context, correlationId)
+        : operation === 'mfa-confirm' ? await identity.confirmMfa(context, input, correlationId)
         : await identity.manage(operation, context, input, correlationId)
       response.writeHead(200, headers)
       response.end(JSON.stringify(result))

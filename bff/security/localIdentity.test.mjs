@@ -52,6 +52,28 @@ describe('OK-260 user-management routes', () => {
     expect(await call(handler, 'delete')).toBe(404)
     expect(await call(handler, 'redeem', { method: 'GET' })).toBe(405)
   })
+  it('resolves an enrolment-limited session only for the MFA enrolment operations', async () => {
+    const resolve = vi.fn(async () => null)
+    const identity = { enrolMfa: vi.fn(), confirmMfa: vi.fn(), manage: vi.fn(), changePassword: vi.fn() }
+    const handler = createLocalIdentityHttp({ identity, sessions: { resolve }, expectedOrigin: origin })
+    for (const operation of ['mfa-enrol', 'mfa-confirm', 'reset-mfa', 'change-password', 'create']) expect(await call(handler, operation)).toBe(401)
+    expect(resolve.mock.calls.map(([, options]) => options)).toEqual([{ touch: false, enrolment: true }, { touch: false, enrolment: true },
+      { touch: false }, { touch: false }, { touch: false }])
+    expect(identity.enrolMfa).not.toHaveBeenCalled()
+    expect(identity.confirmMfa).not.toHaveBeenCalled()
+    expect(await call(handler, 'mfa-enrol', { method: 'GET' })).toBe(405)
+  })
+  it('answers an enrolment-limited login without a session projection', async () => {
+    let status, body, headers
+    const response = { writeHead: (code, value) => { status = code; headers = value }, end: (value) => { body = value }, headersSent: false }
+    const identity = { login: vi.fn(async () => ({ cookie: 'c', csrfCookie: 'x', session: { data: { subject: { displayName: 'admin-one' } } }, mfaEnrolmentRequired: true })) }
+    const handler = createLocalIdentityHttp({ identity, sessions: { resolve: async () => null }, expectedOrigin: origin })
+    const request = Object.assign((async function* () { yield Buffer.from('{"username":"admin-one","password":"p"}') })(), { method: 'POST', headers: { origin, 'content-type': 'application/json' }, socket: {} })
+    await handler({ request, response, pathname: '/api/console/v0/local-identity/login', correlationId: 'test' })
+    expect(status).toBe(200)
+    expect(JSON.parse(body)).toEqual({ mfaEnrolmentRequired: true })
+    expect(headers['Set-Cookie']).toEqual(['c', 'x'])
+  })
   it('keeps every operation except login closed when management is disabled', async () => {
     const identity = { redeem: vi.fn() }
     const handler = createLocalIdentityHttp({ identity, sessions: { resolve: async () => null }, expectedOrigin: origin, management: false })

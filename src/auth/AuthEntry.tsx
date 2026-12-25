@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { localUsersEnabled } from '../identity/localUsersClient'
-import { ConsoleAuthError, type AuthMode, type LocalAccessCredentials } from './authClient'
+import { ConsoleAuthError, MfaEnrolmentRequiredError, confirmMfa, enrolMfa, type AuthMode, type LocalAccessCredentials, type MfaEnrolment } from './authClient'
 import { PoweredBy, useBrandTerms, useBranding } from '../branding/BrandingContext'
 
 export type PrototypeSession = {
@@ -226,6 +226,47 @@ function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStart
   </>
 }
 
+// Forced first-sign-in enrolment (mandatory Local TOTP). The secret is shown once, kept in memory only, and the user
+// signs in again with password and a later code after confirming.
+function MfaEnrolmentStep({ onDone, onCancel, enrol = enrolMfa, confirm = confirmMfa }: {
+  onDone: () => void
+  onCancel: () => void
+  enrol?: () => Promise<MfaEnrolment>
+  confirm?: (code: string) => Promise<void>
+}) {
+  const [enrolment, setEnrolment] = useState<MfaEnrolment | null>(null)
+  const [code, setCode] = useState('')
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  const start = async () => {
+    setPending(true); setError('')
+    try { setEnrolment(await enrol()) } catch (failure) { setError(failure instanceof ConsoleAuthError ? failure.message : 'Authenticator enrolment could not be started.') }
+    finally { setPending(false) }
+  }
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (pending) return
+    setPending(true); setError('')
+    try { await confirm(code); setEnrolment(null); onDone() }
+    catch (failure) { setError(failure instanceof ConsoleAuthError ? failure.message : 'The code was not accepted.') }
+    finally { setCode(''); setPending(false) }
+  }
+  return <>
+    <button className="auth-back" type="button" onClick={onCancel}>← Back to sign-in</button>
+    <div className="auth-heading"><span className="auth-kicker">Two-factor authentication</span><h1>Enrol an authenticator</h1><p>Your account needs an authenticator app (TOTP) before you can use the Console. The secret is shown only once.</p></div>
+    {!enrolment ? <>
+      {error && <div className="auth-error" role="alert">{error}</div>}
+      <button className="auth-primary" type="button" disabled={pending} onClick={() => void start()}>{pending ? 'Preparing…' : 'Show authenticator secret'}</button>
+    </> : <form className="auth-local-form" onSubmit={submit}>
+      <label><span>Setup key (base32)</span><input readOnly value={enrolment.secret} aria-label="Setup key" spellCheck={false}/><small>Add it to your authenticator as a time-based key (SHA-1, 6 digits, 30 seconds).</small></label>
+      <label><span>Authenticator URI</span><textarea readOnly value={enrolment.otpauthUri} aria-label="Authenticator URI" rows={3} spellCheck={false}/></label>
+      <label><span>Authenticator code</span><input required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}/></label>
+      {error && <div className="auth-error" role="alert">{error}</div>}
+      <button className="auth-primary" disabled={pending || code.length !== 6} type="submit">{pending ? 'Confirming…' : 'Confirm authenticator'}</button>
+    </form>}
+  </>
+}
+
 function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError, onRetry, federated, onBack }: {
   onAuthenticated: (session: PrototypeSession) => void
   onAuthenticateLocal?: (credentials: LocalAccessCredentials) => Promise<PrototypeSession>
@@ -236,29 +277,39 @@ function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError
 }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [code, setCode] = useState('')
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [pending, setPending] = useState(false)
+  const [enrolling, setEnrolling] = useState(false)
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (pending) return
     setPending(true)
-    setError('')
+    setError(''); setNotice('')
     try {
-      const session = await onAuthenticateLocal?.({ username, password, reason: '' })
+      const session = await onAuthenticateLocal?.({ username, password, reason: '', ...(code ? { code } : {}) })
       if (!session) throw new Error()
       setPassword('')
       onAuthenticated(session)
-    } catch { setError('Local sign-in could not be completed.') }
-    finally { setPassword(''); setPending(false) }
+    } catch (failure) {
+      if (failure instanceof MfaEnrolmentRequiredError) setEnrolling(true)
+      else setError('Local sign-in could not be completed.')
+    }
+    finally { setPassword(''); setCode(''); setPending(false) }
   }
+  if (enrolling) return <MfaEnrolmentStep onCancel={() => setEnrolling(false)}
+    onDone={() => { setEnrolling(false); setNotice('Authenticator enrolled. Sign in with your password and the next code from your authenticator.') }}/>
   return <>
     {onBack && <button className="auth-back" type="button" onClick={onBack}>← Back to sign-in</button>}
-    <div className="auth-heading"><span className="auth-kicker">Local sign-in</span><h1>Sign in to <BrandShortName/></h1><p>{onBack ? 'Enter your Local username and password.' : federated ? 'Local sign-in requires your approved client certificate and password.' : 'Local development · ok-local · password authentication without MFA. No external identity provider is required.'}</p></div>
+    <div className="auth-heading"><span className="auth-kicker">Local sign-in</span><h1>Sign in to <BrandShortName/></h1><p>{onBack ? 'Enter your Local username and password.' : federated ? 'Local sign-in requires your approved client certificate and password.' : 'Local development · ok-local · password and authenticator code (TOTP). No external identity provider is required.'}</p></div>
     {serviceError && <div className="auth-error" role="alert">{serviceError}{onRetry && <button type="button" className="auth-text-button" onClick={onRetry}>Retry session check</button>}</div>}
     {federated && <button className="auth-primary" type="button" onClick={federated}>Continue with identity provider</button>}
     <form className="auth-local-form" onSubmit={submit}>
       <label><span>Username</span><input required value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" maxLength={32}/></label>
       <label><span>Password</span><input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" maxLength={256}/></label>
+      <label><span>Authenticator code</span><input aria-label="Authenticator code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}/><small>First sign-in without an authenticator: leave empty to enrol one.</small></label>
+      {notice && <div className="auth-note" role="status">{notice}</div>}
       {error && <div className="auth-error" role="alert">{error}</div>}
       <button className="auth-primary" disabled={pending} type="submit">{pending ? 'Signing in…' : 'Sign in'}</button>
     </form><p className="auth-privacy">Signing in grants no Kubernetes privileges.{localUsersEnabled && <> Have a one-time code? <a href="#/set-password">Set your password</a>.</>}</p>

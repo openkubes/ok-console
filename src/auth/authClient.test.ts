@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ConsoleAuthError, createConsoleAuthClient } from './authClient'
+import { ConsoleAuthError, MfaEnrolmentRequiredError, confirmMfa, createConsoleAuthClient, enrolMfa } from './authClient'
 
 const session = {
   apiVersion: 'auth.console.openkubes.io/v0alpha1',
@@ -142,6 +142,19 @@ describe('Console auth client', () => {
 })
 
 describe('OK-214 ordinary local client boundary', () => {
+  it('reports an enrolment-limited sign-in as MfaEnrolmentRequiredError and sends the CSRF token for enrolment', async () => {
+    const auth = createConsoleAuthClient({ mode: 'local', fetcher: async () => new Response(JSON.stringify({ mfaEnrolmentRequired: true }), { status: 200 }) })
+    await expect(auth.authenticateLocal({ username: 'reader', password: 'disposable-example-password', reason: '' })).rejects.toBeInstanceOf(MfaEnrolmentRequiredError)
+    // Exceptional access never accepts the enrolment marker as a session.
+    const bootstrap = createConsoleAuthClient({ mode: 'bootstrap', fetcher: async () => new Response(JSON.stringify({ mfaEnrolmentRequired: true }), { status: 200 }) })
+    await expect(bootstrap.authenticateLocal({ username: 'b', password: 'p', reason: 'Emergency recovery attempt' })).rejects.not.toBeInstanceOf(MfaEnrolmentRequiredError)
+    const token = 'a'.repeat(43)
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ secret: 'JBSWY3DP', otpauthUri: 'otpauth://totp/x?secret=JBSWY3DP' }), { status: 200 }))
+    await expect(enrolMfa(fetcher, () => `__Host-ok_console_csrf=${token}`)).resolves.toMatchObject({ secret: 'JBSWY3DP' })
+    expect(fetcher).toHaveBeenCalledWith('/api/console/v0/local-identity/mfa-enrol', expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ 'X-CSRF-Token': token }) }))
+    await expect(confirmMfa('123456', async () => new Response('{}', { status: 401 }), () => '')).rejects.toThrow('The code was not accepted')
+    await expect(enrolMfa(async () => new Response(JSON.stringify({ secret: 'x', otpauthUri: 'https://evil.example' }), { status: 200 }), () => '')).rejects.toBeInstanceOf(ConsoleAuthError)
+  })
   it('uses a separate same-origin login and accepts only the ordinary Local method', async () => {
     const ordinary = { ...localSession, data: { ...localSession.data, subject: { ...localSession.data.subject, method: 'Local', assurance: ['Password','LocalDevelopment'] } } }
     const fetcher = vi.fn(async () => new Response(JSON.stringify(ordinary), { status: 200 }))

@@ -26,12 +26,13 @@ export const localIdentityPeer = (env, socket) => env.OK_CONSOLE_PROFILE !== KUB
 
 const ROOT = '/api/console/v0/local-identity'
 // Public operations authenticate by credential; every other operation requires a session.
-const PUBLIC = new Set(['login', 'redeem'])
+// setup-status and setup (founder D3) exist only until the first Super Admin; setup authenticates by its single-use code.
+const PUBLIC = new Set(['login', 'redeem', 'setup-status', 'setup'])
 const OPERATIONS = new Set(['directory','login','initialize','create','list','disable','recover','enable','set-role','reset','redeem','change-password','policy','set-policy','credentials','revoke-credential',
-  'mfa-enrol','mfa-confirm','reset-mfa','assignments','assign-access','revoke-access'])
+  'mfa-enrol','mfa-confirm','reset-mfa','assignments','assign-access','revoke-access','setup-status','setup'])
 // The only operations an enrolment-limited session (Local account without a confirmed TOTP factor) can call.
 const ENROLMENT = new Set(['mfa-enrol', 'mfa-confirm'])
-const READS = new Set(['list', 'policy', 'directory', 'assignments'])
+const READS = new Set(['list', 'policy', 'directory', 'assignments', 'setup-status'])
 const REJECTION = JSON.stringify({ error: { code: 'LOCAL_IDENTITY_REJECTED', message: 'Local identity request could not be completed.' } })
 
 export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, audit = async () => {}, allowPeer = () => true, management = true, ready = async () => true }) => async ({ request, response, pathname, correlationId }) => {
@@ -84,7 +85,10 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
         log: (cause, error) => console.error(JSON.stringify({ correlationId: boundedCorrelation(correlationId), event: 'LOCAL_IDENTITY_FAILED', cause, errorCode: startErrorCode(error) })),
       })
     } else {
+      if ((operation === 'setup' || operation === 'setup-status') && !await ready()) throw new IdentityError()
       const result = operation === 'redeem' ? await identity.redeem(input, correlationId)
+        : operation === 'setup-status' ? { setupRequired: await identity.setupRequired() }
+        : operation === 'setup' ? await identity.setup(input, correlationId)
         : operation === 'change-password' ? await identity.changePassword(context, input, correlationId)
         : operation === 'mfa-enrol' ? await identity.enrolMfa(context, correlationId)
         : operation === 'mfa-confirm' ? await identity.confirmMfa(context, input, correlationId)

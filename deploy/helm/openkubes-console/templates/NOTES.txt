@@ -15,16 +15,18 @@ PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled
    changing it never resets an account. Delete it after the first sign-in.
 {{- else }}
 
-2. Create the first administrator (attended, one time). The Console has no account and refuses
-   every Local sign-in until you do this. Your own Kubernetes RBAC (pods/exec in this namespace)
-   is the authority; username and password are read from the protected TTY prompt, never from
-   flags, environment or files. The new administrator enrols TOTP at first sign-in.
+2. Create the first Super Admin in the browser. Get a single-use setup code (valid 15 minutes):
+
+     kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "okc.console" . }} -- /nodejs/bin/node bff/cli/setupCode.mjs
+
+   Open the Console (step 3) and enter the code with your username and password. Your own
+   Kubernetes RBAC (pods/exec in this namespace) is the authority. It works only while no
+   administrator exists. There is no default password.
+
+   Terminal alternative (same one-time step):
 
      kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ include "okc.console" . }} -- \
        /nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
-
-   It refuses when any administrator already exists. There is no default password, generated
-   admin secret or setup URL.
 {{- end }}
 {{- end }}
 

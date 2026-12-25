@@ -41,7 +41,8 @@ import { kubeconfigClusterId, localKubeconfig, localKubeconfigCluster } from './
 import { wjaxLocalPreviewEnabled } from './wjax/localPreview'
 import LocalUsers from './identity/LocalUsers'
 import SetPassword from './identity/SetPassword'
-import { localUsersEnabled } from './identity/localUsersClient'
+import FirstSetup from './identity/FirstSetup'
+import { localUsersEnabled, setupRequired } from './identity/localUsersClient'
 import { AddOns, AddOnsNavLink } from './addons/AddOns'
 import { Settings } from './settings/Settings'
 import { GitOpsSkillsPreview, PlannedBadge } from './roadmap/GitOpsSkillsPreview'
@@ -1132,8 +1133,17 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
   const vmCoverage = useConnectedVirtualMachines(session ? data : undefined, page === 'virtual-machines', session, endSession)
+  // Founder D3: a fresh installation opens the browser first-time setup instead of the sign-in.
+  const [needsSetup, setNeedsSetup] = useState(false)
+  useEffect(() => {
+    if (session || !localUsersEnabled || authStatus === 'checking') return
+    let active = true
+    void setupRequired().then(value => { if (active) setNeedsSetup(value) })
+    return () => { active = false }
+  }, [session, authStatus])
   if (authStatus === 'checking') return <AuthLoading/>
   if (!session && demoAuthentication) return <DemoSessionNotice title={entryTitle}/>
+  if (!session && needsSetup && localUsersEnabled) return <FirstSetup onDone={() => setNeedsSetup(false)}/>
   if (!session && page === 'set-password' && localUsersEnabled) return <SetPassword onDone={() => { window.location.hash = '#/overview' }}/>
   if (!session) return <AuthEntry onAuthenticated={setSession} authMode={auth.mode} onStartOidc={auth.startOidc} onAuthenticateLocal={auth.authenticateLocal} onAuthenticateOrdinary={policy.canonicalLocalLogin && auth.mode === 'breakglass' ? credentials => auth.authenticateLocal(credentials, 'Local') : undefined} serviceError={authError} onRetry={() => setAuthAttempt((attempt) => attempt + 1)}/>
   const publicDemo = publicDemoBuild() && auth.mode === 'prototype' && consoleDataMode === 'fixture'

@@ -25,19 +25,27 @@ No Console image is published for this chart yet.
 
 ## First administrator (Local identity)
 
-After install the Console has no account and refuses every Local sign-in. Create the first administrator with an
-attended, one-time command:
+After install the Console has no account. Until the first Super Admin exists, the Console opens a first-time setup
+page instead of the sign-in. All three ways below share one one-time initialization: the first to finish creates the
+Super Admin, the others then refuse. Every way is audited (actor `bootstrap`). There is no default password.
+
+**Browser (default).** Get a single-use setup code with your own cluster access (`pods/exec` in the release
+namespace). Open the Console and enter it with the username and password you choose:
+
+```sh
+kubectl -n openkubes exec deploy/console-console -- /nodejs/bin/node bff/cli/setupCode.mjs
+```
+
+- The code is valid once, for 15 minutes. Running the command again replaces it. Only its digest is stored.
+- A failed attempt, such as a weak password, keeps the code. Repeated wrong codes are throttled.
+
+**Terminal.** The attended alternative reads username and password from a protected TTY prompt:
 
 ```sh
 kubectl -n openkubes exec -it deploy/console-console -- /nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
 ```
 
-- Authority is your own Kubernetes RBAC: `pods/exec` in the release namespace.
-- Username and password are read from the protected TTY prompt.
-- The command refuses when an administrator already exists.
-- The administrator enrols TOTP at first sign-in.
-
-There is no default password, no generated admin secret and no setup URL.
+With TOTP Required (the default policy), the Super Admin sets up an authenticator at first sign-in.
 
 ### Unattended first administrator (Helm/GitOps)
 

@@ -54,7 +54,8 @@ export function createSecuritySettingsHandler({ floor, store, identity, authoriz
         token: request.headers['x-csrf-token'], context: actor })) throw new IdentityError(403)
       if (request.headers['content-type']?.split(';')[0] !== 'application/json') throw new IdentityError(415)
       const input = await readJson(request, 4096)
-      if (!validInput(input, writeKeys)) {
+      // The code is optional: tightening needs only the password (founder D1).
+      if (!validInput(input, writeKeys) && !validInput(input, writeKeys.filter(key => key !== 'code'))) {
         throw new IdentityError(400)
       }
       if (input.revision !== current.revision) throw new IdentityError(409, 'SECURITY_POLICY_CHANGED')

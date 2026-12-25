@@ -79,3 +79,6 @@
 .local-users-access-group > header h3 { margin: 0; font-size: 14px; }
 .local-users-table caption { padding: 10px 16px 0; text-align: left; font-size: 13px; font-weight: 600; }
 .local-users-table caption small { display: inline; color: var(--muted); font-weight: 400; }
+
+.first-setup-command { margin: 8px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--surface-muted, rgba(127, 127, 127, .12));
+  font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }

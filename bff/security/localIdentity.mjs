@@ -43,6 +43,8 @@ const newResetCode = () => [...randomBytes(20)].map((byte) => RESET_ALPHABET[byt
 const normalizeResetCode = (value) => typeof value === 'string' ? value.toUpperCase().replace(/[\s-]/g, '') : ''
 const validResetCode = (value) => /^[0-9A-HJKMNP-TV-Z]{20}$/.test(value)
 const resetDigest = (code) => createHash('sha256').update(code).digest('hex')
+export const SETUP_MINUTES = 15
+export const SETUP_REASON = 'Browser first-time setup with a single-use code'
 const validId = (value) => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
 
 export class LocalIdentity {
@@ -154,7 +156,7 @@ export class LocalIdentity {
   // The directory shows only this installation's environment and tenant (bff/security/directory.mjs).
   directoryView() { return scopeDirectory(this.directory(), this.scope) }
   // auditDetail ({ reason, host }) is recorded with the Initialized event of the attended bootstrap-admin command.
-  async manage(operation, context, input, correlationId, auditDetail) {
+  async manage(operation, context, input, correlationId, auditDetail, setupDigest) {
     if (['assignments', 'assign-access', 'revoke-access'].includes(operation)) return this.assignments(operation, context, input, correlationId)
     if (operation === 'recover' && !this.recoveryEnabled) throw new IdentityError(403)
     const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : operation === 'set-policy' ? POLICY : ADMIN
@@ -212,6 +214,12 @@ export class LocalIdentity {
         if (context.subject.method !== 'Bootstrap' || state.rows[0]?.initialized !== false) throw new IdentityError(409)
         const admins = await db.query('SELECT EXISTS (SELECT 1 FROM ok_identity.accounts WHERE administrator) AS present')
         if (admins.rows[0]?.present !== false) throw new IdentityError(409)
+        // Browser setup (founder D3): the single-use code is consumed in this transaction, so a failure keeps it.
+        if (setupDigest !== undefined) {
+          const consumed = await db.query(`UPDATE ok_identity.state SET setup_digest=NULL, setup_expires_at=NULL
+            WHERE singleton AND setup_digest=$1 AND setup_expires_at > clock_timestamp() RETURNING singleton`, [setupDigest])
+          if (consumed.rowCount !== 1) throw new IdentityError(401)
+        }
       }
       if (operation === 'create' && input.consoleReader !== true) throw new IdentityError(400)
       if (operation === 'create') {
@@ -358,6 +366,51 @@ export class LocalIdentity {
   }
   // Public: username + single-use code + new password. Consumed by one conditional UPDATE, so concurrent
   // redemptions cannot both succeed. Failures are generic and counted by the ordinary login throttle.
+  // Founder D3: browser first-time setup. Whether the installation still needs its first Super Admin.
+  async setupRequired() {
+    const state = await this.pool.query(`SELECT s.initialized OR EXISTS (SELECT 1 FROM ok_identity.accounts WHERE administrator) AS done
+      FROM ok_identity.state s WHERE s.singleton`)
+    return state.rows[0]?.done === false
+  }
+
+  // Issued by the operator's pods/exec authority (bff/cli/setupCode.mjs). Replaces any earlier pending code.
+  async issueSetupCode(minutes = SETUP_MINUTES) {
+    return this.transaction(async (db) => {
+      const state = await db.query('SELECT initialized FROM ok_identity.state WHERE singleton=true FOR UPDATE')
+      const admins = await db.query('SELECT EXISTS (SELECT 1 FROM ok_identity.accounts WHERE administrator) AS present')
+      if (state.rows[0]?.initialized !== false || admins.rows[0]?.present !== false) throw new IdentityError(409)
+      const code = newResetCode()
+      const updated = await db.query(`UPDATE ok_identity.state SET setup_digest=$1, setup_expires_at=clock_timestamp() + make_interval(mins => $2)
+        WHERE singleton RETURNING setup_expires_at`, [resetDigest(normalizeResetCode(code)), minutes])
+      return { code, expiresAt: updated.rows[0].setup_expires_at.toISOString() }
+    })
+  }
+
+  // The same one-time initialize as bootstrap-admin and the existingSecret, authorized by the single-use code.
+  async setup(input, correlationId) {
+    const code = normalizeResetCode(input.code)
+    const deny = async () => {
+      await this.audit(this.pool, 'anonymous', 'unresolved', 'LoginDenied', correlationId)
+      throw new IdentityError(401)
+    }
+    if (!validResetCode(code)) await deny()
+    if (!validUsername(normalizeUsername(input.username)) || !validPassword(input.password)) throw new IdentityError(400)
+    let reservation
+    try { reservation = await this.throttle.reserve('setup:installation') } catch { throw new IdentityError() }
+    if (reservation.blocked) await deny()
+    const context = { subject: { id: 'bootstrap', method: 'Bootstrap' }, scope: this.scope, permissions: [INITIALIZE],
+      authorizationRevision: this.authorizationRevision }
+    try {
+      const result = await this.manage('initialize', context, { username: input.username, password: input.password }, correlationId,
+        { reason: SETUP_REASON, host: 'browser' }, resetDigest(code))
+      try { await this.throttle.success('setup:installation', reservation) } catch { /* initialized */ }
+      return { user: result.user }
+    } catch (error) {
+      if (error?.status === 401) await deny()
+      throw error
+    }
+  }
+
   async redeem(input, correlationId) {
     const username = normalizeUsername(input.username)
     const code = normalizeResetCode(input.code)

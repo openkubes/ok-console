@@ -1,4 +1,5 @@
 import { createLocalGatewayRuntime } from './accessGateway/runtime.mjs'
+import { combineDecisions, createGatewayDecisions } from './security/kubernetesDecisions.mjs'
 import { writeSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { X509Certificate } from 'node:crypto'
@@ -99,13 +100,19 @@ export const createConsoleServer = async ({
     await sessionRuntime.close?.()
     throw error
   }
+  let gatewayRuntime
   const apiHandler = createConsoleBffHandler({
     source: observedStateSource,
     ok162Source,
     enrollment: sessionRuntime.enrollment,
     kubeconfig: sessionRuntime.kubeconfig,
     ...(sessionRuntime.assignments ? { assignments: sessionRuntime.assignments } : {}),
-    ...(sessionRuntime.decisions ? { decisions: sessionRuntime.decisions } : {}),
+    // R1: native decisions (LocalSubjectAccessReview) plus the Local Gateway's own SelfSubjectAccessReview, resolved lazily
+    // because the Gateway runtime starts later. Without either source, the app default denies.
+    ...(sessionRuntime.decisions || sessionRuntime.localGateway ? { decisions: combineDecisions(
+      sessionRuntime.decisions ?? (async () => () => false),
+      createGatewayDecisions({ review: (entry, key) => gatewayRuntime?.review(entry, key) ?? false }),
+    ) } : {}),
     kubeconfigAudit: (event) => {
       const line = Buffer.from(JSON.stringify(event) + '\n')
       if (writeSync(process.stdout.fd, line) !== line.length) throw new Error('Kubeconfig audit write failed.')
@@ -130,7 +137,6 @@ export const createConsoleServer = async ({
   })
   let factory = serverFactory ?? createServer
   let outboundServer
-  let gatewayRuntime
   const outbound = sessionRuntime.enrollment?.outbound
   const kubernetesLocal = env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' && env.OK_CONSOLE_PROFILE === KUBERNETES_LOCAL_PROFILE
   if (env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' || basePolicy?.enrollment || basePolicy?.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY) {

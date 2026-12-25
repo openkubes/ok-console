@@ -1,3 +1,22 @@
+// R1: the resources the Console may ask about with a SelfSubjectAccessReview (verb list, the profile namespace only).
+// Kept identical to bff/security/assignments.mjs RESOURCES; only the Console runtime builds review operations.
+export const REVIEW_RESOURCES = Object.freeze({
+  deployments: { group: 'apps', resource: 'deployments' },
+  replicasets: { group: 'apps', resource: 'replicasets' },
+  pods: { group: '', resource: 'pods' },
+  events: { group: '', resource: 'events' },
+  virtualmachines: { group: 'kubevirt.io', resource: 'virtualmachines' },
+})
+const REVIEW_PATH = '/apis/authorization.k8s.io/v1/selfsubjectaccessreviews'
+
+/** The SelfSubjectAccessReview body for a review operation, or null. Never reachable from a kubectl request. */
+export function reviewBody(operation, namespace) {
+  if (operation?.kind !== 'review' || !Object.hasOwn(REVIEW_RESOURCES, operation.resource ?? '')) return null
+  const { group, resource } = REVIEW_RESOURCES[operation.resource]
+  return { apiVersion: 'authorization.k8s.io/v1', kind: 'SelfSubjectAccessReview',
+    spec: { resourceAttributes: { namespace, verb: 'list', group, resource } } }
+}
+
 const podName = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/
 const discovery = new Map([
   ['/version', '/version'],
@@ -35,6 +54,7 @@ export function upstreamPath(operation, namespace) {
   const base = '/api/v1/namespaces/' + namespace + '/pods'
   switch (operation?.kind) {
     case 'discovery': return discovery.get(operation.resource) ?? null
+    case 'review': return reviewBody(operation, namespace) ? REVIEW_PATH : null
     case 'getPod': return podName.test(operation.name ?? '') ? base + '/' + operation.name : null
     case 'listPods': {
       const { limit, cursor } = operation

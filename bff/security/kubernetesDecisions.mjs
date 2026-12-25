@@ -52,3 +52,39 @@ export function createKubernetesDecisions({ call, ttlMs = DECISION_TTL_MS, now =
     return (clusterId, namespace, key) => allowed.has(`${clusterId}\0${namespace}\0${key}`)
   }
 }
+
+/**
+ * R1 decisions for Local Gateway assignments (Kubernetes principal kind User): `review(entry, resourceKey)` asks the
+ * isolated Gateway worker for a SelfSubjectAccessReview as that subject and resolves to a boolean. Same cache, bound
+ * and fail-closed rules as the native source.
+ */
+export function createGatewayDecisions({ review, ttlMs = DECISION_TTL_MS, now = () => Date.now(), limit = MAX_DECISIONS_PER_REQUEST }) {
+  const cache = new Map()
+  return async function permittedFor(entries) {
+    const work = []
+    for (const item of entries) {
+      if (item.principal?.kind !== 'User' || !item.namespace || typeof item.principal.name !== 'string') continue
+      for (const key of Object.keys(RESOURCES)) work.push({ item, key })
+    }
+    const allowed = new Set()
+    await Promise.all(work.slice(0, limit).map(async ({ item, key }) => {
+      const id = JSON.stringify([item.clusterId, item.principal.name, item.namespace, key])
+      const cached = cache.get(id)
+      let decision = cached && now() - cached.at < ttlMs ? cached.allowed : null
+      if (decision === null) {
+        try { decision = await review(item, key) === true } catch { decision = false }
+        cache.set(id, { at: now(), allowed: decision })
+      }
+      if (decision) allowed.add(`${item.clusterId}\0${item.namespace}\0${key}`)
+    }))
+    return (clusterId, namespace, key) => allowed.has(`${clusterId}\0${namespace}\0${key}`)
+  }
+}
+
+/** Allows a tuple when any source allows it; a failing source contributes nothing. */
+export const combineDecisions = (...sources) => async (entries) => {
+  const lookups = await Promise.all(sources.map(async source => {
+    try { return await source(entries) } catch { return () => false }
+  }))
+  return (clusterId, namespace, key) => lookups.some(lookup => lookup(clusterId, namespace, key) === true)
+}

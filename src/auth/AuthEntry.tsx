@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { localUsersEnabled } from '../identity/localUsersClient'
 import { ConsoleAuthError, MfaEnrolmentRequiredError, confirmMfa, enrolMfa, type AuthMode, type LocalAccessCredentials, type MfaEnrolment } from './authClient'
 import { PoweredBy, useBrandTerms, useBranding } from '../branding/BrandingContext'
+import { TotpQrCode } from './TotpQrCode'
 
 export type PrototypeSession = {
   method: 'oidc' | 'local'
@@ -253,12 +254,17 @@ function MfaEnrolmentStep({ onDone, onCancel, enrol = enrolMfa, confirm = confir
   }
   return <>
     <button className="auth-back" type="button" onClick={onCancel}>← Back to sign-in</button>
-    <div className="auth-heading"><span className="auth-kicker">Two-factor authentication</span><h1>Enrol an authenticator</h1><p>Your account needs an authenticator app (TOTP) before you can use the Console. The secret is shown only once.</p></div>
+    <div className="auth-heading"><span className="auth-kicker">Two-factor authentication</span><h1>Set up an authenticator</h1><p>Your account needs an authenticator app before you can use the Console. The setup code is shown only once.</p></div>
     {!enrolment ? <>
       {error && <div className="auth-error" role="alert">{error}</div>}
       <button className="auth-primary" type="button" disabled={pending} onClick={() => void start()}>{pending ? 'Preparing…' : 'Show authenticator secret'}</button>
     </> : <form className="auth-local-form" onSubmit={submit}>
-      <label><span>Setup key (base32)</span><input readOnly value={enrolment.secret} aria-label="Setup key" spellCheck={false}/><small>Add it to your authenticator as a time-based key (SHA-1, 6 digits, 30 seconds).</small></label>
+      {/* The QR code is drawn locally from the otpauth URI: no image service, no network request, nothing stored. */}
+      <figure className="totp-qr-figure">
+        <TotpQrCode uri={enrolment.otpauthUri} label={`QR code to add ${enrolment.account || 'your account'} to an authenticator app`}/>
+        <figcaption>Scan with your authenticator app. Can&apos;t scan? Enter the setup key below instead.</figcaption>
+      </figure>
+      <label><span>Setup key</span><input readOnly value={enrolment.secret} aria-label="Setup key" spellCheck={false}/><small>Add it as a time-based key: SHA-1, 6 digits, 30 seconds.</small></label>
       <label><span>Authenticator URI</span><textarea readOnly value={enrolment.otpauthUri} aria-label="Authenticator URI" rows={3} spellCheck={false}/></label>
       <label><span>Authenticator code</span><input required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}/></label>
       {error && <div className="auth-error" role="alert">{error}</div>}

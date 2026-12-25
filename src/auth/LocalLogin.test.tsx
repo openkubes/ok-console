@@ -41,6 +41,8 @@ describe('ordinary ok-local login', () => {
       fireEvent.click(await screen.findByRole('button',{name:'Show authenticator secret'}))
       expect(await screen.findByLabelText('Setup key')).toHaveValue('JBSWY3DPEHPK3PXP')
       expect(screen.getByLabelText('Authenticator URI')).toHaveValue('otpauth://totp/OpenKubes%20Console%3Areader?secret=JBSWY3DPEHPK3PXP')
+      // The QR code is drawn locally next to the manual fallback; enrolment makes no request beyond enrol and confirm.
+      expect(screen.getByRole('img', { name: 'QR code to add reader to an authenticator app' })).toBeInTheDocument()
       fireEvent.change(screen.getByLabelText('Authenticator code'),{target:{value:'654321'}})
       fireEvent.click(screen.getByRole('button',{name:'Confirm authenticator'}))
       expect(await screen.findByRole('status')).toHaveTextContent('Authenticator enrolled')

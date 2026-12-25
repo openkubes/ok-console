@@ -35,6 +35,9 @@ done
   die "Console, PostgreSQL, Outbound, gateway and Producer ports must all differ."
 [ "$MGMT" != "$WORKLOAD" ] || die "OKDEV_MGMT_CLUSTER and OKDEV_WORKLOAD_CLUSTER must differ."
 
+# shellcheck source=scripts/dev/okdev-native.sh
+. "$ROOT/scripts/dev/okdev-native.sh"
+
 kctl() { local c=$1; shift; kubectl --kubeconfig "$KDIR/$c.kubeconfig" --context "kind-$c" --request-timeout=20s "$@"; }
 kind_exists() { kind get clusters 2>/dev/null | grep -qx "$1"; }
 kind_running() { [ "$(docker inspect -f '{{.State.Running}}' "$1-control-plane" 2>/dev/null)" = true ]; }
@@ -72,7 +75,7 @@ wait_api() {
 
 # ensure_cluster <name> [host port mapped to NodePort 30443]
 ensure_cluster() {
-  local name=$1 mapped=${2:-} config
+  local name=$1 mapped=${2:-} extra=${3:-} config
   if kind_exists "$name"; then
     owned_cluster "$name" || die "kind cluster '$name' exists but was not created by okdev '$NAME'. Set OKDEV_MGMT_CLUSTER / OKDEV_WORKLOAD_CLUSTER."
     kind_running "$name" || { say "starting kind cluster $name"; docker start "$name-control-plane" >/dev/null; }
@@ -87,6 +90,7 @@ ensure_cluster() {
   config=$KDIR/$name.kind.yaml
   printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n' > "$config"
   [ -z "$mapped" ] || printf '  extraPortMappings:\n  - {containerPort: 30443, hostPort: %s, listenAddress: 127.0.0.1, protocol: TCP}\n' "$mapped" >> "$config"
+  [ -z "$extra" ] || printf '%s\n' "$extra" >> "$config"
   say "creating persistent kind cluster $name (first run takes about a minute)"
   kind create cluster --name "$name" --image "$KIND_NODE_IMAGE" --config "$config" \
     --kubeconfig "$KDIR/$name.kubeconfig" --wait 120s >> "$STATE/kind.log" 2>&1 || die "kind create failed; see $STATE/kind.log"
@@ -177,12 +181,15 @@ ensure_clusters() {
   ensure_primary_producer
   ensure_cluster "$WORKLOAD"
   ensure_workload_base
+  ensure_native
 }
 
 # Enrollment settings: Outbound only, with the same signed chart and image the installer verifies.
 write_enrollment() {
-  printf '{"chart":{"archive":"%s","image":"%s","sha256":"%s"},"outbound":{"url":"https://%s:%s/api/cluster-connection/v0alpha1/observations","namespace":"%s","listenPort":%s,"caFile":"%s"}}\n' \
-    "$CHART_URL" "$PRODUCER_IMAGE" "$CHART_SHA256" "$RECEIVER_HOST" "$OUTBOUND_PORT" "$OBSERVER_NS" "$OUTBOUND_PORT" "$STATE/tls/ca.pem" > "$STATE/enrollment.json"
+  local routes=""
+  [ -z "$NATIVE" ] || routes=",\"routes\":[$(native_route_json)]"
+  printf '{"chart":{"archive":"%s","image":"%s","sha256":"%s"},"outbound":{"url":"https://%s:%s/api/cluster-connection/v0alpha1/observations","namespace":"%s","listenPort":%s,"caFile":"%s"}%s}\n' \
+    "$CHART_URL" "$PRODUCER_IMAGE" "$CHART_SHA256" "$RECEIVER_HOST" "$OUTBOUND_PORT" "$OBSERVER_NS" "$OUTBOUND_PORT" "$STATE/tls/ca.pem" "$routes" > "$STATE/enrollment.json"
 }
 
 # Get Kubeconfig: enabled once the workload cluster has an active Outbound registration.
@@ -249,11 +256,12 @@ OK_CONSOLE_LOCAL_GATEWAY_PORT=$GATEWAY_PORT
 OK_CONSOLE_LOCAL_GATEWAY_CA_FILE=$STATE/tls/ca.pem
 EOF
   fi
+  native_env
 }
 
 cluster_status() {
   local c
-  for c in "$MGMT" "$WORKLOAD"; do
+  for c in "$MGMT" "$WORKLOAD" ${NATIVE:+"$NATIVE"}; do
     if kind_exists "$c" && owned_cluster "$c"; then
       printf '%-15s %s\n' "$c" "$(kind_running "$c" && echo running || echo stopped)"
     else
@@ -270,21 +278,24 @@ cluster_status() {
 
 # Shell settings for running the Console's install command against the workload cluster.
 cmd_env() {
-  [ -f "$KDIR/$WORKLOAD.kubeconfig" ] || die "Start the environment first: make dev-up"
+  # OKDEV_ENV_CLUSTER selects the install target (default: the workload cluster; for example the native cluster).
+  local target=${OKDEV_ENV_CLUSTER:-$WORKLOAD}
+  [ "$target" = "$WORKLOAD" ] || [ "$target" = "$NATIVE" ] || die "OKDEV_ENV_CLUSTER must be the workload or native cluster."
+  [ -f "$KDIR/$target.kubeconfig" ] || die "Start the environment first: make dev-up"
   # The installer runs under `node`; use the same working Node.js that okdev resolved (resolve_node).
   cat <<EOF
 export PATH='$NODE_BIN':"\$PATH"
-export KUBECONFIG='$KDIR/$WORKLOAD.kubeconfig:$KDIR/$MGMT.kubeconfig'
+export KUBECONFIG='$KDIR/$target.kubeconfig:$KDIR/$MGMT.kubeconfig'
 export NODE_EXTRA_CA_CERTS='$STATE/tls/ca.pem'
 export CURL_CA_BUNDLE='$STATE/tls/ca.pem'
-# current context: kind-$WORKLOAD. Paste the install command from the Console's Register cluster page.
+# current context: kind-$target. Paste the install command from the Console's Register cluster page.
 EOF
 }
 
 # Delete only clusters this state directory recorded as created by okdev.
 reset_clusters() {
   local c
-  for c in "$MGMT" "$WORKLOAD"; do
+  for c in "$MGMT" "$WORKLOAD" ${NATIVE:+"$NATIVE"}; do
     if kind_exists "$c"; then
       owned_cluster "$c" || { say "leaving kind cluster $c (not created by okdev '$NAME')"; continue; }
       if kind_running "$c" && [ "$(kctl "$c" get namespace kube-system -o jsonpath='{.metadata.uid}' 2>/dev/null)" != "$(cat "$KDIR/$c.uid")" ]; then

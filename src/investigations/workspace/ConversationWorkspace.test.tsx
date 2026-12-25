@@ -63,7 +63,7 @@ describe('conversational Ask OKAI workspace (presentation only)', () => {
   it('asks for hosted consent on every send and states what leaves', () => {
     const props = base({ evidenceMode: 'sample', provider: { provider: 'anthropic', model: 'approved-model' }, messages: [{ question: 'q', text: 't', kind: 'interpretation' }] })
     render(<ConversationWorkspace {...props}/>)
-    expect(screen.getByText(/Consent for this question\./).closest('p')).toHaveTextContent(/Topics, intent, style and language from this and recent questions leave with synthetic counts\. Your raw text and real observations stay private\./)
+    expect(screen.getByText(/Consent for this question\./).closest('p')).toHaveTextContent('Each send shares topic, intent, language and style labels from this and recent questions, plus synthetic comparisons. Your wording and cluster data stay private.')
     expect(screen.getByText('Sample only')).toBeInTheDocument()
     fireEvent.change(screen.getByRole('textbox', { name: 'Follow-up question' }), { target: { value: 'and now?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Consent and send' }))

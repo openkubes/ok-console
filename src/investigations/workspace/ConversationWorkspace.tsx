@@ -85,9 +85,10 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() }
   }
+  // Exact disclosure owned by the functional component (ObservedAsk.tsx); keep the two in step.
   const shared = evidenceMode === 'sample'
-    ? 'Topics, intent, style and language from this and recent questions leave with synthetic counts. Your raw text and real observations stay private.'
-    : 'Your question, the verified replica counts and the observation time are sent to this private model.'
+    ? 'Each send shares topic, intent, language and style labels from this and recent questions, plus synthetic comparisons. Your wording and cluster data stay private.'
+    : 'Each send shares your question, recent turns and snapshot comparisons with the private model. Do not enter secrets.'
 
   return <section className="okai-view okai-workspace-view" aria-labelledby="okai-workspace-title">
     <Breadcrumbs items={[{ label: 'OK AI Hub', href: '#/ok-ai' }, { label: 'Ask OKAI' }]}/>
@@ -168,7 +169,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
               <span>{draft.length}/{MAX_QUESTION}</span>
               {remaining !== undefined && <span>{firstTurn ? 'Approval' : 'Evidence'} · {clock(remaining)} left</span>}
               {followUpsLeft !== undefined && !firstTurn && <span>{followUpsLeft} follow-ups left</span>}
-              <span>Do not enter secrets</span>
+              {evidenceMode === 'sample' && <span>Do not enter secrets</span>}
             </p>
             {notice && !ended && <p className="okai-composer-notice" role="status">{notice}</p>}
           </form>}

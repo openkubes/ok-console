@@ -24,10 +24,12 @@ const token = (p: ReturnType<typeof profile>, { iat = T0, life = 3600, sub, saUi
 function harness(p: ReturnType<typeof profile>, seed: string, respond?: (target: { apiOrigin: string }, bearer: string) => Promise<unknown>) {
   let clock = T0 * 1000
   const timers: { fn: () => void, at: number }[] = []
+  let current = seed
+  const readSeed = vi.fn(async () => current)
   const request = vi.fn(async (target: { apiOrigin: string }, options: { bearer: string }) =>
     respond ? respond(target, options.bearer) : { status: 201, json: { status: { token: token(p, { iat: Math.floor(clock / 1000) }) } } })
   const issuer = createIssuer(p, {
-    request, readSeed: async () => seed, now: () => clock,
+    request, readSeed, now: () => clock,
     schedule: (fn: () => void, ms: number) => { const timer = { fn, at: clock + ms }; timers.push(timer); return timer },
     cancel: (timer: unknown) => { const i = timers.indexOf(timer as never); if (i >= 0) timers.splice(i, 1) },
   })
@@ -36,7 +38,7 @@ function harness(p: ReturnType<typeof profile>, seed: string, respond?: (target:
     for (const timer of timers.filter(t => t.at <= clock)) { timers.splice(timers.indexOf(timer), 1); timer.fn() }
     await new Promise(resolve => setTimeout(resolve, 0))
   }
-  return { issuer, request, advance, timers }
+  return { issuer, request, advance, timers, readSeed, setSeed: (next: string) => { current = next }, now: () => clock }
 }
 
 describe('native issuer custody checks', () => {
@@ -76,12 +78,42 @@ describe('native issuer lifecycle', () => {
     expect(issuer.ready()).toBe(true)
   })
 
-  it('stays unready after a restart whose mounted seed has expired (operator reseed required)', async () => {
+  it('stays unready after a restart whose mounted seed has expired, and adopts a reseed without a restart (OK-269 Q3)', async () => {
     const p = profile(1)
-    const { issuer, request } = harness(p, token(p, { iat: T0 - 4000 }))
+    const { issuer, request, advance, timers, readSeed, setSeed, now } = harness(p, token(p, { iat: T0 - 4000 }))
     expect(await issuer.start()).toBe(false)
     await expect(issuer.call({ method: 'GET', path: '/api' })).rejects.toThrow(IssuerUnavailable)
+    // Unready: only the mounted seed is read again, every 30 s; Kubernetes is never called with an expired token.
+    await advance(30_000)
+    await advance(30_000)
+    expect(readSeed).toHaveBeenCalledTimes(3)
     expect(request).not.toHaveBeenCalled()
+    expect(issuer.ready()).toBe(false)
+    // A foreign seed is never adopted.
+    setSeed(token(p, { iat: Math.floor(now() / 1000), saUid: uid(999) }))
+    await advance(30_000)
+    expect(issuer.ready()).toBe(false)
+    // The cluster owner reseeds: adopted at the next check, renewal planned from it, and the seed is no longer read.
+    setSeed(token(p, { iat: Math.floor(now() / 1000) }))
+    await advance(30_000)
+    expect(issuer.ready()).toBe(true)
+    const reads = readSeed.mock.calls.length
+    // Renewal is planned from the adopted seed's own iat (issued 30 s before it was adopted).
+    expect(timers.map(timer => timer.at - now())).toEqual([2370_000])
+    await advance(2370_000)
+    expect(request).toHaveBeenCalledOnce()
+    expect(readSeed).toHaveBeenCalledTimes(reads)
+    expect(issuer.ready()).toBe(true)
+  })
+
+  it('stops watching the seed when stopped', async () => {
+    const p = profile(1)
+    const { issuer, advance, timers, readSeed } = harness(p, token(p, { iat: T0 - 4000 }))
+    await issuer.start()
+    issuer.stop()
+    expect(timers).toEqual([])
+    await advance(120_000)
+    expect(readSeed).toHaveBeenCalledOnce()
   })
 
   it('rejects a renewed token bound to another identity and backs off while the current token is valid', async () => {
@@ -144,9 +176,9 @@ describe('native issuer lifecycle', () => {
     expect(issuer.ready()).toBe(true)
   })
 
-  it('fails closed after its token expires without a successful renewal, with no retry afterwards', async () => {
+  it('fails closed after its token expires without a successful renewal; afterwards it only watches its seed', async () => {
     const p = profile(1)
-    const { issuer, request, advance, timers } = harness(p, token(p), async () => ({ status: 503, json: {} }))
+    const { issuer, request, advance, timers, setSeed, now } = harness(p, token(p), async () => ({ status: 503, json: {} }))
     await issuer.start()
     let elapsed = 0
     while (elapsed < 3700_000) { await advance(5_000); elapsed += 5_000 }
@@ -154,11 +186,15 @@ describe('native issuer lifecycle', () => {
     expect(request.mock.calls.length).toBeGreaterThan(3)
     expect(request.mock.calls.length).toBeLessThan(15)
     expect(issuer.ready()).toBe(false)
-    expect(timers).toEqual([])
+    expect(timers).toHaveLength(1)
     await expect(issuer.call({ method: 'GET', path: '/api' })).rejects.toThrow(IssuerUnavailable)
     const calls = request.mock.calls.length
-    await advance(3600_000)
+    for (let i = 0; i < 120; i++) await advance(30_000)
     expect(request).toHaveBeenCalledTimes(calls)
+    // A reseed brings it back without a restart.
+    setSeed(token(p, { iat: Math.floor(now() / 1000) }))
+    await advance(30_000)
+    expect(issuer.ready()).toBe(true)
   })
 
   it('calls Kubernetes only with its own token and target', async () => {

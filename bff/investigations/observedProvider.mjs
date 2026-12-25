@@ -3,7 +3,7 @@ import { lookup } from 'node:dns/promises'
 import { request } from 'node:https'
 import { isIP } from 'node:net'
 import { rootCertificates } from 'node:tls'
-import { conversationFormat, conversationInput, conversationSystem, parsePlan } from './conversationPrompt.mjs'
+import { conversationFormat, conversationInput, conversationSystem, parsePlan, sampleCounts } from './conversationPrompt.mjs'
 
 const fixed = { anthropic: 'https://api.anthropic.com', openai: 'https://api.openai.com' }
 const fail = () => { throw new Error('Model unavailable') }
@@ -94,7 +94,7 @@ export async function connectProvider(config, apiKey, connect = transport) {
       const input = conversationInput(local, question, facts, messages)
       if (!input) return null
       const raw = await exchange(conversationSystem, input, signal, true)
-      return parsePlan(raw, input.snapshot)
+      return parsePlan(raw, local ? facts : sampleCounts)
     },
     async reason({ question, previous, facts }, { signal }) {
       // Settings connection check. Never expose caller-provided fields to hosted tests.

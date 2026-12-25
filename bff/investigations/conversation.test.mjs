@@ -31,7 +31,7 @@ it.each(models)('only sends synthetic concepts, including follow-ups, to %s', as
   }
   expect(calls.map(c=>c.url)).toEqual(Array(4).fill(path))
   const last = JSON.parse(calls.at(-1).body.messages.at(-1).content)
-  expect(last.snapshot).toEqual({desired:3,ready:2,available:1,updated:3})
+  expect(last.snapshot).toEqual({readyVsDesired:'below',availableVsDesired:'below',updatedVsDesired:'matches',availableVsReady:'below',desiredIsZero:false})
   expect(last.history[0].topics).toEqual(['readiness','availability'])
   expect(last.history[2]).toMatchObject({topics:['rollout'],style:'beginner'})
   expect(last.question).toMatchObject({task:'suggest read-only checks',topics:['rollout']})
@@ -44,9 +44,18 @@ it.each(models)('only sends synthetic concepts, including follow-ups, to %s', as
 it('only private Ollama receives the question and recent accepted exchanges', async () => {
   const messages = Array.from({length:6}, (_, i)=>({question:'q'+i,text:'a'+i,citations:['unused']}))
   const input = conversationInput(true,'Which of them?',facts,messages)
-  expect(input.snapshot).toEqual(facts)
+  expect(input.snapshot).toEqual({readyVsDesired:'below',availableVsDesired:'below',updatedVsDesired:'below',availableVsReady:'below',desiredIsZero:false})
   expect(input.history).toEqual(messages.slice(-4).map(m=>({question:m.question,answer:m.text})))
   expect(input.question).toBe('Which of them?')
+})
+
+it('uses actual comparisons only on the private path, including a zero target', () => {
+  const snapshot = {desired:0, ready:1, updated:0, available:1}
+  const question = 'What does readiness mean?'
+  expect(conversationInput(true,question,snapshot,[]).snapshot).toEqual({
+    readyVsDesired:'above', availableVsDesired:'above', updatedVsDesired:'matches', availableVsReady:'matches', desiredIsZero:true,
+  })
+  expect(conversationInput(false,question,snapshot,[])).toEqual(conversationInput(false,question,sampleCounts,[]))
 })
 
 it.each([null, 'nothing', {...answer,refs:[]}, {...answer,refs:['replicas','replicas']}, {...answer,refs:['event']},

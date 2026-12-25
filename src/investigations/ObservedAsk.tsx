@@ -157,8 +157,8 @@ function Chat({ owner, endSession }: { owner: string; endSession: () => void }) 
         {messages.length < 20 && <Composer input={input} draft={question} change={setQuestion} follow={follow}
           disabled={busy} send={() => void send()} action={(follow ? 'Send to ' : 'Approve and ask ') + proposal.provider}
           placeholder={follow ? 'Ask about the same evidence…' : 'Ask about this Deployment…'}>
-          {sample ? 'Each send shares topic, intent, language and style labels from this and recent questions, plus example counts. Your wording and cluster data stay private.'
-            : 'Each send shares your question, recent turns and snapshot counts with the private model. Do not enter secrets.'}
+          {sample ? 'Each send shares topic, intent, language and style labels from this and recent questions, plus synthetic comparisons. Your wording and cluster data stay private.'
+            : 'Each send shares your question, recent turns and snapshot comparisons with the private model. Do not enter secrets.'}
         </Composer>}
         <div className="wp15-actions">
           <button type="button" className="secondary-button" onClick={() => reset('Investigation closed.')}>{busy ? 'Cancel' : follow ? 'Close' : 'Deny'}</button>

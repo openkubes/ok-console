@@ -10,10 +10,10 @@ type Result = {
   cookieStrings: string[]; status: number; error: string | null; cookieNames: string[]; onlyClearTransaction: boolean
   mappings: number; sessions: number; transactions: number; audit: { method: string; outcome: string; cause: string }[]
   leaks: string[]; tokenRequests: number; redemptions: number; signedTokens: number; jwks: number; diagnostic?: string
-  verifiedAmr: string[] | null
+  verifiedAmr: string[] | null; policyChanges?: number
 }
 type Flow = { elapsedMs: number; fixtureError?: string; mode: string; rejected: string[]; start: { status: number; method: string; challengeMatches: boolean; stateMatches: boolean; nonceMatches: boolean; redirectMatches: boolean }; first: Result; replay?: Result; rotation?: Record<'warm' | 'earlyMiss' | 'refreshed' | 'beforeExpiry' | 'expired', Result> }
-const knownModes = ['amr-mfa', 'amr-password-only', 'amr-missing', 'amr-malformed', 'amr-non-string', 'positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'valid-at-hash-rs256', 'valid-at-hash-rs384', 'valid-at-hash-rs512', 'missing-id-token', 'nonstring-sub', 'untrusted-tls', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
+const knownModes = ['amr-mfa', 'amr-password-only', 'amr-missing', 'amr-malformed', 'amr-non-string', 'security-fresh', 'security-stale', 'security-missing-auth-time', 'security-no-otp', 'positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'valid-at-hash-rs256', 'valid-at-hash-rs384', 'valid-at-hash-rs512', 'missing-id-token', 'nonstring-sub', 'untrusted-tls', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
 let flows: Flow[]
 let childStderr: string
 beforeAll(async () => {
@@ -47,6 +47,19 @@ const granted = (result: Result, { sessions = 1, exchanges = 1, jwks = 1 } = {})
   ])
   expect(result.audit).toEqual(auditEvent('Granted', 'VERIFIED'))
 }
+
+it.each([
+  ['security-fresh', 303, 1],
+  ['security-stale', 401, 0],
+  ['security-missing-auth-time', 401, 0],
+  ['security-no-otp', 401, 0],
+] as const)('handles %s with a signed code-grant token and no new session', (mode, status, changes) => {
+  const { start, first } = scenario(mode)
+  expect(start).toMatchObject({ status: 200, method: 'S256', challengeMatches: true,
+    stateMatches: true, nonceMatches: true, redirectMatches: true, freshRequested: true })
+  expect(first).toMatchObject({ status, policyChanges: changes, sessions: 0, tokenRequests: 1,
+    signedTokens: 1, jwks: 1, onlyClearTransaction: true, transactions: 0, leaks: [] })
+})
 
 it('verifies the ID token using JWKS before issuing a session', () => {
   granted(get('positive').first)

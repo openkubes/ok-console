@@ -14,6 +14,8 @@ GRANT SELECT, UPDATE ON ok_identity.state TO okdev_runtime;
 GRANT INSERT ON ok_identity.audit, ok_console.authentication_audit, ok_console.local_access_audit TO okdev_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console, ok_identity TO okdev_runtime;
 GRANT SELECT, UPDATE ON ok_console.local_credential_policy TO okdev_runtime;
+GRANT SELECT, INSERT, UPDATE ON ok_console.security_settings TO okdev_runtime;
+GRANT INSERT ON ok_console.security_settings_audit TO okdev_runtime;
 GRANT SELECT, INSERT, UPDATE ON ok_console.cluster_enrollments, ok_console.local_gateway_credentials TO okdev_runtime;
 GRANT INSERT ON ok_console.cluster_deregistration_audit, ok_console.local_gateway_audit TO okdev_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console TO okdev_runtime;

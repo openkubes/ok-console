@@ -14,6 +14,8 @@ import { createLocalAccessHttpHandler } from './localAccessHttp.mjs'
 import { readSessionCookie } from './session.mjs'
 import { createStaticOidcIdentityMapper } from './oidc.mjs'
 import { AMR_LIMIT, sessionMeetsRequiredAmr } from './session.mjs'
+import { loadSecurityPolicy, securityLifetimesFor, securityPolicyAllows } from './securityPolicy.mjs'
+import { createSecurityPolicyStore } from './securityPolicyStore.mjs'
 import { createNativeAccess } from '../nativeAccess/service.mjs'
 
 const connectionString = process.env.OK_CONSOLE_TEST_POSTGRES_URL
@@ -50,10 +52,11 @@ suite('ADR-038 PostgreSQL Session Store conformance', () => {
     // 005 admits the Local method, so the Local cases do not depend on test-file order.
     const localIdentityMigration = await readFile(new URL('./postgres/005_local_identity.sql', import.meta.url), 'utf8')
     await pool.query(localIdentityMigration)
+    await pool.query(await readFile(new URL('./postgres/027_security_settings.sql', import.meta.url), 'utf8'))
   })
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE ok_console.sessions, ok_console.oidc_transactions, ok_console.local_access_throttle, ok_console.local_access_audit')
+    await pool.query('TRUNCATE ok_console.sessions, ok_console.oidc_transactions, ok_console.local_access_throttle, ok_console.local_access_audit, ok_console.security_settings, ok_console.security_settings_audit')
     codec = new SessionEnvelopeCodec({ primaryKeyId: 'key-1', keys: { 'key-1': keyOne } })
     store = new PostgresSessionStore({ allowedMethods: ['OIDC', 'BreakGlass', 'Bootstrap', 'Local'], pool, codec, deploymentEpoch: 'epoch-test-1' })
   })
@@ -67,6 +70,60 @@ suite('ADR-038 PostgreSQL Session Store conformance', () => {
     scope,
     permissions,
     authorizationRevision: 'mapping-revision-7',
+  })
+
+  it('commits Security policy, audit and session revocation together and preserves them across migration replay', async () => {
+    const floor = loadSecurityPolicy({
+      OK_CONSOLE_SESSION_STORE_MODE: 'postgres', OK_CONSOLE_OIDC_ENABLED: 'true',
+      OK_CONSOLE_SECURITY_MANAGEMENT: 'console', OK_CONSOLE_SECURITY_PROFILE: 'shared-dev',
+      OK_CONSOLE_SECURITY_MAXIMUM_MINUTES: '120',
+    }, { ordinaryLocal: false, requiredAmr: ['pwd', 'otp'] })!
+    const deploymentEpoch = 'security-settings-integration-epoch'
+    const options = { floor, pool, environmentId: scope.environmentId, tenantId: scope.tenantIds[0], deploymentEpoch }
+    const security = createSecurityPolicyStore(options)
+    const sessions = new PostgresSessionStore({
+      pool, codec, deploymentEpoch, allowedMethods: ['OIDC', 'BreakGlass'],
+      getSecurityPolicy: security.current,
+      lifetimesFor: (method, revision, policy) => securityLifetimesFor(policy, method, revision),
+      contextValidator: async context => securityPolicyAllows(await security.current(), context),
+    })
+    const active = await sessions.create({ subject, scope, permissions,
+      authorizationRevision: 'mapping-1', verifiedAmr: ['pwd', 'otp'] })
+    const exception = await sessions.create({ subject: { ...subject, method: 'BreakGlass' }, scope, permissions,
+      authorizationRevision: 'mapping-1' })
+    const actor = (await sessions.resolve(active.cookie, { touch: false }))!
+    const expectedRevision = (await security.current())!.revision
+    expect(Date.parse(actor.session.idleExpiresAt) - Date.parse(actor.session.issuedAt)).toBe(60 * 60_000)
+    const command = { expectedRevision, draft: { localTotp: 'required', idleMinutes: 30, maximumMinutes: 90 },
+      actor, identity: null, recheck: async () => {} }
+    // A failure in the audit write must leave policy and session state unchanged.
+    await expect(security.apply({ ...command, correlationId: null })).rejects.toMatchObject({ code: '23502' })
+    expect((await security.current())!.revision).toBe(expectedRevision)
+    expect(await sessions.resolve(active.cookie, { touch: false })).not.toBeNull()
+    const changed = await security.apply({ ...command, correlationId: 'corr-security-integration' })
+    expect(changed).toMatchObject({ localTotp: 'required', idleMinutes: 30, maximumMinutes: 90 })
+    const first = await pool.query('SELECT revision, previous, effective FROM ok_console.security_settings_audit')
+    expect(first.rows).toHaveLength(1)
+    expect(first.rows[0].previous.revision).toBe(expectedRevision)
+    expect(first.rows[0].effective.revision).toBe(changed.revision)
+    expect(await sessions.resolve(active.cookie, { touch: false })).toBeNull()
+    expect(await sessions.rotate(active.cookie)).toBeNull()
+    expect(await sessions.resolve(exception.cookie, { touch: false })).not.toBeNull()
+    await expect(sessions.create({ subject, scope, permissions, authorizationRevision: 'mapping-1',
+      verifiedAmr: ['pwd', 'otp'], expectedSecurityPolicyRevision: expectedRevision })).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    await pool.query(await readFile(new URL('./postgres/027_security_settings.sql', import.meta.url), 'utf8'))
+    expect(await createSecurityPolicyStore(options).current()).toEqual(changed)
+    expect((await pool.query('SELECT revision, previous, effective FROM ok_console.security_settings_audit')).rows).toEqual(first.rows)
+    const fresh = await sessions.create({ subject, scope, permissions, authorizationRevision: 'mapping-1', verifiedAmr: ['pwd', 'otp'] })
+    const freshContext = (await sessions.resolve(fresh.cookie, { touch: false }))!
+    expect(Date.parse(freshContext.session.idleExpiresAt) - Date.parse(freshContext.session.issuedAt)).toBe(30 * 60_000)
+    expect(Date.parse(freshContext.session.absoluteExpiresAt) - Date.parse(freshContext.session.issuedAt)).toBe(90 * 60_000)
+    await pool.query("UPDATE ok_console.sessions SET idle_expires_at = clock_timestamp() + interval '10 seconds' WHERE deployment_epoch=$1 AND revoked_at IS NULL AND authentication_method='OIDC'", [deploymentEpoch])
+    const passive = (await sessions.resolve(fresh.cookie))!
+    expect(Date.parse(passive.session.idleExpiresAt)).toBeLessThan(Date.now() + 15_000)
+    const activeAgain = (await sessions.resolve(fresh.cookie, { activity: true }))!
+    expect(Date.parse(activeAgain.session.idleExpiresAt)).toBeGreaterThan(Date.now() + 60_000)
+    expect(activeAgain.session.absoluteExpiresAt).toBe(freshContext.session.absoluteExpiresAt)
   })
 
   // RC.49 Increment 3: OK_CONSOLE_OIDC_REQUIRED_AMR applies to persisted sessions, only through verified amr recorded at

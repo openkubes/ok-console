@@ -28,6 +28,24 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- if and (eq $index 0) (eq $ai.management "deployment") (ne $profile.provider "ollama") (not $ai.existingSecret) }}{{ fail "Deployment-managed provider requires an API key Secret" }}{{ end -}}
 {{- end -}}
 {{- end -}}
+{{- $security := .Values.security -}}
+{{- range .Values.console.extraEnv -}}
+{{- $identityNames := list "OK_CONSOLE_PROFILE" "OK_CONSOLE_LOCAL_IDENTITY_ENABLED" "OK_CONSOLE_OIDC_ENABLED" "OK_CONSOLE_OIDC_REQUIRED_AMR" "OK_CONSOLE_SESSION_STORE_MODE" -}}
+{{- if or (hasPrefix "OK_CONSOLE_SECURITY_" .name) (and $security.enabled (has .name $identityNames)) }}{{ fail "Use security values instead of overriding Security policy in console.extraEnv" }}{{ end -}}
+{{- end -}}
+{{- if $security.enabled -}}
+{{- if not (has $security.management (list "deployment" "console")) }}{{ fail "Invalid Security management mode" }}{{ end -}}
+{{- if or (not (has $security.profile (list "shared-dev" "production"))) (ne $security.localTotp "required") -}}
+{{- fail "Helm Security policy requires shared-dev or production with mandatory Local TOTP" -}}
+{{- end -}}
+{{- if or (not (regexMatch "^[1-9][0-9]{0,3}$" (toString $security.idleMinutes))) (not (regexMatch "^[1-9][0-9]{0,3}$" (toString $security.maximumMinutes))) (gt (int $security.idleMinutes) (int $security.maximumMinutes)) (gt (int $security.maximumMinutes) 1440) -}}
+{{- fail "Set Security session lifetimes to 1–1440 minutes with idle no greater than maximum" -}}
+{{- end -}}
+{{- $amr := splitList "," $oidc.requiredAmr -}}
+{{- if and $oidc.enabled (not (and (has "pwd" $amr) (has "otp" $amr))) -}}
+{{- fail "Helm Security policy requires signed OIDC pwd and otp" -}}
+{{- end -}}
+{{- end -}}
 {{- $scheme := include "okc.scheme" . -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -193,6 +211,13 @@ spec:
             - { name: OK_CONSOLE_TENANT_ID, value: {{ .Values.console.tenantId | quote }} }
             - { name: OK_CONSOLE_SESSION_EPOCH, value: {{ .Values.console.sessionEpoch | default (printf "%s-1" .Release.Name) | quote }} }
             - { name: OK_CONSOLE_AUTHORIZATION_REVISION, value: {{ .Values.console.authorizationRevision | quote }} }
+            {{- if $security.enabled }}
+            - { name: OK_CONSOLE_SECURITY_MANAGEMENT, value: {{ $security.management | quote }} }
+            - { name: OK_CONSOLE_SECURITY_PROFILE, value: {{ $security.profile | quote }} }
+            - { name: OK_CONSOLE_SECURITY_LOCAL_TOTP, value: {{ $security.localTotp | quote }} }
+            - { name: OK_CONSOLE_SECURITY_IDLE_MINUTES, value: {{ $security.idleMinutes | quote }} }
+            - { name: OK_CONSOLE_SECURITY_MAXIMUM_MINUTES, value: {{ $security.maximumMinutes | quote }} }
+            {{- end }}
             - { name: OK_CONSOLE_DEV_PROTOTYPE_ENABLED, value: "false" }
             - { name: OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION, value: "false" }
             - { name: OK_CONSOLE_POSTGRES_URL_FILE, value: /run/secrets/ok-console/postgres/url }

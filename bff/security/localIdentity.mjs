@@ -15,7 +15,8 @@ const RECOVER = 'local.users.recover'
 const POLICY = 'local.policy.admin'
 const ROLES = ['Reader', 'Administrator', 'Super Admin']
 export class IdentityError extends Error {
-  constructor(status = 503) { super('Local identity request could not be completed.'); this.status = status }
+  // `code` is a fixed, non-sensitive reason the browser may show (access assignments); absent everywhere else.
+  constructor(status = 503, code = undefined) { super('Local identity request could not be completed.'); this.status = status; if (code) this.code = code }
 }
 export const normalizeUsername = (value) => typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase() : ''
 const validUsername = (value) => /^[a-z][a-z0-9._-]{2,31}$/.test(value)
@@ -45,9 +46,9 @@ export class LocalIdentity {
   // Kubernetes profile passes false, where the pinned client certificate is the possession factor (or the DEV-only
   // single-operator waiver applies). TOTP secrets are sealed with the session envelope codec.
   constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
-    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), totp = true, codec, clock = () => Date.now() }) {
+    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), totp = true, codec, clock = () => Date.now(), access = () => null }) {
     if (totp && (typeof codec?.encrypt !== 'function' || typeof codec?.decrypt !== 'function')) throw new IdentityError()
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, codec, clock })
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, codec, clock, access })
   }
   sealTotp(row, secret) {
     try { return sealLocalTotp(this.codec, row.id, secret) } catch { throw new IdentityError() }
@@ -66,6 +67,28 @@ export class LocalIdentity {
     if (!row?.totp_secret) return null
     const step = matchTotp(this.openTotp(row), code, this.clock())
     return step !== null && (row.totp_last_step === null || row.totp_last_step === undefined || step > Number(row.totp_last_step)) ? step : null
+  }
+  // ADR-046 amendment (GitOps optional, I2a): direct access assignments, Super Admin only. The actor is authorized in a
+  // short transaction; the Kubernetes writes run outside it (never while holding identity locks), and the journal
+  // transaction rechecks the actor's Super Admin row under a row lock.
+  async assignments(operation, context, input, correlationId) {
+    const access = this.access()
+    if (!access) throw new IdentityError(404)
+    const actorRow = await this.transaction(async (db) => this.actor(db, context, POLICY))
+    if (!actorRow?.super_admin) throw new IdentityError(403)
+    const actor = { id: actorRow.id, current: async (db) => {
+      const { rows: [row] } = await db.query('SELECT enabled, administrator, super_admin, revision FROM ok_identity.accounts WHERE id=$1 FOR SHARE', [actorRow.id])
+      return !!row?.enabled && !!row.administrator && !!row.super_admin && revisionFor({ id: actorRow.id, revision: row.revision }) === context.authorizationRevision
+    } }
+    try {
+      if (operation === 'assignments') return await access.list()
+      if (operation === 'assign-access') return await access.create(actor, input, correlationId)
+      return await access.revoke(actor, input.id, correlationId)
+    } catch (error) {
+      if (error instanceof IdentityError) throw error
+      if (Number.isInteger(error?.status) && typeof error.code === 'string') throw new IdentityError(error.status, error.code)
+      throw new IdentityError()
+    }
   }
   // Slots held by derivations, including timed-out ones whose worker has not exited yet.
   get hashing() { return this.kdf.held }
@@ -125,6 +148,7 @@ export class LocalIdentity {
   directoryView() { return scopeDirectory(this.directory(), this.scope) }
   // auditDetail ({ reason, host }) is recorded with the Initialized event of the attended bootstrap-admin command.
   async manage(operation, context, input, correlationId, auditDetail) {
+    if (['assignments', 'assign-access', 'revoke-access'].includes(operation)) return this.assignments(operation, context, input, correlationId)
     if (operation === 'recover' && !this.recoveryEnabled) throw new IdentityError(403)
     const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : operation === 'set-policy' ? POLICY : ADMIN
     // Hash only after authenticating/authorizing the request. Never expose verifier fields.

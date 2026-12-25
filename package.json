@@ -15,7 +15,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:non-postgres": "vitest run --exclude bff/security/postgresSessionStore.integration.test.ts --exclude bff/security/localIdentity.integration.test.mjs --exclude deploy/kubernetes/rehearse-ok170-session.test.ts --exclude bff/security/migrations.integration.test.ts --exclude bff/nativeAccess/service.integration.test.ts --exclude bff/security/localUserManagement.integration.test.mjs --exclude bff/accessGateway/store.integration.test.ts --exclude bff/enrollmentRotation.integration.test.mjs",
+    "test:non-postgres": "vitest run --exclude bff/security/postgresSessionStore.integration.test.ts --exclude bff/security/localIdentity.integration.test.mjs --exclude deploy/kubernetes/rehearse-ok170-session.test.ts --exclude bff/security/migrations.integration.test.ts --exclude bff/nativeAccess/service.integration.test.ts --exclude bff/security/localUserManagement.integration.test.mjs --exclude bff/accessGateway/store.integration.test.ts --exclude bff/enrollmentRotation.integration.test.mjs --exclude bff/accessAssignments/store.integration.test.mjs",
     "test:bff": "vitest run bff",
     "test:contract": "node --test contracts/presentation/v0alpha1/conformance.mjs && vitest run src/domain/presentationContract.test.ts",
     "test:deployment": "vitest run deploy/kubernetes",
@@ -27,7 +27,7 @@
     "test:e2e:branding": "VITE_CONSOLE_DATA_MODE=fixture VITE_CONSOLE_AUTH_MODE=prototype pnpm build && playwright test -c playwright.branding.config.ts",
     "e2e:serve": "OK_CONSOLE_DEV_PROTOTYPE_ENABLED=true OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION=true OK_CONSOLE_BFF_HOST=127.0.0.1 OK_CONSOLE_BFF_PORT=${OK_E2E_PORT:-8787} node bff/server.mjs",
     "test:rehearsal-session": "vitest run deploy/kubernetes/rehearse-ok170-session.test.ts",
-    "test:postgres": "vitest run --no-file-parallelism bff/security/postgresSessionStore.integration.test.ts bff/security/localIdentity.integration.test.mjs bff/security/localUserManagement.integration.test.mjs bff/accessGateway/store.integration.test.ts bff/nativeAccess/service.integration.test.ts bff/security/migrations.integration.test.ts bff/enrollmentRotation.integration.test.mjs",
+    "test:postgres": "vitest run --no-file-parallelism bff/security/postgresSessionStore.integration.test.ts bff/security/localIdentity.integration.test.mjs bff/security/localUserManagement.integration.test.mjs bff/accessGateway/store.integration.test.ts bff/nativeAccess/service.integration.test.ts bff/security/migrations.integration.test.ts bff/enrollmentRotation.integration.test.mjs bff/accessAssignments/store.integration.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

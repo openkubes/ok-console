@@ -8,7 +8,9 @@ import { enrollmentSettings, REGISTRATION_PERMISSION } from '../enrollment/setti
 import { createEnrollmentStore } from '../enrollment/store.mjs'
 import { createKubeconfigService } from '../kubeconfig/http.mjs'
 import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
-import { createIssuerRegistry } from '../nativeAccess/issuer.mjs'
+import { createIssuerRegistry, writerProfileOf } from '../nativeAccess/issuer.mjs'
+import { createAccessAssignments } from '../accessAssignments/service.mjs'
+import { createAssignmentStore } from '../accessAssignments/store.mjs'
 import { createNativeAccess } from '../nativeAccess/service.mjs'
 import { createNativeStore, nativeLocksReady } from '../nativeAccess/store.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
@@ -406,6 +408,9 @@ export const createSessionRuntime = async ({
   // R1 assignment entries: native account mappings (startup configuration) + the Local Gateway operator (re-read per call).
   let assignments = async () => []
   let decisions = async () => () => false
+  // ADR-046 amendment (GitOps optional, I2a): Console-owned access assignments (Super Admin, Local identity surface).
+  let accessAssignments = null
+  let writers = null
   let enrollmentOidc
   let authenticationAudit = null
   let authenticationAuditPepper
@@ -572,6 +577,7 @@ export const createSessionRuntime = async ({
           : ['Password', 'ClientCertificate', 'KubernetesDevelopment'] } : {}),
         scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision,
         directory: () => ({ federated: directoryFederated, kubernetesAccounts: directoryKubernetesAccounts }),
+        access: () => accessAssignments,
         // Administrators see credentials of an earlier access-profile revision as Inactive (OK-214 S1).
         ...(accessFile ? { credentialRevision: async () => (await loadAccessProfile(accessFile)).revision } : {}) })
       localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, allowPeer: allowLocalPeer, management: !kubernetesLocal,
@@ -658,7 +664,17 @@ export const createSessionRuntime = async ({
           return profile.environmentId === environmentId && profile.tenantId === tenantId ? gatewayAssignment(profile) : []
         } catch { return [] }
       } : async () => []
-      assignments = async () => [...nativeAssigned, ...await gatewayAssigned()]
+      // Direct management (I2a) needs the ordinary Local identity management surface (Super Admin), which the in-cluster
+      // Kubernetes Local profiles do not serve. A cluster's writer is optional: without a ready one, it is read-only.
+      if (identity && !kubernetesLocal) {
+        writers = createIssuerRegistry()
+        await writers.sync(new Map([...profiles].filter(([, profile]) => profile.nativeIssuer?.enabled && profile.nativeIssuer.writer)
+          .map(([routeId, profile]) => [routeId, writerProfileOf(profile)])))
+        accessAssignments = createAccessAssignments({ store: createAssignmentStore(localPool, { environmentId, tenantId }), profiles, writers,
+          fileEntries: nativeAssigned, federated: () => directoryFederated, environmentId, tenantId })
+      }
+      const consoleAssigned = async () => accessAssignments ? accessAssignments.entries() : []
+      assignments = async () => [...nativeAssigned, ...await consoleAssigned(), ...await gatewayAssigned()]
       if (profiles.size) kubeconfig = createKubeconfigService({
         profiles, routes: settings.routes, store, pepper: authenticationAuditPepper,
         primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
@@ -685,6 +701,7 @@ export const createSessionRuntime = async ({
         const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,
           authorize: request => authorizer({ request, permission: 'clusters.read', touch: false }),
           environmentId, tenantId, allowPeer: allowLocalPeer, issuance: () => nativeLock,
+          consoleMapping: async (clusterId, subject) => accessAssignments?.mapping(clusterId, subject),
           store: createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, environmentId, tenantId, requireDurableAudit: kubernetesLocal }) })
         const timer = setInterval(() => { void access.reconcile().catch(() => {}) }, 15_000)
         timer.unref?.()
@@ -747,6 +764,7 @@ export const createSessionRuntime = async ({
       if (closed) return
       closed = true
       nativeAccess?.close()
+      writers?.stopAll()
       await Promise.all(kdfs.map((kdf) => kdf.close()))
       if (localPool !== pool) await localPool.end()
       await pool.end()

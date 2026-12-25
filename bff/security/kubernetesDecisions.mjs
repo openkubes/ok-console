@@ -1,10 +1,21 @@
 // R1 Kubernetes decision source: LocalSubjectAccessReview (namespaced, verb list, exact group/resource) for the exact
 // Kubernetes principal of an assignment, asked with the per-cluster credential the Console already holds for it (the
-// native issuer). Decisions are cached for at most `ttlMs`; errors, timeouts, an unavailable issuer and every case
-// without a native ServiceAccount principal deny (fail closed).
+// native issuer). Errors, timeouts, an unavailable issuer and every case without a native ServiceAccount principal deny
+// (fail closed).
+//
+// Freshness (OK-269 B). Three different events, three mechanisms; the cache TTL covers only the first:
+//  1. Ordinary freshness: an RBAC change made outside the Console (the cluster owner edits bindings directly) shows
+//     within DECISION_TTL_MS, the documented maximum authorization freshness window.
+//  2. Explicit access withdrawal in the Console (assignment removed, namespace no longer bound) denies on the next
+//     request: every response first selects the identity's assignments from the store (no cache), and a tuple without
+//     an assignment is never reviewed or released. The cached decisions of a withdrawn ServiceAccount are also dropped
+//     (`forget`), so no later assignment can reuse an earlier allow.
+//  3. Identity invalidation: a disabled or deleted account, or an ended session, has no session, so nothing is
+//     released; a replaced ServiceAccount gets a new UID and therefore new cache keys. An unready decision source
+//     (issuer or Gateway) denies even with a warm cache (`ready`), and its cached decisions are dropped.
 import { RESOURCES } from './assignments.mjs'
 
-export const DECISION_TTL_MS = 30_000
+export const DECISION_TTL_MS = 10_000
 // Bounded per response: every R1 resource kind for up to 64 assigned namespaces (11 kinds × 64 = 704 reviews, cached
 // for DECISION_TTL_MS, at most NATIVE_CONCURRENCY in flight per response). Tuples beyond the bound stay denied.
 // ADR-046 amendment (final access model): a Developer may hold a namespace list or "all namespaces except protected".
@@ -30,13 +41,26 @@ export const reviewRequest = (namespace, principal, { group, resource }) => ({
 
 const allowedBy = (response) => response?.status === 201 && response.json?.status?.allowed === true && response.json.status.denied !== true
 
+// Drops cached decisions of one cluster, optionally only those of one principal user (keys start [clusterId, user, …]).
+const dropFrom = (cache, clusterId, user) => {
+  for (const id of cache.keys()) {
+    const [cluster, principal] = JSON.parse(id)
+    if (cluster === clusterId && (user === undefined || principal === user)) cache.delete(id)
+  }
+}
+
 /**
  * `call(clusterId, request)` performs a Kubernetes request with that cluster's native issuer (throws when unavailable).
- * `permitted(entries, scopeKeys)` resolves the decisions for one response and returns a synchronous lookup.
+ * `ready(clusterId)` says whether that issuer can answer now; when it cannot, the cluster's tuples deny without the cache.
+ * The returned function resolves the decisions for one response and returns a synchronous lookup; its `forget(clusterId,
+ * serviceAccountName?)` drops cached decisions after an explicit withdrawal.
  */
-export function createKubernetesDecisions({ call, ttlMs = DECISION_TTL_MS, now = () => Date.now(), limit = MAX_DECISIONS_PER_REQUEST, concurrency = NATIVE_CONCURRENCY }) {
+export function createKubernetesDecisions({ call, ready = () => true, ttlMs = DECISION_TTL_MS, now = () => Date.now(), limit = MAX_DECISIONS_PER_REQUEST, concurrency = NATIVE_CONCURRENCY }) {
   const cache = new Map()
   const decide = async (clusterId, namespace, principal, key) => {
+    let live = false
+    try { live = ready(clusterId) === true } catch { live = false }
+    if (!live) { dropFrom(cache, clusterId); return false }
     const id = JSON.stringify([clusterId, principal.user, principal.uid, namespace, key])
     const cached = cache.get(id)
     if (cached && now() - cached.at < ttlMs) return cached.allowed
@@ -45,7 +69,7 @@ export function createKubernetesDecisions({ call, ttlMs = DECISION_TTL_MS, now =
     cache.set(id, { at: now(), allowed })
     return allowed
   }
-  return async function permittedFor(entries) {
+  async function permittedFor(entries) {
     // Only native ServiceAccount principals with a namespace can be reviewed; everything else stays denied.
     const work = new Map()
     for (const item of entries) {
@@ -67,14 +91,17 @@ export function createKubernetesDecisions({ call, ttlMs = DECISION_TTL_MS, now =
     await Promise.all(Array.from({ length: concurrency }, next))
     return (clusterId, namespace, key) => allowed.has(`${clusterId}\0${namespace}\0${key}`)
   }
+  permittedFor.forget = (clusterId, serviceAccountName) =>
+    dropFrom(cache, clusterId, serviceAccountName === undefined ? undefined : serviceAccountPrincipal({ name: serviceAccountName }).user)
+  return permittedFor
 }
 
 /**
  * R1 decisions for Local Gateway assignments (Kubernetes principal kind User): `review(entry, resourceKey)` asks the
- * isolated Gateway worker for a SelfSubjectAccessReview as that subject and resolves to a boolean. Same cache, bound
- * and fail-closed rules as the native source.
+ * isolated Gateway worker for a SelfSubjectAccessReview as that subject and resolves to a boolean. Same cache, bound,
+ * readiness gate and fail-closed rules as the native source.
  */
-export function createGatewayDecisions({ review, ttlMs = DECISION_TTL_MS, now = () => Date.now(), limit = MAX_DECISIONS_PER_REQUEST }) {
+export function createGatewayDecisions({ review, ready = () => true, ttlMs = DECISION_TTL_MS, now = () => Date.now(), limit = MAX_DECISIONS_PER_REQUEST }) {
   const cache = new Map()
   return async function permittedFor(entries) {
     const work = []
@@ -88,6 +115,9 @@ export function createGatewayDecisions({ review, ttlMs = DECISION_TTL_MS, now = 
     const queue = work.slice(0, limit)
     const next = async () => { for (let task = queue.shift(); task; task = queue.shift()) await decideOne(task) }
     const decideOne = async ({ item, key }) => {
+      let live = false
+      try { live = ready(item.clusterId) === true } catch { live = false }
+      if (!live) { dropFrom(cache, item.clusterId); return }
       const id = JSON.stringify([item.clusterId, item.principal.name, item.namespace, key])
       const cached = cache.get(id)
       let decision = cached && now() - cached.at < ttlMs ? cached.allowed : null

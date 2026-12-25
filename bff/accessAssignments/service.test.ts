@@ -145,7 +145,7 @@ function fakeWriter({ ready = true } = {}) {
   }
 }
 
-async function setup({ withWriter = true, writerReady = true, store = memoryStore(), superAdmin = false } = {}) {
+async function setup({ withWriter = true, writerReady = true, store = memoryStore(), superAdmin = false, onWithdrawn = (() => {}) as (cluster: string, serviceAccount: string) => void } = {}) {
   const profiles = await load([
     { ...target, nativeIssuer: nativeIssuer(1, { ...(withWriter ? { writer: writer(1) } : {}),
       ...(superAdmin ? { superAdmin: { serviceAccount: { name: 'ok-super-admin', uid: id(60) } } } : {}) }) },
@@ -154,7 +154,7 @@ async function setup({ withWriter = true, writerReady = true, store = memoryStor
   const fake = fakeWriter({ ready: writerReady })
   const writers = { get: (cluster: string) => (cluster === clusterId && withWriter ? fake : undefined) }
   const access = createAccessAssignments({ store, profiles, writers, fileEntries: nativeAssignments(profiles, federated),
-    federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId })
+    federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId, onWithdrawn })
   return { access, store, fake, profiles }
 }
 const assign = (overrides: Record<string, unknown> = {}) => ({ method: 'Local', identityId: LOCAL_DEV, clusterId, namespaces: ['demo'], level: 'Viewer', ...overrides })
@@ -373,6 +373,24 @@ describe('direct access assignment: removal, ServiceAccount sharing and lifecycl
     // Assigning again recreates the same deterministic ServiceAccount with a new UID (old tokens stay dead).
     await access.create(ACTOR, assign(), 'c')
     expect(fake.objects.get(saKey(sa))!.uid).not.toBe(saUid)
+  })
+
+  it('OK-269 B: reports every withdrawal (revoke, namespace no longer bound) so R1 drops cached decisions; entries end at once', async () => {
+    const withdrawn: string[] = []
+    const { access, fake } = await setup({ onWithdrawn: (cluster: string, sa: string) => { withdrawn.push(`${cluster}/${sa}`) } })
+    const { assignments: [all] } = await access.create(ACTOR, assign({ namespaces: undefined, allNamespaces: true }), 'c')
+    await access.reconcile()
+    expect(withdrawn).toEqual([])
+    // A namespace that disappears from the cluster loses its binding: a withdrawal.
+    fake.namespaces.delete('legacy')
+    for (const key of [...fake.objects.keys()]) if (key.includes('/namespaces/legacy/')) fake.objects.delete(key)
+    await access.reconcile()
+    expect(withdrawn).toEqual([`${clusterId}/${all.serviceAccount}`])
+    expect((await access.entries()).map((item: { namespace: string }) => item.namespace)).not.toContain('legacy')
+    // Revoke withdraws before any Kubernetes call, and the R1 entries are empty right after.
+    await access.revoke(ACTOR, all.id, 'r')
+    expect(withdrawn).toEqual([`${clusterId}/${all.serviceAccount}`, `${clusterId}/${all.serviceAccount}`])
+    expect(await access.entries()).toEqual([])
   })
 
   it('removes an all-namespaces assignment from every bound namespace', async () => {

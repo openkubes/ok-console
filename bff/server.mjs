@@ -111,7 +111,7 @@ export const createConsoleServer = async ({
     // because the Gateway runtime starts later. Without either source, the app default denies.
     ...(sessionRuntime.decisions || sessionRuntime.localGateway ? { decisions: combineDecisions(
       sessionRuntime.decisions ?? (async () => () => false),
-      createGatewayDecisions({ review: (entry, key) => gatewayRuntime?.review(entry, key) ?? false }),
+      createGatewayDecisions({ ready: clusterId => gatewayRuntime?.available(clusterId) === true, review: (entry, key) => gatewayRuntime?.review(entry, key) ?? false }),
     ) } : {}),
     kubeconfigAudit: (event) => {
       const line = Buffer.from(JSON.stringify(event) + '\n')

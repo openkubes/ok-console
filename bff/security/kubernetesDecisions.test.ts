@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { combineDecisions, createGatewayDecisions, GATEWAY_CONCURRENCY, createKubernetesDecisions, MAX_ASSIGNED_NAMESPACES_PER_REQUEST, MAX_DECISIONS_PER_REQUEST, NATIVE_CONCURRENCY, reviewRequest, serviceAccountPrincipal } from './kubernetesDecisions.mjs'
+import { combineDecisions, createGatewayDecisions, DECISION_TTL_MS, GATEWAY_CONCURRENCY, createKubernetesDecisions, MAX_ASSIGNED_NAMESPACES_PER_REQUEST, MAX_DECISIONS_PER_REQUEST, NATIVE_CONCURRENCY, reviewRequest, serviceAccountPrincipal } from './kubernetesDecisions.mjs'
 import { RESOURCES } from './assignments.mjs'
 
 const KINDS = Object.keys(RESOURCES).length
@@ -58,6 +58,52 @@ describe('R1 Kubernetes decisions (LocalSubjectAccessReview)', () => {
     expect(Object.keys(RESOURCES).filter(key => permitted('cluster-a', 'ns-a', key))).toHaveLength(3)
   })
 
+  it('OK-269 B: the ordinary freshness window is 10 s (changes made outside the Console)', () => {
+    expect(DECISION_TTL_MS).toBe(10_000)
+  })
+
+  it('OK-269 B: an unready issuer denies even with a warm cache, and its cached decisions are dropped', async () => {
+    let ready = true
+    const call = vi.fn(async () => allow(true))
+    const decisions = createKubernetesDecisions({ call, ready: () => ready })
+    expect((await decisions([entry('ns-a')]))('cluster-a', 'ns-a', 'pods')).toBe(true)
+    ready = false
+    expect((await decisions([entry('ns-a')]))('cluster-a', 'ns-a', 'pods')).toBe(false)
+    expect(call).toHaveBeenCalledTimes(KINDS)
+    // Back to ready: nothing from before is reused; Kubernetes is asked again.
+    ready = true
+    expect((await decisions([entry('ns-a')]))('cluster-a', 'ns-a', 'pods')).toBe(true)
+    expect(call).toHaveBeenCalledTimes(2 * KINDS)
+    // A throwing readiness check counts as unready.
+    const throwing = createKubernetesDecisions({ call, ready: () => { throw new Error('x') } })
+    expect((await throwing([entry('ns-a')]))('cluster-a', 'ns-a', 'pods')).toBe(false)
+  })
+
+  it('OK-269 B: forget drops the cached decisions of exactly one withdrawn ServiceAccount on one cluster', async () => {
+    const call = vi.fn(async () => allow(true))
+    const decisions = createKubernetesDecisions({ call })
+    const other = { kind: 'ServiceAccount', name: 'dev-b', uid: 'uid-b' }
+    await decisions([entry('ns-a'), entry('ns-a', other)])
+    expect(call).toHaveBeenCalledTimes(2 * KINDS)
+    decisions.forget('cluster-a', 'dev-a')
+    await decisions([entry('ns-a'), entry('ns-a', other)])
+    expect(call).toHaveBeenCalledTimes(3 * KINDS)
+    decisions.forget('cluster-b', 'dev-b')
+    await decisions([entry('ns-a', other)])
+    expect(call).toHaveBeenCalledTimes(3 * KINDS)
+    decisions.forget('cluster-a')
+    await decisions([entry('ns-a'), entry('ns-a', other)])
+    expect(call).toHaveBeenCalledTimes(5 * KINDS)
+  })
+
+  it('OK-269 B: a replaced ServiceAccount (new UID) never reuses an earlier decision', async () => {
+    const call = vi.fn(async () => allow(true))
+    const decisions = createKubernetesDecisions({ call })
+    await decisions([entry('ns-a')])
+    await decisions([entry('ns-a', { kind: 'ServiceAccount', name: 'dev-a', uid: 'uid-a2' })])
+    expect(call).toHaveBeenCalledTimes(2 * KINDS)
+  })
+
   it('reviews every resource-inventory kind for up to 64 assigned namespaces, concurrency-limited, and stays bounded beyond', async () => {
     expect(Object.keys(RESOURCES)).toEqual(['pods', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'services', 'jobs',
       'cronjobs', 'persistentvolumeclaims', 'events', 'virtualmachines'])
@@ -101,6 +147,18 @@ describe('R1 Kubernetes decisions (Local Gateway SelfSubjectAccessReview)', () =
     await permittedFor([entry('ns-a', user)])
     expect(review).toHaveBeenCalledTimes(KINDS)
     clock = 30_001
+    await permittedFor([entry('ns-a', user)])
+    expect(review).toHaveBeenCalledTimes(2 * KINDS)
+  })
+
+  it('OK-269 B: an inactive Gateway denies even with a warm cache', async () => {
+    let ready = true
+    const review = vi.fn(async () => true)
+    const permittedFor = createGatewayDecisions({ review, ready: () => ready })
+    expect((await permittedFor([entry('ns-a', user)]))('cluster-a', 'ns-a', 'pods')).toBe(true)
+    ready = false
+    expect((await permittedFor([entry('ns-a', user)]))('cluster-a', 'ns-a', 'pods')).toBe(false)
+    ready = true
     await permittedFor([entry('ns-a', user)])
     expect(review).toHaveBeenCalledTimes(2 * KINDS)
   })

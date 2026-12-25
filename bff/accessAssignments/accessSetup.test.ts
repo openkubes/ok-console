@@ -38,10 +38,15 @@ describe('presets: Viewer and Editor (ADR-046 §4, pinned)', () => {
   it('Editor has exactly the kubectl lifecycle verbs on each permitted resource and the scale subresources', () => {
     const lifecycle = ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete']
     const pairs: [string, string][] = [['apps', 'deployments'], ['apps', 'statefulsets'], ['apps', 'daemonsets'], ['apps', 'replicasets'],
-      ['batch', 'jobs'], ['batch', 'cronjobs'], ['', 'pods'], ['', 'services'], ['', 'configmaps'], ['', 'secrets'], ['', 'persistentvolumeclaims'],
-      ['networking.k8s.io', 'ingresses'], ['autoscaling', 'horizontalpodautoscalers']]
+      ['batch', 'jobs'], ['batch', 'cronjobs'], ['', 'pods'], ['', 'services'], ['', 'configmaps'], ['', 'secrets'],
+      ['autoscaling', 'horizontalpodautoscalers']]
     for (const [group, resource] of pairs) for (const verb of lifecycle) {
       expect({ group, resource, verb, editor: allows(EDITOR_RULES, group, resource, verb) }).toEqual({ group, resource, verb, editor: true })
+    }
+    // OK-269: PVCs (volumeName can claim a pre-provisioned PV) and Ingresses (controller inputs) are read-only for Editor.
+    for (const [group, resource] of [['', 'persistentvolumeclaims'], ['networking.k8s.io', 'ingresses']]) {
+      for (const verb of ['get', 'list', 'watch']) expect({ resource, verb, editor: allows(EDITOR_RULES, group, resource, verb) }).toEqual({ resource, verb, editor: true })
+      for (const verb of ['create', 'update', 'patch', 'delete']) expect({ resource, verb, editor: allows(EDITOR_RULES, group, resource, verb) }).toEqual({ resource, verb, editor: false })
     }
     // kubectl scale and rollout restart (a patch of the workload template).
     for (const resource of ['deployments/scale', 'statefulsets/scale', 'replicasets/scale']) for (const verb of ['get', 'update', 'patch']) {
@@ -119,7 +124,8 @@ describe('access setup: admission policies', () => {
   const text = (name: string) => JSON.stringify(policy(name))
 
   it('binds every policy fail-closed with Deny', () => {
-    for (const name of ['openkubes-access-writer-guard', 'openkubes-access-preset-guard', 'openkubes-access-developer-workloads']) {
+    for (const name of ['openkubes-access-writer-guard', 'openkubes-access-preset-guard', 'openkubes-access-developer-workloads',
+      'openkubes-issuer-token-guard', 'openkubes-access-issuer-guard', 'openkubes-access-no-token-secrets']) {
       expect(policy(name).failurePolicy).toBe('Fail')
       expect(find(objects, 'ValidatingAdmissionPolicyBinding', name).spec).toEqual({ policyName: name, validationActions: ['Deny'] })
     }
@@ -169,6 +175,55 @@ describe('access setup: admission policies', () => {
     expect(all).toContain("s.serviceAccountToken.audience == ''")
     // Plain `kubectl create deployment` must pass: no automountServiceAccountToken requirement.
     expect(all).not.toContain('automountServiceAccountToken')
+  })
+})
+
+describe('access setup: issuer guards (OK-269 A)', () => {
+  type Policy = { matchConstraints: { namespaceSelector?: unknown, resourceRules: { resources: string[], operations: string[] }[] },
+    matchConditions?: { expression: string }[], validations: { expression: string }[] }
+  const objects = renderAccessSetup({ superAdminClusterAdmin: true }) as K8sObject[]
+  const policy = (name: string) => find(objects, 'ValidatingAdmissionPolicy', name).spec as unknown as Policy
+  const inNamespace = (namespace: string) => ({ matchExpressions: [{ key: 'kubernetes.io/metadata.name', operator: 'In', values: [namespace] }] })
+
+  it('self tokens: the E1 guard (openkubes #616) for console-issuer and console-writer, whoever asks: API audience, at most one hour', () => {
+    const guard = policy('openkubes-issuer-token-guard')
+    expect(guard.matchConstraints).toEqual({ namespaceSelector: inNamespace('openkubes-system'),
+      resourceRules: [{ apiGroups: [''], apiVersions: ['v1'], operations: ['CREATE'], resources: ['serviceaccounts/token'] }] })
+    expect(guard.matchConditions).toEqual([{ name: 'console-identity', expression: 'request.name in ["console-issuer","console-writer"]' }])
+    expect(guard.validations.map(item => item.expression)).toEqual([
+      'has(object.spec.audiences) && object.spec.audiences == ["https://kubernetes.default.svc.cluster.local"]',
+      'has(object.spec.expirationSeconds) && object.spec.expirationSeconds <= 3600'])
+  })
+
+  it('issued credentials: only Console ServiceAccounts, API audience, at most 24 h, bound to their own anchor; anchors are empty Opaque Secrets', () => {
+    const guard = policy('openkubes-access-issuer-guard')
+    expect(guard.matchConstraints.namespaceSelector).toEqual(inNamespace('openkubes-access'))
+    expect(guard.matchConstraints.resourceRules.map(rule => [rule.resources, rule.operations])).toEqual([
+      [['serviceaccounts/token'], ['CREATE']], [['secrets'], ['CREATE', 'UPDATE', 'DELETE']]])
+    expect(guard.matchConditions).toEqual([{ name: 'issuer', expression: "request.userInfo.username == 'system:serviceaccount:openkubes-system:console-issuer'" }])
+    const all = JSON.stringify(guard.validations)
+    for (const fragment of ["request.name.startsWith('ok-dev-') || request.name == 'ok-super-admin'", 'object.spec.audiences == [\\"https://kubernetes.default.svc.cluster.local\\"]',
+      'object.spec.expirationSeconds <= 86400', "object.spec.boundObjectRef.kind == 'Secret'", "object.spec.boundObjectRef.name.startsWith(request.name + '-cred-')",
+      "object.spec.boundObjectRef.uid != ''", "request.operation != 'UPDATE'", "object.type == 'Opaque'", 'size(object.data) == 0', 'openkubes.io/credential-anchor']) {
+      expect(all).toContain(fragment.replaceAll("'", "'"))
+    }
+  })
+
+  it('the anchor pattern matches exactly the names the issuance path creates', async () => {
+    const { ANCHOR_PATTERN } = await import('./accessSetup.mjs')
+    const pattern = new RegExp(ANCHOR_PATTERN)
+    const grant = 'b6a1f7a2c3d44e5f8a9b0c1d2e3f4a5b'
+    for (const name of [`ok-dev-0123abcd-cred-${grant}`, `ok-super-admin-cred-${grant}`]) expect({ name, ok: pattern.test(name) }).toEqual({ name, ok: true })
+    for (const name of [`console-issuer-cred-${grant}`, `ok-dev-x-cred-${grant.slice(1)}`, `ok-dev-x-cred-${grant.toUpperCase()}`, 'ok-dev-x', `default-token-${grant}`, `ok-dev--cred-${grant}`]) {
+      expect({ name, ok: pattern.test(name) }).toEqual({ name, ok: false })
+    }
+  })
+
+  it('no ServiceAccount token Secret in openkubes-access, whoever writes', () => {
+    const guard = policy('openkubes-access-no-token-secrets')
+    expect(guard.matchConditions).toBeUndefined()
+    expect(guard.matchConstraints.namespaceSelector).toEqual(inNamespace('openkubes-access'))
+    expect(guard.validations).toEqual([{ expression: "!has(object.type) || object.type != 'kubernetes.io/service-account-token'", message: 'No ServiceAccount token Secrets in openkubes-access.' }])
   })
 })
 

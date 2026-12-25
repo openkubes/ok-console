@@ -48,7 +48,7 @@ const ca = (value) => {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const DNS_LABEL = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/
-const API_AUDIENCE = 'https://kubernetes.default.svc.cluster.local'
+export const API_AUDIENCE = 'https://kubernetes.default.svc.cluster.local'
 const exactKeys = (value, required, optional = []) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid()
   const keys = Object.keys(value)

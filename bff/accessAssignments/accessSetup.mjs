@@ -9,8 +9,9 @@
 //     is unsafe); no ClusterRoleBinding writes, no Role/ClusterRole writes, no escalate;
 //   - the pinned presets openkubes-access-viewer and openkubes-access-editor (ADR-046 §4; explicit rules, no
 //     aggregation). Viewer and Editor give the same visibility; Editor adds mutation only;
-//   - three fail-closed ValidatingAdmissionPolicies: the writer guard, the preset-binding guard (whoever writes) and the
-//     Developer-workload guard (decision 6, the Editor escalation boundary);
+//   - fail-closed ValidatingAdmissionPolicies: the writer guard, the preset-binding guard (whoever writes), the
+//     Developer-workload guard (decision 6, the Editor escalation boundary) and the issuer guards (OK-269): Kubernetes,
+//     not only the Console process, enforces the issuer's subjects, audience, lifetime, anchor binding and Secret types;
 //   - optionally (`superAdminClusterAdmin`), the owner-authorized full administration: `cluster-admin` bound to
 //     openkubes-access/ok-super-admin. Only the owner applies it with their own credential; the writer can never
 //     create it (no ClusterRoleBinding verbs, `bind` only on the presets, and the writer guard).
@@ -18,6 +19,8 @@
 // Output: Kubernetes objects; `renderAccessSetup` returns them, `accessSetupDocuments` a multi-document stream (JSON
 // documents, which kubectl reads as YAML).
 import { DEFAULT_PROTECTED_NAMESPACES, splitProtected } from './protectedNamespaces.mjs'
+// The one token audience of the Console's native credentials (profiles accept no other).
+import { API_AUDIENCE } from '../kubeconfig/profiles.mjs'
 
 export const ACCESS_NAMESPACE = 'openkubes-access'
 export const SYSTEM_NAMESPACE = 'openkubes-system'
@@ -28,6 +31,10 @@ export const PRESET_ROLES = Object.freeze({ Viewer: 'openkubes-access-viewer', E
 export const DEVELOPER_PREFIX = 'ok-dev-'
 export const USABLE_ANNOTATION = 'access.openkubes.io/developer-usable-serviceaccounts'
 export const POD_SECURITY_ENFORCE = 'pod-security.kubernetes.io/enforce'
+// Upper bounds Kubernetes enforces on the issuer: its own and the writer's tokens (seed and self-renewal), and the
+// credentials it mints (the per-cluster lifetime is 10 min–24 h).
+export const SELF_TOKEN_MAX_SECONDS = 3600
+export const CREDENTIAL_MAX_SECONDS = 86400
 
 const READ = Object.freeze(['get', 'list', 'watch'])
 const WRITE = Object.freeze(['create', 'update', 'patch', 'delete'])
@@ -46,17 +53,17 @@ export const VIEWER_RULES = Object.freeze([
 ])
 
 // Viewer + ordinary kubectl lifecycle (create/apply, edit, patch, scale, rollout restart, delete) of workloads, pods,
-// services, configmaps, secrets, PVCs, ingresses, jobs and HPAs. Never RBAC, serviceaccounts, namespaces, CRDs,
+// services, configmaps, secrets, jobs and HPAs. Never RBAC, serviceaccounts, namespaces, CRDs,
 // pods/exec|attach|portforward|ephemeralcontainers, endpoints or platform-controller groups (Argo CD, Flux, Crossplane,
-// cert-manager).
+// cert-manager). PVCs and Ingresses stay read-only (OK-269): a PVC can claim a pre-provisioned PersistentVolume by
+// `volumeName` (for example a hostPath volume), and Ingress annotations are inputs to cluster-wide ingress controllers.
 export const EDITOR_RULES = Object.freeze([
   ...VIEWER_RULES,
   { apiGroups: [''], resources: ['secrets'], verbs: READ },
-  { apiGroups: [''], resources: ['pods', 'services', 'configmaps', 'secrets', 'persistentvolumeclaims'], verbs: WRITE },
+  { apiGroups: [''], resources: ['pods', 'services', 'configmaps', 'secrets'], verbs: WRITE },
   { apiGroups: ['apps'], resources: ['deployments', 'replicasets', 'statefulsets', 'daemonsets'], verbs: WRITE },
   { apiGroups: ['apps'], resources: ['deployments/scale', 'replicasets/scale', 'statefulsets/scale'], verbs: ['get', 'update', 'patch'] },
   { apiGroups: ['batch'], resources: ['jobs', 'cronjobs'], verbs: WRITE },
-  { apiGroups: ['networking.k8s.io'], resources: ['ingresses'], verbs: WRITE },
   { apiGroups: ['autoscaling'], resources: ['horizontalpodautoscalers'], verbs: WRITE },
 ])
 
@@ -190,6 +197,80 @@ function developerWorkloadGuard() {
   })
 }
 
+// (d) Issuer guards (OK-269 A). The Console's issuance path requests audience-, lifetime- and anchor-bound tokens;
+// these policies make Kubernetes enforce exactly that, so a leaked issuer or writer credential cannot mint more.
+//  1. Self tokens (the E1 openkubes-issuer-token-guard, openkubes #616, extended to the writer): every TokenRequest for
+//     openkubes-system/console-issuer or console-writer, whoever asks (the owner's seed and the self-renewal),
+//     carries exactly the API audience and lives at most one hour.
+//  2. Issued credentials: the issuer's TokenRequests in openkubes-access are only for Console ServiceAccounts
+//     (ok-dev-*, ok-super-admin), with exactly the API audience, an explicit lifetime of at most 24 h, and bound to a
+//     Secret named `<serviceaccount>-cred-<32 hex>`. Kubernetes itself checks that the bound Secret exists with the
+//     given UID. The issuer's Secrets there are only empty Opaque anchors of that shape, labelled with their
+//     ServiceAccount; it creates and deletes them, never updates.
+//  3. No ServiceAccount token Secret (a legacy, non-expiring token) in openkubes-access, whoever writes.
+export const ANCHOR_PATTERN = '^(ok-dev-[a-z0-9]([-a-z0-9]*[a-z0-9])?|ok-super-admin)-cred-[0-9a-f]{32}$'
+const ANCHOR = ANCHOR_PATTERN
+function issuerSelfTokenGuard() {
+  return policy('openkubes-issuer-token-guard', {
+    matchConstraints: {
+      namespaceSelector: { matchExpressions: [{ key: 'kubernetes.io/metadata.name', operator: 'In', values: [SYSTEM_NAMESPACE] }] },
+      resourceRules: [{ apiGroups: [''], apiVersions: ['v1'], operations: ['CREATE'], resources: ['serviceaccounts/token'] }],
+    },
+    matchConditions: [{ name: 'console-identity', expression: `request.name in ${cel([ISSUER, WRITER])}` }],
+    validations: [
+      { expression: `has(object.spec.audiences) && object.spec.audiences == ${cel([API_AUDIENCE])}`,
+        message: 'The issuer and writer tokens carry exactly the API audience.' },
+      { expression: `has(object.spec.expirationSeconds) && object.spec.expirationSeconds <= ${SELF_TOKEN_MAX_SECONDS}`,
+        message: 'The issuer and writer tokens live at most one hour.' },
+    ],
+  })
+}
+function issuerCredentialGuard() {
+  return policy('openkubes-access-issuer-guard', {
+    matchConstraints: {
+      namespaceSelector: { matchExpressions: [{ key: 'kubernetes.io/metadata.name', operator: 'In', values: [ACCESS_NAMESPACE] }] },
+      resourceRules: [
+        { apiGroups: [''], apiVersions: ['v1'], operations: ['CREATE'], resources: ['serviceaccounts/token'] },
+        { apiGroups: [''], apiVersions: ['v1'], operations: ['CREATE', 'UPDATE', 'DELETE'], resources: ['secrets'] },
+      ],
+    },
+    matchConditions: [{ name: 'issuer', expression: `request.userInfo.username == 'system:serviceaccount:${SYSTEM_NAMESPACE}:${ISSUER}'` }],
+    variables: [
+      { name: 'token', expression: "request.resource.resource == 'serviceaccounts'" },
+      { name: 'secret', expression: "request.operation == 'DELETE' ? oldObject : object" },
+    ],
+    validations: [
+      { expression: `!variables.token || request.name.startsWith('${DEVELOPER_PREFIX}') || request.name == '${SUPER_ADMIN_SERVICE_ACCOUNT}'`,
+        message: 'The issuer mints tokens only for Console ServiceAccounts.' },
+      { expression: `!variables.token || (has(object.spec.audiences) && object.spec.audiences == ${cel([API_AUDIENCE])})`,
+        message: 'Issued credentials carry exactly the API audience.' },
+      { expression: `!variables.token || (has(object.spec.expirationSeconds) && object.spec.expirationSeconds <= ${CREDENTIAL_MAX_SECONDS})`,
+        message: 'Issued credentials live at most 24 hours.' },
+      { expression: "!variables.token || (has(object.spec.boundObjectRef) && object.spec.boundObjectRef.kind == 'Secret' && " +
+        "object.spec.boundObjectRef.apiVersion == 'v1' && has(object.spec.boundObjectRef.uid) && object.spec.boundObjectRef.uid != '' && " +
+        "object.spec.boundObjectRef.name.startsWith(request.name + '-cred-') && object.spec.boundObjectRef.name.matches('" + ANCHOR + "'))",
+      message: 'Issued credentials are bound to their own Console anchor Secret.' },
+      { expression: "variables.token || request.operation != 'UPDATE'", message: 'The issuer never updates Secrets.' },
+      { expression: "variables.token || variables.secret.metadata.name.matches('" + ANCHOR + "')",
+        message: 'The issuer manages only Console anchor Secrets.' },
+      { expression: "variables.token || request.operation == 'DELETE' || (has(object.type) && object.type == 'Opaque' && " +
+        "(!has(object.data) || size(object.data) == 0) && has(object.metadata.labels) && 'openkubes.io/credential-anchor' in object.metadata.labels && " +
+        "object.metadata.name.startsWith(object.metadata.labels['openkubes.io/credential-anchor'] + '-cred-'))",
+      message: 'A Console anchor is an empty Opaque Secret labelled with its ServiceAccount.' },
+    ],
+  })
+}
+function accessTokenSecretGuard() {
+  return policy('openkubes-access-no-token-secrets', {
+    matchConstraints: {
+      namespaceSelector: { matchExpressions: [{ key: 'kubernetes.io/metadata.name', operator: 'In', values: [ACCESS_NAMESPACE] }] },
+      resourceRules: [{ apiGroups: [''], apiVersions: ['v1'], operations: ['CREATE', 'UPDATE'], resources: ['secrets'] }],
+    },
+    validations: [{ expression: "!has(object.type) || object.type != 'kubernetes.io/service-account-token'",
+      message: `No ServiceAccount token Secrets in ${ACCESS_NAMESPACE}.` }],
+  })
+}
+
 /**
  * The access-setup objects. `protectedNamespaces`: the installation's central list (protectedNamespaces.mjs).
  * `superAdminClusterAdmin`: the cluster owner's explicit switch for full administration by the tenant's Super Admins.
@@ -231,6 +312,9 @@ export function renderAccessSetup({ protectedNamespaces = DEFAULT_PROTECTED_NAME
     ...writerGuard(protectedNamespaces),
     ...presetGuard(protectedNamespaces),
     ...developerWorkloadGuard(),
+    ...issuerSelfTokenGuard(),
+    ...issuerCredentialGuard(),
+    ...accessTokenSecretGuard(),
   ]
   if (superAdminClusterAdmin === true) {
     objects.push(sa(SUPER_ADMIN_SERVICE_ACCOUNT, ACCESS_NAMESPACE),

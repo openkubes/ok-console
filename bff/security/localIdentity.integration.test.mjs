@@ -13,6 +13,7 @@ import { PostgresSessionStore } from './postgresSessionStore.mjs'
 import { PostgresLocalAccessThrottle } from './localAccess.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
 import { createSessionRuntime } from './runtime.mjs'
+import { unattendedBootstrap, UNATTENDED_REASON } from './unattendedBootstrap.mjs'
 import { createConsoleServer } from '../server.mjs'
 import { LocalIdentityClient } from '../cli/localIdentity.mjs'
 import { totpCode, totpStep, base32Decode } from './totp.mjs'
@@ -882,5 +883,32 @@ suite('OK-214 real PostgreSQL local identity', () => {
     await pool.query('UPDATE ok_identity.state SET initialized=true')
     // The new administrator must enrol TOTP at first sign-in.
     expect((await identity.login({ username: 'first-admin', password }, 'first')).mfaEnrolmentRequired).toBe(true)
+  }, 60000)
+
+  it('creates the first administrator once from the Helm existingSecret through the same one-time initialize', async () => {
+    const secret = await mkdtemp(`${tmpdir()}/ok-bootstrap-secret-`)
+    try {
+      await writeFile(`${secret}/username`, 'gitops-admin\n', { mode: 0o600 })
+      await writeFile(`${secret}/password`, `${password}\n`, { mode: 0o600 })
+      const run = () => unattendedBootstrap({ identity, pool, directory: secret, scope, authorizationRevision: 'mapping-1', host: 'console-0', log: () => {} })
+      // Two replicas starting together: exactly one account, one audit record.
+      expect((await Promise.all([run(), run()])).sort()).toEqual(['created', 'initialized'])
+      const account = (await pool.query("SELECT a.*, s.initialized FROM ok_identity.accounts a, ok_identity.state s WHERE username='gitops-admin'")).rows[0]
+      expect(account).toMatchObject({ administrator: true, super_admin: true, enabled: true, totp_confirmed: false, initialized: true })
+      const audit = (await pool.query('SELECT actor_id,target_id,action,reason,host FROM ok_identity.audit')).rows
+      expect(audit).toEqual([{ actor_id: 'bootstrap', target_id: account.id, action: 'Initialized', reason: UNATTENDED_REASON, host: 'console-0' }])
+      expect(JSON.stringify(audit)).not.toContain(password)
+      // A changed Secret on a later restart never resets or adds an account.
+      await writeFile(`${secret}/password`, 'A different credential 99!!', { mode: 0o600 })
+      await writeFile(`${secret}/username`, 'someone-else', { mode: 0o600 })
+      expect(await run()).toBe('initialized')
+      expect((await pool.query('SELECT count(*)::int AS n FROM ok_identity.accounts')).rows[0].n).toBe(1)
+      expect((await pool.query('SELECT verifier FROM ok_identity.accounts')).rows[0].verifier).toBe(account.verifier)
+      // Also refused when the state flag was reset but an administrator exists.
+      await pool.query('UPDATE ok_identity.state SET initialized=false')
+      expect(await run()).toBe('initialized')
+      await pool.query('UPDATE ok_identity.state SET initialized=true')
+      expect((await identity.login({ username: 'gitops-admin', password }, 'first')).mfaEnrolmentRequired).toBe(true)
+    } finally { await rm(secret, { recursive: true, force: true }) }
   }, 60000)
 })

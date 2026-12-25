@@ -39,6 +39,30 @@ kubectl -n openkubes exec -it deploy/console-console -- /nodejs/bin/node bff/cli
 
 There is no default password, no generated admin secret and no setup URL.
 
+### Unattended first administrator (Helm/GitOps)
+
+For unattended installations, create a Secret with the keys `username` and `password` (15+ characters) and reference
+it:
+
+```yaml
+identity:
+  local:
+    bootstrap:
+      existingSecret: console-first-admin
+```
+
+- Authority is whoever can create that Secret and set the Helm values.
+- The Secret is mounted read-only into the Console container only, never into the migration step.
+- The Console runs the same one-time initialization as `bootstrapAdmin`, under the same lock and audit (actor
+  `bootstrap`). It applies only while no administrator exists, and the account becomes the Super Admin.
+- TOTP enrolment is mandatory at first sign-in.
+- Once the installation is initialized, the Secret is ignored for good: later restarts, upgrades or a changed
+  Secret never create, reset or rotate an account.
+- Until the first sign-in, anyone who can read the Secret can claim the account and enrol their own TOTP. Restrict
+  Secret read access in the namespace, sign in promptly, then delete the Secret; the mount is optional.
+- An invalid or incomplete Secret stops the Console at startup with a fixed message; the password is never logged.
+- Supported only with the `standalone` profile.
+
 The chart only makes this possible:
 
 - the pod carries the database, envelope key and pepper settings as files;

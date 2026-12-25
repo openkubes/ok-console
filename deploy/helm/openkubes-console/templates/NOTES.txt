@@ -7,6 +7,14 @@ PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled
 
 {{- if .Values.identity.local.enabled }}
 
+{{- if .Values.identity.local.bootstrap.existingSecret }}
+
+2. First administrator: unattended from Secret {{ .Values.identity.local.bootstrap.existingSecret }}
+   (keys username, password). The Console creates it once, as the Super Admin, only while no
+   administrator exists; it enrols TOTP at first sign-in. Afterwards the Secret is ignored and
+   changing it never resets an account. Delete it after the first sign-in.
+{{- else }}
+
 2. Create the first administrator (attended, one time). The Console has no account and refuses
    every Local sign-in until you do this. Your own Kubernetes RBAC (pods/exec in this namespace)
    is the authority; username and password are read from the protected TTY prompt, never from
@@ -17,6 +25,7 @@ PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled
 
    It refuses when any administrator already exists. There is no default password, generated
    admin secret or setup URL.
+{{- end }}
 {{- end }}
 
 3. Open {{ .Values.console.origin }}

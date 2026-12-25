@@ -11,6 +11,8 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- $registration := .Values.registration -}}
 {{- $profiles := .Values.accessProfiles.existingSecret -}}
 {{- $local := .Values.identity.local.enabled -}}
+{{- $bootstrap := .Values.identity.local.bootstrap.existingSecret -}}
+{{- if and $bootstrap (or (not $local) (ne .Values.identity.local.profile "standalone")) -}}{{- fail "identity.local.bootstrap.existingSecret requires identity.local.enabled with profile standalone" -}}{{- end -}}
 {{- $oidc := .Values.identity.oidc -}}
 {{- $ai := .Values.okai -}}
 {{- range .Values.console.extraEnv -}}
@@ -272,6 +274,9 @@ spec:
             {{- if $profiles }}
             - { name: OK_CONSOLE_KUBECONFIG_PROFILES_FILE, value: /run/secrets/ok-console/access/profiles.json }
             {{- end }}
+            {{- if $bootstrap }}
+            - { name: OK_CONSOLE_LOCAL_BOOTSTRAP_DIR, value: /run/secrets/ok-console/bootstrap }
+            {{- end }}
             {{- with .Values.console.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -302,6 +307,9 @@ spec:
             {{- end }}
             {{- if $profiles }}
             - { name: access, mountPath: /run/secrets/ok-console/access, readOnly: true }
+            {{- end }}
+            {{- if $bootstrap }}
+            - { name: bootstrap, mountPath: /run/secrets/ok-console/bootstrap, readOnly: true }
             {{- end }}
       volumes:
         {{- if and $ai.enabled $ai.clientTlsSecret }}
@@ -390,6 +398,17 @@ spec:
           secret:
             secretName: {{ $profiles }}
             defaultMode: 0440
+        {{- end }}
+        {{- if $bootstrap }}
+        # Console container only; optional so the Secret can be deleted once the installation is initialized.
+        - name: bootstrap
+          secret:
+            secretName: {{ $bootstrap }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - { key: username, path: username }
+              - { key: password, path: password }
         {{- end }}
         - name: migrations
           emptyDir: { sizeLimit: 16Mi }

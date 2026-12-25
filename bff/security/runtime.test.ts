@@ -312,6 +312,27 @@ describe('session runtime configuration', () => {
     expect(storeConfiguration?.allowedMethods).toEqual(expected)
   })
 
+  const standaloneEnv = { OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true', OK_CONSOLE_PROFILE: 'standalone', NODE_ENV: 'production',
+    OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE: '/run/secrets/local-pepper' }
+  const identityRuntime = (env: Record<string, string>, query = vi.fn(async () => ({ rows: [{ done: true }] }))) => createSessionRuntime({
+    env: { ...baseEnv, ...env }, fileReader, poolFactory: () => ({ end: async () => {}, query }),
+    storeFactory: () => ({ authorize: vi.fn(), create: vi.fn(), revoke: vi.fn() }),
+    transactionStoreFactory: () => ({ create: vi.fn(), consume: vi.fn() }),
+    throttleFactory: () => ({ reserve: vi.fn(), success: vi.fn() }),
+    auditFactory: () => ({ record: vi.fn() }), authenticationAuditFactory: () => ({ record: vi.fn() }),
+  })
+  it('runs the unattended first-administrator step only for the standalone profile, as a no-op once initialized', async () => {
+    const query = vi.fn(async () => ({ rows: [{ done: true }] }))
+    await expect(identityRuntime({ ...standaloneEnv, OK_CONSOLE_LOCAL_BOOTSTRAP_DIR: '/run/secrets/ok-console/bootstrap' }, query)).resolves.toBeTruthy()
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('ok_identity.state'))
+    for (const env of [{ ...standaloneEnv, OK_CONSOLE_LOCAL_BOOTSTRAP_DIR: 'relative' },
+      { OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true', OK_CONSOLE_PROFILE: 'ok-local', NODE_ENV: 'development', OK_CONSOLE_BFF_HOST: '127.0.0.1',
+        OK_CONSOLE_BFF_PORT: '8787', OK_CONSOLE_ORIGIN: 'https://127.0.0.1:8787', OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE: '/run/secrets/local-pepper',
+        OK_CONSOLE_LOCAL_BOOTSTRAP_DIR: '/run/secrets/ok-console/bootstrap' }]) {
+      await expect(identityRuntime(env)).rejects.toThrow('supported only by the standalone profile')
+    }
+  })
+
   it('keeps bootstrap and breakglass mutually exclusive with OIDC', async () => {
     await expect(createSessionRuntime({
       env: { ...baseEnv, OK_CONSOLE_LOCAL_ACCESS_MODE: 'breakglass' }, fileReader,

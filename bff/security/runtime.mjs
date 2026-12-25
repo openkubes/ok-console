@@ -18,6 +18,8 @@ import { createNativeStore, nativeLocksReady } from '../nativeAccess/store.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
+import { unattendedBootstrap } from './unattendedBootstrap.mjs'
+import { hostname } from 'node:os'
 import { createLocalIdentityHttp, localIdentityPeer, validateLocalIdentityProfile, localIdentityAssurance, LOCAL_IDENTITY_ASSURANCE } from './localIdentityHttp.mjs'
 import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE, STANDALONE_PROFILE } from '../deploymentPolicy.mjs'
 import { createHash, timingSafeEqual } from 'node:crypto'
@@ -633,6 +635,14 @@ export const createSessionRuntime = async ({
         access: () => accessAssignments,
         // Administrators see credentials of an earlier access-profile revision as Inactive (OK-214 S1).
         ...(accessFile ? { credentialRevision: async () => (await loadAccessProfile(accessFile)).revision } : {}) })
+      // Unattended first administrator (standalone only): a no-op once the installation is initialized.
+      if (env.OK_CONSOLE_LOCAL_BOOTSTRAP_DIR !== undefined) {
+        if (env.OK_CONSOLE_PROFILE !== STANDALONE_PROFILE || !env.OK_CONSOLE_LOCAL_BOOTSTRAP_DIR.startsWith('/')) {
+          throw new SessionRuntimeConfigurationError('The bootstrap Secret is supported only by the standalone profile.')
+        }
+        await unattendedBootstrap({ identity, pool: localPool, directory: env.OK_CONSOLE_LOCAL_BOOTSTRAP_DIR,
+          scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision, host: hostname() })
+      }
       localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, allowPeer: allowLocalPeer, management: !kubernetesLocal,
         ...(canonicalLocal ? { ready: localRoleReady } : {}),
         audit: (event) => authenticationAudit.record(event) })

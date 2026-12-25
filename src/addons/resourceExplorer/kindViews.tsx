@@ -1,9 +1,13 @@
 import type { ReactNode } from 'react'
-import type { ResourceItems } from '../../../bff/resourceInventory.mjs'
+import type { ReferenceField, ResourceItems } from '../../../bff/resourceInventory.mjs'
 import type { Column } from '../../ui/DataTable'
 import { formatObservedAt } from '../../formatObservedAt'
-import { age, ratio, shown, statusOf, type AnyItem, type ResourceKindKey } from './model'
+import { age, HIDDEN, isHidden, ratio, shown, statusOf, type AnyItem, type ResourceKindKey } from './model'
 import { StatusBadge } from './StatusBadge'
+
+/** A reference field the release filter removed reads "Hidden"; otherwise its own value (including "none"). */
+const hiddenOr = (item: AnyItem, field: ReferenceField, value: string) => isHidden(item, field) ? HIDDEN : value
+const names = (values: Array<string | null>) => values.map(name => name ?? HIDDEN).join(', ') || 'None'
 
 
 type Item<K extends ResourceKindKey> = ResourceItems[K]
@@ -41,9 +45,9 @@ const VIEWS: { [K in ResourceKindKey]: View<K> } = {
       { id: 'ready', header: 'Ready', numeric: true, cell: item => item.containers.some(container => container.ready === null) ? 'Unknown'
         : `${item.containers.filter(container => container.ready).length}/${item.containers.length}` },
       { id: 'restarts', header: 'Restarts', sortValue: item => number(item.restarts), cell: item => shown(item.restarts), numeric: true },
-      { id: 'node', header: 'Node', secondary: true, sortValue: item => item.nodeName ?? '', cell: item => shown(item.nodeName) },
+      { id: 'node', header: 'Node', secondary: true, sortValue: item => item.nodeName ?? '', cell: item => hiddenOr(item, 'nodeName', shown(item.nodeName)) },
     ],
-    fields: item => [['Phase', item.phase], ['Ready', item.ready], ['Node', shown(item.nodeName)], ['QoS class', shown(item.qosClass)],
+    fields: item => [['Phase', item.phase], ['Ready', item.ready], ['Node', hiddenOr(item, 'nodeName', shown(item.nodeName))], ['QoS class', shown(item.qosClass)],
       ['Restarts', shown(item.restarts)]],
   },
   deployments: {
@@ -66,10 +70,10 @@ const VIEWS: { [K in ResourceKindKey]: View<K> } = {
   statefulsets: {
     columns: [
       { id: 'ready', header: 'Ready', numeric: true, cell: item => ratio(item.replicas.ready, item.replicas.desired) },
-      { id: 'service', header: 'Service', secondary: true, cell: item => shown(item.serviceName) },
+      { id: 'service', header: 'Service', secondary: true, cell: item => hiddenOr(item, 'serviceName', shown(item.serviceName)) },
     ],
     fields: item => [['Desired replicas', shown(item.replicas.desired)], ['Ready replicas', shown(item.replicas.ready)],
-      ['Current replicas', shown(item.replicas.current)], ['Updated replicas', shown(item.replicas.updated)], ['Governing Service', shown(item.serviceName)]],
+      ['Current replicas', shown(item.replicas.current)], ['Updated replicas', shown(item.replicas.updated)], ['Governing Service', hiddenOr(item, 'serviceName', shown(item.serviceName))]],
   },
   daemonsets: {
     columns: [
@@ -110,20 +114,20 @@ const VIEWS: { [K in ResourceKindKey]: View<K> } = {
   persistentvolumeclaims: {
     columns: [
       { id: 'capacity', header: 'Capacity', numeric: true, cell: item => shown(item.capacity) },
-      { id: 'class', header: 'Storage class', secondary: true, sortValue: item => item.storageClass ?? '', cell: item => shown(item.storageClass) },
+      { id: 'class', header: 'Storage class', secondary: true, sortValue: item => item.storageClass ?? '', cell: item => hiddenOr(item, 'storageClass', shown(item.storageClass)) },
       { id: 'modes', header: 'Access modes', secondary: true, cell: item => item.accessModes.join(', ') || 'None' },
     ],
-    fields: item => [['Phase', shown(item.phase)], ['Capacity', shown(item.capacity)], ['Storage class', shown(item.storageClass)],
+    fields: item => [['Phase', shown(item.phase)], ['Capacity', shown(item.capacity)], ['Storage class', hiddenOr(item, 'storageClass', shown(item.storageClass))],
       ['Access modes', item.accessModes.join(', ') || 'None']],
   },
   ingresses: {
     columns: [
       { id: 'hosts', header: 'Hosts', sortValue: item => item.hosts.join(','), cell: item => item.hosts.join(', ') || 'Any host' },
-      { id: 'services', header: 'Backends', secondary: true, cell: item => item.services.join(', ') || 'None' },
+      { id: 'services', header: 'Backends', secondary: true, cell: item => names(item.services) },
       { id: 'tls', header: 'TLS', cell: item => item.tls ? 'Yes' : 'No' },
       { id: 'external', header: 'Address', secondary: true, cell: item => item.external.join(', ') || 'None' },
     ],
-    fields: item => [['Class', shown(item.className)], ['Hosts', item.hosts.join(', ') || 'Any host'], ['Backend Services', item.services.join(', ') || 'None'],
+    fields: item => [['Class', shown(item.className)], ['Hosts', item.hosts.join(', ') || 'Any host'], ['Backend Services', names(item.services)],
       ['TLS', item.tls ? 'Configured (certificate Secret not shown)' : 'Not configured'], ['Addresses', item.external.join(', ') || 'None']],
   },
   networkpolicies: {
@@ -137,10 +141,10 @@ const VIEWS: { [K in ResourceKindKey]: View<K> } = {
   },
   horizontalpodautoscalers: {
     columns: [
-      { id: 'target', header: 'Target', sortValue: item => `${item.target.kind}/${item.target.name}`, cell: item => `${item.target.kind}/${item.target.name}` },
+      { id: 'target', header: 'Target', sortValue: item => `${item.target.kind}/${item.target.name ?? ''}`, cell: item => `${item.target.kind}/${item.target.name ?? HIDDEN}` },
       { id: 'replicas', header: 'Replicas', numeric: true, cell: item => `${shown(item.currentReplicas)} (${shown(item.minReplicas)}–${shown(item.maxReplicas)})` },
     ],
-    fields: item => [['Scale target', `${item.target.kind} ${item.target.name}`], ['Minimum replicas', shown(item.minReplicas)], ['Maximum replicas', shown(item.maxReplicas)],
+    fields: item => [['Scale target', `${item.target.kind} ${item.target.name ?? HIDDEN}`], ['Minimum replicas', shown(item.minReplicas)], ['Maximum replicas', shown(item.maxReplicas)],
       ['Current replicas', shown(item.currentReplicas)], ['Desired replicas', shown(item.desiredReplicas)],
       ['Conditions', item.conditions.map(condition => `${condition.type}=${condition.status}`).join(', ') || 'None']],
   },
@@ -184,11 +188,11 @@ const VIEWS: { [K in ResourceKindKey]: View<K> } = {
   events: {
     columns: [
       { id: 'reason', header: 'Reason', sortValue: item => item.reason ?? '', cell: item => shown(item.reason) },
-      { id: 'object', header: 'Object', sortValue: item => `${item.object.kind}/${item.object.name}`, cell: item => `${item.object.kind}/${item.object.name}` },
+      { id: 'object', header: 'Object', sortValue: item => `${item.object.kind}/${item.object.name ?? ''}`, cell: item => `${item.object.kind}/${item.object.name ?? HIDDEN}` },
       { id: 'count', header: 'Count', sortValue: item => number(item.count), cell: item => shown(item.count), numeric: true },
       { id: 'lastSeen', header: 'Last seen', secondary: true, sortValue: item => item.lastSeen ?? '', cell: item => time(item.lastSeen) },
     ],
-    fields: item => [['Type', item.type], ['Reason', shown(item.reason)], ['Object', `${item.object.kind} ${item.object.name}`],
+    fields: item => [['Type', item.type], ['Reason', shown(item.reason)], ['Object', `${item.object.kind} ${item.object.name ?? HIDDEN}`],
       ['Count', shown(item.count)], ['Last seen', time(item.lastSeen)]],
   },
 }

@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ResourceInventory } from '../../../bff/resourceInventory.mjs'
 import type { WorkloadInventory } from '../../../bff/workloadInventory.mjs'
 import { ConsoleDataError } from '../../data/bffAdapter'
 import { consoleData } from '../../data/consoleData'
 import { useDeploymentPolicy } from '../../deploymentPolicy'
 import type { Cluster, PlatformSnapshot } from '../../domain/contracts'
-import { fromWorkloadInventory, type ObservedResourceInventory } from './model'
+import { fromWorkloadInventory, withoutHiddenTargets, type ObservedResourceInventory } from './model'
 
 const PILOT_CLUSTER_ID = 'cluster-ok-ai'
 type Read = { key: string, resources?: ResourceInventory, workload?: WorkloadInventory, denied?: boolean, failed?: boolean }
@@ -61,8 +61,9 @@ export function useResourceInventory(data: PlatformSnapshot, generation: number,
   const loading = Boolean(key && !settled && consoleData.getResourceInventory)
   const resources = settled?.resources
   const workload = settled?.workload
-  const live = resources?.status === 'observed' ? resources
-    : !resources && workload?.status === 'observed' ? fromWorkloadInventory(workload) : undefined
+  // The hidden-target rule once, where the inventory enters the client (the server already applied it).
+  const released = useMemo(() => resources?.status === 'observed' ? withoutHiddenTargets(resources) : undefined, [resources])
+  const live = released ?? (!resources && workload?.status === 'observed' ? fromWorkloadInventory(workload) : undefined)
   return {
     live: stale ? undefined : live, legacy: Boolean(live && !resources), sample, loading, stale,
     denied: Boolean(settled?.denied), failed: Boolean(settled?.failed),

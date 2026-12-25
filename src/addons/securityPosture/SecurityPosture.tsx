@@ -5,7 +5,7 @@ import { explorerHref } from '../shared/explorerHref'
 import { PageHeader } from '../../ui/PageHeader'
 import { StateMessage } from '../../ui/StateMessage'
 import type { AddOnPageProps } from '../contract'
-import type { Link, ObservedResourceInventory } from '../resourceExplorer/model'
+import { HIDDEN, type Link, type ObservedResourceInventory } from '../resourceExplorer/model'
 import { figure, NOT_RELEASED } from '../shared/figures'
 import { readQuery, writeQuery } from '../shared/query'
 import { ScopeBar } from '../shared/ScopeBar'
@@ -58,13 +58,15 @@ function Posture({ inventory, clusterId, clusterName, namespace }: { inventory: 
     { id: 'ingress', header: 'Ingress', rowHeader: true, sortValue: row => `${row.link.namespace}/${row.link.name}`, cell: row => link(row.link) },
     { id: 'tls', header: 'TLS', sortValue: row => Number(row.tls), cell: row => row.tls ? 'Configured' : <span className="status status-pending">No TLS</span> },
     { id: 'hosts', header: 'Hosts', cell: row => row.hosts.join(', ') || 'Any host' },
-    { id: 'services', header: 'Backends', cell: row => row.services.join(', ') || 'None listed' },
+    { id: 'services', header: 'Backends', cell: row => row.services.map(name => name ?? HIDDEN).join(', ') || 'None listed' },
     { id: 'external', header: 'External addresses', cell: row => row.external.join(', ') || 'None assigned' },
   ]
   const policyColumns: Column<PolicyRow>[] = [
     { id: 'namespace', header: 'Namespace', rowHeader: true, sortValue: row => row.link.name, cell: row => link(row.link, row.link.name) },
-    { id: 'policies', header: 'NetworkPolicies', cellClassName: 'numeric', sortValue: row => row.policies,
-      cell: row => row.policies ? row.policies : <span className="status status-pending">None{coverage.upperBound ? ' listed' : ''}</span> },
+    { id: 'policies', header: 'NetworkPolicies', cellClassName: 'numeric', sortValue: row => row.policies ?? -1,
+      cell: row => row.policies === null
+        ? <span className="status status-unknown" title={coverage.truncated ? 'The NetworkPolicy list reached its bound' : 'NetworkPolicies in this namespace are not visible to you'}>Unknown</span>
+        : row.policies ? `${row.policies}${row.atLeast ? '+' : ''}` : <span className="status status-pending">None</span> },
     { id: 'types', header: 'Policy types', sortValue: row => row.types.join(','), cell: row => row.types.join(', ') || '—' },
   ]
   const imageColumns: Column<ImageRow>[] = [
@@ -84,9 +86,12 @@ function Posture({ inventory, clusterId, clusterName, namespace }: { inventory: 
       <Tile label="Ingresses without TLS" value={figure(routes.withoutTls, routes.truncated)} {...verdict(routes.withoutTls)}>
         {routes.withoutTls === null ? NOT_RELEASED[routes.status] : 'No tls section declared'}
       </Tile>
-      <Tile label="Namespaces without a NetworkPolicy" value={coverage.uncovered === null ? '—' : `${coverage.upperBound ? '≤' : ''}${coverage.uncovered}/${figure(coverage.rows.length, coverage.namespacesTruncated)}`}
-        {...verdict(coverage.uncovered)}>
-        {coverage.uncovered === null ? NOT_RELEASED[coverage.status] : 'Enforcement depends on the network plugin'}
+      <Tile label="Namespaces without a NetworkPolicy" value={coverage.uncovered === null || coverage.unknown === coverage.rows.length ? '—'
+        : `${coverage.uncovered}/${figure(coverage.rows.length, coverage.namespacesTruncated)}`}
+        {...(coverage.uncovered === null || coverage.unknown === coverage.rows.length ? verdict(null)
+          : !coverage.uncovered && coverage.unknown ? { tone: 'unknown' as const, verdict: 'Partly unknown' } : verdict(coverage.uncovered))}>
+        {coverage.uncovered === null ? NOT_RELEASED[coverage.status] : coverage.unknown ? `${coverage.unknown} unknown: policies not visible to you`
+          : 'Declared policies; enforcement depends on the network plugin'}
       </Tile>
       <Tile label="Images not pinned by digest" value={figure(refs.unpinned, refs.truncated)} {...verdict(refs.unpinned)}>
         {refs.unpinned === null ? NOT_RELEASED[refs.status] : `${refs.moving} use latest or no tag`}
@@ -125,7 +130,7 @@ function Posture({ inventory, clusterId, clusterName, namespace }: { inventory: 
       {coverage.status !== 'observed' ? <KindNotReleased status={coverage.status} label={coverage.missing}/>
         : !coverage.rows.length ? <StateMessage kind="empty">No Namespaces were observed{namespace ? ` matching ${namespace}` : ''}.</StateMessage>
           : <DataTable label={`NetworkPolicy coverage on ${clusterName}`} rows={coverage.rows} rowKey={row => row.link.uid} columns={policyColumns}/>}
-      {coverage.upperBound && <p className="workload-scope-note">The NetworkPolicy list reached its bound: a namespace shown without one may still have one.</p>}
+      {coverage.truncated && <p className="workload-scope-note">The NetworkPolicy list reached its bound: a namespace without a listed policy reads Unknown, and counts are lower bounds.</p>}
     </Section>
 
     <Section id="images" title="Image references">

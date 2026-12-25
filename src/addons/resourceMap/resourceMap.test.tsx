@@ -49,6 +49,15 @@ describe('Resource Map model: declared relationships between released items only
     expect(graph.edges.some(edge => edge.target === 'web-7c9d5-abcde-uid' && edge.relation === 'owner')).toBe(false)
   })
 
+  it('draws no edge from a reference the server redacted (hidden-target rule)', () => {
+    const value = inventory()
+    value.kinds.ingresses.items[0] = { ...value.kinds.ingresses.items[0], services: [null], hiddenReferences: ['services'] }
+    value.kinds.pods.items[0] = { ...value.kinds.pods.items[0], ownerRefs: [{ kind: 'ReplicaSet', name: null, uid: null }], hiddenReferences: ['ownerRefs'] }
+    const graph = buildGraph(value, '')
+    expect(graph.edges.some(edge => edge.source === 'web-ing-uid')).toBe(false)
+    expect(graph.edges.some(edge => edge.target === 'web-7c9d5-abcde-uid' && edge.relation === 'owner')).toBe(false)
+  })
+
   it('narrows to one namespace, keeping cluster-scoped Nodes', () => {
     const graph = buildGraph(inventory(), 'demo')
     expect(new Set(graph.nodes.filter(node => node.namespace).map(node => node.namespace))).toEqual(new Set(['demo']))

@@ -2,7 +2,7 @@
   "repository": "https://github.com/openkubes/ok-console",
   "revision": "608fd31015863e238fe301d2c4de04a9401f8ecd",
   "sha256": {
-    "schema.json": "42ac6d6382e5bd18eadba33f13c8941a6d4096254797d6342163f4fd61339a1d",
+    "schema.json": "6fe82535381cd4940cf5d89615dff31afa15dd9a98536adb842f6dae2b16f8ad",
     "examples/cluster-detail.json": "38d570676aa4fa5ae073b1ee34523eed39958d7c902675a3a7d311d49a567322",
     "examples/cluster-list.json": "2ecb6c810cd87aa044d1ec4d6ee0d2d4c4b2f2801dbc01da258d4f73979a94b9",
     "examples/error-contract-incompatible.json": "f7a990c196720b36de9a4ade8811bc80efe3e50240f3c2745e131409b364002b",

@@ -7,6 +7,7 @@ import { platformFixture } from '../../data/fixtures'
 import type { PlatformSnapshot } from '../../domain/contracts'
 import type { PlatformOverviewData } from '../../domain/presentationContract'
 import { addOns } from '../registry'
+import { policyCoverage } from './model'
 import { resourceInventoryFixture } from '../resourceExplorer/fixture'
 import { bestEffort, exposure, images, kubeletVersions, pinning, podSecurity } from './model'
 import SecurityPosture from './SecurityPosture'
@@ -31,6 +32,27 @@ function withIndicators(inventory: Inventory) {
 const inventory = () => withIndicators(resourceInventoryFixture('cluster-a', observedAt))
 
 describe('Security Posture model: observed indicators only', () => {
+  it('reports NetworkPolicy coverage as Unknown where the session cannot list policies in a namespace', () => {
+    // Two assigned namespaces, NetworkPolicies released in demo only, and an observed list with zero rows.
+    const value = resourceInventoryFixture('cluster-a', observedAt)
+    value.kinds.namespaces.items = value.kinds.namespaces.items.filter(item => item.name !== 'batch')
+    value.kinds.networkpolicies = { status: 'observed', truncated: false, items: [], releasedNamespaces: ['demo'] }
+    const coverage = policyCoverage(value, '')
+    expect(coverage.rows.map(row => [row.link.name, row.policies])).toEqual([['shop', null], ['demo', 0]])
+    expect({ uncovered: coverage.uncovered, unknown: coverage.unknown }).toEqual({ uncovered: 1, unknown: 1 })
+    // Released in neither namespace: every row is Unknown, never "none".
+    value.kinds.networkpolicies.releasedNamespaces = []
+    expect(policyCoverage(value, '').rows.every(row => row.policies === null)).toBe(true)
+  })
+
+  it('never counts a namespace as uncovered when the policy list reached its bound', () => {
+    const value = resourceInventoryFixture('cluster-a', observedAt)
+    value.kinds.networkpolicies.truncated = true
+    const coverage = policyCoverage(value, '')
+    expect(coverage.rows.map(row => [row.link.name, row.policies, row.atLeast])).toEqual([['batch', null, false], ['shop', null, false], ['demo', 2, true]])
+    expect(coverage.uncovered).toBe(0)
+  })
+
   it('classifies image references by how they select content', () => {
     expect(['a/b@sha256:abc', 'a/b:1.2', 'a/b:latest', 'a/b', 'host:5000/b', 'host:5000/b:latest'].map(pinning))
       .toEqual(['Digest', 'Tag', 'latest', 'No tag', 'No tag', 'latest'])

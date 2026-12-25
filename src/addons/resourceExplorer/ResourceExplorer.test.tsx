@@ -132,7 +132,7 @@ describe('Resource Explorer: all kinds of the default resource inventory', () =>
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('links CronJob → Job → Pod; an owner that is not released stays text', async () => {
+  it('links CronJob → Job → Pod; an owner that is not released is never named', async () => {
     serve(full(inventory => { inventory.kinds.replicasets = { status: 'withheld', truncated: false, items: [] } }))
     await show()
     openKind('CronJobs')
@@ -146,8 +146,49 @@ describe('Resource Explorer: all kinds of the default resource inventory', () =>
     openKind('Pods')
     fireEvent.click(screen.getByRole('button', { name: 'web-7c9d5-abcde' }))
     tab('Related')
-    expect(within(drawer()).getByText('(not visible to you)')).toBeInTheDocument()
+    // ReplicaSets are withheld: the owner reads "Hidden", and its name appears nowhere in the drawer.
+    expect(within(drawer()).getByText('Hidden')).toBeInTheDocument()
     expect(within(drawer()).queryByRole('button', { name: 'web-7c9d5' })).not.toBeInTheDocument()
+    expect(drawer().innerHTML).not.toMatch(/web-7c9d5(?!-)/)
+  })
+
+  it('never names a target the session may not list in its namespace (hidden-target rule, browser side)', async () => {
+    // Services are released in shop only; Deployments are withheld: the demo Ingress backend and HPA target stay unnamed.
+    serve(full(inventory => {
+      inventory.kinds.services = { ...inventory.kinds.services, items: inventory.kinds.services.items.filter(item => item.namespace === 'shop'), releasedNamespaces: ['shop'] }
+      inventory.kinds.deployments = { status: 'withheld', truncated: false, items: [] }
+    }))
+    await show()
+    openKind('Ingresses')
+    const web = screen.getAllByRole('button', { name: 'web' })[0]
+    expect(web.closest('tr')).toHaveTextContent('Hidden')
+    fireEvent.click(web)
+    expect(drawer()).toHaveTextContent('Backend ServicesHidden')
+    tab('Related')
+    expect(within(drawer()).getByText('Hidden')).toBeInTheDocument()
+    fireEvent.keyDown(drawer(), { key: 'Escape' })
+    openKind('HorizontalPodAutoscalers')
+    expect(screen.getAllByText('Deployment/Hidden').length).toBeGreaterThan(0)
+    expect(document.body.innerHTML).not.toMatch(/Deployment\/web/)
+    openKind('Ingresses')
+    // The shop Ingress backend is released: named and linked.
+    fireEvent.click(screen.getByRole('button', { name: 'api' }))
+    tab('Related')
+    expect(within(drawer()).getByRole('button', { name: 'api' })).toBeInTheDocument()
+  })
+
+  it('reads a server-redacted reference as Hidden, never as none', async () => {
+    serve(full(inventory => {
+      inventory.kinds.nodes = { status: 'withheld', truncated: false, items: [] }
+      inventory.kinds.pods.items[0] = { ...inventory.kinds.pods.items[0], nodeName: null, hiddenReferences: ['nodeName'] }
+      inventory.kinds.pods.items[6] = { ...inventory.kinds.pods.items[6], nodeName: null }
+    }))
+    await show()
+    openKind('Pods')
+    const row = (name: string) => screen.getByRole('button', { name }).closest('tr')!
+    expect(row('web-7c9d5-abcde')).toHaveTextContent('Hidden')
+    expect(row('reindex-pv8qd')).not.toHaveTextContent('Hidden')
+    expect(document.body).not.toHaveTextContent('worker-1')
   })
 
   it('states forbidden, unavailable, withheld and truncated kinds honestly', async () => {

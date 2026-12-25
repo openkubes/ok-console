@@ -379,8 +379,8 @@
         "required": ["kind", "name", "uid"],
         "properties": {
           "kind": { "$ref": "#/$defs/resourceKindName" },
-          "name": { "$ref": "#/$defs/inventoryResourceName" },
-          "uid": { "$ref": "#/$defs/inventoryId" }
+          "name": { "anyOf": [{ "$ref": "#/$defs/inventoryResourceName" }, { "type": "null" }] },
+          "uid": { "anyOf": [{ "$ref": "#/$defs/inventoryId" }, { "type": "null" }] }
         }
       }
     },
@@ -403,7 +403,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "ready": { "$ref": "#/$defs/resourceConditionStatus" },
         "unschedulable": { "type": "boolean" },
         "roles": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
@@ -437,7 +437,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "phase": { "enum": ["Active", "Terminating", null] }
       }
     },
@@ -451,7 +451,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "phase": { "enum": ["Pending", "Running", "Succeeded", "Failed", "Unknown"] },
         "ready": { "$ref": "#/$defs/resourceConditionStatus" },
         "nodeName": {
@@ -488,7 +488,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "replicas": {
           "type": "object",
           "additionalProperties": false,
@@ -527,7 +527,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "replicas": {
           "type": "object",
           "additionalProperties": false,
@@ -550,7 +550,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "replicas": {
           "type": "object",
           "additionalProperties": false,
@@ -577,7 +577,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "scheduled": {
           "type": "object",
           "additionalProperties": false,
@@ -602,7 +602,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "type": { "enum": ["ClusterIP", "NodePort", "LoadBalancer", "ExternalName"] },
         "clusterIP": { "type": ["string", "null"], "maxLength": 45, "pattern": "^(None|[0-9.]{7,15}|[0-9a-fA-F:.]{2,45})$" },
         "ports": {
@@ -647,7 +647,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "completions": { "$ref": "#/$defs/inventoryCount" },
         "active": { "$ref": "#/$defs/inventoryCount" },
         "succeeded": { "$ref": "#/$defs/inventoryCount" },
@@ -666,7 +666,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "schedule": { "type": "string", "pattern": "^[A-Za-z0-9*/,?#@ -]{1,64}$" },
         "suspend": { "type": "boolean" },
         "lastScheduleTime": { "$ref": "#/$defs/resourceOptionalTimestamp" },
@@ -683,7 +683,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "phase": { "enum": ["Pending", "Bound", "Lost", null] },
         "storageClass": {
           "anyOf": [{ "$ref": "#/$defs/inventoryResourceName" }, { "type": "null" }]
@@ -707,7 +707,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "type": { "enum": ["Normal", "Warning"] },
         "reason": { "$ref": "#/$defs/resourceReason" },
         "count": { "$ref": "#/$defs/inventoryCount" },
@@ -718,7 +718,7 @@
           "required": ["kind", "name", "namespace"],
           "properties": {
             "kind": { "$ref": "#/$defs/resourceKindName" },
-            "name": { "$ref": "#/$defs/inventoryResourceName" },
+            "name": { "anyOf": [{ "$ref": "#/$defs/inventoryResourceName" }, { "type": "null" }] },
             "namespace": {
               "anyOf": [{ "$ref": "#/$defs/inventoryName" }, { "type": "null" }]
             }
@@ -736,10 +736,10 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "className": { "anyOf": [{ "$ref": "#/$defs/inventoryResourceName" }, { "type": "null" }] },
         "hosts": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "maxLength": 253, "pattern": "^(\\*\\.)?[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$" } },
-        "services": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryResourceName" } },
+        "services": { "type": "array", "maxItems": 16, "items": { "anyOf": [{ "$ref": "#/$defs/inventoryResourceName" }, { "type": "null" }] } },
         "tls": { "type": "boolean" },
         "external": { "type": "array", "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "maxLength": 253, "pattern": "^[A-Za-z0-9:.-]{1,253}$" } }
       }
@@ -754,7 +754,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "podSelector": { "$ref": "#/$defs/resourceLabels" },
         "selectorExpressions": { "$ref": "#/$defs/inventoryCount" },
         "policyTypes": { "type": "array", "maxItems": 2, "uniqueItems": true, "items": { "enum": ["Ingress", "Egress"] } },
@@ -772,8 +772,8 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
-        "target": { "type": "object", "additionalProperties": false, "required": ["kind", "name"], "properties": { "kind": { "$ref": "#/$defs/resourceKindName" }, "name": { "$ref": "#/$defs/inventoryResourceName" } } },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
+        "target": { "type": "object", "additionalProperties": false, "required": ["kind", "name"], "properties": { "kind": { "$ref": "#/$defs/resourceKindName" }, "name": { "anyOf": [{ "$ref": "#/$defs/inventoryResourceName" }, { "type": "null" }] } } },
         "minReplicas": { "$ref": "#/$defs/inventoryCount" },
         "maxReplicas": { "$ref": "#/$defs/inventoryCount" },
         "currentReplicas": { "$ref": "#/$defs/inventoryCount" },
@@ -791,7 +791,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "selector": { "$ref": "#/$defs/resourceLabels" },
         "selectorExpressions": { "$ref": "#/$defs/inventoryCount" },
         "minAvailable": { "type": ["string", "null"], "pattern": "^[0-9]{1,9}%?$" },
@@ -812,7 +812,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "automountToken": { "type": ["boolean", "null"] }
       }
     },
@@ -825,7 +825,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "phase": { "enum": ["Pending", "Available", "Bound", "Released", "Failed", null] },
         "capacity": { "$ref": "#/$defs/resourceQuantity" },
         "accessModes": { "type": "array", "maxItems": 4, "uniqueItems": true, "items": { "enum": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"] } },
@@ -844,7 +844,7 @@
         "uid": { "$ref": "#/$defs/inventoryId" },
         "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
         "labels": { "$ref": "#/$defs/resourceLabels" },
-        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" }, "hiddenReferences": { "description": "Console responses only: fields whose referenced object names the release filter removed (hidden-target rule).", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["ownerRefs", "nodeName", "serviceName", "storageClass", "services", "target", "object"] } },
         "provisioner": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$" },
         "reclaimPolicy": { "enum": ["Delete", "Retain", "Recycle", null] },
         "volumeBindingMode": { "enum": ["Immediate", "WaitForFirstConsumer", null] },
@@ -909,6 +909,7 @@
               "properties": {
                 "status": { "$ref": "#/$defs/resourceKindStatus" },
                 "truncated": { "type": "boolean" },
+                "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
                 "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourcePodsItem" } }
               },
               "if": {
@@ -925,6 +926,7 @@
               "properties": {
                 "status": { "$ref": "#/$defs/resourceKindStatus" },
                 "truncated": { "type": "boolean" },
+                "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
                 "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceDeploymentsItem" } }
               },
               "if": {
@@ -941,6 +943,7 @@
               "properties": {
                 "status": { "$ref": "#/$defs/resourceKindStatus" },
                 "truncated": { "type": "boolean" },
+                "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
                 "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceReplicasetsItem" } }
               },
               "if": {
@@ -957,6 +960,7 @@
               "properties": {
                 "status": { "$ref": "#/$defs/resourceKindStatus" },
                 "truncated": { "type": "boolean" },
+                "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
                 "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceStatefulsetsItem" } }
               },
               "if": {
@@ -973,6 +977,7 @@
               "properties": {
                 "status": { "$ref": "#/$defs/resourceKindStatus" },
                 "truncated": { "type": "boolean" },
+                "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
                 "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceDaemonsetsItem" } }
               },
               "if": {
@@ -989,6 +994,7 @@
               "properties": {
                 "status": { "$ref": "#/$defs/resourceKindStatus" },
                 "truncated": { "type": "boolean" },
+                "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
                 "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceServicesItem" } }
               },
               "if": {
@@ -1005,6 +1011,7 @@
               "properties": {
                 "status": { "$ref": "#/$defs/resourceKindStatus" },
                 "truncated": { "type": "boolean" },
+                "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
                 "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceJobsItem" } }
               },
               "if": {
@@ -1021,6 +1028,7 @@
               "properties": {
                 "status": { "$ref": "#/$defs/resourceKindStatus" },
                 "truncated": { "type": "boolean" },
+                "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
                 "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceCronjobsItem" } }
               },
               "if": {
@@ -1037,6 +1045,7 @@
               "properties": {
                 "status": { "$ref": "#/$defs/resourceKindStatus" },
                 "truncated": { "type": "boolean" },
+                "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
                 "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourcePersistentVolumeClaimItem" } }
               },
               "if": {
@@ -1053,6 +1062,7 @@
               "properties": {
                 "status": { "$ref": "#/$defs/resourceKindStatus" },
                 "truncated": { "type": "boolean" },
+                "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
                 "items": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/resourceEventsItem" } }
               },
               "if": {
@@ -1062,11 +1072,11 @@
                 "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
               }
             },
-            "ingresses": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceIngressesItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
-            "networkpolicies": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceNetworkpoliciesItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
-            "horizontalpodautoscalers": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceHorizontalpodautoscalersItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
-            "poddisruptionbudgets": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourcePoddisruptionbudgetsItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
-            "serviceaccounts": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceServiceaccountsItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
+            "ingresses": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceIngressesItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
+            "networkpolicies": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceNetworkpoliciesItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
+            "horizontalpodautoscalers": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceHorizontalpodautoscalersItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
+            "poddisruptionbudgets": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourcePoddisruptionbudgetsItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
+            "serviceaccounts": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "releasedNamespaces": { "description": "Console responses for a namespace-limited session: the namespaces where the release filter released this kind.", "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceServiceaccountsItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
             "persistentvolumes": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourcePersistentvolumesItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
             "storageclasses": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceStorageclassesItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } }
           }

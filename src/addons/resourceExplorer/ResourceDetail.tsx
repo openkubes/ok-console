@@ -25,7 +25,8 @@ function Related({ inventory, kind, item, onNavigate }: { inventory: ObservedRes
         <span className="resource-relation-label">{reference.label}</span>
         <span className="resource-relation-kind">{reference.kubernetesKind}</span>
         {reference.link ? <button type="button" className="text-button" onClick={() => onNavigate(reference.link!)}>{reference.name}</button>
-          : <span>{reference.name} <small>(not visible to you)</small></span>}
+          : reference.name === null ? <span className="addon-muted" title="Not released to you">Hidden</span>
+            : <span>{reference.name} <small>(not in the inventory)</small></span>}
       </li>)}
     </ul> : <p className="workload-scope-note">No related resources found.</p>}
     {kind !== 'events' && <>

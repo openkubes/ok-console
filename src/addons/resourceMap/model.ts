@@ -74,7 +74,7 @@ export function buildGraph(inventory: ObservedResourceInventory, namespace: stri
     if (!source || !target || source === target || !drawn.has(source) || !drawn.has(target)) return
     edges.set(`${source}>${target}`, { id: `${source}>${target}`, source, target, relation: kind })
   }
-  for (const kind of KINDS.map(meta => meta.key)) for (const item of released(kind)) for (const owner of item.ownerRefs) connect(owner.uid, item.uid, 'owner')
+  for (const kind of KINDS.map(meta => meta.key)) for (const item of released(kind)) for (const owner of item.ownerRefs) connect(owner.uid ?? undefined, item.uid, 'owner')
   const pods = released('pods') as PodItem[]
   const services = released('services') as ServiceItem[]
   for (const service of services) {

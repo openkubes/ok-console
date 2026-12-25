@@ -2,7 +2,7 @@ export const RESOURCE_INVENTORY_SCHEMA: 'openkubes.resource-inventory/v1'
 export const RESOURCE_INVENTORY_HEADER: 'x-openkubes-resource-inventory'
 export const RESOURCE_INVENTORY_BOUNDS: Readonly<{
   items: number; nodes: number; events: number; labels: number; labelText: number; ownerRefs: number; containers: number
-  ports: number; conditions: number; external: number; roles: number; accessModes: number; hosts: number; backends: number
+  ports: number; conditions: number; external: number; roles: number; accessModes: number; hosts: number; backends: number; releasedNamespaces: number
 }>
 export type ClusterKind = 'nodes' | 'namespaces' | 'persistentvolumes' | 'storageclasses'
 export type NamespacedKind = 'pods' | 'deployments' | 'replicasets' | 'statefulsets' | 'daemonsets' | 'services' | 'jobs' | 'cronjobs' |
@@ -14,8 +14,14 @@ export const RESOURCE_KINDS: readonly ResourceKindKey[]
 export function kindLimit(kind: ResourceKindKey): number
 
 type ConditionStatus = 'True' | 'False' | 'Unknown'
-export interface OwnerRef { kind: string; name: string; uid: string }
-interface Common { name: string; uid: string; createdAt: string | null; labels: Record<string, string>; ownerRefs: OwnerRef[] }
+/** name and uid are null when the Console's release filter hid the owner (hidden-target rule). */
+export interface OwnerRef { kind: string; name: string | null; uid: string | null }
+export type ReferenceField = 'ownerRefs' | 'nodeName' | 'serviceName' | 'storageClass' | 'services' | 'target' | 'object'
+interface Common {
+  name: string; uid: string; createdAt: string | null; labels: Record<string, string>; ownerRefs: OwnerRef[]
+  /** Console responses only: fields whose referenced names the release filter removed. */
+  hiddenReferences?: ReferenceField[]
+}
 interface Namespaced extends Common { namespace: string }
 type Quantities = { cpu: string | null; memory: string | null; pods: string | null }
 type Counts<K extends string> = Record<K, number | null>
@@ -57,17 +63,17 @@ export interface PersistentVolumeClaimItem extends Namespaced {
 }
 export interface EventItem extends Namespaced {
   type: 'Normal' | 'Warning'; reason: string | null; count: number | null; lastSeen: string | null
-  object: { kind: string; name: string; namespace: string | null }
+  object: { kind: string; name: string | null; namespace: string | null }
 }
 type AccessMode = 'ReadWriteOnce' | 'ReadOnlyMany' | 'ReadWriteMany' | 'ReadWriteOncePod'
 type ReclaimPolicy = 'Delete' | 'Retain' | 'Recycle'
-export interface IngressItem extends Namespaced { className: string | null; hosts: string[]; services: string[]; tls: boolean; external: string[] }
+export interface IngressItem extends Namespaced { className: string | null; hosts: string[]; services: Array<string | null>; tls: boolean; external: string[] }
 export interface NetworkPolicyItem extends Namespaced {
   podSelector: Record<string, string>; selectorExpressions: number | null; policyTypes: Array<'Ingress' | 'Egress'>
   ingressRules: number | null; egressRules: number | null
 }
 export interface HorizontalPodAutoscalerItem extends Namespaced {
-  target: { kind: string; name: string }; minReplicas: number | null; maxReplicas: number | null; currentReplicas: number | null
+  target: { kind: string; name: string | null }; minReplicas: number | null; maxReplicas: number | null; currentReplicas: number | null
   desiredReplicas: number | null; conditions: Array<{ type: 'AbleToScale' | 'ScalingActive' | 'ScalingLimited'; status: ConditionStatus }>
 }
 export interface PodDisruptionBudgetItem extends Namespaced {
@@ -92,7 +98,11 @@ export interface ResourceItems {
   persistentvolumes: PersistentVolumeItem; storageclasses: StorageClassItem
 }
 export type KindStatus = 'observed' | 'forbidden' | 'unavailable' | 'withheld'
-export interface KindEntry<T> { status: KindStatus; truncated: boolean; items: T[] }
+export interface KindEntry<T> {
+  status: KindStatus; truncated: boolean; items: T[]
+  /** Console responses for a namespace-limited session: the namespaces where this kind was released. */
+  releasedNamespaces?: string[]
+}
 export type ResourceInventoryKinds = { [K in ResourceKindKey]: KindEntry<ResourceItems[K]> }
 export type ResourceInventory = { schema: typeof RESOURCE_INVENTORY_SCHEMA; clusterId: string } & (
   | { status: 'unavailable' }
@@ -100,3 +110,6 @@ export type ResourceInventory = { schema: typeof RESOURCE_INVENTORY_SCHEMA; clus
 )
 export type ObservedResourceInventory = Extract<ResourceInventory, { status: 'observed' }>
 export function normalizeResourceInventory(input: unknown, options?: { released?: boolean }): ResourceInventory
+export const REFERENCE_FIELDS: readonly ReferenceField[]
+export const KIND_KEYS: Readonly<Record<string, ResourceKindKey>>
+export function withoutHiddenReferences<K extends ResourceKindKey>(kind: K, item: ResourceItems[K], visible: (key: ResourceKindKey | undefined, namespace: string | null) => boolean): ResourceItems[K]

@@ -4,7 +4,7 @@
 // No new store: assignments come from the existing native issuer profiles (nativeIssuer.accounts) and the Local
 // Gateway profile (operator + namespace). kubectl access is unaffected: Kubernetes RBAC stays the authority there.
 
-import { CLUSTER_KINDS, NAMESPACED_KINDS } from '../resourceInventory.mjs'
+import { CLUSTER_KINDS, NAMESPACED_KINDS, withoutHiddenReferences } from '../resourceInventory.mjs'
 
 export const UNRESTRICTED_INVENTORY = 'inventory.all'
 export const WITHHELD = 'Withheld'
@@ -101,12 +101,19 @@ const withheldKind = () => ({ status: 'withheld', truncated: false, items: [] })
  * no namespace grant covers them). A kind missing from an older snapshot (stored before the kind existed) is unavailable.
  * Truncation hints are cleared: they describe the whole cluster, including namespaces outside the assignment.
  * A kind the Producer could not list keeps its honest forbidden/unavailable status.
+ * Each released namespaced kind lists its `releasedNamespaces`, so "none in this namespace" is never confused with
+ * "not visible in this namespace". Nested references (owners, Node, Service, StorageClass, Ingress backends, scale
+ * target, Event object) follow the hidden-target rule (withoutHiddenReferences).
  */
 export function restrictResourceInventory(inventory, namespaces, allows) {
   if (inventory.status !== 'observed') return inventory
   const assigned = namespaces ?? new Set()
   const kindOf = kind => inventory.kinds[kind] ?? { status: 'unavailable', truncated: false, items: [] }
   const namespaceKind = kindOf('namespaces')
+  // Hidden-target rule at the response boundary: a released row names another object only where this session may list
+  // that object's kind in that namespace. Cluster-scoped kinds and kinds outside the inventory are never confirmed.
+  const visible = (key, namespace) => Boolean(key) && namespace !== null && !CLUSTER_KINDS.includes(key) && allows(namespace, key)
+  const release = (kind, items) => items.map(item => withoutHiddenReferences(kind, item, visible))
   const clusterScoped = Object.fromEntries(CLUSTER_KINDS.filter(kind => kind !== 'namespaces').map(kind => {
     const entry = kindOf(kind)
     return [kind, entry.status === 'observed' ? withheldKind() : entry]
@@ -116,14 +123,15 @@ export function restrictResourceInventory(inventory, namespaces, allows) {
     if (entry.status !== 'observed') return [kind, entry]
     const permittedNamespaces = [...assigned].filter(namespace => allows(namespace, kind))
     if (!permittedNamespaces.length) return [kind, withheldKind()]
-    return [kind, { status: 'observed', truncated: false, items: entry.items.filter(item => permittedNamespaces.includes(item.namespace)) }]
+    return [kind, { status: 'observed', truncated: false, releasedNamespaces: [...permittedNamespaces].sort(),
+      items: release(kind, entry.items.filter(item => permittedNamespaces.includes(item.namespace))) }]
   }))
   return {
     schema: inventory.schema, clusterId: inventory.clusterId, status: inventory.status, observedAt: inventory.observedAt,
     kinds: {
       ...clusterScoped,
       namespaces: namespaceKind.status === 'observed'
-        ? { status: 'observed', truncated: false, items: namespaceKind.items.filter(item => assigned.has(item.name)) }
+        ? { status: 'observed', truncated: false, items: release('namespaces', namespaceKind.items.filter(item => assigned.has(item.name))) }
         : namespaceKind,
       ...namespaced,
     },

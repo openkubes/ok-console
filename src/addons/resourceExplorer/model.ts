@@ -1,5 +1,6 @@
+import { withoutHiddenReferences } from '../../../bff/resourceInventory.mjs'
 import type {
-  KindEntry, ObservedResourceInventory, OwnerRef, PodItem, ResourceItems, ResourceKindKey, ServiceItem,
+  KindEntry, ObservedResourceInventory, OwnerRef, PodItem, ReferenceField, ResourceItems, ResourceKindKey, ServiceItem,
 } from '../../../bff/resourceInventory.mjs'
 import type { WorkloadInventory } from '../../../bff/workloadInventory.mjs'
 
@@ -40,6 +41,26 @@ const byKubernetesKind = new Map(KINDS.map(item => [item.kubernetesKind, item.ke
 export const entry = <K extends ResourceKindKey>(inventory: ObservedResourceInventory, key: K) =>
   inventory.kinds[key] as KindEntry<ResourceItems[K]>
 export const itemNamespace = (item: AnyItem) => 'namespace' in item ? item.namespace : undefined
+/** The server removed this field's referenced name, or the client did (hidden-target rule): show "Hidden", never "none". */
+export const isHidden = (item: AnyItem, field: ReferenceField) => item.hiddenReferences?.includes(field) === true
+export const HIDDEN = 'Hidden'
+
+/**
+ * The hidden-target rule in the browser, as defense in depth behind the server (bff/security/assignments.mjs, which also
+ * hides kinds outside the inventory): a row names another object only when that object's kind is not withheld and, for a
+ * namespace-limited session, is released in the object's namespace. Applied once, where the inventory enters the client.
+ */
+export function withoutHiddenTargets(inventory: ObservedResourceInventory): ObservedResourceInventory {
+  const visible = (key: ResourceKindKey | undefined, namespace: string | null) => {
+    if (!key) return true
+    const value = inventory.kinds[key]
+    return value.status !== 'withheld' && (namespace === null || !value.releasedNamespaces || value.releasedNamespaces.includes(namespace))
+  }
+  const kinds = Object.fromEntries(Object.entries(inventory.kinds).map(([key, value]) => [key, {
+    ...value, items: (value.items as AnyItem[]).map(item => withoutHiddenReferences(key as ResourceKindKey, item as never, visible)),
+  }]))
+  return { ...inventory, kinds: kinds as ObservedResourceInventory['kinds'] }
+}
 
 /** Namespaces the released inventory mentions: the Namespace rows and the namespaces of every namespaced row. */
 export const namespacesOf = (inventory: ObservedResourceInventory) => [...new Set([
@@ -164,7 +185,8 @@ export function statusOf(key: ResourceKindKey, value: AnyItem): Status {
 }
 
 export type Link = { kind: ResourceKindKey, uid: string, name: string, namespace?: string }
-export type Reference = { label: string, kubernetesKind: string, name: string, link?: Link }
+/** `name` is null when the referenced object is hidden from this session: it is never named. */
+export type Reference = { label: string, kubernetesKind: string, name: string | null, link?: Link }
 const linkTo = (kind: ResourceKindKey, item: AnyItem): Link => ({ kind, uid: item.uid, name: item.name, namespace: itemNamespace(item) })
 const find = (inventory: ObservedResourceInventory, kind: ResourceKindKey, predicate: (item: AnyItem) => boolean) =>
   (entry(inventory, kind).items as AnyItem[]).find(predicate)
@@ -172,7 +194,7 @@ const find = (inventory: ObservedResourceInventory, kind: ResourceKindKey, predi
 /** An owner reference, linked when the owner itself is released in this inventory (same UID). */
 export function owner(inventory: ObservedResourceInventory, ref: OwnerRef): Reference {
   const kind = byKubernetesKind.get(ref.kind)
-  const found = kind && find(inventory, kind, item => item.uid === ref.uid)
+  const found = kind && ref.uid !== null && find(inventory, kind, item => item.uid === ref.uid)
   return { label: 'Owner', kubernetesKind: ref.kind, name: ref.name, ...(kind && found ? { link: linkTo(kind, found) } : {}) }
 }
 
@@ -208,12 +230,12 @@ export function relationships(inventory: ObservedResourceInventory, key: Resourc
     if (pod.nodeName) {
       const node = inventory.kinds.nodes.items.find(candidate => candidate.name === pod.nodeName)
       references.push({ label: 'Runs on', kubernetesKind: 'Node', name: pod.nodeName, ...(node ? { link: linkTo('nodes', node) } : {}) })
-    }
+    } else if (isHidden(pod, 'nodeName')) references.push({ label: 'Runs on', kubernetesKind: 'Node', name: null })
   }
   const named = (kind: ResourceKindKey, name: string, namespace: string | undefined) =>
     find(inventory, kind, candidate => candidate.name === name && itemNamespace(candidate) === namespace)
-  const reference = (label: string, kind: ResourceKindKey, name: string, namespace?: string): Reference => {
-    const found = named(kind, name, namespace)
+  const reference = (label: string, kind: ResourceKindKey, name: string | null, namespace?: string): Reference => {
+    const found = name === null ? undefined : named(kind, name, namespace)
     return { label, kubernetesKind: kindMeta(kind).kubernetesKind, name, ...(found ? { link: linkTo(kind, found) } : {}) }
   }
   const podsSelectedBy = (selector: Record<string, string>, expressions: number | null, namespace: string, all = false) =>
@@ -230,7 +252,7 @@ export function relationships(inventory: ObservedResourceInventory, key: Resourc
   }
   if (['deployments', 'statefulsets', 'replicasets'].includes(key)) {
     for (const hpa of entry(inventory, 'horizontalpodautoscalers').items) {
-      if (hpa.namespace === namespace && hpa.target.name === item.name && byKubernetesKind.get(hpa.target.kind) === key) references.push({ label: 'Scaled by', kubernetesKind: 'HorizontalPodAutoscaler', name: hpa.name, link: linkTo('horizontalpodautoscalers', hpa) })
+      if (hpa.namespace === namespace && hpa.target.name !== null && hpa.target.name === item.name && byKubernetesKind.get(hpa.target.kind) === key) references.push({ label: 'Scaled by', kubernetesKind: 'HorizontalPodAutoscaler', name: hpa.name, link: linkTo('horizontalpodautoscalers', hpa) })
     }
   }
   if (key === 'poddisruptionbudgets') {
@@ -254,12 +276,12 @@ export function relationships(inventory: ObservedResourceInventory, key: Resourc
   if (key === 'persistentvolumeclaims') {
     const claim = item as ResourceItems['persistentvolumeclaims']
     for (const volume of entry(inventory, 'persistentvolumes').items) if (volume.claim?.namespace === claim.namespace && volume.claim.name === claim.name) references.push({ label: 'Volume', kubernetesKind: 'PersistentVolume', name: volume.name, link: linkTo('persistentvolumes', volume) })
-    if (claim.storageClass) references.push(reference('Storage class', 'storageclasses', claim.storageClass))
+    if (claim.storageClass || isHidden(claim, 'storageClass')) references.push(reference('Storage class', 'storageclasses', claim.storageClass))
   }
   if (key === 'events') {
     const event = item as ResourceItems['events']
     const kind = byKubernetesKind.get(event.object.kind)
-    const found = kind && find(inventory, kind, candidate => candidate.name === event.object.name && (itemNamespace(candidate) ?? null) === (KINDS.find(meta => meta.key === kind)!.namespaced ? event.object.namespace : null))
+    const found = kind && event.object.name !== null && find(inventory, kind, candidate => candidate.name === event.object.name && (itemNamespace(candidate) ?? null) === (KINDS.find(meta => meta.key === kind)!.namespaced ? event.object.namespace : null))
     references.push({ label: 'About', kubernetesKind: event.object.kind, name: event.object.name, ...(kind && found ? { link: linkTo(kind, found) } : {}) })
   }
   return references

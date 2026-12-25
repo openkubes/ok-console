@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { PageHeader } from '../../ui/PageHeader'
 import { Tabs } from '../../ui/Tabs'
 import type { AddOnPageProps } from '../contract'
 import { readQuery, writeQuery } from '../shared/query'
@@ -35,8 +36,8 @@ export default function Observability({ data, generation, onSessionEnded }: AddO
   // Synthetic metrics exist only in fixture mode. Against the Console server no metrics source is connected yet.
   const metrics = useMemo(() => inventory.sample && live ? syntheticMetricsSource(live) : undefined, [inventory.sample, live])
   return <>
-    <header className="page-title"><div><span className="eyebrow">Add-on</span><h1>Observability</h1>
-      <p>Read-only health of one cluster: node, Pod and workload status, Kubernetes events and declared node resources.</p></div></header>
+    <PageHeader eyebrow="Add-on" title="Observability"
+      description="Read-only health of one cluster: node, Pod and workload status, Kubernetes events and declared node resources."/>
     <section className="workload-inventory observability" aria-label="Observability">
       <ScopeBar data={data} scope={scope} onCluster={value => setAddress({ ...address, cluster: value, namespace: '' })}
         onNamespace={value => setAddress({ ...address, namespace: value })}>

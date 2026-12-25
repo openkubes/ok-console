@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { KindStatus } from '../../../bff/resourceInventory.mjs'
 import { DataTable, type Column } from '../../ui/DataTable'
 import { explorerHref } from '../shared/explorerHref'
+import { PageHeader } from '../../ui/PageHeader'
 import { StateMessage } from '../../ui/StateMessage'
 import type { AddOnPageProps } from '../contract'
 import type { Link, ObservedResourceInventory } from '../resourceExplorer/model'
@@ -22,7 +23,7 @@ const verdict = (count: number | null) => count === null ? { tone: 'unknown' as 
 
 function KindNotReleased({ status, label }: { status: KindStatus, label: string }) {
   return <StateMessage kind={status === 'withheld' ? 'denied' : 'unavailable'}>{status === 'withheld'
-    ? `${label} are not released to this session.` : `${label} were not reported for this cluster.`} No indicator is shown; this does not mean that none applies.</StateMessage>
+    ? `Hidden — you don't have access to ${label}.` : `${label} are not reported by this cluster.`} No indicator is shown; this does not mean that none applies.</StateMessage>
 }
 function Section({ id, title, children }: { id: string, title: string, children: ReactNode }) {
   return <section className="addon-section" aria-labelledby={`posture-${id}`}><h2 id={`posture-${id}`}>{title}</h2>{children}</section>
@@ -136,8 +137,8 @@ export default function SecurityPosture({ data, generation, onSessionEnded }: Ad
   const scope = useInventoryScope(data, generation, onSessionEnded, address)
   const { cluster, live, name, namespace, state } = scope
   return <>
-    <header className="page-title"><div><span className="eyebrow">Add-on</span><h1>Security Posture</h1>
-      <p>Read-only security indicators of one cluster, observed in its resource inventory: Pod Security labels, external exposure, image pinning and resource requests.</p></div></header>
+    <PageHeader eyebrow="Add-on" title="Security Posture"
+      description="Read-only security indicators of one cluster, observed in its resource inventory: Pod Security labels, external exposure, image pinning and resource requests."/>
     <section className="workload-inventory security-posture" aria-label="Security Posture">
       <ScopeBar data={data} scope={scope} onCluster={value => setAddress({ cluster: value, namespace: '' })} onNamespace={value => setAddress({ ...address, namespace: value })}>
         Indicators count only what the Console server released to this session. Sessions limited to assigned namespaces see only what Kubernetes

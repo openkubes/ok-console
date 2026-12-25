@@ -100,8 +100,8 @@ describe('Observability add-on', () => {
     serve(inventory => { inventory.kinds.nodes = { status: 'withheld', truncated: false, items: [] } })
     await show()
     expect(within(tile('Nodes ready')).getByText('—')).toBeInTheDocument()
-    expect(tile('Nodes ready')).toHaveTextContent('Not released to this session')
-    expect(screen.getByRole('alert')).toHaveTextContent('Nodes are cluster-scoped and are not released')
+    expect(tile('Nodes ready')).toHaveTextContent("Hidden — you don't have access")
+    expect(screen.getByRole('alert')).toHaveTextContent('Nodes are cluster-wide and are not shown to accounts limited to specific namespaces')
   })
 
   it('lists events newest first with filters, reason shortcuts and object links', async () => {
@@ -153,7 +153,7 @@ describe('Observability add-on', () => {
   it('withholds figures when the read is denied and ends the session on 401', async () => {
     consoleData.getResourceInventory = vi.fn(async () => { throw new ConsoleDataError('denied', 'FORBIDDEN', false) })
     await show()
-    expect(screen.getByRole('alert')).toHaveTextContent('not permitted to read the resource inventory')
+    expect(screen.getByRole('alert')).toHaveTextContent("Hidden — you don't have access to the resources of")
     expect(screen.queryByRole('article')).not.toBeInTheDocument()
     cleanup()
     consoleData.getResourceInventory = vi.fn(async () => { throw new ConsoleDataError('ended', 'UNAUTHENTICATED', false) })
@@ -228,7 +228,7 @@ describe('Observability metrics (synthetic source in fixture mode only)', () => 
   it('states that node usage is withheld from namespace-limited sessions', async () => {
     serve(inventory => { inventory.kinds.nodes = { status: 'withheld', truncated: false, items: [] } })
     await openMetrics()
-    expect(screen.getByRole('alert')).toHaveTextContent('Node usage is cluster-scoped and is not released')
+    expect(screen.getByRole('alert')).toHaveTextContent('Node usage is cluster-wide and is not shown')
     press('Group by', 'Namespaces')
     await waitFor(() => expect(screen.getByRole('figure')).toBeInTheDocument())
   })

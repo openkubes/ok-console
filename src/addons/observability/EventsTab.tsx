@@ -21,8 +21,8 @@ export function EventsTab({ inventory, clusterId, clusterName, namespace }: { in
   // released Event carries its name. The Event row itself is kept.
   const objects = useMemo(() => new Map(released.map(event => [event.uid, eventObject(inventory, event)?.link])), [inventory, released])
   if (value.status !== 'observed') return <StateMessage kind={value.status === 'withheld' ? 'denied' : 'unavailable'}>{value.status === 'withheld'
-    ? 'Events are not released to this session: Kubernetes does not allow listing Events in any namespace assigned to you.'
-    : 'Events were not reported for this cluster: the API is unavailable or the cluster\'s Producer does not report them.'}</StateMessage>
+    ? "Hidden — you don't have access. Kubernetes does not allow you to list Events in your namespaces."
+    : 'Events are not reported by this cluster: the API is unavailable or the OpenKubes Producer does not report them.'}</StateMessage>
   if (!released.length) return <StateMessage kind="empty">No Events were observed on {clusterName}{namespace ? ` in namespace ${namespace}` : ' in the namespaces released to this session'}.</StateMessage>
   const rows = released.filter(event => (!filter.type || event.type === filter.type) && (!filter.kind || event.object.kind === filter.kind)
     && (!filter.reason || (event.reason ?? 'Unknown') === filter.reason))

@@ -154,10 +154,10 @@ describe('Security Posture add-on', () => {
     })
     await show()
     expect(within(tile('Namespaces without enforced Pod Security')).getByText('—')).toBeInTheDocument()
-    expect(tile('Namespaces without enforced Pod Security')).toHaveTextContent('Not released to this session')
+    expect(tile('Namespaces without enforced Pod Security')).toHaveTextContent("Hidden — you don't have access")
     expect(screen.getAllByRole('alert').map(alert => alert.textContent)).toEqual([
-      'Namespaces are not released to this session. No indicator is shown; this does not mean that none applies.',
-      'Nodes are not released to this session. No indicator is shown; this does not mean that none applies.',
+      "Hidden — you don't have access to Namespaces. No indicator is shown; this does not mean that none applies.",
+      "Hidden — you don't have access to Nodes. No indicator is shown; this does not mean that none applies.",
     ].map(text => expect.stringContaining(text)))
   })
 })

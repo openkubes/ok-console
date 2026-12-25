@@ -15,13 +15,13 @@ export function useInventoryScope(data: PlatformSnapshot, generation: number, on
   const namespace = namespaces.includes(requested.namespace) ? requested.namespace : ''
   // Why no data is shown, in the same words as the Resource Explorer.
   const state = !cluster ? <StateMessage kind="unavailable">The selected cluster is no longer available to this session. Select another cluster.</StateMessage>
-    : inventory.stale ? <StateMessage kind="stale">The observation of {name} is not current. Its data is withheld until a current observation is available.</StateMessage>
+    : inventory.stale ? <StateMessage kind="stale">The latest observation of {name} is out of date. Its data is hidden until a current observation arrives.</StateMessage>
       : inventory.loading ? <StateMessage kind="loading">Loading the resource inventory of {name}…</StateMessage>
-        : inventory.denied ? <StateMessage kind="denied">This session is not permitted to read the resource inventory of {name}.</StateMessage>
-          : inventory.failed ? <StateMessage kind="unavailable">The resource inventory of {name} could not be read. It is read again with the next refresh.</StateMessage>
+        : inventory.denied ? <StateMessage kind="denied">Hidden — you don&apos;t have access to the resources of {name}.</StateMessage>
+          : inventory.failed ? <StateMessage kind="unavailable">The resources of {name} could not be loaded. They are loaded again with the next refresh.</StateMessage>
             : live ? null
-              : inventory.unavailable ? <StateMessage kind="unavailable">{name} reports its resource inventory as unavailable.</StateMessage>
-                : <StateMessage kind="empty">No resource inventory is released for {name} to this session.</StateMessage>
+              : inventory.unavailable ? <StateMessage kind="unavailable">{name} does not report its resources right now (resource inventory unavailable).</StateMessage>
+                : <StateMessage kind="empty">No resources of {name} are available to you.</StateMessage>
   return { effectiveId, cluster, inventory, live, name, namespaces, namespace, state }
 }
 export type InventoryScope = ReturnType<typeof useInventoryScope>

@@ -77,11 +77,11 @@ export function MetricsTab({ source, inventory, clusterId, clusterName, namespac
   const series = read?.series
   let body
   if (!read) body = <StateMessage kind="loading">Loading {meta.label.toLowerCase()} for {clusterName}…</StateMessage>
-  else if (read.denied) body = <StateMessage kind="denied">This session is not permitted to read metrics of {clusterName}.</StateMessage>
-  else if (read.failed || !series) body = <StateMessage kind="unavailable">Metrics of {clusterName} could not be read.</StateMessage>
+  else if (read.denied) body = <StateMessage kind="denied">Hidden — you don&apos;t have access to the metrics of {clusterName}.</StateMessage>
+  else if (read.failed || !series) body = <StateMessage kind="unavailable">The metrics of {clusterName} could not be loaded.</StateMessage>
   else if (series.status === 'withheld') body = <StateMessage kind="denied">{group === 'node'
-    ? 'Node usage is cluster-scoped and is not released to sessions limited to assigned namespaces. Group by namespace instead.'
-    : 'This signal is not released to this session.'}</StateMessage>
+    ? "Hidden — you don't have access. Node usage is cluster-wide and is not shown to accounts limited to specific namespaces. Group by namespace instead."
+    : "Hidden — you don't have access to this signal."}</StateMessage>
   else if (series.status === 'unavailable') body = <StateMessage kind="unavailable">{meta.label} is not reported for {clusterName}.</StateMessage>
   else if (!series.series.length) body = <StateMessage kind="empty">No {meta.label.toLowerCase()} was measured{namespace && group === 'namespace' ? ` in namespace ${namespace}` : ''}.</StateMessage>
   else {

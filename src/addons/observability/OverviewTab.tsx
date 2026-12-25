@@ -9,7 +9,7 @@ import {
   formatBytes, formatCores, formatCount, nodeResources, overview, POD_PHASES, type NodeResources, type PodPhase, type Resource, type Tally,
 } from './model'
 
-const unreleased = (tally: Tally) => tally.total === null ? NOT_RELEASED[tally.status] ?? 'Not released' : undefined
+const unreleased = (tally: Tally) => tally.total === null ? NOT_RELEASED[tally.status] ?? "Hidden — you don't have access" : undefined
 
 const PHASE_TONE: Record<PodPhase, string> = { Running: 'ready', Pending: 'pending', Failed: 'failed', Succeeded: 'done', Unknown: 'unknown' }
 const PHASE_LABEL: Record<PodPhase, string> = { Running: 'Running', Pending: 'Pending', Failed: 'Failed', Succeeded: 'Completed', Unknown: 'Unknown' }
@@ -47,8 +47,8 @@ function NodeResourcesSection({ inventory, clusterId, clusterName, namespace }: 
       place on it after system reservations. Both are declared by the node. They are <strong>not utilization</strong>: actual usage needs a metrics source (see Metrics).</p>
     {namespace && <p className="workload-scope-note" role="note">Nodes are cluster-scoped: the namespace filter does not apply.</p>}
     {resources.status !== 'observed' ? <StateMessage kind={resources.status === 'withheld' ? 'denied' : 'unavailable'}>{resources.status === 'withheld'
-      ? 'Nodes are cluster-scoped and are not released to sessions limited to assigned namespaces.'
-      : 'Nodes were not reported for this cluster, so declared resources are not shown.'}</StateMessage>
+      ? 'Hidden — you don\'t have access. Nodes are cluster-wide and are not shown to accounts limited to specific namespaces.'
+      : 'Nodes are not reported by this cluster, so declared resources are not shown.'}</StateMessage>
       : !resources.rows.length ? <StateMessage kind="empty">No Nodes were observed on {clusterName}.</StateMessage> : <>
         {resources.truncated && <p className="data-warning" role="note">The inventory reached its bound for Nodes: totals cover the listed Nodes only.</p>}
         <dl className="observability-totals" aria-label="Declared totals of the listed Nodes">
@@ -81,7 +81,7 @@ export function OverviewTab({ inventory, clusterId, clusterName, namespace }: { 
       <Tile label="Workloads available" value={workloads.total === null ? '—' : `${workloads.healthy}/${figure(workloads.total, workloads.atLeast)}`}
         tone={workloads.total === null ? 'unknown' : workloads.healthy < workloads.total ? 'pending' : 'ready'}
         verdict={workloads.total === null ? 'No figure' : workloads.healthy < workloads.total ? 'Attention' : 'Healthy'}>
-        {workloads.total === null ? 'Not released to this session' : `Deployments, StatefulSets and DaemonSets${workloads.withheld ? ' (some kinds not released)' : ''}`}
+        {workloads.total === null ? "Hidden — you don't have access" : `Deployments, StatefulSets and DaemonSets${workloads.withheld ? ' (some kinds hidden)' : ''}`}
       </Tile>
       <Tile label="Warning events" value={figure(warnings.total, warnings.atLeast)}
         tone={warnings.total === null ? 'unknown' : warnings.total ? 'pending' : 'ready'}
@@ -102,7 +102,7 @@ export function OverviewTab({ inventory, clusterId, clusterName, namespace }: { 
       </section>
       <section className="addon-section" aria-labelledby="observability-pods">
         <h2 id="observability-pods">Pods by phase</h2>
-        {pods.total === null ? <StateMessage kind="unavailable">Pods are not released to this session for {clusterName}.</StateMessage>
+        {pods.total === null ? <StateMessage kind="unavailable">Hidden — you don&apos;t have access to the Pods of {clusterName}.</StateMessage>
           : !pods.total ? <StateMessage kind="empty">No Pods were observed{namespace ? ` in namespace ${namespace}` : ''}.</StateMessage>
             : <PhaseBar phases={pods.phases} total={pods.total}/>}
         {summary.restarts.length > 0 && <>

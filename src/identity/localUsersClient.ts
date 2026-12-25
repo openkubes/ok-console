@@ -20,23 +20,34 @@ export type KubernetesAccount = { clusterId: string, clusterName: string, servic
 export type FederatedSubject = { identityId: string, displayName: string, providerId: string, permissions: string[], kubernetesAccounts: KubernetesAccount[] }
 export type Directory = { federated: FederatedSubject[], localAccounts: (KubernetesAccount & { accountId: string })[] }
 
-/** ADR-046 amendment (GitOps optional, I2a): Console-owned access assignments. Identity is the Console identity ID. */
+/**
+ * ADR-046 amendment (final access model): Console-owned access assignments. Identity is the Console identity ID. One record
+ * per namespace, or one "all namespaces (except protected)" record; the Kubernetes access level is Viewer or Editor.
+ */
+export type AccessLevel = 'Viewer' | 'Editor'
+export type NamespaceStatus = { name: string, status: 'Applied' | 'Skipped' | 'Failed' | 'Removed', reason?: string }
 export type AccessAssignment = {
-  id: string, clusterId: string, clusterName: string, method: 'Local' | 'OIDC', identityId: string, namespace: string, preset: 'Viewer',
-  serviceAccount: string, owner: 'console', state: 'Pending' | 'Applied' | 'Failed' | 'Revoked',
-  targetStatus: { serviceAccount?: string, roleBinding?: string }, createdBy: string, createdAt: string, revokedAt?: string, revision: number,
+  id: string, clusterId: string, clusterName: string, method: 'Local' | 'OIDC', identityId: string, scope: 'Namespace' | 'All', namespace: string | null,
+  level: AccessLevel, serviceAccount: string, owner: 'console', state: 'Pending' | 'Applied' | 'Failed' | 'Revoked',
+  serviceAccountStatus: string | null, namespaces: NamespaceStatus[], createdBy: string, createdAt: string, revokedAt?: string, revision: number,
 }
-/** Writer: NotConfigured (read-only), NotReady (temporarily unavailable) or Ready. */
-export type AssignableCluster = { clusterId: string, clusterName: string, writer: 'NotConfigured' | 'NotReady' | 'Ready', namespaces: string[], presets: string[] }
-export type AssignmentList = { assignments: AccessAssignment[], clusters: AssignableCluster[] }
-export type AssignmentInput = { method: 'Local' | 'OIDC', identityId: string, clusterId: string, namespace: string, preset: 'Viewer' }
+/** An assignable namespace (never a protected one) and whether Editor may be granted there. */
+export type AssignableNamespace = { name: string, editor: boolean, editorReason?: string }
+/** Writer: NotConfigured (read-only), NotReady (temporarily unavailable) or Ready. fullAdministration: the owner's switch. */
+export type AssignableCluster = { clusterId: string, clusterName: string, writer: 'NotConfigured' | 'NotReady' | 'Ready', namespaces: AssignableNamespace[],
+  levels: AccessLevel[], fullAdministration: boolean }
+export type AssignmentList = { assignments: AccessAssignment[], clusters: AssignableCluster[], protectedNamespaces?: string[] }
+export type AssignmentInput = { method: 'Local' | 'OIDC', identityId: string, clusterId: string, level: AccessLevel } &
+  ({ namespaces: string[] } | { allNamespaces: true })
 
 const ASSIGNMENT_ERRORS: Record<string, string> = {
   FILE_OWNED: 'This user already has access to this cluster through the declarative (file/GitOps) mapping, which takes precedence. Change it there.',
-  ALREADY_ASSIGNED: 'This user already has a Console assignment on this cluster. Revoke it first.',
+  ALREADY_ASSIGNED: 'This user already has access in one of these namespaces (or in all namespaces) on this cluster. Remove it first to change the level.',
   WRITER_NOT_CONFIGURED: 'This cluster has no Console writer configured, so access is read-only here.',
   WRITER_NOT_READY: 'The cluster writer is not ready. Try again shortly.',
-  NAMESPACE_NOT_ALLOWED: 'The writer may not grant access in this namespace.',
+  PROTECTED_NAMESPACE: 'Protected namespaces (Kubernetes and platform system namespaces) cannot be assigned.',
+  NAMESPACE_NOT_FOUND: 'One of the chosen namespaces no longer exists. Reload and choose again.',
+  EDITOR_NOT_ALLOWED: 'Editor needs namespaces that enforce Pod Security "restricted" and whose default ServiceAccount has no grants. Choose Viewer or other namespaces.',
   UNKNOWN_IDENTITY: 'Choose an enabled user of this installation.',
   UNKNOWN_CLUSTER: 'That cluster is not available for direct assignment.',
   ACTOR_CHANGED: 'Your account changed meanwhile. Sign in again.',
@@ -110,7 +121,7 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
     assignments: async (): Promise<AssignmentList | undefined> => {
       try { return await request<AssignmentList>('assignments') } catch (failure) { if (failure instanceof LocalUsersError && failure.status === 404 && !(failure.code && failure.code in ASSIGNMENT_ERRORS)) return undefined; throw failure }
     },
-    assign: (input: AssignmentInput) => request<{ assignment: AccessAssignment, applied: boolean }>('assign-access', input),
+    assign: (input: AssignmentInput) => request<{ assignments: AccessAssignment[], applied: boolean }>('assign-access', input),
     revokeAssignment: (id: string) => request<{ assignment: AccessAssignment, revoked: boolean }>('revoke-access', { id }),
     changePassword: (currentPassword: string, newPassword: string) => request<{ changed: true }>('change-password', { currentPassword, newPassword }, 'Your account changed meanwhile. Sign in again.'),
   }

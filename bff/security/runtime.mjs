@@ -10,6 +10,7 @@ import { createKubeconfigService } from '../kubeconfig/http.mjs'
 import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { createIssuerRegistry, writerProfileOf } from '../nativeAccess/issuer.mjs'
 import { createAccessAssignments } from '../accessAssignments/service.mjs'
+import { protectedNamespacesFrom } from '../accessAssignments/protectedNamespaces.mjs'
 import { createAssignmentStore } from '../accessAssignments/store.mjs'
 import { createNativeAccess } from '../nativeAccess/service.mjs'
 import { createNativeStore, nativeLocksReady } from '../nativeAccess/store.mjs'
@@ -324,6 +325,9 @@ export const createSessionRuntime = async ({
   const tenantId = required(env, 'OK_CONSOLE_TENANT_ID')
   const deploymentEpoch = required(env, 'OK_CONSOLE_SESSION_EPOCH')
   const authorizationRevision = required(env, 'OK_CONSOLE_AUTHORIZATION_REVISION')
+  // ADR-046 amendment (final access model): the central protected-namespace list (Developer assignment targets only).
+  let protectedNamespaces
+  try { protectedNamespaces = protectedNamespacesFrom(env) } catch { throw new SessionRuntimeConfigurationError('OK_CONSOLE_PROTECTED_NAMESPACES is invalid.') }
   const primaryKeyId = required(env, 'OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID')
   if (!KEY_ID_PATTERN.test(primaryKeyId)) throw new SessionRuntimeConfigurationError('The primary session envelope key ID is invalid.')
 
@@ -674,7 +678,7 @@ export const createSessionRuntime = async ({
         await writers.sync(new Map([...profiles].filter(([, profile]) => profile.nativeIssuer?.enabled && profile.nativeIssuer.writer)
           .map(([routeId, profile]) => [routeId, writerProfileOf(profile)])))
         accessAssignments = createAccessAssignments({ store: createAssignmentStore(localPool, { environmentId, tenantId }), profiles, writers,
-          fileEntries: nativeAssigned, federated: () => directoryFederated, environmentId, tenantId })
+          fileEntries: nativeAssigned, federated: () => directoryFederated, environmentId, tenantId, protectedNamespaces })
       }
       const consoleAssigned = async () => accessAssignments ? accessAssignments.entries() : []
       assignments = async () => [...nativeAssigned, ...await consoleAssigned(), ...await gatewayAssigned()]
@@ -706,7 +710,12 @@ export const createSessionRuntime = async ({
           environmentId, tenantId, allowPeer: allowLocalPeer, issuance: () => nativeLock,
           consoleMapping: async (clusterId, subject) => accessAssignments?.mapping(clusterId, subject),
           store: createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, environmentId, tenantId, requireDurableAudit: kubernetesLocal }) })
-        const timer = setInterval(() => { void access.reconcile().catch(() => {}) }, 15_000)
+        // One 15 s pass: native anchor revocations, then the access-assignment reconcile (all-namespaces scope, protected
+        // and no longer eligible namespaces), each cluster independently.
+        const timer = setInterval(() => {
+          void access.reconcile().catch(() => {})
+          void accessAssignments?.reconcile().catch(() => {})
+        }, 15_000)
         timer.unref?.()
         nativeAccess = { handler: access.handler, close: () => { clearInterval(timer); registry.stopAll() } }
       }

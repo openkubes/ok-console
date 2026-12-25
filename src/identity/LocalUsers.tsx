@@ -64,8 +64,9 @@ function CredentialLifetime({ client, editable, onSessionEnded }: { client: Clie
   const current = policy === undefined ? 'Loading…' : `${policy.lifetimeDays === null ? 'Never expires' : `${policy.lifetimeDays} days`}${
     policy.maxActiveCredentials === undefined ? '' : `, at most ${policy.maxActiveCredentials} active per user and cluster`}`
   return <section className="panel local-users-section" aria-labelledby="credential-lifetime-title">
-    <div className="panel-title"><div><span className="eyebrow">Installation policy</span><h2 id="credential-lifetime-title">Kubeconfig credential lifetime</h2></div></div>
-    <p>Current: <strong>{current}</strong>. Applies to kubeconfigs downloaded from now on. Existing credentials keep their expiry, and every credential can still be revoked; disabling an account or removing access also ends it.</p>
+    <div className="panel-title"><div><span className="eyebrow">Installation policy</span><h2 id="credential-lifetime-title">Local Gateway kubeconfig lifetime</h2></div></div>
+    <p>Current: <strong>{current}</strong>. Applies to Local Gateway kubeconfigs downloaded from now on. Existing credentials keep their expiry, and every credential can still be revoked; disabling an account or removing access also ends it.</p>
+    <p>Native Kubernetes kubeconfigs have their own lifetime, set per cluster by the cluster owner (the cluster page shows it, for example "valid for 1 h"). The active-kubeconfig limit applies to both.</p>
     {editable ? <form className="local-users-form local-users-policy" onSubmit={save}>
       <fieldset><legend className="sr-only">Lifetime</legend>
         <label className="local-users-choice"><input type="radio" name="lifetime" checked={!never} onChange={() => setNever(false)}/><span>Expires after</span>

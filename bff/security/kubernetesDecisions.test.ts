@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { combineDecisions, createGatewayDecisions, GATEWAY_CONCURRENCY, createKubernetesDecisions, MAX_ASSIGNED_NAMESPACES_PER_REQUEST, MAX_DECISIONS_PER_REQUEST, reviewRequest, serviceAccountPrincipal } from './kubernetesDecisions.mjs'
+import { combineDecisions, createGatewayDecisions, GATEWAY_CONCURRENCY, createKubernetesDecisions, MAX_ASSIGNED_NAMESPACES_PER_REQUEST, MAX_DECISIONS_PER_REQUEST, NATIVE_CONCURRENCY, reviewRequest, serviceAccountPrincipal } from './kubernetesDecisions.mjs'
 import { RESOURCES } from './assignments.mjs'
 
 const KINDS = Object.keys(RESOURCES).length
@@ -58,16 +58,32 @@ describe('R1 Kubernetes decisions (LocalSubjectAccessReview)', () => {
     expect(Object.keys(RESOURCES).filter(key => permitted('cluster-a', 'ns-a', key))).toHaveLength(3)
   })
 
-  it('reviews every resource-inventory kind for up to 16 assigned namespaces and stays bounded beyond', async () => {
+  it('reviews every resource-inventory kind for up to 64 assigned namespaces, concurrency-limited, and stays bounded beyond', async () => {
     expect(Object.keys(RESOURCES)).toEqual(['pods', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'services', 'jobs',
       'cronjobs', 'persistentvolumeclaims', 'events', 'virtualmachines'])
+    expect(MAX_ASSIGNED_NAMESPACES_PER_REQUEST).toBe(64)
     expect(MAX_DECISIONS_PER_REQUEST).toBe(KINDS * MAX_ASSIGNED_NAMESPACES_PER_REQUEST)
-    const call = vi.fn(async () => allow(true))
-    const namespaces = Array.from({ length: 20 }, (_, index) => `ns-${index}`)
+    let inFlight = 0
+    let peak = 0
+    const call = vi.fn(async () => {
+      inFlight += 1
+      peak = Math.max(peak, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      inFlight -= 1
+      return allow(true)
+    })
+    const namespaces = Array.from({ length: 70 }, (_, index) => `ns-${index}`)
     const permitted = await createKubernetesDecisions({ call })(namespaces.map(namespace => entry(namespace)))
     expect(call).toHaveBeenCalledTimes(MAX_DECISIONS_PER_REQUEST)
-    expect(Object.keys(RESOURCES).every(key => permitted('cluster-a', 'ns-15', key))).toBe(true)
-    expect(Object.keys(RESOURCES).some(key => permitted('cluster-a', 'ns-16', key))).toBe(false)
+    expect(peak).toBeLessThanOrEqual(NATIVE_CONCURRENCY)
+    expect(Object.keys(RESOURCES).every(key => permitted('cluster-a', 'ns-63', key))).toBe(true)
+    expect(Object.keys(RESOURCES).some(key => permitted('cluster-a', 'ns-64', key))).toBe(false)
+  })
+
+  it('asks one review per distinct tuple when several assignments name the same namespace', async () => {
+    const call = vi.fn(async () => allow(true))
+    await createKubernetesDecisions({ call })([entry('ns-a'), entry('ns-a'), entry('ns-b')])
+    expect(call).toHaveBeenCalledTimes(2 * KINDS)
   })
 })
 

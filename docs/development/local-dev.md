@@ -153,9 +153,11 @@ pin the demo Deployments are visible through `kubectl` with the downloaded kubec
 Set `OKDEV_NATIVE_CLUSTER=<name>` and `OKDEV_NATIVE_DEVELOPER=<local username>` (optionally `OKDEV_NATIVE_PRODUCER_PORT`,
 default 8795) to add a third kind cluster for **Native Kubernetes access** (ADR-046 two-role):
 
-1. `make dev-restart` creates the cluster with the pilot-equivalent native RBAC: an issuer that may issue tokens only
-   for the Developer's ServiceAccount, a read-only Role in `demo`, and the R1 review permission
-   (`create localsubjectaccessreviews` in `demo`) that lets the Console verify Developer inventory with Kubernetes.
+1. `make dev-restart` creates the cluster and applies the cluster owner's **access setup** with okdev's kind admin
+   kubeconfig (the owner's credential): the same objects `node scripts/access-setup.mjs` prints for any cluster owner
+   ([access setup](../install/access-setup.md)). It also adds the demo fixture: namespace `demo` (Pod Security
+   `restricted`), the file-mapped Developer ServiceAccount `dev-<OKDEV_NATIVE_DEVELOPER>` with a small read Role in
+   `demo`, and two demo Deployments.
 2. As a Local administrator, open **Register Existing Cluster** and register the native cluster with either connection
    method: **Outbound connector** under any cluster name, or **Private mTLS pull** and the native cluster's route. Run the
    install command in an attended terminal:
@@ -167,28 +169,44 @@ default 8795) to add a third kind cluster for **Native Kubernetes access** (ADR-
    connector's peer certificate fingerprint), so it stops when the registration is revoked or replaced; run
    `make dev-restart` after re-registering.
 
-#### Direct access assignment (Super Admin)
+#### Access assignments (Super Admin) and the final access model
 
-ADR-046 amendment *GitOps optional* (I2a): the native cluster also gets a bounded **Console writer**
-(`openkubes-system/console-writer`) so a Super Admin can grant access from **Users → Cluster access** without Git.
+ADR-046 amendment *final access model*: two product roles. **Super Admin** sees every namespace of every cluster of the
+tenant and manages users and access. **Developer** sees only assigned clusters and namespaces. **Viewer** and
+**Editor** are Kubernetes access levels for Developer assignments, not Console roles.
 
-- okdev renders the writer RBAC: create/delete ServiceAccounts in `openkubes-access`; create/delete RoleBindings in
-  `demo` only, with `bind` restricted to the preset ClusterRole `openkubes-viewer` (get/list/watch pods, pods/log,
-  events, deployments, replicasets). No ClusterRoleBindings, no Role/ClusterRole writes, no `escalate`. A
-  ValidatingAdmissionPolicy (`openkubes-access-writer-guard`) additionally rejects any writer request that is not a
-  Console-labelled `ok-dev-*` ServiceAccount or its RoleBinding to the Viewer preset.
-- The issuer may mint tokens for every ServiceAccount in `openkubes-access` (only Developer ServiceAccounts live there),
-  so Console-owned ServiceAccounts need no RBAC change.
-- `configure_native` writes a one-hour writer seed (`native-writer.token`, mode 0600) next to the issuer seed and adds
-  `nativeIssuer.writer { serviceAccount, seedFile, namespaces: ["demo"] }` to the profile. The BFF renews it like the
-  issuer seed; `make dev-restart` reseeds it.
-- **Assign access** creates `ServiceAccount openkubes-access/ok-dev-<id>` and `RoleBinding demo/ok-dev-<id>` (labels
-  `access.openkubes.io/managed-by=console` and `access.openkubes.io/assignment-id`), then records the assignment
-  `Applied` in PostgreSQL (migration 021, audited in `ok_console.access_assignment_audit`). The developer then sees the
-  cluster and downloads a native kubeconfig exactly as with a file mapping. **Revoke** deletes the RoleBinding and the
-  ServiceAccount (its tokens die with it) and reports `Revoked` only after both deletions are observed.
-- The file mapping wins: an identity already mapped on the cluster in the profile is refused with `FILE_OWNED` (409),
-  so assign a user other than `OKDEV_NATIVE_DEVELOPER`. Without a writer in the profile the panel is read-only.
+- **Users → Cluster access** (Super Admin): one form — User, Cluster, Namespaces (chosen namespaces or *All namespaces
+  (except protected)*), Access level (Viewer or Editor). The Console writer (`openkubes-system/console-writer`) creates
+  one ServiceAccount per user and cluster (`openkubes-access/ok-dev-<hash>`) and one RoleBinding per namespace to
+  `openkubes-access-viewer` or `openkubes-access-editor` (labels `access.openkubes.io/managed-by=console`,
+  `access.openkubes.io/assignment-id`, `access.openkubes.io/service-account`). Records live in PostgreSQL (migrations
+  022 and 024) and every change is audited in `ok_console.access_assignment_audit`.
+- **All namespaces** is reconciled every 15 s with the native reconcile: new namespaces get a RoleBinding, deleted or
+  newly protected namespaces lose it, and Editor is skipped (listed as *Skipped* with the reason) where the namespace
+  does not enforce Pod Security `restricted` or its `default` ServiceAccount holds RBAC grants.
+- **Protected namespaces** are never assignment targets (400 `PROTECTED_NAMESPACE`): default `kube-system`,
+  `kube-public`, `kube-node-lease`, `openkubes-*`, `argocd`, `flux-system`, `crossplane-system`, `cert-manager`.
+  `OK_CONSOLE_PROTECTED_NAMESPACES` (comma-separated; `*` suffix for a prefix) replaces the list and
+  `OK_CONSOLE_NAMESPACE` adds the Console's own namespace. Render the access setup with the same list. The list never
+  limits what a Super Admin sees.
+- **Remove access** deletes the record's RoleBindings and, with no access left on the cluster, the ServiceAccount (its
+  kubeconfigs stop working). **Revoke kubeconfigs** only invalidates downloaded kubeconfigs; access stays.
+- **Full administration for Super Admins** is the cluster owner's explicit switch: `OKDEV_SUPERADMIN_CLUSTER_ADMIN=true`
+  makes okdev apply `ClusterRoleBinding openkubes-super-admin` (`cluster-admin` → `openkubes-access/ok-super-admin`)
+  with the kind admin kubeconfig and add `nativeIssuer.superAdmin` to the profile; every enabled Super Admin then
+  downloads a full-administration native kubeconfig (audited per user and grant). Without the flag okdev deletes that
+  binding and ServiceAccount, and a Super Admin assigns themselves Editor like anyone else. The Console writer can
+  never create this binding.
+- `configure_native` writes one-hour issuer and writer seeds (`native-issuer.token`, `native-writer.token`, mode 0600)
+  and the profile `nativeIssuer.writer { serviceAccount, seedFile }`. Both identities renew their own tokens;
+  `make dev-restart` reseeds them.
+- The file mapping wins: an identity already mapped on the cluster in the profile (`OKDEV_NATIVE_DEVELOPER`) is refused
+  with `FILE_OWNED` (409); assign other users.
+- **Native kubeconfig availability**: the cluster page answers *Not provisioned* only when the user has no access;
+  while the issuer starts or the cluster's observation is not current it shows *Temporarily unavailable* with the
+  reason and checks again every 30 s, after a failed download and after **Revoke kubeconfigs**.
+- **Acceptance on a cluster**: `scripts/dev/access-acceptance.sh` runs kubectl checks with downloaded kubeconfigs
+  (Editor, Viewer, Editor negatives, Super Admin with and without the owner switch) and cleans up what it creates.
 
 ### What lightweight mode enforces
 

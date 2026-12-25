@@ -219,7 +219,7 @@ describe('native Developer credentials (ADR-046 two-role access)', () => {
     })
     vi.stubGlobal('fetch', fetcher)
     render(<ClusterAccess clusterId="cluster-dev-example"/>)
-    expect(await screen.findByText('Available. Each kubeconfig expires after 8 h.')).toBeInTheDocument()
+    expect(await screen.findByText('Available. Each kubeconfig is valid for 8 h.')).toBeInTheDocument()
     fireEvent.click(await row('Native Kubernetes access').findByRole('button', { name: 'Download kubeconfig' }))
     await screen.findByText(/^Kubeconfig downloaded\. It works until .*Store it with mode 0600 \(chmod 600 e1\.kubeconfig\)\.$/)
     expect(fetcher).toHaveBeenCalledWith(native, expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': 'c'.repeat(43) } }))
@@ -228,14 +228,65 @@ describe('native Developer credentials (ADR-046 two-role access)', () => {
     expect(row('Federated OIDC access').queryByRole('button', { name: 'Revoke kubeconfigs' })).not.toBeInTheDocument()
     expect(row('Local Gateway access').getByText('For Local accounts only.')).toBeInTheDocument()
     fireEvent.click(row('Native Kubernetes access').getByRole('button', { name: 'Revoke kubeconfigs' }))
-    await screen.findByText(/Revocation of all your kubeconfigs for this cluster was requested\..*shows Revoked once Kubernetes confirms it/)
+    await screen.findByText(/Revocation of all your kubeconfigs for this cluster was requested\..*Your access is unchanged: you can download a new kubeconfig\./)
     expect(fetcher).toHaveBeenCalledWith(`${native}-revoke`, expect.objectContaining({ method: 'POST' }))
   })
+  // Founder QA finding: the page follows the server instead of showing a stale "Available".
+  it('re-checks native availability every 30 s while visible and explains a temporary state', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let answer: Response | undefined = new Response('{"error":{"code":"TEMPORARILY_UNAVAILABLE","reason":"cluster-not-current"}}', { status: 503 })
+    const fetcher = vi.fn(async (url: string) => url === `${native}-availability`
+      ? (answer ?? new Response('{"available":true,"lifetimeSeconds":3600}')) : new Response('', { status: 404 }))
+    vi.stubGlobal('fetch', fetcher)
+    render(<ClusterAccess clusterId="cluster-dev-example"/>)
+    expect(await row('Native Kubernetes access').findByText('Temporarily unavailable: the cluster is not reporting current data. Checking again automatically.')).toBeInTheDocument()
+    answer = undefined
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(await row('Native Kubernetes access').findByText('Available. Each kubeconfig is valid for 1 h.')).toBeInTheDocument()
+    expect(fetcher.mock.calls.filter(([url]) => url === `${native}-availability`)).toHaveLength(2)
+  })
+
+  it('re-checks after a failed download and after revoking, and never shows a stale "Available"', async () => {
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() }))
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue(`__Host-ok_console_csrf=${'c'.repeat(43)}`)
+    let availability = new Response('{"available":true,"lifetimeSeconds":3600}')
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === `${native}-availability`) { const value = availability; availability = new Response('{"error":{"code":"TEMPORARILY_UNAVAILABLE","reason":"issuer-starting"}}', { status: 503 }); return value }
+      if (url === native) return new Response('{"error":{"code":"TEMPORARILY_UNAVAILABLE","reason":"issuer-starting"}}', { status: 503 })
+      return new Response('', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    render(<ClusterAccess clusterId="cluster-dev-example"/>)
+    fireEvent.click(await row('Native Kubernetes access').findByRole('button', { name: 'Download kubeconfig' }))
+    await screen.findByText('Kubeconfig download unavailable.')
+    expect(await row('Native Kubernetes access').findByText('Temporarily unavailable: native access for this cluster is starting. Checking again automatically.')).toBeInTheDocument()
+    expect(row('Native Kubernetes access').queryByRole('button', { name: 'Download kubeconfig' })).not.toBeInTheDocument()
+  })
+
+  it('re-checks after "Revoke kubeconfigs": access stays available', async () => {
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue(`__Host-ok_console_csrf=${'c'.repeat(43)}`)
+    const fetcher = vi.fn(async (url: string) => url === `${native}-availability` ? new Response('{"available":true,"lifetimeSeconds":3600}')
+      : url === `${native}-revoke` ? new Response('{"queued":2}', { status: 202 }) : new Response('', { status: 404 }))
+    vi.stubGlobal('fetch', fetcher)
+    render(<ClusterAccess clusterId="cluster-dev-example"/>)
+    fireEvent.click(await row('Native Kubernetes access').findByRole('button', { name: 'Revoke kubeconfigs' }))
+    await screen.findByText(/Your access is unchanged/)
+    await vi.waitFor(() => expect(fetcher.mock.calls.filter(([url]) => url === `${native}-availability`)).toHaveLength(2))
+    expect(row('Native Kubernetes access').getByRole('button', { name: 'Download kubeconfig' })).toBeInTheDocument()
+  })
+
+  it('says when the owner enabled full cluster administration for this Super Admin', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === `${native}-availability`
+      ? new Response('{"available":true,"lifetimeSeconds":3600,"access":"cluster-admin"}') : new Response('', { status: 404 })))
+    render(<ClusterAccess clusterId="cluster-dev-example"/>)
+    expect(await screen.findByText('Available. Each kubeconfig is valid for 1 h. It grants full cluster administration, enabled by the cluster owner.')).toBeInTheDocument()
+  })
+
   it('says "Not provisioned on this cluster" without an explicit mapping and no other access', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url === `${native}-availability`
       ? new Response('{"error":{"code":"NOT_PROVISIONED"}}', { status: 404 }) : new Response('{"available":false}')))
     render(<ClusterAccess clusterId="cluster-dev-example"/>)
-    await screen.findByText(/^Not provisioned on this cluster\./)
+    await screen.findByText('Not provisioned on this cluster. A Super Admin assigns access to you.')
     expect(await row('Federated OIDC access').findByText('Not offered for this cluster or your session.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Download kubeconfig' })).not.toBeInTheDocument()
   })

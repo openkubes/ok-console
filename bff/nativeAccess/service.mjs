@@ -3,6 +3,7 @@ import { authorizeSecurityContext } from '../security/authorization.mjs'
 import { validateCsrf } from '../security/session.mjs'
 import { GRANT_ID } from '../accessGateway/credentials.mjs'
 import { IssuerUnavailable } from './issuer.mjs'
+import { KubeconfigAuthorizationDenied, KubeconfigDenied } from '../kubeconfig/http.mjs'
 
 // ADR-046 amendment (two-role access): plugin-free Developer kubeconfigs from native Secret-bound ServiceAccount tokens.
 // The Console only issues and revokes; kubectl talks to the cluster API directly and Kubernetes RBAC stays authoritative.
@@ -50,6 +51,7 @@ const kubeconfigFile = (profile, native, mapping, token) => JSON.stringify({
 // Interrupted issuance (process exit, lost anchor UID or audit) is recovered after this bound; a live request never takes
 // that long because every Kubernetes call is bounded.
 export const INTERRUPTED_AFTER_SECONDS = 300
+export const RETRY_AFTER_SECONDS = 15
 const anchorGone = result => result.status === 404 && result.json?.kind === 'Status' && result.json.reason === 'NotFound'
 // A refused create created nothing; anything else (5xx, timeout) may have created the anchor.
 const definitelyRefused = status => status >= 400 && status < 500 && status !== 408
@@ -63,25 +65,49 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
   // fence (catalogue ownership, the one active enrollment of the pinned cluster UID, Pull or Outbound, with its pin,
   // fresh verified observation, session reauthorization). Runs before the journal and again immediately before Issued
   // is committed. Issuance alone also requires the enrollment lock check (023); revocation and reconciliation never
-  // depend on it.
-  async function target(clusterId, incoming, context) {
-    if (issuance() !== true) return null
+  // depend on it. Returns the target, or why it is unavailable:
+  //   `not-offered` (404): native issuance is not enabled for this cluster or this installation (disabled profile,
+  //     unreviewed lock functions), or the cluster's registration does not verify (revoked, replaced, re-pinned, UID,
+  //     tenant or name mismatch);
+  //   `forbidden` (403): the session no longer authorizes it;
+  //   `issuer-starting` / `cluster-not-current` (503, transient, safe to show): the issuer is not ready yet, or the
+  //     cluster's observation is not current right now.
+  async function resolveTarget(clusterId, incoming, context) {
     const profile = byCluster.get(clusterId)
     const native = profile?.nativeIssuer
-    const issuer = native?.enabled ? registry.get(clusterId) : undefined
-    if (!issuer || issuer.profile !== profile || !issuer.ready() || !kubeconfig) return null
+    if (issuance() !== true || !native?.enabled || !kubeconfig) return { unavailable: 'not-offered' }
+    // No issuer (stopped by a disabled or replaced profile) is not offered; an issuer that is not ready yet (seed, renewal)
+    // is transient.
+    const issuer = registry.get(clusterId)
+    if (!issuer || issuer.profile !== profile) return { unavailable: 'not-offered' }
+    if (!issuer.ready()) return { unavailable: 'issuer-starting' }
     const reauthorize = () => authorize(incoming)
+    let authorization
+    try { authorization = await reauthorize() } catch { return { unavailable: 'forbidden' } }
+    if (authorization?.allowed !== true || authorization.sessionId !== context.sessionId) return { unavailable: 'forbidden' }
     try {
-      const authorization = await reauthorize()
-      if (authorization?.allowed !== true || authorization.sessionId !== context.sessionId) return null
       const { enrollment } = await kubeconfig.prepare({ operation: 'native', clusterId, authorization, source: { readSnapshot: readCatalogue },
         now: () => new Date(now()), reauthorize })
-      return { profile, native, issuer, enrollment }
-    } catch { return null }
+      return { target: { profile, native, issuer, enrollment } }
+    } catch (error) {
+      if (error instanceof KubeconfigAuthorizationDenied) return { unavailable: 'forbidden' }
+      if (error instanceof KubeconfigDenied && error.reason !== 'OBSERVATION_UNVERIFIED') return { unavailable: 'not-offered' }
+      return { unavailable: 'cluster-not-current' }
+    }
   }
-  // The file (GitOps) mapping wins; otherwise an Applied Console-owned assignment (ADR-046 amendment, GitOps optional)
-  // in the same account shape. Both are pinned by ServiceAccount name and UID when the token is checked.
-  const mappingFor = async (native, subject) => native.accounts.find(item => item.providerId === subject.providerId && item.subjectId === subject.subjectId) ??
+  const target = async (clusterId, incoming, context) => (await resolveTarget(clusterId, incoming, context)).target ?? null
+  // ADR-046 amendment (final access model), decision 2: where the cluster owner enabled full administration (profile
+  // `superAdmin`, written only from the owner's access setup), every enabled Local Super Admin of the tenant maps to
+  // the owner-bound openkubes-access/ok-super-admin ServiceAccount; each issuance is journaled and audited per user and
+  // grant like any other. Otherwise the file (GitOps) mapping wins; otherwise the Applied Console-owned assignments
+  // (one shared ServiceAccount per user and cluster) in the same account shape. All are pinned by ServiceAccount name
+  // and UID when the token is checked. Without the owner's switch no Super Admin mapping exists.
+  const superAdminMapping = async (native, subject) => native.superAdmin && subject.method === 'Local' && UUID.test(subject.subjectId) &&
+    await store.superAdmin(accountIdOf(subject)) === true
+    ? Object.freeze({ providerId: subject.providerId, subjectId: subject.subjectId, serviceAccount: native.superAdmin.serviceAccount, superAdmin: true })
+    : undefined
+  const mappingFor = async (native, subject) => await superAdminMapping(native, subject) ??
+    native.accounts.find(item => item.providerId === subject.providerId && item.subjectId === subject.subjectId) ??
     await consoleMapping(native.clusterId, subject)
   // An active, permitted account: a valid session with the existing kubeconfig permission, and an enabled Local account.
   const eligible = async (context) => Boolean(context?.subject && ['Local', 'OIDC'].includes(context.subject.method) &&
@@ -147,8 +173,10 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
       const current = await recheck()
       delivered = Boolean(current?.enrollment) && await store.issue(grantId, { requestId, expiresAt, authorized: async (db) => {
         if (subject.method === 'Local') {
-          const { rows: [account] } = await db.query(`SELECT enabled, revision FROM ok_identity.accounts WHERE id = $1 FOR SHARE`, [grant.account_id])
+          const { rows: [account] } = await db.query(`SELECT enabled, revision, super_admin FROM ok_identity.accounts WHERE id = $1 FOR SHARE`, [grant.account_id])
           if (account?.enabled !== true || `local:${grant.account_id}:${account.revision}` !== context.authorizationRevision) return false
+          // The owner-authorized administration mapping holds only while the account is still a Super Admin.
+          if (mapping.superAdmin && account.super_admin !== true) return false
         }
         const row = current.enrollment
         // The shared row lock goes through the narrowly scoped definer function (023), so the issuing login needs no
@@ -231,6 +259,8 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
         response.end(body)
         return true
       }
+      const unavailable = reason => send(503, JSON.stringify({ error: { code: 'TEMPORARILY_UNAVAILABLE', reason } }),
+        { 'Retry-After': String(RETRY_AFTER_SECONDS) })
       try {
         const [, clusterId, suffix = ''] = match
         const url = new URL(incoming.url, 'https://console.invalid')
@@ -258,19 +288,25 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
           // Queued, not confirmed: the credential list shows Revoked once the anchor is confirmed absent.
           return send(202, JSON.stringify({ queued: count }))
         }
-        const t = await target(clusterId, incoming, context)
-        if (!t) return send(404)
-        const mapping = await mappingFor(t.native, context.subject)
-        // Without an explicit mapping record the cluster page says "not provisioned on this cluster".
+        // 404 NOT_PROVISIONED means exactly "no access for you on this cluster". Transient states answer 503
+        // TEMPORARILY_UNAVAILABLE with a safe reason and Retry-After, so the page can say so and check again.
+        const profile = byCluster.get(clusterId)
+        const mapping = profile?.nativeIssuer ? await mappingFor(profile.nativeIssuer, context.subject) : undefined
         if (!mapping) return send(404, JSON.stringify({ error: { code: 'NOT_PROVISIONED' } }))
-        if (suffix === '-availability') return send(200, JSON.stringify({ available: true, lifetimeSeconds: t.native.lifetimeSeconds }))
+        const resolved = await resolveTarget(clusterId, incoming, context)
+        if (resolved.unavailable === 'forbidden') return send(403)
+        if (resolved.unavailable === 'not-offered') return send(404)
+        if (!resolved.target) return unavailable(resolved.unavailable)
+        const t = resolved.target
+        if (suffix === '-availability') return send(200, JSON.stringify({ available: true, lifetimeSeconds: t.native.lifetimeSeconds,
+          ...(mapping.superAdmin ? { access: 'cluster-admin' } : {}) }))
         const issued = await issue(t, mapping, context, () => target(clusterId, incoming, context), requestId)
         if (issued?.capped) return send(409, JSON.stringify({ error: { code: 'CREDENTIAL_LIMIT', limit: issued.limit } }))
-        if (!issued) return send(503)
+        if (!issued) return unavailable('issuer-starting')
         return send(200, issued.body, { 'Content-Type': 'application/yaml',
           'Content-Disposition': `attachment; filename="${issued.filename}"`, 'X-Credential-Expires-At': issued.expiresAt })
       } catch {
-        if (!response.headersSent) return send(503)
+        if (!response.headersSent) return unavailable('issuer-starting')
         response.destroy()
         return true
       }

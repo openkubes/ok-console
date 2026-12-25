@@ -3,75 +3,139 @@ import { describe, expect, it, vi } from 'vitest'
 import LocalUsers from './LocalUsers'
 import { LocalUsersError, type AccessAssignment, type AssignmentList, type Directory, type LocalUser } from './localUsersClient'
 
-// ADR-046 amendment (GitOps optional, I2a): the Super Admin "Cluster access" panel on the Users page.
+// ADR-046 amendment (final access model): the Super Admin "Cluster access" panel on the Users page. One form (User,
+// Cluster, Namespaces, Access level); a list grouped by user → cluster with per-namespace status; "Remove access" and a
+// separate "Revoke kubeconfigs".
 const root: LocalUser = { id: '00000000-0000-4000-8000-000000000001', username: 'root', enabled: true, administrator: true, superAdmin: true, resetPending: false }
 const dev: LocalUser = { id: '00000000-0000-4000-8000-000000000002', username: 'dev-one', enabled: true, administrator: false, resetPending: false }
 const off: LocalUser = { id: '00000000-0000-4000-8000-000000000003', username: 'gone', enabled: false, administrator: false, resetPending: false }
 const directory: Directory = { localAccounts: [], federated: [{ identityId: 'own-id', displayName: 'Own Operator', providerId: 'kc', permissions: [], kubernetesAccounts: [] }] }
-const applied: AccessAssignment = { id: 'a-1', clusterId: 'cluster-native', clusterName: 'native', method: 'Local', identityId: dev.id, namespace: 'demo', preset: 'Viewer',
-  serviceAccount: 'ok-dev-000000000001', owner: 'console', state: 'Applied', targetStatus: { serviceAccount: 'Created', roleBinding: 'Created' }, createdBy: root.id,
-  createdAt: '2026-12-25T10:00:00Z', revision: 2 }
-const ready: AssignmentList = { assignments: [applied, { ...applied, id: 'a-0', state: 'Revoked', revokedAt: '2026-12-25T09:00:00Z' }],
-  clusters: [{ clusterId: 'cluster-native', clusterName: 'native', writer: 'Ready', namespaces: ['demo'], presets: ['Viewer'] }] }
+const base = { clusterId: 'cluster-native', clusterName: 'native', method: 'Local' as const, identityId: dev.id, serviceAccount: 'ok-dev-000000000001',
+  owner: 'console' as const, serviceAccountStatus: 'Created', createdBy: root.id, createdAt: '2026-12-25T10:00:00Z', revision: 2 }
+const demo: AccessAssignment = { ...base, id: 'a-1', scope: 'Namespace', namespace: 'demo', level: 'Editor', state: 'Applied', namespaces: [{ name: 'demo', status: 'Applied' }] }
+const everywhere: AccessAssignment = { ...base, id: 'a-2', scope: 'All', namespace: null, level: 'Viewer', state: 'Applied', namespaces: [
+  { name: 'default', status: 'Applied' }, { name: 'demo', status: 'Applied' }, { name: 'kube-system', status: 'Skipped', reason: 'protected' },
+  { name: 'legacy', status: 'Skipped', reason: 'pod-security-not-restricted' }] }
+const ready: AssignmentList = { assignments: [demo, everywhere, { ...demo, id: 'a-0', state: 'Revoked', revokedAt: '2026-12-25T09:00:00Z' }],
+  clusters: [{ clusterId: 'cluster-native', clusterName: 'native', writer: 'Ready', levels: ['Viewer', 'Editor'], fullAdministration: false,
+    namespaces: [{ name: 'default', editor: false, editorReason: 'pod-security-not-restricted' }, { name: 'demo', editor: true }, { name: 'team-a', editor: true }] }],
+  protectedNamespaces: ['kube-system', 'openkubes-*'] }
 const client = (overrides = {}) => ({
   list: vi.fn(async () => [root, dev, off]),
   directory: vi.fn(async () => directory),
   policy: vi.fn(async () => ({ lifetimeDays: 30 as number | null, updatedAt: '2026-12-19T10:00:00Z' })),
   assignments: vi.fn(async (): Promise<AssignmentList | undefined> => ready),
-  assign: vi.fn(async () => ({ assignment: applied, applied: true })),
-  revokeAssignment: vi.fn(async () => ({ assignment: { ...applied, state: 'Revoked' as const }, revoked: true })),
+  assign: vi.fn(async () => ({ assignments: [demo], applied: true })),
+  revokeAssignment: vi.fn(async () => ({ assignment: { ...demo, state: 'Revoked' as const }, revoked: true })),
+  credentials: vi.fn(async () => ({ user: dev, credentials: [
+    { grantId: 'g-1', issuedAt: '2026-12-25T10:00:00Z', expiresAt: null, state: 'Active', kind: 'native' },
+    { grantId: 'g-2', issuedAt: '2026-12-25T10:00:00Z', expiresAt: null, state: 'Revoked', kind: 'native' },
+    { grantId: 'g-3', issuedAt: '2026-12-25T10:00:00Z', expiresAt: null, state: 'Active' }] })),
+  revokeCredential: vi.fn(async () => ({ user: dev, credentials: [] })),
   ...overrides,
 }) as never
+const fn = (api: unknown, name: string) => (api as Record<string, ReturnType<typeof vi.fn>>)[name]
+const panel = async () => (await screen.findByRole('heading', { name: 'Cluster access' })).closest('section')!
 
 describe('Cluster access (Super Admin)', () => {
-  it('lists active assignments with state and assigns the Viewer preset to an enabled user', async () => {
+  it('lists access grouped by user and cluster with per-namespace status and the owner switch', async () => {
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={client()}/>)
+    const section = await panel()
+    expect(within(section).getByRole('list', { name: 'Clusters' })).toHaveTextContent('native · access management ready · Full administration: not enabled')
+    const table = within(section).getByRole('region', { name: 'Access of dev-one (Local) on native' })
+    const rows = within(table).getAllByRole('row').slice(1)
+    expect(rows.map(item => within(item).getByRole('rowheader').textContent)).toEqual(['All namespaces (except protected)', 'demo'])
+    expect(rows[0]).toHaveTextContent('Viewer')
+    expect(rows[0]).toHaveTextContent('Applied in 2')
+    expect(rows[0]).toHaveTextContent('legacy: skipped — Editor needs Pod Security "restricted" on the namespace')
+    // Protected namespaces of an all-namespaces assignment are not listed as problems.
+    expect(rows[0]).not.toHaveTextContent('kube-system')
+    expect(rows[1]).toHaveTextContent('Editor')
+    expect(within(section).getByText('1 removed assignment is kept for audit.')).toBeInTheDocument()
+  })
+
+  it('assigns Viewer or Editor in chosen namespaces with one form; Editor marks Viewer-only namespaces', async () => {
     const api = client()
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
-    const panel = (await screen.findByRole('heading', { name: 'Cluster access' })).closest('section')!
-    const table = within(panel).getByRole('region', { name: 'Console-owned cluster access' })
-    expect(within(table).getAllByRole('row')).toHaveLength(2)
-    expect(within(table).getByText('Applied')).toBeInTheDocument()
-    expect(within(panel).getByText('1 revoked assignment is kept for audit.')).toBeInTheDocument()
-
-    fireEvent.click(within(panel).getByRole('button', { name: 'Assign access' }))
-    const form = within(panel).getByRole('form', { name: 'Assign cluster access' })
+    const section = await panel()
+    fireEvent.click(within(section).getByRole('button', { name: 'Assign access' }))
+    const form = within(section).getByRole('form', { name: 'Assign cluster access' })
     const user = within(form).getByRole('combobox', { name: 'User' })
-    // Disabled accounts cannot be assigned; federated identities are offered by Console identity ID.
     expect(within(user).getAllByRole('option').map(option => option.textContent)).toEqual(['Choose a user…', 'root (Local)', 'dev-one (Local)', 'Own Operator (kc)'])
     fireEvent.change(user, { target: { value: `Local:${dev.id}` } })
     fireEvent.change(within(form).getByRole('combobox', { name: 'Cluster' }), { target: { value: 'cluster-native' } })
-    fireEvent.change(within(form).getByRole('combobox', { name: 'Namespace' }), { target: { value: 'demo' } })
-    expect(within(form).getByRole('combobox', { name: 'Preset' })).toBeDisabled()
+    const namespaces = within(form).getByRole('group', { name: 'Namespaces' })
+    // Only assignable namespaces are offered; protected ones never are.
+    expect(within(namespaces).getAllByRole('checkbox').map(box => box.closest('label')!.textContent)).toEqual(['All namespaces (except protected)', 'default', 'demo', 'team-a'])
+    expect(within(form).getByRole('radio', { name: /^Viewer — Read workloads, pods, logs, services, config and events\. No changes and no Secrets\.$/ })).toBeChecked()
+    expect(within(form).getByRole('radio', { name: /^Editor — Viewer plus create, change, scale, restart and delete/ })).toBeInTheDocument()
+    fireEvent.click(within(form).getByRole('radio', { name: /^Editor/ }))
+    expect(within(namespaces).getByText('default (Viewer only: Editor needs Pod Security "restricted" on the namespace)')).toBeInTheDocument()
+    fireEvent.click(within(namespaces).getByRole('checkbox', { name: /^default/ }))
+    expect(within(form).getByRole('button', { name: 'Assign access' })).toBeDisabled()
+    fireEvent.click(within(namespaces).getByRole('checkbox', { name: /^default/ }))
+    fireEvent.click(within(namespaces).getByRole('checkbox', { name: 'team-a' }))
+    fireEvent.click(within(namespaces).getByRole('checkbox', { name: 'demo' }))
     fireEvent.click(within(form).getByRole('button', { name: 'Assign access' }))
-    await waitFor(() => expect((api as { assign: ReturnType<typeof vi.fn> }).assign).toHaveBeenCalledWith({ method: 'Local', identityId: dev.id, clusterId: 'cluster-native', namespace: 'demo', preset: 'Viewer' }))
-    expect(await within(panel).findByRole('status')).toHaveTextContent('dev-one (Local) can now view demo on native.')
+    await waitFor(() => expect(fn(api, 'assign')).toHaveBeenCalledWith({ method: 'Local', identityId: dev.id, clusterId: 'cluster-native', level: 'Editor', namespaces: ['demo', 'team-a'] }))
+    expect(await within(section).findByRole('status')).toHaveTextContent('dev-one (Local) now has Editor access in demo, team-a on native.')
   })
 
-  it('revokes after confirmation and reports only an observed revocation', async () => {
-    const api = client({ revokeAssignment: vi.fn(async () => ({ assignment: { ...applied, targetStatus: { roleBinding: 'Present', serviceAccount: 'Absent' } }, revoked: false })) })
+  it('assigns all namespaces except protected ones', async () => {
+    const api = client()
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Revoke access of dev-one (Local) on native' }))
-    const dialog = screen.getByRole('alertdialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke access' }))
-    expect(await screen.findByText(/Revocation is not confirmed yet: RoleBinding Present, ServiceAccount Absent/)).toBeInTheDocument()
+    const section = await panel()
+    fireEvent.click(within(section).getByRole('button', { name: 'Assign access' }))
+    const form = within(section).getByRole('form', { name: 'Assign cluster access' })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'User' }), { target: { value: 'OIDC:own-id' } })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'Cluster' }), { target: { value: 'cluster-native' } })
+    fireEvent.click(within(form).getByRole('checkbox', { name: 'All namespaces (except protected)' }))
+    expect(within(form).getByRole('checkbox', { name: 'demo' })).toBeDisabled()
+    fireEvent.click(within(form).getByRole('button', { name: 'Assign access' }))
+    await waitFor(() => expect(fn(api, 'assign')).toHaveBeenCalledWith({ method: 'OIDC', identityId: 'own-id', clusterId: 'cluster-native', level: 'Viewer', allNamespaces: true }))
   })
 
-  it('is read-only without a writer and shows the declarative-conflict reason', async () => {
-    const readOnly = client({ assignments: vi.fn(async () => ({ ...ready, clusters: [{ ...ready.clusters[0], writer: 'NotConfigured', namespaces: [] }] })) })
-    const { unmount } = render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={readOnly}/>)
-    expect(await screen.findByRole('note')).toHaveTextContent('Read-only: no cluster has a Console writer configured.')
-    expect(screen.queryByRole('button', { name: 'Assign access' })).toBeNull()
-    expect(screen.queryByRole('button', { name: /^Revoke access of/ })).toBeNull()
-    unmount()
+  it('removes access after confirmation and reports only an observed removal', async () => {
+    const api = client({ revokeAssignment: vi.fn(async () => ({ assignment: { ...demo, namespaces: [{ name: 'demo', status: 'Applied', reason: 'removal-unconfirmed' }] }, revoked: false })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove access of dev-one (Local) in demo on native' }))
+    const dialog = screen.getByRole('alertdialog')
+    expect(dialog).toHaveTextContent('Remove Editor access of dev-one (Local) in demo on native?')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove access' }))
+    expect(await screen.findByText('Removal is not confirmed yet in demo. Try again.')).toBeInTheDocument()
+    expect(fn(api, 'revokeAssignment')).toHaveBeenCalledWith('a-1')
+    expect(fn(api, 'revokeCredential')).not.toHaveBeenCalled()
+  })
 
-    const conflict = client({ assign: vi.fn(async () => { throw new LocalUsersError('This user already has access to this cluster through the declarative (file/GitOps) mapping, which takes precedence. Change it there.', 409, 'FILE_OWNED') }) })
-    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={conflict}/>)
+  it('revokes kubeconfigs separately: only active native credentials, never the access', async () => {
+    const api = client()
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const group = within(await screen.findByRole('region', { name: 'Access of dev-one (Local)' }))
+    fireEvent.click(group.getByRole('button', { name: 'Revoke kubeconfigs' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Revoke kubeconfigs' }))
+    expect(await screen.findByText('Revocation of 1 kubeconfig of dev-one was requested. Their access is unchanged; they can download a new kubeconfig.')).toBeInTheDocument()
+    expect(fn(api, 'revokeCredential').mock.calls).toEqual([[dev.id, 'g-1']])
+    expect(fn(api, 'revokeAssignment')).not.toHaveBeenCalled()
+  })
+
+  it('shows the owner switch per cluster and is read-only without a writer', async () => {
+    const readOnly = client({ assignments: vi.fn(async () => ({ ...ready, clusters: [{ ...ready.clusters[0], writer: 'NotConfigured', namespaces: [], fullAdministration: true }] })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={readOnly}/>)
+    expect(await screen.findByRole('note')).toHaveTextContent('Read-only: no cluster has a Console writer configured.')
+    expect(screen.getByRole('list', { name: 'Clusters' })).toHaveTextContent('Full administration: enabled by cluster owner')
+    expect(screen.queryByRole('button', { name: 'Assign access' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Remove access of/ })).toBeNull()
+  })
+
+  it('shows fixed server reasons in plain language', async () => {
+    const api = client({ assign: vi.fn(async () => { throw new LocalUsersError('Editor needs namespaces that enforce Pod Security "restricted" and whose default ServiceAccount has no grants. Choose Viewer or other namespaces.', 400, 'EDITOR_NOT_ALLOWED') }) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
     fireEvent.click(await screen.findByRole('button', { name: 'Assign access' }))
     fireEvent.change(screen.getByRole('combobox', { name: 'User' }), { target: { value: `Local:${dev.id}` } })
     fireEvent.change(screen.getByRole('combobox', { name: 'Cluster' }), { target: { value: 'cluster-native' } })
-    fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: 'demo' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'team-a' }))
     fireEvent.click(within(screen.getByRole('form', { name: 'Assign cluster access' })).getByRole('button', { name: 'Assign access' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('declarative (file/GitOps) mapping, which takes precedence')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Editor needs namespaces that enforce Pod Security "restricted"')
   })
 
   it('is not shown to an Administrator who is not a Super Admin', async () => {
@@ -79,6 +143,6 @@ describe('Cluster access (Super Admin)', () => {
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
     await screen.findByRole('region', { name: 'Local user accounts' })
     expect(screen.queryByRole('heading', { name: 'Cluster access' })).toBeNull()
-    expect((api as { assignments: ReturnType<typeof vi.fn> }).assignments).not.toHaveBeenCalled()
+    expect(fn(api, 'assignments')).not.toHaveBeenCalled()
   })
 })

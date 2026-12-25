@@ -69,3 +69,13 @@
 .local-users-drawer-subsection h3 { margin: 0; font-size: 13px; }
 .local-users-mappings { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
 .local-users-mappings li { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; }
+/* ADR-046 final access model: cluster summary, per-user access groups. */
+.local-users-clusters { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+.local-users-clusters strong { color: var(--ink); }
+.local-users-form fieldset { display: grid; gap: 6px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.local-users-form fieldset legend { padding: 0 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.local-users-access-group { margin-top: 18px; }
+.local-users-access-group > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.local-users-access-group > header h3 { margin: 0; font-size: 14px; }
+.local-users-table caption { padding: 10px 16px 0; text-align: left; font-size: 13px; font-weight: 600; }
+.local-users-table caption small { display: inline; color: var(--muted); font-weight: 400; }

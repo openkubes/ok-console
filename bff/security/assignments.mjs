@@ -36,12 +36,14 @@ export const gatewayAssignment = (profile) => profile.operator.issuer === LOCAL_
  * environment or tenant resolve to nothing. A cluster assignment without a namespace makes the cluster visible with no
  * namespaced rows.
  */
+export const ownEntries = (entries, identity, scope) =>
+  typeof identity?.id !== 'string' || !['Local', 'OIDC'].includes(identity.identitySource) || !scope ? []
+    : (entries ?? []).filter(item => entry(item) && item.method === identity.identitySource && item.identityId === identity.id &&
+      item.environmentId === scope.environmentId && scope.tenantIds.includes(item.tenantId))
+
 export function assignedScope(entries, identity, scope) {
   const assigned = new Map()
-  if (typeof identity?.id !== 'string' || !['Local', 'OIDC'].includes(identity.identitySource) || !scope) return assigned
-  for (const item of entries ?? []) {
-    if (!entry(item) || item.method !== identity.identitySource || item.identityId !== identity.id) continue
-    if (item.environmentId !== scope.environmentId || !scope.tenantIds.includes(item.tenantId)) continue
+  for (const item of ownEntries(entries, identity, scope)) {
     const namespaces = assigned.get(item.clusterId) ?? new Set()
     if (item.namespace) namespaces.add(item.namespace)
     assigned.set(item.clusterId, namespaces)

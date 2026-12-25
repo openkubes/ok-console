@@ -105,6 +105,7 @@ export const createConsoleServer = async ({
     enrollment: sessionRuntime.enrollment,
     kubeconfig: sessionRuntime.kubeconfig,
     ...(sessionRuntime.assignments ? { assignments: sessionRuntime.assignments } : {}),
+    ...(sessionRuntime.decisions ? { decisions: sessionRuntime.decisions } : {}),
     kubeconfigAudit: (event) => {
       const line = Buffer.from(JSON.stringify(event) + '\n')
       if (writeSync(process.stdout.fd, line) !== line.length) throw new Error('Kubeconfig audit write failed.')

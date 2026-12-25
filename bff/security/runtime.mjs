@@ -32,6 +32,7 @@ import { PostgresSessionStore } from './postgresSessionStore.mjs'
 import { sessionMeetsRequiredAmr, validateSessionCreationInput, validSessionString } from './session.mjs'
 import { federatedEntries, nativeEntries } from './directory.mjs'
 import { gatewayAssignment, nativeAssignments } from './assignments.mjs'
+import { createKubernetesDecisions } from './kubernetesDecisions.mjs'
 
 const { Pool } = pg
 const MAX_SECRET_FILE_BYTES = 64 * 1_024
@@ -399,6 +400,7 @@ export const createSessionRuntime = async ({
   let localGateway = null
   // R1 assignment entries: native account mappings (startup configuration) + the Local Gateway operator (re-read per call).
   let assignments = async () => []
+  let decisions = async () => () => false
   let enrollmentOidc
   let authenticationAudit = null
   let authenticationAuditPepper
@@ -665,6 +667,12 @@ export const createSessionRuntime = async ({
       if (nativeEnabled) {
         const registry = createIssuerRegistry()
         await registry.sync(profiles)
+        // R1: LocalSubjectAccessReview with this cluster's native issuer; no issuer → deny.
+        decisions = createKubernetesDecisions({ call: async (clusterId, review) => {
+          const issuer = registry.get(clusterId)
+          if (!issuer) throw new Error('No native issuer for this cluster.')
+          return issuer.call(review)
+        } })
         const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,
           authorize: request => authorizer({ request, permission: 'clusters.read', touch: false }),
           environmentId, tenantId, allowPeer: allowLocalPeer, issuance: () => nativeLock,
@@ -714,6 +722,7 @@ export const createSessionRuntime = async ({
     kubeconfig,
     localGateway,
     assignments,
+    decisions,
     prototypeEnabled: false,
     sessionStore,
     expectedOrigin,

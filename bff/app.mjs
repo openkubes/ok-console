@@ -27,7 +27,7 @@ import { VM_INVENTORY_HEADER } from './virtualMachineInventory.mjs'
 import { WORKLOAD_INVENTORY_HEADER } from './workloadInventory.mjs'
 import { classifyKubeconfigTarget, KubeconfigAuthorizationDenied, KubeconfigDenied, sendKubeconfig } from './kubeconfig/http.mjs'
 import { PILOT_CLUSTER_ID, projectOk162Pilot } from './ok162Pilot.mjs'
-import { restrictSnapshot, UNRESTRICTED_INVENTORY } from './security/assignments.mjs'
+import { ownEntries, restrictSnapshot, UNRESTRICTED_INVENTORY } from './security/assignments.mjs'
 
 const ROUTE_PREFIX = '/api/console/v0'
 const ROUTE_PATTERN_PREFIX = ROUTE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -257,6 +257,8 @@ export const createConsoleBffHandler = ({
   kubeconfigAudit = null,
   // R1: owner-controlled assignment entries (bff/security/assignments.mjs); none means restricted sessions see nothing.
   assignments = async () => [],
+  // R1: Kubernetes decisions for the identity's own assignments → (clusterId, namespace, resource) lookup. Default denies.
+  decisions = async () => () => false,
 }) => {
   if (typeof authorizer !== 'function') {
     throw new TypeError('createConsoleBffHandler requires an explicit callable authorizer.')
@@ -466,8 +468,10 @@ export const createConsoleBffHandler = ({
       // R1 release filter: sessions without inventory.all see only their assigned clusters and namespaces.
       if (!authorization.identity.permissions.includes(UNRESTRICTED_INVENTORY)) {
         let entries = []
-        try { entries = await assignments() } catch { entries = [] }
-        snapshot = restrictSnapshot(snapshot, authorization.identity, authorization.scope, entries)
+        try { entries = ownEntries(await assignments(), authorization.identity, authorization.scope) } catch { entries = [] }
+        let permitted = () => false
+        try { permitted = await decisions(entries) } catch { permitted = () => false }
+        snapshot = restrictSnapshot(snapshot, authorization.identity, authorization.scope, entries, permitted)
       }
       const payload = routeResponse({
         pathname: url.pathname,

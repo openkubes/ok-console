@@ -302,7 +302,7 @@ function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError
     onDone={() => { setEnrolling(false); setNotice('Authenticator enrolled. Sign in with your password and the next code from your authenticator.') }}/>
   return <>
     {onBack && <button className="auth-back" type="button" onClick={onBack}>← Back to sign-in</button>}
-    <div className="auth-heading"><span className="auth-kicker">Local sign-in</span><h1>Sign in to <BrandShortName/></h1><p>{onBack ? 'Enter your Local username and password.' : federated ? 'Local sign-in requires your approved client certificate and password.' : 'Local development · ok-local · password and authenticator code (TOTP). No external identity provider is required.'}</p></div>
+    <div className="auth-heading"><span className="auth-kicker">Local sign-in</span><h1>Sign in to <BrandShortName/></h1><p>{onBack ? 'Enter your Local username and password.' : federated ? 'Local sign-in requires your password and a possession factor: an authenticator code or an approved client certificate.' : 'Local development · ok-local · password and authenticator code (TOTP). No external identity provider is required.'}</p></div>
     {serviceError && <div className="auth-error" role="alert">{serviceError}{onRetry && <button type="button" className="auth-text-button" onClick={onRetry}>Retry session check</button>}</div>}
     {federated && <button className="auth-primary" type="button" onClick={federated}>Continue with identity provider</button>}
     <form className="auth-local-form" onSubmit={submit}>

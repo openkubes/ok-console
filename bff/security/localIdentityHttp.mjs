@@ -2,7 +2,7 @@ import { IdentityError } from './localIdentity.mjs'
 import { validateCsrf } from './session.mjs'
 import { boundedCorrelation, startErrorCode } from '../diagnostics.mjs'
 import { deliverIssuedSession, RESPONSE_FAILED, WITHDRAWN_REASON } from './issuedSession.mjs'
-import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
+import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE, STANDALONE_PROFILE } from '../deploymentPolicy.mjs'
 
 // Authentication-assurance mode for the in-cluster Local profile (ok-kubernetes-dev).
 //   client-cert (default): Local password + a pinned browser client certificate (a possession factor).
@@ -138,6 +138,19 @@ export const validateLocalIdentityProfile = (env) => {
     }
     if (!env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE?.startsWith('/') ||
       !/^[a-f0-9]{64}$/.test(env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256 ?? '')) throw new IdentityError()
+    return true
+  }
+  if (env.OK_CONSOLE_PROFILE === STANDALONE_PROFILE) {
+    // Password + mandatory TOTP for every Local account (no client-certificate or single-operator modes), TLS to
+    // PostgreSQL, no exceptional file-based access (the first administrator comes from bootstrap-admin) and no
+    // read-only deployment policy (enrolment writes are part of signing in). OIDC may be enabled alongside.
+    if (env.NODE_ENV !== 'production' || origin.protocol !== 'https:' || origin.origin !== env.OK_CONSOLE_ORIGIN ||
+      env.OK_CONSOLE_SESSION_STORE_MODE !== 'postgres' || env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true' ||
+      env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true' || env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true' ||
+      (env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled') !== 'disabled' || env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true' ||
+      env.OK_CONSOLE_DEPLOYMENT_POLICY !== undefined || env.OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE !== undefined ||
+      env.OK_CONSOLE_LOCAL_SINGLE_OPERATOR !== undefined || env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256 !== undefined ||
+      env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE !== undefined) throw new IdentityError()
     return true
   }
   if (env.OK_CONSOLE_PROFILE !== 'ok-local' || env.NODE_ENV !== 'development'

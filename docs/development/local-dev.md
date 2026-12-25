@@ -81,6 +81,16 @@ node bff/cli/bootstrapAdmin.mjs --reason "Initial dev installation"
 
 The audit record (`Initialized`, actor `bootstrap`, reason and host) is written in the same transaction.
 
+### Standalone in-cluster profile (`OK_CONSOLE_PROFILE=standalone`)
+
+The Helm chart runs Local identity with `OK_CONSOLE_PROFILE=standalone`: password plus mandatory TOTP for every Local
+account, the ordinary (not read-only) installation and the same authorization model; OIDC may be enabled alongside.
+The Console serves HTTPS itself (`OK_CONSOLE_LOCAL_TLS_CERT_FILE`/`_KEY_FILE`) and requires `NODE_ENV=production`, an
+exact HTTPS `OK_CONSOLE_ORIGIN`, PostgreSQL sessions over TLS (`OK_CONSOLE_POSTGRES_CA_FILE`) and the usual session,
+envelope-key and pepper settings. It refuses to start with exceptional access (`OK_CONSOLE_LOCAL_ACCESS_MODE` other
+than `disabled`, recovery), a deployment policy, insecure loopback PostgreSQL, or any OK-258 client-certificate or
+single-operator setting. The first administrator comes only from `bootstrap-admin`.
+
 | Command | Effect |
 | --- | --- |
 | `make dev-up` | Starts PostgreSQL, the local clusters and the BFF; applies idempotent migrations 001–021; rebuilds `dist/` unless `OKDEV_SKIP_BUILD=true` |

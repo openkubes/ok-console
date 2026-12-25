@@ -15,7 +15,7 @@ import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
 import { createLocalIdentityHttp, localIdentityPeer, validateLocalIdentityProfile, localIdentityAssurance, LOCAL_IDENTITY_ASSURANCE } from './localIdentityHttp.mjs'
-import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
+import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE, STANDALONE_PROFILE } from '../deploymentPolicy.mjs'
 import { timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -566,6 +566,7 @@ export const createSessionRuntime = async ({
         // Mandatory Local TOTP, sealed with the session envelope keys. The OK-258 Kubernetes profile keeps its own
         // possession factor (pinned client certificate) or its DEV-only single-operator waiver.
         totp: !kubernetesLocal, codec, clock,
+        ...(env.OK_CONSOLE_PROFILE === STANDALONE_PROFILE ? { assurance: ['Password'] } : {}),
         ...(kubernetesLocal ? { assurance: localIdentityAssurance(env) === LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator
           ? ['Password', 'KubernetesDevelopment']
           : ['Password', 'ClientCertificate', 'KubernetesDevelopment'] } : {}),

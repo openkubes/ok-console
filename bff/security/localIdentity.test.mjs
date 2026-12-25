@@ -18,6 +18,20 @@ describe('OK-214 ordinary-local startup boundary', () => {
   ])('rejects forbidden configuration even with a disposable-cluster acknowledgement: %j', (override) => {
     expect(()=>validateLocalIdentityProfile({...env,OK_CONSOLE_DISPOSABLE_LOCAL_CLUSTER_ACKNOWLEDGED:'true',...override})).toThrow()
   })
+  it('accepts the standalone in-cluster profile only with TLS PostgreSQL, no exceptional access and no TOTP alternatives', () => {
+    const standalone = { OK_CONSOLE_LOCAL_IDENTITY_ENABLED:'true', OK_CONSOLE_PROFILE:'standalone', NODE_ENV:'production', OK_CONSOLE_SESSION_STORE_MODE:'postgres',
+      OK_CONSOLE_ORIGIN:'https://console.example.com', OK_CONSOLE_BFF_HOST:'0.0.0.0', KUBERNETES_SERVICE_HOST:'10.0.0.1' }
+    expect(validateLocalIdentityProfile(standalone)).toBe(true)
+    expect(validateLocalIdentityProfile({ ...standalone, OK_CONSOLE_OIDC_ENABLED:'true' })).toBe(true)
+    for (const override of [{NODE_ENV:'development'}, {OK_CONSOLE_ORIGIN:'http://console.example.com'}, {OK_CONSOLE_ORIGIN:'https://console.example.com/x'},
+      {OK_CONSOLE_SESSION_STORE_MODE:'disabled'}, {OK_CONSOLE_DEV_PROTOTYPE_ENABLED:'true'}, {OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION:'true'},
+      {OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK:'true'}, {OK_CONSOLE_LOCAL_ACCESS_MODE:'bootstrap'}, {OK_CONSOLE_LOCAL_ACCESS_MODE:'breakglass'},
+      {OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED:'true'}, {OK_CONSOLE_DEPLOYMENT_POLICY:'observed-read-only'},
+      {OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE:'password-single-operator'}, {OK_CONSOLE_LOCAL_SINGLE_OPERATOR:'true'},
+      {OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256:'a'.repeat(64)}, {OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE:'/ca.pem'}, {OK_CONSOLE_LOCAL_CANONICAL:'true'}]) {
+      expect(() => validateLocalIdentityProfile({ ...standalone, ...override }), JSON.stringify(override)).toThrow()
+    }
+  })
   it('never allows CLI plaintext, public endpoints or URL credential material', () => {
     for (const origin of ['http://127.0.0.1','https://example.com','https://name:password@127.0.0.1']) expect(()=>new LocalIdentityClient({origin})).toThrow()
   })

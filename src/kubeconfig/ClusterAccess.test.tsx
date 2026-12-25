@@ -1,11 +1,13 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ClusterKubeconfigDownload } from './ClusterKubeconfigDownload'
+import { ClusterAccess } from './ClusterAccess'
 
 const endpoint = '/api/console/v0/clusters/cluster-dev-example/kubeconfig'
 // Clusters without native access answer its availability with 404; every other request reaches the test's own mock.
 const stubFetch = (inner: (...args: never[]) => unknown) => vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) =>
   String(url).includes('native-kubeconfig') ? Promise.resolve(new Response('', { status: 404 })) : (inner as (u: string, i?: RequestInit) => unknown)(url, init)))
+// Each Get Kubeconfig method is its own region; several can be available at once.
+const row = (name: string) => within(screen.getByRole('region', { name }))
 const secure = (value = true) => Object.defineProperty(window, 'isSecureContext', { value, configurable: true })
 afterEach(() => {
   secure(false)
@@ -24,7 +26,7 @@ it.each([
 ])('hides the download for availability %j', async ({ available, status }) => {
   const fetcher = vi.fn(async () => new Response(JSON.stringify({ available }), { status }))
   stubFetch(fetcher)
-  await act(async () => { render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>) })
+  await act(async () => { render(<ClusterAccess clusterId="cluster-dev-example"/>) })
   expect(fetcher).toHaveBeenCalledExactlyOnceWith(`${endpoint}-availability`,
     expect.objectContaining({ credentials: 'same-origin', cache: 'no-store', redirect: 'error' }))
   expect(screen.queryByRole('button', { name: 'Download kubeconfig' })).not.toBeInTheDocument()
@@ -48,7 +50,7 @@ it.each(['the timeout', 'unmount'])('downloads without browser storage and revok
   const createObjectURL = vi.fn(() => 'blob:https://console.example.test/test-download')
   const revokeObjectURL = vi.fn()
   vi.stubGlobal('URL', Object.assign(class extends OriginalURL {}, { createObjectURL, revokeObjectURL }))
-  const { unmount } = render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
+  const { unmount } = render(<ClusterAccess clusterId="cluster-dev-example"/>)
   const button = await screen.findByRole('button', { name: 'Download kubeconfig' })
   expect(fetcher).toHaveBeenCalledTimes(1)
   vi.useFakeTimers()
@@ -86,7 +88,7 @@ it.each([
     } }))
   stubFetch(fetcher)
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
+  render(<ClusterAccess clusterId="cluster-dev-example"/>)
   fireEvent.click(await screen.findByRole('button', { name: 'Download kubeconfig' }))
   await screen.findByText('Kubeconfig download unavailable.')
   expect(click).not.toHaveBeenCalled()
@@ -98,8 +100,8 @@ it('offers explicit revocation for Local credentials only (OK-261)', async () =>
   vi.spyOn(document, 'cookie', 'get').mockReturnValue(`__Host-ok_console_csrf=${csrf}`)
   const fetcher = vi.fn(async (url: string) => url === `${local}-revoke` ? new Response(null, { status: 204 }) : new Response('{"available":true}'))
   stubFetch(fetcher)
-  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
-  fireEvent.click(await screen.findByRole('button', { name: 'Revoke kubeconfigs' }))
+  render(<ClusterAccess clusterId="cluster-dev-example" preferLocal/>)
+  fireEvent.click(await row('Local Gateway access').findByRole('button', { name: 'Revoke kubeconfigs' }))
   await screen.findByText('All your kubeconfigs for this cluster were revoked. Downloaded files no longer work.')
   expect(fetcher).toHaveBeenCalledWith(`${local}-revoke`, expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': csrf }, credentials: 'same-origin' }))
 })
@@ -129,15 +131,15 @@ it('downloads a Local kubeconfig with one click and no label or credential panel
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
   let capped = false
   const { local, fetcher } = localKubeconfig(() => capped)
-  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
-  fireEvent.click(await screen.findByRole('button', { name: 'Download kubeconfig' }))
+  render(<ClusterAccess clusterId="cluster-dev-example" preferLocal/>)
+  fireEvent.click(await row('Local Gateway access').findByRole('button', { name: 'Download kubeconfig' }))
   await screen.findByText('Kubeconfig downloaded. It does not expire, also after you sign out, unless you revoke it. Store it with mode 0600 (chmod 600 dev-workload.kubeconfig).')
   expect(fetcher).toHaveBeenCalledWith(local, expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': 'c'.repeat(43) } }))
   expect(fetcher).not.toHaveBeenCalledWith(`${local}-credentials`, expect.anything())
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
   expect(screen.queryByRole('group')).not.toBeInTheDocument()
   capped = true
-  fireEvent.click(screen.getByRole('button', { name: 'Download kubeconfig' }))
+  fireEvent.click(row('Local Gateway access').getByRole('button', { name: 'Download kubeconfig' }))
   await screen.findByText('You already have 5 active kubeconfigs for this cluster. Revoke one before getting another.')
 })
 
@@ -149,8 +151,8 @@ it.each([true, false])('copies the kubeconfig to the clipboard (ClipboardItem %s
   vi.stubGlobal('navigator', { clipboard: clipboardItem ? { write, writeText } : { writeText } })
   vi.stubGlobal('ClipboardItem', clipboardItem ? class { constructor(readonly data: Record<string, Promise<Blob>>) {} } : undefined)
   secure()
-  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
-  fireEvent.click(await screen.findByRole('button', { name: 'Copy kubeconfig' }))
+  render(<ClusterAccess clusterId="cluster-dev-example" preferLocal/>)
+  fireEvent.click(await row('Local Gateway access').findByRole('button', { name: 'Copy kubeconfig' }))
   await screen.findByText('Kubeconfig copied to the clipboard. It does not expire, also after you sign out, unless you revoke it. Clipboard history or sync may keep a copy.')
   expect(await copied).toBe('apiVersion: v1\n')
   expect(fetcher).toHaveBeenCalledWith(local, expect.objectContaining({ method: 'POST' }))
@@ -163,7 +165,7 @@ it('reports a failed copy without touching the clipboard', async () => {
   vi.stubGlobal('ClipboardItem', undefined)
   stubFetch(vi.fn().mockResolvedValueOnce(new Response('{"available":true}')).mockResolvedValueOnce(new Response('denied', { status: 403 })))
   secure()
-  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
+  render(<ClusterAccess clusterId="cluster-dev-example"/>)
   fireEvent.click(await screen.findByRole('button', { name: 'Copy kubeconfig' }))
   await screen.findByText('Kubeconfig copy unavailable.')
   expect(writeText).not.toHaveBeenCalled()
@@ -171,7 +173,7 @@ it('reports a failed copy without touching the clipboard', async () => {
 
 it('shows no revoke action for federated kubeconfigs', async () => {
   stubFetch(vi.fn(async () => new Response('{"available":true}')))
-  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
+  render(<ClusterAccess clusterId="cluster-dev-example"/>)
   await screen.findByRole('button', { name: 'Download kubeconfig' })
   expect(screen.queryByRole('button', { name: 'Revoke kubeconfigs' })).not.toBeInTheDocument()
 })
@@ -184,9 +186,9 @@ it.each([
   vi.stubGlobal('navigator', { clipboard })
   vi.stubGlobal('ClipboardItem', undefined)
   secure(isSecure)
-  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
-  await screen.findByRole('button', { name: 'Download kubeconfig' })
-  expect(screen.queryByRole('button', { name: 'Copy kubeconfig' })).not.toBeInTheDocument()
+  render(<ClusterAccess clusterId="cluster-dev-example" preferLocal/>)
+  await row('Local Gateway access').findByRole('button', { name: 'Download kubeconfig' })
+  expect(row('Local Gateway access').queryByRole('button', { name: 'Copy kubeconfig' })).not.toBeInTheDocument()
   expect(fetcher).not.toHaveBeenCalledWith(expect.stringMatching(/local-kubeconfig$/), expect.anything())
 })
 
@@ -195,11 +197,11 @@ it('keeps a credential revocable when the clipboard write fails after issuance',
   vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn(async () => { throw new Error('denied') }) } })
   vi.stubGlobal('ClipboardItem', undefined)
   secure()
-  render(<ClusterKubeconfigDownload clusterId="cluster-dev-example" preferLocal/>)
-  fireEvent.click(await screen.findByRole('button', { name: 'Copy kubeconfig' }))
+  render(<ClusterAccess clusterId="cluster-dev-example" preferLocal/>)
+  fireEvent.click(await row('Local Gateway access').findByRole('button', { name: 'Copy kubeconfig' }))
   await screen.findByText('Copying to the clipboard failed after a kubeconfig was issued. Use Revoke kubeconfigs to revoke it.')
   expect(fetcher).toHaveBeenCalledWith(local, expect.objectContaining({ method: 'POST' }))
-  expect(screen.getByRole('button', { name: 'Revoke kubeconfigs' })).toBeEnabled()
+  expect(row('Local Gateway access').getByRole('button', { name: 'Revoke kubeconfigs' })).toBeEnabled()
 })
 
 describe('native Developer credentials (ADR-046 two-role access)', () => {
@@ -216,20 +218,37 @@ describe('native Developer credentials (ADR-046 two-role access)', () => {
       return new Response('{"available":true}')
     })
     vi.stubGlobal('fetch', fetcher)
-    render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Download kubeconfig' }))
+    render(<ClusterAccess clusterId="cluster-dev-example"/>)
+    expect(await screen.findByText('Available. Each kubeconfig expires after 8 h.')).toBeInTheDocument()
+    fireEvent.click(await row('Native Kubernetes access').findByRole('button', { name: 'Download kubeconfig' }))
     await screen.findByText(/^Kubeconfig downloaded\. It works until .*Store it with mode 0600 \(chmod 600 e1\.kubeconfig\)\.$/)
     expect(fetcher).toHaveBeenCalledWith(native, expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': 'c'.repeat(43) } }))
-    expect(fetcher).not.toHaveBeenCalledWith(`${endpoint}-availability`, expect.anything())
-    fireEvent.click(screen.getByRole('button', { name: 'Revoke kubeconfigs' }))
+    // Every model is shown with its own state; federated kubeconfigs are never revocable credentials.
+    expect(await row('Federated OIDC access').findByRole('button', { name: 'Download kubeconfig' })).toBeInTheDocument()
+    expect(row('Federated OIDC access').queryByRole('button', { name: 'Revoke kubeconfigs' })).not.toBeInTheDocument()
+    expect(row('Local Gateway access').getByText('For Local accounts only.')).toBeInTheDocument()
+    fireEvent.click(row('Native Kubernetes access').getByRole('button', { name: 'Revoke kubeconfigs' }))
     await screen.findByText(/Revocation of all your kubeconfigs for this cluster was requested\..*shows Revoked once Kubernetes confirms it/)
     expect(fetcher).toHaveBeenCalledWith(`${native}-revoke`, expect.objectContaining({ method: 'POST' }))
   })
   it('says "Not provisioned on this cluster" without an explicit mapping and no other access', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url === `${native}-availability`
       ? new Response('{"error":{"code":"NOT_PROVISIONED"}}', { status: 404 }) : new Response('{"available":false}')))
-    render(<ClusterKubeconfigDownload clusterId="cluster-dev-example"/>)
-    await screen.findByText('Not provisioned on this cluster.')
+    render(<ClusterAccess clusterId="cluster-dev-example"/>)
+    await screen.findByText(/^Not provisioned on this cluster\./)
+    expect(await row('Federated OIDC access').findByText('Not offered for this cluster or your session.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Download kubeconfig' })).not.toBeInTheDocument()
   })
+})
+
+it('states each model separately: Local Gateway starting up, Federated OIDC not offered, Native unprovisioned', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.includes('native-kubeconfig-availability')
+    ? new Response('{"error":{"code":"NOT_PROVISIONED"}}', { status: 404 })
+    : url.includes('local-kubeconfig-availability') ? new Response('', { status: 503 })
+      : new Response('', { status: 404 })))
+  render(<ClusterAccess clusterId="cluster-dev-example" preferLocal/>)
+  expect(await row('Local Gateway access').findByText('Temporarily unavailable. Try again shortly.')).toBeInTheDocument()
+  expect(await row('Federated OIDC access').findByText('Not offered for this cluster or your session.')).toBeInTheDocument()
+  expect(row('Native Kubernetes access').getByText(/^Not provisioned on this cluster\./)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Download kubeconfig' })).not.toBeInTheDocument()
 })

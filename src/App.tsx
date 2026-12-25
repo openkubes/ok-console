@@ -1,7 +1,7 @@
 import { metricConfigured, type MetricCategory } from './domain/presentationContract'
 import { DataTable } from './ui/DataTable'
 import { ScopeSelect } from './ui/ScopeSelect'
-import { ClusterKubeconfigDownload } from './kubeconfig/ClusterKubeconfigDownload'
+import { ClusterAccess } from './kubeconfig/ClusterAccess'
 import { ClusterConnectionActions, useDeregisterTargets } from './enrollment/ClusterConnectionActions'
 import { RegisterObservedCluster } from './enrollment/RegisterObservedCluster'
 import { displayValues } from './displayValues'
@@ -381,7 +381,7 @@ const CLUSTER_TABS = ['Overview', 'Lifecycle', 'Capabilities', 'Evidence', 'Work
 // Workloads appears only when the cluster reports a workload inventory (observed or unavailable).
 const clusterTabs = (workloads: boolean) => CLUSTER_TABS.filter((item) =>
   (item !== 'Changes' || prototypesVisible()) && (item !== 'Workloads' || workloads))
-type ClusterTab = typeof CLUSTER_TABS[number] | 'Virtual Machines'
+type ClusterTab = typeof CLUSTER_TABS[number] | 'Virtual Machines' | 'Access'
 
 // The cluster's own VM inventory. Absent (no KubeVirt or no configuration) hides the tab; live mode has no fixture fallback.
 function useClusterVirtualMachines(cluster: Cluster, data: PlatformSnapshot) {
@@ -436,7 +436,8 @@ function ClusterDetail({ cluster, data, generation, detailError, close, openEvid
   const [selectedTab, setTab] = useState<ClusterTab>('Overview')
   const vmInventory = useClusterVirtualMachines(cluster, data)
   const workloads = useWorkloadInventory(data, generation, cluster, onSessionEnded)
-  const tabs: readonly ClusterTab[] = [...clusterTabs(workloads.available), ...(vmInventory ? ['Virtual Machines' as const] : [])]
+  // Unified Cluster Access: one tab for all Get Kubeconfig methods, offered where the Console issues kubeconfigs.
+  const tabs: readonly ClusterTab[] = [...clusterTabs(workloads.available), ...(vmInventory ? ['Virtual Machines' as const] : []), ...(kubeconfigEnabled ? ['Access' as const] : [])]
   const tab = tabs.includes(selectedTab) ? selectedTab : 'Overview'
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [cluster.id])
@@ -450,7 +451,7 @@ function ClusterDetail({ cluster, data, generation, detailError, close, openEvid
     (cluster.lifecycleEvidenceId && observedClusterReadiness(cluster, data) === 'Unknown') ? 'Unknown' : state
   return <>
     <button className="back-button" onClick={close}>← All clusters</button>
-    <PageTitle headingRef={heading} eyebrow={cluster.role} title={cluster.name} description={`${cluster.profile} · ${cluster.provider} · ${cluster.region}`} action={!isKubeconfigLab && <div className="title-actions"><StatusBadge status={observedClusterReadiness(cluster, data)}/>{prototypesVisible() && <><button className="shell-button" onClick={() => openShell(cluster)}><Icon name="terminal"/>Open Shell</button><button className="secondary-button">Propose change</button></>}{connectionActions}{kubeconfigEnabled && <ClusterKubeconfigDownload key={cluster.id} clusterId={cluster.id} preferLocal={preferLocalKubeconfig}/>}</div>}/>
+    <PageTitle headingRef={heading} eyebrow={cluster.role} title={cluster.name} description={`${cluster.profile} · ${cluster.provider} · ${cluster.region}`} action={!isKubeconfigLab && <div className="title-actions"><StatusBadge status={observedClusterReadiness(cluster, data)}/>{prototypesVisible() && <><button className="shell-button" onClick={() => openShell(cluster)}><Icon name="terminal"/>Open Shell</button><button className="secondary-button">Propose change</button></>}{connectionActions}{kubeconfigEnabled && <button type="button" className="secondary-button" onClick={() => { setTab('Access'); window.setTimeout(() => document.getElementById('cluster-tab-Access')?.focus()) }}>Get kubeconfig</button>}</div>}/>
     {isKubeconfigLab ? localKubeconfig && GetKubeconfig && <Suspense fallback={<p role="status">Loading kubeconfig…</p>}><GetKubeconfig config={localKubeconfig}/></Suspense> : <>
     <FreshnessWarning data={data} freshness={cluster.freshness}/>
     {cluster.lifecycleEvidenceId && <p className="cluster-list-summary">Lifecycle readiness is based on Cluster API availability. Kubernetes health is observed separately.</p>}
@@ -475,6 +476,7 @@ function ClusterDetail({ cluster, data, generation, detailError, close, openEvid
     {tab === 'Overview' && <section className="detail-grid"><article className="panel"><div className="panel-title"><div><span className="eyebrow">{posture.stale ? 'Last observed posture' : posture.label}</span><h2>Lifecycle posture</h2></div><span className="live-label">{posture.current && <span className="live-dot"/>}{posture.stale ? 'Last observed' : posture.current ? 'Observed' : posture.label}</span></div>{cluster.lifecycle.length === 0 ? <EmptyState title="Detail is loading" description="The summary remains visible while the read-only detail projection is requested."/> : <div className="lifecycle">{cluster.lifecycle.map((step, index) => <div className="lifecycle-step" key={step.label}><div className={`step-dot ${lifecycleStatus(step.state).toLowerCase()}`}>{lifecycleStatus(step.state) === 'Ready' ? '✓' : index + 1}</div><div><strong>{step.label}</strong><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, posture.current)}</p></div><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div>}</article><article className="panel"><div className="panel-title"><div><span className="eyebrow">Evidence</span><h2>Readiness basis</h2></div><Icon name="evidence"/></div>{clusterEvidence.length === 0 ? <EmptyState title="No evidence reference" description="No readiness is inferred without a redaction-safe Evidence projection."/> : clusterEvidence.map((item) => <button className="evidence-card" key={item.id} onClick={() => openEvidence(item)}><div><span>{item.type}</span><EvidenceOutcome item={item} fixture={data.source !== 'bff'}/></div><strong>{evidenceTitle(item)}</strong><p>{observedText(evidenceSummary(item), evidencePresentation(item, data.source !== 'bff').current)}</p><small>{item.revision} · {formatObservedAt(item.observedAt)}</small></button>)}</article></section>}
     {tab === 'Lifecycle' && <article className="panel wide-panel"><div className="panel-title"><div><span className="eyebrow">{stale ? 'Intent → last observation' : 'Intent → observation'}</span><h2>Lifecycle contract</h2></div></div><div className="timeline">{cluster.lifecycle.map((step) => <div key={step.label}><span className={`timeline-marker ${lifecycleStatus(step.state).toLowerCase()}`}/><h3>{step.label}</h3><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, posture.current)}</p><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div></article>}
     {tab === 'Capabilities' && (cluster.capabilityDetails ? <section className="table-panel">{cluster.capabilityDetails.map((capability) => <div className="table-row bff-capability-row" key={capability.id}><span><strong>{capability.name}</strong><small>{capability.id}</small></span><StatusBadge status={data.source === 'bff' && !capabilityPresentation(capability, cluster, data).current ? 'Unknown' : capability.readiness}/><EvidenceLink id={capability.evidenceId} evidence={data.evidence} onSelect={openEvidence}/></div>)}</section> : <CapabilityGrid capabilities={clusterCapabilities} data={data} openEvidence={openEvidence}/>)}
+    {tab === 'Access' && <ClusterAccess key={cluster.id} clusterId={cluster.id} preferLocal={preferLocalKubeconfig}/>}
     {tab === 'Evidence' && (clusterEvidence.length === 0 ? <EmptyState title="No evidence references" description="The BFF returned no authorized, redaction-safe Evidence projections for this cluster."/> : <EvidenceList fixture={data.source !== 'bff'} evidence={clusterEvidence} onSelect={openEvidence}/>)}
     {tab === 'Workloads' && <ClusterWorkloads cluster={cluster} data={data} workloads={workloads} openEvidence={openEvidence}/>}
     {tab === 'Virtual Machines' && vmInventory && <VirtualMachineInventoryView key={cluster.id} showClusters={false}

@@ -37,7 +37,7 @@ make dev-restart       # closes Bootstrap access
 2. Open **Register Existing Cluster**, keep **Outbound**, name the cluster, and select
    **Get install command**. In a terminal, run `eval "$(make -s dev-env)"`, paste the
    command and confirm in the browser tab that opens. Then run `make dev-restart`.
-3. Open the cluster and select **Download kubeconfig**. Then run
+3. Open the cluster, select **Get kubeconfig** and then **Download kubeconfig** for the method you need. Then run
    `kubectl --kubeconfig <file> get pods`, which lists the `web` and `api` demo pods.
 
 Daily use: `make dev-up` after a reboot, `make dev-restart` after code changes,

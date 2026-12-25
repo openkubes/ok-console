@@ -67,6 +67,13 @@ describe('conversational Ask OKAI workspace (presentation only)', () => {
     expect(screen.getByLabelText('Replica snapshot source').textContent).toBe('<img src=x onerror=alert(1)>')
     expect(document.querySelector('img')).toBeNull()
     expect(screen.getByRole('button', { name: 'Hide source' })).toHaveAttribute('aria-expanded', 'true')
+    cleanup()
+    const verified = JSON.stringify({ id: 'replicas', source: { producer: 'https://observer.example.test', target: { namespace: 'demo', workload: { name: '<b>x</b>' } } } })
+    render(<ConversationWorkspace {...base({ observation: { text: 'o', citations: ['replicas'] }, source: verified })}/>)
+    const rows = screen.getByLabelText('Replica snapshot source')
+    expect(within(rows).getByText('source.target.workload.name').nextSibling).toHaveTextContent('<b>x</b>')
+    expect(within(rows).getByText('source.producer')).toBeInTheDocument()
+    expect(document.querySelector('b')).toBeNull()
   })
 
   it('shows the pending question while waiting, with cancel, and disables the composer', () => {

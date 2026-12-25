@@ -74,6 +74,21 @@ function useRemaining(expires?: number) {
   return expires ? Math.max(0, Math.ceil((expires - now) / 1000)) : undefined
 }
 
+// The verified source as readable rows (dotted path, value), rendered as text. Anything that is not a JSON object
+// stays a preformatted text block.
+function sourceRows(source: string): [string, string][] | null {
+  let value: unknown
+  try { value = JSON.parse(source) } catch { return null }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const rows: [string, string][] = []
+  const walk = (node: unknown, path: string) => {
+    if (node && typeof node === 'object') for (const [key, child] of Object.entries(node)) walk(child, path ? `${path}.${key}` : key)
+    else rows.push([path, String(node)])
+  }
+  walk(value, '')
+  return rows.length && rows.length <= 64 ? rows : null
+}
+
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 
 export function ConversationWorkspace(props: ConversationWorkspaceProps) {
@@ -137,8 +152,10 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
               aria-expanded={Boolean(source)} onClick={props.onToggleSource}>{source ? 'Hide source' : 'View source'}</button>}</span>
           <p>{observation.text}</p>
           {observation.qualification && <p className="okai-qualifier">{observation.qualification}</p>}
-          {(source || sourcePending) && <pre className="okai-source-detail" aria-label="Replica snapshot source" aria-busy={sourcePending}>
-            {sourcePending ? 'Verifying source…' : source}</pre>}
+          {sourcePending ? <p className="okai-progress okai-qualifier" role="status">Verifying source…</p>
+            : source && (sourceRows(source) ? <dl className="okai-source-rows" aria-label="Replica snapshot source">
+              {sourceRows(source)!.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
+              : <pre className="okai-source-detail" aria-label="Replica snapshot source">{source}</pre>)}
         </section>}
 
         {ended ? <div className="okai-banner okai-workspace-end" data-tone={ended.tone} role="status">

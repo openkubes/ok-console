@@ -3,6 +3,7 @@ import { DataTable } from './ui/DataTable'
 import { ScopeSelect } from './ui/ScopeSelect'
 import { ClusterAccess } from './kubeconfig/ClusterAccess'
 import { ClusterConnectionActions, useDeregisterTargets } from './enrollment/ClusterConnectionActions'
+import { useCanRegister } from './enrollment/connectionApi'
 import { RegisterObservedCluster } from './enrollment/RegisterObservedCluster'
 import { displayValues } from './displayValues'
 import { evidenceTitle, evidenceSummary } from './evidenceDisplay'
@@ -301,7 +302,7 @@ const clusterNameOrder = new Intl.Collator('en', { sensitivity: 'base', numeric:
 const readinessOrder: Record<Readiness, number> = { Ready: 0, Pending: 1, Failed: 2, Unknown: 3 }
 const freshnessOrder = { Current: 0, Stale: 1, Unknown: 2 }
 
-function Clusters({ data, controls, onControlsChange, returnToClusterId, openCluster, openEvidence, connectionActions }: {
+function Clusters({ data, controls, onControlsChange, returnToClusterId, openCluster, openEvidence, connectionActions, canRegister }: {
   data: PlatformSnapshot
   controls: ClusterListControls
   onControlsChange: (controls: ClusterListControls) => void
@@ -309,8 +310,8 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
   openCluster: (cluster: Cluster) => void
   openEvidence: (item: EvidenceRef) => void
   connectionActions: (cluster: Cluster) => ReactNode
+  canRegister: boolean
 }) {
-  const { clusterLifecycleAvailable, enrollmentAvailable } = useDeploymentPolicy()
   const search = useRef<HTMLInputElement>(null)
   const returnTarget = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -335,7 +336,7 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
   })
 
   return <>
-    <PageTitle eyebrow="Contract inventory" title="Clusters" description="Readiness, placement and evidence for the clusters visible to this session." action={clusterLifecycleAvailable || enrollmentAvailable ? <a className="secondary-button" href="#/register"><Icon name="register"/>Register Existing Cluster</a> : undefined}/>
+    <PageTitle eyebrow="Contract inventory" title="Clusters" description="Readiness, placement and evidence for the clusters visible to this session." action={canRegister ? <a className="secondary-button" href="#/register"><Icon name="register"/>Register Existing Cluster</a> : undefined}/>
     <ObservationWarning data={data}/>
     {wjaxLocalPreviewEnabled && (
       <section aria-label="W-JAX local kind lab" style={{ padding: '18px 20px', marginBottom: 18, border: '1px solid #65a5d255', borderRadius: 12, background: '#e8f5ff' }}>
@@ -873,6 +874,9 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const liveKindFixture = demoAuthentication && import.meta.env.VITE_OKAI_WP06_FIXTURE === 'true'
     && policy.policy === 'fixture-read-only'
   const [session, setSession] = useState<PrototypeSession>()
+  // Register entries only for sessions the server authorizes to register (enrollment), or in lifecycle preview builds.
+  const canRegisterEnrollment = useCanRegister(Boolean(session) && policy.enrollmentAvailable === true, session ? `${session.method}:${session.identity}` : undefined)
+  const canRegister = policy.clusterLifecycleAvailable || canRegisterEnrollment
   const [pilotSession, setPilotSession] = useState<PrototypeSession>()
   const livePilot = liveOkaiUi && policy.liveWorkloadPilot === true && session?.method === 'oidc'
   // An OIDC session is a fixture identity only in the explicit fixture build under a fixture policy.
@@ -1070,7 +1074,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         : <p role="status">Investigations are unavailable in this Console session.</p>
     : page === 'addons' ? <AddOns data={data} generation={observation.generation} session={session} onSessionEnded={endSession}/>
     : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
-    : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions}/>
+    : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions} canRegister={canRegister}/>
     : page === 'virtual-machines' ? <>
       <PageTitle eyebrow="Infrastructure inventory" title="Virtual Machines" description="Read-only virtual machine inventory across the connected infrastructure clusters visible to you."/>
       <VirtualMachineInventoryView {...vmCoverage} showClusters/>
@@ -1108,7 +1112,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}
       </nav>
       <div className="sidebar-spacer"/>
-      {policy.clusterLifecycleAvailable || policy.enrollmentAvailable ? <div className="cluster-quick-actions"><a href="#/register" className={`create-nav register-nav ${page === 'register' ? 'active' : ''}`}><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Connect external infrastructure</small></span></a></div> : null}
+      {canRegister ? <div className="cluster-quick-actions"><a href="#/register" className={`create-nav register-nav ${page === 'register' ? 'active' : ''}`}><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Connect external infrastructure</small></span></a></div> : null}
       <PoweredBy className="sidebar-powered-by"/>
       {sessionAccount('sidebar-footer')}
     </aside>

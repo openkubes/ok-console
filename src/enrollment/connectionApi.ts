@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { csrfToken } from '../auth/authClient'
 
 export const enrollmentPath = '/api/console/v0/enrollment'
@@ -13,4 +14,21 @@ export async function changeEnrollment(operation: 'POST' | 'DELETE', input: obje
     method: operation, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
     body: JSON.stringify(input), signal: AbortSignal.timeout(8000),
   })
+}
+
+/**
+ * Whether this session may register clusters: the enrollment options request is authorized with clusters.register
+ * on the server. Fail closed: hidden until the server answers 200, and on any error. Presentation only; the server
+ * still refuses registration to everyone else.
+ */
+export function useCanRegister(enabled: boolean, sessionKey: string | undefined) {
+  const [allowed, setAllowed] = useState<{ key: string, value: boolean }>()
+  useEffect(() => {
+    if (!enabled || !sessionKey) return
+    const controller = new AbortController()
+    fetch(enrollmentPath, { signal: controller.signal, credentials: 'same-origin' })
+      .then(response => setAllowed({ key: sessionKey, value: response.ok }), () => setAllowed({ key: sessionKey, value: false }))
+    return () => controller.abort()
+  }, [enabled, sessionKey])
+  return Boolean(enabled && sessionKey && allowed?.key === sessionKey && allowed.value)
 }

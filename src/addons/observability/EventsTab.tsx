@@ -15,8 +15,10 @@ export function EventsTab({ inventory, clusterId, clusterName, namespace }: { in
   const [filter, setFilter] = useState<Filter>({ type: '', kind: '', reason: '' })
   const value = inventory.kinds.events
   const released = useMemo(() => value.items.filter(event => !namespace || event.namespace === namespace).sort(newestFirst), [value, namespace])
-  // The involved object of each event, resolved once per inventory: a link only when the object itself is released.
-  const objects = useMemo(() => new Map(released.map(event => [event.uid, eventObject(inventory, event)])), [inventory, released])
+  // The involved object of each event, resolved once per inventory. Its name is shown, as a link, only when the object
+  // itself is released to this session: an object that is withheld (or no longer listed) stays unnamed, even though the
+  // released Event carries its name. The Event row itself is kept.
+  const objects = useMemo(() => new Map(released.map(event => [event.uid, eventObject(inventory, event)?.link])), [inventory, released])
   if (value.status !== 'observed') return <StateMessage kind={value.status === 'withheld' ? 'denied' : 'unavailable'}>{value.status === 'withheld'
     ? 'Events are not released to this session: Kubernetes does not allow listing Events in any namespace assigned to you.'
     : 'Events were not reported for this cluster: the API is unavailable or the cluster\'s Producer does not report them.'}</StateMessage>
@@ -29,10 +31,11 @@ export function EventsTab({ inventory, clusterId, clusterName, namespace }: { in
   const columns: Column<EventItem>[] = [
     { id: 'type', header: 'Type', sortValue: event => event.type, cell: event => <StatusBadge status={statusOf('events', event)}/> },
     { id: 'reason', header: 'Reason', rowHeader: true, sortValue: event => event.reason ?? '', cell: event => event.reason ?? 'Unknown' },
-    { id: 'object', header: 'Object', sortValue: event => `${event.object.kind}/${event.object.name}`, cell: event => {
-      const reference = objects.get(event.uid)
+    { id: 'object', header: 'Object', sortValue: event => `${event.object.kind}/${objects.get(event.uid)?.name ?? ''}`, cell: event => {
+      const link = objects.get(event.uid)
       return <span className="observability-object"><span className="observability-kind">{event.object.kind}</span>
-        {reference?.link ? <a className="text-button" href={explorerHref(clusterId, reference.link)}>{event.object.name}</a> : <span>{event.object.name}</span>}</span>
+        {link ? <a className="text-button" href={explorerHref(clusterId, link)}>{link.name}</a>
+          : <span className="addon-muted" title="The object is not released to you, or is no longer listed">Name not shown</span>}</span>
     } },
     { id: 'namespace', header: 'Namespace', sortValue: event => event.namespace, cell: event => event.namespace },
     { id: 'count', header: 'Count', cellClassName: 'numeric', sortValue: event => event.count ?? -1, cell: event => event.count ?? 'Unknown' },

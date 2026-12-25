@@ -122,6 +122,25 @@ describe('Observability add-on', () => {
     expect(screen.getByText('1 of 3 Events')).toBeInTheDocument()
   })
 
+  it('keeps an Event whose object is withheld but never names that object anywhere in the table', async () => {
+    // A namespace-limited session: the Pods kind is withheld, while the released Events still name Pods.
+    serve(inventory => { inventory.kinds.pods = { status: 'withheld', truncated: false, items: [] } })
+    await show()
+    openTab('Events')
+    const table = screen.getByRole('region', { name: /^Events on / })
+    const backoff = within(table).getByRole('rowheader', { name: 'BackOff' }).closest('tr')!
+    expect(backoff).toHaveTextContent('Pod')
+    expect(backoff).toHaveTextContent('Name not shown')
+    expect(within(backoff).queryByRole('link')).toBeNull()
+    for (const hidden of ['api-5f6b8-kq2xz', 'reindex-pv8qd']) expect(table).not.toHaveTextContent(hidden)
+    // The released Deployment stays linked by name.
+    expect(within(table).getByRole('link', { name: 'web' })).toHaveAttribute('href', expect.stringContaining('item=web-uid'))
+    // Neither the cell, a tooltip, the sort key nor the kind filter carries the hidden name.
+    expect(table.innerHTML).not.toMatch(/api-5f6b8-kq2xz|reindex-pv8qd/)
+    fireEvent.change(screen.getByRole('combobox', { name: 'Object kind' }), { target: { value: 'Pod' } })
+    expect(within(table).getAllByRole('row').slice(1).map(row => row.textContent)).toEqual([expect.stringContaining('Name not shown'), expect.stringContaining('Name not shown')])
+  })
+
   it('states honestly that no metrics source is connected', async () => {
     serve()
     await show()

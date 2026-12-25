@@ -483,6 +483,10 @@ describe('R1 assignment release filter over HTTP', () => {
     expect((await getJson('/api/console/v0/evidence/ev-mgmt-ready')).response.status).toBe(404)
     const overview = await getJson('/api/console/v0/overview')
     expect((overview.body as Data).data.clusters.total).toBe(1)
+    // Freshness of the assigned cluster is preserved although its Evidence is withheld (D-R5 allows readiness/freshness).
+    const detail = await getJson('/api/console/v0/clusters/cluster-ok-ai')
+    expect(detail.response.status).toBe(200)
+    expect(JSON.stringify(detail.body)).toContain('"freshness":"Current"')
     expect(JSON.stringify(overview.body)).not.toContain('ok-mgmt')
     await stopBff()
     await startBff({ source: fixtureSource, authorizer: async ({ permission }) => ({ allowed: identity.permissions.includes(permission), identity, scope }) })

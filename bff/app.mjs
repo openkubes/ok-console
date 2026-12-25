@@ -117,6 +117,13 @@ const failureResponse = (failure) => {
 // The snapshot here is already tenant-authorized. Missing Evidence is an unknown
 // observation, while an unrelated cluster must not affect a detail response.
 const coveredFreshness = (snapshot, clusterId, includePlacements) => {
+  // R1 restricted view: Evidence is withheld, so freshness comes from the per-cluster verdicts computed before release.
+  if (snapshot.clusterFreshness) {
+    const verdicts = snapshot.clusters.filter((cluster) => clusterId === null || cluster.id === clusterId).map((cluster) => snapshot.clusterFreshness[cluster.id])
+    if (snapshot.sourceHealth?.freshness === 'Stale' || verdicts.includes('Stale')) return 'Stale'
+    if (snapshot.sourceHealth?.freshness !== 'Current' || verdicts.some((verdict) => verdict !== 'Current')) return 'Unknown'
+    return 'Current'
+  }
   const clusters = snapshot.clusters.filter((cluster) => clusterId === null || cluster.id === clusterId)
   const clusterIds = new Set(clusters.map((cluster) => cluster.id))
   const lifecycleReferences = new Set(clusters.map(cluster => cluster.lifecycleEvidenceId).filter(Boolean))
@@ -471,7 +478,10 @@ export const createConsoleBffHandler = ({
         try { entries = ownEntries(await assignments(), authorization.identity, authorization.scope) } catch { entries = [] }
         let permitted = () => false
         try { permitted = await decisions(entries) } catch { permitted = () => false }
-        snapshot = restrictSnapshot(snapshot, authorization.identity, authorization.scope, entries, permitted)
+        // Freshness verdicts of the clusters that stay visible, from the unrestricted projection (no Evidence is released).
+        const restricted = restrictSnapshot(snapshot, authorization.identity, authorization.scope, entries, permitted)
+        const clusterFreshness = Object.fromEntries(restricted.clusters.map((cluster) => [cluster.id, coveredFreshness(snapshot, cluster.id, false)]))
+        snapshot = { ...restricted, clusterFreshness }
       }
       const payload = routeResponse({
         pathname: url.pathname,

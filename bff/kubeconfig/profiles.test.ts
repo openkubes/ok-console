@@ -219,6 +219,20 @@ describe('standalone kubeconfig startup', () => {
         } finally { await runtime.close() }
       } finally { log.mockRestore() }
     })
+    // ADR-046 amendment (GitOps optional, I2a): an optional writer starts with the runtime; with an absent seed it stays
+    // unready (direct management read-only) and every other path, including R1 assignments, keeps working.
+    it('starts with an optional writer whose seed is absent, keeping R1 assignments and Local identity', async () => {
+      const withWriter = () => JSON.stringify(JSON.parse(nativeEntry()).map((item: { nativeIssuer: Record<string, unknown> }) => ({ ...item, nativeIssuer: {
+        ...item.nativeIssuer, writer: { serviceAccount: { name: 'console-writer', uid: '00000000-0000-4000-8000-000000000003' },
+          seedFile: '/run/secrets/ok-test-absent/writer', namespaces: ['demo'] } } })))
+      const { startup } = await start({ document: withWriter, query: lockCheck(true) })
+      const runtime = await startup
+      try {
+        expect(runtime.localIdentityHandler).toBeTypeOf('function')
+        expect(runtime.nativeAccessHandler).toBeTypeOf('function')
+        expect(await runtime.assignments()).toEqual([])
+      } finally { await runtime.close() }
+    })
     it('enables native access when the reviewed definer is ready', async () => {
       const { startup } = await start({ document: nativeEntry, query: lockCheck(true) })
       const runtime = await startup

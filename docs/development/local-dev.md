@@ -112,6 +112,29 @@ default 8795) to add a third kind cluster for **Native Kubernetes access** (ADR-
 3. `make dev-restart` again. okdev writes the native issuer profile (with a fresh one-hour issuer seed) and the Developer
    can download **Native Kubernetes access** on that cluster's Access tab.
 
+#### Direct access assignment (Super Admin)
+
+ADR-046 amendment *GitOps optional* (I2a): the native cluster also gets a bounded **Console writer**
+(`openkubes-system/console-writer`) so a Super Admin can grant access from **Users → Cluster access** without Git.
+
+- okdev renders the writer RBAC: create/delete ServiceAccounts in `openkubes-access`; create/delete RoleBindings in
+  `demo` only, with `bind` restricted to the preset ClusterRole `openkubes-viewer` (get/list/watch pods, pods/log,
+  events, deployments, replicasets). No ClusterRoleBindings, no Role/ClusterRole writes, no `escalate`. A
+  ValidatingAdmissionPolicy (`openkubes-access-writer-guard`) additionally rejects any writer request that is not a
+  Console-labelled `ok-dev-*` ServiceAccount or its RoleBinding to the Viewer preset.
+- The issuer may mint tokens for every ServiceAccount in `openkubes-access` (only Developer ServiceAccounts live there),
+  so Console-owned ServiceAccounts need no RBAC change.
+- `configure_native` writes a one-hour writer seed (`native-writer.token`, mode 0600) next to the issuer seed and adds
+  `nativeIssuer.writer { serviceAccount, seedFile, namespaces: ["demo"] }` to the profile. The BFF renews it like the
+  issuer seed; `make dev-restart` reseeds it.
+- **Assign access** creates `ServiceAccount openkubes-access/ok-dev-<id>` and `RoleBinding demo/ok-dev-<id>` (labels
+  `access.openkubes.io/managed-by=console` and `access.openkubes.io/assignment-id`), then records the assignment
+  `Applied` in PostgreSQL (migration 021, audited in `ok_console.access_assignment_audit`). The developer then sees the
+  cluster and downloads a native kubeconfig exactly as with a file mapping. **Revoke** deletes the RoleBinding and the
+  ServiceAccount (its tokens die with it) and reports `Revoked` only after both deletions are observed.
+- The file mapping wins: an identity already mapped on the cluster in the profile is refused with `FILE_OWNED` (409),
+  so assign a user other than `OKDEV_NATIVE_DEVELOPER`. Without a writer in the profile the panel is read-only.
+
 ### What lightweight mode enforces
 
 - Exceptional local access is `bootstrap` only until `ok_identity.state.initialized` is true, then `disabled`.

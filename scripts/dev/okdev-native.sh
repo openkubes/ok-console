@@ -7,6 +7,13 @@
 # The cluster carries the pilot-equivalent native RBAC: an issuer ServiceAccount that may issue tokens for the
 # pre-provisioned Developer ServiceAccount and manage its anchor Secrets, a Viewer-like Role in demo, and the R1 review
 # permission (create localsubjectaccessreviews in demo) so the Console can verify Developer inventory with Kubernetes.
+#
+# ADR-046 amendment (GitOps optional, I2a): the cluster also carries the bounded Console writer (console-writer in
+# openkubes-system) for direct access assignments by a Super Admin. It may create/delete ServiceAccounts in
+# openkubes-access and RoleBindings in demo only, and bind only the preset ClusterRole openkubes-viewer; no
+# ClusterRoleBindings, no Role/ClusterRole writes, no escalate. An admission policy (the guard) rejects any writer
+# request outside that shape. The issuer may mint tokens for any ServiceAccount in openkubes-access (only Developer
+# ServiceAccounts live there), so Console-owned ServiceAccounts need no per-account RBAC change.
 
 NATIVE=${OKDEV_NATIVE_CLUSTER:-}
 NATIVE_PORT=${OKDEV_NATIVE_PRODUCER_PORT:-8795}
@@ -14,6 +21,8 @@ NATIVE_ROUTE=${NATIVE:+$NATIVE-pull}
 NATIVE_NS=openkubes-observer
 NATIVE_READY=false
 NATIVE_SA_PREFIX=dev-
+NATIVE_WRITER=console-writer
+NATIVE_VIEWER=openkubes-viewer
 
 native_kind_extra() {
   printf '%s\n' 'kubeadmConfigPatches:' '- |' '  kind: ClusterConfiguration' '  apiServer:' '    extraArgs:' \
@@ -56,13 +65,14 @@ kind: ServiceAccount
 metadata: {name: $sa, namespace: $ACCESS_NS}
 automountServiceAccountToken: false
 ---
-# Issuance for the pre-provisioned Developer only: its tokens and their anchor Secrets. No RBAC verbs.
+# Issuance for the Developer ServiceAccounts of openkubes-access (file-mapped and Console-owned): their tokens and
+# anchor Secrets. No RBAC verbs.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: credential-issuer, namespace: $ACCESS_NS}
 rules:
 - {apiGroups: [""], resources: [secrets], verbs: [create, delete]}
-- {apiGroups: [""], resources: [serviceaccounts/token], resourceNames: [$sa], verbs: [create]}
+- {apiGroups: [""], resources: [serviceaccounts/token], verbs: [create]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -97,6 +107,8 @@ metadata: {name: developer-view, namespace: $DEMO_NS}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: developer-view}
 subjects: [{kind: ServiceAccount, name: $sa, namespace: $ACCESS_NS}]
 ---
+$(native_writer_yaml)
+---
 # The Pull Producer the installer deploys, reachable from the Console on 127.0.0.1:$NATIVE_PORT.
 apiVersion: v1
 kind: Service
@@ -107,6 +119,102 @@ spec:
   ports: [{name: https, port: 8443, targetPort: https, nodePort: 30443}]
 YAML
   native_demo_workloads
+}
+
+# The bounded writer, the Viewer preset and the admission guard (also used standalone by the RBAC qualification).
+native_writer_yaml() {
+  cat <<YAML
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: $NATIVE_WRITER, namespace: openkubes-system}
+automountServiceAccountToken: false
+---
+# ADR-046 §4 Viewer preset: read workloads, logs and events.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: $NATIVE_VIEWER, labels: {access.openkubes.io/preset: viewer}}
+rules:
+- {apiGroups: [""], resources: [pods, pods/log, events], verbs: [get, list, watch]}
+- {apiGroups: [apps], resources: [deployments, replicasets], verbs: [get, list, watch]}
+---
+# Writer: Developer ServiceAccounts in openkubes-access only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: console-writer, namespace: $ACCESS_NS}
+rules:
+- {apiGroups: [""], resources: [serviceaccounts], verbs: [create, delete]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: console-writer, namespace: $ACCESS_NS}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: console-writer}
+subjects: [{kind: ServiceAccount, name: $NATIVE_WRITER, namespace: openkubes-system}]
+---
+# Writer: RoleBindings in the allowed namespace ($DEMO_NS), binding only the Viewer preset.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: console-writer, namespace: $DEMO_NS}
+rules:
+- {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], verbs: [create, delete]}
+- {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], resourceNames: [$NATIVE_VIEWER], verbs: [bind]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: console-writer, namespace: $DEMO_NS}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: console-writer}
+subjects: [{kind: ServiceAccount, name: $NATIVE_WRITER, namespace: openkubes-system}]
+---
+# Writer: renew its own token (like the issuer seed, 1 h, renewed by the BFF).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: console-writer-renew, namespace: openkubes-system}
+rules:
+- {apiGroups: [""], resources: [serviceaccounts/token], resourceNames: [$NATIVE_WRITER], verbs: [create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: console-writer-renew, namespace: openkubes-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: console-writer-renew}
+subjects: [{kind: ServiceAccount, name: $NATIVE_WRITER, namespace: openkubes-system}]
+---
+# Admission guard (ADR-046 §4.1): whatever RBAC allows, a writer request must be a Console-labelled Developer
+# ServiceAccount, or a Console-labelled RoleBinding of exactly that ServiceAccount to the Viewer preset.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: openkubes-access-writer-guard}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - {apiGroups: [""], apiVersions: ["*"], operations: [CREATE, UPDATE, DELETE], resources: [serviceaccounts]}
+    - {apiGroups: [rbac.authorization.k8s.io], apiVersions: ["*"], operations: [CREATE, UPDATE, DELETE], resources: [rolebindings]}
+  matchConditions:
+  - {name: writer, expression: "request.userInfo.username == 'system:serviceaccount:openkubes-system:$NATIVE_WRITER'"}
+  variables:
+  - {name: target, expression: "request.operation == 'DELETE' ? oldObject : object"}
+  - name: console
+    expression: "has(variables.target.metadata.labels) && 'access.openkubes.io/managed-by' in variables.target.metadata.labels && variables.target.metadata.labels['access.openkubes.io/managed-by'] == 'console' && variables.target.metadata.name.startsWith('ok-dev-')"
+  validations:
+  - expression: "request.operation != 'UPDATE'"
+    message: The Console writer never updates access objects.
+  - expression: "variables.console"
+    message: The Console writer manages only Console-labelled ok-dev-* objects.
+  - expression: "request.resource.resource != 'serviceaccounts' || request.namespace == '$ACCESS_NS'"
+    message: Developer ServiceAccounts live in $ACCESS_NS only.
+  - expression: >-
+      request.resource.resource != 'rolebindings' || request.operation == 'DELETE' ||
+      (variables.target.roleRef.kind == 'ClusterRole' && variables.target.roleRef.name == '$NATIVE_VIEWER' &&
+       size(variables.target.subjects) == 1 && variables.target.subjects[0].kind == 'ServiceAccount' &&
+       variables.target.subjects[0].namespace == '$ACCESS_NS' && variables.target.subjects[0].name == variables.target.metadata.name)
+    message: A Console RoleBinding binds exactly its own Developer ServiceAccount to a preset ClusterRole.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: openkubes-access-writer-guard}
+spec:
+  policyName: openkubes-access-writer-guard
+  validationActions: [Deny]
+YAML
 }
 
 native_demo_workloads() {
@@ -159,18 +267,23 @@ configure_native() {
   account=$(psql_admin -c "SELECT id FROM ok_identity.accounts WHERE username = '$dev' AND enabled")
   [ -n "$account" ] || { say "Native access: Local account $dev not found or disabled"; return; }
   server=$(kctl "$NATIVE" config view --minify --raw -o jsonpath='{.clusters[0].cluster.server}')
-  (umask 077; kctl "$NATIVE" -n openkubes-system create token console-issuer --duration 3600s > "$KDIR/native-issuer.token")
+  (umask 077; kctl "$NATIVE" -n openkubes-system create token console-issuer --duration 3600s > "$KDIR/native-issuer.token"
+    kctl "$NATIVE" -n openkubes-system create token "$NATIVE_WRITER" --duration 3600s > "$KDIR/native-writer.token")
   node -e '
-    const [file, routeId, clusterUid, apiServer, apiCa, clusterName, enrollmentId, issuerUid, seedFile, account, sa, saUid, namespace] = process.argv.slice(1)
+    const [file, routeId, clusterUid, apiServer, apiCa, clusterName, enrollmentId, issuerUid, seedFile, account, sa, saUid, namespace,
+      writerName, writerUid, writerSeed] = process.argv.slice(1)
     const profile = [{ routeId, clusterUid, apiServer, apiCa, nativeIssuer: { enabled: true, clusterName, enrollmentId,
       serviceAccount: { name: "console-issuer", uid: issuerUid }, seedFile, lifetimeSeconds: 3600,
-      accounts: [{ providerId: "installation-local", subjectId: account, serviceAccount: { name: sa, uid: saUid }, namespace }] } }]
+      accounts: [{ providerId: "installation-local", subjectId: account, serviceAccount: { name: sa, uid: saUid }, namespace }],
+      writer: { serviceAccount: { name: writerName, uid: writerUid }, seedFile: writerSeed, namespaces: [namespace] } } }]
     require("fs").writeFileSync(file, JSON.stringify(profile, null, 2) + "\n", { mode: 0o600 })' "$profile" \
     "$NATIVE_ROUTE" "$uid" "$server" "$(kctl "$NATIVE" config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d)" \
     "$NATIVE" "$intent" "$(kctl "$NATIVE" -n openkubes-system get serviceaccount console-issuer -o jsonpath='{.metadata.uid}')" \
-    "$KDIR/native-issuer.token" "$account" "$sa" "$(kctl "$NATIVE" -n "$ACCESS_NS" get serviceaccount "$sa" -o jsonpath='{.metadata.uid}')" "$DEMO_NS"
+    "$KDIR/native-issuer.token" "$account" "$sa" "$(kctl "$NATIVE" -n "$ACCESS_NS" get serviceaccount "$sa" -o jsonpath='{.metadata.uid}')" "$DEMO_NS" \
+    "$NATIVE_WRITER" "$(kctl "$NATIVE" -n openkubes-system get serviceaccount "$NATIVE_WRITER" -o jsonpath='{.metadata.uid}')" "$KDIR/native-writer.token"
   NATIVE_READY=true
   say "Native access: enabled for $dev on $NATIVE (namespace $DEMO_NS; issuer seed valid 1 h, renewed on restart)"
+  say "Direct access assignment: writer $NATIVE_WRITER on $NATIVE may bind $NATIVE_VIEWER in $DEMO_NS (Users → Cluster access)"
 }
 
 native_env() {

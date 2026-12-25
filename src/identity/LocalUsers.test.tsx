@@ -24,6 +24,10 @@ const client = (overrides = {}) => ({
   setPolicy: vi.fn(async (lifetimeDays: number | null) => ({ lifetimeDays, updatedAt: '2026-12-19T11:00:00Z' })),
   credentials: vi.fn(async () => ({ user: bob, credentials: [] as KubeconfigCredential[] })),
   revokeCredential: vi.fn(async () => ({ user: bob, credentials: [] as KubeconfigCredential[] })),
+  // No direct access management (older BFF): the Cluster access panel stays hidden.
+  assignments: vi.fn(async () => undefined),
+  assign: vi.fn(async () => { throw new Error('not used') }),
+  revokeAssignment: vi.fn(async () => { throw new Error('not used') }),
   ...overrides,
 })
 

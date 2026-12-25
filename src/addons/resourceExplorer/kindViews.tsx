@@ -14,6 +14,8 @@ type View<K extends ResourceKindKey> = {
   fields: (item: Item<K>) => [string, ReactNode][]
 }
 const time = (value: string | null) => value ? formatObservedAt(value) : 'Unknown'
+const selector = (labels: Record<string, string>, expressions: number | null, empty = 'None') =>
+  [Object.entries(labels).map(([key, value]) => `${key}=${value}`).join(', ') || empty, expressions ? `+ ${expressions} expression${expressions === 1 ? '' : 's'}` : ''].filter(Boolean).join(' ')
 const number = (value: number | null) => value ?? -1
 
 const VIEWS: { [K in ResourceKindKey]: View<K> } = {
@@ -113,6 +115,71 @@ const VIEWS: { [K in ResourceKindKey]: View<K> } = {
     ],
     fields: item => [['Phase', shown(item.phase)], ['Capacity', shown(item.capacity)], ['Storage class', shown(item.storageClass)],
       ['Access modes', item.accessModes.join(', ') || 'None']],
+  },
+  ingresses: {
+    columns: [
+      { id: 'hosts', header: 'Hosts', sortValue: item => item.hosts.join(','), cell: item => item.hosts.join(', ') || 'Any host' },
+      { id: 'services', header: 'Backends', secondary: true, cell: item => item.services.join(', ') || 'None' },
+      { id: 'tls', header: 'TLS', cell: item => item.tls ? 'Yes' : 'No' },
+      { id: 'external', header: 'Address', secondary: true, cell: item => item.external.join(', ') || 'None' },
+    ],
+    fields: item => [['Class', shown(item.className)], ['Hosts', item.hosts.join(', ') || 'Any host'], ['Backend Services', item.services.join(', ') || 'None'],
+      ['TLS', item.tls ? 'Configured (certificate Secret not shown)' : 'Not configured'], ['Addresses', item.external.join(', ') || 'None']],
+  },
+  networkpolicies: {
+    columns: [
+      { id: 'selector', header: 'Pod selector', cell: item => selector(item.podSelector, item.selectorExpressions, 'All Pods') },
+      { id: 'types', header: 'Policy types', secondary: true, cell: item => item.policyTypes.join(', ') || 'Ingress' },
+      { id: 'rules', header: 'Rules (in/out)', numeric: true, cell: item => `${shown(item.ingressRules)}/${shown(item.egressRules)}` },
+    ],
+    fields: item => [['Pod selector', selector(item.podSelector, item.selectorExpressions, 'All Pods in the namespace')], ['Policy types', item.policyTypes.join(', ') || 'Ingress'],
+      ['Ingress rules', shown(item.ingressRules)], ['Egress rules', shown(item.egressRules)]],
+  },
+  horizontalpodautoscalers: {
+    columns: [
+      { id: 'target', header: 'Target', sortValue: item => `${item.target.kind}/${item.target.name}`, cell: item => `${item.target.kind}/${item.target.name}` },
+      { id: 'replicas', header: 'Replicas', numeric: true, cell: item => `${shown(item.currentReplicas)} (${shown(item.minReplicas)}–${shown(item.maxReplicas)})` },
+    ],
+    fields: item => [['Scale target', `${item.target.kind} ${item.target.name}`], ['Minimum replicas', shown(item.minReplicas)], ['Maximum replicas', shown(item.maxReplicas)],
+      ['Current replicas', shown(item.currentReplicas)], ['Desired replicas', shown(item.desiredReplicas)],
+      ['Conditions', item.conditions.map(condition => `${condition.type}=${condition.status}`).join(', ') || 'None']],
+  },
+  poddisruptionbudgets: {
+    columns: [
+      { id: 'budget', header: 'Budget', cell: item => item.minAvailable !== null ? `min available ${item.minAvailable}` : item.maxUnavailable !== null ? `max unavailable ${item.maxUnavailable}` : 'Unknown' },
+      { id: 'healthy', header: 'Healthy', numeric: true, cell: item => ratio(item.currentHealthy, item.desiredHealthy) },
+      { id: 'allowed', header: 'Disruptions allowed', numeric: true, cell: item => shown(item.disruptionsAllowed) },
+    ],
+    fields: item => [['Selector', selector(item.selector, item.selectorExpressions)], ['Minimum available', shown(item.minAvailable)],
+      ['Maximum unavailable', shown(item.maxUnavailable)], ['Healthy Pods', ratio(item.currentHealthy, item.desiredHealthy)],
+      ['Expected Pods', shown(item.expectedPods)], ['Disruptions allowed', shown(item.disruptionsAllowed)]],
+  },
+  serviceaccounts: {
+    columns: [
+      { id: 'automount', header: 'Token automount', cell: item => item.automountToken === false ? 'Disabled' : item.automountToken ? 'Enabled' : 'Default (enabled)' },
+    ],
+    fields: item => [['Token automount', item.automountToken === false ? 'Disabled' : item.automountToken ? 'Enabled' : 'Not set (Kubernetes default: enabled)'],
+      ['Tokens and secrets', 'Not shown: the inventory never carries token values or Secret references']],
+  },
+  persistentvolumes: {
+    columns: [
+      { id: 'capacity', header: 'Capacity', numeric: true, cell: item => shown(item.capacity) },
+      { id: 'claim', header: 'Claim', sortValue: item => item.claim ? `${item.claim.namespace}/${item.claim.name}` : '', cell: item => item.claim ? `${item.claim.namespace}/${item.claim.name}` : 'None' },
+      { id: 'class', header: 'Storage class', secondary: true, cell: item => shown(item.storageClass) },
+      { id: 'reclaim', header: 'Reclaim', secondary: true, cell: item => shown(item.reclaimPolicy) },
+    ],
+    fields: item => [['Phase', shown(item.phase)], ['Capacity', shown(item.capacity)], ['Claim', item.claim ? `${item.claim.namespace}/${item.claim.name}` : 'None'],
+      ['Storage class', shown(item.storageClass)], ['Access modes', item.accessModes.join(', ') || 'None'], ['Reclaim policy', shown(item.reclaimPolicy)],
+      ['Volume mode', shown(item.volumeMode)]],
+  },
+  storageclasses: {
+    columns: [
+      { id: 'provisioner', header: 'Provisioner', sortValue: item => item.provisioner, cell: item => <code>{item.provisioner}</code> },
+      { id: 'binding', header: 'Binding', secondary: true, cell: item => shown(item.volumeBindingMode) },
+      { id: 'expansion', header: 'Expansion', secondary: true, cell: item => item.allowVolumeExpansion ? 'Allowed' : item.allowVolumeExpansion === false ? 'No' : 'Unknown' },
+    ],
+    fields: item => [['Provisioner', <code key="provisioner">{item.provisioner}</code>], ['Default class', item.isDefault ? 'Yes' : 'No'], ['Reclaim policy', shown(item.reclaimPolicy)],
+      ['Volume binding', shown(item.volumeBindingMode)], ['Volume expansion', shown(item.allowVolumeExpansion)], ['Parameters', 'Not shown (may name provisioner credentials)']],
   },
   events: {
     columns: [

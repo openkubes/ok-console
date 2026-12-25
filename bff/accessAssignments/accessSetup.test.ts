@@ -19,8 +19,12 @@ const subjectsOf = (objects: K8sObject[], roleName: string) => objects.filter(it
 
 describe('presets: Viewer and Editor (ADR-046 §4, pinned)', () => {
   it('Viewer lists every Console inventory kind (same visibility as Editor) and carries no mutating verb', () => {
+    // NetworkPolicies, PodDisruptionBudgets and ServiceAccounts joined the inventory on 2026-12-25 without a preset change:
+    // granting them to Developers is a separate Kubernetes-access approval. Until then they are pinned as not granted.
+    const notInPresets = ['networkpolicies', 'poddisruptionbudgets', 'serviceaccounts']
     for (const { group, resource } of Object.values(RESOURCES)) {
-      for (const verb of ['get', 'list', 'watch']) expect({ resource, verb, viewer: allows(VIEWER_RULES, group, resource, verb) }).toEqual({ resource, verb, viewer: true })
+      const expected = !notInPresets.includes(resource)
+      for (const verb of ['get', 'list', 'watch']) expect({ resource, verb, viewer: allows(VIEWER_RULES, group, resource, verb) }).toEqual({ resource, verb, viewer: expected })
     }
     for (const [group, resource] of [['', 'configmaps'], ['networking.k8s.io', 'ingresses'], ['autoscaling', 'horizontalpodautoscalers'], ['', 'pods/log']]) {
       expect(allows(VIEWER_RULES, group, resource, 'get')).toBe(true)

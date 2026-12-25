@@ -2,11 +2,11 @@ export const RESOURCE_INVENTORY_SCHEMA: 'openkubes.resource-inventory/v1'
 export const RESOURCE_INVENTORY_HEADER: 'x-openkubes-resource-inventory'
 export const RESOURCE_INVENTORY_BOUNDS: Readonly<{
   items: number; nodes: number; events: number; labels: number; labelText: number; ownerRefs: number; containers: number
-  ports: number; conditions: number; external: number; roles: number; accessModes: number
+  ports: number; conditions: number; external: number; roles: number; accessModes: number; hosts: number; backends: number
 }>
-export type ClusterKind = 'nodes' | 'namespaces'
+export type ClusterKind = 'nodes' | 'namespaces' | 'persistentvolumes' | 'storageclasses'
 export type NamespacedKind = 'pods' | 'deployments' | 'replicasets' | 'statefulsets' | 'daemonsets' | 'services' | 'jobs' | 'cronjobs' |
-  'persistentvolumeclaims' | 'events'
+  'persistentvolumeclaims' | 'events' | 'ingresses' | 'networkpolicies' | 'horizontalpodautoscalers' | 'poddisruptionbudgets' | 'serviceaccounts'
 export type ResourceKindKey = ClusterKind | NamespacedKind
 export const CLUSTER_KINDS: readonly ClusterKind[]
 export const NAMESPACED_KINDS: readonly NamespacedKind[]
@@ -59,10 +59,37 @@ export interface EventItem extends Namespaced {
   type: 'Normal' | 'Warning'; reason: string | null; count: number | null; lastSeen: string | null
   object: { kind: string; name: string; namespace: string | null }
 }
+type AccessMode = 'ReadWriteOnce' | 'ReadOnlyMany' | 'ReadWriteMany' | 'ReadWriteOncePod'
+type ReclaimPolicy = 'Delete' | 'Retain' | 'Recycle'
+export interface IngressItem extends Namespaced { className: string | null; hosts: string[]; services: string[]; tls: boolean; external: string[] }
+export interface NetworkPolicyItem extends Namespaced {
+  podSelector: Record<string, string>; selectorExpressions: number | null; policyTypes: Array<'Ingress' | 'Egress'>
+  ingressRules: number | null; egressRules: number | null
+}
+export interface HorizontalPodAutoscalerItem extends Namespaced {
+  target: { kind: string; name: string }; minReplicas: number | null; maxReplicas: number | null; currentReplicas: number | null
+  desiredReplicas: number | null; conditions: Array<{ type: 'AbleToScale' | 'ScalingActive' | 'ScalingLimited'; status: ConditionStatus }>
+}
+export interface PodDisruptionBudgetItem extends Namespaced {
+  selector: Record<string, string>; selectorExpressions: number | null; minAvailable: string | null; maxUnavailable: string | null
+  currentHealthy: number | null; desiredHealthy: number | null; disruptionsAllowed: number | null; expectedPods: number | null
+}
+export interface ServiceAccountItem extends Namespaced { automountToken: boolean | null }
+export interface PersistentVolumeItem extends Common {
+  phase: 'Pending' | 'Available' | 'Bound' | 'Released' | 'Failed' | null; capacity: string | null; accessModes: AccessMode[]
+  reclaimPolicy: ReclaimPolicy | null; storageClass: string | null; volumeMode: 'Filesystem' | 'Block' | null
+  claim: { namespace: string; name: string } | null
+}
+export interface StorageClassItem extends Common {
+  provisioner: string; reclaimPolicy: ReclaimPolicy | null; volumeBindingMode: 'Immediate' | 'WaitForFirstConsumer' | null
+  allowVolumeExpansion: boolean | null; isDefault: boolean
+}
 export interface ResourceItems {
   nodes: NodeItem; namespaces: NamespaceItem; pods: PodItem; deployments: DeploymentItem; replicasets: ReplicaSetItem
   statefulsets: StatefulSetItem; daemonsets: DaemonSetItem; services: ServiceItem; jobs: JobItem; cronjobs: CronJobItem
-  persistentvolumeclaims: PersistentVolumeClaimItem; events: EventItem
+  persistentvolumeclaims: PersistentVolumeClaimItem; events: EventItem; ingresses: IngressItem; networkpolicies: NetworkPolicyItem
+  horizontalpodautoscalers: HorizontalPodAutoscalerItem; poddisruptionbudgets: PodDisruptionBudgetItem; serviceaccounts: ServiceAccountItem
+  persistentvolumes: PersistentVolumeItem; storageclasses: StorageClassItem
 }
 export type KindStatus = 'observed' | 'forbidden' | 'unavailable' | 'withheld'
 export interface KindEntry<T> { status: KindStatus; truncated: boolean; items: T[] }

@@ -1,6 +1,6 @@
 // @vitest-environment node
 // ADR-046 amendment (final access model): acceptance of R1 visibility for the two product roles.
-//   Developer: every authorized row of all 11 namespaced kinds across the assigned namespaces, verified per (namespace,
+//   Developer: every authorized row of all namespaced kinds the presets grant across the assigned namespaces, verified per (namespace,
 //   kind) by Kubernetes (here: a LocalSubjectAccessReview fake that evaluates the real preset rules); Viewer and Editor
 //   see the same; nothing from other or protected namespaces; the Namespaces kind lists exactly the assigned ones.
 //   Super Admin (inventory.all): the full inventory, protected namespaces and Nodes included; the protected list and the
@@ -26,6 +26,8 @@ function inventory() {
     schema: 'openkubes.resource-inventory/v1', clusterId: 'cluster-a', status: 'observed', observedAt: '2026-12-26T10:00:00Z',
     kinds: {
       nodes: { status: 'observed', truncated: false, items: [{ name: 'worker-1', uid: 'worker-1-uid' }] },
+      persistentvolumes: { status: 'observed', truncated: false, items: [{ name: 'pv-worker-1', uid: 'pv-uid', claim: { namespace: 'ns-c', name: 'data' } }] },
+      storageclasses: { status: 'observed', truncated: false, items: [{ name: 'sc-worker-1', uid: 'sc-uid' }] },
       namespaces: { status: 'observed', truncated: false, items: NAMESPACES.map(name => ({ name, uid: `${name}-uid` })) },
       ...Object.fromEntries(NAMESPACED_KINDS.map(kind => [kind, { status: 'observed', truncated: false, items: items(kind) }])),
     },
@@ -52,22 +54,26 @@ async function released(levels: Record<string, 'Viewer' | 'Editor'>) {
   return restrictSnapshot(snapshot(), { id: 'dev-1', identitySource: 'Local', permissions: ['platform.read', 'clusters.read'] }, scope, entries, permitted)
 }
 const names = (items: { namespace?: string, name: string }[]) => items.map(item => item.namespace ?? item.name)
+// Inventory kinds the Viewer and Editor presets do not grant (yet): widening the presets is a separate Kubernetes-access
+// decision, so Developers see these kinds as withheld. Pinned here so a preset change is a deliberate, reviewed change.
+const NOT_IN_PRESETS = ['networkpolicies', 'poddisruptionbudgets', 'serviceaccounts']
 
 describe('final access model: Developer visibility (R1, server-side)', () => {
-  it('shows every authorized row of all 11 kinds in ns-a (Viewer) and ns-b (Editor), nothing from ns-c or protected namespaces', async () => {
+  it('shows every authorized row of every granted kind in ns-a (Viewer) and ns-b (Editor), nothing from ns-c or protected namespaces', async () => {
     const result = await released({ 'ns-a': 'Viewer', 'ns-b': 'Editor' })
     const kinds = result.resourceInventory!.kinds as Record<string, { status: string, items: { namespace?: string, name: string }[] }>
-    expect(Object.keys(RESOURCES)).toHaveLength(11)
+    expect(Object.keys(RESOURCES)).toHaveLength(16)
     for (const kind of NAMESPACED_KINDS) {
+      if (NOT_IN_PRESETS.includes(kind)) { expect({ kind, entry: kinds[kind] }).toEqual({ kind, entry: { status: 'withheld', truncated: false, items: [] } }); continue }
       expect({ kind, status: kinds[kind].status }).toEqual({ kind, status: 'observed' })
       expect({ kind, namespaces: names(kinds[kind].items) }).toEqual({ kind, namespaces: ['ns-a', 'ns-b'] })
     }
     expect(names(result.virtualMachineInventory!.virtualMachines)).toEqual(['ns-a', 'ns-b'])
-    // The Namespaces kind lists exactly the authorized namespaces; Nodes are withheld (cluster-scoped).
+    // The Namespaces kind lists exactly the authorized namespaces; Nodes, PersistentVolumes and StorageClasses are withheld (cluster-scoped).
     expect(kinds.namespaces.items.map(item => item.name)).toEqual(['ns-a', 'ns-b'])
-    expect(kinds.nodes).toEqual({ status: 'withheld', truncated: false, items: [] })
+    for (const kind of ['nodes', 'persistentvolumes', 'storageclasses']) expect(kinds[kind]).toEqual({ status: 'withheld', truncated: false, items: [] })
     const text = JSON.stringify(result)
-    for (const hidden of ['ns-c', 'kube-system', 'openkubes-system', 'argocd', 'worker-1']) expect(text).not.toContain(hidden)
+    for (const hidden of ['ns-c', 'kube-system', 'openkubes-system', 'argocd', 'worker-1', 'pv-worker-1', 'sc-worker-1']) expect(text).not.toContain(hidden)
   })
 
   it('gives Viewer and Editor the same visibility for the same namespace', async () => {

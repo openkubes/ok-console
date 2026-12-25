@@ -1,7 +1,10 @@
-// openkubes.resource-inventory/v1: the default resource inventory of one cluster (founder decision 2026-12-25).
+// openkubes.resource-inventory/v1: the default resource inventory of one cluster (founder decision 2026-12-25; seven
+// low-sensitivity kinds added additively on 2026-12-25: Ingresses, NetworkPolicies, HorizontalPodAutoscalers,
+// PodDisruptionBudgets, ServiceAccounts, PersistentVolumes and StorageClasses).
 // The same closed projection arrives on both transports (Outbound push and private mTLS Pull). The Console never
 // trusts the Producer's filtering: every item is rebuilt from the closed field list below, everything else (spec,
-// annotations, env, command, volumes, probes, managedFields, messages, Pod and host IPs, Secrets, ConfigMaps) is
+// annotations, env, command, volumes, probes, managedFields, messages, Pod and host IPs, Secrets, ConfigMaps, Ingress TLS
+// Secret names, ServiceAccount secret references, StorageClass parameters, PersistentVolume sources) is
 // dropped, every bound is enforced (larger input is rejected, not truncated) and the result must pass the existing
 // credential-shape check. Kinds the Producer cannot list stay `forbidden` or `unavailable`, never an empty list.
 import { hasCredentialValue } from './credentialShapes.mjs'
@@ -12,11 +15,12 @@ export const RESOURCE_INVENTORY_HEADER = 'x-openkubes-resource-inventory'
 // Bounds of the contract. The Producer truncates to them; the Console rejects anything larger.
 export const RESOURCE_INVENTORY_BOUNDS = Object.freeze({
   items: 500, nodes: 200, events: 200, labels: 16, labelText: 63, ownerRefs: 4, containers: 8, ports: 16, conditions: 8,
-  external: 4, roles: 8, accessModes: 4,
+  external: 4, roles: 8, accessModes: 4, hosts: 8, backends: 16,
 })
-export const CLUSTER_KINDS = Object.freeze(['nodes', 'namespaces'])
+export const CLUSTER_KINDS = Object.freeze(['nodes', 'namespaces', 'persistentvolumes', 'storageclasses'])
 export const NAMESPACED_KINDS = Object.freeze(['pods', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'services',
-  'jobs', 'cronjobs', 'persistentvolumeclaims', 'events'])
+  'jobs', 'cronjobs', 'persistentvolumeclaims', 'events', 'ingresses', 'networkpolicies', 'horizontalpodautoscalers',
+  'poddisruptionbudgets', 'serviceaccounts'])
 export const RESOURCE_KINDS = Object.freeze([...CLUSTER_KINDS, ...NAMESPACED_KINDS])
 const KIND_STATUSES = ['observed', 'forbidden', 'unavailable']
 // Only the Console's release filter produces `withheld` (R1: not released to this session).
@@ -35,6 +39,8 @@ const ARCHITECTURE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const OS_IMAGE = /^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,127}$/
 const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$/
 const SCHEDULE = /^[A-Za-z0-9*/,?#@ -]{1,64}$/
+const PROVISIONER = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/
+const INT_OR_PERCENT = /^[0-9]{1,9}%?$/
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/
 
 const invalid = () => { throw new Error('Invalid bounded resource inventory.') }
@@ -106,6 +112,12 @@ function address(value) {
 const host = value => {
   try { return address(value) } catch { return resourceName(value) }
 }
+// An Ingress rule host: a DNS name, optionally with one leading wildcard label.
+const ingressHost = value => typeof value === 'string' && value.startsWith('*.') ? `*.${resourceName(value.slice(2))}` : resourceName(value)
+const accessModes = value => list(value, RESOURCE_INVENTORY_BOUNDS.accessModes,
+  mode => choice(['ReadWriteOnce', 'ReadOnlyMany', 'ReadWriteMany', 'ReadWriteOncePod'], mode), mode => mode)
+const reclaimPolicy = nullable(value => choice(['Delete', 'Retain', 'Recycle'], value))
+const intOrPercent = nullable(value => matched(INT_OR_PERCENT, value))
 
 const PROJECTIONS = {
   nodes: item => ({
@@ -184,9 +196,50 @@ const PROJECTIONS = {
   }),
   persistentvolumeclaims: item => ({
     ...common(item, true), phase: nullable(value => choice(['Pending', 'Bound', 'Lost'], value))(item.phase),
-    storageClass: nullable(resourceName)(item.storageClass), capacity: quantity(item.capacity),
-    accessModes: list(item.accessModes, RESOURCE_INVENTORY_BOUNDS.accessModes,
-      mode => choice(['ReadWriteOnce', 'ReadOnlyMany', 'ReadWriteMany', 'ReadWriteOncePod'], mode), mode => mode),
+    storageClass: nullable(resourceName)(item.storageClass), capacity: quantity(item.capacity), accessModes: accessModes(item.accessModes),
+  }),
+  ingresses: item => ({
+    ...common(item, true), className: nullable(resourceName)(item.className),
+    hosts: list(item.hosts, RESOURCE_INVENTORY_BOUNDS.hosts, ingressHost, value => value),
+    services: list(item.services, RESOURCE_INVENTORY_BOUNDS.backends, resourceName, value => value),
+    tls: flag(item.tls ?? false),
+    external: list(item.external, RESOURCE_INVENTORY_BOUNDS.external, host, value => value),
+  }),
+  networkpolicies: item => ({
+    ...common(item, true), podSelector: labelMap(item.podSelector), selectorExpressions: count(item.selectorExpressions ?? 0),
+    policyTypes: list(item.policyTypes, 2, value => choice(['Ingress', 'Egress'], value), value => value),
+    ingressRules: count(item.ingressRules), egressRules: count(item.egressRules),
+  }),
+  horizontalpodautoscalers: item => {
+    const target = record(item.target)
+    return {
+      ...common(item, true), target: { kind: matched(KIND, target.kind), name: resourceName(target.name) },
+      minReplicas: count(item.minReplicas), maxReplicas: count(item.maxReplicas),
+      currentReplicas: count(item.currentReplicas), desiredReplicas: count(item.desiredReplicas),
+      conditions: conditions(item.conditions, condition => ({
+        type: choice(['AbleToScale', 'ScalingActive', 'ScalingLimited'], condition.type), status: conditionStatus(condition.status),
+      })),
+    }
+  },
+  poddisruptionbudgets: item => ({
+    ...common(item, true), selector: labelMap(item.selector), selectorExpressions: count(item.selectorExpressions ?? 0),
+    minAvailable: intOrPercent(item.minAvailable), maxUnavailable: intOrPercent(item.maxUnavailable),
+    currentHealthy: count(item.currentHealthy), desiredHealthy: count(item.desiredHealthy),
+    disruptionsAllowed: count(item.disruptionsAllowed), expectedPods: count(item.expectedPods),
+  }),
+  serviceaccounts: item => ({ ...common(item, true), automountToken: nullable(flag)(item.automountToken) }),
+  persistentvolumes: item => ({
+    ...common(item, false),
+    phase: nullable(value => choice(['Pending', 'Available', 'Bound', 'Released', 'Failed'], value))(item.phase),
+    capacity: quantity(item.capacity), accessModes: accessModes(item.accessModes), reclaimPolicy: reclaimPolicy(item.reclaimPolicy),
+    storageClass: nullable(resourceName)(item.storageClass),
+    volumeMode: nullable(value => choice(['Filesystem', 'Block'], value))(item.volumeMode),
+    claim: nullable(value => { const claim = record(value); return { namespace: matched(LABEL, claim.namespace), name: resourceName(claim.name) } })(item.claim),
+  }),
+  storageclasses: item => ({
+    ...common(item, false), provisioner: matched(PROVISIONER, item.provisioner), reclaimPolicy: reclaimPolicy(item.reclaimPolicy),
+    volumeBindingMode: nullable(value => choice(['Immediate', 'WaitForFirstConsumer'], value))(item.volumeBindingMode),
+    allowVolumeExpansion: nullable(flag)(item.allowVolumeExpansion), isDefault: flag(item.isDefault ?? false),
   }),
   events: item => {
     const object = record(item.object)

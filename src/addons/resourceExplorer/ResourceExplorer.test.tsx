@@ -294,7 +294,7 @@ describe('Resource Explorer: reads, fallback and non-data states', () => {
     await show(snapshot('fixture'))
     expect(screen.getByText(/Sample data · Observed/)).toBeInTheDocument()
     expect(screen.getAllByRole('note')[0]).toHaveTextContent('Fixture mode: illustrative sample data')
-    expect(within(kinds()).getAllByRole('button')).toHaveLength(12)
+    expect(within(kinds()).getAllByRole('button')).toHaveLength(KINDS.length)
   })
 })
 

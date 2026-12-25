@@ -11,6 +11,11 @@ export const REVIEW_RESOURCES = Object.freeze({
   cronjobs: { group: 'batch', resource: 'cronjobs' },
   persistentvolumeclaims: { group: '', resource: 'persistentvolumeclaims' },
   events: { group: '', resource: 'events' },
+  ingresses: { group: 'networking.k8s.io', resource: 'ingresses' },
+  networkpolicies: { group: 'networking.k8s.io', resource: 'networkpolicies' },
+  horizontalpodautoscalers: { group: 'autoscaling', resource: 'horizontalpodautoscalers' },
+  poddisruptionbudgets: { group: 'policy', resource: 'poddisruptionbudgets' },
+  serviceaccounts: { group: '', resource: 'serviceaccounts' },
   virtualmachines: { group: 'kubevirt.io', resource: 'virtualmachines' },
 })
 const REVIEW_PATH = '/apis/authorization.k8s.io/v1/selfsubjectaccessreviews'

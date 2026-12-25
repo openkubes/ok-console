@@ -726,6 +726,132 @@
         }
       }
     },
+    "resourceIngressesItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "className", "hosts", "services", "tls", "external"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "className": { "anyOf": [{ "$ref": "#/$defs/inventoryResourceName" }, { "type": "null" }] },
+        "hosts": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "maxLength": 253, "pattern": "^(\\*\\.)?[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$" } },
+        "services": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryResourceName" } },
+        "tls": { "type": "boolean" },
+        "external": { "type": "array", "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "maxLength": 253, "pattern": "^[A-Za-z0-9:.-]{1,253}$" } }
+      }
+    },
+    "resourceNetworkpoliciesItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "podSelector", "selectorExpressions", "policyTypes", "ingressRules", "egressRules"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "podSelector": { "$ref": "#/$defs/resourceLabels" },
+        "selectorExpressions": { "$ref": "#/$defs/inventoryCount" },
+        "policyTypes": { "type": "array", "maxItems": 2, "uniqueItems": true, "items": { "enum": ["Ingress", "Egress"] } },
+        "ingressRules": { "$ref": "#/$defs/inventoryCount" },
+        "egressRules": { "$ref": "#/$defs/inventoryCount" }
+      }
+    },
+    "resourceHorizontalpodautoscalersItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "target", "minReplicas", "maxReplicas", "currentReplicas", "desiredReplicas", "conditions"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "target": { "type": "object", "additionalProperties": false, "required": ["kind", "name"], "properties": { "kind": { "$ref": "#/$defs/resourceKindName" }, "name": { "$ref": "#/$defs/inventoryResourceName" } } },
+        "minReplicas": { "$ref": "#/$defs/inventoryCount" },
+        "maxReplicas": { "$ref": "#/$defs/inventoryCount" },
+        "currentReplicas": { "$ref": "#/$defs/inventoryCount" },
+        "desiredReplicas": { "$ref": "#/$defs/inventoryCount" },
+        "conditions": { "type": "array", "maxItems": 8, "items": { "type": "object", "additionalProperties": false, "required": ["type", "status"], "properties": { "type": { "enum": ["AbleToScale", "ScalingActive", "ScalingLimited"] }, "status": { "$ref": "#/$defs/resourceConditionStatus" } } } }
+      }
+    },
+    "resourcePoddisruptionbudgetsItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "selector", "selectorExpressions", "minAvailable", "maxUnavailable", "currentHealthy", "desiredHealthy", "disruptionsAllowed", "expectedPods"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "selector": { "$ref": "#/$defs/resourceLabels" },
+        "selectorExpressions": { "$ref": "#/$defs/inventoryCount" },
+        "minAvailable": { "type": ["string", "null"], "pattern": "^[0-9]{1,9}%?$" },
+        "maxUnavailable": { "type": ["string", "null"], "pattern": "^[0-9]{1,9}%?$" },
+        "currentHealthy": { "$ref": "#/$defs/inventoryCount" },
+        "desiredHealthy": { "$ref": "#/$defs/inventoryCount" },
+        "disruptionsAllowed": { "$ref": "#/$defs/inventoryCount" },
+        "expectedPods": { "$ref": "#/$defs/inventoryCount" }
+      }
+    },
+    "resourceServiceaccountsItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "automountToken"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "automountToken": { "type": ["boolean", "null"] }
+      }
+    },
+    "resourcePersistentvolumesItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "uid", "createdAt", "labels", "ownerRefs", "phase", "capacity", "accessModes", "reclaimPolicy", "storageClass", "volumeMode", "claim"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "phase": { "enum": ["Pending", "Available", "Bound", "Released", "Failed", null] },
+        "capacity": { "$ref": "#/$defs/resourceQuantity" },
+        "accessModes": { "type": "array", "maxItems": 4, "uniqueItems": true, "items": { "enum": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"] } },
+        "reclaimPolicy": { "enum": ["Delete", "Retain", "Recycle", null] },
+        "storageClass": { "anyOf": [{ "$ref": "#/$defs/inventoryResourceName" }, { "type": "null" }] },
+        "volumeMode": { "enum": ["Filesystem", "Block", null] },
+        "claim": { "anyOf": [{ "type": "object", "additionalProperties": false, "required": ["namespace", "name"], "properties": { "namespace": { "$ref": "#/$defs/inventoryName" }, "name": { "$ref": "#/$defs/inventoryResourceName" } } }, { "type": "null" }] }
+      }
+    },
+    "resourceStorageclassesItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "uid", "createdAt", "labels", "ownerRefs", "provisioner", "reclaimPolicy", "volumeBindingMode", "allowVolumeExpansion", "isDefault"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "provisioner": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$" },
+        "reclaimPolicy": { "enum": ["Delete", "Retain", "Recycle", null] },
+        "volumeBindingMode": { "enum": ["Immediate", "WaitForFirstConsumer", null] },
+        "allowVolumeExpansion": { "type": ["boolean", "null"] },
+        "isDefault": { "type": "boolean" }
+      }
+    },
     "resourceKindStatus": {
       "description": "observed, forbidden or unavailable as reported by the Producer; withheld when the Console's R1 release filter does not release the kind to this session.",
       "enum": ["observed", "forbidden", "unavailable", "withheld"]
@@ -935,7 +1061,14 @@
               "else": {
                 "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
               }
-            }
+            },
+            "ingresses": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceIngressesItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
+            "networkpolicies": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceNetworkpoliciesItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
+            "horizontalpodautoscalers": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceHorizontalpodautoscalersItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
+            "poddisruptionbudgets": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourcePoddisruptionbudgetsItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
+            "serviceaccounts": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceServiceaccountsItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
+            "persistentvolumes": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourcePersistentvolumesItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } },
+            "storageclasses": { "type": "object", "additionalProperties": false, "required": ["status", "truncated", "items"], "properties": { "status": { "$ref": "#/$defs/resourceKindStatus" }, "truncated": { "type": "boolean" }, "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceStorageclassesItem" } } }, "if": { "properties": { "status": { "const": "observed" } } }, "else": { "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } } } }
           }
         }
       },

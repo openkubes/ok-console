@@ -8,7 +8,7 @@
 // add-on removes its navigation and page, while every data read stays authorized per request. The Console core reads
 // the resource inventory itself (Platform Overview, cluster detail), so it is never gated by an add-on.
 // There is no runtime toggle: a change is a declarative configuration change and a rollout.
-export const INSTALLED_ADD_ONS = Object.freeze(['resource-explorer', 'observability'])
+export const INSTALLED_ADD_ONS = Object.freeze(['resource-explorer', 'observability', 'security-posture'])
 
 export class AddOnConfigurationError extends Error {
   constructor(problems) {

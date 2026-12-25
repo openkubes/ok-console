@@ -38,7 +38,7 @@ console:
 # image; this list only enables them. GitOps (these values) is the authoritative source: there is no runtime toggle.
 # An unknown id refuses startup. [] enables none. Navigation and pages follow; every data read stays authorized.
 addOns:
-  enabled: [resource-explorer, observability]
+  enabled: [resource-explorer, observability, security-posture]
 
 identity:
   # Local accounts (ADR-046 amendment, standalone install). There is no default account and no

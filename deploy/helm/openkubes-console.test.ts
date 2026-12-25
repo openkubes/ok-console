@@ -267,7 +267,7 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
   it('passes the enabled add-ons from values (GitOps) to the Console; [] enables none', () => {
     const envOf = (sets: string[] = []) => Object.fromEntries(one(render(modes.bundled, sets), 'Deployment', 'qa-console').spec.template.spec.containers[0].env
       .map((item: K8s) => [item.name, item.value]))
-    expect(envOf().OK_CONSOLE_ADDONS).toBe('resource-explorer,observability')
+    expect(envOf().OK_CONSOLE_ADDONS).toBe('resource-explorer,observability,security-posture')
     expect(envOf(['addOns.enabled={observability}']).OK_CONSOLE_ADDONS).toBe('observability')
     expect(envOf(['addOns.enabled=null']).OK_CONSOLE_ADDONS ?? '').toBe('')
   })

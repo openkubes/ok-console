@@ -1,5 +1,8 @@
-import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createRedactor, stopProcessGroups } from './safety.mjs'
 
@@ -52,4 +55,45 @@ describe('federated lab restoration check', () => {
     expect(runner).toMatch(/out\.baselineRestored = Boolean\(baseline\) && leftovers\.length === 0 && out\.processesRestored/)
     expect(runner).toMatch(/foreign changes during the run/)
   })
+})
+
+describe('federated lab failure reporting', () => {
+  const runner = readFileSync('scripts/federated-lab/run.mjs', 'utf8')
+  it('reports safe failure codes, never raw messages or log excerpts', () => {
+    expect(runner).toMatch(/out\.error = failureCode\(error\)/)
+    expect(runner).not.toMatch(/String\(error\?\.message \?\? error\)\.split/)
+    expect(runner).not.toMatch(/\['bff\.log', 'producer\.log'\]/)
+  })
+  it('pins its openkubes inputs to one recorded commit', () => {
+    expect(runner).toMatch(/OPENKUBES_COMMIT/)
+    expect(runner).not.toMatch(/'show', `origin\/main:/)
+  })
+})
+
+// A real failure-path run of the runner (fails right after the baseline, before anything is created). Needs the local
+// lab tooling and the openkubes checkout, so it is skipped elsewhere (hosted CI).
+const tool = name => { try { execFileSync('sh', ['-c', `command -v ${name}`], { stdio: 'ignore' }); return true } catch { return false } }
+const openkubes = process.env.LAB_OPENKUBES_REPO ?? `${process.env.HOME}/Engineering/repos/OpenKubes/openkubes`
+const labTools = tool('docker') && tool('kind') && existsSync(`${openkubes}/.git`)
+describe.skipIf(!labTools)('federated lab failure path (synthetic secret canary)', () => {
+  it('keeps the canary out of stdout and evidence, stops its children, restores and leaves dist/ alone', () => {
+    const canary = `canary-${randomBytes(12).toString('hex')}`
+    const evidence = mkdtempSync(join(tmpdir(), 'okfed-probe-'))
+    const distFile = 'dist/.okfed-probe-sentinel'
+    const hadDist = existsSync('dist')
+    mkdirSync('dist', { recursive: true }); writeFileSync(distFile, 'keep')
+    try {
+      const run = spawnSync(process.execPath, ['scripts/federated-lab/run.mjs', evidence], {
+        env: { ...process.env, LAB_FAILURE_PROBE: 'true', LAB_CANARY: canary }, encoding: 'utf8', timeout: 120_000 })
+      const result = readFileSync(join(evidence, 'result.json'), 'utf8')
+      expect(run.status).toBe(1)
+      expect(`${run.stdout}${run.stderr}${result}`).not.toContain(canary)
+      const parsed = JSON.parse(result)
+      expect(parsed).toMatchObject({ pass: false, probe: true, error: 'command-failed:sh:exit-3', processesRestored: true, baselineRestored: true })
+      expect(readFileSync(distFile, 'utf8')).toBe('keep')
+    } finally {
+      rmSync(distFile, { force: true }); if (!hadDist) rmSync('dist', { recursive: true, force: true })
+      rmSync(evidence, { recursive: true, force: true })
+    }
+  }, 150_000)
 })

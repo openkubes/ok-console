@@ -30,7 +30,9 @@ const { chromium } = require('@playwright/test')
 const KEYCLOAK = 'quay.io/keycloak/keycloak@sha256:0aae0de7fca85525f727d3354df17896092de8bb26ae4c12d89c77e5df8cbce4'
 const POSTGRES = 'postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685'
 const KIND_NODE = 'kindest/node@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a'
-const PRODUCER = process.env.LAB_PRODUCER_SOURCE ?? `${process.env.HOME}/Engineering/repos/OpenKubes/openkubes/platform/console/observed-state-producer`
+// Immutable inputs: the pilot fixtures and the Producer source come from one recorded openkubes commit
+// (LAB_OPENKUBES_REF, default the current origin/main resolved once), extracted with git archive into the run directory.
+const PRODUCER_PATH = 'platform/console/observed-state-producer'
 const PYTHON = process.env.LAB_PYTHON ?? '/opt/homebrew/bin/python3.12'
 const DEADLINE = Date.now() + Number(process.env.LAB_TIMEOUT_MS ?? 20 * 60_000)
 const ENVIRONMENT = 'lab', TENANT = 'platform', CLUSTER = 'okfed', ROUTE = 'okfed-pull', REALM = 'lab'
@@ -38,14 +40,15 @@ const CLIENT_IDENTITY = 'spiffe://openkubes.lab/console'
 const HOSTING_NS = 'okfed-hosting'
 const OPENKUBES = process.env.LAB_OPENKUBES_REPO ?? `${process.env.HOME}/Engineering/repos/OpenKubes/openkubes`
 // The pilot fixtures (ADR-046 amendment, E1) applied only inside the disposable cluster; admin-binding.yaml never.
-const pilotFixture = name => execFileSync('git', ['-C', OPENKUBES, 'show', `origin/main:platform/access/pilot-byoh/${name}`], { encoding: 'utf8' })
+const OPENKUBES_COMMIT = execFileSync('git', ['-C', OPENKUBES, 'rev-parse', '--verify', `${process.env.LAB_OPENKUBES_REF ?? 'origin/main'}^{commit}`], { encoding: 'utf8' }).trim()
+const pilotFixture = name => execFileSync('git', ['-C', OPENKUBES, 'show', `${OPENKUBES_COMMIT}:platform/access/pilot-byoh/${name}`], { encoding: 'utf8' })
 // The maintained okdev runtime role model (non-superuser owner of the native lock functions), read from okdev.sh.
 const okdevGrants = () => /psql_admin -v pw="\$\(cat "\$STATE\/pg-runtime"\)" >\/dev\/null <<'SQL'\n([\s\S]*?)\nSQL/.exec(readFileSync(`${ROOT}scripts/dev/okdev.sh`, 'utf8'))[1]
 const id = randomBytes(3).toString('hex')
 const names = { keycloak: `okfed-kc-${id}`, postgres: `okfed-pg-${id}`, kind: `okfed-${id}` }
 const D = mkdtempSync(`${tmpdir()}/okfed-`)
 const evidence = process.argv[2]
-const out = { run: id, startedAt: new Date().toISOString(), checks: {}, notes: [] }
+const out = { run: id, startedAt: new Date().toISOString(), inputs: { openkubesCommit: OPENKUBES_COMMIT }, checks: {}, notes: [] }
 const users = { alice: randomUUID(), bob: randomUUID(), carol: randomUUID(), dave: randomUUID() }
 // Synthetic TOTP seeds (RFC 6238, SHA1, 6 digits, 30 s). dave has no OTP: his tokens carry amr [pwd] only.
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
@@ -66,13 +69,19 @@ const keycloakLogin = async (page, username, password) => {
     await page.locator('#otp').fill(totp(seed)); await page.locator('#kc-login').click()
   }
 }
-const pw = Object.fromEntries(['alice', 'bob', 'carol', 'dave', 'admin', 'pg', 'client'].map(name => [name, randomBytes(18).toString('base64url')]))
+const pw = Object.fromEntries(['alice', 'bob', 'carol', 'dave', 'admin', 'pg', 'client', 'canary'].map(name => [name, randomBytes(18).toString('base64url')]))
+// The failure-path test supplies its own canary value to search the evidence for it.
+if (process.env.LAB_CANARY) pw.canary = process.env.LAB_CANARY
 const children = new Set()
 // Every generated secret, plus bearer and JWT shapes, is replaced before anything is logged or written as evidence.
 const redact = createRedactor(() => [...Object.values(pw), ...Object.values(seeds)])
 
 const left = () => Math.max(1000, DEADLINE - Date.now())
-const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', cwd: D, timeout: Math.min(opts.timeout ?? 120_000, left()), stdio: ['pipe', 'pipe', 'pipe'], ...opts }).trim()
+// Failures carry only the command name (error.command) for the safe failure code; arguments never reach the evidence.
+const sh = (cmd, args, opts = {}) => {
+  try { return execFileSync(cmd, args, { encoding: 'utf8', cwd: D, timeout: Math.min(opts.timeout ?? 120_000, left()), stdio: ['pipe', 'pipe', 'pipe'], ...opts }).trim() }
+  catch (error) { error.command = cmd; throw error }
+}
 const put = (name, value, mode = 0o600) => { writeFileSync(`${D}/${name}`, typeof value === 'string' ? value : JSON.stringify(value, null, 1), { mode }); return `${D}/${name}` }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const until = async (label, probe, ms = 120_000, every = 1000) => {
@@ -134,6 +143,12 @@ const startProcess = (label, command, args, env, cwd = ROOT) => {
   child.stderr.on('data', chunk => writeFileSync(logFile, chunk, { flag: 'a', mode: 0o600 }))
   return child
 }
+const failureCode = error => {
+  const message = String(error?.message ?? '')
+  if (/^timeout: [\w .-]+$/.test(message)) return message
+  if (Array.isArray(error?.spawnargs) || typeof error?.status === 'number') return `command-failed:${String(error.command ?? error.spawnargs?.[0] ?? 'process').split('/').pop()}:${error.signal ?? `exit-${error.status}`}`
+  return `error:${error?.name ?? 'Error'}`
+}
 const diffLists = (before, after) => ({ added: after.filter(item => !before.includes(item)), removed: before.filter(item => !after.includes(item)) })
 const stopChildren = () => stopProcessGroups([...children].map(child => child.pid))
 
@@ -151,16 +166,24 @@ const kubectlAs = async (browser, kubeconfig, username, password, args) => {
   let stdout = '', stderr = ''
   child.stdout.on('data', d => { stdout += d }); child.stderr.on('data', d => { stderr += d })
   const exit = new Promise(resolve => child.on('exit', code => resolve(code)))
-  await until('kubelogin browser request', () => existsSync(`${D}/login-url`) || child.exitCode !== null, 30_000, 250)
-  if (existsSync(`${D}/login-url`)) {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true })
-    const page = await context.newPage()
-    await page.goto(readFileSync(`${D}/login-url`, 'utf8').trim())
-    await keycloakLogin(page, username, password)
-    await page.waitForURL(/127\.0\.0\.1:8000/, { timeout: 20_000 }).catch(() => {})
-    await context.close()
+  try {
+    await until('kubelogin browser request', () => existsSync(`${D}/login-url`) || child.exitCode !== null, 30_000, 250)
+    if (existsSync(`${D}/login-url`)) {
+      const context = await browser.newContext({ ignoreHTTPSErrors: true })
+      try {
+        const page = await context.newPage()
+        await page.goto(readFileSync(`${D}/login-url`, 'utf8').trim())
+        await keycloakLogin(page, username, password)
+        await page.waitForURL(/127\.0\.0\.1:8000/, { timeout: 20_000 }).catch(() => {})
+      } finally { await context.close().catch(() => {}) }
+    }
+  } catch (error) {
+    // The browser step failed: stop kubectl/kubelogin (and its callback listener) before rethrowing.
+    await stopProcessGroups([child.pid]); throw error
   }
-  const code = await exit
+  // Bounded: kubectl that does not exit within 90 s is stopped and reported as a timeout.
+  const code = await Promise.race([exit, sleep(Math.min(90_000, left())).then(() => 'timeout')])
+  if (code === 'timeout') await stopProcessGroups([child.pid])
   return { code, stdout: stdout.trim(), stderr: stderr.trim().split('\n').filter(line => !/memcache\.go/.test(line)).slice(-2).join(' | ') }
 }
 
@@ -203,6 +226,13 @@ let baseline, cleaning
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => { out.error = `interrupted by ${signal}`; log('ERROR', out.error); cleanup() })
 try {
   baseline = { kind: sh('kind', ['get', 'clusters']).split('\n').filter(Boolean).sort(), containers: sh('docker', ['ps', '-a', '--format', '{{.Names}}']).split('\n').sort() }
+  // Failure-path probe (LAB_FAILURE_PROBE=true): a child carrying the synthetic secret canary in its arguments and stderr
+  // fails before anything is created; the evidence must hold only a safe failure code and never the canary.
+  if (process.env.LAB_FAILURE_PROBE === 'true') {
+    out.probe = true
+    startProcess('probe', 'sh', ['-c', 'sleep 60', 'probe-child', pw.canary], { PATH: process.env.PATH })
+    sh('sh', ['-c', 'echo "probe failure $1" >&2; exit 3', 'probe', pw.canary])
+  }
   const ports = { keycloak: await freePort(), postgres: await freePort(), bff: await freePort(), console: await freePort(), primary: await freePort(), route: await freePort() }
   const issuer = `https://localhost:${ports.keycloak}/realms/${REALM}`
   // With enrollment configured the BFF serves HTTPS itself, as okdev and Shared DEV do.
@@ -333,7 +363,10 @@ nodes:
   put('ownership.json', { tenants: { 'management/catalogue': TENANT, [`hosting/${CLUSTER}`]: TENANT, 'hosting/lab-primary': TENANT } })
 
   // The unchanged Producer, on loopback, with mTLS.
-  startProcess('producer', PYTHON, [`${ROOT}scripts/federated-lab/producer.py`], { PATH: process.env.PATH, LAB_ROOT: D, LAB_PRODUCER_SOURCE: PRODUCER,
+  const producerSource = `${D}/openkubes`
+  mkdirSync(producerSource, { mode: 0o700 })
+  execFileSync('sh', ['-c', 'git -C "$1" archive --format=tar "$2" "$3" | tar -x -C "$4"', 'archive', OPENKUBES, OPENKUBES_COMMIT, PRODUCER_PATH, producerSource], { stdio: 'ignore', timeout: left() })
+  startProcess('producer', PYTHON, [`${ROOT}scripts/federated-lab/producer.py`], { PATH: process.env.PATH, LAB_ROOT: D, LAB_PRODUCER_SOURCE: `${producerSource}/${PRODUCER_PATH}`,
     LAB_ENVIRONMENT_ID: ENVIRONMENT, LAB_CLUSTER_NAME: CLUSTER, LAB_HOSTING_NAMESPACE: HOSTING_NS, LAB_CLIENT_IDENTITY: CLIENT_IDENTITY, LAB_PRIMARY_PORT: String(ports.primary), LAB_ROUTE_PORT: String(ports.route), PYTHONUNBUFFERED: '1' })
   await until('Producer', () => existsSync(`${D}/producer.log`) && readFileSync(`${D}/producer.log`, 'utf8').includes('producer ready'), 30_000, 500)
 
@@ -466,7 +499,8 @@ nodes:
     // 4. A Keycloak user without a Console mapping gets no Console session and therefore no kubeconfig.
     const carol = await consoleDownload(browser, origin, 'dev-carol', pw.carol, shots && `${shots}/carol`)
     check('console.unmappedIdentityDenied', carol.signedIn === false, carol.text)
-    // 5. A token for another audience/client is rejected by the API server (azp/audience rules).
+    // 5. Invalid-token control only: a garbage bearer is rejected. This is not a correctly signed wrong-aud/azp test;
+    //    audience and azp parity are qualified separately.
     const foreign = sh('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--cacert', 'api-ca.pem', '-H', 'Authorization: Bearer not-a-valid-token', `${server.href}api`])
     check('kubernetes.invalidTokenUnauthorized', foreign === '401', foreign)
     // 6. Expiry and re-authentication: a raw ID token works until its exp (realm lifespan 120 s), then 401; kubelogin re-authenticates.
@@ -495,9 +529,9 @@ nodes:
     await browser.close()
   }
 } catch (error) {
-  out.error = String(error?.message ?? error).split('\n').slice(0, 4).join(' | ')
+  // Safe failure codes only: raw command lines, child output and log excerpts can carry credentials.
+  out.error = failureCode(error)
   log('ERROR', out.error)
-  for (const file of ['bff.log', 'producer.log']) if (existsSync(`${D}/${file}`)) out.notes.push(`${file}: ${readFileSync(`${D}/${file}`, 'utf8').split('\n').filter(line => /error|fail|denied|rejected/i.test(line)).slice(-6).join(' / ').slice(0, 1500)}`)
 } finally {
   await cleanup()
 }
@@ -505,22 +539,26 @@ nodes:
 // Idempotent: a signal during the regular cleanup awaits the same run instead of starting a second one.
 function cleanup() { return (cleaning ??= runCleanup()) }
 async function runCleanup() {
-  const survivors = await stopChildren()
+  // Every step is independent and bounded: a failing step (for example the baseline readback) never skips the others.
+  let survivors = ['unknown']
+  try { survivors = await stopChildren() } catch { /* reported below */ }
   try { sh('kind', ['delete', 'cluster', '--name', names.kind], { timeout: 120_000 }) } catch { /* not created */ }
-  for (const name of [names.keycloak, names.postgres]) { try { sh('docker', ['rm', '-f', name]) } catch { /* not created */ } }
-  const after = { kind: sh('kind', ['get', 'clusters']).split('\n').filter(Boolean).sort(), containers: sh('docker', ['ps', '-a', '--format', '{{.Names}}']).split('\n').sort() }
+  for (const name of [names.keycloak, names.postgres]) { try { sh('docker', ['rm', '-f', name], { timeout: 60_000 }) } catch { /* not created */ } }
+  let after
+  try { after = { kind: sh('kind', ['get', 'clusters'], { timeout: 30_000 }).split('\n').filter(Boolean).sort(), containers: sh('docker', ['ps', '-a', '--format', '{{.Names}}'], { timeout: 30_000 }).split('\n').sort() } }
+  catch { out.notes.push('baseline readback failed: leftovers unknown') }
   out.processesRestored = survivors.length === 0 && await portFree(8000)
   if (!out.processesRestored) out.notes.push(`processes: ${survivors.length} process group(s) survived; port 8000 ${await portFree(8000) ? 'free' : 'in use'}`)
   // Restored = nothing this run created survives. Changes by other workstreams during the run are reported, not failed.
   const own = [names.kind, `${names.kind}-control-plane`, names.keycloak, names.postgres]
-  const leftovers = [...after.kind, ...after.containers].filter(name => own.includes(name))
-  const foreign = baseline ? { kind: diffLists(baseline.kind, after.kind), containers: diffLists(baseline.containers, after.containers) } : undefined
+  const leftovers = after ? [...after.kind, ...after.containers].filter(name => own.includes(name)) : own
+  const foreign = baseline && after ? { kind: diffLists(baseline.kind, after.kind), containers: diffLists(baseline.containers, after.containers) } : undefined
   if (foreign && (foreign.kind.added.length || foreign.kind.removed.length || foreign.containers.added.length || foreign.containers.removed.length)) {
     out.notes.push(`foreign changes during the run (not created by this run): ${JSON.stringify(foreign)}`)
   }
-  if (leftovers.length) out.notes.push(`leftovers of this run: ${leftovers.join(', ')}`)
+  if (after && leftovers.length) out.notes.push(`leftovers of this run: ${leftovers.join(', ')}`)
   out.baselineRestored = Boolean(baseline) && leftovers.length === 0 && out.processesRestored
-  rmSync(D, { recursive: true, force: true })
+  try { rmSync(D, { recursive: true, force: true }) } catch { out.notes.push('run directory removal failed') }
   out.finishedAt = new Date().toISOString()
   out.error = redact(out.error); out.notes = redact(out.notes)
   out.pass = !out.error && Object.values(out.checks).length > 0 && Object.values(out.checks).every(item => item.pass) && out.baselineRestored

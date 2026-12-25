@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createAccessGateway } from './http.mjs'
-import { readOperation, upstreamPath } from './operations.mjs'
+import { readOperation, REVIEW_RESOURCES, reviewBody, upstreamPath } from './operations.mjs'
+import { RESOURCES } from '../bff/security/assignments.mjs'
 
 const namespace = 'approved'
 const pods = '/api/v1/namespaces/approved/pods'
@@ -8,6 +9,19 @@ const token = 'okg_v1_' + 'A'.repeat(43)
 const profile = { namespace, revision: 'pinned-revision', username: 'ok-access:fixed' }
 
 describe('Kubernetes access operation policy', () => {
+  it('builds R1 SelfSubjectAccessReviews only for the reviewed resources in the profile namespace', () => {
+    expect(REVIEW_RESOURCES).toEqual(RESOURCES)
+    expect(upstreamPath({ kind: 'review', resource: 'deployments' }, namespace)).toBe('/apis/authorization.k8s.io/v1/selfsubjectaccessreviews')
+    expect(reviewBody({ kind: 'review', resource: 'deployments', namespace: 'other' }, namespace)).toEqual({
+      apiVersion: 'authorization.k8s.io/v1', kind: 'SelfSubjectAccessReview',
+      spec: { resourceAttributes: { namespace, verb: 'list', group: 'apps', resource: 'deployments' } } })
+    for (const resource of ['secrets', 'constructor', '__proto__', '', undefined]) {
+      expect(upstreamPath({ kind: 'review', resource }, namespace)).toBeNull()
+      expect(reviewBody({ kind: 'review', resource }, namespace)).toBeNull()
+    }
+    expect(reviewBody({ kind: 'listPods', limit: 1, cursor: null }, namespace)).toBeNull()
+  })
+
   it.each([
     ['/api?timeout=32s', '/api'],
     [pods, pods + '?limit=100'],

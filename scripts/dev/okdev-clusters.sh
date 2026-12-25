@@ -227,6 +227,24 @@ configure_gateway() {
   node deploy/kubernetes/ok258-access-rbac.mjs "$profile" > "$rbac.new"
   if [ -f "$rbac" ] && ! cmp -s "$rbac" "$rbac.new"; then kctl "$WORKLOAD" delete -f "$rbac" --ignore-not-found >/dev/null; fi
   kctl "$WORKLOAD" apply -f "$rbac.new" >/dev/null && mv "$rbac.new" "$rbac"
+  # The Developer's own Kubernetes rights (read workloads in demo), separate from the Gateway's pods-only proxy Role.
+  # R1 shows inventory rows only where these allow `list` (SelfSubjectAccessReview inside the Gateway worker).
+  local user
+  user=$(node -e 'const l=JSON.parse(require("fs").readFileSync(process.argv[1]));const b=l.items.find(i=>i.kind==="RoleBinding");process.stdout.write(b.subjects[0].name)' "$rbac")
+  kctl "$WORKLOAD" apply -f - >/dev/null <<EOF
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: developer-view, namespace: $DEMO_NS}
+rules:
+- {apiGroups: [""], resources: [pods, events], verbs: [get, list, watch]}
+- {apiGroups: [apps], resources: [deployments, replicasets], verbs: [get, list, watch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: gateway-developer-view, namespace: $DEMO_NS}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: developer-view}
+subjects: [{apiGroup: rbac.authorization.k8s.io, kind: User, name: "$user"}]
+EOF
   # A fresh short-lived worker credential on every start; the worker renews it while running (OK-261).
   (umask 077; kctl "$WORKLOAD" -n "$ACCESS_NS" create token gateway --audience "$issuer" --duration 3600s > "$KDIR/gateway.token")
   GATEWAY_READY=true

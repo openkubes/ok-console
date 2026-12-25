@@ -194,6 +194,17 @@ const kubectlAs = async (browser, kubeconfig, username, password, args) => {
 }
 
 // --- The Console journey in a browser: Keycloak sign-in, cluster address, Access tab, Federated OIDC download.
+// Console sign-in through Keycloak only (no cluster navigation).
+const consoleSignIn = async (browser, origin, username, password) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } })
+  const page = await context.newPage()
+  await page.goto(`${origin}/`)
+  await page.getByRole('button', { name: /Continue with OpenKubes Identity/ }).click()
+  await page.getByRole('button', { name: /Continue to identity provider/ }).click()
+  await keycloakLogin(page, username, password)
+  const signedIn = await page.getByRole('button', { name: /^Sign out of / }).waitFor({ timeout: 20_000 }).then(() => true, () => false)
+  return { signedIn, page, context }
+}
 const consoleDownload = async (browser, origin, username, password, shots, method = 'Federated OIDC access') => {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, acceptDownloads: true, viewport: { width: 1440, height: 900 } })
   const page = await context.newPage()
@@ -481,11 +492,21 @@ nodes:
     const clusterScope = await kubectlAs(browser, aliceConfig, 'dev-alice', pw.alice, ['get', 'nodes'])
     check('kubernetes.rbac.clusterScopeForbidden', clusterScope.code !== 0 && /Forbidden/.test(clusterScope.stderr), clusterScope.stderr)
     // 3. Console-mapped but without Kubernetes RBAC: the kubeconfig is issued, Kubernetes denies.
-    const bob = await consoleDownload(browser, origin, 'dev-bob', pw.bob)
+    // bob has a Console mapping but no assignment: under R1 he sees no cluster. The issuance endpoints keep their own
+    // contracts (the OIDC kubeconfig carries no credential; native issuance stays NOT_PROVISIONED for him).
+    const bob = await consoleSignIn(browser, origin, 'dev-bob', pw.bob)
     check('console.signIn.bob', bob.signedIn)
-    check('native.notProvisioned.unmappedSubject', bob.states?.['Native Kubernetes access']?.startsWith('Not provisioned on this cluster.'), bob.states)
-    await bob.context?.close()
-    const bobResult = await kubectlAs(browser, runnable(readFileSync(bob.file, 'utf8'), 'bob'), 'dev-bob', pw.bob, ['-n', 'team-a', 'get', 'pods'])
+    const api = path => bob.page.request.get(`${origin}/api/console/v0${path}`)
+    const bobClusters = await (await api('/clusters')).json().catch(() => ({}))
+    check('r1.unassignedSubjectSeesNoCluster', Array.isArray(bobClusters.data?.items) && bobClusters.data.items.length === 0, bobClusters.data?.items)
+    check('r1.unassignedClusterDetailNotFound', (await api(`/clusters/cluster-${CLUSTER}`)).status() === 404)
+    const bobNative = await api(`/clusters/cluster-${CLUSTER}/native-kubeconfig-availability`)
+    const bobNativeBody = await bobNative.json().catch(() => ({}))
+    check('native.notProvisioned.unmappedSubject', JSON.stringify(bobNativeBody).includes('NOT_PROVISIONED'), { status: bobNative.status(), body: bobNativeBody })
+    const bobKubeconfig = await api(`/clusters/cluster-${CLUSTER}/kubeconfig`)
+    const bobFile = put('bob-federated.kubeconfig', await bobKubeconfig.text())
+    await bob.context.close()
+    const bobResult = await kubectlAs(browser, runnable(readFileSync(bobFile, 'utf8'), 'bob'), 'dev-bob', pw.bob, ['-n', 'team-a', 'get', 'pods'])
     check('kubernetes.rbac.unboundIdentityForbidden', bobResult.code !== 0 && /Forbidden/.test(bobResult.stderr), bobResult.stderr)
     // Native Kubernetes access (ADR-046 two-role): a Secret-bound ServiceAccount token for the account mapped to alice.
     {

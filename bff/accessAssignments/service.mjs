@@ -572,8 +572,12 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     await sweep(writer, clusterId, await store.forCluster(clusterId), observed)
   }
 
-  // OK-269 C: R1 and kubeconfig issuance use a record only while its ServiceAccount is the instance it names (UID), as
-  // observed within the freshness window. Without an observation (writer not ready, list refused): none (fail closed).
+  // OK-269 C: R1 and kubeconfig issuance use a record only while its ServiceAccount is the instance it names (UID), and
+  // only in the namespaces observed now: a namespace-scoped record only in the namespace instance (UID) it was applied
+  // in. This is the reconcile's namespace-instance fence on the request path, so a deleted or same-name replaced
+  // namespace stops counting before the next reconcile pass. A namespace-scoped record without a recorded namespace UID
+  // (applied before OK-269 C) counts once the reconcile has recorded it (within one pass). Without an observation
+  // (writer not ready, list refused): none (fail closed). Returns [{ row, namespaces }] with at least one namespace.
   async function current(rows) {
     const observedFor = new Map()
     for (const clusterId of new Set(rows.map(row => row.cluster_id))) {
@@ -584,9 +588,19 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
       } catch { observed = undefined }
       const cached = observedCache.get(clusterId)
       observed ??= cached && now() - cached.at < NAMESPACE_TTL_MS ? cached : undefined
-      observedFor.set(clusterId, observed?.serviceAccounts ?? null)
+      observedFor.set(clusterId, observed?.serviceAccounts && observed.namespaces ? observed : null)
     }
-    return rows.filter(row => observedFor.get(row.cluster_id)?.get(row.service_account) === row.service_account_uid)
+    return rows.flatMap(row => {
+      const observed = observedFor.get(row.cluster_id)
+      if (!observed || observed.serviceAccounts.get(row.service_account) !== row.service_account_uid) return []
+      const status = namespaceStatus(row)
+      const namespaces = boundNamespaces(row).filter(namespace => {
+        const item = observed.namespaces.get(namespace)
+        if (!item?.uid) return false
+        return row.scope !== 'Namespace' || status[namespace]?.uid === item.uid
+      })
+      return namespaces.length ? [{ row, namespaces }] : []
+    })
   }
 
   return {
@@ -606,7 +620,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     /** R1 entries (same shape as nativeAssignments): one per bound namespace. Fail closed: an unavailable store yields none. */
     async entries() {
       try {
-        return (await current(await effective())).flatMap(row => boundNamespaces(row).map(namespace => ({ method: row.method, identityId: row.identity_id,
+        return (await current(await effective())).flatMap(({ row, namespaces }) => namespaces.map(namespace => ({ method: row.method, identityId: row.identity_id,
           clusterId: row.cluster_id, namespace, principal: { kind: 'ServiceAccount', name: row.service_account, uid: row.service_account_uid },
           environmentId: row.environment_id, tenantId: row.tenant_id, owner: 'console' })))
       } catch { return [] }
@@ -618,10 +632,11 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     async mapping(clusterId, subject) {
       if (!subject || !['Local', 'OIDC'].includes(subject.method) || typeof subject.id !== 'string') return undefined
       try {
-        const rows = await current((await effective()).filter(item => item.cluster_id === clusterId && item.method === subject.method && item.identity_id === subject.id))
+        const usable = await current((await effective()).filter(item => item.cluster_id === clusterId && item.method === subject.method && item.identity_id === subject.id))
+        const rows = usable.map(({ row }) => row)
         if (!rows.length || new Set(rows.map(row => row.service_account_uid)).size !== 1) return undefined
         const [first] = rows
-        const namespace = rows.some(row => row.scope === 'All') ? undefined : rows.flatMap(boundNamespaces).sort()[0]
+        const namespace = rows.some(row => row.scope === 'All') ? undefined : usable.flatMap(({ namespaces }) => namespaces).sort()[0]
         return Object.freeze({ providerId: subject.providerId, subjectId: subject.subjectId,
           serviceAccount: Object.freeze({ name: first.service_account, uid: first.service_account_uid }),
           ...(namespace ? { namespace } : {}), owner: 'console' })

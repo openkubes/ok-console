@@ -163,5 +163,6 @@ GRANT INSERT ON ok_identity.audit, ok_console.local_gateway_audit TO :"runtime_r
 GRANT USAGE ON SEQUENCE ok_identity.audit_event_id_seq, ok_console.authentication_audit_event_id_seq TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE ON ok_console.local_gateway_tokens TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE ON ok_console.local_gateway_credentials TO :"runtime_role";
+GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.native_issuer_custody TO :"runtime_role";
 GRANT SELECT ON ok_console.local_credential_policy TO :"runtime_role";
 COMMIT;

@@ -5,9 +5,11 @@ import { kubernetesRequest } from '../../access-gateway/renewal.mjs'
 // ADR-046 amendment (two-role access): one native issuer per explicitly enabled cluster. Each issuer holds its own
 // short-lived token for `openkubes-system/<issuer>` in memory, renews it with a TokenRequest for itself over the
 // cluster's pinned TLS, and never shares token, timer or readiness with another cluster or with the Access Gateway.
-// The seed is a protected read-only mount, never written back, logged or stored. It is read at start and, only while
-// the issuer is not ready (seed expired, renewal lost), again every SEED_RETRY_MS: a cluster owner's reseed then takes
-// effect without a Console restart (OK-269 Q3). A ready issuer never re-reads it.
+// The seed is a protected read-only mount, never written back or logged. It is read at start and, only while the issuer
+// is not ready (seed expired, renewal lost), again every SEED_RETRY_MS: a cluster owner's reseed then takes effect
+// without a Console restart (OK-269 Q3). A ready issuer never re-reads it. With custody (custody.mjs, founder-approved
+// 2026-12-25), each renewed token is also kept sealed in PostgreSQL, and start adopts the later-expiring of seed and
+// stored token, so a restart or upgrade within the token's lifetime recovers without a reseed.
 export const ISSUER_NAMESPACE = 'openkubes-system'
 export const ISSUER_LIFETIME_SECONDS = 3600
 const SKEW_SECONDS = 30
@@ -52,8 +54,10 @@ export const issuerKey = profile => JSON.stringify([profile.nativeIssuer.routeId
 export const writerProfileOf = profile => Object.freeze({ ...profile, nativeIssuer: Object.freeze({ ...profile.nativeIssuer,
   serviceAccount: profile.nativeIssuer.writer.serviceAccount, seedFile: profile.nativeIssuer.writer.seedFile }) })
 
+const NO_CUSTODY = Object.freeze({ load: async () => undefined, save: async () => false, forget: async () => {} })
+
 export function createIssuer(profile, { request = kubernetesRequest, readSeed = path => readFile(path, 'utf8'),
-  now = Date.now, schedule = (fn, ms) => setTimeout(fn, ms), cancel = clearTimeout } = {}) {
+  now = Date.now, schedule = (fn, ms) => setTimeout(fn, ms), cancel = clearTimeout, custody = NO_CUSTODY } = {}) {
   const native = profile.nativeIssuer
   const target = targetOf(profile)
   const state = { token: undefined, claims: undefined, timer: undefined, stopped: false, epoch: 0, failures: 0 }
@@ -70,16 +74,22 @@ export function createIssuer(profile, { request = kubernetesRequest, readSeed = 
   const plan = (delayMs) => later(renew, delayMs)
   // Not ready: watch the mounted seed (one timer per issuer, like renewal; never both).
   const planSeed = () => later(reseed, SEED_RETRY_MS)
-  async function adoptSeed() {
+  // Candidates: the mounted seed and the sealed stored token (another replica's or this Console's before a restart).
+  // Each passes the same custody check; the one that expires last wins. Neither is ever logged.
+  const candidate = async (read) => {
     try {
-      const seed = String(await readSeed(native.seedFile)).trim()
-      const claims = checkIssuerToken(native, seed, seconds())
-      if (state.stopped) return false
-      state.token = seed
-      state.claims = claims
-      state.failures = 0
-      return true
-    } catch { return false }
+      const token = String(await read() ?? '').trim()
+      return { token, claims: checkIssuerToken(native, token, seconds()) }
+    } catch { return undefined }
+  }
+  async function adoptSeed() {
+    const [seed, stored] = await Promise.all([candidate(() => readSeed(native.seedFile)), candidate(() => custody.load(profile))])
+    const best = [seed, stored].filter(Boolean).sort((a, b) => b.claims.exp - a.claims.exp)[0]
+    if (!best || state.stopped) return false
+    state.token = best.token
+    state.claims = best.claims
+    state.failures = 0
+    return true
   }
   async function reseed(epoch) {
     if (state.stopped || epoch !== state.epoch || usable()) return
@@ -107,6 +117,7 @@ export function createIssuer(profile, { request = kubernetesRequest, readSeed = 
       state.claims = claims
       state.failures = 0
       planRenewal()
+      void custody.save(profile, token, claims)
     } catch {
       if (state.stopped || epoch !== state.epoch) return
       state.failures += 1
@@ -137,12 +148,17 @@ export function createIssuer(profile, { request = kubernetesRequest, readSeed = 
       state.token = undefined
       state.claims = undefined
     },
+    // Disabled or replaced (not a shutdown): stop and discard this identity's stored token.
+    async retire() {
+      this.stop()
+      await custody.forget(profile)
+    },
   }
 }
 
 // One issuer per explicitly enabled cluster, keyed by its bound identity. A disabled or replaced profile stops the old
 // issuer (cancelling in-flight renewal and discarding its token) before a new one may start.
-export function createIssuerRegistry({ create = createIssuer } = {}) {
+export function createIssuerRegistry({ custody = NO_CUSTODY, create = profile => createIssuer(profile, { custody }) } = {}) {
   const issuers = new Map()
   return {
     async sync(profiles) {
@@ -153,8 +169,9 @@ export function createIssuerRegistry({ create = createIssuer } = {}) {
       for (const [clusterId, entry] of issuers) {
         const next = desired.get(clusterId)
         if (!next || issuerKey(next) !== entry.key) {
-          entry.issuer.stop()
           issuers.delete(clusterId)
+          if (entry.issuer.retire) await entry.issuer.retire()
+          else entry.issuer.stop()
         }
       }
       await Promise.all([...desired].filter(([clusterId]) => !issuers.has(clusterId)).map(async ([clusterId, profile]) => {

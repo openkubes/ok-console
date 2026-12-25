@@ -21,7 +21,15 @@ const token = (p: ReturnType<typeof profile>, { iat = T0, life = 3600, sub, saUi
   'kubernetes.io': { namespace: 'openkubes-system', serviceaccount: { name: p.nativeIssuer.serviceAccount.name, uid: saUid ?? p.nativeIssuer.serviceAccount.uid } },
 })
 
-function harness(p: ReturnType<typeof profile>, seed: string, respond?: (target: { apiOrigin: string }, bearer: string) => Promise<unknown>) {
+type Custody = { load: (p: unknown) => Promise<string | undefined>, save: (p: unknown, t: string, c: { exp: number }) => Promise<boolean>, forget: (p: unknown) => Promise<void> }
+const memoryCustody = (initial?: string) => {
+  const store: { token?: string } = { token: initial }
+  return { store, custody: {
+    load: vi.fn(async () => store.token), save: vi.fn(async (_p: unknown, t: string) => { store.token = t; return true }),
+    forget: vi.fn(async () => { store.token = undefined }) } satisfies Custody }
+}
+
+function harness(p: ReturnType<typeof profile>, seed: string, respond?: (target: { apiOrigin: string }, bearer: string) => Promise<unknown>, custody?: Custody) {
   let clock = T0 * 1000
   const timers: { fn: () => void, at: number }[] = []
   let current = seed
@@ -32,6 +40,7 @@ function harness(p: ReturnType<typeof profile>, seed: string, respond?: (target:
     request, readSeed, now: () => clock,
     schedule: (fn: () => void, ms: number) => { const timer = { fn, at: clock + ms }; timers.push(timer); return timer },
     cancel: (timer: unknown) => { const i = timers.indexOf(timer as never); if (i >= 0) timers.splice(i, 1) },
+    ...(custody ? { custody } : {}),
   })
   const advance = async (ms: number) => {
     clock += ms
@@ -205,6 +214,75 @@ describe('native issuer lifecycle', () => {
     await issuer.call({ method: 'DELETE', path: '/x' })
     expect(request.mock.calls[0][0]).toEqual({ apiOrigin: p.apiServer, apiCa: 'ca-1' })
     expect(request.mock.calls[0][1]).toMatchObject({ bearer: seed })
+  })
+})
+
+describe('native issuer custody: restart and upgrade recovery (OK-269 Q3)', () => {
+  it('a restart after the seed expired adopts the stored renewed token, renews it and stores the next one', async () => {
+    const p = profile(1)
+    // The Console renewed at T0-1000 (stored), then restarted at T0; the mounted seed expired long ago.
+    const { store, custody } = memoryCustody(token(p, { iat: T0 - 1000 }))
+    const { issuer, request, advance, timers, readSeed } = harness(p, token(p, { iat: T0 - 9000 }), undefined, custody)
+    expect(await issuer.start()).toBe(true)
+    expect(readSeed).toHaveBeenCalledOnce()
+    // Renewal planned from the stored token's own lifetime (iat + 2400 s).
+    expect(timers.map(timer => timer.at)).toEqual([(T0 - 1000 + 2400) * 1000])
+    await advance(1400_000)
+    expect(request).toHaveBeenCalledOnce()
+    expect(request.mock.calls[0][1]).toMatchObject({ bearer: token(p, { iat: T0 - 1000 }) })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(custody.save).toHaveBeenCalledOnce()
+    expect(store.token).toBe(token(p, { iat: T0 + 1400 }))
+  })
+
+  it('adopts whichever of seed and stored token expires later; a foreign or expired stored token is ignored', async () => {
+    const p = profile(1)
+    const fresher = memoryCustody(token(p, { iat: T0 - 100 }))
+    const a = harness(p, token(p, { iat: T0 - 2000 }), undefined, fresher.custody)
+    await a.issuer.start()
+    expect(a.timers.map(timer => timer.at)).toEqual([(T0 - 100 + 2400) * 1000])
+    const foreign = memoryCustody(token(p, { iat: T0, saUid: uid(999) }))
+    const b = harness(p, token(p, { iat: T0 - 2000 }), undefined, foreign.custody)
+    await b.issuer.start()
+    expect(b.timers.map(timer => timer.at)).toEqual([(T0 - 2000 + 2400) * 1000])
+    const expired = memoryCustody(token(p, { iat: T0 - 5000 }))
+    const c = harness(p, token(p, { iat: T0 - 9000 }), undefined, expired.custody)
+    expect(await c.issuer.start()).toBe(false)
+  })
+
+  it('fails closed when custody is unavailable (database or key) and nothing valid is mounted', async () => {
+    const p = profile(1)
+    const broken = { load: vi.fn(async () => { throw new Error('key unavailable') }), save: vi.fn(async () => false), forget: vi.fn(async () => {}) }
+    const { issuer, request } = harness(p, token(p, { iat: T0 - 9000 }), undefined, broken)
+    expect(await issuer.start()).toBe(false)
+    await expect(issuer.call({ method: 'GET', path: '/api' })).rejects.toThrow(IssuerUnavailable)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('a failed save never affects readiness; an unready issuer also picks up a token another replica stored', async () => {
+    const p = profile(1)
+    const { store, custody } = memoryCustody()
+    custody.save.mockImplementation(async () => false)
+    const { issuer, advance, now } = harness(p, token(p, { iat: T0 - 9000 }), undefined, custody)
+    expect(await issuer.start()).toBe(false)
+    store.token = token(p, { iat: Math.floor(now() / 1000) })
+    await advance(30_000)
+    expect(issuer.ready()).toBe(true)
+    await advance(2400_000)
+    expect(issuer.ready()).toBe(true)
+  })
+
+  it('the registry forgets the stored token of a disabled or replaced issuer, not on shutdown', async () => {
+    const forget = vi.fn(async () => {})
+    const custody = { load: vi.fn(async () => undefined), save: vi.fn(async () => true), forget }
+    const registry = createIssuerRegistry({ custody, create: (pr: unknown) => createIssuer(pr as never, { custody, readSeed: async () => 'x', schedule: () => undefined, cancel: () => {} }) })
+    const p1 = profile(1)
+    await registry.sync(new Map([['r1', p1]]))
+    registry.stopAll()
+    expect(forget).not.toHaveBeenCalled()
+    await registry.sync(new Map([['r1', p1]]))
+    await registry.sync(new Map())
+    expect(forget).toHaveBeenCalledWith(p1)
   })
 })
 

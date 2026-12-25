@@ -33,7 +33,7 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
   it('re-applies 001 onwards on a populated database without losing or rejecting rows', async () => {
     const directory = new URL('./postgres/', import.meta.url)
     const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
-    expect(files.at(-1)).toMatch(/^024_/)
+    expect(files.at(-1)).toMatch(/^025_/)
     const pool = new pg.Pool({ connectionString, max: 1, statement_timeout: 10000 })
     const client = await pool.connect()
     try {
@@ -83,7 +83,7 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
     const directory = new URL('./postgres/', import.meta.url)
     const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
     const sql = async (file: string) => readFile(new URL(file, directory), 'utf8')
-    for (const file of files.filter(name => /^01[89]_|^020_|^023_|^024_/.test(name))) expect(topLevelStatements(await sql(file)), file).toHaveLength(1)
+    for (const file of files.filter(name => /^01[89]_|^020_|^023_|^024_|^025_/.test(name))) expect(topLevelStatements(await sql(file)), file).toHaveLength(1)
     const suffix = randomUUID().replaceAll('-', '').slice(0, 12)
     const database = `ok_migration_020_${suffix}`
     const writer = `ok_enrollment_writer_${suffix}`

@@ -138,7 +138,7 @@ certificate functions cannot write URI SANs. Issue it with openssl, as `scripts/
 
 ## Add-ons
 Add-ons are compiled into the Console image. `addOns.enabled` decides which of them this installation shows (default:
-`[resource-explorer, observability, security-posture]`; `[]` enables none). These values are the authoritative source (GitOps): there is no
+`[resource-explorer, observability, security-posture, resource-map]`; `[]` enables none). These values are the authoritative source (GitOps): there is no
 runtime toggle, and a change rolls out like any other value change. An unknown id refuses startup. Enablement controls
 navigation and pages only; every data read stays authorized per request by the Console server and Kubernetes RBAC.
 

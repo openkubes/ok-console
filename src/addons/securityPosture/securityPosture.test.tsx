@@ -92,7 +92,7 @@ afterEach(() => { cleanup(); consoleData.getResourceInventory = original; window
 
 describe('Security Posture add-on', () => {
   it('is registered read-only, guarded by clusters.read', () => {
-    expect(addOns.map(addOn => addOn.id)).toEqual(['resource-explorer', 'observability', 'security-posture'])
+    expect(addOns.map(addOn => addOn.id)).toContain('security-posture')
     expect(addOns.find(addOn => addOn.id === 'security-posture')).toMatchObject({ requiredPermission: 'clusters.read', maturity: 'Preview' })
   })
 

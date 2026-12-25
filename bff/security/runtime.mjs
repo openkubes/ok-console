@@ -444,7 +444,7 @@ export const createSessionRuntime = async ({
       let discovery
       let retryAt = Date.now() + 2000
       oidcHandler = handler ?? (async input => {
-        if (!['/api/console/v0/auth/oidc/start', '/api/console/v0/auth/oidc/callback'].includes(input.pathname)) return false
+        if (!['/api/console/v0/auth/oidc/start', '/api/console/v0/auth/oidc/callback', '/api/console/v0/auth/oidc/logout'].includes(input.pathname)) return false
         if (isolatedLocal && !handler && !discovery && Date.now() >= retryAt) {
           discovery = discover().then(protocol => { handler = createHandler(protocol) }).catch(() => {})
             .finally(() => { retryAt = Date.now() + 2000; discovery = undefined })

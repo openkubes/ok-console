@@ -277,6 +277,7 @@ export const startHarness = async () => {
     .replace('__CLIENT_SECRET__', state.clientSecret)
     .replace('__REDIRECT_URI__', `${origin}/api/console/v0/auth/oidc/callback`)
     .replace('__CONSOLE_ORIGIN__', origin)
+    .replace('__POST_LOGOUT_URI__', `${origin}/`)
     .replace('__MAPPED_PASSWORD__', state.passwords.mapped)
     .replace('__UNMAPPED_PASSWORD__', state.passwords.unmapped)
   state.realmFile = await put(state, 'realm-ok-e2e.json', realm, 0o644)

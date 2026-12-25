@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { CSRF_COOKIE, SESSION_COOKIE, SESSION_PATH, cookie, databaseNow, query, sessionRequest, sessionsSince, signInMapped } from './support'
+import { CSRF_COOKIE, SESSION_COOKIE, SESSION_PATH, confirmIdentityProviderLogout, cookie, databaseNow, query, sessionRequest, sessionsSince, signInMapped } from './support'
 
 test('AC8: sign-out revokes the server-side session and clears the session and CSRF cookies', async ({ page, context }) => {
   const since = await databaseNow()
@@ -21,6 +21,8 @@ test('AC8: sign-out revokes the server-side session and clears the session and C
   for (const name of [SESSION_COOKIE, CSRF_COOKIE]) {
     expect(cleared.some((value) => value.startsWith(`${name}=;`) && /Max-Age=0/i.test(value))).toBe(true)
   }
+  // F-3: only after the confirmed revocation does the browser end the identity provider session.
+  await confirmIdentityProviderLogout(page)
   await expect(page.getByRole('button', { name: /^Sign out of / })).toHaveCount(0)
   await expect(page.getByRole('heading', { name: /Welcome to/ })).toBeVisible()
   expect(await cookie(context, SESSION_COOKIE)).toBeUndefined()

@@ -21,6 +21,29 @@ const response = () => {
 const transaction = { codeVerifier: 'verifier-123', state: 'state-123', nonce: 'nonce-123' }
 
 describe('OIDC HTTP flow', () => {
+  it('F-3: redirects to the end_session_endpoint with only the fixed Console origin, reading no input', async () => {
+    const endSessionUrl = vi.fn((redirect: string) => new URL(`https://id.example/logout?client_id=console&post_logout_redirect_uri=${encodeURIComponent(redirect)}`))
+    const handler = createOidcHttpHandler({
+      protocol: { endSessionUrl }, transactionStore: {}, sessionStore: {}, identityMapper: () => null,
+      redirectUri: 'https://console.example/api/console/v0/auth/oidc/callback',
+    })
+    const target = response()
+    const request = { method: 'GET', headers: { referer: 'https://attacker.invalid/' }, url: '/api/console/v0/auth/oidc/logout?post_logout_redirect_uri=https://attacker.invalid/' }
+    expect(await handler({ request, response: target, pathname: '/api/console/v0/auth/oidc/logout', correlationId: 'corr-00000000-0000-4000-8000-000000000000' })).toBe(true)
+    expect(endSessionUrl).toHaveBeenCalledExactlyOnceWith('https://console.example/')
+    expect(target.result).toMatchObject({ status: 303, headers: { Location: 'https://id.example/logout?client_id=console&post_logout_redirect_uri=https%3A%2F%2Fconsole.example%2F', 'Cache-Control': 'no-store' } })
+
+    // Without an end_session_endpoint the browser simply returns to the Console.
+    const fallback = response()
+    await createOidcHttpHandler({ protocol: { endSessionUrl: () => undefined }, transactionStore: {}, sessionStore: {}, identityMapper: () => null,
+      redirectUri: 'https://console.example/api/console/v0/auth/oidc/callback' })({ request, response: fallback, pathname: '/api/console/v0/auth/oidc/logout', correlationId: 'corr-00000000-0000-4000-8000-000000000000' })
+    expect(fallback.result).toMatchObject({ status: 303, headers: { Location: 'https://console.example/' } })
+
+    const post = response()
+    await handler({ request: { ...request, method: 'POST' }, response: post, pathname: '/api/console/v0/auth/oidc/logout', correlationId: 'corr-00000000-0000-4000-8000-000000000000' })
+    expect(post.result.status).toBe(405)
+  })
+
   it('starts Authorization Code + PKCE with one-time server state', async () => {
     const create = vi.fn(async () => ({ cookie: '__Host-ok_console_oidc=reference; Secure; HttpOnly' }))
     const protocol = {

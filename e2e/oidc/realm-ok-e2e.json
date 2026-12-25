@@ -17,7 +17,7 @@
       "serviceAccountsEnabled": false,
       "redirectUris": ["__REDIRECT_URI__"],
       "webOrigins": ["__CONSOLE_ORIGIN__"],
-      "attributes": { "pkce.code.challenge.method": "S256" }
+      "attributes": { "pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "__POST_LOGOUT_URI__" }
     }
   ],
   "users": [

@@ -236,7 +236,7 @@ cmd_up() {
   # Checked before migrate: migrations replay only while no BFF (an audit writer) runs.
   if [ -n "$(bff_pid || true)" ]; then say "BFF already running (pid $(bff_pid)); use 'make dev-restart' to reload."; return; fi
   ensure_state; ensure_pg; migrate
-  if [ "$CLUSTERS" = kind ]; then ensure_clusters; write_enrollment; configure_gateway; fi
+  if [ "$CLUSTERS" = kind ]; then ensure_clusters; write_enrollment; configure_gateway; configure_native; fi
   write_env
   port_busy "$BFF_PORT" && die "Port $BFF_PORT is in use; set OKDEV_BFF_PORT."
   if [ "${OKDEV_SKIP_BUILD:-false}" != true ]; then

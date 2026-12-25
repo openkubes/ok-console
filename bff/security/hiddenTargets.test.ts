@@ -8,6 +8,8 @@ import addFormats from 'ajv-formats'
 import { describe, expect, it } from 'vitest'
 import { normalizeResourceInventory } from '../resourceInventory.mjs'
 import { resourceInventoryFixture } from '../../src/addons/resourceExplorer/fixture'
+import { withoutHiddenTargets, type ObservedResourceInventory } from '../../src/addons/resourceExplorer/model'
+import { policyCoverage } from '../../src/addons/securityPosture/model'
 import { RESOURCES, restrictSnapshot } from './assignments.mjs'
 import { createKubernetesDecisions } from './kubernetesDecisions.mjs'
 
@@ -17,8 +19,10 @@ const SA = { kind: 'ServiceAccount', name: 'ok-dev-0123456789ab', uid: '00000000
 const CLUSTER = 'cluster-ok-shared'
 
 // What Kubernetes allows the Developer's ServiceAccount to list, per namespace (a LocalSubjectAccessReview fake).
-async function wire(allowed: Record<string, string[]>) {
-  const inventory = normalizeResourceInventory(structuredClone(resourceInventoryFixture(CLUSTER)))
+async function wire(allowed: Record<string, string[]>, change: (raw: Loose) => void = () => {}) {
+  const raw = structuredClone(resourceInventoryFixture(CLUSTER)) as Loose
+  change(raw)
+  const inventory = normalizeResourceInventory(raw)
   const call = async (_cluster: string, review: { body: { spec: { resourceAttributes: { namespace: string, resource: string } } } }) => {
     const { namespace, resource } = review.body.spec.resourceAttributes
     return { status: 201, json: { status: { allowed: (allowed[namespace] ?? []).includes(resource) } } }
@@ -69,6 +73,43 @@ describe('hidden-target rule at the response boundary (R1)', () => {
     expect(value.kinds.ingresses.releasedNamespaces).toEqual(['demo', 'shop'])
     expect(value.kinds.services).toEqual({ status: 'withheld', truncated: false, items: [] })
     expect(value.kinds.namespaces.items.map((row: Loose) => row.name)).toEqual(['demo', 'shop'])
+  })
+
+  it('keeps a truncated NetworkPolicy list incomplete through R1 to Security Posture, never confirmed absence', async () => {
+    // Codex re-review: R1 cleared every truncation hint, so a cut-off policy list reached Posture as complete and a
+    // namespace without a listed policy read as "None".
+    const both = { demo: ['networkpolicies'], shop: ['networkpolicies'] }
+    const coverage = (value: Loose) => policyCoverage(withoutHiddenTargets(value as ObservedResourceInventory) as ObservedResourceInventory, '')
+    const shopOf = (value: Loose) => coverage(value).rows.find(row => row.link.name === 'shop')
+    const { value } = await wire(both, raw => { raw.kinds.networkpolicies.truncated = true })
+    expect(value.kinds.networkpolicies).toMatchObject({ status: 'observed', truncated: true, releasedNamespaces: ['demo', 'shop'] })
+    expect(shopOf(value)).toMatchObject({ policies: null, atLeast: false })
+    expect(coverage(value).rows.find(row => row.link.name === 'demo')).toMatchObject({ policies: 2, atLeast: true })
+    expect(coverage(value)).toMatchObject({ truncated: true, uncovered: 0, unknown: 1 })
+    // The same session with a complete list: only then is shop's absence of policies confirmed.
+    const complete = await wire(both)
+    expect(complete.value.kinds.networkpolicies.truncated).toBe(false)
+    expect(shopOf(complete.value)).toMatchObject({ policies: 0 })
+    expect(coverage(complete.value)).toMatchObject({ uncovered: 1, unknown: 0 })
+    // Other kinds still drop the cluster-wide hint, which describes namespaces outside the assignment.
+    const pods = await wire({ demo: ['pods'] }, raw => { raw.kinds.pods.truncated = true })
+    expect(pods.value.kinds.pods.truncated).toBe(false)
+  })
+
+  it('never names the namespace of a withheld Event target outside the session scope', async () => {
+    // An Event released in demo about a Pod in payments, a namespace the session is not assigned.
+    const { text, value } = await wire(developer, raw => {
+      const template = raw.kinds.events.items.find((row: Loose) => row.reason === 'ScalingReplicaSet')
+      raw.kinds.events.items.push({ ...template, name: 'ledger-0.17a', uid: 'ledger-event-uid', reason: 'Killing',
+        object: { kind: 'Pod', name: 'ledger-0', namespace: 'payments-restricted' } })
+    })
+    const event = value.kinds.events.items.find((row: Loose) => row.uid === 'ledger-event-uid')
+    expect(event).toMatchObject({ namespace: 'demo', object: { kind: 'Pod', name: null, namespace: null }, hiddenReferences: ['object'] })
+    expect(text).not.toContain('payments-restricted')
+    expect(text).not.toContain('"ledger-0"')
+    // A hidden target in the Event's own released namespace keeps that namespace, which the session already sees.
+    const scaling = value.kinds.events.items.find((row: Loose) => row.reason === 'ScalingReplicaSet')
+    expect(scaling.object).toEqual({ kind: 'Deployment', name: null, namespace: 'demo' })
   })
 
   it('is valid against the presentation contract and the browser validator, which keep every redaction', async () => {

@@ -99,7 +99,8 @@ const withheldKind = () => ({ status: 'withheld', truncated: false, items: [] })
  * allows `list` on that resource; a kind with no such namespace is `withheld` (never an empty list that would read as
  * "nothing exists"). Namespaces: only assigned ones. Nodes, PersistentVolumes and StorageClasses: withheld (cluster-scoped;
  * no namespace grant covers them). A kind missing from an older snapshot (stored before the kind existed) is unavailable.
- * Truncation hints are cleared: they describe the whole cluster, including namespaces outside the assignment.
+ * Truncation hints are cleared (they describe the whole cluster, including namespaces outside the assignment), except for
+ * NetworkPolicies, where an incomplete list must not read as confirmed absence.
  * A kind the Producer could not list keeps its honest forbidden/unavailable status.
  * Each released namespaced kind lists its `releasedNamespaces`, so "none in this namespace" is never confused with
  * "not visible in this namespace". Nested references (owners, Node, Service, StorageClass, Ingress backends, scale
@@ -123,7 +124,10 @@ export function restrictResourceInventory(inventory, namespaces, allows) {
     if (entry.status !== 'observed') return [kind, entry]
     const permittedNamespaces = [...assigned].filter(namespace => allows(namespace, kind))
     if (!permittedNamespaces.length) return [kind, withheldKind()]
-    return [kind, { status: 'observed', truncated: false, releasedNamespaces: [...permittedNamespaces].sort(),
+    // NetworkPolicies keep the Producer's truncation hint: Security Posture reads a namespace without a listed policy
+    // as "none" only when the list is complete, so an incomplete list must never reach it as complete. The hint says
+    // only that the cluster-wide list reached its bound; other kinds keep clearing it.
+    return [kind, { status: 'observed', truncated: kind === 'networkpolicies' && entry.truncated, releasedNamespaces: [...permittedNamespaces].sort(),
       items: release(kind, entry.items.filter(item => permittedNamespaces.includes(item.namespace))) }]
   }))
   return {

@@ -338,7 +338,11 @@ export function withoutHiddenReferences(kind, item, visible) {
   if (kind === 'persistentvolumeclaims' && item.storageClass && !keep('storageClass', sees('StorageClass', null))) out.storageClass = null
   if (kind === 'ingresses' && item.services) out.services = item.services.map(name => name === null || keep('services', sees('Service', namespace)) ? name : null)
   if (kind === 'horizontalpodautoscalers' && item.target?.name && !keep('target', sees(item.target.kind, namespace))) out.target = { kind: item.target.kind, name: null }
-  if (kind === 'events' && item.object?.name && !keep('object', sees(item.object.kind, item.object.namespace))) out.object = { ...item.object, name: null }
+  // A hidden Event target keeps its kind; its namespace stays only when it is the Event's own (released) namespace, so a
+  // namespace outside the session's scope is never named either.
+  if (kind === 'events' && item.object?.name && !keep('object', sees(item.object.kind, item.object.namespace))) {
+    out.object = { kind: item.object.kind, name: null, namespace: item.object.namespace === namespace ? item.object.namespace : null }
+  }
   if (!hidden.size) return item
   out.hiddenReferences = [...new Set([...(item.hiddenReferences ?? []), ...hidden])].sort()
   return out

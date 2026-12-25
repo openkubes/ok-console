@@ -66,6 +66,9 @@ For a namespace-limited session, two more rules apply:
   `hiddenReferences`. This applies to `ownerRefs`, `nodeName`, `serviceName`, `storageClass`, Ingress `services`, the
   scale `target` and the Event `object`. Cluster-scoped objects and kinds outside the inventory are never named to such
   a session.
+- A hidden Event `object` keeps its `namespace` only when it is the Event's own namespace; any other namespace is `null`.
+- `truncated` is `false` for released kinds, because the Producer's hint describes the whole cluster. NetworkPolicies are
+  the exception: their hint is kept, so an incomplete policy list is never read as "no policy".
 
 ## Envelope decisions
 

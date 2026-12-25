@@ -26,9 +26,9 @@ beforeAll(async () => {
   void oidcIssuer; void oidcClientId; void oidcIssuerCa
   const issuer = (n: number, accounts: unknown[]) => ({ enabled: true, enrollmentId: uid(n), serviceAccount: { name: 'console-issuer', uid: uid(n + 1) }, seedFile: '/run/secrets/seed', accounts })
   const entries = [
-    { ...target, nativeIssuer: issuer(1, [account('installation-local', adminId, 'own-local', 10), account('kc', 'sub-own', 'own-oidc', 11),
-      account('kc', 'sub-foreign', 'foreign-subject-on-own-cluster', 12), account('kc', 'sub-unknown', 'unknown-subject', 13)]) },
-    { ...target, routeId: foreignRoute.id, clusterUid: otherUid, nativeIssuer: issuer(3, [account('installation-local', adminId, 'foreign-local', 20), account('kc', 'sub-own', 'foreign-cluster-oidc', 21)]) },
+    { ...target, nativeIssuer: issuer(1, [account('installation-local', adminId, 'ok-dev-own-local', 10), account('kc', 'sub-own', 'ok-dev-own-oidc', 11),
+      account('kc', 'sub-foreign', 'ok-dev-foreign-subject-on-own-cluster', 12), account('kc', 'sub-unknown', 'ok-dev-unknown-subject', 13)]) },
+    { ...target, routeId: foreignRoute.id, clusterUid: otherUid, nativeIssuer: issuer(3, [account('installation-local', adminId, 'ok-dev-foreign-local', 20), account('kc', 'sub-own', 'ok-dev-foreign-cluster-oidc', 21)]) },
   ]
   const profiles = await loadKubeconfigProfiles('/mounted/profiles.json', new Map([[route.id, route], [foreignRoute.id, foreignRoute]]), async () => Buffer.from(JSON.stringify(entries)))
   directory = { federated: federatedEntries(subjects, { providerId: 'kc', environmentId: route.environmentId }), kubernetesAccounts: nativeEntries(profiles) }
@@ -57,10 +57,10 @@ describe('D3 directory over real runtime projections (two tenants)', () => {
     expect(view).toEqual({
       federated: [
         { identityId: 'own-id', displayName: 'Own Operator', providerId: 'kc', permissions: ['clusters.read'],
-          kubernetesAccounts: [{ clusterId: `cluster-${route.clusterName}`, clusterName: route.clusterName, serviceAccount: 'own-oidc', namespace: 'ns-own-oidc' }] },
+          kubernetesAccounts: [{ clusterId: `cluster-${route.clusterName}`, clusterName: route.clusterName, serviceAccount: 'ok-dev-own-oidc', namespace: 'ns-ok-dev-own-oidc' }] },
         { identityId: 'shared-id', displayName: 'Shared Operator', providerId: 'kc', permissions: ['clusters.read'], kubernetesAccounts: [] },
       ],
-      localAccounts: [{ accountId: adminId, clusterId: `cluster-${route.clusterName}`, clusterName: route.clusterName, serviceAccount: 'own-local', namespace: 'ns-own-local' }],
+      localAccounts: [{ accountId: adminId, clusterId: `cluster-${route.clusterName}`, clusterName: route.clusterName, serviceAccount: 'ok-dev-own-local', namespace: 'ns-ok-dev-own-local' }],
     })
     // Foreign tenant, foreign cluster, foreign/unknown subjects, raw IdP subject IDs and ownership tags never leave the server.
     expect(body).not.toMatch(/tenant-b|foreign|unknown|sub-own|sub-shared|subjectId|tenantId|environmentId/)

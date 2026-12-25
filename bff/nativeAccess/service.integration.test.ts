@@ -233,9 +233,9 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
         seedFile: `/seed/${cluster.name}`, audience: AUD, lifetimeSeconds: 28800, clusterName: cluster.name, clusterId: `cluster-${cluster.name}`,
         routeId: `route-${cluster.name}`, generation: randomBytes(32).toString('hex'), environmentId: ENV, tenantId: TENANT,
         accounts: [
-          { providerId: 'installation-local', subjectId: local, serviceAccount: { name: 'dev-a', uid: devUid }, namespace: 'app-a' },
-          { providerId: 'installation-local', subjectId: disabled, serviceAccount: { name: 'dev-off', uid: randomUUID() } },
-          ...(i === 0 ? [{ providerId: oidc.providerId, subjectId: oidc.subjectId, serviceAccount: { name: 'dev-o', uid: oidcUid } }] : []),
+          { providerId: 'installation-local', subjectId: local, serviceAccount: { name: 'ok-dev-a', uid: devUid }, namespace: 'app-a' },
+          { providerId: 'installation-local', subjectId: disabled, serviceAccount: { name: 'ok-dev-off', uid: randomUUID() } },
+          ...(i === 0 ? [{ providerId: oidc.providerId, subjectId: oidc.subjectId, serviceAccount: { name: 'ok-dev-o', uid: oidcUid } }] : []),
         ],
         ...overrides },
     }
@@ -667,7 +667,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     const store = createNativeStore(canonicalPool, { installationId: 'test', environmentId: ENV, tenantId: TENANT })
     const grant = { grant_id: randomUUID(), account_id: local, revision: randomBytes(32).toString('hex'), lifetime_seconds: 600, route_id: 'route-alpha',
       cluster_uid: enrollments[0].uid, enrollment_id: enrollments[0].intent, service_account: 'dev-a', service_account_uid: randomUUID(),
-      anchor_name: 'dev-a-cred-' + randomBytes(16).toString('hex') }
+      anchor_name: 'ok-dev-a-cred-' + randomBytes(16).toString('hex') }
     await expect(store.journal(grant, randomUUID())).resolves.toEqual({ journaled: true })
     let locked = false
     const started = Date.now()
@@ -1100,7 +1100,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
         nativeIssuer: { enabled: true, enrollmentId: outboundEnrollment.intent, serviceAccount: { name: 'console-issuer', uid: gamma.issuerUid },
           seedFile: '/seed/gamma', audience: AUD, lifetimeSeconds: 28800, clusterName: 'gamma', clusterId: 'cluster-gamma',
           routeId: 'gamma', generation: randomBytes(32).toString('hex'), environmentId: ENV, tenantId: TENANT, outbound: true,
-          accounts: [{ providerId: 'installation-local', subjectId: local, serviceAccount: { name: 'dev-a', uid: devUid }, namespace: 'app-a' }],
+          accounts: [{ providerId: 'installation-local', subjectId: local, serviceAccount: { name: 'ok-dev-a', uid: devUid }, namespace: 'app-a' }],
           ...overrides },
         ...top,
       } as unknown as ReturnType<typeof profileFor>

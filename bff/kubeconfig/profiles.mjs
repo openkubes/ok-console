@@ -61,6 +61,16 @@ const serviceAccount = value => {
   exactKeys(value, ['name', 'uid'])
   return Object.freeze({ name: label(value.name), uid: uuid(value.uid) })
 }
+// File-mapped (GitOps) Developer ServiceAccounts are named ok-dev-<name>, so the cluster's issuer guard lets the Console
+// mint for them and the developer-workloads guard applies to them, exactly as to Console-assigned identities. The
+// Console-assigned shape (ok-dev-<12 hex>) is reserved for the Console writer.
+const FILE_MAPPED_SA = /^ok-dev-[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
+const CONSOLE_ASSIGNED_SA = /^ok-dev-[a-f0-9]{12}$/
+const fileMappedServiceAccount = value => {
+  const parsed = serviceAccount(value)
+  if (!FILE_MAPPED_SA.test(parsed.name) || CONSOLE_ASSIGNED_SA.test(parsed.name)) throw invalid()
+  return parsed
+}
 
 const absolute = value => { if (typeof value !== 'string' || !value.startsWith('/') || hasControls(value)) throw invalid(); return value }
 
@@ -117,7 +127,7 @@ function nativeIssuer(value, route) {
     const key = JSON.stringify([entry.providerId, entry.subjectId])
     if (subjects.has(key)) throw invalid()
     subjects.add(key)
-    return Object.freeze({ providerId: entry.providerId, subjectId: entry.subjectId, serviceAccount: serviceAccount(entry.serviceAccount),
+    return Object.freeze({ providerId: entry.providerId, subjectId: entry.subjectId, serviceAccount: fileMappedServiceAccount(entry.serviceAccount),
       ...(entry.namespace === undefined ? {} : { namespace: label(entry.namespace) }) })
   })
   if (new Set(accounts.map(item => item.serviceAccount.uid)).size !== accounts.length) throw invalid()

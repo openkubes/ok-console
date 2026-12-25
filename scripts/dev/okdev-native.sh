@@ -18,7 +18,7 @@
 #     openkubes-access/ok-super-admin, and the native profile's `superAdmin` mapping, so every enabled Super Admin gets a
 #     full-administration kubeconfig. Unset or false: okdev removes that binding and ServiceAccount (their kubeconfigs
 #     stop working) and Super Admins use normal assignments.
-# Plus the demo fixture: namespace demo (Pod Security restricted), the file-mapped Developer ServiceAccount dev-<name>
+# Plus the demo fixture: namespace demo (Pod Security restricted), the file-mapped Developer ServiceAccount ok-dev-<name>
 # with a small read Role in demo, and two demo Deployments.
 
 NATIVE=${OKDEV_NATIVE_CLUSTER:-}
@@ -26,7 +26,7 @@ NATIVE_PORT=${OKDEV_NATIVE_PRODUCER_PORT:-8795}
 NATIVE_ROUTE=${NATIVE:+$NATIVE-pull}
 NATIVE_NS=openkubes-observer
 NATIVE_READY=false
-NATIVE_SA_PREFIX=dev-
+NATIVE_SA_PREFIX=ok-dev-
 NATIVE_WRITER=console-writer
 NATIVE_SUPER_ADMIN=ok-super-admin
 

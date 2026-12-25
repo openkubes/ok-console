@@ -182,6 +182,7 @@ spec:
             - { name: OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE, value: /run/secrets/ok-console/local/pepper }
             # Exceptional file-provisioned access stays off: there is no bootstrap credential.
             - { name: OK_CONSOLE_LOCAL_ACCESS_MODE, value: disabled }
+            - { name: OK_CONSOLE_ADDONS, value: {{ join "," .Values.addOns.enabled | quote }} }
             - { name: OK_CONSOLE_LOCAL_IDENTITY_ENABLED, value: {{ $local | quote }} }
             {{- if $local }}
             - { name: OK_CONSOLE_PROFILE, value: {{ .Values.identity.local.profile | quote }} }

@@ -67,10 +67,11 @@ export const createRuntimeHttpHandler = ({
   brandingAssets = null,
   brandingDocument = null,
   deploymentPolicy = null,
+  addOns = null,
   readAsset = readFile,
   statAsset = stat,
 }) => {
-  const installation = installationDocument({ branding: brandingDocument, deploymentPolicy })
+  const installation = installationDocument({ branding: brandingDocument, deploymentPolicy, addOns })
   return async (request, response) => {
     // Send these targets to the BFF before normalization so all operation denials are audited.
     if (kubeconfigEnabled && classifyKubeconfigTarget(request.url)) {

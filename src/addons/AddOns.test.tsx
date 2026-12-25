@@ -5,6 +5,8 @@ import { AddOns, AddOnsNavLink } from './AddOns'
 import { ADD_ON_ID, ADD_ON_MATURITIES, ADD_ON_PERMISSIONS, type AddOn, type AddOnPageProps } from './contract'
 import { addOns } from './registry'
 import { addOnRoute } from './routes'
+import { AddOnEnablementProvider } from './enablement'
+import { INSTALLED_ADD_ONS } from '../../bff/addOns.mjs'
 
 const navigate = (hash: string) => act(() => {
   window.location.hash = hash
@@ -147,5 +149,36 @@ describe('add-on session binding', () => {
     view.unmount()
     act(() => ends[1]())
     expect(onSessionEnded).toHaveBeenCalledOnce()
+  })
+})
+
+describe('installation enablement (Add-on Lifecycle, Increment A)', () => {
+  const host = (enabled: readonly string[] | null) => render(<AddOnEnablementProvider enabled={enabled}>
+    <AddOns data={data} generation={1} session={session} onSessionEnded={() => {}}/></AddOnEnablementProvider>)
+
+  it('the BFF knows exactly the add-ons of this release', () => {
+    expect(addOns.map((addOn) => addOn.id)).toEqual([...INSTALLED_ADD_ONS])
+  })
+
+  it('lists only enabled add-ons and says the installation decides', () => {
+    host([addOns[1].id])
+    const grid = screen.getByRole('region', { name: 'Available add-ons' })
+    expect(within(grid).getAllByRole('article').map((card) => within(card).getByRole('heading').textContent)).toEqual([addOns[1].name])
+    expect(screen.getByText(/disabled for this installation\. The installation's configuration \(Helm or GitOps\) decides/)).toBeInTheDocument()
+  })
+
+  it('a disabled add-on route shows no page, only that it is disabled', () => {
+    navigate(`#/addons/${addOns[0].id}`)
+    host([addOns[1].id])
+    expect(screen.getByRole('status')).toHaveTextContent('This add-on is disabled for this installation.')
+    expect(screen.queryByRole('link', { name: '← All add-ons' })).toBeNull()
+  })
+
+  it('none enabled: an empty catalog; not published: every installed add-on', () => {
+    host([])
+    expect(screen.getByText('No add-ons are enabled for this installation.')).toBeInTheDocument()
+    cleanup()
+    host(null)
+    expect(within(screen.getByRole('region', { name: 'Available add-ons' })).getAllByRole('article')).toHaveLength(addOns.length)
   })
 })

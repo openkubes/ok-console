@@ -2,7 +2,8 @@ import type { ComponentType } from 'react'
 import type { PlatformSnapshot } from '../domain/contracts'
 
 // First-party Console Add-ons. OpenKubes owns this contract. Add-ons are compiled into the Console and
-// listed in a static registry. There is no loader, manifest, remote code, SDK or per-installation enablement.
+// listed in a static registry. There is no loader, manifest, remote code or SDK. An installation enables a subset
+// declaratively (Helm/GitOps `addOns.enabled`, published by the BFF; bff/addOns.mjs). Enablement is not authorization.
 
 // Read permissions the Console BFF enforces. An add-on declares the one that guards the data it reads.
 // The BFF decides on every request. Neither this declaration nor navigation is an authorization boundary.

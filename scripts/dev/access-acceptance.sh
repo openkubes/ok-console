@@ -119,6 +119,7 @@ expect_refused "Viewer: create Service refused" "forbidden" -- viewer create ser
 if [ "$VIEWER_NS" = "$NS" ]; then
   expect_refused "Viewer: patch Deployment refused" "forbidden" -- viewer patch deployment "$RUN-web" --type=merge -p '{"metadata":{"labels":{"v":"x"}}}'
   expect_refused "Viewer: scale Deployment refused" "forbidden" -- viewer scale deployment "$RUN-web" --replicas=3
+  sleep 2  # kubectl refuses a second restart within one second client-side; give the Viewer a clean attempt
   expect_refused "Viewer: rollout restart refused" "forbidden" -- viewer rollout restart deployment "$RUN-web"
   expect_refused "Viewer: delete ConfigMap refused" "forbidden" -- viewer delete configmap "$RUN-cm"
   expect_refused "Viewer: delete Service refused" "forbidden" -- viewer delete service "$RUN-svc"
@@ -139,7 +140,7 @@ pod "$RUN-aud" "      volumes: [{name: tok, projected: {sources: [{serviceAccoun
   && fail "Editor: projected token for another audience refused (was allowed)" \
   || { grep -Eqi "audience|developer-usable|denied" "$OUT/last" && pass "Editor: projected token for another audience refused" || fail "Editor: projected token for another audience refused (other reason)"; }
 expect_refused "Editor: exec refused" "forbidden" -- editor exec "deployment/$RUN-web" -- true
-expect_refused "Editor: port-forward refused (auth can-i)" "^no" -- editor auth can-i create pods/portforward
+expect_refused "Editor: port-forward refused (auth can-i)" "^no" -- editor auth can-i create pods --subresource=portforward
 expect_refused "Editor: kube-system refused" "forbidden" -- k "$EDITOR_KUBECONFIG" -n kube-system create configmap "$RUN-x" --from-literal=a=1
 expect_refused "Editor: create ServiceAccount refused" "forbidden" -- editor create serviceaccount "$RUN-sa2"
 cat <<YAML | editor apply -f - >"$OUT/last" 2>&1 && fail "Editor: Service with externalIPs refused (was allowed)" \

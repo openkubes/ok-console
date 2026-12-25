@@ -9,7 +9,8 @@ export type Tone = 'ready' | 'pending' | 'failed' | 'unknown'
 export type Status = { label: string, tone: Tone }
 
 export type KindMeta = { key: ResourceKindKey, label: string, singular: string, kubernetesKind: string, group: string, namespaced: boolean }
-// The twelve kinds of openkubes.resource-inventory/v1, in navigation order.
+// The twelve kinds of openkubes.resource-inventory/v1, in navigation order, grouped as Workloads, Traffic, Storage and Cluster.
+// Configuration and Security & RBAC groups appear only with kinds the inventory actually releases (none yet).
 export const KINDS: readonly KindMeta[] = [
   { key: 'pods', label: 'Pods', singular: 'Pod', kubernetesKind: 'Pod', group: 'Workloads', namespaced: true },
   { key: 'deployments', label: 'Deployments', singular: 'Deployment', kubernetesKind: 'Deployment', group: 'Workloads', namespaced: true },
@@ -18,11 +19,11 @@ export const KINDS: readonly KindMeta[] = [
   { key: 'daemonsets', label: 'DaemonSets', singular: 'DaemonSet', kubernetesKind: 'DaemonSet', group: 'Workloads', namespaced: true },
   { key: 'jobs', label: 'Jobs', singular: 'Job', kubernetesKind: 'Job', group: 'Workloads', namespaced: true },
   { key: 'cronjobs', label: 'CronJobs', singular: 'CronJob', kubernetesKind: 'CronJob', group: 'Workloads', namespaced: true },
-  { key: 'services', label: 'Services', singular: 'Service', kubernetesKind: 'Service', group: 'Network', namespaced: true },
+  { key: 'services', label: 'Services', singular: 'Service', kubernetesKind: 'Service', group: 'Traffic', namespaced: true },
   { key: 'persistentvolumeclaims', label: 'PersistentVolumeClaims', singular: 'PersistentVolumeClaim', kubernetesKind: 'PersistentVolumeClaim', group: 'Storage', namespaced: true },
-  { key: 'events', label: 'Events', singular: 'Event', kubernetesKind: 'Event', group: 'Activity', namespaced: true },
-  { key: 'namespaces', label: 'Namespaces', singular: 'Namespace', kubernetesKind: 'Namespace', group: 'Cluster', namespaced: false },
   { key: 'nodes', label: 'Nodes', singular: 'Node', kubernetesKind: 'Node', group: 'Cluster', namespaced: false },
+  { key: 'namespaces', label: 'Namespaces', singular: 'Namespace', kubernetesKind: 'Namespace', group: 'Cluster', namespaced: false },
+  { key: 'events', label: 'Events', singular: 'Event', kubernetesKind: 'Event', group: 'Cluster', namespaced: true },
 ]
 export const kindMeta = (key: ResourceKindKey) => KINDS.find(item => item.key === key)!
 export const isKind = (value: string | null): value is ResourceKindKey => KINDS.some(item => item.key === value)

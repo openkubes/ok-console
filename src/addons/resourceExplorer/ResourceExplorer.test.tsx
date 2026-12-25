@@ -62,6 +62,7 @@ describe('Resource Explorer: all kinds of the default resource inventory', () =>
       expect(headers.at(-1)).toBe('Age')
       expect(headers.includes('Namespace')).toBe(kind.namespaced)
     }
+    openKind('Nodes')
     expect(rowNames(/^Nodes on /)).toEqual(['control-plane-1', 'worker-1', 'worker-2'])
     expect(within(screen.getByRole('button', { name: 'worker-2' }).closest('tr')!).getByText('Unknown')).toHaveClass('status-unknown')
   })

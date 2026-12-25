@@ -52,6 +52,25 @@ const registration = ['producer.enabled=true', 'producer.clientTlsSecret=console
 const modes = { bundled: ['bundled-values.yaml'], external: ['external-values.yaml'] }
 
 describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
+  it('renders opt-in Security settings and rejects attempts to weaken them', () => {
+    const policy = ['security.enabled=true', 'security.maximumMinutes=120']
+    const deployment = one(render(modes.bundled, policy), 'Deployment', 'qa-console')
+    expect(deployment.spec.template.spec.containers[0].env).toEqual(expect.arrayContaining([
+      { name: 'OK_CONSOLE_SECURITY_MANAGEMENT', value: 'deployment' },
+      { name: 'OK_CONSOLE_SECURITY_LOCAL_TOTP', value: 'required' },
+      { name: 'OK_CONSOLE_SECURITY_IDLE_MINUTES', value: '60' },
+      { name: 'OK_CONSOLE_SECURITY_MAXIMUM_MINUTES', value: '120' },
+    ]))
+    expect(renderFails(modes.bundled, ['security.enabled=true'])).toMatch(/Security session lifetimes/)
+    expect(renderFails(modes.bundled, [...policy, 'security.localTotp=optional'])).toMatch(/mandatory Local TOTP/)
+    expect(renderFails(modes.bundled, [...policy, 'security.profile=isolated-local'])).toMatch(/mandatory Local TOTP/)
+    const oidc = ['identity.oidc.enabled=true', 'identity.oidc.providerId=realm',
+      'identity.oidc.issuer=https://keycloak.example.test/realms/qa', 'identity.oidc.clientId=console', 'identity.oidc.existingSecret=oidc']
+    expect(renderFails(modes.bundled, [...policy, ...oidc])).toMatch(/signed OIDC pwd and otp/)
+    expect(renderFails(modes.bundled, [...policy, 'console.extraEnv[0].name=OK_CONSOLE_OIDC_REQUIRED_AMR'])).toMatch(/console.extraEnv/)
+    expect(renderFails(modes.bundled, ['console.extraEnv[0].name=OK_CONSOLE_SECURITY_PROFILE'])).toMatch(/console.extraEnv/)
+  })
+
   it('passes helm lint in both PostgreSQL modes', () => {
     for (const values of Object.values(modes)) {
       execFileSync('helm', ['lint', chart, ...values.flatMap((file) => ['-f', `${chart}/ci/${file}`])], { encoding: 'utf8', env: helmEnv })

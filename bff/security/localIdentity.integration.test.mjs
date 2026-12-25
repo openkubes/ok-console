@@ -49,7 +49,7 @@ suite('OK-214 real PostgreSQL local identity', () => {
 
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: url, max: 10 })
-    for (const file of ['001_console_sessions','002_oidc_transactions','003_local_access_throttle','004_local_access_audit','005_local_identity','012_local_user_management','014_credential_lifetime_policy','015_credential_inventory','021_local_mfa']) {
+    for (const file of ['001_console_sessions','002_oidc_transactions','003_local_access_throttle','004_local_access_audit','005_local_identity','012_local_user_management','014_credential_lifetime_policy','015_credential_inventory','021_local_mfa','027_security_settings']) {
       await pool.query(await readFile(new URL(`./postgres/${file}.sql`, import.meta.url), 'utf8'))
     }
     await pool.query(`DO $$ BEGIN
@@ -65,6 +65,8 @@ suite('OK-214 real PostgreSQL local identity', () => {
     GRANT SELECT,INSERT,UPDATE,DELETE ON ok_console.sessions,ok_console.oidc_transactions,ok_console.local_access_throttle,ok_identity.login_throttle TO ok214_runtime;
     GRANT SELECT,INSERT,UPDATE ON ok_identity.accounts TO ok214_runtime;
     GRANT SELECT,UPDATE ON ok_identity.state TO ok214_runtime;
+    GRANT SELECT,INSERT,UPDATE ON ok_console.security_settings TO ok214_runtime;
+    GRANT INSERT ON ok_console.security_settings_audit TO ok214_runtime;
     GRANT INSERT ON ok_identity.audit,ok_console.authentication_audit,ok_console.local_access_audit TO ok214_runtime;
     GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console,ok_identity TO ok214_runtime;`)
     sessions = new PostgresSessionStore({ allowedMethods: ['OIDC', 'BreakGlass', 'Bootstrap', 'Local'], pool, codec: new SessionEnvelopeCodec({ primaryKeyId: 'test-key', keys: { 'test-key': Buffer.alloc(32,1) } }), deploymentEpoch: 'test-epoch', authorizationRevisionValidator: async () => true })
@@ -110,6 +112,67 @@ suite('OK-214 real PostgreSQL local identity', () => {
     await pool?.end()
     if (directory) await rm(directory,{recursive:true,force:true})
   })
+
+  it('qualifies opt-in Security Settings with real Local reauthentication and the runtime role', async () => {
+    await init()
+    const port = await new Promise(resolve => {
+      const probe = createServer()
+      probe.listen(0, '127.0.0.1', () => {
+        const selected = probe.address().port
+        probe.close(() => resolve(selected))
+      })
+    })
+    const isolatedOrigin = `https://127.0.0.1:${port}`
+    const policyRuntime = await createConsoleServer({ env: { ...env,
+      OK_CONSOLE_LOCAL_ACCESS_MODE: 'disabled', OK_CONSOLE_BFF_PORT: String(port), OK_CONSOLE_ORIGIN: isolatedOrigin,
+      OK_CONSOLE_SESSION_EPOCH: 'isolated-security-settings', OK_CONSOLE_SECURITY_MANAGEMENT: 'console',
+      OK_CONSOLE_SECURITY_PROFILE: 'isolated-local', OK_CONSOLE_SECURITY_LOCAL_TOTP: 'optional',
+      OK_CONSOLE_SECURITY_MAXIMUM_MINUTES: '90',
+    }, sessionRuntimeFactory: options => createSessionRuntime({ ...options, clock }) })
+    try {
+      await new Promise(resolve => policyRuntime.server.listen(port, '127.0.0.1', resolve))
+      const signIn = async input => {
+        const c = new LocalIdentityClient({ origin: isolatedOrigin, ca })
+        await c.request('/api/console/v0/local-identity/login', input)
+        return c
+      }
+      const settings = (client, body) => new Promise((resolve, reject) => {
+        const req = https.request(new URL('/api/console/v0/settings/security', isolatedOrigin), {
+          method: body ? 'PUT' : 'GET', ca, headers: { Cookie: cookieHeader(client), ...(body && {
+            Origin: isolatedOrigin, 'Content-Type': 'application/json',
+            'X-CSRF-Token': client.cookies.get('__Host-ok_console_csrf'),
+          }) },
+        }, res => {
+          const chunks = []
+          res.on('data', chunk => chunks.push(chunk))
+          res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString()) }))
+        })
+        req.on('error', reject)
+        req.end(body ? JSON.stringify(body) : undefined)
+      })
+      const passwordOnly = await signIn({ username: 'admin-one', password })
+      expect((await settings(passwordOnly)).status).toBe(403)
+      const loginInput = await credentials('admin-one')
+      const admin = await signIn(loginInput)
+      const readback = await settings(admin)
+      expect(readback).toMatchObject({ status: 200, json: { data: { localTotp: 'optional', idleMinutes: 60, editable: true } } })
+      const draft = { revision: readback.json.data.revision, localTotp: 'required', idleMinutes: 30, maximumMinutes: 75 }
+      expect((await settings(admin, { ...draft, password, code: loginInput.code })).status).toBe(401)
+      const changed = await settings(admin, { ...draft, password, code: code() })
+      expect(changed).toMatchObject({ status: 200, json: { data: { signInRequired: true, localTotp: 'required', idleMinutes: 30 } } })
+      expect((await settings(admin)).status).toBe(403)
+      expect((await settings(passwordOnly)).status).toBe(403)
+      const signedInAgain = await signIn(await credentials('admin-one'))
+      expect(await settings(signedInAgain)).toMatchObject({ status: 200, json: { data: { localTotp: 'required', maximumMinutes: 75 } } })
+      const audit = await pool.query("SELECT previous, effective FROM ok_console.security_settings_audit WHERE method='Local'")
+      expect(audit.rows).toHaveLength(1)
+      expect(audit.rows[0].previous.localTotp).toBe('optional')
+      expect(audit.rows[0].effective.localTotp).toBe('required')
+    } finally {
+      if (policyRuntime.server.listening) await new Promise(resolve => policyRuntime.server.close(resolve))
+      await policyRuntime.sessionRuntime.close()
+    }
+  }, 30_000)
 
   it('durably audits each pre-verifier rejection once through the HTTPS runtime', async () => {
     const inputs = [

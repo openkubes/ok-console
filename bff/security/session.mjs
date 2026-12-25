@@ -96,6 +96,7 @@ export const consoleSessionProjection = (context) => ({
       tenantIds: [...context.scope.tenantIds],
     },
     permissions: [...context.permissions],
+    ...(context.securityPolicyRevision && ['Local', 'OIDC'].includes(context.subject.method) ? { activityRequired: true } : {}),
     session: {
       issuedAt: context.session.issuedAt,
       idleExpiresAt: context.session.idleExpiresAt,

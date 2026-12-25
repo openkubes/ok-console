@@ -249,6 +249,7 @@ export const createConsoleBffHandler = ({
   localAccessHandler = null,
   nativeAccessHandler = null,
   localIdentityHandler = null,
+  securitySettingsHandler = null,
   authenticationAudit = null,
   dryRunExecutor = null,
   investigationService = null,
@@ -287,8 +288,9 @@ export const createConsoleBffHandler = ({
         if (!kubeconfigTarget.clusterId) throw new KubeconfigDenied('INVALID_TARGET')
       }
       url ??= new URL(request.url, 'http://console.local')
+      if (securitySettingsHandler && await securitySettingsHandler({ request, response, readJson: readJsonBody, correlationId: requestCorrelationId })) return
       if (localIdentityHandler && await localIdentityHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
-      if (oidcHandler && await oidcHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
+      if (oidcHandler && await oidcHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId, readJson: readJsonBody })) return
       if (localAccessHandler && await localAccessHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
       if (nativeAccessHandler && await nativeAccessHandler({ request, response })) return
       if (await handleSessionHttp({

@@ -21,6 +21,50 @@ const response = () => {
 const transaction = { codeVerifier: 'verifier-123', state: 'state-123', nonce: 'nonce-123' }
 
 describe('OIDC HTTP flow', () => {
+  it('forces fresh OIDC authentication for one bound Security change without issuing a new session', async () => {
+    const security = { sessionId: 'original-console-session', subjectId: 'mapped-user', revision: 'policy-one' }
+    const prepareOidc = vi.fn(async () => security)
+    const finishOidc = vi.fn(async () => {})
+    const create = vi.fn(async () => ({ cookie: '__Host-ok_console_oidc=reference; Secure; HttpOnly' }))
+    const consume = vi.fn(async () => ({ ...transaction, settingsRevision: 'policy-one', security }))
+    const issue = vi.fn()
+    const protocol = {
+      codeVerifier: () => transaction.codeVerifier, state: () => transaction.state, nonce: () => transaction.nonce,
+      challenge: vi.fn(async () => 'challenge-123'),
+      authorizationUrl: vi.fn((parameters) => new URL(`https://id.example/authorize?${new URLSearchParams(parameters)}`)),
+      exchange: vi.fn(async () => ({ sub: 'mapped-user', amr: ['pwd','otp'], auth_time: 123 })),
+    }
+    const policyRevision = vi.fn(async () => 'policy-one')
+    const handler = createOidcHttpHandler({
+      protocol, policyRevision, transactionStore: { create, consume }, sessionStore: { create: issue },
+      identityMapper: async () => ({ subject: { id: 'local-projection' } }),
+      securityReauthentication: { prepareOidc, finishOidc },
+      redirectUri: 'https://console.example/api/console/v0/auth/oidc/callback',
+    })
+    const correlationId = 'corr-00000000-0000-4000-8000-000000000000'
+    const pathname = '/api/console/v0/auth/oidc/reauth/security'
+    const start = response()
+    await handler({ request: { method: 'POST', url: pathname, headers: {} }, response: start, pathname, correlationId })
+    expect(start.result.status).toBe(200)
+    expect(create).toHaveBeenCalledWith({ ...transaction, settingsRevision: 'policy-one', security })
+    expect(protocol.authorizationUrl).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'login', max_age: '0',
+      code_challenge_method: 'S256', nonce: transaction.nonce, state: transaction.state }))
+    const callback = '/api/console/v0/auth/oidc/callback'
+    const request = { method: 'GET', url: callback + '?code=fixture&state=state-123', headers: {} }
+    const done = response()
+    await handler({ request, response: done, pathname: callback, correlationId })
+    expect(finishOidc).toHaveBeenCalledWith(expect.objectContaining({ request, pending: security,
+      claims: { sub: 'mapped-user', amr: ['pwd','otp'], auth_time: 123 } }))
+    expect(done.result).toMatchObject({ status: 303, headers: { Location: '/#/settings' } })
+    expect(issue).not.toHaveBeenCalled()
+    policyRevision.mockResolvedValueOnce('new-policy')
+    const stale = response()
+    await handler({ request, response: stale, pathname: callback, correlationId })
+    expect(stale.result.status).toBe(409)
+    expect(protocol.exchange).toHaveBeenCalledTimes(1)
+    expect(finishOidc).toHaveBeenCalledTimes(1)
+  })
+
   it('F-3: redirects to the end_session_endpoint with only the fixed Console origin, reading no input', async () => {
     const endSessionUrl = vi.fn((redirect: string) => new URL(`https://id.example/logout?client_id=console&post_logout_redirect_uri=${encodeURIComponent(redirect)}`))
     const handler = createOidcHttpHandler({

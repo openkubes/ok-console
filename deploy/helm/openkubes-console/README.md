@@ -178,3 +178,15 @@ Use `accessProfiles` only for evaluation until then.
 - fail-closed validation.
 
 Helm runs offline in this test (`KUBECONFIG=/dev/null`).
+
+### Deployment-managed authentication and session policy
+
+The Security policy opt-in makes Settings → Security show the deployed policy to authorized Super Admins. Leave `security.enabled` false to preserve the existing deployment and session behavior. To opt in, set `security.profile` to `shared-dev` or `production`, set an explicit `security.maximumMinutes` and optionally change the 60-minute `security.idleMinutes`. The timeouts apply to ordinary Console sessions. Foreground keyboard and pointer activity can refresh the idle deadline. Background polling and session reads leave it unchanged. The original maximum still bounds activity and rotation. An opt-in Helm deployment requires Local TOTP and, if OIDC is enabled, signed `pwd,otp` through `identity.oidc.requiredAmr`. Confirm that the IdP delivers the configured AMR before enabling the policy.
+
+Deployment management is read-only. With `security.management=console`, an authorized Super Admin can tighten the deployment defaults. The chart and runtime reject policy outside the deployment floor. Local changes require a fresh password and TOTP. Federated changes require a new verified Keycloak/OIDC authorization code flow with fresh signed `auth_time` and the configured signed AMR. A successful edit records the effective revision and sanitized audit in PostgreSQL, invalidates ordinary sessions for that deployment, and requires a fresh sign-in.
+
+Local Super Admins obtain Settings access at their next full TOTP sign-in. Grant federated access with the explicit `security.settings.manage` permission in the approved installation subject mapping. The server checks the current mapping on each Security request. Change the mapping and rollout authorization revision together when withdrawing wider Console access.
+
+Changing Security policy requires a new ordinary sign-in. For a live policy transition or recovery, fence traffic, advance `console.sessionEpoch`, drain old pods and pending callbacks, then resume after checking the new policy. Use a fresh epoch when reverting too. An intentional rollback to an older image requires its own verified deployment controls. Kubernetes API MFA and Gateway and native kubeconfig lifetimes have their own policies.
+
+Optional Local MFA is limited to the explicit, loopback-only `ok-local` development runtime with OIDC disabled. Only an unenrolled user may sign in without a factor there. An unenrolled user can request enrollment at Local login with `enrolMfa: true`. An enrolled user continues to supply TOTP, and a password-only session cannot access Security Settings.

@@ -129,6 +129,7 @@ export const createConsoleServer = async ({
     nativeAccessHandler: sessionRuntime.nativeAccessHandler,
     authenticationAudit: sessionRuntime.authenticationAudit,
     localIdentityHandler: sessionRuntime.localIdentityHandler,
+    securitySettingsHandler: sessionRuntime.securitySettingsHandler,
     enableFailureInjection: env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true',
     dryRunExecutor,
     investigationService,

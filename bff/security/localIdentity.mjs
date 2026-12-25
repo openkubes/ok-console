@@ -1,3 +1,4 @@
+import { settingsPermission } from './securityPolicy.mjs'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { classifyPgError } from './pgFailure.mjs'
 import { createKdf } from './kdf.mjs'
@@ -49,9 +50,9 @@ export class LocalIdentity {
   // Kubernetes profile passes false, where the pinned client certificate is the possession factor (or the DEV-only
   // single-operator waiver applies). TOTP secrets are sealed with the session envelope codec.
   constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
-    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), totp = true, codec, clock = () => Date.now(), access = () => null }) {
+    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), totp = true, totpRequired = true, getSecurityPolicy = null, securitySettings = false, codec, clock = () => Date.now(), access = () => null }) {
     if (totp && (typeof codec?.encrypt !== 'function' || typeof codec?.decrypt !== 'function')) throw new IdentityError()
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, codec, clock, access })
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, totpRequired, getSecurityPolicy, securitySettings, codec, clock, access })
   }
   sealTotp(row, secret) {
     try { return sealLocalTotp(this.codec, row.id, secret) } catch { throw new IdentityError() }
@@ -145,7 +146,7 @@ export class LocalIdentity {
       const result = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR UPDATE', [context.subject.id])
       const row = result.rows[0]
       if (!row?.enabled || !row.administrator || revisionFor(row) !== context.authorizationRevision) throw new IdentityError(403)
-      if ((permission === POLICY || permission === ACCESS_ASSIGN) && !row.super_admin) throw new IdentityError(403)
+      if ((permission === POLICY || permission === ACCESS_ASSIGN || permission === settingsPermission) && !row.super_admin) throw new IdentityError(403)
       return row
     } else if (context.subject.method !== 'Bootstrap' || permission === ADMIN
       || context.authorizationRevision !== this.authorizationRevision) throw new IdentityError(403)
@@ -419,7 +420,7 @@ export class LocalIdentity {
     try { await this.throttle.success(key, reservation) } catch { /* the change committed */ }
     return { changed: true }
   }
-  async login(input, correlationId) {
+  async verifyPassword(input, correlationId) {
     const username = normalizeUsername(input.username)
     if (!validUsername(username) || typeof input.password !== 'string' || Buffer.byteLength(input.password) > 256) {
       await this.audit(this.pool, 'anonymous', 'unresolved', 'LoginDenied', correlationId)
@@ -448,30 +449,55 @@ export class LocalIdentity {
       await this.audit(this.pool, 'anonymous', 'unresolved', 'LoginDenied', correlationId)
       throw new IdentityError(401)
     }
-    // Second factor, after the password and before the throttle counts the attempt as a success: a missing, wrong,
-    // skewed or replayed code is an ordinary failed attempt. The accepted step is consumed durably first, so a
-    // concurrent login with the same code cannot also succeed.
-    const enrolment = this.totp && !row.totp_confirmed
-    if (this.totp && !enrolment) {
-      const step = this.totpStep(row, input.code)
-      let consumed = false
-      if (step !== null) {
-        try {
-          consumed = (await this.pool.query(`UPDATE ok_identity.accounts SET totp_last_step=$2 WHERE id=$1 AND revision=$3 AND enabled AND totp_confirmed
-            AND (totp_last_step IS NULL OR totp_last_step < $2) RETURNING id`, [row.id, step, row.revision])).rowCount === 1
-        } catch { throw new IdentityError() }
-      }
-      if (!consumed) {
-        try { await this.audit(this.pool, row.id, row.id, 'MfaDenied', correlationId) } catch { throw new IdentityError() }
-        throw new IdentityError(401)
-      }
-    }
+    return { row, reservation, username }
+  }
+
+  async finishAuthentication(row, reservation, username, correlationId) {
     let outcome
     try { outcome = await this.throttle.success(`ordinary:${username}`, reservation) } catch { throw new IdentityError() }
     if (outcome?.refused) {
       await this.audit(this.pool, 'anonymous', 'unresolved', 'LoginDenied', correlationId)
       throw new IdentityError(401)
     }
+  }
+
+  async consumeTotp(row, code, correlationId) {
+    const step = this.totpStep(row, code)
+    let consumed = false
+    if (step !== null) {
+      try {
+        consumed = (await this.pool.query(`UPDATE ok_identity.accounts SET totp_last_step=$2 WHERE id=$1 AND revision=$3 AND enabled AND totp_confirmed
+          AND (totp_last_step IS NULL OR totp_last_step < $2) RETURNING id`, [row.id, step, row.revision])).rowCount === 1
+      } catch { throw new IdentityError() }
+    }
+    if (!consumed) {
+      try { await this.audit(this.pool, row.id, row.id, 'MfaDenied', correlationId) } catch { throw new IdentityError() }
+      throw new IdentityError(401)
+    }
+  }
+
+  async verifySecurityReauthentication(context, input, correlationId) {
+    const { rows: [account] } = await this.pool.query('SELECT username FROM ok_identity.accounts WHERE id=$1', [context.subject.id])
+    if (!account) throw new IdentityError(403)
+    const { row, reservation, username } = await this.verifyPassword({ username: account.username, password: input.password }, correlationId)
+    if (row.id !== context.subject.id || !row.administrator || !row.super_admin || !row.totp_confirmed
+      || revisionFor(row) !== context.authorizationRevision) throw new IdentityError(403)
+    await this.consumeTotp(row, input.code, correlationId)
+    await this.finishAuthentication(row, reservation, username, correlationId)
+  }
+
+  async login(input, correlationId) {
+    const { row, reservation, username } = await this.verifyPassword(input, correlationId)
+    // Second factor, after the password and before the throttle counts the attempt as a success: a missing, wrong,
+    // skewed or replayed code is an ordinary failed attempt. The accepted step is consumed durably first, so a
+    // concurrent login with the same code cannot also succeed.
+    const currentPolicy = await this.getSecurityPolicy?.()
+    const totpRequired = currentPolicy ? currentPolicy.localTotp === 'required' : this.totpRequired
+    const expectedSecurityPolicyRevision = currentPolicy?.revision
+    const enrolment = this.totp && !row.totp_confirmed && (totpRequired || input.enrolMfa === true)
+    const usesTotp = this.totp && row.totp_confirmed
+    if (usesTotp) await this.consumeTotp(row, input.code, correlationId)
+    await this.finishAuthentication(row, reservation, username, correlationId)
     const issued = await this.transaction(async (db) => {
       const checked = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR SHARE', [row.id])
       const current = checked.rows[0]
@@ -480,10 +506,10 @@ export class LocalIdentity {
       // Without a confirmed factor: a session that only the MFA enrolment operations accept.
       const issued = enrolment
         ? await this.sessions.create({ subject: { ...subject, assurance: ['Password', 'MfaEnrolmentPending'] }, scope: this.scope, permissions: [],
-          authorizationRevision: enrolmentRevisionFor(row) }, db)
+          authorizationRevision: enrolmentRevisionFor(row), expectedSecurityPolicyRevision }, db)
         : await this.sessions.create({
-          subject: { ...subject, assurance: this.totp ? [...this.assurance, 'TOTP'] : this.assurance },
-          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY, ACCESS_ASSIGN] : [])] : [...READER], authorizationRevision: revisionFor(row),
+          subject: { ...subject, assurance: usesTotp ? [...this.assurance, 'TOTP'] : this.assurance },
+          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY, ACCESS_ASSIGN, ...(this.securitySettings && usesTotp ? [settingsPermission] : [])] : [])] : [...READER], authorizationRevision: revisionFor(row), expectedSecurityPolicyRevision,
         }, db)
       await this.audit(db, row.id, row.id, enrolment ? 'MfaEnrolmentSession' : 'LoginGranted', correlationId)
       return enrolment ? { ...issued, mfaEnrolmentRequired: true } : issued

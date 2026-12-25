@@ -93,6 +93,7 @@ const rowContext = (row, codec) => {
     // Only the OIDC callback records it; sessions from before it existed have none.
     verifiedAmr: payload.verifiedAmr ?? [],
     authorizationRevision: row.authorization_revision,
+    securityPolicyRevision: payload.securityPolicyRevision,
     deploymentEpoch: row.deployment_epoch,
     session: {
       issuedAt: asIso(row.issued_at),
@@ -130,6 +131,7 @@ export class PostgresSessionStore {
     contextValidator = null,
     random = randomBytes,
     lifetimesFor = sessionLifetimesFor,
+    getSecurityPolicy = null,
     now = () => new Date(),
   }) {
     if (!pool?.query || !pool?.connect || !codec?.encrypt || !codec?.decrypt || !validSessionString(deploymentEpoch)
@@ -144,10 +146,11 @@ export class PostgresSessionStore {
     this.contextValidator = contextValidator
     this.random = random
     this.lifetimesFor = lifetimesFor
+    this.getSecurityPolicy = getSecurityPolicy
     this.now = now
   }
 
-  async create({ subject, scope, permissions, authorizationRevision, verifiedAmr = [] }, database = this.pool) {
+  async create({ subject, scope, permissions, authorizationRevision, verifiedAmr = [], expectedSecurityPolicyRevision }, database = this.pool) {
     validateSessionCreationInput({ subject, scope, permissions })
     const amr = normalizeAmr(verifiedAmr)
     if (!amr || amr.length !== verifiedAmr.length || (amr.length && subject.method !== 'OIDC')) throw new SessionStoreError('INVALID_INPUT')
@@ -155,9 +158,15 @@ export class PostgresSessionStore {
     assertStoreInput({ authorizationRevision, deploymentEpoch: this.deploymentEpoch })
     try {
       const clock = await pgQuery(database, 'SELECT clock_timestamp() AS database_now')
-      const lifetime = this.lifetimesFor(subject.method)
+      const policy = this.getSecurityPolicy && ['Local', 'OIDC'].includes(subject.method)
+        ? await this.getSecurityPolicy(database) : null
+      if (expectedSecurityPolicyRevision !== undefined && policy?.revision !== expectedSecurityPolicyRevision) {
+        throw new SessionStoreError('INVALID_INPUT')
+      }
+      const lifetime = this.lifetimesFor(subject.method, authorizationRevision, policy)
       const values = issueValues({ random: this.random, lifetime, databaseNow: clock.rows[0].database_now })
-      const envelope = this.codec.encrypt({ subject, scope, permissions, ...(amr.length ? { verifiedAmr: amr } : {}) })
+      const envelope = this.codec.encrypt({ subject, scope, permissions, ...(amr.length ? { verifiedAmr: amr } : {}),
+        ...(policy ? { securityPolicyRevision: policy.revision } : {}) })
       const result = await pgQuery(database, `
         INSERT INTO ok_console.sessions (
           session_digest, session_family_digest, context_envelope, key_id, csrf_digest,
@@ -186,10 +195,14 @@ export class PostgresSessionStore {
 
   // enrolment: only the Local MFA enrolment operations pass it; it lets the context validator accept a session that
   // is limited to enrolment (and nothing else). Every other caller resolves such a session to null.
-  async resolve(cookieHeader, { touch = true, enrolment = false } = {}) {
+  async resolve(cookieHeader, { touch = true, enrolment = false, activity = false } = {}) {
     const sessionId = readSessionCookie(cookieHeader)
     if (!sessionId) return null
-    return this.resolveDigest(digestSessionValue(sessionId), { touch, enrolment })
+    const digest = digestSessionValue(sessionId)
+    if (!this.getSecurityPolicy || !touch || activity) return this.resolveDigest(digest, { touch, enrolment })
+    const context = await this.resolveDigest(digest, { touch: false, enrolment })
+    if (!context || ['Local', 'OIDC'].includes(context.subject.method)) return context
+    return this.resolveDigest(digest, { touch, enrolment })
   }
 
   async resolveDigest(digest, { touch = false, enrolment = false } = {}) {
@@ -295,6 +308,7 @@ export class PostgresSessionStore {
         subject: oldContext.subject,
         scope: oldContext.scope,
         permissions: oldContext.permissions,
+        ...(oldContext.securityPolicyRevision ? { securityPolicyRevision: oldContext.securityPolicyRevision } : {}),
         ...(oldContext.verifiedAmr.length ? { verifiedAmr: oldContext.verifiedAmr } : {}),
       }
       const newSessionId = opaqueSessionValue(this.random)
@@ -404,7 +418,7 @@ export class PostgresSessionStore {
       const check = authorizeSecurityContext(context, { ...request, permission }, this.now)
       if (!check.allowed) return { decision: check }
     }
-    if (!touch) return { decision: result, context }
+    if (!touch || (this.getSecurityPolicy && ['Local', 'OIDC'].includes(context.subject.method))) return { decision: result, context }
     const touched = await this.resolve(cookieHeader)
     return touched ? { decision: result, context: touched } : denied('SESSION_CHANGED')
   }

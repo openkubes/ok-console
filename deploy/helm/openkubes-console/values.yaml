@@ -57,6 +57,15 @@ identity:
     requiredAmr: ""           # optional, e.g. "pwd,otp"
     caSecret: ""              # optional Secret with key ca.crt (private issuer CA)
 
+# Opt-in deployment-managed Console security policy. Existing installations retain their current settings.
+security:
+  enabled: false
+  management: deployment    # deployment or console; Console changes can only tighten the deployed limits
+  profile: production       # production or shared-dev; isolated-local is loopback-only outside Helm
+  localTotp: required
+  idleMinutes: 60
+  maximumMinutes: null      # choose an explicit ceiling; idleMinutes <= maximumMinutes <= 1440
+
 # Observed-state Producer (Console -> Producer mutual TLS). Off by default: without it the Console
 # serves its built-in sample observation. Enable it after installing the signed
 # openkubes-observed-state-producer chart in this namespace (see README.md).

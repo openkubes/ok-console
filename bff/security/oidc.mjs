@@ -8,6 +8,7 @@ import { clearOidcTransactionCookie } from './oidcTransactionStore.mjs'
 import { normalizeAmr } from './session.mjs'
 
 const START_PATH = '/api/console/v0/auth/oidc/start'
+const SECURITY_REAUTH_PATH = '/api/console/v0/auth/oidc/reauth/security'
 const CALLBACK_PATH = '/api/console/v0/auth/oidc/callback'
 // F-3: after the Console session is revoked, the browser ends the identity provider session here.
 const LOGOUT_PATH = '/api/console/v0/auth/oidc/logout'
@@ -126,18 +127,25 @@ export const createOidcHttpHandler = ({
   transactionStore,
   sessionStore,
   identityMapper,
+  securityReauthentication = null,
+  policyRevision = null,
   redirectUri,
   successRedirect = '/',
   audit = async () => {},
-}) => async ({ request, response, pathname, correlationId }) => {
-  if (pathname !== START_PATH && pathname !== CALLBACK_PATH && pathname !== LOGOUT_PATH) return false
+}) => async ({ request, response, pathname, correlationId, readJson }) => {
+  const reauthentication = pathname === SECURITY_REAUTH_PATH && Boolean(securityReauthentication)
+  if (!reauthentication && pathname !== START_PATH && pathname !== CALLBACK_PATH && pathname !== LOGOUT_PATH) return false
   if (boundedCorrelation(correlationId) === 'OTHER') {
     console.error(JSON.stringify({ stage: currentLifecycle()?.stages.at(-1)?.stage ?? 'REQUEST_RECEIVED', correlationId: 'OTHER', event: pathname === START_PATH ? 'OIDC_START_FAILED' : 'OIDC_CALLBACK_FAILED', cause: 'WIRING', errorCode: 'CORRELATION_MISSING' }))
     boundedError(response, 503, 'OIDC_UNAVAILABLE')
     return true
   }
   response.setHeader?.('X-Correlation-ID', correlationId)
-  if (request.method !== 'GET') {
+  if (reauthentication && request.url !== SECURITY_REAUTH_PATH) {
+    boundedError(response, 400, 'SECURITY_REAUTHENTICATION_REJECTED')
+    return true
+  }
+  if (request.method !== (reauthentication ? 'POST' : 'GET')) {
     boundedError(response, 405, 'METHOD_NOT_ALLOWED')
     return true
   }
@@ -158,16 +166,19 @@ export const createOidcHttpHandler = ({
     return true
   }
 
-  if (pathname === START_PATH) {
+  if (pathname === START_PATH || reauthentication) {
     let step = 'OTHER'
     try {
+      const security = reauthentication ? await securityReauthentication.prepareOidc({ request, readJson }) : null
+      const settingsRevision = policyRevision ? await policyRevision() : undefined
       step = 'PKCE'
       const codeVerifier = protocol.codeVerifier()
       const state = protocol.state()
       const nonce = protocol.nonce()
       const codeChallenge = await protocol.challenge(codeVerifier)
       step = 'TRANSACTION_STORE'
-      const transaction = await transactionStore.create({ codeVerifier, state, nonce })
+      const transaction = await transactionStore.create({ codeVerifier, state, nonce,
+        ...(security ? { security } : {}), ...(settingsRevision ? { settingsRevision } : {}) })
       step = 'AUTHORIZATION_URL'
       const location = await protocol.authorizationUrl({
         redirect_uri: redirectUri,
@@ -177,15 +188,22 @@ export const createOidcHttpHandler = ({
         code_challenge_method: 'S256',
         state,
         nonce,
+        ...(reauthentication ? { prompt: 'login', max_age: '0' } : {}),
       })
       step = 'AUDIT'
       await audit({ method: 'OIDC', outcome: 'Started', cause: 'REQUESTED', correlationId, reason: 'Federated sign-in requested' })
       step = 'OTHER'
-      response.writeHead(302, headers({ Location: location.href, 'Set-Cookie': transaction.cookie }))
-      response.end()
+      if (reauthentication) {
+        response.writeHead(200, headers({ 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': transaction.cookie }))
+        response.end(JSON.stringify({ data: { authorizationUrl: location.href } }))
+      } else {
+        response.writeHead(302, headers({ Location: location.href, 'Set-Cookie': transaction.cookie }))
+        response.end()
+      }
     } catch (error) {
       console.error(JSON.stringify({ stage: currentLifecycle()?.stages.at(-1)?.stage ?? 'REQUEST_RECEIVED', correlationId: boundedCorrelation(correlationId), event: 'OIDC_START_FAILED', cause: START_STEPS.has(step) ? step : 'OTHER', errorCode: startErrorCode(error) }))
-      boundedError(response, 503, 'OIDC_UNAVAILABLE')
+      const status = reauthentication && [400, 401, 403, 409, 415].includes(error.status) ? error.status : 503
+      boundedError(response, status, status === 503 ? 'OIDC_UNAVAILABLE' : 'SECURITY_REAUTHENTICATION_REJECTED')
     }
     return true
   }
@@ -199,6 +217,10 @@ export const createOidcHttpHandler = ({
       await audit({ method: 'OIDC', outcome: 'Denied', cause: 'TRANSACTION_INVALID', correlationId, reason: 'OIDC transaction was missing or already consumed' })
       step = 'OTHER'
       boundedError(response, 401, 'OIDC_TRANSACTION_INVALID')
+      return true
+    }
+    if (policyRevision && await policyRevision() !== transaction.settingsRevision) {
+      boundedError(response, 409, 'SECURITY_POLICY_CHANGED')
       return true
     }
     step = 'TOKEN_EXCHANGE'
@@ -219,9 +241,17 @@ export const createOidcHttpHandler = ({
       boundedError(response, 403, 'OIDC_SUBJECT_UNMAPPED')
       return true
     }
+    if (transaction.security) {
+      if (!securityReauthentication) throw new Error('Security reauthentication unavailable.')
+      await securityReauthentication.finishOidc({ request, authorization, claims, pending: transaction.security, correlationId })
+      response.writeHead(303, headers({ Location: '/#/settings', 'Set-Cookie': clearOidcTransactionCookie() }))
+      response.end()
+      return true
+    }
     step = 'SESSION_STORE'
     // The verified amr of this signed ID token, kept apart from the mapping's assurance labels (none if malformed).
-    const issued = await sessionStore.create({ ...authorization, verifiedAmr: normalizeAmr(claims.amr) ?? [] })
+    const issued = await sessionStore.create({ ...authorization, verifiedAmr: normalizeAmr(claims.amr) ?? [],
+      ...(transaction.settingsRevision ? { expectedSecurityPolicyRevision: transaction.settingsRevision } : {}) })
     step = 'AUDIT'
     await audit({ method: 'OIDC', outcome: 'Granted', cause: 'VERIFIED', correlationId, reason: 'OIDC session established' })
     step = 'OTHER'

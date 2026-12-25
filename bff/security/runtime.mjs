@@ -30,6 +30,7 @@ import { createOidcHttpHandler, createOidcProtocolClient, createStaticOidcIdenti
 import { PostgresOidcTransactionStore } from './oidcTransactionStore.mjs'
 import { PostgresSessionStore } from './postgresSessionStore.mjs'
 import { sessionMeetsRequiredAmr, validateSessionCreationInput, validSessionString } from './session.mjs'
+import { federatedEntries, nativeEntries } from './directory.mjs'
 
 const { Pool } = pg
 const MAX_SECRET_FILE_BYTES = 64 * 1_024
@@ -398,6 +399,9 @@ export const createSessionRuntime = async ({
   let enrollmentOidc
   let authenticationAudit = null
   let authenticationAuditPepper
+  // Read-only user directory projections (configuration, never secrets): see LocalIdentity 'directory'.
+  let directoryFederated = []
+  let directoryKubernetesAccounts = []
   if (env.OK_CONSOLE_OIDC_ENABLED === 'true') {
     try {
       const providerId = required(env, 'OK_CONSOLE_OIDC_PROVIDER_ID')
@@ -409,6 +413,7 @@ export const createSessionRuntime = async ({
         providerId,
         environmentId,
       )
+      directoryFederated = federatedEntries(subjects, { providerId, environmentId })
       const redirectUri = `${expectedOrigin}/api/console/v0/auth/oidc/callback`
       const successRedirect = localRedirect(env.OK_CONSOLE_OIDC_SUCCESS_REDIRECT ?? '/', expectedOrigin)
       const discover = () => oidcProtocolFactory({
@@ -552,6 +557,7 @@ export const createSessionRuntime = async ({
           ? ['Password', 'KubernetesDevelopment']
           : ['Password', 'ClientCertificate', 'KubernetesDevelopment'] } : {}),
         scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision,
+        directory: () => ({ federated: directoryFederated, kubernetesAccounts: directoryKubernetesAccounts }),
         // Administrators see credentials of an earlier access-profile revision as Inactive (OK-214 S1).
         ...(accessFile ? { credentialRevision: async () => (await loadAccessProfile(accessFile)).revision } : {}) })
       localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, allowPeer: allowLocalPeer, management: !kubernetesLocal,
@@ -630,6 +636,7 @@ export const createSessionRuntime = async ({
         }
       }
       const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader)
+      directoryKubernetesAccounts = nativeEntries(profiles)
       if (profiles.size) kubeconfig = createKubeconfigService({
         profiles, routes: settings.routes, store, pepper: authenticationAuditPepper,
         primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,

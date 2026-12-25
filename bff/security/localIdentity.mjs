@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { classifyPgError } from './pgFailure.mjs'
 import { createKdf } from './kdf.mjs'
 import { CREDENTIAL_COLUMNS, CREDENTIAL_LIST_LIMIT, GRANT_ID, credentialView } from '../accessGateway/credentials.mjs'
+import { scopeDirectory } from './directory.mjs'
 
 export const LOCAL_IDENTITY_HASH = { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
 const READER = ['platform.read', 'clusters.read', 'evidence.read']
@@ -31,8 +32,8 @@ const validId = (value) => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(v
 
 export class LocalIdentity {
   constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
-    credentialRevision = async () => undefined }) {
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision })
+    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }) }) {
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory })
   }
   // Slots held by derivations, including timed-out ones whose worker has not exited yet.
   get hashing() { return this.kdf.held }
@@ -84,6 +85,8 @@ export class LocalIdentity {
     } else if (context.subject.method !== 'Bootstrap' || permission === ADMIN
       || context.authorizationRevision !== this.authorizationRevision) throw new IdentityError(403)
   }
+  // The directory shows only this installation's environment and tenant (bff/security/directory.mjs).
+  directoryView() { return scopeDirectory(this.directory(), this.scope) }
   async manage(operation, context, input, correlationId) {
     if (operation === 'recover' && !this.recoveryEnabled) throw new IdentityError(403)
     const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : operation === 'set-policy' ? POLICY : ADMIN
@@ -95,6 +98,9 @@ export class LocalIdentity {
       if (operation === 'recover' && !lockedState.rows[0].initialized) throw new IdentityError(409)
       const actorRow = await this.actor(db, context, permission)
       if (operation === 'policy') return { policy: await this.policy(db) }
+      // Unified user directory (D3): owner-controlled configuration only, read-only. Federated subjects come from the
+      // OIDC subject mapping file, Kubernetes accounts from the native issuer mappings of the kubeconfig profiles.
+      if (operation === 'directory') return this.directoryView()
       if (operation === 'set-policy') return this.setPolicy(db, context, input, correlationId)
       if (operation === 'list') {
         const result = await db.query('SELECT id,username,enabled,administrator,super_admin,created_at,reset_digest FROM ok_identity.accounts ORDER BY username LIMIT 1000')

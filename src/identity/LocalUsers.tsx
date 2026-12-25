@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { createLocalUsersClient, LocalUsersError, type CredentialPolicy, type IssuedReset, type KubeconfigCredential, type LocalUser, type Role } from './localUsersClient'
+import { createLocalUsersClient, LocalUsersError, type CredentialPolicy, type Directory, type IssuedReset, type KubeconfigCredential, type KubernetesAccount, type LocalUser, type Role } from './localUsersClient'
 import { CredentialList } from '../kubeconfig/CredentialList'
 import { credentialName } from '../kubeconfig/credentialName'
 import { DataTable } from '../ui/DataTable'
@@ -152,6 +152,13 @@ function ChangePassword({ client, onSessionEnded }: { client: Client, onSessionE
   </section>
 }
 
+// Read-only cluster account mappings (D3): which Kubernetes ServiceAccount a user maps to on which cluster.
+function KubernetesAccounts({ accounts }: { accounts: KubernetesAccount[] }) {
+  if (!accounts.length) return <p className="local-users-hint">No Kubernetes account is mapped on any cluster. Native kubeconfigs show Not provisioned.</p>
+  return <ul className="local-users-mappings">{accounts.map(account => <li key={`${account.clusterId}/${account.serviceAccount}`}>
+    <strong>{account.clusterName}</strong><span>ServiceAccount <code>{account.serviceAccount}</code>{account.namespace ? <> in <code>{account.namespace}</code></> : null}</span></li>)}</ul>
+}
+
 type Filter = 'All' | 'Enabled' | 'Disabled' | 'Administrators'
 const FILTERS: readonly Filter[] = ['All', 'Enabled', 'Disabled', 'Administrators']
 const matches = (user: LocalUser, filter: Filter) => filter === 'All' || (filter === 'Enabled' ? user.enabled
@@ -175,11 +182,14 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
   const [filter, setFilter] = useState<Filter>('All')
   const [selectedId, setSelectedId] = useState<string>()
   const [tab, setTab] = useState<DrawerTab>('Account')
+  const [directory, setDirectory] = useState<Directory>()
 
   const load = useCallback(async () => {
     try {
       setUsers(await client.list())
       setAccess('admin')
+      // The directory is optional: without it the page still manages Local accounts.
+      setDirectory(await client.directory().catch(() => undefined))
     } catch (failure) {
       if (failure instanceof LocalUsersError && failure.status === 401) return onSessionEnded()
       setAccess(failure instanceof LocalUsersError && failure.status === 403 ? 'denied' : 'unavailable')
@@ -269,6 +279,22 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
           ]}/>
       </section>
     </>}
+    {access === 'admin' && directory && directory.federated.length > 0 && <section className="panel local-users-section" aria-labelledby="federated-users-title">
+      <div className="panel-title"><div><span className="eyebrow">{directory.federated.length} mapped {directory.federated.length === 1 ? 'identity' : 'identities'}</span><h2 id="federated-users-title">Federated users</h2></div></div>
+      <p>Identities that sign in through the identity provider. The Console subject mapping grants their Console permissions; it is owner-controlled configuration and read-only here. Kubernetes access stays with each cluster's RBAC.</p>
+      <div className="local-users-table" role="region" aria-label="Federated user identities" tabIndex={0}><table>
+        <thead><tr><th scope="col">Name</th><th scope="col">Provider</th><th scope="col">Console permissions</th><th scope="col">Kubernetes accounts</th></tr></thead>
+        <tbody>{directory.federated.map(subject => {
+          const mapped = subject.kubernetesAccounts
+          return <tr key={`${subject.providerId}/${subject.identityId}`}>
+            <th scope="row">{subject.displayName}<small>Identity {subject.identityId}</small></th>
+            <td>{subject.providerId}</td>
+            <td>{subject.permissions.join(', ') || '—'}</td>
+            <td>{mapped.length ? mapped.map(account => `${account.clusterName}: ${account.serviceAccount}${account.namespace ? ` (${account.namespace})` : ''}`).join('; ') : 'None'}</td>
+          </tr>
+        })}</tbody>
+      </table></div>
+    </section>}
     {access === 'admin' && users && <CredentialLifetime client={client} editable={selfSuper} onSessionEnded={onSessionEnded}/>}
     <ChangePassword client={client} onSessionEnded={onSessionEnded}/>
     {selected && (() => {
@@ -291,6 +317,10 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
               <div><dt>Status</dt><dd>{selected.enabled ? 'Enabled' : 'Disabled'}{selected.resetPending && selected.enabled ? ' · Password setup pending' : ''}</dd></div>
               <div><dt>Created</dt><dd>{formatTime(selected.createdAt)}</dd></div>
             </dl>
+            {directory && <section className="local-users-drawer-subsection" aria-label={`Kubernetes accounts of ${selected.username}`}>
+              <h3>Kubernetes accounts</h3>
+              <KubernetesAccounts accounts={directory?.localAccounts.filter(account => account.accountId === selected.id) ?? []}/>
+            </section>}
             {self ? <p className="local-users-hint">Your own role and status are changed by another administrator. Change your password below the user list.</p>
               : <div className="local-users-actions local-users-drawer-actions">
                 {selected.enabled && <button type="button" className="secondary-button" disabled={pending} onClick={() => run(`reset:${selected.id}`, () => client.reset(selected.id), (changed) => `Issued a one-time code for ${changed.username}. Their sessions were signed out.`, 'Password reset')}>Reset password</button>}

@@ -1,21 +1,21 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { Breadcrumbs, SourceLabel } from '../aiHub/labels'
 import '../aiHub/aiHub.css'
 import '../askOkai.css'
 import './conversationWorkspace.css'
 
 // Conversational Ask OKAI workspace (presentation only). It restores the OK AI Hub language: breadcrumbs, source labels,
-// context card, banners and the WP15 conversation pattern. It holds no authority: the functional component owns
-// sessions, CSRF, authorization polling, expiry, approval and every request, and passes only what may be shown.
-// The draft question is the only local state; it is cleared on send and whenever the conversation ends.
+// context card, banners and the WP15 conversation pattern. It holds no authority and no state: the controller
+// (ObservedAsk.tsx) owns the session, CSRF, consent, authorization polling, expiry, the draft and every request, and
+// passes only what may be shown. Verified evidence stays outside the conversation log; model prose never carries a source.
 
 export type WorkspaceTarget = { cluster: string; namespace: string; workload: { name: string; kind?: string } }
 export type WorkspaceProvider = { provider: string; model: string; endpoint?: string }
 /** Model text is a plain, unverified interpretation (or an abstention), never a cited finding. */
-export type WorkspaceMessage = { question: string; text?: string; kind?: 'interpretation' | 'abstention'; focus?: string }
+export type WorkspaceMessage = { question: string; text?: string; kind?: 'interpretation' | 'abstention' }
 /** All evidence: the server-verified observation of the approved snapshot, the only place a source is offered. */
 export type WorkspaceObservation = { text: string; qualification?: string; citations: string[] }
-export type WorkspaceEnd = 'expired' | 'denied' | 'unavailable' | 'closed'
+export type WorkspaceEnd = 'expired' | 'unavailable' | 'closed'
 export type WorkspacePhase = 'starting' | 'ready' | 'waiting' | WorkspaceEnd
 
 export type ConversationWorkspaceProps = {
@@ -24,31 +24,35 @@ export type ConversationWorkspaceProps = {
   provider?: WorkspaceProvider
   messages: readonly WorkspaceMessage[]
   observation?: WorkspaceObservation
-  /** Epoch milliseconds when the approved evidence or proposal expires. */
+  /** Epoch milliseconds when access ends (the earlier of the server expiry and the local ceiling). */
   expires?: number
-  followUpsLeft?: number
-  /** observed: verified cluster observations go to a private model. sample: only a server-built plan and a fixed example. */
-  evidenceMode: 'observed' | 'sample'
-  /** A server-verified citation opened by the user (rendered as text, never as HTML). */
-  citation?: { id: string; detail: string }
-  citationPending?: boolean
+  followUpsLeft: number
+  /** observed: snapshot comparisons go to a private model. sample: only labels and synthetic comparisons. */
+  evidenceMode?: 'observed' | 'sample'
+  /** Exact disclosure owned by the controller, shown beside every send. */
+  disclosure?: string
+  draft: string
+  inputRef?: RefObject<HTMLTextAreaElement | null>
+  /** A server-verified source opened by the user (rendered as text, never as HTML). */
+  source?: string
+  sourcePending?: boolean
   notice?: string
-  onSend: (question: string) => void
+  onDraftChange: (value: string) => void
+  onSend: () => void
   onCancel: () => void
-  onOpenCitation: (id: string) => void
+  onClose: () => void
+  onToggleSource: () => void
   onRestart: () => void
 }
 
 const PROVIDER_NAMES: Record<string, string> = { ollama: 'Ollama', anthropic: 'Anthropic', openai: 'OpenAI', 'openai-compatible': 'OpenAI-compatible' }
 const providerName = (id: string) => PROVIDER_NAMES[id] ?? id
 const MAX_QUESTION = 500
-const SOURCE_LABELS: Record<string, string> = { replicas: 'Replica snapshot' }
 
-const ENDINGS: Record<WorkspaceEnd, { tone: string; title: string; detail: string }> = {
-  expired: { tone: 'warning', title: 'Conversation expired', detail: 'Access or the approved evidence expired. Start a new conversation to ask again.' },
-  denied: { tone: 'danger', title: 'Access denied', detail: 'This session may not use Ask OKAI for this workload. No data was sent to a model.' },
-  unavailable: { tone: 'warning', title: 'Ask OKAI is unavailable', detail: 'Access, evidence or the model could not be verified. No answer was accepted.' },
-  closed: { tone: 'info', title: 'Conversation closed', detail: 'Nothing from this conversation is kept in the browser.' },
+const ENDINGS: Record<WorkspaceEnd, { tone: string; title: string }> = {
+  expired: { tone: 'warning', title: 'Conversation expired' },
+  unavailable: { tone: 'warning', title: 'Ask OKAI is unavailable' },
+  closed: { tone: 'info', title: 'Conversation closed' },
 }
 
 function useRemaining(expires?: number) {
@@ -64,41 +68,31 @@ function useRemaining(expires?: number) {
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 
 export function ConversationWorkspace(props: ConversationWorkspaceProps) {
-  const { phase, target, provider, messages, observation, followUpsLeft, evidenceMode, citation, citationPending, notice } = props
-  const [draft, setDraft] = useState('')
+  const { phase, target, provider, messages, observation, followUpsLeft, evidenceMode, disclosure, draft, source, sourcePending, notice } = props
   const log = useRef<HTMLDivElement>(null)
-  const remaining = useRemaining(phase === 'ready' || phase === 'waiting' ? props.expires : undefined)
+  const live = phase === 'ready' || phase === 'waiting'
+  const remaining = useRemaining(live ? props.expires : undefined)
   const ended = phase in ENDINGS ? ENDINGS[phase as WorkspaceEnd] : undefined
-  const firstTurn = messages.length === 0
-  const canAsk = phase === 'ready' && (followUpsLeft === undefined || followUpsLeft > 0)
-  const question = draft
+  const follow = messages.length > 0
+  const waiting = phase === 'waiting' && !sourcePending
+  const canAsk = phase === 'ready' && followUpsLeft > 0
+  const sample = evidenceMode === 'sample'
+  const name = provider ? providerName(provider.provider) : ''
+  const thread = waiting && draft ? [...messages, { question: draft }] : messages
 
-  useEffect(() => { if (ended) setDraft('') }, [ended])
-  useEffect(() => { log.current?.scrollTo?.({ top: log.current.scrollHeight }) }, [messages.length, phase])
+  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight }, [thread.length, phase])
 
-  const send = () => {
-    const value = question.trim()
-    if (!canAsk || !value) return
-    props.onSend(value)
-    setDraft('')
-  }
+  const send = () => { if (canAsk && draft.trim()) props.onSend() }
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() }
   }
-  // Exact disclosure owned by the functional component (ObservedAsk.tsx); keep the two in step.
-  const shared = evidenceMode === 'sample'
-    ? 'Each send shares topic, intent, language and style labels from this and recent questions, plus synthetic comparisons. Your wording and cluster data stay private.'
-    : 'Each send shares your question, recent turns and snapshot comparisons with the private model. Do not enter secrets.'
 
   return <section className="okai-view okai-workspace-view" aria-labelledby="okai-workspace-title">
     <Breadcrumbs items={[{ label: 'OK AI Hub', href: '#/ok-ai' }, { label: 'Ask OKAI' }]}/>
     <header className="page-title okai-workspace-title">
       <div className="page-title-copy"><p className="eyebrow">OK AI</p>
         <h1 id="okai-workspace-title">Ask OKAI</h1>
-        <p>Ask about one approved workload. Every answer cites verified observations, or OK AI abstains.</p></div>
-      <div className="page-title-actions">
-        <button type="button" className="secondary-button" onClick={props.onRestart} disabled={phase === 'starting'}>New conversation</button>
-      </div>
+        <p>Ask about one approved workload. Evidence comes only from the verified observation; model text is an interpretation.</p></div>
     </header>
 
     {target && <dl className="okai-context-card" aria-label="Investigation target">
@@ -110,91 +104,84 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
     <div className="okai-workspace">
       <section className="panel okai-conversation" aria-label="Conversation">
         <header className="okai-conversation-head">
-          {provider ? <span className="okai-model-chip" title={provider.endpoint}>
-            <strong>{providerName(provider.provider)}</strong><span>{provider.model}</span></span>
-            : <span className="okai-model-chip"><span>Model pending</span></span>}
-          <span className="okai-conversation-meta">
-            <span className="okai-status" data-tone={evidenceMode === 'observed' ? 'success' : undefined}>{evidenceMode === 'observed' ? 'Observed data' : 'Sample only'}</span>
-            <span className="okai-status">Read-only</span>
-          </span>
+          {provider ? <span className="okai-model-chip" title={provider.endpoint}><strong>{name}</strong><span>{provider.model}</span></span>
+            : <span className="okai-model-chip"><span>{phase === 'starting' ? 'Verifying access…' : 'No model'}</span></span>}
+          {evidenceMode && <span className="okai-conversation-meta">
+            <SourceLabel kind="backend">{sample ? 'Synthetic example' : 'Read-only observation'}</SourceLabel>
+          </span>}
         </header>
 
-        <div className="okai-thread" ref={log} role="log" aria-label="Messages" aria-live="polite">
-          {phase === 'starting' && <p className="okai-progress okai-thread-note">Verifying access, scope and the current observation…</p>}
-          {phase !== 'starting' && firstTurn && !ended && <div className="okai-thread-empty">
-            <strong>Start with a question about this {target?.workload.kind ?? 'Deployment'}</strong>
-            <span>For example: is it running the expected number of replicas, and since when?</span>
-          </div>}
-          {observation && <section className="okai-observation" aria-label="Verified observation">
-            <span className="okai-observation-head"><strong>Verified observation</strong><SourceLabel kind="backend"/></span>
-            <p>{observation.text}</p>
-            {observation.qualification && <p className="okai-qualifier">{observation.qualification}</p>}
-            {observation.citations.length > 0 && <div className="okai-citations" aria-label="Sources">
-              {observation.citations.map(id => <button type="button" key={id} className="okai-citation" disabled={citationPending}
-                aria-pressed={citation?.id === id} onClick={() => props.onOpenCitation(id)}>View source · {SOURCE_LABELS[id] ?? id}</button>)}
-            </div>}
-          </section>}
-          {messages.map((message, index) => <article className="okai-turn" key={index} aria-label={`Exchange ${index + 1}`}>
-            <div className="okai-bubble okai-bubble--you"><span className="okai-bubble-author">You</span><p>{message.question}</p></div>
-            {message.text !== undefined && <div className="okai-bubble okai-bubble--okai">
-              <span className="okai-bubble-author">OK AI · {message.kind === 'abstention' ? 'Abstained' : 'Interpretation, not verified'}</span>
-              <p className="okai-explanation">{message.text}</p>
-              {message.focus && <span className="okai-focus">Focus · {message.focus}</span>}
-            </div>}
-          </article>)}
-          {phase === 'waiting' && <div className="okai-bubble okai-bubble--okai okai-bubble--pending">
-            <span className="okai-bubble-author">OK AI</span>
-            <p className="okai-progress">Waiting for the model…</p>
-            <button type="button" className="secondary-button okai-cancel" onClick={props.onCancel}>Cancel</button>
-          </div>}
-        </div>
+        {observation && live && <section className="okai-observation okai-observation--pinned" aria-label="Snapshot evidence">
+          <span className="okai-observation-head"><strong>Verified observation</strong>
+            {observation.citations.includes('replicas') && <button type="button" className="okai-citation" disabled={sourcePending}
+              aria-expanded={Boolean(source)} onClick={props.onToggleSource}>{source ? 'Hide source' : 'View source'}</button>}</span>
+          <p>{observation.text}</p>
+          {observation.qualification && <p className="okai-qualifier">{observation.qualification}</p>}
+          {(source || sourcePending) && <pre className="okai-source-detail" aria-label="Replica snapshot source" aria-busy={sourcePending}>
+            {sourcePending ? 'Verifying source…' : source}</pre>}
+        </section>}
 
         {ended ? <div className="okai-banner okai-workspace-end" data-tone={ended.tone} role="status">
-          <div><strong>{ended.title}</strong><span>{notice || ended.detail}</span></div>
-          <button type="button" className="primary-button" onClick={props.onRestart}>Start new conversation</button>
-        </div>
-          : <form className="okai-composer" onSubmit={event => { event.preventDefault(); send() }} aria-label="Ask a question">
-            {phase !== 'starting' && provider && (evidenceMode === 'sample'
-              ? <p className="okai-approval"><strong>Consent for this question.</strong> Sending to {providerName(provider.provider)} · {provider.model}: {shared}</p>
-              : firstTurn && <p className="okai-approval"><strong>Approval required.</strong> Sending your first question approves one read of
-                this workload's current observation for {providerName(provider.provider)} · {provider.model}. {shared}</p>)}
-            <div className="okai-composer-row">
-              <textarea aria-label={firstTurn ? 'Question' : 'Follow-up question'} rows={2} maxLength={MAX_QUESTION} value={draft}
-                  disabled={!canAsk} autoComplete="off" spellCheck={false} onKeyDown={onKey} onChange={event => setDraft(event.target.value)}
-                  placeholder={firstTurn ? 'Ask about this workload…' : 'Ask a follow-up about the same evidence…'}/>
-              <button type="submit" className="primary-button" disabled={!canAsk || !question.trim()}>
-                {evidenceMode === 'sample' ? 'Consent and send' : firstTurn ? 'Approve and ask' : 'Send'}</button>
-            </div>
-            <p className="okai-composer-meta">
+          <div><strong>{ended.title}</strong><span>{notice || 'Nothing from this conversation is kept in the browser.'}</span></div>
+          <button type="button" className="primary-button" onClick={props.onRestart}>Start new investigation</button>
+        </div> : <>
+          {thread.length > 0 ? <div className="okai-thread" ref={log} role="log" aria-label="Conversation" aria-live="polite">
+            {thread.map((message, index) => <article className="okai-turn" key={index}>
+              <div className="okai-bubble okai-bubble--you"><span className="okai-bubble-author">You</span><p>{message.question}</p></div>
+              {'text' in message && message.text !== undefined ? <div className="okai-bubble okai-bubble--okai" data-kind={message.kind}>
+                <span className="okai-bubble-author">{message.kind === 'abstention' ? 'Insufficient evidence' : 'Model interpretation · unverified'}</span>
+                <p className="okai-explanation">{message.text}</p>
+              </div> : <div className="okai-bubble okai-bubble--okai okai-bubble--pending">
+                <span className="okai-bubble-author">{name || 'Model'}</span><p className="okai-progress">Waiting for the model…</p>
+              </div>}
+            </article>)}
+          </div> : <div className="okai-thread okai-thread--empty">
+            {phase === 'starting' ? <p className="okai-progress okai-thread-note">Verifying access, scope and the current observation…</p>
+              : <div className="okai-thread-empty"><strong>Ask about this {target?.workload.kind ?? 'Deployment'}</strong>
+                <span>For example: are the replicas where they should be, and what would you check next?</span></div>}
+          </div>}
+
+          {provider && <form className="okai-composer" onSubmit={event => { event.preventDefault(); send() }} aria-label="Ask a question">
+            {!follow && <p className="okai-approval"><strong>Approval required.</strong> Your first question approves one read of
+              this workload's current observation for {name} · {provider.model}.</p>}
+            {followUpsLeft > 0 ? <div className="okai-composer-row">
+              <textarea ref={props.inputRef} aria-label={follow ? 'Follow-up question' : 'Your question'} rows={2} maxLength={MAX_QUESTION}
+                value={waiting ? '' : draft} disabled={phase !== 'ready'} autoComplete="off" spellCheck={false} onKeyDown={onKey}
+                onChange={event => props.onDraftChange(event.target.value)}
+                placeholder={follow ? 'Ask about the same evidence…' : 'Ask about this Deployment…'}/>
+              <button type="submit" className="primary-button" disabled={!canAsk || !draft.trim()}>
+                {(follow ? 'Send to ' : 'Approve and ask ') + name}</button>
+            </div> : <p className="okai-composer-notice">This conversation reached its turn limit. Start a new investigation to continue.</p>}
+            {disclosure && <p className="okai-disclosure" data-mode={evidenceMode}>{disclosure}</p>}
+            <div className="okai-composer-meta">
+              <button type="button" className="text-button" onClick={phase === 'waiting' ? props.onCancel : props.onClose}>
+                {phase === 'waiting' ? 'Cancel' : follow ? 'Close' : 'Deny'}</button>
               <span>{draft.length}/{MAX_QUESTION}</span>
-              {remaining !== undefined && <span>{firstTurn ? 'Approval' : 'Evidence'} · {clock(remaining)} left</span>}
-              {followUpsLeft !== undefined && !firstTurn && <span>{followUpsLeft} follow-ups left</span>}
-              {evidenceMode === 'sample' && <span>Do not enter secrets</span>}
-            </p>
-            {notice && !ended && <p className="okai-composer-notice" role="status">{notice}</p>}
+              {remaining !== undefined && <span>Access · {clock(remaining)} left</span>}
+              {follow && <span>{followUpsLeft} turns left</span>}
+              <span>Keep this tab visible</span>
+            </div>
           </form>}
+          {notice && !ended && <p className="okai-composer-notice okai-workspace-notice" role="status">{notice}</p>}
+        </>}
       </section>
 
       <aside className="okai-workspace-aside" aria-label="Conversation details">
         <section className="panel">
-          <div className="okai-section-head"><h2>Data shared</h2></div>
-          <p className="okai-aside-text">{provider ? shared : 'Shown once the model is known.'}</p>
+          <div className="okai-section-head"><h2>Model</h2></div>
+          <p className="okai-aside-text">{provider ? `${name} · ${provider.model}` : 'Shown once access is verified.'}</p>
           {provider?.endpoint && <p className="okai-aside-text okai-mono">{provider.endpoint}</p>}
-        </section>
-        <section className="panel" aria-live="polite">
-          <div className="okai-section-head"><h2>Source</h2>{citation && <SourceLabel kind="backend"/>}</div>
-          {citationPending ? <p className="okai-progress okai-aside-text">Checking citation access…</p>
-            : citation ? <pre className="okai-source-detail" aria-label={`Source ${citation.id}`}>{citation.detail}</pre>
-              : <p className="okai-aside-text">Open a source on an answer to verify the observation and its capture time.</p>}
+          <p className="okai-aside-text"><a href="#/settings">Provider settings</a></p>
         </section>
         <section className="panel">
           <div className="okai-section-head"><h2>Limits</h2></div>
           <ul className="okai-limits">
             <li>Read-only. OK AI changes nothing in the cluster.</li>
-            <li>Only the verified observation is evidence. Model text is an unverified interpretation.</li>
-            <li>Nothing here establishes present health or root cause.</li>
-            <li>Hiding this tab or signing out ends the conversation.</li>
-            <li>Nothing is stored in the browser.</li>
+            <li>Only the verified observation is evidence. Model text can be wrong.</li>
+            <li>{sample ? 'The hosted model receives labels and synthetic comparisons, never your wording or cluster data.'
+              : 'The private model receives your question, recent turns and the approved snapshot comparisons.'}</li>
+            <li>Hiding this tab, signing out or changing the provider ends the conversation.</li>
+            <li>Nothing from the conversation is stored in the browser.</li>
           </ul>
         </section>
       </aside>

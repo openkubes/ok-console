@@ -70,3 +70,12 @@
   .okai-composer-row { flex-direction: column; align-items: stretch; }
   .okai-bubble { max-width: 100%; }
 }
+.okai-observation--pinned { margin: 12px 16px 0; }
+.okai-observation--pinned .okai-source-detail { margin-top: 4px; }
+.okai-thread--empty { display: grid; place-items: center; }
+.okai-disclosure { margin: 0; color: var(--ui-text-muted); font-size: 12px; line-height: 1.5; }
+.okai-disclosure[data-mode='sample'] { padding: 6px 10px; border-inline-start: 3px solid var(--ui-warning); border-radius: 4px; background: var(--ui-warning-bg); color: var(--ui-text); }
+.okai-composer-meta { align-items: center; }
+.okai-composer-meta .text-button { padding: 0; font-size: 12px; }
+.okai-workspace-notice { padding: 0 16px 12px; }
+.okai-bubble--okai[data-kind='abstention'] { border-style: dashed; }

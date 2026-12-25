@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConversationWorkspace, type ConversationWorkspaceProps } from './ConversationWorkspace'
 import source from './ConversationWorkspace.tsx?raw'
@@ -6,29 +7,36 @@ import source from './ConversationWorkspace.tsx?raw'
 afterEach(cleanup)
 
 const base = (overrides: Partial<ConversationWorkspaceProps> = {}): ConversationWorkspaceProps => ({
-  phase: 'ready', evidenceMode: 'observed', messages: [],
+  phase: 'ready', evidenceMode: 'observed', messages: [], followUpsLeft: 20, draft: '',
+  disclosure: 'Each send shares your question, recent turns and snapshot comparisons with the private model. Do not enter secrets.',
   target: { cluster: 'ok-console-demo', namespace: 'demo', workload: { name: 'sample' } },
-  provider: { provider: 'ollama', model: 'gpt-oss:20b' },
-  onSend: vi.fn(), onCancel: vi.fn(), onOpenCitation: vi.fn(), onRestart: vi.fn(), ...overrides,
+  provider: { provider: 'ollama', model: 'gpt-oss:20b', endpoint: 'https://ollama.internal' },
+  onDraftChange: vi.fn(), onSend: vi.fn(), onCancel: vi.fn(), onClose: vi.fn(), onToggleSource: vi.fn(), onRestart: vi.fn(), ...overrides,
 })
+function Controlled(props: ConversationWorkspaceProps) {
+  const [draft, setDraft] = useState(props.draft)
+  return <ConversationWorkspace {...props} draft={draft} onDraftChange={setDraft}/>
+}
 
 describe('conversational Ask OKAI workspace (presentation only)', () => {
-  it('shows the Hub context, target and an explicit approval on the first question', () => {
+  it('shows the Hub context, model, approval and the controller disclosure before the first question', () => {
     const props = base()
-    render(<ConversationWorkspace {...props}/>)
+    render(<Controlled {...props}/>)
     expect(screen.getByRole('link', { name: 'OK AI Hub' })).toHaveAttribute('href', '#/ok-ai')
-    const target = screen.getByLabelText('Investigation target')
-    expect(within(target).getByText('demo')).toBeInTheDocument()
+    expect(within(screen.getByLabelText('Investigation target')).getByText('demo')).toBeInTheDocument()
     expect(screen.getByText(/Approval required\./).closest('p')).toHaveTextContent(/Ollama · gpt-oss:20b/)
-    fireEvent.change(screen.getByRole('textbox', { name: 'Question' }), { target: { value: '  How many replicas?  ' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Approve and ask' }))
-    expect(props.onSend).toHaveBeenCalledWith('How many replicas?')
-    expect(screen.getByRole('textbox', { name: 'Question' })).toHaveValue('')
+    expect(screen.getByText(props.disclosure!)).toBeInTheDocument()
+    expect(screen.queryByRole('log')).toBeNull()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your question' }), { target: { value: 'How many replicas?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and ask Ollama' }))
+    expect(props.onSend).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    expect(props.onClose).toHaveBeenCalledOnce()
   })
 
-  it('sends with Enter, keeps Shift+Enter for a new line, and refuses empty or disallowed sends', () => {
+  it('sends with Enter, keeps Shift+Enter for a new line and stops at the turn limit', () => {
     const props = base({ messages: [{ question: 'q1', text: 'a1', kind: 'interpretation' }], followUpsLeft: 2 })
-    render(<ConversationWorkspace {...props}/>)
+    render(<Controlled {...props}/>)
     const box = screen.getByRole('textbox', { name: 'Follow-up question' })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(props.onSend).not.toHaveBeenCalled()
@@ -36,52 +44,52 @@ describe('conversational Ask OKAI workspace (presentation only)', () => {
     fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
     expect(props.onSend).not.toHaveBeenCalled()
     fireEvent.keyDown(box, { key: 'Enter' })
-    expect(props.onSend).toHaveBeenCalledWith('since when?')
+    expect(props.onSend).toHaveBeenCalledOnce()
     cleanup()
     render(<ConversationWorkspace {...base({ messages: [{ question: 'q1', text: 'a1', kind: 'interpretation' }], followUpsLeft: 0 })}/>)
-    expect(screen.getByRole('textbox', { name: 'Follow-up question' })).toBeDisabled()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.getByText(/reached its turn limit/)).toBeInTheDocument()
   })
 
-  it('offers the source only on the verified observation; model text is an unverified interpretation', () => {
-    const props = base({ observation: { text: '1 of 1 replicas ready at 21:40 UTC', qualification: 'Describes the approved snapshot only.', citations: ['replicas'] },
-      messages: [{ question: 'q', text: 'It looks steady.', kind: 'interpretation', focus: 'replicas' }, { question: 'why?', text: 'Not enough evidence.', kind: 'abstention' }] })
+  it('keeps evidence outside the log: one source on the verified observation, plain unverified model text', () => {
+    const props = base({ observation: { text: '1 of 1 replicas ready', qualification: 'One snapshot.', citations: ['replicas'] },
+      messages: [{ question: 'q', text: '<b>steady</b>', kind: 'interpretation' }, { question: 'why?', text: 'Not enough evidence.', kind: 'abstention' }] })
     render(<ConversationWorkspace {...props}/>)
-    const observed = screen.getByLabelText('Verified observation')
-    expect(observed).toHaveTextContent('1 of 1 replicas ready at 21:40 UTC')
-    expect(screen.getAllByRole('button', { name: /View source/ })).toHaveLength(1)
-    fireEvent.click(within(observed).getByRole('button', { name: 'View source · Replica snapshot' }))
-    expect(props.onOpenCitation).toHaveBeenCalledWith('replicas')
-    expect(screen.getByText('OK AI · Interpretation, not verified')).toBeInTheDocument()
-    expect(screen.getByText('OK AI · Abstained')).toBeInTheDocument()
-    expect(screen.getByText('Focus · replicas')).toBeInTheDocument()
+    const log = screen.getByRole('log')
+    expect(within(log).queryByRole('button')).toBeNull()
+    expect(within(log).getByText('<b>steady</b>')).toBeInTheDocument()
+    expect(within(log).getByText('Model interpretation · unverified')).toBeInTheDocument()
+    expect(within(log).getByText('Insufficient evidence')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('region', { name: 'Snapshot evidence' })).getByRole('button', { name: 'View source' }))
+    expect(props.onToggleSource).toHaveBeenCalledOnce()
     cleanup()
-    render(<ConversationWorkspace {...base({ citation: { id: 'replicas', detail: '<img src=x onerror=alert(1)>' } })}/>)
-    expect(screen.getByLabelText('Source replicas').textContent).toBe('<img src=x onerror=alert(1)>')
+    render(<ConversationWorkspace {...base({ observation: { text: 'o', citations: ['replicas'] }, source: '<img src=x onerror=alert(1)>' })}/>)
+    expect(screen.getByLabelText('Replica snapshot source').textContent).toBe('<img src=x onerror=alert(1)>')
     expect(document.querySelector('img')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Hide source' })).toHaveAttribute('aria-expanded', 'true')
   })
 
-  it('asks for hosted consent on every send and states what leaves', () => {
-    const props = base({ evidenceMode: 'sample', provider: { provider: 'anthropic', model: 'approved-model' }, messages: [{ question: 'q', text: 't', kind: 'interpretation' }] })
+  it('shows the pending question while waiting, with cancel, and disables the composer', () => {
+    const props = base({ phase: 'waiting', draft: 'still pending?', evidenceMode: 'sample', provider: { provider: 'anthropic', model: 'm' },
+      messages: [{ question: 'q', text: 't', kind: 'interpretation' }] })
     render(<ConversationWorkspace {...props}/>)
-    expect(screen.getByText(/Consent for this question\./).closest('p')).toHaveTextContent('Each send shares topic, intent, language and style labels from this and recent questions, plus synthetic comparisons. Your wording and cluster data stay private.')
-    expect(screen.getByText('Sample only')).toBeInTheDocument()
-    fireEvent.change(screen.getByRole('textbox', { name: 'Follow-up question' }), { target: { value: 'and now?' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Consent and send' }))
-    expect(props.onSend).toHaveBeenCalledWith('and now?')
-  })
-
-  it('shows waiting with cancel, and every ending with a fresh start and no composer', () => {
-    const props = base({ phase: 'waiting', messages: [{ question: 'q' }] })
-    render(<ConversationWorkspace {...props}/>)
+    expect(within(screen.getByRole('log')).getByText('still pending?')).toBeInTheDocument()
+    expect(screen.getByText('Waiting for the model…')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Follow-up question' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(props.onCancel).toHaveBeenCalled()
-    for (const [phase, title] of [['expired', 'Conversation expired'], ['denied', 'Access denied'], ['unavailable', 'Ask OKAI is unavailable'], ['closed', 'Conversation closed']] as const) {
+    expect(props.onCancel).toHaveBeenCalledOnce()
+  })
+
+  it('shows every ending with the controller notice, no transcript and a fresh start', () => {
+    for (const [phase, title] of [['expired', 'Conversation expired'], ['unavailable', 'Ask OKAI is unavailable'], ['closed', 'Conversation closed']] as const) {
       cleanup()
-      const ended = base({ phase })
+      const ended = base({ phase, notice: 'Investigation closed while hidden.', messages: [{ question: 'secret question', text: 'a' }] })
       render(<ConversationWorkspace {...ended}/>)
       expect(screen.getByRole('status')).toHaveTextContent(title)
-      expect(screen.queryByRole('textbox')).toBeNull()
-      fireEvent.click(screen.getByRole('button', { name: 'Start new conversation' }))
+      expect(screen.getByRole('status')).toHaveTextContent('Investigation closed while hidden.')
+      expect(screen.queryByRole('log')).toBeNull()
+      expect(screen.queryByText('secret question')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Start new investigation' }))
       expect(ended.onRestart).toHaveBeenCalled()
     }
   })

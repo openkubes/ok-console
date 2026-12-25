@@ -223,19 +223,19 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   const profileFor = (i: number, overrides: Record<string, unknown> = {}) => {
     const cluster = clusters[i]
     const devUid = randomUUID()
-    cluster.developers.set('dev-a', devUid)
+    cluster.developers.set('ok-dev-a', devUid)
     const port = (cluster.server.address() as AddressInfo).port
     const oidcUid = randomUUID()
-    if (i === 0) cluster.developers.set('dev-o', oidcUid)
+    if (i === 0) cluster.developers.set('ok-dev-o', oidcUid)
     return {
       clusterUid: enrollments[i].uid, apiServer: `https://127.0.0.1:${port}`, apiCa: Buffer.from(tls.cert).toString('base64'),
       nativeIssuer: { enabled: true, enrollmentId: enrollments[i].intent, serviceAccount: { name: 'console-issuer', uid: cluster.issuerUid },
         seedFile: `/seed/${cluster.name}`, audience: AUD, lifetimeSeconds: 28800, clusterName: cluster.name, clusterId: `cluster-${cluster.name}`,
         routeId: `route-${cluster.name}`, generation: randomBytes(32).toString('hex'), environmentId: ENV, tenantId: TENANT,
         accounts: [
-          { providerId: 'installation-local', subjectId: local, serviceAccount: { name: 'dev-a', uid: devUid }, namespace: 'app-a' },
-          { providerId: 'installation-local', subjectId: disabled, serviceAccount: { name: 'dev-off', uid: randomUUID() } },
-          ...(i === 0 ? [{ providerId: oidc.providerId, subjectId: oidc.subjectId, serviceAccount: { name: 'dev-o', uid: oidcUid } }] : []),
+          { providerId: 'installation-local', subjectId: local, serviceAccount: { name: 'ok-dev-a', uid: devUid }, namespace: 'app-a' },
+          { providerId: 'installation-local', subjectId: disabled, serviceAccount: { name: 'ok-dev-off', uid: randomUUID() } },
+          ...(i === 0 ? [{ providerId: oidc.providerId, subjectId: oidc.subjectId, serviceAccount: { name: 'ok-dev-o', uid: oidcUid } }] : []),
         ],
         ...overrides },
     }
@@ -330,7 +330,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     expect(config.contexts[0].context.namespace).toBe('app-a')
     const c = claims(tokenOf(issued.body))
     expect(c.exp - c.iat).toBe(28800)
-    expect(c['kubernetes.io'].secret.name).toMatch(/^dev-a-cred-[0-9a-f]{32}$/)
+    expect(c['kubernetes.io'].secret.name).toMatch(/^ok-dev-a-cred-[0-9a-f]{32}$/)
     expect(clusters[0].secrets.get(c['kubernetes.io'].secret.name)).toBe(c['kubernetes.io'].secret.uid)
     const { rows: [row] } = await pool.query(`SELECT native_state, anchor_uid, token_digest FROM ok_console.local_gateway_credentials
       WHERE anchor_name = $1`, [c['kubernetes.io'].secret.name])
@@ -354,7 +354,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     expect([notProvisioned.status, JSON.parse(notProvisioned.body).error.code]).toEqual([404, 'NOT_PROVISIONED'])
     const viaOidc = await call('POST', base('alpha'), oidcDev)
     expect(viaOidc.status).toBe(200)
-    expect(claims(tokenOf(viaOidc.body)).sub).toBe('system:serviceaccount:openkubes-access:dev-o')
+    expect(claims(tokenOf(viaOidc.body)).sub).toBe('system:serviceaccount:openkubes-access:ok-dev-o')
     registry.stopAll()
   })
 
@@ -519,20 +519,20 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     const known = randomUUID()
     const unknown = randomUUID()
     const anchorUid = randomUUID()
-    clusters[0].secrets.set(`dev-a-cred-${known.replaceAll('-', '')}`, anchorUid)
-    clusters[0].secrets.set(`dev-a-cred-${unknown.replaceAll('-', '')}`, randomUUID())
+    clusters[0].secrets.set(`ok-dev-a-cred-${known.replaceAll('-', '')}`, anchorUid)
+    clusters[0].secrets.set(`ok-dev-a-cred-${unknown.replaceAll('-', '')}`, randomUUID())
     for (const [grant, uid] of [[known, anchorUid], [unknown, null]]) {
       await pool.query(`INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, issued_at, expires_at, route_id,
           cluster_uid, enrollment_id, service_account, service_account_uid, anchor_name, anchor_uid, native_state, environment_id, tenant_id)
-        VALUES ($1, 'native', $2, $9, now() - make_interval(secs => $3), now() + interval '1 hour', 'route-alpha', $4, $5, 'dev-a', $6, $7, $8, 'Starting', $10, $11)`,
-      [grant, local, INTERRUPTED_AFTER_SECONDS + 60, enrollments[0].uid, enrollments[0].intent, randomUUID(), `dev-a-cred-${grant.replaceAll('-', '')}`, uid, randomBytes(32).toString('hex'), ENV, TENANT])
+        VALUES ($1, 'native', $2, $9, now() - make_interval(secs => $3), now() + interval '1 hour', 'route-alpha', $4, $5, 'ok-dev-a', $6, $7, $8, 'Starting', $10, $11)`,
+      [grant, local, INTERRUPTED_AFTER_SECONDS + 60, enrollments[0].uid, enrollments[0].intent, randomUUID(), `ok-dev-a-cred-${grant.replaceAll('-', '')}`, uid, randomBytes(32).toString('hex'), ENV, TENANT])
     }
     const minted = clusters[0].minted.length
     await access.reconcile()
     const { rows } = await pool.query(`SELECT grant_id, native_state FROM ok_console.local_gateway_credentials WHERE grant_id = ANY($1)`, [[known, unknown]])
     expect(Object.fromEntries(rows.map(row => [row.grant_id, row.native_state]))).toEqual({ [known]: 'Revoked', [unknown]: 'CleanupRequired' })
-    expect(clusters[0].secrets.has(`dev-a-cred-${known.replaceAll('-', '')}`)).toBe(false)
-    expect(clusters[0].secrets.has(`dev-a-cred-${unknown.replaceAll('-', '')}`)).toBe(true)
+    expect(clusters[0].secrets.has(`ok-dev-a-cred-${known.replaceAll('-', '')}`)).toBe(false)
+    expect(clusters[0].secrets.has(`ok-dev-a-cred-${unknown.replaceAll('-', '')}`)).toBe(true)
     expect(clusters[0].minted.length).toBe(minted)
     registry.stopAll()
   })
@@ -666,8 +666,8 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   it('the server ends a stalled issuance transaction and releases its enrollment lock', async () => {
     const store = createNativeStore(canonicalPool, { installationId: 'test', environmentId: ENV, tenantId: TENANT })
     const grant = { grant_id: randomUUID(), account_id: local, revision: randomBytes(32).toString('hex'), lifetime_seconds: 600, route_id: 'route-alpha',
-      cluster_uid: enrollments[0].uid, enrollment_id: enrollments[0].intent, service_account: 'dev-a', service_account_uid: randomUUID(),
-      anchor_name: 'dev-a-cred-' + randomBytes(16).toString('hex') }
+      cluster_uid: enrollments[0].uid, enrollment_id: enrollments[0].intent, service_account: 'ok-dev-a', service_account_uid: randomUUID(),
+      anchor_name: 'ok-dev-a-cred-' + randomBytes(16).toString('hex') }
     await expect(store.journal(grant, randomUUID())).resolves.toEqual({ journaled: true })
     let locked = false
     const started = Date.now()
@@ -847,9 +847,9 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   const hex = () => randomBytes(32).toString('hex')
   const insertNative = `INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, route_id, cluster_uid,
     enrollment_id, service_account, service_account_uid, anchor_name, native_state, environment_id, tenant_id)
-    VALUES ($1, 'native', $2, $3, $4, $5, $6, 'dev-x', $7, $8, 'Starting', $9, $10)`
+    VALUES ($1, 'native', $2, $3, $4, $5, $6, 'ok-dev-x', $7, $8, 'Starting', $9, $10)`
   const nativeRow = (environment: string | null, tenant: string | null, account = randomUUID(), route = 'route-alpha', cluster = enrollments[0].uid) =>
-    [randomUUID(), account, hex(), route, cluster, enrollments[0].intent, randomUUID(), `dev-x-cred-${hex().slice(0, 32)}`, environment, tenant]
+    [randomUUID(), account, hex(), route, cluster, enrollments[0].intent, randomUUID(), `ok-dev-x-cred-${hex().slice(0, 32)}`, environment, tenant]
   const insertGateway = `INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision) VALUES ($1, $2, $3, $4)`
   // A pre-020 row: its scope was never recorded. Recreate that state by skipping 020's insert trigger (superuser only).
   const insertLegacy = async (row: unknown[]) => {
@@ -1093,14 +1093,14 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   describe('Outbound-registered cluster', () => {
     const outboundProfile = (overrides: Record<string, unknown> = {}, top: Record<string, unknown> = {}) => {
       const devUid = randomUUID()
-      gamma.developers.set('dev-a', devUid)
+      gamma.developers.set('ok-dev-a', devUid)
       const port = (gamma.server.address() as AddressInfo).port
       return {
         clusterUid: outboundEnrollment.uid, apiServer: `https://127.0.0.1:${port}`, apiCa: Buffer.from(tls.cert).toString('base64'),
         nativeIssuer: { enabled: true, enrollmentId: outboundEnrollment.intent, serviceAccount: { name: 'console-issuer', uid: gamma.issuerUid },
           seedFile: '/seed/gamma', audience: AUD, lifetimeSeconds: 28800, clusterName: 'gamma', clusterId: 'cluster-gamma',
           routeId: 'gamma', generation: randomBytes(32).toString('hex'), environmentId: ENV, tenantId: TENANT, outbound: true,
-          accounts: [{ providerId: 'installation-local', subjectId: local, serviceAccount: { name: 'dev-a', uid: devUid }, namespace: 'app-a' }],
+          accounts: [{ providerId: 'installation-local', subjectId: local, serviceAccount: { name: 'ok-dev-a', uid: devUid }, namespace: 'app-a' }],
           ...overrides },
         ...top,
       } as unknown as ReturnType<typeof profileFor>

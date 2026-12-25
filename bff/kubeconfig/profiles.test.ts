@@ -271,7 +271,7 @@ describe('native issuer profiles (ADR-046 two-role access)', () => {
   const uid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
   const native = (overrides: Record<string, unknown> = {}) => ({
     enabled: true, enrollmentId: uid(1), serviceAccount: { name: 'console-issuer', uid: uid(2) }, seedFile: '/run/secrets/issuer/seed',
-    accounts: [{ providerId: 'installation-local', subjectId: uid(3), serviceAccount: { name: 'dev-a', uid: uid(4) }, namespace: 'app-a' }],
+    accounts: [{ providerId: 'installation-local', subjectId: uid(3), serviceAccount: { name: 'ok-dev-a', uid: uid(4) }, namespace: 'app-a' }],
     ...overrides,
   })
   const nativeOnly = (overrides: Record<string, unknown> = {}) => {
@@ -304,9 +304,12 @@ describe('native issuer profiles (ADR-046 two-role access)', () => {
     ['a lifetime above 24 h', { lifetimeSeconds: 86401 }],
     ['a non-UUID enrollment', { enrollmentId: 'e1' }],
     ['a non-boolean enable flag', { enabled: 'yes' }],
-    ['a duplicate subject', { accounts: [native().accounts[0], { ...native().accounts[0], serviceAccount: { name: 'dev-b', uid: uid(5) } }] }],
+    ['a duplicate subject', { accounts: [native().accounts[0], { ...native().accounts[0], serviceAccount: { name: 'ok-dev-b', uid: uid(5) } }] }],
     ['two subjects on one ServiceAccount UID', { accounts: [native().accounts[0], { ...native().accounts[0], subjectId: uid(6) }] }],
-    ['a mapping without a ServiceAccount UID', { accounts: [{ providerId: 'x', subjectId: 'y', serviceAccount: { name: 'dev-a' } }] }],
+    ['a mapping without a ServiceAccount UID', { accounts: [{ providerId: 'x', subjectId: 'y', serviceAccount: { name: 'ok-dev-a' } }] }],
+    // File-mapped ServiceAccounts are ok-dev-<name>, so the issuer and developer-workloads guards cover them (OK-269).
+    ['a file-mapped ServiceAccount outside ok-dev-*', { accounts: [{ ...native().accounts[0], serviceAccount: { name: 'dev-a', uid: uid(4) } }] }],
+    ['a file-mapped ServiceAccount in the Console-assigned shape', { accounts: [{ ...native().accounts[0], serviceAccount: { name: 'ok-dev-0123456789ab', uid: uid(4) } }] }],
   ])('rejects %s', async (_, overrides) => {
     await expect(load([nativeOnly(overrides)])).rejects.toThrow(invalid)
   })

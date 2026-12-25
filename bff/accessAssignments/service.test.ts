@@ -27,7 +27,7 @@ const RB = '/apis/rbac.authorization.k8s.io/v1'
 
 let target: Record<string, unknown>
 const nativeIssuer = (n: number, extra: Record<string, unknown> = {}) => ({ enabled: true, enrollmentId: id(n), serviceAccount: { name: 'console-issuer', uid: id(n + 1) },
-  seedFile: '/run/secrets/issuer', accounts: [{ providerId: 'installation-local', subjectId: FILE_DEV, serviceAccount: { name: 'dev-file', uid: id(n + 2) }, namespace: 'demo' }], ...extra })
+  seedFile: '/run/secrets/issuer', accounts: [{ providerId: 'installation-local', subjectId: FILE_DEV, serviceAccount: { name: 'ok-dev-file', uid: id(n + 2) }, namespace: 'demo' }], ...extra })
 const writer = (n: number) => ({ serviceAccount: { name: 'console-writer', uid: id(n + 3) }, seedFile: '/run/secrets/writer' })
 const load = (entries: unknown[]) => loadKubeconfigProfiles('/mounted/profiles.json', new Map([[route.id, route], [foreignRoute.id, foreignRoute]]),
   async () => Buffer.from(JSON.stringify(entries)))

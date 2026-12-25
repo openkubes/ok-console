@@ -22,7 +22,9 @@ The E1 qualification fixtures are in `openkubes/platform/access/pilot-byoh/`. Se
 kubectl -n openkubes-system create token console-issuer --duration 1h
 ```
 
-The Console renews it in memory when one third of its lifetime remains. It never writes it back, logs it or stores it in PostgreSQL. A Console restart after the mounted seed has expired requires a new seed, even after a brief restart.
+The Console renews its token when one third of its lifetime remains and keeps the latest one sealed in PostgreSQL (OK-269 Q3, migration 025: AES-256-GCM, key derived from the envelope keys, bound to environment, tenant, cluster and issuer identity; replaced only by a later-expiring token). It never writes the token back to the seed, logs it or returns it. On start it uses whichever of the mounted seed and the stored token expires later, so a restart, reschedule or `helm upgrade` within that token's lifetime recovers without a new seed. After a longer outage, or when the envelope keys changed, write a new seed: an unready issuer re-reads it every 30 seconds without a restart. Until then revocations are queued, and issued kubeconfigs keep working until they expire.
+
+**Issued kubeconfigs.** One lifetime policy for every Native Access account (Super Admin and Developer): 600–3600 seconds, default 3600 (`lifetimeSeconds`). The access-setup issuer guard enforces the same one-hour maximum on the cluster (`expirationSeconds <= 3600`), so apply the current access setup before relying on it.
 
 ## Console side (owner-controlled configuration)
 

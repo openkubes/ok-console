@@ -630,6 +630,43 @@ describe('reconciliation against what Kubernetes holds (OK-269 C)', () => {
     expect((await statusOf(store, one.id)).demo).toMatchObject({ reason: 'namespace-replaced' })
   })
 
+  it('request path: a replaced or deleted namespace stops R1 and the mapping at once, before any reconcile pass', async () => {
+    let clock = Date.now()
+    const { access, fake } = await setup({ now: () => clock })
+    await access.create(ACTOR, assign(), 'c')
+    await access.create(ACTOR, assign({ identityId: OTHER_DEV, namespaces: undefined, allNamespaces: true }), 'c')
+    expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual(['demo'])
+    expect(await access.mapping(clusterId, subject)).toMatchObject({ namespace: 'demo' })
+    const allBefore = nsOf(await access.entries(), OTHER_DEV)
+    expect(allBefore).toEqual(expect.arrayContaining(['demo', 'team-a']))
+    // demo is replaced under the same name (its RoleBindings went with it); team-a is deleted. No reconcile runs.
+    for (const key of [...fake.objects.keys()]) if (key.includes('/namespaces/demo/') || key.includes('/namespaces/team-a/')) fake.objects.delete(key)
+    fake.namespaces.set('demo', { labels: { 'pod-security.kubernetes.io/enforce': 'restricted' }, uid: 'uid-demo-2' })
+    fake.namespaces.delete('team-a')
+    clock += 10_001
+    expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual([])
+    expect(await access.mapping(clusterId, subject)).toBeUndefined()
+    // The all-namespaces record covers every namespace that exists, including the new demo; never the deleted team-a.
+    expect(nsOf(await access.entries(), OTHER_DEV)).toEqual(allBefore.filter(name => name !== 'team-a'))
+  })
+
+  it('upgrade path: a namespace-scoped record without a recorded namespace UID counts only after the reconcile records it', async () => {
+    let clock = Date.now()
+    const { access, store } = await setup({ now: () => clock })
+    const { assignments: [one] } = await access.create(ACTOR, assign(), 'c')
+    // As written before OK-269 C: no namespace UID in the status.
+    const row = store.rows.get(one.id)!
+    const status = row.target_status as { namespaces: Record<string, Record<string, string>> }
+    delete status.namespaces.demo.uid
+    clock += 10_001
+    expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual([])
+    expect(await access.mapping(clusterId, subject)).toBeUndefined()
+    await access.reconcile()
+    expect((await statusOf(store, one.id)).demo).toEqual({ binding: 'Applied', uid: 'uid-demo' })
+    expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual(['demo'])
+    expect(await access.mapping(clusterId, subject)).toMatchObject({ namespace: 'demo' })
+  })
+
   it('rolls back an interrupted create: its RoleBinding goes, a ServiceAccount shared with an existing assignment stays; a fresh one waits', async () => {
     const { access, fake, store } = await setup()
     const { assignments: [existing] } = await access.create(ACTOR, assign(), 'c')

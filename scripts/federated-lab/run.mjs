@@ -4,7 +4,12 @@
 //
 // Everything is test-owned and removed at the end: a Keycloak 26.6.4 container (HTTPS), a PostgreSQL container, a kind
 // cluster whose API server trusts Keycloak through a structured AuthenticationConfiguration (ADR-046 pilot shape), the
-// unchanged OpenKubes Producer (primary catalogue + one UID-pinned Pull route, mTLS) and the Console BFF from this tree.
+// unchanged OpenKubes Producer (primary catalogue + one UID-pinned Pull route, mTLS) and the Console BFF built from this
+// tree's committed HEAD in a run-owned copy (the checkout's own dist/ is never written or deleted).
+// Credentials are generated per run, passed to containers through 0600 env files (never argv) and redacted from every
+// log line, check detail and evidence file. Every child process runs in its own process group and is stopped with
+// SIGTERM, then SIGKILL, also on SIGINT/SIGTERM/SIGHUP; the run fails unless processes, port 8000, kind and containers
+// are back at the recorded baseline.
 // Product code is not modified. Two client-side deviations, both on the operator's side of the kubeconfig: the token
 // cache is `none` instead of the macOS keyring, and kubelogin's browser opening is captured to drive the login.
 //
@@ -17,6 +22,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import https from 'node:https'
+import { createRedactor, portFree, stopProcessGroups } from './safety.mjs'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const require = createRequire(`${ROOT}package.json`)
@@ -60,8 +66,10 @@ const keycloakLogin = async (page, username, password) => {
     await page.locator('#otp').fill(totp(seed)); await page.locator('#kc-login').click()
   }
 }
-const pw = Object.fromEntries(['alice', 'bob', 'carol', 'dave', 'admin', 'pg'].map(name => [name, randomBytes(18).toString('base64url')]))
-const children = []
+const pw = Object.fromEntries(['alice', 'bob', 'carol', 'dave', 'admin', 'pg', 'client'].map(name => [name, randomBytes(18).toString('base64url')]))
+const children = new Set()
+// Every generated secret, plus bearer and JWT shapes, is replaced before anything is logged or written as evidence.
+const redact = createRedactor(() => [...Object.values(pw), ...Object.values(seeds)])
 
 const left = () => Math.max(1000, DEADLINE - Date.now())
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', cwd: D, timeout: Math.min(opts.timeout ?? 120_000, left()), stdio: ['pipe', 'pipe', 'pipe'], ...opts }).trim()
@@ -72,8 +80,8 @@ const until = async (label, probe, ms = 120_000, every = 1000) => {
   for (;;) { try { if (await probe()) return } catch { /* retry */ } if (Date.now() > stop) throw new Error(`timeout: ${label}`); await sleep(every) }
 }
 const freePort = () => new Promise((resolve, reject) => { const s = createNetServer(); s.once('error', reject); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)) }) })
-const log = (...args) => console.log(`[okfed ${new Date().toISOString().slice(11, 19)}]`, ...args)
-const check = (name, pass, detail) => { out.checks[name] = { pass: Boolean(pass), ...(detail === undefined ? {} : { detail }) }; log(pass ? 'PASS' : 'FAIL', name, detail ?? '') }
+const log = (...args) => console.log(`[okfed ${new Date().toISOString().slice(11, 19)}]`, ...args.map(arg => redact(typeof arg === 'string' ? arg : JSON.stringify(arg))))
+const check = (name, pass, detail) => { const safe = redact(detail); out.checks[name] = { pass: Boolean(pass), ...(safe === undefined ? {} : { detail: safe }) }; log(pass ? 'PASS' : 'FAIL', name, safe ?? '') }
 const pem = name => readFileSync(`${D}/${name}`, 'utf8')
 
 // --- TLS: one lab CA; Keycloak, Console and primary Producer leaves; a self-signed Pull-route server certificate (pinned
@@ -105,7 +113,7 @@ const realm = (consoleOrigin) => ({
     protocolMappers: [{ name: 'groups', protocol: 'openid-connect', protocolMapper: 'oidc-group-membership-mapper',
       config: { 'claim.name': 'groups', 'full.path': 'false', 'id.token.claim': 'true', 'access.token.claim': 'true' } }] }],
   clients: [
-    { clientId: 'ok-console-lab', publicClient: false, secret: pw.admin, standardFlowEnabled: true, directAccessGrantsEnabled: false,
+    { clientId: 'ok-console-lab', publicClient: false, secret: pw.client, standardFlowEnabled: true, directAccessGrantsEnabled: false,
       redirectUris: [`${consoleOrigin}/api/console/v0/auth/oidc/callback`], webOrigins: [consoleOrigin], attributes: { 'pkce.code.challenge.method': 'S256' } },
     { clientId: 'ok-kubernetes-lab', publicClient: true, standardFlowEnabled: true, directAccessGrantsEnabled: false,
       redirectUris: ['http://127.0.0.1:8000'], attributes: { 'pkce.code.challenge.method': 'S256' }, defaultClientScopes: ['groups', 'basic', 'profile'] },
@@ -116,14 +124,17 @@ const realm = (consoleOrigin) => ({
       credentialData: JSON.stringify({ subType: 'totp', digits: 6, period: 30, algorithm: 'HmacSHA1', counter: 0, secretEncoding: 'BASE32' }) }] : [])] })),
 })
 
-const startProcess = (label, command, args, env) => {
+// Every child runs in its own process group (detached) and is tracked until it exits, so cleanup reaches grandchildren
+// such as kubelogin's callback listener.
+const track = child => { children.add(child); child.on('exit', () => children.delete(child)); return child }
+const startProcess = (label, command, args, env, cwd = ROOT) => {
   const logFile = `${D}/${label}.log`
-  const child = spawn(command, args, { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  const child = track(spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true }))
   child.stdout.on('data', chunk => writeFileSync(logFile, chunk, { flag: 'a', mode: 0o600 }))
   child.stderr.on('data', chunk => writeFileSync(logFile, chunk, { flag: 'a', mode: 0o600 }))
-  children.push(child)
   return child
 }
+const stopChildren = () => stopProcessGroups([...children].map(child => child.pid))
 
 // --- kubectl with a Console-issued kubeconfig: the exec block unchanged except the two client-side deviations above.
 const browserOpener = () => put('open-browser.sh', `#!/bin/sh\necho "$1" > "${D}/login-url"\n`, 0o755)
@@ -135,7 +146,7 @@ const runnable = (downloaded, name) => {
 }
 const kubectlAs = async (browser, kubeconfig, username, password, args) => {
   rmSync(`${D}/login-url`, { force: true })
-  const child = spawn('kubectl', kubeconfig ? ['--kubeconfig', kubeconfig, ...args] : args, { cwd: D, env: { ...process.env } })
+  const child = track(spawn('kubectl', kubeconfig ? ['--kubeconfig', kubeconfig, ...args] : args, { cwd: D, env: { ...process.env }, detached: true }))
   let stdout = '', stderr = ''
   child.stdout.on('data', d => { stdout += d }); child.stderr.on('data', d => { stderr += d })
   const exit = new Promise(resolve => child.on('exit', code => resolve(code)))
@@ -186,7 +197,9 @@ const consoleDownload = async (browser, origin, username, password, shots, metho
   }
 }
 
-let baseline
+let baseline, cleaning
+// An interrupted run still stops its processes and removes its containers and cluster before exiting.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => { out.error = `interrupted by ${signal}`; log('ERROR', out.error); cleanup() })
 try {
   baseline = { kind: sh('kind', ['get', 'clusters']).split('\n').filter(Boolean).sort(), containers: sh('docker', ['ps', '-a', '--format', '{{.Names}}']).split('\n').sort() }
   const ports = { keycloak: await freePort(), postgres: await freePort(), bff: await freePort(), console: await freePort(), primary: await freePort(), route: await freePort() }
@@ -201,10 +214,10 @@ try {
   put('realm.json', realm(origin), 0o644)
   sh('docker', ['run', '-d', '--rm', '--name', names.keycloak, '-p', `127.0.0.1:${ports.keycloak}:8443`,
     '-v', `${D}/keycloak.pem:/tls/kc.pem:ro`, '-v', `${D}/keycloak.key:/tls/kc.key:ro`, '-v', `${D}/realm.json:/opt/keycloak/data/import/realm.json:ro`,
-    '-e', 'KC_BOOTSTRAP_ADMIN_USERNAME=admin', '-e', `KC_BOOTSTRAP_ADMIN_PASSWORD=${pw.admin}`, '-e', `KC_HOSTNAME=https://localhost:${ports.keycloak}`,
+    '--env-file', put('keycloak.env', `KC_BOOTSTRAP_ADMIN_USERNAME=admin\nKC_BOOTSTRAP_ADMIN_PASSWORD=${pw.admin}\n`), '-e', `KC_HOSTNAME=https://localhost:${ports.keycloak}`,
     '-e', 'KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true', '-e', 'KC_HTTPS_CERTIFICATE_FILE=/tls/kc.pem', '-e', 'KC_HTTPS_CERTIFICATE_KEY_FILE=/tls/kc.key',
     KEYCLOAK, 'start-dev', '--import-realm'])
-  sh('docker', ['run', '-d', '--rm', '--name', names.postgres, '-p', `127.0.0.1:${ports.postgres}:5432`, '-e', `POSTGRES_PASSWORD=${pw.pg}`, '-e', 'POSTGRES_DB=ok_console', POSTGRES])
+  sh('docker', ['run', '-d', '--rm', '--name', names.postgres, '-p', `127.0.0.1:${ports.postgres}:5432`, '--env-file', put('postgres.env', `POSTGRES_PASSWORD=${pw.pg}\n`), '-e', 'POSTGRES_DB=ok_console', POSTGRES])
 
   // kind: the ADR-046 pilot AuthenticationConfiguration shape (azp rule, oidc: prefixes, reserved-name rules).
   const ca = pem('ca.pem')
@@ -261,9 +274,10 @@ nodes:
   // Signed MFA for the kubelogin client only (ADR-046; mirrors the rc49 signed-MFA qualification): a copy of the browser
   // flow whose password and OTP steps carry the amr reference values, bound to ok-kubernetes-lab, plus an amr mapper.
   const kcToken = () => JSON.parse(sh('curl', ['-sf', '--cacert', 'ca.pem', '-d', 'grant_type=password', '-d', 'client_id=admin-cli', '-d', 'username=admin',
-    '--data-urlencode', `password=${pw.admin}`, `https://localhost:${ports.keycloak}/realms/master/protocol/openid-connect/token`])).access_token
-  const adminToken = kcToken()
-  const kc = (method, path, body) => sh('curl', ['-sf', '--cacert', 'ca.pem', '-X', method, '-H', `Authorization: Bearer ${adminToken}`, '-H', 'Content-Type: application/json',
+    '--data-urlencode', `password@${put('kc-admin-password', pw.admin)}`, `https://localhost:${ports.keycloak}/realms/master/protocol/openid-connect/token`])).access_token
+  // Bearer tokens go to curl as 0600 header files, never as arguments visible in the process list.
+  const adminHeader = put('kc-admin.header', `Authorization: Bearer ${kcToken()}`)
+  const kc = (method, path, body) => sh('curl', ['-sf', '--cacert', 'ca.pem', '-X', method, '-H', `@${adminHeader}`, '-H', 'Content-Type: application/json',
     ...(body ? ['-d', JSON.stringify(body)] : []), `https://localhost:${ports.keycloak}/admin/realms/${REALM}${path}`])
   const flow = 'okfed-signed-mfa'
   kc('POST', '/authentication/flows/browser/copy', { newName: flow })
@@ -362,16 +376,21 @@ nodes:
     OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK: 'true', OK_CONSOLE_LOCAL_ACCESS_MODE: 'disabled',
     OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE: put('pepper', randomBytes(32).toString('base64')),
     OK_CONSOLE_OIDC_ENABLED: 'true', OK_CONSOLE_OIDC_PROVIDER_ID: 'okfed-keycloak', OK_CONSOLE_OIDC_ISSUER: issuer,
-    OK_CONSOLE_OIDC_CLIENT_ID: 'ok-console-lab', OK_CONSOLE_OIDC_CLIENT_SECRET_FILE: put('oidc-secret', pw.admin),
+    OK_CONSOLE_OIDC_CLIENT_ID: 'ok-console-lab', OK_CONSOLE_OIDC_CLIENT_SECRET_FILE: put('oidc-secret', pw.client),
     OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE: put('subjects.json', { version: 'v1', subjects: ['alice', 'bob'].map(name => ({ providerSubject: users[name],
       identityId: `${name}-id`, displayName: `Dev ${name}`, assurance: ['Federated'], tenantIds: [TENANT], permissions })) }),
     OK_CONSOLE_ENROLLMENT_FILE: enrollmentFile, OK_CONSOLE_KUBECONFIG_PROFILES_FILE: profilesFile,
   }
-  if (process.env.LAB_SKIP_BUILD !== 'true') {
-    execFileSync('pnpm', ['exec', 'vite', 'build', '--emptyOutDir'], { cwd: ROOT, stdio: 'ignore', timeout: left(),
-      env: { ...process.env, VITE_CONSOLE_DATA_MODE: 'bff', VITE_CONSOLE_AUTH_MODE: 'oidc' } })
-  }
-  startProcess('bff', process.execPath, ['bff/server.mjs'], env)
+  // The Console runs from a run-owned copy of the committed HEAD: its dist/ is built inside the run directory, so the
+  // checkout's own dist/ (which a running local Console may serve) is never written or deleted.
+  const app = `${D}/console`
+  mkdirSync(app, { mode: 0o700 })
+  execFileSync('sh', ['-c', 'git -C "$1" archive --format=tar HEAD | tar -x -C "$2"', 'archive', ROOT, app], { stdio: 'ignore', timeout: left() })
+  execFileSync('ln', ['-s', `${ROOT}node_modules`, `${app}/node_modules`])
+  out.consoleCommit = sh('git', ['-C', ROOT, 'rev-parse', 'HEAD'])
+  execFileSync('pnpm', ['exec', 'vite', 'build', '--outDir', `${app}/dist`], { cwd: app, stdio: 'ignore', timeout: left(),
+    env: { ...process.env, VITE_CONSOLE_DATA_MODE: 'bff', VITE_CONSOLE_AUTH_MODE: 'oidc' } })
+  startProcess('bff', process.execPath, ['bff/server.mjs'], env, app)
   await until('BFF readiness', () => new Promise(resolve => https.get({ host: '127.0.0.1', port: ports.bff, path: '/health/ready', ca: pem('ca.pem'), servername: 'localhost' },
     response => { response.resume(); resolve(response.statusCode === 204) }).on('error', () => resolve(false))), 90_000, 500)
   log('console ready', origin)
@@ -454,7 +473,7 @@ nodes:
     const tokenRun = await kubectlAs(browser, undefined, 'dev-alice', pw.alice, JSON.parse(readFileSync(aliceConfig, 'utf8')).users[0].user.exec.args)
     const idToken = JSON.parse(tokenRun.stdout || '{}').status?.token
     const claims = idToken ? JSON.parse(Buffer.from(idToken.split('.')[1], 'base64url').toString('utf8')) : {}
-    const whoamiWith = () => sh('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--cacert', 'api-ca.pem', '-H', `Authorization: Bearer ${idToken}`,
+    const whoamiWith = () => sh('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--cacert', 'api-ca.pem', '-H', `@${put('id-token.header', `Authorization: Bearer ${idToken}`)}`,
       '-X', 'POST', '-H', 'Content-Type: application/json', '-d', '{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}', `${server.href}apis/authentication.k8s.io/v1/selfsubjectreviews`])
     const before = idToken ? whoamiWith() : 'no-token'
     check('token.validBeforeExpiry', before === '201', { before, lifetime: claims.exp && claims.iat ? claims.exp - claims.iat : undefined, aud: claims.aud, azp: claims.azp, amr: claims.amr })
@@ -479,14 +498,22 @@ nodes:
   log('ERROR', out.error)
   for (const file of ['bff.log', 'producer.log']) if (existsSync(`${D}/${file}`)) out.notes.push(`${file}: ${readFileSync(`${D}/${file}`, 'utf8').split('\n').filter(line => /error|fail|denied|rejected/i.test(line)).slice(-6).join(' / ').slice(0, 1500)}`)
 } finally {
-  for (const child of children) { try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ } }
+  await cleanup()
+}
+
+// Idempotent: a signal during the regular cleanup awaits the same run instead of starting a second one.
+function cleanup() { return (cleaning ??= runCleanup()) }
+async function runCleanup() {
+  const survivors = await stopChildren()
   try { sh('kind', ['delete', 'cluster', '--name', names.kind], { timeout: 120_000 }) } catch { /* not created */ }
   for (const name of [names.keycloak, names.postgres]) { try { sh('docker', ['rm', '-f', name]) } catch { /* not created */ } }
-  try { rmSync(`${ROOT}dist`, { recursive: true, force: true }) } catch { /* none */ }
   const after = { kind: sh('kind', ['get', 'clusters']).split('\n').filter(Boolean).sort(), containers: sh('docker', ['ps', '-a', '--format', '{{.Names}}']).split('\n').sort() }
-  out.baselineRestored = baseline ? JSON.stringify(after) === JSON.stringify(baseline) : false
+  out.processesRestored = survivors.length === 0 && await portFree(8000)
+  if (!out.processesRestored) out.notes.push(`processes: ${survivors.length} process group(s) survived; port 8000 ${await portFree(8000) ? 'free' : 'in use'}`)
+  out.baselineRestored = baseline ? JSON.stringify(after) === JSON.stringify(baseline) && out.processesRestored : false
   rmSync(D, { recursive: true, force: true })
   out.finishedAt = new Date().toISOString()
+  out.error = redact(out.error); out.notes = redact(out.notes)
   out.pass = !out.error && Object.values(out.checks).length > 0 && Object.values(out.checks).every(item => item.pass) && out.baselineRestored
   if (evidence) { mkdirSync(evidence, { recursive: true, mode: 0o700 }); writeFileSync(`${evidence}/result.json`, JSON.stringify(out, null, 1), { mode: 0o600 }) }
   console.log(JSON.stringify({ pass: out.pass, error: out.error, baselineRestored: out.baselineRestored, checks: Object.fromEntries(Object.entries(out.checks).map(([key, value]) => [key, value.pass])), notes: out.notes }, null, 1))

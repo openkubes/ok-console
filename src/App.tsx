@@ -874,9 +874,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const liveKindFixture = demoAuthentication && import.meta.env.VITE_OKAI_WP06_FIXTURE === 'true'
     && policy.policy === 'fixture-read-only'
   const [session, setSession] = useState<PrototypeSession>()
-  // Register entries only for sessions the server authorizes to register (enrollment), or in lifecycle preview builds.
+  // Where enrollment exists, register entries appear only for sessions the server authorizes to register; builds
+  // without enrollment keep the lifecycle preview entry.
   const canRegisterEnrollment = useCanRegister(Boolean(session) && policy.enrollmentAvailable === true, session ? `${session.method}:${session.identity}` : undefined)
-  const canRegister = policy.clusterLifecycleAvailable || canRegisterEnrollment
+  const canRegister = policy.enrollmentAvailable ? canRegisterEnrollment : policy.clusterLifecycleAvailable
   const [pilotSession, setPilotSession] = useState<PrototypeSession>()
   const livePilot = liveOkaiUi && policy.liveWorkloadPilot === true && session?.method === 'oidc'
   // An OIDC session is a fixture identity only in the explicit fixture build under a fixture policy.

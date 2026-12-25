@@ -178,3 +178,29 @@ Use `accessProfiles` only for evaluation until then.
 - fail-closed validation.
 
 Helm runs offline in this test (`KUBECONFIG=/dev/null`).
+
+### Opt-in Ask OKAI
+
+This build uses one regular BFF replica and the installation PostgreSQL database. Enable only on a trusted network with enforced egress restrictions. The default is off. Configure the existing mTLS Producer with its cluster UID, both inventory projections and a single opted-in Deployment. Pin the namespace and Deployment UIDs. Use the regular local-oidc build for both sign-in methods. With OKAI enabled the chart uses Recreate to fence process-local investigations. Expect a brief interruption during an upgrade.
+
+Example shape for a Console-managed installation (replace all example identifiers before use).
+
+    okai:
+      enabled: true
+      management: console
+      namespace: diagnostics
+      namespaceUid: "<namespace UID>"
+      deployment: sample
+      deploymentUid: "<Deployment UID>"
+      clientTlsSecret: private-ollama-client
+      profiles:
+        - {provider: ollama, endpoint: "https://ollama.inference.svc:8443", model: "gpt-oss:20b", digest: "<64 hex model digest>"}
+        - {provider: anthropic, endpoint: "https://api.anthropic.com", model: "<approved model>"}
+        - {provider: openai, endpoint: "https://api.openai.com", model: "<approved model>"}
+        - {provider: openai-compatible, endpoint: "https://approved.example.com", model: "<approved model>"}
+
+- Authorize exact combinations in GitOps. Add one entry for each permitted model. The UI can immediately test, switch or replace credentials within that list. Changing the allowlist is a deployment operation. No automatic NetworkPolicy openings. Limit extraEgress to approved destinations. Use a private, client-authenticated TLS endpoint for Ollama. External providers use public HTTPS origins, fixed API paths and public IPv4 addresses only. The compatible protocol requires a key and /v1/chat/completions.
+- In deployment mode (default) profile one is authoritative. Its external credential is the api-key item in okai.existingSecret. For Ollama configure okai.clientTlsSecret with ca.crt, tls.crt and tls.key. The Console can run a test but cannot edit deployment settings. In console mode omit existingSecret. There is no implicit fallback. Switching modes does not delete the previous encrypted UI selection. Deactivate it first if it should never return. Retain the session envelope key ring across upgrades, including keys needed by saved settings.
+- Local Super Admins must sign in with TOTP after enablement. Only assign okai.settings.manage to approved OIDC Super Admin subjects in the installation mapping. Never infer it from labels or IdP groups. Existing session and signed-AMR policy apply. Investigations require evidence.read, clusters.read and inventory.all. Plan withdrawal by fencing traffic, removing mappings, advancing authorizationRevision and draining previous Pods before resuming access. Secret projection alone is asynchronous.
+- Test connection and Save and activate each make one small synthetic model call. Testing consumes no cluster observations and does not store a submitted key. Enter the key again to save. A successful save replaces the single encrypted configuration and writes a non-secret audit event. Removing it also deactivates the provider. Provider status is the last check in the current process. The application rejects stale edits and invalidates investigations on a configuration change.
+- Only private Ollama handles observed replicas. The model selects a bounded focus and the server renders verified snapshot facts, limitations and citations. Hosted Ask uses only fixed sample questions and server-generated example counts with explicit approval. It cannot send observed data or free text. Treat connection tests and synthetic inference as billable. Provider keys, bodies and headers must never be logged by ingress, proxies, diagnostic tools or operators.

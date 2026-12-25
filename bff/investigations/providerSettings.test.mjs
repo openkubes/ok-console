@@ -111,6 +111,28 @@ it('discards an old SELECT delivered after the next configuration commit',async 
   resume()
   expect(await pending).toBe(false)
 })
+it('keeps publication closed until every overlapping commit has acknowledged',async () => {
+  const f = fixture()
+  const connect = f.pool.connect
+  const ack = []
+  vi.spyOn(f.pool,'connect').mockImplementation(async () => {
+    const db = await connect()
+    return { ...db, query: (sql,args) => sql === 'COMMIT'
+      ? new Promise(resolve=>ack.push(resolve)) : db.query(sql,args) }
+  })
+  const save = revision => f.run({...profiles[1],key:secret,action:'save',revision})
+  const first = save('empty')
+  await vi.waitFor(()=>expect(ack).toHaveLength(1))
+  const second = save((await f.run()).revision)
+  await vi.waitFor(()=>expect(ack).toHaveLength(2))
+  ack[0]()
+  await first
+  const active = await f.providers.active()
+  expect(await active.current()).toBe(false)
+  ack[1]()
+  await second
+  expect(await active.current()).toBe(true)
+})
 it('hosted test uses an explicit fixed sample only and never collects observations',async () => {
   const f = fixture()
   await f.run({...profiles[1],key:secret,revision:'empty',action:'save'})

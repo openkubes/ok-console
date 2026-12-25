@@ -25,7 +25,7 @@ export function providerSettings({ env, pool, codec, identity, authorize, connec
   const check = createReasoningBudget({ direct: true, reasoning: { reason: (adapter, execution) =>
     adapter.reason({ question: 'How many replicas are ready?', previous: null, facts: { desired: 3, ready: 2 } }, execution) } })
   let generation = 0
-  let writingRevision = false
+  let pendingCommits = 0
   let lastCheck
   async function load() {
     if (mode === 'deployment') {
@@ -49,7 +49,7 @@ export function providerSettings({ env, pool, codec, identity, authorize, connec
     return { ...adapter, endpoint: config.endpoint, observed: config.provider === 'ollama',
       revision, pin, current: async () => {
         const before = generation
-        return !writingRevision && (await load()).pin === pin && !writingRevision && before === generation
+        return pendingCommits === 0 && (await load()).pin === pin && pendingCommits === 0 && before === generation
       },
       report: ok => { lastCheck = { pin, ok, at: new Date().toISOString() } } }
   }
@@ -75,8 +75,8 @@ export function providerSettings({ env, pool, codec, identity, authorize, connec
         [revision,installation,hash([actor.subject.providerId,actor.subject.subjectId]),config ? 'save' : 'remove',source?.provider ?? 'disabled',source?.model ?? 'disabled'])
       signal.throwIfAborted()
       // One Console replica. Fence observations across the commit acknowledgement.
-      writingRevision = true
-      try { await db.query('COMMIT') } finally { generation++; writingRevision = false }
+      pendingCommits++
+      try { await db.query('COMMIT') } finally { generation++; pendingCommits-- }
       return revision
     } catch (error) {
       await db.query('ROLLBACK').catch(() => {})

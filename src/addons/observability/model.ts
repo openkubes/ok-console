@@ -100,6 +100,8 @@ const trim = (value: number) => Number(value.toFixed(value < 10 ? 2 : 1)).toStri
 export const formatCores = (value: number | null) => value === null ? 'Unknown' : `${trim(value)} ${value === 1 ? 'core' : 'cores'}`
 export const formatBytes = (value: number | null) => value === null ? 'Unknown'
   : value >= 2 ** 40 ? `${trim(value / 2 ** 40)} TiB` : value >= 2 ** 30 ? `${trim(value / 2 ** 30)} GiB` : `${trim(value / 2 ** 20)} MiB`
+/** Kubernetes-style CPU for measured usage: millicores below one core ("250m"), cores above. */
+export const formatCpu = (cores: number) => cores === 0 ? '0' : cores < 1 ? `${Math.round(cores * 1000)}m` : formatCores(cores)
 export const formatCount = (value: number | null) => value === null ? 'Unknown' : String(Math.round(value))
 
 export type Resource = 'cpu' | 'memory' | 'pods'

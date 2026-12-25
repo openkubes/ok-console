@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Cluster } from '../../domain/contracts'
 import { formatObservedAt } from '../../formatObservedAt'
 import { ScopeSelect } from '../../ui/ScopeSelect'
@@ -8,6 +8,8 @@ import type { AddOnPageProps } from '../contract'
 import { namespacesOf } from '../resourceExplorer/model'
 import { useResourceInventory } from '../resourceExplorer/useResourceInventory'
 import { EventsTab } from './EventsTab'
+import { MetricsTab, NoMetricsSource } from './metrics/MetricsTab'
+import { syntheticMetricsSource } from './metrics/synthetic'
 import { OverviewTab } from './OverviewTab'
 import '../../workloadInventory.css'
 import './observability.css'
@@ -33,16 +35,6 @@ const writeAddress = (address: Address) => {
   if (next !== window.location.hash) window.history.replaceState(window.history.state, '', next)
 }
 
-function MetricsTab() {
-  return <div className="observability-metrics">
-    <StateMessage kind="unavailable">No metrics source connected. This Console does not read CPU, memory or network utilization.</StateMessage>
-    <p className="workload-scope-note">
-      The Overview shows <strong>capacity</strong> and <strong>allocatable</strong> resources as each node reports them: what a node offers
-      to workloads, not what they use. Utilization over time appears here once a metrics source is connected to the Console server.
-    </p>
-  </div>
-}
-
 export default function Observability({ data, generation, onSessionEnded }: AddOnPageProps) {
   const [address, setAddressState] = useState(readAddress)
   const setAddress = (next: Address) => { setAddressState(next); writeAddress(next) }
@@ -56,6 +48,8 @@ export default function Observability({ data, generation, onSessionEnded }: AddO
   const cluster: Cluster | undefined = data.clusters.find(item => item.id === effectiveId)
   const inventory = useResourceInventory(data, generation, cluster, onSessionEnded)
   const live = inventory.live
+  // Synthetic metrics exist only in fixture mode. Against the Console server no metrics source is connected yet.
+  const metrics = useMemo(() => inventory.sample && live ? syntheticMetricsSource(live) : undefined, [inventory.sample, live])
   const name = cluster?.name ?? ''
   const namespaces = live ? namespacesOf(live) : []
   const namespace = namespaces.includes(address.namespace) ? address.namespace : ''
@@ -88,8 +82,10 @@ export default function Observability({ data, generation, onSessionEnded }: AddO
         This cluster's Producer reports the workload inventory only: Deployments, ReplicaSets, Pods and their Events. Other figures appear once the Producer is updated.
       </p>}
       <Tabs id="observability" label="Observability views" tabs={TABS} value={address.tab} onChange={tab => setAddress({ ...address, tab })}>
-        {address.tab === 'Metrics' ? <MetricsTab/>
-          : state ?? (live && cluster && (address.tab === 'Events'
+        {address.tab === 'Metrics' && !inventory.sample ? <NoMetricsSource/>
+          : state ?? (live && cluster && (address.tab === 'Metrics' ? metrics && <MetricsTab key={cluster.id} source={metrics} inventory={live}
+            clusterId={cluster.id} clusterName={name} namespace={namespace} generation={generation} onSessionEnded={onSessionEnded}/>
+            : address.tab === 'Events'
             ? <EventsTab key={`${cluster.id}:${namespace}`} inventory={live} clusterId={cluster.id} clusterName={name} namespace={namespace}/>
             : <OverviewTab inventory={live} clusterId={cluster.id} clusterName={name} namespace={namespace}/>))}
       </Tabs>

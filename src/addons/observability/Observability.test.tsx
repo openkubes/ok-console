@@ -171,3 +171,65 @@ describe('Observability add-on', () => {
     expect(screen.getByText(/^Fixture mode: illustrative sample data/)).toBeInTheDocument()
   })
 })
+
+describe('Observability metrics (synthetic source in fixture mode only)', () => {
+  const openMetrics = async (data = snapshot('fixture')) => {
+    await show(data)
+    openTab('Metrics')
+    await waitFor(() => expect(screen.queryByText(/^Loading .* usage/)).not.toBeInTheDocument())
+  }
+  const press = (group: string, name: string) => fireEvent.click(within(screen.getByRole('group', { name: group })).getByRole('button', { name }))
+
+  it('never shows synthetic curves against the Console server', async () => {
+    serve()
+    await show()
+    openTab('Metrics')
+    expect(screen.getByText(/No metrics source connected/)).toBeInTheDocument()
+    expect(screen.queryByRole('figure')).not.toBeInTheDocument()
+  })
+
+  it('charts node CPU usage with a legend and a table that keeps usage apart from declared allocatable', async () => {
+    serve()
+    await openMetrics()
+    expect(screen.getByText(/^Synthetic metrics \(fixture mode\)/)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'CPU usage by node · Last 6 hours' })).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Series' })).getAllByRole('listitem').map(item => item.textContent)).toEqual(['control-plane-1', 'worker-1', 'worker-2'])
+    const table = screen.getByRole('region', { name: /^CPU usage by node on / })
+    expect(within(table).getAllByRole('columnheader').map(header => header.textContent?.replace(/[▲▼↕]/g, '')))
+      .toEqual(['Node', 'Latest', 'Average', 'Peak', 'Allocatable (declared)', 'Peak of allocatable'])
+    expect(within(table).getByRole('row', { name: /worker-1/ })).toHaveTextContent('7.8 cores')
+    expect(within(table).getByRole('row', { name: /worker-1/ })).toHaveTextContent(/\d+ %/)
+  })
+
+  it('reads values with the keyboard through the chart crosshair', async () => {
+    serve()
+    await openMetrics()
+    const plot = screen.getByRole('group', { name: /^CPU usage by node · Last 6 hours on / })
+    fireEvent.focus(plot)
+    expect(within(plot).getByText(/^\d{2}:\d{2} UTC$/)).toBeInTheDocument()
+    fireEvent.keyDown(plot, { key: 'Home' })
+    expect(within(plot).getByText('04:00 UTC')).toBeInTheDocument()
+    expect(within(plot).getAllByRole('listitem')).toHaveLength(3)
+  })
+
+  it('groups by namespace, follows the namespace filter and switches resource and range', async () => {
+    serve()
+    await openMetrics()
+    press('Group by', 'Namespaces')
+    press('Resource', 'Memory')
+    press('Range', '24h')
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Memory usage by namespace · Last 24 hours' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('list', { name: 'Series' })).toHaveTextContent('batchdemoshop'))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: 'shop' } })
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Series' })).not.toBeInTheDocument())
+    expect(within(screen.getByRole('region', { name: /^Memory usage by namespace on / })).getAllByRole('row')).toHaveLength(2)
+  })
+
+  it('states that node usage is withheld from namespace-limited sessions', async () => {
+    serve(inventory => { inventory.kinds.nodes = { status: 'withheld', truncated: false, items: [] } })
+    await openMetrics()
+    expect(screen.getByRole('alert')).toHaveTextContent('Node usage is cluster-scoped and is not released')
+    press('Group by', 'Namespaces')
+    await waitFor(() => expect(screen.getByRole('figure')).toBeInTheDocument())
+  })
+})

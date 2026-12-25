@@ -5,12 +5,15 @@ import { kubernetesRequest } from '../../access-gateway/renewal.mjs'
 // ADR-046 amendment (two-role access): one native issuer per explicitly enabled cluster. Each issuer holds its own
 // short-lived token for `openkubes-system/<issuer>` in memory, renews it with a TokenRequest for itself over the
 // cluster's pinned TLS, and never shares token, timer or readiness with another cluster or with the Access Gateway.
-// The seed is a protected read-only mount, read once at start and never written back, logged or stored.
+// The seed is a protected read-only mount, never written back, logged or stored. It is read at start and, only while
+// the issuer is not ready (seed expired, renewal lost), again every SEED_RETRY_MS: a cluster owner's reseed then takes
+// effect without a Console restart (OK-269 Q3). A ready issuer never re-reads it.
 export const ISSUER_NAMESPACE = 'openkubes-system'
 export const ISSUER_LIFETIME_SECONDS = 3600
 const SKEW_SECONDS = 30
 const MIN_BACKOFF_MS = 5_000
 const MAX_BACKOFF_MS = 300_000
+export const SEED_RETRY_MS = 30_000
 
 export class IssuerUnavailable extends Error {
   constructor() { super('The native issuer for this cluster is not ready.') }
@@ -57,18 +60,37 @@ export function createIssuer(profile, { request = kubernetesRequest, readSeed = 
   const seconds = () => Math.floor(now() / 1000)
   const usable = () => !state.stopped && state.token !== undefined && state.claims.exp > seconds() + SKEW_SECONDS
 
-  const plan = (delayMs) => {
+  const later = (fn, delayMs) => {
     if (state.stopped) return
     cancel(state.timer)
     const epoch = state.epoch
-    state.timer = schedule(() => { void renew(epoch) }, Math.max(0, delayMs))
+    state.timer = schedule(() => { void fn(epoch) }, Math.max(0, delayMs))
     state.timer?.unref?.()
+  }
+  const plan = (delayMs) => later(renew, delayMs)
+  // Not ready: watch the mounted seed (one timer per issuer, like renewal; never both).
+  const planSeed = () => later(reseed, SEED_RETRY_MS)
+  async function adoptSeed() {
+    try {
+      const seed = String(await readSeed(native.seedFile)).trim()
+      const claims = checkIssuerToken(native, seed, seconds())
+      if (state.stopped) return false
+      state.token = seed
+      state.claims = claims
+      state.failures = 0
+      return true
+    } catch { return false }
+  }
+  async function reseed(epoch) {
+    if (state.stopped || epoch !== state.epoch || usable()) return
+    if (await adoptSeed()) { if (!state.stopped && epoch === state.epoch) planRenewal() } else if (epoch === state.epoch) planSeed()
   }
   // Renew when one third of the issued lifetime remains, independent of credential reads.
   const planRenewal = () => plan((state.claims.exp - (state.claims.exp - state.claims.iat) / 3) * 1000 - now())
 
   async function renew(epoch) {
-    if (state.stopped || epoch !== state.epoch || !usable()) return
+    if (state.stopped || epoch !== state.epoch) return
+    if (!usable()) { planSeed(); return }
     try {
       const { status, json } = await request(target, {
         method: 'POST', path: `/api/v1/namespaces/${ISSUER_NAMESPACE}/serviceaccounts/${native.serviceAccount.name}/token`,
@@ -88,21 +110,18 @@ export function createIssuer(profile, { request = kubernetesRequest, readSeed = 
     } catch {
       if (state.stopped || epoch !== state.epoch) return
       state.failures += 1
-      // Bounded backoff while the current token is still valid; afterwards the issuer stays unready until a reseed.
+      // Bounded backoff while the current token is still valid; afterwards the issuer is unready and watches its seed.
       if (usable()) plan(Math.min(MIN_BACKOFF_MS * 2 ** (state.failures - 1), MAX_BACKOFF_MS,
         (state.claims.exp - SKEW_SECONDS) * 1000 - now()))
+      else planSeed()
     }
   }
 
   return {
     profile,
     async start() {
-      try {
-        const seed = String(await readSeed(native.seedFile)).trim()
-        state.claims = checkIssuerToken(native, seed, seconds())
-        state.token = seed
-        planRenewal()
-      } catch { state.token = undefined; state.claims = undefined }
+      if (await adoptSeed()) planRenewal()
+      else { state.token = undefined; state.claims = undefined; planSeed() }
       return usable()
     },
     ready: usable,

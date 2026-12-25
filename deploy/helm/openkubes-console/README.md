@@ -151,8 +151,9 @@ first (`docs/install/access-setup.md`) and allow egress to its API server with `
 
 **Not production-ready yet.** The seeds are one-hour tokens (the issuer admission guard allows no longer). The Console
 renews its own token while it runs, but a Console that restarts after its last token expired cannot issue until a
-cluster owner provides a fresh seed. This is an open release gate (OK-269). Use `accessProfiles` only for
-evaluation until it is closed.
+cluster owner provides a fresh seed. Write a new seed into the Secret: an unready issuer re-reads it every 30 seconds,
+so it recovers without a restart once the kubelet has updated the mount. Recovery after a restart still needs that
+owner step. This is an open release gate (OK-269). Use `accessProfiles` only for evaluation until it is closed.
 
 ## Tests
 

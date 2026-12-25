@@ -2,7 +2,7 @@
 // ADR-046 amendment (two-role access), increments 2–4b: native issuance, revocation and multi-cluster isolation against
 // real PostgreSQL and two independent TLS Kubernetes API fixtures with identical issuer subjects and audiences.
 // RC.49: the split issuing login runs under the real deploy/kubernetes/ok258-dev-grants.sql (canonical_local=true).
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID, X509Certificate } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { createServer, request as httpsRequest } from 'node:https'
 import type { AddressInfo } from 'node:net'
@@ -114,6 +114,11 @@ async function resolveGrants(variables: Record<string, string>) {
 suite('native Developer credentials across two clusters (ADR-046 two-role access)', () => {
   const tls = certificateFixture(true)
   const clusters = [fakeCluster('alpha', tls), fakeCluster('beta', tls)]
+  // A cluster registered through the Outbound connector: its enrollment row is the only declaration besides the profile.
+  const gamma = fakeCluster('gamma', tls)
+  const connector = certificateFixture(false).cert
+  const outboundEnrollment = { intent: randomUUID(), uid: randomUUID(), fingerprint: new X509Certificate(connector).fingerprint256 }
+  const OUTBOUND = { namespace: 'openkubes-observer', url: new URL('https://console.invalid:9443/api/console-observed-state/v0alpha2/outbound') }
   const database = 'native_' + randomBytes(6).toString('hex')
   const maintenance = new pg.Client({ connectionString })
   let pool: pg.Pool
@@ -129,6 +134,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   const canonicalRole = 'native_canonical_' + suffix
   const lockOwner = 'native_table_owner_' + suffix
   const [LOCK_FN, SESSION_FN] = NATIVE_LOCK_FUNCTIONS
+  const LEGACY_LOCK_FN = 'ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)'
   let canonicalPool: pg.Pool
   // The fixture sessions' deployment epoch is the canonical epoch; the Local developer is the approved operator.
   const canonicalGrants = (overrides: Record<string, string> = {}) => resolveGrants({ runtime_role: canonicalRole, runtime_epoch: 'fixture',
@@ -155,21 +161,26 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
         VALUES ($1, $2, $3, 'seed', $4, $5, now() + interval '10 minutes', 'Pull', $6, 'fixture-certificate', now())`,
       [`route-${cluster.name}`, enrollments[i].intent, local, ENV, TENANT, enrollments[i].uid])
     }
+    await new Promise<void>(resolve => gamma.server.listen(0, '127.0.0.1', resolve))
+    await pool.query(`INSERT INTO ok_console.cluster_enrollments (route_id, intent_id, subject_id, authorization_revision,
+        environment_id, tenant_id, expires_at, connection_method, cluster_uid, server_certificate, peer_fingerprint, activated_at)
+      VALUES ('gamma', $1, $2, 'seed', $3, $4, now() + interval '10 minutes', 'Outbound', $5, $6, $7, now())`,
+    [outboundEnrollment.intent, local, ENV, TENANT, outboundEnrollment.uid, connector, outboundEnrollment.fingerprint])
     const password = randomBytes(18).toString('hex')
-    // 018 and 019 are absent on Shared DEV: drop the superuser-applied copies and re-apply them with the documented sequence.
-    await pool.query(`DROP FUNCTION ${LOCK_FN}; DROP FUNCTION ${SESSION_FN};
+    // 018, 019 and 023 are absent on Shared DEV: drop the superuser-applied copies and re-apply them with the documented sequence.
+    await pool.query(`DROP FUNCTION ${LEGACY_LOCK_FN}; DROP FUNCTION ${LOCK_FN}; DROP FUNCTION ${SESSION_FN};
       CREATE ROLE ${lockOwner} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
       GRANT USAGE, CREATE ON SCHEMA ok_console TO ${lockOwner};
       ALTER TABLE ok_console.cluster_enrollments OWNER TO ${lockOwner};
       GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.sessions TO ${lockOwner};
       CREATE ROLE ${canonicalRole} LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`)
-    // The documented sequence, atomically as ok_console: apply 018 and 019, grant EXECUTE to the issuing login only,
+    // The documented sequence, atomically as ok_console: apply 018, 019 and 023, grant EXECUTE to the issuing login only,
     // verify each definer shape, commit. No other role is involved and nothing is granted to PUBLIC.
     const sequence = await pool.connect()
     try {
       await sequence.query('BEGIN')
       await sequence.query(`SET LOCAL ROLE ${lockOwner}`)
-      for (const file of ['018_native_enrollment_lock.sql', '019_native_session_lock.sql']) {
+      for (const file of ['018_native_enrollment_lock.sql', '019_native_session_lock.sql', '023_native_binding_lock.sql']) {
         await sequence.query(await readFile(new URL(`../security/postgres/${file}`, import.meta.url), 'utf8'))
       }
       for (const fn of NATIVE_LOCK_FUNCTIONS) {
@@ -198,7 +209,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     canonicalPool.on('error', () => {})
   }, 30000)
   afterAll(async () => {
-    for (const cluster of clusters) cluster.server.close()
+    for (const cluster of [...clusters, gamma]) cluster.server.close()
     await canonicalPool?.end()
     await pool?.end()
     try {
@@ -266,16 +277,21 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   }
 
   // beforeIssue runs after the final external recheck and before the issuance transaction (the later delivery boundary).
-  async function setup(profiles: ReturnType<typeof profileFor>[], storePool: unknown = pool, beforeIssue = async () => {}, issuance = () => true) {
-    const seeds = new Map(profiles.map((p, i) => [p.nativeIssuer.seedFile, clusters[i].issuerToken()]))
+  async function setup(profiles: ReturnType<typeof profileFor>[], storePool: unknown = pool, beforeIssue = async () => {}, issuance = () => true,
+    extraRows = async (): Promise<Record<string, unknown>[]> => []) {
+    const seeds = new Map(profiles.map(p => [p.nativeIssuer.seedFile,
+      [...clusters, gamma].find(cluster => cluster.name === p.nativeIssuer.clusterName)!.issuerToken()]))
     const registry = createIssuerRegistry({ create: (p: ReturnType<typeof profileFor>) => createIssuer(p, { readSeed: async (path: string) => seeds.get(path) ?? '' }) })
     const profileMap = new Map(profiles.map(p => [p.nativeIssuer.routeId, p]))
     await registry.sync(profileMap)
     let current = localDev
-    const routes = new Map(profiles.map(p => [p.nativeIssuer.routeId, { id: p.nativeIssuer.routeId, clusterName: p.nativeIssuer.clusterName,
+    // A fresh pushed observation for the Outbound cluster, as the receiver stores it.
+    await pool.query(`UPDATE ok_console.cluster_enrollments SET outbound_snapshot = $2, outbound_observed_at = now() WHERE intent_id = $1`,
+      [outboundEnrollment.intent, observation('gamma')])
+    const routes = new Map(profiles.filter(p => !('outbound' in p.nativeIssuer)).map(p => [p.nativeIssuer.routeId, { id: p.nativeIssuer.routeId, clusterName: p.nativeIssuer.clusterName,
       expectedClusterUid: p.clusterUid, environmentId: ENV, tenantId: TENANT, endpoint: new URL(`https://observer.invalid/${p.nativeIssuer.clusterName}`) }]))
-    const kubeconfig = createKubeconfigService({ profiles: profileMap, routes, pepper: randomBytes(32),
-      store: { eligible: async () => (await pool.query('SELECT * FROM ok_console.cluster_enrollments')).rows },
+    const kubeconfig = createKubeconfigService({ profiles: profileMap, routes, pepper: randomBytes(32), outbound: OUTBOUND,
+      store: { eligible: async () => [...(await pool.query('SELECT * FROM ok_console.cluster_enrollments')).rows, ...await extraRows()] },
       createSource: (route: { clusterName: string }) => ({ readSnapshot: async () => observation(route.clusterName) }) })
     const authorize = async () => {
       const ctx = await context(current)
@@ -565,13 +581,14 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
   const restoreEnrollment = async () => {
     await pool.query(`UPDATE ok_console.cluster_enrollments SET revoked_at = NULL, server_certificate = 'fixture-certificate' WHERE intent_id = $1`, [enrollments[0].intent])
   }
-  const lockArgs = (certificate: string | null = 'fixture-certificate', overrides: Partial<Record<'route' | 'tenant', string>> = {}) =>
-    [overrides.route ?? 'route-alpha', enrollments[0].intent, enrollments[0].uid, ENV, overrides.tenant ?? TENANT, certificate]
+  const lockArgs = (certificate: string | null = 'fixture-certificate', overrides: Partial<Record<'route' | 'tenant' | 'method' | 'environment', string>> = {}) =>
+    [overrides.route ?? 'route-alpha', enrollments[0].intent, enrollments[0].uid, overrides.environment ?? ENV, overrides.tenant ?? TENANT,
+      overrides.method ?? 'Pull', certificate]
   const lockAs = async (db: pg.Pool | pg.PoolClient, ...args: Parameters<typeof lockArgs>) =>
-    (await db.query(`SELECT ok_console.native_lock_enrollment($1, $2, $3, $4, $5, $6) AS locked`, lockArgs(...args))).rows[0].locked
+    (await db.query(`SELECT ok_console.native_lock_binding($1, $2, $3, $4, $5, $6, $7) AS locked`, lockArgs(...args))).rows[0].locked
 
   // Canonical split role model: the issuing login may read enrollments but never lock or change them directly.
-  it('issues under the canonical split login, which locks its enrollment only through the 018 definer function', async () => {
+  it('issues under the canonical split login, which locks its enrollment only through the 023 definer function', async () => {
     await expect(nativeLocksReady(canonicalPool)).resolves.toBe(true)
     const direct = await canonicalPool.connect()
     try {
@@ -601,6 +618,10 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     await expect(lockAs(canonicalPool, null)).resolves.toBeNull()
     await expect(lockAs(canonicalPool, 'fixture-certificate', { tenant: 'other-tenant' })).resolves.toBe(false)
     await expect(lockAs(canonicalPool, 'fixture-certificate', { route: 'route-beta' })).resolves.toBe(false)
+    await expect(lockAs(canonicalPool, 'fixture-certificate', { environment: 'other-environment' })).resolves.toBe(false)
+    // The method is explicit: a Pull row never matches as Outbound, and an unknown method matches nothing.
+    await expect(lockAs(canonicalPool, 'fixture-certificate', { method: 'Outbound' })).resolves.toBe(false)
+    await expect(lockAs(canonicalPool, 'fixture-certificate', { method: 'Other' })).resolves.toBe(false)
     await pool.query(`UPDATE ok_console.cluster_enrollments SET connection_method = 'Outbound' WHERE intent_id = $1`, [enrollments[0].intent])
     try { await expect(lockAs(canonicalPool)).resolves.toBe(false) } finally {
       await pool.query(`UPDATE ok_console.cluster_enrollments SET connection_method = 'Pull' WHERE intent_id = $1`, [enrollments[0].intent])
@@ -626,7 +647,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
       await restoreEnrollment()
     }
   })
-  it('mirrors the Shared DEV roles: the issuing login has no schema CREATE and no enrollment UPDATE; re-applying 018 keeps owner and grants', async () => {
+  it('mirrors the Shared DEV roles: the issuing login has no schema CREATE and no enrollment UPDATE; re-applying 018 and 023 keeps owner and grants', async () => {
     const { rows: [login] } = await pool.query(`SELECT has_schema_privilege($1, 'ok_console', 'CREATE') AS create,
         has_schema_privilege($1, 'ok_console', 'USAGE') AS usage,
         has_table_privilege($1, 'ok_console.cluster_enrollments', 'UPDATE') OR has_any_column_privilege($1, 'ok_console.cluster_enrollments', 'UPDATE') AS update,
@@ -636,6 +657,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     expect(login.schema_owner).not.toBe(lockOwner)
     // okdev and the init container re-apply every migration on start.
     await pool.query(await readFile(new URL('../security/postgres/018_native_enrollment_lock.sql', import.meta.url), 'utf8'))
+    await pool.query(await readFile(new URL('../security/postgres/023_native_binding_lock.sql', import.meta.url), 'utf8'))
     const { rows: [after] } = await pool.query(`SELECT proowner::regrole::text AS owner, has_function_privilege('public', oid, 'EXECUTE') AS public_execute
       FROM pg_proc WHERE oid = to_regprocedure($1)`, [LOCK_FN])
     expect(after).toEqual({ owner: lockOwner, public_execute: false })
@@ -899,7 +921,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     await expect(attempt(await canonicalGrants({ environment_id: '' }))).rejects.toThrow('Set environment_id and tenant_id')
     await pool.query(`GRANT EXECUTE ON FUNCTION ${SESSION_FN} TO PUBLIC`)
     try {
-      await expect(attempt(await canonicalGrants())).rejects.toThrow('Apply 018 and 019')
+      await expect(attempt(await canonicalGrants())).rejects.toThrow('Apply 019 and 023')
     } finally { await pool.query(`REVOKE EXECUTE ON FUNCTION ${SESSION_FN} FROM PUBLIC`) }
     // An outstanding credential without a recorded scope (pre-020) is never guessed into one: revoke it first.
     const unscoped = nativeRow(null, null)
@@ -1063,5 +1085,155 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
         activated_at = now(), revoked_at = NULL, expires_at = now() + interval '10 minutes', connection_method = 'Pull'
         WHERE route_id = 'route-alpha' AND environment_id = $3 AND tenant_id = $4`, [original.intent, original.uid, ENV, TENANT])
     }
+  })
+
+  // One product, one security model: a cluster registered through the Outbound connector gets the same native access.
+  // The profile names the Outbound cluster (COALESCE(outbound_cluster_name, route_id)); the binding is the one active
+  // enrollment of its cluster UID in this environment and tenant, pinned to the connector's peer fingerprint.
+  describe('Outbound-registered cluster', () => {
+    const outboundProfile = (overrides: Record<string, unknown> = {}, top: Record<string, unknown> = {}) => {
+      const devUid = randomUUID()
+      gamma.developers.set('dev-a', devUid)
+      const port = (gamma.server.address() as AddressInfo).port
+      return {
+        clusterUid: outboundEnrollment.uid, apiServer: `https://127.0.0.1:${port}`, apiCa: Buffer.from(tls.cert).toString('base64'),
+        nativeIssuer: { enabled: true, enrollmentId: outboundEnrollment.intent, serviceAccount: { name: 'console-issuer', uid: gamma.issuerUid },
+          seedFile: '/seed/gamma', audience: AUD, lifetimeSeconds: 28800, clusterName: 'gamma', clusterId: 'cluster-gamma',
+          routeId: 'gamma', generation: randomBytes(32).toString('hex'), environmentId: ENV, tenantId: TENANT, outbound: true,
+          accounts: [{ providerId: 'installation-local', subjectId: local, serviceAccount: { name: 'dev-a', uid: devUid }, namespace: 'app-a' }],
+          ...overrides },
+        ...top,
+      } as unknown as ReturnType<typeof profileFor>
+    }
+    const setRow = (assignments: string, values: unknown[] = []) =>
+      pool.query(`UPDATE ok_console.cluster_enrollments SET ${assignments} WHERE intent_id = $1`, [outboundEnrollment.intent, ...values])
+    const restoreRow = () => setRow(`revoked_at = NULL, tenant_id = $2, environment_id = $3, peer_fingerprint = $4, server_certificate = $5,
+      activated_at = now()`, [TENANT, ENV, outboundEnrollment.fingerprint, connector])
+    const latestGamma = async () => (await pool.query(`SELECT grant_id, route_id, enrollment_id, native_state, anchor_name
+      FROM ok_console.local_gateway_credentials WHERE kind = 'native' AND cluster_uid = $1 ORDER BY issued_at DESC LIMIT 1`, [outboundEnrollment.uid])).rows[0]
+
+    it('issues under the canonical split login, recorded on the Outbound enrollment it is bound to', async () => {
+      const { call, registry } = await setup([outboundProfile()], canonicalPool)
+      try {
+        expect((await call('GET', base('gamma') + '-availability')).status).toBe(200)
+        const issued = await call('POST', base('gamma'))
+        expect(issued.status).toBe(200)
+        expect(JSON.parse(issued.body).contexts[0].name).toBe('gamma')
+        const anchor = claims(tokenOf(issued.body))['kubernetes.io'].secret
+        expect(gamma.secrets.get(anchor.name)).toBe(anchor.uid)
+        expect(await latestGamma()).toMatchObject({ route_id: 'gamma', enrollment_id: outboundEnrollment.intent, native_state: 'Issued' })
+      } finally { registry.stopAll() }
+    })
+
+    it('the definer locks the Outbound row only with its peer fingerprint, never with another pin or method', async () => {
+      const lock = (method: string, pin: string, overrides: { route?: string, tenant?: string, environment?: string } = {}) => canonicalPool.query(
+        'SELECT ok_console.native_lock_binding($1, $2, $3, $4, $5, $6, $7) AS locked', [overrides.route ?? 'gamma', outboundEnrollment.intent,
+          outboundEnrollment.uid, overrides.environment ?? ENV, overrides.tenant ?? TENANT, method, pin]).then(result => result.rows[0].locked)
+      await expect(lock('Outbound', outboundEnrollment.fingerprint)).resolves.toBe(true)
+      await expect(lock('Outbound', connector)).resolves.toBe(false)
+      await expect(lock('Pull', connector)).resolves.toBe(false)
+      await expect(lock('Pull', outboundEnrollment.fingerprint)).resolves.toBe(false)
+      await expect(lock('Outbound', outboundEnrollment.fingerprint, { tenant: 'other-tenant' })).resolves.toBe(false)
+      await expect(lock('Outbound', outboundEnrollment.fingerprint, { environment: 'other-environment' })).resolves.toBe(false)
+      await expect(lock('Outbound', outboundEnrollment.fingerprint, { route: 'route-alpha' })).resolves.toBe(false)
+      await setRow('revoked_at = now()')
+      try { await expect(lock('Outbound', outboundEnrollment.fingerprint)).resolves.toBe(false) } finally { await restoreRow() }
+    })
+
+    it('refuses issuance and withdraws issued credentials once the Outbound enrollment is revoked', async () => {
+      const { call, access, registry } = await setup([outboundProfile()])
+      try {
+        const issued = await call('POST', base('gamma'))
+        expect(issued.status).toBe(200)
+        const anchor = claims(tokenOf(issued.body))['kubernetes.io'].secret.name
+        await setRow('revoked_at = now()')
+        expect((await call('GET', base('gamma') + '-availability')).status).toBe(404)
+        expect((await call('POST', base('gamma'))).status).toBe(404)
+        await access.reconcile()
+        const { rows: [row] } = await pool.query('SELECT native_state FROM ok_console.local_gateway_credentials WHERE anchor_name = $1', [anchor])
+        expect(row.native_state).toBe('Revoked')
+        expect(gamma.secrets.has(anchor)).toBe(false)
+      } finally {
+        registry.stopAll()
+        await restoreRow()
+      }
+    })
+
+    it('refuses a re-pinned connector (another peer fingerprint) before and at the delivery boundary', async () => {
+      const other = new X509Certificate(certificateFixture(false).cert)
+      // A fingerprint that does not belong to the row's live connector certificate never passes the fence.
+      {
+        const { call, registry } = await setup([outboundProfile()])
+        await setRow('peer_fingerprint = $2', [other.fingerprint256])
+        try { expect((await call('POST', base('gamma'))).status).toBe(404) } finally {
+          registry.stopAll()
+          await restoreRow()
+        }
+      }
+      // Re-registration binds a new connector under a new enrollment: the profile's pinned enrollment is gone.
+      {
+        const { call, registry } = await setup([outboundProfile()])
+        const replacement = randomUUID()
+        await setRow('intent_id = $2, peer_fingerprint = $3, server_certificate = $4', [replacement, other.fingerprint256, other.toString()])
+        try { expect((await call('POST', base('gamma'))).status).toBe(404) } finally {
+          registry.stopAll()
+          await pool.query('UPDATE ok_console.cluster_enrollments SET intent_id = $1 WHERE intent_id = $2', [outboundEnrollment.intent, replacement])
+          await restoreRow()
+        }
+      }
+      // At delivery: the pin changes after the final recheck, so the 023 lock refuses and no bearer is returned.
+      const { call, access, registry } = await setup([outboundProfile()], canonicalPool,
+        async () => { await setRow('peer_fingerprint = $2, server_certificate = $3', [other.fingerprint256, other.toString()]) })
+      try {
+        const response = await call('POST', base('gamma'))
+        expect([response.status, response.body]).toEqual([503, ''])
+        expect((await latestGamma()).native_state).toBe('RevokePending')
+        await access.reconcile()
+        expect((await latestGamma()).native_state).toBe('Revoked')
+      } finally {
+        registry.stopAll()
+        await restoreRow()
+      }
+    })
+
+    it('refuses a cluster UID mismatch, another tenant or environment, and a renamed cluster', async () => {
+      const refused = async (profile: ReturnType<typeof profileFor>, change?: [string, unknown[]]) => {
+        const { call, registry } = await setup([profile])
+        if (change) await setRow(change[0], change[1])
+        try {
+          expect((await call('GET', base('gamma') + '-availability')).status).toBe(404)
+          expect((await call('POST', base('gamma'))).status).toBe(404)
+        } finally {
+          registry.stopAll()
+          await restoreRow()
+        }
+      }
+      const before = gamma.minted.length
+      await refused(outboundProfile({}, { clusterUid: randomUUID() }))
+      await refused(outboundProfile(), ['tenant_id = $2', ['other-tenant']])
+      await refused(outboundProfile(), ['environment_id = $2', ['other-environment']])
+      await refused(outboundProfile({ tenantId: 'other-tenant' }))
+      await refused(outboundProfile(), ['outbound_cluster_name = $2', ['gamma-renamed']])
+      await setRow('outbound_cluster_name = NULL')
+      expect(gamma.minted.length).toBe(before)
+    })
+
+    it('refuses two live enrollments for one cluster UID: the schema forbids them and the fence refuses them regardless', async () => {
+      // 006 keeps one live enrollment per cluster UID and environment, across connection methods.
+      await expect(pool.query(`INSERT INTO ok_console.cluster_enrollments (route_id, intent_id, subject_id, authorization_revision,
+          environment_id, tenant_id, expires_at, connection_method, cluster_uid, server_certificate, activated_at)
+        VALUES ('gamma-pull', $1, $2, 'seed', $3, $4, now() + interval '10 minutes', 'Pull', $5, 'fixture-certificate', now())`,
+      [randomUUID(), local, ENV, TENANT, outboundEnrollment.uid])).rejects.toMatchObject({ code: '23505' })
+      // Should a second live row for the UID ever be read, the fence refuses rather than choose one.
+      const duplicate = async () => [{ ...(await pool.query('SELECT * FROM ok_console.cluster_enrollments WHERE intent_id = $1',
+        [outboundEnrollment.intent])).rows[0], route_id: 'gamma-pull', intent_id: randomUUID(), connection_method: 'Pull' }]
+      const before = gamma.minted.length
+      const { call, registry } = await setup([outboundProfile()], pool, async () => {}, () => true, duplicate)
+      try {
+        expect((await call('GET', base('gamma') + '-availability')).status).toBe(404)
+        expect((await call('POST', base('gamma'))).status).toBe(404)
+        expect(gamma.minted.length).toBe(before)
+      } finally { registry.stopAll() }
+    })
   })
 })

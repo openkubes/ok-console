@@ -655,7 +655,10 @@ export const createSessionRuntime = async ({
           }) }
         }
       }
-      const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader)
+      // A native profile may name an Outbound cluster only where Outbound registration is configured; it is then scoped
+      // to this installation's environment and tenant and bound at runtime to the enrollment row with its cluster UID.
+      const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader,
+        settings.outbound ? { outbound: { environmentId, tenantId } } : {})
       directoryKubernetesAccounts = nativeEntries(profiles)
       const nativeAssigned = nativeAssignments(profiles, directoryFederated)
       const gatewayAssigned = accessEnabled && settings.outbound ? async () => {
@@ -676,13 +679,13 @@ export const createSessionRuntime = async ({
       const consoleAssigned = async () => accessAssignments ? accessAssignments.entries() : []
       assignments = async () => [...nativeAssigned, ...await consoleAssigned(), ...await gatewayAssigned()]
       if (profiles.size) kubeconfig = createKubeconfigService({
-        profiles, routes: settings.routes, store, pepper: authenticationAuditPepper,
+        profiles, routes: settings.routes, store, pepper: authenticationAuditPepper, outbound: settings.outbound,
         primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
       })
       // ADR-046 amendment (two-role access): one isolated native issuer per explicitly enabled cluster. Optional and
       // independent of the OIDC kubeconfig and the Local gateway; a cluster without an enabled nativeIssuer has none.
       // It reuses the OIDC kubeconfig's target, freshness and reauthorization fence.
-      // Fail closed for issuance, keep revocation operational: without the reviewed lock functions (018, 019; missing,
+      // Fail closed for issuance, keep revocation operational: without the reviewed lock functions (023, 019; missing,
       // unsafe or not granted), or if it cannot be checked at startup, no native credential is issued until a restart
       // passes the check. Listing, revocation and anchor reconciliation of credentials issued earlier stay available
       // with their unchanged issuer, audit, cluster and UID fences. Every other path is unaffected.

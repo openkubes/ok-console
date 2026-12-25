@@ -44,10 +44,11 @@ async function transaction(pool, fn) {
   }
 }
 
-// The issuing login may lock the enrollment row and an OIDC session row only through the 018 and 019 definer functions.
+// The issuing login may lock the enrollment row and an OIDC session row only through the 023 and 019 definer functions
+// (023 supersedes 018 for issuance: it locks a Pull or an Outbound enrollment with its own pin).
 // Native issuance stays off unless that login can execute both, each still runs as its definer with the pinned search
 // path, neither owner is a superuser and PUBLIC can execute neither.
-export const NATIVE_LOCK_FUNCTIONS = ['ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)',
+export const NATIVE_LOCK_FUNCTIONS = ['ok_console.native_lock_binding(text, uuid, uuid, text, text, text, text)',
   'ok_console.native_lock_session(text)']
 export async function nativeLocksReady(pool) {
   // IS TRUE per function: a NULL (for example a reset search path) counts as unsafe, never as absent from bool_and.
@@ -171,17 +172,22 @@ export function createNativeStore(pool, { installationId, environmentId, tenantI
       })
     },
 
-    // Credentials of a cluster whose pinned enrollment is no longer active (revoked or replaced): queue their revocation,
-    // so the original issuer deletes their anchors before the route can be re-enrolled (020 guard). Audited per grant.
-    async retire({ routeId, enrollmentId, clusterUid, requestId }) {
+    // Credentials of a cluster whose enrollment is no longer active (revoked, replaced or re-pinned), or whose profile
+    // pins an enrollment that is no longer active: queue their revocation, so the original issuer deletes their anchors
+    // before the route can be re-enrolled (020 guard). Each credential is checked against the enrollment it was issued
+    // on (its own route and enrollment), Pull or Outbound alike. Audited per grant.
+    async retire({ enrollmentId, clusterUid, requestId }) {
       return transaction(pool, async (db) => {
         await durable(db)
-        const { rows } = await pgQuery(db, `UPDATE ok_console.local_gateway_credentials SET native_state = 'RevokePending',
+        const { rows } = await pgQuery(db, `UPDATE ok_console.local_gateway_credentials c SET native_state = 'RevokePending',
             revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked')
-          WHERE kind = 'native' AND route_id = $1 AND cluster_uid = $3::uuid AND native_state IN ('Starting', 'Issued')
-            AND NOT EXISTS (SELECT 1 FROM ok_console.cluster_enrollments e WHERE e.route_id = $1 AND e.intent_id = $2::uuid
-              AND e.cluster_uid = $3::uuid AND e.environment_id = $4 AND e.tenant_id = $5 AND e.revoked_at IS NULL)
-          RETURNING ${NATIVE_COLUMNS}`, [routeId, enrollmentId, clusterUid, environmentId, tenantId])
+          WHERE kind = 'native' AND cluster_uid = $2::uuid AND native_state IN ('Starting', 'Issued')
+            AND (environment_id IS NULL OR environment_id = $3) AND (tenant_id IS NULL OR tenant_id = $4)
+            AND (NOT EXISTS (SELECT 1 FROM ok_console.cluster_enrollments e WHERE e.route_id = c.route_id AND e.intent_id = c.enrollment_id
+                AND e.cluster_uid = c.cluster_uid AND e.environment_id = $3 AND e.tenant_id = $4 AND e.revoked_at IS NULL)
+              OR NOT EXISTS (SELECT 1 FROM ok_console.cluster_enrollments e WHERE e.intent_id = $1::uuid
+                AND e.cluster_uid = $2::uuid AND e.environment_id = $3 AND e.tenant_id = $4 AND e.revoked_at IS NULL))
+          RETURNING ${NATIVE_COLUMNS}`, [enrollmentId, clusterUid, environmentId, tenantId])
         await audited(rows, requestId, 'native-enrollment-withdrawn', 'revoke-pending', 202)(db)
         return rows.length
       })

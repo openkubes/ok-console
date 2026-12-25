@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Optional native-access cluster for okdev (sourced by okdev-clusters.sh when OKDEV_NATIVE_CLUSTER is set).
 #
-#   NATIVE (OKDEV_NATIVE_CLUSTER)  is registered through the normal Console Pull workflow and offers
+#   NATIVE (OKDEV_NATIVE_CLUSTER)  is registered through the normal Console workflow (Outbound or Pull) and offers
 #                                  Native Kubernetes access (ADR-046 two-role) to OKDEV_NATIVE_DEVELOPER in namespace demo.
 #
 # The cluster carries the pilot-equivalent native RBAC: an issuer ServiceAccount that may issue tokens for the
@@ -251,17 +251,32 @@ native_route_json() {
     "$STATE/tls/console-client.pem" "$STATE/tls/console-client.key" "$(kind_subnet)" "$DEMO_NS"
 }
 
-# After the Pull registration is active: a fresh issuer seed and the native issuer profile for the Developer.
+# After the cluster is registered (Pull or Outbound) and active: a fresh issuer seed and the native issuer profile for the
+# Developer. The profile binds to the single active enrollment of the native cluster's UID in this environment and
+# tenant. Its cluster name is the visible cluster's: the Pull route's ($NATIVE), or the Outbound cluster name.
 configure_native() {
   NATIVE_READY=false
   [ -n "$NATIVE" ] || return 0
-  local uid intent dev sa account server profile=$KDIR/native-profiles.json
+  local uid row intent method route name route_id dev sa account server profile=$KDIR/native-profiles.json
   uid=$(cat "$KDIR/$NATIVE.uid")
-  intent=$(psql_admin -c "SELECT intent_id FROM ok_console.cluster_enrollments WHERE route_id = '$NATIVE_ROUTE' AND connection_method = 'Pull'
-    AND activated_at IS NOT NULL AND revoked_at IS NULL AND cluster_uid = '$uid'")
-  if [ -z "$intent" ] || [ "$(printf '%s\n' "$intent" | wc -l)" -ne 1 ]; then
-    say "Native access: register $NATIVE in the Console first (Register Existing Cluster → Pull → $NATIVE)"; return
+  row=$(psql_admin -F "|" -c "SELECT intent_id, connection_method, route_id, COALESCE(outbound_cluster_name, route_id)
+    FROM ok_console.cluster_enrollments WHERE cluster_uid = '$uid' AND environment_id = '$ENVIRONMENT_ID' AND tenant_id = '$TENANT_ID'
+      AND activated_at IS NOT NULL AND revoked_at IS NULL")
+  if [ -z "$row" ]; then
+    say "Native access: register $NATIVE in the Console first (Register Existing Cluster → Outbound or Pull)"; return
   fi
+  [ "$(printf '%s\n' "$row" | wc -l)" -eq 1 ] || { say "Native access: $NATIVE has more than one active registration"; return; }
+  IFS='|' read -r intent method route name <<<"$row"
+  if [ "$method" = Pull ]; then
+    [ "$route" = "$NATIVE_ROUTE" ] || { say "Native access: $NATIVE is registered on an unexpected Pull route ($route)"; return; }
+    route_id=$NATIVE_ROUTE name=$NATIVE
+  elif [ "$name" = "$NATIVE" ]; then
+    # An Outbound registration under the Pull route's cluster name is declared through that Pull route.
+    route_id=$NATIVE_ROUTE
+  else
+    route_id=$name
+  fi
+  [[ $name =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || { say "Native access: unexpected cluster name for $NATIVE"; return; }
   dev=$(native_developer) || return
   sa=$NATIVE_SA_PREFIX$dev
   account=$(psql_admin -c "SELECT id FROM ok_identity.accounts WHERE username = '$dev' AND enabled")
@@ -277,13 +292,13 @@ configure_native() {
       accounts: [{ providerId: "installation-local", subjectId: account, serviceAccount: { name: sa, uid: saUid }, namespace }],
       writer: { serviceAccount: { name: writerName, uid: writerUid }, seedFile: writerSeed, namespaces: [namespace] } } }]
     require("fs").writeFileSync(file, JSON.stringify(profile, null, 2) + "\n", { mode: 0o600 })' "$profile" \
-    "$NATIVE_ROUTE" "$uid" "$server" "$(kctl "$NATIVE" config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d)" \
-    "$NATIVE" "$intent" "$(kctl "$NATIVE" -n openkubes-system get serviceaccount console-issuer -o jsonpath='{.metadata.uid}')" \
+    "$route_id" "$uid" "$server" "$(kctl "$NATIVE" config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d)" \
+    "$name" "$intent" "$(kctl "$NATIVE" -n openkubes-system get serviceaccount console-issuer -o jsonpath='{.metadata.uid}')" \
     "$KDIR/native-issuer.token" "$account" "$sa" "$(kctl "$NATIVE" -n "$ACCESS_NS" get serviceaccount "$sa" -o jsonpath='{.metadata.uid}')" "$DEMO_NS" \
     "$NATIVE_WRITER" "$(kctl "$NATIVE" -n openkubes-system get serviceaccount "$NATIVE_WRITER" -o jsonpath='{.metadata.uid}')" "$KDIR/native-writer.token"
   NATIVE_READY=true
-  say "Native access: enabled for $dev on $NATIVE (namespace $DEMO_NS; issuer seed valid 1 h, renewed on restart)"
-  say "Direct access assignment: writer $NATIVE_WRITER on $NATIVE may bind $NATIVE_VIEWER in $DEMO_NS (Users → Cluster access)"
+  say "Native access: enabled for $dev on cluster-$name ($method registration; namespace $DEMO_NS; issuer seed valid 1 h, renewed on restart)"
+  say "Direct access assignment: writer $NATIVE_WRITER on cluster-$name may bind $NATIVE_VIEWER in $DEMO_NS (Users → Cluster access)"
 }
 
 native_env() {

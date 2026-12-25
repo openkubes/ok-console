@@ -89,7 +89,7 @@ function nativeIssuer(value, route) {
   if (audience !== API_AUDIENCE) throw invalid()
   const lifetimeSeconds = value.lifetimeSeconds ?? 28800
   if (!Number.isInteger(lifetimeSeconds) || lifetimeSeconds < 600 || lifetimeSeconds > 86400) throw invalid()
-  // The native issuer serves the pinned Pull route's catalogue cluster only.
+  // The native issuer serves the pinned route's catalogue cluster only: the Pull route's, or the Outbound cluster name.
   const clusterName = route?.clusterName
   if (typeof clusterName !== 'string' || !DNS_LABEL.test(clusterName) ||
     (value.clusterName !== undefined && value.clusterName !== clusterName)) throw invalid()
@@ -112,7 +112,11 @@ function nativeIssuer(value, route) {
     ...(value.writer === undefined ? {} : { writer: writer(value.writer, issuer, value.seedFile, accounts) }) }
 }
 
-export async function loadKubeconfigProfiles(file, routes, fileReader = readFile) {
+// `outbound` ({ environmentId, tenantId }, only where Outbound registration is configured) lets a native-only profile
+// name an Outbound cluster instead of a Pull route. Its routeId is then the Outbound cluster name
+// (COALESCE(outbound_cluster_name, route_id)); the runtime binds it to exactly one active enrollment with this cluster UID
+// in that environment and tenant and verifies the UID and peer pin against the row before every issuance.
+export async function loadKubeconfigProfiles(file, routes, fileReader = readFile, { outbound } = {}) {
   const profiles = new Map()
   if (file === undefined) return profiles
   try {
@@ -121,6 +125,7 @@ export async function loadKubeconfigProfiles(file, routes, fileReader = readFile
     if (bytes.length > 2 * 1024 * 1024) throw invalid()
     const document = parseProfiles(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
     if (!Array.isArray(document)) throw invalid()
+    const pullNames = new Set([...routes.values()].map(item => item.clusterName))
     for (const entry of document) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw invalid()
       if (requiredKeys.some(key => !Object.hasOwn(entry, key)) ||
@@ -131,9 +136,14 @@ export async function loadKubeconfigProfiles(file, routes, fileReader = readFile
       // A profile serves the OIDC kubeconfig, a native issuer, or both. OIDC profiles keep every existing check.
       if (!oidc && !native) throw invalid()
       if (oidc && oidcKeys.some(key => !Object.hasOwn(entry, key))) throw invalid()
-      // Only the parsed, UID-pinned Pull declarations can confer OIDC or native access.
-      const route = routes.get(routeId)
       if (typeof routeId !== 'string' || !routeId || hasControls(routeId)) throw invalid()
+      // Only the parsed, UID-pinned Pull declarations can confer OIDC access. Native access also accepts an Outbound
+      // cluster name (not a Pull route or a Pull route's cluster name), whose UID pin is verified against its enrollment.
+      let route = routes.get(routeId)
+      if (!route && native && !oidc && outbound && DNS_LABEL.test(routeId) && !pullNames.has(routeId)) {
+        route = { clusterName: routeId, expectedClusterUid: uuid(clusterUid), environmentId: outbound.environmentId,
+          tenantId: outbound.tenantId, outbound: true }
+      }
       if (!route?.expectedClusterUid || route.expectedClusterUid !== clusterUid) throw invalid()
       if (profiles.has(routeId)) throw invalid()
       const base = { clusterUid, apiServer: https(entry.apiServer), apiCa: ca(entry.apiCa) }
@@ -150,7 +160,8 @@ export async function loadKubeconfigProfiles(file, routes, fileReader = readFile
         const parsed = nativeIssuer(entry.nativeIssuer, route)
         // The generation pins this exact owner-approved native configuration: target, issuer identity and mappings.
         const generation = createHash('sha256').update(JSON.stringify([routeId, base, parsed])).digest('hex')
-        nativeProfile = { nativeIssuer: Object.freeze({ ...parsed, routeId, generation, environmentId: route?.environmentId, tenantId: route?.tenantId }) }
+        nativeProfile = { nativeIssuer: Object.freeze({ ...parsed, routeId, generation, environmentId: route?.environmentId, tenantId: route?.tenantId,
+          ...(route.outbound ? { outbound: true } : {}) }) }
       }
       profiles.set(routeId, Object.freeze({ ...base, ...oidcProfile, ...nativeProfile }))
     }

@@ -4,6 +4,7 @@ import { validateCsrf } from '../security/session.mjs'
 import { GRANT_ID } from '../accessGateway/credentials.mjs'
 import { IssuerUnavailable } from './issuer.mjs'
 import { KubeconfigAuthorizationDenied, KubeconfigDenied } from '../kubeconfig/http.mjs'
+import { serviceAccountPrincipal } from '../security/kubernetesDecisions.mjs'
 
 // ADR-046 amendment (two-role access): plugin-free Developer kubeconfigs from native Secret-bound ServiceAccount tokens.
 // The Console only issues and revokes; kubectl talks to the cluster API directly and Kubernetes RBAC stays authoritative.
@@ -56,6 +57,9 @@ const anchorGone = result => result.status === 404 && result.json?.kind === 'Sta
 // A refused create created nothing; anything else (5xx, timeout) may have created the anchor.
 const definitelyRefused = status => status >= 400 && status < 500 && status !== 408
 
+const SUPER_ADMIN_CHECK_MS = 10_000
+const SUPER_ADMIN_SERVICE_ACCOUNT = 'ok-super-admin'
+
 export function createNativeAccess({ profiles, registry, store, kubeconfig, readCatalogue, authorize, sessions, expectedOrigin,
   environmentId, tenantId, now = Date.now, allowPeer = () => true, issuance = () => true, consoleMapping = async () => undefined }) {
   const byCluster = new Map([...profiles.values()].filter(profile => profile.nativeIssuer).map(profile => [profile.nativeIssuer.clusterId, profile]))
@@ -102,8 +106,30 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
   // grant like any other. Otherwise the file (GitOps) mapping wins; otherwise the Applied Console-owned assignments
   // (one shared ServiceAccount per user and cluster) in the same account shape. All are pinned by ServiceAccount name
   // and UID when the token is checked. Without the owner's switch no Super Admin mapping exists.
+  // OK-269 Q1 follow-up: the owner's switch is read from the access setup at start, but the owner withdraws full
+  // administration on the cluster (deleting the ClusterRoleBinding and ServiceAccount). So the mapping is offered only
+  // while Kubernetes itself still grants the Super Admin ServiceAccount everything in kube-system (a
+  // LocalSubjectAccessReview by this cluster's issuer, cached for SUPER_ADMIN_CHECK_MS). 'unknown' (issuer unready,
+  // call failed) offers nothing and withdraws nothing.
+  const superAdminChecks = new Map()
+  async function superAdminState(native) {
+    const cached = superAdminChecks.get(native.clusterId)
+    if (cached && now() - cached.at < SUPER_ADMIN_CHECK_MS) return cached.state
+    let state = 'unknown'
+    try {
+      const issuer = registry.get(native.clusterId)
+      if (issuer?.ready()) {
+        const response = await issuer.call({ method: 'POST', path: '/apis/authorization.k8s.io/v1/namespaces/kube-system/localsubjectaccessreviews',
+          body: { apiVersion: 'authorization.k8s.io/v1', kind: 'LocalSubjectAccessReview', spec: { ...serviceAccountPrincipal(native.superAdmin.serviceAccount),
+            resourceAttributes: { namespace: 'kube-system', verb: '*', group: '*', resource: '*' } } } })
+        if (response?.status === 201) state = response.json?.status?.allowed === true && response.json.status.denied !== true ? 'allowed' : 'denied'
+      }
+    } catch { state = 'unknown' }
+    if (state !== 'unknown') superAdminChecks.set(native.clusterId, { at: now(), state })
+    return state
+  }
   const superAdminMapping = async (native, subject) => native.superAdmin && subject.method === 'Local' && UUID.test(subject.subjectId) &&
-    await store.superAdmin(accountIdOf(subject)) === true
+    await store.superAdmin(accountIdOf(subject)) === true && await superAdminState(native) === 'allowed'
     ? Object.freeze({ providerId: subject.providerId, subjectId: subject.subjectId, serviceAccount: native.superAdmin.serviceAccount, superAdmin: true })
     : undefined
   const mappingFor = async (native, subject) => await superAdminMapping(native, subject) ??
@@ -217,6 +243,15 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     // unknown one needs the administrator cleanup of the journaled name.
     // A revoked or replaced enrollment withdraws every credential issued on it (issuance is already refused by 023).
     await store.retire({ enrollmentId: profile.nativeIssuer.enrollmentId, clusterUid: profile.clusterUid, requestId: randomUUID() })
+    // OK-269 Q1 follow-up: credentials of withdrawn full administration are queued for revocation (and so stop counting
+    // toward the per-user limit): all of them when the owner switch is off or Kubernetes denies the Super Admin
+    // ServiceAccount, and those of an earlier ServiceAccount UID when it was re-created. Never on 'unknown'.
+    const superAdmin = profile.nativeIssuer.superAdmin
+    const state = superAdmin ? await superAdminState(profile.nativeIssuer) : 'denied'
+    if (state !== 'unknown') {
+      await store.retireServiceAccount({ clusterUid: profile.clusterUid, serviceAccount: SUPER_ADMIN_SERVICE_ACCOUNT,
+        keepUid: state === 'allowed' ? superAdmin.serviceAccount.uid : null, requestId: randomUUID() })
+    }
     for (const row of await store.interrupted(profile.clusterUid, INTERRUPTED_AFTER_SECONDS)) {
       await store.settle(row.grant_id, row.anchor_uid ? 'RevokePending' : 'CleanupRequired', { requestId: randomUUID(), reason: 'interrupted' })
     }

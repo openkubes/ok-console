@@ -1,6 +1,7 @@
 import type { AddOn } from './contract'
 import { observability } from './observability'
 import { resourceExplorer } from './resourceExplorer'
+import { securityPosture } from './securityPosture'
 
 // The complete list of add-ons in this Console release, in catalog order. To ship an add-on, add it here.
-export const addOns: readonly AddOn[] = [resourceExplorer, observability]
+export const addOns: readonly AddOn[] = [resourceExplorer, observability, securityPosture]

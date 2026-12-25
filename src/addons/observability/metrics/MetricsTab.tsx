@@ -127,7 +127,7 @@ export function MetricsTab({ source, inventory, clusterId, clusterName, namespac
       <Choice label="Range" value={range} onChange={setRange} options={(Object.keys(METRIC_RANGES) as MetricRange[]).map(key => [key, key])}/>
     </div>
     {group === 'node' && namespace && <p className="workload-scope-note" role="note">Nodes are cluster-scoped: the namespace filter does not apply.</p>}
-    <section className="observability-section" aria-label={title}>
+    <section className="addon-section" aria-label={title}>
       <h2>{title}</h2>
       {body}
     </section>

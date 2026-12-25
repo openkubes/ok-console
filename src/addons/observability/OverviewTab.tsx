@@ -1,27 +1,14 @@
-import type { ReactNode } from 'react'
 import { DataTable, type Column } from '../../ui/DataTable'
+import { explorerHref } from '../shared/explorerHref'
 import { StateMessage } from '../../ui/StateMessage'
 import type { ObservedResourceInventory } from '../resourceExplorer/model'
 import { StatusBadge } from '../resourceExplorer/StatusBadge'
+import { figure, NOT_RELEASED } from '../shared/figures'
+import { Tile } from '../shared/Tile'
 import {
-  explorerHref, formatBytes, formatCores, formatCount, nodeResources, overview, POD_PHASES, type NodeResources, type PodPhase, type Resource, type Tally,
+  formatBytes, formatCores, formatCount, nodeResources, overview, POD_PHASES, type NodeResources, type PodPhase, type Resource, type Tally,
 } from './model'
 
-type Tone = 'ready' | 'pending' | 'failed' | 'unknown'
-const MARK: Record<Tone, string> = { ready: '✓', pending: '!', failed: '✕', unknown: '–' }
-const NOT_RELEASED: Record<string, string> = {
-  withheld: 'Not released to this session', forbidden: 'The Producer may not list these', unavailable: 'Not reported by this cluster',
-}
-const figure = (value: number | null, atLeast = false) => value === null ? '—' : `${value}${atLeast ? '+' : ''}`
-
-// A stat tile: a label, one figure and a status word with a mark, so state never relies on colour alone.
-function Tile({ label, value, tone, verdict, children }: { label: string, value: string, tone: Tone, verdict: string, children?: ReactNode }) {
-  return <article className={`observability-tile observability-tone-${tone}`} aria-label={label}>
-    <header><h3>{label}</h3><span className={`status status-${tone}`}><span aria-hidden="true">{MARK[tone]}</span> {verdict}</span></header>
-    <strong className="observability-figure">{value}</strong>
-    {children && <p>{children}</p>}
-  </article>
-}
 const unreleased = (tally: Tally) => tally.total === null ? NOT_RELEASED[tally.status] ?? 'Not released' : undefined
 
 const PHASE_TONE: Record<PodPhase, string> = { Running: 'ready', Pending: 'pending', Failed: 'failed', Succeeded: 'done', Unknown: 'unknown' }
@@ -54,9 +41,9 @@ function NodeResourcesSection({ inventory, clusterId, clusterName, namespace }: 
       cell: (row: NodeResources) => `${FORMAT[resource](row.allocatable[resource])} / ${FORMAT[resource](row.capacity[resource])}`,
     })),
   ]
-  return <section className="observability-section" aria-labelledby="observability-resources">
+  return <section className="addon-section" aria-labelledby="observability-resources">
     <h2 id="observability-resources">Declared node resources</h2>
-    <p className="observability-explainer" role="note"><strong>Capacity</strong> is a node's total; <strong>allocatable</strong> is what the scheduler may
+    <p className="addon-explainer" role="note"><strong>Capacity</strong> is a node's total; <strong>allocatable</strong> is what the scheduler may
       place on it after system reservations. Both are declared by the node. They are <strong>not utilization</strong>: actual usage needs a metrics source (see Metrics).</p>
     {namespace && <p className="workload-scope-note" role="note">Nodes are cluster-scoped: the namespace filter does not apply.</p>}
     {resources.status !== 'observed' ? <StateMessage kind={resources.status === 'withheld' ? 'denied' : 'unavailable'}>{resources.status === 'withheld'
@@ -67,7 +54,7 @@ function NodeResourcesSection({ inventory, clusterId, clusterName, namespace }: 
         <dl className="observability-totals" aria-label="Declared totals of the listed Nodes">
           {(['cpu', 'memory', 'pods'] as const).map(resource => <div key={resource}>
             <dt>{RESOURCE_LABEL[resource]} allocatable</dt><dd>{FORMAT[resource](resources.allocatable[resource])}</dd>
-            <dd className="observability-muted">of {FORMAT[resource](resources.capacity[resource])} capacity</dd>
+            <dd className="addon-muted">of {FORMAT[resource](resources.capacity[resource])} capacity</dd>
           </div>)}
         </dl>
         <DataTable label={`Declared resources of Nodes on ${clusterName}`} rows={resources.rows} rowKey={row => row.link.uid} columns={columns}/>
@@ -80,7 +67,7 @@ export function OverviewTab({ inventory, clusterId, clusterName, namespace }: { 
   const { nodes, pods, workloads, warnings } = summary
   const notRunning = pods.phases.Pending + pods.phases.Failed + pods.phases.Unknown
   return <div className="observability-overview">
-    <section className="observability-tiles" aria-label="Health summary">
+    <section className="addon-tiles" aria-label="Health summary">
       <Tile label="Nodes ready" value={nodes.total === null ? '—' : `${nodes.ready}/${figure(nodes.total, nodes.atLeast)}`}
         tone={nodes.total === null ? 'unknown' : nodes.ready < nodes.total || nodes.pressure ? 'pending' : 'ready'}
         verdict={nodes.total === null ? 'No figure' : nodes.ready < nodes.total || nodes.pressure ? 'Attention' : 'Healthy'}>
@@ -103,23 +90,23 @@ export function OverviewTab({ inventory, clusterId, clusterName, namespace }: { 
       </Tile>
     </section>
     <div className="observability-columns">
-      <section className="observability-section" aria-labelledby="observability-attention">
+      <section className="addon-section" aria-labelledby="observability-attention">
         <h2 id="observability-attention">Needs attention</h2>
         {!summary.attention.length ? <StateMessage kind="empty">Nothing in the released inventory reports an unhealthy status.</StateMessage>
           : <ul className="observability-attention">{summary.attention.map(item => <li key={`${item.link.kind}:${item.link.uid}`}>
             <StatusBadge status={item.status}/>
-            <span className="observability-kind">{item.kubernetesKind}</span>
+            <span className="addon-kind">{item.kubernetesKind}</span>
             <a className="text-button" href={explorerHref(clusterId, item.link)}>{item.link.namespace ? `${item.link.namespace}/` : ''}{item.link.name}</a>
             {item.detail && <small>{item.detail}</small>}
           </li>)}</ul>}
       </section>
-      <section className="observability-section" aria-labelledby="observability-pods">
+      <section className="addon-section" aria-labelledby="observability-pods">
         <h2 id="observability-pods">Pods by phase</h2>
         {pods.total === null ? <StateMessage kind="unavailable">Pods are not released to this session for {clusterName}.</StateMessage>
           : !pods.total ? <StateMessage kind="empty">No Pods were observed{namespace ? ` in namespace ${namespace}` : ''}.</StateMessage>
             : <PhaseBar phases={pods.phases} total={pods.total}/>}
         {summary.restarts.length > 0 && <>
-          <h3 className="observability-subheading">Most restarted Pods</h3>
+          <h3 className="addon-subheading">Most restarted Pods</h3>
           <ol className="observability-restarts">{summary.restarts.map(item => <li key={item.link.uid}>
             <a className="text-button" href={explorerHref(clusterId, item.link)}>{item.link.namespace}/{item.link.name}</a>
             <span className="numeric">{item.restarts} restarts</span>

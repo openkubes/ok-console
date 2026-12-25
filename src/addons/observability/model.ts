@@ -1,5 +1,4 @@
 import type { EventItem, KindStatus, NodeItem, PodItem } from '../../../bff/resourceInventory.mjs'
-import { addOnHref } from '../routes'
 import { entry, itemNamespace, kindMeta, relationships, statusOf, type AnyItem, type Link, type ObservedResourceInventory, type ResourceKindKey, type Status } from '../resourceExplorer/model'
 
 // Every figure here is derived from the resource inventory the Console server released to this session. The server has
@@ -134,11 +133,3 @@ export function reasons(events: readonly EventItem[]): ReasonSummary[] {
 /** The event's involved object, linked when that object is itself released in this inventory. */
 export const eventObject = (inventory: ObservedResourceInventory, event: EventItem) =>
   relationships(inventory, 'events', event).find(reference => reference.label === 'About')
-
-/** A Resource Explorer address that opens one released item (the Explorer validates it again). */
-export function explorerHref(clusterId: string, link: Link) {
-  const query = new URLSearchParams({ cluster: clusterId })
-  if (link.kind !== 'pods') query.set('kind', link.kind)
-  query.set(link.kind === 'pods' ? 'pod' : 'item', link.uid)
-  return `${addOnHref('resource-explorer')}?${query}`
-}

@@ -1,0 +1,16 @@
+/* Security Posture: indicators, never verdicts. Design tokens only (light, dark, high contrast). */
+.security-posture .addon-tiles { margin-top: var(--ui-space-1); }
+.posture-disclaimer { font-size: 13px; }
+.posture-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ui-space-3); align-items: start; }
+.posture-level, .posture-pin { display: inline-block; padding: 1px 8px; border: 1px solid var(--ui-border); border-radius: 10px; font-size: 11px; font-weight: 700; }
+.posture-level-restricted, .posture-pin-digest { border-color: var(--ui-neutral); color: var(--ui-text); }
+.posture-level-baseline, .posture-pin-tag { color: var(--ui-text); background: var(--ui-neutral-bg); }
+.posture-level-privileged, .posture-pin-moving { border-color: var(--ui-warning); color: var(--ui-warning); background: var(--ui-warning-bg); }
+.posture-image { font-family: var(--ui-font-mono, ui-monospace, monospace); font-size: 11px; overflow-wrap: anywhere; }
+.posture-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.posture-list li { display: flex; justify-content: space-between; gap: var(--ui-space-2); padding: var(--ui-space-1) 0; border-bottom: 1px solid var(--ui-border); font-size: 12px; }
+.posture-list li:last-child { border-bottom: 0; }
+.posture-list .text-button { padding: 2px 0; overflow-wrap: anywhere; text-align: left; }
+.posture-gaps { display: grid; gap: var(--ui-space-1); margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.5; }
+.security-posture code { font-family: var(--ui-font-mono, ui-monospace, monospace); font-size: 11px; }
+@media (max-width: 900px) { .posture-columns { grid-template-columns: minmax(0, 1fr); } }

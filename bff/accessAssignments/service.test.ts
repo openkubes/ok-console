@@ -196,6 +196,30 @@ describe('direct access assignment (Console owner)', () => {
     expect(await code(access.revoke(ACTOR, assignment.id, 'again'))).toBe('404 NOT_FOUND')
   })
 
+  // One product, one security model: the bounded writer serves a cluster registered through the Outbound connector the
+  // same way. Its native profile names the Outbound cluster; the issuance binding to the enrollment is in the native fence.
+  it('assigns through the writer of an Outbound-registered cluster and feeds its native mapping', async () => {
+    const outboundId = 'cluster-kind-okqa-native'
+    const profiles = await loadKubeconfigProfiles('/mounted/profiles.json', new Map([[route.id, route]]),
+      async () => Buffer.from(JSON.stringify([{ ...target, routeId: 'kind-okqa-native', clusterUid: otherUid,
+        nativeIssuer: nativeIssuer(20, { writer: writer(20) }) }])),
+      { outbound: { environmentId: route.environmentId, tenantId: route.tenantId } })
+    expect(profiles.get('kind-okqa-native')!.nativeIssuer).toMatchObject({ clusterId: outboundId, outbound: true })
+    const fake = fakeWriter()
+    const writers = { get: (cluster: string) => (cluster === outboundId ? fake : undefined) }
+    const access = createAccessAssignments({ store: memoryStore(), profiles, writers, fileEntries: nativeAssignments(profiles, federated),
+      federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId })
+    expect(access.clusters()).toEqual([expect.objectContaining({ clusterId: outboundId, clusterName: 'kind-okqa-native', writer: 'Ready' })])
+    const { assignment, applied } = await access.create(ACTOR, viewer({ clusterId: outboundId }), 'corr-outbound')
+    expect([applied, assignment.state, assignment.clusterName]).toEqual([true, 'Applied', 'kind-okqa-native'])
+    expect(fake.calls.map(call => `${call.method} ${call.path}`)).toEqual([
+      'POST /api/v1/namespaces/openkubes-access/serviceaccounts',
+      'POST /apis/rbac.authorization.k8s.io/v1/namespaces/demo/rolebindings',
+    ])
+    const subject = { id: LOCAL_DEV, method: 'Local', providerId: 'installation-local', subjectId: LOCAL_DEV }
+    expect(await access.mapping(outboundId, subject)).toMatchObject({ serviceAccount: { name: assignment.serviceAccount }, namespace: 'demo' })
+  })
+
   it('assigns an in-scope federated identity by its Console identity ID and never one of another tenant', async () => {
     const { access } = await setup()
     const { assignment } = await access.create(ACTOR, viewer({ method: 'OIDC', identityId: 'own-id' }), 'corr')

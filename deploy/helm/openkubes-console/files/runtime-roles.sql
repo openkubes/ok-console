@@ -23,3 +23,4 @@ GRANT INSERT ON ok_console.access_assignment_audit TO okdev_runtime;
 -- The runtime already may lock enrollments here; owning the definer function grants it nothing more than it has.
 ALTER FUNCTION ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text) OWNER TO okdev_runtime;
 ALTER FUNCTION ok_console.native_lock_session(text) OWNER TO okdev_runtime;
+ALTER FUNCTION ok_console.native_lock_binding(text, uuid, uuid, text, text, text, text) OWNER TO okdev_runtime;

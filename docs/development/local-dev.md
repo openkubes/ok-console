@@ -154,11 +154,16 @@ default 8795) to add a third kind cluster for **Native Kubernetes access** (ADR-
 1. `make dev-restart` creates the cluster with the pilot-equivalent native RBAC: an issuer that may issue tokens only
    for the Developer's ServiceAccount, a read-only Role in `demo`, and the R1 review permission
    (`create localsubjectaccessreviews` in `demo`) that lets the Console verify Developer inventory with Kubernetes.
-2. As a Local administrator, open **Register Existing Cluster**, choose **Private mTLS pull** and the native cluster, and
-   run the install command in an attended terminal:
+2. As a Local administrator, open **Register Existing Cluster** and register the native cluster with either connection
+   method: **Outbound connector** under any cluster name, or **Private mTLS pull** and the native cluster's route. Run the
+   install command in an attended terminal:
    `eval "$(OKDEV_ENV_CLUSTER=<name> make -s dev-env)"`. The installer asks for the administrator's username, password and authenticator code.
-3. `make dev-restart` again. okdev writes the native issuer profile (with a fresh one-hour issuer seed) and the Developer
-   can download **Native Kubernetes access** on that cluster's Access tab.
+3. `make dev-restart` again. okdev finds the single active registration of the native cluster's UID, writes the native
+   issuer profile for it (with a fresh one-hour issuer seed) and the Developer can download **Native Kubernetes access**
+   on that cluster's Access tab. The cluster keeps the name it was registered under (for Outbound, the entered cluster
+   name). Issuance is bound to that registration and its pin (Pull: the enrolled server certificate; Outbound: the
+   connector's peer certificate fingerprint), so it stops when the registration is revoked or replaced; run
+   `make dev-restart` after re-registering.
 
 #### Direct access assignment (Super Admin)
 

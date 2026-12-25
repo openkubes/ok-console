@@ -74,14 +74,14 @@ BEGIN
        OR (polname = 'ok258_candidate' AND polroles IS DISTINCT FROM ARRAY[candidate]))) THEN
     RAISE EXCEPTION 'Review existing authentication row policies before installing OK-258';
   END IF;
-  -- Native issuance locks its enrollment row and an OIDC session row only through the 018 and 019 definer functions:
+  -- Native issuance locks its enrollment row and an OIDC session row only through the 023 and 019 definer functions:
   -- SECURITY DEFINER with the pinned search path, owned by neither a superuser nor this login, never executable by PUBLIC.
-  IF shared_epoch AND (SELECT count(*) FROM unnest(ARRAY['ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)',
+  IF shared_epoch AND (SELECT count(*) FROM unnest(ARRAY['ok_console.native_lock_binding(text, uuid, uuid, text, text, text, text)',
       'ok_console.native_lock_session(text)']) AS signature JOIN pg_proc p ON p.oid = to_regprocedure(signature)
       JOIN pg_roles o ON o.oid = p.proowner
       WHERE p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND NOT o.rolsuper AND NOT o.rolbypassrls
         AND p.proowner <> candidate AND NOT has_function_privilege('public', p.oid, 'EXECUTE')) <> 2 THEN
-    RAISE EXCEPTION 'Apply 018 and 019 and review their definers before granting them';
+    RAISE EXCEPTION 'Apply 019 and 023 and review their definers before granting them';
   END IF;
   IF shared_epoch AND (current_setting('ok258.environment_id') !~ '^[A-Za-z0-9._-]{1,128}$'
       OR current_setting('ok258.tenant_id') !~ '^[A-Za-z0-9._-]{1,128}$') THEN
@@ -146,8 +146,9 @@ GRANT SELECT ON ok_console.cluster_enrollments TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.sessions TO :"runtime_role";
 \if :canonical_local
 REVOKE ALL ON ok_console.oidc_transactions FROM :"runtime_role";
--- Native issuance (ADR-046): the shared enrollment row lock, without UPDATE on enrollments.
-GRANT EXECUTE ON FUNCTION ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text) TO :"runtime_role";
+-- Native issuance (ADR-046): the shared enrollment row lock of a Pull or Outbound enrollment with its pin (023), without
+-- UPDATE on enrollments.
+GRANT EXECUTE ON FUNCTION ok_console.native_lock_binding(text, uuid, uuid, text, text, text, text) TO :"runtime_role";
 -- Native issuance for OIDC Developers: the shared lock of their active OIDC session, without seeing any session row.
 GRANT EXECUTE ON FUNCTION ok_console.native_lock_session(text) TO :"runtime_role";
 \else

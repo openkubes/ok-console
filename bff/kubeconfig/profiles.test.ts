@@ -319,4 +319,39 @@ describe('native issuer profiles (ADR-046 two-role access)', () => {
     await expect(load([nativeOnly({ clusterName: 'e1' })])).rejects.toThrow(invalid)
     expect((await load([nativeOnly({ clusterName: route.clusterName })])).get(route.id).nativeIssuer.clusterId).toBe(`cluster-${route.clusterName}`)
   })
+
+  // One product, one security model: where Outbound registration is configured, a native-only profile may name an
+  // Outbound cluster. The runtime binds it to the enrollment row with that cluster UID (bff/kubeconfig/http.mjs).
+  describe('Outbound-registered clusters', () => {
+    const scope = { environmentId: 'dev', tenantId: 'operators' }
+    const loadOutbound = (value: unknown, outbound: typeof scope | null = scope) =>
+      loadKubeconfigProfiles(file, routes, async () => Buffer.from(JSON.stringify(value)), outbound ? { outbound } : {})
+    const outboundEntry = (overrides: Record<string, unknown> = {}, top: Record<string, unknown> = {}) =>
+      ({ ...nativeOnly(overrides), routeId: 'kind-okqa-native', clusterUid: uid(7), ...top })
+
+    it('accepts a native-only profile naming an Outbound cluster, scoped to this installation', async () => {
+      const loaded = (await loadOutbound([outboundEntry()])).get('kind-okqa-native')
+      expect(loaded.nativeIssuer).toMatchObject({ clusterName: 'kind-okqa-native', clusterId: 'cluster-kind-okqa-native',
+        routeId: 'kind-okqa-native', environmentId: 'dev', tenantId: 'operators', outbound: true })
+      expect(loaded.clusterUid).toBe(uid(7))
+      // A Pull profile next to it is unchanged and is not marked Outbound.
+      const both = await loadOutbound([nativeOnly(), outboundEntry()])
+      expect(both.get(route.id).nativeIssuer).not.toHaveProperty('outbound')
+    })
+    it.each([
+      ['without Outbound registration configured', () => outboundEntry(), null],
+      ['with OIDC kubeconfig fields (the OIDC kubeconfig stays Pull-only)', () => ({ ...entry, routeId: 'kind-okqa-native', clusterUid: uid(7), nativeIssuer: native() }), scope],
+      ['with a non-DNS cluster name', () => outboundEntry({}, { routeId: 'Kind_okqa' }), scope],
+      ['naming a Pull route\'s cluster', () => outboundEntry({}, { routeId: route.clusterName }), scope],
+      ['with a non-UUID cluster UID', () => outboundEntry({}, { clusterUid: 'not-a-uid' }), scope],
+      ['with another declared cluster name', () => outboundEntry({ clusterName: 'okqa-native' }), scope],
+    ] as const)('rejects an Outbound profile %s', async (_, value, outbound) => {
+      await expect(loadOutbound([value()], outbound)).rejects.toThrow(invalid)
+    })
+    it('keeps every Pull check: an unknown Pull route, a mismatched UID and duplicate cluster UIDs stay invalid', async () => {
+      await expect(loadOutbound([{ ...nativeOnly(), clusterUid: uid(7) }])).rejects.toThrow(invalid)
+      await expect(loadOutbound([{ ...entry, routeId: 'e1-outbound', clusterUid: uid(7) }])).rejects.toThrow(invalid)
+      await expect(loadOutbound([nativeOnly(), outboundEntry({}, { clusterUid: route.expectedClusterUid })])).rejects.toThrow(invalid)
+    })
+  })
 })

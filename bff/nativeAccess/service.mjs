@@ -59,10 +59,11 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
   const byCluster = new Map([...profiles.values()].filter(profile => profile.nativeIssuer).map(profile => [profile.nativeIssuer.clusterId, profile]))
   const request = { permission: 'clusters.read', environmentId, tenantId }
 
-  // The authoritative target: the enabled profile with its ready issuer, verified by the OIDC kubeconfig's own fence
-  // (catalogue ownership, the pinned active Pull enrollment, fresh verified observation, session reauthorization).
-  // Runs before the journal and again immediately before Issued is committed. Issuance alone also requires the
-  // enrollment lock check (018); revocation and reconciliation never depend on it.
+  // The authoritative target: the enabled profile with its ready issuer, verified by the kubeconfig service's native
+  // fence (catalogue ownership, the one active enrollment of the pinned cluster UID, Pull or Outbound, with its pin,
+  // fresh verified observation, session reauthorization). Runs before the journal and again immediately before Issued
+  // is committed. Issuance alone also requires the enrollment lock check (023); revocation and reconciliation never
+  // depend on it.
   async function target(clusterId, incoming, context) {
     if (issuance() !== true) return null
     const profile = byCluster.get(clusterId)
@@ -92,8 +93,11 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     const { subject } = context
     const grantId = randomUUID()
     const anchorName = `${mapping.serviceAccount.name}-cred-${grantId.replaceAll('-', '')}`
+    // The grant records the route of the enrollment it is issued on (for Outbound the enrollment's route_id), so the
+    // 020 cluster guard and the reconciler find it from that enrollment.
+    const routeId = t.enrollment.route_id
     const grant = { grant_id: grantId, account_id: accountIdOf(subject), revision: native.generation, lifetime_seconds: native.lifetimeSeconds,
-      route_id: native.routeId, cluster_uid: profile.clusterUid, enrollment_id: native.enrollmentId,
+      route_id: routeId, cluster_uid: profile.clusterUid, enrollment_id: native.enrollmentId,
       service_account: mapping.serviceAccount.name, service_account_uid: mapping.serviceAccount.uid, anchor_name: anchorName }
     const journaled = await store.journal(grant, requestId)
     if (journaled.capped) return { capped: true, limit: journaled.limit }
@@ -136,7 +140,7 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     // Step 5: re-verify the target (network observation and catalogue stay outside SQL). Then, inside the issuance
     // transaction and under the account fence, recheck every mutable authorization with row locks, so each is current
     // at commit and serialized with its withdrawal: the Local account's enabled state and revision (role change, reset,
-    // deactivation), the exact active Pull enrollment (revocation, replacement, certificate change) and the session
+    // deactivation), the exact active enrollment (revocation, replacement, certificate or peer change) and the session
     // (logout, expiry, revocation). Only then commit Issued with its audit and release the bearer.
     let delivered = false
     try {
@@ -147,11 +151,15 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
           if (account?.enabled !== true || `local:${grant.account_id}:${account.revision}` !== context.authorizationRevision) return false
         }
         const row = current.enrollment
-        // The shared row lock goes through the narrowly scoped definer function (018), so the issuing login needs no
-        // UPDATE privilege on enrollments.
-        const { rows: [enrolled] } = await db.query(`SELECT ok_console.native_lock_enrollment($1, $2, $3, $4, $5, $6) AS locked`,
-          [native.routeId, native.enrollmentId, profile.clusterUid, environmentId, tenantId, row.server_certificate])
-        if (enrolled?.locked !== true || row.intent_id !== native.enrollmentId) return false
+        // The shared row lock goes through the narrowly scoped definer function (023), so the issuing login needs no
+        // UPDATE privilege on enrollments. The pin is the one the fence verified: the Pull server certificate, or the
+        // Outbound connector's peer fingerprint.
+        const method = row.connection_method
+        const pin = method === 'Pull' ? row.server_certificate : method === 'Outbound' ? row.peer_fingerprint : null
+        if (row.intent_id !== native.enrollmentId || row.route_id !== routeId || typeof pin !== 'string' || !pin) return false
+        const { rows: [enrolled] } = await db.query(`SELECT ok_console.native_lock_binding($1, $2, $3, $4, $5, $6, $7) AS locked`,
+          [routeId, native.enrollmentId, profile.clusterUid, environmentId, tenantId, method, pin])
+        if (enrolled?.locked !== true) return false
         const digest = /^sha256:([A-Za-z0-9_-]{43})$/.exec(context.sessionId ?? '')?.[1]
         if (!digest) return false
         // A Local session is locked directly (the canonical login sees its operator's sessions). An OIDC session goes
@@ -179,9 +187,8 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     if (!profile) return
     // Interrupted issuance: never minted from, never deleted by name. A known anchor UID is queued for deletion; an
     // unknown one needs the administrator cleanup of the journaled name.
-    // A revoked or replaced enrollment withdraws every credential issued on it (issuance is already refused by 018).
-    await store.retire({ routeId: profile.nativeIssuer.routeId, enrollmentId: profile.nativeIssuer.enrollmentId,
-      clusterUid: profile.clusterUid, requestId: randomUUID() })
+    // A revoked or replaced enrollment withdraws every credential issued on it (issuance is already refused by 023).
+    await store.retire({ enrollmentId: profile.nativeIssuer.enrollmentId, clusterUid: profile.clusterUid, requestId: randomUUID() })
     for (const row of await store.interrupted(profile.clusterUid, INTERRUPTED_AFTER_SECONDS)) {
       await store.settle(row.grant_id, row.anchor_uid ? 'RevokePending' : 'CleanupRequired', { requestId: randomUUID(), reason: 'interrupted' })
     }

@@ -93,7 +93,7 @@ Canonical Local login uses the existing Console URL. The `/ok258-kubernetes` rou
 
 ## Native access lock functions (RC.49, disposable qualification only)
 
-Native Developer credentials (ADR-046) lock their Pull enrollment row through `ok_console.native_lock_enrollment`, added by `018_native_enrollment_lock.sql`. The split issuing login keeps read-only enrollment access. On a disposable copy of the Shared DEV roles, the non-superuser owner of `ok_console.cluster_enrollments` (`ok_console`) applies the migration and grants `EXECUTE` in one transaction. The function then belongs to that owner and runs with its privileges. The `ok_console` schema stays owned by `postgres`. Do not run this as a superuser or change the function owner.
+Native Developer credentials (ADR-046) lock their enrollment row, Pull or Outbound, through `ok_console.native_lock_binding`, added by `023_native_binding_lock.sql`. It supersedes the Pull-only `ok_console.native_lock_enrollment` from `018_native_enrollment_lock.sql` for issuance. It locks a row only if it is the only live enrollment of its cluster UID in the environment and tenant and its pin is unchanged: the server certificate for Pull, or the connector's peer certificate fingerprint for Outbound. The split issuing login keeps read-only enrollment access. On a disposable copy of the Shared DEV roles, the non-superuser owner of `ok_console.cluster_enrollments` (`ok_console`) applies the migration and grants `EXECUTE` in one transaction. The function then belongs to that owner and runs with its privileges. The `ok_console` schema stays owned by `postgres`. Do not run this as a superuser or change the function owner.
 
 OIDC Developers (Keycloak with MFA on Shared DEV) also need their session row locked while issuance commits. The split login's row security shows it only the Local operator's sessions, so `019_native_session_lock.sql` adds `ok_console.native_lock_session(text)`. It locks exactly one active OIDC session by digest, returns only a boolean and never reaches Local sessions. Apply it in the same transaction as `ok_console`, which already reads and updates sessions; `ok_console.sessions` stays owned by `postgres`. `020_native_credential_scope.sql` (no definer) records each native credential's environment and tenant, makes credential identity and scope immutable, and refuses to replace a route's cluster UID while a credential could still authenticate: until its anchor deletion is confirmed, or 10 minutes after its expiry. `postgres`, the owner of `local_gateway_credentials`, applies it after the transaction below. It grants `ok_console` (the enrollment writer, which otherwise cannot read credentials) `SELECT` on only the seven columns the guard reads. After an enrollment is revoked, the Console revokes those credentials through the original issuer, so keep the old native profile until re-enrollment succeeds; until then it answers 409 `NATIVE_REVOCATION_PENDING`.
 
@@ -103,12 +103,13 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 \i bff/security/postgres/018_native_enrollment_lock.sql
 \i bff/security/postgres/019_native_session_lock.sql
-GRANT EXECUTE ON FUNCTION ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text) TO :"issuing_login";
+\i bff/security/postgres/023_native_binding_lock.sql
+GRANT EXECUTE ON FUNCTION ok_console.native_lock_binding(text, uuid, uuid, text, text, text, text) TO :"issuing_login";
 GRANT EXECUTE ON FUNCTION ok_console.native_lock_session(text) TO :"issuing_login";
 SELECT p.oid::regprocedure AS function, p.proowner::regrole AS owner, p.prosecdef, p.proconfig,
   has_function_privilege('public', p.oid, 'EXECUTE') AS public_execute,
   has_function_privilege(:'issuing_login', p.oid, 'EXECUTE') AS login_execute
-FROM pg_proc p WHERE p.oid IN (to_regprocedure('ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text)'),
+FROM pg_proc p WHERE p.oid IN (to_regprocedure('ok_console.native_lock_binding(text, uuid, uuid, text, text, text, text)'),
   to_regprocedure('ok_console.native_lock_session(text)'));
 -- Expect two rows, each with owner = ok_console, prosecdef = t, proconfig = {"search_path=pg_catalog, pg_temp"},
 -- public_execute = f and login_execute = t. Otherwise ROLLBACK.

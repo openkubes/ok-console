@@ -54,9 +54,9 @@ async function released(levels: Record<string, 'Viewer' | 'Editor'>) {
   return restrictSnapshot(snapshot(), { id: 'dev-1', identitySource: 'Local', permissions: ['platform.read', 'clusters.read'] }, scope, entries, permitted)
 }
 const names = (items: { namespace?: string, name: string }[]) => items.map(item => item.namespace ?? item.name)
-// Inventory kinds the Viewer and Editor presets do not grant (yet): widening the presets is a separate Kubernetes-access
-// decision, so Developers see these kinds as withheld. Pinned here so a preset change is a deliberate, reviewed change.
-const NOT_IN_PRESETS = ['networkpolicies', 'poddisruptionbudgets', 'serviceaccounts']
+// Founder D4 (2026-12-26): the presets grant read of every namespaced inventory kind. Pinned empty so any future
+// exception is a deliberate, reviewed change.
+const NOT_IN_PRESETS: string[] = []
 
 describe('final access model: Developer visibility (R1, server-side)', () => {
   it('shows every authorized row of every granted kind in ns-a (Viewer) and ns-b (Editor), nothing from ns-c or protected namespaces', async () => {

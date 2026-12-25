@@ -139,6 +139,20 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
     })
   }
   return {
+    // R1: a Kubernetes decision for the Gateway operator's own assignment, asked inside the isolated worker with a
+    // SelfSubjectAccessReview as the impersonated subject. Only the boolean decision crosses back. Anything that is not
+    // exactly the active profile's cluster, namespace and user, an inactive gateway or any failure denies.
+    async review({ clusterId, namespace, principal } = {}, resource) {
+      const state = active
+      const profile = gateway?.profile
+      if (!state || !isActive(state) || !profile || clusterId !== profile.clusterId || !namespace ||
+          namespace !== profile.namespace || principal?.kind !== 'User' || principal.name !== profile.username) return false
+      try {
+        const result = await state.target.read({ kind: 'review', resource })
+        if (result?.status === 401) retire(state)
+        return result?.status === 201 && result.allowed === true
+      } catch { return false }
+    },
     start() {
       if (running) return
       running = true

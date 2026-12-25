@@ -26,7 +26,7 @@ const setup = (caFile: string, gatewayPort: number) => {
   const browserHandler = vi.fn<(input: object) => Promise<void>>(async () => {})
   const revokeHandler = vi.fn<(input: object) => Promise<void>>(async () => {})
   const gateway = {
-    browserHandler, revokeHandler, profile: { revision: 'fixture' }, file: '/fixture/profile',
+    browserHandler, revokeHandler, profile: { revision: 'fixture', clusterId: 'cluster-a', namespace: 'demo', username: 'ok-access:dev' }, file: '/fixture/profile',
     ready: vi.fn(async () => true), audit: vi.fn(),
   }
   const load = vi.fn(async () => gateway)
@@ -129,6 +129,32 @@ describe('Local gateway runtime', () => {
       await expect(reactivated).resolves.toBe('Local access gateway available')
       await runtime.browser({}, response)
       expect(browserHandler).toHaveBeenCalledTimes(2)
+    } finally { await runtime.close() }
+  })
+
+  it('answers R1 reviews only for the active profile and only from a 201 allowed decision', async () => {
+    const activated = observeActivations()()
+    const read = vi.fn(async (operation: { kind: string, resource: string }) =>
+      operation.resource === 'pods' ? { status: 201, allowed: true } : operation.resource === 'events' ? { status: 403, allowed: true } : { status: 201, allowed: false })
+    const { runtime } = setup(caFile, gatewayPort)
+    const own = { clusterId: 'cluster-a', namespace: 'demo', principal: { kind: 'User', name: 'ok-access:dev' } }
+    expect(await runtime.review(own, 'pods')).toBe(false)
+    vi.mocked(startTargetWorker).mockResolvedValue({ alive: () => true, probe: async () => ({ status: 200 }), read, close: async () => {} })
+    try {
+      runtime.start()
+      await expect(activated).resolves.toBe('Local access gateway available')
+      expect(await runtime.review(own, 'pods')).toBe(true)
+      expect(read).toHaveBeenLastCalledWith({ kind: 'review', resource: 'pods' })
+      expect(await runtime.review(own, 'events')).toBe(false)
+      expect(await runtime.review(own, 'deployments')).toBe(false)
+      read.mockClear()
+      for (const other of [{ ...own, clusterId: 'cluster-b' }, { ...own, namespace: 'other' }, { ...own, namespace: null },
+        { ...own, principal: { kind: 'User', name: 'ok-access:other' } }, { ...own, principal: { kind: 'ServiceAccount', name: 'ok-access:dev' } }]) {
+        expect(await runtime.review(other, 'pods')).toBe(false)
+      }
+      expect(read).not.toHaveBeenCalled()
+      read.mockRejectedValueOnce(new Error('worker down'))
+      expect(await runtime.review(own, 'pods')).toBe(false)
     } finally { await runtime.close() }
   })
 })

@@ -13,6 +13,9 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- $local := .Values.identity.local.enabled -}}
 {{- $oidc := .Values.identity.oidc -}}
 {{- $ai := .Values.okai -}}
+{{- range .Values.console.extraEnv -}}
+{{- if hasPrefix "OK_CONSOLE_OKAI_" .name }}{{ fail "Use okai values instead of overriding OKAI in console.extraEnv" }}{{ end -}}
+{{- end -}}
 {{- if $ai.enabled -}}
 {{- if or (ne (int .Values.replicaCount) 1) (not .Values.producer.enabled) (not .Values.producer.clusterUid) (not $ai.profiles) (not (has $ai.management (list "deployment" "console"))) -}}
 {{- fail "OKAI requires one replica, a UID-pinned Producer, management mode and approved profiles" -}}
@@ -20,6 +23,7 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- if and (eq $ai.management "console") $ai.existingSecret }}{{ fail "Console management cannot import a deployment API key" }}{{ end -}}
 {{- range $index, $profile := $ai.profiles -}}
 {{- if or (omit $profile "provider" "model" "endpoint" "digest") (not (has $profile.provider (list "ollama" "anthropic" "openai" "openai-compatible"))) }}{{ fail "Invalid OKAI profile. Credentials must never be in values." }}{{ end -}}
+{{- if not (hasPrefix "https://" (default "" $profile.endpoint)) }}{{ fail "OKAI requires an HTTPS origin" }}{{ end -}}
 {{- if and (eq $profile.provider "ollama") (or (not $ai.clientTlsSecret) (not $profile.digest)) }}{{ fail "Ollama requires a client TLS Secret and pinned digest" }}{{ end -}}
 {{- if and (eq $index 0) (eq $ai.management "deployment") (ne $profile.provider "ollama") (not $ai.existingSecret) }}{{ fail "Deployment-managed provider requires an API key Secret" }}{{ end -}}
 {{- end -}}
@@ -290,7 +294,7 @@ spec:
         - name: okai-key
           secret:
             secretName: {{ $ai.existingSecret | quote }}
-            defaultMode: 0440
+            defaultMode: 288 # 0440 in octal, unambiguous in YAML 1.1 and 1.2
             items: [{key: api-key, path: api-key}]
         {{- end }}
         - name: postgres

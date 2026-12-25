@@ -52,6 +52,30 @@ const registration = ['producer.enabled=true', 'producer.clientTlsSecret=console
 const modes = { bundled: ['bundled-values.yaml'], external: ['external-values.yaml'] }
 
 describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
+  it('prevents OKAI profile overrides, insecure transport and external observation switches', () => {
+    const target = ['okai.enabled=true', 'producer.enabled=true', 'console.environmentId=lab',
+      'producer.clientTlsSecret=observation', 'producer.clusterUid=233d1630-f3a2-4c8e-b5a3-4fbc80aee266',
+      'okai.namespace=lab', 'okai.namespaceUid=737f5a46-ab76-42d7-ae10-da89aa88c425', 'okai.deployment=sample',
+      'okai.deploymentUid=b2b78a13-8c8f-43d6-a8f7-b89021120b09', 'okai.profiles[0].model=test']
+    expect(renderFails(modes.bundled, ['console.extraEnv[0].name=OK_CONSOLE_OKAI_PROFILES'])).toMatch(/console.extraEnv/)
+    const local = [...target, 'okai.profiles[0].provider=ollama']
+    expect(renderFails(modes.bundled, [...local,'okai.profiles[0].endpoint=http://model.lab.svc'])).toMatch(/HTTPS origin/)
+    expect(renderFails(modes.bundled, [...local,'okai.profiles[0].endpoint=https://model.lab.svc'])).toMatch(/client TLS Secret/)
+    const remote = [...target, 'okai.profiles[0].provider=openai', 'okai.profiles[0].endpoint=https://api.openai.com']
+    expect(renderFails(modes.bundled, [...remote,'okai.profiles[0].allowObserved=true'])).toMatch(/Invalid OKAI profile/)
+    expect(renderFails(modes.bundled, remote)).toMatch(/API key Secret/)
+    const configured = [...remote,'okai.existingSecret=qa-provider-ref']
+    expect(renderFails(modes.bundled, [...configured,'okai.management=console'])).toMatch(/cannot import/)
+    const deployment = one(render(modes.bundled, configured), 'Deployment', 'qa-console')
+    expect(deployment.spec.strategy.type).toBe('Recreate')
+    const spec = deployment.spec.template.spec
+    expect(spec.volumes.find((v: K8s) => v.name === 'okai-key').secret).toEqual({
+      secretName:'qa-provider-ref', defaultMode:288, items:[{key:'api-key', path:'api-key'}],
+    })
+    expect(JSON.stringify(spec.initContainers)).not.toContain('okai-key')
+    expect(spec.containers[0].volumeMounts).toContainEqual({ name:'okai-key',mountPath:'/run/secrets/ok-console/okai-key',readOnly:true })
+  })
+
   it('passes helm lint in both PostgreSQL modes', () => {
     for (const values of Object.values(modes)) {
       execFileSync('helm', ['lint', chart, ...values.flatMap((file) => ['-f', `${chart}/ci/${file}`])], { encoding: 'utf8', env: helmEnv })

@@ -149,7 +149,7 @@ describe('access setup: admission policies', () => {
       '.exists(n, request.namespace == n) || ["openkubes-"].exists(p, request.namespace.startsWith(p))')
     const custom = renderAccessSetup({ protectedNamespaces: ['kube-system', 'platform-*'] }) as K8sObject[]
     const guard = find(custom, 'ValidatingAdmissionPolicy', 'openkubes-access-writer-guard').spec as { variables: { name: string, expression: string }[] }
-    expect(guard.variables.find(item => item.name === 'protected')!.expression)
+    expect(guard.variables?.find(item => item.name === 'protected')!.expression)
       .toBe('["kube-system"].exists(n, request.namespace == n) || ["platform-"].exists(p, request.namespace.startsWith(p))')
     const preset = find(custom, 'ValidatingAdmissionPolicy', 'openkubes-access-preset-guard').spec as { validations: { expression: string }[] }
     expect(preset.validations[0].expression).toContain('["platform-"]')
@@ -175,6 +175,15 @@ describe('access setup: admission policies', () => {
     expect(all).toContain("s.serviceAccountToken.audience == ''")
     // Plain `kubectl create deployment` must pass: no automountServiceAccountToken requirement.
     expect(all).not.toContain('automountServiceAccountToken')
+  })
+
+  it('developer-workload guard re-checks the namespace on every Developer write: not protected, Pod Security restricted (OK-269 D)', () => {
+    const guard = policy('openkubes-access-developer-workloads')
+    expect(guard.variables?.find(item => item.name === 'protected')?.expression).toContain('request.namespace')
+    const [protectedCheck, restricted] = guard.validations.map(item => item.expression)
+    expect(protectedCheck).toBe('!variables.protected')
+    expect(restricted).toContain("namespaceObject.metadata.labels['pod-security.kubernetes.io/enforce'] == 'restricted'")
+    expect(guard.matchConstraints.resourceRules.every(rule => !rule.operations.includes('DELETE'))).toBe(true)
   })
 })
 

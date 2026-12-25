@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { AssignmentConflict } from './store.mjs'
-import { ACCESS_NAMESPACE, POD_SECURITY_ENFORCE, PRESET_ROLES } from './accessSetup.mjs'
+import { ACCESS_NAMESPACE, POD_SECURITY_ENFORCE, PRESET_ROLES, USABLE_ANNOTATION } from './accessSetup.mjs'
 import { DEFAULT_PROTECTED_NAMESPACES, isProtected } from './protectedNamespaces.mjs'
 
 // ADR-046 amendment (final access model; builds on GitOps optional, I2a direct write path). A Super Admin assigns a
@@ -22,7 +22,7 @@ export const MAX_NAMESPACES_PER_REQUEST = 50
 // Reasons a namespace is not bound (shown to the Super Admin as "Skipped").
 export const SKIP = Object.freeze({
   protected: 'protected', terminating: 'terminating', notFound: 'namespace-not-found',
-  podSecurity: 'pod-security-not-restricted', defaultGrants: 'default-service-account-has-grants', bindingsUnreadable: 'bindings-unreadable',
+  podSecurity: 'pod-security-not-restricted', serviceAccountGrants: 'service-account-has-grants', bindingsUnreadable: 'bindings-unreadable',
 })
 const NAMESPACE_TTL_MS = 15_000
 const LIST_PAGE = 500
@@ -68,21 +68,28 @@ export const assignmentView = (row, clusterName) => ({
   ...(row.revoked_at ? { revokedAt: new Date(row.revoked_at).toISOString() } : {}), revision: Number(row.revision),
 })
 
-// Namespaces whose `default` ServiceAccount holds any RBAC binding (a RoleBinding anywhere or a ClusterRoleBinding,
-// to the ServiceAccount itself or to its namespace's ServiceAccount group). Editor workloads may run as that account,
-// so Editor is skipped there. Cluster-wide groups (system:serviceaccounts, system:authenticated) apply to every
-// identity, the Developer's own included, and are no escalation.
-export function defaultGrantNamespaces(bindings) {
+// Namespaces where a ServiceAccount holds any RBAC binding (a RoleBinding anywhere or a ClusterRoleBinding, to the
+// ServiceAccount, to `User system:serviceaccount:<namespace>:<name>`, or to its namespace's ServiceAccount group),
+// except the ones the cluster owner lists as developer-usable there (`usable`: namespace → names). Editor is skipped in
+// those namespaces (OK-269 D): an Editor's workloads must never come near a ServiceAccount with grants. Cluster-wide
+// groups (system:serviceaccounts, system:authenticated) apply to every identity, the Developer's own included, and are
+// no escalation.
+const SERVICE_ACCOUNT_USER = /^system:serviceaccount:([a-z0-9]([-a-z0-9]*[a-z0-9])?):([^:]+)$/
+export function serviceAccountGrantNamespaces(bindings, usable = new Map()) {
   const found = new Set()
+  const add = (namespace, name) => { if (namespace && !usable.get(namespace)?.has(name)) found.add(namespace) }
   for (const binding of bindings) {
     for (const item of binding?.subjects ?? []) {
-      if (item.kind === 'ServiceAccount' && item.name === 'default') found.add(item.namespace ?? binding.metadata?.namespace)
-      if (item.kind === 'Group' && typeof item.name === 'string' && item.name.startsWith('system:serviceaccounts:')) found.add(item.name.slice(23))
+      if (typeof item?.name !== 'string') continue
+      if (item.kind === 'ServiceAccount') add(item.namespace ?? binding.metadata?.namespace, item.name)
+      if (item.kind === 'Group' && item.name.startsWith('system:serviceaccounts:')) found.add(item.name.slice(23))
+      const user = item.kind === 'User' && SERVICE_ACCOUNT_USER.exec(item.name)
+      if (user) add(user[1], user[3])
     }
   }
-  found.delete(undefined)
   return found
 }
+const usableOf = annotations => new Set(String(annotations?.[USABLE_ANNOTATION] ?? '').split(',').map(name => name.trim()).filter(Boolean))
 
 /**
  * The desired state of one record in one observed namespace: Applied, or Skipped with its reason. The protected list
@@ -95,8 +102,8 @@ export function desiredBinding(row, namespace, observed, protectedNamespaces) {
   if (item.terminating) return { binding: 'Skipped', reason: SKIP.terminating }
   if (row.preset === 'Editor') {
     if (!item.restricted) return { binding: 'Skipped', reason: SKIP.podSecurity }
-    if (!observed.defaultGrants) return { binding: 'Skipped', reason: SKIP.bindingsUnreadable }
-    if (observed.defaultGrants.has(namespace)) return { binding: 'Skipped', reason: SKIP.defaultGrants }
+    if (!observed.serviceAccountGrants) return { binding: 'Skipped', reason: SKIP.bindingsUnreadable }
+    if (observed.serviceAccountGrants.has(namespace)) return { binding: 'Skipped', reason: SKIP.serviceAccountGrants }
   }
   return { binding: 'Applied' }
 }
@@ -154,12 +161,13 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     if (!fresh && cached && now() - cached.at < NAMESPACE_TTL_MS) return cached
     const namespaces = new Map((await list(writer, '/api/v1/namespaces')).filter(item => DNS_LABEL.test(item?.metadata?.name ?? ''))
       .map(item => [item.metadata.name, { restricted: item.metadata.labels?.[POD_SECURITY_ENFORCE] === 'restricted',
-        terminating: item.status?.phase === 'Terminating' || Boolean(item.metadata.deletionTimestamp) }]))
-    let defaultGrants = null
+        terminating: item.status?.phase === 'Terminating' || Boolean(item.metadata.deletionTimestamp), usable: usableOf(item.metadata.annotations) }]))
+    let serviceAccountGrants = null
     try {
-      defaultGrants = defaultGrantNamespaces([...await list(writer, `${RBAC_API}/rolebindings`), ...await list(writer, `${RBAC_API}/clusterrolebindings`)])
-    } catch { defaultGrants = null }
-    const observed = { at: now(), namespaces, defaultGrants }
+      serviceAccountGrants = serviceAccountGrantNamespaces([...await list(writer, `${RBAC_API}/rolebindings`), ...await list(writer, `${RBAC_API}/clusterrolebindings`)],
+        new Map([...namespaces].map(([name, item]) => [name, item.usable])))
+    } catch { serviceAccountGrants = null }
+    const observed = { at: now(), namespaces, serviceAccountGrants }
     observedCache.set(clusterId, observed)
     return observed
   }

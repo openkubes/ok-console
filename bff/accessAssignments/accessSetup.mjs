@@ -157,8 +157,11 @@ function presetGuard(list) {
 // ValidatingAdmissionPolicy cannot read ServiceAccount objects, so the usable list is the namespace annotation
 // access.openkubes.io/developer-usable-serviceaccounts (comma-separated names). Only the cluster owner can set it:
 // neither preset grants any write on namespaces.
+// Every Developer write is also re-checked against the namespace itself (OK-269 D): never in a protected namespace, and
+// only where Pod Security `restricted` is enforced. A namespace relabelled away from `restricted` is fenced at once, not
+// only after the reconcile removed the Editor RoleBinding. DELETE is not matched, so cleanup always works.
 const WORKLOADS = ['pods', 'deployments', 'statefulsets', 'daemonsets', 'replicasets', 'jobs', 'cronjobs']
-function developerWorkloadGuard() {
+function developerWorkloadGuard(list) {
   return policy('openkubes-access-developer-workloads', {
     matchConstraints: { resourceRules: [
       { apiGroups: [''], apiVersions: ['*'], operations: ['CREATE', 'UPDATE'], resources: ['pods', 'services', 'secrets'] },
@@ -176,8 +179,11 @@ function developerWorkloadGuard() {
       { name: 'usable', expression: `namespaceObject != null && has(namespaceObject.metadata.annotations) && '${USABLE_ANNOTATION}' in namespaceObject.metadata.annotations ? ` +
         `namespaceObject.metadata.annotations['${USABLE_ANNOTATION}'].split(',').map(s, s.trim()) : ['']` },
       { name: 'usableAccount', expression: "variables.serviceAccount != '' && variables.serviceAccount in variables.usable" },
+      { name: 'protected', expression: protectedExpression(list) },
     ],
     validations: [
+      { expression: '!variables.protected', message: 'Developers never write in protected namespaces.' },
+      { expression: RESTRICTED, message: 'Developers write only in namespaces that enforce Pod Security restricted.' },
       { expression: "!variables.workload || !has(variables.podSpec.serviceAccount) || variables.podSpec.serviceAccount == '' || variables.podSpec.serviceAccount == variables.serviceAccount",
         message: 'serviceAccount and serviceAccountName must agree.' },
       { expression: "!variables.workload || variables.serviceAccount == 'default' || variables.usableAccount",
@@ -311,7 +317,7 @@ export function renderAccessSetup({ protectedNamespaces = DEFAULT_PROTECTED_NAME
     clusterRole(PRESET_ROLES.Editor, EDITOR_RULES, { 'access.openkubes.io/preset': 'editor' }),
     ...writerGuard(protectedNamespaces),
     ...presetGuard(protectedNamespaces),
-    ...developerWorkloadGuard(),
+    ...developerWorkloadGuard(protectedNamespaces),
     ...issuerSelfTokenGuard(),
     ...issuerCredentialGuard(),
     ...accessTokenSecretGuard(),

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { combineDecisions, createGatewayDecisions, createKubernetesDecisions, MAX_ASSIGNED_NAMESPACES_PER_REQUEST, MAX_DECISIONS_PER_REQUEST, reviewRequest, serviceAccountPrincipal } from './kubernetesDecisions.mjs'
+import { combineDecisions, createGatewayDecisions, GATEWAY_CONCURRENCY, createKubernetesDecisions, MAX_ASSIGNED_NAMESPACES_PER_REQUEST, MAX_DECISIONS_PER_REQUEST, reviewRequest, serviceAccountPrincipal } from './kubernetesDecisions.mjs'
 import { RESOURCES } from './assignments.mjs'
 
 const KINDS = Object.keys(RESOURCES).length
@@ -106,5 +106,14 @@ describe('R1 Kubernetes decisions (Local Gateway SelfSubjectAccessReview)', () =
     expect(permitted('c', 'n', 'pods')).toBe(true)
     expect(permitted('c', 'n', 'events')).toBe(true)
     expect(permitted('c', 'n', 'deployments')).toBe(false)
+  })
+
+  it('never has more than GATEWAY_CONCURRENCY reviews in flight, so the worker never refuses one as overload', async () => {
+    let inFlight = 0, peak = 0
+    const review = vi.fn(async () => { inFlight++; peak = Math.max(peak, inFlight); await new Promise(r => setTimeout(r, 2)); inFlight--; return true })
+    const permitted = await createGatewayDecisions({ review })([entry('ns-a', user)])
+    expect(peak).toBeLessThanOrEqual(GATEWAY_CONCURRENCY)
+    expect(review.mock.calls.length).toBeGreaterThan(GATEWAY_CONCURRENCY)
+    expect(permitted('cluster-a', 'ns-a', 'events')).toBe(true)
   })
 })

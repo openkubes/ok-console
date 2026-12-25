@@ -8,6 +8,8 @@ export const DECISION_TTL_MS = 30_000
 // Bounded per response: every R1 resource kind for up to 16 assigned namespaces (11 kinds × 16 = 176 reviews, cached
 // for DECISION_TTL_MS). Tuples beyond the bound stay denied.
 export const MAX_ASSIGNED_NAMESPACES_PER_REQUEST = 16
+// Below the Gateway worker's in-flight limit (8), leaving room for kubectl traffic and its health probe.
+export const GATEWAY_CONCURRENCY = 4
 export const MAX_DECISIONS_PER_REQUEST = Object.keys(RESOURCES).length * MAX_ASSIGNED_NAMESPACES_PER_REQUEST
 const ACCESS_NAMESPACE = 'openkubes-access'
 
@@ -70,7 +72,11 @@ export function createGatewayDecisions({ review, ttlMs = DECISION_TTL_MS, now = 
       for (const key of Object.keys(RESOURCES)) work.push({ item, key })
     }
     const allowed = new Set()
-    await Promise.all(work.slice(0, limit).map(async ({ item, key }) => {
+    // The isolated worker accepts only a few requests in flight (and refuses the rest, which would read as denials):
+    // ask at most GATEWAY_CONCURRENCY reviews at a time.
+    const queue = work.slice(0, limit)
+    const next = async () => { for (let task = queue.shift(); task; task = queue.shift()) await decideOne(task) }
+    const decideOne = async ({ item, key }) => {
       const id = JSON.stringify([item.clusterId, item.principal.name, item.namespace, key])
       const cached = cache.get(id)
       let decision = cached && now() - cached.at < ttlMs ? cached.allowed : null
@@ -79,7 +85,8 @@ export function createGatewayDecisions({ review, ttlMs = DECISION_TTL_MS, now = 
         cache.set(id, { at: now(), allowed: decision })
       }
       if (decision) allowed.add(`${item.clusterId}\0${item.namespace}\0${key}`)
-    }))
+    }
+    await Promise.all(Array.from({ length: GATEWAY_CONCURRENCY }, next))
     return (clusterId, namespace, key) => allowed.has(`${clusterId}\0${namespace}\0${key}`)
   }
 }

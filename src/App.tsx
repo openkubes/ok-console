@@ -54,6 +54,7 @@ const liveOkaiUi = import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff'
   && import.meta.env.VITE_CONSOLE_AUTH_MODE === 'breakglass'
 const productUi = import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff' &&
   (import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local-oidc' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'oidc')
+const ProductHub = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/aiHub/Hub')) : null
 const ObservedAsk = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/ObservedAsk')) : null
 const AskOkai = fixtureOkaiUi || liveOkaiUi ? lazy(() => import('./investigations/AskOkai')) : null
 const WorkloadInvestigationLinks = fixtureOkaiUi || liveOkaiUi
@@ -1158,9 +1159,11 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? <LocalUsers currentUsername={session.identity} onSessionEnded={endSession}/>
     : page === 'users' && wjaxLocalPreviewEnabled && UserProjectManagement
       ? <Suspense fallback={<p role="status">Loading identity & access preview…</p>}><UserProjectManagement/></Suspense>
-    : productUi && ObservedAsk && okAiPageTitle
+    : productUi && ProductHub && ObservedAsk && okAiPageTitle
       ? product && !signingOut
-        ? <Suspense fallback={<p role="status">Loading Ask OKAI…</p>}><ObservedAsk endSession={endSession}/></Suspense>
+        ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>
+          {page === 'ok-ai' ? <ProductHub endSession={endSession}/> : <ObservedAsk endSession={endSession}/>}
+        </Suspense>
         : <p role="status">Investigations are unavailable in this Console session.</p>
     : (fixtureOkaiUi || liveOkaiUi) && okAiPageTitle
       ? okAiAccessible && OkAiHub
@@ -1199,7 +1202,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       {prototypesVisible() && <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>}
       <nav aria-label="Primary navigation">
         {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}{item.planned && <> <PlannedBadge/></>}</strong><small>{item.caption}</small></span></a>)}
-        {((product && pilotSession === session) || ((fixtureOkaiUi || liveOkaiUi) && okAiAccessible)) && <a href={productUi && product ? '#/ask-okai' : '#/ok-ai'} aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>Investigate & verify</small></span></a>}
+        {((product && pilotSession === session) || ((fixtureOkaiUi || liveOkaiUi) && okAiAccessible)) && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>Investigate & verify</small></span></a>}
         {/* ADR-049: Add-ons after the product pages, above administration and the account area. */}
         <span className="nav-group">Extensions</span>
         <AddOnsNavLink active={activePage === 'addons'} icon={<Icon name="addons"/>}/>

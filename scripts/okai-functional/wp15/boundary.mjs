@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { digestSessionValue, readSessionCookie, validateCsrf } from '../../../bff/security/session.mjs'
+import { arm, remaining, canFollow, consumeDecision, validQuestion, MAX_TURNS } from '../../../bff/investigations/conversation.mjs'
 
 const target = ['okai-wp06-a', 'okai-diagnostics-synthetic', 'wp14-history']
 const refs = ['wp14-history-fault', 'wp14-history-event', 'wp14-history-recovery']
@@ -17,7 +18,7 @@ export function localTurn(runtime, session, { python, directory, env, permitted 
   const expected = 'sha256:' + digestSessionValue(readSessionCookie(session.cookie))
   // Local launcher opt-in only. One chat owns exactly one result, bounded from admission.
   const fixtureWindow = process.env.WP15_FOUNDER === '1'
-  const limit = fixtureWindow ? 20 : 3
+  const limit = fixtureWindow ? MAX_TURNS : 3
   const maxAge = fixtureWindow ? Math.min(30 * 60000, 10 * 60000, 5 * 60000) : 120000
   let active
   let draining
@@ -59,22 +60,13 @@ export function localTurn(runtime, session, { python, directory, env, permitted 
     child.stdin.on('error', () => {})
     const turn = { id, child, owner, state: 'asking', done: once(child, 'close').catch(() => {}),
       lines: createInterface({ input: child.stdout })[Symbol.asyncIterator](), ends, started, clock: performance.now(), expires: Math.min(ends, started + 85000) }
-    arm(turn, turn.expires)
+    arm(turn, turn.expires, retire)
     active = turn
     child.stdin.write(JSON.stringify({ owner: { ...owner, sessionEnd: undefined }, question, ends, fixtureWindow }) + '\n')
     return turn
   }
 
-  function arm(turn, expiry) {
-    clearTimeout(turn.timer)
-    turn.expires = Math.min(expiry, turn.ends)
-    turn.timer = setTimeout(() => retire(turn), Math.min(turn.expires - Date.now(),
-      turn.expires - turn.started - (performance.now() - turn.clock)))
-  }
-
-  function expired(turn) {
-    return Date.now() >= turn.expires || performance.now() - turn.clock >= turn.expires - turn.started
-  }
+  const expired = turn => !(remaining(turn) > 0)
 
   async function handle(request, response) {
     const reply = (code, data = { state: 'unavailable' }) => {
@@ -92,7 +84,7 @@ export function localTurn(runtime, session, { python, directory, env, permitted 
     if (action === 'ask' || action === 'follow') {
       if (typeof encoded !== 'string' || encoded.length > 2800 || !/^[A-Za-z0-9_-]+$/.test(encoded)) return reply(400)
       question = Buffer.from(encoded, 'base64url').toString('utf8').trim()
-      if (!question || question.length > 500 || /[\u0000-\u001f\u007f\ufffd]/.test(question)) return reply(400)
+      if (!validQuestion(question)) return reply(400)
     } else if (encoded !== undefined) return reply(400)
     if (action === 'ask' && draining) await Promise.race([draining, new Promise(resolve => setTimeout(resolve, 2000))])
     const owner = await authorize(request).catch(() => null)
@@ -119,16 +111,13 @@ export function localTurn(runtime, session, { python, directory, env, permitted 
     if (action === 'check') return reply(200, { state: 'active' })
     if (turn.busy) return reply(409)
     if (action !== 'ask') {
-      const decision = turn.state === 'pending' && ['approve', 'deny'].includes(action)
-        && request.headers['x-wp15-decision'] === turn.nonce
+      const decision = ['approve', 'deny'].includes(action) && consumeDecision(turn, request.headers['x-wp15-decision'])
       const cite = turn.state === 'observed' && refs.includes(action)
-      const follow = action === 'follow' && turn.state === 'observed' && turn.count < limit
+      const follow = action === 'follow' && canFollow(turn, limit)
       if (!decision && !cite && !follow) return reply(403)
       if (decision) {
-        turn.state = 'deciding'
-        delete turn.nonce
         // The worker still enforces the decision deadline before the one lookup.
-        if (fixtureWindow && action === 'approve') arm(turn, turn.ends)
+        if (fixtureWindow && action === 'approve') arm(turn, turn.ends, retire)
       }
       if (expired(turn)) {
         retire(turn)
@@ -158,7 +147,7 @@ export function localTurn(runtime, session, { python, directory, env, permitted 
           && Number.isFinite(data.expires) && data.expires > Date.now()) {
           turn.state = 'pending'
           turn.nonce = data.nonce
-          arm(turn, Math.min(data.expires, Date.now() + (fixtureWindow ? 120000 : 30000)))
+          arm(turn, Math.min(data.expires, Date.now() + (fixtureWindow ? 120000 : 30000)), retire)
           current()
           data.expires = turn.expires
           data.limit = limit

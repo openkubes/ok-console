@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { currentHistoryOwner, useInvestigationOwner } from './history'
 import { InvestigationProgress } from './InvestigationProgress'
 import { Breadcrumbs, SourceLabel } from './labels'
-import './governedFixture.css'
+import { Composer, Conversation } from './Conversation'
 
 type Decision = { state: 'pending'; limit: number; result: string; nonce: string; expires: number; action: string; target: string[] }
 type Citation = { state: 'citation'; id: string; type: string; source: string; captured: string }
@@ -54,7 +54,6 @@ function TurnPanel({ owner, onAccessDenied }: { owner: string; onAccessDenied: (
   const [draft, setDraft] = useState('')
   const [messages, setMessages] = useState<{ question: string; answer?: string }[]>([])
   const [limit, setLimit] = useState(3)
-  const log = useRef<HTMLDivElement>(null)
   const [remaining, setRemaining] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   function end(state: 'idle' | 'cancelled' | 'unavailable' | 'expired' | 'denied' | 'abstained') {
@@ -98,7 +97,6 @@ function TurnPanel({ owner, onAccessDenied }: { owner: string; onAccessDenied: (
   }, [view.state])
 
   useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight
     if (view.state === 'observed') input.current?.focus({ preventScroll: true })
   }, [view.state, messages.length])
 
@@ -173,22 +171,13 @@ function TurnPanel({ owner, onAccessDenied }: { owner: string; onAccessDenied: (
         <span>Read-only · No cluster access</span></div>
       <dl className="okai-context-card">{['Cluster', 'Namespace', 'Deployment'].map((name, i) =>
         <div key={name}><dt>{name}</dt><dd>{target[i]}</dd></div>)}</dl>
-      {messages.length > 0 && <div ref={log} role="log" aria-label="Conversation">
-        {messages.map((item, index) => <div key={index} className="wp15-exchange">
-          <div className="wp15-question"><strong>You</strong><span>{item.question}</span></div>
-          {item.answer && <div className="wp15-answer"><strong>OK AI</strong><span>{item.answer}</span></div>}
-        </div>)}
-      </div>}
+      <Conversation messages={messages}/>
       {(view.state === 'idle' || view.state in notices || (view.state === 'observed' && messages.length < limit)) &&
-        <form onSubmit={event => { event.preventDefault(); void run(messages.length ? 'follow' : 'ask') }}>
-          <label htmlFor="question">{messages.length ? 'Follow-up question' : 'Your question'}</label>
-          <div className="wp15-compose">
-            <input id="question" ref={input} value={draft} onChange={event => setDraft(event.target.value)} maxLength={500}
-              autoComplete="off" spellCheck={false} placeholder={messages.length ? 'Ask about the same evidence…' : 'Ask about the recorded observations…'}/>
-            <button type="submit" className="primary-button" disabled={!draft.trim() || opening}>{messages.length ? 'Send' : 'Ask OK AI'}</button>
-          </div>
-          <small>{messages.length ? 'Uses the same approved evidence. No additional read.' : 'Synthetic data only. Do not enter secrets. Each new lookup needs your approval.'}</small>
-        </form>}
+        <Composer input={input} follow={!!messages.length} draft={draft} change={setDraft} disabled={opening}
+          send={() => void run(messages.length ? 'follow' : 'ask')} action={messages.length ? 'Send' : 'Ask OK AI'}
+          placeholder={messages.length ? 'Ask about the same evidence…' : 'Ask about the recorded observations…'}>
+          {messages.length ? 'Uses the same approved evidence. No additional read.' : 'Synthetic data only. Do not enter secrets. Each new lookup needs your approval.'}
+        </Composer>}
       {(view.state === 'pending' || view.state === 'observed') && <p className="wp15-time">
         {view.state === 'pending' ? 'Approval' : 'Evidence'} · {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')} left
         {' · '}{limit - messages.length} follow-ups left · Keep this tab visible</p>}

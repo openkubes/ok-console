@@ -35,7 +35,8 @@ function fixture(mode = 'console', catalog = profiles) {
     calls.push({path, data})
     if (path === '/api/tags') return { models: [{ name: config.model, digest: config.digest }] }
     if (config.provider !== 'ollama' && key !== secret) throw new Error('Rejected credential')
-    const content = JSON.stringify({ focus: 'ready' })
+    const content = JSON.stringify(data.messages?.[0]?.content?.includes('Ask OKAI') || data.system?.includes('Ask OKAI')
+      ? {focus:'ready', text:'Some replicas are still becoming ready.', refs:['replicas']} : { focus: 'ready' })
     const message = { role: 'assistant', content }
     if (path === '/api/chat') return { message, done: true, done_reason: 'stop', model: config.model }
     if (path === '/v1/messages') return { content: [{ type: 'text', text: content }], role: 'assistant', stop_reason: 'end_turn' }
@@ -133,7 +134,7 @@ it('keeps publication closed until every overlapping commit has acknowledged',as
   await second
   expect(await active.current()).toBe(true)
 })
-it('hosted test uses an explicit fixed sample only and never collects observations',async () => {
+it('uses only synthetic evidence and server-owned topic history with hosted free text',async () => {
   const f = fixture()
   await f.run({...profiles[1],key:secret,revision:'empty',action:'save'})
   const readSnapshot = vi.fn()
@@ -144,11 +145,28 @@ it('hosted test uses an explicit fixed sample only and never collects observatio
   const start = () => invoke({}, {scenarioId:'provider-sample'})
   const first = await start()
   const turn = {id:first.id,turn:true}
-  await expect(invoke(turn,{decision:first.decision,question:'private',consent:true})).rejects.toMatchObject({status:403})
-  await expect(invoke(turn,{decision:first.decision,question:first.questions[0]})).rejects.toMatchObject({status:403})
-  const result = await invoke(turn,{decision:first.decision,question:first.questions[0],consent:true})
-  expect(result.messages[0].citations).toEqual(['replicas'])
-  expect(JSON.stringify(f.calls)).not.toContain('private')
+  expect(first.evidenceMode).toBe('sample')
+  expect(first.questions).toBeUndefined()
+  const question = 'Why are only 954 replicas ready in private-123?'
+  await expect(invoke(turn,{decision:first.decision,question})).rejects.toMatchObject({status:403})
+  await expect(invoke(turn,{decision:first.decision,question,consent:true,history:[]})).rejects.toMatchObject({status:400})
+  const result = await invoke(turn,{decision:first.decision,question,consent:true})
+  expect(result.observation.citations).toEqual(['replicas'])
+  expect(result.messages[0].text).toBe('Some replicas are still becoming ready.')
+  expect(result.observation.text).toContain('2 ready')
+  await expect(invoke(turn,{decision:first.decision,question,consent:true})).rejects.toMatchObject({status:403})
+  await expect(invoke(turn,{question:'What next?'})).rejects.toMatchObject({status:403})
+  const follow=await invoke(turn,{question:'What would you check next?',consent:true})
+  expect(follow.messages.map(m=>m.question)).toEqual([question,'What would you check next?'])
+  expect(follow.expires).toBe(first.expires)
+  const wire=JSON.stringify(f.calls)
+  for(const marker of ['private-123','954 replicas',question,'Some replicas are still','What would you check next?',first.id,first.decision])
+    expect(wire).not.toContain(marker)
+  expect(JSON.parse(f.calls.at(-1).data.messages.at(-1).content).history[0].topics).toEqual(['readiness'])
+  const before = f.calls.length
+  const unsupported = await invoke(turn,{question:'private',consent:true})
+  expect(unsupported.messages.at(-1).focus).toBe('abstain')
+  expect(f.calls).toHaveLength(before)
   expect(readSnapshot).not.toHaveBeenCalled()
   const rev = (await f.run()).revision
   await f.run({...profiles[2],key:secret,revision:rev,action:'save'})
@@ -167,8 +185,8 @@ it('binds Local TOTP, exact target, session, provider generation and evidence th
     resourceInventory:{...observed,kinds:{deployments,namespaces:{status:'observed',items:[{name:'lab',uid:'nu',phase:'Active'}]}}} }
   const admitted = { owner:'one',subject:'user',scopeObject,context:{...context,subject:{method:'Local',providerId:'installation-local',assurance:['Password','TOTP']}} }
   let approved = true
-  const reason = vi.fn(async () => 'ready')
-  const provider = {id:'ollama',pin:'first',observed:true,ready:async()=>{},current:async()=>approved,reason,report:()=>{}}
+  const reason = vi.fn(async () => ({focus:'ready',text:'No replicas are ready.'}))
+  const provider = {id:'ollama',pin:'first',observed:true,ready:async()=>{},current:async()=>approved,converse:reason,report:()=>{}}
   const service = createObservedInvestigation({ readSnapshot:async()=>snapshot,grant,providers:{active:async()=>provider} })
   const run = (path,input,who=admitted) => service.observed({path,input,admitted:who,authorize:async()=>who,
     signal:AbortSignal.timeout(3000),deadline:performance.now()+3000,checkActive(){} })
@@ -176,7 +194,7 @@ it('binds Local TOTP, exact target, session, provider generation and evidence th
   expect(service.eligible({...admitted.context,subject:{...admitted.context.subject,assurance:['Password']}})).toBe(false)
   const {id,decision} = await start()
   const ask = () => run({id,turn:true},{question:'Ready?',decision})
-  expect((await ask()).messages[0].text).toContain('0 ready')
+  expect((await ask()).observation.text).toContain('0 ready')
   await expect(ask()).rejects.toMatchObject({status:403})
   await expect(run({id},null,{...admitted,owner:'foreign'})).rejects.toMatchObject({status:404})
   expect((await run({id,evidence:'replicas'})).source.target.workload.uid).toBe('du')

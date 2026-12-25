@@ -44,6 +44,8 @@ it.each(['local', 'oidc', 'local-oidc'])('ships governed Ask for regular %s with
   const { textAssets } = await scanBuild('production', 'bff', auth)
   const js = textAssets.filter(([file]) => file.endsWith('.js')).map(([, contents]) => contents).join('\n')
   expect(js).toContain('Ask OKAI')
+  expect(js).toContain('OK AI Hub')
+  expect(js).not.toMatch(/\/__wp15|wp14-history|Recorded · 23 Dec 2026|okai-fixture-issuer/)
   expect(js).toContain('/api/console/v0/investigations')
   expect(js).not.toMatch(/okai-synthetic-pod-collector|okai-local-llama-qualification|okai-direct-mock-dev|recorded-synthetic-pod|investigation-result\/v1alpha[234567]|58474|wp15-local|HolmesGPT · Claude/)
 }, 30_000)

@@ -3,6 +3,7 @@ import { lookup } from 'node:dns/promises'
 import { request } from 'node:https'
 import { isIP } from 'node:net'
 import { rootCertificates } from 'node:tls'
+import { conversationFormat, conversationInput, conversationSystem, parsePlan } from './conversationPrompt.mjs'
 
 const fixed = { anthropic: 'https://api.anthropic.com', openai: 'https://api.openai.com' }
 const fail = () => { throw new Error('Model unavailable') }
@@ -89,35 +90,49 @@ export async function connectProvider(config, apiKey, connect = transport) {
       const matches = models.filter(entry => entry.name === model)
       if (matches.length !== 1 || matches[0].digest !== digest) fail()
     },
+    async converse({ question, facts, messages }, { signal }) {
+      const input = conversationInput(local, question, facts, messages)
+      if (!input) return null
+      const raw = await exchange(conversationSystem, input, signal, true)
+      return parsePlan(raw, input.snapshot)
+    },
     async reason({ question, previous, facts }, { signal }) {
-      const user = { role: 'user', content: JSON.stringify({ facts, previous, question }) }
-      const messages = [{ role: 'system', content: system }, user]
-      let content
-      if (local) {
-        const reply = await call('/api/chat', signal, {
-          model, stream: false, think: false, keep_alive: '5m', options: { temperature: 0, num_predict: 90 },
-          format: { type: 'object', additionalProperties: false, properties: { focus: { type: 'string', enum: options } }, required: ['focus'] },
-          messages,
-        })
-        if (reply.model !== model || reply.done !== true || reply.done_reason !== 'stop' ||
-            reply.message?.role !== 'assistant' || reply.message.tool_calls || reply.message.function_call) fail()
-        content = reply.message.content
-      } else if (provider === 'anthropic') {
-        const reply = await call('/v1/messages', signal, { model, system, messages: [user], max_tokens: 256 })
-        if (reply.role !== 'assistant' || reply.stop_reason !== 'end_turn' || reply.content?.length !== 1 ||
-            reply.content[0].type !== 'text') fail()
-        content = reply.content[0].text
-      } else {
-        const reply = await call('/v1/chat/completions', signal, { model, messages, stream: false,
-          ...(provider === 'openai' ? { store: false, max_completion_tokens: 1024 } : { max_tokens: 256 }) })
-        const choice = reply.choices?.[0]
-        if (reply.choices?.length !== 1 || choice.finish_reason !== 'stop' || choice.message?.role !== 'assistant' ||
-            choice.message.tool_calls || choice.message.function_call || choice.message.refusal) fail()
-        content = choice.message.content
-      }
+      // Settings connection check. Never expose caller-provided fields to hosted tests.
+      const content = await exchange(system, local ? { facts, previous, question } :
+        { facts: { desired: 3, ready: 2 }, previous: null, question: 'How many replicas are ready?' }, signal, false)
       const answer = JSON.parse(content)
       if (Object.keys(answer).length !== 1 || !options.includes(answer.focus)) fail()
       return answer.focus
     },
+  }
+
+  async function exchange(system, input, signal, chat) {
+    const user = { role: 'user', content: JSON.stringify(input) }
+    const messages = [{ role: 'system', content: system }, user]
+    let content
+    if (local) {
+      const reply = await call('/api/chat', signal, {
+        model, stream: false, think: false, keep_alive: '5m', options: { temperature: 0, num_predict: chat ? 420 : 90 },
+        format: chat ? conversationFormat : { type: 'object', additionalProperties: false, properties: { focus: { type: 'string', enum: options } }, required: ['focus'] },
+        messages,
+      })
+      if (reply.model !== model || reply.done !== true || reply.done_reason !== 'stop' ||
+          reply.message?.role !== 'assistant' || reply.message.tool_calls || reply.message.function_call) fail()
+      content = reply.message.content
+    } else if (provider === 'anthropic') {
+      const reply = await call('/v1/messages', signal, { model, system, messages: [user], max_tokens: chat ? 540 : 256 })
+      if (reply.role !== 'assistant' || reply.stop_reason !== 'end_turn' || reply.content?.length !== 1 ||
+          reply.content[0].type !== 'text') fail()
+      content = reply.content[0].text
+    } else {
+      const reply = await call('/v1/chat/completions', signal, { model, messages, stream: false,
+        ...(provider === 'openai' ? { store: false, max_completion_tokens: chat ? 1600 : 1024 } : { max_tokens: chat ? 540 : 256 }) })
+      const choice = reply.choices?.[0]
+      if (reply.choices?.length !== 1 || choice.finish_reason !== 'stop' || choice.message?.role !== 'assistant' ||
+          choice.message.tool_calls || choice.message.function_call || choice.message.refusal) fail()
+      content = choice.message.content
+    }
+    if (typeof content !== 'string' || (apiKey && content.includes(apiKey))) fail()
+    return content
   }
 }

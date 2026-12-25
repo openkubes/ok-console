@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { formatObservedAt } from '../formatObservedAt'
-import { formatDuration, HISTORY_LABEL, HISTORY_TONE, useInvestigationHistory, type HistoryEntry } from './aiHub/history'
+import { AskCard, HistoryRows } from './aiHub/Hub'
+import { useInvestigationHistory } from './aiHub/history'
 import { QUALIFICATION, useServiceHealth, type ServiceHealth } from './aiHub/hubStatus'
 import { Breadcrumbs, SourceLabel, SourceLegend } from './aiHub/labels'
 import { ModelProfiles } from './aiHub/ModelProfiles'
@@ -37,20 +37,6 @@ function HealthBanner({ health }: { health: ServiceHealth }) {
   </div>
 }
 
-function HistoryRows({ entries, limit }: { entries: readonly HistoryEntry[]; limit?: number }) {
-  if (!entries.length) return <p className="okai-empty">No investigations in this session yet. Start one from <a href="#/workloads">Workloads</a> or <a href="#/ask-okai">Ask OKAI</a>.</p>
-  return <ul className="okai-history">{entries.slice(0, limit).map((entry) => <li key={entry.key}>
-    <div>
-      <strong>{entry.workload}</strong>
-      <small>{entry.namespace} · {entry.scenarioTitle}</small>
-    </div>
-    <span className="okai-status" data-tone={HISTORY_TONE[entry.state]}>{HISTORY_LABEL[entry.state]}</span>
-    <small className="okai-history-meta"><time dateTime={entry.startedAt}>{formatObservedAt(entry.startedAt)}</time> · {formatDuration(entry.durationMs)}</small>
-    {entry.investigationId ? <a className="text-button" href={`#/ask-okai/result/${entry.investigationId}`} aria-label={`Open result for ${entry.workload}`}>Open result</a>
-      : <span className="okai-history-none">No result</span>}
-  </li>)}</ul>
-}
-
 function Overview({ health }: { health: ServiceHealth }) {
   const history = useInvestigationHistory()
   const completed = history.filter((entry) => entry.state === 'supported' || entry.state === 'healthy' || entry.state === 'completed').length
@@ -79,18 +65,7 @@ function Overview({ health }: { health: ServiceHealth }) {
     </div>
 
     <div className="okai-hub-grid">
-      <article className="panel okai-hub-card" aria-labelledby="okai-hub-ask">
-        <header>
-          <h2 id="okai-hub-ask">Ask OKAI</h2>
-          <span className={`okai-hub-status${health.state === 'available' ? ' okai-hub-status--available' : health.state === 'checking' ? '' : ' okai-hub-status--unavailable'}`}>
-            {health.state === 'available' ? 'Available' : health.state === 'checking' ? 'Checking' : health.state === 'denied' ? 'Access denied' : 'Unavailable'}</span>
-        </header>
-        <p>Investigate one Kubernetes workload. Every finding is backed by verified evidence, or OK AI abstains.</p>
-        <div className="okai-hub-actions">
-          <a className="primary-button okai-hub-action" href="#/ask-okai">Open Ask OKAI</a>
-          <a className="text-button" href="#/workloads">Investigate from Workloads</a>
-        </div>
-      </article>
+      <AskCard health={health}/>
       {capabilities.map(({ title, status, description, href, action }, index) => <article className="panel okai-hub-card" key={title} aria-labelledby={`okai-hub-planned-${index}`}>
         <header>
           <h2 id={`okai-hub-planned-${index}`}>{title}</h2>

@@ -1,0 +1,3 @@
+ci/
+*.test.ts
+README.md.orig

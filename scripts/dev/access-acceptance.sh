@@ -213,7 +213,8 @@ if [ -n "${OWNER_KUBECONFIG:-}" ]; then
   data_anchor() { anchor "$DEV_SA-cred-$(printf %032x 1)" Opaque 'data: {k: dg==}' | issuer create -f -; }
   expect_refused "Issuer guard: anchor with data refused" "empty Opaque|denied" -- data_anchor
   expect_refused "Issuer guard: Secret outside the anchor pattern refused" "anchor|denied" -- issuer create secret generic "$RUN-loot"
-  expect_refused "Issuer guard: issuer never updates Secrets" "never updates|denied" -- issuer label secret "$ANCHOR" x=y
+  # RBAC already refuses (the issuer has no get/update on Secrets); the admission rule is the second line of defence.
+  expect_refused "Issuer guard: issuer never updates Secrets" "never updates|denied|forbidden" -- issuer label secret "$ANCHOR" x=y
   legacy_token_secret() {
     printf 'apiVersion: v1\nkind: Secret\nmetadata: {name: %s, labels: {acceptance-run: %s}, annotations: {kubernetes.io/service-account.name: %s}}\ntype: kubernetes.io/service-account-token\n' \
       "$RUN-legacy" "$RUN" "$DEV_SA" | owner -n openkubes-access create -f -

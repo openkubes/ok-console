@@ -92,6 +92,13 @@ export function createNativeStore(pool, { installationId, environmentId, tenantI
       return result.rows[0]?.enabled === true
     },
 
+    // An enabled Local Super Admin (the owner-authorized administration mapping; rechecked under lock at issuance).
+    async superAdmin(accountId) {
+      const result = await pgQuery(pool, `SELECT a.enabled AND a.super_admin AS super_admin FROM ok_identity.accounts a
+        JOIN ok_identity.state s ON s.singleton AND s.initialized WHERE a.id = $1`, [accountId])
+      return result.rows[0]?.super_admin === true
+    },
+
     // Step 2: journal the grant (deterministic anchor name, state Starting) before any Kubernetes write.
     async journal(grant, requestId) {
       return transaction(pool, async (db) => {

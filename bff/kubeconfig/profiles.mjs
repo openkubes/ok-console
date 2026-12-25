@@ -66,23 +66,38 @@ const absolute = value => { if (typeof value !== 'string' || !value.startsWith('
 
 // ADR-046 amendment (GitOps optional, I2a): the optional bounded writer of this native cluster. A separate ServiceAccount
 // in openkubes-system with its own protected seed (renewed like the issuer's), never the issuer's or a Developer's.
-// `namespaces` lists where the writer may bind the preset ClusterRoles; Kubernetes RBAC enforces the same list.
+// ADR-046 amendment (final access model): the writer may bind the presets in any namespace that is not protected (the
+// central list; the access-setup admission guard enforces it on the cluster). The former `namespaces` allow list is
+// still accepted for compatibility and no longer narrows anything.
 function writer(value, issuer, issuerSeed, accounts) {
-  exactKeys(value, ['serviceAccount', 'seedFile', 'namespaces'])
+  exactKeys(value, ['serviceAccount', 'seedFile'], ['namespaces'])
   const identity = serviceAccount(value.serviceAccount)
   const seedFile = absolute(value.seedFile)
   if (identity.name === issuer.name || identity.uid === issuer.uid || seedFile === issuerSeed ||
     accounts.some(account => account.serviceAccount.uid === identity.uid)) throw invalid()
-  if (!Array.isArray(value.namespaces) || !value.namespaces.length || value.namespaces.length > 50) throw invalid()
-  const namespaces = value.namespaces.map(label)
-  if (new Set(namespaces).size !== namespaces.length) throw invalid()
-  return Object.freeze({ serviceAccount: identity, seedFile, namespaces: Object.freeze(namespaces) })
+  if (value.namespaces !== undefined) {
+    if (!Array.isArray(value.namespaces) || value.namespaces.length > 50) throw invalid()
+    const namespaces = value.namespaces.map(label)
+    if (new Set(namespaces).size !== namespaces.length) throw invalid()
+  }
+  return Object.freeze({ serviceAccount: identity, seedFile })
+}
+
+// ADR-046 amendment (final access model), decision 2: the cluster owner enabled full administration for the tenant's
+// Super Admins in access setup (cluster-admin bound to openkubes-access/ok-super-admin, with the owner's credential).
+// Its presence here is the explicit record of that switch; without it no Super Admin mapping exists.
+export const SUPER_ADMIN_SERVICE_ACCOUNT = 'ok-super-admin'
+function superAdmin(value, taken) {
+  exactKeys(value, ['serviceAccount'])
+  const identity = serviceAccount(value.serviceAccount)
+  if (identity.name !== SUPER_ADMIN_SERVICE_ACCOUNT || taken.includes(identity.uid)) throw invalid()
+  return Object.freeze({ serviceAccount: identity })
 }
 
 // ADR-046 amendment (two-role access): an optional, owner-controlled native issuer for this cluster. The profile is the
 // explicit enablement and the account mapping record; a ServiceAccount name or a successful TokenRequest is never one.
 function nativeIssuer(value, route) {
-  exactKeys(value, ['enabled', 'enrollmentId', 'serviceAccount', 'seedFile', 'accounts'], ['clusterName', 'audience', 'lifetimeSeconds', 'writer'])
+  exactKeys(value, ['enabled', 'enrollmentId', 'serviceAccount', 'seedFile', 'accounts'], ['clusterName', 'audience', 'lifetimeSeconds', 'writer', 'superAdmin'])
   if (typeof value.enabled !== 'boolean') throw invalid()
   if (typeof value.seedFile !== 'string' || !value.seedFile.startsWith('/') || hasControls(value.seedFile)) throw invalid()
   const audience = value.audience ?? API_AUDIENCE
@@ -107,9 +122,13 @@ function nativeIssuer(value, route) {
   })
   if (new Set(accounts.map(item => item.serviceAccount.uid)).size !== accounts.length) throw invalid()
   const issuer = serviceAccount(value.serviceAccount)
+  const parsedWriter = value.writer === undefined ? undefined : writer(value.writer, issuer, value.seedFile, accounts)
+  if (accounts.some(account => account.serviceAccount.name === SUPER_ADMIN_SERVICE_ACCOUNT)) throw invalid()
   return { enabled: value.enabled, enrollmentId: uuid(value.enrollmentId), serviceAccount: issuer,
     seedFile: value.seedFile, audience, lifetimeSeconds, clusterName, clusterId: `cluster-${clusterName}`, accounts: Object.freeze(accounts),
-    ...(value.writer === undefined ? {} : { writer: writer(value.writer, issuer, value.seedFile, accounts) }) }
+    ...(parsedWriter ? { writer: parsedWriter } : {}),
+    ...(value.superAdmin === undefined ? {} : { superAdmin: superAdmin(value.superAdmin,
+      [issuer.uid, ...accounts.map(account => account.serviceAccount.uid), ...(parsedWriter ? [parsedWriter.serviceAccount.uid] : [])]) }) }
 }
 
 // `outbound` ({ environmentId, tenantId }, only where Outbound registration is configured) lets a native-only profile

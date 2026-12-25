@@ -17,7 +17,7 @@ const poolFor = (row: Record<string, unknown> | null) => ({ connect: async () =>
     : sql.startsWith('SELECT * FROM ok_identity.accounts WHERE id=$1') ? { rows: row ? [row] : [] }
       : sql.startsWith('SELECT enabled, administrator, super_admin, revision') ? { rows: row ? [row] : [] } : { rows: [], rowCount: 0 } }) })
 const contextFor = (overrides: Record<string, unknown> = {}) => ({ subject: { id: adminId, method: 'Local' }, scope,
-  permissions: ['local.users.admin', 'local.policy.admin'], authorizationRevision: `local:${adminId}:3`, csrfDigest: digestSessionValue(CSRF), ...overrides })
+  permissions: ['local.users.admin', 'local.policy.admin', 'access.assign'], authorizationRevision: `local:${adminId}:3`, csrfDigest: digestSessionValue(CSRF), ...overrides })
 
 function fakeAccess() {
   const calls: { op: string, actor?: string, input?: unknown, id?: unknown }[] = []
@@ -50,7 +50,7 @@ async function send({ operation, row = superAdmin, context = contextFor(), body,
   return { status, body: text ? JSON.parse(text) : undefined, access }
 }
 
-const input = { method: 'Local', identityId: '00000000-0000-4000-8000-000000000500', clusterId: 'cluster-a', namespace: 'demo', preset: 'Viewer' }
+const input = { method: 'Local', identityId: '00000000-0000-4000-8000-000000000500', clusterId: 'cluster-a', namespaces: ['demo'], level: 'Editor' }
 
 describe('access assignment routes (Super Admin only)', () => {
   it('lists, creates and revokes for a current Super Admin', async () => {
@@ -69,6 +69,11 @@ describe('access assignment routes (Super Admin only)', () => {
     const denied: [string, Record<string, unknown> | null, unknown][] = [
       ['Administrator (not Super Admin)', { ...superAdmin, super_admin: false }, contextFor()],
       ['Administrator session without the policy permission', superAdmin, contextFor({ permissions: ['local.users.admin'] })],
+      // access.assign is the gate: a Super Admin row with a session that lacks it (issued before, or tampered) is refused,
+      // and the permission alone never suffices without the row-locked Super Admin recheck.
+      ['Super Admin session without access.assign', superAdmin, contextFor({ permissions: ['local.users.admin', 'local.policy.admin'] })],
+      ['Administrator row with access.assign in the session', { ...superAdmin, super_admin: false }, contextFor()],
+      ['Reader row with access.assign in the session', { ...superAdmin, administrator: false, super_admin: false }, contextFor({ permissions: ['clusters.read', 'access.assign'] })],
       ['Reader', { ...superAdmin, administrator: false, super_admin: false }, contextFor({ permissions: ['clusters.read'] })],
       ['disabled Super Admin', { ...superAdmin, enabled: false }, contextFor()],
       ['stale authorization revision', { ...superAdmin, revision: 4 }, contextFor()],
@@ -76,6 +81,8 @@ describe('access assignment routes (Super Admin only)', () => {
       ['other environment session', superAdmin, contextFor({ scope: { environmentId: 'production', tenantIds: ['operators'] } })],
       ['OIDC identity', superAdmin, contextFor({ subject: { id: 'own-id', method: 'OIDC' } })],
       ['Bootstrap', superAdmin, contextFor({ subject: { id: 'boot', method: 'Bootstrap' }, authorizationRevision: 'bootstrap-revision' })],
+      ['Bootstrap with every permission', superAdmin, contextFor({ subject: { id: 'boot', method: 'Bootstrap' }, authorizationRevision: 'bootstrap-revision',
+        permissions: ['local.users.admin', 'local.policy.admin', 'access.assign', 'local.users.initialize'] })],
     ]
     for (const [name, row, context] of denied) {
       for (const [operation, body] of [['assignments', undefined], ['assign-access', input], ['revoke-access', { id: 'a1' }]] as const) {
@@ -85,6 +92,19 @@ describe('access assignment routes (Super Admin only)', () => {
       }
     }
     expect((await send({ operation: 'assignments', context: null })).status).toBe(401)
+  })
+
+  it('rechecks the permission and the Super Admin row under lock when the journal starts (actor.current)', async () => {
+    const access = fakeAccess()
+    let current: ((db: unknown) => Promise<boolean>) | undefined
+    access.create = async (actor: { id: string, current: (db: unknown) => Promise<boolean> }) => { current = actor.current; return { assignment: { id: 'a1', state: 'Applied' }, applied: true } }
+    await send({ operation: 'assign-access', body: input, access })
+    const db = (row: Record<string, unknown> | null) => ({ query: async () => ({ rows: row ? [row] : [] }) })
+    expect(await current!(db(superAdmin))).toBe(true)
+    expect(await current!(db({ ...superAdmin, super_admin: false }))).toBe(false)
+    expect(await current!(db({ ...superAdmin, enabled: false }))).toBe(false)
+    expect(await current!(db({ ...superAdmin, revision: 4 }))).toBe(false)
+    expect(await current!(db(null))).toBe(false)
   })
 
   it('requires Origin and CSRF on writes and the right method on every route', async () => {

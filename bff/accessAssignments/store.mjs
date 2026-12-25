@@ -1,8 +1,8 @@
 import { pgConnect, pgQuery } from '../security/pgFailure.mjs'
 
-// ADR-046 amendment (GitOps optional, I2a): Console-owned access assignment records (migration 021). Every change and
-// its audit row commit together. Every query is bound to the Console's own environment and tenant.
-const COLUMNS = `id, environment_id, tenant_id, cluster_id, method, identity_id, namespace, preset, service_account,
+// ADR-046 amendment (GitOps optional, I2a; final access model): Console-owned access assignment records (migrations 022,
+// 024). Every change and its audit row commit together. Every query is bound to the Console's own environment and tenant.
+const COLUMNS = `id, environment_id, tenant_id, cluster_id, method, identity_id, scope, namespace, preset, service_account, binding_name,
   service_account_uid, owner, state, target_status, created_by, created_at, updated_at, revoked_at, revision`
 
 async function transaction(pool, fn) {
@@ -33,10 +33,10 @@ export class AssignmentConflict extends Error {
 export function createAssignmentStore(pool, { environmentId, tenantId }) {
   const audit = async (db, row, { actorId, action, correlationId }) => {
     const result = await pgQuery(db, `INSERT INTO ok_console.access_assignment_audit (assignment_id, environment_id, tenant_id, actor_id,
-        action, owner, cluster_id, namespace, method, identity_id, preset, state, target_status, correlation_id)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14)`,
+        action, owner, cluster_id, namespace, method, identity_id, preset, state, target_status, correlation_id, scope)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)`,
     [row.id, row.environment_id, row.tenant_id, actorId, action, row.owner, row.cluster_id, row.namespace, row.method, row.identity_id,
-      row.preset, row.state, JSON.stringify(row.target_status ?? {}), correlationId])
+      row.preset, row.state, JSON.stringify(row.target_status ?? {}), correlationId, row.scope ?? 'Namespace'])
     if (result.rowCount !== 1) throw new Error('The access assignment audit could not be written.')
   }
 
@@ -66,36 +66,55 @@ export function createAssignmentStore(pool, { environmentId, tenantId }) {
       return rows
     },
 
+    /** Live (not Revoked) records of one identity on one cluster: the ServiceAccount they share. */
+    async live({ clusterId, method, identityId }) {
+      const { rows } = await pgQuery(pool, `SELECT ${COLUMNS} FROM ok_console.access_assignments WHERE environment_id = $1 AND tenant_id = $2
+        AND cluster_id = $3 AND method = $4 AND identity_id = $5 AND state <> 'Revoked' ORDER BY created_at, id`,
+      [environmentId, tenantId, clusterId, method, identityId])
+      return rows
+    },
+
     /**
-     * Journal a Pending record before any Kubernetes write. `actorCurrent(db)` rechecks the actor's Super Admin row in
-     * this transaction (row lock), so a concurrent demotion or deactivation is serialized with the journal.
+     * Journal Pending records (one per namespace, or one all-namespaces record) of one identity on one cluster before any
+     * Kubernetes write, all or none. `actorCurrent(db)` rechecks the actor's Super Admin row in this transaction (row
+     * lock), so a concurrent demotion or deactivation is serialized with the journal. A scope that already has a live
+     * record of this identity refuses the whole request (the live unique index is the final guard).
      */
-    async start(record, { actorId, correlationId, actorCurrent }) {
+    async start(records, { actorId, correlationId, actorCurrent }) {
+      const list = Array.isArray(records) ? records : [records]
       return transaction(pool, async (db) => {
         if (!await actorCurrent(db)) throw new AssignmentConflict('ACTOR_CHANGED')
-        // Serialize creates for the same identity and cluster; the partial unique index is the final guard.
+        const [first] = list
+        // Serialize creates for the same identity and cluster.
         await pgQuery(db, `SELECT pg_advisory_xact_lock(hashtextextended('ok-access-assignment:' || $1, 0))`,
-          [JSON.stringify([environmentId, tenantId, record.cluster_id, record.method, record.identity_id])])
-        const { rows: [live] } = await pgQuery(db, `SELECT 1 FROM ok_console.access_assignments WHERE environment_id = $1 AND tenant_id = $2
-          AND cluster_id = $3 AND method = $4 AND identity_id = $5 AND state <> 'Revoked'`,
-        [environmentId, tenantId, record.cluster_id, record.method, record.identity_id])
-        if (live) throw new AssignmentConflict('ALREADY_ASSIGNED')
-        const { rows: [row] } = await pgQuery(db, `INSERT INTO ok_console.access_assignments (id, environment_id, tenant_id, cluster_id, method,
-            identity_id, namespace, preset, service_account, owner, state, created_by)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'console', 'Pending', $10) RETURNING ${COLUMNS}`,
-        [record.id, environmentId, tenantId, record.cluster_id, record.method, record.identity_id, record.namespace, record.preset,
-          record.service_account, actorId])
-        await audit(db, row, { actorId, action: 'AssignmentStarted', correlationId })
-        return row
+          [JSON.stringify([environmentId, tenantId, first.cluster_id, first.method, first.identity_id])])
+        const { rows: live } = await pgQuery(db, `SELECT COALESCE(namespace, '*') AS scope_key FROM ok_console.access_assignments
+          WHERE environment_id = $1 AND tenant_id = $2 AND cluster_id = $3 AND method = $4 AND identity_id = $5 AND state <> 'Revoked'`,
+        [environmentId, tenantId, first.cluster_id, first.method, first.identity_id])
+        const taken = new Set(live.map(row => row.scope_key))
+        if (list.some(record => taken.has(record.namespace ?? '*'))) throw new AssignmentConflict('ALREADY_ASSIGNED')
+        const inserted = []
+        for (const record of list) {
+          const { rows: [row] } = await pgQuery(db, `INSERT INTO ok_console.access_assignments (id, environment_id, tenant_id, cluster_id, method,
+              identity_id, scope, namespace, preset, service_account, binding_name, owner, state, created_by)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'console', 'Pending', $12) RETURNING ${COLUMNS}`,
+          [record.id, environmentId, tenantId, record.cluster_id, record.method, record.identity_id, record.scope ?? 'Namespace',
+            record.namespace ?? null, record.preset, record.service_account, record.binding_name ?? null, actorId])
+          await audit(db, row, { actorId, action: 'AssignmentStarted', correlationId })
+          inserted.push(row)
+        }
+        return Array.isArray(records) ? inserted : inserted[0]
       })
     },
 
     /**
      * Move a live record to its next state with its audit. Only from the listed states (a concurrent transition wins).
-     * On Revoked, the native kubeconfig credentials minted for the deleted ServiceAccount are queued for anchor deletion
-     * (their tokens already died with the ServiceAccount; the anchors are cleaned by the native reconciler).
+     * On Revoked with `serviceAccountDeleted` (the identity's last record on the cluster), the native kubeconfig
+     * credentials minted for the deleted ServiceAccount are queued for anchor deletion (their tokens already died with
+     * the ServiceAccount; the anchors are cleaned by the native reconciler). A shared ServiceAccount that stays keeps its
+     * credentials: they keep the identity's remaining rights.
      */
-    async transition(id, { from, to, serviceAccountUid = null, targetStatus, actorId, action, correlationId, clusterUid }) {
+    async transition(id, { from, to, serviceAccountUid = null, targetStatus, actorId, action, correlationId, clusterUid, serviceAccountDeleted = true }) {
       return transaction(pool, async (db) => {
         const { rows: [row] } = await pgQuery(db, `UPDATE ok_console.access_assignments SET state = $4,
             service_account_uid = COALESCE(service_account_uid, $5::uuid), target_status = $6::jsonb, updated_at = clock_timestamp(),
@@ -104,12 +123,26 @@ export function createAssignmentStore(pool, { environmentId, tenantId }) {
         [id, environmentId, tenantId, to, serviceAccountUid, JSON.stringify(targetStatus ?? {}), from])
         if (!row) return undefined
         await audit(db, row, { actorId, action, correlationId })
-        if (to === 'Revoked' && row.service_account_uid && clusterUid) {
+        if (to === 'Revoked' && serviceAccountDeleted && row.service_account_uid && clusterUid) {
           await pgQuery(db, `UPDATE ok_console.local_gateway_credentials SET native_state = 'RevokePending',
               revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked')
             WHERE kind = 'native' AND cluster_uid = $1::uuid AND service_account_uid = $2::uuid AND native_state IN ('Starting', 'Issued')`,
           [clusterUid, row.service_account_uid])
         }
+        return row
+      })
+    },
+
+    /**
+     * The reconcile's observed per-namespace status of an Applied record. Audited only when it changed.
+     */
+    async reconciled(id, { targetStatus, actorId, correlationId }) {
+      return transaction(pool, async (db) => {
+        const { rows: [row] } = await pgQuery(db, `UPDATE ok_console.access_assignments SET target_status = $4::jsonb, updated_at = clock_timestamp(),
+            revision = revision + 1 WHERE id = $1::uuid AND environment_id = $2 AND tenant_id = $3 AND state = 'Applied'
+            AND target_status IS DISTINCT FROM $4::jsonb RETURNING ${COLUMNS}`,
+        [id, environmentId, tenantId, JSON.stringify(targetStatus ?? {})])
+        if (row) await audit(db, row, { actorId, action: 'AssignmentReconciled', correlationId })
         return row
       })
     },

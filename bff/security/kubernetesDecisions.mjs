@@ -5,9 +5,12 @@
 import { RESOURCES } from './assignments.mjs'
 
 export const DECISION_TTL_MS = 30_000
-// Bounded per response: every R1 resource kind for up to 16 assigned namespaces (11 kinds × 16 = 176 reviews, cached
-// for DECISION_TTL_MS). Tuples beyond the bound stay denied.
-export const MAX_ASSIGNED_NAMESPACES_PER_REQUEST = 16
+// Bounded per response: every R1 resource kind for up to 64 assigned namespaces (11 kinds × 64 = 704 reviews, cached
+// for DECISION_TTL_MS, at most NATIVE_CONCURRENCY in flight per response). Tuples beyond the bound stay denied.
+// ADR-046 amendment (final access model): a Developer may hold a namespace list or "all namespaces except protected".
+export const MAX_ASSIGNED_NAMESPACES_PER_REQUEST = 64
+// LocalSubjectAccessReviews in flight per response, so a large assignment never floods the cluster API.
+export const NATIVE_CONCURRENCY = 8
 // Below the Gateway worker's in-flight limit (8), leaving room for kubectl traffic and its health probe.
 export const GATEWAY_CONCURRENCY = 4
 export const MAX_DECISIONS_PER_REQUEST = Object.keys(RESOURCES).length * MAX_ASSIGNED_NAMESPACES_PER_REQUEST
@@ -31,7 +34,7 @@ const allowedBy = (response) => response?.status === 201 && response.json?.statu
  * `call(clusterId, request)` performs a Kubernetes request with that cluster's native issuer (throws when unavailable).
  * `permitted(entries, scopeKeys)` resolves the decisions for one response and returns a synchronous lookup.
  */
-export function createKubernetesDecisions({ call, ttlMs = DECISION_TTL_MS, now = () => Date.now(), limit = MAX_DECISIONS_PER_REQUEST }) {
+export function createKubernetesDecisions({ call, ttlMs = DECISION_TTL_MS, now = () => Date.now(), limit = MAX_DECISIONS_PER_REQUEST, concurrency = NATIVE_CONCURRENCY }) {
   const cache = new Map()
   const decide = async (clusterId, namespace, principal, key) => {
     const id = JSON.stringify([clusterId, principal.user, principal.uid, namespace, key])
@@ -44,16 +47,24 @@ export function createKubernetesDecisions({ call, ttlMs = DECISION_TTL_MS, now =
   }
   return async function permittedFor(entries) {
     // Only native ServiceAccount principals with a namespace can be reviewed; everything else stays denied.
-    const work = []
+    const work = new Map()
     for (const item of entries) {
       if (item.principal?.kind !== 'ServiceAccount' || !item.namespace || typeof item.principal.uid !== 'string') continue
-      for (const key of Object.keys(RESOURCES)) work.push({ clusterId: item.clusterId, namespace: item.namespace, key, principal: serviceAccountPrincipal(item.principal) })
+      for (const key of Object.keys(RESOURCES)) {
+        const principal = serviceAccountPrincipal(item.principal)
+        // Several assignments of one identity may name the same namespace: one review per distinct tuple.
+        work.set(JSON.stringify([item.clusterId, principal.user, principal.uid, item.namespace, key]), { clusterId: item.clusterId, namespace: item.namespace, key, principal })
+      }
     }
     const allowed = new Set()
-    // Bounded: beyond the limit, the remaining tuples stay denied.
-    await Promise.all(work.slice(0, limit).map(async task => {
-      if (await decide(task.clusterId, task.namespace, task.principal, task.key)) allowed.add(`${task.clusterId}\0${task.namespace}\0${task.key}`)
-    }))
+    // Bounded: beyond the limit, the remaining tuples stay denied; at most NATIVE_CONCURRENCY reviews in flight.
+    const queue = [...work.values()].slice(0, limit)
+    const next = async () => {
+      for (let task = queue.shift(); task; task = queue.shift()) {
+        if (await decide(task.clusterId, task.namespace, task.principal, task.key)) allowed.add(`${task.clusterId}\0${task.namespace}\0${task.key}`)
+      }
+    }
+    await Promise.all(Array.from({ length: concurrency }, next))
     return (clusterId, namespace, key) => allowed.has(`${clusterId}\0${namespace}\0${key}`)
   }
 }

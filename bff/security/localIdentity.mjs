@@ -13,6 +13,9 @@ const REGISTER = 'clusters.register'
 const INITIALIZE = 'local.users.initialize'
 const RECOVER = 'local.users.recover'
 const POLICY = 'local.policy.admin'
+// Granular permission for direct access assignments (ADR-046 amendment, final access model). Granted only to Super Admins
+// at sign-in; every use also rechecks the account row (enabled Super Admin, unchanged revision) under a row lock.
+export const ACCESS_ASSIGN = 'access.assign'
 const ROLES = ['Reader', 'Administrator', 'Super Admin']
 export class IdentityError extends Error {
   // `code` is a fixed, non-sensitive reason the browser may show (access assignments); absent everywhere else.
@@ -74,11 +77,14 @@ export class LocalIdentity {
   async assignments(operation, context, input, correlationId) {
     const access = this.access()
     if (!access) throw new IdentityError(404)
-    const actorRow = await this.transaction(async (db) => this.actor(db, context, POLICY))
-    if (!actorRow?.super_admin) throw new IdentityError(403)
+    // The session must carry access.assign; actor() then rechecks the Local account row under lock (enabled Super Admin,
+    // unchanged revision). Bootstrap and federated sessions have no account row and are refused.
+    const actorRow = await this.transaction(async (db) => this.actor(db, context, ACCESS_ASSIGN))
+    if (!actorRow) throw new IdentityError(403)
     const actor = { id: actorRow.id, current: async (db) => {
       const { rows: [row] } = await db.query('SELECT enabled, administrator, super_admin, revision FROM ok_identity.accounts WHERE id=$1 FOR SHARE', [actorRow.id])
-      return !!row?.enabled && !!row.administrator && !!row.super_admin && revisionFor({ id: actorRow.id, revision: row.revision }) === context.authorizationRevision
+      return context.permissions.includes(ACCESS_ASSIGN) && !!row?.enabled && !!row.administrator && !!row.super_admin &&
+        revisionFor({ id: actorRow.id, revision: row.revision }) === context.authorizationRevision
     } }
     try {
       if (operation === 'assignments') return await access.list()
@@ -139,7 +145,7 @@ export class LocalIdentity {
       const result = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR UPDATE', [context.subject.id])
       const row = result.rows[0]
       if (!row?.enabled || !row.administrator || revisionFor(row) !== context.authorizationRevision) throw new IdentityError(403)
-      if (permission === POLICY && !row.super_admin) throw new IdentityError(403)
+      if ((permission === POLICY || permission === ACCESS_ASSIGN) && !row.super_admin) throw new IdentityError(403)
       return row
     } else if (context.subject.method !== 'Bootstrap' || permission === ADMIN
       || context.authorizationRevision !== this.authorizationRevision) throw new IdentityError(403)
@@ -477,7 +483,7 @@ export class LocalIdentity {
           authorizationRevision: enrolmentRevisionFor(row) }, db)
         : await this.sessions.create({
           subject: { ...subject, assurance: this.totp ? [...this.assurance, 'TOTP'] : this.assurance },
-          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY] : [])] : [...READER], authorizationRevision: revisionFor(row),
+          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY, ACCESS_ASSIGN] : [])] : [...READER], authorizationRevision: revisionFor(row),
         }, db)
       await this.audit(db, row.id, row.id, enrolment ? 'MfaEnrolmentSession' : 'LoginGranted', correlationId)
       return enrolment ? { ...issued, mfaEnrolmentRequired: true } : issued

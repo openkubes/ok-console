@@ -9,7 +9,8 @@ export const RENEWED_LIFETIME_SECONDS = 3600
 
 // One bounded JSON request to a pinned Kubernetes API: the target's CA, and its TLS leaf when one is pinned. Also used
 // by the native issuer (ADR-046 two-role access). Response bodies are never logged by callers.
-export function kubernetesRequest(target, { method, path, body, bearer, timeoutMs = 5000 }) {
+// `maxBytes` bounds the response (default 64 KiB); only bounded, paginated list reads pass a larger value.
+export function kubernetesRequest(target, { method, path, body, bearer, timeoutMs = 5000, maxBytes = 65_536 }) {
   const payload = body === undefined ? undefined : JSON.stringify(body)
   return new Promise((resolve, reject) => {
     const upstream = request(new URL(target.apiOrigin), {
@@ -26,7 +27,7 @@ export function kubernetesRequest(target, { method, path, body, bearer, timeoutM
         const chunks = []
         for await (const chunk of response) {
           length += chunk.length
-          if (length > 65_536) throw new Error('Kubernetes response exceeds the limit.')
+          if (length > maxBytes) throw new Error('Kubernetes response exceeds the limit.')
           chunks.push(chunk)
         }
         const json = response.headers['content-type']?.split(';')[0] === 'application/json' && length

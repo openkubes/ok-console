@@ -1,0 +1,238 @@
+// ADR-046 amendment (final access model): the cluster owner's "access setup" for a registered cluster, Pull or Outbound
+// alike (decision 9: registration installs only the read-only Producer; access is a separate, explicit owner step).
+// One renderer for okdev, the RBAC tests and the operator documentation (docs/install/access-setup.md):
+//
+//   - the Console issuer (openkubes-system/console-issuer): mints Secret-bound tokens for ServiceAccounts in
+//     openkubes-access, renews its own token, and may ask LocalSubjectAccessReview in every namespace (decision 8);
+//   - the bounded Console writer (openkubes-system/console-writer, decision 7): ServiceAccounts in openkubes-access,
+//     RoleBindings in any namespace that bind only the two presets, read namespaces and bindings (to report where Editor
+//     is unsafe); no ClusterRoleBinding writes, no Role/ClusterRole writes, no escalate;
+//   - the pinned presets openkubes-access-viewer and openkubes-access-editor (ADR-046 §4; explicit rules, no
+//     aggregation). Viewer and Editor give the same visibility; Editor adds mutation only;
+//   - three fail-closed ValidatingAdmissionPolicies: the writer guard, the preset-binding guard (whoever writes) and the
+//     Developer-workload guard (decision 6, the Editor escalation boundary);
+//   - optionally (`superAdminClusterAdmin`), the owner-authorized full administration: `cluster-admin` bound to
+//     openkubes-access/ok-super-admin. Only the owner applies it with their own credential; the writer can never
+//     create it (no ClusterRoleBinding verbs, `bind` only on the presets, and the writer guard).
+//
+// Output: Kubernetes objects; `renderAccessSetup` returns them, `accessSetupDocuments` a multi-document stream (JSON
+// documents, which kubectl reads as YAML).
+import { DEFAULT_PROTECTED_NAMESPACES, splitProtected } from './protectedNamespaces.mjs'
+
+export const ACCESS_NAMESPACE = 'openkubes-access'
+export const SYSTEM_NAMESPACE = 'openkubes-system'
+export const ISSUER = 'console-issuer'
+export const WRITER = 'console-writer'
+export const SUPER_ADMIN_SERVICE_ACCOUNT = 'ok-super-admin'
+export const PRESET_ROLES = Object.freeze({ Viewer: 'openkubes-access-viewer', Editor: 'openkubes-access-editor' })
+export const DEVELOPER_PREFIX = 'ok-dev-'
+export const USABLE_ANNOTATION = 'access.openkubes.io/developer-usable-serviceaccounts'
+export const POD_SECURITY_ENFORCE = 'pod-security.kubernetes.io/enforce'
+
+const READ = Object.freeze(['get', 'list', 'watch'])
+const WRITE = Object.freeze(['create', 'update', 'patch', 'delete'])
+const RBAC = 'rbac.authorization.k8s.io'
+
+// Every kind the Console inventory shows in a namespace (R1 RESOURCES), plus configmaps, ingresses, HPAs and quotas
+// (ADR-046 §4). Read only: no Secrets, exec, attach, port-forward or RBAC objects.
+export const VIEWER_RULES = Object.freeze([
+  { apiGroups: [''], resources: ['pods', 'pods/log', 'services', 'configmaps', 'events', 'persistentvolumeclaims', 'resourcequotas', 'limitranges'], verbs: READ },
+  { apiGroups: ['apps'], resources: ['deployments', 'replicasets', 'statefulsets', 'daemonsets'], verbs: READ },
+  { apiGroups: ['batch'], resources: ['jobs', 'cronjobs'], verbs: READ },
+  { apiGroups: ['networking.k8s.io'], resources: ['ingresses'], verbs: READ },
+  { apiGroups: ['autoscaling'], resources: ['horizontalpodautoscalers'], verbs: READ },
+  { apiGroups: ['events.k8s.io'], resources: ['events'], verbs: READ },
+  { apiGroups: ['kubevirt.io'], resources: ['virtualmachines'], verbs: READ },
+])
+
+// Viewer + ordinary kubectl lifecycle (create/apply, edit, patch, scale, rollout restart, delete) of workloads, pods,
+// services, configmaps, secrets, PVCs, ingresses, jobs and HPAs. Never RBAC, serviceaccounts, namespaces, CRDs,
+// pods/exec|attach|portforward|ephemeralcontainers, endpoints or platform-controller groups (Argo CD, Flux, Crossplane,
+// cert-manager).
+export const EDITOR_RULES = Object.freeze([
+  ...VIEWER_RULES,
+  { apiGroups: [''], resources: ['secrets'], verbs: READ },
+  { apiGroups: [''], resources: ['pods', 'services', 'configmaps', 'secrets', 'persistentvolumeclaims'], verbs: WRITE },
+  { apiGroups: ['apps'], resources: ['deployments', 'replicasets', 'statefulsets', 'daemonsets'], verbs: WRITE },
+  { apiGroups: ['apps'], resources: ['deployments/scale', 'replicasets/scale', 'statefulsets/scale'], verbs: ['get', 'update', 'patch'] },
+  { apiGroups: ['batch'], resources: ['jobs', 'cronjobs'], verbs: WRITE },
+  { apiGroups: ['networking.k8s.io'], resources: ['ingresses'], verbs: WRITE },
+  { apiGroups: ['autoscaling'], resources: ['horizontalpodautoscalers'], verbs: WRITE },
+])
+
+const cel = value => JSON.stringify(value)
+const sa = (name, namespace) => ({ apiVersion: 'v1', kind: 'ServiceAccount', metadata: { name, namespace }, automountServiceAccountToken: false })
+const role = (name, namespace, rules) => ({ apiVersion: `${RBAC}/v1`, kind: 'Role', metadata: { name, namespace }, rules })
+const roleBinding = (name, namespace, roleName, subject) => ({ apiVersion: `${RBAC}/v1`, kind: 'RoleBinding', metadata: { name, namespace },
+  roleRef: { apiGroup: RBAC, kind: 'Role', name: roleName }, subjects: [subject] })
+const clusterRole = (name, rules, labels) => ({ apiVersion: `${RBAC}/v1`, kind: 'ClusterRole', metadata: { name, ...(labels ? { labels } : {}) }, rules })
+const clusterRoleBinding = (name, roleName, subject) => ({ apiVersion: `${RBAC}/v1`, kind: 'ClusterRoleBinding', metadata: { name },
+  roleRef: { apiGroup: RBAC, kind: 'ClusterRole', name: roleName }, subjects: [subject] })
+const subject = (name, namespace) => ({ kind: 'ServiceAccount', name, namespace })
+const policy = (name, spec) => [
+  { apiVersion: 'admissionregistration.k8s.io/v1', kind: 'ValidatingAdmissionPolicy', metadata: { name }, spec: { failurePolicy: 'Fail', ...spec } },
+  { apiVersion: 'admissionregistration.k8s.io/v1', kind: 'ValidatingAdmissionPolicyBinding', metadata: { name },
+    spec: { policyName: name, validationActions: ['Deny'] } },
+]
+
+/** CEL: the request namespace is protected (exact names or prefixes of the installation's central list). */
+export function protectedExpression(list) {
+  const { names, prefixes } = splitProtected(list)
+  return `${cel(names)}.exists(n, request.namespace == n) || ${cel(prefixes)}.exists(p, request.namespace.startsWith(p))`
+}
+const RESTRICTED = `namespaceObject != null && has(namespaceObject.metadata.labels) && '${POD_SECURITY_ENFORCE}' in namespaceObject.metadata.labels && ` +
+  `namespaceObject.metadata.labels['${POD_SECURITY_ENFORCE}'] == 'restricted'`
+
+// (a) Writer guard: whatever RBAC allows, a writer request is a Console-labelled ok-dev-* ServiceAccount in
+// openkubes-access or a Console-labelled RoleBinding of exactly one such ServiceAccount to a preset, in a namespace that
+// is not protected, Editor only where Pod Security `restricted` is enforced. Never UPDATE, never a ClusterRoleBinding.
+// DELETE stays allowed in a namespace that became protected, so access can always be removed.
+function writerGuard(list) {
+  const presets = Object.values(PRESET_ROLES)
+  return policy('openkubes-access-writer-guard', {
+    matchConstraints: { resourceRules: [
+      { apiGroups: [''], apiVersions: ['*'], operations: ['CREATE', 'UPDATE', 'DELETE'], resources: ['serviceaccounts'] },
+      { apiGroups: [RBAC], apiVersions: ['*'], operations: ['CREATE', 'UPDATE', 'DELETE'], resources: ['rolebindings', 'clusterrolebindings'] },
+    ] },
+    matchConditions: [{ name: 'writer', expression: `request.userInfo.username == 'system:serviceaccount:${SYSTEM_NAMESPACE}:${WRITER}'` }],
+    variables: [
+      { name: 'target', expression: "request.operation == 'DELETE' ? oldObject : object" },
+      { name: 'console', expression: "has(variables.target.metadata.labels) && 'access.openkubes.io/managed-by' in variables.target.metadata.labels && " +
+        `variables.target.metadata.labels['access.openkubes.io/managed-by'] == 'console' && variables.target.metadata.name.startsWith('${DEVELOPER_PREFIX}')` },
+      { name: 'binding', expression: "request.resource.resource == 'rolebindings' && request.operation == 'CREATE'" },
+      { name: 'protected', expression: protectedExpression(list) },
+    ],
+    validations: [
+      { expression: "request.operation != 'UPDATE'", message: 'The Console writer never updates access objects.' },
+      { expression: "request.resource.resource != 'clusterrolebindings'", message: 'The Console writer never writes ClusterRoleBindings.' },
+      { expression: 'variables.console', message: `The Console writer manages only Console-labelled ${DEVELOPER_PREFIX}* objects.` },
+      { expression: `request.resource.resource != 'serviceaccounts' || request.namespace == '${ACCESS_NAMESPACE}'`,
+        message: `Console ServiceAccounts live in ${ACCESS_NAMESPACE} only.` },
+      { expression: `!variables.binding || (variables.target.roleRef.apiGroup == '${RBAC}' && variables.target.roleRef.kind == 'ClusterRole' && ` +
+        `variables.target.roleRef.name in ${cel(presets)} && size(variables.target.subjects) == 1 && ` +
+        `variables.target.subjects[0].kind == 'ServiceAccount' && variables.target.subjects[0].namespace == '${ACCESS_NAMESPACE}' && ` +
+        `variables.target.subjects[0].name.startsWith('${DEVELOPER_PREFIX}') && (variables.target.metadata.name == variables.target.subjects[0].name || ` +
+        "variables.target.metadata.name.startsWith(variables.target.subjects[0].name + '-')) && " +
+        "'access.openkubes.io/service-account' in variables.target.metadata.labels && " +
+        "variables.target.metadata.labels['access.openkubes.io/service-account'] == variables.target.subjects[0].name)",
+      message: 'A Console RoleBinding binds exactly its own Console ServiceAccount to a preset ClusterRole.' },
+      { expression: '!variables.binding || !variables.protected', message: 'Protected namespaces are never Console assignment targets.' },
+      { expression: `!variables.binding || variables.target.roleRef.name != '${PRESET_ROLES.Editor}' || (${RESTRICTED})`,
+        message: 'Editor is granted only in namespaces that enforce Pod Security restricted.' },
+    ],
+  })
+}
+
+// (b) Preset bindings, whoever writes (decision 7): a preset RoleBinding never lands in a protected namespace, and
+// Editor only where Pod Security `restricted` is enforced.
+function presetGuard(list) {
+  return policy('openkubes-access-preset-guard', {
+    matchConstraints: { resourceRules: [
+      { apiGroups: [RBAC], apiVersions: ['*'], operations: ['CREATE', 'UPDATE'], resources: ['rolebindings'] },
+    ] },
+    matchConditions: [{ name: 'preset', expression: `object.roleRef.kind == 'ClusterRole' && object.roleRef.name in ${cel(Object.values(PRESET_ROLES))}` }],
+    validations: [
+      { expression: `!(${protectedExpression(list)})`, message: 'Protected namespaces never receive OpenKubes access presets.' },
+      { expression: `object.roleRef.name != '${PRESET_ROLES.Editor}' || (${RESTRICTED})`,
+        message: 'Editor is granted only in namespaces that enforce Pod Security restricted.' },
+    ],
+  })
+}
+
+// (c) Developer-workload guard (decision 6): requests by a Console-managed Developer identity
+// (system:serviceaccount:openkubes-access:ok-dev-*). Pods and workload templates run as the namespace `default`
+// ServiceAccount or one the cluster owner lists as developer-usable, and mount no projected ServiceAccount token unless
+// it is usable; Services carry no spec.externalIPs; and no ServiceAccount token Secret (a legacy long-lived token the
+// token controller would fill in). Pod Security `restricted` (namespace precondition) covers privileged, host and
+// capability escapes. A plain `kubectl create deployment` passes: the default ServiceAccount's automounted token is
+// harmless because the access-setup precondition is that it holds no RBAC bindings (the reconcile reports a namespace
+// where it does and skips Editor there).
+// ValidatingAdmissionPolicy cannot read ServiceAccount objects, so the usable list is the namespace annotation
+// access.openkubes.io/developer-usable-serviceaccounts (comma-separated names). Only the cluster owner can set it:
+// neither preset grants any write on namespaces.
+const WORKLOADS = ['pods', 'deployments', 'statefulsets', 'daemonsets', 'replicasets', 'jobs', 'cronjobs']
+function developerWorkloadGuard() {
+  return policy('openkubes-access-developer-workloads', {
+    matchConstraints: { resourceRules: [
+      { apiGroups: [''], apiVersions: ['*'], operations: ['CREATE', 'UPDATE'], resources: ['pods', 'services', 'secrets'] },
+      { apiGroups: ['apps'], apiVersions: ['*'], operations: ['CREATE', 'UPDATE'], resources: ['deployments', 'statefulsets', 'daemonsets', 'replicasets'] },
+      { apiGroups: ['batch'], apiVersions: ['*'], operations: ['CREATE', 'UPDATE'], resources: ['jobs', 'cronjobs'] },
+    ] },
+    matchConditions: [{ name: 'developer',
+      expression: `request.userInfo.username.startsWith('system:serviceaccount:${ACCESS_NAMESPACE}:${DEVELOPER_PREFIX}')` }],
+    variables: [
+      { name: 'kind', expression: 'request.resource.resource' },
+      { name: 'workload', expression: `variables.kind in ${cel(WORKLOADS)}` },
+      { name: 'podSpec', expression: "variables.kind == 'pods' ? object.spec : variables.kind == 'cronjobs' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec" },
+      { name: 'serviceAccount', expression: "has(variables.podSpec.serviceAccountName) && variables.podSpec.serviceAccountName != '' ? variables.podSpec.serviceAccountName : " +
+        "has(variables.podSpec.serviceAccount) && variables.podSpec.serviceAccount != '' ? variables.podSpec.serviceAccount : 'default'" },
+      { name: 'usable', expression: `namespaceObject != null && has(namespaceObject.metadata.annotations) && '${USABLE_ANNOTATION}' in namespaceObject.metadata.annotations ? ` +
+        `namespaceObject.metadata.annotations['${USABLE_ANNOTATION}'].split(',').map(s, s.trim()) : ['']` },
+      { name: 'usableAccount', expression: "variables.serviceAccount != '' && variables.serviceAccount in variables.usable" },
+    ],
+    validations: [
+      { expression: "!variables.workload || !has(variables.podSpec.serviceAccount) || variables.podSpec.serviceAccount == '' || variables.podSpec.serviceAccount == variables.serviceAccount",
+        message: 'serviceAccount and serviceAccountName must agree.' },
+      { expression: "!variables.workload || variables.serviceAccount == 'default' || variables.usableAccount",
+        message: 'Developer workloads run as the default ServiceAccount or one the cluster owner marked developer-usable.' },
+      { expression: '!variables.workload || variables.usableAccount || !has(variables.podSpec.volumes) || ' +
+        'variables.podSpec.volumes.all(v, !has(v.projected) || !has(v.projected.sources) || v.projected.sources.all(s, !has(s.serviceAccountToken)))',
+      message: 'Developer workloads mount no projected ServiceAccount token unless their ServiceAccount is developer-usable.' },
+      { expression: "variables.kind != 'services' || !has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0",
+        message: 'Developer Services carry no spec.externalIPs.' },
+      { expression: "variables.kind != 'secrets' || !has(object.type) || object.type != 'kubernetes.io/service-account-token'",
+        message: 'Developers never create ServiceAccount token Secrets.' },
+    ],
+  })
+}
+
+/**
+ * The access-setup objects. `protectedNamespaces`: the installation's central list (protectedNamespaces.mjs).
+ * `superAdminClusterAdmin`: the cluster owner's explicit switch for full administration by the tenant's Super Admins.
+ */
+export function renderAccessSetup({ protectedNamespaces = DEFAULT_PROTECTED_NAMESPACES, superAdminClusterAdmin = false } = {}) {
+  const issuer = subject(ISSUER, SYSTEM_NAMESPACE)
+  const writer = subject(WRITER, SYSTEM_NAMESPACE)
+  const objects = [
+    { apiVersion: 'v1', kind: 'Namespace', metadata: { name: SYSTEM_NAMESPACE } },
+    { apiVersion: 'v1', kind: 'Namespace', metadata: { name: ACCESS_NAMESPACE } },
+    sa(ISSUER, SYSTEM_NAMESPACE),
+    // Issuance for the ServiceAccounts of openkubes-access (Developer and, when enabled, Super Admin): their
+    // Secret-bound tokens and anchor Secrets. No RBAC verbs.
+    role('credential-issuer', ACCESS_NAMESPACE, [
+      { apiGroups: [''], resources: ['secrets'], verbs: ['create', 'delete'] },
+      { apiGroups: [''], resources: ['serviceaccounts/token'], verbs: ['create'] },
+    ]),
+    roleBinding('credential-issuer', ACCESS_NAMESPACE, 'credential-issuer', issuer),
+    // The issuer renews its own 1 h token (the seed is read once at start).
+    role('console-issuer-renew', SYSTEM_NAMESPACE, [{ apiGroups: [''], resources: ['serviceaccounts/token'], resourceNames: [ISSUER], verbs: ['create'] }]),
+    roleBinding('console-issuer-renew', SYSTEM_NAMESPACE, 'console-issuer-renew', issuer),
+    // R1: yes/no reviews about mapped identities in every namespace; no object access.
+    clusterRole('openkubes-access-reviewer', [{ apiGroups: ['authorization.k8s.io'], resources: ['localsubjectaccessreviews'], verbs: ['create'] }]),
+    clusterRoleBinding('openkubes-access-reviewer', 'openkubes-access-reviewer', issuer),
+    sa(WRITER, SYSTEM_NAMESPACE),
+    role(WRITER, ACCESS_NAMESPACE, [{ apiGroups: [''], resources: ['serviceaccounts'], verbs: ['create', 'delete'] }]),
+    roleBinding(WRITER, ACCESS_NAMESPACE, WRITER, writer),
+    clusterRole('openkubes-access-writer', [
+      { apiGroups: [RBAC], resources: ['rolebindings'], verbs: ['create', 'delete', 'list'] },
+      { apiGroups: [RBAC], resources: ['clusterrolebindings'], verbs: ['list'] },
+      { apiGroups: [RBAC], resources: ['clusterroles'], resourceNames: Object.values(PRESET_ROLES), verbs: ['bind'] },
+      { apiGroups: [''], resources: ['namespaces'], verbs: ['get', 'list'] },
+    ]),
+    clusterRoleBinding('openkubes-access-writer', 'openkubes-access-writer', writer),
+    role('console-writer-renew', SYSTEM_NAMESPACE, [{ apiGroups: [''], resources: ['serviceaccounts/token'], resourceNames: [WRITER], verbs: ['create'] }]),
+    roleBinding('console-writer-renew', SYSTEM_NAMESPACE, 'console-writer-renew', writer),
+    clusterRole(PRESET_ROLES.Viewer, VIEWER_RULES, { 'access.openkubes.io/preset': 'viewer' }),
+    clusterRole(PRESET_ROLES.Editor, EDITOR_RULES, { 'access.openkubes.io/preset': 'editor' }),
+    ...writerGuard(protectedNamespaces),
+    ...presetGuard(protectedNamespaces),
+    ...developerWorkloadGuard(),
+  ]
+  if (superAdminClusterAdmin === true) {
+    objects.push(sa(SUPER_ADMIN_SERVICE_ACCOUNT, ACCESS_NAMESPACE),
+      clusterRoleBinding('openkubes-super-admin', 'cluster-admin', subject(SUPER_ADMIN_SERVICE_ACCOUNT, ACCESS_NAMESPACE)))
+  }
+  return structuredClone(objects)
+}
+
+export const accessSetupDocuments = options => renderAccessSetup(options).map(object => JSON.stringify(object, null, 2)).join('\n---\n') + '\n'

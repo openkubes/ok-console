@@ -1,6 +1,6 @@
 // @vitest-environment node
-// ADR-046 amendment (GitOps optional), I2a: Console-owned access assignments over the real profile loader, with an
-// in-memory store and a fake bounded writer that records every Kubernetes request.
+// ADR-046 amendment (final access model; GitOps optional I2a): Console-owned access assignments over the real profile
+// loader, with an in-memory store and a fake bounded writer (a small Kubernetes API) that records every request.
 import { randomUUID } from 'node:crypto'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { certificateFixture, otherUid, profile, route } from '../kubeconfig/fixtures'
@@ -8,12 +8,13 @@ import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { nativeAssignments } from '../security/assignments.mjs'
 import { federatedEntries } from '../security/directory.mjs'
 import { writerProfileOf } from '../nativeAccess/issuer.mjs'
-import { ASSIGNMENT_ID, createAccessAssignments, MANAGED_BY, serviceAccountName } from './service.mjs'
+import { ASSIGNMENT_ID, createAccessAssignments, defaultGrantNamespaces, MANAGED_BY, SERVICE_ACCOUNT_LABEL, serviceAccountName } from './service.mjs'
 import { AssignmentConflict } from './store.mjs'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const LOCAL_DEV = id(500)
 const FILE_DEV = id(501)
+const OTHER_DEV = id(502)
 const ACTOR = { id: id(900), current: async () => true }
 const clusterId = `cluster-${route.clusterName}`
 const foreignRoute = { ...route, id: 'foreign-pull', clusterName: 'foreign-example', expectedClusterUid: otherUid, tenantId: 'tenant-b' }
@@ -22,11 +23,12 @@ const subjects = [
   { providerSubject: 'sub-foreign', identityId: 'foreign-id', displayName: 'Foreign', tenantIds: ['tenant-b'], permissions: ['clusters.read'], assurance: ['Federated'] },
 ]
 const federated = federatedEntries(subjects, { providerId: 'kc', environmentId: route.environmentId })
+const RB = '/apis/rbac.authorization.k8s.io/v1'
 
 let target: Record<string, unknown>
 const nativeIssuer = (n: number, extra: Record<string, unknown> = {}) => ({ enabled: true, enrollmentId: id(n), serviceAccount: { name: 'console-issuer', uid: id(n + 1) },
   seedFile: '/run/secrets/issuer', accounts: [{ providerId: 'installation-local', subjectId: FILE_DEV, serviceAccount: { name: 'dev-file', uid: id(n + 2) }, namespace: 'demo' }], ...extra })
-const writer = (n: number) => ({ serviceAccount: { name: 'console-writer', uid: id(n + 3) }, seedFile: '/run/secrets/writer', namespaces: ['demo'] })
+const writer = (n: number) => ({ serviceAccount: { name: 'console-writer', uid: id(n + 3) }, seedFile: '/run/secrets/writer' })
 const load = (entries: unknown[]) => loadKubeconfigProfiles('/mounted/profiles.json', new Map([[route.id, route], [foreignRoute.id, foreignRoute]]),
   async () => Buffer.from(JSON.stringify(entries)))
 
@@ -36,68 +38,106 @@ beforeAll(() => {
   target = rest
 })
 
-// In-memory store with the SQL store's contract (scope filter, single live record, transition guards, audit).
-function memoryStore({ environmentId = route.environmentId, tenantId = route.tenantId, localEnabled = [LOCAL_DEV, FILE_DEV] } = {}) {
-  const rows = new Map<string, Record<string, unknown>>()
+type Row = Record<string, unknown>
+// In-memory store with the SQL store's contract (scope filter, live uniqueness per scope, transition guards, audit).
+function memoryStore({ environmentId = route.environmentId, tenantId = route.tenantId, localEnabled = [LOCAL_DEV, FILE_DEV, OTHER_DEV] } = {}) {
+  const rows = new Map<string, Row>()
   const audit: { action: string, id: string, state: string, actorId: string }[] = []
-  const scoped = (row?: Record<string, unknown>) => row && row.environment_id === environmentId && row.tenant_id === tenantId ? row : undefined
+  const credentialsRetired: string[] = []
+  const scoped = (row?: Row) => row && row.environment_id === environmentId && row.tenant_id === tenantId ? row : undefined
+  const copy = (row?: Row) => row && structuredClone(row)
   return {
-    rows, audit,
+    rows, audit, credentialsRetired,
     localAccountEnabled: async (accountId: string) => localEnabled.includes(accountId),
-    list: async () => [...rows.values()].filter(row => scoped(row)),
-    get: async (key: string) => scoped(rows.get(key)),
-    applied: async () => [...rows.values()].filter(row => scoped(row) && row.state === 'Applied'),
-    start: async (record: Record<string, unknown>, { actorId, actorCurrent }: { actorId: string, actorCurrent: () => Promise<boolean> }) => {
+    list: async () => [...rows.values()].filter(row => scoped(row)).map(copy),
+    get: async (key: string) => copy(scoped(rows.get(key))),
+    applied: async () => [...rows.values()].filter(row => scoped(row) && row.state === 'Applied').map(copy),
+    live: async ({ clusterId: cluster, method, identityId }: Record<string, string>) => [...rows.values()].filter(row => scoped(row) &&
+      row.cluster_id === cluster && row.method === method && row.identity_id === identityId && row.state !== 'Revoked').map(copy),
+    start: async (records: Row[], { actorId, actorCurrent }: { actorId: string, actorCurrent: () => Promise<boolean> }) => {
       if (!await actorCurrent()) throw new AssignmentConflict('ACTOR_CHANGED')
-      if ([...rows.values()].some(row => scoped(row) && row.cluster_id === record.cluster_id && row.method === record.method &&
-        row.identity_id === record.identity_id && row.state !== 'Revoked')) throw new AssignmentConflict('ALREADY_ASSIGNED')
-      const row = { ...record, environment_id: environmentId, tenant_id: tenantId, owner: 'console', state: 'Pending', target_status: {},
-        created_by: actorId, created_at: new Date(), revoked_at: null, revision: 1, service_account_uid: null }
-      rows.set(record.id as string, row)
-      audit.push({ action: 'AssignmentStarted', id: record.id as string, state: 'Pending', actorId })
-      return row
+      const [first] = records
+      const taken = new Set([...rows.values()].filter(row => scoped(row) && row.cluster_id === first.cluster_id && row.method === first.method &&
+        row.identity_id === first.identity_id && row.state !== 'Revoked').map(row => row.namespace ?? '*'))
+      if (records.some(record => taken.has(record.namespace ?? '*'))) throw new AssignmentConflict('ALREADY_ASSIGNED')
+      return records.map(record => {
+        const row = { ...record, environment_id: environmentId, tenant_id: tenantId, owner: 'console', state: 'Pending', target_status: {},
+          created_by: actorId, created_at: new Date(), revoked_at: null, revision: 1, service_account_uid: null }
+        rows.set(record.id as string, row)
+        audit.push({ action: 'AssignmentStarted', id: record.id as string, state: 'Pending', actorId })
+        return copy(row)
+      })
     },
-    transition: async (key: string, { from, to, serviceAccountUid, targetStatus, actorId, action }: Record<string, never>) => {
+    transition: async (key: string, { from, to, serviceAccountUid, targetStatus, actorId, action, serviceAccountDeleted = true }: Record<string, never>) => {
       const row = scoped(rows.get(key))
       if (!row || !(from as string[]).includes(row.state as string)) return undefined
       Object.assign(row, { state: to, service_account_uid: row.service_account_uid ?? serviceAccountUid ?? null, target_status: targetStatus,
         revoked_at: to === 'Revoked' ? new Date() : null, revision: (row.revision as number) + 1 })
       audit.push({ action, id: key, state: to, actorId })
-      return row
+      if (to === 'Revoked' && serviceAccountDeleted) credentialsRetired.push(row.service_account_uid as string)
+      return copy(row)
+    },
+    reconciled: async (key: string, { targetStatus, actorId }: Record<string, never>) => {
+      const row = scoped(rows.get(key))
+      if (!row || row.state !== 'Applied' || JSON.stringify(row.target_status) === JSON.stringify(targetStatus)) return undefined
+      Object.assign(row, { target_status: targetStatus, revision: (row.revision as number) + 1 })
+      audit.push({ action: 'AssignmentReconciled', id: key, state: 'Applied', actorId })
+      return copy(row)
     },
     revocationFailed: async (key: string, { targetStatus, actorId }: Record<string, never>) => {
       const row = scoped(rows.get(key))
       if (!row) return undefined
       Object.assign(row, { target_status: targetStatus, revision: (row.revision as number) + 1 })
       audit.push({ action: 'RevocationFailed', id: key, state: row.state as string, actorId })
-      return row
+      return copy(row)
     },
   }
 }
 
 type Call = { method: string, path: string, body?: { metadata: { name: string } } & Record<string, unknown> }
-// A fake Kubernetes API as the writer sees it: ServiceAccounts in openkubes-access, RoleBindings in namespaces.
+type Namespace = { labels?: Record<string, string>, terminating?: boolean }
+// A fake Kubernetes API as the writer sees it: namespaces and bindings to list, ServiceAccounts in openkubes-access,
+// RoleBindings in namespaces. It does not apply the admission guard: the service must never even try a protected write.
 function fakeWriter({ ready = true } = {}) {
-  const objects = new Map<string, string>()
+  const objects = new Map<string, { uid: string, body: Call['body'] }>()
   const calls: Call[] = []
-  const behaviour: { refuseRoleBinding?: boolean, keepOnDelete?: boolean, failDelete?: boolean } = {}
+  const namespaces = new Map<string, Namespace>([
+    ['default', {}], ['demo', { labels: { 'pod-security.kubernetes.io/enforce': 'restricted' } }],
+    ['team-a', { labels: { 'pod-security.kubernetes.io/enforce': 'restricted' } }], ['legacy', {}],
+    ['kube-system', {}], ['openkubes-system', {}], ['argocd', {}],
+  ])
+  const clusterBindings: unknown[] = [{ metadata: { name: 'discovery' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts' }] }]
+  const externalBindings: unknown[] = []
+  const behaviour: { refuseRoleBinding?: boolean, keepOnDelete?: boolean, failDelete?: boolean, forbidBindingsList?: boolean } = {}
   return {
-    calls, objects, behaviour,
+    calls, objects, behaviour, namespaces, clusterBindings, externalBindings,
     ready: () => ready,
+    writes: () => calls.filter(call => call.method !== 'GET'),
     call: async (request: Call) => {
       calls.push(request)
+      const path = request.path.split('?')[0]
+      if (request.method === 'GET') {
+        if (path === '/api/v1/namespaces') return { status: 200, json: { items: [...namespaces].map(([name, value]) => ({ metadata: { name, labels: value.labels ?? {},
+          ...(value.terminating ? { deletionTimestamp: '2026-12-26T00:00:00Z' } : {}) }, status: { phase: value.terminating ? 'Terminating' : 'Active' } })), metadata: {} } }
+        if (path === `${RB}/rolebindings`) {
+          if (behaviour.forbidBindingsList) return { status: 403, json: { kind: 'Status' } }
+          return { status: 200, json: { items: [...externalBindings, ...[...objects].filter(([key]) => key.includes('/rolebindings/')).map(([, value]) => value.body)], metadata: {} } }
+        }
+        if (path === `${RB}/clusterrolebindings`) return { status: 200, json: { items: clusterBindings, metadata: {} } }
+        return { status: 404 }
+      }
       if (request.method === 'POST') {
-        if (request.path.endsWith('/rolebindings') && behaviour.refuseRoleBinding) return { status: 403, json: { kind: 'Status', reason: 'Forbidden' } }
-        const key = `${request.path}/${request.body?.metadata.name}`
+        if (path.endsWith('/rolebindings') && behaviour.refuseRoleBinding) return { status: 403, json: { kind: 'Status', reason: 'Forbidden' } }
+        const key = `${path}/${request.body?.metadata.name}`
+        if (objects.has(key)) return { status: 409, json: { kind: 'Status', reason: 'AlreadyExists' } }
         const uid = randomUUID()
-        objects.set(key, uid)
+        objects.set(key, { uid, body: request.body })
         return { status: 201, json: { metadata: { name: request.body?.metadata.name, uid } } }
       }
       if (request.method === 'DELETE') {
         if (behaviour.failDelete) throw new Error('timeout')
-        const key = request.path
-        if (!objects.has(key)) return { status: 404, json: { kind: 'Status', reason: 'NotFound' } }
-        if (!behaviour.keepOnDelete) objects.delete(key)
+        if (!objects.has(path)) return { status: 404, json: { kind: 'Status', reason: 'NotFound' } }
+        if (!behaviour.keepOnDelete) objects.delete(path)
         return { status: 200, json: {} }
       }
       return { status: 405 }
@@ -105,9 +145,10 @@ function fakeWriter({ ready = true } = {}) {
   }
 }
 
-async function setup({ withWriter = true, writerReady = true, store = memoryStore() } = {}) {
+async function setup({ withWriter = true, writerReady = true, store = memoryStore(), superAdmin = false } = {}) {
   const profiles = await load([
-    { ...target, nativeIssuer: nativeIssuer(1, withWriter ? { writer: writer(1) } : {}) },
+    { ...target, nativeIssuer: nativeIssuer(1, { ...(withWriter ? { writer: writer(1) } : {}),
+      ...(superAdmin ? { superAdmin: { serviceAccount: { name: 'ok-super-admin', uid: id(60) } } } : {}) }) },
     { ...target, routeId: foreignRoute.id, clusterUid: otherUid, nativeIssuer: nativeIssuer(10, { writer: writer(10) }) },
   ])
   const fake = fakeWriter({ ready: writerReady })
@@ -116,88 +157,282 @@ async function setup({ withWriter = true, writerReady = true, store = memoryStor
     federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId })
   return { access, store, fake, profiles }
 }
-const viewer = (overrides: Record<string, unknown> = {}) => ({ method: 'Local', identityId: LOCAL_DEV, clusterId, namespace: 'demo', preset: 'Viewer', ...overrides })
+const assign = (overrides: Record<string, unknown> = {}) => ({ method: 'Local', identityId: LOCAL_DEV, clusterId, namespaces: ['demo'], level: 'Viewer', ...overrides })
 const code = (promise: Promise<unknown>) => promise.then(() => 'OK', (error: { status: number, code: string }) => `${error.status} ${error.code}`)
+const subject = { id: LOCAL_DEV, method: 'Local', providerId: 'installation-local', subjectId: LOCAL_DEV }
+const bindings = (fake: ReturnType<typeof fakeWriter>) => [...fake.objects.keys()].filter(key => key.includes('/rolebindings/')).map(key => key.split('/').slice(-3).join('/')).sort()
+const saKey = (name: string) => `/api/v1/namespaces/openkubes-access/serviceaccounts/${name}`
+type View = { id: string, scope: string, namespace: string | null, level: string, state: string, serviceAccount: string,
+  namespaces: { name: string, status: string, reason?: string }[] }
 
-describe('native profile writer (optional, bounded)', () => {
-  it('parses an optional writer with its own identity, seed and allowed namespaces', async () => {
-    const profiles = await load([{ ...target, nativeIssuer: nativeIssuer(1, { writer: writer(1) }) }])
+describe('native profile writer and owner-authorized Super Admin mapping', () => {
+  it('parses an optional writer with its own identity and seed; the old namespaces list is accepted and no longer narrows', async () => {
+    const profiles = await load([{ ...target, nativeIssuer: nativeIssuer(1, { writer: { ...writer(1), namespaces: ['demo'] } }) }])
     const native = profiles.get(route.id)!.nativeIssuer
-    expect(native.writer).toEqual({ serviceAccount: { name: 'console-writer', uid: id(4) }, seedFile: '/run/secrets/writer', namespaces: ['demo'] })
-    // The writer reuses the issuer's custody and renewal code with its own ServiceAccount and seed.
+    expect(native.writer).toEqual({ serviceAccount: { name: 'console-writer', uid: id(4) }, seedFile: '/run/secrets/writer' })
     const writerProfile = writerProfileOf(profiles.get(route.id))
     expect(writerProfile.nativeIssuer.serviceAccount).toEqual(native.writer.serviceAccount)
     expect(writerProfile.nativeIssuer.seedFile).toBe('/run/secrets/writer')
     expect((await load([{ ...target, nativeIssuer: nativeIssuer(1) }])).get(route.id)!.nativeIssuer.writer).toBeUndefined()
   })
 
-  it('rejects a writer that reuses the issuer or a Developer identity, the issuer seed, or has no bounded namespaces', async () => {
+  it('rejects a writer that reuses the issuer or a Developer identity or the issuer seed', async () => {
     const invalid = [
       { ...writer(1), serviceAccount: { name: 'console-issuer', uid: id(9) } },
       { ...writer(1), serviceAccount: { name: 'console-writer', uid: id(2) } },
       { ...writer(1), serviceAccount: { name: 'console-writer', uid: id(3) } },
       { ...writer(1), seedFile: '/run/secrets/issuer' },
       { ...writer(1), seedFile: 'relative' },
-      { ...writer(1), namespaces: [] },
       { ...writer(1), namespaces: ['Demo'] },
       { ...writer(1), namespaces: ['demo', 'demo'] },
       { ...writer(1), extra: true },
-      { serviceAccount: writer(1).serviceAccount, seedFile: '/run/secrets/writer' },
+      { serviceAccount: writer(1).serviceAccount },
     ]
     for (const value of invalid) await expect(load([{ ...target, nativeIssuer: nativeIssuer(1, { writer: value }) }])).rejects.toThrow(/Invalid/)
   })
+
+  it('parses the Super Admin mapping only as the owner-bound ok-super-admin with its own UID', async () => {
+    const enabled = await load([{ ...target, nativeIssuer: nativeIssuer(1, { superAdmin: { serviceAccount: { name: 'ok-super-admin', uid: id(60) } } }) }])
+    expect(enabled.get(route.id)!.nativeIssuer.superAdmin).toEqual({ serviceAccount: { name: 'ok-super-admin', uid: id(60) } })
+    expect((await load([{ ...target, nativeIssuer: nativeIssuer(1) }])).get(route.id)!.nativeIssuer.superAdmin).toBeUndefined()
+    for (const value of [{ serviceAccount: { name: 'cluster-admin', uid: id(60) } }, { serviceAccount: { name: 'ok-super-admin', uid: id(2) } },
+      { serviceAccount: { name: 'ok-super-admin', uid: id(60) }, extra: true }]) {
+      await expect(load([{ ...target, nativeIssuer: nativeIssuer(1, { superAdmin: value }) }])).rejects.toThrow(/Invalid/)
+    }
+  })
 })
 
-describe('direct access assignment (Console owner)', () => {
-  it('creates a labelled ServiceAccount and a Viewer RoleBinding, then records Applied with the observed UID', async () => {
+describe('direct access assignment: scopes and levels', () => {
+  it('creates one shared ServiceAccount and one labelled RoleBinding per selected namespace (Viewer preset)', async () => {
     const { access, store, fake } = await setup()
-    const { assignment, applied } = await access.create(ACTOR, viewer(), 'corr-1')
+    const { assignments, applied } = await access.create(ACTOR, assign({ namespaces: ['team-a', 'demo'] }), 'corr-1')
     expect(applied).toBe(true)
-    const name = serviceAccountName(assignment.id)
-    expect(name).toMatch(/^ok-dev-[a-f0-9]{12}$/)
-    expect(fake.calls.map(call => `${call.method} ${call.path}`)).toEqual([
+    const sa = serviceAccountName({ environmentId: route.environmentId, tenantId: route.tenantId, clusterId, method: 'Local', identityId: LOCAL_DEV })
+    expect(sa).toMatch(/^ok-dev-[a-f0-9]{12}$/)
+    expect(assignments.map((item: View) => [item.namespace, item.scope, item.level, item.state, item.serviceAccount]))
+      .toEqual([['demo', 'Namespace', 'Viewer', 'Applied', sa], ['team-a', 'Namespace', 'Viewer', 'Applied', sa]])
+    expect(fake.writes().map(call => `${call.method} ${call.path}`)).toEqual([
       'POST /api/v1/namespaces/openkubes-access/serviceaccounts',
-      'POST /apis/rbac.authorization.k8s.io/v1/namespaces/demo/rolebindings',
-    ])
-    const [sa, rb] = fake.calls
-    expect(sa.body).toEqual({ apiVersion: 'v1', kind: 'ServiceAccount', automountServiceAccountToken: false,
-      metadata: { name, namespace: 'openkubes-access', labels: { [MANAGED_BY]: 'console', [ASSIGNMENT_ID]: assignment.id } } })
+      `POST ${RB}/namespaces/demo/rolebindings`, `POST ${RB}/namespaces/team-a/rolebindings`])
+    const [saCall, rb] = fake.writes()
+    expect(saCall.body).toMatchObject({ kind: 'ServiceAccount', automountServiceAccountToken: false, metadata: { name: sa, namespace: 'openkubes-access' } })
     expect(rb.body).toEqual({ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'RoleBinding',
-      metadata: { name, namespace: 'demo', labels: { [MANAGED_BY]: 'console', [ASSIGNMENT_ID]: assignment.id } },
-      roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'openkubes-viewer' },
-      subjects: [{ kind: 'ServiceAccount', name, namespace: 'openkubes-access' }] })
-    expect(assignment).toMatchObject({ state: 'Applied', owner: 'console', clusterName: route.clusterName, namespace: 'demo', preset: 'Viewer',
-      method: 'Local', identityId: LOCAL_DEV, createdBy: ACTOR.id, targetStatus: { serviceAccount: 'Created', roleBinding: 'Created' } })
-    expect(store.audit.map(entry => entry.action)).toEqual(['AssignmentStarted', 'AssignmentApplied'])
-    // A second live record for the same identity and cluster is refused.
-    expect(await code(access.create(ACTOR, viewer(), 'corr-2'))).toBe('409 ALREADY_ASSIGNED')
+      metadata: { name: `${sa}-${assignments[0].id.replaceAll('-', '').slice(0, 8)}`, namespace: 'demo',
+        labels: { [MANAGED_BY]: 'console', [ASSIGNMENT_ID]: assignments[0].id, [SERVICE_ACCOUNT_LABEL]: sa } },
+      roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'openkubes-access-viewer' },
+      subjects: [{ kind: 'ServiceAccount', name: sa, namespace: 'openkubes-access' }] })
+    expect(store.audit.map(entry => entry.action)).toEqual(['AssignmentStarted', 'AssignmentStarted', 'AssignmentApplied', 'AssignmentApplied'])
+    // Uniqueness per (identity, cluster, scope): the same namespace again is refused; another namespace shares the SA.
+    expect(await code(access.create(ACTOR, assign({ namespaces: ['demo'] }), 'corr-2'))).toBe('409 ALREADY_ASSIGNED')
+    const more = await access.create(ACTOR, assign({ namespaces: ['default'] }), 'corr-3')
+    expect(more.assignments[0]).toMatchObject({ serviceAccount: sa, state: 'Applied' })
+    expect(fake.writes().filter(call => call.path.endsWith('/serviceaccounts'))).toHaveLength(1)
   })
 
-  it('feeds R1 and native kubeconfig issuance exactly like a file account, and revoked records disappear immediately', async () => {
+  it('grants Editor only where Pod Security restricted is enforced and the default ServiceAccount holds no grants', async () => {
     const { access, fake } = await setup()
-    const { assignment } = await access.create(ACTOR, viewer(), 'corr')
-    const saUid = [...fake.objects.entries()].find(([key]) => key.includes('/serviceaccounts/'))![1]
-    expect(await access.entries()).toEqual([{ method: 'Local', identityId: LOCAL_DEV, clusterId, namespace: 'demo',
-      principal: { kind: 'ServiceAccount', name: assignment.serviceAccount, uid: saUid }, environmentId: route.environmentId, tenantId: route.tenantId, owner: 'console' }])
-    const subject = { id: LOCAL_DEV, method: 'Local', providerId: 'installation-local', subjectId: LOCAL_DEV }
-    expect(await access.mapping(clusterId, subject)).toMatchObject({ serviceAccount: { name: assignment.serviceAccount, uid: saUid }, namespace: 'demo' })
-    expect(await access.mapping('cluster-foreign-example', subject)).toBeUndefined()
-    expect(await access.mapping(clusterId, { ...subject, method: 'OIDC' })).toBeUndefined()
+    expect(await code(access.create(ACTOR, assign({ level: 'Editor', namespaces: ['legacy'] }), 'c'))).toBe('400 EDITOR_NOT_ALLOWED')
+    fake.externalBindings.push({ metadata: { name: 'risky', namespace: 'team-a' }, subjects: [{ kind: 'ServiceAccount', name: 'default', namespace: 'team-a' }] })
+    expect(await code(access.create(ACTOR, assign({ level: 'Editor', namespaces: ['team-a'] }), 'c'))).toBe('400 EDITOR_NOT_ALLOWED')
+    expect(fake.writes()).toEqual([])
+    const { assignments } = await access.create(ACTOR, assign({ level: 'Editor', namespaces: ['demo'] }), 'c')
+    expect(assignments[0]).toMatchObject({ level: 'Editor', state: 'Applied', namespaces: [{ name: 'demo', status: 'Applied' }] })
+    expect((fake.writes().at(-1)?.body as { roleRef: { name: string } }).roleRef.name).toBe('openkubes-access-editor')
+    // Several assignments combine levels per namespace (RBAC is additive): Viewer elsewhere on the same SA.
+    expect((await access.create(ACTOR, assign({ namespaces: ['legacy'] }), 'c')).applied).toBe(true)
+  })
 
-    const revoked = await access.revoke(ACTOR, assignment.id, 'corr-r')
-    expect(revoked).toMatchObject({ revoked: true, assignment: { state: 'Revoked', targetStatus: { roleBinding: 'Absent', serviceAccount: 'Absent' } } })
-    // RoleBinding first, then the ServiceAccount; each DELETE repeated until NotFound is observed.
-    expect(fake.calls.slice(2).map(call => `${call.method} ${call.path.split('/').slice(-2).join('/')}`)).toEqual([
-      `DELETE rolebindings/${assignment.serviceAccount}`, `DELETE rolebindings/${assignment.serviceAccount}`,
-      `DELETE serviceaccounts/${assignment.serviceAccount}`, `DELETE serviceaccounts/${assignment.serviceAccount}`])
-    expect(fake.calls.at(-1)?.body).toEqual({ apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: saUid } })
+  it('refuses protected namespaces as targets (400 PROTECTED_NAMESPACE) and validates every input', async () => {
+    const { access, fake } = await setup()
+    const cases: [Record<string, unknown>, string][] = [
+      [assign({ namespaces: ['kube-system'] }), '400 PROTECTED_NAMESPACE'],
+      [assign({ namespaces: ['demo', 'openkubes-system'] }), '400 PROTECTED_NAMESPACE'],
+      [assign({ namespaces: ['argocd'], level: 'Editor' }), '400 PROTECTED_NAMESPACE'],
+      [assign({ namespaces: ['kube-node-lease'] }), '400 PROTECTED_NAMESPACE'],
+      [assign({ namespaces: ['missing'] }), '400 NAMESPACE_NOT_FOUND'],
+      [assign({ namespaces: ['Demo'] }), '400 INVALID'],
+      [assign({ namespaces: ['demo/../kube-system'] }), '400 INVALID'],
+      [assign({ namespaces: [] }), '400 INVALID'],
+      [assign({ namespaces: ['demo', 'demo'] }), '400 INVALID'],
+      [assign({ allNamespaces: true }), '400 INVALID'],
+      [assign({ namespaces: undefined }), '400 INVALID'],
+      [assign({ level: 'Admin' }), '400 INVALID'],
+      [assign({ level: 'ProjectAdmin' }), '400 INVALID'],
+      [{ ...assign(), preset: 'Viewer' }, '400 INVALID'],
+      [assign({ method: 'BreakGlass' }), '400 INVALID'],
+      [assign({ identityId: '' }), '400 INVALID'],
+      [assign({ identityId: id(777) }), '400 UNKNOWN_IDENTITY'],
+      [assign({ clusterId: 'cluster-unknown' }), '404 UNKNOWN_CLUSTER'],
+      [{ ...assign(), owner: 'gitops' }, '400 INVALID'],
+    ]
+    for (const [input, expected] of cases) expect({ input, result: await code(access.create(ACTOR, input, 'c')) }).toEqual({ input, result: expected })
+    expect(fake.writes()).toEqual([])
+  })
+
+  it('all namespaces: binds every eligible namespace, skips protected ones, and reports Skipped(reason) per namespace', async () => {
+    const { access, fake } = await setup()
+    const { assignments } = await access.create(ACTOR, assign({ namespaces: undefined, allNamespaces: true, level: 'Editor' }), 'c')
+    const [record] = assignments as View[]
+    expect(record).toMatchObject({ scope: 'All', namespace: null, level: 'Editor', state: 'Applied' })
+    expect(record.namespaces).toEqual([
+      { name: 'argocd', status: 'Skipped', reason: 'protected' },
+      { name: 'default', status: 'Skipped', reason: 'pod-security-not-restricted' },
+      { name: 'demo', status: 'Applied' },
+      { name: 'kube-system', status: 'Skipped', reason: 'protected' },
+      { name: 'legacy', status: 'Skipped', reason: 'pod-security-not-restricted' },
+      { name: 'openkubes-system', status: 'Skipped', reason: 'protected' },
+      { name: 'team-a', status: 'Applied' },
+    ])
+    // Never a write in a protected namespace.
+    expect(fake.writes().some(call => /namespaces\/(kube-|openkubes-system|argocd)/.test(call.path))).toBe(false)
+    expect(bindings(fake).map(key => key.split('/')[0])).toEqual(['demo', 'team-a'])
+    // R1 rows: exactly the bound namespaces.
+    expect((await access.entries()).map((entry: { namespace: string }) => entry.namespace)).toEqual(['demo', 'team-a'])
+    // The kubeconfig has no context namespace for an all-namespaces assignment.
+    expect(await access.mapping(clusterId, subject)).not.toHaveProperty('namespace')
+  })
+
+  it('reconcile: adds new namespaces, removes now-ineligible ones, never touches protected ones, and audits each change', async () => {
+    const { access, fake, store } = await setup()
+    const { assignments: [viewerAll] } = await access.create(ACTOR, assign({ namespaces: undefined, allNamespaces: true }), 'c')
+    expect(bindings(fake).map(key => key.split('/')[0])).toEqual(['default', 'demo', 'legacy', 'team-a'])
+    const auditBefore = store.audit.length
+    await access.reconcile()
+    expect(store.audit.length).toBe(auditBefore)
+    // A new namespace appears; another one is deleted; a third is protected by name prefix.
+    fake.namespaces.set('team-b', {})
+    fake.namespaces.delete('legacy')
+    // Kubernetes deletes a namespace's RoleBindings with it.
+    for (const key of [...fake.objects.keys()]) if (key.includes('/namespaces/legacy/')) fake.objects.delete(key)
+    fake.namespaces.set('openkubes-extra', {})
+    await access.reconcile()
+    expect(bindings(fake).map(key => key.split('/')[0])).toEqual(['default', 'demo', 'team-a', 'team-b'])
+    const row = (await store.get(viewerAll.id))!
+    expect((row.target_status as { namespaces: Record<string, unknown> }).namespaces).toMatchObject({
+      'team-b': { binding: 'Applied' }, 'openkubes-extra': { binding: 'Skipped', reason: 'protected' } })
+    expect((row.target_status as { namespaces: Record<string, unknown> }).namespaces).not.toHaveProperty('legacy')
+    expect(store.audit.at(-1)).toMatchObject({ action: 'AssignmentReconciled', actorId: 'system:access-reconciler' })
+    // Editor reconcile: the namespace loses `restricted` → its RoleBinding is removed and the namespace reported.
+    const { assignments: [editor] } = await access.create(ACTOR, assign({ identityId: OTHER_DEV, namespaces: undefined, allNamespaces: true, level: 'Editor' }), 'c')
+    expect((editor as View).namespaces.filter(item => item.status === 'Applied').map(item => item.name)).toEqual(['demo', 'team-a'])
+    fake.namespaces.set('team-a', {})
+    await access.reconcile()
+    const after = (await access.list()).assignments.find((item: View) => item.id === editor.id) as View
+    expect(after.namespaces.find(item => item.name === 'team-a')).toEqual({ name: 'team-a', status: 'Skipped', reason: 'pod-security-not-restricted' })
+    expect(bindings(fake).filter(key => key.includes(editor.serviceAccount)).map(key => key.split('/')[0])).toEqual(['demo'])
+    // A default ServiceAccount that gains a grant (namespace group) also ends Editor there.
+    fake.clusterBindings.push({ metadata: { name: 'ns-sa' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts:demo' }] })
+    await access.reconcile()
+    expect(((await access.list()).assignments.find((item: View) => item.id === editor.id) as View).namespaces.find(item => item.name === 'demo'))
+      .toEqual({ name: 'demo', status: 'Skipped', reason: 'default-service-account-has-grants' })
+  })
+
+  it('skips Editor (bindings-unreadable) when the writer cannot list bindings: fail closed', async () => {
+    const { access, fake } = await setup()
+    fake.behaviour.forbidBindingsList = true
+    expect(await code(access.create(ACTOR, assign({ level: 'Editor', namespaces: ['demo'] }), 'c'))).toBe('400 EDITOR_NOT_ALLOWED')
+    const { assignments: [all] } = await access.create(ACTOR, assign({ namespaces: undefined, allNamespaces: true, level: 'Editor' }), 'c')
+    expect((all as View).namespaces.find(item => item.name === 'demo')).toEqual({ name: 'demo', status: 'Skipped', reason: 'bindings-unreadable' })
+  })
+
+  it('a central list replaces the default: configured names and prefixes are refused and skipped', async () => {
+    const store = memoryStore()
+    const profiles = await load([{ ...target, nativeIssuer: nativeIssuer(1, { writer: writer(1) }) }])
+    const fake = fakeWriter()
+    const access = createAccessAssignments({ store, profiles, writers: { get: () => fake }, environmentId: route.environmentId, tenantId: route.tenantId,
+      protectedNamespaces: ['kube-*', 'team-*'] })
+    expect(await code(access.create(ACTOR, assign({ namespaces: ['team-a'] }), 'c'))).toBe('400 PROTECTED_NAMESPACE')
+    const { assignments: [all] } = await access.create(ACTOR, assign({ namespaces: undefined, allNamespaces: true }), 'c')
+    expect((all as View).namespaces.filter(item => item.status === 'Applied').map(item => item.name)).toEqual(['argocd', 'default', 'demo', 'legacy', 'openkubes-system'])
+    expect((await access.list()).clusters[0].namespaces.map((item: { name: string }) => item.name)).toEqual(['argocd', 'default', 'demo', 'legacy', 'openkubes-system'])
+  })
+})
+
+describe('direct access assignment: removal, ServiceAccount sharing and lifecycle', () => {
+  it('removes one assignment: its RoleBindings go, the shared ServiceAccount stays while another assignment remains', async () => {
+    const { access, fake, store } = await setup()
+    const { assignments: [demo, teamA] } = await access.create(ACTOR, assign({ namespaces: ['demo', 'team-a'] }), 'c')
+    const sa = demo.serviceAccount
+    const first = await access.revoke(ACTOR, demo.id, 'r1')
+    expect(first).toMatchObject({ revoked: true, assignment: { state: 'Revoked', serviceAccountStatus: 'Shared', namespaces: [{ name: 'demo', status: 'Removed' }] } })
+    expect(fake.objects.has(saKey(sa))).toBe(true)
+    expect(bindings(fake).map(key => key.split('/')[0])).toEqual(['team-a'])
+    expect(store.credentialsRetired).toEqual([])
+    // The kubeconfig mapping keeps working with the remaining rights.
+    expect(await access.mapping(clusterId, subject)).toMatchObject({ serviceAccount: { name: sa }, namespace: 'team-a' })
+    const saUid = fake.objects.get(saKey(sa))!.uid
+    const last = await access.revoke(ACTOR, teamA.id, 'r2')
+    expect(last).toMatchObject({ revoked: true, assignment: { serviceAccountStatus: 'Absent' } })
+    expect(fake.objects.size).toBe(0)
+    expect(fake.writes().at(-1)?.body).toEqual({ apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: saUid } })
+    // Only the last removal retires the native credentials minted for the deleted ServiceAccount.
+    expect(store.credentialsRetired).toEqual([saUid])
     expect(await access.entries()).toEqual([])
     expect(await access.mapping(clusterId, subject)).toBeUndefined()
-    expect(await code(access.revoke(ACTOR, assignment.id, 'again'))).toBe('404 NOT_FOUND')
+    expect(await code(access.revoke(ACTOR, teamA.id, 'again'))).toBe('404 NOT_FOUND')
+    // Assigning again recreates the same deterministic ServiceAccount with a new UID (old tokens stay dead).
+    await access.create(ACTOR, assign(), 'c')
+    expect(fake.objects.get(saKey(sa))!.uid).not.toBe(saUid)
   })
 
-  // One product, one security model: the bounded writer serves a cluster registered through the Outbound connector the
-  // same way. Its native profile names the Outbound cluster; the issuance binding to the enrollment is in the native fence.
+  it('removes an all-namespaces assignment from every bound namespace', async () => {
+    const { access, fake } = await setup()
+    const { assignments: [all] } = await access.create(ACTOR, assign({ namespaces: undefined, allNamespaces: true }), 'c')
+    expect(bindings(fake)).toHaveLength(4)
+    expect((await access.revoke(ACTOR, all.id, 'r')).revoked).toBe(true)
+    expect(fake.objects.size).toBe(0)
+  })
+
+  it('reports removal only when observed: an unconfirmed deletion keeps the record and is audited', async () => {
+    const { access, fake, store } = await setup()
+    const { assignments: [record] } = await access.create(ACTOR, assign(), 'c')
+    fake.behaviour.keepOnDelete = true
+    const stuck = await access.revoke(ACTOR, record.id, 'r1')
+    expect(stuck).toMatchObject({ revoked: false, assignment: { state: 'Applied', serviceAccountStatus: 'Present',
+      namespaces: [{ name: 'demo', status: 'Applied', reason: 'removal-unconfirmed' }] } })
+    fake.behaviour.keepOnDelete = false
+    fake.behaviour.failDelete = true
+    expect((await access.revoke(ACTOR, record.id, 'r2')).assignment).toMatchObject({ serviceAccountStatus: 'Unknown',
+      namespaces: [{ name: 'demo', status: 'Failed', reason: 'removal-unconfirmed' }] })
+    fake.behaviour.failDelete = false
+    expect((await access.revoke(ACTOR, record.id, 'r3')).revoked).toBe(true)
+    expect(store.audit.map(entry => entry.action)).toEqual(['AssignmentStarted', 'AssignmentApplied', 'RevocationFailed', 'RevocationFailed', 'AssignmentRevoked'])
+  })
+
+  it('records Failed and leaves nothing behind when a RoleBinding is refused', async () => {
+    const { access, fake, store } = await setup()
+    fake.behaviour.refuseRoleBinding = true
+    const { assignments: [record], applied } = await access.create(ACTOR, assign(), 'c')
+    expect(applied).toBe(false)
+    expect(record).toMatchObject({ state: 'Failed', namespaces: [{ name: 'demo', status: 'Failed' }] })
+    expect(fake.objects.size).toBe(0)
+    expect(await access.entries()).toEqual([])
+    expect(store.audit.map(entry => entry.action)).toEqual(['AssignmentStarted', 'AssignmentFailed'])
+    expect(await code(access.create(ACTOR, assign(), 'c'))).toBe('409 ALREADY_ASSIGNED')
+    fake.behaviour.refuseRoleBinding = false
+    expect((await access.revoke(ACTOR, record.id, 'r')).assignment.state).toBe('Revoked')
+  })
+
+  it('replaces a leftover ServiceAccount of an earlier, fully removed assignment instead of trusting it', async () => {
+    const { access, fake } = await setup()
+    const sa = serviceAccountName({ environmentId: route.environmentId, tenantId: route.tenantId, clusterId, method: 'Local', identityId: LOCAL_DEV })
+    fake.objects.set(saKey(sa), { uid: 'stale', body: undefined })
+    const { applied } = await access.create(ACTOR, assign(), 'c')
+    expect(applied).toBe(true)
+    expect(fake.objects.get(saKey(sa))!.uid).not.toBe('stale')
+  })
+})
+
+describe('direct access assignment: ownership, scope and read-only cases', () => {
+  it('assigns an in-scope federated identity by its Console identity ID and never one of another tenant', async () => {
+    const { access } = await setup()
+    const { assignments: [record] } = await access.create(ACTOR, assign({ method: 'OIDC', identityId: 'own-id' }), 'corr')
+    expect(record).toMatchObject({ method: 'OIDC', identityId: 'own-id', state: 'Applied' })
+    expect(JSON.stringify(record)).not.toContain('sub-own')
+    expect(await code(access.create(ACTOR, assign({ method: 'OIDC', identityId: 'foreign-id' }), 'corr'))).toBe('400 UNKNOWN_IDENTITY')
+    expect(await code(access.create(ACTOR, assign({ method: 'OIDC', identityId: 'sub-own' }), 'corr'))).toBe('400 UNKNOWN_IDENTITY')
+  })
+
   it('assigns through the writer of an Outbound-registered cluster and feeds its native mapping', async () => {
     const outboundId = 'cluster-kind-okqa-native'
     const profiles = await loadKubeconfigProfiles('/mounted/profiles.json', new Map([[route.id, route]]),
@@ -206,108 +441,70 @@ describe('direct access assignment (Console owner)', () => {
       { outbound: { environmentId: route.environmentId, tenantId: route.tenantId } })
     expect(profiles.get('kind-okqa-native')!.nativeIssuer).toMatchObject({ clusterId: outboundId, outbound: true })
     const fake = fakeWriter()
-    const writers = { get: (cluster: string) => (cluster === outboundId ? fake : undefined) }
-    const access = createAccessAssignments({ store: memoryStore(), profiles, writers, fileEntries: nativeAssignments(profiles, federated),
-      federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId })
-    expect(access.clusters()).toEqual([expect.objectContaining({ clusterId: outboundId, clusterName: 'kind-okqa-native', writer: 'Ready' })])
-    const { assignment, applied } = await access.create(ACTOR, viewer({ clusterId: outboundId }), 'corr-outbound')
-    expect([applied, assignment.state, assignment.clusterName]).toEqual([true, 'Applied', 'kind-okqa-native'])
-    expect(fake.calls.map(call => `${call.method} ${call.path}`)).toEqual([
-      'POST /api/v1/namespaces/openkubes-access/serviceaccounts',
-      'POST /apis/rbac.authorization.k8s.io/v1/namespaces/demo/rolebindings',
-    ])
-    const subject = { id: LOCAL_DEV, method: 'Local', providerId: 'installation-local', subjectId: LOCAL_DEV }
-    expect(await access.mapping(outboundId, subject)).toMatchObject({ serviceAccount: { name: assignment.serviceAccount }, namespace: 'demo' })
-  })
-
-  it('assigns an in-scope federated identity by its Console identity ID and never one of another tenant', async () => {
-    const { access } = await setup()
-    const { assignment } = await access.create(ACTOR, viewer({ method: 'OIDC', identityId: 'own-id' }), 'corr')
-    expect(assignment).toMatchObject({ method: 'OIDC', identityId: 'own-id', state: 'Applied' })
-    // OK-163: the raw IdP subject is never stored, shown or used for the decision.
-    expect(JSON.stringify(assignment)).not.toContain('sub-own')
-    expect(await code(access.create(ACTOR, viewer({ method: 'OIDC', identityId: 'foreign-id' }), 'corr'))).toBe('400 UNKNOWN_IDENTITY')
-    expect(await code(access.create(ACTOR, viewer({ method: 'OIDC', identityId: 'sub-own' }), 'corr'))).toBe('400 UNKNOWN_IDENTITY')
-  })
-
-  it('validates every input and refuses unknown clusters, identities, namespaces and presets', async () => {
-    const { access, fake } = await setup()
-    const cases: [Record<string, unknown>, string][] = [
-      [viewer({ namespace: 'Demo' }), '400 INVALID'],
-      [viewer({ namespace: 'demo/../kube-system' }), '400 INVALID'],
-      [viewer({ namespace: 'kube-system' }), '400 NAMESPACE_NOT_ALLOWED'],
-      [viewer({ preset: 'Admin' }), '400 INVALID'],
-      [viewer({ preset: 'Editor' }), '400 INVALID'],
-      [viewer({ method: 'BreakGlass' }), '400 INVALID'],
-      [viewer({ identityId: '' }), '400 INVALID'],
-      [viewer({ identityId: id(777) }), '400 UNKNOWN_IDENTITY'],
-      [viewer({ clusterId: 'cluster-unknown' }), '404 UNKNOWN_CLUSTER'],
-      [{ ...viewer(), owner: 'gitops' }, '400 INVALID'],
-    ]
-    for (const [input, expected] of cases) expect({ input, result: await code(access.create(ACTOR, input, 'c')) }).toEqual({ input, result: expected })
-    expect(fake.calls).toEqual([])
+    const access = createAccessAssignments({ store: memoryStore(), profiles, writers: { get: (cluster: string) => (cluster === outboundId ? fake : undefined) },
+      fileEntries: nativeAssignments(profiles, federated), federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId })
+    const { assignments: [record], applied } = await access.create(ACTOR, assign({ clusterId: outboundId }), 'corr-outbound')
+    expect([applied, record.state, record.clusterName]).toEqual([true, 'Applied', 'kind-okqa-native'])
+    expect(await access.mapping(outboundId, subject)).toMatchObject({ serviceAccount: { name: record.serviceAccount }, namespace: 'demo' })
   })
 
   it('refuses a direct record for an identity and cluster the file mapping owns (409, declarative wins)', async () => {
     const { access, fake, store } = await setup()
-    expect(await code(access.create(ACTOR, viewer({ identityId: FILE_DEV }), 'c'))).toBe('409 FILE_OWNED')
+    expect(await code(access.create(ACTOR, assign({ identityId: FILE_DEV }), 'c'))).toBe('409 FILE_OWNED')
     expect(fake.calls).toEqual([])
     expect(store.rows.size).toBe(0)
   })
 
   it('keeps direct management read-only without a configured or ready writer; listing still works', async () => {
     const none = await setup({ withWriter: false })
-    expect(await code(none.access.create(ACTOR, viewer(), 'c'))).toBe('409 WRITER_NOT_CONFIGURED')
+    expect(await code(none.access.create(ACTOR, assign(), 'c'))).toBe('409 WRITER_NOT_CONFIGURED')
     expect((await none.access.list()).clusters.find((item: { clusterId: string }) => item.clusterId === clusterId)).toMatchObject({ writer: 'NotConfigured', namespaces: [] })
     const unready = await setup({ writerReady: false })
-    expect(await code(unready.access.create(ACTOR, viewer(), 'c'))).toBe('503 WRITER_NOT_READY')
-    expect((await unready.access.list()).clusters.find((item: { clusterId: string }) => item.clusterId === clusterId)).toMatchObject({ writer: 'NotReady', namespaces: ['demo'] })
+    expect(await code(unready.access.create(ACTOR, assign(), 'c'))).toBe('503 WRITER_NOT_READY')
+    expect((await unready.access.list()).clusters.find((item: { clusterId: string }) => item.clusterId === clusterId)).toMatchObject({ writer: 'NotReady' })
     expect(unready.fake.calls).toEqual([])
   })
 
-  it('records Failed with per-target status and leaves nothing behind when a write is refused', async () => {
-    const { access, fake, store } = await setup()
-    fake.behaviour.refuseRoleBinding = true
-    const { assignment, applied } = await access.create(ACTOR, viewer(), 'c')
-    expect(applied).toBe(false)
-    expect(assignment).toMatchObject({ state: 'Failed', targetStatus: { serviceAccount: 'Absent', roleBinding: 'Refused' } })
-    expect(fake.objects.size).toBe(0)
-    expect(await access.entries()).toEqual([])
-    expect(store.audit.map(entry => entry.action)).toEqual(['AssignmentStarted', 'AssignmentFailed'])
-    // A Failed record blocks a duplicate until it is revoked; revoke then confirms absence.
-    expect(await code(access.create(ACTOR, viewer(), 'c'))).toBe('409 ALREADY_ASSIGNED')
-    expect((await access.revoke(ACTOR, assignment.id, 'r')).assignment.state).toBe('Revoked')
+  it('lists assignable namespaces (never protected) with Editor eligibility, and the owner switch per cluster', async () => {
+    const off = await setup()
+    const list = await off.access.list()
+    const cluster = list.clusters.find((item: { clusterId: string }) => item.clusterId === clusterId)
+    expect(cluster).toMatchObject({ writer: 'Ready', fullAdministration: false, levels: ['Viewer', 'Editor'] })
+    expect(cluster.namespaces).toEqual([
+      { name: 'default', editor: false, editorReason: 'pod-security-not-restricted' }, { name: 'demo', editor: true },
+      { name: 'legacy', editor: false, editorReason: 'pod-security-not-restricted' }, { name: 'team-a', editor: true }])
+    expect(list.protectedNamespaces).toContain('kube-system')
+    const on = await setup({ superAdmin: true })
+    expect((await on.access.list()).clusters.find((item: { clusterId: string }) => item.clusterId === clusterId).fullAdministration).toBe(true)
   })
 
-  it('reports revocation only when observed: an unconfirmed deletion keeps the record and is audited', async () => {
-    const { access, fake, store } = await setup()
-    const { assignment } = await access.create(ACTOR, viewer(), 'c')
-    fake.behaviour.keepOnDelete = true
-    const stuck = await access.revoke(ACTOR, assignment.id, 'r1')
-    expect(stuck).toMatchObject({ revoked: false, assignment: { state: 'Applied', targetStatus: { roleBinding: 'Present', serviceAccount: 'Present' } } })
-    fake.behaviour.keepOnDelete = false
-    fake.behaviour.failDelete = true
-    expect((await access.revoke(ACTOR, assignment.id, 'r2')).assignment.targetStatus).toEqual({ roleBinding: 'Unknown', serviceAccount: 'Unknown' })
-    fake.behaviour.failDelete = false
-    expect((await access.revoke(ACTOR, assignment.id, 'r3')).revoked).toBe(true)
-    expect(store.audit.map(entry => entry.action)).toEqual(['AssignmentStarted', 'AssignmentApplied', 'RevocationFailed', 'RevocationFailed', 'AssignmentRevoked'])
+  it('never binds anything in a protected namespace or to cluster-admin, for any request, with or without the owner switch', async () => {
+    for (const superAdmin of [false, true]) {
+      const { access, fake } = await setup({ superAdmin })
+      await access.create(ACTOR, assign({ namespaces: undefined, allNamespaces: true, level: 'Editor' }), 'c')
+      await access.create(ACTOR, assign({ identityId: OTHER_DEV, namespaces: undefined, allNamespaces: true }), 'c')
+      await access.reconcile()
+      const posted = fake.writes().filter(call => call.method === 'POST')
+      expect(posted.some(call => /\/namespaces\/(kube-system|openkubes-system|argocd)\//.test(call.path))).toBe(false)
+      expect(posted.some(call => call.path.includes('clusterrolebindings'))).toBe(false)
+      expect(posted.map(call => (call.body as { roleRef?: { name: string } }).roleRef?.name).filter(Boolean).every(name => /^openkubes-access-(viewer|editor)$/.test(name!))).toBe(true)
+    }
   })
 
   it('refuses a journal when the actor changed meanwhile, before any Kubernetes write', async () => {
     const { access, fake } = await setup()
-    expect(await code(access.create({ id: ACTOR.id, current: async () => false }, viewer(), 'c'))).toBe('403 ACTOR_CHANGED')
-    expect(fake.calls).toEqual([])
+    expect(await code(access.create({ id: ACTOR.id, current: async () => false }, assign(), 'c'))).toBe('403 ACTOR_CHANGED')
+    expect(fake.writes()).toEqual([])
   })
 
   it('ignores records of another scope and a record the file mapping later owns (file wins)', async () => {
     const store = memoryStore()
     const { access } = await setup({ store })
-    const { assignment } = await access.create(ACTOR, viewer(), 'c')
-    store.rows.set('foreign', { ...store.rows.get(assignment.id), id: 'foreign', tenant_id: 'tenant-b' })
+    const { assignments: [record] } = await access.create(ACTOR, assign(), 'c')
+    store.rows.set('foreign', { ...store.rows.get(record.id), id: 'foreign', tenant_id: 'tenant-b' })
     expect((await access.entries()).length).toBe(1)
-    expect((await access.list()).assignments.map((item: { id: string }) => item.id)).toEqual([assignment.id])
-    // The file now maps the same identity on the same cluster: the Console record stops being effective.
-    store.rows.get(assignment.id)!.identity_id = FILE_DEV
+    expect((await access.list()).assignments.map((item: { id: string }) => item.id)).toEqual([record.id])
+    store.rows.get(record.id)!.identity_id = FILE_DEV
     expect(await access.entries()).toEqual([])
   })
 
@@ -316,5 +513,37 @@ describe('direct access assignment (Console owner)', () => {
     const { access } = await setup({ store })
     expect(await access.entries()).toEqual([])
     expect(await access.mapping(clusterId, { id: LOCAL_DEV, method: 'Local' })).toBeUndefined()
+  })
+
+  it('reads 022 records (one namespace, Viewer, RoleBinding named like the ServiceAccount) and removes them', async () => {
+    const store = memoryStore()
+    const { access, fake } = await setup({ store })
+    const legacy = 'ok-dev-0123456789ab'
+    const uid = randomUUID()
+    fake.objects.set(saKey(legacy), { uid, body: undefined })
+    fake.objects.set(`${RB}/namespaces/demo/rolebindings/${legacy}`, { uid: randomUUID(), body: undefined })
+    store.rows.set(id(1000), { id: id(1000), environment_id: route.environmentId, tenant_id: route.tenantId, cluster_id: clusterId, method: 'Local',
+      identity_id: LOCAL_DEV, namespace: 'demo', preset: 'Viewer', service_account: legacy, service_account_uid: uid, owner: 'console', state: 'Applied',
+      target_status: { serviceAccount: 'Created', roleBinding: 'Created' }, created_by: ACTOR.id, created_at: new Date(), revoked_at: null, revision: 2 })
+    expect((await access.entries()).map((entry: { namespace: string }) => entry.namespace)).toEqual(['demo'])
+    // New assignments of the same identity share the legacy ServiceAccount.
+    const { assignments: [added] } = await access.create(ACTOR, assign({ namespaces: ['team-a'] }), 'c')
+    expect(added.serviceAccount).toBe(legacy)
+    expect((await access.revoke(ACTOR, id(1000), 'r')).revoked).toBe(true)
+    expect(fake.objects.has(`${RB}/namespaces/demo/rolebindings/${legacy}`)).toBe(false)
+    expect(fake.objects.has(saKey(legacy))).toBe(true)
+  })
+})
+
+describe('default ServiceAccount grants', () => {
+  it('finds RoleBindings and ClusterRoleBindings to a namespace default ServiceAccount or its namespace group, not cluster-wide groups', () => {
+    expect([...defaultGrantNamespaces([
+      { metadata: { name: 'a', namespace: 'x' }, subjects: [{ kind: 'ServiceAccount', name: 'default' }] },
+      { metadata: { name: 'b', namespace: 'y' }, subjects: [{ kind: 'ServiceAccount', name: 'default', namespace: 'z' }] },
+      { metadata: { name: 'c' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts:w' }] },
+      { metadata: { name: 'd' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts' }, { kind: 'Group', name: 'system:authenticated' }] },
+      { metadata: { name: 'e', namespace: 'v' }, subjects: [{ kind: 'ServiceAccount', name: 'builder' }] },
+      { metadata: { name: 'f' } },
+    ])].sort()).toEqual(['w', 'x', 'z'])
   })
 })

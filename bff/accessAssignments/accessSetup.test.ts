@@ -1,0 +1,190 @@
+// @vitest-environment node
+// ADR-046 amendment (final access model): the cluster owner's access setup. Pinned presets (exact verbs), the bounded
+// writer (never cluster-admin, no ClusterRoleBinding writes, bind only on the presets), the admission policies and
+// the explicit owner switch for full Super Admin administration.
+import { execFileSync } from 'node:child_process'
+import { describe, expect, it } from 'vitest'
+import { RESOURCES } from '../security/assignments.mjs'
+import { accessSetupDocuments, EDITOR_RULES, PRESET_ROLES, protectedExpression, renderAccessSetup, VIEWER_RULES } from './accessSetup.mjs'
+import { DEFAULT_PROTECTED_NAMESPACES, isProtected, protectedNamespacesFrom } from './protectedNamespaces.mjs'
+
+type Rule = { apiGroups: string[], resources: string[], verbs: string[], resourceNames?: string[] }
+type K8sObject = { kind: string, metadata: { name: string, namespace?: string }, rules?: Rule[], roleRef?: { kind: string, name: string },
+  subjects?: { kind: string, name: string, namespace?: string }[], spec?: Record<string, unknown> } & Record<string, unknown>
+const allows = (rules: readonly Rule[], group: string, resource: string, verb: string) =>
+  rules.some(rule => rule.apiGroups.includes(group) && rule.resources.includes(resource) && rule.verbs.includes(verb))
+const MUTATING = ['create', 'update', 'patch', 'delete', 'deletecollection', 'bind', 'escalate', 'impersonate', '*']
+const find = (objects: K8sObject[], kind: string, name: string) => objects.find(item => item.kind === kind && item.metadata.name === name)!
+const subjectsOf = (objects: K8sObject[], roleName: string) => objects.filter(item => item.roleRef?.name === roleName).flatMap(item => item.subjects ?? [])
+
+describe('presets: Viewer and Editor (ADR-046 §4, pinned)', () => {
+  it('Viewer lists every Console inventory kind (same visibility as Editor) and carries no mutating verb', () => {
+    for (const { group, resource } of Object.values(RESOURCES)) {
+      for (const verb of ['get', 'list', 'watch']) expect({ resource, verb, viewer: allows(VIEWER_RULES, group, resource, verb) }).toEqual({ resource, verb, viewer: true })
+    }
+    for (const [group, resource] of [['', 'configmaps'], ['networking.k8s.io', 'ingresses'], ['autoscaling', 'horizontalpodautoscalers'], ['', 'pods/log']]) {
+      expect(allows(VIEWER_RULES, group, resource, 'get')).toBe(true)
+    }
+    expect(VIEWER_RULES.flatMap(rule => rule.verbs).filter(verb => MUTATING.includes(verb))).toEqual([])
+    expect(allows(VIEWER_RULES, '', 'secrets', 'get')).toBe(false)
+  })
+
+  it('Editor is a superset of Viewer', () => {
+    for (const rule of VIEWER_RULES) for (const group of rule.apiGroups) for (const resource of rule.resources) for (const verb of rule.verbs) {
+      expect({ group, resource, verb, editor: allows(EDITOR_RULES, group, resource, verb) }).toEqual({ group, resource, verb, editor: true })
+    }
+  })
+
+  it('Editor has exactly the kubectl lifecycle verbs on each permitted resource and the scale subresources', () => {
+    const lifecycle = ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete']
+    const pairs: [string, string][] = [['apps', 'deployments'], ['apps', 'statefulsets'], ['apps', 'daemonsets'], ['apps', 'replicasets'],
+      ['batch', 'jobs'], ['batch', 'cronjobs'], ['', 'pods'], ['', 'services'], ['', 'configmaps'], ['', 'secrets'], ['', 'persistentvolumeclaims'],
+      ['networking.k8s.io', 'ingresses'], ['autoscaling', 'horizontalpodautoscalers']]
+    for (const [group, resource] of pairs) for (const verb of lifecycle) {
+      expect({ group, resource, verb, editor: allows(EDITOR_RULES, group, resource, verb) }).toEqual({ group, resource, verb, editor: true })
+    }
+    // kubectl scale and rollout restart (a patch of the workload template).
+    for (const resource of ['deployments/scale', 'statefulsets/scale', 'replicasets/scale']) for (const verb of ['get', 'update', 'patch']) {
+      expect(allows(EDITOR_RULES, 'apps', resource, verb)).toBe(true)
+    }
+    // Nothing beyond those verbs anywhere.
+    expect([...new Set(EDITOR_RULES.flatMap(rule => rule.verbs))].sort()).toEqual([...lifecycle].sort())
+  })
+
+  it('Editor never grants RBAC, ServiceAccounts, namespaces, CRDs, exec/attach/port-forward/ephemeral containers, endpoints or platform controllers', () => {
+    const groups = EDITOR_RULES.flatMap(rule => rule.apiGroups)
+    for (const forbidden of ['rbac.authorization.k8s.io', 'apiextensions.k8s.io', 'argoproj.io', 'source.toolkit.fluxcd.io', 'kustomize.toolkit.fluxcd.io',
+      'helm.toolkit.fluxcd.io', 'pkg.crossplane.io', 'apiextensions.crossplane.io', 'cert-manager.io', 'admissionregistration.k8s.io', '*']) {
+      expect(groups).not.toContain(forbidden)
+    }
+    const resources = EDITOR_RULES.flatMap(rule => rule.resources)
+    for (const forbidden of ['serviceaccounts', 'serviceaccounts/token', 'namespaces', 'pods/exec', 'pods/attach', 'pods/portforward',
+      'pods/ephemeralcontainers', 'endpoints', 'endpointslices', 'nodes', 'roles', 'rolebindings', '*']) expect(resources).not.toContain(forbidden)
+  })
+})
+
+describe('access setup: writer, issuer and owner switch', () => {
+  const objects = renderAccessSetup() as K8sObject[]
+
+  it('the writer never binds cluster-admin, never writes ClusterRoleBindings and binds only the two presets', () => {
+    const writerRoles = [find(objects, 'ClusterRole', 'openkubes-access-writer'), find(objects, 'Role', 'console-writer'), find(objects, 'Role', 'console-writer-renew')]
+    const rules = writerRoles.flatMap(role => role.rules!)
+    const bind = rules.filter(rule => rule.verbs.includes('bind'))
+    expect(bind).toEqual([{ apiGroups: ['rbac.authorization.k8s.io'], resources: ['clusterroles'], resourceNames: Object.values(PRESET_ROLES), verbs: ['bind'] }])
+    expect(JSON.stringify(rules)).not.toContain('cluster-admin')
+    expect(rules.filter(rule => rule.resources.includes('clusterrolebindings')).flatMap(rule => rule.verbs)).toEqual(['list'])
+    expect(rules.some(rule => rule.verbs.some(verb => ['escalate', 'impersonate', '*'].includes(verb)))).toBe(false)
+    expect(rules.some(rule => ['roles', 'clusterroles'].some(resource => rule.resources.includes(resource)) && rule.verbs.some(verb => verb !== 'bind'))).toBe(false)
+    // ServiceAccount writes only in openkubes-access; RoleBinding writes create/delete only (never update).
+    expect(find(objects, 'Role', 'console-writer')).toMatchObject({ metadata: { namespace: 'openkubes-access' },
+      rules: [{ apiGroups: [''], resources: ['serviceaccounts'], verbs: ['create', 'delete'] }] })
+    expect(rules.find(rule => rule.resources.includes('rolebindings'))!.verbs).toEqual(['create', 'delete', 'list'])
+    expect(subjectsOf(objects, 'openkubes-access-writer')).toEqual([{ kind: 'ServiceAccount', name: 'console-writer', namespace: 'openkubes-system' }])
+  })
+
+  it('the issuer may review in every namespace and mint only in openkubes-access; no RBAC verbs', () => {
+    expect(find(objects, 'ClusterRole', 'openkubes-access-reviewer').rules).toEqual([{ apiGroups: ['authorization.k8s.io'], resources: ['localsubjectaccessreviews'], verbs: ['create'] }])
+    expect(find(objects, 'ClusterRoleBinding', 'openkubes-access-reviewer').subjects).toEqual([{ kind: 'ServiceAccount', name: 'console-issuer', namespace: 'openkubes-system' }])
+    expect(find(objects, 'Role', 'credential-issuer').metadata.namespace).toBe('openkubes-access')
+    expect(find(objects, 'Role', 'console-issuer-renew').rules).toEqual([{ apiGroups: [''], resources: ['serviceaccounts/token'], resourceNames: ['console-issuer'], verbs: ['create'] }])
+  })
+
+  it('renders the Super Admin cluster-admin binding only with the explicit owner switch', () => {
+    expect(objects.some(item => item.roleRef?.name === 'cluster-admin')).toBe(false)
+    expect(objects.some(item => item.metadata.name === 'ok-super-admin')).toBe(false)
+    const enabled = renderAccessSetup({ superAdminClusterAdmin: true }) as K8sObject[]
+    const admin = enabled.filter(item => item.roleRef?.name === 'cluster-admin')
+    expect(admin).toEqual([{ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding', metadata: { name: 'openkubes-super-admin' },
+      roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'cluster-admin' },
+      subjects: [{ kind: 'ServiceAccount', name: 'ok-super-admin', namespace: 'openkubes-access' }] }])
+    expect(find(enabled, 'ServiceAccount', 'ok-super-admin')).toMatchObject({ metadata: { namespace: 'openkubes-access' }, automountServiceAccountToken: false })
+    // Truthy values other than `true` do not count as the switch.
+    expect((renderAccessSetup({ superAdminClusterAdmin: 'true' as unknown as boolean }) as K8sObject[]).some(item => item.roleRef?.name === 'cluster-admin')).toBe(false)
+  })
+
+  it('the CLI renders the same documents and the switch only on request', () => {
+    const plain = execFileSync(process.execPath, ['scripts/access-setup.mjs'], { encoding: 'utf8', env: { PATH: process.env.PATH } })
+    expect(plain).toBe(accessSetupDocuments())
+    expect(plain).not.toContain('cluster-admin')
+    expect(execFileSync(process.execPath, ['scripts/access-setup.mjs', '--super-admin-cluster-admin'], { encoding: 'utf8', env: { PATH: process.env.PATH } }))
+      .toContain('"cluster-admin"')
+  })
+})
+
+describe('access setup: admission policies', () => {
+  const objects = renderAccessSetup() as K8sObject[]
+  const policy = (name: string) => find(objects, 'ValidatingAdmissionPolicy', name).spec as { failurePolicy: string,
+    matchConditions: { expression: string }[], validations: { expression: string }[], variables?: { name: string, expression: string }[],
+    matchConstraints: { resourceRules: { resources: string[], operations: string[] }[] } }
+  const text = (name: string) => JSON.stringify(policy(name))
+
+  it('binds every policy fail-closed with Deny', () => {
+    for (const name of ['openkubes-access-writer-guard', 'openkubes-access-preset-guard', 'openkubes-access-developer-workloads']) {
+      expect(policy(name).failurePolicy).toBe('Fail')
+      expect(find(objects, 'ValidatingAdmissionPolicyBinding', name).spec).toEqual({ policyName: name, validationActions: ['Deny'] })
+    }
+  })
+
+  it('writer guard: labels, presets, single Console subject, protected namespaces, Editor only with restricted, never UPDATE or ClusterRoleBindings', () => {
+    const guard = policy('openkubes-access-writer-guard')
+    expect(guard.matchConditions[0].expression).toBe("request.userInfo.username == 'system:serviceaccount:openkubes-system:console-writer'")
+    expect(guard.matchConstraints.resourceRules.flatMap(rule => rule.resources)).toEqual(['serviceaccounts', 'rolebindings', 'clusterrolebindings'])
+    const all = text('openkubes-access-writer-guard')
+    for (const fragment of ["request.operation != 'UPDATE'", "request.resource.resource != 'clusterrolebindings'", 'access.openkubes.io/managed-by',
+      'openkubes-access-viewer', 'openkubes-access-editor', 'size(variables.target.subjects) == 1', 'access.openkubes.io/service-account',
+      "namespaceObject.metadata.labels['pod-security.kubernetes.io/enforce'] == 'restricted'", '!variables.binding || !variables.protected']) {
+      expect(all).toContain(fragment.replaceAll('"', '\\"'))
+    }
+    expect(all).not.toContain('cluster-admin')
+  })
+
+  it('renders the protected list from the central configuration (names and prefixes)', () => {
+    expect(protectedExpression(DEFAULT_PROTECTED_NAMESPACES)).toBe('["kube-system","kube-public","kube-node-lease","argocd","flux-system","crossplane-system","cert-manager"]' +
+      '.exists(n, request.namespace == n) || ["openkubes-"].exists(p, request.namespace.startsWith(p))')
+    const custom = renderAccessSetup({ protectedNamespaces: ['kube-system', 'platform-*'] }) as K8sObject[]
+    const guard = find(custom, 'ValidatingAdmissionPolicy', 'openkubes-access-writer-guard').spec as { variables: { name: string, expression: string }[] }
+    expect(guard.variables.find(item => item.name === 'protected')!.expression)
+      .toBe('["kube-system"].exists(n, request.namespace == n) || ["platform-"].exists(p, request.namespace.startsWith(p))')
+    const preset = find(custom, 'ValidatingAdmissionPolicy', 'openkubes-access-preset-guard').spec as { validations: { expression: string }[] }
+    expect(preset.validations[0].expression).toContain('["platform-"]')
+  })
+
+  it('preset guard applies whoever writes a preset RoleBinding', () => {
+    const guard = policy('openkubes-access-preset-guard')
+    expect(guard.matchConditions[0].expression).toContain("object.roleRef.name in [\"openkubes-access-viewer\",\"openkubes-access-editor\"]")
+    expect(guard.matchConditions[0].expression).not.toContain('userInfo')
+  })
+
+  it('developer-workload guard: default or owner-listed ServiceAccounts, no projected tokens unless usable, no externalIPs, no token Secrets; no automount requirement', () => {
+    const guard = policy('openkubes-access-developer-workloads')
+    expect(guard.matchConditions[0].expression).toBe("request.userInfo.username.startsWith('system:serviceaccount:openkubes-access:ok-dev-')")
+    expect(guard.matchConstraints.resourceRules.flatMap(rule => rule.resources).sort()).toEqual(['cronjobs', 'daemonsets', 'deployments', 'jobs', 'pods',
+      'replicasets', 'secrets', 'services', 'statefulsets'])
+    const all = text('openkubes-access-developer-workloads')
+    for (const fragment of ['access.openkubes.io/developer-usable-serviceaccounts', "variables.serviceAccount == 'default' || variables.usableAccount",
+      'serviceAccountToken', 'externalIPs', 'kubernetes.io/service-account-token', 'object.spec.jobTemplate.spec.template.spec', 'serviceAccountName']) {
+      expect(all).toContain(fragment)
+    }
+    // Plain `kubectl create deployment` must pass: no automountServiceAccountToken requirement.
+    expect(all).not.toContain('automountServiceAccountToken')
+  })
+})
+
+describe('protected namespaces (central list)', () => {
+  it('defaults to the ADR list and adds the Console namespace; a configured list replaces the default', () => {
+    expect(protectedNamespacesFrom({})).toEqual([...DEFAULT_PROTECTED_NAMESPACES])
+    expect(protectedNamespacesFrom({ OK_CONSOLE_NAMESPACE: 'console' })).toContain('console')
+    expect(protectedNamespacesFrom({ OK_CONSOLE_PROTECTED_NAMESPACES: 'kube-system, platform-*' })).toEqual(['kube-system', 'platform-*'])
+    for (const value of ['', 'Kube-System', '*', 'a,,b*c', 'kube system']) expect(() => protectedNamespacesFrom({ OK_CONSOLE_PROTECTED_NAMESPACES: value })).toThrow()
+  })
+
+  it('matches exact names and prefixes; invalid names count as protected (fail closed)', () => {
+    const list = protectedNamespacesFrom({})
+    for (const name of ['kube-system', 'kube-public', 'kube-node-lease', 'openkubes-system', 'openkubes-access', 'argocd', 'flux-system', 'crossplane-system', 'cert-manager']) {
+      expect({ name, protected: isProtected(name, list) }).toEqual({ name, protected: true })
+    }
+    for (const name of ['default', 'demo', 'team-a', 'kube-extra', 'argocd-apps']) expect({ name, protected: isProtected(name, list) }).toEqual({ name, protected: false })
+    expect(isProtected('Demo', list)).toBe(true)
+    expect(isProtected(undefined, list)).toBe(true)
+  })
+})

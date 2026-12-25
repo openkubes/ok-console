@@ -24,10 +24,20 @@ spec:
   podSelector:
     matchLabels: {{- include "okc.selector" (list . "console") | nindent 6 }}
   policyTypes: [Ingress, Egress]
-  {{- with .Values.networkPolicy.ingressFrom }}
+  {{- $receiver := .Values.registration.enabled }}
+  {{- if or .Values.networkPolicy.ingressFrom $receiver }}
   ingress:
+    {{- with .Values.networkPolicy.ingressFrom }}
     - from: {{- toYaml . | nindent 8 }}
       ports: [{ protocol: TCP, port: 8787 }]
+    {{- end }}
+    {{- if $receiver }}
+    # Outbound receiver: every Producer is authenticated by its enrolled client certificate.
+    - {{- with .Values.registration.outbound.ingressFrom }}
+      from: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      ports: [{ protocol: TCP, port: {{ .Values.registration.outbound.listenPort }} }]
+    {{- end }}
   {{- else }}
   ingress: []
   {{- end }}
@@ -53,30 +63,6 @@ spec:
     {{- with .Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "okc.migrations" . }}
-  labels: {{- include "okc.labels" . | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels: {{- include "okc.selector" (list . "migrations") | nindent 6 }}
-  policyTypes: [Ingress, Egress]
-  ingress: []
-  egress:
-    - {{- toYaml $dns | nindent 6 }}
-    {{- if $bundled }}
-    - to:
-        - podSelector:
-            matchLabels: {{- include "okc.selector" (list . "postgresql") | nindent 14 }}
-      ports: [{ protocol: TCP, port: 5432 }]
-    {{- else }}
-    - {{- with .Values.postgresql.external.networkPolicyTo }}
-      to: {{- toYaml . | nindent 8 }}
-      {{- end }}
-      ports: [{ protocol: TCP, port: {{ $dbPort }} }]
-    {{- end }}
 {{- if $bundled }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -92,8 +78,6 @@ spec:
     - from:
         - podSelector:
             matchLabels: {{- include "okc.selector" (list . "console") | nindent 14 }}
-        - podSelector:
-            matchLabels: {{- include "okc.selector" (list . "migrations") | nindent 14 }}
       ports: [{ protocol: TCP, port: 5432 }]
   egress: []
 {{- end }}

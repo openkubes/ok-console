@@ -94,12 +94,55 @@ postgresql:
     networkPolicyTo: []
 
 migrations:
-  # Same SQL files as okdev (bff/security/postgres in the Console image), applied by a Helm hook Job.
-  activeDeadlineSeconds: 600
-  backoffLimit: 3
+  # Same SQL files as okdev (bff/security/postgres in the Console image), applied by init containers of the Console
+  # pod before the Console starts (so `helm install --wait` works). How long they wait for PostgreSQL to accept
+  # connections; a timeout fails the init container and Kubernetes retries it.
+  waitSeconds: 300
   resources:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { cpu: 500m, memory: 256Mi }
+
+# Register Existing Cluster (Outbound). Off by default. Registered clusters run the Producer, which pushes observations
+# over mutual TLS to a separate receiver port of the Console. Requires Local identity (the Console serves HTTPS) and the
+# primary Producer (producer.enabled). See README.md.
+registration:
+  enabled: false
+  # The Producer chart the install command deploys on a registered cluster: an HTTPS URL of the chart archive (.tgz),
+  # its sha256 and the digest-pinned Producer image (repository@sha256:...). The installer verifies the digest.
+  producerChart:
+    archive: ""
+    sha256: ""
+    image: ""
+  outbound:
+    # Exact receiver URL as registered clusters reach it:
+    # https://<host>[:<port>]/api/cluster-connection/v0alpha1/observations. <host> is added to the Console certificate.
+    url: ""
+    # Optional IPv4 address the Producer uses for <host> (no shared DNS), e.g. a gateway or node address.
+    receiverAddress: ""
+    # Namespace the Producer is installed into on registered clusters.
+    namespace: openkubes-observer
+    # Console container port of the receiver (must differ from 8787).
+    listenPort: 8789
+    service:
+      # How the receiver is exposed: ClusterIP (bring your own route), NodePort or LoadBalancer.
+      type: ClusterIP
+      port: 8789
+      nodePort: null
+    # NetworkPolicy peers allowed to reach the receiver. Empty: any source (the receiver authenticates every Producer
+    # by its enrolled client certificate).
+    ingressFrom: []
+  # Required when OIDC is enabled: the identity provider's terminal client for Pull enrollment and its JWKS URL (same
+  # origin as identity.oidc.issuer).
+  terminal:
+    clientId: ""
+    jwks: ""
+
+# Native Kubernetes access and R1 assignments (ADR-046 two-role): an existing Secret with `profiles.json` (the
+# kubeconfig access profiles, OK_CONSOLE_KUBECONFIG_PROFILES_FILE) and the issuer/writer seed tokens it names. It is
+# mounted at /run/secrets/ok-console/access, so profiles reference seeds as /run/secrets/ok-console/access/<key>.
+# Requires registration. Allow the Console to reach the target API servers with networkPolicy.extraEgress.
+accessProfiles:
+  existingSecret: ""
 
 service:
   type: ClusterIP

@@ -1,5 +1,15 @@
-{{- /* Rendered from the reviewed base (deploy/kubernetes/base/deployment.json): same pod security, resources and probes. */ -}}
+{{- /* Rendered from the reviewed base (deploy/kubernetes/base/deployment.json): same pod security, resources and probes.
+Schema migrations run as init containers of this pod, before the Console container starts, so `helm install --wait`
+and `helm upgrade --wait` both work: the first copies bff/security/postgres/*.sql out of this release's Console image
+(the schema always matches the Console version), the second waits for PostgreSQL and applies them with psql, exactly
+as scripts/dev/okdev.sh does, then the same least-privilege roles and grants (files/runtime-roles.sql, kept identical
+by deploy/helm/openkubes-console.test.ts). A session-level advisory lock serializes concurrent replicas. The migration
+identity (bundled: the postgres superuser; external: admin-username/admin-password) is only ever given to the
+`migrate` init container, never to the Console container. */ -}}
 {{- $bundled := eq .Values.postgresql.mode "bundled" -}}
+{{- $roles := .Files.Get "files/runtime-roles.sql" | replace "okdev_identity_owner" .Values.postgresql.identityOwnerRole | replace "okdev_runtime" .Values.postgresql.runtimeRole -}}
+{{- $registration := .Values.registration -}}
+{{- $profiles := .Values.accessProfiles.existingSecret -}}
 {{- $local := .Values.identity.local.enabled -}}
 {{- $oidc := .Values.identity.oidc -}}
 {{- $scheme := include "okc.scheme" . -}}
@@ -18,6 +28,10 @@ spec:
   template:
     metadata:
       labels: {{- include "okc.selector" (list . "console") | nindent 8 }}
+      {{- if $registration.enabled }}
+      annotations:
+        checksum/enrollment: {{ include (print $.Template.BasePath "/registration.yaml") . | sha256sum }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "okc.console" . }}
       automountServiceAccountToken: false
@@ -48,12 +62,86 @@ spec:
       {{- with .Values.console.affinity }}
       affinity: {{- toYaml . | nindent 8 }}
       {{- end }}
+      initContainers:
+        - name: migrations-sql
+          image: {{ include "okc.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/nodejs/bin/node]
+          args:
+            - -e
+            - >-
+              const fs = require('node:fs');
+              for (const f of fs.readdirSync('/app/bff/security/postgres').filter(n => /^[0-9]{3}_[a-z0-9_]+\.sql$/.test(n)).sort())
+              fs.copyFileSync('/app/bff/security/postgres/' + f, '/migrations/' + f);
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{- toYaml .Values.migrations.resources | nindent 12 }}
+          volumeMounts:
+            - { name: migrations, mountPath: /migrations }
+        - name: migrate
+          image: {{ .Values.postgresql.bundled.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              deadline=$(( $(date +%s) + {{ .Values.migrations.waitSeconds }} ))
+              until pg_isready -q; do
+                [ "$(date +%s)" -lt "$deadline" ] || { echo "PostgreSQL not reachable within {{ .Values.migrations.waitSeconds }}s"; pg_isready; exit 1; }
+                sleep 2
+              done
+              ls /migrations/*.sql >/dev/null
+              {
+                # Session-level lock held until psql exits. No dollar-quoted SQL here: Kubernetes collapses a doubled dollar in args.
+                echo 'SELECT pg_advisory_lock(8787001) AS locked \gset'
+                for f in /migrations/*.sql; do printf '\\echo applying %s\n\\i %s\n' "$(basename "$f")" "$f"; done
+                echo '\echo applying least-privilege roles'
+                echo '\getenv pw OKC_RUNTIME_PASSWORD'
+                printf '%s\n' "$OKC_ROLES_SQL"
+              } | psql -X -q -v ON_ERROR_STOP=1 -f -
+              echo "migrations complete"
+          env:
+            - { name: PGHOST, value: {{ include "okc.dbHost" . | quote }} }
+            - { name: PGPORT, value: {{ include "okc.dbPort" . | quote }} }
+            - { name: PGDATABASE, value: {{ .Values.postgresql.database | quote }} }
+            - { name: PGSSLMODE, value: verify-full }
+            - { name: PGSSLROOTCERT, value: /run/secrets/postgresql/ca.pem }
+            - { name: PGCONNECT_TIMEOUT, value: "5" }
+            - { name: PGOPTIONS, value: "--client-min-messages=warning" }
+            {{- if $bundled }}
+            - { name: PGUSER, value: postgres }
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "okc.generated" . }}, key: postgres-password } }
+            {{- else }}
+            - name: PGUSER
+              valueFrom: { secretKeyRef: { name: {{ .Values.postgresql.external.existingSecret }}, key: admin-username } }
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .Values.postgresql.external.existingSecret }}, key: admin-password } }
+            {{- end }}
+            - name: OKC_RUNTIME_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "okc.generated" . }}, key: runtime-password } }
+            - name: OKC_ROLES_SQL
+              value: {{ $roles | quote }}
+          securityContext:
+            runAsUser: 70
+            runAsGroup: 70
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{- toYaml .Values.migrations.resources | nindent 12 }}
+          volumeMounts:
+            - { name: migrations, mountPath: /migrations, readOnly: true }
+            - { name: postgres, mountPath: /run/secrets/postgresql, readOnly: true }
       containers:
         - name: console
           image: {{ include "okc.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - { name: http, containerPort: 8787, protocol: TCP }
+            {{- if $registration.enabled }}
+            - { name: receiver, containerPort: {{ $registration.outbound.listenPort }}, protocol: TCP }
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -127,6 +215,12 @@ spec:
             {{- else }}
             - { name: OK_CONSOLE_OBSERVED_STATE_MODE, value: fixture }
             {{- end }}
+            {{- if $registration.enabled }}
+            - { name: OK_CONSOLE_ENROLLMENT_FILE, value: /run/secrets/ok-console/enrollment/enrollment.json }
+            {{- end }}
+            {{- if $profiles }}
+            - { name: OK_CONSOLE_KUBECONFIG_PROFILES_FILE, value: /run/secrets/ok-console/access/profiles.json }
+            {{- end }}
             {{- with .Values.console.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -145,6 +239,12 @@ spec:
             {{- end }}
             {{- if .Values.producer.enabled }}
             - { name: observed-state, mountPath: /run/secrets/ok-console/observed-state, readOnly: true }
+            {{- end }}
+            {{- if $registration.enabled }}
+            - { name: enrollment, mountPath: /run/secrets/ok-console/enrollment, readOnly: true }
+            {{- end }}
+            {{- if $profiles }}
+            - { name: access, mountPath: /run/secrets/ok-console/access, readOnly: true }
             {{- end }}
       volumes:
         - name: postgres
@@ -208,3 +308,17 @@ spec:
               - { key: tls.crt, path: tls.crt }
               - { key: tls.key, path: tls.key }
         {{- end }}
+        {{- if $registration.enabled }}
+        - name: enrollment
+          configMap:
+            name: {{ include "okc.console" . }}-enrollment
+            defaultMode: 0444
+        {{- end }}
+        {{- if $profiles }}
+        - name: access
+          secret:
+            secretName: {{ $profiles }}
+            defaultMode: 0440
+        {{- end }}
+        - name: migrations
+          emptyDir: { sizeLimit: 16Mi }

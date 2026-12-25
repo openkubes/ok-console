@@ -15,7 +15,7 @@ export type KubeconfigCredential = {
 }
 
 /** D3 directory: owner-controlled configuration, read-only. */
-export type FederatedSubject = { identityId: string, displayName: string, providerId: string, subjectId: string, permissions: string[], tenantIds: string[] }
+export type FederatedSubject = { identityId: string, displayName: string, providerId: string, subjectId: string, permissions: string[] }
 export type KubernetesAccount = { clusterId: string, clusterName: string, providerId: string, subjectId: string, serviceAccount: string, namespace: string | null }
 export type Directory = { federated: FederatedSubject[], kubernetesAccounts: KubernetesAccount[] }
 /** Native mappings name a Local account by this provider ID and the account ID (ADR-046 two-role access). */

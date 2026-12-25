@@ -110,18 +110,24 @@ describe('ordinary throttle pool boundary', () => {
 describe('D3 unified user directory (read-only configuration projection)', () => {
   const origin = 'https://127.0.0.1:8787'
   const scope = { environmentId: 'community-preview', tenantIds: ['platform'] }
+  // What the browser receives: no environment or tenant tags.
   const projection = {
-    federated: [{ identityId: 'operator-1', displayName: 'Federated Operator', providerId: 'keycloak', subjectId: 'sub-1', permissions: ['clusters.read'], tenantIds: ['platform'] }],
+    federated: [{ identityId: 'operator-1', displayName: 'Federated Operator', providerId: 'keycloak', subjectId: 'sub-1', permissions: ['clusters.read'] }],
     kubernetesAccounts: [{ clusterId: 'cluster-e1', clusterName: 'e1', providerId: 'installation-local', subjectId: 'local-2', serviceAccount: 'dev-a', namespace: 'app-a' }],
+  }
+  // What the runtime configures: the same entries tagged with their environment and tenant(s).
+  const configured = {
+    federated: [{ ...projection.federated[0], environmentId: 'community-preview', tenantIds: ['platform'] }],
+    kubernetesAccounts: [{ ...projection.kubernetesAccounts[0], environmentId: 'community-preview', tenantId: 'platform' }],
   }
   // A pool answering the two queries the directory runs: the singleton state lock and the actor's account row.
   const poolFor = (row) => ({ connect: async () => ({ release: () => {}, query: async (sql) =>
     sql.startsWith('SELECT * FROM ok_identity.state') ? { rowCount: 1, rows: [{ initialized: true }] }
       : sql.startsWith('SELECT * FROM ok_identity.accounts WHERE id=$1') ? { rows: row ? [row] : [] } : { rows: [], rowCount: 0 } }) })
   const context = (permissions = ['local.users.admin']) => ({ subject: { id: 'admin-1', method: 'Local' }, scope, permissions, authorizationRevision: 'local:admin-1:3' })
-  const identity = async (row) => {
+  const identity = async (row, directory = configured) => {
     const { LocalIdentity } = await import('./localIdentity.mjs')
-    return new LocalIdentity({ pool: poolFor(row), sessions: {}, throttle: {}, scope, authorizationRevision: 'x', directory: () => projection })
+    return new LocalIdentity({ pool: poolFor(row), sessions: {}, throttle: {}, scope, authorizationRevision: 'x', directory: () => directory })
   }
   it('returns the configured federated subjects and Kubernetes accounts to an enabled Local administrator only', async () => {
     const admin = { id: 'admin-1', enabled: true, administrator: true, revision: 3 }
@@ -129,6 +135,30 @@ describe('D3 unified user directory (read-only configuration projection)', () =>
     await expect((await identity({ ...admin, administrator: false })).manage('directory', context(), {}, 'corr')).rejects.toMatchObject({ status: 403 })
     await expect((await identity({ ...admin, enabled: false })).manage('directory', context(), {}, 'corr')).rejects.toMatchObject({ status: 403 })
     await expect((await identity(admin)).manage('directory', context(['clusters.read']), {}, 'corr')).rejects.toMatchObject({ status: 403 })
+  })
+  it('never discloses another tenant or environment: foreign and untagged entries are omitted, tags are stripped', async () => {
+    const admin = { id: 'admin-1', enabled: true, administrator: true, revision: 3 }
+    const subject = (identityId, tags) => ({ identityId, displayName: identityId, providerId: 'keycloak', subjectId: `${identityId}-sub`, permissions: ['clusters.read'], ...tags })
+    const account = (clusterName, tags) => ({ clusterId: `cluster-${clusterName}`, clusterName, providerId: 'keycloak', subjectId: 'x-sub', serviceAccount: 'sa', namespace: 'ns', ...tags })
+    const result = await (await identity(admin, {
+      federated: [
+        subject('own', { environmentId: 'community-preview', tenantIds: ['platform'] }),
+        subject('shared', { environmentId: 'community-preview', tenantIds: ['tenant-b', 'platform'] }),
+        subject('foreign', { environmentId: 'community-preview', tenantIds: ['tenant-b'] }),
+        subject('other-environment', { environmentId: 'production', tenantIds: ['platform'] }),
+        subject('untagged', {}),
+      ],
+      kubernetesAccounts: [
+        account('own', { environmentId: 'community-preview', tenantId: 'platform' }),
+        account('foreign', { environmentId: 'community-preview', tenantId: 'tenant-b' }),
+        account('other-environment', { environmentId: 'production', tenantId: 'platform' }),
+        account('untagged', {}),
+      ],
+    })).manage('directory', context(), {}, 'corr')
+    expect(result.federated.map(item => item.identityId)).toEqual(['own', 'shared'])
+    expect(result.kubernetesAccounts.map(item => item.clusterName)).toEqual(['own'])
+    // The other tenant's name never reaches the browser, not even through a subject shared with this tenant.
+    expect(JSON.stringify(result)).not.toMatch(/tenant-b|tenantId|environmentId|production/)
   })
   it('is a session-bound GET: no session 401, POST 405', async () => {
     const manage = vi.fn(async () => projection)

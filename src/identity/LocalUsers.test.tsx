@@ -157,7 +157,7 @@ describe('OK-260 Users page', () => {
 
   it('lists federated identities and each user\'s Kubernetes accounts read-only from the directory (D3)', async () => {
     const directory: Directory = {
-      federated: [{ identityId: 'op-1', displayName: 'Federated Operator', providerId: 'keycloak', subjectId: 'sub-1', permissions: ['clusters.read'], tenantIds: ['platform'] }],
+      federated: [{ identityId: 'op-1', displayName: 'Federated Operator', providerId: 'keycloak', subjectId: 'sub-1', permissions: ['clusters.read'] }],
       kubernetesAccounts: [
         { clusterId: 'cluster-e1', clusterName: 'e1', providerId: 'installation-local', subjectId: bob.id, serviceAccount: 'dev-bob', namespace: 'app-bob' },
         { clusterId: 'cluster-e1', clusterName: 'e1', providerId: 'keycloak', subjectId: 'sub-1', serviceAccount: 'dev-op', namespace: null },

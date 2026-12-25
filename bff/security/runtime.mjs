@@ -412,8 +412,9 @@ export const createSessionRuntime = async ({
         providerId,
         environmentId,
       )
+      // Tagged with environment and tenants for LocalIdentity.directoryView, which filters and strips the tags.
       directoryFederated = subjects.map(item => ({ identityId: item.identityId, displayName: item.displayName, providerId,
-        subjectId: item.providerSubject, permissions: [...item.permissions], tenantIds: [...item.tenantIds] }))
+        subjectId: item.providerSubject, permissions: [...item.permissions], environmentId, tenantIds: [...item.tenantIds] }))
       const redirectUri = `${expectedOrigin}/api/console/v0/auth/oidc/callback`
       const successRedirect = localRedirect(env.OK_CONSOLE_OIDC_SUCCESS_REDIRECT ?? '/', expectedOrigin)
       const discover = () => oidcProtocolFactory({
@@ -638,7 +639,8 @@ export const createSessionRuntime = async ({
       const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader)
       directoryKubernetesAccounts = [...profiles.values()].flatMap(profile => (profile.nativeIssuer?.accounts ?? []).map(account => ({
         clusterId: profile.nativeIssuer.clusterId, clusterName: profile.nativeIssuer.clusterName, providerId: account.providerId,
-        subjectId: account.subjectId, serviceAccount: account.serviceAccount.name, namespace: account.namespace ?? null })))
+        subjectId: account.subjectId, serviceAccount: account.serviceAccount.name, namespace: account.namespace ?? null,
+        environmentId: profile.nativeIssuer.environmentId, tenantId: profile.nativeIssuer.tenantId })))
       if (profiles.size) kubeconfig = createKubeconfigService({
         profiles, routes: settings.routes, store, pepper: authenticationAuditPepper,
         primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,

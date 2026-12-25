@@ -84,6 +84,18 @@ export class LocalIdentity {
     } else if (context.subject.method !== 'Bootstrap' || permission === ADMIN
       || context.authorizationRevision !== this.authorizationRevision) throw new IdentityError(403)
   }
+  // The directory shows only this installation's environment and tenant. Entries are tagged with their environment and
+  // tenant(s) by the runtime; an untagged or foreign entry is omitted (fail closed). Only allowlisted fields leave the server.
+  directoryView() {
+    const { environmentId, tenantIds: [tenantId] } = this.scope
+    const { federated = [], kubernetesAccounts = [] } = this.directory()
+    return {
+      federated: federated.filter(subject => subject.environmentId === environmentId && Array.isArray(subject.tenantIds) && subject.tenantIds.includes(tenantId))
+        .map(({ identityId, displayName, providerId, subjectId, permissions }) => ({ identityId, displayName, providerId, subjectId, permissions: [...permissions] })),
+      kubernetesAccounts: kubernetesAccounts.filter(account => account.environmentId === environmentId && account.tenantId === tenantId)
+        .map(({ clusterId, clusterName, providerId, subjectId, serviceAccount, namespace }) => ({ clusterId, clusterName, providerId, subjectId, serviceAccount, namespace })),
+    }
+  }
   async manage(operation, context, input, correlationId) {
     if (operation === 'recover' && !this.recoveryEnabled) throw new IdentityError(403)
     const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : operation === 'set-policy' ? POLICY : ADMIN
@@ -97,7 +109,7 @@ export class LocalIdentity {
       if (operation === 'policy') return { policy: await this.policy(db) }
       // Unified user directory (D3): owner-controlled configuration only, read-only. Federated subjects come from the
       // OIDC subject mapping file, Kubernetes accounts from the native issuer mappings of the kubeconfig profiles.
-      if (operation === 'directory') return this.directory()
+      if (operation === 'directory') return this.directoryView()
       if (operation === 'set-policy') return this.setPolicy(db, context, input, correlationId)
       if (operation === 'list') {
         const result = await db.query('SELECT id,username,enabled,administrator,super_admin,created_at,reset_digest FROM ok_identity.accounts ORDER BY username LIMIT 1000')

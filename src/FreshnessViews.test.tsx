@@ -173,7 +173,7 @@ it('Overview: Unknown placement suppresses its hosting cluster', async () => {
 })
 it('Overview: valid Current empty fleet', async () => {
   await mount('overview', 'Current', { empty: true })
-  expect(screen.getByText('No clusters observed')).toBeVisible()
+  expect(screen.getByText('No clusters yet')).toBeVisible()
   expect(document.querySelector('.snapshot')).toHaveTextContent('Current observation')
   expect(document.querySelector('.snapshot')).not.toHaveTextContent('Unknown')
 })
@@ -429,7 +429,7 @@ it('R3 Retry clears the error, renders loading, and double-click cannot overlap'
   const retry = screen.getByRole('button', { name: 'Retry safely' })
   fireEvent.click(retry); fireEvent.click(retry)
   expect(screen.queryByRole('alert')).toBeNull()
-  expect(screen.getByText('Loading contract-aligned platform view…')).toBeVisible()
+  expect(screen.getByText('Loading your platform…')).toBeVisible()
   expect(getSnapshot).toHaveBeenCalledTimes(2)
   await act(async () => { resolve({ ...structuredClone((await import('./data/fixtures')).platformFixture), source: 'bff' }) })
 })

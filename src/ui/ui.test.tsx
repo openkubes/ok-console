@@ -135,3 +135,38 @@ describe('ScopeSelect', () => {
     expect(within(cluster).getByRole('option', { name: 'Select a cluster' })).toBeDisabled()
   })
 })
+
+describe('DataTable column roles', () => {
+  it('marks numeric and secondary columns on header and cells and truncates with a title', async () => {
+    const { DataTable } = await import('./DataTable')
+    type Row = { id: string, name: string, count: number }
+    render(<DataTable label="Rows" rows={[{ id: '1', name: 'a-very-long-resource-name', count: 12 }] as Row[]} rowKey={row => row.id} columns={[
+      { id: 'name', header: 'Name', rowHeader: true, title: row => row.name, cell: row => row.name },
+      { id: 'count', header: 'Count', numeric: true, cell: row => row.count },
+      { id: 'note', header: 'Note', secondary: true, cell: () => 'detail' },
+    ]}/>)
+    expect(screen.getByRole('columnheader', { name: 'Count' })).toHaveClass('ui-num')
+    expect(screen.getByRole('cell', { name: '12' })).toHaveClass('ui-num')
+    expect(screen.getByRole('columnheader', { name: 'Note' })).toHaveClass('ui-secondary')
+    expect(screen.getByRole('cell', { name: 'detail' })).toHaveClass('ui-secondary')
+    expect(screen.getByTitle('a-very-long-resource-name')).toHaveClass('ui-truncate')
+  })
+})
+
+describe('StateMessage with a title', () => {
+  it('renders a page-level state with its own heading', async () => {
+    const { StateMessage } = await import('./StateMessage')
+    render(<StateMessage kind="empty" title="No clusters yet">Clusters appear once registered.</StateMessage>)
+    expect(within(screen.getByRole('status')).getByRole('heading', { name: 'No clusters yet' })).toBeInTheDocument()
+  })
+})
+
+describe('PageHeader', () => {
+  it('renders eyebrow, title, description and actions', async () => {
+    const { PageHeader } = await import('./PageHeader')
+    render(<PageHeader eyebrow="Fleet" title="Clusters" description="All clusters." action={<button type="button">Register</button>}/>)
+    expect(screen.getByRole('heading', { level: 1, name: 'Clusters' })).toBeInTheDocument()
+    expect(screen.getByText('Fleet')).toHaveClass('eyebrow')
+    expect(screen.getByRole('button', { name: 'Register' }).closest('.page-title-actions')).not.toBeNull()
+  })
+})

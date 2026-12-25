@@ -27,3 +27,20 @@ th[aria-sort="none"] .ui-table-sort-mark { opacity: .35; }
 /* Wide lists scroll horizontally on narrow screens instead of breaking words. */
 .ui-table tr.table-row { overflow-wrap: normal; }
 .ui-table.cluster-table table { min-width: 760px; }
+/* Column roles: numbers align right with tabular figures; secondary detail yields on narrow screens; long values
+   truncate to one line with the full value in the title. */
+.ui-table :is(th, td).ui-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ui-table thead th.ui-num .ui-table-sort { flex-direction: row-reverse; }
+.ui-truncate { display: block; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-table thead th { white-space: nowrap; letter-spacing: .02em; }
+.ui-table tbody tr:last-child > * { border-bottom: 0; }
+@media (max-width: 640px) {
+  .ui-table .ui-secondary { display: none; }
+  .ui-table :is(th, td) { padding: 10px 12px; }
+}
+/* Page-level states: an empty or unavailable view with its own heading. */
+.ui-state p { margin: 0; }
+.ui-state-body { min-width: 0; }
+.ui-state-title { margin: 0 0 4px; font-size: 15px; line-height: 1.35; }
+.ui-state-block { padding: 18px 20px; }
+.ui-state-block .ui-state-title + p { color: var(--ui-text-muted, var(--muted)); }

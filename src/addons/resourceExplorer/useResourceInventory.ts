@@ -47,7 +47,8 @@ export function useResourceInventory(data: PlatformSnapshot, generation: number,
     if (!key || !clusterId || !consoleData.getResourceInventory) return
     let active = true
     const controller = new AbortController()
-    void consoleData.getResourceInventory(clusterId, selected, controller).then(result => {
+    // Promise.resolve: a data adapter that answers synchronously (or not at all) is treated as an empty answer.
+    void Promise.resolve(consoleData.getResourceInventory(clusterId, selected, controller)).then(result => {
       if (active) setRead({ key, ...result })
     }).catch((error: unknown) => {
       if (!active) return

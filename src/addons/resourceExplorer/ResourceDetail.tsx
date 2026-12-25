@@ -4,6 +4,7 @@ import { DataTable } from '../../ui/DataTable'
 import { Drawer } from '../../ui/Drawer'
 import { StateMessage } from '../../ui/StateMessage'
 import { Tabs } from '../../ui/Tabs'
+import { formatObservedAt } from '../../formatObservedAt'
 import { fieldsFor } from './kindViews'
 import { StatusBadge } from './StatusBadge'
 import { eventsAbout, kindMeta, relationships, shown, statusOf, type AnyItem, type Link, type ObservedResourceInventory, type ResourceKindKey } from './model'
@@ -24,17 +25,17 @@ function Related({ inventory, kind, item, onNavigate }: { inventory: ObservedRes
         <span className="resource-relation-label">{reference.label}</span>
         <span className="resource-relation-kind">{reference.kubernetesKind}</span>
         {reference.link ? <button type="button" className="text-button" onClick={() => onNavigate(reference.link!)}>{reference.name}</button>
-          : <span>{reference.name} <small>(not released to this view)</small></span>}
+          : <span>{reference.name} <small>(not visible to you)</small></span>}
       </li>)}
-    </ul> : <p className="workload-scope-note">No relationships can be derived from the released fields.</p>}
+    </ul> : <p className="workload-scope-note">No related resources found.</p>}
     {kind !== 'events' && <>
       <h3 className="resource-detail-heading">Events</h3>
-      {inventory.kinds.events.status !== 'observed' ? <p className="workload-scope-note">Events are {inventory.kinds.events.status} for this view.</p>
+      {inventory.kinds.events.status !== 'observed' ? <p className="workload-scope-note">{inventory.kinds.events.status === 'withheld' ? 'Events are hidden — you don\'t have access.' : 'Events are not reported by this cluster.'}</p>
         : events.length ? <DataTable label={`Events about ${item.name}`} rows={events} rowKey={event => event.uid} columns={[
           { id: 'type', header: 'Type', cell: event => <StatusBadge status={statusOf('events', event)}/> },
           { id: 'reason', header: 'Reason', cell: event => shown(event.reason) },
-          { id: 'count', header: 'Count', cell: event => shown(event.count) },
-          { id: 'lastSeen', header: 'Last seen', cell: event => event.lastSeen ? new Date(event.lastSeen).toLocaleString() : 'Unknown' },
+          { id: 'count', header: 'Count', numeric: true, cell: event => shown(event.count) },
+          { id: 'lastSeen', header: 'Last seen', cell: event => event.lastSeen ? formatObservedAt(event.lastSeen) : 'Unknown' },
         ]}/> : <p className="workload-scope-note">No events about this {kindMeta(kind).singular} were observed.</p>}
     </>}
   </>
@@ -49,14 +50,14 @@ function KindTab({ kind, item }: { kind: ResourceKindKey, item: AnyItem }) {
       { id: 'state', header: 'State', cell: container => container.state },
       { id: 'reason', header: 'Reason', cell: container => shown(container.reason) },
       { id: 'ready', header: 'Ready', cell: container => shown(container.ready) },
-      { id: 'restarts', header: 'Restarts', cell: container => shown(container.restarts) },
+      { id: 'restarts', header: 'Restarts', numeric: true, cell: container => shown(container.restarts) },
     ]}/> : <StateMessage kind="empty">Container status is unavailable.</StateMessage>
   }
   if (kind === 'services') {
     const service = item as ServiceItem
     return service.ports.length ? <DataTable label={`${service.name} ports`} rows={service.ports} rowKey={port => `${port.port}/${port.protocol}`} columns={[
       { id: 'name', header: 'Name', cell: port => shown(port.name) },
-      { id: 'port', header: 'Port', cell: port => port.port },
+      { id: 'port', header: 'Port', numeric: true, cell: port => port.port },
       { id: 'protocol', header: 'Protocol', cell: port => port.protocol },
       { id: 'target', header: 'Target port', cell: port => shown(port.targetPort) },
     ]}/> : <StateMessage kind="empty">This Service exposes no ports.</StateMessage>
@@ -83,12 +84,12 @@ export function ResourceDetail({ inventory, kind, item, onNavigate, onClose }: {
     <section className="workload-inventory-detail" aria-label={`${item.name} details`}>
       <Tabs id="resource-detail-tabs" label={`${item.name} detail`} tabs={tabs} value={tabs.includes(tab) ? tab : 'Overview'} onChange={setTab}>
         {tab === 'Overview' ? <>
-          <p className="workload-scope-note">Read-only summary released by the Console server. It is not the Kubernetes object: specification,
-            annotations, environment, commands, volumes, probes, messages and Pod addresses are never released.</p>
-          <FieldTable label={`${item.name} released fields`} rows={fieldsFor(kind, item, inventory.observedAt)}/>
+          <FieldTable label={`${item.name} fields`} rows={fieldsFor(kind, item, inventory.observedAt)}/>
+          <p className="workload-scope-note resource-detail-note">A read-only summary, not the full Kubernetes object: specification, annotations,
+            environment, commands, volumes, probes, messages and Pod addresses are never shown.</p>
         </> : tab === 'Related' ? <Related inventory={inventory} kind={kind} item={item} onNavigate={onNavigate}/>
           : tab === 'Labels' ? (labels.length ? <FieldTable label={`${item.name} labels`} rows={labels.map(([key, value]) => [key, value || '""'])}/>
-            : <StateMessage kind="empty">No labels were released for this {meta.singular}.</StateMessage>)
+            : <StateMessage kind="empty">No labels shown for this {meta.singular}.</StateMessage>)
             : <KindTab kind={kind} item={item}/>}
       </Tabs>
     </section>

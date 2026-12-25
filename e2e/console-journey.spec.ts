@@ -9,7 +9,7 @@ const expectOverview = async (page: Page) => {
 
 const openManagementEvidence = async (page: Page) => {
   await openPrimaryNavigation(page)
-  await page.getByRole('link', { name: /Clusters Lifecycle contracts/ }).click()
+  await page.getByRole('link', { name: /Clusters Health, resources & access/ }).click()
   await expect(page.getByRole('heading', { name: 'Clusters' })).toBeVisible()
   await page.getByRole('button', { name: 'Open ok-mgmt', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'ok-mgmt' })).toBeVisible()

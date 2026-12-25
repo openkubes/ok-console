@@ -3,6 +3,8 @@ import type { PlatformSnapshot } from '../domain/contracts'
 import type { AddOn } from './contract'
 import { addOns as registeredAddOns } from './registry'
 import { addOnHref, addOnRoute } from './routes'
+import { PageHeader } from '../ui/PageHeader'
+import { StateMessage } from '../ui/StateMessage'
 
 const subscribe = (onChange: () => void) => {
   window.addEventListener('hashchange', onChange)
@@ -33,10 +35,10 @@ export function AddOnCard({ addOn }: { addOn: AddOn }) {
 
 function AddOnsCatalog({ addOns, unknown }: { addOns: readonly AddOn[]; unknown: boolean }) {
   return <>
-    <header className="page-title"><div><span className="eyebrow">Console</span><h1>Add-ons</h1><p>Add-ons are built into this Console release by OpenKubes. They show only data that the Console server releases to your session.</p></div></header>
+    <PageHeader eyebrow="Extensions" title="Add-ons" description="Add-ons are built into this Console release by OpenKubes. They show only data you have access to."/>
     {unknown && <p role="status">This add-on is not part of this Console release.</p>}
     {addOns.length === 0
-      ? <div className="empty-state"><h2>No add-ons available</h2><p>This Console release includes no add-ons.</p></div>
+      ? <StateMessage kind="empty" title="No add-ons available">This Console release includes no add-ons.</StateMessage>
       : <section className="capability-grid addon-grid" aria-label="Available add-ons">{addOns.map((addOn) => <AddOnCard key={addOn.id} addOn={addOn}/>)}</section>}
   </>
 }

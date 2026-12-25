@@ -3,7 +3,7 @@ import { normalizeWorkloadInventory, type WorkloadInventory } from '../bff/workl
 // @ts-expect-error The BFF release filter is plain ESM without declarations; these tests exercise the real filter.
 import { restrictSnapshot } from '../bff/security/assignments.mjs'
 import {
-  EVENT_LIMIT, HOTSPOT_LIMIT, countReadiness, fleetReadiness, orderEvents, restrictedProjection, workloadHealth,
+  EVENT_LIMIT, HOTSPOT_LIMIT, countReadiness, fleetReadiness, orderEvents, resourceSummary, restrictedProjection, workloadHealth,
   type RecentEvent,
 } from './clusterHealthModel'
 
@@ -176,5 +176,30 @@ describe('fleet readiness', () => {
       .toEqual({ state: 'observed', value: { Ready: 2, Pending: 0, Failed: 0, Unknown: 1, total: 3 } })
     expect(fleetReadiness(undefined, ['Ready', 'Failed'], true)).toEqual({ state: 'observed', value: countReadiness(['Ready', 'Failed']) })
     expect(fleetReadiness({ total: 3, ready: 3, pending: 0, failed: 0, unknown: 0 }, [], false)).toEqual({ state: 'unavailable' })
+  })
+})
+
+describe('resourceSummary', () => {
+  const kind = <T>(items: T[], status: 'observed' | 'forbidden' | 'unavailable' | 'withheld' = 'observed', truncated = false) => ({ status, truncated, items })
+  it('counts Nodes ready, Namespaces, Pods running and ready, and fully available Deployments', () => {
+    const summary = resourceSummary({
+      nodes: kind([{ ready: 'True', unschedulable: false }, { ready: 'False', unschedulable: false }, { ready: 'Unknown', unschedulable: false }]),
+      namespaces: kind([{}, {}], 'observed', true),
+      pods: kind([{ phase: 'Running', ready: 'True' }, { phase: 'Running', ready: 'False' }, { phase: 'Pending', ready: 'False' }]),
+      deployments: kind([{ replicas: { desired: 2, available: 2 } }, { replicas: { desired: 2, available: 1 } }, { replicas: { desired: null, available: 1 } }]),
+    })
+    expect(summary).toEqual({
+      nodes: { state: 'observed', value: { total: 3, good: 1, truncated: false } },
+      namespaces: { state: 'observed', value: { total: 2, good: null, truncated: true } },
+      pods: { state: 'observed', value: { total: 3, good: 1, truncated: false } },
+      deployments: { state: 'observed', value: { total: 3, good: 1, truncated: false } },
+    })
+  })
+  it('reports a hidden kind as withheld and a forbidden or unavailable kind as not reported, never as zero', () => {
+    const summary = resourceSummary({ nodes: kind([], 'withheld'), namespaces: kind([], 'forbidden'), pods: kind([], 'unavailable'), deployments: kind([]) })
+    expect(summary.nodes).toEqual({ state: 'withheld' })
+    expect(summary.namespaces).toEqual({ state: 'not-reported' })
+    expect(summary.pods).toEqual({ state: 'not-reported' })
+    expect(summary.deployments).toEqual({ state: 'observed', value: { total: 0, good: 0, truncated: false } })
   })
 })

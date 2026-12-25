@@ -4,7 +4,7 @@ import { formatObservedAt } from './formatObservedAt'
 import { DataTable } from './ui/DataTable'
 import {
   GAP_LABEL, GAP_NOTE, MAX_DEPLOYMENTS, MAX_PODS_PER_DEPLOYMENT, POD_PHASES, READINESS,
-  type Gap, type Measured, type ReadinessCounts, type RecentEvent, type RestartHotspot, type WorkloadHealthView,
+  type Gap, type Measured, type ReadinessCounts, type RecentEvent, type ResourceCount, type ResourceSummary, type RestartHotspot, type WorkloadHealthView,
 } from './clusterHealthModel'
 import './clusterHealth.css'
 
@@ -75,8 +75,8 @@ export function FleetReadiness({ readiness }: { readiness: Measured<ReadinessCou
     {readiness.state === 'observed'
       ? readiness.value.total
         ? <><ReadinessDonut title="Cluster readiness" counts={readiness.value} noun="cluster"/>
-          <p className="health-coverage">Readiness of the {plural(readiness.value.total, 'cluster')} visible to this session, from current cluster observations. Node readiness is not yet released.</p></>
-        : <p className="health-coverage">No clusters are visible to this session, so no readiness is shown.</p>
+          <p className="health-coverage">Readiness of the {plural(readiness.value.total, 'cluster')} you can access, from their latest observations.</p></>
+        : <p className="health-coverage">No clusters are visible to you, so no readiness is shown.</p>
       : <div className="fleet-readiness-gap"><span className="readiness-donut-title">Cluster readiness</span>
         <strong className="health-gap">{GAP_LABEL[readiness.state]}</strong><small>Not available while cluster observations are incomplete.</small></div>}
   </section>
@@ -101,7 +101,7 @@ function RestartHotspots({ restarts }: { restarts: Extract<WorkloadHealthView, {
       : !restarts.value.hotspots.length ? <p className="health-coverage">No restarts observed in {plural(restarts.value.containers, 'container')}.</p>
       : <DataTable<RestartHotspot> label="Restart hotspots" className="health-table" rows={restarts.value.hotspots} rowKey={row => row.key} columns={[
         { id: 'container', header: 'Container', rowHeader: true, cell: row => <><strong>{row.container}</strong><small className="health-cell-sub">{row.namespace}/{row.pod}</small></> },
-        { id: 'restarts', header: 'Restarts', sortValue: row => row.restarts, cell: row => row.restarts, cellClassName: 'health-numeric' },
+        { id: 'restarts', header: 'Restarts', sortValue: row => row.restarts, cell: row => row.restarts, numeric: true },
         { id: 'state', header: 'State', cell: row => row.reason ? `${row.state} · ${row.reason}` : row.state },
       ]}/>}
     {restarts.state === 'observed' && restarts.value.withoutCount > 0 &&
@@ -120,7 +120,7 @@ export function RecentEvents({ events }: { events: Extract<WorkloadHealthView, {
         { id: 'type', header: 'Type', sortValue: row => row.type === 'Warning' ? 0 : 1,
           cell: row => row.type === 'Warning' ? <span className="status status-pending">Warning</span> : <span className="health-normal">Normal</span> },
         { id: 'reason', header: 'Reason', sortValue: row => row.reason ?? '', cell: row => row.reason ?? 'Unknown' },
-        { id: 'count', header: 'Count', sortValue: row => row.count ?? -1, cell: row => row.count ?? 'Unknown', cellClassName: 'health-numeric' },
+        { id: 'count', header: 'Count', sortValue: row => row.count ?? -1, cell: row => row.count ?? 'Unknown', numeric: true },
         { id: 'object', header: 'Object', rowHeader: true, sortValue: row => `${row.namespace}/${row.objectName}`,
           cell: row => <><strong>{row.objectKind}</strong><small className="health-cell-sub">{row.namespace}/{row.objectName}</small></> },
         { id: 'observed', header: 'Observed', sortValue: row => row.observedAt ? Date.parse(row.observedAt) : 0,
@@ -128,20 +128,20 @@ export function RecentEvents({ events }: { events: Extract<WorkloadHealthView, {
       ]}/>}
     {events.state === 'observed' && <p className="health-coverage">
       {events.value.total > events.value.rows.length ? `Showing ${events.value.rows.length} of ${events.value.total} events. ` : ''}
-      {events.value.objectsWithoutEvents > 0 ? `Events not released for ${plural(events.value.objectsWithoutEvents, 'object')}. ` : ''}
-      Up to 20 events per object; event messages are not released.</p>}
+      {events.value.objectsWithoutEvents > 0 ? `Events not reported for ${plural(events.value.objectsWithoutEvents, 'object')}. ` : ''}
+      Up to 20 events per object. Event messages are not shown.</p>}
   </article>
 }
 
 function CoverageNote({ health }: { health: Extract<WorkloadHealthView, { status: 'observed' }> }) {
   const namespaces = health.namespaces
   const bounds = [
-    health.deploymentsBounded ? `the inventory is bounded at ${MAX_DEPLOYMENTS} Deployments, so more may exist` : '',
-    health.pods.state === 'observed' && health.pods.value.bounded ? `Pods are bounded at ${MAX_PODS_PER_DEPLOYMENT} per Deployment` : '',
+    health.deploymentsBounded ? `at most ${MAX_DEPLOYMENTS} Deployments are listed, so more may exist` : '',
+    health.pods.state === 'observed' && health.pods.value.bounded ? `at most ${MAX_PODS_PER_DEPLOYMENT} Pods per Deployment are listed` : '',
   ].filter(Boolean)
   return <p className="health-coverage" role="note">
-    Workload figures cover the configured namespaces only{namespaces.length ? ` (${namespaces.join(', ')})` : ''}, not the whole cluster.
-    {bounds.length ? ` Also, ${bounds.join('; ')}.` : ''} Allocation and utilization are not observed.
+    Workload figures cover the observed namespaces only{namespaces.length ? ` (${namespaces.join(', ')})` : ''}, not the whole cluster.
+    {bounds.length ? ` Also, ${bounds.join('; ')}.` : ''} CPU and memory usage are not reported.
   </p>
 }
 
@@ -151,8 +151,10 @@ const readinessTone = (readiness: Readiness) => readiness === 'Ready' ? 'green' 
  * Cluster detail health: readiness from the cluster summary and counts from the cluster's released workload inventory.
  * `readinessBadge` and `readinessNote` come from the cluster view so readiness reads the same everywhere.
  */
-export function ClusterHealth({ clusterName, readiness, readinessBadge, readinessNote, health }: {
+export function ClusterHealth({ clusterName, readiness, readinessBadge, readinessNote, health, resources }: {
   clusterName: string; readiness: Readiness; readinessBadge: ReactNode; readinessNote: string; health: WorkloadHealthView
+  /** Cluster resource figures (ClusterResources), shown below the readiness tiles. */
+  resources?: ReactNode
 }) {
   const readinessTile = <HealthTile label="Cluster readiness" value={readinessBadge} note={readinessNote} tone={readinessTone(readiness)}/>
   if (health.status !== 'observed') return <section className="cluster-health" aria-labelledby="cluster-health-heading">
@@ -162,6 +164,7 @@ export function ClusterHealth({ clusterName, readiness, readinessBadge, readines
       {gapTile('Workload inventory', health.status, 'blue', health.status === 'not-reported'
         ? `${clusterName} reports no workload inventory.` : GAP_NOTE[health.status])}
     </div>
+    {resources}
   </section>
   const { deployments, pods, restarts, events } = health
   const restarting = restarts.state === 'observed' ? restarts.value.restarting : 0
@@ -182,11 +185,12 @@ export function ClusterHealth({ clusterName, readiness, readinessBadge, readines
         : <HealthTile label="Pods ready" tone="orange" value={<>{pods.value.readiness.Ready}<span className="health-of"> of {pods.value.total}</span></>}
           note={[`${pods.value.phases.Running} running`, pods.value.phases.Pending ? `${pods.value.phases.Pending} pending` : '',
             pods.value.phases.Failed ? `${pods.value.phases.Failed} failed` : '',
-            pods.value.deploymentsWithoutPods ? `Pods not released for ${plural(pods.value.deploymentsWithoutPods, 'Deployment')}` : ''].filter(Boolean).join(' · ')}/>}
+            pods.value.deploymentsWithoutPods ? `Pods not reported for ${plural(pods.value.deploymentsWithoutPods, 'Deployment')}` : ''].filter(Boolean).join(' · ')}/>}
       {restarts.state !== 'observed' ? gapTile('Restarting containers', restarts.state, 'red')
         : <HealthTile label="Restarting containers" tone="red" value={<>{restarting}<span className="health-of"> of {restarts.value.containers}</span></>}
           note={restarting ? `Most restarts: ${restarts.value.hotspots[0].container} (${restarts.value.hotspots[0].restarts})` : 'No restarts observed'}/>}
     </div>
+    {resources}
     <div className="cluster-health-charts">
       <article className="panel health-panel" aria-labelledby="health-pods-heading">
         <div className="panel-title"><div><span className="eyebrow">Pods</span><h3 id="health-pods-heading">Pod readiness</h3></div></div>
@@ -198,5 +202,43 @@ export function ClusterHealth({ clusterName, readiness, readinessBadge, readines
       <RestartHotspots restarts={restarts}/>
     </div>
     <RecentEvents events={events}/>
+  </section>
+}
+
+const RESOURCE_TILES: Array<{ key: keyof ResourceSummary; label: string; noun: string; good?: string; tone: string }> = [
+  { key: 'nodes', label: 'Nodes', noun: 'Node', good: 'ready', tone: 'blue' },
+  { key: 'namespaces', label: 'Namespaces', noun: 'Namespace', tone: 'green' },
+  { key: 'pods', label: 'Pods', noun: 'Pod', good: 'running and ready', tone: 'orange' },
+  { key: 'deployments', label: 'Deployments', noun: 'Deployment', good: 'fully available', tone: 'blue' },
+]
+const RESOURCE_GAP_NOTE: Partial<Record<Gap, string>> = {
+  'not-reported': 'Not reported by this cluster.',
+  withheld: 'Hidden — you don\'t have access.',
+}
+
+function resourceTile({ key, label, noun, good, tone }: typeof RESOURCE_TILES[number], value: Measured<ResourceCount>) {
+  if (value.state !== 'observed') return <HealthTile key={key} label={label} tone={tone} value={<span className="health-gap">{GAP_LABEL[value.state]}</span>}
+    note={RESOURCE_GAP_NOTE[value.state] ?? GAP_NOTE[value.state]}/>
+  const { total, good: count, truncated } = value.value
+  const more = truncated ? '+' : ''
+  return <HealthTile key={key} label={label} tone={tone}
+    value={good && count !== null ? <>{count}<span className="health-of"> of {total}{more}</span></> : `${total}${more}`}
+    note={[good && count !== null ? `${count} ${good}` : plural(total, noun), truncated ? 'list limit reached, more may exist' : ''].filter(Boolean).join(' · ')}/>
+}
+
+/**
+ * Cluster resources from the cluster's resource inventory: Nodes, Namespaces, Pods and Deployments. `state` explains a
+ * missing inventory (loading, stale, hidden, not reported); every figure is counted, never estimated.
+ */
+export function ClusterResources({ summary, state, observedAt, sample = false }: {
+  summary?: ResourceSummary; state?: Gap; observedAt?: string; sample?: boolean
+}) {
+  return <section className="cluster-resources" aria-labelledby="cluster-resources-heading">
+    <div className="cluster-health-header"><h3 id="cluster-resources-heading">Cluster resources</h3>
+      {summary && observedAt && <small>{sample ? 'Sample data · ' : ''}Observed {formatObservedAt(observedAt)}</small>}</div>
+    <div className="cluster-health-tiles">
+      {summary ? RESOURCE_TILES.map(tile => resourceTile(tile, summary[tile.key]))
+        : RESOURCE_TILES.map(tile => resourceTile(tile, { state: state ?? 'not-reported' }))}
+    </div>
   </section>
 }

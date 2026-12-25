@@ -29,8 +29,8 @@ const show = (health: WorkloadHealthView) => render(<ClusterHealth clusterName="
 it('shows tiles, a labelled readiness donut, restart hotspots and Warning-first events with coverage', () => {
   show(workloadHealth({ inventory: live, live, loading: false, restricted: false }))
   const section = screen.getByRole('region', { name: 'Cluster health' })
-  expect(within(section).getByRole('note')).toHaveTextContent('cover the configured namespaces only (team-a), not the whole cluster')
-  expect(within(section).getByRole('note')).toHaveTextContent('Allocation and utilization are not observed.')
+  expect(within(section).getByRole('note')).toHaveTextContent('cover the observed namespaces only (team-a), not the whole cluster')
+  expect(within(section).getByRole('note')).toHaveTextContent('CPU and memory usage are not reported.')
   expect(within(section).getByText('Deployments available').closest('article')).toHaveTextContent('0 of 1')
   expect(within(section).getByText('Deployments available').closest('article')).toHaveTextContent('1 of 2 desired replicas available')
   expect(within(section).getByText('Pods ready').closest('article')).toHaveTextContent('1 of 2')
@@ -45,7 +45,7 @@ it('shows tiles, a labelled readiness donut, restart hotspots and Warning-first 
   const rows = within(events).getAllByRole('row').slice(1)
   expect(rows.map(row => row.querySelector('td')?.textContent)).toEqual(['Warning', 'Normal'])
   expect(rows[0]).toHaveTextContent('BackOff5Podteam-a/api-22026-12-25 09:00:00 UTC')
-  expect(screen.getByText(/Events not released for 1 object\./)).toBeVisible()
+  expect(screen.getByText(/Events not reported for 1 object\./)).toBeVisible()
   // Sorting stays available through the shared DataTable.
   fireEvent.click(within(events).getByRole('button', { name: /Count/ }))
   expect(within(events).getAllByRole('row')[1]).toHaveTextContent('Pulled')
@@ -64,12 +64,12 @@ it('names every gap instead of showing zero', () => {
 it('shows withheld Pods, restarts and events for a restricted session', () => {
   const withheld = { ...live, deployments: live.deployments.map(item => ({ ...item, pods: [], events: null })) }
   show(workloadHealth({ inventory: withheld, live: withheld, loading: false, restricted: true }))
-  expect(screen.getByText('Pods ready').closest('article')).toHaveTextContent('Withheld')
-  expect(screen.getByText('Restarting containers').closest('article')).toHaveTextContent('Withheld')
-  expect(screen.getByRole('article', { name: 'Recent events' })).toHaveTextContent("Kubernetes events are not released for this session's assignment.")
+  expect(screen.getByText('Pods ready').closest('article')).toHaveTextContent('Hidden')
+  expect(screen.getByText('Restarting containers').closest('article')).toHaveTextContent('Hidden')
+  expect(screen.getByRole('article', { name: 'Recent events' })).toHaveTextContent("Kubernetes events are hidden — you don't have access.")
   // Deployments are released and still counted; the withheld children never read as 0.
   expect(screen.getByText('Deployments available').closest('article')).toHaveTextContent('0 of 1')
-  expect(screen.getByText('Pods ready').closest('article')?.querySelector('strong')?.textContent).toBe('Withheld')
+  expect(screen.getByText('Pods ready').closest('article')?.querySelector('strong')?.textContent).toBe('Hidden')
 })
 
 it('renders fleet readiness or Unavailable', () => {
@@ -78,4 +78,24 @@ it('renders fleet readiness or Unavailable', () => {
   unmount()
   render(<FleetReadiness readiness={{ state: 'unavailable' }}/>)
   expect(screen.getByRole('region', { name: 'Fleet readiness' })).toHaveTextContent('Unavailable')
+})
+
+it('shows cluster resources as counts with plain gap labels: Hidden, Not reported, never zero', async () => {
+  const { ClusterResources } = await import('./clusterHealth')
+  const { rerender } = render(<ClusterResources observedAt="2026-12-25T10:00:00Z" summary={{
+    nodes: { state: 'observed', value: { total: 3, good: 2, truncated: false } },
+    namespaces: { state: 'observed', value: { total: 4, good: null, truncated: true } },
+    pods: { state: 'withheld' },
+    deployments: { state: 'not-reported' },
+  }}/>)
+  const section = screen.getByRole('region', { name: 'Cluster resources' })
+  const tile = (label: string) => within(section).getByText(label, { selector: '.metric-top span' }).closest('article')!
+  expect(tile('Nodes')).toHaveTextContent('2 of 3')
+  expect(tile('Nodes')).toHaveTextContent('2 ready')
+  expect(tile('Namespaces')).toHaveTextContent('4+')
+  expect(tile('Namespaces')).toHaveTextContent('list limit reached, more may exist')
+  expect(tile('Pods')).toHaveTextContent("HiddenHidden — you don't have access.")
+  expect(tile('Deployments')).toHaveTextContent('Not reportedNot reported by this cluster.')
+  rerender(<ClusterResources state="loading"/>)
+  expect(within(screen.getByRole('region', { name: 'Cluster resources' })).getAllByText('Refreshing')).toHaveLength(4)
 })

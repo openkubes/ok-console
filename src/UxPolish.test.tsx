@@ -395,7 +395,7 @@ it('B3 all producer display sentinels are neutral in text and attributes includi
     const evidence = document.querySelector<HTMLButtonElement>('.evidence-link, .evidence-row')
     if (evidence) { fireEvent.click(evidence); neutral(); fireEvent.click(screen.getByRole('button', { name: 'Close evidence' })) }
     if (page === 'clusters') {
-      fireEvent.click(screen.getAllByRole('button', { name: 'Open Withheld' })[0])
+      fireEvent.click(screen.getAllByRole('button', { name: 'Open Hidden' })[0])
       await screen.findByRole('heading', { name: 'Readiness basis' })
       neutral()
       fireEvent.click(screen.getByRole('tab', { name: 'Lifecycle' })); neutral()

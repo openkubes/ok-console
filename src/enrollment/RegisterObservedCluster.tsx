@@ -94,7 +94,7 @@ export function RegisterObservedCluster({ lifecycleAvailable, openRegisteredClus
 
   return <section className="registration-observation" aria-labelledby="register-observed-cluster">
     <header className="page-title">
-      <div><span className="eyebrow">External fleet</span><h1 id="register-observed-cluster">Register Existing Cluster</h1>
+      <div><span className="eyebrow">Fleet</span><h1 id="register-observed-cluster">Register Existing Cluster</h1>
         <p>Connect an existing Kubernetes cluster for read-only observation.</p></div>
       {lifecycleAvailable && <a className="secondary-button" href="#/register-lifecycle">Lifecycle registration draft</a>}
     </header>

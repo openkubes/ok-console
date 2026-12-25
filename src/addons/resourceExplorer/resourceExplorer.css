@@ -17,7 +17,6 @@
 .resource-kind-view .data-warning { margin: 0; font-size: 12px; }
 .resource-explorer .resource-search input { min-width: 180px; min-height: 38px; padding: 8px 11px; border: 1px solid var(--ui-control-border); border-radius: 9px; background: var(--ui-surface); color: var(--ui-text); font: inherit; font-size: 12px; }
 .resource-explorer .resource-observed { align-self: center; color: var(--ui-text-muted); font-size: 11px; }
-.resource-explorer td.numeric { font-variant-numeric: tabular-nums; }
 .resource-detail-heading { margin: var(--ui-space-4) 0 var(--ui-space-2); font-size: 13px; }
 .resource-relations { display: grid; gap: var(--ui-space-1); margin: 0; padding: 0; list-style: none; }
 .resource-relations li { display: grid; grid-template-columns: 96px 120px minmax(0, 1fr); align-items: center; gap: var(--ui-space-2); padding: var(--ui-space-1) 0; border-bottom: 1px solid var(--ui-border); font-size: 12px; }
@@ -38,3 +37,5 @@
   .resource-relation-kind { display: none; }
 }
 .resource-explorer .workload-inventory-detail .workload-detail-table td { overflow-wrap: anywhere; }
+.resource-detail-note { margin-top: var(--ui-space-3); }
+.resource-kind-header .workload-filter select { min-width: 160px; }

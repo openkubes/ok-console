@@ -119,5 +119,4 @@
 .vm-table thead th { white-space: nowrap; }
 .vm-identifier { display: block; max-width: 28ch; font-family: var(--ui-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; overflow-wrap: anywhere; }
 .vm-detail { display: block; margin-top: 2px; color: var(--ui-text-muted); font-size: 11px; font-weight: 400; }
-.vm-number { white-space: nowrap; }
 .vm-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }

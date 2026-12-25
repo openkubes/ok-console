@@ -86,7 +86,7 @@ test('shows cluster health tiles, Pod readiness, restart hotspots and Warning-fi
   await expect(health.locator('article', { hasText: 'Deployments available' })).toContainText('3 of 6 desired replicas available')
   await expect(health.locator('article', { hasText: 'Pods ready' })).toContainText('3 of 6')
   await expect(health.locator('article', { hasText: 'Restarting containers' })).toContainText('Most restarts: worker (14)')
-  await expect(health.getByRole('img', { name: 'Pod readiness: 3 of 6 Pods Ready, 2 Pending, 1 Failed, 0 Unknown.' })).toBeVisible()
+  await expect(health.getByRole('img', { name: 'Pod readiness: 3 of 6 Pods Ready, 2 Not ready, 1 Failed, 0 Unknown.' })).toBeVisible()
 
   const hotspots = health.getByRole('region', { name: 'Restart hotspots' })
   await expect(hotspots.getByRole('row').nth(1)).toContainText('worker')

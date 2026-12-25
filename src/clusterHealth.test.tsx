@@ -36,9 +36,9 @@ it('shows tiles, a labelled readiness donut, restart hotspots and Warning-first 
   expect(within(section).getByText('Pods ready').closest('article')).toHaveTextContent('1 of 2')
   expect(within(section).getByText('Restarting containers').closest('article')).toHaveTextContent('Most restarts: api (9)')
 
-  expect(screen.getByRole('img', { name: 'Pod readiness: 1 of 2 Pods Ready, 1 Pending, 0 Failed, 0 Unknown.' })).toBeInTheDocument()
+  expect(screen.getByRole('img', { name: 'Pod readiness: 1 of 2 Pods Ready, 1 Not ready, 0 Failed, 0 Unknown.' })).toBeInTheDocument()
   const legend = screen.getByRole('list', { name: 'Pod readiness by state' })
-  expect(within(legend).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Ready1', 'Pending1', 'Failed0', 'Unknown0'])
+  expect(within(legend).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Ready1', 'Not ready1', 'Failed0', 'Unknown0'])
 
   expect(within(screen.getByRole('region', { name: 'Restart hotspots' })).getByRole('rowheader')).toHaveTextContent('apiteam-a/api-2')
   const events = screen.getByRole('region', { name: 'Recent Kubernetes events' })

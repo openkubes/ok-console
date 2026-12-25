@@ -32,11 +32,15 @@ const SEGMENT_GAP = 2.5
  * Readiness as a status donut. Each state keeps its reserved status color and is always named with its count in the
  * legend, so identity never depends on color; the centre carries the headline ratio.
  */
-export function ReadinessDonut({ title, counts, noun, hideTitle = false }: { title: string; counts: ReadinessCounts; noun: string; hideTitle?: boolean }) {
+// A Pod that is running but not ready is not "pending" in the phase sense; label it plainly next to the phase bars.
+const POD_READINESS_LABELS: Partial<Record<Readiness, string>> = { Pending: 'Not ready' }
+
+export function ReadinessDonut({ title, counts, noun, hideTitle = false, labels = {} }: { title: string; counts: ReadinessCounts; noun: string; hideTitle?: boolean; labels?: Partial<Record<Readiness, string>> }) {
   const titleId = useId()
+  const label = (state: Readiness) => labels[state] ?? state
   const present = READINESS.filter(state => counts[state] > 0)
   const summary = `${title}: ${counts.Ready} of ${plural(counts.total, noun)} Ready${READINESS.filter(state => state !== 'Ready')
-    .map(state => `, ${counts[state]} ${state}`).join('')}.`
+    .map(state => `, ${counts[state]} ${label(state)}`).join('')}.`
   let offset = 0
   return <figure className="readiness-donut" aria-labelledby={titleId}>
     <figcaption id={titleId} className={hideTitle ? 'sr-only' : 'readiness-donut-title'}>{title}</figcaption>
@@ -48,7 +52,7 @@ export function ReadinessDonut({ title, counts, noun, hideTitle = false }: { tit
           const visible = present.length > 1 ? Math.max(length - SEGMENT_GAP, 0.5) : length
           const segment = <circle key={state} className={`readiness-donut-segment readiness-${state.toLowerCase()}`} cx="60" cy="60"
             r={DONUT_RADIUS} strokeWidth={DONUT_STROKE} strokeDasharray={`${visible} ${CIRCUMFERENCE - visible}`}
-            strokeDashoffset={-offset} transform="rotate(-90 60 60)"><title>{`${state}: ${counts[state]} of ${counts.total}`}</title></circle>
+            strokeDashoffset={-offset} transform="rotate(-90 60 60)"><title>{`${label(state)}: ${counts[state]} of ${counts.total}`}</title></circle>
           offset += length
           return segment
         })}
@@ -58,7 +62,7 @@ export function ReadinessDonut({ title, counts, noun, hideTitle = false }: { tit
       <ul className="readiness-legend" aria-label={`${title} by state`}>
         {READINESS.map(state => <li key={state} className={counts[state] ? '' : 'readiness-legend-empty'}>
           <span className={`readiness-swatch readiness-${state.toLowerCase()}`} aria-hidden="true"/>
-          <span>{state}</span><strong>{counts[state]}</strong>
+          <span>{label(state)}</span><strong>{counts[state]}</strong>
         </li>)}
       </ul>
     </div>
@@ -187,7 +191,7 @@ export function ClusterHealth({ clusterName, readiness, readinessBadge, readines
       <article className="panel health-panel" aria-labelledby="health-pods-heading">
         <div className="panel-title"><div><span className="eyebrow">Pods</span><h3 id="health-pods-heading">Pod readiness</h3></div></div>
         {pods.state !== 'observed' ? gapMessage(pods.state, 'Pod readiness is')
-          : pods.value.total ? <div className="pod-readiness"><ReadinessDonut title="Pod readiness" counts={pods.value.readiness} noun="Pod" hideTitle/>
+          : pods.value.total ? <div className="pod-readiness"><ReadinessDonut title="Pod readiness" counts={pods.value.readiness} noun="Pod" hideTitle labels={POD_READINESS_LABELS}/>
             <PhaseList phases={pods.value.phases} total={pods.value.total}/></div>
           : <p className="health-coverage">No Pods observed in the covered Deployments.</p>}
       </article>

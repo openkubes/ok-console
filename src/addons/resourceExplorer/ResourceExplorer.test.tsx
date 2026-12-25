@@ -296,3 +296,55 @@ describe('Resource Explorer: reads, fallback and non-data states', () => {
     expect(within(kinds()).getAllByRole('button')).toHaveLength(12)
   })
 })
+
+// ADR-046 amendment (final access model): the namespace selector follows the server-filtered inventory. A Developer sees
+// "All namespaces" (their authorized namespaces only) plus each authorized namespace; a Super Admin (inventory.all)
+// sees every namespace, protected ones included.
+describe('Resource Explorer: namespace scope per product role', () => {
+  type Inventory = ReturnType<typeof resourceInventoryFixture>
+  const withPlatformNamespaces = (inventory: Inventory) => {
+    for (const name of ['kube-system', 'openkubes-system', 'argocd']) {
+      inventory.kinds.namespaces.items.push({ ...inventory.kinds.namespaces.items[0], name, uid: `${name}-ns-uid`, labels: { 'kubernetes.io/metadata.name': name } })
+      inventory.kinds.pods.items.push({ ...inventory.kinds.pods.items[0], name: `${name}-pod`, namespace: name, uid: `${name}-pod-uid`, ownerRefs: [] })
+    }
+    return inventory
+  }
+  const options = () => within(screen.getByRole('combobox', { name: 'Namespace' })).getAllByRole('option').map(option => option.textContent)
+
+  it('Developer: offers "All namespaces" plus exactly the authorized namespaces; "All" shows their union only', async () => {
+    // What the BFF release filter (R1, bff/security/finalAccessModel.test.ts) returns for a Developer assigned demo and
+    // batch where Kubernetes allows list: only those namespaces' rows, the Namespaces kind limited to them, Nodes withheld.
+    serve(clusterId => {
+      const inventory = withPlatformNamespaces(resourceInventoryFixture(clusterId, observedAt))
+      const assigned = ['demo', 'batch']
+      const kinds = inventory.kinds as unknown as Record<string, { status: string, truncated: boolean, items: { name: string, namespace?: string }[] }>
+      for (const [key, value] of Object.entries(kinds)) {
+        if (key === 'nodes') kinds[key] = { status: 'withheld', truncated: false, items: [] }
+        else if (key === 'namespaces') value.items = value.items.filter(item => assigned.includes(item.name))
+        else value.items = value.items.filter(item => assigned.includes(item.namespace ?? ''))
+      }
+      return { resources: inventory }
+    })
+    await show()
+    expect(options()).toEqual(['All namespaces', 'batch', 'demo'])
+    expect(screen.getByRole('combobox', { name: 'Namespace' })).toHaveValue('')
+    const all = rowNames(/^Pods on /)
+    expect(all).toEqual(expect.arrayContaining(['web-7c9d5-abcde', 'db-0']))
+    expect(all.some(name => /^(api|node-agent|kube-system|openkubes-system|argocd)/.test(name ?? ''))).toBe(false)
+    fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: 'batch' } })
+    expect(rowNames(/^Pods on /).every(name => !['web-7c9d5-abcde', 'db-0'].includes(name ?? ''))).toBe(true)
+    openKind('Namespaces')
+    expect(screen.getByRole('combobox', { name: 'Namespace' })).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: '' } })
+    expect(rowNames(/^Namespaces on /).sort()).toEqual(['batch', 'demo'])
+  })
+
+  it('Super Admin: offers "All namespaces" plus every namespace, protected ones included', async () => {
+    serve(clusterId => ({ resources: withPlatformNamespaces(resourceInventoryFixture(clusterId, observedAt)) }))
+    await show()
+    expect(options()).toEqual(['All namespaces', 'argocd', 'batch', 'demo', 'kube-system', 'openkubes-system', 'shop'])
+    expect(rowNames(/^Pods on /)).toEqual(expect.arrayContaining(['kube-system-pod', 'openkubes-system-pod', 'argocd-pod', 'api-5f6b8-kq2xz']))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: 'kube-system' } })
+    expect(rowNames(/^Pods on /)).toEqual(['kube-system-pod'])
+  })
+})

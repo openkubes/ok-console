@@ -124,7 +124,7 @@ function memoryStore(accounts: Record<string, { enabled: boolean, superAdmin: bo
 }
 
 async function setup({ superAdmin = false, ready = true, prepare = 'ok' as 'ok' | 'stale' | 'revoked' | 'throws', issuance = true,
-  consoleMapping = async (_cluster: string, _subject: unknown) => undefined as unknown } = {}) {
+  consoleMapping = async (...args: [string, unknown]) => { void args; return undefined as unknown } } = {}) {
   const profiles = await loadKubeconfigProfiles('/mounted/profiles.json', new Map([[route.id, route]]), async () => Buffer.from(JSON.stringify([{
     ...base, nativeIssuer: { enabled: true, enrollmentId: id(1), serviceAccount: { name: 'console-issuer', uid: id(2) }, seedFile: '/run/secrets/issuer',
       lifetimeSeconds: 3600, accounts: [],

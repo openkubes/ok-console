@@ -1,0 +1,73 @@
+# Access setup for cluster owners
+
+Registering a cluster (Pull or Outbound) installs only the read-only Producer. Developer access through the Console
+and full administration for the tenant's Super Admins need a separate, explicit **access setup** that you, the cluster
+owner, apply with your own credentials (ADR-046 amendment *final access model*). It is identical for Pull and Outbound
+registrations.
+
+## Render and apply
+
+```sh
+# From an OpenKubes Console checkout (Node.js 22):
+node scripts/access-setup.mjs > access-setup.yaml            # Developer access only
+node scripts/access-setup.mjs --super-admin-cluster-admin > access-setup.yaml   # plus full Super Admin administration
+kubectl apply -f access-setup.yaml                            # with your cluster-admin credential
+```
+
+Options: `--protected kube-system,kube-public,…,openkubes-*` (must match the Console's `OK_CONSOLE_PROTECTED_NAMESPACES`;
+entries ending in `*` are prefixes) and `--console-namespace <ns>` (the Console's own namespace, always protected).
+The output is a stream of JSON documents, which `kubectl` reads like YAML. Review it before applying.
+
+Then give the Console the issuer and writer identities (their ServiceAccount UIDs and one-hour seed tokens) through
+its kubeconfig profile, as for any native cluster (`nativeIssuer`, `nativeIssuer.writer`, and with the switch
+`nativeIssuer.superAdmin`).
+
+## What it grants
+
+| Object | Grants |
+|---|---|
+| `openkubes-system/console-issuer` | Create anchor Secrets and Secret-bound tokens for ServiceAccounts in `openkubes-access`; renew its own token; `create localsubjectaccessreviews` in every namespace (yes/no questions about mapped identities, no object access). |
+| `openkubes-system/console-writer` | Create/delete ServiceAccounts in `openkubes-access`; create/delete RoleBindings in any namespace, `bind` only `openkubes-access-viewer` and `openkubes-access-editor`; read namespaces, RoleBindings and ClusterRoleBindings (to report where Editor is unsafe). No ClusterRoleBinding writes, no Role/ClusterRole writes, no `escalate`, never `cluster-admin`. |
+| `ClusterRole openkubes-access-viewer` | get/list/watch on pods, pods/log, deployments, replicasets, statefulsets, daemonsets, services, jobs, cronjobs, PVCs, events, configmaps, ingresses, HPAs, quotas, limit ranges, KubeVirt VirtualMachines. No Secrets, exec, attach, port-forward or RBAC. |
+| `ClusterRole openkubes-access-editor` | Viewer plus get/list/watch/create/update/patch/delete on workloads (deployments, statefulsets, daemonsets, replicasets, jobs, cronjobs), pods, services, configmaps, Secrets, PVCs, ingresses and HPAs, and the scale subresources: ordinary `kubectl apply/edit/patch/scale/rollout restart/delete`. Never RBAC, ServiceAccounts, namespaces, CRDs, exec/attach/port-forward/ephemeral containers, endpoints or platform controllers (Argo CD, Flux, Crossplane, cert-manager). |
+| `ValidatingAdmissionPolicy openkubes-access-writer-guard` | Whatever RBAC allows, the writer may only create Console-labelled `ok-dev-*` ServiceAccounts in `openkubes-access` and Console-labelled RoleBindings of exactly one such ServiceAccount to a preset, never in a protected namespace, Editor only where the namespace enforces Pod Security `restricted`; never UPDATE, never ClusterRoleBindings. |
+| `ValidatingAdmissionPolicy openkubes-access-preset-guard` | Whoever writes: a preset RoleBinding never lands in a protected namespace, and Editor only where Pod Security `restricted` is enforced. |
+| `ValidatingAdmissionPolicy openkubes-access-developer-workloads` | For requests by Console-managed Developer identities (`system:serviceaccount:openkubes-access:ok-dev-*`): Pods and workload templates run as the namespace `default` ServiceAccount or one you list as developer-usable; no projected ServiceAccount token volume unless the ServiceAccount is usable; no `spec.externalIPs` on Services; no ServiceAccount token Secrets. |
+| Optional: `ClusterRoleBinding openkubes-super-admin` | Only with `--super-admin-cluster-admin`: `cluster-admin` for `openkubes-access/ok-super-admin`. Every enabled Super Admin of the tenant then downloads a native kubeconfig for that ServiceAccount (each issuance audited per user and grant). The Console's writer can never create or change this binding. |
+
+All policies are fail-closed (`failurePolicy: Fail`, `validationActions: [Deny]`) and need Kubernetes 1.30 or later.
+
+## Full administration for Super Admins (the switch)
+
+- **On:** render with `--super-admin-cluster-admin`, apply, and add `nativeIssuer.superAdmin { serviceAccount: { name:
+  ok-super-admin, uid } }` to the Console profile. The Console's Users page then shows *Full administration: enabled
+  by cluster owner* for the cluster.
+- **Off:** `kubectl delete clusterrolebinding openkubes-super-admin` and `kubectl -n openkubes-access delete
+  serviceaccount ok-super-admin` (deleting the ServiceAccount ends every kubeconfig issued for it), and remove
+  `superAdmin` from the profile. Super Admins then get access like Developers, by assigning themselves Editor.
+- Enabling the switch makes the Console issuer able to mint cluster-admin tokens for the tenant's Super Admins. Enable it
+  only where that is intended.
+
+## Preconditions for Editor namespaces
+
+Editor is namespace-wide trust: an Editor can read the namespace's Secrets and run workloads there. The access setup
+keeps that trust inside the namespace only when:
+
+1. The namespace enforces Pod Security **restricted** (`pod-security.kubernetes.io/enforce: restricted`). The writer
+   guard refuses Editor elsewhere, and the Console lists such namespaces as *Skipped*.
+2. The namespace's **`default` ServiceAccount holds no RBAC bindings** (no RoleBinding or ClusterRoleBinding to it or
+   to the group `system:serviceaccounts:<namespace>`). Developer workloads may run as it. The Console checks this and
+   skips Editor where it does not hold.
+3. **No long-lived ServiceAccount token Secrets** exist in the namespace (the default since Kubernetes 1.24; cleaned up
+   since 1.29). Developers cannot create new ones (the Developer-workload guard refuses them).
+4. Other ServiceAccounts a Developer workload may use are listed by you, the owner, in the namespace annotation
+   `access.openkubes.io/developer-usable-serviceaccounts: "builder,runner"`. A ValidatingAdmissionPolicy cannot read
+   ServiceAccount objects, so the list lives on the namespace, which neither preset can change. Grant such a
+   ServiceAccount only rights you would give the Developer directly.
+
+## Protected namespaces
+
+Never Developer assignment targets, at either level: `kube-system`, `kube-public`, `kube-node-lease`, `openkubes-*`,
+`argocd`, `flux-system`, `crossplane-system`, `cert-manager` and the Console namespace, unless the installation
+configures another list. The list limits Developer assignments only; Super Admins with the switch administer every
+namespace through your `cluster-admin` binding.

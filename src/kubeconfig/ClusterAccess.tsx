@@ -3,6 +3,8 @@ import { csrfToken } from '../auth/authClient'
 
 const requestOptions = { cache: 'no-store', credentials: 'same-origin', redirect: 'error' } as const
 const localAvailabilityIntervalMs = 3000
+// Native availability is re-checked while the panel is visible, after a failure and after a revoke (founder QA finding).
+const nativeAvailabilityIntervalMs = 30_000
 const objectUrlLifetimeMs = 60_000
 
 // Copy is offered only where the browser can write the clipboard, so no credential is issued that cannot be delivered.
@@ -13,16 +15,16 @@ type Method = 'native' | 'local' | 'federated'
 // Exactly what the existing availability routes release: their denials stay deliberately generic.
 type Availability =
   | { state: 'checking' }
-  | { state: 'available', lifetimeSeconds?: number }
+  | { state: 'available', lifetimeSeconds?: number, clusterAdmin?: boolean }
   | { state: 'not-provisioned' }
-  | { state: 'temporarily-unavailable' }
+  | { state: 'temporarily-unavailable', reason?: 'cluster-not-current' | 'issuer-starting' }
   | { state: 'unavailable' }
   | { state: 'local-accounts-only' }
 
 const METHODS: Record<Method, { title: string, summary: string, revocable: boolean }> = {
   native: {
     title: 'Native Kubernetes access',
-    summary: 'A Kubernetes ServiceAccount token for the account mapped to you on this cluster. Works with plain kubectl, expires on its own and can be revoked here.',
+    summary: 'A Kubernetes ServiceAccount token for the access assigned to you on this cluster. Works with plain kubectl, expires on its own and can be revoked here.',
     revocable: true,
   },
   local: {
@@ -43,9 +45,12 @@ const statusText = (method: Method, availability: Availability) => {
   switch (availability.state) {
     case 'checking': return 'Checking…'
     case 'available': return method === 'native' && hours(availability.lifetimeSeconds)
-      ? `Available. Each kubeconfig expires after ${hours(availability.lifetimeSeconds)}.` : 'Available.'
-    case 'not-provisioned': return 'Not provisioned on this cluster. A platform administrator maps a Kubernetes account to you.'
-    case 'temporarily-unavailable': return 'Temporarily unavailable. Try again shortly.'
+      ? `Available. Each kubeconfig is valid for ${hours(availability.lifetimeSeconds)}.${availability.clusterAdmin ? ' It grants full cluster administration, enabled by the cluster owner.' : ''}` : 'Available.'
+    case 'not-provisioned': return 'Not provisioned on this cluster. A Super Admin assigns access to you.'
+    case 'temporarily-unavailable': return availability.reason === 'cluster-not-current'
+      ? 'Temporarily unavailable: the cluster is not reporting current data. Checking again automatically.'
+      : availability.reason === 'issuer-starting' ? 'Temporarily unavailable: native access for this cluster is starting. Checking again automatically.'
+        : 'Temporarily unavailable. Try again shortly.'
     case 'local-accounts-only': return 'For Local accounts only.'
     case 'unavailable': return 'Not offered for this cluster or your session.'
   }
@@ -66,6 +71,7 @@ export function ClusterAccess({ clusterId, preferLocal = false }: { clusterId: s
   const [busy, setBusy] = useState<Method>()
   const [notice, setNotice] = useState<{ method: Method, text: string }>()
   const request = useRef<AbortController>(null)
+  const recheck = useRef<(method: Method) => void>(() => {})
   const pendingUrls = useRef(new Map<string, number>())
 
   useEffect(() => {
@@ -76,9 +82,12 @@ export function ClusterAccess({ clusterId, preferLocal = false }: { clusterId: s
       try {
         const response = await fetch(`${target}-availability`, { ...requestOptions, signal: controller.signal })
         const body = await response.json().catch(() => undefined)
-        if (response.ok && body?.available === true) return { state: 'available', lifetimeSeconds: typeof body.lifetimeSeconds === 'number' ? body.lifetimeSeconds : undefined }
+        if (response.ok && body?.available === true) return { state: 'available', lifetimeSeconds: typeof body.lifetimeSeconds === 'number' ? body.lifetimeSeconds : undefined,
+          ...(body.access === 'cluster-admin' ? { clusterAdmin: true } : {}) }
         if (body?.error?.code === 'NOT_PROVISIONED') return { state: 'not-provisioned' }
-        return response.status === 503 ? { state: 'temporarily-unavailable' } : { state: 'unavailable' }
+        const reason = body?.error?.reason
+        return response.status === 503 ? { state: 'temporarily-unavailable', ...(reason === 'cluster-not-current' || reason === 'issuer-starting' ? { reason } : {}) }
+          : { state: 'unavailable' }
       } catch {
         return { state: 'unavailable' }
       }
@@ -92,8 +101,19 @@ export function ClusterAccess({ clusterId, preferLocal = false }: { clusterId: s
         timer = window.setTimeout(() => { void watchLocal() }, localAvailabilityIntervalMs)
       }
     }
+    const checkNative = async () => set('native', await check(endpoint.replace(/kubeconfig$/, 'native-kubeconfig')))
+    recheck.current = (method: Method) => {
+      if (controller.signal.aborted) return
+      if (method === 'native') void checkNative()
+      if (method === 'local' && preferLocal) { window.clearTimeout(timer); void watchLocal() }
+      if (method === 'federated') void check(endpoint).then(value => set('federated', value))
+    }
+    // While the panel is visible, the native state follows the server: access assigned or removed, cluster back to current.
+    const interval = window.setInterval(() => { if (document.visibilityState !== 'hidden') void checkNative() }, nativeAvailabilityIntervalMs)
+    const visible = () => { if (document.visibilityState === 'visible') void checkNative() }
+    document.addEventListener('visibilitychange', visible)
     void (async () => {
-      set('native', await check(endpoint.replace(/kubeconfig$/, 'native-kubeconfig')))
+      await checkNative()
       if (controller.signal.aborted) return
       if (preferLocal) await watchLocal()
       if (controller.signal.aborted) return
@@ -102,6 +122,8 @@ export function ClusterAccess({ clusterId, preferLocal = false }: { clusterId: s
     return () => {
       controller.abort()
       window.clearTimeout(timer)
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', visible)
     }
   }, [endpoint, preferLocal])
 
@@ -178,6 +200,8 @@ export function ClusterAccess({ clusterId, preferLocal = false }: { clusterId: s
         ? `You already have ${error.message} active kubeconfigs for this cluster. Revoke one before getting another.`
         : issued && issues ? 'Copying to the clipboard failed after a kubeconfig was issued. Use Revoke kubeconfigs to revoke it.'
           : action === 'copy' ? 'Kubeconfig copy unavailable.' : 'Kubeconfig download unavailable.' })
+      // The state may have changed (cluster not current, access removed): ask the server again.
+      if (method === 'native') recheck.current(method)
     } finally {
       if (!signal?.aborted) setBusy(undefined)
     }
@@ -194,12 +218,14 @@ export function ClusterAccess({ clusterId, preferLocal = false }: { clusterId: s
       // Native revocation is queued (202) and confirmed later; Local gateway revocation is immediate (204).
       if (response.status !== (method === 'native' ? 202 : 204)) throw new Error()
       setNotice({ method, text: method === 'native'
-        ? 'Revocation of all your kubeconfigs for this cluster was requested. Downloaded files usually stop working within about 10 seconds; already open watches may continue for a while. The credential list shows Revoked once Kubernetes confirms it.'
+        ? 'Revocation of all your kubeconfigs for this cluster was requested. Downloaded files usually stop working within about 15 seconds; already open watches may continue for a while. Your access is unchanged: you can download a new kubeconfig.'
         : 'All your kubeconfigs for this cluster were revoked. Downloaded files no longer work.' })
     } catch {
       if (!request.current?.signal.aborted) setNotice({ method, text: 'Kubeconfig revocation failed. Try again.' })
     } finally {
       if (!request.current?.signal.aborted) setBusy(undefined)
+      // Revoking kubeconfigs never removes access: the page shows the server's current answer.
+      if (method === 'native') recheck.current(method)
     }
   }
 

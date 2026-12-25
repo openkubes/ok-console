@@ -95,7 +95,7 @@ for (const kind of ['item', 'envelope', 'injection', 'fresh', 'deployment', 'dep
           await expect(page.locator('.lifecycle')).toContainText(`${stale ? 'Last observed: ' : ''}Available replicas: 2 of 2`)
         }
         await page.getByRole('tab', { name: 'Lifecycle', exact: true }).click()
-        await expect(page.locator('.wide-panel .eyebrow')).toHaveText(stale ? 'Intent → last observation' : 'Intent → observation')
+        await expect(page.locator('.wide-panel .eyebrow')).toHaveText(stale ? 'Desired → last observed' : 'Desired → observed')
         await expect(page.locator('.timeline p')).toHaveText(details)
       } finally { await fixture?.close() }
     })

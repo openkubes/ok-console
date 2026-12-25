@@ -202,14 +202,43 @@ export const GAP_LABEL: Record<Gap, string> = {
   unavailable: 'Unavailable',
   stale: 'Stale',
   'not-observed': 'Not observed',
-  withheld: 'Withheld',
+  withheld: 'Hidden',
 }
 
 export const GAP_NOTE: Record<Gap, string> = {
-  loading: 'Shown again when the current observation is released.',
+  loading: 'Shown again when the latest observation arrives.',
   'not-reported': 'This cluster reports no workload inventory.',
-  unavailable: 'Live workload observations are unavailable. Nothing is inferred.',
+  unavailable: 'Live workload observations are unavailable, so nothing is shown.',
   stale: 'The observation is stale, so its counts are not shown.',
-  'not-observed': 'Not included in the released inventory.',
-  withheld: 'Not released for this session\'s assignment.',
+  'not-observed': 'Not reported by this cluster.',
+  withheld: 'Hidden — you don\'t have access.',
+}
+
+/** One resource count of a cluster: how many exist, how many are in a good state, and whether the list was cut off. */
+export type ResourceCount = { total: number; good: number | null; truncated: boolean }
+export type ResourceSummary = Record<'nodes' | 'namespaces' | 'pods' | 'deployments', Measured<ResourceCount>>
+type KindLike<T> = { status: 'observed' | 'forbidden' | 'unavailable' | 'withheld'; truncated: boolean; items: T[] }
+
+// A kind the session may not list is hidden; one the cluster's Producer may not list or does not report is not reported.
+const kindCount = <T>(entry: KindLike<T>, good?: (item: T) => boolean): Measured<ResourceCount> =>
+  entry.status === 'observed' ? { state: 'observed', value: { total: entry.items.length, good: good ? entry.items.filter(good).length : null, truncated: entry.truncated } }
+    : { state: entry.status === 'withheld' ? 'withheld' : 'not-reported' }
+
+/**
+ * Cluster Overview resource figures, counted from the cluster's resource inventory exactly as released: Nodes ready,
+ * Namespaces, Pods running and ready, Deployments with all desired replicas available. Nothing is estimated.
+ */
+export function resourceSummary(kinds: {
+  nodes: KindLike<{ ready: string; unschedulable: boolean }>
+  namespaces: KindLike<unknown>
+  pods: KindLike<{ phase: string; ready: string }>
+  deployments: KindLike<{ replicas: { desired: number | null; available: number | null } }>
+}): ResourceSummary {
+  return {
+    nodes: kindCount(kinds.nodes, node => node.ready === 'True'),
+    namespaces: kindCount(kinds.namespaces),
+    pods: kindCount(kinds.pods, pod => pod.phase === 'Running' && pod.ready === 'True'),
+    deployments: kindCount(kinds.deployments, item => item.replicas.desired !== null && item.replicas.available !== null
+      && item.replicas.available >= item.replicas.desired),
+  }
 }

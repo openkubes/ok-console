@@ -81,7 +81,7 @@ test('shows cluster health tiles, Pod readiness, restart hotspots and Warning-fi
 
   await openCluster(page, 'ok-shared')
   const health = page.getByRole('region', { name: 'Cluster health' })
-  await expect(health.getByRole('note')).toContainText('cover the configured namespaces only (jobs, observations), not the whole cluster')
+  await expect(health.getByRole('note')).toContainText('cover the observed namespaces only (jobs, observations), not the whole cluster')
   await expect(health.locator('article', { hasText: 'Deployments available' })).toContainText('1 of 3')
   await expect(health.locator('article', { hasText: 'Deployments available' })).toContainText('3 of 6 desired replicas available')
   await expect(health.locator('article', { hasText: 'Pods ready' })).toContainText('3 of 6')
@@ -98,7 +98,7 @@ test('shows cluster health tiles, Pod readiness, restart hotspots and Warning-fi
   for (const index of [1, 2, 3]) await expect(rows.nth(index).getByRole('cell').first()).toHaveText('Warning')
   await expect(rows.nth(1)).toContainText('BackOff')
   await expect(rows.nth(4).getByRole('cell').first()).toHaveText('Normal')
-  await expect(health.getByText(/Events not released for 1 object/)).toBeVisible()
+  await expect(health.getByText(/Events not reported for 1 object/)).toBeVisible()
 
   // Review screenshots in the default order, before any sorting.
   if (screenshotDir) {

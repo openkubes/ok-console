@@ -4,6 +4,7 @@ import { formatObservedAt } from './formatObservedAt'
 import './workloadInventory.css'
 import { ScopeSelect } from './ui/ScopeSelect'
 import { DataTable, type Column } from './ui/DataTable'
+import { StateMessage, type StateKind } from './ui/StateMessage'
 
 const managementLabels: Record<string, string> = {
   OpenKubes: 'OpenKubes managed', CAPK: 'Cluster API (CAPK)', KubeVirt: 'Native KubeVirt', Unverified: 'Ownership unverified',
@@ -26,8 +27,8 @@ const vmCount = (count: number) => `${count} ${count === 1 ? 'virtual machine' :
 const observed = (source: VirtualMachineSource): source is ObservedSource => source.inventory.status === 'observed'
 const isStale = (source: ObservedSource) => source.stale === true || source.inventory.stale === true
 
-function InventoryState({ title, description }: { title: string; description: string }) {
-  return <section className="panel" role="status"><h2>{title}</h2><p>{description}</p></section>
+function InventoryState({ title, description, kind = 'empty' }: { title: string; description: string; kind?: StateKind }) {
+  return <StateMessage kind={kind} title={title}>{description}</StateMessage>
 }
 
 /** A long identifier: wraps anywhere and keeps the full value available on hover. */
@@ -54,18 +55,18 @@ export function VirtualMachineInventoryView({ sources, showClusters = sources.le
   const unavailable = sources.filter(source => !observed(source))
   const unavailableNames = unavailable.map(source => source.clusterName)
   if (!available.length) {
-    if (pending) return <InventoryState title="Reading VM inventory" description="Reading the virtual machine inventory of the clusters visible to you."/>
+    if (pending) return <InventoryState kind="loading" title="Reading VM inventory" description="Reading the virtual machine inventory of the clusters visible to you."/>
     if (unavailableNames.length) {
-      return <InventoryState title="VM inventory unavailable"
+      return <InventoryState kind="unavailable" title="VM inventory unavailable"
         description={`Current virtual machine observations are unavailable for ${unavailableNames.join(', ')}.${coverageNote(notReported, denied)}`}/>
     }
     if (denied.length) {
-      return <InventoryState title="VM inventory access denied"
+      return <InventoryState kind="denied" title="VM inventory access denied"
         description={`You are not authorized to read the virtual machine inventory of ${denied.join(', ')}.${coverageNote(notReported, [])}`}/>
     }
     return <InventoryState title="No VM inventory reported"
       description={notReported.length
-        ? `None of the clusters visible to you reports a virtual machine inventory (${notReported.join(', ')}). VM observation is not configured on their Producers, or KubeVirt is not installed.`
+        ? `None of the clusters visible to you reports a virtual machine inventory (${notReported.join(', ')}). Either VM observation is not set up on these clusters, or KubeVirt is not installed.`
         : 'No clusters are visible to you.'}/>
   }
   const selectedCluster = available.some(source => source.clusterId === clusterId) ? clusterId : ''
@@ -115,13 +116,13 @@ export function VirtualMachineInventoryView({ sources, showClusters = sources.le
             <summary>Conditions<span className="sr-only"> for {vm.name}</span></summary>
             <ul>{vm.conditions.map(condition => <li key={condition.type}>{condition.type} · {condition.status}</li>)}</ul>
           </details>}</> },
-          { id: 'cpu', header: 'CPU', cellClassName: 'vm-number', sortValue: ({ vm }) => vm.vcpu ?? -1, cell: ({ vm }) => vm.vcpu === null ? 'Unknown' : `${vm.vcpu} vCPU` },
-          { id: 'memory', header: 'Memory', cellClassName: 'vm-number', cell: ({ vm }) => vm.memory ?? 'Unknown' },
-          { id: 'os', header: 'Operating system', sortValue: ({ vm }) => vm.operatingSystem ?? '', cell: ({ vm }) => vm.operatingSystem ?? 'Unknown' },
-          { id: 'storage', header: 'Storage', cell: ({ vm }) => vm.storage.length === 0 ? '—' : <ul className="vm-list">{vm.storage.map(disk => <li key={disk.claim}>
+          { id: 'cpu', header: 'CPU', numeric: true, sortValue: ({ vm }) => vm.vcpu ?? -1, cell: ({ vm }) => vm.vcpu === null ? 'Unknown' : `${vm.vcpu} vCPU` },
+          { id: 'memory', header: 'Memory', numeric: true, cell: ({ vm }) => vm.memory ?? 'Unknown' },
+          { id: 'os', header: 'Operating system', secondary: true, sortValue: ({ vm }) => vm.operatingSystem ?? '', cell: ({ vm }) => vm.operatingSystem ?? 'Unknown' },
+          { id: 'storage', header: 'Storage', secondary: true, cell: ({ vm }) => vm.storage.length === 0 ? '—' : <ul className="vm-list">{vm.storage.map(disk => <li key={disk.claim}>
             <Identifier value={disk.claim}/><span className="vm-detail">{disk.size ?? 'Unknown size'} · {disk.storageClass ?? 'Unknown class'}</span>
           </li>)}</ul> },
-          { id: 'ip', header: 'IP addresses', cell: ({ vm }) => vm.ipAddresses.length === 0 ? '—' : <ul className="vm-list">{vm.ipAddresses.map(ip => <li key={ip}><Identifier value={ip}/></li>)}</ul> },
+          { id: 'ip', header: 'IP addresses', secondary: true, cell: ({ vm }) => vm.ipAddresses.length === 0 ? '—' : <ul className="vm-list">{vm.ipAddresses.map(ip => <li key={ip}><Identifier value={ip}/></li>)}</ul> },
         ] as Column<VmRow>[])}/>}
   </section>
 }

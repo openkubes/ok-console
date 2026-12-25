@@ -1087,12 +1087,12 @@ it('puts the cluster filter before live workloads and keeps cards and counts in 
       .toEqual(['All clusters', 'edge-07', 'ok-ai', 'ok-mgmt', 'ok-shared'])
     expect(screen.getByText('2 workloads shown')).toBeVisible()
     expect(within(inventory).getByRole('heading', { name: 'Live Kubernetes inventory on ok-shared' })).toBeVisible()
-    expect(screen.getByRole('note')).toHaveTextContent('All clusters does not currently give a complete detailed inventory for every cluster')
+    expect(screen.getByRole('note')).toHaveTextContent('Detailed live inventory is shown one cluster at a time')
     expect(screen.getByRole('note')).toHaveTextContent("open the cluster's Workloads tab")
 
     fireEvent.change(filter, { target: { value: 'ok-mgmt' } })
     expect(screen.queryByRole('region', { name: 'Live Kubernetes workload inventory' })).not.toBeInTheDocument()
-    expect(screen.queryByText(/All clusters does not currently give/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Detailed live inventory is shown one cluster at a time/)).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'management-placement' })).toBeVisible()
     expect(screen.getByText('1 workload shown')).toBeVisible()
 

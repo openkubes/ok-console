@@ -1,5 +1,7 @@
 import { metricConfigured, type MetricCategory } from './domain/presentationContract'
 import { DataTable } from './ui/DataTable'
+import { PageHeader } from './ui/PageHeader'
+import { StateMessage } from './ui/StateMessage'
 import { ScopeSelect } from './ui/ScopeSelect'
 import { ClusterAccess } from './kubeconfig/ClusterAccess'
 import { ClusterConnectionActions, useDeregisterTargets } from './enrollment/ClusterConnectionActions'
@@ -9,15 +11,16 @@ import { displayValues } from './displayValues'
 import { evidenceTitle, evidenceSummary } from './evidenceDisplay'
 import { operatorWarnings } from './operatorWarnings'
 import { formatObservedAt } from './formatObservedAt'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { capabilityPresentation, clusterPresentation, clusterReadinessPresentation, conservativeVerdict, evidencePresentation, lifecycleObservationVerdict, observationPresentation, observedText, observationWarningTitle, observedClusterReadiness, overviewPresentation, placementPresentation } from './observationPresentation'
 import { useObservationSnapshot } from './useObservationSnapshot'
 import { VirtualMachineInventoryView } from './virtualMachineInventory'
 import { useConnectedVirtualMachines } from './useConnectedVirtualMachines'
 import { KubernetesWorkloadInventory } from './workloadInventory'
 import { useWorkloadInventory } from './useWorkloadInventory'
-import { ClusterHealth, FleetReadiness } from './clusterHealth'
-import { fleetReadiness, restrictedProjection, workloadHealth } from './clusterHealthModel'
+import { ClusterHealth, ClusterResources, FleetReadiness } from './clusterHealth'
+import { fleetReadiness, GAP_LABEL, resourceSummary, restrictedProjection, workloadHealth, type Gap } from './clusterHealthModel'
+import { useResourceInventory, type ResourceInventoryView } from './addons/resourceExplorer/useResourceInventory'
 import AuthEntry, { type PrototypeSession } from './auth/AuthEntry'
 import { sessionMethodLabel } from './auth/sessionLabel'
 import DiagnosticWidget from './DiagnosticWidget'
@@ -70,12 +73,12 @@ const publicDemoBuild = () => import.meta.env.VITE_CONSOLE_PUBLIC_DEMO === 'true
 
 const NAV: Array<{ id: Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-users' | 'set-password' | OkAiPage>; label: string; caption: string }> = [
   { id: 'overview', label: 'Platform Overview', caption: 'Fleet & posture' },
-  { id: 'clusters', label: 'Clusters', caption: 'Lifecycle contracts' },
+  { id: 'clusters', label: 'Clusters', caption: 'Health, resources & access' },
   { id: 'virtual-machines', label: 'Virtual Machines', caption: 'Infrastructure inventory' },
-  { id: 'workloads', label: 'Workloads', caption: 'Claims & placement' },
+  { id: 'workloads', label: 'Workloads', caption: 'Deployments & placement' },
   { id: 'agents', label: 'AI Agents', caption: 'Catalog & deployments' },
   { id: 'workspaces', label: 'Developer Workspaces', caption: 'Preview · code & evidence' },
-  { id: 'capabilities', label: 'Capabilities', caption: 'Contract catalog' },
+  { id: 'capabilities', label: 'Capabilities', caption: 'Platform capabilities' },
   { id: 'evidence', label: 'Evidence & Audit', caption: 'Receipts & provenance' },
 ]
 
@@ -196,9 +199,7 @@ function Metric({ label, value, note, tone = 'blue' }: { label: string; value: s
   return <article className={`metric metric-${tone}`}><div className="metric-top"><span>{label}</span><span className="metric-mark"/></div><strong>{value}</strong><small>{note}</small></article>
 }
 
-function PageTitle({ eyebrow, title, description, action, headingRef }: { eyebrow: string; title: string; description: string; action?: ReactNode; headingRef?: Ref<HTMLHeadingElement> }) {
-  return <header className="page-title"><div><div className="eyebrow">{eyebrow}</div><h1 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h1><p>{description}</p></div>{action}</header>
-}
+const PageTitle = PageHeader
 
 function EvidenceLink({ id, evidence, onSelect }: { id: string; evidence: EvidenceRef[]; onSelect: (item: EvidenceRef) => void }) {
   const item = evidence.find((entry) => entry.id === id)
@@ -212,7 +213,7 @@ function BrandMark() {
 }
 
 function EmptyLoading() {
-  return <main className="loading"><BrandMark/><p>Loading contract-aligned platform view…</p></main>
+  return <main className="loading"><BrandMark/><p>Loading your platform…</p></main>
 }
 
 function AuthLoading() {
@@ -235,7 +236,7 @@ function LoadFailure({ error, retry, account }: { error: ConsoleDataError; retry
 }
 
 function EmptyState({ title, description }: { title: string; description: string }) {
-  return <div className="empty-state" role="status"><span className="cluster-symbol"><Icon name="cube"/></span><h2>{title}</h2><p>{description}</p></div>
+  return <StateMessage kind="empty" title={title}>{description}</StateMessage>
 }
 
 function clusterPlaneLabel(cluster: Cluster): string {
@@ -248,7 +249,7 @@ function OverviewMetric({ suppressed, ...props }: Parameters<typeof Metric>[0] &
   return <Metric {...props} value={suppressed ? 'Unavailable' : props.value} note={suppressed ? 'Not available while observations are incomplete' : props.note}/>
 }
 
-function Overview({ data, openCluster, openEvidence, publicDemo = false }: { data: PlatformSnapshot; openCluster: (c: Cluster) => void; openEvidence: (e: EvidenceRef) => void; publicDemo?: boolean }) {
+function Overview({ data, generation, onSessionEnded, openCluster, openEvidence, publicDemo = false }: { data: PlatformSnapshot; generation: number; onSessionEnded: () => void; openCluster: (c: Cluster) => void; openEvidence: (e: EvidenceRef) => void; publicDemo?: boolean }) {
   const branding = useBranding()
   const terms = useBrandTerms()
   const ready = data.clusters.filter((cluster) => cluster.readiness === 'Ready').length
@@ -258,7 +259,7 @@ function Overview({ data, openCluster, openEvidence, publicDemo = false }: { dat
   // Categories no source observes have no card. Fixture data keeps its demo metrics.
   const configured = (category: MetricCategory) => overview ? metricConfigured(overview, category) : data.source !== 'bff'
   return <>
-    <PageTitle eyebrow="Platform posture" title={`Welcome to ${branding.productShortName}`} description={publicDemo ? `Explore a simulated sovereign ${terms.platformNoun} platform through contracts, clusters, and evidence.` : `One evidence-backed view across your sovereign ${terms.platformNoun} platforms.`} action={<span className="snapshot"><ObservationLabel presentation={presentation}/> · {data.source === 'bff' ? 'BFF observation · ' : ''}{formatObservedAt(data.generatedAt)}</span>}/>
+    <PageTitle eyebrow="Overview" title={`Welcome to ${branding.productShortName}`} description={publicDemo ? `Explore a simulated sovereign ${terms.platformNoun} platform through contracts, clusters, and evidence.` : `One evidence-backed view across your sovereign ${terms.platformNoun} platforms.`} action={<span className="snapshot"><ObservationLabel presentation={presentation}/> · {data.source === 'bff' ? 'Console server · ' : ''}{formatObservedAt(data.generatedAt)}</span>}/>
     <ObservationWarning data={data}/>
     {data.source === 'bff' && data.evidence.some(item => item.immutable) && <p className="receipt-note">Immutable Evidence receipts are retained separately from mutable observations.</p>}
     <section className="metrics-grid" aria-label="Platform metrics">
@@ -268,9 +269,10 @@ function Overview({ data, openCluster, openEvidence, publicDemo = false }: { dat
       {configured('openFindings') && <OverviewMetric suppressed={!presentation.current} label="Open findings" value={overview?.openFindings ? observedMetric(overview.openFindings.total) : 2} note={`${overview?.openFindings ? observedMetric(overview.openFindings.critical) : 0} critical policy violations`} tone="red"/>}
     </section>
     {data.clusters.length > 0 && <FleetReadiness readiness={fleetReadiness(overview?.clusters, data.clusters.map(cluster => observedClusterReadiness(cluster, data)), presentation.clustersCurrent)}/>}
+    {data.clusters.length > 0 && <FleetResources data={data} generation={generation} onSessionEnded={onSessionEnded} openCluster={openCluster}/>}
     <section className="section-block">
       <div className="section-heading"><div><span className="eyebrow">Fleet</span><h2>Cluster posture</h2></div><button className="text-button" onClick={() => window.location.hash = '#/clusters'}>View all clusters <Icon name="arrow" size={16}/></button></div>
-      {data.clusters.length === 0 ? <EmptyState title="No clusters observed" description="The Console BFF returned a valid empty fleet. No readiness is inferred."/> : <div className="cluster-grid">
+      {data.clusters.length === 0 ? <EmptyState title="No clusters yet" description="No clusters are registered or visible to you yet. Readiness appears once a cluster reports in."/> : <div className="cluster-grid">
         {data.clusters.map((cluster) => <article key={cluster.id} className={`cluster-card ${cluster.role === 'Management plane' ? 'management' : ''}`}>
           {cluster.role === 'Management plane'
             ? <div className="management-ribbon"><Icon name="shield" size={13}/> {clusterPlaneLabel(cluster)}</div>
@@ -286,9 +288,54 @@ function Overview({ data, openCluster, openEvidence, publicDemo = false }: { dat
     </section>
     <section className="two-column section-block">
       <article className="panel"><div className="panel-title"><div><span className="eyebrow">Claims</span><h2>Recent placements</h2></div><span className="count-badge">{data.claims.length}</span></div>{data.claims.map((claim) => <button className="activity-row" key={claim.id} onClick={() => window.location.hash = '#/workloads'}><span className="activity-icon"><Icon name="workloads" size={17}/></span><span className="activity-copy"><strong>{claim.name}</strong><small>{claim.owner} → {claim.targetCluster}</small><ObservationLabel presentation={placementPresentation(claim, data)}/></span><StatusBadge status={data.source === 'bff' && !placementPresentation(claim, data).current ? 'Unknown' : claim.readiness}/><Icon name="chevron" size={16}/></button>)}</article>
-      <article className="panel trust-panel"><div className="panel-title"><div><span className="eyebrow">Trust model</span><h2>What informs platform readiness?</h2></div><Icon name="shield" size={22}/></div><p>Every status shown here resolves to a contract revision, freshness-bound observation, or immutable receipt.</p><div className="trust-chain"><span>Intent</span><i/><span>Observed</span><i/><span>Evidence</span></div><button className="secondary-button" onClick={() => window.location.hash = '#/evidence'}>Explore evidence chain <Icon name="arrow" size={16}/></button></article>
+      <article className="panel trust-panel"><div className="panel-title"><div><span className="eyebrow">Trust model</span><h2>What informs platform readiness?</h2></div><Icon name="shield" size={22}/></div><p>Every status shown here comes from a recent cluster observation or a recorded evidence receipt, never from an assumption.</p><div className="trust-chain"><span>Intent</span><i/><span>Observed</span><i/><span>Evidence</span></div><button className="secondary-button" onClick={() => window.location.hash = '#/evidence'}>Explore evidence chain <Icon name="arrow" size={16}/></button></article>
     </section>
   </>
+}
+
+// Platform Overview resource figures per visible cluster, from each cluster's authorized resource-inventory read (the
+// same read as the Resource Explorer). Reads are capped so the overview never fans out across a large fleet.
+const FLEET_RESOURCE_LIMIT = 6
+type FleetResourceResult = { summary?: ReturnType<typeof resourceSummary>, state: Gap, sample: boolean }
+
+function ResourceProbe({ cluster, data, generation, onSessionEnded, onResult }: {
+  cluster: Cluster, data: PlatformSnapshot, generation: number, onSessionEnded: () => void, onResult: (id: string, result: FleetResourceResult) => void,
+}) {
+  const view = useResourceInventory(data, generation, cluster, onSessionEnded)
+  const state: Gap = view.loading ? 'loading' : view.stale ? 'stale' : view.denied ? 'withheld' : view.failed || view.unavailable ? 'unavailable' : 'not-reported'
+  const summary = useMemo(() => view.live && resourceSummary(view.live.kinds), [view.live])
+  useEffect(() => { onResult(cluster.id, { summary, state, sample: view.sample }) }, [cluster.id, summary, state, view.sample, onResult])
+  return null
+}
+
+const resourceCell = (result: FleetResourceResult | undefined, key: keyof ReturnType<typeof resourceSummary>) => {
+  const value = result?.summary?.[key]
+  if (!value) return <span className="fleet-resource-gap">{GAP_LABEL[result?.state ?? 'loading']}</span>
+  if (value.state !== 'observed') return <span className="fleet-resource-gap">{GAP_LABEL[value.state]}</span>
+  const more = value.value.truncated ? '+' : ''
+  return value.value.good === null ? `${value.value.total}${more}` : <>{value.value.good}<span className="fleet-resource-of"> / {value.value.total}{more}</span></>
+}
+
+function FleetResources({ data, generation, onSessionEnded, openCluster }: {
+  data: PlatformSnapshot, generation: number, onSessionEnded: () => void, openCluster: (cluster: Cluster) => void,
+}) {
+  const [results, setResults] = useState<Record<string, FleetResourceResult>>({})
+  const onResult = useCallback((id: string, result: FleetResourceResult) => setResults(current => ({ ...current, [id]: result })), [])
+  const clusters = data.clusters.slice(0, FLEET_RESOURCE_LIMIT)
+  const sample = clusters.some(cluster => results[cluster.id]?.sample)
+  return <section className="section-block fleet-resources" aria-labelledby="fleet-resources-heading">
+    {clusters.map(cluster => <ResourceProbe key={cluster.id} cluster={cluster} data={data} generation={generation} onSessionEnded={onSessionEnded} onResult={onResult}/>)}
+    <div className="section-heading"><div><span className="eyebrow">Resources</span><h2 id="fleet-resources-heading">Cluster resources</h2></div></div>
+    <DataTable label="Cluster resources" className="fleet-resources-table" rows={clusters} rowKey={cluster => cluster.id} columns={[
+      { id: 'cluster', header: 'Cluster', rowHeader: true, cell: cluster => <button type="button" className="text-button" onClick={() => openCluster(cluster)}>{cluster.name}</button> },
+      { id: 'nodes', header: 'Nodes ready', numeric: true, cell: cluster => resourceCell(results[cluster.id], 'nodes') },
+      { id: 'namespaces', header: 'Namespaces', numeric: true, secondary: true, cell: cluster => resourceCell(results[cluster.id], 'namespaces') },
+      { id: 'pods', header: 'Pods ready', numeric: true, cell: cluster => resourceCell(results[cluster.id], 'pods') },
+      { id: 'deployments', header: 'Deployments available', numeric: true, secondary: true, cell: cluster => resourceCell(results[cluster.id], 'deployments') },
+    ]}/>
+    <p className="health-coverage">{sample ? 'Sample data in fixture mode. ' : ''}Counted from each cluster's latest resource inventory. &ldquo;Not reported&rdquo; means the cluster does not report that resource; &ldquo;Hidden&rdquo; means you don&apos;t have access.
+      {data.clusters.length > FLEET_RESOURCE_LIMIT ? ` Showing the first ${FLEET_RESOURCE_LIMIT} of ${data.clusters.length} clusters; open a cluster for its resources.` : ''}</p>
+  </section>
 }
 
 const CLUSTER_FILTERS = ['All', 'Ready', 'Attention'] as const
@@ -339,7 +386,7 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
   })
 
   return <>
-    <PageTitle eyebrow="Contract inventory" title="Clusters" description="Readiness, placement and evidence for the clusters visible to this session." action={canRegister ? <a className="secondary-button" href="#/register"><Icon name="register"/>Register Existing Cluster</a> : undefined}/>
+    <PageTitle eyebrow="Fleet" title="Clusters" description="Readiness, resources and evidence for the clusters you can access." action={canRegister ? <a className="secondary-button" href="#/register"><Icon name="register"/>Register Existing Cluster</a> : undefined}/>
     <ObservationWarning data={data}/>
     {wjaxLocalPreviewEnabled && (
       <section aria-label="W-JAX local kind lab" style={{ padding: '18px 20px', marginBottom: 18, border: '1px solid #65a5d255', borderRadius: 12, background: '#e8f5ff' }}>
@@ -367,14 +414,14 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
       columns={[
         { id: 'cluster', header: 'Cluster', rowHeader: true, ariaSort: controls.sort === 'Name' ? 'ascending' : undefined,
           cell: ({ cluster }) => <><button ref={cluster.id === returnToClusterId ? returnTarget : undefined} className="cluster-name-cell" aria-label={`Open ${cluster.name}`} onClick={() => openCluster(cluster)}><span className="cluster-symbol small"><Icon name={cluster.role === 'Management plane' ? 'shield' : 'cube'} size={18}/></span><span><strong>{cluster.name}</strong><small>{cluster.version} · {cluster.region}</small></span><Icon name="chevron" size={14}/></button>{connectionActions(cluster)}</> },
-        { id: 'role', header: 'Role & profile', cell: ({ cluster }) => <><strong>{cluster.role}</strong><small>{cluster.profile}</small></> },
-        { id: 'provider', header: 'Provider', cell: ({ cluster }) => cluster.provider },
+        { id: 'role', header: 'Role & profile', secondary: true, cell: ({ cluster }) => <><strong>{cluster.role}</strong><small>{cluster.profile}</small></> },
+        { id: 'provider', header: 'Provider', secondary: true, cell: ({ cluster }) => cluster.provider },
         { id: 'readiness', header: 'Readiness', ariaSort: controls.sort !== 'Name' ? 'other' : undefined,
           cell: ({ cluster, presentation, status }) => <>{cluster.lifecycleEvidenceId && <small>Lifecycle readiness</small>}<StatusBadge status={status}/>
             {!cluster.lifecycleEvidenceId && hasUnverifiedManagementLifecycle(cluster, presentation.current) && <small>Lifecycle unverified</small>}
             {cluster.lifecycleEvidenceId && <small>Kubernetes health · {presentation.current ? data.evidence.find(item => item.id === cluster.evidenceId)?.outcome ?? 'Unknown' : 'Unknown'}</small>}
             <ObservationLabel presentation={presentation}/></> },
-        { id: 'evidence', header: 'Evidence', cell: ({ cluster }) => <><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/>{cluster.lifecycleEvidenceId && <EvidenceLink id={cluster.lifecycleEvidenceId} evidence={data.evidence} onSelect={openEvidence}/>}</> },
+        { id: 'evidence', header: 'Evidence', secondary: true, cell: ({ cluster }) => <><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/>{cluster.lifecycleEvidenceId && <EvidenceLink id={cluster.lifecycleEvidenceId} evidence={data.evidence} onSelect={openEvidence}/>}</> },
       ]}/>
       : <section className="table-panel"><EmptyState title={data.clusters.length === 0 ? 'No clusters available' : 'No clusters match'} description={data.clusters.length === 0 ? 'No clusters are visible to this session yet. Clusters appear here once they are registered and, for developers, assigned to you by a platform administrator.' : 'Try a different search or status filter.'}/></section>}
   </>
@@ -415,6 +462,12 @@ const workloadEvidenceFor = (data: PlatformSnapshot, inventory: Extract<Workload
   return claim && <EvidenceLink id={claim.evidenceId} evidence={evidence} onSelect={openEvidence}/>
 }
 
+// Cluster resources from the same authorized read as the Resource Explorer; a missing inventory names its reason.
+function ResourcesFor({ view }: { view: ResourceInventoryView }) {
+  const state: Gap = view.loading ? 'loading' : view.stale ? 'stale' : view.denied ? 'withheld' : view.failed || view.unavailable ? 'unavailable' : 'not-reported'
+  return <ClusterResources summary={view.live && resourceSummary(view.live.kinds)} observedAt={view.live?.observedAt} sample={view.sample} state={state}/>
+}
+
 function ClusterWorkloads({ cluster, data, workloads, openEvidence }: {
   cluster: Cluster; data: PlatformSnapshot; workloads: ReturnType<typeof useWorkloadInventory>; openEvidence: (e: EvidenceRef) => void
 }) {
@@ -425,21 +478,25 @@ function ClusterWorkloads({ cluster, data, workloads, openEvidence }: {
   }
   if (loading) return <section className="panel" role="status">
     <h2>Refreshing workload inventory</h2>
-    <p>{`The workload inventory of ${cluster.name} is shown again when the Console server releases the current observation.`}</p>
+    <p>{`The workload inventory of ${cluster.name} appears again once the latest observation arrives.`}</p>
   </section>
   const unavailable = inventory?.status !== 'observed'
   return <section className="panel" role="status">
     <h2>{unavailable ? 'Workload inventory unavailable' : 'Workload inventory is stale'}</h2>
     <p>{unavailable
-      ? `Live workload observations are unavailable for ${cluster.name}. No workloads are inferred.`
+      ? `Live workload observations are unavailable for ${cluster.name}, so no workloads are shown.`
       : `The observation source is stale, so the live workload inventory for ${cluster.name} is not shown.`}</p>
   </section>
 }
+
+// A restricted session receives these values as 'Withheld' (an API value); the page says it plainly.
+const shownValue = (value: string) => value === 'Withheld' ? 'Hidden' : value
 
 function ClusterDetail({ cluster, data, generation, detailError, close, openEvidence, openShell, onSessionEnded, connectionActions, kubeconfigEnabled, preferLocalKubeconfig }: { cluster: Cluster; data: PlatformSnapshot; generation: number; detailError?: ConsoleDataError; close: () => void; openEvidence: (e: EvidenceRef) => void; openShell: (cluster: Cluster) => void; onSessionEnded: () => void; connectionActions: ReactNode; kubeconfigEnabled: boolean; preferLocalKubeconfig: boolean }) {
   const [selectedTab, setTab] = useState<ClusterTab>('Overview')
   const vmInventory = useClusterVirtualMachines(cluster, data)
   const workloads = useWorkloadInventory(data, generation, cluster, onSessionEnded)
+  const resources = useResourceInventory(data, generation, cluster, onSessionEnded)
   // Unified Cluster Access: one tab for all Get Kubeconfig methods, offered where the Console issues kubeconfigs.
   const tabs: readonly ClusterTab[] = [...clusterTabs(workloads.available), ...(vmInventory ? ['Virtual Machines' as const] : []), ...(kubeconfigEnabled ? ['Access' as const] : [])]
   const tab = tabs.includes(selectedTab) ? selectedTab : 'Overview'
@@ -462,7 +519,7 @@ function ClusterDetail({ cluster, data, generation, detailError, close, openEvid
     {!cluster.lifecycleEvidenceId && hasUnverifiedManagementLifecycle(cluster, presentation.current) &&
       <p className="cluster-list-summary">Kubernetes evidence is current. Management lifecycle readiness requires a verified lifecycle observation.</p>}
     {detailError && <div className="data-warning" role="alert"><Icon name="clock"/><div><strong>Cluster detail is unavailable</strong><span>{detailError.message} · {detailError.code}. The last valid summary remains visible.</span></div></div>}
-    <div className="contract-strip"><div><span>Domain contract</span><strong>{cluster.contractVersion}</strong></div><div><span>Observed revision</span><strong>{cluster.revision}</strong></div><div><span>Console compatibility</span><StatusBadge status={cluster.compatibility}/></div></div>
+    <div className="contract-strip"><div><span>API version</span><strong title={cluster.contractVersion}>{shownValue(cluster.contractVersion)}</strong></div><div><span>Observed revision</span><strong title={cluster.revision}>{shownValue(cluster.revision)}</strong></div><div><span>Console support</span><StatusBadge status={cluster.compatibility}/></div></div>
     <div className="tabs" role="tablist" aria-label="Cluster detail" onKeyDown={(event) => {
       const index = tabs.indexOf(tab)
       const last = tabs.length - 1
@@ -478,12 +535,13 @@ function ClusterDetail({ cluster, data, generation, detailError, close, openEvid
     </div>
     <div id="cluster-tab-panel" role="tabpanel" aria-labelledby={`cluster-tab-${tab.replace(' ', '-')}`} tabIndex={0}>
     {tab === 'Overview' && <ClusterHealth clusterName={cluster.name} readiness={observedClusterReadiness(cluster, data)} readinessBadge={<StatusBadge status={observedClusterReadiness(cluster, data)}/>}
-      readinessNote={`Kubernetes ${cluster.version} · ${presentation.label}`} health={workloadHealth({ ...workloads, live: workloads.liveInventory, restricted: restrictedProjection(cluster) })}/>}
-    {tab === 'Overview' && <section className="detail-grid"><article className="panel"><div className="panel-title"><div><span className="eyebrow">{posture.stale ? 'Last observed posture' : posture.label}</span><h2>Lifecycle posture</h2></div><span className="live-label">{posture.current && <span className="live-dot"/>}{posture.stale ? 'Last observed' : posture.current ? 'Observed' : posture.label}</span></div>{cluster.lifecycle.length === 0 ? <EmptyState title="Detail is loading" description="The summary remains visible while the read-only detail projection is requested."/> : <div className="lifecycle">{cluster.lifecycle.map((step, index) => <div className="lifecycle-step" key={step.label}><div className={`step-dot ${lifecycleStatus(step.state).toLowerCase()}`}>{lifecycleStatus(step.state) === 'Ready' ? '✓' : index + 1}</div><div><strong>{step.label}</strong><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, posture.current)}</p></div><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div>}</article><article className="panel"><div className="panel-title"><div><span className="eyebrow">Evidence</span><h2>Readiness basis</h2></div><Icon name="evidence"/></div>{clusterEvidence.length === 0 ? <EmptyState title="No evidence reference" description="No readiness is inferred without a redaction-safe Evidence projection."/> : clusterEvidence.map((item) => <button className="evidence-card" key={item.id} onClick={() => openEvidence(item)}><div><span>{item.type}</span><EvidenceOutcome item={item} fixture={data.source !== 'bff'}/></div><strong>{evidenceTitle(item)}</strong><p>{observedText(evidenceSummary(item), evidencePresentation(item, data.source !== 'bff').current)}</p><small>{item.revision} · {formatObservedAt(item.observedAt)}</small></button>)}</article></section>}
-    {tab === 'Lifecycle' && <article className="panel wide-panel"><div className="panel-title"><div><span className="eyebrow">{stale ? 'Intent → last observation' : 'Intent → observation'}</span><h2>Lifecycle contract</h2></div></div><div className="timeline">{cluster.lifecycle.map((step) => <div key={step.label}><span className={`timeline-marker ${lifecycleStatus(step.state).toLowerCase()}`}/><h3>{step.label}</h3><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, posture.current)}</p><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div></article>}
+      readinessNote={`Kubernetes ${cluster.version} · ${presentation.label}`} health={workloadHealth({ ...workloads, live: workloads.liveInventory, restricted: restrictedProjection(cluster) })}
+      resources={<ResourcesFor view={resources}/>}/>}
+    {tab === 'Overview' && <section className="detail-grid"><article className="panel"><div className="panel-title"><div><span className="eyebrow">{posture.stale ? 'Last observed posture' : posture.label}</span><h2>Lifecycle posture</h2></div><span className="live-label">{posture.current && <span className="live-dot"/>}{posture.stale ? 'Last observed' : posture.current ? 'Observed' : posture.label}</span></div>{cluster.lifecycle.length === 0 ? <EmptyState title="Loading cluster details" description="The summary stays visible while the details load."/> : <div className="lifecycle">{cluster.lifecycle.map((step, index) => <div className="lifecycle-step" key={step.label}><div className={`step-dot ${lifecycleStatus(step.state).toLowerCase()}`}>{lifecycleStatus(step.state) === 'Ready' ? '✓' : index + 1}</div><div><strong>{step.label}</strong><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, posture.current)}</p></div><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div>}</article><article className="panel"><div className="panel-title"><div><span className="eyebrow">Evidence</span><h2>Readiness basis</h2></div><Icon name="evidence"/></div>{clusterEvidence.length === 0 ? <EmptyState title="No evidence yet" description="No evidence is available to you for this cluster, so readiness is not assumed."/> : clusterEvidence.map((item) => <button className="evidence-card" key={item.id} onClick={() => openEvidence(item)}><div><span>{item.type}</span><EvidenceOutcome item={item} fixture={data.source !== 'bff'}/></div><strong>{evidenceTitle(item)}</strong><p>{observedText(evidenceSummary(item), evidencePresentation(item, data.source !== 'bff').current)}</p><small>{item.revision} · {formatObservedAt(item.observedAt)}</small></button>)}</article></section>}
+    {tab === 'Lifecycle' && <article className="panel wide-panel"><div className="panel-title"><div><span className="eyebrow">{stale ? 'Desired → last observed' : 'Desired → observed'}</span><h2>Lifecycle</h2></div></div><div className="timeline">{cluster.lifecycle.map((step) => <div key={step.label}><span className={`timeline-marker ${lifecycleStatus(step.state).toLowerCase()}`}/><h3>{step.label}</h3><p>{stale ? `Last observed: ${observedText(step.detail, false)}` : observedText(step.detail, posture.current)}</p><StatusBadge status={lifecycleStatus(step.state)}/></div>)}</div></article>}
     {tab === 'Capabilities' && (cluster.capabilityDetails ? <section className="table-panel">{cluster.capabilityDetails.map((capability) => <div className="table-row bff-capability-row" key={capability.id}><span><strong>{capability.name}</strong><small>{capability.id}</small></span><StatusBadge status={data.source === 'bff' && !capabilityPresentation(capability, cluster, data).current ? 'Unknown' : capability.readiness}/><EvidenceLink id={capability.evidenceId} evidence={data.evidence} onSelect={openEvidence}/></div>)}</section> : <CapabilityGrid capabilities={clusterCapabilities} data={data} openEvidence={openEvidence}/>)}
     {tab === 'Access' && <ClusterAccess key={cluster.id} clusterId={cluster.id} preferLocal={preferLocalKubeconfig}/>}
-    {tab === 'Evidence' && (clusterEvidence.length === 0 ? <EmptyState title="No evidence references" description="The BFF returned no authorized, redaction-safe Evidence projections for this cluster."/> : <EvidenceList fixture={data.source !== 'bff'} evidence={clusterEvidence} onSelect={openEvidence}/>)}
+    {tab === 'Evidence' && (clusterEvidence.length === 0 ? <EmptyState title="No evidence yet" description="No evidence is available to you for this cluster."/> : <EvidenceList fixture={data.source !== 'bff'} evidence={clusterEvidence} onSelect={openEvidence}/>)}
     {tab === 'Workloads' && <ClusterWorkloads cluster={cluster} data={data} workloads={workloads} openEvidence={openEvidence}/>}
     {tab === 'Virtual Machines' && vmInventory && <VirtualMachineInventoryView key={cluster.id} showClusters={false}
       sources={[{ clusterId: cluster.id, clusterName: cluster.name, inventory: vmInventory, stale: cluster.freshness === 'Stale' }]}/>}
@@ -513,14 +571,14 @@ function Workloads({ claims, data, generation, openEvidence, onSessionEnded }: {
   const workloadCount = visibleClaims.length + (liveInventory?.deployments.length ?? 0)
 
   return <>
-    <PageTitle eyebrow="Intent & observation" title="Workloads" description="Inspect observed workloads, their placement, readiness, and evidence."/>
+    <PageTitle eyebrow="Applications" title="Workloads" description="Inspect observed workloads, their placement, readiness, and evidence."/>
     <ObservationWarning data={data}/>
     <div className="workload-toolbar workload-cluster-toolbar">
       <ScopeSelect label="Cluster" ariaLabel="Filter workloads by cluster" value={clusterFilter} onChange={setClusterFilter}
         all={{ value: 'all', label: 'All clusters' }} options={clusterNames.map(name => ({ value: name, label: name }))}/>
       <span className="workload-count" aria-live="polite">{workloadCount} {workloadCount === 1 ? 'workload shown' : 'workloads shown'}</span>
     </div>
-    {clusterFilter === 'all' && <p className="workload-scope-note" role="note">All clusters does not currently give a complete detailed inventory for every cluster. Detailed live inventory is per cluster: select a cluster above or open the cluster&apos;s Workloads tab.</p>}
+    {clusterFilter === 'all' && <p className="workload-scope-note" role="note">Detailed live inventory is shown one cluster at a time. Select a cluster above or open the cluster&apos;s Workloads tab.</p>}
     {liveInventory && <KubernetesWorkloadInventory key={liveInventory.clusterId} clusterName={hostingCluster} inventory={liveInventory}
       evidenceFor={workloadEvidenceFor({ ...data, claims }, liveInventory, hostingCluster, openEvidence)}/>}
     {loadingInventory ? <p role="status">Loading live Pod inventory…</p>
@@ -603,11 +661,11 @@ function Capabilities({ data, openEvidence }: { data: PlatformSnapshot; openEvid
   const demoPreview = previewContentEnabled() && data.source === 'bff' && data.capabilities.length === 0
   const capabilities = demoPreview ? platformFixture.capabilities : data.capabilities
   return <>
-    <PageTitle eyebrow="Global catalog" title="Capabilities" description="Contracts first. Implementations remain replaceable and provider-neutral." action={demoPreview ? <span className="prototype-badge">Demo catalog</span> : undefined}/>
+    <PageTitle eyebrow="Catalog" title="Capabilities" description="Platform capabilities and the clusters that provide them. Implementations stay replaceable and provider-neutral." action={demoPreview ? <span className="prototype-badge">Demo catalog</span> : undefined}/>
     <ObservationWarning data={data}/>{demoPreview && <aside className="capability-preview-note" role="note"><strong>Illustrative capability examples</strong><span>These seven entries are demo fixtures, not observations from ok-shared. Observed capability totals and cluster readiness remain unchanged.</span></aside>}
     {capabilities.length > 0
       ? <CapabilityGrid capabilities={capabilities} data={data} openEvidence={openEvidence}/>
-      : <EmptyState title="No capabilities observed" description="The Console BFF returned no capability records. No capability readiness is inferred."/>}
+      : <EmptyState title="No capabilities yet" description="No capabilities are reported yet, so none are shown as ready."/>}
   </>
 }
 
@@ -618,7 +676,7 @@ function EvidenceList({ evidence, onSelect, fixture = false }: { evidence: Evide
 function Evidence({ data, openEvidence }: { data: PlatformSnapshot; openEvidence: (e: EvidenceRef) => void }) {
   const [filter, setFilter] = useState<'All' | EvidenceRef['type']>('All')
   const items = filter === 'All' ? data.evidence : data.evidence.filter((item) => item.type === filter)
-  return <><PageTitle eyebrow="Trust & provenance" title="Evidence & Audit" description="Freshness-bound observations, immutable outcomes, and authority decisions remain distinct."/>
+  return <><PageTitle eyebrow="Audit" title="Evidence & Audit" description="Observations, recorded outcomes and access decisions, each with its source and time."/>
     <ObservationWarning data={data}/>
     {prototypesVisible() && <section className="framework-preview" aria-labelledby="framework-preview-title">
       <div className="framework-preview-heading"><div><span className="eyebrow">Roadmap preview</span><h2 id="framework-preview-title">Framework views</h2></div><span>Scope in definition</span></div>
@@ -868,7 +926,7 @@ function EvidenceDrawer({ item, close, fixture, observedStale = false }: { item:
     event.preventDefault()
     const target = event.shiftKey ? lastAction.current : firstAction.current
     target?.focus()
-  }}><header><div><span className="eyebrow">{item.type}</span><h2 id="evidence-title">{evidenceTitle(item)}</h2></div><button ref={firstAction} className="icon-button" onClick={close} aria-label="Close evidence"><Icon name="x"/></button></header><EvidenceOutcome item={item} fixture={fixture}/><p className="drawer-summary">{observedText(evidenceSummary(item), presentation.current)}</p><dl className="evidence-details"><div><dt>Cluster</dt><dd>{item.cluster}</dd></div><div><dt>Contract</dt><dd>{item.contract}</dd></div><div><dt>Revision / digest</dt><dd>{item.revision}</dd></div><div><dt>Source</dt><dd>{item.source}</dd></div><div><dt>Observed at</dt><dd>{formatObservedAt(item.observedAt)}</dd></div><div><dt>Durability</dt><dd>{durability}</dd></div></dl><div className="provenance-box"><Icon name="shield"/><div><strong>Provenance visible</strong><p>{fixture ? 'This evidence is from a recorded fixture.' : 'This evidence is a redacted projection from the Console BFF.'}</p></div></div><button ref={lastAction} className="secondary-button full-button" onClick={close}>Close</button></aside></div>
+  }}><header><div><span className="eyebrow">{item.type}</span><h2 id="evidence-title">{evidenceTitle(item)}</h2></div><button ref={firstAction} className="icon-button" onClick={close} aria-label="Close evidence"><Icon name="x"/></button></header><EvidenceOutcome item={item} fixture={fixture}/><p className="drawer-summary">{observedText(evidenceSummary(item), presentation.current)}</p><dl className="evidence-details"><div><dt>Cluster</dt><dd>{item.cluster}</dd></div><div><dt>API version</dt><dd>{item.contract}</dd></div><div><dt>Revision / digest</dt><dd>{item.revision}</dd></div><div><dt>Source</dt><dd>{item.source}</dd></div><div><dt>Observed at</dt><dd>{formatObservedAt(item.observedAt)}</dd></div><div><dt>Durability</dt><dd>{durability}</dd></div></dl><div className="provenance-box"><Icon name="shield"/><div><strong>Provenance visible</strong><p>{fixture ? 'This evidence is from a recorded fixture.' : 'This evidence comes from the Console server, with sensitive values removed.'}</p></div></div><button ref={lastAction} className="secondary-button full-button" onClick={close}>Close</button></aside></div>
 }
 
 export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }) {
@@ -1079,7 +1137,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub onAccessDenied={checkDemoSession}/> : <AskOkai live={Boolean(livePilot || liveKindFixture)} functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
         : <p role="status">Investigations are unavailable in this Console session.</p>
     : page === 'addons' ? <AddOns data={data} generation={observation.generation} session={session} onSessionEnded={endSession}/>
-    : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
+    : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} generation={observation.generation} onSessionEnded={endSession} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions} canRegister={canRegister}/>
     : page === 'virtual-machines' ? <>
       <PageTitle eyebrow="Infrastructure inventory" title="Virtual Machines" description="Read-only virtual machine inventory across the connected infrastructure clusters visible to you."/>

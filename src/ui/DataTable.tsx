@@ -13,8 +13,14 @@ export type Column<T> = {
   hiddenHeader?: boolean
   /** aria-sort for a view sorted by its own control (no header button). */
   ariaSort?: 'ascending' | 'descending' | 'other'
-  /** Class for this column's body cells, for example numeric alignment. */
+  /** Class for this column's body cells. */
   cellClassName?: string
+  /** Numbers and counts: right-aligned with tabular figures, header included. */
+  numeric?: boolean
+  /** Less important detail: hidden on narrow screens so the table fits without horizontal scrolling. */
+  secondary?: boolean
+  /** Truncates long values to one line; the full value stays available on hover and to assistive technology. */
+  title?: (row: T) => string
 }
 type Sort = { id: string, direction: 'ascending' | 'descending' }
 
@@ -55,11 +61,13 @@ export function DataTable<T>({ label, columns, rows, rowKey, empty, onRowClick, 
   const rowClick = (row: T) => onRowClick && ((event: MouseEvent<HTMLTableRowElement>) => {
     if (!(event.target as HTMLElement).closest('button, a, input, select')) onRowClick(row)
   })
+  const classes = (item: Column<T>, extra?: string) => [item.numeric ? 'ui-num' : '', item.secondary ? 'ui-secondary' : '', extra ?? ''].join(' ').trim() || undefined
+  const content = (item: Column<T>, row: T) => item.title ? <span className="ui-truncate" title={item.title(row)}>{item.cell(row)}</span> : item.cell(row)
   return <div className={`ui-table ${className}`.trim()} role="region" aria-label={label} tabIndex={0}>
     <table aria-label={label}>
       <thead><tr>{columns.map(item => {
         const direction = sort?.id === item.id ? sort.direction : undefined
-        return <th key={item.id} scope="col" aria-sort={item.sortValue ? direction ?? 'none' : item.ariaSort}>
+        return <th key={item.id} scope="col" className={classes(item)} aria-sort={item.sortValue ? direction ?? 'none' : item.ariaSort}>
           {item.hiddenHeader ? <span className="sr-only">{item.header}</span>
             : item.sortValue ? <button type="button" className="ui-table-sort" onClick={() => toggle(item.id)}>
               {item.header}<span aria-hidden="true" className="ui-table-sort-mark">{direction === 'ascending' ? '▲' : direction === 'descending' ? '▼' : '↕'}</span>
@@ -67,7 +75,8 @@ export function DataTable<T>({ label, columns, rows, rowKey, empty, onRowClick, 
         </th>
       })}</tr></thead>
       <tbody onKeyDown={moveFocus}>{shown.map(row => <tr key={rowKey(row)} role="row" className={[onRowClick ? 'ui-table-clickable' : '', rowClassName?.(row) ?? ''].join(' ').trim() || undefined} onClick={rowClick(row)}>
-        {columns.map(item => item.rowHeader ? <th key={item.id} scope="row" className={item.cellClassName}>{item.cell(row)}</th> : <td key={item.id} className={item.cellClassName}>{item.cell(row)}</td>)}
+        {columns.map(item => item.rowHeader ? <th key={item.id} scope="row" className={classes(item, item.cellClassName)}>{content(item, row)}</th>
+          : <td key={item.id} className={classes(item, item.cellClassName)}>{content(item, row)}</td>)}
       </tr>)}</tbody>
     </table>
     {!rows.length && empty && <div className="ui-table-empty" role="status">{empty}</div>}

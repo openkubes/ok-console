@@ -12,6 +12,18 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- $profiles := .Values.accessProfiles.existingSecret -}}
 {{- $local := .Values.identity.local.enabled -}}
 {{- $oidc := .Values.identity.oidc -}}
+{{- $ai := .Values.okai -}}
+{{- if $ai.enabled -}}
+{{- if or (ne (int .Values.replicaCount) 1) (not .Values.producer.enabled) (not .Values.producer.clusterUid) (not $ai.profiles) (not (has $ai.management (list "deployment" "console"))) -}}
+{{- fail "OKAI requires one replica, a UID-pinned Producer, management mode and approved profiles" -}}
+{{- end -}}
+{{- if and (eq $ai.management "console") $ai.existingSecret }}{{ fail "Console management cannot import a deployment API key" }}{{ end -}}
+{{- range $index, $profile := $ai.profiles -}}
+{{- if or (omit $profile "provider" "model" "endpoint" "digest" "allowObserved") (not (has $profile.provider (list "ollama" "anthropic" "openai" "openai-compatible"))) }}{{ fail "Invalid OKAI profile. Credentials must never be in values." }}{{ end -}}
+{{- if and (eq $profile.provider "ollama") (or (not $ai.clientTlsSecret) (not $profile.digest)) }}{{ fail "Ollama requires a client TLS Secret and pinned digest" }}{{ end -}}
+{{- if and (eq $index 0) (eq $ai.management "deployment") (ne $profile.provider "ollama") (not $ai.existingSecret) }}{{ fail "Deployment-managed provider requires an API key Secret" }}{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- $scheme := include "okc.scheme" . -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -182,6 +194,15 @@ spec:
             - { name: OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE, value: /run/secrets/ok-console/local/pepper }
             # Exceptional file-provisioned access stays off: there is no bootstrap credential.
             - { name: OK_CONSOLE_LOCAL_ACCESS_MODE, value: disabled }
+            {{- if $ai.enabled }}
+            - { name: OK_CONSOLE_OKAI_ENABLED, value: "true" }
+            - { name: OK_CONSOLE_OKAI_MANAGEMENT, value: {{ $ai.management | quote }} }
+            - { name: OK_CONSOLE_OKAI_PROFILES, value: {{ $ai.profiles | toJson | quote }} }
+            - { name: OK_CONSOLE_OKAI_NAMESPACE, value: {{ required "Set okai.namespace" $ai.namespace | quote }} }
+            - { name: OK_CONSOLE_OKAI_NAMESPACE_UID, value: {{ required "Set okai.namespaceUid" $ai.namespaceUid | quote }} }
+            - { name: OK_CONSOLE_OKAI_DEPLOYMENT, value: {{ required "Set okai.deployment" $ai.deployment | quote }} }
+            - { name: OK_CONSOLE_OKAI_DEPLOYMENT_UID, value: {{ required "Set okai.deploymentUid" $ai.deploymentUid | quote }} }
+            {{- end }}
             - { name: OK_CONSOLE_ADDONS, value: {{ join "," .Values.addOns.enabled | quote }} }
             - { name: OK_CONSOLE_LOCAL_IDENTITY_ENABLED, value: {{ $local | quote }} }
             {{- if $local }}
@@ -227,6 +248,12 @@ spec:
             {{- end }}
           volumeMounts:
             - { name: postgres, mountPath: /run/secrets/ok-console/postgres, readOnly: true }
+            {{- if and $ai.enabled $ai.clientTlsSecret }}
+            - { name: okai-client, mountPath: /run/secrets/ok-console/okai, readOnly: true }
+            {{- end }}
+            {{- if and $ai.enabled $ai.existingSecret }}
+            - { name: okai-key, mountPath: /run/secrets/ok-console/okai-key, readOnly: true }
+            {{- end }}
             - { name: session, mountPath: /run/secrets/ok-console/session, readOnly: true }
             - { name: local, mountPath: /run/secrets/ok-console/local, readOnly: true }
             {{- if $local }}
@@ -248,6 +275,20 @@ spec:
             - { name: access, mountPath: /run/secrets/ok-console/access, readOnly: true }
             {{- end }}
       volumes:
+        {{- if and $ai.enabled $ai.clientTlsSecret }}
+        - name: okai-client
+          secret:
+            secretName: {{ $ai.clientTlsSecret | quote }}
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}, {key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
+        {{- end }}
+        {{- if and $ai.enabled $ai.existingSecret }}
+        - name: okai-key
+          secret:
+            secretName: {{ $ai.existingSecret | quote }}
+            defaultMode: 0440
+            items: [{key: api-key, path: api-key}]
+        {{- end }}
         - name: postgres
           projected:
             defaultMode: 0440

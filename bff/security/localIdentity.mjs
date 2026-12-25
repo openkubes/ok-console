@@ -49,9 +49,9 @@ export class LocalIdentity {
   // Kubernetes profile passes false, where the pinned client certificate is the possession factor (or the DEV-only
   // single-operator waiver applies). TOTP secrets are sealed with the session envelope codec.
   constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
-    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), totp = true, codec, clock = () => Date.now(), access = () => null }) {
+    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), okai = false, totp = true, codec, clock = () => Date.now(), access = () => null }) {
     if (totp && (typeof codec?.encrypt !== 'function' || typeof codec?.decrypt !== 'function')) throw new IdentityError()
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, codec, clock, access })
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, codec, clock, access, okai })
   }
   sealTotp(row, secret) {
     try { return sealLocalTotp(this.codec, row.id, secret) } catch { throw new IdentityError() }
@@ -145,7 +145,7 @@ export class LocalIdentity {
       const result = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR UPDATE', [context.subject.id])
       const row = result.rows[0]
       if (!row?.enabled || !row.administrator || revisionFor(row) !== context.authorizationRevision) throw new IdentityError(403)
-      if ((permission === POLICY || permission === ACCESS_ASSIGN) && !row.super_admin) throw new IdentityError(403)
+      if ((permission === POLICY || permission === ACCESS_ASSIGN || permission === 'okai.settings.manage') && !row.super_admin) throw new IdentityError(403)
       return row
     } else if (context.subject.method !== 'Bootstrap' || permission === ADMIN
       || context.authorizationRevision !== this.authorizationRevision) throw new IdentityError(403)
@@ -483,7 +483,7 @@ export class LocalIdentity {
           authorizationRevision: enrolmentRevisionFor(row) }, db)
         : await this.sessions.create({
           subject: { ...subject, assurance: this.totp ? [...this.assurance, 'TOTP'] : this.assurance },
-          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY, ACCESS_ASSIGN] : [])] : [...READER], authorizationRevision: revisionFor(row),
+          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY, ACCESS_ASSIGN, ...(this.okai && this.totp ? ['okai.settings.manage'] : [])] : [])] : [...READER], authorizationRevision: revisionFor(row),
         }, db)
       await this.audit(db, row.id, row.id, enrolment ? 'MfaEnrolmentSession' : 'LoginGranted', correlationId)
       return enrolment ? { ...issued, mfaEnrolmentRequired: true } : issued

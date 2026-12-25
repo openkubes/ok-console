@@ -575,7 +575,7 @@ export const createSessionRuntime = async ({
         recoveryEnabled: env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true',
         // Mandatory Local TOTP, sealed with the session envelope keys. The OK-258 Kubernetes profile keeps its own
         // possession factor (pinned client certificate) or its DEV-only single-operator waiver.
-        totp: !kubernetesLocal, codec, clock,
+        totp: !kubernetesLocal, codec, clock, okai: env.OK_CONSOLE_OKAI_ENABLED === 'true',
         ...(env.OK_CONSOLE_PROFILE === STANDALONE_PROFILE ? { assurance: ['Password'] } : {}),
         ...(kubernetesLocal ? { assurance: localIdentityAssurance(env) === LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator
           ? ['Password', 'KubernetesDevelopment']
@@ -771,6 +771,8 @@ export const createSessionRuntime = async ({
     expectedOrigin,
     authorizer,
     investigationAuthorizer,
+    ...(env.OK_CONSOLE_OKAI_ENABLED === 'true' ? { okai: { pool, codec, identity,
+      authorize: request => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest('okai.settings.manage')) } } : {}),
     oidcHandler,
     localAccessHandler,
     nativeAccessHandler: nativeAccess?.handler ?? null,

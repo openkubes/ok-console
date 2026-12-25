@@ -52,6 +52,9 @@ const WjaxClusterView = import.meta.env.DEV ? lazy(() => import('./wjax/WjaxClus
 const fixtureOkaiUi = import.meta.env.MODE === 'okai-fixture'
 const liveOkaiUi = import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff'
   && import.meta.env.VITE_CONSOLE_AUTH_MODE === 'breakglass'
+const productUi = import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff' &&
+  (import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local-oidc' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'oidc')
+const ObservedAsk = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/ObservedAsk')) : null
 const AskOkai = fixtureOkaiUi || liveOkaiUi ? lazy(() => import('./investigations/AskOkai')) : null
 const WorkloadInvestigationLinks = fixtureOkaiUi || liveOkaiUi
   ? lazy(() => import('./investigations/AskOkai').then(({ WorkloadInvestigationLinks }) => ({ default: WorkloadInvestigationLinks }))) : null
@@ -119,7 +122,7 @@ const writeNavCollapsed = (collapsed: boolean) => {
 
 const pageFromHash = (): Page => {
   const value = window.location.hash.replace('#/', '').split('/')[0] as Page
-  if ((fixtureOkaiUi || liveOkaiUi) && (value === 'ok-ai' || value === 'ask-okai')) return value
+  if ((fixtureOkaiUi || liveOkaiUi || productUi) && (value === 'ok-ai' || value === 'ask-okai')) return value
   if (value === 'wjax' && wjaxLocalPreviewEnabled) return 'wjax'
   if (value === 'users' && wjaxLocalPreviewEnabled) return 'users'
   if ((value === 'local-users' || value === 'set-password') && localUsersEnabled) return value
@@ -958,25 +961,28 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const canRegisterEnrollment = useCanRegister(Boolean(session) && policy.enrollmentAvailable === true, session ? `${session.method}:${session.identity}` : undefined)
   const canRegister = policy.enrollmentAvailable ? canRegisterEnrollment : policy.clusterLifecycleAvailable
   const [pilotSession, setPilotSession] = useState<PrototypeSession>()
+  const [settingsRevision, setSettingsRevision] = useState(0)
+  const product = productUi && Boolean(ObservedAsk && policy.observedOkai && session && !session.exceptionalMethod)
   const livePilot = liveOkaiUi && policy.liveWorkloadPilot === true && session?.method === 'oidc'
   // An OIDC session is a fixture identity only in the explicit fixture build under a fixture policy.
   const fixtureIdentity = demoAuthentication
     && (policy.policy === 'fixture-read-only' || policy.policy === 'okai-functional-local-development')
   const askOkaiAvailable = AskOkai && (fixtureIdentity || (livePilot && pilotSession === session))
   useEffect(() => {
-    if (!liveOkaiUi || !livePilot || !session) return
+    if ((!livePilot && !product) || !session) return
+    setPilotSession(undefined)
     const controller = new AbortController()
     void fetch('/api/console/v0/investigations/scenarios', {
       credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
     }).then(async (response) => response.ok ? response.json() : null).then((body) => {
       if (!controller.signal.aborted && body?.kind === 'InvestigationScenarioList'
         && Array.isArray(body.data?.scenarios)
-        && body.data.scenarios.some((scenario: { evidenceMode?: unknown }) => scenario?.evidenceMode === 'live')) {
+        && body.data.scenarios.some((scenario: { evidenceMode?: unknown }) => product ? ['observed', 'sample'].includes(String(scenario?.evidenceMode)) : scenario?.evidenceMode === 'live')) {
         setPilotSession(session)
       }
     }).catch(() => {})
     return () => controller.abort()
-  }, [livePilot, session])
+  }, [livePilot, session, product, settingsRevision])
   const [authStatus, setAuthStatus] = useState<'checking' | 'ready'>(auth.mode === 'prototype' ? 'ready' : 'checking')
   const [authError, setAuthError] = useState<string>()
   const [authAttempt, setAuthAttempt] = useState(0)
@@ -1118,7 +1124,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   }, [])
 
   const entryTitle = demoAuthentication ? (authError ? 'Demo-Sitzung nicht verfügbar' : 'Demo-Sitzung beendet') : 'Sign in'
-  const okAiPageTitle = fixtureOkaiUi || liveOkaiUi
+  const okAiPageTitle = fixtureOkaiUi || liveOkaiUi || productUi
     ? page === 'ok-ai' ? 'OK AI Hub' : page === 'ask-okai' ? 'Ask OKAI' : undefined
     : undefined
   const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : page === 'addons' ? 'Add-ons' : page === 'settings' ? 'Settings' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
@@ -1152,11 +1158,15 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? <LocalUsers currentUsername={session.identity} onSessionEnded={endSession}/>
     : page === 'users' && wjaxLocalPreviewEnabled && UserProjectManagement
       ? <Suspense fallback={<p role="status">Loading identity & access preview…</p>}><UserProjectManagement/></Suspense>
+    : productUi && ObservedAsk && okAiPageTitle
+      ? product && !signingOut
+        ? <Suspense fallback={<p role="status">Loading Ask OKAI…</p>}><ObservedAsk endSession={endSession}/></Suspense>
+        : <p role="status">Investigations are unavailable in this Console session.</p>
     : (fixtureOkaiUi || liveOkaiUi) && okAiPageTitle
       ? okAiAccessible && OkAiHub
         ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub onAccessDenied={checkDemoSession}/> : <AskOkai live={Boolean(livePilot || liveKindFixture)} functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
         : <p role="status">Investigations are unavailable in this Console session.</p>
-    : page === 'settings' ? <Settings/>
+    : page === 'settings' ? <Settings management={product && !signingOut ? { changed: () => setSettingsRevision(n => n + 1), endSession } : undefined}/>
     : page === 'gitops-skills' ? <GitOpsSkillsPreview/>
     : page === 'addons' ? <AddOns data={data} generation={observation.generation} session={session} onSessionEnded={endSession}/>
     : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} generation={observation.generation} onSessionEnded={endSession} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
@@ -1184,12 +1194,12 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
 
   return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>
-    <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable ? ' sidebar--okai' : ''}${navCollapsed ? ' sidebar--collapsed' : ''}`}>
+    <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable || (product && pilotSession === session) ? ' sidebar--okai' : ''}${navCollapsed ? ' sidebar--collapsed' : ''}`}>
       <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button><button className="nav-collapse" aria-label={navCollapsed ? 'Expand navigation' : 'Collapse navigation'} aria-expanded={!navCollapsed} onClick={toggleNav}><Icon name="panel"/></button></div>
       {prototypesVisible() && <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>}
       <nav aria-label="Primary navigation">
         {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}{item.planned && <> <PlannedBadge/></>}</strong><small>{item.caption}</small></span></a>)}
-        {(fixtureOkaiUi || liveOkaiUi) && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>Investigate & verify</small></span></a>}
+        {((product && pilotSession === session) || ((fixtureOkaiUi || liveOkaiUi) && okAiAccessible)) && <a href={productUi && product ? '#/ask-okai' : '#/ok-ai'} aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>Investigate & verify</small></span></a>}
         {/* ADR-049: Add-ons after the product pages, above administration and the account area. */}
         <span className="nav-group">Extensions</span>
         <AddOnsNavLink active={activePage === 'addons'} icon={<Icon name="addons"/>}/>

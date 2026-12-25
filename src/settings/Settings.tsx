@@ -1,3 +1,4 @@
+import { ProviderSettings } from './ProviderSettings'
 import { useState } from 'react'
 import { PageHeader } from '../ui/PageHeader'
 import { AI_PROVIDERS, type AiProvider, type AiProviderId } from './aiProviders'
@@ -11,7 +12,7 @@ import { AI_PROVIDERS, type AiProvider, type AiProviderId } from './aiProviders'
 // is write-only. It goes to the server, which stores it encrypted, and is never returned, logged or kept in the browser.
 const SECTIONS = [{ id: 'ok-ai', label: 'OK AI', caption: 'AI provider & model' }] as const
 
-export function Settings({ providers = AI_PROVIDERS }: { providers?: readonly AiProvider[] }) {
+export function Settings({ providers = AI_PROVIDERS, management }: { providers?: readonly AiProvider[]; management?: { changed: () => void; endSession: () => void } }) {
   return <>
     <PageHeader eyebrow="Platform" title="Settings" description="Settings for this Console installation. They apply to every cluster."/>
     <div className="settings-layout">
@@ -19,7 +20,7 @@ export function Settings({ providers = AI_PROVIDERS }: { providers?: readonly Ai
         {SECTIONS.map(section => <a key={section.id} href={`#/settings/${section.id}`} aria-current="page" className="active">
           <strong>{section.label}</strong><small>{section.caption}</small></a>)}
       </nav>
-      <OkAiSettings providers={providers.filter(provider => provider.supportedByOkai)}/>
+      {management ? <ProviderSettings {...management}/> : <OkAiSettings providers={providers.filter(provider => provider.supportedByOkai)}/>}
     </div>
   </>
 }

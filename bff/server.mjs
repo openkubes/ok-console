@@ -18,6 +18,8 @@ import { loadBrandingDirectory } from './brandingRuntime.mjs'
 import { DEPLOYMENT_POLICY_FIXTURE_READ_ONLY, DEPLOYMENT_POLICY_OBSERVED_READ_ONLY, canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE, resolveDeploymentPolicy } from './deploymentPolicy.mjs'
 import { loadInvestigationPacks } from './investigations/pack.mjs'
 import { createInvestigationService } from './investigations/service.mjs'
+import { loadObservedInvestigation } from './investigations/observed.mjs'
+import { providerSettings } from './investigations/providerSettings.mjs'
 import { loadLiveWorkloadEvaluation } from './investigations/liveWorkload.mjs'
 import { createTlsPairReload, MIN_RELOADED_TLS_VERSION, TLS_RELOAD_INTERVAL_MS } from './tlsFiles.mjs'
 
@@ -55,7 +57,9 @@ export const createConsoleServer = async ({
   if (liveWorkload && (fixtureInvestigations || basePolicy?.name === DEPLOYMENT_POLICY_FIXTURE_READ_ONLY)) {
     throw new Error('WP04b cannot use the fixture deployment policy')
   }
-  const deploymentPolicy = isolatedInvestigationTrial
+  const product = env.OK_CONSOLE_OKAI_ENABLED === 'true'
+  if (product && (fixtureInvestigations || liveWorkload || basePolicy?.name === DEPLOYMENT_POLICY_FIXTURE_READ_ONLY)) throw new Error('Incompatible OKAI modes')
+  const deploymentPolicy = product ? Object.freeze({ ...(basePolicy ?? { name: 'default', clusterLifecycle: true }), observedOkai: true }) : isolatedInvestigationTrial
     ? Object.freeze({ ...basePolicy, name: isolatedInvestigationTrial.policy })
     : liveWorkload ? Object.freeze({ ...(basePolicy ?? { name: 'default', clusterLifecycle: true }), liveWorkloadPilot: true }) : basePolicy
   const packsDir = env.OK_CONSOLE_INVESTIGATION_PACKS_DIR
@@ -79,7 +83,7 @@ export const createConsoleServer = async ({
   const branding = await brandingLoader(env.OK_CONSOLE_BRANDING_DIR)
   const loadedPacks = fixtureInvestigations ? await investigationPackLoader(packsDir, undefined, isolatedInvestigationTrial?.core?.validateTypedFixturePack) : null
   const investigationPacks = isolatedInvestigationTrial ? isolatedInvestigationTrial.selectPack(loadedPacks) : loadedPacks
-  const investigationService = investigationPacks ? createInvestigationService({ packs: investigationPacks, direct, admitStart: isolatedInvestigationTrial?.admitStart,
+  let investigationService = investigationPacks ? createInvestigationService({ packs: investigationPacks, direct, admitStart: isolatedInvestigationTrial?.admitStart,
     presentation: isolatedInvestigationTrial?.presentation, recordedSource: isolatedInvestigationTrial?.recordedSource,
     core: isolatedInvestigationTrial?.core, investigateFixture: isolatedInvestigationTrial?.investigateFixture,
     workloadEvaluation: isolatedInvestigationTrial?.workloadEvaluation }) : liveWorkload
@@ -89,7 +93,16 @@ export const createConsoleServer = async ({
   let observedStateSource
   const sessionRuntime = await sessionRuntimeFactory({ env, fixtureOidcSessions: fixtureInvestigations,
     readCatalogue: () => observedStateSource.readSnapshot() })
-  if ((fixtureInvestigations || liveWorkload) && (!investigationService || sessionRuntime.mode !== 'postgres'
+  if (product) {
+    try {
+      const providers = providerSettings({ env, ...sessionRuntime.okai })
+      investigationService = await loadObservedInvestigation(env, opts => observedStateSource.readSnapshot(opts), providers)
+    } catch (error) {
+      await sessionRuntime.close?.()
+      throw error
+    }
+  }
+  if ((product || fixtureInvestigations || liveWorkload) && (!investigationService || sessionRuntime.mode !== 'postgres'
     || sessionRuntime.prototypeEnabled || typeof sessionRuntime.investigationAuthorizer !== 'function'
     || sessionRuntime.expectedOrigin !== env.OK_CONSOLE_ORIGIN)) {
     await sessionRuntime.close?.()

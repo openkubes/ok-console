@@ -10,10 +10,10 @@ export type AiProvider = {
   supportedByOkai: boolean
 }
 
-// Designed for the four provider families; exposed only where OKAI supports them (today: a local Ollama model).
+// Designed for the four provider families; exposed only where OKAI supports them.
 export const AI_PROVIDERS: readonly AiProvider[] = [
-  { id: 'anthropic', name: 'Anthropic', endpoint: 'fixed', apiKey: true, supportedByOkai: false },
-  { id: 'openai', name: 'OpenAI', endpoint: 'fixed', apiKey: true, supportedByOkai: false },
+  { id: 'anthropic', name: 'Anthropic', endpoint: 'fixed', apiKey: true, supportedByOkai: true },
+  { id: 'openai', name: 'OpenAI', endpoint: 'fixed', apiKey: true, supportedByOkai: true },
   { id: 'ollama', name: 'Ollama', endpoint: 'required', apiKey: false, supportedByOkai: true },
-  { id: 'openai-compatible', name: 'OpenAI-compatible', endpoint: 'required', apiKey: true, supportedByOkai: false },
+  { id: 'openai-compatible', name: 'OpenAI-compatible', endpoint: 'required', apiKey: true, supportedByOkai: true },
 ]

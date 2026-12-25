@@ -71,6 +71,20 @@ producer:
   # Optional identity pin for the observed cluster (a Kubernetes namespace UID).
   clusterUid: ""
 
+# Disabled until a UID-bound target and an explicit provider allowlist are configured.
+# The first profile is authoritative in deployment mode. In console mode there
+# is no fallback: only a verified, saved selection can become active.
+okai:
+  enabled: false
+  management: deployment
+  namespace: ""
+  namespaceUid: ""
+  deployment: ""
+  deploymentUid: ""
+  clientTlsSecret: ""   # Ollama mTLS only (ca.crt, tls.crt, tls.key)
+  existingSecret: ""    # deployment-managed external provider only (api-key)
+  profiles: []          # provider, model, endpoint, digest (Ollama only), allowObserved (default false)
+
 postgresql:
   # bundled: single-instance PostgreSQL in this release (TLS from the chart CA, generated passwords).
   # external: an existing PostgreSQL 16+ reached over verified TLS.

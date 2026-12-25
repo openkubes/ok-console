@@ -307,7 +307,15 @@ export const createConsoleBffHandler = ({
           send: (status, payload) => sendJson(response, status, payload, requestCorrelationId) })) return
       }
 
+      if (url.pathname === '/api/console/v0/settings/okai' && investigationService?.settings) {
+        if (request.url !== url.pathname) throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'Invalid settings path.')
+        const data = await investigationService.settings({ request, response, readJson: readJsonBody, expectedOrigin })
+        sendJson(response, 200, data, requestCorrelationId)
+        return
+      }
+
       if (isInvestigationPath(url.pathname)) {
+        if (investigationService?.observed && request.url !== url.pathname) throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'Invalid path.')
         if (!investigationService || !investigationAuthorizer) {
           if (request.method === 'GET') throw new ConsoleBffError(404, 'NOT_FOUND', 'No read-only Console resource exists at this path.')
           throw new ConsoleBffError(405, 'FORBIDDEN', 'The Console BFF exposes read-only GET resources only.')

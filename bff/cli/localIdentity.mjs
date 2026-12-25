@@ -22,8 +22,10 @@ const run = async () => {
   let password = await protectedPrompt('Administrator password')
   try {
     const exceptional = operation === 'initialize' || operation === 'recover'
+    // Ordinary Local sign-in requires the administrator's current authenticator (TOTP) code.
+    const second = exceptional ? {} : { code: await protectedPrompt('Authenticator code') }
     await client.request(exceptional ? '/api/console/v0/auth/local' : '/api/console/v0/local-identity/login', {
-      username: admin, password, ...(exceptional ? { reason: operation === 'initialize' ? 'Attended ordinary-local administrator initialization' : 'Attended offline local-administrator recovery' } : {}),
+      username: admin, password, ...second, ...(exceptional ? { reason: operation === 'initialize' ? 'Attended ordinary-local administrator initialization' : 'Attended offline local-administrator recovery' } : {}),
     })
     password = ''
     const input = operation === 'disable' ? { id: target } : { username: target, consoleReader: operation === 'create' }

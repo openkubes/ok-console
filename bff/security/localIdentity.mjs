@@ -4,6 +4,7 @@ import { createKdf } from './kdf.mjs'
 import { CREDENTIAL_COLUMNS, CREDENTIAL_LIST_LIMIT, GRANT_ID, credentialView } from '../accessGateway/credentials.mjs'
 import { scopeDirectory } from './directory.mjs'
 import { UNRESTRICTED_INVENTORY } from './assignments.mjs'
+import { TOTP_SECRET_BYTES, base32Encode, matchTotp, otpauthUri } from './totp.mjs'
 
 export const LOCAL_IDENTITY_HASH = { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
 const READER = ['platform.read', 'clusters.read', 'evidence.read']
@@ -20,8 +21,16 @@ export const normalizeUsername = (value) => typeof value === 'string' ? value.no
 const validUsername = (value) => /^[a-z][a-z0-9._-]{2,31}$/.test(value)
 const validPassword = (value) => typeof value === 'string' && value.length >= 15 && Buffer.byteLength(value) <= 256
 const revisionFor = (row) => `local:${row.id}:${row.revision}`
+// A Local account without a confirmed TOTP factor receives a session with this revision and no permissions. The
+// ordinary revision check never matches it, so every route fails closed; only the explicit MFA enrolment operations
+// resolve it (current(..., { enrolment: true })).
+const enrolmentRevisionFor = (row) => `local-mfa:${row.id}:${row.revision}`
+const TOTP_ENVELOPE = 'local-totp/v1'
+const TOTP_ISSUER = 'OpenKubes Console'
+// The sealed form of a Local TOTP secret (session envelope codec), bound to its account. Also used by lab seeding.
+export const sealLocalTotp = (codec, accountId, secret) => codec.encrypt({ kind: TOTP_ENVELOPE, accountId, secret: secret.toString('base64') })
 const publicAccount = (row) => ({ id: row.id, username: row.username, enabled: row.enabled, administrator: row.administrator, superAdmin: !!row.super_admin,
-  ...(row.created_at ? { createdAt: new Date(row.created_at).toISOString() } : {}), resetPending: !!row.reset_digest })
+  ...(row.created_at ? { createdAt: new Date(row.created_at).toISOString() } : {}), resetPending: !!row.reset_digest, mfaEnrolled: !!row.totp_confirmed })
 // Single-use reset codes: 100 random bits in Crockford base32, shown once. Only the SHA-256 digest is stored;
 // the code is never logged, audited or persisted. Expiry is set by the database clock.
 const RESET_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
@@ -32,9 +41,31 @@ const resetDigest = (code) => createHash('sha256').update(code).digest('hex')
 const validId = (value) => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
 
 export class LocalIdentity {
+  // totp (default true): every Local account presents password + TOTP (ADR-046 standalone amendment). Only the OK-258
+  // Kubernetes profile passes false, where the pinned client certificate is the possession factor (or the DEV-only
+  // single-operator waiver applies). TOTP secrets are sealed with the session envelope codec.
   constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
-    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }) }) {
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory })
+    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), totp = true, codec, clock = () => Date.now() }) {
+    if (totp && (typeof codec?.encrypt !== 'function' || typeof codec?.decrypt !== 'function')) throw new IdentityError()
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, codec, clock })
+  }
+  sealTotp(row, secret) {
+    try { return sealLocalTotp(this.codec, row.id, secret) } catch { throw new IdentityError() }
+  }
+  // The envelope binds the secret to its account: a ciphertext copied to another row does not open.
+  openTotp(row) {
+    try {
+      const value = this.codec.decrypt({ keyId: row.totp_key_id, ciphertext: row.totp_secret })
+      const secret = Buffer.from(value?.secret ?? '', 'base64')
+      if (value?.kind !== TOTP_ENVELOPE || value.accountId !== row.id || secret.length !== TOTP_SECRET_BYTES) throw new Error()
+      return secret
+    } catch { throw new IdentityError() }
+  }
+  // The matched time step, or null for a missing, malformed, wrong, skewed or already used code.
+  totpStep(row, code) {
+    if (!row?.totp_secret) return null
+    const step = matchTotp(this.openTotp(row), code, this.clock())
+    return step !== null && (row.totp_last_step === null || row.totp_last_step === undefined || step > Number(row.totp_last_step)) ? step : null
   }
   // Slots held by derivations, including timed-out ones whose worker has not exited yet.
   get hashing() { return this.kdf.held }
@@ -44,8 +75,10 @@ export class LocalIdentity {
   async hash(password, salt, lease = this.hashSlot()) {
     try { return await lease.derive(password, salt, 32, LOCAL_IDENTITY_HASH) } catch { throw new IdentityError() } finally { lease.release() }
   }
-  async audit(db, actor, target, action, correlationId, grantId) {
-    if (grantId === undefined) {
+  async audit(db, actor, target, action, correlationId, grantId, extra) {
+    if (extra) {
+      await db.query('INSERT INTO ok_identity.audit(actor_id,target_id,action,correlation_id,reason,host) VALUES($1,$2,$3,$4,$5,$6)', [actor, target, action, correlationId, extra.reason, extra.host])
+    } else if (grantId === undefined) {
       await db.query('INSERT INTO ok_identity.audit(actor_id,target_id,action,correlation_id) VALUES($1,$2,$3,$4)', [actor, target, action, correlationId])
     } else {
       await db.query('INSERT INTO ok_identity.audit(actor_id,target_id,action,correlation_id,grant_id) VALUES($1,$2,$3,$4,$5)', [actor, target, action, correlationId, grantId])
@@ -67,11 +100,13 @@ export class LocalIdentity {
       throw new IdentityError()
     } finally { db.release(failure) }
   }
-  async current(context, db = this.pool) {
+  async current(context, db = this.pool, { enrolment = false } = {}) {
     if (context.subject.method !== 'Local') return true
-    const result = await db.query('SELECT id,enabled,revision FROM ok_identity.accounts JOIN ok_identity.state ON singleton AND initialized WHERE id=$1', [context.subject.id])
+    const result = await db.query('SELECT id,enabled,revision,totp_confirmed FROM ok_identity.accounts JOIN ok_identity.state ON singleton AND initialized WHERE id=$1', [context.subject.id])
     const row = result.rows[0]
-    return !!row?.enabled && revisionFor(row) === context.authorizationRevision
+    if (!row?.enabled) return false
+    if (context.authorizationRevision === enrolmentRevisionFor(row)) return enrolment === true && this.totp && !row.totp_confirmed && context.permissions?.length === 0
+    return revisionFor(row) === context.authorizationRevision
   }
   async actor(db, context, permission = ADMIN) {
     if (!context || context.scope.environmentId !== this.scope.environmentId
@@ -88,7 +123,8 @@ export class LocalIdentity {
   }
   // The directory shows only this installation's environment and tenant (bff/security/directory.mjs).
   directoryView() { return scopeDirectory(this.directory(), this.scope) }
-  async manage(operation, context, input, correlationId) {
+  // auditDetail ({ reason, host }) is recorded with the Initialized event of the attended bootstrap-admin command.
+  async manage(operation, context, input, correlationId, auditDetail) {
     if (operation === 'recover' && !this.recoveryEnabled) throw new IdentityError(403)
     const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : operation === 'set-policy' ? POLICY : ADMIN
     // Hash only after authenticating/authorizing the request. Never expose verifier fields.
@@ -104,10 +140,10 @@ export class LocalIdentity {
       if (operation === 'directory') return this.directoryView()
       if (operation === 'set-policy') return this.setPolicy(db, context, input, correlationId)
       if (operation === 'list') {
-        const result = await db.query('SELECT id,username,enabled,administrator,super_admin,created_at,reset_digest FROM ok_identity.accounts ORDER BY username LIMIT 1000')
+        const result = await db.query('SELECT id,username,enabled,administrator,super_admin,created_at,reset_digest,totp_confirmed FROM ok_identity.accounts ORDER BY username LIMIT 1000')
         return { users: result.rows.map(publicAccount) }
       }
-      if (['enable','set-role','reset'].includes(operation)) return this.administer(db, operation, context, input, correlationId, actorRow)
+      if (['enable','set-role','reset','reset-mfa'].includes(operation)) return this.administer(db, operation, context, input, correlationId, actorRow)
       if (operation === 'credentials' || operation === 'revoke-credential') return this.credentials(db, operation, context, input, correlationId, actorRow)
       if (operation === 'disable') {
         if (typeof input.id !== 'string' || !/^[0-9a-f-]{36}$/.test(input.id)) throw new IdentityError(400)
@@ -143,6 +179,8 @@ export class LocalIdentity {
       if (operation === 'initialize') {
         const state = await db.query('SELECT initialized FROM ok_identity.state WHERE singleton=true')
         if (context.subject.method !== 'Bootstrap' || state.rows[0]?.initialized !== false) throw new IdentityError(409)
+        const admins = await db.query('SELECT EXISTS (SELECT 1 FROM ok_identity.accounts WHERE administrator) AS present')
+        if (admins.rows[0]?.present !== false) throw new IdentityError(409)
       }
       if (operation === 'create' && input.consoleReader !== true) throw new IdentityError(400)
       if (operation === 'create') {
@@ -157,7 +195,9 @@ export class LocalIdentity {
         if (context.subject.method !== 'Bootstrap') throw new IdentityError(403)
         const selected = await db.query('SELECT * FROM ok_identity.accounts WHERE username=$1 AND administrator FOR UPDATE', [username])
         if (!selected.rows[0]) throw new IdentityError(400)
-        const updated = await db.query('UPDATE ok_identity.accounts SET salt=$2,verifier=$3,enabled=true,revision=revision+1 WHERE id=$1 RETURNING *', [selected.rows[0].id, salt, verifier])
+        // Offline recovery also clears the TOTP factor: the recovered administrator enrols again at first sign-in.
+        const updated = await db.query(`UPDATE ok_identity.accounts SET salt=$2,verifier=$3,enabled=true,revision=revision+1,
+          totp_key_id=NULL,totp_secret=NULL,totp_confirmed=false,totp_last_step=NULL WHERE id=$1 RETURNING *`, [selected.rows[0].id, salt, verifier])
         row = updated.rows[0]
         await this.revoke(db, selected.rows[0])
       } else {
@@ -172,13 +212,14 @@ export class LocalIdentity {
         }
         if (operation === 'initialize') await db.query('UPDATE ok_identity.state SET initialized=true WHERE singleton=true')
       }
-      await this.audit(db, context.subject.id, row.id, operation === 'recover' ? 'Recovered' : operation === 'initialize' ? 'Initialized' : 'Created', correlationId)
+      await this.audit(db, context.subject.id, row.id, operation === 'recover' ? 'Recovered' : operation === 'initialize' ? 'Initialized' : 'Created', correlationId,
+        undefined, operation === 'initialize' ? auditDetail : undefined)
       return { user: publicAccount(row) }
     })
   }
   async revoke(db, row) {
     await db.query(`UPDATE ok_console.sessions SET revoked_at=COALESCE(revoked_at,clock_timestamp()),revoke_reason=COALESCE(revoke_reason,'LOCAL_ACCOUNT_CHANGED')
-      WHERE authentication_method='Local' AND authorization_revision=$1`, [revisionFor(row)])
+      WHERE authentication_method='Local' AND authorization_revision IN ($1,$2)`, [revisionFor(row), enrolmentRevisionFor(row)])
   }
   // OK-214 S1: an Administrator inspects and revokes another user's kubeconfig credentials (metadata only, never tokens)
   // within the existing hierarchy: only a Super Admin acts on a Super Admin. Revoking one credential leaves its siblings
@@ -267,6 +308,15 @@ export class LocalIdentity {
       const updated = await db.query('UPDATE ok_identity.accounts SET administrator=$2,super_admin=$3,revision=revision+1 WHERE id=$1 RETURNING *', [row.id, administrator, superAdmin])
       await this.revoke(db, row)
       await this.audit(db, context.subject.id, row.id, 'RoleChanged', correlationId)
+      return { user: publicAccount(updated.rows[0]) }
+    }
+    // Clears the TOTP factor: the account enrols again at its next sign-in. Only a Super Admin acts on a Super Admin.
+    if (operation === 'reset-mfa') {
+      if (row.super_admin && !actorRow?.super_admin) throw new IdentityError(403)
+      const updated = await db.query(`UPDATE ok_identity.accounts SET totp_key_id=NULL, totp_secret=NULL, totp_confirmed=false, totp_last_step=NULL,
+        revision=revision+1 WHERE id=$1 RETURNING *`, [row.id])
+      await this.revoke(db, row)
+      await this.audit(db, context.subject.id, row.id, 'MfaReset', correlationId)
       return { user: publicAccount(updated.rows[0]) }
     }
     // ADR-046 §3.3: enabling requires a password reset; reset applies only to enabled accounts.
@@ -368,6 +418,24 @@ export class LocalIdentity {
       await this.audit(this.pool, 'anonymous', 'unresolved', 'LoginDenied', correlationId)
       throw new IdentityError(401)
     }
+    // Second factor, after the password and before the throttle counts the attempt as a success: a missing, wrong,
+    // skewed or replayed code is an ordinary failed attempt. The accepted step is consumed durably first, so a
+    // concurrent login with the same code cannot also succeed.
+    const enrolment = this.totp && !row.totp_confirmed
+    if (this.totp && !enrolment) {
+      const step = this.totpStep(row, input.code)
+      let consumed = false
+      if (step !== null) {
+        try {
+          consumed = (await this.pool.query(`UPDATE ok_identity.accounts SET totp_last_step=$2 WHERE id=$1 AND revision=$3 AND enabled AND totp_confirmed
+            AND (totp_last_step IS NULL OR totp_last_step < $2) RETURNING id`, [row.id, step, row.revision])).rowCount === 1
+        } catch { throw new IdentityError() }
+      }
+      if (!consumed) {
+        try { await this.audit(this.pool, row.id, row.id, 'MfaDenied', correlationId) } catch { throw new IdentityError() }
+        throw new IdentityError(401)
+      }
+    }
     let outcome
     try { outcome = await this.throttle.success(`ordinary:${username}`, reservation) } catch { throw new IdentityError() }
     if (outcome?.refused) {
@@ -377,15 +445,69 @@ export class LocalIdentity {
     const issued = await this.transaction(async (db) => {
       const checked = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR SHARE', [row.id])
       const current = checked.rows[0]
-      if (!current?.enabled || current.revision !== row.revision) throw new IdentityError(401)
-      const issued = await this.sessions.create({
-        subject: { id: row.id, providerId: 'installation-local', subjectId: row.id, displayName: row.username, method: 'Local', assurance: this.assurance },
-        scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY] : [])] : [...READER], authorizationRevision: revisionFor(row),
-      }, db)
-      await this.audit(db, row.id, row.id, 'LoginGranted', correlationId)
-      return issued
+      if (!current?.enabled || current.revision !== row.revision || !!current.totp_confirmed !== !!row.totp_confirmed) throw new IdentityError(401)
+      const subject = { id: row.id, providerId: 'installation-local', subjectId: row.id, displayName: row.username, method: 'Local' }
+      // Without a confirmed factor: a session that only the MFA enrolment operations accept.
+      const issued = enrolment
+        ? await this.sessions.create({ subject: { ...subject, assurance: ['Password', 'MfaEnrolmentPending'] }, scope: this.scope, permissions: [],
+          authorizationRevision: enrolmentRevisionFor(row) }, db)
+        : await this.sessions.create({
+          subject: { ...subject, assurance: this.totp ? [...this.assurance, 'TOTP'] : this.assurance },
+          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY] : [])] : [...READER], authorizationRevision: revisionFor(row),
+        }, db)
+      await this.audit(db, row.id, row.id, enrolment ? 'MfaEnrolmentSession' : 'LoginGranted', correlationId)
+      return enrolment ? { ...issued, mfaEnrolmentRequired: true } : issued
     })
     return issued
+  }
+  // The enrolment session's own account, locked. Anything else (an ordinary session, a confirmed factor, a changed
+  // account) is refused.
+  async enrolmentAccount(db, context) {
+    if (!this.totp || context?.subject?.method !== 'Local' || context.scope?.environmentId !== this.scope.environmentId
+      || context.permissions?.length !== 0) throw new IdentityError(403)
+    const selected = await db.query('SELECT a.* FROM ok_identity.accounts a JOIN ok_identity.state s ON s.singleton AND s.initialized WHERE a.id=$1 FOR UPDATE OF a', [context.subject.id])
+    const row = selected.rows[0]
+    if (!row?.enabled || row.totp_confirmed || row.reset_digest || enrolmentRevisionFor(row) !== context.authorizationRevision) throw new IdentityError(403)
+    return row
+  }
+  // Generates a new secret (replacing an unconfirmed one) and returns it once. It is never readable again.
+  async enrolMfa(context, correlationId) {
+    return this.transaction(async (db) => {
+      const row = await this.enrolmentAccount(db, context)
+      const secret = randomBytes(TOTP_SECRET_BYTES)
+      const sealed = this.sealTotp(row, secret)
+      await db.query('UPDATE ok_identity.accounts SET totp_key_id=$2, totp_secret=$3, totp_confirmed=false, totp_last_step=NULL WHERE id=$1', [row.id, sealed.keyId, sealed.ciphertext])
+      await this.audit(db, row.id, row.id, 'MfaEnrolmentStarted', correlationId)
+      const encoded = base32Encode(secret)
+      return { secret: encoded, otpauthUri: otpauthUri({ issuer: TOTP_ISSUER, account: row.username, secret: encoded }), issuer: TOTP_ISSUER, account: row.username,
+        algorithm: 'SHA1', digits: 6, period: 30 }
+    })
+  }
+  // Confirms the pending secret with a valid code. Revokes every session of the account (including this enrolment
+  // session): the user signs in again with password and a later code.
+  async confirmMfa(context, input, correlationId) {
+    const selected = await this.pool.query('SELECT username FROM ok_identity.accounts WHERE id=$1', [context?.subject?.id]).catch(() => { throw new IdentityError() })
+    const username = selected.rows[0]?.username
+    if (!username) throw new IdentityError(403)
+    const key = `ordinary:${username}`
+    let reservation
+    try { reservation = await this.throttle.reserve(key) } catch { throw new IdentityError() }
+    if (reservation.blocked) throw new IdentityError(401)
+    const confirmed = await this.transaction(async (db) => {
+      const row = await this.enrolmentAccount(db, context)
+      const step = this.totpStep(row, input.code)
+      if (step === null) return false
+      await db.query('UPDATE ok_identity.accounts SET totp_confirmed=true, totp_last_step=$2, revision=revision+1 WHERE id=$1', [row.id, step])
+      await this.revoke(db, row)
+      await this.audit(db, row.id, row.id, 'MfaEnrolled', correlationId)
+      return true
+    })
+    if (!confirmed) {
+      try { await this.audit(this.pool, context.subject.id, context.subject.id, 'MfaDenied', correlationId) } catch { throw new IdentityError() }
+      throw new IdentityError(401)
+    }
+    try { await this.throttle.success(key, reservation) } catch { /* the enrolment committed */ }
+    return { enrolled: true }
   }
 }
 

@@ -4,10 +4,14 @@
   "version": "0.1.0",
   "type": "module",
   "packageManager": "pnpm@10.17.1",
+  "bin": {
+    "bootstrap-admin": "bff/cli/bootstrapAdmin.mjs"
+  },
   "scripts": {
     "dev": "vite",
     "dev:bff": "node --watch bff/server.mjs",
     "start:bff": "node bff/server.mjs",
+    "bootstrap-admin": "node bff/cli/bootstrapAdmin.mjs",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test": "vitest run",

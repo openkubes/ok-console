@@ -158,7 +158,8 @@ async function install() {
     else if (plan.authentication === 'Local') {
       localClient = new LocalIdentityClient({ origin: origin.origin })
       const username = await protectedPrompt('Local administrator username')
-      await localClient.request('/api/console/v0/local-identity/login', { username, password: await protectedPrompt('Local administrator password') })
+      const password = await protectedPrompt('Local administrator password')
+      await localClient.request('/api/console/v0/local-identity/login', { username, password, code: await protectedPrompt('Authenticator code') })
     } else {
       proof.assertion = await terminalIdentity(plan, nonce)
     }

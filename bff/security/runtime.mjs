@@ -9,6 +9,7 @@ import { createEnrollmentStore } from '../enrollment/store.mjs'
 import { createKubeconfigService } from '../kubeconfig/http.mjs'
 import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { createIssuerRegistry, writerProfileOf } from '../nativeAccess/issuer.mjs'
+import { createIssuerCustody } from '../nativeAccess/custody.mjs'
 import { createAccessAssignments } from '../accessAssignments/service.mjs'
 import { protectedNamespacesFrom } from '../accessAssignments/protectedNamespaces.mjs'
 import { createAssignmentStore } from '../accessAssignments/store.mjs'
@@ -673,8 +674,11 @@ export const createSessionRuntime = async ({
       } : async () => []
       // Direct management (I2a) needs the ordinary Local identity management surface (Super Admin), which the in-cluster
       // Kubernetes Local profiles do not serve. A cluster's writer is optional: without a ready one, it is read-only.
+      // OK-269 Q3: renewed issuer and writer tokens survive restarts and upgrades, sealed with a key derived from the
+      // envelope key (custody.mjs). Any custody failure falls back to the mounted seed.
+      const custody = createIssuerCustody({ pool: localPool, keys, primaryKeyId, environmentId, tenantId })
       if (identity && !kubernetesLocal) {
-        writers = createIssuerRegistry()
+        writers = createIssuerRegistry({ custody })
         await writers.sync(new Map([...profiles].filter(([, profile]) => profile.nativeIssuer?.enabled && profile.nativeIssuer.writer)
           .map(([routeId, profile]) => [routeId, writerProfileOf(profile)])))
         accessAssignments = createAccessAssignments({ store: createAssignmentStore(localPool, { environmentId, tenantId }), profiles, writers,
@@ -698,7 +702,7 @@ export const createSessionRuntime = async ({
       const nativeLock = nativeEnabled && await nativeLocksReady(localPool).catch(() => false)
       if (nativeEnabled && !nativeLock) console.error(JSON.stringify({ event: 'NATIVE_ISSUANCE_DISABLED', cause: 'LOCK_FUNCTIONS_UNAVAILABLE' }))
       if (nativeEnabled) {
-        const registry = createIssuerRegistry()
+        const registry = createIssuerRegistry({ custody })
         await registry.sync(profiles)
         // R1: LocalSubjectAccessReview with this cluster's native issuer; no issuer or an unready one → deny, cache or not.
         decisions = createKubernetesDecisions({ ready: clusterId => registry.get(clusterId)?.ready() === true, call: async (clusterId, review) => {

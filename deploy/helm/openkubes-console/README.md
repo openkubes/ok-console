@@ -150,10 +150,12 @@ and writer seed tokens it references under `/run/secrets/ok-console/access/`. Ap
 first (`docs/install/access-setup.md`) and allow egress to its API server with `networkPolicy.extraEgress`.
 
 **Not production-ready yet.** The seeds are one-hour tokens (the issuer admission guard allows no longer). The Console
-renews its own token while it runs, but a Console that restarts after its last token expired cannot issue until a
-cluster owner provides a fresh seed. Write a new seed into the Secret: an unready issuer re-reads it every 30 seconds,
-so it recovers without a restart once the kubelet has updated the mount. Recovery after a restart still needs that
-owner step. This is an open release gate (OK-269). Use `accessProfiles` only for evaluation until it is closed.
+renews its own token while it runs and keeps the latest one sealed in PostgreSQL (key derived from `keys.json`), so
+a restart, reschedule or `helm upgrade` within that token's lifetime recovers on its own. After an outage longer than
+an hour, or if `keys.json` changed, a cluster owner writes a new seed into the Secret: an unready issuer re-reads it
+every 30 seconds, without a restart. Until the issuer is ready again, kubeconfig revocations are queued and issued
+kubeconfigs keep working until they expire. This stays an open release gate (OK-269) until independently qualified.
+Use `accessProfiles` only for evaluation until then.
 
 ## Tests
 

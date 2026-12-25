@@ -13,7 +13,7 @@ const ENV = 'dev'
 const TENANT = 'operators'
 const directory = new URL('../security/postgres/', import.meta.url)
 
-suite('access assignments on PostgreSQL (022)', () => {
+suite('access assignments on PostgreSQL (022, 024)', () => {
   let admin, runtime, store, foreign, maintenance
   const database = `access_assignments_${randomBytes(6).toString('hex')}`
   const actor = { actorId: 'admin-1', correlationId: 'corr', actorCurrent: async () => true }
@@ -62,7 +62,8 @@ suite('access assignments on PostgreSQL (022)', () => {
     const input = record()
     const started = await store.start(input, actor)
     expect(started).toMatchObject({ state: 'Pending', owner: 'console', environment_id: ENV, tenant_id: TENANT, created_by: 'admin-1' })
-    await expect(store.start({ ...record(), identity_id: input.identity_id }, actor)).rejects.toEqual(new AssignmentConflict('ALREADY_ASSIGNED'))
+    // One live record per (identity, cluster, scope): the same namespace again is refused (024).
+    await expect(store.start({ ...record(), identity_id: input.identity_id, service_account: input.service_account }, actor)).rejects.toEqual(new AssignmentConflict('ALREADY_ASSIGNED'))
     const uid = randomUUID()
     const applied = await store.transition(input.id, { from: ['Pending'], to: 'Applied', serviceAccountUid: uid,
       targetStatus: { serviceAccount: 'Created', roleBinding: 'Created' }, actorId: 'admin-1', action: 'AssignmentApplied', correlationId: 'c2' })
@@ -81,14 +82,59 @@ suite('access assignments on PostgreSQL (022)', () => {
     expect(revoked.state).toBe('Revoked')
     expect(revoked.revoked_at).not.toBeNull()
     expect(await store.applied()).toEqual([])
-    // A new record for the same identity and cluster is allowed once the previous one is Revoked.
-    await store.start({ ...record(), identity_id: input.identity_id }, actor)
+    // A new record for the same identity, cluster and namespace is allowed once the previous one is Revoked.
+    await store.start({ ...record(), identity_id: input.identity_id, service_account: input.service_account }, actor)
     const { rows } = await admin.query('SELECT action, state, owner, actor_id, tenant_id FROM ok_console.access_assignment_audit WHERE assignment_id = $1 ORDER BY event_id', [input.id])
     expect(rows).toEqual([
       { action: 'AssignmentStarted', state: 'Pending', owner: 'console', actor_id: 'admin-1', tenant_id: TENANT },
       { action: 'AssignmentApplied', state: 'Applied', owner: 'console', actor_id: 'admin-1', tenant_id: TENANT },
       { action: 'AssignmentRevoked', state: 'Revoked', owner: 'console', actor_id: 'admin-1', tenant_id: TENANT },
     ])
+  })
+
+  it('024: namespace or all-namespaces scope, Viewer or Editor, one shared ServiceAccount per identity and cluster', async () => {
+    const identity = randomUUID()
+    const sa = 'ok-dev-aaaaaaaaaaaa'
+    const ids = [randomUUID(), randomUUID(), randomUUID()]
+    const rows = await store.start([
+      { id: ids[0], cluster_id: 'cluster-native', method: 'Local', identity_id: identity, scope: 'Namespace', namespace: 'demo', preset: 'Editor',
+        service_account: sa, binding_name: `${sa}-${ids[0].replaceAll('-', '').slice(0, 8)}` },
+      { id: ids[1], cluster_id: 'cluster-native', method: 'Local', identity_id: identity, scope: 'Namespace', namespace: 'team-a', preset: 'Viewer',
+        service_account: sa, binding_name: `${sa}-${ids[1].replaceAll('-', '').slice(0, 8)}` },
+      { id: ids[2], cluster_id: 'cluster-native', method: 'Local', identity_id: identity, scope: 'All', namespace: null, preset: 'Viewer',
+        service_account: sa, binding_name: `${sa}-${ids[2].replaceAll('-', '').slice(0, 8)}` },
+    ], actor)
+    expect(rows.map(row => [row.scope, row.namespace, row.preset, row.service_account])).toEqual([
+      ['Namespace', 'demo', 'Editor', sa], ['Namespace', 'team-a', 'Viewer', sa], ['All', null, 'Viewer', sa]])
+    expect((await store.live({ clusterId: 'cluster-native', method: 'Local', identityId: identity })).length).toBe(3)
+    // A second all-namespaces record (or the same namespace) of the same identity is refused, all or nothing.
+    await expect(store.start([{ ...record(), identity_id: identity, service_account: sa, namespace: 'other' },
+      { ...record(), identity_id: identity, service_account: sa, scope: 'All', namespace: null }], actor)).rejects.toEqual(new AssignmentConflict('ALREADY_ASSIGNED'))
+    expect((await store.live({ clusterId: 'cluster-native', method: 'Local', identityId: identity })).length).toBe(3)
+    // The unique index is the final guard even without the store's check.
+    await expect(admin.query(`INSERT INTO ok_console.access_assignments (id, environment_id, tenant_id, cluster_id, method, identity_id, scope, namespace,
+        preset, service_account, state, created_by) VALUES ($1, $2, $3, 'cluster-native', 'Local', $4, 'All', NULL, 'Editor', $5, 'Pending', 'x')`,
+    [randomUUID(), ENV, TENANT, identity, sa])).rejects.toMatchObject({ code: '23505' })
+    // A live ServiceAccount never belongs to two identities.
+    await expect(store.start({ ...record(), service_account: sa }, actor)).rejects.toMatchObject({ code: '23505' })
+    // Shape checks: All has no namespace, a namespace scope has one; binding names are pinned; levels are Viewer|Editor.
+    await expect(store.start(record({ scope: 'All' }), actor)).rejects.toMatchObject({ code: '23514' })
+    await expect(store.start(record({ namespace: null }), actor)).rejects.toMatchObject({ code: '23514' })
+    await expect(store.start(record({ binding_name: 'cluster-admin' }), actor)).rejects.toMatchObject({ code: '23514' })
+    await expect(store.start(record({ preset: 'ProjectAdmin' }), actor)).rejects.toMatchObject({ code: '23514' })
+    // Scope, level and binding are immutable.
+    for (const change of [`scope = 'Namespace', namespace = 'x'`, `preset = 'Editor'`, `binding_name = NULL`]) {
+      await expect(runtime.query(`UPDATE ok_console.access_assignments SET ${change} WHERE id = $1`, [ids[2]])).rejects.toMatchObject({ code: expect.stringMatching(/42501|23514/) })
+    }
+    // The reconcile's per-namespace status: audited only when it changes, only for Applied records.
+    expect(await store.reconciled(ids[2], { targetStatus: { namespaces: { demo: { binding: 'Applied' } } }, actorId: 'r', correlationId: 'c' })).toBeUndefined()
+    await store.transition(ids[2], { from: ['Pending'], to: 'Applied', serviceAccountUid: randomUUID(), targetStatus: { namespaces: {} }, actorId: 'a', action: 'AssignmentApplied', correlationId: 'c' })
+    const status = { namespaces: { demo: { binding: 'Applied' }, 'kube-system': { binding: 'Skipped', reason: 'protected' } } }
+    expect(await store.reconciled(ids[2], { targetStatus: status, actorId: 'system:access-reconciler', correlationId: 'c1' })).toMatchObject({ target_status: status })
+    expect(await store.reconciled(ids[2], { targetStatus: status, actorId: 'system:access-reconciler', correlationId: 'c2' })).toBeUndefined()
+    const { rows: audit } = await admin.query('SELECT action, scope, namespace FROM ok_console.access_assignment_audit WHERE assignment_id = $1 ORDER BY event_id', [ids[2]])
+    expect(audit).toEqual([{ action: 'AssignmentStarted', scope: 'All', namespace: null }, { action: 'AssignmentApplied', scope: 'All', namespace: null },
+      { action: 'AssignmentReconciled', scope: 'All', namespace: null }])
   })
 
   it('writes nothing when the actor is no longer a current Super Admin', async () => {
@@ -129,6 +175,12 @@ suite('access assignments on PostgreSQL (022)', () => {
         VALUES ($1, 'native', $2, $3, clock_timestamp() + interval '1 hour', 'native-pull', $4, $5, $6, $7, $8, $9, 'Issued', $10, $11)`,
       [grantId, input.identity_id, 'a'.repeat(64), clusterUid, randomUUID(), input.service_account, sa, `${input.service_account}-cred-x${grantId.slice(0, 4)}`, randomUUID(), ENV, TENANT])
     }
+    // A removal that keeps the shared ServiceAccount (other assignments remain) keeps its credentials.
+    const sibling = { ...record(), identity_id: input.identity_id, service_account: input.service_account, namespace: 'team-a' }
+    await store.start(sibling, actor)
+    await store.transition(sibling.id, { from: ['Pending'], to: 'Revoked', targetStatus: {}, actorId: 'a', action: 'AssignmentRevoked', correlationId: 'c', clusterUid,
+      serviceAccountDeleted: false })
+    expect((await admin.query('SELECT native_state FROM ok_console.local_gateway_credentials WHERE grant_id = $1', [grant])).rows[0].native_state).toBe('Issued')
     await store.transition(input.id, { from: ['Applied'], to: 'Revoked', targetStatus: {}, actorId: 'a', action: 'AssignmentRevoked', correlationId: 'c', clusterUid })
     const { rows } = await admin.query('SELECT grant_id, native_state FROM ok_console.local_gateway_credentials WHERE grant_id = ANY($1::uuid[])', [[grant, other]])
     expect(Object.fromEntries(rows.map(row => [row.grant_id, row.native_state]))).toEqual({ [grant]: 'RevokePending', [other]: 'Issued' })

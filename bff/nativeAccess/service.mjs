@@ -76,8 +76,11 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     const profile = byCluster.get(clusterId)
     const native = profile?.nativeIssuer
     if (issuance() !== true || !native?.enabled || !kubeconfig) return { unavailable: 'not-offered' }
+    // No issuer (stopped by a disabled or replaced profile) is not offered; an issuer that is not ready yet (seed, renewal)
+    // is transient.
     const issuer = registry.get(clusterId)
-    if (!issuer || issuer.profile !== profile || !issuer.ready()) return { unavailable: 'issuer-starting' }
+    if (!issuer || issuer.profile !== profile) return { unavailable: 'not-offered' }
+    if (!issuer.ready()) return { unavailable: 'issuer-starting' }
     const reauthorize = () => authorize(incoming)
     let authorization
     try { authorization = await reauthorize() } catch { return { unavailable: 'forbidden' } }

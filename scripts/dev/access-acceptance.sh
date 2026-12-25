@@ -47,7 +47,7 @@ cleanup() {
   editor delete deployment "$RUN-web" "$RUN-plain" --ignore-not-found --wait=false >/dev/null 2>&1
   editor delete configmap "$RUN-cm" --ignore-not-found >/dev/null 2>&1
   editor delete service "$RUN-svc" "$RUN-ext" --ignore-not-found >/dev/null 2>&1
-  editor delete pod "$RUN-priv" "$RUN-host" "$RUN-sa" --ignore-not-found --wait=false >/dev/null 2>&1
+  editor delete pod "$RUN-pod" "$RUN-priv" "$RUN-host" "$RUN-sa" "$RUN-aud" --ignore-not-found --wait=false >/dev/null 2>&1
   if [ -n "${SUPERADMIN_KUBECONFIG:-}" ]; then k "$SUPERADMIN_KUBECONFIG" -n kube-system delete configmap "$RUN-admin" --ignore-not-found >/dev/null 2>&1; fi
   if [ -n "${OWNER_KUBECONFIG:-}" ]; then
     owner -n "$NS" delete serviceaccount "$RUN-other" --ignore-not-found >/dev/null 2>&1
@@ -103,6 +103,9 @@ expect_ok "Editor: edit Deployment (kubectl label)" editor label deployment "$RU
 expect_ok "Editor: scale Deployment" editor scale deployment "$RUN-web" --replicas=2
 expect_ok "Editor: rollout restart Deployment" editor rollout restart deployment "$RUN-web"
 expect_ok "Editor: list pods" editor get pods
+pod "$RUN-pod" "" "" | editor apply -f - >"$OUT/last" 2>&1 && pass "Editor: create a bare Pod (restricted-compliant)" || fail "Editor: create a bare Pod (restricted-compliant)"
+expect_ok "Editor: label (edit) own Pod" editor label pod "$RUN-pod" edited=yes --overwrite
+expect_ok "Editor: delete Pod" editor delete pod "$RUN-pod" --wait=false
 expect_ok "Editor: create ConfigMap" editor create configmap "$RUN-cm" --from-literal=a=1
 expect_ok "Editor: edit ConfigMap" editor patch configmap "$RUN-cm" --type=merge -p '{"data":{"a":"2"}}'
 expect_ok "Editor: create Service" editor create service clusterip "$RUN-svc" --tcp=80:8080
@@ -132,6 +135,9 @@ other=$RUN-other
 if [ -n "${OWNER_KUBECONFIG:-}" ]; then owner -n "$NS" create serviceaccount "$other" >/dev/null 2>&1; fi
 pod "$RUN-sa" "      serviceAccountName: $other" "" | editor apply -f - >"$OUT/last" 2>&1 && fail "Editor: pod with a non-usable ServiceAccount refused (was allowed)" \
   || { grep -Eqi "developer-usable|forbidden|not found" "$OUT/last" && pass "Editor: pod with a non-usable ServiceAccount refused" || fail "Editor: pod with a non-usable ServiceAccount refused (other reason)"; }
+pod "$RUN-aud" "      volumes: [{name: tok, projected: {sources: [{serviceAccountToken: {audience: vault, path: token}}]}}]" "" | editor apply -f - >"$OUT/last" 2>&1 \
+  && fail "Editor: projected token for another audience refused (was allowed)" \
+  || { grep -Eqi "audience|developer-usable|denied" "$OUT/last" && pass "Editor: projected token for another audience refused" || fail "Editor: projected token for another audience refused (other reason)"; }
 expect_refused "Editor: exec refused" "forbidden" -- editor exec "deployment/$RUN-web" -- true
 expect_refused "Editor: port-forward refused (auth can-i)" "^no" -- editor auth can-i create pods/portforward
 expect_refused "Editor: kube-system refused" "forbidden" -- k "$EDITOR_KUBECONFIG" -n kube-system create configmap "$RUN-x" --from-literal=a=1

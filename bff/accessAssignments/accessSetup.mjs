@@ -141,8 +141,8 @@ function presetGuard(list) {
 
 // (c) Developer-workload guard (decision 6): requests by a Console-managed Developer identity
 // (system:serviceaccount:openkubes-access:ok-dev-*). Pods and workload templates run as the namespace `default`
-// ServiceAccount or one the cluster owner lists as developer-usable, and mount no projected ServiceAccount token unless
-// it is usable; Services carry no spec.externalIPs; and no ServiceAccount token Secret (a legacy long-lived token the
+// ServiceAccount or one the cluster owner lists as developer-usable, and mount no projected ServiceAccount token for
+// another audience unless it is usable; Services carry no spec.externalIPs; and no ServiceAccount token Secret (a legacy long-lived token the
 // token controller would fill in). Pod Security `restricted` (namespace precondition) covers privileged, host and
 // capability escapes. A plain `kubectl create deployment` passes: the default ServiceAccount's automounted token is
 // harmless because the access-setup precondition is that it holds no RBAC bindings (the reconcile reports a namespace
@@ -175,9 +175,13 @@ function developerWorkloadGuard() {
         message: 'serviceAccount and serviceAccountName must agree.' },
       { expression: "!variables.workload || variables.serviceAccount == 'default' || variables.usableAccount",
         message: 'Developer workloads run as the default ServiceAccount or one the cluster owner marked developer-usable.' },
+      // The ServiceAccount admission plugin injects a default-audience projected token (kube-api-access-*) into every
+      // Pod before validation, exactly what automounting gives; that is allowed. A projected token for another audience
+      // (for example a cloud workload-identity federation) requires a developer-usable ServiceAccount.
       { expression: '!variables.workload || variables.usableAccount || !has(variables.podSpec.volumes) || ' +
-        'variables.podSpec.volumes.all(v, !has(v.projected) || !has(v.projected.sources) || v.projected.sources.all(s, !has(s.serviceAccountToken)))',
-      message: 'Developer workloads mount no projected ServiceAccount token unless their ServiceAccount is developer-usable.' },
+        'variables.podSpec.volumes.all(v, !has(v.projected) || !has(v.projected.sources) || v.projected.sources.all(s, !has(s.serviceAccountToken) || ' +
+        "!has(s.serviceAccountToken.audience) || s.serviceAccountToken.audience == ''))",
+      message: 'Developer workloads mount no projected ServiceAccount token for another audience unless their ServiceAccount is developer-usable.' },
       { expression: "variables.kind != 'services' || !has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0",
         message: 'Developer Services carry no spec.externalIPs.' },
       { expression: "variables.kind != 'secrets' || !has(object.type) || object.type != 'kubernetes.io/service-account-token'",

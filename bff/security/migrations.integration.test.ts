@@ -33,7 +33,7 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
   it('re-applies 001 onwards on a populated database without losing or rejecting rows', async () => {
     const directory = new URL('./postgres/', import.meta.url)
     const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
-    expect(files.at(-1)).toMatch(/^023_/)
+    expect(files.at(-1)).toMatch(/^024_/)
     const pool = new pg.Pool({ connectionString, max: 1, statement_timeout: 10000 })
     const client = await pool.connect()
     try {
@@ -50,9 +50,21 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
       }
       await client.query(`INSERT INTO ok_console.local_gateway_credentials (grant_id, token_digest, account_id, revision) VALUES ($1, $2, $3, $4)`,
         [randomUUID(), 'f'.repeat(64), account, 'c'.repeat(64)])
-      // Second and third application, as on every okdev restart.
+      // 024: one identity's records on one cluster share their ServiceAccount (namespaces and the all-namespaces scope).
+      for (const [scope, namespace] of [['Namespace', 'demo'], ['Namespace', 'team-a'], ['All', null]]) {
+        await client.query(`INSERT INTO ok_console.access_assignments (id, environment_id, tenant_id, cluster_id, method, identity_id, scope, namespace,
+            preset, service_account, state, created_by) VALUES ($1, 'dev', 'operators', 'cluster-native', 'Local', $2, $3, $4, 'Viewer', 'ok-dev-aaaaaaaaaaaa', 'Pending', 'x')`,
+        [randomUUID(), account, scope, namespace])
+      }
+      // Second and third application, as on every okdev restart: 022's IF NOT EXISTS objects stay replaced by 024's.
       await applyAll()
       await applyAll()
+      const { rows: indexes } = await client.query(`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'ok_console'
+        AND indexname IN ('access_assignments_live_idx', 'access_assignments_service_account_idx') ORDER BY indexname`)
+      expect(indexes.map(row => [row.indexname, /UNIQUE/.test(row.indexdef), /COALESCE/.test(row.indexdef)])).toEqual([
+        ['access_assignments_live_idx', true, true], ['access_assignments_service_account_idx', false, false]])
+      const { rows: [assigned] } = await client.query(`SELECT count(*)::int AS count FROM ok_console.access_assignments WHERE identity_id = $1`, [account])
+      expect(assigned.count).toBe(3)
       const { rows } = await client.query('SELECT action FROM ok_identity.audit WHERE target_id = $1 ORDER BY event_id', [account])
       expect(rows.map(row => row.action)).toEqual(actions)
       const { rows: [credential] } = await client.query('SELECT count(*)::int AS count FROM ok_console.local_gateway_credentials WHERE account_id = $1', [account])
@@ -71,7 +83,7 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
     const directory = new URL('./postgres/', import.meta.url)
     const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
     const sql = async (file: string) => readFile(new URL(file, directory), 'utf8')
-    for (const file of files.filter(name => /^01[89]_|^020_|^023_/.test(name))) expect(topLevelStatements(await sql(file)), file).toHaveLength(1)
+    for (const file of files.filter(name => /^01[89]_|^020_|^023_|^024_/.test(name))) expect(topLevelStatements(await sql(file)), file).toHaveLength(1)
     const suffix = randomUUID().replaceAll('-', '').slice(0, 12)
     const database = `ok_migration_020_${suffix}`
     const writer = `ok_enrollment_writer_${suffix}`

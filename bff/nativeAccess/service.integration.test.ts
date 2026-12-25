@@ -558,8 +558,8 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     const { call, access, registry } = await setup([profileFor(0)], storePool, withdraw)
     let response
     try { response = await call('POST', base('alpha'), as) } finally { await restore() }
-    expect(response.status).toBe(503)
-    expect(response.body).toBe('')
+    // No bearer: only the fixed, safe transient answer.
+    expect([response.status, JSON.parse(response.body)]).toEqual([503, { error: { code: 'TEMPORARILY_UNAVAILABLE', reason: 'issuer-starting' } }])
     const row = await latest()
     expect(row.native_state).toBe('RevokePending')
     expect(clusters[0].secrets.has(row.anchor_name)).toBe(true)
@@ -1186,7 +1186,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
         async () => { await setRow('peer_fingerprint = $2, server_certificate = $3', [other.fingerprint256, other.toString()]) })
       try {
         const response = await call('POST', base('gamma'))
-        expect([response.status, response.body]).toEqual([503, ''])
+        expect([response.status, JSON.parse(response.body)]).toEqual([503, { error: { code: 'TEMPORARILY_UNAVAILABLE', reason: 'issuer-starting' } }])
         expect((await latestGamma()).native_state).toBe('RevokePending')
         await access.reconcile()
         expect((await latestGamma()).native_state).toBe('Revoked')

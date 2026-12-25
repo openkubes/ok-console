@@ -155,7 +155,7 @@ describe('access setup: admission policies', () => {
     expect(guard.matchConditions[0].expression).not.toContain('userInfo')
   })
 
-  it('developer-workload guard: default or owner-listed ServiceAccounts, no projected tokens unless usable, no externalIPs, no token Secrets; no automount requirement', () => {
+  it('developer-workload guard: default or owner-listed ServiceAccounts, no custom-audience projected tokens unless usable, no externalIPs, no token Secrets; no automount requirement', () => {
     const guard = policy('openkubes-access-developer-workloads')
     expect(guard.matchConditions[0].expression).toBe("request.userInfo.username.startsWith('system:serviceaccount:openkubes-access:ok-dev-')")
     expect(guard.matchConstraints.resourceRules.flatMap(rule => rule.resources).sort()).toEqual(['cronjobs', 'daemonsets', 'deployments', 'jobs', 'pods',
@@ -165,6 +165,8 @@ describe('access setup: admission policies', () => {
       'serviceAccountToken', 'externalIPs', 'kubernetes.io/service-account-token', 'object.spec.jobTemplate.spec.template.spec', 'serviceAccountName']) {
       expect(all).toContain(fragment)
     }
+    // The injected default-audience token (as with automounting) passes; only another audience needs a usable SA.
+    expect(all).toContain("s.serviceAccountToken.audience == ''")
     // Plain `kubectl create deployment` must pass: no automountServiceAccountToken requirement.
     expect(all).not.toContain('automountServiceAccountToken')
   })

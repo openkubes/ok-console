@@ -37,7 +37,8 @@ function fakeAccess() {
 async function send({ operation, row = superAdmin, context = contextFor(), body, headers = {}, method, access = fakeAccess() }: {
   operation: string, row?: Record<string, unknown> | null, context?: unknown, body?: unknown, headers?: Record<string, string>, method?: string,
   access?: ReturnType<typeof fakeAccess> | null }) {
-  const identity = new LocalIdentity({ pool: poolFor(row), sessions: {}, throttle: {}, scope, authorizationRevision: 'bootstrap-revision', access: () => access })
+  const identity = new LocalIdentity({ pool: poolFor(row), sessions: {}, throttle: {}, scope, authorizationRevision: 'bootstrap-revision', access: () => access,
+    codec: { encrypt: () => ({ ciphertext: 'cipher', keyId: 'key' }), decrypt: () => ({}) } })
   let status = 0, text = ''
   const response = { writeHead: (code: number) => { status = code }, end: (value: string) => { text = value }, headersSent: false }
   const payload = body === undefined ? '' : JSON.stringify(body)

@@ -17,7 +17,7 @@ import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
 import { createLocalIdentityHttp, localIdentityPeer, validateLocalIdentityProfile, localIdentityAssurance, LOCAL_IDENTITY_ASSURANCE } from './localIdentityHttp.mjs'
-import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
+import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE, STANDALONE_PROFILE } from '../deploymentPolicy.mjs'
 import { timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -137,6 +137,18 @@ const parseDatabaseUrl = (value, allowInsecureLoopback) => {
     throw new SessionRuntimeConfigurationError('Insecure PostgreSQL transport is restricted to loopback development.')
   }
   return url.toString()
+}
+
+// The Console's own PostgreSQL connection (URL secret file, TLS CA or loopback-only plaintext). Also used by the
+// attended bootstrap-admin command inside the Console pod, so it connects exactly as the runtime does.
+export const postgresConnection = async (env, fileReader = readFile) => {
+  const allowInsecureLoopback = env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true'
+  const connectionString = parseDatabaseUrl(
+    await secretFile(required(env, 'OK_CONSOLE_POSTGRES_URL_FILE'), 'OK_CONSOLE_POSTGRES_URL_FILE', fileReader), allowInsecureLoopback)
+  const ssl = allowInsecureLoopback
+    ? false
+    : { ca: await secretFile(required(env, 'OK_CONSOLE_POSTGRES_CA_FILE'), 'OK_CONSOLE_POSTGRES_CA_FILE', fileReader), rejectUnauthorized: true }
+  return { connectionString, ssl }
 }
 
 const parseEnvelopeKeys = (content, primaryKeyId) => {
@@ -269,6 +281,7 @@ export const createSessionRuntime = async ({
   throttleFactory = (configuration) => new PostgresLocalAccessThrottle(configuration),
   auditFactory = (configuration) => new PostgresLocalAccessAudit(configuration),
   authenticationAuditFactory = (configuration) => new PostgresAuthenticationAudit(configuration),
+  clock = () => Date.now(),
 } = {}) => {
   const ordinaryLocal = validateLocalIdentityProfile(env)
   const kubernetesLocal = ordinaryLocal && env.OK_CONSOLE_PROFILE === KUBERNETES_LOCAL_PROFILE
@@ -314,23 +327,13 @@ export const createSessionRuntime = async ({
   const primaryKeyId = required(env, 'OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID')
   if (!KEY_ID_PATTERN.test(primaryKeyId)) throw new SessionRuntimeConfigurationError('The primary session envelope key ID is invalid.')
 
-  const connectionString = parseDatabaseUrl(
-    await secretFile(required(env, 'OK_CONSOLE_POSTGRES_URL_FILE'), 'OK_CONSOLE_POSTGRES_URL_FILE', fileReader),
-    env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true',
-  )
+  const { connectionString, ssl } = await postgresConnection(env, fileReader)
   if (fixtureOidcSessions) {
     const database = new URL(connectionString)
     if (database.hostname !== '127.0.0.1' || database.search || !database.port) {
       throw new SessionRuntimeConfigurationError('Fixture investigations require a literal loopback PostgreSQL URL with an explicit port and no query options.')
     }
   }
-  const allowInsecureLoopback = env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true'
-  const ssl = allowInsecureLoopback
-    ? false
-    : {
-        ca: await secretFile(required(env, 'OK_CONSOLE_POSTGRES_CA_FILE'), 'OK_CONSOLE_POSTGRES_CA_FILE', fileReader),
-        rejectUnauthorized: true,
-      }
   const keys = parseEnvelopeKeys(
     await secretFile(required(env, 'OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE'), 'OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE', fileReader),
     primaryKeyId,
@@ -375,8 +378,9 @@ export const createSessionRuntime = async ({
         }
         return exactRevision(authorizationRevision)(input)
       },
-      contextValidator: async (context, database) => sessionMeetsRequiredAmr(context, requiredAmr)
-        && (context.subject.method !== 'Local' || Boolean(ordinaryLocal && identity && await identity.current(context, database))),
+      // options.enrolment is set only by the Local MFA enrolment operations (localIdentityHttp.mjs).
+      contextValidator: async (context, database, options) => sessionMeetsRequiredAmr(context, requiredAmr)
+        && (context.subject.method !== 'Local' || Boolean(ordinaryLocal && identity && await identity.current(context, database, options))),
     })
   } catch (error) {
     await pool.end().catch(() => {})
@@ -564,6 +568,10 @@ export const createSessionRuntime = async ({
       identity = new LocalIdentity({ pool: localPool, sessions: sessionStore, kdf: identityKdf,
         throttle: throttleFactory({ pool: ordinaryThrottlePool(localPool, { kubernetesLocal }), pepper }),
         recoveryEnabled: env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true',
+        // Mandatory Local TOTP, sealed with the session envelope keys. The OK-258 Kubernetes profile keeps its own
+        // possession factor (pinned client certificate) or its DEV-only single-operator waiver.
+        totp: !kubernetesLocal, codec, clock,
+        ...(env.OK_CONSOLE_PROFILE === STANDALONE_PROFILE ? { assurance: ['Password'] } : {}),
         ...(kubernetesLocal ? { assurance: localIdentityAssurance(env) === LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator
           ? ['Password', 'KubernetesDevelopment']
           : ['Password', 'ClientCertificate', 'KubernetesDevelopment'] } : {}),

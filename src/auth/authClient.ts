@@ -6,6 +6,8 @@ export type LocalAccessCredentials = {
   username: string
   password: string
   reason: string
+  /** Ordinary Local sign-in: the current authenticator (TOTP) code. */
+  code?: string
 }
 
 export class ConsoleAuthError extends Error {
@@ -14,6 +16,16 @@ export class ConsoleAuthError extends Error {
     this.name = 'ConsoleAuthError'
   }
 }
+
+/** The password was accepted but the account has no authenticator yet: the session only allows enrolment. */
+export class MfaEnrolmentRequiredError extends ConsoleAuthError {
+  constructor() {
+    super('Enrol an authenticator to continue.', false)
+    this.name = 'MfaEnrolmentRequiredError'
+  }
+}
+
+export type MfaEnrolment = { secret: string, otpauthUri: string, issuer: string, account: string }
 
 export type ConsoleAuthClient = {
   mode: AuthMode
@@ -124,6 +136,7 @@ export const createConsoleAuthClient = ({
     }
     try {
       const value = await response.json()
+      if (ordinary && (value as { mfaEnrolmentRequired?: unknown }).mfaEnrolmentRequired === true) throw new MfaEnrolmentRequiredError()
       const expectedMethod = ordinary ? 'Local' : mode === 'bootstrap' ? 'Bootstrap' : 'BreakGlass'
       const returnedMethod = (value as { data?: { subject?: { method?: unknown } } }).data?.subject?.method
       const projected = sessionProjection(value)
@@ -180,3 +193,35 @@ if (configuredMode && configuredMode !== 'prototype' && !liveModes.includes(conf
 }
 export const consoleAuthMode: AuthMode = liveModes.includes(configuredMode as AuthMode) ? configuredMode as AuthMode : 'prototype'
 export const consoleAuth = createConsoleAuthClient({ mode: consoleAuthMode })
+
+// Local MFA enrolment, with the enrolment-limited session from sign-in. The secret is shown once and kept in memory only.
+const enrolmentRequest = async (operation: 'mfa-enrol' | 'mfa-confirm', body: object, fetcher: typeof fetch, readCookie: () => string) => {
+  const token = csrfToken(readCookie())
+  let response: Response
+  try {
+    response = await fetcher(`${API_ROOT}/local-identity/${operation}`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...(token ? { 'X-CSRF-Token': token } : {}) },
+      body: JSON.stringify(body),
+    })
+  } catch {
+    throw new ConsoleAuthError('Authenticator enrolment is temporarily unavailable.', true)
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new ConsoleAuthError(operation === 'mfa-confirm' ? 'The code was not accepted. Check the authenticator and try the next code.' : 'Your sign-in expired. Sign in again.', false)
+  }
+  if (!response.ok) throw new ConsoleAuthError('Authenticator enrolment is temporarily unavailable.', response.status >= 500)
+  return response.json() as Promise<unknown>
+}
+
+export const enrolMfa = async (fetcher: typeof fetch = window.fetch.bind(window), readCookie = () => document.cookie): Promise<MfaEnrolment> => {
+  const value = await enrolmentRequest('mfa-enrol', {}, fetcher, readCookie) as Partial<MfaEnrolment>
+  if (typeof value.secret !== 'string' || typeof value.otpauthUri !== 'string' || !value.otpauthUri.startsWith('otpauth://totp/')) {
+    throw new ConsoleAuthError('The authentication service returned an incompatible response.', false)
+  }
+  return { secret: value.secret, otpauthUri: value.otpauthUri, issuer: String(value.issuer ?? ''), account: String(value.account ?? '') }
+}
+
+export const confirmMfa = async (code: string, fetcher: typeof fetch = window.fetch.bind(window), readCookie = () => document.cookie) => {
+  await enrolmentRequest('mfa-confirm', { code }, fetcher, readCookie)
+}

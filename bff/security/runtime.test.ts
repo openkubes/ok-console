@@ -291,6 +291,9 @@ describe('session runtime configuration', () => {
     ['ok-local identity', { OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true', OK_CONSOLE_PROFILE: 'ok-local', NODE_ENV: 'development',
       OK_CONSOLE_BFF_HOST: '127.0.0.1', OK_CONSOLE_BFF_PORT: '8787', OK_CONSOLE_ORIGIN: 'https://127.0.0.1:8787',
       OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE: '/run/secrets/local-pepper' }, ['Local']],
+    ['standalone identity', { OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true', OK_CONSOLE_PROFILE: 'standalone', NODE_ENV: 'production',
+      OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE: '/run/secrets/local-pepper' }, ['Local']],
+    ['standalone identity with OIDC', { ...oidcEnv, OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true', OK_CONSOLE_PROFILE: 'standalone', NODE_ENV: 'production' }, ['OIDC', 'Local']],
   ])('gives the session store only the methods the %s mode enables', async (_mode, extra, expected) => {
     let storeConfiguration: Record<string, unknown> | undefined
     await createSessionRuntime({

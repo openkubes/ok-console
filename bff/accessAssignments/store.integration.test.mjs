@@ -13,7 +13,7 @@ const ENV = 'dev'
 const TENANT = 'operators'
 const directory = new URL('../security/postgres/', import.meta.url)
 
-suite('access assignments on PostgreSQL (021)', () => {
+suite('access assignments on PostgreSQL (022)', () => {
   let admin, runtime, store, foreign, maintenance
   const database = `access_assignments_${randomBytes(6).toString('hex')}`
   const actor = { actorId: 'admin-1', correlationId: 'corr', actorCurrent: async () => true }

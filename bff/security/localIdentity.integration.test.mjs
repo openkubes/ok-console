@@ -3,7 +3,7 @@ import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { execFileSync, execFile } from 'node:child_process'
-import { createHmac, scryptSync } from 'node:crypto'
+import { createHmac, scryptSync, randomUUID as randomId } from 'node:crypto'
 import { createServer } from 'node:net'
 import pg from 'pg'
 import https from 'node:https'
@@ -15,6 +15,7 @@ import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
 import { createSessionRuntime } from './runtime.mjs'
 import { createConsoleServer } from '../server.mjs'
 import { LocalIdentityClient } from '../cli/localIdentity.mjs'
+import { totpCode, totpStep, base32Decode } from './totp.mjs'
 
 const url = process.env.OK_CONSOLE_TEST_POSTGRES_URL
 const suite = url ? describe : describe.skip
@@ -28,13 +29,27 @@ suite('OK-214 real PostgreSQL local identity', () => {
   const throttleConfigurations = []
   const cookieHeader = (client) => [...client.cookies].map(([k,v]) => `${k}=${v}`).join('; ')
   const client = () => new LocalIdentityClient({ origin, ca })
-  const login = async (name) => { const c = client(); await c.request('/api/console/v0/local-identity/login', { username: name, password }); return c }
+  // Mandatory Local TOTP: one test clock for the direct identity and the HTTPS runtime. Each code() moves it to the next
+  // 30-second step, so consecutive logins never replay a step.
+  const totpSecret = Buffer.alloc(20, 7)
+  let now = Date.now()
+  const clock = () => now
+  const code = (secret = totpSecret) => { now += 30_000; return totpCode(secret, totpStep(now)) }
+  // Test fixture: a confirmed factor sealed exactly as enrolment seals it (the enrolment flow has its own tests).
+  const enrolled = async (username) => {
+    const row = (await pool.query('SELECT id FROM ok_identity.accounts WHERE username=$1', [username])).rows[0]
+    if (!row) return
+    const sealed = identity.sealTotp(row, totpSecret)
+    await pool.query('UPDATE ok_identity.accounts SET totp_key_id=$2,totp_secret=$3,totp_confirmed=true WHERE id=$1 AND NOT totp_confirmed', [row.id, sealed.keyId, sealed.ciphertext])
+  }
+  const credentials = async (username, value = password) => { await enrolled(username); return { username, password: value, code: code() } }
+  const login = async (name) => { const c = client(); await c.request('/api/console/v0/local-identity/login', await credentials(name)); return c }
   const init = () => identity.manage('initialize', bootstrap, { username: 'admin-one', password }, 'test-init')
-  const adminContext = async () => { const issued = await identity.login({ username: 'admin-one', password }, 'test-login'); return sessions.resolve(issued.cookie) }
+  const adminContext = async () => { const issued = await identity.login(await credentials('admin-one'), 'test-login'); return sessions.resolve(issued.cookie) }
 
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: url, max: 10 })
-    for (const file of ['001_console_sessions','002_oidc_transactions','003_local_access_throttle','004_local_access_audit','005_local_identity','012_local_user_management','014_credential_lifetime_policy']) {
+    for (const file of ['001_console_sessions','002_oidc_transactions','003_local_access_throttle','004_local_access_audit','005_local_identity','012_local_user_management','014_credential_lifetime_policy','015_credential_inventory','021_local_mfa']) {
       await pool.query(await readFile(new URL(`./postgres/${file}.sql`, import.meta.url), 'utf8'))
     }
     await pool.query(`DO $$ BEGIN
@@ -53,8 +68,9 @@ suite('OK-214 real PostgreSQL local identity', () => {
     GRANT INSERT ON ok_identity.audit,ok_console.authentication_audit,ok_console.local_access_audit TO ok214_runtime;
     GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console,ok_identity TO ok214_runtime;`)
     sessions = new PostgresSessionStore({ allowedMethods: ['OIDC', 'BreakGlass', 'Bootstrap', 'Local'], pool, codec: new SessionEnvelopeCodec({ primaryKeyId: 'test-key', keys: { 'test-key': Buffer.alloc(32,1) } }), deploymentEpoch: 'test-epoch', authorizationRevisionValidator: async () => true })
-    identity = new LocalIdentity({ pool, sessions, throttle: new PostgresLocalAccessThrottle({ pool: ordinaryThrottlePool(pool), pepper: Buffer.alloc(32,2) }), scope, authorizationRevision: 'mapping-1', recoveryEnabled: true })
-    sessions.contextValidator = (context, db) => identity.current(context, db)
+    identity = new LocalIdentity({ pool, sessions, throttle: new PostgresLocalAccessThrottle({ pool: ordinaryThrottlePool(pool), pepper: Buffer.alloc(32,2) }), scope, authorizationRevision: 'mapping-1', recoveryEnabled: true,
+      codec: sessions.codec, clock })
+    sessions.contextValidator = (context, db, options) => identity.current(context, db, options)
     directory = await mkdtemp(`${tmpdir()}/ok214-`)
     const put = async (name, value) => { const path = `${directory}/${name}`; await writeFile(path,value,{ mode: 0o600 }); return path }
     execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1','-keyout',`${directory}/key.pem`,'-out',`${directory}/cert.pem`],{ stdio: 'ignore' })
@@ -79,7 +95,7 @@ suite('OK-214 real PostgreSQL local identity', () => {
         identityId:'named-bootstrap',displayName:'Named Bootstrap',environmentId:scope.environmentId,tenantIds:['platform'],permissions:bootstrap.permissions,
       }] })),
     }
-    runtime = await createConsoleServer({ env, sessionRuntimeFactory: options => createSessionRuntime({ ...options,
+    runtime = await createConsoleServer({ env, sessionRuntimeFactory: options => createSessionRuntime({ ...options, clock,
       poolFactory: configuration => { runtimePool = new pg.Pool(configuration); return runtimePool },
       throttleFactory: configuration => { throttleConfigurations.push(configuration); return new PostgresLocalAccessThrottle(configuration) },
     }) })
@@ -174,7 +190,7 @@ suite('OK-214 real PostgreSQL local identity', () => {
       } finally { finish.resolve(); await Promise.all(pending); spy.mockRestore() }
       expect(identity.hashing).toBe(0)
     }
-    expect(await sessions.resolve((await identity.login({username:'admin-one',password},'after-saturation')).cookie)).not.toBeNull()
+    expect(await sessions.resolve((await identity.login(await credentials('admin-one'),'after-saturation')).cookie)).not.toBeNull()
     expect((await pool.query('SELECT failures,blocked_until FROM ok_identity.login_throttle WHERE principal_digest=$1',[identity.throttle.digest('ordinary:admin-one')])).rows[0]).toEqual({failures:0,blocked_until:null})
     console.log('P7 unrelated=10 capacity503=5 adminFailures=0 correctAfterwards=200')
   },20000)
@@ -309,19 +325,22 @@ suite('OK-214 real PostgreSQL local identity', () => {
   },30000)
 
   it('runs the attended CLI itself for initialize/create/list/disable without echoing passwords', async () => {
-    const command = (args) => new Promise((resolve, reject) => {
+    const command = (args, extra = {}) => new Promise((resolve, reject) => {
       const child = execFile('python3', [fileURLToPath(new URL('../fixtures/ok214_cli_pty.py', import.meta.url))], {
         env: { ...process.env, OK_CONSOLE_ORIGIN:origin, OK_CONSOLE_LOCAL_TLS_CA_FILE:`${directory}/cert.pem` }, timeout:25000,
       }, (error, stdout) => error ? reject(error) : resolve(stdout))
-      child.stdin.end(JSON.stringify({ node:process.execPath, cli:fileURLToPath(new URL('../cli/localIdentity.mjs',import.meta.url)),args,password }))
+      child.stdin.end(JSON.stringify({ node:process.execPath, cli:fileURLToPath(new URL('../cli/localIdentity.mjs',import.meta.url)),args,password,...extra }))
     })
     await command(['initialize','admin-one','--admin','named-bootstrap'])
-    const created = await command(['create','cli-reader','--admin','admin-one','--console-reader'])
+    await enrolled('admin-one')
+    const signIn = ['Administrator password: ', 'Authenticator code: ']
+    const created = await command(['create','cli-reader','--admin','admin-one','--console-reader'], {
+      prompts: [...signIn, 'New account password (15+ characters): ', 'Confirm new account password: '], answers: [password, code(), password, password] })
     expect(created).toContain('cli-reader')
-    expect(await command(['list','--admin','admin-one'])).toContain('cli-reader')
+    expect(await command(['list','--admin','admin-one'], { prompts: signIn, answers: [password, code()] })).toContain('cli-reader')
     const reader = await login('cli-reader')
     const row=(await pool.query("SELECT id FROM ok_identity.accounts WHERE username='cli-reader'")).rows[0]
-    await command(['disable',row.id,'--admin','admin-one'])
+    await command(['disable',row.id,'--admin','admin-one'], { prompts: signIn, answers: [password, code()] })
     await expect(reader.request('/api/console/v0/auth/session')).rejects.toThrow()
     await expect(login('cli-reader')).rejects.toThrow()
   },30000)
@@ -366,10 +385,10 @@ suite('OK-214 real PostgreSQL local identity', () => {
   it('leaves no usable sessions after disable races with login and rotation across store instances', async () => {
     await init(); const admin=await adminContext()
     const made=await identity.manage('create',admin,{username:'race-reader',password,consoleReader:true},'create')
-    const issued=await identity.login({username:'race-reader',password},'login')
+    const issued=await identity.login(await credentials('race-reader'),'login')
     const other = new PostgresSessionStore({ allowedMethods: ['OIDC', 'BreakGlass', 'Bootstrap', 'Local'], pool,codec:sessions.codec,deploymentEpoch:'test-epoch',contextValidator:(c,db)=>identity.current(c,db) })
     const results=await Promise.allSettled([
-      identity.login({username:'race-reader',password},'racing-login'),
+      identity.login(await credentials('race-reader'),'racing-login'),
       other.rotate(issued.cookie), identity.manage('disable',admin,{id:made.user.id},'disable'),
     ])
     expect(results[2].status).toBe('fulfilled')
@@ -395,7 +414,7 @@ suite('OK-214 real PostgreSQL local identity', () => {
     const offline = await createSessionRuntime({ env:{...env,OK_CONSOLE_LOCAL_ACCESS_MODE:'disabled',OK_CONSOLE_OIDC_ENABLED:'true',OK_CONSOLE_OIDC_ISSUER:'https://unavailable.invalid/',OK_CONSOLE_OIDC_PROVIDER_ID:'external',OK_CONSOLE_OIDC_CLIENT_ID:'test-client',OK_CONSOLE_OIDC_CLIENT_SECRET_FILE:`${directory}/oidc-secret`,OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE:`${directory}/mapping.json`}, oidcProtocolFactory:async()=>{throw new Error('Provider unavailable')} })
     try {
       expect(await offline.ready()).toBe(true)
-      expect(await offline.sessionStore.resolve((await identity.login({username:'admin-one',password},'local')).cookie)).not.toBeNull()
+      expect(await offline.sessionStore.resolve((await identity.login(await credentials('admin-one'),'local')).cookie)).not.toBeNull()
       expect(offline.localIdentityHandler).toBeTypeOf('function')
       let code
       expect(await offline.oidcHandler({pathname:'/api/console/v0/auth/oidc/start',response:{writeHead:(status)=>{code=status},end:()=>{}}})).toBe(true)
@@ -474,7 +493,7 @@ suite('OK-214 real PostgreSQL local identity', () => {
     await init()
     const database = new URL(await readFile(env.OK_CONSOLE_POSTGRES_URL_FILE,'utf8'))
     const restricted = new pg.Pool({connectionString:database.toString()})
-    const failed = new LocalIdentity({pool:restricted, sessions, throttle:new PostgresLocalAccessThrottle({pool:ordinaryThrottlePool(restricted),pepper:Buffer.alloc(32,2)}),scope})
+    const failed = new LocalIdentity({pool:restricted, sessions, throttle:new PostgresLocalAccessThrottle({pool:ordinaryThrottlePool(restricted),pepper:Buffer.alloc(32,2)}),scope, codec: sessions.codec})
     const hash = vi.spyOn(failed, 'hash')
     await pool.query('REVOKE INSERT ON ok_identity.login_throttle FROM ok214_runtime')
     try {
@@ -528,7 +547,7 @@ suite('OK-214 real PostgreSQL local identity', () => {
 
   it('settles a successful principal and global reservation without touching exceptional rows', async () => {
     await init()
-    const issued = await identity.login({username:'admin-one',password},'success')
+    const issued = await identity.login(await credentials('admin-one'),'success')
     expect(await sessions.resolve(issued.cookie)).not.toBeNull()
     expect((await pool.query('SELECT failures,blocked_until FROM ok_identity.login_throttle')).rows).toEqual([{failures:0,blocked_until:null},{failures:0,blocked_until:null}])
     expect((await pool.query('SELECT count(*)::int AS n FROM ok_console.local_access_throttle')).rows[0].n).toBe(0)
@@ -568,8 +587,10 @@ suite('OK-214 real PostgreSQL local identity', () => {
       const context=await browser.newContext({ignoreHTTPSErrors:true})
       const page=await context.newPage()
       await page.goto(origin)
+      const browserLogin=await credentials('browser-reader')
       await page.getByLabel('Username',{exact:true}).fill('browser-reader')
       await page.getByLabel('Password',{exact:true}).fill(password)
+      await page.getByLabel('Authenticator code',{exact:true}).fill(browserLogin.code)
       await page.getByRole('button',{name:'Sign in',exact:true}).click()
       await page.getByRole('button',{name:'Sign out of OpenKubes Console',exact:true}).waitFor({timeout:10000})
       expect(await page.evaluate(()=>({local:globalThis.localStorage.length,session:globalThis.sessionStorage.length}))).toEqual({local:0,session:0})
@@ -591,8 +612,10 @@ suite('OK-214 real PostgreSQL local identity', () => {
       const context=await browser.newContext({ignoreHTTPSErrors:true})
       const page=await context.newPage()
       await page.goto(origin)
+      const browserLogin=await credentials('browser-signout')
       await page.getByLabel('Username',{exact:true}).fill('browser-signout')
       await page.getByLabel('Password',{exact:true}).fill(password)
+      await page.getByLabel('Authenticator code',{exact:true}).fill(browserLogin.code)
       await page.getByRole('button',{name:'Sign in',exact:true}).click()
       const signOut=page.getByRole('button',{name:'Sign out of OpenKubes Console',exact:true})
       await signOut.waitFor({timeout:10000})
@@ -602,12 +625,199 @@ suite('OK-214 real PostgreSQL local identity', () => {
     } finally { await browser.close() }
   },30000)
 
+  it.runIf(process.env.OK_CONSOLE_TEST_LOCAL_BROWSER === 'true')('enrols an authenticator in the actual Console at first sign-in, then signs in with a later code', async () => {
+    await init(); const admin=await adminContext()
+    await identity.manage('create',admin,{username:'browser-enrol',password,consoleReader:true},'create')
+    const {chromium}=await import('@playwright/test')
+    const browser=await chromium.launch({headless:true})
+    try {
+      const page=await (await browser.newContext({ignoreHTTPSErrors:true})).newPage()
+      const signIn=async (value) => {
+        await page.getByLabel('Username',{exact:true}).fill('browser-enrol')
+        await page.getByLabel('Password',{exact:true}).fill(password)
+        if (value) await page.getByLabel('Authenticator code',{exact:true}).fill(value)
+        await page.getByRole('button',{name:'Sign in',exact:true}).click()
+      }
+      await page.goto(origin)
+      await signIn()
+      await page.getByRole('button',{name:'Show authenticator secret',exact:true}).click()
+      const secret=base32Decode(await page.getByLabel('Setup key').inputValue())
+      expect(await page.getByLabel('Authenticator URI').inputValue()).toMatch(/^otpauth:\/\/totp\/OpenKubes%20Console%3Abrowser-enrol\?secret=/)
+      await page.getByLabel('Authenticator code',{exact:true}).fill(code(secret))
+      await page.getByRole('button',{name:'Confirm authenticator',exact:true}).click()
+      await page.getByText('Authenticator enrolled.').waitFor({timeout:10000})
+      expect(await page.getByLabel('Setup key').count()).toBe(0)
+      await signIn(code(secret))
+      await page.getByRole('button',{name:'Sign out of OpenKubes Console',exact:true}).waitFor({timeout:10000})
+      expect(await page.evaluate(()=>({local:globalThis.localStorage.length,session:globalThis.sessionStorage.length}))).toEqual({local:0,session:0})
+    } finally { await browser.close() }
+  },30000)
+
   it('recovers an existing named admin through separately authorized Bootstrap without reopening initialization', async () => {
-    await init(); const issued=await identity.login({username:'admin-one',password},'login')
+    await init(); const issued=await identity.login(await credentials('admin-one'),'login')
     await expect(identity.manage('recover',{...bootstrap,permissions:[]},{username:'admin-one',password},'denied')).rejects.toMatchObject({status:403})
     await identity.manage('recover',bootstrap,{username:'admin-one',password},'recover')
     expect(await sessions.resolve(issued.cookie)).toBeNull()
-    expect((await identity.login({username:'admin-one',password},'login')).session.data.subject.method).toBe('Local')
+    // Recovery also cleared the factor: the next sign-in is limited to TOTP enrolment.
+    expect((await identity.login({username:'admin-one',password},'login')).mfaEnrolmentRequired).toBe(true)
+    expect((await pool.query("SELECT totp_secret FROM ok_identity.accounts WHERE username='admin-one'")).rows[0].totp_secret).toBeNull()
     await expect(init()).rejects.toMatchObject({status:409})
   },15000)
+  // --- Mandatory Local TOTP (ADR-046 standalone amendment) ---
+  const raw = (path, body, client) => new Promise((resolve, reject) => {
+    const csrf = client?.cookies.get('__Host-ok_console_csrf')
+    const request = https.request(new URL(path, origin), { method: body === undefined ? 'GET' : 'POST', ca, headers: { Origin: origin, 'Content-Type': 'application/json',
+      ...(csrf ? { 'X-CSRF-Token': csrf } : {}), ...(client ? { Cookie: cookieHeader(client) } : {}) } }, response => {
+      const chunks = []
+      response.on('data', chunk => chunks.push(chunk))
+      response.on('end', () => {
+        for (const header of response.headers['set-cookie'] ?? []) {
+          const [pair] = header.split(';'); const index = pair.indexOf('=')
+          client?.cookies.set(pair.slice(0, index), pair.slice(index + 1))
+        }
+        const text = Buffer.concat(chunks).toString('utf8')
+        resolve({ status: response.statusCode, text, body: text ? JSON.parse(text) : undefined })
+      })
+    })
+    request.on('error', reject)
+    request.end(body === undefined ? undefined : JSON.stringify(body))
+  })
+  const auditActions = async () => (await pool.query('SELECT action FROM ok_identity.audit ORDER BY event_id')).rows.map(row => row.action)
+  const failures = async (username) => (await pool.query('SELECT failures FROM ok_identity.login_throttle WHERE principal_digest=$1', [identity.throttle.digest(`ordinary:${username}`)])).rows[0]?.failures ?? 0
+
+  it('limits an account without a factor to enrolment, returns the secret once and confirms only with a valid code', async () => {
+    await init()
+    const pending = client()
+    const signedIn = await raw('/api/console/v0/local-identity/login', { username: 'admin-one', password }, pending)
+    expect(signedIn).toMatchObject({ status: 200, body: { mfaEnrolmentRequired: true } })
+    expect(signedIn.text).not.toContain('admin-one')
+    // Every other route fails closed for the enrolment-limited session.
+    for (const [path, body] of [['/api/console/v0/auth/session'], ['/api/console/v0/overview'], ['/api/console/v0/session'], ['/api/console/v0/local-identity/list'],
+      ['/api/console/v0/local-identity/policy'], ['/api/console/v0/local-identity/create', { username: 'bypass-user', password, consoleReader: true }],
+      ['/api/console/v0/local-identity/change-password', { currentPassword: password, newPassword: password + 'x' }],
+      ['/api/console/v0/local-identity/reset-mfa', { id: randomId() }], ['/api/console/v0/auth/session/rotate', {}]]) {
+      // A copy of the cookies: a 401 clears them in the client, an attacker would keep them.
+      const probe = client(); probe.cookies = new Map(pending.cookies)
+      const response = await raw(path, body, probe)
+      expect([401, 403], path).toContain(response.status)
+    }
+    expect((await pool.query("SELECT count(*)::int AS n FROM ok_identity.accounts WHERE username='bypass-user'")).rows[0].n).toBe(0)
+    const first = await raw('/api/console/v0/local-identity/mfa-enrol', {}, pending)
+    expect(first.status).toBe(200)
+    expect(first.body).toMatchObject({ issuer: 'OpenKubes Console', account: 'admin-one', algorithm: 'SHA1', digits: 6, period: 30 })
+    expect(first.body.otpauthUri).toBe(`otpauth://totp/OpenKubes%20Console%3Aadmin-one?secret=${first.body.secret}&issuer=OpenKubes%20Console&algorithm=SHA1&digits=6&period=30`)
+    // Re-enrolling before confirmation replaces the pending secret.
+    const second = await raw('/api/console/v0/local-identity/mfa-enrol', {}, pending)
+    expect(second.body.secret).not.toBe(first.body.secret)
+    const secret = base32Decode(second.body.secret)
+    expect(secret).toHaveLength(20)
+    const stored = (await pool.query("SELECT * FROM ok_identity.accounts WHERE username='admin-one'")).rows[0]
+    expect(stored.totp_confirmed).toBe(false)
+    expect(JSON.stringify(stored)).not.toContain(second.body.secret)
+    expect(JSON.stringify(stored)).not.toContain(secret.toString('base64'))
+    // The old secret, a wrong and a malformed code are refused and counted.
+    for (const value of [code(base32Decode(first.body.secret)), '000000', 'abcdef', undefined]) {
+      expect((await raw('/api/console/v0/local-identity/mfa-confirm', { code: value }, pending)).status).toBe(401)
+    }
+    expect(await failures('admin-one')).toBe(4)
+    const confirmCode = code(secret)
+    expect((await raw('/api/console/v0/local-identity/mfa-confirm', { code: confirmCode }, pending))).toMatchObject({ status: 200, body: { enrolled: true } })
+    // Confirmation revokes the enrolment session; the secret is never readable again.
+    expect((await raw('/api/console/v0/local-identity/mfa-enrol', {}, pending)).status).toBe(401)
+    // The confirmation step is consumed: the same code cannot sign in.
+    expect((await raw('/api/console/v0/local-identity/login', { username: 'admin-one', password, code: confirmCode })).status).toBe(401)
+    const admin = client()
+    const full = await raw('/api/console/v0/local-identity/login', { username: 'admin-one', password, code: code(secret) }, admin)
+    expect(full.status).toBe(200)
+    expect(full.body.data.subject.assurance).toContain('TOTP')
+    expect((await raw('/api/console/v0/local-identity/mfa-enrol', {}, admin)).status).toBe(403)
+    const listed = await raw('/api/console/v0/local-identity/list', undefined, admin)
+    expect(listed.body.users[0]).toMatchObject({ username: 'admin-one', mfaEnrolled: true })
+    expect(listed.text).not.toMatch(/totp|secret/i)
+    expect(await auditActions()).toEqual(expect.arrayContaining(['MfaEnrolmentSession', 'MfaEnrolmentStarted', 'MfaDenied', 'MfaEnrolled', 'LoginGranted']))
+    expect(JSON.stringify((await pool.query('SELECT * FROM ok_identity.audit')).rows)).not.toContain(second.body.secret)
+  }, 30000)
+
+  it('refuses missing, wrong, skewed and replayed codes and counts them against the durable throttle', async () => {
+    await init(); await enrolled('admin-one')
+    const attempt = (value) => identity.login({ username: 'admin-one', password, ...(value === undefined ? {} : { code: value }) }, 'mfa')
+    now += 30_000
+    const at = (offset) => totpCode(totpSecret, totpStep(now) + offset)
+    for (const value of [undefined, '', '12345', '1234567', 'abcdef', at(-2), at(2), String((Number(at(0)) + 1) % 1_000_000).padStart(6, '0')]) {
+      await expect(attempt(value)).rejects.toMatchObject({ status: 401 })
+    }
+    expect(await failures('admin-one')).toBe(5)
+    await pool.query('TRUNCATE ok_identity.login_throttle')
+    // ±1 step of skew is accepted; each step only once, and never an earlier one.
+    await expect(attempt(at(-1))).resolves.toHaveProperty('cookie')
+    await expect(attempt(at(-1))).rejects.toMatchObject({ status: 401 })
+    await expect(attempt(at(1))).resolves.toHaveProperty('cookie')
+    await expect(attempt(at(0))).rejects.toMatchObject({ status: 401 })
+    await expect(attempt(at(1))).rejects.toMatchObject({ status: 401 })
+    // A success settles the principal row; the two later refusals count again.
+    expect(await failures('admin-one')).toBe(2)
+    // Concurrent use of one code: exactly one session. (The step after at(1) above.)
+    now += 60_000
+    const results = await Promise.allSettled([attempt(at(0)), attempt(at(0))])
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+    const denied = (await pool.query("SELECT actor_id FROM ok_identity.audit WHERE action='MfaDenied'")).rows
+    expect(denied.length).toBeGreaterThanOrEqual(6)
+  }, 30000)
+
+  it('lets an administrator reset another account factor, revoking its sessions, and audits it', async () => {
+    await init(); const admin = await login('admin-one')
+    const made = await admin.request('/api/console/v0/local-identity/create', { username: 'reader-mfa', password, consoleReader: true })
+    const reader = await login('reader-mfa')
+    expect((await raw('/api/console/v0/local-identity/reset-mfa', { id: made.user.id }, reader)).status).toBe(403)
+    const self = (await pool.query("SELECT id FROM ok_identity.accounts WHERE username='admin-one'")).rows[0].id
+    expect((await raw('/api/console/v0/local-identity/reset-mfa', { id: self }, admin)).status).toBe(409)
+    const reset = await raw('/api/console/v0/local-identity/reset-mfa', { id: made.user.id }, admin)
+    expect(reset).toMatchObject({ status: 200, body: { user: { username: 'reader-mfa', mfaEnrolled: false } } })
+    expect(reset.text).not.toMatch(/secret/i)
+    expect((await raw('/api/console/v0/auth/session', undefined, reader)).status).toBe(401)
+    expect((await identity.login({ username: 'reader-mfa', password, code: code() }, 'after-reset')).mfaEnrolmentRequired).toBe(true)
+    expect((await pool.query("SELECT actor_id,target_id FROM ok_identity.audit WHERE action='MfaReset'")).rows).toEqual([{ actor_id: self, target_id: made.user.id }])
+  }, 30000)
+
+  const bootstrapCommand = (args, { tty = true, exit = 0, answers } = {}) => new Promise((resolve, reject) => {
+    const cli = fileURLToPath(new URL('../cli/bootstrapAdmin.mjs', import.meta.url))
+    const childEnv = { ...process.env, ...env, OK_CONSOLE_TEST_POSTGRES_URL: '' }
+    if (!tty) return execFile(process.execPath, [cli, ...args], { env: childEnv, timeout: 10000 }, (error, stdout, stderr) => resolve({ code: error?.code ?? 0, stdout, stderr }))
+    const child = execFile('python3', [fileURLToPath(new URL('../fixtures/ok214_cli_pty.py', import.meta.url))], { env: childEnv, timeout: 25000 },
+      (error, stdout) => error ? reject(error) : resolve({ code: exit, stdout }))
+    const prompts = answers ? ['Administrator username: ', 'Administrator password (15+ characters): ', 'Confirm administrator password: '] : []
+    child.stdin.end(JSON.stringify({ node: process.execPath, cli, args, password, prompts, answers: answers ?? [], exit }))
+  })
+
+  it('creates the first administrator only through the attended bootstrap-admin command, once', async () => {
+    // No TTY, no or an empty reason: refused before any database change.
+    const detached = await bootstrapCommand(['--reason', 'Initial installation'], { tty: false })
+    expect(detached.code).toBe(1)
+    expect(detached.stderr).toContain('An attended terminal is required')
+    for (const args of [[], ['--reason'], ['--reason', ''], ['--reason', 'ok', '--password', password], ['--username', 'x', '--reason', 'Initial']]) {
+      expect((await bootstrapCommand(args, { tty: false })).code, JSON.stringify(args)).toBe(1)
+    }
+    expect((await pool.query('SELECT count(*)::int AS n FROM ok_identity.accounts')).rows[0].n).toBe(0)
+    // Mismatched confirmation: nothing is created.
+    await bootstrapCommand(['--reason', 'Initial installation'], { exit: 1, answers: ['first-admin', password, password + 'x'] })
+    expect((await pool.query('SELECT count(*)::int AS n FROM ok_identity.accounts')).rows[0].n).toBe(0)
+    const created = await bootstrapCommand(['--reason', 'Initial installation'], { answers: ['first-admin', password, password] })
+    expect(created.stdout).toContain('Administrator first-admin created')
+    const account = (await pool.query("SELECT a.*, s.initialized FROM ok_identity.accounts a, ok_identity.state s WHERE username='first-admin'")).rows[0]
+    expect(account).toMatchObject({ administrator: true, super_admin: true, enabled: true, totp_confirmed: false, initialized: true })
+    const audit = (await pool.query('SELECT actor_id,target_id,action,reason,host FROM ok_identity.audit')).rows
+    expect(audit).toEqual([{ actor_id: 'bootstrap', target_id: account.id, action: 'Initialized', reason: 'Initial installation', host: expect.any(String) }])
+    expect(audit[0].host.length).toBeGreaterThan(0)
+    expect(JSON.stringify(audit)).not.toContain(password)
+    // Second run: refused before prompting; also when the state was reset but an administrator exists.
+    const again = await bootstrapCommand(['--reason', 'Second attempt'], { exit: 1 })
+    expect(again.stdout).toContain('already exists')
+    await pool.query('UPDATE ok_identity.state SET initialized=false')
+    await expect(init()).rejects.toMatchObject({ status: 409 })
+    expect((await bootstrapCommand(['--reason', 'Third attempt'], { exit: 1 })).stdout).toContain('already exists')
+    expect((await pool.query('SELECT count(*)::int AS n FROM ok_identity.accounts')).rows[0].n).toBe(1)
+    await pool.query('UPDATE ok_identity.state SET initialized=true')
+    // The new administrator must enrol TOTP at first sign-in.
+    expect((await identity.login({ username: 'first-admin', password }, 'first')).mfaEnrolmentRequired).toBe(true)
+  }, 60000)
 })

@@ -5,6 +5,7 @@ import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { federatedEntries, nativeEntries, scopeDirectory } from './directory.mjs'
 import { LocalIdentity } from './localIdentity.mjs'
 import { createLocalIdentityHttp } from './localIdentityHttp.mjs'
+import { SessionEnvelopeCodec } from './envelope.mjs'
 
 // Two tenants' clusters and subjects; the Local administrator's installation scope is { dev, operators } (route ownership).
 const origin = 'https://127.0.0.1:8787'
@@ -40,7 +41,7 @@ const poolFor = (row: Record<string, unknown> | null) => ({ connect: async () =>
 const admin = { id: adminId, enabled: true, administrator: true, super_admin: true, revision: 3 }
 const contextFor = (overrides: Record<string, unknown> = {}) => ({ subject: { id: adminId, method: 'Local' }, scope, permissions: ['local.users.admin'], authorizationRevision: `local:${adminId}:3`, ...overrides })
 const get = async (row: Record<string, unknown> | null, context: unknown) => {
-  const identity = new LocalIdentity({ pool: poolFor(row), sessions: {}, throttle: {}, scope, authorizationRevision: 'bootstrap-revision', directory: () => directory })
+  const identity = new LocalIdentity({ pool: poolFor(row), sessions: {}, throttle: {}, scope, authorizationRevision: 'bootstrap-revision', directory: () => directory, codec: new SessionEnvelopeCodec({ primaryKeyId: 'k', keys: { k: Buffer.alloc(32, 1) } }) })
   let status = 0, body = ''
   const response = { writeHead: (code: number) => { status = code }, end: (text: string) => { body = text }, headersSent: false }
   const request = Object.assign((async function* () { yield Buffer.from('') })(), { method: 'GET', headers: { origin, cookie: 'c' }, socket: {} })

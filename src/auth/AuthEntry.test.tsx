@@ -51,7 +51,7 @@ describe('shared branded login shell', () => {
   it('keeps ordinary local login distinct from exceptional access and federation', () => {
     render(<AuthEntry authMode="local" onAuthenticated={vi.fn()}/>)
     expect(screen.getByText('Local authentication')).toBeInTheDocument()
-    expect(screen.getByText(/password authentication without MFA/)).toBeInTheDocument()
+    expect(screen.getByText(/password and authenticator code \(TOTP\)/)).toBeInTheDocument()
     expect(screen.queryByText('Federated by default')).not.toBeInTheDocument()
     expect(screen.queryByText('Exceptional access')).not.toBeInTheDocument()
     expect(screen.queryByLabelText(/Operational reason/)).not.toBeInTheDocument()

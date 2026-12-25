@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { chmod, readFile, writeFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from '@playwright/test'
+import { freshTotp, readTotpSecret } from '../dev/localTotp.mjs'
 
 const root = process.env.LAB_ROOT
 const origin = process.env.OK_CONSOLE_ORIGIN
@@ -12,6 +13,7 @@ try {
   await page.goto(origin + '/#/clusters')
   await page.getByLabel('Username').fill('lab-operator')
   await page.getByLabel('Password').fill(password)
+  await page.getByLabel('Authenticator code').fill(await freshTotp(await readTotpSecret(root + '/lab-operator.totp')))
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.getByRole('button', { name: 'Open ok258-target', exact: true }).click({ timeout: 55_000 })
   // Unified Cluster Access: the Local Gateway method is one region of the cluster's Access tab.
@@ -30,7 +32,8 @@ try {
   try {
     const login = await otherReader.request.post(origin + '/api/console/v0/local-identity/login', {
       headers: { Origin: origin },
-      data: { username: 'lab-other-reader', password: (await readFile(root + '/other-password', 'utf8')).trim() },
+      data: { username: 'lab-other-reader', password: (await readFile(root + '/other-password', 'utf8')).trim(),
+        code: await freshTotp(await readTotpSecret(root + '/lab-other-reader.totp')) },
     })
     assert.equal(login.status(), 200)
     assert.equal((await otherReader.request.get(endpoint.replace('/local-kubeconfig', ''))).status(), 200)

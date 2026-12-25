@@ -11,6 +11,7 @@ import pg from 'pg'
 import { chromium, expect } from '@playwright/test'
 import { waitFor } from '../oidc/harness.mjs'
 import { LocalIdentityClient } from '../../bff/cli/localIdentityTransport.mjs'
+import { freshTotp, readTotpSecret, signInWithTotp } from '../../scripts/dev/localTotp.mjs'
 import { createObservedStateMtlsFetch } from '../../bff/adapters/mtlsFetch.mjs'
 
 process.umask(0o077)
@@ -303,6 +304,13 @@ async function qualify() {
     }, 20_000, 200)
   }
   await startBff()
+  // Same-origin JSON POST from a browser context, with its CSRF cookie (Local sign-in and TOTP enrolment).
+  const contextPost = (context) => async (path, data) => {
+    const csrf = (await context.cookies()).find(cookie => cookie.name === '__Host-ok_console_csrf')?.value
+    const response = await context.request.post(`${consoleOrigin}${path}`, { headers: { Origin: consoleOrigin, ...(csrf ? { 'X-CSRF-Token': csrf } : {}) }, data })
+    assert.ok(response.ok(), `${path} answered ${response.status()}`)
+    return response.json()
+  }
   const page = await session.newPage()
   if (localAuth) {
     const bootstrapClient = new LocalIdentityClient({ origin: consoleOrigin, ca: await readFile(join(root, 'ca.crt')) })
@@ -310,9 +318,8 @@ async function qualify() {
       await bootstrapClient.request('/api/console/v0/auth/local', { username: 'lab-bootstrap', password: operatorPassword, reason: 'Disposable onboarding lab' })
       await bootstrapClient.request('/api/console/v0/local-identity/initialize', { username: 'lab-admin', password: operatorPassword })
     } finally { await bootstrapClient.close() }
-    const auth = await session.request.post(`${consoleOrigin}/api/console/v0/local-identity/login`,
-      { headers: { Origin: consoleOrigin }, data: { username: 'lab-admin', password: operatorPassword } })
-    assert.equal(auth.status(), 200)
+    // Mandatory Local TOTP: lab-admin enrols at its first sign-in; the secret stays in a 0600 file under the lab root.
+    await signInWithTotp(contextPost(session), { username: 'lab-admin', password: operatorPassword, secretFile: join(root, 'lab-admin.totp') })
   }
   await page.goto(`${consoleOrigin}/#/clusters`)
   if (!localAuth) {
@@ -396,8 +403,9 @@ async function qualify() {
         PATH: `${browserBin}:${installerEnv.PATH}`, OK223_LAB_BROWSER_LAUNCH: browserTarget })
       : localAuth
         ? child('python3', ['bff/fixtures/ok214_cli_pty.py'], installerEnv,
-          { node: process.execPath, cli: path, args, password: operatorPassword, answers: ['lab-admin', operatorPassword],
-            prompts: ['Local administrator username: ', 'Local administrator password: '], timeout: 125 })
+          { node: process.execPath, cli: path, args, password: operatorPassword,
+            answers: ['lab-admin', operatorPassword, await freshTotp(await readTotpSecret(join(root, 'lab-admin.totp')))],
+            prompts: ['Local administrator username: ', 'Local administrator password: ', 'Authenticator code: '], timeout: 125 })
         : child(process.execPath, [path, ...args], installerEnv)
     if (pushes) {
       const bridge = await waitFor('installer opens the authenticated Console browser',
@@ -755,12 +763,10 @@ async function qualify() {
   if (localAuth) {
     const admin = new LocalIdentityClient({ origin: consoleOrigin, ca: await readFile(join(root, 'ca.crt')) })
     try {
-      await admin.request('/api/console/v0/local-identity/login', { username: 'lab-admin', password: operatorPassword })
+      await signInWithTotp((path, body) => admin.request(path, body), { username: 'lab-admin', password: operatorPassword, secretFile: join(root, 'lab-admin.totp') })
       await admin.request('/api/console/v0/local-identity/create', { username: 'lab-reader', password: operatorPassword, consoleReader: true })
     } finally { await admin.close() }
-    const reader = await other.request.post(`${consoleOrigin}/api/console/v0/local-identity/login`,
-      { headers: { Origin: consoleOrigin }, data: { username: 'lab-reader', password: operatorPassword } })
-    assert.equal(reader.status(), 200)
+    await signInWithTotp(contextPost(other), { username: 'lab-reader', password: operatorPassword, secretFile: join(root, 'lab-reader.totp') })
   } else {
     audit.foreign = true
     const otherPage = await other.newPage()

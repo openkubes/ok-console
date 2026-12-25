@@ -1,7 +1,7 @@
 import { csrfToken } from '../auth/authClient'
 
 // OK-260: client for the existing Local Identity routes. Credentials and reset codes stay in memory only.
-export type LocalUser = { id: string, username: string, enabled: boolean, administrator: boolean, superAdmin?: boolean, createdAt?: string, resetPending: boolean }
+export type LocalUser = { id: string, username: string, enabled: boolean, administrator: boolean, superAdmin?: boolean, createdAt?: string, resetPending: boolean, mfaEnrolled?: boolean }
 // lifetimeDays null means "Never expires".
 // maxActiveCredentials (OK-262): active kubeconfigs per user and cluster; absent on an older BFF.
 export type CredentialPolicy = { lifetimeDays: number | null, maxActiveCredentials?: number, updatedAt: string }
@@ -102,6 +102,7 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
     disable: (id: string) => request<{ user: LocalUser }>('disable', { id }, 'The last enabled administrator or Super Admin cannot be disabled.'),
     enable: (id: string) => request<IssuedReset>('enable', { id }, 'This account is already enabled.'),
     reset: (id: string) => request<IssuedReset>('reset', { id }, 'Enable the account first. Use Change password for your own account.'),
+    resetMfa: (id: string) => request<{ user: LocalUser }>('reset-mfa', { id }, 'Your own authenticator is reset by another administrator.'),
     credentials: (id: string) => request<{ user: LocalUser, credentials: KubeconfigCredential[] }>('credentials', { id }, 'Only a Super Admin can manage a Super Admin\'s credentials.'),
     revokeCredential: (id: string, grantId: string) => request<{ user: LocalUser, credentials: KubeconfigCredential[] }>('revoke-credential', { id, grantId },
       'Only a Super Admin can manage a Super Admin\'s credentials.'),

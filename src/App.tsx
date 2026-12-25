@@ -43,6 +43,7 @@ import LocalUsers from './identity/LocalUsers'
 import SetPassword from './identity/SetPassword'
 import { localUsersEnabled } from './identity/localUsersClient'
 import { AddOns, AddOnsNavLink } from './addons/AddOns'
+import { Settings } from './settings/Settings'
 
 // Excluded from production builds; fetched only when this local demo route opens.
 const GetKubeconfig = import.meta.env.DEV ? lazy(() => import('./kubeconfig/GetKubeconfig')) : null
@@ -57,8 +58,8 @@ const OkAiHub = fixtureOkaiUi || liveOkaiUi ? lazy(() => import('./investigation
 const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identity/UserProjectManagement')) : null
 
 type OkAiPage = 'ok-ai' | 'ask-okai'
-type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'register' | 'register-lifecycle' | 'addons'
-type IconName = Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-users' | 'set-password' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise'
+type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'register' | 'register-lifecycle' | 'addons' | 'settings'
+type IconName = Exclude<Page, 'wjax' | 'register-lifecycle' | 'local-users' | 'set-password' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise' | 'panel'
 
 const APPEARANCES = [
   { id: 'light', label: 'Light (Ice Blue)', icon: 'sun' },
@@ -105,6 +106,13 @@ const clusterIdFromHash = () => {
 }
 const clusterHash = (id: string) => `#/clusters/${encodeURIComponent(id)}`
 
+// UI preference only: the collapsed sidebar flag. No identity, session or credential data is kept in browser storage.
+const NAV_COLLAPSED_KEY = 'openkubes-console.sidebar-collapsed'
+const readNavCollapsed = () => { try { return window.localStorage.getItem(NAV_COLLAPSED_KEY) === 'true' } catch { return false } }
+const writeNavCollapsed = (collapsed: boolean) => {
+  try { if (collapsed) window.localStorage.setItem(NAV_COLLAPSED_KEY, 'true'); else window.localStorage.removeItem(NAV_COLLAPSED_KEY) } catch { /* storage blocked: session only */ }
+}
+
 const pageFromHash = (): Page => {
   const value = window.location.hash.replace('#/', '').split('/')[0] as Page
   if ((fixtureOkaiUi || liveOkaiUi) && (value === 'ok-ai' || value === 'ask-okai')) return value
@@ -112,6 +120,7 @@ const pageFromHash = (): Page => {
   if (value === 'users' && wjaxLocalPreviewEnabled) return 'users'
   if ((value === 'local-users' || value === 'set-password') && localUsersEnabled) return value
   if (value === 'addons') return 'addons'
+  if (value === 'settings') return 'settings'
   return [...navigation().map((item) => item.id), 'register', 'register-lifecycle'].includes(value) ? value : 'overview'
 }
 
@@ -145,6 +154,8 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     external: <><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 13v6H5V6h6"/></>,
     code: <><path d="m8 9-4 3 4 3m8-6 4 3-4 3m-2-9-4 12"/></>,
     terminal: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></>,
+    settings: <><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></>,
+    panel: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></>,
     spark: <><path d="m12 3 1.4 4.1L17.5 8.5l-4.1 1.4L12 14l-1.4-4.1-4.1-1.4 4.1-1.4L12 3Z"/><path d="m18 15 .8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8L18 15Z"/></>,
   }
   return <svg aria-hidden="true" className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>
@@ -975,6 +986,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const [shellCluster, setShellCluster] = useState<Cluster>()
   const [selectedEvidence, setSelectedEvidence] = useState<EvidenceRef>()
   const [menuOpen, setMenuOpen] = useState(false)
+  // Desktop only: the narrow layout keeps its slide-in navigation. The preference (a single flag, nothing else) persists
+  // in this browser; blocked storage simply means expanded.
+  const [navCollapsed, setNavCollapsed] = useState(readNavCollapsed)
+  const toggleNav = () => setNavCollapsed(value => { writeNavCollapsed(!value); return !value })
   const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE)
 
   useEffect(() => {
@@ -1101,7 +1116,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const okAiPageTitle = fixtureOkaiUi || liveOkaiUi
     ? page === 'ok-ai' ? 'OK AI Hub' : page === 'ask-okai' ? 'Ask OKAI' : undefined
     : undefined
-  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : page === 'addons' ? 'Add-ons' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
+  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'register-lifecycle' ? 'Lifecycle Registration Draft' : page === 'addons' ? 'Add-ons' : page === 'settings' ? 'Settings' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
   const vmCoverage = useConnectedVirtualMachines(session ? data : undefined, page === 'virtual-machines', session, endSession)
@@ -1136,6 +1151,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       ? okAiAccessible && OkAiHub
         ? <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>{page === 'ok-ai' ? <OkAiHub onAccessDenied={checkDemoSession}/> : <AskOkai live={Boolean(livePilot || liveKindFixture)} functional={policy.policy === 'okai-functional-local-development'} onAccessDenied={checkDemoSession}/>}</Suspense>
         : <p role="status">Investigations are unavailable in this Console session.</p>
+    : page === 'settings' ? <Settings/>
     : page === 'addons' ? <AddOns data={data} generation={observation.generation} session={session} onSessionEnded={endSession}/>
     : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} generation={observation.generation} onSessionEnded={endSession} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions} canRegister={canRegister}/>
@@ -1160,10 +1176,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     : !policy.clusterLifecycleAvailable ? <LifecycleUnavailable/>
     : <LifecycleRegistrationDraft prototype={page === 'register'}/>
 
-  return <div className="app-shell" data-ui={appearance}>
+  return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>
-    <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable ? ' sidebar--okai' : ''}`}>
-      <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button></div>
+    <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable ? ' sidebar--okai' : ''}${navCollapsed ? ' sidebar--collapsed' : ''}`}>
+      <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button><button className="nav-collapse" aria-label={navCollapsed ? 'Expand navigation' : 'Collapse navigation'} aria-expanded={!navCollapsed} onClick={toggleNav}><Icon name="panel"/></button></div>
       {prototypesVisible() && <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>}
       <nav aria-label="Primary navigation">
         {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}
@@ -1178,6 +1194,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <div className="sidebar-spacer"/>
       {canRegister ? <div className="cluster-quick-actions"><a href="#/register" className={`create-nav register-nav ${page === 'register' ? 'active' : ''}`}><Icon name="register"/><span><strong>Register Existing Cluster</strong><small>Connect external infrastructure</small></span></a></div> : null}
       <PoweredBy className="sidebar-powered-by"/>
+      {/* Platform-wide, independent of the selected cluster; directly above the account. */}
+      <div className="sidebar-settings"><a href="#/settings" aria-current={activePage === 'settings' ? 'page' : undefined} className={`create-nav${activePage === 'settings' ? ' active' : ''}`}><Icon name="settings"/><span><strong>Settings</strong><small>Platform-wide</small></span></a></div>
       {sessionAccount('sidebar-footer')}
     </aside>
     {menuOpen && <button className="nav-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)}/>}

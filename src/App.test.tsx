@@ -38,7 +38,7 @@ const renderSignedIn = async () => {
   await screen.findByRole('button', { name: /Sign out of OpenKubes Console/i })
 }
 
-beforeEach(() => { window.location.hash = '#/overview'; dataMode.value = 'fixture'; wjaxPreview.enabled = false })
+beforeEach(() => { window.location.hash = '#/overview'; dataMode.value = 'fixture'; wjaxPreview.enabled = false; localStorage.clear() })
 
 const openShell = async (name = 'ok-mgmt') => {
   window.location.hash = '#/clusters'
@@ -867,6 +867,49 @@ describe('Identity & access preview navigation', () => {
     await renderSignedIn()
     expect(screen.queryByRole('heading', { name: 'User & Project Management' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /User & Project Management/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('Collapsible navigation and platform Settings', () => {
+  it('places Settings directly above the account, opens it independent of any cluster, and asks no server', async () => {
+    const request = vi.spyOn(globalThis, 'fetch')
+    try {
+      await renderSignedIn()
+      const settings = screen.getByRole('link', { name: /^Settings/ })
+      expect(settings).toHaveAttribute('href', '#/settings')
+      const account = screen.getByRole('button', { name: /Sign out of OpenKubes Console/i })
+      expect(settings.compareDocumentPosition(account) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      const primary = within(screen.getByRole('navigation', { name: 'Primary navigation' })).getAllByRole('link').at(-1)!
+      expect(primary.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+      fireEvent.click(settings)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'OK AI' })).toBeInTheDocument()
+      expect(settings).toHaveAttribute('aria-current', 'page')
+      expect(document.title).toMatch(/^Settings · /)
+      expect(request).not.toHaveBeenCalled()
+    } finally { request.mockRestore() }
+  })
+
+  it('collapses to icons and back; every entry keeps its accessible name', async () => {
+    await renderSignedIn()
+    const sidebar = screen.getByRole('complementary')
+    const toggle = screen.getByRole('button', { name: 'Collapse navigation' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(toggle)
+    expect(sidebar).toHaveClass('sidebar--collapsed')
+    expect(screen.getByRole('button', { name: 'Expand navigation' })).toHaveAttribute('aria-expanded', 'false')
+    expect(within(screen.getByRole('navigation', { name: 'Primary navigation' })).getByRole('link', { name: /Add-ons/ })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Settings/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Sign out of OpenKubes Console/i })).toBeInTheDocument()
+    // The preference (only this flag) survives a reload; expanding removes it.
+    expect({ ...localStorage }).toEqual({ 'openkubes-console.sidebar-collapsed': 'true' })
+    cleanup()
+    await renderSignedIn()
+    expect(screen.getByRole('complementary')).toHaveClass('sidebar--collapsed')
+    fireEvent.click(screen.getByRole('button', { name: 'Expand navigation' }))
+    expect(screen.getByRole('complementary')).not.toHaveClass('sidebar--collapsed')
+    expect(localStorage.length).toBe(0)
   })
 })
 

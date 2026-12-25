@@ -803,3 +803,38 @@ fieldset legend,
 .fleet-resource-gap { color: var(--ui-text-muted); font-size: 12px; font-weight: 600; }
 .fleet-resource-of { color: var(--ui-text-muted); font-weight: 400; }
 .fleet-resources .health-coverage { margin: var(--ui-space-2) 0 0; color: var(--ui-text-muted); font-size: 12px; line-height: 1.55; }
+
+/* Collapsible navigation (desktop). Labels stay in the accessibility tree and show as a tooltip on hover or focus. */
+.nav-collapse { display: inline-grid; place-items: center; width: 30px; height: 30px; margin-left: auto; padding: 0; border: 0; border-radius: var(--ui-radius); background: transparent; color: var(--ui-text-muted); cursor: pointer; }
+.nav-collapse:hover { color: var(--ui-text); background: var(--ui-surface-raised); }
+.main-column { transition: margin-left .18s ease, width .18s ease; }
+.sidebar { transition: width .18s ease, transform .22s ease; }
+@media (min-width: 821px) {
+  .sidebar--collapsed { width: 64px; padding-inline: 10px; overflow: visible; }
+  .app-shell--nav-collapsed .main-column { width: calc(100% - 64px); margin-left: 64px; }
+  .sidebar--collapsed .brand { flex-direction: column; gap: 8px; padding-inline: 0; }
+  .sidebar--collapsed .brand > div, .sidebar--collapsed .nav-group, .sidebar--collapsed .sidebar-powered-by, .sidebar--collapsed .context-switcher { display: none; }
+  .sidebar--collapsed .nav-collapse { margin-left: 0; }
+  .sidebar--collapsed :is(nav a, .create-nav) { position: relative; grid-template-columns: 1fr; justify-items: center; padding-inline: 0; }
+  .sidebar--collapsed :is(nav a, .create-nav) > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .sidebar--collapsed :is(nav a, .create-nav):is(:hover, :focus-visible) > span { top: 50%; left: calc(100% + 10px); z-index: 30; width: auto; height: auto; padding: 6px 10px; overflow: visible; clip-path: none; transform: translateY(-50%); border: 1px solid var(--ui-border); border-radius: var(--ui-radius); background: var(--ui-surface); color: var(--ui-text); box-shadow: 0 6px 18px rgba(15,26,44,.16); }
+  .sidebar--collapsed :is(nav a, .create-nav) > span small { display: none; }
+  .sidebar--collapsed .sidebar-footer { grid-template-columns: 1fr; justify-items: center; padding-inline: 0; }
+  .sidebar--collapsed .sidebar-footer > span { display: none; }
+}
+@media (max-width: 820px) { .nav-collapse { display: none; } }
+
+/* Platform Settings */
+.sidebar-settings { margin-top: 8px; }
+.settings-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); align-items: start; gap: var(--ui-space-6, 24px); }
+.settings-nav { display: flex; flex-direction: column; gap: 2px; }
+.settings-nav a { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: var(--ui-radius); color: var(--ui-text-muted); text-decoration: none; }
+.settings-nav a.active { color: var(--ui-link); background: var(--ui-accent-soft); }
+.settings-nav strong { font-size: 13px; }
+.settings-nav small { font-size: 11px; color: var(--ui-text-muted); }
+.settings-panel .panel-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.settings-form fieldset { margin-top: 0; }
+.settings-form fieldset:disabled :is(input, select, button) { cursor: not-allowed; opacity: .7; }
+.settings-hint { margin: 14px 0 0; color: var(--ui-text-muted); font-size: 12px; }
+.settings-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+@media (max-width: 820px) { .settings-layout, .settings-form .form-grid { grid-template-columns: 1fr; } }

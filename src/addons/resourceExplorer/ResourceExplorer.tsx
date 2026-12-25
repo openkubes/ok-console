@@ -4,6 +4,7 @@ import { formatObservedAt } from '../../formatObservedAt'
 import { useWorkloadInventory } from '../../useWorkloadInventory'
 import type { AddOnPageProps } from '../contract'
 import { StateMessage } from '../../ui/StateMessage'
+import { ScopeSelect } from '../../ui/ScopeSelect'
 import { KindList } from './kinds'
 import { deploymentsKind, podsKind, replicaSetsKind } from './kindDescriptors'
 import { MAX_DEPLOYMENTS, MAX_PODS_PER_DEPLOYMENT, type ObservedInventory } from './pods'
@@ -47,12 +48,8 @@ function KindView({ kind, inventory, clusterName, view, onView }: { kind: Kind, 
   const descriptor = DESCRIPTORS[kind]
   return <>
     <div className="workload-filters" role="group" aria-label={`${descriptor.singular} filters`}>
-      <label className="workload-filter"><span>Namespace</span>
-        <select value={namespace} onChange={event => onView({ ...view, namespace: event.target.value })}>
-          <option value="">All namespaces</option>
-          {namespaces.map(value => <option key={value}>{value}</option>)}
-        </select>
-      </label>
+      <ScopeSelect label="Namespace" value={namespace} onChange={value => onView({ ...view, namespace: value })}
+        all={{ value: '', label: 'All namespaces' }} options={namespaces.map(name => ({ value: name, label: name }))}/>
     </div>
     {kind === 'pods' ? <KindList kind={podsKind} inventory={inventory} clusterName={clusterName} namespace={namespace} item={item} onItem={onItem}/>
       : kind === 'deployments' ? <KindList kind={deploymentsKind} inventory={inventory} clusterName={clusterName} namespace={namespace} item={item} onItem={onItem}/>
@@ -100,12 +97,8 @@ export default function ResourceExplorer({ data, generation, onSessionEnded }: A
     <header className="page-title"><div><span className="eyebrow">Add-on</span><h1>Resource Explorer</h1><p>Read-only Pods, Deployments and ReplicaSets for one cluster at a time.</p></div></header>
     <section className="workload-inventory" aria-label="Resource Explorer">
       <div className="workload-filters" role="group" aria-label="Cluster selection">
-        <label className="workload-filter"><span>Cluster</span>
-          <select value={cluster ? effectiveId : ''} onChange={event => setClusterId(event.target.value)}>
-            {!cluster && <option value="" disabled>Select a cluster</option>}
-            {data.clusters.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-        </label>
+        <ScopeSelect label="Cluster" value={cluster ? effectiveId ?? '' : ''} onChange={setClusterId} placeholder="Select a cluster"
+          options={data.clusters.map(item => ({ value: item.id, label: item.name }))}/>
         {liveInventory && <small>Observed {formatObservedAt(liveInventory.observedAt)}</small>}
       </div>
       <p className="workload-scope-note" role="note">

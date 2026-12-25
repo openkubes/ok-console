@@ -118,3 +118,20 @@ describe('StateMessage', () => {
     }
   })
 })
+
+describe('ScopeSelect', () => {
+  it('offers an all entry, the options and a disabled placeholder for an unknown value', async () => {
+    const { ScopeSelect } = await import('./ScopeSelect')
+    const onChange = vi.fn()
+    const { rerender } = render(<ScopeSelect label="Namespace" value="" onChange={onChange} all={{ value: '', label: 'All namespaces' }}
+      options={[{ value: 'shop', label: 'shop' }, { value: 'core', label: 'core' }]}/>)
+    const select = screen.getByRole('combobox', { name: 'Namespace' })
+    expect(within(select).getAllByRole('option').map(option => option.textContent)).toEqual(['All namespaces', 'shop', 'core'])
+    fireEvent.change(select, { target: { value: 'core' } })
+    expect(onChange).toHaveBeenCalledWith('core')
+    rerender(<ScopeSelect label="Cluster" value="gone" onChange={onChange} placeholder="Select a cluster" options={[{ value: 'a', label: 'Alpha' }]}/>)
+    const cluster = screen.getByRole('combobox', { name: 'Cluster' })
+    expect(cluster).toHaveValue('')
+    expect(within(cluster).getByRole('option', { name: 'Select a cluster' })).toBeDisabled()
+  })
+})

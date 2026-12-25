@@ -3,6 +3,7 @@ import type { WorkloadDeployment, WorkloadEvent, WorkloadInventory, WorkloadPod 
 import './workloadInventory.css'
 import { prototypesVisible } from './previewContent'
 import { formatObservedAt } from './formatObservedAt'
+import { ScopeSelect } from './ui/ScopeSelect'
 
 const label = (value: string | number | null) => value ?? 'Unknown'
 const readiness = (status: WorkloadDeployment['readiness']) => <span className={`status status-${status.toLowerCase()}`}>{status}</span>
@@ -51,12 +52,7 @@ function InvestigationContext({ deployment, pod, observedAt, clusterId }: {
 function FilterSelect({ name, value, options, onChange }: {
   name: string; value: string; options: readonly string[]; onChange: (value: string) => void
 }) {
-  return <label className="workload-filter"><span>{name}</span>
-    <select value={value} onChange={event => onChange(event.target.value)}>
-      <option value="">All</option>
-      {options.map(option => <option key={option}>{option}</option>)}
-    </select>
-  </label>
+  return <ScopeSelect label={name} value={value} onChange={onChange} all={{ value: '', label: 'All' }} options={options.map(option => ({ value: option, label: option }))}/>
 }
 
 /** One observed Pod's containers and events, exactly as released by the bounded inventory. */

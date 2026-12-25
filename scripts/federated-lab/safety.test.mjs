@@ -45,3 +45,11 @@ describe('federated lab runner guards', () => {
     expect(runner).toMatch(/for \(const signal of \['SIGINT', 'SIGTERM', 'SIGHUP'\]\)/)
   })
 })
+
+describe('federated lab restoration check', () => {
+  const runner = readFileSync('scripts/federated-lab/run.mjs', 'utf8')
+  it('fails on its own leftovers and reports, but does not fail on, other workstreams\' changes', () => {
+    expect(runner).toMatch(/out\.baselineRestored = Boolean\(baseline\) && leftovers\.length === 0 && out\.processesRestored/)
+    expect(runner).toMatch(/foreign changes during the run/)
+  })
+})

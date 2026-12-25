@@ -8,8 +8,8 @@
 // tree's committed HEAD in a run-owned copy (the checkout's own dist/ is never written or deleted).
 // Credentials are generated per run, passed to containers through 0600 env files (never argv) and redacted from every
 // log line, check detail and evidence file. Every child process runs in its own process group and is stopped with
-// SIGTERM, then SIGKILL, also on SIGINT/SIGTERM/SIGHUP; the run fails unless processes, port 8000, kind and containers
-// are back at the recorded baseline.
+// SIGTERM, then SIGKILL, also on SIGINT/SIGTERM/SIGHUP; the run fails if any of its processes, port 8000, kind cluster
+// or containers survive (changes by other workstreams during the run are reported separately).
 // Product code is not modified. Two client-side deviations, both on the operator's side of the kubeconfig: the token
 // cache is `none` instead of the macOS keyring, and kubelogin's browser opening is captured to drive the login.
 //
@@ -134,6 +134,7 @@ const startProcess = (label, command, args, env, cwd = ROOT) => {
   child.stderr.on('data', chunk => writeFileSync(logFile, chunk, { flag: 'a', mode: 0o600 }))
   return child
 }
+const diffLists = (before, after) => ({ added: after.filter(item => !before.includes(item)), removed: before.filter(item => !after.includes(item)) })
 const stopChildren = () => stopProcessGroups([...children].map(child => child.pid))
 
 // --- kubectl with a Console-issued kubeconfig: the exec block unchanged except the two client-side deviations above.
@@ -510,7 +511,15 @@ async function runCleanup() {
   const after = { kind: sh('kind', ['get', 'clusters']).split('\n').filter(Boolean).sort(), containers: sh('docker', ['ps', '-a', '--format', '{{.Names}}']).split('\n').sort() }
   out.processesRestored = survivors.length === 0 && await portFree(8000)
   if (!out.processesRestored) out.notes.push(`processes: ${survivors.length} process group(s) survived; port 8000 ${await portFree(8000) ? 'free' : 'in use'}`)
-  out.baselineRestored = baseline ? JSON.stringify(after) === JSON.stringify(baseline) && out.processesRestored : false
+  // Restored = nothing this run created survives. Changes by other workstreams during the run are reported, not failed.
+  const own = [names.kind, `${names.kind}-control-plane`, names.keycloak, names.postgres]
+  const leftovers = [...after.kind, ...after.containers].filter(name => own.includes(name))
+  const foreign = baseline ? { kind: diffLists(baseline.kind, after.kind), containers: diffLists(baseline.containers, after.containers) } : undefined
+  if (foreign && (foreign.kind.added.length || foreign.kind.removed.length || foreign.containers.added.length || foreign.containers.removed.length)) {
+    out.notes.push(`foreign changes during the run (not created by this run): ${JSON.stringify(foreign)}`)
+  }
+  if (leftovers.length) out.notes.push(`leftovers of this run: ${leftovers.join(', ')}`)
+  out.baselineRestored = Boolean(baseline) && leftovers.length === 0 && out.processesRestored
   rmSync(D, { recursive: true, force: true })
   out.finishedAt = new Date().toISOString()
   out.error = redact(out.error); out.notes = redact(out.notes)

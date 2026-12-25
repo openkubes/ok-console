@@ -2,7 +2,7 @@
 // Renders deploy/helm/openkubes-console with both PostgreSQL modes and checks its security properties.
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
 import { describe, expect, it } from 'vitest'
@@ -184,7 +184,27 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
     expect(env.PATH.split(':')[0]).toBe('/nodejs/bin')
     const notes = execFileSync('helm', ['install', 'qa', chart, '--dry-run=client', '-n', 'okc', '-f', `${chart}/ci/bundled-values.yaml`], { encoding: 'utf8', env: helmEnv })
     expect(notes).toContain('kubectl -n okc exec -it deploy/qa-console -- \\')
-    expect(notes).toContain('node bff/cli/bootstrapAdmin.mjs --reason')
+    expect(notes).toContain('/nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason')
+  })
+
+  it('sets the standalone profile env and none of the settings it forbids', () => {
+    const console = one(render(modes.bundled), 'Deployment', 'qa-console').spec.template.spec.containers[0]
+    const env = Object.fromEntries(console.env.map((item: K8s) => [item.name, item.value]))
+    expect(env).toMatchObject({ OK_CONSOLE_PROFILE: 'standalone', OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true', OK_CONSOLE_SESSION_STORE_MODE: 'postgres',
+      OK_CONSOLE_LOCAL_ACCESS_MODE: 'disabled', OK_CONSOLE_LOCAL_TLS_CERT_FILE: '/run/secrets/ok-console/tls/tls.crt',
+      OK_CONSOLE_LOCAL_TLS_KEY_FILE: '/run/secrets/ok-console/tls/tls.key', OK_CONSOLE_BFF_HOST: '0.0.0.0', OK_CONSOLE_BFF_PORT: '8787' })
+    for (const name of ['OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED', 'OK_CONSOLE_DEPLOYMENT_POLICY', 'OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK',
+      'OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE', 'OK_CONSOLE_LOCAL_SINGLE_OPERATOR', 'OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256',
+      'OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE', 'OK_CONSOLE_LOCAL_CANONICAL', 'OK_CONSOLE_LOCAL_ACCESS_ACCOUNTS_FILE']) expect(env[name], name).toBeUndefined()
+    expect(env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED).toBe('false')
+    expect(env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION).toBe('false')
+  })
+
+  it('applies every migration okdev applies, from the image, in the same order', () => {
+    const list = /for f in ([\s\S]*?); do\n\s*psql_admin < "bff\/security\/postgres/.exec(readFileSync(okdev, 'utf8'))?.[1]
+    const okdevFiles = list?.replace(/\\\n/g, ' ').trim().split(/\s+/).map((name) => `${name}.sql`)
+    const imageFiles = readdirSync(fileURLToPath(new URL('../../bff/security/postgres', import.meta.url))).filter((name) => name.endsWith('.sql')).sort()
+    expect(okdevFiles).toEqual(imageFiles)
   })
 
   it('fails closed on missing or unsafe settings', () => {

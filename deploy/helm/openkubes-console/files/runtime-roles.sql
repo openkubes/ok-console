@@ -17,6 +17,9 @@ GRANT SELECT, UPDATE ON ok_console.local_credential_policy TO okdev_runtime;
 GRANT SELECT, INSERT, UPDATE ON ok_console.cluster_enrollments, ok_console.local_gateway_credentials TO okdev_runtime;
 GRANT INSERT ON ok_console.cluster_deregistration_audit, ok_console.local_gateway_audit TO okdev_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console TO okdev_runtime;
+-- Direct access assignments (022): records are updated, never deleted; the audit is append-only.
+GRANT SELECT, INSERT, UPDATE ON ok_console.access_assignments TO okdev_runtime;
+GRANT INSERT ON ok_console.access_assignment_audit TO okdev_runtime;
 -- The runtime already may lock enrollments here; owning the definer function grants it nothing more than it has.
 ALTER FUNCTION ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text) OWNER TO okdev_runtime;
 ALTER FUNCTION ok_console.native_lock_session(text) OWNER TO okdev_runtime;

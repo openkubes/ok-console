@@ -13,7 +13,7 @@ PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled
    flags, environment or files. The new administrator enrols TOTP at first sign-in.
 
      kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ include "okc.console" . }} -- \
-       node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
+       /nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
 
    It refuses when any administrator already exists. There is no default password, generated
    admin secret or setup URL.

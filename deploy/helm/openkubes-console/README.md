@@ -29,7 +29,7 @@ After install the Console has no account and refuses every Local sign-in. Create
 attended, one-time command:
 
 ```sh
-kubectl -n openkubes exec -it deploy/console-console -- node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
+kubectl -n openkubes exec -it deploy/console-console -- /nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
 ```
 
 - Authority is your own Kubernetes RBAC: `pods/exec` in the release namespace.
@@ -42,15 +42,18 @@ There is no default password, no generated admin secret and no setup URL.
 The chart only makes this possible:
 
 - the pod carries the database, envelope key and pepper settings as files;
-- `node` is on `PATH` in the distroless image;
+- `node` lives at `/nodejs/bin/node` in the distroless image (the chart also puts `/nodejs/bin` on `PATH`);
 - TTY exec works.
 
-The CLI and mandatory Local TOTP are delivered separately (branch `console/local-mfa-bootstrap`).
+**Required Console version.** Local identity uses the `standalone` profile (`OK_CONSOLE_PROFILE=standalone`,
+`identity.local.profile`), introduced with mandatory Local TOTP and `bootstrapAdmin` in #324. Older images refuse to
+start (fail closed: `IdentityError`). Build with `VITE_CONSOLE_AUTH_MODE=local` (or `local-oidc`) and
+`VITE_CONSOLE_DATA_MODE=bff`.
 
-**Required Console version.** Local identity needs a Console image that includes the standalone Local profile
-(`identity.local.profile`, default `standalone`, exported as `OK_CONSOLE_PROFILE`). An image without it refuses to
-start (fail closed: `IdentityError` at startup). Until that image exists, install with
-`--set identity.local.enabled=false` and OIDC.
+The chart never sets what the profile forbids: exceptional access (`OK_CONSOLE_LOCAL_ACCESS_MODE` stays `disabled`),
+recovery, a deployment policy, insecure loopback PostgreSQL, the single-operator or client-certificate assurance
+settings, the canonical OK-258 switch, prototype auth or failure injection. The session envelope keys also seal TOTP
+secrets, so they are generated once and preserved across upgrades like every other generated value.
 
 ## Values
 

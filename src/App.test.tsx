@@ -38,7 +38,7 @@ const renderSignedIn = async () => {
   await screen.findByRole('button', { name: /Sign out of OpenKubes Console/i })
 }
 
-beforeEach(() => { window.location.hash = '#/overview'; dataMode.value = 'fixture'; wjaxPreview.enabled = false })
+beforeEach(() => { window.location.hash = '#/overview'; dataMode.value = 'fixture'; wjaxPreview.enabled = false; localStorage.clear() })
 
 const openShell = async (name = 'ok-mgmt') => {
   window.location.hash = '#/clusters'
@@ -902,8 +902,13 @@ describe('Collapsible navigation and platform Settings', () => {
     expect(within(screen.getByRole('navigation', { name: 'Primary navigation' })).getByRole('link', { name: /Add-ons/ })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Settings/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Sign out of OpenKubes Console/i })).toBeInTheDocument()
+    // The preference (only this flag) survives a reload; expanding removes it.
+    expect({ ...localStorage }).toEqual({ 'openkubes-console.sidebar-collapsed': 'true' })
+    cleanup()
+    await renderSignedIn()
+    expect(screen.getByRole('complementary')).toHaveClass('sidebar--collapsed')
     fireEvent.click(screen.getByRole('button', { name: 'Expand navigation' }))
-    expect(sidebar).not.toHaveClass('sidebar--collapsed')
+    expect(screen.getByRole('complementary')).not.toHaveClass('sidebar--collapsed')
     expect(localStorage.length).toBe(0)
   })
 })

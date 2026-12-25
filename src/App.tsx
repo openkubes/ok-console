@@ -106,6 +106,13 @@ const clusterIdFromHash = () => {
 }
 const clusterHash = (id: string) => `#/clusters/${encodeURIComponent(id)}`
 
+// UI preference only: the collapsed sidebar flag. No identity, session or credential data is kept in browser storage.
+const NAV_COLLAPSED_KEY = 'openkubes-console.sidebar-collapsed'
+const readNavCollapsed = () => { try { return window.localStorage.getItem(NAV_COLLAPSED_KEY) === 'true' } catch { return false } }
+const writeNavCollapsed = (collapsed: boolean) => {
+  try { if (collapsed) window.localStorage.setItem(NAV_COLLAPSED_KEY, 'true'); else window.localStorage.removeItem(NAV_COLLAPSED_KEY) } catch { /* storage blocked: session only */ }
+}
+
 const pageFromHash = (): Page => {
   const value = window.location.hash.replace('#/', '').split('/')[0] as Page
   if ((fixtureOkaiUi || liveOkaiUi) && (value === 'ok-ai' || value === 'ask-okai')) return value
@@ -979,9 +986,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const [shellCluster, setShellCluster] = useState<Cluster>()
   const [selectedEvidence, setSelectedEvidence] = useState<EvidenceRef>()
   const [menuOpen, setMenuOpen] = useState(false)
-  // Desktop only: the narrow layout keeps its slide-in navigation. Held for the session, like the appearance; the
-  // Console keeps nothing in browser storage.
-  const [navCollapsed, setNavCollapsed] = useState(false)
+  // Desktop only: the narrow layout keeps its slide-in navigation. The preference (a single flag, nothing else) persists
+  // in this browser; blocked storage simply means expanded.
+  const [navCollapsed, setNavCollapsed] = useState(readNavCollapsed)
+  const toggleNav = () => setNavCollapsed(value => { writeNavCollapsed(!value); return !value })
   const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE)
 
   useEffect(() => {
@@ -1171,7 +1179,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>
     <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable ? ' sidebar--okai' : ''}${navCollapsed ? ' sidebar--collapsed' : ''}`}>
-      <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button><button className="nav-collapse" aria-label={navCollapsed ? 'Expand navigation' : 'Collapse navigation'} aria-expanded={!navCollapsed} onClick={() => setNavCollapsed(value => !value)}><Icon name="panel"/></button></div>
+      <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button><button className="nav-collapse" aria-label={navCollapsed ? 'Expand navigation' : 'Collapse navigation'} aria-expanded={!navCollapsed} onClick={toggleNav}><Icon name="panel"/></button></div>
       {prototypesVisible() && <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>}
       <nav aria-label="Primary navigation">
         {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}</strong><small>{item.caption}</small></span></a>)}

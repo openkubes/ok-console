@@ -84,3 +84,11 @@ describe('R1 release filter', () => {
     expect(restrictSnapshot(snapshot(), local('nobody'), scope, entries, () => true).clusters).toEqual([])
   })
 })
+
+describe('R1 coverage of routes outside the snapshot filter', () => {
+  it('requires inventory.all for every OKAI investigation route until investigations are assignment-scoped', async () => {
+    const { readFileSync } = await import('node:fs')
+    const runtime = readFileSync('bff/security/runtime.mjs', 'utf8')
+    expect(runtime).toMatch(/additionalPermissions: starting \? \['clusters\.read', UNRESTRICTED_INVENTORY\] : \[UNRESTRICTED_INVENTORY\]/)
+  })
+})

@@ -31,7 +31,7 @@ import { PostgresOidcTransactionStore } from './oidcTransactionStore.mjs'
 import { PostgresSessionStore } from './postgresSessionStore.mjs'
 import { sessionMeetsRequiredAmr, validateSessionCreationInput, validSessionString } from './session.mjs'
 import { federatedEntries, nativeEntries } from './directory.mjs'
-import { gatewayAssignment, nativeAssignments } from './assignments.mjs'
+import { gatewayAssignment, nativeAssignments, UNRESTRICTED_INVENTORY } from './assignments.mjs'
 import { createKubernetesDecisions } from './kubernetesDecisions.mjs'
 
 const { Pool } = pg
@@ -391,7 +391,8 @@ export const createSessionRuntime = async ({
   const investigationAuthorizer = ({ request, starting }) => sessionStore.authorizeContext(
     request.headers.cookie,
     authorizationRequest('evidence.read'),
-    { additionalPermissions: starting ? ['clusters.read'] : [] },
+    // R1: investigations are not assignment-scoped yet, so they require unrestricted inventory visibility (fail closed).
+    { additionalPermissions: starting ? ['clusters.read', UNRESTRICTED_INVENTORY] : [UNRESTRICTED_INVENTORY] },
   )
   let oidcHandler = null
   let enrollment = null

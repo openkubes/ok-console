@@ -10,7 +10,8 @@
 #   SUPERADMIN_EXPECT=admin|none   admin: the owner switch is on (OKDEV_SUPERADMIN_CLUSTER_ADMIN=true);
 #                                  none:  it is off (the kubeconfig, if given, must not administer kube-system)
 #   OWNER_KUBECONFIG=…   optional: the cluster owner's admin kubeconfig (creates one non-usable ServiceAccount for the
-#                        negative check and verifies the switch's ClusterRoleBinding); never used for Developer checks
+#                        negative check, verifies the switch's ClusterRoleBinding and, impersonating the Console
+#                        issuer, checks the issuer guards of OK-269 A); never used for Developer checks
 #   IMAGE=…              unprivileged image (default: the okdev demo image, already present on okdev clusters)
 #
 # Example (okdev / QA): EDITOR_KUBECONFIG=~/Downloads/editor.kubeconfig VIEWER_KUBECONFIG=~/Downloads/viewer.kubeconfig \
@@ -50,6 +51,7 @@ cleanup() {
   editor delete pod "$RUN-pod" "$RUN-priv" "$RUN-host" "$RUN-sa" "$RUN-aud" --ignore-not-found --wait=false >/dev/null 2>&1
   if [ -n "${SUPERADMIN_KUBECONFIG:-}" ]; then k "$SUPERADMIN_KUBECONFIG" -n kube-system delete configmap "$RUN-admin" --ignore-not-found >/dev/null 2>&1; fi
   if [ -n "${OWNER_KUBECONFIG:-}" ]; then
+    owner -n openkubes-access delete secret -l "acceptance-run=$RUN" --ignore-not-found >/dev/null 2>&1
     owner -n "$NS" delete serviceaccount "$RUN-other" --ignore-not-found >/dev/null 2>&1
     owner -n "$NS" delete deployment,configmap,service,pod -l "acceptance-run=$RUN" --ignore-not-found --wait=false >/dev/null 2>&1
     owner -n kube-system delete configmap "$RUN-admin" --ignore-not-found >/dev/null 2>&1
@@ -151,6 +153,18 @@ metadata: {name: $RUN-ext, labels: {acceptance-run: $RUN}}
 spec: {ports: [{port: 80, targetPort: 8080}], externalIPs: [203.0.113.10]}
 YAML
 
+# OK-269: PVCs and Ingresses are read-only for Editor (a PVC can claim a pre-provisioned PV; ingress annotations feed
+# cluster-wide controllers).
+expect_ok "Editor: list PVCs" editor get persistentvolumeclaims
+expect_ok "Editor: list Ingresses" editor get ingresses.networking.k8s.io
+cat <<YAML | editor apply -f - >"$OUT/last" 2>&1 && fail "Editor: create PVC refused (was allowed)" || { grep -Eqi "forbidden" "$OUT/last" && pass "Editor: create PVC refused" || fail "Editor: create PVC refused (other reason)"; }
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: $RUN-pvc, labels: {acceptance-run: $RUN}}
+spec: {accessModes: [ReadWriteOnce], volumeName: $RUN-pv, resources: {requests: {storage: 1Mi}}}
+YAML
+expect_refused "Editor: create Ingress refused" "forbidden" -- editor create ingress "$RUN-ing" --rule="acc.example/=$RUN-svc:80"
+
 echo "== Editor cleanup checks"
 expect_ok "Editor: delete ConfigMap" editor delete configmap "$RUN-cm"
 expect_ok "Editor: delete Service" editor delete service "$RUN-svc"
@@ -176,6 +190,43 @@ case "$SUPERADMIN_EXPECT" in
   "") echo "      skipped (set SUPERADMIN_EXPECT=admin or none)";;
   *) echo "SUPERADMIN_EXPECT must be admin or none"; FAILED=$((FAILED + 1));;
 esac
+
+echo "== Issuer guards (OK-269 A; owner kubeconfig impersonating the Console issuer)"
+if [ -n "${OWNER_KUBECONFIG:-}" ]; then
+  ISSUER=system:serviceaccount:openkubes-system:console-issuer
+  issuer() { owner -n openkubes-access --as="$ISSUER" "$@"; }
+  DEV_SA=$(k "$EDITOR_KUBECONFIG" auth whoami -o jsonpath='{.status.userInfo.username}' 2>/dev/null | sed 's/.*://')
+  HEX=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  ANCHOR="$DEV_SA-cred-$HEX"
+  anchor() { # $1 = name, $2 = type, $3 = extra top-level YAML
+    printf 'apiVersion: v1\nkind: Secret\nmetadata: {name: %s, labels: {openkubes.io/credential-anchor: %s, acceptance-run: %s}}\ntype: %s\n%s\n' "$1" "$DEV_SA" "$RUN" "$2" "$3"
+  }
+  case "$DEV_SA" in ok-dev-*) pass "Issuer guard: Editor identity is a Console ServiceAccount ($DEV_SA)";; *) fail "Issuer guard: Editor identity is a Console ServiceAccount (got '$DEV_SA')";; esac
+  anchor "$ANCHOR" Opaque "" | issuer create -f - >"$OUT/last" 2>&1 && pass "Issuer guard: empty Opaque anchor allowed" || fail "Issuer guard: empty Opaque anchor allowed"
+  UID_=$(owner -n openkubes-access get secret "$ANCHOR" -o jsonpath='{.metadata.uid}' 2>/dev/null)
+  bound() { issuer create token "$DEV_SA" --bound-object-kind=Secret --bound-object-name="$ANCHOR" --bound-object-uid="$UID_" "$@"; }
+  bound --duration=10m >/dev/null 2>"$OUT/last" && pass "Issuer guard: bound, API audience, 10 min allowed" || fail "Issuer guard: bound, API audience, 10 min allowed"
+  expect_refused "Issuer guard: unbound token refused" "anchor|denied" -- issuer create token "$DEV_SA" --duration=10m
+  expect_refused "Issuer guard: token for another audience refused" "audience|denied" -- bound --duration=10m --audience=vault
+  expect_refused "Issuer guard: token beyond 24 h refused" "24 hours|denied" -- bound --duration=48h
+  expect_refused "Issuer guard: token for a non-Console ServiceAccount refused" "Console ServiceAccounts|denied" -- issuer create token default --duration=10m
+  data_anchor() { anchor "$DEV_SA-cred-$(printf %032x 1)" Opaque 'data: {k: dg==}' | issuer create -f -; }
+  expect_refused "Issuer guard: anchor with data refused" "empty Opaque|denied" -- data_anchor
+  expect_refused "Issuer guard: Secret outside the anchor pattern refused" "anchor|denied" -- issuer create secret generic "$RUN-loot"
+  expect_refused "Issuer guard: issuer never updates Secrets" "never updates|denied" -- issuer label secret "$ANCHOR" x=y
+  legacy_token_secret() {
+    printf 'apiVersion: v1\nkind: Secret\nmetadata: {name: %s, labels: {acceptance-run: %s}, annotations: {kubernetes.io/service-account.name: %s}}\ntype: kubernetes.io/service-account-token\n' \
+      "$RUN-legacy" "$RUN" "$DEV_SA" | owner -n openkubes-access create -f -
+  }
+  expect_refused "Token Secrets: none in openkubes-access, whoever writes" "token Secrets|denied" -- legacy_token_secret
+  expect_ok "Issuer guard: issuer deletes its anchor" issuer delete secret "$ANCHOR"
+  expect_refused "Self-token guard: issuer token beyond one hour refused" "one hour|denied" -- owner -n openkubes-system create token console-issuer --duration=2h
+  expect_refused "Self-token guard: issuer token for another audience refused" "audience|denied" -- owner -n openkubes-system create token console-issuer --duration=1h --audience=vault
+  expect_refused "Self-token guard: writer token beyond one hour refused" "one hour|denied" -- owner -n openkubes-system create token console-writer --duration=2h
+  owner -n openkubes-system create token console-issuer --duration=1h >/dev/null 2>"$OUT/last" && pass "Self-token guard: 1 h API-audience seed allowed" || fail "Self-token guard: 1 h API-audience seed allowed"
+else
+  echo "      skipped (set OWNER_KUBECONFIG)"
+fi
 
 echo "== $PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]

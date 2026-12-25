@@ -139,6 +139,11 @@ export function createLocalGatewayRuntime({ load, tls, host, port, outboundPort,
     })
   }
   return {
+    /** R1 readiness gate (OK-269 B): an active gateway for exactly this cluster; otherwise cached decisions are not used. */
+    available(clusterId) {
+      const state = active
+      return Boolean(state && isActive(state) && gateway?.profile && clusterId === gateway.profile.clusterId)
+    },
     // R1: a Kubernetes decision for the Gateway operator's own assignment, asked inside the isolated worker with a
     // SelfSubjectAccessReview as the impersonated subject. Only the boolean decision crosses back. Anything that is not
     // exactly the active profile's cluster, namespace and user, an inactive gateway or any failure denies.

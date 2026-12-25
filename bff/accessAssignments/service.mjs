@@ -105,9 +105,12 @@ export function desiredBinding(row, namespace, observed, protectedNamespaces) {
  * `profiles`: loaded kubeconfig profiles. `writers.get(clusterId)` → the cluster's writer ({ ready(), call() }) or none.
  * `fileEntries`: R1 entries of the file mappings (nativeAssignments) for the conflict rule. `federated()`: OIDC subject
  * runtime entries (directory.federatedEntries) for identity resolution. `protectedNamespaces`: the central list.
+ * `onWithdrawn(clusterId, serviceAccount)`: called when access of a Console ServiceAccount is withdrawn (revoke, or a
+ * namespace that loses its binding), so R1 drops its cached decisions (OK-269 B).
  */
 export function createAccessAssignments({ store, profiles, writers, fileEntries = [], federated = () => [], environmentId, tenantId,
-  protectedNamespaces = DEFAULT_PROTECTED_NAMESPACES, now = Date.now }) {
+  protectedNamespaces = DEFAULT_PROTECTED_NAMESPACES, now = Date.now, onWithdrawn = () => {} }) {
+  const withdrawn = (row) => { try { onWithdrawn(row.cluster_id, row.service_account) } catch { /* best effort; the assignment gate already denies */ } }
   const byCluster = new Map([...profiles.values()].filter(profile => profile.nativeIssuer?.enabled)
     .map(profile => [profile.nativeIssuer.clusterId, profile]))
   const fileOwned = (method, identityId, clusterId) => fileEntries.some(item => item.method === method && item.identityId === identityId &&
@@ -349,6 +352,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     return locked(lockKey(found.cluster_id, found.method, found.identity_id), async () => {
       const row = await store.get(id)
       if (!row || row.state === 'Revoked') throw new AssignmentError(404, 'NOT_FOUND')
+      withdrawn(row)
       const targets = new Set(Object.entries(namespaceStatus(row)).filter(([, value]) => ['Applied', 'Failed'].includes(value.binding)).map(([name]) => name))
       if (row.namespace) targets.add(row.namespace)
       // An interrupted all-namespaces record may have bound anywhere: look in every observed namespace.
@@ -394,6 +398,8 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
         const current = await store.get(row.id)
         if (current?.state !== 'Applied') return
         const namespaces = await converge(writer, current, observed)
+        const before = namespaceStatus(current)
+        if (Object.entries(before).some(([name, value]) => value.binding === 'Applied' && namespaces[name]?.binding !== 'Applied')) withdrawn(current)
         const { roleBinding, ...rest } = current.target_status ?? {}
         if (JSON.stringify(namespaces) !== JSON.stringify(namespaceStatus(current)) || roleBinding !== undefined) {
           await store.reconciled(row.id, { targetStatus: { ...rest, namespaces }, actorId: RECONCILER, correlationId: randomUUID() })

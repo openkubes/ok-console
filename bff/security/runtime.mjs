@@ -678,7 +678,8 @@ export const createSessionRuntime = async ({
         await writers.sync(new Map([...profiles].filter(([, profile]) => profile.nativeIssuer?.enabled && profile.nativeIssuer.writer)
           .map(([routeId, profile]) => [routeId, writerProfileOf(profile)])))
         accessAssignments = createAccessAssignments({ store: createAssignmentStore(localPool, { environmentId, tenantId }), profiles, writers,
-          fileEntries: nativeAssigned, federated: () => directoryFederated, environmentId, tenantId, protectedNamespaces })
+          fileEntries: nativeAssigned, federated: () => directoryFederated, environmentId, tenantId, protectedNamespaces,
+          onWithdrawn: (clusterId, serviceAccount) => decisions.forget?.(clusterId, serviceAccount) })
       }
       const consoleAssigned = async () => accessAssignments ? accessAssignments.entries() : []
       assignments = async () => [...nativeAssigned, ...await consoleAssigned(), ...await gatewayAssigned()]
@@ -699,8 +700,8 @@ export const createSessionRuntime = async ({
       if (nativeEnabled) {
         const registry = createIssuerRegistry()
         await registry.sync(profiles)
-        // R1: LocalSubjectAccessReview with this cluster's native issuer; no issuer → deny.
-        decisions = createKubernetesDecisions({ call: async (clusterId, review) => {
+        // R1: LocalSubjectAccessReview with this cluster's native issuer; no issuer or an unready one → deny, cache or not.
+        decisions = createKubernetesDecisions({ ready: clusterId => registry.get(clusterId)?.ready() === true, call: async (clusterId, review) => {
           const issuer = registry.get(clusterId)
           if (!issuer) throw new Error('No native issuer for this cluster.')
           return issuer.call(review)

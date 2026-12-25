@@ -88,6 +88,16 @@ function scenario() {
 }
 
 describe('bounded WP15 conversation', () => {
+  it('returns the bound target on each answer, history and source read',async()=>{
+    const s=scenario()
+    const first=await s.start()
+    const {id,target}=first
+    expect(target.workload.name).toBe('example')
+    expect((await s.ask(first)).target).toEqual(target)
+    expect((await s.ask({id})).target).toEqual(target)
+    expect((await s.run({id})).target).toEqual(target)
+    expect((await s.run({id,evidence:'replicas'})).source.target).toEqual(target)
+  })
   it('does not allow approval reuse, foreign reads or client supplied history', async () => {
     const s=scenario()
     const first=await s.start()

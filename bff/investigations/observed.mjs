@@ -177,7 +177,7 @@ export function createObservedInvestigation({ readSnapshot, grant, providers, no
       }
       if (!entry.messages.length) return { id, pending: true, expires: entry.expires }
     }
-    return { id, target: entry.target, expires: entry.expires, observedAt: facts.observedAt, messages: structuredClone(entry.messages),
+    return { id, target: entry.observation.target, expires: entry.expires, observedAt: facts.observedAt, messages: structuredClone(entry.messages),
       ...(entry.messages.some(msg => msg.kind === 'interpretation') && { observation: observationSummary(facts, synthetic) }) }
   }
   return { begin: base.begin, settings: providers.settings, observed, eligible, presentation: { startTimeoutMs: 55_000 } }

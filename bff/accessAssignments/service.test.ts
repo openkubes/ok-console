@@ -85,15 +85,6 @@ function memoryStore({ environmentId = route.environmentId, tenantId = route.ten
       return copy(row)
     },
     forCluster: async (cluster: string) => [...rows.values()].filter(row => scoped(row) && row.cluster_id === cluster).map(copy),
-    serviceAccountRestored: async ({ ids, uid, actorId }: { ids: string[], uid: string, actorId: string }) => {
-      const changed = ids.map(key => scoped(rows.get(key))).filter((row): row is Row => row?.state === 'Applied')
-      for (const row of changed) {
-        if (row.service_account_uid !== uid) credentialsRetired.push(row.service_account_uid as string)
-        Object.assign(row, { service_account_uid: uid, target_status: { ...(row.target_status as object), serviceAccount: 'Restored' }, revision: (row.revision as number) + 1 })
-        audit.push({ action: 'AssignmentReconciled', id: row.id as string, state: 'Applied', actorId })
-      }
-      return changed.map(copy)
-    },
     swept: async (key: string, { serviceAccountUid, actorId }: { serviceAccountUid?: string | null, actorId: string }) => {
       const row = scoped(rows.get(key))
       if (!row) return undefined
@@ -696,30 +687,36 @@ describe('reconciliation against what Kubernetes holds (OK-269 C)', () => {
       (call.body as unknown as { preconditions?: { uid: string } }).preconditions?.uid)).toBe(true)
   })
 
-  it('a ServiceAccount deleted or replaced outside the Console: R1 and issuance stop using it at once; the reconcile re-creates it', async () => {
+  it('a ServiceAccount deleted or replaced outside the Console: R1 and issuance stop at once; the reconcile fences it (Missing)', async () => {
     let clock = Date.now()
     const { access, fake, store } = await setup({ now: () => clock })
     const { assignments: [viewer] } = await access.create(ACTOR, assign(), 'c')
     const sa = viewer.serviceAccount
     const first = fake.objects.get(saKey(sa))!.uid
+    const binding = bindings(fake).find(item => item.includes(sa))!
     expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual(['demo'])
-    // Replaced: same name and labels, another instance.
-    const replacement = randomUUID()
-    fake.objects.set(saKey(sa), { uid: replacement, body: fake.objects.get(saKey(sa))!.body })
+    // Replaced: same name and labels, another instance (it would inherit the RoleBinding by name).
+    fake.objects.set(saKey(sa), { uid: randomUUID(), body: fake.objects.get(saKey(sa))!.body })
     clock += 10_001
     expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual([])
     expect(await access.mapping(clusterId, subject)).toBeUndefined()
     await access.reconcile()
-    const restored = fake.objects.get(saKey(sa))!.uid
-    expect([restored === first, restored === replacement]).toEqual([false, false])
-    expect((await store.get(viewer.id))!).toMatchObject({ service_account_uid: restored, target_status: { serviceAccount: 'Restored' } })
+    expect(fake.objects.has(saKey(sa))).toBe(false)
+    expect(bindings(fake)).not.toContain(binding)
+    const row = (await store.get(viewer.id))!
+    expect(row).toMatchObject({ state: 'Applied', service_account_uid: first, target_status: { serviceAccount: 'Missing',
+      namespaces: { demo: { binding: 'Skipped', reason: 'service-account-missing' } } } })
     expect(store.credentialsRetired).toContain(first)
-    expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual(['demo'])
-    expect(await access.mapping(clusterId, subject)).toMatchObject({ serviceAccount: { name: sa, uid: restored } })
-    // Deleted: re-created as well.
-    fake.objects.delete(saKey(sa))
+    // Stable: nothing re-created, nothing written on the next pass.
+    const writes = fake.writes().length
     await access.reconcile()
-    expect(fake.objects.get(saKey(sa))!.uid).not.toBe(restored)
+    expect([fake.writes().length, fake.objects.has(saKey(sa))]).toEqual([writes, false])
+    // The broken access is never extended; removing it and assigning again works.
+    expect(await code(access.create(ACTOR, assign({ namespaces: ['team-a'] }), 'c'))).toBe('409 SERVICE_ACCOUNT_MISSING')
+    expect((await access.revoke(ACTOR, viewer.id, 'r')).revoked).toBe(true)
+    const { assignments: [again] } = await access.create(ACTOR, assign(), 'c')
+    expect(again.state).toBe('Applied')
+    expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual(['demo'])
   })
 
   it('fails closed without the readback: no R1 entries or mapping, nothing restored, rolled back or swept', async () => {

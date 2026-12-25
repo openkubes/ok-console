@@ -155,31 +155,6 @@ export function createAssignmentStore(pool, { environmentId, tenantId }) {
     },
 
     /**
-     * OK-269 C: the reconcile re-created the identity's ServiceAccount (deleted or replaced outside the Console). Its
-     * Applied records name the new UID; native kubeconfig credentials of the old UIDs are queued for anchor cleanup.
-     */
-    async serviceAccountRestored({ ids, uid, clusterUid, actorId, correlationId }) {
-      return transaction(pool, async (db) => {
-        const { rows: before } = await pgQuery(db, `SELECT DISTINCT service_account_uid FROM ok_console.access_assignments
-          WHERE id = ANY($1::uuid[]) AND environment_id = $2 AND tenant_id = $3 AND state = 'Applied' AND service_account_uid IS DISTINCT FROM $4::uuid`,
-        [ids, environmentId, tenantId, uid])
-        const { rows } = await pgQuery(db, `UPDATE ok_console.access_assignments SET service_account_uid = $4::uuid,
-            target_status = jsonb_set(COALESCE(target_status, '{}'::jsonb), '{serviceAccount}', '"Restored"'), updated_at = clock_timestamp(),
-            revision = revision + 1 WHERE id = ANY($1::uuid[]) AND environment_id = $2 AND tenant_id = $3 AND state = 'Applied' RETURNING ${COLUMNS}`,
-        [ids, environmentId, tenantId, uid])
-        for (const row of rows) await audit(db, row, { actorId, action: 'AssignmentReconciled', correlationId })
-        const old = before.map(item => item.service_account_uid).filter(Boolean)
-        if (old.length && clusterUid) {
-          await pgQuery(db, `UPDATE ok_console.local_gateway_credentials SET native_state = 'RevokePending',
-              revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked')
-            WHERE kind = 'native' AND cluster_uid = $1::uuid AND service_account_uid = ANY($2::uuid[]) AND native_state IN ('Starting', 'Issued')`,
-          [clusterUid, old])
-        }
-        return rows
-      })
-    },
-
-    /**
      * OK-269 C: a leftover Console object of a record was removed by the reconcile (state unchanged); audited on the
      * record. A swept ServiceAccount's native kubeconfig credentials are queued for anchor cleanup.
      */

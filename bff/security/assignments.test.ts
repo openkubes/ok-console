@@ -77,6 +77,18 @@ describe('R1 release filter', () => {
     expect(all.workloadInventory.deployments).toEqual([deployment('ns-a')])
   })
 
+  it('keeps only the assigned cluster\'s own observation record, with descriptive fields withheld', () => {
+    const value = { ...snapshot(), evidence: [
+      { id: 'ev-cluster-a', type: 'Observation', outcome: 'Ready', clusterId: 'cluster-a', observedAt: 't', freshness: 'Current', classification: 'Current',
+        ownership: own, title: 'Hosting state', contract: 'c', revision: 'nodes:1', source: 'producer', summary: 'Ready: 3 nodes' },
+      { id: 'ev-cluster-x', type: 'Observation', outcome: 'Ready', clusterId: 'cluster-x', observedAt: 't', freshness: 'Current', classification: 'Current', ownership: own, title: 'x', contract: 'c', revision: 'r', source: 's', summary: 's' },
+      { id: 'ev-cap', type: 'Observation', outcome: 'Ready', clusterId: 'cluster-a', observedAt: 't', freshness: 'Current', classification: 'Current', ownership: own, title: 'cap', contract: 'c', revision: 'r', source: 's', summary: 's' },
+    ] }
+    const result = restrictSnapshot(value, local('dev-1'), scope, entries)
+    expect(result.evidence).toEqual([{ id: 'ev-cluster-a', type: 'Observation', outcome: 'Ready', clusterId: 'cluster-a', observedAt: 't', freshness: 'Current',
+      classification: 'Current', ownership: own, redacted: true, title: WITHHELD, contract: WITHHELD, revision: WITHHELD, source: WITHHELD, summary: WITHHELD }])
+  })
+
   it('releases nothing of an unassigned cluster, even if a decision would allow it', () => {
     const value = { ...snapshot(), workloadInventory: { clusterId: 'cluster-x', status: 'observed', deployments: [deployment('ns-a')] } }
     const result = restrictSnapshot(value, local('dev-1'), scope, entries, () => true)

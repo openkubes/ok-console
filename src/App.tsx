@@ -373,7 +373,7 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
             <ObservationLabel presentation={presentation}/></> },
         { id: 'evidence', header: 'Evidence', cell: ({ cluster }) => <><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/>{cluster.lifecycleEvidenceId && <EvidenceLink id={cluster.lifecycleEvidenceId} evidence={data.evidence} onSelect={openEvidence}/>}</> },
       ]}/>
-      : <section className="table-panel"><EmptyState title={data.clusters.length === 0 ? 'No clusters available' : 'No clusters match'} description={data.clusters.length === 0 ? 'The current source returned an empty cluster inventory.' : 'Try a different search or status filter.'}/></section>}
+      : <section className="table-panel"><EmptyState title={data.clusters.length === 0 ? 'No clusters available' : 'No clusters match'} description={data.clusters.length === 0 ? 'No clusters are visible to this session yet. Clusters appear here once they are registered and, for developers, assigned to you by a platform administrator.' : 'Try a different search or status filter.'}/></section>}
   </>
 }
 

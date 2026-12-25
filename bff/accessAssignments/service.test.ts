@@ -642,6 +642,7 @@ describe('reconciliation against what Kubernetes holds (OK-269 C)', () => {
       namespaces: { 'team-a': { binding: 'Removed' } } } })
     expect(fake.objects.has(saKey(sa))).toBe(true)
     expect(fake.objects.has(rbKey('demo', bindings(fake).find(item => item.startsWith('demo/'))!.split('/')[2]))).toBe(true)
+    expect(store.audit.filter(entry => entry.id === id(2001)).map(entry => entry.action)).toEqual(['AssignmentFailed'])
     expect((await store.get(id(2002)))!.state).toBe('Pending')
     expect(fake.objects.has(rbKey('default', fresh))).toBe(true)
     expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual(['demo'])

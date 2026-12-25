@@ -470,7 +470,10 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
       (item.metadata.name === name && (row.scope === 'All' || item.metadata.namespace === row.namespace))).map(([, item]) => item.metadata.namespace))
     if (row.namespace && observed.namespaces.has(row.namespace)) targets.add(row.namespace)
     const removal = {}
-    for (const namespace of [...targets].sort()) removal[namespace] = await remove(writer, rbPath(namespace, name))
+    for (const namespace of [...targets].sort()) {
+      removal[namespace] = await remove(writer, rbPath(namespace, name))
+      if (removal[namespace] === 'Absent') observed.bindings.delete(`${namespace}/${name}`)
+    }
     const others = (await store.live({ clusterId: row.cluster_id, method: row.method, identityId: row.identity_id }))
       .filter(item => item.id !== row.id && item.service_account === row.service_account && holds(item))
     const actual = observed.serviceAccounts?.get(row.service_account)

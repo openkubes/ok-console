@@ -1,22 +1,38 @@
 import { ProviderSettings } from './ProviderSettings'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { SecuritySettings } from './SecuritySettings'
 import { PageHeader } from '../ui/PageHeader'
 import { AI_PROVIDERS, type AiProvider, type AiProviderId } from './aiProviders'
 
 // Platform-wide Settings: they apply to the whole Console installation, never to the selected cluster.
 //
 // Keep the disabled form for installations without the server-side OKAI contract.
-const SECTIONS = [{ id: 'ok-ai', label: 'OK AI', caption: 'AI provider & model' }] as const
+const SECTIONS = [{ id: 'ok-ai', label: 'OK AI', caption: 'AI provider & model' },
+  { id: 'security', label: 'Security', caption: 'Sign-in & sessions' }] as const
+type SectionId = typeof SECTIONS[number]['id']
+const sectionFromHash = (): SectionId => window.location.hash.split('/')[2] === 'security' ? 'security' : 'ok-ai'
+function useSection() {
+  const [section, setSection] = useState(sectionFromHash)
+  useEffect(() => {
+    const change = () => setSection(sectionFromHash())
+    window.addEventListener('hashchange', change)
+    return () => window.removeEventListener('hashchange', change)
+  }, [])
+  return section
+}
 
 export function Settings({ providers = AI_PROVIDERS, management }: { providers?: readonly AiProvider[]; management?: { changed: () => void; endSession: () => void } }) {
+  const active = useSection()
   return <>
     <PageHeader eyebrow="Platform" title="Settings" description="Settings for this Console installation. They apply to every cluster."/>
     <div className="settings-layout">
       <nav className="settings-nav" aria-label="Settings sections">
-        {SECTIONS.map(section => <a key={section.id} href={`#/settings/${section.id}`} aria-current="page" className="active">
+        {SECTIONS.map(section => <a key={section.id} href={`#/settings/${section.id}`} aria-current={section.id === active ? 'page' : undefined}
+          className={section.id === active ? 'active' : undefined}>
           <strong>{section.label}</strong><small>{section.caption}</small></a>)}
       </nav>
-      {management ? <ProviderSettings {...management}/> : <OkAiSettings providers={providers.filter(provider => provider.supportedByOkai)}/>}
+      {active === 'security' ? <SecuritySettings endSession={management?.endSession}/>
+        : management ? <ProviderSettings {...management}/> : <OkAiSettings providers={providers.filter(provider => provider.supportedByOkai)}/>}
     </div>
   </>
 }

@@ -62,7 +62,7 @@ function explain(focus, { desired, available, ready, updated, observedAt }) {
   const count = { availability: available, ready, rollout: updated }[focus]
   if (!Number.isSafeInteger(count) || !Number.isSafeInteger(desired)) return abstain
   const label = { availability: 'available', ready: 'ready', rollout: 'updated' }[focus]
-  return { focus, text: `The snapshot showed ${count} ${label} replicas against ${desired} desired.`,
+  return { focus, text: `The snapshot showed ${count} ${label} replica${count === 1 ? '' : 's'} against ${desired} desired.`,
     qualification: available !== null && ready !== null && available !== ready
       ? `Ready (${ready}) and available (${available}) differed. A single sample cannot show why.`
       : 'One observation cannot establish continuous health or a root cause.', citations: ['replicas'] }

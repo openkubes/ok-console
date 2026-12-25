@@ -47,7 +47,7 @@ function fixture(mode = 'console', catalog = profiles) {
   const providers = init()
   const run = (data,csrf = token) => providers.settings({ expectedOrigin: origin, response: new EventEmitter(),
     request:{ method:data ? 'POST' : 'GET', headers:{ 'x-csrf-token':csrf, origin, 'content-type':'application/json' } }, readJson: async () => data })
-  return { providers, run, init, audit, authorize, calls, stored: () => JSON.stringify([row,audit]) }
+  return { providers, run, init, audit, authorize, calls, pool, stored: () => JSON.stringify([row,audit]) }
 }
 it('pins public endpoints, rejects private destinations and URL userinfo', () => {
   for (const host of ['127.0.0.1','169.254.169.254','10.1.1.1','::1','192.168.3.2','100.100.100.200','168.63.129.16']) expect(publicAddress(host)).toBe(false)
@@ -98,6 +98,18 @@ it('keeps deployment Secret authoritative and does not persist it',async () => {
   await expect(f.run({action:'remove',revision:'deployment'})).rejects.toMatchObject({status:403})
   expect(f.stored()).not.toContain(secret)
   expect(f.audit).toHaveLength(0)
+})
+it('discards an old SELECT delivered after the next configuration commit',async () => {
+  const f = fixture()
+  const {revision} = await f.run({...profiles[1],action:'save',revision:'empty',key:secret})
+  const provider = await f.providers.active()
+  const before = await f.pool.query()
+  let resume
+  vi.spyOn(f.pool,'query').mockImplementationOnce(() => new Promise(resolve=>{resume=()=>resolve(before)}))
+  const pending = provider.current()
+  await f.run({action:'remove',revision})
+  resume()
+  expect(await pending).toBe(false)
 })
 it('hosted test uses an explicit fixed sample only and never collects observations',async () => {
   const f = fixture()

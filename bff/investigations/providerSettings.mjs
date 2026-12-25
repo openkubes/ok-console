@@ -24,6 +24,7 @@ export function providerSettings({ env, pool, codec, identity, authorize, connec
   const select = data => profiles.find(p => matches(p,data)) ?? reject(400)
   const check = createReasoningBudget({ direct: true, reasoning: { reason: (adapter, execution) =>
     adapter.reason({ question: 'How many replicas are ready?', previous: null, facts: { desired: 3, ready: 2 } }, execution) } })
+  let generation = 0
   let writingRevision = false
   let lastCheck
   async function load() {
@@ -46,7 +47,10 @@ export function providerSettings({ env, pool, codec, identity, authorize, connec
     if (!config) reject(503)
     const adapter = await connect(config,key)
     return { ...adapter, endpoint: config.endpoint, observed: config.provider === 'ollama',
-      revision, pin, current: async () => !writingRevision && (await load()).pin === pin && !writingRevision,
+      revision, pin, current: async () => {
+        const before = generation
+        return !writingRevision && (await load()).pin === pin && !writingRevision && before === generation
+      },
       report: ok => { lastCheck = { pin, ok, at: new Date().toISOString() } } }
   }
   async function save(previous, config, key, actor, signal) {
@@ -72,7 +76,7 @@ export function providerSettings({ env, pool, codec, identity, authorize, connec
       signal.throwIfAborted()
       // One Console replica. Fence observations across the commit acknowledgement.
       writingRevision = true
-      try { await db.query('COMMIT') } finally { writingRevision = false }
+      try { await db.query('COMMIT') } finally { generation++; writingRevision = false }
       return revision
     } catch (error) {
       await db.query('ROLLBACK').catch(() => {})

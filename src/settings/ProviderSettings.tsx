@@ -27,7 +27,7 @@ export function ProviderSettings({ changed, endSession }: { changed: () => void;
       if (controller.signal.aborted) return
       if (response.status === 401) return endSession()
       if (response.status === 403) return setNotice('Only an authorized Super Admin can manage OKAI.')
-      if (!response.ok) throw new Error()
+      if (!response.ok) { await response.text(); throw new Error() }
       const current: Configuration = await response.json()
       if (controller.signal.aborted || owner !== csrfToken(document.cookie)) return
       setConfig(current)
@@ -61,7 +61,7 @@ export function ProviderSettings({ changed, endSession }: { changed: () => void;
       if (response.status === 401) return endSession()
       if (response.status === 403) { setConfig(undefined); setNotice('Access denied.'); return }
       if (response.status === 409) { setNotice('Settings changed. Reload this page.'); return }
-      if (!response.ok) throw new Error()
+      if (!response.ok) { await response.text(); throw new Error() }
       const updated: Configuration = await response.json()
       if (controller.signal.aborted || owner !== csrfToken(document.cookie)) return
       setConfig(updated)

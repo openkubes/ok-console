@@ -1,0 +1,22 @@
+.wp15 .panel + .panel { margin-top: 16px; }
+.wp15 .okai-picker h2 { margin-top: 20px; line-height: 1.45; }
+.wp15-actions, .wp15-refs { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+.wp15-refs { align-items: flex-start; gap: 24px; }
+.wp15-refs button { margin: 8px 8px 0 0; }
+.wp15 code { overflow-wrap: anywhere; color: var(--muted); }
+.wp15 small { color: var(--muted); }
+.wp15 .panel > p:not(.eyebrow) { margin: 10px 0; line-height: 1.5; }
+.wp15 .okai-metadata dd { font-size: 13px; overflow-wrap: anywhere; }
+.wp15 .okai-metadata { gap: 12px 20px; }
+.wp15 .panel > .eyebrow { margin-bottom: 6px; }
+.wp15 form { margin-top: 20px; }
+.wp15-compose { display: flex; gap: 10px; margin-bottom: 8px; }
+.wp15-compose input { min-width: 0; flex: 1; background: var(--surface); color: var(--ink); padding: 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 15px; }
+.wp15-compose input:focus { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
+.wp15-compose button:disabled { opacity: .6; }
+.wp15-exchange { margin-top: 12px; font-size: 15px; line-height: 1.45; }
+.wp15-exchange > div { display: grid; grid-template-columns: 58px minmax(0,1fr); gap: 8px; padding: 10px 12px; overflow-wrap: anywhere; }
+.wp15-exchange strong { color: var(--ui-link); font-size: 13px; }
+.wp15-question { background: var(--ui-accent-soft); border-radius: 8px; }
+.wp15-time { font-size: 13px; font-variant-numeric: tabular-nums; }
+.wp15 [role="log"] { max-height: 34vh; overflow-y: auto; padding-right: 6px; }

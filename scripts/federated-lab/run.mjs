@@ -38,6 +38,8 @@ const DEADLINE = Date.now() + Number(process.env.LAB_TIMEOUT_MS ?? 20 * 60_000)
 const ENVIRONMENT = 'lab', TENANT = 'platform', CLUSTER = 'okfed', ROUTE = 'okfed-pull', REALM = 'lab'
 const CLIENT_IDENTITY = 'spiffe://openkubes.lab/console'
 const HOSTING_NS = 'okfed-hosting'
+// R1: workload Deployments the Pull route observes (app-a is alice's assigned namespace, app-b is not).
+const INVENTORY = { 'app-a': ['web-a'], 'app-b': ['web-b'] }
 const OPENKUBES = process.env.LAB_OPENKUBES_REPO ?? `${process.env.HOME}/Engineering/repos/OpenKubes/openkubes`
 // The pilot fixtures (ADR-046 amendment, E1) applied only inside the disposable cluster; admin-binding.yaml never.
 const OPENKUBES_COMMIT = execFileSync('git', ['-C', OPENKUBES, 'rev-parse', '--verify', `${process.env.LAB_OPENKUBES_REF ?? 'origin/main'}^{commit}`], { encoding: 'utf8' }).trim()
@@ -192,6 +194,17 @@ const kubectlAs = async (browser, kubeconfig, username, password, args) => {
 }
 
 // --- The Console journey in a browser: Keycloak sign-in, cluster address, Access tab, Federated OIDC download.
+// Console sign-in through Keycloak only (no cluster navigation).
+const consoleSignIn = async (browser, origin, username, password) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } })
+  const page = await context.newPage()
+  await page.goto(`${origin}/`)
+  await page.getByRole('button', { name: /Continue with OpenKubes Identity/ }).click()
+  await page.getByRole('button', { name: /Continue to identity provider/ }).click()
+  await keycloakLogin(page, username, password)
+  const signedIn = await page.getByRole('button', { name: /^Sign out of / }).waitFor({ timeout: 20_000 }).then(() => true, () => false)
+  return { signedIn, page, context }
+}
 const consoleDownload = async (browser, origin, username, password, shots, method = 'Federated OIDC access') => {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, acceptDownloads: true, viewport: { width: 1440, height: 900 } })
   const page = await context.newPage()
@@ -350,6 +363,19 @@ nodes:
   for (const ns of ['team-a', 'team-b', HOSTING_NS]) k('create', 'namespace', ns)
   for (const name of ['access.yaml', 'admission.yaml']) sh('kubectl', ['--kubeconfig', admin, 'apply', '-f', '-'], { input: pilotFixture(name) })
   put('issuer.token', k('-n', 'openkubes-system', 'create', 'token', 'console-issuer', '--duration=1h'))
+  // R1: observed workloads in alice's assigned namespace (app-a) and in an unassigned one (app-b), and the review
+  // permission (B1) for the issuer in app-a only.
+  for (const [ns, name] of Object.entries(INVENTORY).map(([ns, names]) => [ns, names[0]])) {
+    apply({ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name, namespace: ns }, spec: { replicas: 1, selector: { matchLabels: { app: name } },
+      template: { metadata: { labels: { app: name } }, spec: { securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: 'RuntimeDefault' } },
+        containers: [{ name: 'pause', image: 'registry.k8s.io/pause:3.10', imagePullPolicy: 'IfNotPresent',
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } } }] } } } })
+  }
+  apply({ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'Role', metadata: { name: 'console-r1-review', namespace: 'app-a' },
+    rules: [{ apiGroups: ['authorization.k8s.io'], resources: ['localsubjectaccessreviews'], verbs: ['create'] }] })
+  apply({ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'RoleBinding', metadata: { name: 'console-r1-review', namespace: 'app-a' },
+    roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: 'console-r1-review' },
+    subjects: [{ kind: 'ServiceAccount', name: 'console-issuer', namespace: 'openkubes-system' }] })
   const saUid = (ns, name) => k('-n', ns, 'get', 'serviceaccount', name, '-o', 'jsonpath={.metadata.uid}')
   k('-n', 'team-a', 'create', 'rolebinding', 'lab-developers-view', '--clusterrole=view', '--group=oidc:lab-developers')
   k('-n', HOSTING_NS, 'create', 'serviceaccount', 'lab-observer')
@@ -373,7 +399,7 @@ nodes:
   mkdirSync(producerSource, { mode: 0o700 })
   execFileSync('sh', ['-c', 'git -C "$1" archive --format=tar "$2" "$3" | tar -x -C "$4"', 'archive', OPENKUBES, OPENKUBES_COMMIT, PRODUCER_PATH, producerSource], { stdio: 'ignore', timeout: left() })
   startProcess('producer', PYTHON, [`${ROOT}scripts/federated-lab/producer.py`], { PATH: process.env.PATH, LAB_ROOT: D, LAB_PRODUCER_SOURCE: `${producerSource}/${PRODUCER_PATH}`,
-    LAB_ENVIRONMENT_ID: ENVIRONMENT, LAB_CLUSTER_NAME: CLUSTER, LAB_HOSTING_NAMESPACE: HOSTING_NS, LAB_CLIENT_IDENTITY: CLIENT_IDENTITY, LAB_PRIMARY_PORT: String(ports.primary), LAB_ROUTE_PORT: String(ports.route), PYTHONUNBUFFERED: '1' })
+    LAB_ENVIRONMENT_ID: ENVIRONMENT, LAB_CLUSTER_NAME: CLUSTER, LAB_HOSTING_NAMESPACE: HOSTING_NS, LAB_CLIENT_IDENTITY: CLIENT_IDENTITY, LAB_PRIMARY_PORT: String(ports.primary), LAB_ROUTE_PORT: String(ports.route), LAB_INVENTORY: JSON.stringify(INVENTORY), PYTHONUNBUFFERED: '1' })
   await until('Producer', () => existsSync(`${D}/producer.log`) && readFileSync(`${D}/producer.log`, 'utf8').includes('producer ready'), 30_000, 500)
 
   // Database: migrations, then the activated Pull enrollment the Register flow would record (test fixture).
@@ -394,7 +420,7 @@ nodes:
     terminal: { clientId: 'ok-console-lab', jwks: `${issuer}/protocol/openid-connect/certs` },
     routes: [{ id: ROUTE, clusterName: CLUSTER, namespace: 'openkubes-system', expectedClusterUid: clusterUid,
       endpoint: `https://127.0.0.1:${ports.route}/api/console-observed-state/v0alpha2`, clientIdentity: CLIENT_IDENTITY,
-      clientCaFile: `${D}/ca.pem`, clientCertificateFile: `${D}/client.pem`, clientKeyFile: `${D}/client.key`, ingressPeers: [] }],
+      clientCaFile: `${D}/ca.pem`, clientCertificateFile: `${D}/client.pem`, clientKeyFile: `${D}/client.key`, ingressPeers: [], workloadInventory: INVENTORY }],
   })
   const profilesFile = put('kubeconfig-profiles.json', [{ routeId: ROUTE, clusterUid, apiServer: server.href.replace(/\/$/, ''), apiCa: apiCa.trim(),
     oidcIssuer: issuer, oidcClientId: 'ok-kubernetes-lab', oidcIssuerCa: ca.trim(),
@@ -466,11 +492,21 @@ nodes:
     const clusterScope = await kubectlAs(browser, aliceConfig, 'dev-alice', pw.alice, ['get', 'nodes'])
     check('kubernetes.rbac.clusterScopeForbidden', clusterScope.code !== 0 && /Forbidden/.test(clusterScope.stderr), clusterScope.stderr)
     // 3. Console-mapped but without Kubernetes RBAC: the kubeconfig is issued, Kubernetes denies.
-    const bob = await consoleDownload(browser, origin, 'dev-bob', pw.bob)
+    // bob has a Console mapping but no assignment: under R1 he sees no cluster. The issuance endpoints keep their own
+    // contracts (the OIDC kubeconfig carries no credential; native issuance stays NOT_PROVISIONED for him).
+    const bob = await consoleSignIn(browser, origin, 'dev-bob', pw.bob)
     check('console.signIn.bob', bob.signedIn)
-    check('native.notProvisioned.unmappedSubject', bob.states?.['Native Kubernetes access']?.startsWith('Not provisioned on this cluster.'), bob.states)
-    await bob.context?.close()
-    const bobResult = await kubectlAs(browser, runnable(readFileSync(bob.file, 'utf8'), 'bob'), 'dev-bob', pw.bob, ['-n', 'team-a', 'get', 'pods'])
+    const api = path => bob.page.request.get(`${origin}/api/console/v0${path}`)
+    const bobClusters = await (await api('/clusters')).json().catch(() => ({}))
+    check('r1.unassignedSubjectSeesNoCluster', Array.isArray(bobClusters.data?.items) && bobClusters.data.items.length === 0, bobClusters.data?.items)
+    check('r1.unassignedClusterDetailNotFound', (await api(`/clusters/cluster-${CLUSTER}`)).status() === 404)
+    const bobNative = await api(`/clusters/cluster-${CLUSTER}/native-kubeconfig-availability`)
+    const bobNativeBody = await bobNative.json().catch(() => ({}))
+    check('native.notProvisioned.unmappedSubject', JSON.stringify(bobNativeBody).includes('NOT_PROVISIONED'), { status: bobNative.status(), body: bobNativeBody })
+    const bobKubeconfig = await api(`/clusters/cluster-${CLUSTER}/kubeconfig`)
+    const bobFile = put('bob-federated.kubeconfig', await bobKubeconfig.text())
+    await bob.context.close()
+    const bobResult = await kubectlAs(browser, runnable(readFileSync(bobFile, 'utf8'), 'bob'), 'dev-bob', pw.bob, ['-n', 'team-a', 'get', 'pods'])
     check('kubernetes.rbac.unboundIdentityForbidden', bobResult.code !== 0 && /Forbidden/.test(bobResult.stderr), bobResult.stderr)
     // Native Kubernetes access (ADR-046 two-role): a Secret-bound ServiceAccount token for the account mapped to alice.
     {
@@ -481,6 +517,20 @@ nodes:
       check('native.kubeconfig.plain', !native.users[0].user.exec && typeof native.users[0].user.token === 'string' && native.clusters[0].cluster.server === server.href.replace(/\/$/, ''))
       const nwho = kctl('auth', 'whoami', '-o', 'jsonpath={.status.userInfo.username}')
       check('native.whoami.mappedServiceAccount', nwho.code === 0 && nwho.out === 'system:serviceaccount:openkubes-access:dev-a', nwho.out)
+      // R1 over the real BFF: alice (no inventory.all) sees inventory rows only where her mapping assigns the namespace
+      // AND Kubernetes (LocalSubjectAccessReview for dev-a) allows it; removing the review permission withholds the rows.
+      const inventoryNamespaces = async () => {
+        const response = await session.page.request.get(`${origin}/api/console/v0/overview?workloadClusterId=cluster-${CLUSTER}`, { headers: { 'x-openkubes-workload-inventory': 'v1' } })
+        const body = await response.json().catch(() => ({}))
+        return { status: response.status(), namespaces: [...new Set((body.data?.workloadInventory?.deployments ?? []).map(item => item.namespace))].sort() }
+      }
+      let r1 = { namespaces: [] }
+      await until('R1 verified inventory rows', async () => { r1 = await inventoryNamespaces(); return r1.namespaces.length > 0 }, 90_000, 3000).catch(() => {})
+      check('r1.assignedVerifiedRowsOnly', JSON.stringify(r1.namespaces) === '["app-a"]', r1)
+      k('-n', 'app-a', 'delete', 'rolebinding', 'console-r1-review')
+      let withheld = { namespaces: ['pending'] }
+      await until('R1 rows withheld after review permission removal', async () => { withheld = await inventoryNamespaces(); return withheld.namespaces.length === 0 }, 75_000, 5000).catch(() => {})
+      check('r1.reviewPermissionRemovedRowsWithheld', withheld.status === 200 && withheld.namespaces.length === 0, withheld)
       check('native.rbac.ownNamespace', kctl('-n', 'app-a', 'get', 'pods').code === 0)
       const nb = kctl('-n', 'app-b', 'get', 'pods')
       check('native.rbac.siblingNamespaceForbidden', nb.code !== 0 && /Forbidden/.test(nb.out), nb.out)

@@ -38,6 +38,8 @@ def serve(port, producer, name):
 
 
 serve(int(os.environ["LAB_PRIMARY_PORT"]), ObservedStateProducer(client, replace(config, hosting_name="lab-primary")), "primary")
-serve(int(os.environ["LAB_ROUTE_PORT"]), ObservedStateProducer(client, config), "route")
+# R1: the route also observes the configured workload Deployments (namespace -> names).
+inventory = {namespace: tuple(names) for namespace, names in json.loads(os.environ.get("LAB_INVENTORY", "{}")).items()}
+serve(int(os.environ["LAB_ROUTE_PORT"]), ObservedStateProducer(client, replace(config, inventory_namespaces=inventory or None)), "route")
 print("producer ready", flush=True)
 threading.Event().wait()

@@ -23,8 +23,13 @@ export const MAX_NAMESPACES_PER_REQUEST = 50
 export const SKIP = Object.freeze({
   protected: 'protected', terminating: 'terminating', notFound: 'namespace-not-found',
   podSecurity: 'pod-security-not-restricted', serviceAccountGrants: 'service-account-has-grants', bindingsUnreadable: 'bindings-unreadable',
+  replaced: 'namespace-replaced', serviceAccountMissing: 'service-account-missing',
 })
-const NAMESPACE_TTL_MS = 15_000
+// The freshness window of observed Kubernetes state (namespaces, Console RoleBindings and ServiceAccounts): the same
+// 10 s as R1 decisions (OK-269 B).
+const NAMESPACE_TTL_MS = 10_000
+// A Pending record older than this is not in flight any more (an interrupted create): the reconcile rolls it back.
+export const PENDING_STALE_MS = 120_000
 const LIST_PAGE = 500
 const LIST_PAGES = 20
 const LIST_MAX_BYTES = 8 * 1024 * 1024
@@ -147,7 +152,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     const items = []
     let token
     for (let page = 0; page < LIST_PAGES; page++) {
-      const query = `?limit=${LIST_PAGE}${token ? `&continue=${encodeURIComponent(token)}` : ''}`
+      const query = `${path.includes('?') ? '&' : '?'}limit=${LIST_PAGE}${token ? `&continue=${encodeURIComponent(token)}` : ''}`
       const result = await writer.call({ method: 'GET', path: `${path}${query}`, maxBytes: LIST_MAX_BYTES })
       if (result?.status !== 200 || !Array.isArray(result.json?.items)) throw new Error('list refused')
       items.push(...result.json.items)
@@ -156,18 +161,39 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     }
     throw new Error('list too long')
   }
-  async function observe(clusterId, writer, { fresh = false } = {}) {
+  // OK-269 C: the observation also reads back what Kubernetes actually holds, so the reconcile never trusts a recorded
+  // status: the namespace instances (UID), the Console-labelled RoleBindings and the Console ServiceAccounts (UID).
+  // `bindings` or `serviceAccounts` is null when unreadable: nothing is repaired or swept from a partial view.
+  const inflight = new Map()
+  function observe(clusterId, writer, { fresh = false } = {}) {
     const cached = observedCache.get(clusterId)
-    if (!fresh && cached && now() - cached.at < NAMESPACE_TTL_MS) return cached
+    if (!fresh && cached && now() - cached.at < NAMESPACE_TTL_MS) return Promise.resolve(cached)
+    if (!fresh && inflight.has(clusterId)) return inflight.get(clusterId)
+    const run = read(clusterId, writer).finally(() => { if (inflight.get(clusterId) === run) inflight.delete(clusterId) })
+    inflight.set(clusterId, run)
+    return run
+  }
+  async function read(clusterId, writer) {
+    const at = now()
     const namespaces = new Map((await list(writer, '/api/v1/namespaces')).filter(item => DNS_LABEL.test(item?.metadata?.name ?? ''))
-      .map(item => [item.metadata.name, { restricted: item.metadata.labels?.[POD_SECURITY_ENFORCE] === 'restricted',
+      .map(item => [item.metadata.name, { uid: typeof item.metadata.uid === 'string' ? item.metadata.uid : undefined,
+        restricted: item.metadata.labels?.[POD_SECURITY_ENFORCE] === 'restricted',
         terminating: item.status?.phase === 'Terminating' || Boolean(item.metadata.deletionTimestamp), usable: usableOf(item.metadata.annotations) }]))
     let serviceAccountGrants = null
+    let bindings = null
     try {
-      serviceAccountGrants = serviceAccountGrantNamespaces([...await list(writer, `${RBAC_API}/rolebindings`), ...await list(writer, `${RBAC_API}/clusterrolebindings`)],
+      const roleBindings = await list(writer, `${RBAC_API}/rolebindings`)
+      bindings = new Map(roleBindings.filter(item => item?.metadata?.labels?.[MANAGED_BY] === 'console' && typeof item.metadata.namespace === 'string' &&
+        typeof item.metadata.name === 'string').map(item => [`${item.metadata.namespace}/${item.metadata.name}`, item]))
+      serviceAccountGrants = serviceAccountGrantNamespaces([...roleBindings, ...await list(writer, `${RBAC_API}/clusterrolebindings`)],
         new Map([...namespaces].map(([name, item]) => [name, item.usable])))
     } catch { serviceAccountGrants = null }
-    const observed = { at: now(), namespaces, serviceAccountGrants }
+    let serviceAccounts = null
+    try {
+      serviceAccounts = new Map((await list(writer, `/api/v1/namespaces/${ACCESS_NAMESPACE}/serviceaccounts?labelSelector=${encodeURIComponent(`${MANAGED_BY}=console`)}`))
+        .filter(item => typeof item?.metadata?.name === 'string' && UUID.test(item.metadata.uid ?? '')).map(item => [item.metadata.name, item.metadata.uid]))
+    } catch { serviceAccounts = null }
+    const observed = { at, namespaces, serviceAccountGrants, bindings, serviceAccounts }
     observedCache.set(clusterId, observed)
     return observed
   }
@@ -223,22 +249,42 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     } catch { return { binding: 'Failed' } }
   }
 
+  // The RoleBinding Kubernetes holds is exactly the record's: its preset, its one ServiceAccount, its assignment label.
+  const intact = (actual, row) => actual?.roleRef?.apiGroup === 'rbac.authorization.k8s.io' && actual.roleRef.kind === 'ClusterRole' &&
+    actual.roleRef.name === PRESETS[row.preset] && Array.isArray(actual.subjects) && actual.subjects.length === 1 &&
+    actual.subjects[0].kind === 'ServiceAccount' && actual.subjects[0].name === row.service_account && actual.subjects[0].namespace === ACCESS_NAMESPACE &&
+    actual.metadata?.labels?.[ASSIGNMENT_ID] === row.id
+
   // Converge one record with the observed namespaces: bind where it should apply, remove where it no longer may (now
-  // protected, not restricted, default ServiceAccount granted, terminating). A deleted namespace took its RoleBinding
-  // with it. A removal that is not observed keeps the previous status and is retried.
-  async function converge(writer, row, observed) {
+  // protected, not restricted, a ServiceAccount granted, terminating). A deleted namespace took its RoleBinding with it.
+  // A removal that is not observed keeps the previous status and is retried. With the readback (OK-269 C), a missing or
+  // altered RoleBinding is replaced (repairedAt), and a namespace-scoped record stays with the namespace instance it was
+  // applied in: a same-name replacement is reported (namespace-replaced), never bound.
+  async function converge(writer, row, observed, { broken = false } = {}) {
     const current = namespaceStatus(row)
     const targets = row.scope === 'All' ? [...observed.namespaces.keys()] : [row.namespace]
+    const readback = observed.bindings
+    const name = bindingNameOf(row)
     const next = {}
     for (const namespace of targets.sort()) {
-      const want = desiredBinding(row, namespace, observed, protectedNamespaces)
-      const had = current[namespace]?.binding
+      const item = observed.namespaces.get(namespace)
+      const was = current[namespace] ?? {}
+      const recorded = row.scope === 'Namespace' && typeof was.uid === 'string' ? was.uid : undefined
+      const keep = recorded ? { uid: recorded } : {}
+      let want = desiredBinding(row, namespace, observed, protectedNamespaces)
+      if (want.binding === 'Applied' && recorded && item?.uid && item.uid !== recorded) want = { binding: 'Skipped', reason: SKIP.replaced }
+      if (want.binding === 'Applied' && broken) want = { binding: 'Skipped', reason: SKIP.serviceAccountMissing }
+      const actual = readback?.get(`${namespace}/${name}`)
+      const present = readback ? Boolean(actual) : ['Applied', 'Failed'].includes(was.binding)
       if (want.binding === 'Applied') {
-        next[namespace] = had === 'Applied' ? { binding: 'Applied' } : await bind(writer, row, namespace)
-      } else if (had === 'Applied' || had === 'Failed') {
-        const removed = observed.namespaces.has(namespace) ? await remove(writer, rbPath(namespace, bindingNameOf(row))) : 'Absent'
-        next[namespace] = removed === 'Absent' ? want : current[namespace]
-      } else next[namespace] = want
+        const kept = readback ? intact(actual, row) : was.binding === 'Applied'
+        const result = kept ? { binding: 'Applied', ...(was.repairedAt ? { repairedAt: was.repairedAt } : {}) } : await bind(writer, row, namespace)
+        if (!kept && result.binding === 'Applied' && was.binding === 'Applied') result.repairedAt = new Date(now()).toISOString()
+        next[namespace] = result.binding === 'Applied' && item?.uid ? { ...result, uid: item.uid } : { ...result, ...keep }
+      } else if (present && item) {
+        const removed = await remove(writer, rbPath(namespace, name))
+        next[namespace] = removed === 'Absent' ? { ...want, ...keep } : was
+      } else next[namespace] = { ...want, ...keep }
     }
     return next
   }
@@ -279,6 +325,8 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
       }
       const live = await store.live({ clusterId, method, identityId })
       const holder = live.find(row => row.service_account_uid && ['Applied', 'Pending'].includes(row.state))
+      // Never extend access of a ServiceAccount instance that is gone (OK-269 C): remove the broken access first.
+      if (holder && brokenOf(holder, observed)) throw new AssignmentError(409, 'SERVICE_ACCOUNT_MISSING')
       const serviceAccount = holder?.service_account ?? live[0]?.service_account ??
         serviceAccountName({ environmentId, tenantId, clusterId, method, identityId })
       const records = (namespaces ?? [null]).map(namespace => {
@@ -312,6 +360,8 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
           } else serviceAccountStatus = 'Created'
         } catch { serviceAccountStatus = 'Unknown'; uid = undefined }
       }
+      // The observation (shared with R1 and issuance) knows the identity's ServiceAccount instance at once.
+      if (uid) observed.serviceAccounts?.set(serviceAccount, uid)
       const results = []
       if (!uid) {
         if (serviceAccountStatus === 'Unknown') serviceAccountStatus = await remove(writer, saPath(serviceAccount))
@@ -373,6 +423,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
         .filter(item => item.id !== row.id && ['Applied', 'Pending'].includes(item.state))
       const serviceAccountDeleted = others.length === 0
       const serviceAccount = serviceAccountDeleted ? await remove(writer, saPath(row.service_account), row.service_account_uid ?? undefined) : 'Shared'
+      if (serviceAccount === 'Absent') observedCache.get(row.cluster_id)?.serviceAccounts?.delete(row.service_account)
       const removed = Object.values(removal).every(value => value === 'Absent') && ['Absent', 'Shared'].includes(serviceAccount)
       const targetStatus = { serviceAccount, namespaces: Object.fromEntries(Object.entries(removal).map(([name, value]) =>
         [name, value === 'Absent' ? { binding: 'Removed' } : { binding: value === 'Present' ? 'Applied' : 'Failed', reason: 'removal-unconfirmed' }])) }
@@ -394,26 +445,148 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
   const boundNamespaces = row => Object.entries(namespaceStatus(row)).filter(([name, value]) => value.binding === 'Applied' &&
     !isProtected(name, protectedNamespaces)).map(([name]) => name)
 
-  // Reconcile every Applied record of a cluster with a ready writer (all-namespaces scope: new namespaces get a
-  // RoleBinding; protected or no longer eligible ones lose it). One cluster never blocks another.
+  const stale = row => row.state === 'Pending' && now() - new Date(row.created_at).getTime() > PENDING_STALE_MS
+  // A record that holds its objects: Applied, or Pending while its create may still be running.
+  const holds = row => row.state === 'Applied' || (row.state === 'Pending' && !stale(row))
+  // OK-269 C: the identity's ServiceAccount must be the instance its records name (UID, immutable in the record).
+  // Deleted or replaced outside the Console, the records are broken: R1 and kubeconfig issuance ignore them (see
+  // `current`), the reconcile removes a replacement (UID-confirmed: it would inherit the grants by name), removes the
+  // records' RoleBindings (no grant to a name the Console no longer owns) and reports serviceAccount Missing. The old
+  // instance's kubeconfigs are queued for cleanup. A Super Admin removes and reassigns the access.
+  const brokenOf = (row, observed) => Boolean(observed.serviceAccounts) && observed.serviceAccounts.get(row.service_account) !== row.service_account_uid
+  async function fenceServiceAccount(writer, rows, observed) {
+    const [first] = rows
+    const actual = observed.serviceAccounts.get(first.service_account)
+    if (!actual || rows.every(row => row.service_account_uid === actual)) return
+    if (await remove(writer, saPath(first.service_account), actual) === 'Absent') observed.serviceAccounts.delete(first.service_account)
+  }
+
+  // OK-269 C: an interrupted create (Pending, not in flight any more) is rolled back: its RoleBindings as Kubernetes
+  // holds them, then its ServiceAccount when no other record holds it. Failed only once every removal is observed;
+  // otherwise it stays Pending (visible) and is retried.
+  async function rollBack(writer, row, observed) {
+    const name = bindingNameOf(row)
+    const targets = new Set([...observed.bindings.entries()].filter(([, item]) => item.metadata?.labels?.[ASSIGNMENT_ID] === row.id ||
+      (item.metadata.name === name && (row.scope === 'All' || item.metadata.namespace === row.namespace))).map(([, item]) => item.metadata.namespace))
+    if (row.namespace && observed.namespaces.has(row.namespace)) targets.add(row.namespace)
+    const removal = {}
+    for (const namespace of [...targets].sort()) {
+      removal[namespace] = await remove(writer, rbPath(namespace, name))
+      if (removal[namespace] === 'Absent') observed.bindings.delete(`${namespace}/${name}`)
+    }
+    const others = (await store.live({ clusterId: row.cluster_id, method: row.method, identityId: row.identity_id }))
+      .filter(item => item.id !== row.id && item.service_account === row.service_account && holds(item))
+    const actual = observed.serviceAccounts?.get(row.service_account)
+    const serviceAccount = others.length ? 'Shared' : actual ? await remove(writer, saPath(row.service_account), actual) : 'Absent'
+    if (serviceAccount === 'Absent') observed.serviceAccounts?.delete(row.service_account)
+    if (!Object.values(removal).every(value => value === 'Absent') || !['Absent', 'Shared'].includes(serviceAccount)) return
+    await store.transition(row.id, { from: ['Pending'], to: 'Failed', targetStatus: { serviceAccount, reason: 'interrupted',
+      namespaces: Object.fromEntries(Object.keys(removal).map(namespace => [namespace, { binding: 'Removed' }])) },
+    serviceAccountUid: actual ?? null, actorId: RECONCILER, action: 'AssignmentFailed', correlationId: randomUUID(),
+    clusterUid: byCluster.get(row.cluster_id)?.clusterUid, serviceAccountDeleted: serviceAccount === 'Absent' })
+    withdrawn(row)
+  }
+
+  // OK-269 C: Console-labelled objects of this installation's records that no record holds any more (a Failed create
+  // whose removal was not confirmed, a revoked record's leftover, a copy in another namespace or under another name).
+  // Only objects attributable to a record of this environment and tenant are touched; removal is UID-confirmed.
+  async function sweep(writer, clusterId, rows, observed) {
+    const byId = new Map(rows.map(row => [row.id, row]))
+    for (const [, item] of observed.bindings) {
+      const row = byId.get(item.metadata.labels?.[ASSIGNMENT_ID])
+      if (!row) continue
+      await locked(lockKey(row.cluster_id, row.method, row.identity_id), async () => {
+        const current = await store.get(row.id)
+        if (!current || (holds(current) && item.metadata.name === bindingNameOf(current) &&
+          (current.scope === 'All' || item.metadata.namespace === current.namespace))) return
+        const removed = await remove(writer, rbPath(item.metadata.namespace, item.metadata.name), item.metadata.uid)
+        await store.swept(current.id, { swept: { kind: 'RoleBinding', namespace: item.metadata.namespace, name: item.metadata.name, result: removed },
+          actorId: RECONCILER, correlationId: randomUUID() })
+        if (holds(current)) withdrawn(current)
+      }).catch(() => {})
+    }
+    if (!observed.serviceAccounts) return
+    for (const [name, uid] of observed.serviceAccounts) {
+      const owners = rows.filter(row => row.service_account === name)
+      if (!owners.length) continue
+      const [owner] = owners
+      await locked(lockKey(owner.cluster_id, owner.method, owner.identity_id), async () => {
+        const live = await store.live({ clusterId: owner.cluster_id, method: owner.method, identityId: owner.identity_id })
+        if (live.some(row => row.service_account === name && holds(row))) return
+        const removed = await remove(writer, saPath(name), uid)
+        if (removed === 'Absent') observed.serviceAccounts.delete(name)
+        await store.swept(owners.at(-1).id, { swept: { kind: 'ServiceAccount', name, result: removed }, serviceAccountUid: removed === 'Absent' ? uid : null,
+          clusterUid: byCluster.get(clusterId)?.clusterUid, actorId: RECONCILER, correlationId: randomUUID() })
+      }).catch(() => {})
+    }
+  }
+
+  // Reconcile a cluster with a ready writer against what Kubernetes holds (OK-269 C): every Applied record (its
+  // ServiceAccount instance, then its RoleBindings: all-namespaces scope gets new namespaces, protected or no longer
+  // eligible ones lose it, missing or altered ones are replaced), interrupted Pending records (rolled back), and
+  // leftovers (swept). Records are read after the observation, so an object a create writes meanwhile is never swept.
+  // One cluster never blocks another.
   async function reconcileCluster(clusterId) {
     const { writer } = writerOf(clusterId)
     if (!writer) return
     const observed = await observe(clusterId, writer, { fresh: true })
-    const rows = (await store.applied()).filter(row => row.cluster_id === clusterId && row.environment_id === environmentId && row.tenant_id === tenantId)
-    for (const row of rows) {
+    const rows = await store.forCluster(clusterId)
+    const applied = rows.filter(row => row.state === 'Applied')
+    if (observed.serviceAccounts) {
+      const byServiceAccount = new Map()
+      for (const row of applied) byServiceAccount.set(row.service_account, [...byServiceAccount.get(row.service_account) ?? [], row])
+      for (const group of byServiceAccount.values()) {
+        const [first] = group
+        await locked(lockKey(first.cluster_id, first.method, first.identity_id), async () => {
+          const current = (await Promise.all(group.map(row => store.get(row.id)))).filter(row => row?.state === 'Applied')
+          if (current.length) await fenceServiceAccount(writer, current, observed)
+        }).catch(() => {})
+      }
+    }
+    for (const row of applied) {
       await locked(lockKey(row.cluster_id, row.method, row.identity_id), async () => {
         const current = await store.get(row.id)
         if (current?.state !== 'Applied') return
-        const namespaces = await converge(writer, current, observed)
+        const broken = brokenOf(current, observed)
+        const namespaces = await converge(writer, current, observed, { broken })
         const before = namespaceStatus(current)
-        if (Object.entries(before).some(([name, value]) => value.binding === 'Applied' && namespaces[name]?.binding !== 'Applied')) withdrawn(current)
+        if (broken || Object.entries(before).some(([name, value]) => value.binding === 'Applied' && namespaces[name]?.binding !== 'Applied')) withdrawn(current)
         const { roleBinding, ...rest } = current.target_status ?? {}
-        if (JSON.stringify(namespaces) !== JSON.stringify(namespaceStatus(current)) || roleBinding !== undefined) {
-          await store.reconciled(row.id, { targetStatus: { ...rest, namespaces }, actorId: RECONCILER, correlationId: randomUUID() })
+        const next = broken ? { ...rest, serviceAccount: 'Missing', namespaces } : { ...rest, namespaces }
+        if (broken && rest.serviceAccount !== 'Missing') {
+          await store.swept(current.id, { swept: { kind: 'ServiceAccount', name: current.service_account, result: 'Missing' },
+            serviceAccountUid: current.service_account_uid, clusterUid: byCluster.get(clusterId)?.clusterUid, actorId: RECONCILER, correlationId: randomUUID() })
+        }
+        if (JSON.stringify(namespaces) !== JSON.stringify(before) || roleBinding !== undefined || (broken && rest.serviceAccount !== 'Missing')) {
+          await store.reconciled(row.id, { targetStatus: next, actorId: RECONCILER, correlationId: randomUUID() })
         }
       }).catch(() => {})
     }
+    if (!observed.bindings) return
+    for (const row of rows.filter(stale)) {
+      await locked(lockKey(row.cluster_id, row.method, row.identity_id), async () => {
+        const current = await store.get(row.id)
+        if (current && stale(current)) await rollBack(writer, current, observed)
+      }).catch(() => {})
+    }
+    await sweep(writer, clusterId, await store.forCluster(clusterId), observed)
+  }
+
+  // OK-269 C: R1 and kubeconfig issuance use a record only while its ServiceAccount is the instance it names (UID), as
+  // observed within the freshness window. Without an observation (writer not ready, list refused): none (fail closed).
+  async function current(rows) {
+    const observedFor = new Map()
+    for (const clusterId of new Set(rows.map(row => row.cluster_id))) {
+      const { writer } = writerOf(clusterId)
+      let observed
+      try {
+        if (writer) observed = await observe(clusterId, writer)
+      } catch { observed = undefined }
+      const cached = observedCache.get(clusterId)
+      observed ??= cached && now() - cached.at < NAMESPACE_TTL_MS ? cached : undefined
+      observedFor.set(clusterId, observed?.serviceAccounts ?? null)
+    }
+    return rows.filter(row => observedFor.get(row.cluster_id)?.get(row.service_account) === row.service_account_uid)
   }
 
   return {
@@ -433,7 +606,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     /** R1 entries (same shape as nativeAssignments): one per bound namespace. Fail closed: an unavailable store yields none. */
     async entries() {
       try {
-        return (await effective()).flatMap(row => boundNamespaces(row).map(namespace => ({ method: row.method, identityId: row.identity_id,
+        return (await current(await effective())).flatMap(row => boundNamespaces(row).map(namespace => ({ method: row.method, identityId: row.identity_id,
           clusterId: row.cluster_id, namespace, principal: { kind: 'ServiceAccount', name: row.service_account, uid: row.service_account_uid },
           environmentId: row.environment_id, tenantId: row.tenant_id, owner: 'console' })))
       } catch { return [] }
@@ -445,7 +618,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     async mapping(clusterId, subject) {
       if (!subject || !['Local', 'OIDC'].includes(subject.method) || typeof subject.id !== 'string') return undefined
       try {
-        const rows = (await effective()).filter(item => item.cluster_id === clusterId && item.method === subject.method && item.identity_id === subject.id)
+        const rows = await current((await effective()).filter(item => item.cluster_id === clusterId && item.method === subject.method && item.identity_id === subject.id))
         if (!rows.length || new Set(rows.map(row => row.service_account_uid)).size !== 1) return undefined
         const [first] = rows
         const namespace = rows.some(row => row.scope === 'All') ? undefined : rows.flatMap(boundNamespaces).sort()[0]

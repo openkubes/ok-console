@@ -8,7 +8,7 @@ import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { nativeAssignments } from '../security/assignments.mjs'
 import { federatedEntries } from '../security/directory.mjs'
 import { writerProfileOf } from '../nativeAccess/issuer.mjs'
-import { ASSIGNMENT_ID, createAccessAssignments, MANAGED_BY, serviceAccountGrantNamespaces, SERVICE_ACCOUNT_LABEL, serviceAccountName } from './service.mjs'
+import { ASSIGNMENT_ID, createAccessAssignments, MANAGED_BY, PENDING_STALE_MS, serviceAccountGrantNamespaces, SERVICE_ACCOUNT_LABEL, serviceAccountName } from './service.mjs'
 import { AssignmentConflict } from './store.mjs'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -68,13 +68,13 @@ function memoryStore({ environmentId = route.environmentId, tenantId = route.ten
         return copy(row)
       })
     },
-    transition: async (key: string, { from, to, serviceAccountUid, targetStatus, actorId, action, serviceAccountDeleted = true }: Record<string, never>) => {
+    transition: async (key: string, { from, to, serviceAccountUid, targetStatus, actorId, action, clusterUid, serviceAccountDeleted = true }: Record<string, never>) => {
       const row = scoped(rows.get(key))
       if (!row || !(from as string[]).includes(row.state as string)) return undefined
       Object.assign(row, { state: to, service_account_uid: row.service_account_uid ?? serviceAccountUid ?? null, target_status: targetStatus,
         revoked_at: to === 'Revoked' ? new Date() : null, revision: (row.revision as number) + 1 })
       audit.push({ action, id: key, state: to, actorId })
-      if (to === 'Revoked' && serviceAccountDeleted) credentialsRetired.push(row.service_account_uid as string)
+      if ((to === 'Revoked' || (to === 'Failed' && clusterUid)) && serviceAccountDeleted) credentialsRetired.push(row.service_account_uid as string)
       return copy(row)
     },
     reconciled: async (key: string, { targetStatus, actorId }: Record<string, never>) => {
@@ -82,6 +82,14 @@ function memoryStore({ environmentId = route.environmentId, tenantId = route.ten
       if (!row || row.state !== 'Applied' || JSON.stringify(row.target_status) === JSON.stringify(targetStatus)) return undefined
       Object.assign(row, { target_status: targetStatus, revision: (row.revision as number) + 1 })
       audit.push({ action: 'AssignmentReconciled', id: key, state: 'Applied', actorId })
+      return copy(row)
+    },
+    forCluster: async (cluster: string) => [...rows.values()].filter(row => scoped(row) && row.cluster_id === cluster).map(copy),
+    swept: async (key: string, { serviceAccountUid, actorId }: { serviceAccountUid?: string | null, actorId: string }) => {
+      const row = scoped(rows.get(key))
+      if (!row) return undefined
+      audit.push({ action: 'AssignmentReconciled', id: key, state: row.state as string, actorId })
+      if (serviceAccountUid) credentialsRetired.push(serviceAccountUid)
       return copy(row)
     },
     revocationFailed: async (key: string, { targetStatus, actorId }: Record<string, never>) => {
@@ -95,7 +103,7 @@ function memoryStore({ environmentId = route.environmentId, tenantId = route.ten
 }
 
 type Call = { method: string, path: string, body?: { metadata: { name: string } } & Record<string, unknown> }
-type Namespace = { labels?: Record<string, string>, terminating?: boolean }
+type Namespace = { labels?: Record<string, string>, terminating?: boolean, uid?: string }
 // A fake Kubernetes API as the writer sees it: namespaces and bindings to list, ServiceAccounts in openkubes-access,
 // RoleBindings in namespaces. It does not apply the admission guard: the service must never even try a protected write.
 function fakeWriter({ ready = true } = {}) {
@@ -108,7 +116,7 @@ function fakeWriter({ ready = true } = {}) {
   ])
   const clusterBindings: unknown[] = [{ metadata: { name: 'discovery' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts' }] }]
   const externalBindings: unknown[] = []
-  const behaviour: { refuseRoleBinding?: boolean, keepOnDelete?: boolean, failDelete?: boolean, forbidBindingsList?: boolean } = {}
+  const behaviour: { refuseRoleBinding?: boolean, keepOnDelete?: boolean, failDelete?: boolean, forbidBindingsList?: boolean, forbidServiceAccountList?: boolean } = {}
   return {
     calls, objects, behaviour, namespaces, clusterBindings, externalBindings,
     ready: () => ready,
@@ -117,11 +125,17 @@ function fakeWriter({ ready = true } = {}) {
       calls.push(request)
       const path = request.path.split('?')[0]
       if (request.method === 'GET') {
-        if (path === '/api/v1/namespaces') return { status: 200, json: { items: [...namespaces].map(([name, value]) => ({ metadata: { name, labels: value.labels ?? {},
+        if (path === '/api/v1/namespaces') return { status: 200, json: { items: [...namespaces].map(([name, value]) => ({ metadata: { name, uid: value.uid ?? `uid-${name}`, labels: value.labels ?? {},
           ...(value.terminating ? { deletionTimestamp: '2026-12-26T00:00:00Z' } : {}) }, status: { phase: value.terminating ? 'Terminating' : 'Active' } })), metadata: {} } }
         if (path === `${RB}/rolebindings`) {
           if (behaviour.forbidBindingsList) return { status: 403, json: { kind: 'Status' } }
-          return { status: 200, json: { items: [...externalBindings, ...[...objects].filter(([key]) => key.includes('/rolebindings/')).map(([, value]) => value.body)], metadata: {} } }
+          return { status: 200, json: { items: [...externalBindings, ...[...objects].filter(([key]) => key.includes('/rolebindings/'))
+            .map(([, value]) => ({ ...value.body, metadata: { ...value.body?.metadata, uid: value.uid } }))], metadata: {} } }
+        }
+        if (path === '/api/v1/namespaces/openkubes-access/serviceaccounts') {
+          if (behaviour.forbidServiceAccountList) return { status: 403, json: { kind: 'Status' } }
+          return { status: 200, json: { items: [...objects].filter(([key]) => key.startsWith("/api/v1/namespaces/openkubes-access/serviceaccounts/"))
+            .map(([, value]) => ({ ...value.body, metadata: { ...value.body?.metadata, uid: value.uid } })), metadata: {} } }
         }
         if (path === `${RB}/clusterrolebindings`) return { status: 200, json: { items: clusterBindings, metadata: {} } }
         return { status: 404 }
@@ -145,7 +159,8 @@ function fakeWriter({ ready = true } = {}) {
   }
 }
 
-async function setup({ withWriter = true, writerReady = true, store = memoryStore(), superAdmin = false, onWithdrawn = (() => {}) as (cluster: string, serviceAccount: string) => void } = {}) {
+async function setup({ withWriter = true, writerReady = true, store = memoryStore(), superAdmin = false, onWithdrawn = (() => {}) as (cluster: string, serviceAccount: string) => void,
+  now = Date.now } = {}) {
   const profiles = await load([
     { ...target, nativeIssuer: nativeIssuer(1, { ...(withWriter ? { writer: writer(1) } : {}),
       ...(superAdmin ? { superAdmin: { serviceAccount: { name: 'ok-super-admin', uid: id(60) } } } : {}) }) },
@@ -154,7 +169,7 @@ async function setup({ withWriter = true, writerReady = true, store = memoryStor
   const fake = fakeWriter({ ready: writerReady })
   const writers = { get: (cluster: string) => (cluster === clusterId && withWriter ? fake : undefined) }
   const access = createAccessAssignments({ store, profiles, writers, fileEntries: nativeAssignments(profiles, federated),
-    federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId, onWithdrawn })
+    federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId, onWithdrawn, now })
   return { access, store, fake, profiles }
 }
 const assign = (overrides: Record<string, unknown> = {}) => ({ method: 'Local', identityId: LOCAL_DEV, clusterId, namespaces: ['demo'], level: 'Viewer', ...overrides })
@@ -538,7 +553,7 @@ describe('direct access assignment: ownership, scope and read-only cases', () =>
     const { access, fake } = await setup({ store })
     const legacy = 'ok-dev-0123456789ab'
     const uid = randomUUID()
-    fake.objects.set(saKey(legacy), { uid, body: undefined })
+    fake.objects.set(saKey(legacy), { uid, body: { metadata: { name: legacy, labels: { [MANAGED_BY]: 'console' } } } })
     fake.objects.set(`${RB}/namespaces/demo/rolebindings/${legacy}`, { uid: randomUUID(), body: undefined })
     store.rows.set(id(1000), { id: id(1000), environment_id: route.environmentId, tenant_id: route.tenantId, cluster_id: clusterId, method: 'Local',
       identity_id: LOCAL_DEV, namespace: 'demo', preset: 'Viewer', service_account: legacy, service_account_uid: uid, owner: 'console', state: 'Applied',
@@ -550,6 +565,173 @@ describe('direct access assignment: ownership, scope and read-only cases', () =>
     expect((await access.revoke(ACTOR, id(1000), 'r')).revoked).toBe(true)
     expect(fake.objects.has(`${RB}/namespaces/demo/rolebindings/${legacy}`)).toBe(false)
     expect(fake.objects.has(saKey(legacy))).toBe(true)
+  })
+})
+
+describe('reconciliation against what Kubernetes holds (OK-269 C)', () => {
+  const rbKey = (namespace: string, name: string) => `${RB}/namespaces/${namespace}/rolebindings/${name}`
+  const statusOf = async (store: ReturnType<typeof memoryStore>, key: string) => ((await store.get(key))!.target_status as { namespaces: Record<string, Record<string, string>> }).namespaces
+  const nsOf = (entries: { identityId: string, namespace: string }[], who: string) => entries.filter(entry => entry.identityId === who).map(entry => entry.namespace).sort()
+  // A record journaled by a create that never finished (process interrupted after the Kubernetes write).
+  function interrupted(store: ReturnType<typeof memoryStore>, fake: ReturnType<typeof fakeWriter>, { key, who, namespace, serviceAccount, age = PENDING_STALE_MS + 1 }:
+    { key: string, who: string, namespace: string, serviceAccount: string, age?: number }) {
+    const bindingName = `${serviceAccount}-${key.replaceAll('-', '').slice(0, 8)}`
+    store.rows.set(key, { id: key, environment_id: route.environmentId, tenant_id: route.tenantId, cluster_id: clusterId, method: 'Local', identity_id: who,
+      scope: 'Namespace', namespace, preset: 'Viewer', service_account: serviceAccount, binding_name: bindingName, service_account_uid: null, owner: 'console',
+      state: 'Pending', target_status: {}, created_by: ACTOR.id, created_at: new Date(Date.now() - age), revoked_at: null, revision: 1 })
+    fake.objects.set(rbKey(namespace, bindingName), { uid: randomUUID(), body: { metadata: { name: bindingName, namespace,
+      labels: { [MANAGED_BY]: 'console', [ASSIGNMENT_ID]: key, [SERVICE_ACCOUNT_LABEL]: serviceAccount } },
+      roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'openkubes-access-viewer' },
+      subjects: [{ kind: 'ServiceAccount', name: serviceAccount, namespace: 'openkubes-access' }] } as unknown as Call['body'] })
+    return bindingName
+  }
+
+  it('replaces a removed or altered RoleBinding (repairedAt, audited) instead of trusting the recorded status', async () => {
+    const { access, fake, store } = await setup()
+    const { assignments: [viewer] } = await access.create(ACTOR, assign(), 'c')
+    const key = rbKey('demo', bindings(fake).find(item => item.startsWith('demo/'))!.split('/')[2])
+    fake.objects.delete(key)
+    await access.reconcile()
+    expect(fake.objects.has(key)).toBe(true)
+    expect((await statusOf(store, viewer.id)).demo).toMatchObject({ binding: 'Applied', repairedAt: expect.any(String), uid: 'uid-demo' })
+    expect(store.audit.at(-1)).toMatchObject({ action: 'AssignmentReconciled', id: viewer.id })
+    // Altered (another preset, an extra subject): replaced with the record's own binding.
+    const tampered = fake.objects.get(key)!
+    const body = tampered.body as unknown as { roleRef: { name: string }, subjects: unknown[] }
+    body.roleRef.name = 'openkubes-access-editor'
+    body.subjects.push({ kind: 'User', name: 'mallory' })
+    await access.reconcile()
+    const repaired = fake.objects.get(key)!
+    expect(repaired.uid).not.toBe(tampered.uid)
+    expect(repaired.body).toMatchObject({ roleRef: { name: 'openkubes-access-viewer' }, subjects: [{ kind: 'ServiceAccount', name: viewer.serviceAccount }] })
+    expect((repaired.body as unknown as { subjects: unknown[] }).subjects).toHaveLength(1)
+    // Intact: nothing written, nothing audited.
+    const writes = fake.writes().length
+    const audits = store.audit.length
+    await access.reconcile()
+    expect([fake.writes().length, store.audit.length]).toEqual([writes, audits])
+  })
+
+  it('a namespace-scoped record never follows a same-name namespace replacement; an all-namespaces record binds the new one', async () => {
+    const { access, fake, store } = await setup()
+    const { assignments: [one] } = await access.create(ACTOR, assign(), 'c')
+    const { assignments: [all] } = await access.create(ACTOR, assign({ identityId: OTHER_DEV, namespaces: undefined, allNamespaces: true }), 'c')
+    expect((await statusOf(store, one.id)).demo).toEqual({ binding: 'Applied', uid: 'uid-demo' })
+    // demo is deleted (its RoleBindings with it) and created again under the same name.
+    for (const key of [...fake.objects.keys()]) if (key.includes('/namespaces/demo/')) fake.objects.delete(key)
+    fake.namespaces.set('demo', { labels: { 'pod-security.kubernetes.io/enforce': 'restricted' }, uid: 'uid-demo-2' })
+    await access.reconcile()
+    expect((await statusOf(store, one.id)).demo).toEqual({ binding: 'Skipped', reason: 'namespace-replaced', uid: 'uid-demo' })
+    expect(bindings(fake).filter(item => item.startsWith('demo/')).map(item => item.split('/')[2])).toEqual([expect.stringMatching(new RegExp(`^${all.serviceAccount}-`))])
+    expect((await statusOf(store, all.id)).demo).toMatchObject({ binding: 'Applied', uid: 'uid-demo-2' })
+    expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual([])
+    // Stays so on later passes.
+    await access.reconcile()
+    expect((await statusOf(store, one.id)).demo).toMatchObject({ reason: 'namespace-replaced' })
+  })
+
+  it('rolls back an interrupted create: its RoleBinding goes, a ServiceAccount shared with an existing assignment stays; a fresh one waits', async () => {
+    const { access, fake, store } = await setup()
+    const { assignments: [existing] } = await access.create(ACTOR, assign(), 'c')
+    const sa = existing.serviceAccount
+    const binding = interrupted(store, fake, { key: id(2001), who: LOCAL_DEV, namespace: 'team-a', serviceAccount: sa })
+    const fresh = interrupted(store, fake, { key: id(2002), who: LOCAL_DEV, namespace: 'default', serviceAccount: sa, age: 1_000 })
+    await access.reconcile()
+    expect(fake.objects.has(rbKey('team-a', binding))).toBe(false)
+    expect((await store.get(id(2001)))!).toMatchObject({ state: 'Failed', target_status: { reason: 'interrupted', serviceAccount: 'Shared',
+      namespaces: { 'team-a': { binding: 'Removed' } } } })
+    expect(fake.objects.has(saKey(sa))).toBe(true)
+    expect(fake.objects.has(rbKey('demo', bindings(fake).find(item => item.startsWith('demo/'))!.split('/')[2]))).toBe(true)
+    expect(store.audit.filter(entry => entry.id === id(2001)).map(entry => entry.action)).toEqual(['AssignmentFailed'])
+    expect((await store.get(id(2002)))!.state).toBe('Pending')
+    expect(fake.objects.has(rbKey('default', fresh))).toBe(true)
+    expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual(['demo'])
+  })
+
+  it('rolls back an interrupted first create with its own ServiceAccount, and queues its kubeconfigs', async () => {
+    const { access, fake, store } = await setup()
+    const sa = serviceAccountName({ environmentId: route.environmentId, tenantId: route.tenantId, clusterId, method: 'Local', identityId: OTHER_DEV })
+    const saUid = randomUUID()
+    fake.objects.set(saKey(sa), { uid: saUid, body: { metadata: { name: sa, labels: { [MANAGED_BY]: 'console', [ASSIGNMENT_ID]: id(2003) } } } })
+    const binding = interrupted(store, fake, { key: id(2003), who: OTHER_DEV, namespace: 'demo', serviceAccount: sa })
+    await access.reconcile()
+    expect([fake.objects.has(rbKey('demo', binding)), fake.objects.has(saKey(sa))]).toEqual([false, false])
+    expect((await store.get(id(2003)))!).toMatchObject({ state: 'Failed', service_account_uid: saUid, target_status: { serviceAccount: 'Absent' } })
+    expect(store.credentialsRetired).toContain(saUid)
+  })
+
+  it('sweeps leftovers of this installation\'s records (Failed, Revoked, copies); never an object it cannot attribute', async () => {
+    const { access, fake, store } = await setup()
+    const { assignments: [kept] } = await access.create(ACTOR, assign(), 'c')
+    const { assignments: [gone] } = await access.create(ACTOR, assign({ identityId: OTHER_DEV }), 'c')
+    const goneBinding = bindings(fake).find(item => item.includes(gone.serviceAccount))!.split('/')[2]
+    const goneSa = fake.objects.get(saKey(gone.serviceAccount))!
+    // Revoked in the database while Kubernetes kept its objects (for example a restored backup).
+    Object.assign(store.rows.get(gone.id)!, { state: 'Revoked' })
+    // A copy of the kept record's binding under its label in another namespace.
+    const keptBinding = bindings(fake).find(item => item.includes(kept.serviceAccount))!.split('/')[2]
+    const copy = structuredClone(fake.objects.get(rbKey('demo', keptBinding))!)
+    ;(copy.body as unknown as { metadata: { namespace: string } }).metadata.namespace = 'team-a'
+    fake.objects.set(rbKey('team-a', keptBinding), copy)
+    // Console-labelled, but no record of this installation.
+    fake.objects.set(rbKey('team-a', 'ok-dev-ffffffffffff-12345678'), { uid: randomUUID(), body: { metadata: { name: 'ok-dev-ffffffffffff-12345678', namespace: 'team-a',
+      labels: { [MANAGED_BY]: 'console', [ASSIGNMENT_ID]: id(3999) } } } as unknown as Call['body'] })
+    await access.reconcile()
+    expect(fake.objects.has(rbKey('demo', goneBinding))).toBe(false)
+    expect(fake.objects.has(saKey(gone.serviceAccount))).toBe(false)
+    expect(store.credentialsRetired).toContain(goneSa.uid)
+    expect(fake.objects.has(rbKey('team-a', keptBinding))).toBe(false)
+    expect(fake.objects.has(rbKey('demo', keptBinding))).toBe(true)
+    expect(fake.objects.has(rbKey('team-a', 'ok-dev-ffffffffffff-12345678'))).toBe(true)
+    // UID-confirmed deletes.
+    expect(fake.calls.filter(call => call.method === 'DELETE' && call.path.endsWith(goneBinding)).every(call =>
+      (call.body as unknown as { preconditions?: { uid: string } }).preconditions?.uid)).toBe(true)
+  })
+
+  it('a ServiceAccount deleted or replaced outside the Console: R1 and issuance stop at once; the reconcile fences it (Missing)', async () => {
+    let clock = Date.now()
+    const { access, fake, store } = await setup({ now: () => clock })
+    const { assignments: [viewer] } = await access.create(ACTOR, assign(), 'c')
+    const sa = viewer.serviceAccount
+    const first = fake.objects.get(saKey(sa))!.uid
+    const binding = bindings(fake).find(item => item.includes(sa))!
+    expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual(['demo'])
+    // Replaced: same name and labels, another instance (it would inherit the RoleBinding by name).
+    fake.objects.set(saKey(sa), { uid: randomUUID(), body: fake.objects.get(saKey(sa))!.body })
+    clock += 10_001
+    expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual([])
+    expect(await access.mapping(clusterId, subject)).toBeUndefined()
+    await access.reconcile()
+    expect(fake.objects.has(saKey(sa))).toBe(false)
+    expect(bindings(fake)).not.toContain(binding)
+    const row = (await store.get(viewer.id))!
+    expect(row).toMatchObject({ state: 'Applied', service_account_uid: first, target_status: { serviceAccount: 'Missing',
+      namespaces: { demo: { binding: 'Skipped', reason: 'service-account-missing' } } } })
+    expect(store.credentialsRetired).toContain(first)
+    // Stable: nothing re-created, nothing written on the next pass.
+    const writes = fake.writes().length
+    await access.reconcile()
+    expect([fake.writes().length, fake.objects.has(saKey(sa))]).toEqual([writes, false])
+    // The broken access is never extended; removing it and assigning again works.
+    expect(await code(access.create(ACTOR, assign({ namespaces: ['team-a'] }), 'c'))).toBe('409 SERVICE_ACCOUNT_MISSING')
+    expect((await access.revoke(ACTOR, viewer.id, 'r')).revoked).toBe(true)
+    const { assignments: [again] } = await access.create(ACTOR, assign(), 'c')
+    expect(again.state).toBe('Applied')
+    expect(nsOf(await access.entries(), LOCAL_DEV)).toEqual(['demo'])
+  })
+
+  it('fails closed without the readback: no R1 entries or mapping, nothing restored, rolled back or swept', async () => {
+    const { access, fake, store } = await setup()
+    await access.create(ACTOR, assign(), 'c')
+    fake.behaviour.forbidServiceAccountList = true
+    fake.behaviour.forbidBindingsList = true
+    interrupted(store, fake, { key: id(2004), who: OTHER_DEV, namespace: 'team-a', serviceAccount: 'ok-dev-aaaaaaaaaaaa' })
+    const deletes = fake.calls.filter(call => call.method === 'DELETE').length
+    await access.reconcile()
+    expect(fake.calls.filter(call => call.method === 'DELETE').length).toBe(deletes)
+    expect((await store.get(id(2004)))!.state).toBe('Pending')
+    expect(await access.entries()).toEqual([])
+    expect(await access.mapping(clusterId, subject)).toBeUndefined()
   })
 })
 

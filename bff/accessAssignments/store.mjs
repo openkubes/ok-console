@@ -66,6 +66,13 @@ export function createAssignmentStore(pool, { environmentId, tenantId }) {
       return rows
     },
 
+    /** Every record of one cluster (all states): the reconcile attributes Console objects to this installation's records. */
+    async forCluster(clusterId) {
+      const { rows } = await pgQuery(pool, `SELECT ${COLUMNS} FROM ok_console.access_assignments
+        WHERE environment_id = $1 AND tenant_id = $2 AND cluster_id = $3 ORDER BY created_at, id LIMIT 5000`, [environmentId, tenantId, clusterId])
+      return rows
+    },
+
     /** Live (not Revoked) records of one identity on one cluster: the ServiceAccount they share. */
     async live({ clusterId, method, identityId }) {
       const { rows } = await pgQuery(pool, `SELECT ${COLUMNS} FROM ok_console.access_assignments WHERE environment_id = $1 AND tenant_id = $2
@@ -123,7 +130,7 @@ export function createAssignmentStore(pool, { environmentId, tenantId }) {
         [id, environmentId, tenantId, to, serviceAccountUid, JSON.stringify(targetStatus ?? {}), from])
         if (!row) return undefined
         await audit(db, row, { actorId, action, correlationId })
-        if (to === 'Revoked' && serviceAccountDeleted && row.service_account_uid && clusterUid) {
+        if (['Revoked', 'Failed'].includes(to) && serviceAccountDeleted && row.service_account_uid && clusterUid) {
           await pgQuery(db, `UPDATE ok_console.local_gateway_credentials SET native_state = 'RevokePending',
               revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked')
             WHERE kind = 'native' AND cluster_uid = $1::uuid AND service_account_uid = $2::uuid AND native_state IN ('Starting', 'Issued')`,
@@ -143,6 +150,26 @@ export function createAssignmentStore(pool, { environmentId, tenantId }) {
             AND target_status IS DISTINCT FROM $4::jsonb RETURNING ${COLUMNS}`,
         [id, environmentId, tenantId, JSON.stringify(targetStatus ?? {})])
         if (row) await audit(db, row, { actorId, action: 'AssignmentReconciled', correlationId })
+        return row
+      })
+    },
+
+    /**
+     * OK-269 C: a leftover Console object of a record was removed by the reconcile (state unchanged); audited on the
+     * record. A swept ServiceAccount's native kubeconfig credentials are queued for anchor cleanup.
+     */
+    async swept(id, { swept, serviceAccountUid = null, clusterUid, actorId, correlationId }) {
+      return transaction(pool, async (db) => {
+        const { rows: [row] } = await pgQuery(db, `SELECT ${COLUMNS} FROM ok_console.access_assignments
+          WHERE id = $1::uuid AND environment_id = $2 AND tenant_id = $3`, [id, environmentId, tenantId])
+        if (!row) return undefined
+        await audit(db, { ...row, target_status: { ...(row.target_status ?? {}), swept } }, { actorId, action: 'AssignmentReconciled', correlationId })
+        if (serviceAccountUid && clusterUid) {
+          await pgQuery(db, `UPDATE ok_console.local_gateway_credentials SET native_state = 'RevokePending',
+              revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked')
+            WHERE kind = 'native' AND cluster_uid = $1::uuid AND service_account_uid = $2::uuid AND native_state IN ('Starting', 'Issued')`,
+          [clusterUid, serviceAccountUid])
+        }
         return row
       })
     },

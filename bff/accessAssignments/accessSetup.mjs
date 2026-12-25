@@ -302,7 +302,8 @@ export function renderAccessSetup({ protectedNamespaces = DEFAULT_PROTECTED_NAME
     clusterRole('openkubes-access-reviewer', [{ apiGroups: ['authorization.k8s.io'], resources: ['localsubjectaccessreviews'], verbs: ['create'] }]),
     clusterRoleBinding('openkubes-access-reviewer', 'openkubes-access-reviewer', issuer),
     sa(WRITER, SYSTEM_NAMESPACE),
-    role(WRITER, ACCESS_NAMESPACE, [{ apiGroups: [''], resources: ['serviceaccounts'], verbs: ['create', 'delete'] }]),
+    // The reconcile reads back the Console ServiceAccounts (name and UID) it manages here (OK-269 C).
+    role(WRITER, ACCESS_NAMESPACE, [{ apiGroups: [''], resources: ['serviceaccounts'], verbs: ['create', 'delete', 'list'] }]),
     roleBinding(WRITER, ACCESS_NAMESPACE, WRITER, writer),
     clusterRole('openkubes-access-writer', [
       { apiGroups: [RBAC], resources: ['rolebindings'], verbs: ['create', 'delete', 'list'] },

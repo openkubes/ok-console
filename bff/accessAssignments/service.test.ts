@@ -8,7 +8,7 @@ import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { nativeAssignments } from '../security/assignments.mjs'
 import { federatedEntries } from '../security/directory.mjs'
 import { writerProfileOf } from '../nativeAccess/issuer.mjs'
-import { ASSIGNMENT_ID, createAccessAssignments, defaultGrantNamespaces, MANAGED_BY, SERVICE_ACCOUNT_LABEL, serviceAccountName } from './service.mjs'
+import { ASSIGNMENT_ID, createAccessAssignments, MANAGED_BY, serviceAccountGrantNamespaces, SERVICE_ACCOUNT_LABEL, serviceAccountName } from './service.mjs'
 import { AssignmentConflict } from './store.mjs'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -320,11 +320,11 @@ describe('direct access assignment: scopes and levels', () => {
     const after = (await access.list()).assignments.find((item: View) => item.id === editor.id) as View
     expect(after.namespaces.find(item => item.name === 'team-a')).toEqual({ name: 'team-a', status: 'Skipped', reason: 'pod-security-not-restricted' })
     expect(bindings(fake).filter(key => key.includes(editor.serviceAccount)).map(key => key.split('/')[0])).toEqual(['demo'])
-    // A default ServiceAccount that gains a grant (namespace group) also ends Editor there.
+    // A ServiceAccount of the namespace that gains a grant (here: the namespace group) also ends Editor there.
     fake.clusterBindings.push({ metadata: { name: 'ns-sa' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts:demo' }] })
     await access.reconcile()
     expect(((await access.list()).assignments.find((item: View) => item.id === editor.id) as View).namespaces.find(item => item.name === 'demo'))
-      .toEqual({ name: 'demo', status: 'Skipped', reason: 'default-service-account-has-grants' })
+      .toEqual({ name: 'demo', status: 'Skipped', reason: 'service-account-has-grants' })
   })
 
   it('skips Editor (bindings-unreadable) when the writer cannot list bindings: fail closed', async () => {
@@ -553,15 +553,26 @@ describe('direct access assignment: ownership, scope and read-only cases', () =>
   })
 })
 
-describe('default ServiceAccount grants', () => {
-  it('finds RoleBindings and ClusterRoleBindings to a namespace default ServiceAccount or its namespace group, not cluster-wide groups', () => {
-    expect([...defaultGrantNamespaces([
+describe('ServiceAccount grants (OK-269 D)', () => {
+  it('finds any ServiceAccount with a RoleBinding or ClusterRoleBinding (as ServiceAccount, User or namespace group), not cluster-wide groups', () => {
+    expect([...serviceAccountGrantNamespaces([
       { metadata: { name: 'a', namespace: 'x' }, subjects: [{ kind: 'ServiceAccount', name: 'default' }] },
       { metadata: { name: 'b', namespace: 'y' }, subjects: [{ kind: 'ServiceAccount', name: 'default', namespace: 'z' }] },
       { metadata: { name: 'c' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts:w' }] },
       { metadata: { name: 'd' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts' }, { kind: 'Group', name: 'system:authenticated' }] },
       { metadata: { name: 'e', namespace: 'v' }, subjects: [{ kind: 'ServiceAccount', name: 'builder' }] },
+      { metadata: { name: 'g' }, subjects: [{ kind: 'User', name: 'system:serviceaccount:u:deployer' }, { kind: 'User', name: 'alice' }] },
       { metadata: { name: 'f' } },
-    ])].sort()).toEqual(['w', 'x', 'z'])
+    ])].sort()).toEqual(['u', 'v', 'w', 'x', 'z'])
+  })
+
+  it('ignores ServiceAccounts the cluster owner lists as developer-usable there, never the namespace group', () => {
+    const usable = new Map([['v', new Set(['builder'])], ['w', new Set(['default'])]])
+    expect([...serviceAccountGrantNamespaces([
+      { metadata: { name: 'e', namespace: 'v' }, subjects: [{ kind: 'ServiceAccount', name: 'builder' }] },
+      { metadata: { name: 'h' }, subjects: [{ kind: 'User', name: 'system:serviceaccount:v:builder' }] },
+      { metadata: { name: 'c' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts:w' }] },
+      { metadata: { name: 'i', namespace: 'x' }, subjects: [{ kind: 'ServiceAccount', name: 'builder', namespace: 'w' }] },
+    ], usable)].sort()).toEqual(['w'])
   })
 })

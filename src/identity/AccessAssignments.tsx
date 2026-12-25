@@ -15,6 +15,7 @@ const REASONS: Record<string, string> = {
   protected: 'protected namespace',
   'pod-security-not-restricted': 'Editor needs Pod Security "restricted" on the namespace',
   'default-service-account-has-grants': 'Editor is unsafe here: the default ServiceAccount has RBAC grants',
+  'service-account-has-grants': 'Editor is unsafe here: a ServiceAccount of this namespace has RBAC grants',
   'bindings-unreadable': 'Editor is unsafe here: the cluster bindings could not be checked',
   'namespace-not-found': 'namespace not found',
   terminating: 'namespace is being deleted',

@@ -1,0 +1,116 @@
+{{- /*
+Schema migrations: the same bff/security/postgres/*.sql files okdev replays, copied out of this
+release's Console image (so the schema always matches the Console version), then the same
+least-privilege roles and grants as scripts/dev/okdev.sh (files/runtime-roles.sql, kept identical
+by deploy/helm/openkubes-console.test.ts). Runs after install and before every upgrade.
+The migration identity (bundled: the postgres superuser) is only ever given to this Job.
+*/ -}}
+{{- $bundled := eq .Values.postgresql.mode "bundled" -}}
+{{- $roles := .Files.Get "files/runtime-roles.sql" | replace "okdev_identity_owner" .Values.postgresql.identityOwnerRole | replace "okdev_runtime" .Values.postgresql.runtimeRole -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "okc.migrations" . }}
+  labels: {{- include "okc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrations
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels: {{- include "okc.selector" (list . "migrations") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: sql
+          image: {{ include "okc.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - -e
+            - >-
+              const fs = require('node:fs');
+              for (const f of fs.readdirSync('/app/bff/security/postgres').filter(n => /^[0-9]{3}_[a-z0-9_]+\.sql$/.test(n)).sort())
+              fs.copyFileSync('/app/bff/security/postgres/' + f, '/migrations/' + f);
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{- toYaml .Values.migrations.resources | nindent 12 }}
+          volumeMounts:
+            - { name: migrations, mountPath: /migrations }
+      containers:
+        - name: migrate
+          image: {{ .Values.postgresql.bundled.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              for _ in $(seq 1 120); do pg_isready -q && break; sleep 2; done
+              pg_isready
+              ls /migrations/*.sql >/dev/null
+              for f in /migrations/*.sql; do
+                echo "applying $(basename "$f")"
+                psql -X -q -v ON_ERROR_STOP=1 -f "$f"
+              done
+              echo "applying least-privilege roles"
+              printf '%s\n%s\n' '\getenv pw OKC_RUNTIME_PASSWORD' "$OKC_ROLES_SQL" | psql -X -q -v ON_ERROR_STOP=1 -f -
+              echo "migrations complete"
+          env:
+            - { name: PGHOST, value: {{ include "okc.dbHost" . | quote }} }
+            - { name: PGPORT, value: {{ include "okc.dbPort" . | quote }} }
+            - { name: PGDATABASE, value: {{ .Values.postgresql.database | quote }} }
+            - { name: PGSSLMODE, value: verify-full }
+            - { name: PGSSLROOTCERT, value: /run/secrets/postgresql/ca.pem }
+            - { name: PGCONNECT_TIMEOUT, value: "5" }
+            - { name: PGOPTIONS, value: "--client-min-messages=warning" }
+            {{- if $bundled }}
+            - { name: PGUSER, value: postgres }
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "okc.generated" . }}, key: postgres-password } }
+            {{- else }}
+            - name: PGUSER
+              valueFrom: { secretKeyRef: { name: {{ .Values.postgresql.external.existingSecret }}, key: admin-username } }
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .Values.postgresql.external.existingSecret }}, key: admin-password } }
+            {{- end }}
+            - name: OKC_RUNTIME_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "okc.generated" . }}, key: runtime-password } }
+            - name: OKC_ROLES_SQL
+              value: {{ $roles | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{- toYaml .Values.migrations.resources | nindent 12 }}
+          volumeMounts:
+            - { name: migrations, mountPath: /migrations, readOnly: true }
+            - { name: ca, mountPath: /run/secrets/postgresql, readOnly: true }
+      volumes:
+        - name: migrations
+          emptyDir: { sizeLimit: 16Mi }
+        - name: ca
+          secret:
+            {{- if $bundled }}
+            secretName: {{ include "okc.tls" . }}
+            items: [{ key: ca.crt, path: ca.pem }]
+            {{- else }}
+            secretName: {{ .Values.postgresql.external.existingSecret }}
+            items: [{ key: ca.pem, path: ca.pem }]
+            {{- end }}
+            defaultMode: 0444

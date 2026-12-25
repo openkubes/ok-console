@@ -1,0 +1,5 @@
+image:
+  repository: ok-console
+  tag: helm-qa
+console:
+  origin: https://console.example.test

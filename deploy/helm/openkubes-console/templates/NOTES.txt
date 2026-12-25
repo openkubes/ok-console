@@ -1,0 +1,36 @@
+OpenKubes Console {{ .Chart.AppVersion }} · release {{ .Release.Name }} in namespace {{ .Release.Namespace }}
+PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled" "disabled" .Values.identity.local.enabled }} · OIDC: {{ ternary "enabled" "disabled" .Values.identity.oidc.enabled }} · Producer: {{ ternary "enabled" "disabled (sample observation)" .Values.producer.enabled }}
+
+1. Wait for the migrations and the Console:
+
+     kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "okc.console" . }} --timeout=5m
+
+{{- if .Values.identity.local.enabled }}
+
+2. Create the first administrator (attended, one time). The Console has no account and refuses
+   every Local sign-in until you do this. Your own Kubernetes RBAC (pods/exec in this namespace)
+   is the authority; username and password are read from the protected TTY prompt, never from
+   flags, environment or files. The new administrator enrols TOTP at first sign-in.
+
+     kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ include "okc.console" . }} -- \
+       node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
+
+   It refuses when any administrator already exists. There is no default password, generated
+   admin secret or setup URL.
+{{- end }}
+
+3. Open {{ .Values.console.origin }}
+{{- if not .Values.ingress.enabled }}
+   No Ingress is rendered. For a quick check:
+
+     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "okc.console" . }} 8787:{{ .Values.service.port }}
+{{- end }}
+{{- if .Values.identity.local.enabled }}
+   The Console serves HTTPS with a certificate from this release's CA:
+
+     kubectl -n {{ .Release.Namespace }} get secret {{ include "okc.tls" . }} -o jsonpath='{.data.ca\.crt}' | base64 -d > openkubes-console-ca.crt
+{{- end }}
+{{- if and (not .Values.identity.local.enabled) (not .Values.identity.oidc.enabled) }}
+
+WARNING: neither Local identity nor OIDC is enabled, so nobody can sign in.
+{{- end }}

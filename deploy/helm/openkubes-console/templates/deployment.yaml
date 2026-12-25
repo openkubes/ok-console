@@ -1,0 +1,210 @@
+{{- /* Rendered from the reviewed base (deploy/kubernetes/base/deployment.json): same pod security, resources and probes. */ -}}
+{{- $bundled := eq .Values.postgresql.mode "bundled" -}}
+{{- $local := .Values.identity.local.enabled -}}
+{{- $oidc := .Values.identity.oidc -}}
+{{- $scheme := include "okc.scheme" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "okc.console" . }}
+  labels: {{- include "okc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: console
+spec:
+  replicas: {{ .Values.replicaCount }}
+  revisionHistoryLimit: 2
+  strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  selector:
+    matchLabels: {{- include "okc.selector" (list . "console") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "okc.selector" (list . "console") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "okc.console" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "okc.selector" (list . "console") | nindent 14 }}
+      {{- with .Values.console.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.console.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.console.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: console
+          image: {{ include "okc.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8787, protocol: TCP }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{- toYaml .Values.console.resources | nindent 12 }}
+          startupProbe:
+            httpGet: { path: /health/live, port: http, scheme: {{ $scheme }} }
+            periodSeconds: 2
+            failureThreshold: 30
+            timeoutSeconds: 1
+          readinessProbe:
+            httpGet: { path: /health/ready, port: http, scheme: {{ $scheme }} }
+            periodSeconds: 5
+            failureThreshold: 2
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet: { path: /health/live, port: http, scheme: {{ $scheme }} }
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 1
+          env:
+            # The distroless image keeps node in /nodejs/bin; on PATH so the attended `kubectl exec ... -- node bff/cli/...` resolves.
+            - { name: PATH, value: /nodejs/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin }
+            - { name: OK_CONSOLE_BFF_HOST, value: 0.0.0.0 }
+            - { name: OK_CONSOLE_BFF_PORT, value: "8787" }
+            - { name: OK_CONSOLE_SESSION_STORE_MODE, value: postgres }
+            - { name: OK_CONSOLE_ORIGIN, value: {{ include "okc.origin" . | quote }} }
+            - { name: OK_CONSOLE_ENVIRONMENT_ID, value: {{ .Values.console.environmentId | quote }} }
+            - { name: OK_CONSOLE_TENANT_ID, value: {{ .Values.console.tenantId | quote }} }
+            - { name: OK_CONSOLE_SESSION_EPOCH, value: {{ .Values.console.sessionEpoch | default (printf "%s-1" .Release.Name) | quote }} }
+            - { name: OK_CONSOLE_AUTHORIZATION_REVISION, value: {{ .Values.console.authorizationRevision | quote }} }
+            - { name: OK_CONSOLE_DEV_PROTOTYPE_ENABLED, value: "false" }
+            - { name: OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION, value: "false" }
+            - { name: OK_CONSOLE_POSTGRES_URL_FILE, value: /run/secrets/ok-console/postgres/url }
+            - { name: OK_CONSOLE_POSTGRES_CA_FILE, value: /run/secrets/ok-console/postgres/ca.pem }
+            - { name: OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID, value: session-key-1 }
+            - { name: OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE, value: /run/secrets/ok-console/session/keys.json }
+            - { name: OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE, value: /run/secrets/ok-console/local/pepper }
+            # Exceptional file-provisioned access stays off: there is no bootstrap credential.
+            - { name: OK_CONSOLE_LOCAL_ACCESS_MODE, value: disabled }
+            - { name: OK_CONSOLE_LOCAL_IDENTITY_ENABLED, value: {{ $local | quote }} }
+            {{- if $local }}
+            - { name: OK_CONSOLE_PROFILE, value: {{ .Values.identity.local.profile | quote }} }
+            - { name: OK_CONSOLE_LOCAL_TLS_CERT_FILE, value: /run/secrets/ok-console/tls/tls.crt }
+            - { name: OK_CONSOLE_LOCAL_TLS_KEY_FILE, value: /run/secrets/ok-console/tls/tls.key }
+            - { name: OK_CONSOLE_LOCAL_TLS_CA_FILE, value: /run/secrets/ok-console/tls/ca.crt }
+            {{- end }}
+            - { name: OK_CONSOLE_OIDC_ENABLED, value: {{ $oidc.enabled | quote }} }
+            {{- if $oidc.enabled }}
+            - { name: OK_CONSOLE_OIDC_PROVIDER_ID, value: {{ $oidc.providerId | quote }} }
+            - { name: OK_CONSOLE_OIDC_ISSUER, value: {{ $oidc.issuer | quote }} }
+            - { name: OK_CONSOLE_OIDC_CLIENT_ID, value: {{ $oidc.clientId | quote }} }
+            - { name: OK_CONSOLE_OIDC_CLIENT_SECRET_FILE, value: /run/secrets/ok-console/oidc/client-secret }
+            - { name: OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE, value: /run/secrets/ok-console/oidc/subjects.json }
+            {{- with $oidc.requiredAmr }}
+            - { name: OK_CONSOLE_OIDC_REQUIRED_AMR, value: {{ . | quote }} }
+            {{- end }}
+            {{- if $oidc.caSecret }}
+            - { name: NODE_EXTRA_CA_CERTS, value: /run/secrets/ok-console/oidc-ca/ca.crt }
+            {{- end }}
+            {{- end }}
+            {{- if .Values.producer.enabled }}
+            - { name: OK_CONSOLE_OBSERVED_STATE_MODE, value: openkubes }
+            - { name: OK_CONSOLE_OBSERVED_STATE_URL, value: {{ printf "https://%s.%s.svc:%v/api/console-observed-state/v0alpha2" .Values.producer.serviceName .Release.Namespace .Values.producer.port | quote }} }
+            - { name: OK_CONSOLE_OBSERVED_STATE_CA_FILE, value: /run/secrets/ok-console/observed-state/ca.crt }
+            - { name: OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE, value: /run/secrets/ok-console/observed-state/tls.crt }
+            - { name: OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE, value: /run/secrets/ok-console/observed-state/tls.key }
+            {{- with .Values.producer.clusterUid }}
+            - { name: OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID, value: {{ . | quote }} }
+            {{- end }}
+            {{- else }}
+            - { name: OK_CONSOLE_OBSERVED_STATE_MODE, value: fixture }
+            {{- end }}
+            {{- with .Values.console.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - { name: postgres, mountPath: /run/secrets/ok-console/postgres, readOnly: true }
+            - { name: session, mountPath: /run/secrets/ok-console/session, readOnly: true }
+            - { name: local, mountPath: /run/secrets/ok-console/local, readOnly: true }
+            {{- if $local }}
+            - { name: tls, mountPath: /run/secrets/ok-console/tls, readOnly: true }
+            {{- end }}
+            {{- if $oidc.enabled }}
+            - { name: oidc, mountPath: /run/secrets/ok-console/oidc, readOnly: true }
+            {{- if $oidc.caSecret }}
+            - { name: oidc-ca, mountPath: /run/secrets/ok-console/oidc-ca, readOnly: true }
+            {{- end }}
+            {{- end }}
+            {{- if .Values.producer.enabled }}
+            - { name: observed-state, mountPath: /run/secrets/ok-console/observed-state, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: postgres
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ include "okc.consoleDatabase" . }}
+                  items: [{ key: url, path: url }]
+              - secret:
+                  {{- if $bundled }}
+                  name: {{ include "okc.tls" . }}
+                  items: [{ key: ca.crt, path: ca.pem }]
+                  {{- else }}
+                  name: {{ .Values.postgresql.external.existingSecret }}
+                  items: [{ key: ca.pem, path: ca.pem }]
+                  {{- end }}
+        - name: session
+          secret:
+            secretName: {{ include "okc.generated" . }}
+            defaultMode: 0440
+            items: [{ key: keys.json, path: keys.json }]
+        - name: local
+          secret:
+            secretName: {{ include "okc.generated" . }}
+            defaultMode: 0440
+            items: [{ key: pepper, path: pepper }]
+        {{- if $local }}
+        - name: tls
+          secret:
+            secretName: {{ include "okc.tls" . }}
+            defaultMode: 0440
+            items:
+              - { key: console.crt, path: tls.crt }
+              - { key: console.key, path: tls.key }
+              - { key: ca.crt, path: ca.crt }
+        {{- end }}
+        {{- if $oidc.enabled }}
+        - name: oidc
+          secret:
+            secretName: {{ $oidc.existingSecret }}
+            defaultMode: 0440
+            items:
+              - { key: client-secret, path: client-secret }
+              - { key: subjects.json, path: subjects.json }
+        {{- if $oidc.caSecret }}
+        - name: oidc-ca
+          secret:
+            secretName: {{ $oidc.caSecret }}
+            defaultMode: 0444
+            items: [{ key: ca.crt, path: ca.crt }]
+        {{- end }}
+        {{- end }}
+        {{- if .Values.producer.enabled }}
+        - name: observed-state
+          secret:
+            secretName: {{ .Values.producer.clientTlsSecret }}
+            defaultMode: 0440
+            items:
+              - { key: ca.crt, path: ca.crt }
+              - { key: tls.crt, path: tls.crt }
+              - { key: tls.key, path: tls.key }
+        {{- end }}

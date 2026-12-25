@@ -1,0 +1,100 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $bundled := eq .Values.postgresql.mode "bundled" -}}
+{{- $dns := dict "to" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.networkPolicy.dnsNamespace)) "podSelector" (dict "matchLabels" (dict "k8s-app" "kube-dns")))) "ports" (list (dict "protocol" "UDP" "port" 53) (dict "protocol" "TCP" "port" 53)) -}}
+{{- $dbPort := include "okc.dbPort" . | int -}}
+# Default deny for every pod of this release, in both directions. The policies below add only what is needed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-default-deny
+  labels: {{- include "okc.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: openkubes-console
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "okc.console" . }}
+  labels: {{- include "okc.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "okc.selector" (list . "console") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- with .Values.networkPolicy.ingressFrom }}
+  ingress:
+    - from: {{- toYaml . | nindent 8 }}
+      ports: [{ protocol: TCP, port: 8787 }]
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    - {{- toYaml $dns | nindent 6 }}
+    {{- if $bundled }}
+    - to:
+        - podSelector:
+            matchLabels: {{- include "okc.selector" (list . "postgresql") | nindent 14 }}
+      ports: [{ protocol: TCP, port: 5432 }]
+    {{- else }}
+    - {{- with .Values.postgresql.external.networkPolicyTo }}
+      to: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      ports: [{ protocol: TCP, port: {{ $dbPort }} }]
+    {{- end }}
+    {{- if .Values.producer.enabled }}
+    - to:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/instance: {{ .Values.producer.serviceName | quote }} }
+      ports: [{ protocol: TCP, port: {{ .Values.producer.port }} }]
+    {{- end }}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "okc.migrations" . }}
+  labels: {{- include "okc.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "okc.selector" (list . "migrations") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - {{- toYaml $dns | nindent 6 }}
+    {{- if $bundled }}
+    - to:
+        - podSelector:
+            matchLabels: {{- include "okc.selector" (list . "postgresql") | nindent 14 }}
+      ports: [{ protocol: TCP, port: 5432 }]
+    {{- else }}
+    - {{- with .Values.postgresql.external.networkPolicyTo }}
+      to: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      ports: [{ protocol: TCP, port: {{ $dbPort }} }]
+    {{- end }}
+{{- if $bundled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "okc.postgresql" . }}
+  labels: {{- include "okc.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "okc.selector" (list . "postgresql") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "okc.selector" (list . "console") | nindent 14 }}
+        - podSelector:
+            matchLabels: {{- include "okc.selector" (list . "migrations") | nindent 14 }}
+      ports: [{ protocol: TCP, port: 5432 }]
+  egress: []
+{{- end }}
+{{- end }}

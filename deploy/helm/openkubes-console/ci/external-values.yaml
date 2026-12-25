@@ -1,0 +1,17 @@
+image:
+  repository: ok-console
+  tag: helm-qa
+console:
+  origin: https://console.example.test
+postgresql:
+  mode: external
+  external:
+    host: postgres.example.test
+    existingSecret: console-postgres-admin
+identity:
+  oidc:
+    enabled: true
+    providerId: example
+    issuer: https://identity.example.test/realms/openkubes
+    clientId: ok-console
+    existingSecret: console-oidc

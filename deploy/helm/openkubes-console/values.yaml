@@ -1,0 +1,123 @@
+# OpenKubes Console. See README.md. Nothing in this file is a secret: every credential, key and
+# certificate is generated in the cluster at install time (preserved across upgrades) or referenced
+# from an existing Secret.
+
+image:
+  repository: ghcr.io/openkubes/ok-console
+  # Set exactly one of digest (preferred) or tag. No default image is published yet.
+  digest: ""
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# One replica by default (a single bundled PostgreSQL). More replicas are supported: sessions,
+# throttles and audit are in PostgreSQL.
+replicaCount: 1
+
+console:
+  # Exact external HTTPS origin users open, e.g. https://console.example.com (required).
+  origin: ""
+  environmentId: standalone
+  tenantId: platform
+  # Changing the epoch or the revision invalidates every existing session.
+  sessionEpoch: ""            # default: <release>-1
+  authorizationRevision: v1
+  resources:
+    requests: { cpu: 250m, memory: 256Mi }
+    limits: { cpu: "2", memory: 768Mi }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  # Additional non-secret environment, e.g. OK_CONSOLE_POSTGRES_POOL_MAX.
+  extraEnv: []
+
+identity:
+  # Local accounts (ADR-046 amendment, standalone install). There is no default account and no
+  # password in values: the first administrator is created afterwards by an attended
+  # `kubectl exec -it` (see NOTES.txt). Requires a Console image with the standalone Local profile.
+  local:
+    enabled: true
+    profile: standalone
+  # OIDC. client-secret and subjects.json come from an existing Secret.
+  oidc:
+    enabled: false
+    providerId: ""
+    issuer: ""                # exact HTTPS issuer URL
+    clientId: ""
+    existingSecret: ""        # keys: client-secret, subjects.json
+    requiredAmr: ""           # optional, e.g. "pwd,otp"
+    caSecret: ""              # optional Secret with key ca.crt (private issuer CA)
+
+# Observed-state Producer (Console -> Producer mutual TLS). Off by default: without it the Console
+# serves its built-in sample observation. Enable it after installing the signed
+# openkubes-observed-state-producer chart in this namespace (see README.md).
+producer:
+  enabled: false
+  # Service name of the Producer (its Helm release name).
+  serviceName: openkubes-observer
+  port: 8443
+  # Secret with keys ca.crt (Producer server CA), tls.crt and tls.key (Console client certificate
+  # carrying the Producer's expected SPIFFE URI SAN).
+  clientTlsSecret: ""
+  # Optional identity pin for the observed cluster (a Kubernetes namespace UID).
+  clusterUid: ""
+
+postgresql:
+  # bundled: single-instance PostgreSQL in this release (TLS from the chart CA, generated passwords).
+  # external: an existing PostgreSQL 16+ reached over verified TLS.
+  mode: bundled
+  database: ok_console
+  # Least-privilege roles, identical to scripts/dev/okdev.sh.
+  runtimeRole: ok_console_runtime
+  identityOwnerRole: ok_console_identity_owner
+  bundled:
+    # Official PostgreSQL image (the same pin as CI and okdev).
+    image: postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
+    persistence:
+      size: 5Gi
+      storageClass: ""
+      # true keeps the volume and the generated credentials on uninstall so a reinstall reuses them.
+      retainOnUninstall: false
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: "1", memory: 512Mi }
+  external:
+    host: ""
+    port: 5432
+    # Secret with keys admin-username, admin-password (migration identity: owns the schema and may
+    # create roles) and ca.pem (CA that signed the server certificate; verify-full).
+    existingSecret: ""
+    # NetworkPolicy peers for the database (default: any address on the port).
+    networkPolicyTo: []
+
+migrations:
+  # Same SQL files as okdev (bff/security/postgres in the Console image), applied by a Helm hook Job.
+  activeDeadlineSeconds: 600
+  backoffLimit: 3
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+service:
+  type: ClusterIP
+  port: 8787
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""                    # defaults to the host of console.origin
+  tlsSecret: ""
+
+networkPolicy:
+  enabled: true
+  # Peers allowed to reach the Console port (e.g. your ingress controller). Default: none, so only
+  # kubectl port-forward reaches it until you add your ingress controller here.
+  ingressFrom: []
+  # Additional Console egress rules (e.g. your OIDC issuer).
+  extraEgress: []
+  dnsNamespace: kube-system
+
+podDisruptionBudget:
+  enabled: true               # rendered only when replicaCount > 1

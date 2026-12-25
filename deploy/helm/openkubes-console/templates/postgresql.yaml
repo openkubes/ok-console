@@ -1,0 +1,145 @@
+{{- if eq .Values.postgresql.mode "bundled" }}
+{{- $pg := .Values.postgresql.bundled }}
+# Single-instance PostgreSQL (official image). TLS only for network clients: pg_hba has no plain
+# `host` rule. The local socket lives in an emptyDir that only this pod can reach.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "okc.postgresql" . }}
+  labels: {{- include "okc.labels" . | nindent 4 }}
+data:
+  pg_hba.conf: |
+    local   all  all                 trust
+    hostssl all  all  0.0.0.0/0      scram-sha-256
+    hostssl all  all  ::/0           scram-sha-256
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "okc.postgresql" . }}
+  labels: {{- include "okc.labels" . | nindent 4 }}
+  {{- if $pg.persistence.retainOnUninstall }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $pg.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $pg.persistence.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "okc.postgresql" . }}
+  labels: {{- include "okc.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "okc.selector" (list . "postgresql") | nindent 4 }}
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: postgresql
+      appProtocol: postgresql
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "okc.postgresql" . }}
+  labels: {{- include "okc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql
+spec:
+  serviceName: {{ include "okc.postgresql" . }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "okc.selector" (list . "postgresql") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "okc.selector" (list . "postgresql") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: postgresql
+          image: {{ $pg.image | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - postgres
+            - -c
+            - ssl=on
+            - -c
+            - ssl_min_protocol_version=TLSv1.2
+            - -c
+            - ssl_cert_file=/run/secrets/postgresql/tls.crt
+            - -c
+            - ssl_key_file=/run/secrets/postgresql/tls.key
+            - -c
+            - hba_file=/etc/openkubes/postgresql/pg_hba.conf
+            - -c
+            - password_encryption=scram-sha-256
+          env:
+            - { name: POSTGRES_DB, value: {{ .Values.postgresql.database | quote }} }
+            - { name: POSTGRES_USER, value: postgres }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ include "okc.generated" . }}, key: postgres-password }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports:
+            - { name: postgresql, containerPort: 5432, protocol: TCP }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{- toYaml $pg.resources | nindent 12 }}
+          startupProbe:
+            exec: { command: [pg_isready, -q, -h, /var/run/postgresql, -U, postgres] }
+            periodSeconds: 2
+            timeoutSeconds: 5
+            failureThreshold: 90
+          readinessProbe:
+            exec: { command: [pg_isready, -q, -h, /var/run/postgresql, -U, postgres] }
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            exec: { command: [pg_isready, -q, -h, /var/run/postgresql, -U, postgres] }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: run, mountPath: /var/run/postgresql }
+            - { name: tmp, mountPath: /tmp }
+            - { name: tls, mountPath: /run/secrets/postgresql, readOnly: true }
+            - { name: hba, mountPath: /etc/openkubes/postgresql, readOnly: true }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: {{ include "okc.postgresql" . }} }
+        - name: run
+          emptyDir: { medium: Memory, sizeLimit: 16Mi }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+        - name: tls
+          secret:
+            secretName: {{ include "okc.tls" . }}
+            # root:postgres 0640 is the ownership PostgreSQL accepts for a key it does not own.
+            defaultMode: 0640
+            items:
+              - { key: postgresql.crt, path: tls.crt }
+              - { key: postgresql.key, path: tls.key }
+        - name: hba
+          configMap:
+            name: {{ include "okc.postgresql" . }}
+            defaultMode: 0444
+{{- end }}

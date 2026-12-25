@@ -1,0 +1,146 @@
+# openkubes-console Helm chart
+
+One chart for the OpenKubes Console, as specified by the ADR-046 amendment (standalone installation). It renders the
+reviewed manifests from `deploy/kubernetes/base` (Deployment, Service, ServiceAccount, default-deny NetworkPolicy,
+PDB). It adds an optional Ingress, bundled or external PostgreSQL, a migrations Job, and generated keys and certificates.
+
+Nothing secret goes into values. Passwords, session envelope keys, the pepper and the chart CA are generated in the
+cluster on first install and read back with `lookup` on every upgrade, so they never change. External credentials
+stay in Secrets you create.
+
+## Install
+
+```sh
+helm install console deploy/helm/openkubes-console -n openkubes --create-namespace \
+  --set image.digest=sha256:<digest> --set console.origin=https://console.example.com
+kubectl -n openkubes rollout status deploy/console-console --timeout=5m
+```
+
+Install without `--wait`. The migrations Job is a `post-install` hook, so with `--wait` Helm would wait for a Console
+that cannot be Ready before its migrations have run. Upgrades run the Job `pre-upgrade`, so `--wait` is fine there.
+
+Build the image with `VITE_CONSOLE_DATA_MODE=bff`, for example:
+`docker build --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=local-oidc .`
+No Console image is published for this chart yet.
+
+## First administrator (Local identity)
+
+After install the Console has no account and refuses every Local sign-in. Create the first administrator with an
+attended, one-time command:
+
+```sh
+kubectl -n openkubes exec -it deploy/console-console -- node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
+```
+
+- Authority is your own Kubernetes RBAC: `pods/exec` in the release namespace.
+- Username and password are read from the protected TTY prompt.
+- The command refuses when an administrator already exists.
+- The administrator enrols TOTP at first sign-in.
+
+There is no default password, no generated admin secret and no setup URL.
+
+The chart only makes this possible:
+
+- the pod carries the database, envelope key and pepper settings as files;
+- `node` is on `PATH` in the distroless image;
+- TTY exec works.
+
+The CLI and mandatory Local TOTP are delivered separately (branch `console/local-mfa-bootstrap`).
+
+**Required Console version.** Local identity needs a Console image that includes the standalone Local profile
+(`identity.local.profile`, default `standalone`, exported as `OK_CONSOLE_PROFILE`). An image without it refuses to
+start (fail closed: `IdentityError` at startup). Until that image exists, install with
+`--set identity.local.enabled=false` and OIDC.
+
+## Values
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `image.digest` / `image.tag` | — | Exactly one is required. Prefer `digest`. |
+| `console.origin` | — | Exact external HTTPS origin (required). |
+| `console.environmentId`, `console.tenantId` | `standalone`, `platform` | Authorization scope. |
+| `console.sessionEpoch`, `console.authorizationRevision` | `<release>-1`, `v1` | Changing either ends all sessions. |
+| `identity.local.enabled` | `true` | Local accounts with mandatory MFA. When enabled, the Console serves HTTPS itself with a certificate from the chart CA. |
+| `identity.oidc.*` | off | `issuer`, `clientId` and `providerId`, plus `existingSecret` holding the keys `client-secret` and `subjects.json`. Optional: `caSecret` (key `ca.crt`) and `requiredAmr`. |
+| `postgresql.mode` | `bundled` | `bundled` or `external`. |
+| `postgresql.bundled.persistence.retainOnUninstall` | `false` | `true` keeps the PVC and the generated Secrets on uninstall, so a reinstall reuses them. |
+| `postgresql.external.host` / `port` / `existingSecret` | — | `existingSecret` holds the keys `admin-username`, `admin-password` and `ca.pem`. |
+| `producer.enabled` | `false` | Console→Producer mutual TLS. See below. |
+| `networkPolicy.ingressFrom` | `[]` | Peers allowed to reach the Console, such as your ingress controller. Without an entry only `kubectl port-forward` reaches it. |
+| `networkPolicy.extraEgress` | `[]` | Additional egress, for example your OIDC issuer. |
+| `ingress.*` | off | `host` defaults to the origin host. Point your controller at the HTTPS backend when Local identity is enabled. |
+
+## PostgreSQL
+
+**Bundled.** The official `postgres:16-alpine` image runs as a single instance (the same pin as CI and okdev), as a
+non-root StatefulSet with a read-only root filesystem and a PVC.
+
+- `pg_hba` accepts network clients only over TLS (`hostssl`, scram-sha-256). The local socket is private to the pod.
+- The server certificate comes from the chart CA.
+- Clients verify it with `verify-full` (migrations) or `rejectUnauthorized` (Console).
+
+**External.** PostgreSQL 16 or later, reached over TLS that the Console verifies against `ca.pem`. The admin identity
+in `existingSecret` must own the schema and be allowed to create roles. A superuser-equivalent admin is the tested
+path. The Console itself never receives these credentials.
+
+**Migrations.** The Job copies `bff/security/postgres/*.sql` out of the same Console image, so the schema always
+matches the Console version. It applies them with `psql`, exactly as `scripts/dev/okdev.sh` does. It then applies
+`files/runtime-roles.sql`, a byte-identical copy of okdev's role and grant block (a test keeps them identical):
+
+- a NOLOGIN identity owner (`ok_console_identity_owner`);
+- a non-owning runtime login (`ok_console_runtime`) with least privilege.
+
+The Console connects only as the runtime role. The migrations replay idempotently. During an upgrade the old pods
+keep running while the `pre-upgrade` Job runs.
+
+## Keys and certificates
+
+`<release>-generated` holds the runtime and bundled superuser passwords, `keys.json` (one 32-byte envelope key,
+`session-key-1`) and the 32-byte `pepper`.
+
+`<release>-tls` holds the chart CA certificate and two leaf certificates, all valid for ten years:
+
+- the Console serving certificate (Service DNS names and the origin host);
+- the bundled PostgreSQL server certificate.
+
+The CA private key is used once and never stored. If the certificate names change, the whole set is re-issued.
+
+To rotate everything, delete `<release>-tls` and run `helm upgrade`, then `kubectl rollout restart` both workloads.
+
+Tools that render without cluster access (`helm template`, some GitOps controllers) cannot `lookup`. They would
+generate new values on every render, so use `helm install` / `helm upgrade` for this chart.
+
+## Producer (observed state)
+
+The Producer is off by default. Without it the Console serves its built-in sample observation, not live cluster
+data. To observe the cluster:
+
+1. Install the signed `openkubes-observed-state-producer` chart (openkubes releases, 0.5.0) in the same namespace,
+   in pull mode:
+   - set `tls.existingSecret` to a Secret holding the keys `tls.crt`, `tls.key` and `client-ca.crt`;
+   - set `tls.clientIdentity` to the Console's SPIFFE URI;
+   - set `ingress.from` to the Console pods
+     (`app.kubernetes.io/instance: <release>`, `app.kubernetes.io/component: console`).
+2. Create the Console client Secret with the keys `ca.crt` (Producer server CA), `tls.crt` and `tls.key`. `tls.crt`
+   carries exactly that SPIFFE URI SAN.
+3. Upgrade with `producer.enabled=true`, `producer.serviceName=<producer release>` and
+   `producer.clientTlsSecret=<secret>`.
+
+The chart CA cannot issue this material. The Producer authenticates the Console by a URI SAN, and Helm's
+certificate functions cannot write URI SANs. Issue it with openssl, as `scripts/dev/okdev-clusters.sh`
+(`issue_leaf`) does, or with your PKI.
+
+## Tests
+
+`deploy/helm/openkubes-console.test.ts` runs `helm lint`, then renders the chart in both PostgreSQL modes and asserts:
+
+- no credentials in values or plaintext env;
+- fresh generated material on every render;
+- pod and container security contexts;
+- default-deny NetworkPolicies;
+- okdev role parity;
+- the hook;
+- the NOTES first-admin step;
+- fail-closed validation.
+
+Helm runs offline in this test (`KUBECONFIG=/dev/null`).

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { lazy, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { csrfToken } from '../auth/authClient'
 import { formatObservedAt } from '../formatObservedAt'
 import { PRESENTATION_CONTRACT_VERSION } from '../domain/presentationContract'
@@ -371,8 +371,15 @@ const subscribeToLocation = (listener: () => void) => {
 
 type AskOkaiProps = { functional?: boolean; live?: boolean; onAccessDenied: () => void }
 
+// This composition exists only in the explicitly selected, isolated fixture build.
+const GovernedFixture = import.meta.env.MODE === 'okai-fixture' && import.meta.env.VITE_WP15_LOCAL === 'true'
+  ? lazy(() => import('./aiHub/GovernedFixture')) : null
+
 export default function AskOkai(props: AskOkaiProps) {
   const location = useSyncExternalStore(subscribeToLocation, investigationLocation, () => '')
+  if (GovernedFixture && !props.live && !props.functional && location === '#/ask-okai') {
+    return <GovernedFixture onAccessDenied={props.onAccessDenied}/>
+  }
   return <AskOkaiSelection key={location} location={location} {...props}/>
 }
 

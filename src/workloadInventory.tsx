@@ -11,7 +11,7 @@ const workloadType = (): string => 'Deployment'
 const READINESS_ORDER: readonly WorkloadDeployment['readiness'][] = ['Ready', 'Pending', 'Failed', 'Unknown']
 const NO_FILTERS = { namespace: '', type: '', status: '' }
 
-function Events({ events }: { events: WorkloadEvent[] | null }) {
+export function Events({ events }: { events: WorkloadEvent[] | null }) {
   return <section aria-label="Kubernetes events">
     <h3>Kubernetes events</h3>
     {events === null ? <p>Kubernetes events are unavailable for this resource.</p> : events.length ? <div className="workload-detail-table" role="region" tabIndex={0} aria-label="Kubernetes events">

@@ -213,3 +213,46 @@ describe('Resource Explorer', () => {
     expect(screen.getByRole('region', { name: 'worker-1 details' })).toBeInTheDocument()
   })
 })
+
+describe('Resource Explorer kinds over the released inventory', () => {
+  const kindRows = (label: RegExp) => within(screen.getByRole('region', { name: label })).getAllByRole('row').slice(1).map(row => row.querySelector('th')?.textContent)
+
+  it('lists Deployments with replica, ReplicaSet and Pod counts and opens a Deployment drawer with its Pods and events', () => {
+    const data = snapshot(shopInventory)
+    render(<ResourceExplorer data={data} generation={30} onSessionEnded={vi.fn()}/>)
+    fireEvent.click(screen.getByRole('button', { name: 'Deployments' }))
+    expect(screen.getByRole('button', { name: 'Deployments' })).toHaveAttribute('aria-pressed', 'true')
+    expect(kindRows(/^Deployments on /)).toEqual(['api', 'web'])
+    expect(window.location.hash).toContain('kind=deployments')
+    const web = screen.getByRole('button', { name: 'web' }).closest('tr')!
+    expect(web).toHaveTextContent('2/2')
+    fireEvent.click(screen.getByRole('button', { name: 'web' }))
+    const detail = screen.getByRole('region', { name: 'web details' })
+    expect(within(detail).getByRole('region', { name: 'web released fields' })).toHaveTextContent('shop')
+    expect(window.location.hash).toContain('item=shop-web-uid')
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Pods' }))
+    expect(within(detail).getByRole('region', { name: 'Pods of web' })).toHaveTextContent('web-2')
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Events' }))
+    expect(within(detail).getByRole('region', { name: 'Kubernetes events' })).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/apiVersion|metadata:|spec:/)
+    fireEvent.click(screen.getByRole('button', { name: 'Close web' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('lists ReplicaSets with their Pods and applies the shared namespace filter', () => {
+    render(<ResourceExplorer data={snapshot(shopInventory)} generation={31} onSessionEnded={vi.fn()}/>)
+    fireEvent.click(screen.getByRole('button', { name: 'ReplicaSets' }))
+    expect(kindRows(/^ReplicaSets on /)).toEqual(['api-rs', 'web-rs'])
+    fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: 'shop' } })
+    expect(kindRows(/^ReplicaSets on /)).toEqual(['web-rs'])
+    expect(screen.getByRole('button', { name: 'web-rs' }).closest('tr')).toHaveTextContent('2')
+    fireEvent.click(screen.getByRole('button', { name: 'Pods' }))
+    expect(rowNames()).toEqual(['web-1', 'web-2'])
+  })
+
+  it('restores the kind and item from the address', () => {
+    window.history.replaceState(null, '', '#/addons/resource-explorer?kind=deployments&item=core-api-uid')
+    render(<ResourceExplorer data={snapshot(shopInventory)} generation={32} onSessionEnded={vi.fn()}/>)
+    expect(screen.getByRole('dialog', { name: 'api' })).toBeInTheDocument()
+  })
+})

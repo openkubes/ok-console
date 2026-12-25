@@ -93,7 +93,7 @@ export function createObservedInvestigation({ readSnapshot, grant, providers, no
     if (entry) alive(entry)
     let provider
     try { provider = await providers.active() } catch { if (entry) entries.delete(id); unavailable() }
-    const synthetic = !provider.observed
+    const synthetic = provider.id !== 'ollama'
     const external = provider.id !== 'ollama'
     const scenarioId = synthetic ? sample : scenario
     if (entry && entry.pin !== provider.pin) { entries.delete(id); missing() }
@@ -104,8 +104,8 @@ export function createObservedInvestigation({ readSnapshot, grant, providers, no
         checkActive()
         const observation = synthetic ? syntheticObservation(entry?.started ?? now())
           : observedDeployment(await readSnapshot({ includeResourceInventory: true, includeWorkloadInventory: true }), scopeObject, grant, now())
-        if (!await provider.current()) deny()
         const latest = await authorize()
+        if (!await provider.current()) deny()
         if (latest.owner !== owner || !eligible(latest.context) || !fresh(observation.facts.observedAt, now())) deny()
         if (entry) {
           alive(entry)

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { csrfToken } from '../auth/authClient'
 import { AI_PROVIDERS, type AiProviderId } from './aiProviders'
 
-type Profile = { provider: AiProviderId; model: string; endpoint: string; allowObserved: boolean }
+type Profile = { provider: AiProviderId; model: string; endpoint: string }
 type Configuration = {
   mode: 'console' | 'deployment'; revision: string; profiles: Profile[]; active: Profile | null
   blocked: boolean; keyConfigured: boolean; status: { ok: boolean; at: string } | null
@@ -90,7 +90,7 @@ export function ProviderSettings({ changed, endSession }: { changed: () => void;
             placeholder={config.keyConfigured && active?.endpoint === choice.endpoint && active.provider === choice.provider ? 'Leave empty to keep current key' : 'Enter a new key'}/></label>}
         </div>
       </fieldset>
-      <p className="settings-hint">{choice.provider !== 'ollama' && !choice.allowObserved ? 'Synthetic questions only. No cluster data.' :
+      <p className="settings-hint">{choice.provider !== 'ollama' ? 'Synthetic questions only. No cluster data.' :
         'Approved questions and observed replica counts go to this endpoint.'} Testing and saving each run one synthetic inference. Switching providers replaces the previous configuration and key.</p>
       <div className="settings-actions">
         <button type="button" className="secondary-button" disabled={busy} onClick={() => void submit('test')}>Test connection</button>

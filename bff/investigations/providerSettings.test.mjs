@@ -51,6 +51,7 @@ function fixture(mode = 'console', catalog = profiles) {
 }
 it('pins public endpoints, rejects private destinations and URL userinfo', () => {
   for (const host of ['127.0.0.1','169.254.169.254','10.1.1.1','::1','192.168.3.2','100.100.100.200','168.63.129.16']) expect(publicAddress(host)).toBe(false)
+  expect(() => profile({ ...profiles[1],allowObserved:true })).toThrow()
   expect(publicAddress('1.1.1.1')).toBe(true)
   for (const endpoint of ['https://x@api.openai.com','http://remote.test','https://service.ns.svc','https://127.0.0.1','https://example.test/path']) {
     expect(() => profile({ ...profiles[3],endpoint })).toThrow()
@@ -149,10 +150,24 @@ it('binds Local TOTP, exact target, session, provider generation and evidence th
   await expect(run({id,evidence:'replicas'})).rejects.toMatchObject({status:403})
   grant.deploymentUid='du'
   await expect(run({id})).rejects.toMatchObject({status:404})
+  for (const phase of ['dispatch','publication']) {
+    const proposal = await start()
+    let checks = 0
+    const calls = reason.mock.calls.length
+    const authorize = async () => {
+      if (++checks === (phase === 'dispatch' ? 1 : 2)) approved = false
+      return admitted
+    }
+    await expect(service.observed({path:{id:proposal.id,turn:true}, input:{question:'ready?',decision:proposal.decision},
+      admitted, authorize, signal:AbortSignal.timeout(3000),deadline:performance.now()+3000,checkActive(){} })).rejects.toMatchObject({status:403})
+    expect(reason.mock.calls.length-calls).toBe(phase === 'dispatch' ? 0 : 1)
+    approved=true
+    await expect(run({id:proposal.id})).rejects.toMatchObject({status:404})
+  }
   const next=await start()
   reason.mockImplementationOnce(async()=>{ approved=false; return 'ready' })
   await expect(run({id:next.id,turn:true},{question:'Ready?',decision:next.decision})).rejects.toMatchObject({status:403})
   approved=true
   await expect(run({id:next.id})).rejects.toMatchObject({status:404})
-  expect(reason).toHaveBeenCalledTimes(2)
+  expect(reason).toHaveBeenCalledTimes(3)
 })

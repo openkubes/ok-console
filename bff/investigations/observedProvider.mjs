@@ -13,7 +13,7 @@ const system = 'Classify the question about one Kubernetes Deployment snapshot. 
 export function profile({ provider, endpoint, model, digest, allowObserved = false }) {
   const url = typeof endpoint === 'string' && URL.parse(endpoint)
   if (!['ollama','anthropic','openai','openai-compatible'].includes(provider) ||
-      !url || url.protocol !== 'https:' || url.origin !== endpoint || typeof allowObserved !== 'boolean' ||
+      !url || url.protocol !== 'https:' || url.origin !== endpoint || allowObserved !== false ||
       typeof model !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(model)) fail()
   if (provider === 'ollama') {
     if (!/^[a-z0-9-]+\.[a-z0-9-]+\.svc(?:\.cluster\.local)?$/.test(url.hostname) ||
@@ -22,7 +22,7 @@ export function profile({ provider, endpoint, model, digest, allowObserved = fal
     if (!/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/.test(url.hostname) ||
         /(?:^|\.)(?:localhost|local|svc|internal|home|lan|arpa)$/.test(url.hostname) || url.port) fail()
   } else if (endpoint !== fixed[provider]) fail()
-  return { provider, endpoint, model, ...(provider === 'ollama' ? { digest } : {}), allowObserved }
+  return { provider, endpoint, model, ...(provider === 'ollama' ? { digest } : {}) }
 }
 
 export function publicAddress(ip) {

@@ -83,7 +83,7 @@ okai:
   deploymentUid: ""
   clientTlsSecret: ""   # Ollama mTLS only (ca.crt, tls.crt, tls.key)
   existingSecret: ""    # deployment-managed external provider only (api-key)
-  profiles: []          # provider, model, endpoint, digest (Ollama only), allowObserved (default false)
+  profiles: []          # provider, model, endpoint, digest (Ollama only)
 
 postgresql:
   # bundled: single-instance PostgreSQL in this release (TLS from the chart CA, generated passwords).

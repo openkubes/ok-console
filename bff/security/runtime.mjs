@@ -399,12 +399,27 @@ export const createSessionRuntime = async ({
     const { decision, context } = await sessionStore.authorizeContext(cookie, input, { touch })
     return { ...decision, sessionId: context?.sessionId }
   }
-  const investigationAuthorizer = ({ request, starting }) => sessionStore.authorizeContext(
+  // A mounted mapping can revoke a grant before the next rollout. Never
+  // elevate an old session if a new grant appears in the projected file.
+  const currentOkai = async pending => {
+    const value = await pending
+    const { context } = value
+    if (env.OK_CONSOLE_OKAI_ENABLED !== 'true' || context?.subject.method !== 'OIDC') return value
+    try {
+      const current = parseIdentityMappings(await secretFile(required(env, 'OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE'),
+        'OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE', fileReader), env.OK_CONSOLE_OIDC_PROVIDER_ID, environmentId)
+      const mapping = current.find(m => m.providerSubject === context.subject.subjectId)
+      if (mapping?.identityId === context.subject.id && mapping.tenantIds.includes(tenantId) &&
+          context.permissions.every(permission => mapping.permissions.includes(permission))) return value
+    } catch { /* Missing or malformed mapping denies this operation. */ }
+    return { decision: { allowed: false, reason: 'PERMISSION_DENIED' } }
+  }
+  const investigationAuthorizer = ({ request, starting }) => currentOkai(sessionStore.authorizeContext(
     request.headers.cookie,
     authorizationRequest('evidence.read'),
     // R1: investigations are not assignment-scoped yet, so they require unrestricted inventory visibility (fail closed).
     { additionalPermissions: starting ? ['clusters.read', UNRESTRICTED_INVENTORY] : [UNRESTRICTED_INVENTORY] },
-  )
+  ))
   let oidcHandler = null
   let enrollment = null
   let kubeconfig = null
@@ -772,7 +787,7 @@ export const createSessionRuntime = async ({
     authorizer,
     investigationAuthorizer,
     ...(env.OK_CONSOLE_OKAI_ENABLED === 'true' ? { okai: { pool, codec, identity,
-      authorize: request => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest('okai.settings.manage')) } } : {}),
+      authorize: request => currentOkai(sessionStore.authorizeContext(request.headers.cookie, authorizationRequest('okai.settings.manage'))) } } : {}),
     oidcHandler,
     localAccessHandler,
     nativeAccessHandler: nativeAccess?.handler ?? null,

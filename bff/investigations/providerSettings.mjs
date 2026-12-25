@@ -24,6 +24,7 @@ export function providerSettings({ env, pool, codec, identity, authorize, connec
   const select = data => profiles.find(p => matches(p,data)) ?? reject(400)
   const check = createReasoningBudget({ direct: true, reasoning: { reason: (adapter, execution) =>
     adapter.reason({ question: 'How many replicas are ready?', previous: null, facts: { desired: 3, ready: 2 } }, execution) } })
+  let writingRevision = false
   let lastCheck
   async function load() {
     if (mode === 'deployment') {
@@ -44,8 +45,8 @@ export function providerSettings({ env, pool, codec, identity, authorize, connec
     const { revision, pin, config, key } = await load()
     if (!config) reject(503)
     const adapter = await connect(config,key)
-    return { ...adapter, endpoint: config.endpoint, observed: config.provider === 'ollama' || config.allowObserved,
-      revision, pin, current: async () => (await load()).pin === pin,
+    return { ...adapter, endpoint: config.endpoint, observed: config.provider === 'ollama',
+      revision, pin, current: async () => !writingRevision && (await load()).pin === pin && !writingRevision,
       report: ok => { lastCheck = { pin, ok, at: new Date().toISOString() } } }
   }
   async function save(previous, config, key, actor, signal) {
@@ -69,7 +70,9 @@ export function providerSettings({ env, pool, codec, identity, authorize, connec
       await db.query('INSERT INTO ok_console.okai_provider_audit (revision,installation,actor,action,provider,model) VALUES ($1,$2,$3,$4,$5,$6)',
         [revision,installation,hash([actor.subject.providerId,actor.subject.subjectId]),config ? 'save' : 'remove',source?.provider ?? 'disabled',source?.model ?? 'disabled'])
       signal.throwIfAborted()
-      await db.query('COMMIT')
+      // One Console replica. Fence observations across the commit acknowledgement.
+      writingRevision = true
+      try { await db.query('COMMIT') } finally { writingRevision = false }
       return revision
     } catch (error) {
       await db.query('ROLLBACK').catch(() => {})

@@ -19,7 +19,7 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- end -}}
 {{- if and (eq $ai.management "console") $ai.existingSecret }}{{ fail "Console management cannot import a deployment API key" }}{{ end -}}
 {{- range $index, $profile := $ai.profiles -}}
-{{- if or (omit $profile "provider" "model" "endpoint" "digest" "allowObserved") (not (has $profile.provider (list "ollama" "anthropic" "openai" "openai-compatible"))) }}{{ fail "Invalid OKAI profile. Credentials must never be in values." }}{{ end -}}
+{{- if or (omit $profile "provider" "model" "endpoint" "digest") (not (has $profile.provider (list "ollama" "anthropic" "openai" "openai-compatible"))) }}{{ fail "Invalid OKAI profile. Credentials must never be in values." }}{{ end -}}
 {{- if and (eq $profile.provider "ollama") (or (not $ai.clientTlsSecret) (not $profile.digest)) }}{{ fail "Ollama requires a client TLS Secret and pinned digest" }}{{ end -}}
 {{- if and (eq $index 0) (eq $ai.management "deployment") (ne $profile.provider "ollama") (not $ai.existingSecret) }}{{ fail "Deployment-managed provider requires an API key Secret" }}{{ end -}}
 {{- end -}}
@@ -34,7 +34,11 @@ metadata:
 spec:
   replicas: {{ .Values.replicaCount }}
   revisionHistoryLimit: 2
+  {{- if $ai.enabled }}
+  strategy: { type: Recreate }
+  {{- else }}
   strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  {{- end }}
   selector:
     matchLabels: {{- include "okc.selector" (list . "console") | nindent 6 }}
   template:

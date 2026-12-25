@@ -39,7 +39,7 @@ The `routeId` must name the cluster's UID-pinned Pull route in the enrollment fi
     "enrollmentId": "<active enrollment intent ID>",
     "serviceAccount": { "name": "console-issuer", "uid": "<UID>" },
     "seedFile": "/run/secrets/openkubes-native/e1.token",
-    "lifetimeSeconds": 28800,
+    "lifetimeSeconds": 3600,
     "accounts": [
       { "providerId": "installation-local", "subjectId": "<Console account ID>",
         "serviceAccount": { "name": "dev-a", "uid": "<UID>" }, "namespace": "app-a" }
@@ -66,7 +66,7 @@ Without a mapping, the cluster page says *Not provisioned on this cluster*.
 **Order of issuance:**
 1. Journal the grant and its audit (state `Starting`) under the account fence.
 2. Create the empty anchor `<sa>-cred-<grant>` and persist its UID.
-3. Mint a TokenRequest bound to the anchor by name and UID (8 h by default, at most 24 h).
+3. Mint a TokenRequest bound to the anchor by name and UID (1 h by default and at most; one policy for Super Admins and Developers).
 4. Pin the returned claims: ServiceAccount name and UID, anchor name and UID, audience and lifetime.
 5. Re-verify the target (catalogue and fresh observation) and reauthorize the session. Then, inside the issuance transaction and under the account fence, recheck these with row locks:
    - the Local account's enabled state and authorization revision;
@@ -84,7 +84,7 @@ Without a mapping, the cluster page says *Not provisioned on this cluster*.
 - **`CleanupRequired`** (shown as *Administrator cleanup required*): an administrator verifies the journaled anchor name and deletes the anchor by UID. The Console never mints for such a grant.
 - **Interrupted issuance:** a grant still `Starting` after 5 minutes is recovered. With a known anchor UID it goes to `RevokePending`; without one, to `CleanupRequired`. The Console never mints from it and never deletes by name.
 - **Lock order:** the Local account row first, then the native account fence. Local deactivation and administrator revoke use the same order.
-- **External IdP changes** are not observed. Their tokens lapse at expiry (≤24 h).
+- **External IdP changes** are not observed. Their tokens lapse at expiry (≤1 h).
 
 **Containment:**
 

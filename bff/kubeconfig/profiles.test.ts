@@ -284,7 +284,7 @@ describe('native issuer profiles (ADR-046 two-role access)', () => {
     const loaded = (await load([nativeOnly()])).get(route.id)
     expect(loaded).not.toHaveProperty('oidcIssuer')
     expect(loaded.nativeIssuer).toMatchObject({ enabled: true, audience: 'https://kubernetes.default.svc.cluster.local',
-      lifetimeSeconds: 28800, clusterId: `cluster-${route.clusterName}`, routeId: route.id, environmentId: route.environmentId, tenantId: route.tenantId })
+      lifetimeSeconds: 3600, clusterId: `cluster-${route.clusterName}`, routeId: route.id, environmentId: route.environmentId, tenantId: route.tenantId })
     expect(loaded.nativeIssuer.generation).toMatch(/^[0-9a-f]{64}$/)
   })
   it('keeps the OIDC profile intact next to a native issuer', async () => {
@@ -301,7 +301,7 @@ describe('native issuer profiles (ADR-046 two-role access)', () => {
     ['an unknown key', { extra: true }],
     ['a relative seed', { seedFile: 'seed' }],
     ['a foreign audience', { audience: 'vault' }],
-    ['a lifetime above 24 h', { lifetimeSeconds: 86401 }],
+    ['a lifetime above 1 h', { lifetimeSeconds: 3601 }],
     ['a non-UUID enrollment', { enrollmentId: 'e1' }],
     ['a non-boolean enable flag', { enabled: 'yes' }],
     ['a duplicate subject', { accounts: [native().accounts[0], { ...native().accounts[0], serviceAccount: { name: 'ok-dev-b', uid: uid(5) } }] }],

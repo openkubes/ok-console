@@ -230,7 +230,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     return {
       clusterUid: enrollments[i].uid, apiServer: `https://127.0.0.1:${port}`, apiCa: Buffer.from(tls.cert).toString('base64'),
       nativeIssuer: { enabled: true, enrollmentId: enrollments[i].intent, serviceAccount: { name: 'console-issuer', uid: cluster.issuerUid },
-        seedFile: `/seed/${cluster.name}`, audience: AUD, lifetimeSeconds: 28800, clusterName: cluster.name, clusterId: `cluster-${cluster.name}`,
+        seedFile: `/seed/${cluster.name}`, audience: AUD, lifetimeSeconds: 3600, clusterName: cluster.name, clusterId: `cluster-${cluster.name}`,
         routeId: `route-${cluster.name}`, generation: randomBytes(32).toString('hex'), environmentId: ENV, tenantId: TENANT,
         accounts: [
           { providerId: 'installation-local', subjectId: local, serviceAccount: { name: 'ok-dev-a', uid: devUid }, namespace: 'app-a' },
@@ -329,7 +329,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
     expect(Object.keys(config.users[0].user)).toEqual(['token'])
     expect(config.contexts[0].context.namespace).toBe('app-a')
     const c = claims(tokenOf(issued.body))
-    expect(c.exp - c.iat).toBe(28800)
+    expect(c.exp - c.iat).toBe(3600)
     expect(c['kubernetes.io'].secret.name).toMatch(/^ok-dev-a-cred-[0-9a-f]{32}$/)
     expect(clusters[0].secrets.get(c['kubernetes.io'].secret.name)).toBe(c['kubernetes.io'].secret.uid)
     const { rows: [row] } = await pool.query(`SELECT native_state, anchor_uid, token_digest FROM ok_console.local_gateway_credentials
@@ -1098,7 +1098,7 @@ suite('native Developer credentials across two clusters (ADR-046 two-role access
       return {
         clusterUid: outboundEnrollment.uid, apiServer: `https://127.0.0.1:${port}`, apiCa: Buffer.from(tls.cert).toString('base64'),
         nativeIssuer: { enabled: true, enrollmentId: outboundEnrollment.intent, serviceAccount: { name: 'console-issuer', uid: gamma.issuerUid },
-          seedFile: '/seed/gamma', audience: AUD, lifetimeSeconds: 28800, clusterName: 'gamma', clusterId: 'cluster-gamma',
+          seedFile: '/seed/gamma', audience: AUD, lifetimeSeconds: 3600, clusterName: 'gamma', clusterId: 'cluster-gamma',
           routeId: 'gamma', generation: randomBytes(32).toString('hex'), environmentId: ENV, tenantId: TENANT, outbound: true,
           accounts: [{ providerId: 'installation-local', subjectId: local, serviceAccount: { name: 'ok-dev-a', uid: devUid }, namespace: 'app-a' }],
           ...overrides },

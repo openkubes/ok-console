@@ -11,8 +11,10 @@ import './conversationWorkspace.css'
 
 export type WorkspaceTarget = { cluster: string; namespace: string; workload: { name: string; kind?: string } }
 export type WorkspaceProvider = { provider: string; model: string; endpoint?: string }
-/** `observation` is the server-verified summary; `text` is the model's plain explanation. They are never merged. */
-export type WorkspaceMessage = { question: string; text?: string; observation?: string; qualification?: string; citations: string[] }
+/** Model text is a plain, unverified interpretation (or an abstention), never a cited finding. */
+export type WorkspaceMessage = { question: string; text?: string; kind?: 'interpretation' | 'abstention'; focus?: string }
+/** All evidence: the server-verified observation of the approved snapshot, the only place a source is offered. */
+export type WorkspaceObservation = { text: string; qualification?: string; citations: string[] }
 export type WorkspaceEnd = 'expired' | 'denied' | 'unavailable' | 'closed'
 export type WorkspacePhase = 'starting' | 'ready' | 'waiting' | WorkspaceEnd
 
@@ -21,6 +23,7 @@ export type ConversationWorkspaceProps = {
   target?: WorkspaceTarget
   provider?: WorkspaceProvider
   messages: readonly WorkspaceMessage[]
+  observation?: WorkspaceObservation
   /** Epoch milliseconds when the approved evidence or proposal expires. */
   expires?: number
   followUpsLeft?: number
@@ -61,7 +64,7 @@ function useRemaining(expires?: number) {
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 
 export function ConversationWorkspace(props: ConversationWorkspaceProps) {
-  const { phase, target, provider, messages, followUpsLeft, evidenceMode, citation, citationPending, notice } = props
+  const { phase, target, provider, messages, observation, followUpsLeft, evidenceMode, citation, citationPending, notice } = props
   const [draft, setDraft] = useState('')
   const log = useRef<HTMLDivElement>(null)
   const remaining = useRemaining(phase === 'ready' || phase === 'waiting' ? props.expires : undefined)
@@ -83,7 +86,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() }
   }
   const shared = evidenceMode === 'sample'
-    ? 'The Console turns your question into a topic and style plan. Only that plan and a fixed example are sent. No cluster data and not your text.'
+    ? 'Topics, intent, style and language from this and recent questions leave with synthetic counts. Your raw text and real observations stay private.'
     : 'Your question, the verified replica counts and the observation time are sent to this private model.'
 
   return <section className="okai-view okai-workspace-view" aria-labelledby="okai-workspace-title">
@@ -121,19 +124,21 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
             <strong>Start with a question about this {target?.workload.kind ?? 'Deployment'}</strong>
             <span>For example: is it running the expected number of replicas, and since when?</span>
           </div>}
+          {observation && <section className="okai-observation" aria-label="Verified observation">
+            <span className="okai-observation-head"><strong>Verified observation</strong><SourceLabel kind="backend"/></span>
+            <p>{observation.text}</p>
+            {observation.qualification && <p className="okai-qualifier">{observation.qualification}</p>}
+            {observation.citations.length > 0 && <div className="okai-citations" aria-label="Sources">
+              {observation.citations.map(id => <button type="button" key={id} className="okai-citation" disabled={citationPending}
+                aria-pressed={citation?.id === id} onClick={() => props.onOpenCitation(id)}>View source · {SOURCE_LABELS[id] ?? id}</button>)}
+            </div>}
+          </section>}
           {messages.map((message, index) => <article className="okai-turn" key={index} aria-label={`Exchange ${index + 1}`}>
             <div className="okai-bubble okai-bubble--you"><span className="okai-bubble-author">You</span><p>{message.question}</p></div>
             {message.text !== undefined && <div className="okai-bubble okai-bubble--okai">
-              <span className="okai-bubble-author">OK AI</span>
-              {message.observation && <div className="okai-observation">
-                <span className="okai-observation-head"><strong>Verified observation</strong><SourceLabel kind="backend"/></span>
-                <p>{message.observation}</p></div>}
+              <span className="okai-bubble-author">OK AI · {message.kind === 'abstention' ? 'Abstained' : 'Interpretation, not verified'}</span>
               <p className="okai-explanation">{message.text}</p>
-              {message.qualification && <p className="okai-qualifier">{message.qualification}</p>}
-              {message.citations.length > 0 && <div className="okai-citations" aria-label="Citations">
-                {message.citations.map(id => <button type="button" key={id} className="okai-citation" disabled={citationPending}
-                  aria-pressed={citation?.id === id} onClick={() => props.onOpenCitation(id)}>View source · {SOURCE_LABELS[id] ?? id}</button>)}
-              </div>}
+              {message.focus && <span className="okai-focus">Focus · {message.focus}</span>}
             </div>}
           </article>)}
           {phase === 'waiting' && <div className="okai-bubble okai-bubble--okai okai-bubble--pending">
@@ -148,15 +153,16 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
           <button type="button" className="primary-button" onClick={props.onRestart}>Start new conversation</button>
         </div>
           : <form className="okai-composer" onSubmit={event => { event.preventDefault(); send() }} aria-label="Ask a question">
-            {firstTurn && phase !== 'starting' && provider && <p className="okai-approval">
-              <strong>Approval required.</strong> Sending your first question approves one read of this workload's current
-              observation for {providerName(provider.provider)} · {provider.model}. {shared}</p>}
+            {phase !== 'starting' && provider && (evidenceMode === 'sample'
+              ? <p className="okai-approval"><strong>Consent for this question.</strong> Sending to {providerName(provider.provider)} · {provider.model}: {shared}</p>
+              : firstTurn && <p className="okai-approval"><strong>Approval required.</strong> Sending your first question approves one read of
+                this workload's current observation for {providerName(provider.provider)} · {provider.model}. {shared}</p>)}
             <div className="okai-composer-row">
               <textarea aria-label={firstTurn ? 'Question' : 'Follow-up question'} rows={2} maxLength={MAX_QUESTION} value={draft}
                   disabled={!canAsk} autoComplete="off" spellCheck={false} onKeyDown={onKey} onChange={event => setDraft(event.target.value)}
                   placeholder={firstTurn ? 'Ask about this workload…' : 'Ask a follow-up about the same evidence…'}/>
               <button type="submit" className="primary-button" disabled={!canAsk || !question.trim()}>
-                {firstTurn ? 'Approve and ask' : 'Send'}</button>
+                {evidenceMode === 'sample' ? 'Consent and send' : firstTurn ? 'Approve and ask' : 'Send'}</button>
             </div>
             <p className="okai-composer-meta">
               <span>{draft.length}/{MAX_QUESTION}</span>
@@ -184,7 +190,8 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
           <div className="okai-section-head"><h2>Limits</h2></div>
           <ul className="okai-limits">
             <li>Read-only. OK AI changes nothing in the cluster.</li>
-            <li>Answers describe the cited observation, not present health or root cause.</li>
+            <li>Only the verified observation is evidence. Model text is an unverified interpretation.</li>
+            <li>Nothing here establishes present health or root cause.</li>
             <li>Hiding this tab or signing out ends the conversation.</li>
             <li>Nothing is stored in the browser.</li>
           </ul>

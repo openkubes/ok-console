@@ -31,6 +31,7 @@
 .okai-observation-head strong { color: var(--ui-success); }
 .okai-observation p { font-size: 13px; }
 .okai-explanation { color: var(--ui-text); }
+.okai-focus { justify-self: start; padding: 1px 8px; border: 1px dashed var(--ui-control-border); border-radius: 999px; color: var(--ui-text-muted); font-size: 11px; }
 .okai-qualifier { padding-top: 6px; border-top: 1px dashed var(--ui-border); color: var(--ui-text-muted) !important; font-size: 12px; }
 .okai-citations { display: flex; flex-wrap: wrap; gap: 6px; }
 .okai-citation { padding: 3px 10px; border: 1px solid var(--ui-control-border); border-radius: 999px; background: var(--ui-surface); color: var(--ui-link);

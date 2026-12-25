@@ -27,7 +27,7 @@ describe('conversational Ask OKAI workspace (presentation only)', () => {
   })
 
   it('sends with Enter, keeps Shift+Enter for a new line, and refuses empty or disallowed sends', () => {
-    const props = base({ messages: [{ question: 'q1', text: 'a1', citations: [] }], followUpsLeft: 2 })
+    const props = base({ messages: [{ question: 'q1', text: 'a1', kind: 'interpretation' }], followUpsLeft: 2 })
     render(<ConversationWorkspace {...props}/>)
     const box = screen.getByRole('textbox', { name: 'Follow-up question' })
     fireEvent.keyDown(box, { key: 'Enter' })
@@ -38,33 +38,40 @@ describe('conversational Ask OKAI workspace (presentation only)', () => {
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(props.onSend).toHaveBeenCalledWith('since when?')
     cleanup()
-    render(<ConversationWorkspace {...base({ messages: [{ question: 'q1', text: 'a1', citations: [] }], followUpsLeft: 0 })}/>)
+    render(<ConversationWorkspace {...base({ messages: [{ question: 'q1', text: 'a1', kind: 'interpretation' }], followUpsLeft: 0 })}/>)
     expect(screen.getByRole('textbox', { name: 'Follow-up question' })).toBeDisabled()
   })
 
-  it('keeps the verified observation separate from the model explanation and opens one source on demand', () => {
-    const props = base({ messages: [{ question: 'q', text: 'The Deployment runs its desired replicas.', observation: '1 of 1 replicas ready at 21:40 UTC',
-      qualification: 'Describes the cited snapshot only.', citations: ['replicas'] }] })
+  it('offers the source only on the verified observation; model text is an unverified interpretation', () => {
+    const props = base({ observation: { text: '1 of 1 replicas ready at 21:40 UTC', qualification: 'Describes the approved snapshot only.', citations: ['replicas'] },
+      messages: [{ question: 'q', text: 'It looks steady.', kind: 'interpretation', focus: 'replicas' }, { question: 'why?', text: 'Not enough evidence.', kind: 'abstention' }] })
     render(<ConversationWorkspace {...props}/>)
-    expect(screen.getByText('Verified observation').closest('.okai-observation')).toHaveTextContent('1 of 1 replicas ready at 21:40 UTC')
-    expect(screen.getByText('The Deployment runs its desired replicas.')).toHaveClass('okai-explanation')
-    fireEvent.click(screen.getByRole('button', { name: 'View source · Replica snapshot' }))
+    const observed = screen.getByLabelText('Verified observation')
+    expect(observed).toHaveTextContent('1 of 1 replicas ready at 21:40 UTC')
+    expect(screen.getAllByRole('button', { name: /View source/ })).toHaveLength(1)
+    fireEvent.click(within(observed).getByRole('button', { name: 'View source · Replica snapshot' }))
     expect(props.onOpenCitation).toHaveBeenCalledWith('replicas')
+    expect(screen.getByText('OK AI · Interpretation, not verified')).toBeInTheDocument()
+    expect(screen.getByText('OK AI · Abstained')).toBeInTheDocument()
+    expect(screen.getByText('Focus · replicas')).toBeInTheDocument()
     cleanup()
     render(<ConversationWorkspace {...base({ citation: { id: 'replicas', detail: '<img src=x onerror=alert(1)>' } })}/>)
     expect(screen.getByLabelText('Source replicas').textContent).toBe('<img src=x onerror=alert(1)>')
     expect(document.querySelector('img')).toBeNull()
   })
 
-  it('states what each evidence mode shares with the provider', () => {
-    render(<ConversationWorkspace {...base({ evidenceMode: 'sample', provider: { provider: 'anthropic', model: 'approved-model' } })}/>)
-    expect(screen.getAllByText(/Only that plan and a fixed example are sent\. No cluster data and not your text\./).length).toBeGreaterThan(0)
+  it('asks for hosted consent on every send and states what leaves', () => {
+    const props = base({ evidenceMode: 'sample', provider: { provider: 'anthropic', model: 'approved-model' }, messages: [{ question: 'q', text: 't', kind: 'interpretation' }] })
+    render(<ConversationWorkspace {...props}/>)
+    expect(screen.getByText(/Consent for this question\./).closest('p')).toHaveTextContent(/Topics, intent, style and language from this and recent questions leave with synthetic counts\. Your raw text and real observations stay private\./)
     expect(screen.getByText('Sample only')).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Question' })).toBeEnabled()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Follow-up question' }), { target: { value: 'and now?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Consent and send' }))
+    expect(props.onSend).toHaveBeenCalledWith('and now?')
   })
 
   it('shows waiting with cancel, and every ending with a fresh start and no composer', () => {
-    const props = base({ phase: 'waiting', messages: [{ question: 'q', citations: [] }] })
+    const props = base({ phase: 'waiting', messages: [{ question: 'q' }] })
     render(<ConversationWorkspace {...props}/>)
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(props.onCancel).toHaveBeenCalled()

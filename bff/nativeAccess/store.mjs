@@ -200,6 +200,23 @@ export function createNativeStore(pool, { installationId, environmentId, tenantI
       })
     },
 
+    // OK-269 Q1 follow-up: withdrawn full administration. Live credentials of the named ServiceAccount on one cluster
+    // (except those of keepUid, the current ServiceAccount) are queued for revocation, so the reconciler deletes their
+    // anchors and they no longer count toward the per-user limit. Audited per grant.
+    async retireServiceAccount({ clusterUid, serviceAccount, keepUid, requestId }) {
+      return transaction(pool, async (db) => {
+        await durable(db)
+        const { rows } = await pgQuery(db, `UPDATE ok_console.local_gateway_credentials SET native_state = 'RevokePending',
+            revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked')
+          WHERE kind = 'native' AND cluster_uid = $1::uuid AND service_account = $2 AND native_state IN ('Starting', 'Issued')
+            AND ($3::uuid IS NULL OR service_account_uid IS DISTINCT FROM $3::uuid)
+            AND (environment_id IS NULL OR environment_id = $4) AND (tenant_id IS NULL OR tenant_id = $5)
+          RETURNING ${NATIVE_COLUMNS}`, [clusterUid, serviceAccount, keepUid ?? null, environmentId, tenantId])
+        await audited(rows, requestId, 'native-serviceaccount-withdrawn', 'revoke-pending', 202)(db)
+        return rows.length
+      })
+    },
+
     async list(accountId, clusterUid) {
       const result = await pgQuery(pool, `SELECT ${CREDENTIAL_COLUMNS} FROM ok_console.local_gateway_credentials
         WHERE kind = 'native' AND account_id = $1::uuid AND cluster_uid = $2::uuid ORDER BY issued_at DESC, grant_id LIMIT ${CREDENTIAL_LIST_LIMIT}`,

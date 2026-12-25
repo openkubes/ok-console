@@ -36,9 +36,10 @@ const claimsOf = (token: string) => JSON.parse(Buffer.from(token.split('.')[1], 
 // A Kubernetes API for the issuer: anchor Secrets and Secret-bound TokenRequests; `authenticate` is what kubectl meets.
 function fakeCluster() {
   const secrets = new Map<string, string>()
-  const behaviour = { keepOnDelete: false }
+  const behaviour = { keepOnDelete: false, superAdmin: 'allowed' as 'allowed' | 'denied' | 'error' }
+  const reviews: unknown[] = []
   return {
-    secrets, behaviour,
+    secrets, behaviour, reviews,
     authenticate(token: string) {
       const bound = claimsOf(token)['kubernetes.io']?.secret
       return bound && secrets.get(bound.name) === bound.uid ? 200 : 401
@@ -56,6 +57,11 @@ function fakeCluster() {
         const now = Math.floor(Date.now() / 1000)
         return { status: 201, json: { status: { token: jwt({ sub: `system:serviceaccount:openkubes-access:${minted[1]}`, aud: [AUD], iat: now, exp: now + ref.expirationSeconds,
           'kubernetes.io': { namespace: 'openkubes-access', serviceaccount: { name: minted[1], uid: SA_UID[minted[1]] }, secret: { name: ref.boundObjectRef.name, uid: ref.boundObjectRef.uid } } }) } } }
+      }
+      if (method === 'POST' && path === '/apis/authorization.k8s.io/v1/namespaces/kube-system/localsubjectaccessreviews') {
+        reviews.push(body)
+        if (behaviour.superAdmin === 'error') throw new Error('ECONNRESET')
+        return { status: 201, json: { status: { allowed: behaviour.superAdmin === 'allowed' } } }
       }
       const anchor = /^\/api\/v1\/namespaces\/openkubes-access\/secrets\/([a-z0-9-]+)$/.exec(path)
       if (method === 'DELETE' && anchor) {
@@ -118,6 +124,12 @@ function memoryStore(accounts: Record<string, { enabled: boolean, superAdmin: bo
     list: async (account: string) => [...grants.values()].filter(row => row.account_id === account)
       .map(row => ({ grantId: row.grant_id, state: row.native_state === 'RevokePending' ? 'RevocationPending' : row.native_state === 'Issued' ? 'Active' : row.native_state })),
     retire: async () => 0,
+    retireServiceAccount: async ({ serviceAccount, keepUid }: { serviceAccount: string, keepUid: string | null }) => {
+      const rows = [...grants.values()].filter(row => row.service_account === serviceAccount && ['Starting', 'Issued'].includes(row.native_state) &&
+        (keepUid === null || row.service_account_uid !== keepUid))
+      for (const row of rows) { row.native_state = 'RevokePending'; log(row, 'native-serviceaccount-withdrawn') }
+      return rows.length
+    },
     interrupted: async () => [],
     pending: async () => [...grants.values()].filter(row => row.native_state === 'RevokePending'),
   }
@@ -137,6 +149,7 @@ async function setup({ superAdmin = false, ready = true, prepare = 'ok' as 'ok' 
   const store = memoryStore({ [DEV]: { enabled: true, superAdmin: false, revision: 1 }, [ROOT]: { enabled: true, superAdmin: true, revision: 1 },
     [PLAIN_ADMIN]: { enabled: true, superAdmin: false, revision: 1 } })
   const mode = { prepare }
+  const clock = { now: Date.now() }
   const kubeconfig = { prepare: async () => {
     if (mode.prepare === 'stale') throw new KubeconfigDenied('OBSERVATION_UNVERIFIED')
     if (mode.prepare === 'revoked') throw new KubeconfigDenied('INACTIVE_ENROLLMENT')
@@ -152,7 +165,7 @@ async function setup({ superAdmin = false, ready = true, prepare = 'ok' as 'ok' 
     csrfDigest: digestSessionValue(CSRF) })
   const access = createNativeAccess({ profiles, registry, store, kubeconfig, expectedOrigin: ORIGIN, readCatalogue: async () => ({}),
     authorize: async () => ({ allowed: true, sessionId: context().sessionId }), sessions: { resolve: async () => context() },
-    environmentId: route.environmentId, tenantId: route.tenantId, issuance: () => issuance, consoleMapping })
+    environmentId: route.environmentId, tenantId: route.tenantId, issuance: () => issuance, consoleMapping, now: () => clock.now })
   const call = async (method: string, suffix = '', as = DEV) => {
     who = as
     let status = 0
@@ -163,7 +176,7 @@ async function setup({ superAdmin = false, ready = true, prepare = 'ok' as 'ok' 
       headers: { cookie: 'c', origin: ORIGIN, 'x-csrf-token': CSRF } } as never, response: response as never })
     return { status, headers, body, json: (() => { try { return JSON.parse(body) } catch { return undefined } })() }
   }
-  return { access, call, cluster, store, state, mode }
+  return { access, call, cluster, store, state, mode, clock }
 }
 
 // A Console assignment of DEV on the cluster (as accessAssignments.mapping returns it); the test checks it never changes.
@@ -283,6 +296,40 @@ describe('owner-authorized Super Admin administration', () => {
     // A Developer and a plain Administrator never get the Super Admin mapping.
     expect(claimsOf(tokenOf((await call('POST', '', DEV)).body)).sub).toBe('system:serviceaccount:openkubes-access:ok-dev-0123456789ab')
     expect((await call('GET', '-availability', PLAIN_ADMIN)).json).toEqual({ error: { code: 'NOT_PROVISIONED' } })
+  })
+
+  it('OK-269 Q1: owner withdrawal on the cluster ends cluster-admin availability within the check interval, without a restart', async () => {
+    const { call, cluster, clock } = await setup({ superAdmin: true })
+    expect((await call('GET', '-availability', ROOT)).json).toMatchObject({ access: 'cluster-admin' })
+    expect(cluster.reviews[0]).toMatchObject({ kind: 'LocalSubjectAccessReview', spec: { user: 'system:serviceaccount:openkubes-access:ok-super-admin',
+      resourceAttributes: { namespace: 'kube-system', verb: '*', group: '*', resource: '*' } } })
+    // The owner deletes the ClusterRoleBinding (and ServiceAccount): denied at the next check.
+    cluster.behaviour.superAdmin = 'denied'
+    expect((await call('GET', '-availability', ROOT)).json).toMatchObject({ access: 'cluster-admin' })
+    clock.now += 10_001
+    expect((await call('GET', '-availability', ROOT)).json).toEqual({ error: { code: 'NOT_PROVISIONED' } })
+    expect((await call('POST', '', ROOT)).status).toBe(404)
+    // Unknown (the review fails) never offers cluster-admin either.
+    cluster.behaviour.superAdmin = 'error'
+    clock.now += 10_001
+    expect((await call('GET', '-availability', ROOT)).json).toEqual({ error: { code: 'NOT_PROVISIONED' } })
+  })
+
+  it('OK-269 Q1: credentials of withdrawn full administration are revoked and stop counting toward the limit; never on unknown', async () => {
+    const { access, call, cluster, store, clock } = await setup({ superAdmin: true })
+    for (let i = 0; i < 2; i++) expect((await call('POST', '', ROOT)).status).toBe(200)
+    // Unknown: nothing is withdrawn.
+    cluster.behaviour.superAdmin = 'error'
+    clock.now += 10_001
+    await access.reconcile()
+    expect([...store.grants.values()].filter(row => row.native_state === 'Issued')).toHaveLength(2)
+    // Denied: both are queued and their anchors deleted by the same pass.
+    cluster.behaviour.superAdmin = 'denied'
+    clock.now += 10_001
+    await access.reconcile()
+    expect([...store.grants.values()].map(row => row.native_state)).toEqual(['Revoked', 'Revoked'])
+    expect(store.audit.filter(entry => entry.operation === 'native-serviceaccount-withdrawn')).toHaveLength(2)
+    expect(cluster.secrets.size).toBe(0)
   })
 
   it('a demoted or disabled Super Admin loses the mapping; a demotion during issuance cancels delivery', async () => {

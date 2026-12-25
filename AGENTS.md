@@ -6,6 +6,7 @@
 - For tests that mutate state, set a timeout, clean up the test-owned process tree and verify restoration against a recorded baseline.
 - Keep personal machine paths, credentials and private infrastructure details out of publishable files.
 - Obtain explicit human approval for merges, production changes and destructive operations.
+- CI runs automatically only after a merge into `main`; pull requests rely on focused local tests and independent review (`gh workflow run verify.yaml --ref <branch>` when the full suite is needed first). A red `main` comes first: fix forward or revert before merging anything else.
 
 ## ok-shared development environment
 

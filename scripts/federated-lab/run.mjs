@@ -181,8 +181,9 @@ const kubectlAs = async (browser, kubeconfig, username, password, args) => {
     // The browser step failed: stop kubectl/kubelogin (and its callback listener) before rethrowing.
     await stopProcessGroups([child.pid]); throw error
   }
-  // Bounded: kubectl that does not exit within 90 s is stopped and reported as a timeout.
-  const code = await Promise.race([exit, sleep(Math.min(90_000, left())).then(() => 'timeout')])
+  // Bounded: kubectl that does not exit within 240 s is stopped and reported as a timeout. The bound exceeds kubelogin's
+  // own 180 s authentication timeout: after a 401, kubectl re-runs the plugin, which waits that long for a second login.
+  const code = await Promise.race([exit, sleep(Math.min(240_000, left())).then(() => 'timeout')])
   if (code === 'timeout') await stopProcessGroups([child.pid])
   return { code, stdout: stdout.trim(), stderr: stderr.trim().split('\n').filter(line => !/memcache\.go/.test(line)).slice(-2).join(' | ') }
 }

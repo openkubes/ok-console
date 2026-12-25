@@ -394,6 +394,29 @@ describe('OpenKubes Console', () => {
     expect(within(nav).queryByText('Administration')).toBeNull()
   })
 
+  it('offers the GitOps and Skills roadmap preview, marked Planned, after Evidence & Audit in live mode (OK-270 Track A)', async () => {
+    const snapshot = structuredClone(platformFixture)
+    const getSnapshot = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue({ ...snapshot, source: 'bff' })
+    dataMode.value = 'bff'
+    window.location.hash = '#/gitops-skills'
+    try {
+      await renderSignedIn()
+      expect(await screen.findByRole('heading', { level: 1, name: 'GitOps and Skills' })).toBeInTheDocument()
+      expect(screen.getByText('Target release: v1.3 (tentative)')).toBeInTheDocument()
+      const nav = screen.getByRole('navigation', { name: 'Primary navigation' })
+      const link = within(nav).getByRole('link', { name: /GitOps and Skills/ })
+      expect(link).toHaveAttribute('href', '#/gitops-skills')
+      expect(link).toHaveAttribute('aria-current', 'page')
+      expect(within(link).getByText('Planned')).toBeInTheDocument()
+      const text = nav.textContent ?? ''
+      expect(text.indexOf('GitOps and Skills')).toBeGreaterThan(text.indexOf('Evidence & Audit'))
+      expect(text.indexOf('Extensions')).toBeGreaterThan(text.indexOf('GitOps and Skills'))
+    } finally {
+      getSnapshot.mockRestore()
+      dataMode.value = 'fixture'
+    }
+  })
+
   it('offers no Create Cluster: provisioning belongs to OK CLI and GitOps', async () => {
     window.location.hash = '#/create'
     await renderSignedIn()

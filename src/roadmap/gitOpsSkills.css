@@ -32,3 +32,5 @@
 .roadmap-built li { border: 1px dashed var(--ui-control-border, var(--ui-border)); border-radius: var(--ui-radius, 10px); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; line-height: 1.5; color: var(--ui-text-muted); }
 .roadmap-built strong { color: var(--ui-text); }
 .roadmap-footer { margin: 0; border-top: 1px solid var(--ui-border); padding-top: 14px; font-size: 13px; color: var(--ui-text-muted); }
+/* The Planned badge inside a sidebar entry's label (also shown in the collapsed sidebar's tooltip). */
+.sidebar nav .roadmap-badge { margin-left: 4px; padding: 1px 7px; font-size: 10px; vertical-align: 1px; }

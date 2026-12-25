@@ -3,10 +3,11 @@ import type { EventItem } from '../../../bff/resourceInventory.mjs'
 import { formatObservedAt } from '../../formatObservedAt'
 import { DataTable, type Column } from '../../ui/DataTable'
 import { ScopeSelect } from '../../ui/ScopeSelect'
+import { explorerHref } from '../shared/explorerHref'
 import { StateMessage } from '../../ui/StateMessage'
 import { age, statusOf, type ObservedResourceInventory } from '../resourceExplorer/model'
 import { StatusBadge } from '../resourceExplorer/StatusBadge'
-import { eventObject, explorerHref, reasons } from './model'
+import { eventObject, reasons } from './model'
 
 type Filter = { type: '' | 'Warning' | 'Normal', kind: string, reason: string }
 const newestFirst = (a: EventItem, b: EventItem) => (b.lastSeen ?? '').localeCompare(a.lastSeen ?? '')
@@ -20,8 +21,8 @@ export function EventsTab({ inventory, clusterId, clusterName, namespace }: { in
   // released Event carries its name. The Event row itself is kept.
   const objects = useMemo(() => new Map(released.map(event => [event.uid, eventObject(inventory, event)?.link])), [inventory, released])
   if (value.status !== 'observed') return <StateMessage kind={value.status === 'withheld' ? 'denied' : 'unavailable'}>{value.status === 'withheld'
-    ? 'Events are not released to this session: Kubernetes does not allow listing Events in any namespace assigned to you.'
-    : 'Events were not reported for this cluster: the API is unavailable or the cluster\'s Producer does not report them.'}</StateMessage>
+    ? "Hidden — you don't have access. Kubernetes does not allow you to list Events in your namespaces."
+    : 'Events are not reported by this cluster: the API is unavailable or the OpenKubes Producer does not report them.'}</StateMessage>
   if (!released.length) return <StateMessage kind="empty">No Events were observed on {clusterName}{namespace ? ` in namespace ${namespace}` : ' in the namespaces released to this session'}.</StateMessage>
   const rows = released.filter(event => (!filter.type || event.type === filter.type) && (!filter.kind || event.object.kind === filter.kind)
     && (!filter.reason || (event.reason ?? 'Unknown') === filter.reason))
@@ -33,7 +34,7 @@ export function EventsTab({ inventory, clusterId, clusterName, namespace }: { in
     { id: 'reason', header: 'Reason', rowHeader: true, sortValue: event => event.reason ?? '', cell: event => event.reason ?? 'Unknown' },
     { id: 'object', header: 'Object', sortValue: event => `${event.object.kind}/${objects.get(event.uid)?.name ?? ''}`, cell: event => {
       const link = objects.get(event.uid)
-      return <span className="observability-object"><span className="observability-kind">{event.object.kind}</span>
+      return <span className="observability-object"><span className="addon-kind">{event.object.kind}</span>
         {link ? <a className="text-button" href={explorerHref(clusterId, link)}>{link.name}</a>
           : <span className="addon-muted" title="The object is not released to you, or is no longer listed">Name not shown</span>}</span>
     } },
@@ -44,7 +45,7 @@ export function EventsTab({ inventory, clusterId, clusterName, namespace }: { in
   ]
   const narrowed = [filter.type && `type ${filter.type}`, filter.kind && `kind ${filter.kind}`, filter.reason && `reason ${filter.reason}`].filter(Boolean).join(', ')
   return <div className="observability-events">
-    <section className="observability-section" aria-labelledby="observability-reasons">
+    <section className="addon-section" aria-labelledby="observability-reasons">
       <h2 id="observability-reasons">Top reasons</h2>
       <div className="observability-reasons" role="group" aria-label="Filter by reason">
         {summary.map(item => <button key={item.reason} type="button" aria-pressed={filter.reason === item.reason}

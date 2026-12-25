@@ -1,6 +1,7 @@
+import { explorerHref } from '../shared/explorerHref'
 import { describe, expect, it } from 'vitest'
 import { resourceInventoryFixture } from '../resourceExplorer/fixture'
-import { eventObject, explorerHref, formatBytes, formatCores, nodeResources, overview, parseQuantity, reasons } from './model'
+import { eventObject, formatBytes, formatCores, nodeResources, overview, parseQuantity, reasons } from './model'
 
 const inventory = () => resourceInventoryFixture('cluster-a', '2026-12-25T10:00:00Z')
 

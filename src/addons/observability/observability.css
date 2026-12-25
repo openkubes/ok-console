@@ -1,30 +1,10 @@
 /* Observability add-on: stat tiles, a thin segmented bar, lists and tables. Design tokens only (light, dark, high contrast). */
 .observability .tabs { margin-bottom: 0; }
 .observability .ui-tab-panel { display: grid; gap: var(--ui-space-4); min-width: 0; padding-top: var(--ui-space-4); }
-.observability-observed { align-self: center; color: var(--ui-text-muted); font-size: 11px; }
 .observability-overview, .observability-events, .observability-metrics { display: grid; gap: var(--ui-space-4); min-width: 0; }
 
-.observability-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--ui-space-3); }
-.observability-tile { display: grid; align-content: start; gap: var(--ui-space-2); padding: var(--ui-space-4); border: 1px solid var(--ui-border);
-  border-top: 3px solid var(--ui-neutral); border-radius: var(--ui-panel-radius, var(--ui-radius)); background: var(--ui-surface); }
-.observability-tile.observability-tone-ready { border-top-color: var(--ui-success); }
-.observability-tile.observability-tone-pending { border-top-color: var(--ui-warning); }
-.observability-tile.observability-tone-failed { border-top-color: var(--ui-danger); }
-.observability-tile header { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2); }
-.observability-tile h3 { margin: 0; color: var(--ui-text-muted); font-size: 12px; font-weight: 700; }
-.observability-figure { color: var(--ui-text); font-family: var(--ui-font-heading, inherit); font-size: 30px; font-weight: 650; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.observability-tile p { margin: 0; color: var(--ui-text-muted); font-size: 12px; line-height: 1.4; }
 
 .observability-columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--ui-space-3); align-items: start; }
-.observability-section { display: grid; gap: var(--ui-space-3); min-width: 0; padding: var(--ui-space-4); border: 1px solid var(--ui-border);
-  border-radius: var(--ui-panel-radius, var(--ui-radius)); background: var(--ui-surface); }
-.observability-section h2 { margin: 0; font-size: 15px; }
-.observability-subheading { margin: var(--ui-space-2) 0 0; color: var(--ui-text-muted); font-size: 12px; }
-.observability-explainer { margin: 0; padding: var(--ui-space-2) var(--ui-space-3); border-left: 3px solid var(--ui-accent); border-radius: var(--ui-radius);
-  background: var(--ui-accent-soft); color: var(--ui-text); font-size: 12px; line-height: 1.5; }
-.observability-section .workload-scope-note, .observability-section .data-warning { margin: 0; }
-.observability-muted { color: var(--ui-text-muted); }
-.observability-kind { color: var(--ui-text-muted); font-family: var(--ui-font-mono, ui-monospace, monospace); font-size: 11px; }
 .observability .numeric { font-variant-numeric: tabular-nums; }
 
 .observability-attention, .observability-restarts { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
@@ -55,7 +35,7 @@
 .observability-totals div { display: grid; gap: 2px; padding: var(--ui-space-3); border: 1px solid var(--ui-border); border-radius: var(--ui-radius); background: var(--ui-surface-raised); }
 .observability-totals dt { color: var(--ui-text-muted); font-size: 11px; font-weight: 700; }
 .observability-totals dd { margin: 0; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.observability-totals dd.observability-muted { font-size: 11px; font-weight: 500; }
+.observability-totals dd.addon-muted { font-size: 11px; font-weight: 500; }
 
 .observability-reasons { display: flex; flex-wrap: wrap; gap: var(--ui-space-2); }
 .observability-reason { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--ui-border);
@@ -100,13 +80,12 @@
 @media (forced-colors: active) { .obs-swatch { forced-color-adjust: none; border: 1px solid CanvasText; } }
 
 @media (max-width: 1100px) {
-  .observability-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .observability-columns { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
-  .observability-tiles, .observability-totals { grid-template-columns: minmax(0, 1fr); }
+  .observability-totals { grid-template-columns: minmax(0, 1fr); }
   .observability-attention { grid-template-columns: max-content minmax(0, 1fr); }
-  .observability-attention .observability-kind, .observability-attention small { display: none; }
+  .observability-attention .addon-kind, .observability-attention small { display: none; }
 }
 @media (forced-colors: active) {
   .observability-segment, .observability-swatch { forced-color-adjust: none; border: 1px solid CanvasText; }

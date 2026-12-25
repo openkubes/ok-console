@@ -81,19 +81,26 @@ signed `dev-*` tag pipeline below publishes images, and only the maintainer star
    `OK_CONSOLE_TEST_POSTGRES_URL` pointing at a disposable `postgres:16-alpine` container,
    the CI image. Browser tests (`pnpm test:e2e`) use ports 8787 and 8789, so stop the local
    Console first (`make dev-down`). Check the change in the running local Console.
-3. **Pull request.** Open a PR against `main`. CI (`verify.yaml`) runs `console` (lint,
-   unit, PostgreSQL, browser, image build) and `ok200-macos`. Both must be green. The
-   owner approves the merge, which is a squash merge. Update the Jira issue with the result.
-4. **Local `main`.** In the canonical checkout, run `git pull --ff-only` and then
+3. **Pull request.** Open a PR against `main`. Pull requests get no automatic CI run: the
+   focused local tests above and an independent review are the pre-merge checks. When a
+   change needs the full suite before merge (workflows, the image, PostgreSQL migrations,
+   broad refactors, or a reviewer asks), start it by hand: `gh workflow run verify.yaml --ref <branch>`.
+   The owner approves the merge, which is a squash merge. Update the Jira issue with the result.
+4. **Main CI.** Every merge into `main` runs the full suite (`verify.yaml`: `console` with
+   lint, unit, PostgreSQL, browser and image build; `ok200-macos`) once, without cancelling
+   the run of an earlier merge. If it fails, fixing forward or reverting that merge comes
+   before any further merge. Security qualification, deployment, signing and release gates
+   are unchanged.
+5. **Local `main`.** In the canonical checkout, run `git pull --ff-only` and then
    `make dev-restart`, so the standard local Console runs `main`.
-5. **Image.** A release maintainer pushes a signed `dev-v*` or `dev-breakglass-v*` tag on a
+6. **Image.** A release maintainer pushes a signed `dev-v*` or `dev-breakglass-v*` tag on a
    `main` commit. `publish-dev-image.yaml` builds, scans, signs and attests the image. Use
    only the printed digest. See [Development image publication](../../deploy/kubernetes/README.md#development-image-publication).
-6. **ok-shared.** A reviewed PR pins that digest in `deploy/kubernetes/overlays/ok-shared-live`.
+7. **ok-shared.** A reviewed PR pins that digest in `deploy/kubernetes/overlays/ok-shared-live`.
    The migration owner applies any new migrations first. Then only the Console Deployment is
    applied. See [Updating the DEV Console on ok-shared](../../deploy/kubernetes/README.md#updating-the-dev-console-on-ok-shared).
    This happens only with the maintainer's approval, and only with a signed digest.
-7. **Evidence.** Keep run evidence under `~/Engineering-Evidence/` and link it from Jira.
+8. **Evidence.** Keep run evidence under `~/Engineering-Evidence/` and link it from Jira.
    Remove merged worktrees.
 
 ## Known reproducibility gaps

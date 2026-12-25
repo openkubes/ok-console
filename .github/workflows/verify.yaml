@@ -1,18 +1,26 @@
 name: verify
 
+# Main-only CI: the full suite runs once after every merge into main. Pull requests and feature branches get no
+# automatic run (local tests and independent review happen before merge); run it on a branch by hand when needed:
+#   gh workflow run verify.yaml --ref <branch>
+# A red main comes first: fix forward or revert before further merges.
 on:
-  pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Every main commit is verified on its own (no cancellation between merges); a newer manual run on the same branch
+# replaces an older one.
 concurrency:
-  group: verify-${{ github.ref }}
-  cancel-in-progress: true
+  group: verify-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Docs-only shortcut for pull request diffs; inactive while pull requests have no automatic run. On main and on
+  # manual runs it is skipped and the full suite runs.
   docs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

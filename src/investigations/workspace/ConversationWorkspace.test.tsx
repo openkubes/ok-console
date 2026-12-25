@@ -19,7 +19,7 @@ describe('conversational Ask OKAI workspace (presentation only)', () => {
     expect(screen.getByRole('link', { name: 'OK AI Hub' })).toHaveAttribute('href', '#/ok-ai')
     const target = screen.getByLabelText('Investigation target')
     expect(within(target).getByText('demo')).toBeInTheDocument()
-    expect(screen.getByText(/Approval required\./)).toHaveTextContent(/Ollama · gpt-oss:20b/)
+    expect(screen.getByText(/Approval required\./).closest('p')).toHaveTextContent(/Ollama · gpt-oss:20b/)
     fireEvent.change(screen.getByRole('textbox', { name: 'Question' }), { target: { value: '  How many replicas?  ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Approve and ask' }))
     expect(props.onSend).toHaveBeenCalledWith('How many replicas?')

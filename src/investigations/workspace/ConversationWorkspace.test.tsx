@@ -94,6 +94,20 @@ describe('conversational Ask OKAI workspace (presentation only)', () => {
     }
   })
 
+  it('offers the conversation mode as one header switch that starts a new conversation', () => {
+    const onGeneral = vi.fn(), onRestart = vi.fn()
+    render(<ConversationWorkspace {...base({ onGeneral, onRestart })}/>)
+    const mode = screen.getByRole('group', { name: 'Conversation mode' })
+    expect(within(mode).getByRole('button', { name: 'This workload' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(mode).getByRole('button', { name: 'This workload' })).toBeDisabled()
+    fireEvent.click(within(mode).getByRole('button', { name: 'General discussion' }))
+    expect(onGeneral).toHaveBeenCalledOnce()
+    expect(screen.getByText(/Switching starts a new conversation and clears this one\./)).toBeInTheDocument()
+    cleanup()
+    render(<ConversationWorkspace {...base({ onGeneral, onRestart, phase: 'waiting', evidenceMode: 'general' })}/>)
+    for (const button of within(screen.getByRole('group', { name: 'Conversation mode' })).getAllByRole('button')) expect(button).toBeDisabled()
+  })
+
   it('holds no authority: no requests, storage, cookies or HTML injection', () => {
     expect(source).not.toMatch(/fetch\(|XMLHttpRequest|localStorage|sessionStorage|indexedDB|document\.cookie|dangerouslySetInnerHTML/)
   })

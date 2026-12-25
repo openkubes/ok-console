@@ -79,3 +79,8 @@
 .okai-composer-meta .text-button { padding: 0; font-size: 12px; }
 .okai-workspace-notice { padding: 0 16px 12px; }
 .okai-bubble--okai[data-kind='abstention'] { border-style: dashed; }
+.okai-mode { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.okai-mode .filter-chip:disabled { cursor: default; }
+.okai-mode .filter-chip[aria-pressed='true']:disabled { opacity: 1; }
+.okai-mode-hint { margin: -4px 0 12px; color: var(--ui-text-muted); font-size: 12px; }
+.okai-bubble--okai:is([data-kind='invalid'], [data-kind='scope']) { border-style: dashed; border-color: color-mix(in srgb, var(--ui-warning) 45%, transparent); }

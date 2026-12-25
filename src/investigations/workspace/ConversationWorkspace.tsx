@@ -104,7 +104,16 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
         <h1 id="okai-workspace-title">Ask OKAI</h1>
         <p>{general ? 'Discuss Kubernetes concepts and possible causes without a workload snapshot.'
           : 'Ask about one approved workload. Only the verified observation is evidence.'}</p></div>
+      {props.onGeneral && <div className="page-title-actions okai-mode" role="group" aria-label="Conversation mode">
+        {([['workload', 'This workload', props.onRestart], ['general', 'General discussion', props.onGeneral]] as const).map(([mode, label, start]) => {
+          const current = (mode === 'general') === general
+          return <button key={mode} type="button" className={`filter-chip${current ? ' active' : ''}`} aria-pressed={current}
+            disabled={phase === 'waiting' || phase === 'starting' || (current && !ended)} onClick={start}>{label}</button>
+        })}
+      </div>}
     </header>
+    {props.onGeneral && <p className="okai-mode-hint">{general ? 'General discussion uses no snapshot and lasts up to 10 minutes.'
+      : 'Workload answers use one approved snapshot for up to 60 seconds.'} Switching starts a new conversation and clears this one.</p>}
 
     {target && <dl className="okai-context-card" aria-label="Investigation target">
       <div><dt>Cluster</dt><dd>{target.cluster}</dd></div>
@@ -186,12 +195,6 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
           <p className="okai-aside-text">{provider ? `${name} · ${provider.model}` : 'Shown once access is verified.'}</p>
           {provider?.endpoint && <p className="okai-aside-text okai-mono">{provider.endpoint}</p>}
           <p className="okai-aside-text"><a href="#/settings">Provider settings</a></p>
-          {props.onGeneral && phase !== 'waiting' && phase !== 'starting' && <p className="okai-aside-text">
-            <button type="button" className="text-button" onClick={general ? props.onRestart : props.onGeneral}>
-              {general ? 'Start new investigation' : 'Start general discussion'}
-            </button>
-            <br/>{general ? 'Requires a fresh approval.' : 'Up to 10 minutes without a snapshot.'} Starting over clears this chat.
-          </p>}
         </section>
         <section className="panel">
           <div className="okai-section-head"><h2>Limits</h2></div>

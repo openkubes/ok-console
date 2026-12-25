@@ -184,10 +184,11 @@ it('starts general discussion with empty state, a separate approval and no snaps
     .mockResolvedValueOnce(reply({id:fresh.id,expires:fresh.expires,messages:[
       {question:'Explain rollouts',kind:'guidance',text:'Rollouts gradually replace Pods.'},
     ]}))
-  fireEvent.click(screen.getByText('Start general discussion'))
+  fireEvent.click(screen.getByRole('button',{name:'General discussion'}))
   expect(screen.queryByText('Previous investigation')).toBeNull()
   expect(screen.queryByText(/approved source/)).toBeNull()
-  await screen.findByText('General discussion')
+  await screen.findByRole('button',{name:'General discussion',pressed:true})
+  expect(screen.getByText(/General discussion uses no snapshot/)).toBeVisible()
   expect(screen.queryByText('2 ready')).toBeNull()
   expect(screen.queryByLabelText('Investigation target')).toBeNull()
   expect(screen.queryByRole('log')).toBeNull()
@@ -199,7 +200,7 @@ it('starts general discussion with empty state, a separate approval and no snaps
   expect(screen.queryByText('View source')).toBeNull()
   expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({decision:'fresh',consent:true,question:'Explain rollouts'})
   expect(fetcher.mock.calls.at(-1)?.[0]).toMatch(/inv-fresh\/turn$/)
-  expect(screen.getByText('Start new investigation')).toBeVisible()
+  expect(screen.getByRole('button',{name:'This workload'})).toBeEnabled()
 })
 
 it('offers a fresh discussion after the observation expires, without auto-sending or restoring a late answer', async()=>{
@@ -220,7 +221,7 @@ it('offers a fresh discussion after the observation expires, without auto-sendin
     expect(screen.queryByRole('log')).toBeNull()
     expect(screen.queryByText('2 ready')).toBeNull()
     expect(screen.queryByText('Late response')).toBeNull()
-    expect(screen.getByText('Start general discussion')).toBeVisible()
+    expect(screen.getByRole('button',{name:'General discussion'})).toBeEnabled()
     expect(fetcher.mock.calls.filter(([url])=>url.endsWith('/investigations'))).toHaveLength(1)
   } finally { vi.useRealTimers() }
 })

@@ -65,6 +65,30 @@ it.each([null, 'nothing', {...answer,refs:[]}, {...answer,refs:['replicas','repl
   'fails closed for missing evidence or invalid model plans %#', value => {
     expect(parsePlan(JSON.stringify(value),sampleCounts)).toBeNull()
   })
+// Exact GPT-OSS outputs from the handback receipts (model-repeat.log index 2 and 10, model-final.log index 12).
+const plan = (focus, text) => JSON.stringify({ focus, text, refs: ['replicas'] })
+it('withholds prose that inverts the server comparison, on both paths', () => {
+  const inverted = 'A rolling update can cause a pod to be ready but not yet available if the update process has just started and the pod has not stayed ready for the controller’s minReadySeconds; the update may also temporarily reduce the available count while new replicas are brought up. This explains why ready is above desired but available is below, even though updated matches desired.'
+  expect(parsePlan(plan('rollout', inverted), sampleCounts)).toBeNull()
+  expect(parsePlan(plan('comparison', 'There are more ready pods than desired.'), sampleCounts)).toBeNull()
+  expect(parsePlan(plan('comparison', 'Desired is below ready.'), sampleCounts)).toBeNull()
+  expect(parsePlan(plan('comparison', 'Ready is below desired while updated matches desired, so some Pods are not yet Ready.'), sampleCounts))
+    .toEqual({ focus: 'comparison', text: 'Ready is below desired while updated matches desired, so some Pods are not yet Ready.' })
+  const local = { desired: 2, ready: 3, available: 3, updated: 2, observedAt: 't' }
+  expect(parsePlan(plan('comparison', 'Ready is above desired.'), local)).toEqual({ focus: 'comparison', text: 'Ready is above desired.' })
+  expect(parsePlan(plan('comparison', 'Fewer ready pods than desired.'), local)).toBeNull()
+})
+it('withholds prose that presents the comparisons as proof of a rollout, but keeps a rollout hypothesis', () => {
+  const overclaim = 'If a rollout is happening, the updated count will match desired while ready and available lag behind; you can verify this by inspecting the Deployment’s rollout status, checking the revision history, and looking for a pending or progressing condition. Comparing the ready and available counts to the desired will confirm whether the rollout is still in progress or has stalled.'
+  expect(parsePlan(plan('rollout', overclaim), sampleCounts)).toBeNull()
+  const hypothesis = 'A rollout is one possible explanation. Review the Deployment rollout status and revision history to confirm or rule it out.'
+  expect(parsePlan(plan('rollout', hypothesis), sampleCounts)).toEqual({ focus: 'rollout', text: hypothesis })
+})
+it('keeps rejecting commands and placeholders in model prose', () => {
+  const command = 'Check the Deployment’s revision history with `kubectl rollout history deployment/<name>` to see if a new ReplicaSet was created.'
+  expect(parsePlan(plan('rollout', command), sampleCounts)).toBeNull()
+})
+
 it('rejects ambiguous repeated keys and claims without data',()=>{
   expect(parsePlan('{"focus":"ready","focus":"time","text":"at the snapshot","refs":["replicas"]}',facts)).toBeNull()
   expect(parsePlan(JSON.stringify(answer),{...facts, ready:null})).toBeNull()

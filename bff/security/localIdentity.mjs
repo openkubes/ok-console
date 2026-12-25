@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { classifyPgError } from './pgFailure.mjs'
 import { createKdf } from './kdf.mjs'
 import { CREDENTIAL_COLUMNS, CREDENTIAL_LIST_LIMIT, GRANT_ID, credentialView } from '../accessGateway/credentials.mjs'
+import { scopeDirectory } from './directory.mjs'
 
 export const LOCAL_IDENTITY_HASH = { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
 const READER = ['platform.read', 'clusters.read', 'evidence.read']
@@ -84,18 +85,8 @@ export class LocalIdentity {
     } else if (context.subject.method !== 'Bootstrap' || permission === ADMIN
       || context.authorizationRevision !== this.authorizationRevision) throw new IdentityError(403)
   }
-  // The directory shows only this installation's environment and tenant. Entries are tagged with their environment and
-  // tenant(s) by the runtime; an untagged or foreign entry is omitted (fail closed). Only allowlisted fields leave the server.
-  directoryView() {
-    const { environmentId, tenantIds: [tenantId] } = this.scope
-    const { federated = [], kubernetesAccounts = [] } = this.directory()
-    return {
-      federated: federated.filter(subject => subject.environmentId === environmentId && Array.isArray(subject.tenantIds) && subject.tenantIds.includes(tenantId))
-        .map(({ identityId, displayName, providerId, subjectId, permissions }) => ({ identityId, displayName, providerId, subjectId, permissions: [...permissions] })),
-      kubernetesAccounts: kubernetesAccounts.filter(account => account.environmentId === environmentId && account.tenantId === tenantId)
-        .map(({ clusterId, clusterName, providerId, subjectId, serviceAccount, namespace }) => ({ clusterId, clusterName, providerId, subjectId, serviceAccount, namespace })),
-    }
-  }
+  // The directory shows only this installation's environment and tenant (bff/security/directory.mjs).
+  directoryView() { return scopeDirectory(this.directory(), this.scope) }
   async manage(operation, context, input, correlationId) {
     if (operation === 'recover' && !this.recoveryEnabled) throw new IdentityError(403)
     const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : operation === 'set-policy' ? POLICY : ADMIN

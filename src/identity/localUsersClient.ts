@@ -15,11 +15,10 @@ export type KubeconfigCredential = {
 }
 
 /** D3 directory: owner-controlled configuration, read-only. */
-export type FederatedSubject = { identityId: string, displayName: string, providerId: string, subjectId: string, permissions: string[] }
-export type KubernetesAccount = { clusterId: string, clusterName: string, providerId: string, subjectId: string, serviceAccount: string, namespace: string | null }
-export type Directory = { federated: FederatedSubject[], kubernetesAccounts: KubernetesAccount[] }
-/** Native mappings name a Local account by this provider ID and the account ID (ADR-046 two-role access). */
-export const LOCAL_PROVIDER_ID = 'installation-local'
+export type KubernetesAccount = { clusterId: string, clusterName: string, serviceAccount: string, namespace: string | null }
+/** Mappings are joined on the server: no raw IdP subject IDs reach the browser. */
+export type FederatedSubject = { identityId: string, displayName: string, providerId: string, permissions: string[], kubernetesAccounts: KubernetesAccount[] }
+export type Directory = { federated: FederatedSubject[], localAccounts: (KubernetesAccount & { accountId: string })[] }
 
 export const localUsersEnabled = ['local', 'local-oidc'].includes(String(import.meta.env.VITE_CONSOLE_AUTH_MODE))
 

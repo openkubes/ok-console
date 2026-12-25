@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { createLocalUsersClient, LOCAL_PROVIDER_ID, LocalUsersError, type CredentialPolicy, type Directory, type IssuedReset, type KubeconfigCredential, type KubernetesAccount, type LocalUser, type Role } from './localUsersClient'
+import { createLocalUsersClient, LocalUsersError, type CredentialPolicy, type Directory, type IssuedReset, type KubeconfigCredential, type KubernetesAccount, type LocalUser, type Role } from './localUsersClient'
 import { CredentialList } from '../kubeconfig/CredentialList'
 import { credentialName } from '../kubeconfig/credentialName'
 import { DataTable } from '../ui/DataTable'
@@ -158,8 +158,6 @@ function KubernetesAccounts({ accounts }: { accounts: KubernetesAccount[] }) {
   return <ul className="local-users-mappings">{accounts.map(account => <li key={`${account.clusterId}/${account.serviceAccount}`}>
     <strong>{account.clusterName}</strong><span>ServiceAccount <code>{account.serviceAccount}</code>{account.namespace ? <> in <code>{account.namespace}</code></> : null}</span></li>)}</ul>
 }
-const accountsOf = (directory: Directory | undefined, providerId: string, subjectId: string) =>
-  directory?.kubernetesAccounts.filter(account => account.providerId === providerId && account.subjectId === subjectId) ?? []
 
 type Filter = 'All' | 'Enabled' | 'Disabled' | 'Administrators'
 const FILTERS: readonly Filter[] = ['All', 'Enabled', 'Disabled', 'Administrators']
@@ -287,9 +285,9 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
       <div className="local-users-table" role="region" aria-label="Federated user identities" tabIndex={0}><table>
         <thead><tr><th scope="col">Name</th><th scope="col">Provider</th><th scope="col">Console permissions</th><th scope="col">Kubernetes accounts</th></tr></thead>
         <tbody>{directory.federated.map(subject => {
-          const mapped = accountsOf(directory, subject.providerId, subject.subjectId)
-          return <tr key={`${subject.providerId}/${subject.subjectId}`}>
-            <th scope="row">{subject.displayName}<small>Subject {subject.subjectId}</small></th>
+          const mapped = subject.kubernetesAccounts
+          return <tr key={`${subject.providerId}/${subject.identityId}`}>
+            <th scope="row">{subject.displayName}<small>Identity {subject.identityId}</small></th>
             <td>{subject.providerId}</td>
             <td>{subject.permissions.join(', ') || '—'}</td>
             <td>{mapped.length ? mapped.map(account => `${account.clusterName}: ${account.serviceAccount}${account.namespace ? ` (${account.namespace})` : ''}`).join('; ') : 'None'}</td>
@@ -321,7 +319,7 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
             </dl>
             {directory && <section className="local-users-drawer-subsection" aria-label={`Kubernetes accounts of ${selected.username}`}>
               <h3>Kubernetes accounts</h3>
-              <KubernetesAccounts accounts={accountsOf(directory, LOCAL_PROVIDER_ID, selected.id)}/>
+              <KubernetesAccounts accounts={directory?.localAccounts.filter(account => account.accountId === selected.id) ?? []}/>
             </section>}
             {self ? <p className="local-users-hint">Your own role and status are changed by another administrator. Change your password below the user list.</p>
               : <div className="local-users-actions local-users-drawer-actions">

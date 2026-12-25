@@ -18,6 +18,20 @@ describe('OK-214 ordinary-local startup boundary', () => {
   ])('rejects forbidden configuration even with a disposable-cluster acknowledgement: %j', (override) => {
     expect(()=>validateLocalIdentityProfile({...env,OK_CONSOLE_DISPOSABLE_LOCAL_CLUSTER_ACKNOWLEDGED:'true',...override})).toThrow()
   })
+  it('accepts the standalone in-cluster profile only with TLS PostgreSQL, no exceptional access and no TOTP alternatives', () => {
+    const standalone = { OK_CONSOLE_LOCAL_IDENTITY_ENABLED:'true', OK_CONSOLE_PROFILE:'standalone', NODE_ENV:'production', OK_CONSOLE_SESSION_STORE_MODE:'postgres',
+      OK_CONSOLE_ORIGIN:'https://console.example.com', OK_CONSOLE_BFF_HOST:'0.0.0.0', KUBERNETES_SERVICE_HOST:'10.0.0.1' }
+    expect(validateLocalIdentityProfile(standalone)).toBe(true)
+    expect(validateLocalIdentityProfile({ ...standalone, OK_CONSOLE_OIDC_ENABLED:'true' })).toBe(true)
+    for (const override of [{NODE_ENV:'development'}, {OK_CONSOLE_ORIGIN:'http://console.example.com'}, {OK_CONSOLE_ORIGIN:'https://console.example.com/x'},
+      {OK_CONSOLE_SESSION_STORE_MODE:'disabled'}, {OK_CONSOLE_DEV_PROTOTYPE_ENABLED:'true'}, {OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION:'true'},
+      {OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK:'true'}, {OK_CONSOLE_LOCAL_ACCESS_MODE:'bootstrap'}, {OK_CONSOLE_LOCAL_ACCESS_MODE:'breakglass'},
+      {OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED:'true'}, {OK_CONSOLE_DEPLOYMENT_POLICY:'observed-read-only'},
+      {OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE:'password-single-operator'}, {OK_CONSOLE_LOCAL_SINGLE_OPERATOR:'true'},
+      {OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256:'a'.repeat(64)}, {OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE:'/ca.pem'}, {OK_CONSOLE_LOCAL_CANONICAL:'true'}]) {
+      expect(() => validateLocalIdentityProfile({ ...standalone, ...override }), JSON.stringify(override)).toThrow()
+    }
+  })
   it('never allows CLI plaintext, public endpoints or URL credential material', () => {
     for (const origin of ['http://127.0.0.1','https://example.com','https://name:password@127.0.0.1']) expect(()=>new LocalIdentityClient({origin})).toThrow()
   })
@@ -51,6 +65,28 @@ describe('OK-260 user-management routes', () => {
     expect(identity.manage).not.toHaveBeenCalled()
     expect(await call(handler, 'delete')).toBe(404)
     expect(await call(handler, 'redeem', { method: 'GET' })).toBe(405)
+  })
+  it('resolves an enrolment-limited session only for the MFA enrolment operations', async () => {
+    const resolve = vi.fn(async () => null)
+    const identity = { enrolMfa: vi.fn(), confirmMfa: vi.fn(), manage: vi.fn(), changePassword: vi.fn() }
+    const handler = createLocalIdentityHttp({ identity, sessions: { resolve }, expectedOrigin: origin })
+    for (const operation of ['mfa-enrol', 'mfa-confirm', 'reset-mfa', 'change-password', 'create']) expect(await call(handler, operation)).toBe(401)
+    expect(resolve.mock.calls.map(([, options]) => options)).toEqual([{ touch: false, enrolment: true }, { touch: false, enrolment: true },
+      { touch: false }, { touch: false }, { touch: false }])
+    expect(identity.enrolMfa).not.toHaveBeenCalled()
+    expect(identity.confirmMfa).not.toHaveBeenCalled()
+    expect(await call(handler, 'mfa-enrol', { method: 'GET' })).toBe(405)
+  })
+  it('answers an enrolment-limited login without a session projection', async () => {
+    let status, body, headers
+    const response = { writeHead: (code, value) => { status = code; headers = value }, end: (value) => { body = value }, headersSent: false }
+    const identity = { login: vi.fn(async () => ({ cookie: 'c', csrfCookie: 'x', session: { data: { subject: { displayName: 'admin-one' } } }, mfaEnrolmentRequired: true })) }
+    const handler = createLocalIdentityHttp({ identity, sessions: { resolve: async () => null }, expectedOrigin: origin })
+    const request = Object.assign((async function* () { yield Buffer.from('{"username":"admin-one","password":"p"}') })(), { method: 'POST', headers: { origin, 'content-type': 'application/json' }, socket: {} })
+    await handler({ request, response, pathname: '/api/console/v0/local-identity/login', correlationId: 'test' })
+    expect(status).toBe(200)
+    expect(JSON.parse(body)).toEqual({ mfaEnrolmentRequired: true })
+    expect(headers['Set-Cookie']).toEqual(['c', 'x'])
   })
   it('keeps every operation except login closed when management is disabled', async () => {
     const identity = { redeem: vi.fn() }

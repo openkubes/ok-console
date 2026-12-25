@@ -52,5 +52,5 @@ else:
 _, status = os.waitpid(child, 0)
 os.close(terminal)
 assert request['password'].encode() not in output, 'Credential echoed by CLI'
-assert os.waitstatus_to_exitcode(status) == 0, 'CLI failed'
+assert os.waitstatus_to_exitcode(status) == request.get('exit', 0), 'CLI exit status differs'
 sys.stdout.buffer.write(output)

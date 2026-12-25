@@ -1,6 +1,10 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { randomBytes, randomUUID, scryptSync, X509Certificate } from 'node:crypto'
 import pg from 'pg'
+import { SessionEnvelopeCodec } from '../../bff/security/envelope.mjs'
+import { sealLocalTotp } from '../../bff/security/localIdentity.mjs'
+import { base32Encode } from '../../bff/security/totp.mjs'
+import { writeTotpSecret } from '../dev/localTotp.mjs'
 
 const root = process.env.LAB_ROOT
 const file = async name => readFile(root + '/' + name, 'utf8')
@@ -28,8 +32,12 @@ try {
     const salt = randomBytes(32)
     const password = (await file(passwordFile)).trim()
     const verifier = scryptSync(password, salt, 32, { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 })
-    await database.query(`INSERT INTO ok_identity.accounts (id, username, salt, verifier, hash_profile)
-      VALUES ($1, $2, $3, $4, 'scrypt-v1')`, [id, username, salt.toString('base64'), verifier.toString('base64')])
+    // Mandatory Local TOTP: a confirmed factor sealed with the lab session envelope key; the secret goes to a 0600 file.
+    const totp = randomBytes(20)
+    const sealed = sealLocalTotp(new SessionEnvelopeCodec({ primaryKeyId: 'lab', keys: JSON.parse(await file('keys.json')) }), id, totp)
+    await writeTotpSecret(`${root}/${username}.totp`, base32Encode(totp))
+    await database.query(`INSERT INTO ok_identity.accounts (id, username, salt, verifier, hash_profile, totp_key_id, totp_secret, totp_confirmed)
+      VALUES ($1, $2, $3, $4, 'scrypt-v1', $5, $6, true)`, [id, username, salt.toString('base64'), verifier.toString('base64'), sealed.keyId, sealed.ciphertext])
   }
   if (process.env.LAB_DB_TLS === 'true') {
     const candidatePassword = (await file('candidate-db')).trim()

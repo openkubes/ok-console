@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { createKubernetesDecisions, reviewRequest, serviceAccountPrincipal } from './kubernetesDecisions.mjs'
+import { combineDecisions, createGatewayDecisions, createKubernetesDecisions, reviewRequest, serviceAccountPrincipal } from './kubernetesDecisions.mjs'
 
 const entry = (namespace: string | null, principal: unknown = { kind: 'ServiceAccount', name: 'dev-a', uid: 'uid-a' }) =>
   ({ method: 'Local', identityId: 'dev-1', clusterId: 'cluster-a', namespace, principal, environmentId: 'dev', tenantId: 'operators' })
@@ -53,5 +53,43 @@ describe('R1 Kubernetes decisions (LocalSubjectAccessReview)', () => {
     const bounded = createKubernetesDecisions({ call: vi.fn(async () => allow(true)), limit: 3 })
     const permitted = await bounded([entry('ns-a')])
     expect(['deployments', 'replicasets', 'pods', 'events', 'virtualmachines'].filter(key => permitted('cluster-a', 'ns-a', key))).toHaveLength(3)
+  })
+})
+
+describe('R1 Kubernetes decisions (Local Gateway SelfSubjectAccessReview)', () => {
+  const user = { kind: 'User', name: 'ok-access:dev' }
+  it('asks the Gateway only for User principals with a namespace and caches the decision', async () => {
+    let clock = 0
+    const review = vi.fn(async (_entry: unknown, key: string) => key === 'pods')
+    const permittedFor = createGatewayDecisions({ review, now: () => clock })
+    const permitted = await permittedFor([entry('ns-a', user), entry(null, user), entry('ns-b')])
+    expect(review).toHaveBeenCalledTimes(5)
+    expect(permitted('cluster-a', 'ns-a', 'pods')).toBe(true)
+    expect(permitted('cluster-a', 'ns-a', 'deployments')).toBe(false)
+    expect(permitted('cluster-a', 'ns-b', 'pods')).toBe(false)
+    await permittedFor([entry('ns-a', user)])
+    expect(review).toHaveBeenCalledTimes(5)
+    clock = 30_001
+    await permittedFor([entry('ns-a', user)])
+    expect(review).toHaveBeenCalledTimes(10)
+  })
+
+  it('denies on errors and non-true answers', async () => {
+    const permitted = await createGatewayDecisions({ review: async (_entry: unknown, key: string) => {
+      if (key === 'pods') throw new Error('worker unavailable')
+      return key === 'events' ? 'yes' : false
+    } })([entry('ns-a', user)])
+    for (const key of ['pods', 'events', 'deployments']) expect(permitted('cluster-a', 'ns-a', key)).toBe(false)
+  })
+
+  it('combines sources: any allow allows, a failing source contributes nothing', async () => {
+    const permitted = await combineDecisions(
+      async () => (_c: string, _n: string, key: string) => key === 'pods',
+      async () => { throw new Error('down') },
+      async () => (_c: string, _n: string, key: string) => key === 'events',
+    )([])
+    expect(permitted('c', 'n', 'pods')).toBe(true)
+    expect(permitted('c', 'n', 'events')).toBe(true)
+    expect(permitted('c', 'n', 'deployments')).toBe(false)
   })
 })

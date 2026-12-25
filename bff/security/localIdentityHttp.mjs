@@ -2,7 +2,7 @@ import { IdentityError } from './localIdentity.mjs'
 import { validateCsrf } from './session.mjs'
 import { boundedCorrelation, startErrorCode } from '../diagnostics.mjs'
 import { deliverIssuedSession, RESPONSE_FAILED, WITHDRAWN_REASON } from './issuedSession.mjs'
-import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
+import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE, STANDALONE_PROFILE } from '../deploymentPolicy.mjs'
 
 // Authentication-assurance mode for the in-cluster Local profile (ok-kubernetes-dev).
 //   client-cert (default): Local password + a pinned browser client certificate (a possession factor).
@@ -27,8 +27,11 @@ export const localIdentityPeer = (env, socket) => env.OK_CONSOLE_PROFILE !== KUB
 const ROOT = '/api/console/v0/local-identity'
 // Public operations authenticate by credential; every other operation requires a session.
 const PUBLIC = new Set(['login', 'redeem'])
-const OPERATIONS = new Set(['directory','login','initialize','create','list','disable','recover','enable','set-role','reset','redeem','change-password','policy','set-policy','credentials','revoke-credential'])
-const READS = new Set(['list', 'policy', 'directory'])
+const OPERATIONS = new Set(['directory','login','initialize','create','list','disable','recover','enable','set-role','reset','redeem','change-password','policy','set-policy','credentials','revoke-credential',
+  'mfa-enrol','mfa-confirm','reset-mfa','assignments','assign-access','revoke-access'])
+// The only operations an enrolment-limited session (Local account without a confirmed TOTP factor) can call.
+const ENROLMENT = new Set(['mfa-enrol', 'mfa-confirm'])
+const READS = new Set(['list', 'policy', 'directory', 'assignments'])
 const REJECTION = JSON.stringify({ error: { code: 'LOCAL_IDENTITY_REJECTED', message: 'Local identity request could not be completed.' } })
 
 export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, audit = async () => {}, allowPeer = () => true, management = true, ready = async () => true }) => async ({ request, response, pathname, correlationId }) => {
@@ -44,7 +47,7 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
     if (method === 'POST' && request.headers.origin !== expectedOrigin) throw new IdentityError(403)
     let context
     if (!PUBLIC.has(operation)) {
-      context = await sessions.resolve(request.headers.cookie, { touch: false })
+      context = await sessions.resolve(request.headers.cookie, { touch: false, ...(ENROLMENT.has(operation) ? { enrolment: true } : {}) })
       if (!context) throw new IdentityError(401)
       if (method === 'POST' && !validateCsrf({ method, origin: request.headers.origin, expectedOrigin, token: request.headers['x-csrf-token'], context })) throw new IdentityError(403)
     }
@@ -69,7 +72,8 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
         response,
         write: () => {
           response.writeHead(200, { ...headers, 'Set-Cookie': [issued.cookie, issued.csrfCookie] })
-          response.end(JSON.stringify(issued.session))
+          // An enrolment-limited session carries no projection: the client only enrols and then signs in again.
+          response.end(JSON.stringify(issued.mfaEnrolmentRequired ? { mfaEnrolmentRequired: true } : issued.session))
         },
         revoke: () => sessions.revoke(issued.cookie, RESPONSE_FAILED),
         audit: () => audit({ method: 'Local', outcome: 'Revoked', cause: RESPONSE_FAILED, correlationId, reason: WITHDRAWN_REASON }),
@@ -82,6 +86,8 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
     } else {
       const result = operation === 'redeem' ? await identity.redeem(input, correlationId)
         : operation === 'change-password' ? await identity.changePassword(context, input, correlationId)
+        : operation === 'mfa-enrol' ? await identity.enrolMfa(context, correlationId)
+        : operation === 'mfa-confirm' ? await identity.confirmMfa(context, input, correlationId)
         : await identity.manage(operation, context, input, correlationId)
       response.writeHead(200, headers)
       response.end(JSON.stringify(result))
@@ -93,7 +99,8 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
       return true
     }
     response.writeHead(error instanceof IdentityError ? error.status : 503, headers)
-    response.end(REJECTION)
+    response.end(error instanceof IdentityError && error.code
+      ? JSON.stringify({ error: { code: error.code, message: 'Local identity request could not be completed.' } }) : REJECTION)
   }
   return true
 }
@@ -132,6 +139,19 @@ export const validateLocalIdentityProfile = (env) => {
     }
     if (!env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE?.startsWith('/') ||
       !/^[a-f0-9]{64}$/.test(env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256 ?? '')) throw new IdentityError()
+    return true
+  }
+  if (env.OK_CONSOLE_PROFILE === STANDALONE_PROFILE) {
+    // Password + mandatory TOTP for every Local account (no client-certificate or single-operator modes), TLS to
+    // PostgreSQL, no exceptional file-based access (the first administrator comes from bootstrap-admin) and no
+    // read-only deployment policy (enrolment writes are part of signing in). OIDC may be enabled alongside.
+    if (env.NODE_ENV !== 'production' || origin.protocol !== 'https:' || origin.origin !== env.OK_CONSOLE_ORIGIN ||
+      env.OK_CONSOLE_SESSION_STORE_MODE !== 'postgres' || env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true' ||
+      env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true' || env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true' ||
+      (env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled') !== 'disabled' || env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true' ||
+      env.OK_CONSOLE_DEPLOYMENT_POLICY !== undefined || env.OK_CONSOLE_LOCAL_IDENTITY_ASSURANCE !== undefined ||
+      env.OK_CONSOLE_LOCAL_SINGLE_OPERATOR !== undefined || env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_SHA256 !== undefined ||
+      env.OK_CONSOLE_LOCAL_IDENTITY_CLIENT_CA_FILE !== undefined) throw new IdentityError()
     return true
   }
   if (env.OK_CONSOLE_PROFILE !== 'ok-local' || env.NODE_ENV !== 'development'

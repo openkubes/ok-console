@@ -33,7 +33,7 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
   it('re-applies 001 onwards on a populated database without losing or rejecting rows', async () => {
     const directory = new URL('./postgres/', import.meta.url)
     const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
-    expect(files.at(-1)).toMatch(/^020_/)
+    expect(files.at(-1)).toMatch(/^022_/)
     const pool = new pg.Pool({ connectionString, max: 1, statement_timeout: 10000 })
     const client = await pool.connect()
     try {
@@ -43,7 +43,7 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
       const account = randomUUID()
       await client.query(`INSERT INTO ok_identity.accounts (id, username, salt, verifier, hash_profile) VALUES ($1, $2, 's', 'v', 'scrypt-v1')`,
         [account, 'upgrade-' + account.slice(0, 8)])
-      const actions = ['Created', 'PasswordChanged', 'PolicyChanged']
+      const actions = ['Created', 'PasswordChanged', 'PolicyChanged', 'MfaEnrolled']
       for (const action of actions) {
         await client.query('INSERT INTO ok_identity.audit (actor_id, target_id, action, correlation_id) VALUES ($1, $1, $2, $3)',
           [account, action, 'upgrade-test'])

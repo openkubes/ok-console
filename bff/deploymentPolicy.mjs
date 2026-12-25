@@ -8,6 +8,9 @@
 export const DEPLOYMENT_POLICY_FIXTURE_READ_ONLY = 'fixture-read-only'
 export const DEPLOYMENT_POLICY_OBSERVED_READ_ONLY = 'observed-read-only'
 export const KUBERNETES_LOCAL_PROFILE = 'ok-kubernetes-dev'
+// Standalone installation (ADR-046 amendment, Helm chart): in-cluster Local identity with mandatory TOTP as the
+// possession factor, a normal (not read-only) installation, first administrator only through bootstrap-admin.
+export const STANDALONE_PROFILE = 'standalone'
 export const canonicalLocalAccess = env => env.OK_CONSOLE_PROFILE === KUBERNETES_LOCAL_PROFILE &&
   env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true' && env.OK_CONSOLE_LOCAL_CANONICAL === 'true'
 const API_ROOT = '/api/console/v0'

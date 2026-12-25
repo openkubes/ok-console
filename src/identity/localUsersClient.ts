@@ -1,7 +1,7 @@
 import { csrfToken } from '../auth/authClient'
 
 // OK-260: client for the existing Local Identity routes. Credentials and reset codes stay in memory only.
-export type LocalUser = { id: string, username: string, enabled: boolean, administrator: boolean, superAdmin?: boolean, createdAt?: string, resetPending: boolean }
+export type LocalUser = { id: string, username: string, enabled: boolean, administrator: boolean, superAdmin?: boolean, createdAt?: string, resetPending: boolean, mfaEnrolled?: boolean }
 // lifetimeDays null means "Never expires".
 // maxActiveCredentials (OK-262): active kubeconfigs per user and cluster; absent on an older BFF.
 export type CredentialPolicy = { lifetimeDays: number | null, maxActiveCredentials?: number, updatedAt: string }
@@ -20,10 +20,34 @@ export type KubernetesAccount = { clusterId: string, clusterName: string, servic
 export type FederatedSubject = { identityId: string, displayName: string, providerId: string, permissions: string[], kubernetesAccounts: KubernetesAccount[] }
 export type Directory = { federated: FederatedSubject[], localAccounts: (KubernetesAccount & { accountId: string })[] }
 
+/** ADR-046 amendment (GitOps optional, I2a): Console-owned access assignments. Identity is the Console identity ID. */
+export type AccessAssignment = {
+  id: string, clusterId: string, clusterName: string, method: 'Local' | 'OIDC', identityId: string, namespace: string, preset: 'Viewer',
+  serviceAccount: string, owner: 'console', state: 'Pending' | 'Applied' | 'Failed' | 'Revoked',
+  targetStatus: { serviceAccount?: string, roleBinding?: string }, createdBy: string, createdAt: string, revokedAt?: string, revision: number,
+}
+/** Writer: NotConfigured (read-only), NotReady (temporarily unavailable) or Ready. */
+export type AssignableCluster = { clusterId: string, clusterName: string, writer: 'NotConfigured' | 'NotReady' | 'Ready', namespaces: string[], presets: string[] }
+export type AssignmentList = { assignments: AccessAssignment[], clusters: AssignableCluster[] }
+export type AssignmentInput = { method: 'Local' | 'OIDC', identityId: string, clusterId: string, namespace: string, preset: 'Viewer' }
+
+const ASSIGNMENT_ERRORS: Record<string, string> = {
+  FILE_OWNED: 'This user already has access to this cluster through the declarative (file/GitOps) mapping, which takes precedence. Change it there.',
+  ALREADY_ASSIGNED: 'This user already has a Console assignment on this cluster. Revoke it first.',
+  WRITER_NOT_CONFIGURED: 'This cluster has no Console writer configured, so access is read-only here.',
+  WRITER_NOT_READY: 'The cluster writer is not ready. Try again shortly.',
+  NAMESPACE_NOT_ALLOWED: 'The writer may not grant access in this namespace.',
+  UNKNOWN_IDENTITY: 'Choose an enabled user of this installation.',
+  UNKNOWN_CLUSTER: 'That cluster is not available for direct assignment.',
+  ACTOR_CHANGED: 'Your account changed meanwhile. Sign in again.',
+  NOT_FOUND: 'That assignment is no longer active.',
+  CHANGED: 'The assignment changed meanwhile. Reload the list.',
+}
+
 export const localUsersEnabled = ['local', 'local-oidc'].includes(String(import.meta.env.VITE_CONSOLE_AUTH_MODE))
 
 export class LocalUsersError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message)
     this.name = 'LocalUsersError'
   }
@@ -53,7 +77,15 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
     } catch {
       throw new LocalUsersError(message(503, conflict), 503)
     }
-    if (!response.ok) throw new LocalUsersError(message(response.status, conflict), response.status)
+    if (!response.ok) {
+      // Assignment routes return a fixed reason code; everything else keeps the generic messages.
+      let code: string | undefined
+      try {
+        const body = await response.json() as { error?: { code?: unknown } }
+        code = typeof body?.error?.code === 'string' ? body.error.code : undefined
+      } catch { code = undefined }
+      throw new LocalUsersError(code && ASSIGNMENT_ERRORS[code] ? ASSIGNMENT_ERRORS[code] : message(response.status, conflict), response.status, code)
+    }
     return await response.json() as T
   }
   return {
@@ -70,9 +102,16 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
     disable: (id: string) => request<{ user: LocalUser }>('disable', { id }, 'The last enabled administrator or Super Admin cannot be disabled.'),
     enable: (id: string) => request<IssuedReset>('enable', { id }, 'This account is already enabled.'),
     reset: (id: string) => request<IssuedReset>('reset', { id }, 'Enable the account first. Use Change password for your own account.'),
+    resetMfa: (id: string) => request<{ user: LocalUser }>('reset-mfa', { id }, 'Your own authenticator is reset by another administrator.'),
     credentials: (id: string) => request<{ user: LocalUser, credentials: KubeconfigCredential[] }>('credentials', { id }, 'Only a Super Admin can manage a Super Admin\'s credentials.'),
     revokeCredential: (id: string, grantId: string) => request<{ user: LocalUser, credentials: KubeconfigCredential[] }>('revoke-credential', { id, grantId },
       'Only a Super Admin can manage a Super Admin\'s credentials.'),
+    // An older BFF, or one without direct management, answers 404: the panel is then hidden.
+    assignments: async (): Promise<AssignmentList | undefined> => {
+      try { return await request<AssignmentList>('assignments') } catch (failure) { if (failure instanceof LocalUsersError && failure.status === 404 && !(failure.code && failure.code in ASSIGNMENT_ERRORS)) return undefined; throw failure }
+    },
+    assign: (input: AssignmentInput) => request<{ assignment: AccessAssignment, applied: boolean }>('assign-access', input),
+    revokeAssignment: (id: string) => request<{ assignment: AccessAssignment, revoked: boolean }>('revoke-access', { id }),
     changePassword: (currentPassword: string, newPassword: string) => request<{ changed: true }>('change-password', { currentPassword, newPassword }, 'Your account changed meanwhile. Sign in again.'),
   }
 }

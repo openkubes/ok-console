@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { createLocalUsersClient, LocalUsersError, type CredentialPolicy, type Directory, type IssuedReset, type KubeconfigCredential, type KubernetesAccount, type LocalUser, type Role } from './localUsersClient'
+import { AccessAssignments } from './AccessAssignments'
 import { CredentialList } from '../kubeconfig/CredentialList'
 import { credentialName } from '../kubeconfig/credentialName'
 import { DataTable } from '../ui/DataTable'
@@ -295,6 +296,7 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
         })}</tbody>
       </table></div>
     </section>}
+    {access === 'admin' && users && selfSuper && <AccessAssignments client={client} users={users} directory={directory} onSessionEnded={onSessionEnded}/>}
     {access === 'admin' && users && <CredentialLifetime client={client} editable={selfSuper} onSessionEnded={onSessionEnded}/>}
     <ChangePassword client={client} onSessionEnded={onSessionEnded}/>
     {selected && (() => {
@@ -316,6 +318,7 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
                 <option>Reader</option><option>Administrator</option><option disabled={!selfSuper}>Super Admin</option></select></dd></div>
               <div><dt>Status</dt><dd>{selected.enabled ? 'Enabled' : 'Disabled'}{selected.resetPending && selected.enabled ? ' · Password setup pending' : ''}</dd></div>
               <div><dt>Created</dt><dd>{formatTime(selected.createdAt)}</dd></div>
+              {selected.mfaEnrolled !== undefined && <div><dt>Authenticator</dt><dd>{selected.mfaEnrolled ? 'Enrolled (TOTP)' : 'Not enrolled · enrols at next sign-in'}</dd></div>}
             </dl>
             {directory && <section className="local-users-drawer-subsection" aria-label={`Kubernetes accounts of ${selected.username}`}>
               <h3>Kubernetes accounts</h3>
@@ -324,6 +327,7 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
             {self ? <p className="local-users-hint">Your own role and status are changed by another administrator. Change your password below the user list.</p>
               : <div className="local-users-actions local-users-drawer-actions">
                 {selected.enabled && <button type="button" className="secondary-button" disabled={pending} onClick={() => run(`reset:${selected.id}`, () => client.reset(selected.id), (changed) => `Issued a one-time code for ${changed.username}. Their sessions were signed out.`, 'Password reset')}>Reset password</button>}
+                {selected.mfaEnrolled && <button type="button" className="secondary-button" disabled={pending} onClick={() => run(`reset-mfa:${selected.id}`, () => client.resetMfa(selected.id), (changed) => `Reset the authenticator of ${changed.username}. Their sessions were signed out; they enrol a new authenticator at next sign-in.`)}>Reset MFA</button>}
                 {selected.enabled
                   ? confirmingDisable === selected.id
                     ? <><button type="button" className="secondary-button local-users-danger" disabled={pending} onClick={() => run(`disable:${selected.id}`, () => client.disable(selected.id), (changed) => `Disabled ${changed.username} and signed out their sessions.`)}>Confirm disable</button>

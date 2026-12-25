@@ -8,14 +8,16 @@ import { enrollmentSettings, REGISTRATION_PERMISSION } from '../enrollment/setti
 import { createEnrollmentStore } from '../enrollment/store.mjs'
 import { createKubeconfigService } from '../kubeconfig/http.mjs'
 import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
-import { createIssuerRegistry } from '../nativeAccess/issuer.mjs'
+import { createIssuerRegistry, writerProfileOf } from '../nativeAccess/issuer.mjs'
+import { createAccessAssignments } from '../accessAssignments/service.mjs'
+import { createAssignmentStore } from '../accessAssignments/store.mjs'
 import { createNativeAccess } from '../nativeAccess/service.mjs'
 import { createNativeStore, nativeLocksReady } from '../nativeAccess/store.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
 import { createLocalIdentityHttp, localIdentityPeer, validateLocalIdentityProfile, localIdentityAssurance, LOCAL_IDENTITY_ASSURANCE } from './localIdentityHttp.mjs'
-import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE } from '../deploymentPolicy.mjs'
+import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE, STANDALONE_PROFILE } from '../deploymentPolicy.mjs'
 import { timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -135,6 +137,18 @@ const parseDatabaseUrl = (value, allowInsecureLoopback) => {
     throw new SessionRuntimeConfigurationError('Insecure PostgreSQL transport is restricted to loopback development.')
   }
   return url.toString()
+}
+
+// The Console's own PostgreSQL connection (URL secret file, TLS CA or loopback-only plaintext). Also used by the
+// attended bootstrap-admin command inside the Console pod, so it connects exactly as the runtime does.
+export const postgresConnection = async (env, fileReader = readFile) => {
+  const allowInsecureLoopback = env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true'
+  const connectionString = parseDatabaseUrl(
+    await secretFile(required(env, 'OK_CONSOLE_POSTGRES_URL_FILE'), 'OK_CONSOLE_POSTGRES_URL_FILE', fileReader), allowInsecureLoopback)
+  const ssl = allowInsecureLoopback
+    ? false
+    : { ca: await secretFile(required(env, 'OK_CONSOLE_POSTGRES_CA_FILE'), 'OK_CONSOLE_POSTGRES_CA_FILE', fileReader), rejectUnauthorized: true }
+  return { connectionString, ssl }
 }
 
 const parseEnvelopeKeys = (content, primaryKeyId) => {
@@ -267,6 +281,7 @@ export const createSessionRuntime = async ({
   throttleFactory = (configuration) => new PostgresLocalAccessThrottle(configuration),
   auditFactory = (configuration) => new PostgresLocalAccessAudit(configuration),
   authenticationAuditFactory = (configuration) => new PostgresAuthenticationAudit(configuration),
+  clock = () => Date.now(),
 } = {}) => {
   const ordinaryLocal = validateLocalIdentityProfile(env)
   const kubernetesLocal = ordinaryLocal && env.OK_CONSOLE_PROFILE === KUBERNETES_LOCAL_PROFILE
@@ -312,23 +327,13 @@ export const createSessionRuntime = async ({
   const primaryKeyId = required(env, 'OK_CONSOLE_SESSION_ENVELOPE_PRIMARY_KEY_ID')
   if (!KEY_ID_PATTERN.test(primaryKeyId)) throw new SessionRuntimeConfigurationError('The primary session envelope key ID is invalid.')
 
-  const connectionString = parseDatabaseUrl(
-    await secretFile(required(env, 'OK_CONSOLE_POSTGRES_URL_FILE'), 'OK_CONSOLE_POSTGRES_URL_FILE', fileReader),
-    env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true',
-  )
+  const { connectionString, ssl } = await postgresConnection(env, fileReader)
   if (fixtureOidcSessions) {
     const database = new URL(connectionString)
     if (database.hostname !== '127.0.0.1' || database.search || !database.port) {
       throw new SessionRuntimeConfigurationError('Fixture investigations require a literal loopback PostgreSQL URL with an explicit port and no query options.')
     }
   }
-  const allowInsecureLoopback = env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true'
-  const ssl = allowInsecureLoopback
-    ? false
-    : {
-        ca: await secretFile(required(env, 'OK_CONSOLE_POSTGRES_CA_FILE'), 'OK_CONSOLE_POSTGRES_CA_FILE', fileReader),
-        rejectUnauthorized: true,
-      }
   const keys = parseEnvelopeKeys(
     await secretFile(required(env, 'OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE'), 'OK_CONSOLE_SESSION_ENVELOPE_KEYS_FILE', fileReader),
     primaryKeyId,
@@ -373,8 +378,9 @@ export const createSessionRuntime = async ({
         }
         return exactRevision(authorizationRevision)(input)
       },
-      contextValidator: async (context, database) => sessionMeetsRequiredAmr(context, requiredAmr)
-        && (context.subject.method !== 'Local' || Boolean(ordinaryLocal && identity && await identity.current(context, database))),
+      // options.enrolment is set only by the Local MFA enrolment operations (localIdentityHttp.mjs).
+      contextValidator: async (context, database, options) => sessionMeetsRequiredAmr(context, requiredAmr)
+        && (context.subject.method !== 'Local' || Boolean(ordinaryLocal && identity && await identity.current(context, database, options))),
     })
   } catch (error) {
     await pool.end().catch(() => {})
@@ -402,6 +408,9 @@ export const createSessionRuntime = async ({
   // R1 assignment entries: native account mappings (startup configuration) + the Local Gateway operator (re-read per call).
   let assignments = async () => []
   let decisions = async () => () => false
+  // ADR-046 amendment (GitOps optional, I2a): Console-owned access assignments (Super Admin, Local identity surface).
+  let accessAssignments = null
+  let writers = null
   let enrollmentOidc
   let authenticationAudit = null
   let authenticationAuditPepper
@@ -559,11 +568,16 @@ export const createSessionRuntime = async ({
       identity = new LocalIdentity({ pool: localPool, sessions: sessionStore, kdf: identityKdf,
         throttle: throttleFactory({ pool: ordinaryThrottlePool(localPool, { kubernetesLocal }), pepper }),
         recoveryEnabled: env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true',
+        // Mandatory Local TOTP, sealed with the session envelope keys. The OK-258 Kubernetes profile keeps its own
+        // possession factor (pinned client certificate) or its DEV-only single-operator waiver.
+        totp: !kubernetesLocal, codec, clock,
+        ...(env.OK_CONSOLE_PROFILE === STANDALONE_PROFILE ? { assurance: ['Password'] } : {}),
         ...(kubernetesLocal ? { assurance: localIdentityAssurance(env) === LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator
           ? ['Password', 'KubernetesDevelopment']
           : ['Password', 'ClientCertificate', 'KubernetesDevelopment'] } : {}),
         scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision,
         directory: () => ({ federated: directoryFederated, kubernetesAccounts: directoryKubernetesAccounts }),
+        access: () => accessAssignments,
         // Administrators see credentials of an earlier access-profile revision as Inactive (OK-214 S1).
         ...(accessFile ? { credentialRevision: async () => (await loadAccessProfile(accessFile)).revision } : {}) })
       localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, allowPeer: allowLocalPeer, management: !kubernetesLocal,
@@ -650,7 +664,17 @@ export const createSessionRuntime = async ({
           return profile.environmentId === environmentId && profile.tenantId === tenantId ? gatewayAssignment(profile) : []
         } catch { return [] }
       } : async () => []
-      assignments = async () => [...nativeAssigned, ...await gatewayAssigned()]
+      // Direct management (I2a) needs the ordinary Local identity management surface (Super Admin), which the in-cluster
+      // Kubernetes Local profiles do not serve. A cluster's writer is optional: without a ready one, it is read-only.
+      if (identity && !kubernetesLocal) {
+        writers = createIssuerRegistry()
+        await writers.sync(new Map([...profiles].filter(([, profile]) => profile.nativeIssuer?.enabled && profile.nativeIssuer.writer)
+          .map(([routeId, profile]) => [routeId, writerProfileOf(profile)])))
+        accessAssignments = createAccessAssignments({ store: createAssignmentStore(localPool, { environmentId, tenantId }), profiles, writers,
+          fileEntries: nativeAssigned, federated: () => directoryFederated, environmentId, tenantId })
+      }
+      const consoleAssigned = async () => accessAssignments ? accessAssignments.entries() : []
+      assignments = async () => [...nativeAssigned, ...await consoleAssigned(), ...await gatewayAssigned()]
       if (profiles.size) kubeconfig = createKubeconfigService({
         profiles, routes: settings.routes, store, pepper: authenticationAuditPepper,
         primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
@@ -677,6 +701,7 @@ export const createSessionRuntime = async ({
         const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,
           authorize: request => authorizer({ request, permission: 'clusters.read', touch: false }),
           environmentId, tenantId, allowPeer: allowLocalPeer, issuance: () => nativeLock,
+          consoleMapping: async (clusterId, subject) => accessAssignments?.mapping(clusterId, subject),
           store: createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, environmentId, tenantId, requireDurableAudit: kubernetesLocal }) })
         const timer = setInterval(() => { void access.reconcile().catch(() => {}) }, 15_000)
         timer.unref?.()
@@ -739,6 +764,7 @@ export const createSessionRuntime = async ({
       if (closed) return
       closed = true
       nativeAccess?.close()
+      writers?.stopAll()
       await Promise.all(kdfs.map((kdf) => kdf.close()))
       if (localPool !== pool) await localPool.end()
       await pool.end()

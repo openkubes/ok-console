@@ -44,6 +44,11 @@ export const issuerKey = profile => JSON.stringify([profile.nativeIssuer.routeId
   profile.nativeIssuer.enrollmentId, profile.clusterUid, profile.nativeIssuer.serviceAccount.uid, profile.nativeIssuer.generation,
   profile.apiServer, createHash('sha256').update(String(profile.apiCa)).digest('hex')])
 
+// ADR-046 amendment (GitOps optional, I2a): the bounded writer reuses the issuer's custody, seed and renewal code with
+// its own ServiceAccount and seed; it never shares token, timer or readiness with the issuer.
+export const writerProfileOf = profile => Object.freeze({ ...profile, nativeIssuer: Object.freeze({ ...profile.nativeIssuer,
+  serviceAccount: profile.nativeIssuer.writer.serviceAccount, seedFile: profile.nativeIssuer.writer.seedFile }) })
+
 export function createIssuer(profile, { request = kubernetesRequest, readSeed = path => readFile(path, 'utf8'),
   now = Date.now, schedule = (fn, ms) => setTimeout(fn, ms), cancel = clearTimeout } = {}) {
   const native = profile.nativeIssuer

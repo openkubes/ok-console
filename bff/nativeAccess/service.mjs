@@ -55,7 +55,7 @@ const anchorGone = result => result.status === 404 && result.json?.kind === 'Sta
 const definitelyRefused = status => status >= 400 && status < 500 && status !== 408
 
 export function createNativeAccess({ profiles, registry, store, kubeconfig, readCatalogue, authorize, sessions, expectedOrigin,
-  environmentId, tenantId, now = Date.now, allowPeer = () => true, issuance = () => true }) {
+  environmentId, tenantId, now = Date.now, allowPeer = () => true, issuance = () => true, consoleMapping = async () => undefined }) {
   const byCluster = new Map([...profiles.values()].filter(profile => profile.nativeIssuer).map(profile => [profile.nativeIssuer.clusterId, profile]))
   const request = { permission: 'clusters.read', environmentId, tenantId }
 
@@ -78,7 +78,10 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
       return { profile, native, issuer, enrollment }
     } catch { return null }
   }
-  const mappingFor = (native, subject) => native.accounts.find(item => item.providerId === subject.providerId && item.subjectId === subject.subjectId)
+  // The file (GitOps) mapping wins; otherwise an Applied Console-owned assignment (ADR-046 amendment, GitOps optional)
+  // in the same account shape. Both are pinned by ServiceAccount name and UID when the token is checked.
+  const mappingFor = async (native, subject) => native.accounts.find(item => item.providerId === subject.providerId && item.subjectId === subject.subjectId) ??
+    await consoleMapping(native.clusterId, subject)
   // An active, permitted account: a valid session with the existing kubeconfig permission, and an enabled Local account.
   const eligible = async (context) => Boolean(context?.subject && ['Local', 'OIDC'].includes(context.subject.method) &&
     authorizeSecurityContext(context, request).allowed &&
@@ -250,7 +253,7 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
         }
         const t = await target(clusterId, incoming, context)
         if (!t) return send(404)
-        const mapping = mappingFor(t.native, context.subject)
+        const mapping = await mappingFor(t.native, context.subject)
         // Without an explicit mapping record the cluster page says "not provisioned on this cluster".
         if (!mapping) return send(404, JSON.stringify({ error: { code: 'NOT_PROVISIONED' } }))
         if (suffix === '-availability') return send(200, JSON.stringify({ available: true, lifetimeSeconds: t.native.lifetimeSeconds }))

@@ -43,9 +43,57 @@ Open the printed origin (default `https://127.0.0.1:8787`) and sign in as `alice
 The browser must trust the per-environment CA printed by `dev-up`. Import it into a
 dedicated browser profile rather than your system keychain.
 
+### Local TOTP (mandatory)
+
+Every Local account signs in with password **and** an authenticator code (RFC 6238 TOTP: SHA-1, 6 digits, 30 s).
+An account without an authenticator gets a session that can only enrol one: sign in with the code field left
+empty, choose **Show authenticator secret**, add it to an authenticator app, and confirm with a code. Then sign in
+again with the *next* code; each 30-second code is accepted once.
+
+Because `make dev-admin create …` signs in as the named administrator, enrol that administrator in the browser
+first. For development and QA accounts you may keep the secret in a private file instead of a phone app, and
+compute codes from it. Never commit the file, paste it into tickets or log a code:
+
+```sh
+umask 077
+pbpaste | node scripts/dev/localTotp.mjs save ~/.okdev-secrets/dev-admin.totp   # the setup key shown once at enrolment
+node scripts/dev/localTotp.mjs code ~/.okdev-secrets/dev-admin.totp             # current code; the file must be 0600
+```
+
+Automation (labs, e2e) uses `signInWithTotp()` from the same module: it enrols an account on its first sign-in,
+writes the secret to the given 0600 file and waits for a fresh time step between sign-ins. An administrator can
+reset another account's authenticator (**Users → Manage → Reset MFA**); that signs the account out and it enrols
+again at the next sign-in (delete its stale secret file). Bootstrap recovery also clears the administrator's
+authenticator. The OK-258 Kubernetes profile keeps its client-certificate possession factor and needs no TOTP.
+
+### Attended first administrator (bootstrap-admin)
+
+Instead of `make dev-admin ARGS="initialize …"` through the Bootstrap account, the first administrator can be created
+with the attended command a Helm installation uses inside the Console pod. It connects with the Console's own database
+configuration, requires a terminal, reads the username and password from a hidden prompt and refuses once any
+administrator exists:
+
+```sh
+set -a; . "$(make -s dev-config | awk '/^state dir/ {print $3}')/ok-local.env"; set +a   # paths only, no secrets
+node bff/cli/bootstrapAdmin.mjs --reason "Initial dev installation"
+# In a pod: kubectl exec -it <console-pod> -- /nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason "Initial installation"
+```
+
+The audit record (`Initialized`, actor `bootstrap`, reason and host) is written in the same transaction.
+
+### Standalone in-cluster profile (`OK_CONSOLE_PROFILE=standalone`)
+
+The Helm chart runs Local identity with `OK_CONSOLE_PROFILE=standalone`: password plus mandatory TOTP for every Local
+account, the ordinary (not read-only) installation and the same authorization model; OIDC may be enabled alongside.
+The Console serves HTTPS itself (`OK_CONSOLE_LOCAL_TLS_CERT_FILE`/`_KEY_FILE`) and requires `NODE_ENV=production`, an
+exact HTTPS `OK_CONSOLE_ORIGIN`, PostgreSQL sessions over TLS (`OK_CONSOLE_POSTGRES_CA_FILE`) and the usual session,
+envelope-key and pepper settings. It refuses to start with exceptional access (`OK_CONSOLE_LOCAL_ACCESS_MODE` other
+than `disabled`, recovery), a deployment policy, insecure loopback PostgreSQL, or any OK-258 client-certificate or
+single-operator setting. The first administrator comes only from `bootstrap-admin`.
+
 | Command | Effect |
 | --- | --- |
-| `make dev-up` | Starts PostgreSQL, the local clusters and the BFF; applies idempotent migrations 001–014; rebuilds `dist/` unless `OKDEV_SKIP_BUILD=true` |
+| `make dev-up` | Starts PostgreSQL, the local clusters and the BFF; applies idempotent migrations 001–021; rebuilds `dist/` unless `OKDEV_SKIP_BUILD=true` |
 | `make dev-restart` | Stops the BFF, rebuilds and starts it again. Use after frontend or BFF changes, and after registering the workload cluster |
 | `make dev-down` | Stops the BFF and the PostgreSQL container. **The database volume, credentials and both kind clusters are kept** |
 | `make dev-env` | Prints the shell settings for running the Console's install command against the workload cluster |
@@ -108,9 +156,32 @@ default 8795) to add a third kind cluster for **Native Kubernetes access** (ADR-
    (`create localsubjectaccessreviews` in `demo`) that lets the Console verify Developer inventory with Kubernetes.
 2. As a Local administrator, open **Register Existing Cluster**, choose **Private mTLS pull** and the native cluster, and
    run the install command in an attended terminal:
-   `eval "$(OKDEV_ENV_CLUSTER=<name> make -s dev-env)"`. The installer asks for the administrator's username and password.
+   `eval "$(OKDEV_ENV_CLUSTER=<name> make -s dev-env)"`. The installer asks for the administrator's username, password and authenticator code.
 3. `make dev-restart` again. okdev writes the native issuer profile (with a fresh one-hour issuer seed) and the Developer
    can download **Native Kubernetes access** on that cluster's Access tab.
+
+#### Direct access assignment (Super Admin)
+
+ADR-046 amendment *GitOps optional* (I2a): the native cluster also gets a bounded **Console writer**
+(`openkubes-system/console-writer`) so a Super Admin can grant access from **Users → Cluster access** without Git.
+
+- okdev renders the writer RBAC: create/delete ServiceAccounts in `openkubes-access`; create/delete RoleBindings in
+  `demo` only, with `bind` restricted to the preset ClusterRole `openkubes-viewer` (get/list/watch pods, pods/log,
+  events, deployments, replicasets). No ClusterRoleBindings, no Role/ClusterRole writes, no `escalate`. A
+  ValidatingAdmissionPolicy (`openkubes-access-writer-guard`) additionally rejects any writer request that is not a
+  Console-labelled `ok-dev-*` ServiceAccount or its RoleBinding to the Viewer preset.
+- The issuer may mint tokens for every ServiceAccount in `openkubes-access` (only Developer ServiceAccounts live there),
+  so Console-owned ServiceAccounts need no RBAC change.
+- `configure_native` writes a one-hour writer seed (`native-writer.token`, mode 0600) next to the issuer seed and adds
+  `nativeIssuer.writer { serviceAccount, seedFile, namespaces: ["demo"] }` to the profile. The BFF renews it like the
+  issuer seed; `make dev-restart` reseeds it.
+- **Assign access** creates `ServiceAccount openkubes-access/ok-dev-<id>` and `RoleBinding demo/ok-dev-<id>` (labels
+  `access.openkubes.io/managed-by=console` and `access.openkubes.io/assignment-id`), then records the assignment
+  `Applied` in PostgreSQL (migration 021, audited in `ok_console.access_assignment_audit`). The developer then sees the
+  cluster and downloads a native kubeconfig exactly as with a file mapping. **Revoke** deletes the RoleBinding and the
+  ServiceAccount (its tokens die with it) and reports `Revoked` only after both deletions are observed.
+- The file mapping wins: an identity already mapped on the cluster in the profile is refused with `FILE_OWNED` (409),
+  so assign a user other than `OKDEV_NATIVE_DEVELOPER`. Without a writer in the profile the panel is read-only.
 
 ### What lightweight mode enforces
 

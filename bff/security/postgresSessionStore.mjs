@@ -184,13 +184,15 @@ export class PostgresSessionStore {
     }
   }
 
-  async resolve(cookieHeader, { touch = true } = {}) {
+  // enrolment: only the Local MFA enrolment operations pass it; it lets the context validator accept a session that
+  // is limited to enrolment (and nothing else). Every other caller resolves such a session to null.
+  async resolve(cookieHeader, { touch = true, enrolment = false } = {}) {
     const sessionId = readSessionCookie(cookieHeader)
     if (!sessionId) return null
-    return this.resolveDigest(digestSessionValue(sessionId), { touch })
+    return this.resolveDigest(digestSessionValue(sessionId), { touch, enrolment })
   }
 
-  async resolveDigest(digest, { touch = false } = {}) {
+  async resolveDigest(digest, { touch = false, enrolment = false } = {}) {
     if (typeof digest !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(digest)) return null
     try {
       const result = touch
@@ -206,7 +208,9 @@ export class PostgresSessionStore {
           SELECT * FROM ok_console.sessions
           WHERE ${ACTIVE_PREDICATE}`, [digest, this.deploymentEpoch, this.allowedMethods])
       const context = result.rows[0] ? await this.contextOrRevoke(result.rows[0]) : null
-      if (context && this.contextValidator && !await this.contextValidator(context)) return null
+      // Fail closed even without a validator: an enrolment-only session never resolves for another caller.
+      if (context?.authorizationRevision.startsWith('local-mfa:') && enrolment !== true) return null
+      if (context && this.contextValidator && !await this.contextValidator(context, undefined, enrolment === true ? { enrolment: true } : undefined)) return null
       return context
     } catch (error) {
       throw normalizeStoreFailure(error)

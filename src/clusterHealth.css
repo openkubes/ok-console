@@ -1,0 +1,77 @@
+/* Cluster Overview (increments 1–2): tiles, readiness donut, restart hotspots and recent events. Tokens only. */
+.cluster-health { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ui-space-3, 12px); margin-block-end: 18px; }
+.cluster-health-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--ui-space-2, 8px); }
+.cluster-health-header h2 { margin: 0; font-size: 17px; }
+.cluster-health-header small { color: var(--ui-text-muted, var(--muted)); font-size: 11px; }
+.cluster-health-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.health-tile { min-height: 124px; }
+.health-tile strong { overflow-wrap: anywhere; }
+.health-tile .status { margin: 13px 0 8px; font-size: 12px; }
+.health-tile strong:has(> .status) { margin: 0; font-size: inherit; letter-spacing: normal; }
+.health-of { color: var(--ui-text-muted, var(--muted)); font-size: 15px; font-weight: 600; letter-spacing: 0; }
+.health-gap { color: var(--ui-text-muted, var(--muted)); font-size: 20px; letter-spacing: -.01em; }
+.health-coverage { margin: 0; color: var(--ui-text-muted, var(--muted)); font-size: 12px; line-height: 1.5; }
+.health-coverage strong { color: var(--ui-text, var(--ink)); }
+.cluster-health-charts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.health-panel { display: grid; align-content: start; gap: var(--ui-space-3, 12px); min-width: 0; }
+.health-panel h3 { margin: 0; font-size: 15px; }
+.health-panel .count-badge { width: auto; padding: 0 9px; white-space: nowrap; }
+.health-table table { font-size: 12px; }
+.health-numeric { font-variant-numeric: tabular-nums; text-align: end; }
+.health-cell-sub { white-space: nowrap; }
+.health-hotspots .ui-table table { min-width: 440px; }
+.health-normal { color: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: 700; }
+.health-events .ui-table table { min-width: 560px; }
+
+/* Readiness donut: status colors are reserved for readiness; the legend names every state with its count. */
+.readiness-donut { margin: 0; }
+.readiness-donut-title { display: block; margin-bottom: 8px; color: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.readiness-donut-body { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; }
+.readiness-donut svg { flex: 0 0 auto; width: 132px; height: 132px; }
+.readiness-donut-track { fill: none; stroke: var(--ui-surface-raised, var(--line)); }
+.readiness-donut-segment { fill: none; stroke-linecap: butt; }
+.readiness-donut-value { fill: var(--ui-text, var(--ink)); font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.readiness-donut-caption { fill: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: 600; }
+.readiness-ready { stroke: var(--ui-success); background: var(--ui-success); }
+.readiness-pending { stroke: var(--ui-warning); background: var(--ui-warning); }
+.readiness-failed { stroke: var(--ui-danger); background: var(--ui-danger); }
+.readiness-unknown { stroke: var(--ui-neutral); background: var(--ui-neutral); }
+.readiness-legend { display: grid; gap: 6px; min-width: 140px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.readiness-legend li { display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 8px; color: var(--ui-text, var(--ink)); }
+.readiness-legend strong { font-variant-numeric: tabular-nums; }
+.readiness-legend-empty { color: var(--ui-text-muted, var(--muted)) !important; }
+.readiness-swatch { width: 10px; height: 10px; border-radius: 3px; }
+.readiness-legend-empty .readiness-swatch { opacity: .35; }
+@media (forced-colors: active) {
+  .readiness-donut-segment { stroke: CanvasText; }
+  .readiness-swatch { forced-color-adjust: none; border: 1px solid CanvasText; }
+}
+
+.pod-readiness { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; }
+.phase-list { display: grid; flex: 1 1 180px; gap: 6px; margin: 0; font-size: 12px; }
+.phase-list > div { display: grid; grid-template-columns: 76px 1fr; align-items: center; gap: 8px; }
+.phase-list dt { color: var(--ui-text-muted, var(--muted)); }
+.phase-list dd { display: grid; grid-template-columns: 1fr 28px; align-items: center; gap: 8px; margin: 0; }
+.phase-list strong { font-variant-numeric: tabular-nums; text-align: end; }
+.phase-bar { display: block; height: 6px; overflow: hidden; border-radius: 4px; background: var(--ui-surface-raised, var(--line)); }
+.phase-bar > span { display: block; height: 100%; border-radius: 4px; background: var(--ui-accent, var(--blue)); }
+
+.fleet-readiness { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin: 15px 0 0; padding-block: 16px; }
+.fleet-readiness .readiness-donut-body { flex-wrap: nowrap; gap: 20px; }
+.fleet-readiness .readiness-donut svg { width: 92px; height: 92px; }
+.fleet-readiness .readiness-legend { grid-template-columns: repeat(2, minmax(110px, auto)); column-gap: 24px; }
+.fleet-readiness > .health-coverage { flex: 1 1 240px; max-width: 420px; }
+.fleet-readiness-gap { display: grid; gap: 4px; }
+.fleet-readiness-gap small { color: var(--ui-text-muted, var(--muted)); font-size: 11px; }
+
+@media (max-width: 1120px) {
+  .cluster-health-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cluster-health-charts { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .cluster-health-tiles { gap: 9px; }
+  .health-tile { min-height: 0; padding: 14px; }
+  .health-gap { font-size: 16px; }
+  .readiness-donut svg { width: 112px; height: 112px; }
+  .fleet-readiness .readiness-legend { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+}

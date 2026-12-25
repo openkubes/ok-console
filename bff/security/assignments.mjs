@@ -53,6 +53,15 @@ export function assignedScope(entries, identity, scope) {
 
 // D-R5 minimal cluster projection: identity, role, readiness and Kubernetes version stay; capability, lifecycle (node
 // detail), placement, provenance and Evidence detail are withheld. Contract-required strings carry WITHHELD.
+// D-R5: a visible cluster keeps its own observation record with outcome, freshness and time only, so readiness can
+// still be proven; titles, contracts, revisions, sources and summaries are withheld.
+const minimalObservation = (item) => ({
+  id: item.id, type: item.type, outcome: item.outcome, clusterId: item.clusterId, observedAt: item.observedAt,
+  freshness: item.freshness, classification: item.classification, ownership: item.ownership,
+  ...(item.immutable === undefined ? {} : { immutable: item.immutable }), redacted: true,
+  title: WITHHELD, contract: WITHHELD, revision: WITHHELD, source: WITHHELD, summary: WITHHELD,
+})
+
 const minimalCluster = (cluster) => ({
   ...cluster,
   provider: WITHHELD, profile: WITHHELD, region: WITHHELD, contractVersion: WITHHELD, revision: WITHHELD,
@@ -93,7 +102,8 @@ export function restrictSnapshot(snapshot, identity, scope, entries, permitted =
     clusters: snapshot.clusters.filter(cluster => visible(cluster.id)).map(minimalCluster),
     enrolledClusterIds: snapshot.enrolledClusterIds?.filter(visible),
     placements: [],
-    evidence: [],
+    evidence: snapshot.evidence.filter(item => item.type === 'Observation' && snapshot.clusters.some(cluster =>
+      visible(cluster.id) && cluster.id === item.clusterId && cluster.evidenceId === item.id)).map(minimalObservation),
     // Totals over unassigned clusters would disclose them: every metric leaf is unknown for restricted sessions.
     metrics: Object.fromEntries(Object.entries(snapshot.metrics ?? {}).map(([category, fields]) => [category,
       Object.fromEntries(Object.keys(fields).map(field => [field, null]))])),

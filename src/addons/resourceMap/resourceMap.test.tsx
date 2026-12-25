@@ -21,7 +21,7 @@ describe('Resource Map model: declared relationships between released items only
   it('draws ownership, Service selectors, governing Services and Node placement from the inventory', () => {
     const value = inventory()
     const graph = buildGraph(value, '')
-    expect(graph.nodes).toHaveLength(22)
+    expect(graph.nodes).toHaveLength(27)
     expect(graph.nodes.some(node => node.kind === 'events' || node.kind === 'namespaces')).toBe(false)
     expect(pairs(graph.edges, 'owner')).toEqual(expect.arrayContaining(['web-uid>web-7c9d5-uid', 'web-7c9d5-uid>web-7c9d5-abcde-uid', 'db-uid>db-0-uid',
       'nightly-report-uid>nightly-report-29012400-uid', 'nightly-report-29012400-uid>nightly-report-29012400-xk2mt-uid', 'node-agent-uid>node-agent-x7k2p-uid']))
@@ -29,8 +29,11 @@ describe('Resource Map model: declared relationships between released items only
     expect(pairs(graph.edges, 'governs')).toEqual(['db-svc-uid>db-uid'])
     const placed = value.kinds.pods.items.filter(pod => value.kinds.nodes.items.some(node => node.name === pod.nodeName))
     expect(pairs(graph.edges, 'placement').sort()).toEqual(placed.map(pod => `${pod.uid}>${value.kinds.nodes.items.find(node => node.name === pod.nodeName)!.uid}`).sort())
-    // Pod volumes are not released, so storage is shown without guessing a claim from its name.
-    expect(graph.edges.some(edge => edge.source === 'data-db-0-uid' || edge.target === 'data-db-0-uid')).toBe(false)
+    expect(pairs(graph.edges, 'route').sort()).toEqual(['api-ing-uid>api-svc-uid', 'web-ing-uid>web-svc-uid'])
+    // The claim leads to its volume (named by the volume's claim) and its storage class; Pod volumes are not released, so no
+    // Pod → claim edge is guessed from names.
+    expect(pairs(graph.edges, 'storage').sort()).toEqual(['data-db-0-uid>longhorn-sc-uid', 'data-db-0-uid>pvc-data-db-0-pv-uid'])
+    expect(graph.edges.some(edge => edge.target === 'data-db-0-uid')).toBe(false)
   })
 
   it('never draws or names a hidden owner, and drops every edge to a kind that is not released', () => {
@@ -58,7 +61,7 @@ describe('Resource Map model: declared relationships between released items only
     expect(new Set(pods.nodes.map(node => node.kind))).toEqual(new Set(['pods', 'nodes']))
     expect(new Set(pods.edges.map(edge => edge.relation))).toEqual(new Set(['placement']))
     expect(filterGraph(graph, { categories: ALL, search: 'WEB', issuesOnly: false }).nodes.map(node => node.name).sort())
-      .toEqual(['web', 'web', 'web-7c9d5', 'web-7c9d5-abcde', 'web-7c9d5-fghij'])
+      .toEqual(['web', 'web', 'web', 'web-7c9d5', 'web-7c9d5-abcde', 'web-7c9d5-fghij'])
     const issues = filterGraph(graph, { categories: ALL, search: '', issuesOnly: true }).nodes
     expect(issues.length).toBeGreaterThan(0)
     expect(issues.every(node => node.status.tone === 'failed' || node.status.tone === 'pending')).toBe(true)
@@ -138,7 +141,7 @@ describe('Resource Map add-on', () => {
   it('filters by resource type, name and issues', async () => {
     serve()
     await show()
-    expect(screen.getByText('22 of 22 resources')).toBeInTheDocument()
+    expect(screen.getByText('27 of 27 resources')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Pods 7' }))
     expect(screen.getByRole('button', { name: 'Pods 7' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.queryByRole('button', { name: /^Pod / })).not.toBeInTheDocument()

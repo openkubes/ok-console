@@ -6,7 +6,7 @@ const MIN = 0.2, MAX = 2
 const clamp = (k: number) => Math.min(MAX, Math.max(MIN, k))
 const short = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text
 const ABBREVIATION: Record<string, string> = {
-  Service: 'SVC', Deployment: 'DEPLOY', StatefulSet: 'STS', DaemonSet: 'DS', CronJob: 'CRONJOB', ReplicaSet: 'RS', Job: 'JOB', Pod: 'POD', Node: 'NODE', PersistentVolumeClaim: 'PVC',
+  Ingress: 'ING', PersistentVolume: 'PV', StorageClass: 'SC', Service: 'SVC', Deployment: 'DEPLOY', StatefulSet: 'STS', DaemonSet: 'DS', CronJob: 'CRONJOB', ReplicaSet: 'RS', Job: 'JOB', Pod: 'POD', Node: 'NODE', PersistentVolumeClaim: 'PVC',
 }
 const LABEL = Object.fromEntries(RELATIONS.map(item => [item.key, item.label]))
 

@@ -155,9 +155,29 @@ describe('Security Posture add-on', () => {
     await show()
     expect(within(tile('Namespaces without enforced Pod Security')).getByText('—')).toBeInTheDocument()
     expect(tile('Namespaces without enforced Pod Security')).toHaveTextContent("Hidden — you don't have access")
+    // NetworkPolicy coverage needs the Namespaces too: the reason names the kind that is missing.
     expect(screen.getAllByRole('alert').map(alert => alert.textContent)).toEqual([
+      "Hidden — you don't have access to Namespaces. No indicator is shown; this does not mean that none applies.",
       "Hidden — you don't have access to Namespaces. No indicator is shown; this does not mean that none applies.",
       "Hidden — you don't have access to Nodes. No indicator is shown; this does not mean that none applies.",
     ].map(text => expect.stringContaining(text)))
+  })
+
+  it('reads Ingress TLS and NetworkPolicy coverage, with no figure when a Developer is not granted NetworkPolicies', async () => {
+    await show()
+    expect(within(tile('Ingresses without TLS')).getByText('1')).toBeInTheDocument()
+    const coverage = screen.getByRole('table', { name: /NetworkPolicy coverage on/ })
+    expect(within(coverage).getByRole('rowheader', { name: 'demo' }).closest('tr')).toHaveTextContent('2Ingress')
+    expect(within(coverage).getByRole('rowheader', { name: 'shop' }).closest('tr')).toHaveTextContent('None')
+    expect(within(tile('Namespaces without a NetworkPolicy')).getByText('2/3')).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: /Ingresses on/ })).toHaveTextContent('No TLS')
+    expect(document.body).not.toHaveTextContent(/secretName|tls-secret/)
+  })
+
+  it('withholds NetworkPolicy coverage when the session is not granted NetworkPolicies', async () => {
+    serve(value => { value.kinds.networkpolicies = { status: 'withheld', truncated: false, items: [] } })
+    await show()
+    expect(within(tile('Namespaces without a NetworkPolicy')).getByText('—')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent("Hidden — you don't have access to NetworkPolicies.")
   })
 })

@@ -8,31 +8,36 @@ import {
 // (kite-org/kite-plugins 49a3cf0b, Apache-2.0); the data comes only from the authorized inventory, nothing is fetched:
 // - an edge exists only between two released items: a hidden owner, Pod or Node is never drawn, not even by name;
 // - ownership by owner UID; Service → Pod by label selector in the same namespace; StatefulSet → its governing Service by
-//   spec.serviceName; Pod → Node by the reported node name;
-// - Pod volumes are not in the inventory, so PersistentVolumeClaims are shown without edges; names never stand in for them.
+//   spec.serviceName; Pod → Node by the reported node name; Ingress → its backend Services; PersistentVolumeClaim → the
+//   PersistentVolume whose claim names it, and claim → StorageClass by name;
+// - Pod volumes are not in the inventory, so no Pod → claim edge is drawn; names never stand in for it.
 // Every edge is configuration declared in Kubernetes objects, not observed network traffic.
 
 export type Category = 'network' | 'workloads' | 'pods' | 'nodes' | 'storage'
 export const CATEGORIES: ReadonlyArray<{ key: Category, label: string }> = [
-  { key: 'network', label: 'Services' }, { key: 'workloads', label: 'Workloads' }, { key: 'pods', label: 'Pods' },
+  { key: 'network', label: 'Traffic' }, { key: 'workloads', label: 'Workloads' }, { key: 'pods', label: 'Pods' },
   { key: 'nodes', label: 'Nodes' }, { key: 'storage', label: 'Storage' },
 ]
 // Map columns from left to right. Events and Namespaces are not drawn: namespaces are the scope, events are not objects in a topology.
 const COLUMNS: ReadonlyArray<{ kinds: readonly ResourceKindKey[], category: Category, label: string }> = [
+  { kinds: ['ingresses'], category: 'network', label: 'Ingresses' },
   { kinds: ['services'], category: 'network', label: 'Services' },
   { kinds: ['deployments', 'statefulsets', 'daemonsets', 'cronjobs'], category: 'workloads', label: 'Workloads' },
   { kinds: ['replicasets', 'jobs'], category: 'workloads', label: 'ReplicaSets and Jobs' },
   { kinds: ['pods'], category: 'pods', label: 'Pods' },
   { kinds: ['nodes'], category: 'nodes', label: 'Nodes' },
   { kinds: ['persistentvolumeclaims'], category: 'storage', label: 'PersistentVolumeClaims' },
+  { kinds: ['persistentvolumes', 'storageclasses'], category: 'storage', label: 'Volumes and classes' },
 ]
 
-export type Relation = 'owner' | 'selector' | 'governs' | 'placement'
+export type Relation = 'owner' | 'selector' | 'governs' | 'placement' | 'route' | 'storage'
 export const RELATIONS: ReadonlyArray<{ key: Relation, label: string, forward: string, backward: string }> = [
   { key: 'owner', label: 'Owner reference', forward: 'Owns', backward: 'Owned by' },
   { key: 'selector', label: 'Label selector', forward: 'Selects', backward: 'Selected by' },
   { key: 'governs', label: 'Governing Service', forward: 'Governs', backward: 'Governed by' },
   { key: 'placement', label: 'Scheduled on Node', forward: 'Scheduled on', backward: 'Runs' },
+  { key: 'route', label: 'Ingress backend', forward: 'Routes to', backward: 'Routed by' },
+  { key: 'storage', label: 'Volume or storage class', forward: 'Uses', backward: 'Used by' },
 ]
 const relation = (key: Relation) => RELATIONS.find(item => item.key === key)!
 
@@ -80,6 +85,15 @@ export function buildGraph(inventory: ObservedResourceInventory, namespace: stri
   }
   const nodeByName = new Map(released('nodes').map(node => [node.name, node.uid]))
   for (const pod of pods) connect(pod.uid, pod.nodeName ? nodeByName.get(pod.nodeName) : undefined, 'placement')
+  for (const ingress of released('ingresses') as Array<ResourceItems['ingresses']>) {
+    for (const name of ingress.services) connect(ingress.uid, services.find(service => service.namespace === ingress.namespace && service.name === name)?.uid, 'route')
+  }
+  const claims = released('persistentvolumeclaims') as Array<ResourceItems['persistentvolumeclaims']>
+  const classByName = new Map(released('storageclasses').map(item => [item.name, item.uid]))
+  for (const volume of released('persistentvolumes') as Array<ResourceItems['persistentvolumes']>) {
+    connect(claims.find(claim => claim.namespace === volume.claim?.namespace && claim.name === volume.claim?.name)?.uid, volume.uid, 'storage')
+  }
+  for (const claim of claims) connect(claim.uid, claim.storageClass ? classByName.get(claim.storageClass) : undefined, 'storage')
   return { nodes, edges: [...edges.values()], missing, truncated }
 }
 
@@ -93,7 +107,7 @@ export function filterGraph(graph: Graph, { categories, search, issuesOnly }: { 
   return { nodes, edges: graph.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target)) }
 }
 
-export const CARD = { width: 200, height: 52, gapX: 56, gapY: 12, pad: 20, heading: 28 }
+export const CARD = { width: 200, height: 52, gapX: 40, gapY: 12, pad: 20, heading: 28 }
 export type Placed = MapNode & { x: number, y: number }
 
 /**
@@ -109,8 +123,9 @@ export function layout({ nodes, edges }: Graph) {
     neighbours.set(edge.target, [...neighbours.get(edge.target) ?? [], edge.source])
   }
   const row = new Map<string, number>()
-  // Workloads, ReplicaSets and Jobs, Pods, Nodes, then Services (beside the Pods they select), then storage.
-  for (const column of [1, 2, 3, 4, 0, 5].filter(value => columns.includes(value))) {
+  // Workloads, ReplicaSets and Jobs, Pods, Nodes, then Services (beside the Pods they select), Ingresses (beside their
+  // Services), then storage.
+  for (const column of [2, 3, 4, 5, 1, 0, 6, 7].filter(value => columns.includes(value))) {
     const weight = (node: MapNode) => {
       const rows = (neighbours.get(node.id) ?? []).map(id => row.get(id)).filter((value): value is number => value !== undefined)
       return rows.length ? rows.reduce((sum, value) => sum + value, 0) / rows.length : Number.MAX_SAFE_INTEGER

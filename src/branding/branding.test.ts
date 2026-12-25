@@ -76,12 +76,23 @@ const installation = (branding: unknown, deploymentPolicy: unknown = policyDefau
 describe('installation data read by the Console', () => {
   it('keeps built-in behaviour without a data block (static hosting without the BFF)', () => {
     installationHtml(undefined)
-    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY })
+    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY, addOns: null })
+  })
+
+  it('reads the enabled add-ons: absent means every installed one, malformed means none (fail closed)', () => {
+    installationHtml({ ...installation(null), addOns: { enabled: ['observability'] } })
+    expect(readInstallation().addOns).toEqual(['observability'])
+    installationHtml({ ...installation(null), addOns: { enabled: [] } })
+    expect(readInstallation().addOns).toEqual([])
+    installationHtml({ ...installation(null), addOns: { enabled: 'observability' } })
+    expect(readInstallation().addOns).toEqual([])
+    installationHtml(installation(null))
+    expect(readInstallation().addOns).toBeNull()
   })
 
   it('uses the built-in default when no branding is configured', () => {
     installationHtml(installation(null))
-    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY })
+    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY, addOns: null })
   })
 
   it('resolves a valid brand to same-origin asset URLs and derived tokens, independently of the policy', () => {
@@ -105,7 +116,7 @@ describe('installation data read by the Console', () => {
 
     for (const broken of ['{', JSON.stringify({ schema: 'other', branding: null })]) {
       installationHtml(broken)
-      expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'invalid', errors: ['installation data unreadable'] }, policy: READ_ONLY_UNKNOWN })
+      expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'invalid', errors: ['installation data unreadable'] }, policy: READ_ONLY_UNKNOWN, addOns: [] })
     }
   })
 

@@ -9,6 +9,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:http'
 import { createConsoleBffHandler, prototypeAuthorizer } from './app.mjs'
+import { resolveEnabledAddOns } from './addOns.mjs'
 import { createObservedStateSource, createOk162SecondarySource } from './source.mjs'
 import { createSessionRuntime } from './security/runtime.mjs'
 import { createRuntimeHttpHandler } from './runtimeHttp.mjs'
@@ -44,6 +45,8 @@ export const createConsoleServer = async ({
 
   // Both fail closed before anything listens. They are independent: branding never decides permissions.
   const basePolicy = resolveDeploymentPolicy(env)
+  // Add-ons enabled for this installation (Helm/GitOps); an unknown or repeated id refuses startup.
+  const enabledAddOns = resolveEnabledAddOns(env)
   if (isolatedInvestigationTrial && (!fixtureInvestigations || basePolicy?.name !== DEPLOYMENT_POLICY_FIXTURE_READ_ONLY
     || env.OK_CONSOLE_OBSERVED_STATE_URL !== undefined)) {
     throw new Error('A local investigation composition requires the isolated fixture entry point.')
@@ -187,7 +190,7 @@ export const createConsoleServer = async ({
   if (outbound && !outboundServer) throw new Error('Outbound observations require TLS.')
   const server = factory(runtimeHttpFactory({ apiHandler,
     staticRoot: isolatedInvestigationTrial?.presentation?.staticRoot,
-    localGatewayBrowser: gatewayRuntime?.browser, kubeconfigEnabled: Boolean(sessionRuntime.kubeconfig), readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy }))
+    localGatewayBrowser: gatewayRuntime?.browser, kubeconfigEnabled: Boolean(sessionRuntime.kubeconfig), readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy, addOns: enabledAddOns }))
   return { server, outboundServer, gatewayRuntime, outboundPort: outbound?.listenPort, sessionRuntime, host, port, branding: branding?.branding ?? null, deploymentPolicy, investigationScenarios: investigationPacks ? [...investigationPacks.keys()] : [], sourceMode: env.OK_CONSOLE_OBSERVED_STATE_MODE ?? 'fixture' }
 }
 

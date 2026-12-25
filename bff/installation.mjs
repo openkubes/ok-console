@@ -9,10 +9,12 @@ export const INSTALLATION_ELEMENT_ID = 'ok-console-installation'
 
 // branding: null (not configured) | validated branding document | { errors } (dev server only; the BFF
 // refuses to start instead). deploymentPolicy: policy document | { errors } (dev server only).
-export const installationDocument = ({ branding = null, deploymentPolicy = null, brandingErrors = null, policyErrors = null } = {}) => ({
+// addOns: the add-ons enabled for this installation (bff/addOns.mjs), omitted when not known (every installed one).
+export const installationDocument = ({ branding = null, deploymentPolicy = null, brandingErrors = null, policyErrors = null, addOns = null } = {}) => ({
   schema: INSTALLATION_SCHEMA,
   branding: brandingErrors ? { errors: brandingErrors } : branding,
   deploymentPolicy: policyErrors ? { errors: policyErrors } : deploymentPolicyDocument(deploymentPolicy),
+  ...(addOns ? { addOns: { enabled: [...addOns] } } : {}),
 })
 
 // JSON that cannot end the script element or start markup inside it.

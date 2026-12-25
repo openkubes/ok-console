@@ -6,11 +6,12 @@ import { BrandingProvider } from './branding/BrandingContext'
 import BrandingFailure from './branding/BrandingFailure'
 import { DeploymentPolicyProvider } from './deploymentPolicy'
 import { readInstallation } from './installation'
+import { AddOnEnablementProvider } from './addons/enablement'
 import { TerminalEnrollment, terminalEnrollmentHash } from './enrollment/TerminalEnrollment'
 import './styles.css'
 
 const root = createRoot(document.getElementById('root')!)
-const { branding: { branding, status, errors }, policy } = readInstallation()
+const { branding: { branding, status, errors }, policy, addOns } = readInstallation()
 
 if (brandingFailed(status)) {
   console.error(`Branding ${status}: the Console is not shown with a different brand.`, errors)
@@ -23,7 +24,9 @@ if (brandingFailed(status)) {
     <StrictMode>
       <DeploymentPolicyProvider policy={policy}>
         <BrandingProvider branding={branding}>
-          {policy.enrollmentAvailable && hash.startsWith(terminalEnrollmentHash) ? <TerminalEnrollment hash={hash}/> : <App />}
+          <AddOnEnablementProvider enabled={addOns}>
+            {policy.enrollmentAvailable && hash.startsWith(terminalEnrollmentHash) ? <TerminalEnrollment hash={hash}/> : <App />}
+          </AddOnEnablementProvider>
         </BrandingProvider>
       </DeploymentPolicyProvider>
     </StrictMode>,

@@ -34,6 +34,12 @@ console:
   # Additional non-secret environment, e.g. OK_CONSOLE_POSTGRES_POOL_MAX.
   extraEnv: []
 
+# Add-ons enabled for this installation (Add-on Lifecycle, Increment A). Add-ons are compiled into the Console
+# image; this list only enables them. GitOps (these values) is the authoritative source: there is no runtime toggle.
+# An unknown id refuses startup. [] enables none. Navigation and pages follow; every data read stays authorized.
+addOns:
+  enabled: [resource-explorer, observability]
+
 identity:
   # Local accounts (ADR-046 amendment, standalone install). There is no default account and no
   # password in values: the first administrator is created afterwards by an attended

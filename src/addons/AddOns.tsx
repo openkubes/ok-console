@@ -2,6 +2,7 @@ import { Suspense, useCallback, useEffect, useRef, useSyncExternalStore, type Re
 import type { PlatformSnapshot } from '../domain/contracts'
 import type { AddOn } from './contract'
 import { addOns as registeredAddOns } from './registry'
+import { useEnabledAddOnIds } from './enablement'
 import { addOnHref, addOnRoute } from './routes'
 import { PageHeader } from '../ui/PageHeader'
 import { StateMessage } from '../ui/StateMessage'
@@ -14,7 +15,14 @@ const currentHash = () => window.location.hash
 const useSelectedAddOn = (addOns: readonly AddOn[]) => {
   const route = addOnRoute(useSyncExternalStore(subscribe, currentHash))
   const addOn = route.kind === 'add-on' ? addOns.find((item) => item.id === route.id) : undefined
-  return { addOn, unknown: route.kind === 'invalid' || (route.kind === 'add-on' && !addOn) }
+  // Installed in this release but not enabled for this installation (Add-on Lifecycle, Increment A).
+  const disabled = route.kind === 'add-on' && !addOn && registeredAddOns.some((item) => item.id === route.id)
+  return { addOn, disabled, unknown: route.kind === 'invalid' || (route.kind === 'add-on' && !addOn && !disabled) }
+}
+// Installed (the registry) and enabled for this installation (published by the BFF; all when not published).
+const useEnabledAddOns = (addOns?: readonly AddOn[]) => {
+  const enabled = useEnabledAddOnIds()
+  return addOns ?? (enabled ? registeredAddOns.filter((item) => enabled.includes(item.id)) : registeredAddOns)
 }
 
 const AddOnIcon = () => <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -33,12 +41,15 @@ export function AddOnCard({ addOn }: { addOn: AddOn }) {
   </article>
 }
 
-function AddOnsCatalog({ addOns, unknown }: { addOns: readonly AddOn[]; unknown: boolean }) {
+function AddOnsCatalog({ addOns, unknown, disabled }: { addOns: readonly AddOn[]; unknown: boolean; disabled: boolean }) {
+  const off = registeredAddOns.length - addOns.length
   return <>
     <PageHeader eyebrow="Extensions" title="Add-ons" description="Add-ons are built into this Console release by OpenKubes. They show only data you have access to."/>
     {unknown && <p role="status">This add-on is not part of this Console release.</p>}
+    {disabled && <p role="status">This add-on is disabled for this installation.</p>}
+    {off > 0 && <p className="capability-preview-note">{off === 1 ? 'One add-on of this release is' : `${off} add-ons of this release are`} disabled for this installation. The installation's configuration (Helm or GitOps) decides which add-ons are enabled.</p>}
     {addOns.length === 0
-      ? <StateMessage kind="empty" title="No add-ons available">This Console release includes no add-ons.</StateMessage>
+      ? <StateMessage kind="empty" title="No add-ons available">{registeredAddOns.length ? 'No add-ons are enabled for this installation.' : 'This Console release includes no add-ons.'}</StateMessage>
       : <section className="capability-grid addon-grid" aria-label="Available add-ons">{addOns.map((addOn) => <AddOnCard key={addOn.id} addOn={addOn}/>)}</section>}
   </>
 }
@@ -63,17 +74,18 @@ function AddOnPage({ addOn, data, generation, session, currentSession, onSession
   </>
 }
 
-export function AddOns({ data, generation, session, onSessionEnded, addOns = registeredAddOns }: {
+export function AddOns({ data, generation, session, onSessionEnded, addOns: given }: {
   data: PlatformSnapshot; generation: number; session: object; onSessionEnded: () => void; addOns?: readonly AddOn[]
 }) {
-  const { addOn, unknown } = useSelectedAddOn(addOns)
+  const addOns = useEnabledAddOns(given)
+  const { addOn, unknown, disabled } = useSelectedAddOn(addOns)
   // The session this host currently serves; none once the host is gone.
   const currentSession = useRef<object | undefined>(session)
   useEffect(() => {
     currentSession.current = session
     return () => { currentSession.current = undefined }
   }, [session])
-  if (!addOn) return <AddOnsCatalog addOns={addOns} unknown={unknown}/>
+  if (!addOn) return <AddOnsCatalog addOns={addOns} unknown={unknown} disabled={disabled}/>
   return <Suspense fallback={<p role="status">Loading {addOn.name}…</p>}>
     <AddOnPage key={`${addOn.id}:${sessionKey(session)}`} addOn={addOn} data={data} generation={generation} session={session}
       currentSession={currentSession} onSessionEnded={onSessionEnded}/>
@@ -81,7 +93,7 @@ export function AddOns({ data, generation, session, onSessionEnded, addOns = reg
 }
 
 // The permanent sidebar entry. The catalog is the current page; an open add-on is a location within Add-ons.
-export function AddOnsNavLink({ active, icon, addOns = registeredAddOns }: { active: boolean; icon: ReactNode; addOns?: readonly AddOn[] }) {
-  const { addOn } = useSelectedAddOn(addOns)
+export function AddOnsNavLink({ active, icon, addOns: given }: { active: boolean; icon: ReactNode; addOns?: readonly AddOn[] }) {
+  const { addOn } = useSelectedAddOn(useEnabledAddOns(given))
   return <a href="#/addons" aria-current={active ? addOn ? 'location' : 'page' : undefined} className={active ? 'active' : ''}>{icon}<span><strong>Add-ons</strong><small>Built-in extensions</small></span></a>
 }

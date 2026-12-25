@@ -21,6 +21,12 @@ describe('installation data block', () => {
     expect(out).toContain('<title>OpenKubes Console</title>')
   })
 
+  it('publishes the add-ons enabled for this installation, and nothing when not given', () => {
+    expect(installationDocument({ addOns: ['observability'] }).addOns).toEqual({ enabled: ['observability'] })
+    expect(installationDocument({ addOns: [] }).addOns).toEqual({ enabled: [] })
+    expect(installationDocument({})).not.toHaveProperty('addOns')
+  })
+
   it('still embeds the data when index.html has no head', () => {
     const out = injectInstallation('<!doctype html><div id="root"></div>', installationDocument())
     expect(JSON.parse(block(out)!).deploymentPolicy.policy).toBe('default')

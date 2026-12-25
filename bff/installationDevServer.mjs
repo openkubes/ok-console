@@ -1,5 +1,6 @@
 import { loadBrandingDirectory } from './brandingRuntime.mjs'
 import { resolveDeploymentPolicy } from './deploymentPolicy.mjs'
+import { resolveEnabledAddOns } from './addOns.mjs'
 import { injectInstallation, installationDocument } from './installation.mjs'
 
 const BRANDING_ASSET_PATH = /^\/branding\/([a-z0-9][a-z0-9-]{0,62}\.(?:svg|png|webp|ico))(?:\?.*)?$/
@@ -36,6 +37,8 @@ export const installationFilesPlugin = (env = process.env) => {
     transformIndexHtml: async (html) => {
       const input = {}
       try { input.deploymentPolicy = resolveDeploymentPolicy(env) } catch (error) { input.policyErrors = error.problems ?? [String(error)] }
+      // Invalid add-on configuration: none enabled (fail closed); the BFF refuses to start instead.
+      try { input.addOns = resolveEnabledAddOns(env) } catch { input.addOns = [] }
       try { input.branding = (await loadBranding())?.branding ?? null } catch (error) { input.brandingErrors = error.problems ?? [String(error)] }
       return injectInstallation(html, installationDocument(input))
     },

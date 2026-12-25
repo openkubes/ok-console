@@ -67,6 +67,38 @@
 .observability-reason-count { padding: 0 6px; border-radius: 9px; background: var(--ui-neutral-bg); font-size: 11px; font-variant-numeric: tabular-nums; }
 .observability-object { display: inline-flex; align-items: baseline; gap: var(--ui-space-2); }
 
+/* Metrics charts. Categorical slots of the validated reference palette (lines: adjacent pairs pass CVD ≥ 8 ΔE, normal
+   vision ≥ 15 ΔE on the light, solar and Midnight surfaces). Light slots below 3:1 contrast are relieved by the legend
+   and the table under every chart. Text never wears a series colour. */
+.observability { --obs-series-1: #257de0; --obs-series-2: #f47230; --obs-series-3: #00b894; --obs-series-4: #f2a600; --obs-series-5: #ee7fac; }
+[data-ui='dark'] .observability { --obs-series-1: #338ced; --obs-series-2: #e76624; --obs-series-3: #00a888; --obs-series-4: #d28e05; --obs-series-5: #e24d8b; }
+.obs-controls { gap: var(--ui-space-4); }
+.obs-choice { display: grid; gap: var(--ui-space-1); }
+.obs-choice > span { color: var(--ui-text-muted); font-size: 11px; font-weight: 700; }
+.obs-choice > div { display: inline-flex; padding: 2px; border: 1px solid var(--ui-control-border); border-radius: 9px; background: var(--ui-surface); }
+.obs-choice button { min-height: 32px; padding: 4px 12px; border: 0; border-radius: 7px; background: transparent; color: var(--ui-text); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.obs-choice button.active { background: var(--ui-accent-soft); color: var(--ui-link); }
+.obs-choice button:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
+.obs-chart { display: grid; gap: var(--ui-space-2); margin: 0; }
+.obs-legend { display: flex; flex-wrap: wrap; gap: var(--ui-space-1) var(--ui-space-3); margin: 0; padding: 0; list-style: none; color: var(--ui-text); font-size: 12px; }
+.obs-legend li, .obs-series-name { display: inline-flex; align-items: center; gap: 6px; }
+.obs-swatch { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 3px; }
+.obs-chart-plot { position: relative; border-radius: var(--ui-radius); }
+.obs-chart-plot:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+.obs-chart-plot svg { display: block; max-width: 100%; overflow: visible; }
+.obs-grid line { stroke: var(--ui-border); stroke-width: 1; }
+.obs-grid text, .obs-axis { fill: var(--ui-text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.obs-crosshair line { stroke: var(--ui-text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.obs-crosshair circle { stroke: var(--ui-surface); stroke-width: 2; }
+.obs-tooltip { position: absolute; top: 4px; z-index: 2; min-width: 180px; padding: var(--ui-space-2) var(--ui-space-3); transform: translateX(12px);
+  border: 1px solid var(--ui-border); border-radius: var(--ui-radius); background: var(--ui-surface-raised); color: var(--ui-text);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .14); font-size: 12px; pointer-events: none; }
+.obs-tooltip.left { transform: translateX(calc(-100% - 12px)); }
+.obs-tooltip ul { display: grid; gap: 2px; margin: var(--ui-space-1) 0 0; padding: 0; list-style: none; }
+.obs-tooltip li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+.obs-tooltip-value { font-variant-numeric: tabular-nums; font-weight: 650; }
+@media (forced-colors: active) { .obs-swatch { forced-color-adjust: none; border: 1px solid CanvasText; } }
+
 @media (max-width: 1100px) {
   .observability-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .observability-columns { grid-template-columns: minmax(0, 1fr); }

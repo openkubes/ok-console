@@ -5,7 +5,10 @@
 import { RESOURCES } from './assignments.mjs'
 
 export const DECISION_TTL_MS = 30_000
-export const MAX_DECISIONS_PER_REQUEST = 60
+// Bounded per response: every R1 resource kind for up to 16 assigned namespaces (11 kinds × 16 = 176 reviews, cached
+// for DECISION_TTL_MS). Tuples beyond the bound stay denied.
+export const MAX_ASSIGNED_NAMESPACES_PER_REQUEST = 16
+export const MAX_DECISIONS_PER_REQUEST = Object.keys(RESOURCES).length * MAX_ASSIGNED_NAMESPACES_PER_REQUEST
 const ACCESS_NAMESPACE = 'openkubes-access'
 
 /** The exact ServiceAccount principal Kubernetes authenticates for a native credential. */

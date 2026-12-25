@@ -17,6 +17,7 @@ import {
 import { FixtureObservedStateAdapter } from './adapters/fixtureObservedState.mjs'
 import { createConsoleBffHandler, prototypeAuthorizer } from './app.mjs'
 import { createObservedStateSource } from './source.mjs'
+import { resourceInventoryFixture } from '../src/addons/resourceExplorer/fixture'
 
 type JsonRecord = Record<string, unknown>
 type MutableEnvelope = {
@@ -823,6 +824,74 @@ const golden = async (mode = 'hosting-external') => {
   expect(fixtures.producerSha256).toBe('e798f2dca87405ef9dfc93dd81c519396d5252f2ff678602304788261c8ccf39')
   return structuredClone(fixtures.snapshots[mode])
 }
+
+describe('negotiated resource inventory (private mTLS Pull)', () => {
+  const now = () => new Date('2026-10-22T12:00:10Z')
+  const headers = { 'x-openkubes-workload-inventory': 'v1', 'x-openkubes-resource-inventory': 'v1' }
+  const envelope = async () => {
+    const value = await golden('hosting-cluster')
+    value.data.resourceInventory = resourceInventoryFixture('cluster-ok-shared', '2026-10-22T12:00:04Z')
+    return value
+  }
+
+  it('accepts the observed cluster\'s closed inventory; another cluster, a stale or an open one conveys nothing', async () => {
+    const value = await envelope()
+    expect(normalizeOpenKubesObservedState(value, { now }).resourceInventory).toEqual(value.data.resourceInventory)
+    const foreign = await envelope()
+    foreign.data.resourceInventory.clusterId = 'cluster-ok-mgmt'
+    expect(normalizeOpenKubesObservedState(foreign, { now })).not.toHaveProperty('resourceInventory')
+    const stale = await envelope()
+    stale.data.resourceInventory.observedAt = '2026-10-22T10:00:00Z'
+    expect(normalizeOpenKubesObservedState(stale, { now }).resourceInventory).toEqual({
+      schema: 'openkubes.resource-inventory/v1', clusterId: 'cluster-ok-shared', status: 'unavailable' })
+    const oversize = await envelope()
+    oversize.data.resourceInventory.kinds.pods.items[0].containers = Array.from({ length: 9 }, (_, index) => ({
+      name: `c${index}`, image: null, ready: null, restarts: null, state: 'unknown', reason: null }))
+    const snapshot = normalizeOpenKubesObservedState(oversize, { now })
+    expect(snapshot).not.toHaveProperty('resourceInventory')
+    expect(snapshot.clusters).toHaveLength(2)
+    const secret = await envelope()
+    secret.data.resourceInventory.kinds.secrets = { status: 'observed', truncated: false, items: [{ name: 'db', data: { password: 'private-test-marker' } }] }
+    secret.data.resourceInventory.kinds.pods.items[0].annotations = { note: 'private-test-marker' }
+    expect(JSON.stringify(normalizeOpenKubesObservedState(secret, { now }))).not.toContain('private-test-marker')
+  })
+
+  it('asks the Producer only when the Resource Explorer negotiates it and returns a schema-valid response', async () => {
+    const value = await envelope()
+    const requests: (string | undefined)[] = []
+    const url = await listen(createServer((request, response) => {
+      requests.push(request.headers['x-openkubes-resource-inventory'] as string | undefined)
+      response.writeHead(200, { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' })
+      response.end(JSON.stringify(value))
+    }))
+    const server = await listen(createServer(createConsoleBffHandler({
+      source: new OpenKubesObservedStateAdapter({ url, now }), now,
+      authorizer: async (input: Parameters<typeof prototypeAuthorizer>[0]) => ({ ...await prototypeAuthorizer(input),
+        scope: { environmentId: value.data.environment.id, tenantIds: ['platform'] } }),
+    })))
+    const read = async (extra: Record<string, string>) => (await fetch(`${server}/api/console/v0/overview`, { headers: extra })).json()
+    expect((await read({ 'x-openkubes-workload-inventory': 'v1' })).data).not.toHaveProperty('resourceInventory')
+    expect((await read({ 'x-openkubes-resource-inventory': 'v1' })).data).not.toHaveProperty('resourceInventory')
+    const response = await read(headers)
+    expect(response.data.resourceInventory).toEqual(value.data.resourceInventory)
+    expect(validateConsoleResponse(response)).toEqual({ valid: true, errors: [] })
+    const schema = JSON.parse(await readFile(new URL('../contracts/presentation/v0alpha1/schema.json', import.meta.url), 'utf8'))
+    const ajv = new Ajv2020({ strict: true, strictTypes: false })
+    addFormats(ajv)
+    const validate = ajv.compile(schema)
+    expect(validate(response), JSON.stringify(validate.errors)).toBe(true)
+    const withheld = structuredClone(response)
+    withheld.data.resourceInventory.kinds.nodes = { status: 'withheld', truncated: false, items: [] }
+    expect(validate(withheld), JSON.stringify(validate.errors)).toBe(true)
+    const rows = structuredClone(response)
+    rows.data.resourceInventory.kinds.nodes.status = 'forbidden'
+    expect(validate(rows)).toBe(false)
+    const open = structuredClone(response)
+    open.data.resourceInventory.kinds.pods.items[0].podIP = '10.0.0.1'
+    expect(validate(open)).toBe(false)
+    expect(requests).toEqual([undefined, undefined, 'v1'])
+  })
+})
 
 describe('negotiated workload inventory', () => {
   const header = 'x-openkubes-workload-inventory'

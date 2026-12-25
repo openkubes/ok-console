@@ -1,0 +1,243 @@
+// openkubes.resource-inventory/v1: the default resource inventory of one cluster (founder decision 2026-12-25).
+// The same closed projection arrives on both transports (Outbound push and private mTLS Pull). The Console never
+// trusts the Producer's filtering: every item is rebuilt from the closed field list below, everything else (spec,
+// annotations, env, command, volumes, probes, managedFields, messages, Pod and host IPs, Secrets, ConfigMaps) is
+// dropped, every bound is enforced (larger input is rejected, not truncated) and the result must pass the existing
+// credential-shape check. Kinds the Producer cannot list stay `forbidden` or `unavailable`, never an empty list.
+import { hasCredentialValue } from './credentialShapes.mjs'
+
+export const RESOURCE_INVENTORY_SCHEMA = 'openkubes.resource-inventory/v1'
+export const RESOURCE_INVENTORY_HEADER = 'x-openkubes-resource-inventory'
+
+// Bounds of the contract. The Producer truncates to them; the Console rejects anything larger.
+export const RESOURCE_INVENTORY_BOUNDS = Object.freeze({
+  items: 500, nodes: 200, events: 200, labels: 16, labelText: 63, ownerRefs: 4, containers: 8, ports: 16, conditions: 8,
+  external: 4, roles: 8, accessModes: 4,
+})
+export const CLUSTER_KINDS = Object.freeze(['nodes', 'namespaces'])
+export const NAMESPACED_KINDS = Object.freeze(['pods', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'services',
+  'jobs', 'cronjobs', 'persistentvolumeclaims', 'events'])
+export const RESOURCE_KINDS = Object.freeze([...CLUSTER_KINDS, ...NAMESPACED_KINDS])
+const KIND_STATUSES = ['observed', 'forbidden', 'unavailable']
+// Only the Console's release filter produces `withheld` (R1: not released to this session).
+const RELEASED_KIND_STATUSES = [...KIND_STATUSES, 'withheld']
+
+const LABEL = /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/
+const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const LABEL_KEY = /^(?:[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?\/)?[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/
+const LABEL_VALUE = /^(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$/
+const KIND = /^[A-Z][A-Za-z0-9]{0,62}$/
+const REASON = /^[A-Z][A-Za-z0-9]{0,63}$/
+const CONDITION_TYPE = /^[A-Z][A-Za-z0-9]{0,63}$/
+const QUANTITY = /^[0-9]{1,14}(?:\.[0-9]{1,8})?(?:[eE][+-]?[0-9]{1,3}|[EPTGMK]i|[eEPTGMkmun])?$/
+const VERSION = /^v?[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/
+const ARCHITECTURE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+const OS_IMAGE = /^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,127}$/
+const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$/
+const SCHEDULE = /^[A-Za-z0-9*/,?#@ -]{1,64}$/
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/
+
+const invalid = () => { throw new Error('Invalid bounded resource inventory.') }
+const check = (predicate, value) => predicate(value) ? value : invalid()
+const matched = (pattern, value) => check(item => typeof item === 'string' && pattern.exec(item)?.[0] === item, value)
+const nullable = (project) => value => value === null || value === undefined ? null : project(value)
+const record = value => check(item => Boolean(item) && typeof item === 'object' && !Array.isArray(item), value)
+const choice = (allowed, value) => check(item => allowed.includes(item), value)
+const flag = value => check(item => typeof item === 'boolean', value)
+const resourceName = value => check(item => typeof item === 'string' && item.length <= 253 &&
+  item.split('.').every(part => LABEL.exec(part)?.[0] === part), value)
+const count = nullable(value => check(item => Number.isInteger(item) && item >= 0 && item <= 2147483647, value))
+const timestamp = value => check(item => typeof item === 'string' && TIMESTAMP.test(item) && Number.isFinite(Date.parse(item)), value)
+const optionalTimestamp = nullable(timestamp)
+const quantity = nullable(value => matched(QUANTITY, value))
+const conditionStatus = value => choice(['True', 'False', 'Unknown'], value)
+const reason = nullable(value => matched(REASON, value))
+
+function list(value, limit, project, key) {
+  if (value === undefined) return []
+  const items = check(item => Array.isArray(item) && item.length <= limit, value).map(project)
+  if (key && new Set(items.map(key)).size !== items.length) invalid()
+  return items
+}
+
+// key/value maps (labels, Service selectors): ≤16 entries, key and value ≤63 characters.
+function labelMap(value) {
+  if (value === undefined || value === null) return {}
+  const entries = Object.entries(record(value))
+  if (entries.length > RESOURCE_INVENTORY_BOUNDS.labels) invalid()
+  return Object.fromEntries(entries.map(([key, text]) => {
+    if (key.length > RESOURCE_INVENTORY_BOUNDS.labelText || typeof text !== 'string' || text.length > RESOURCE_INVENTORY_BOUNDS.labelText) invalid()
+    return [matched(LABEL_KEY, key), matched(LABEL_VALUE, text)]
+  }))
+}
+
+const ownerRefs = value => list(value, RESOURCE_INVENTORY_BOUNDS.ownerRefs, item => {
+  const owner = record(item)
+  return { kind: matched(KIND, owner.kind), name: resourceName(owner.name), uid: matched(IDENTIFIER, owner.uid) }
+}, owner => owner.uid)
+
+const common = (item, namespaced) => ({
+  name: resourceName(item.name),
+  ...(namespaced ? { namespace: matched(LABEL, item.namespace) } : {}),
+  uid: matched(IDENTIFIER, item.uid),
+  createdAt: optionalTimestamp(item.createdAt),
+  labels: labelMap(item.labels),
+  ownerRefs: ownerRefs(item.ownerRefs),
+})
+
+const resources = value => {
+  const item = record(value ?? {})
+  return { cpu: quantity(item.cpu), memory: quantity(item.memory), pods: quantity(item.pods) }
+}
+const counts = (value, fields) => {
+  const item = record(value ?? {})
+  return Object.fromEntries(fields.map(field => [field, count(item[field])]))
+}
+const conditions = (value, project) => list(value, RESOURCE_INVENTORY_BOUNDS.conditions, item => project(record(item)), item => item.type)
+
+function address(value) {
+  if (typeof value !== 'string') invalid()
+  if (/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(value) && value.split('.').every(part => Number(part) <= 255 && String(Number(part)) === part)) return value
+  if (/^[a-f0-9:.]{2,45}$/i.test(value) && value.includes(':')) {
+    try { return new URL(`http://[${value}]/`).hostname.slice(1, -1) } catch { return invalid() }
+  }
+  return invalid()
+}
+const host = value => {
+  try { return address(value) } catch { return resourceName(value) }
+}
+
+const PROJECTIONS = {
+  nodes: item => ({
+    ...common(item, false),
+    ready: conditionStatus(item.ready ?? 'Unknown'),
+    unschedulable: flag(item.unschedulable ?? false),
+    roles: list(item.roles, RESOURCE_INVENTORY_BOUNDS.roles, role => matched(LABEL, role), role => role),
+    kubeletVersion: nullable(value => matched(VERSION, value))(item.kubeletVersion),
+    osImage: nullable(value => matched(OS_IMAGE, value))(item.osImage),
+    architecture: nullable(value => matched(ARCHITECTURE, value))(item.architecture),
+    capacity: resources(item.capacity),
+    allocatable: resources(item.allocatable),
+    conditions: conditions(item.conditions, condition => ({
+      type: choice(['Ready', 'MemoryPressure', 'DiskPressure', 'PIDPressure'], condition.type), status: conditionStatus(condition.status),
+    })),
+    taintCount: count(item.taintCount),
+  }),
+  namespaces: item => ({ ...common(item, false), phase: nullable(value => choice(['Active', 'Terminating'], value))(item.phase) }),
+  pods: item => ({
+    ...common(item, true),
+    phase: choice(['Pending', 'Running', 'Succeeded', 'Failed', 'Unknown'], item.phase ?? 'Unknown'),
+    // The Pod Ready condition, as for Nodes.
+    ready: conditionStatus(item.ready ?? 'Unknown'),
+    nodeName: nullable(resourceName)(item.nodeName),
+    qosClass: nullable(value => choice(['Guaranteed', 'Burstable', 'BestEffort'], value))(item.qosClass),
+    restarts: count(item.restarts),
+    containers: list(item.containers, RESOURCE_INVENTORY_BOUNDS.containers, value => {
+      const container = record(value)
+      return {
+        name: matched(LABEL, container.name), image: nullable(text => matched(IMAGE, text))(container.image),
+        ready: nullable(flag)(container.ready), restarts: count(container.restarts),
+        state: choice(['running', 'waiting', 'terminated', 'unknown'], container.state ?? 'unknown'), reason: reason(container.reason),
+      }
+    }, container => container.name),
+  }),
+  deployments: item => ({
+    ...common(item, true),
+    replicas: counts(item.replicas, ['desired', 'ready', 'available', 'updated']),
+    strategy: nullable(value => choice(['RollingUpdate', 'Recreate'], value))(item.strategy),
+    conditions: conditions(item.conditions, condition => ({
+      type: matched(CONDITION_TYPE, condition.type), status: conditionStatus(condition.status), reason: reason(condition.reason),
+    })),
+  }),
+  replicasets: item => ({ ...common(item, true), replicas: counts(item.replicas, ['desired', 'ready', 'available']) }),
+  statefulsets: item => ({
+    ...common(item, true), replicas: counts(item.replicas, ['desired', 'ready', 'current', 'updated']),
+    serviceName: nullable(value => matched(LABEL, value))(item.serviceName),
+  }),
+  daemonsets: item => ({ ...common(item, true), scheduled: counts(item.scheduled, ['desired', 'current', 'ready', 'available', 'misscheduled']) }),
+  services: item => ({
+    ...common(item, true),
+    type: choice(['ClusterIP', 'NodePort', 'LoadBalancer', 'ExternalName'], item.type ?? 'ClusterIP'),
+    clusterIP: nullable(value => value === 'None' ? value : address(value))(item.clusterIP),
+    ports: list(item.ports, RESOURCE_INVENTORY_BOUNDS.ports, value => {
+      const port = record(value)
+      const target = port.targetPort
+      return {
+        name: nullable(text => matched(LABEL, text))(port.name),
+        port: check(number => Number.isInteger(number) && number >= 1 && number <= 65535, port.port),
+        protocol: choice(['TCP', 'UDP', 'SCTP'], port.protocol ?? 'TCP'),
+        targetPort: target === null || target === undefined ? null
+          : typeof target === 'number' ? check(number => Number.isInteger(number) && number >= 1 && number <= 65535, target)
+            : matched(/^[a-z0-9](?:[-a-z0-9]{0,13}[a-z0-9])?$/, target),
+      }
+    }),
+    selector: labelMap(item.selector),
+    external: list(item.external, RESOURCE_INVENTORY_BOUNDS.external, host, value => value),
+  }),
+  jobs: item => ({
+    ...common(item, true), completions: count(item.completions), active: count(item.active), succeeded: count(item.succeeded),
+    failed: count(item.failed), startTime: optionalTimestamp(item.startTime), completionTime: optionalTimestamp(item.completionTime),
+  }),
+  cronjobs: item => ({
+    ...common(item, true), schedule: matched(SCHEDULE, item.schedule), suspend: flag(item.suspend ?? false),
+    lastScheduleTime: optionalTimestamp(item.lastScheduleTime), active: count(item.active),
+  }),
+  persistentvolumeclaims: item => ({
+    ...common(item, true), phase: nullable(value => choice(['Pending', 'Bound', 'Lost'], value))(item.phase),
+    storageClass: nullable(resourceName)(item.storageClass), capacity: quantity(item.capacity),
+    accessModes: list(item.accessModes, RESOURCE_INVENTORY_BOUNDS.accessModes,
+      mode => choice(['ReadWriteOnce', 'ReadOnlyMany', 'ReadWriteMany', 'ReadWriteOncePod'], mode), mode => mode),
+  }),
+  events: item => {
+    const object = record(item.object)
+    return {
+      ...common(item, true), type: choice(['Normal', 'Warning'], item.type), reason: reason(item.reason), count: count(item.count),
+      lastSeen: optionalTimestamp(item.lastSeen),
+      object: { kind: matched(KIND, object.kind), name: resourceName(object.name), namespace: nullable(value => matched(LABEL, value))(object.namespace) },
+    }
+  },
+}
+
+export const kindLimit = kind => kind === 'nodes' ? RESOURCE_INVENTORY_BOUNDS.nodes
+  : kind === 'events' ? RESOURCE_INVENTORY_BOUNDS.events : RESOURCE_INVENTORY_BOUNDS.items
+
+function kindEntry(kind, value, statuses) {
+  // A kind the Producer did not report conveys nothing: unavailable, never an empty observed list.
+  if (value === undefined) return { status: 'unavailable', truncated: false, items: [] }
+  const entry = record(value)
+  const status = choice(statuses, entry.status)
+  const truncated = flag(entry.truncated ?? false)
+  if (status !== 'observed') {
+    // A kind that was not observed carries no rows.
+    if (entry.items !== undefined && (!Array.isArray(entry.items) || entry.items.length)) invalid()
+    return { status, truncated: false, items: [] }
+  }
+  const namespaced = NAMESPACED_KINDS.includes(kind)
+  const items = list(entry.items, kindLimit(kind), item => PROJECTIONS[kind](record(item)),
+    namespaced && kind !== 'events' ? item => `${item.namespace}/${item.name}` : item => item.uid)
+  if (new Set(items.map(item => item.uid)).size !== items.length) invalid()
+  return { status, truncated, items }
+}
+
+/**
+ * Rebuilds the inventory from the closed field lists. Throws on any malformed or oversize value.
+ * `released: true` validates a Console response, where the R1 release filter may mark a kind `withheld`.
+ */
+export function normalizeResourceInventory(input, { released = false } = {}) {
+  const value = record(input)
+  if (value.schema !== RESOURCE_INVENTORY_SCHEMA) invalid()
+  const clusterId = matched(IDENTIFIER, value.clusterId)
+  const status = choice(['observed', 'unavailable'], value.status)
+  const identity = { schema: RESOURCE_INVENTORY_SCHEMA, clusterId, status }
+  if (status === 'unavailable') return identity
+  const kinds = record(value.kinds)
+  const statuses = released ? RELEASED_KIND_STATUSES : KIND_STATUSES
+  const inventory = {
+    ...identity, observedAt: timestamp(value.observedAt),
+    // Unknown kinds (for example secrets or configmaps) are dropped, never passed on.
+    kinds: Object.fromEntries(RESOURCE_KINDS.map(kind => [kind, kindEntry(kind, kinds[kind], statuses)])),
+  }
+  if (hasCredentialValue(JSON.stringify(inventory))) invalid()
+  return inventory
+}
+

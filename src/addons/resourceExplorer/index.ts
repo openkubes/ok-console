@@ -4,10 +4,10 @@ import type { AddOn } from '../contract'
 export const resourceExplorer: AddOn = {
   id: 'resource-explorer',
   name: 'Resource Explorer',
-  description: 'Read-only Pod summaries that the Console server releases for one cluster at a time.',
+  description: 'Read-only Kubernetes resources of one cluster, as the Console server releases them: workloads, Services, storage, events, namespaces and nodes.',
   // Descriptive: the BFF enforces clusters.read on the workload inventory itself.
   requiredPermission: 'clusters.read',
   maturity: 'Preview',
-  capabilities: ['Pods', 'Read-only', 'One cluster at a time'],
+  capabilities: ['12 resource kinds', 'Read-only', 'Kubernetes RBAC', 'One cluster at a time'],
   Page: lazy(() => import('./ResourceExplorer')),
 }

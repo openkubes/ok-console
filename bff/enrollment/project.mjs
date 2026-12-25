@@ -65,7 +65,7 @@ export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleB
     lastVMInventory.set(key, inventory)
     if (lastVMInventory.size > MAX_REMEMBERED_VM_INVENTORIES) lastVMInventory.delete(lastVMInventory.keys().next().value)
   }
-  return async ({ primary, scope, resource, inventoryClusterId: workloadClusterId, vmClusterId }) => {
+  return async ({ primary, scope, resource, inventoryClusterId: workloadClusterId, vmClusterId, includeResourceInventory = false }) => {
   // One selected cluster per request: either its workload inventory or its VM inventory.
   const inventoryClusterId = workloadClusterId ?? vmClusterId
   const list = resource === '/clusters' || resource === '/overview'
@@ -92,6 +92,7 @@ export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleB
     const observed = await readHostingObservation(pushes ? outboundSource(row) : createSource(route, row), primary, { evidenceId: reference }, Boolean(workloadClusterId), {
       clusterId, clusterName: route.clusterName, environment: route.environmentId, tenant: route.tenantId, evidenceId,
       profile: 'Kubernetes observation', includeVMInventory: Boolean(vmClusterId),
+      ...(workloadClusterId && includeResourceInventory ? { includeResourceInventory } : {}),
     })
     const current = observed?.freshness === 'Current'
     if (current && !pushes && activatePull && !await store.activate(row.intent_id)) return null
@@ -125,8 +126,13 @@ export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleB
   }
   if (inventoryClusterId) {
     const selected = allowed[0]
+    // The default resource inventory travels with the selected workload inventory when the client negotiated it.
+    // Absent stays absent (a released Producer does not report it); a stale source reports it unavailable.
+    const resources = includeResourceInventory ? selected.observed?.resourceInventory : undefined
     return { ...primary, enrolledClusterIds, workloadInventory: selected.current && selected.observed.workloadInventory
-      ? selected.observed.workloadInventory : unavailableInventory(inventoryClusterId) }
+      ? selected.observed.workloadInventory : unavailableInventory(inventoryClusterId),
+    ...(resources ? { resourceInventory: selected.current ? resources
+      : { schema: resources.schema, clusterId: resources.clusterId, status: 'unavailable' } } : {}) }
   }
   if (list) {
     const byId = new Map(allowed.map(view => [view.cluster.id, view]))

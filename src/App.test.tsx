@@ -906,6 +906,9 @@ describe('Add-ons navigation', () => {
       }],
     }
     const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+    // The Explorer reads the selected cluster's inventory itself (resource inventory, or this workload inventory).
+    const read = consoleData.getResourceInventory
+    consoleData.getResourceInventory = async clusterId => ({ workload: clusterId === shared.id ? snapshot.overview!.workloadInventory : undefined })
     try {
       window.location.hash = '#/addons'
       await renderSignedIn()
@@ -921,7 +924,7 @@ describe('Add-ons navigation', () => {
       expect(await screen.findByText('This add-on is not part of this Console release.')).toBeInTheDocument()
       expect(screen.queryByRole('heading', { name: 'Resource Explorer', level: 1 })).not.toBeInTheDocument()
       expect(within(navigation).getByRole('link', { name: /Add-ons/ })).toHaveAttribute('aria-current', 'page')
-    } finally { observation.mockRestore() }
+    } finally { observation.mockRestore(); consoleData.getResourceInventory = read }
   })
 
   it('opens the catalog directly from its route', async () => {

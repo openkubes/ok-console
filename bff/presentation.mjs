@@ -71,6 +71,7 @@ const baseOverview = (snapshot, configured) => ({
     configured.includes(category) ? { ...snapshot.metrics[category] } : unobservedMetric(snapshot.metrics[category])])),
   managementPlane: optionalClusterSummary(snapshot.clusters.find((cluster) => cluster.role === 'Management plane')),
   ...(snapshot.workloadInventory ? { workloadInventory: snapshot.workloadInventory } : {}),
+  ...(snapshot.resourceInventory ? { resourceInventory: snapshot.resourceInventory } : {}),
   ...(snapshot.virtualMachineInventory ? { virtualMachineInventory: snapshot.virtualMachineInventory } : {}),
   recentPlacements: snapshot.placements.filter((placement) => snapshot.clusters.some((cluster) => cluster.id === placement.targetClusterId)).map((placement) => ({
     id: placement.id,

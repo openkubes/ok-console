@@ -1,0 +1,3653 @@
+{
+ "source": "openkubes PR #644 producer/resource-inventory-v1 @ 417f8b2, redacted Pull response (kind lab), data.resourceInventory only",
+ "resourceInventory": {
+  "schema": "openkubes.resource-inventory/v1",
+  "clusterId": "cluster-producer-lab",
+  "observedAt": "2026-12-25T11:11:03.005685Z",
+  "status": "observed",
+  "kinds": {
+   "nodes": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "producer-lab-control-plane",
+      "uid": "fdd56b71-d599-4bdf-b247-b60e08f18d19",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {
+       "beta.kubernetes.io/arch": "arm64",
+       "beta.kubernetes.io/os": "linux",
+       "kubernetes.io/arch": "arm64",
+       "kubernetes.io/hostname": "producer-lab-control-plane",
+       "kubernetes.io/os": "linux",
+       "node-role.kubernetes.io/control-plane": ""
+      },
+      "ready": "True",
+      "unschedulable": false,
+      "roles": [
+       "control-plane"
+      ],
+      "kubeletVersion": "v1.37.0",
+      "osImage": "Debian GNU/Linux 13 (trixie)",
+      "architecture": "arm64",
+      "capacity": {
+       "cpu": "18",
+       "memory": "8122268Ki",
+       "pods": "110"
+      },
+      "allocatable": {
+       "cpu": "18",
+       "memory": "8122268Ki",
+       "pods": "110"
+      },
+      "conditions": [
+       {
+        "type": "Ready",
+        "status": "True"
+       },
+       {
+        "type": "MemoryPressure",
+        "status": "False"
+       },
+       {
+        "type": "DiskPressure",
+        "status": "False"
+       },
+       {
+        "type": "PIDPressure",
+        "status": "False"
+       }
+      ],
+      "taintCount": 0
+     }
+    ]
+   },
+   "namespaces": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "default",
+      "uid": "4b95f767-ec68-4a52-b3d4-eccded07b389",
+      "createdAt": "2026-12-25T11:07:25Z",
+      "labels": {
+       "kubernetes.io/metadata.name": "default"
+      },
+      "phase": "Active"
+     },
+     {
+      "name": "demo",
+      "uid": "7ea4f436-0c61-433a-a5dc-60c641adfd08",
+      "createdAt": "2026-12-25T11:10:08Z",
+      "labels": {
+       "kubernetes.io/metadata.name": "demo"
+      },
+      "phase": "Active"
+     },
+     {
+      "name": "kube-node-lease",
+      "uid": "ecc83ee8-222d-41e9-8b1f-8550a57c6203",
+      "createdAt": "2026-12-25T11:07:26Z",
+      "labels": {
+       "kubernetes.io/metadata.name": "kube-node-lease"
+      },
+      "phase": "Active"
+     },
+     {
+      "name": "kube-public",
+      "uid": "f91b1690-9bba-4840-80e8-a81e319ce661",
+      "createdAt": "2026-12-25T11:07:25Z",
+      "labels": {
+       "kubernetes.io/metadata.name": "kube-public"
+      },
+      "phase": "Active"
+     },
+     {
+      "name": "kube-system",
+      "uid": "575322f5-9fdf-4cad-8a6d-56aeb780571c",
+      "createdAt": "2026-12-25T11:06:41Z",
+      "labels": {
+       "kubernetes.io/metadata.name": "kube-system"
+      },
+      "phase": "Active"
+     },
+     {
+      "name": "local-path-storage",
+      "uid": "eaf31860-7eef-4020-a77f-86e44203acf7",
+      "createdAt": "2026-12-25T11:07:30Z",
+      "labels": {
+       "kubernetes.io/metadata.name": "local-path-storage"
+      },
+      "phase": "Active"
+     },
+     {
+      "name": "openkubes-observer",
+      "uid": "96ec8e44-60fd-45db-a30c-afd0b13843d2",
+      "createdAt": "2026-12-25T11:10:08Z",
+      "labels": {
+       "kubernetes.io/metadata.name": "openkubes-observer"
+      },
+      "phase": "Active"
+     }
+    ]
+   },
+   "pods": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "agent-5wcvj",
+      "namespace": "demo",
+      "uid": "0503e334-ee08-4135-aae7-e3d2a7feca77",
+      "createdAt": "2026-12-25T11:10:12Z",
+      "labels": {
+       "app": "agent",
+       "controller-revision-hash": "746d58b4cb",
+       "pod-template-generation": "1"
+      },
+      "ownerRefs": [
+       {
+        "kind": "DaemonSet",
+        "name": "agent",
+        "uid": "de357d09-4219-48bf-a30c-cbda254f28ee"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "BestEffort",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "agent",
+        "image": "registry.k8s.io/pause:3.10",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "canary-pod",
+      "namespace": "demo",
+      "uid": "0652c7b8-01cb-416f-9d1e-9075298fbdf1",
+      "createdAt": "2026-12-25T11:10:34Z",
+      "labels": {},
+      "ownerRefs": [],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "BestEffort",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "app",
+        "image": "registry.k8s.io/pause:3.10",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "db-0",
+      "namespace": "demo",
+      "uid": "59c0d341-5622-4211-b235-ab56cc54be0f",
+      "createdAt": "2026-12-25T11:10:12Z",
+      "labels": {
+       "app": "db",
+       "apps.kubernetes.io/pod-index": "0",
+       "controller-revision-hash": "db-8c46c6d55",
+       "statefulset.kubernetes.io/pod-name": "db-0"
+      },
+      "ownerRefs": [
+       {
+        "kind": "StatefulSet",
+        "name": "db",
+        "uid": "62b84739-764d-4c13-9ddf-896ac227f0ff"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "BestEffort",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "db",
+        "image": "registry.k8s.io/pause:3.10",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "tick-29969951-z5h89",
+      "namespace": "demo",
+      "uid": "f12d8967-e244-42cc-838c-db1017b162cc",
+      "createdAt": "2026-12-25T11:11:00Z",
+      "labels": {
+       "batch.kubernetes.io/controller-uid": "9540dc6f-7cdc-4570-8ab4-9fbbde362374",
+       "batch.kubernetes.io/job-name": "tick-29969951",
+       "controller-uid": "9540dc6f-7cdc-4570-8ab4-9fbbde362374",
+       "job-name": "tick-29969951"
+      },
+      "ownerRefs": [
+       {
+        "kind": "Job",
+        "name": "tick-29969951",
+        "uid": "9540dc6f-7cdc-4570-8ab4-9fbbde362374"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "BestEffort",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "tick",
+        "image": "registry.k8s.io/pause:3.10",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "web-6c8878d6f-tlxn8",
+      "namespace": "demo",
+      "uid": "a6581b31-e762-49e2-9ac7-1b1dcaf0e8f0",
+      "createdAt": "2026-12-25T11:10:12Z",
+      "labels": {
+       "app": "web",
+       "pod-template-hash": "6c8878d6f"
+      },
+      "ownerRefs": [
+       {
+        "kind": "ReplicaSet",
+        "name": "web-6c8878d6f",
+        "uid": "dc1a45e5-92c8-4788-ad05-73c4ef4be554"
+       }
+      ],
+      "phase": "Running",
+      "ready": "False",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "BestEffort",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "web",
+        "image": "registry.k8s.io/pause:3.10",
+        "ready": false,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "web-6c8878d6f-x5xsd",
+      "namespace": "demo",
+      "uid": "4f52b1fd-e0c1-43ba-8699-35e3e1566ef7",
+      "createdAt": "2026-12-25T11:10:12Z",
+      "labels": {
+       "app": "web",
+       "pod-template-hash": "6c8878d6f"
+      },
+      "ownerRefs": [
+       {
+        "kind": "ReplicaSet",
+        "name": "web-6c8878d6f",
+        "uid": "dc1a45e5-92c8-4788-ad05-73c4ef4be554"
+       }
+      ],
+      "phase": "Running",
+      "ready": "False",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "BestEffort",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "web",
+        "image": "registry.k8s.io/pause:3.10",
+        "ready": false,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "coredns-559f6c778d-kpscx",
+      "namespace": "kube-system",
+      "uid": "7a9451ef-8303-48ec-945e-c7ecd6086845",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {
+       "k8s-app": "kube-dns",
+       "pod-template-hash": "559f6c778d"
+      },
+      "ownerRefs": [
+       {
+        "kind": "ReplicaSet",
+        "name": "coredns-559f6c778d",
+        "uid": "9ceb8392-405b-47cb-aff0-29f70cde8a40"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "Burstable",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "coredns",
+        "image": "registry.k8s.io/coredns/coredns:v1.14.6",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "coredns-559f6c778d-sxdg4",
+      "namespace": "kube-system",
+      "uid": "2ca3031e-4eaa-470d-8b82-af33d57707a3",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {
+       "k8s-app": "kube-dns",
+       "pod-template-hash": "559f6c778d"
+      },
+      "ownerRefs": [
+       {
+        "kind": "ReplicaSet",
+        "name": "coredns-559f6c778d",
+        "uid": "9ceb8392-405b-47cb-aff0-29f70cde8a40"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "Burstable",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "coredns",
+        "image": "registry.k8s.io/coredns/coredns:v1.14.6",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "etcd-producer-lab-control-plane",
+      "namespace": "kube-system",
+      "uid": "d5b284e8-9443-4c3c-b70b-7f8df7f4e39e",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {
+       "component": "etcd",
+       "tier": "control-plane"
+      },
+      "ownerRefs": [
+       {
+        "kind": "Node",
+        "name": "producer-lab-control-plane",
+        "uid": "fdd56b71-d599-4bdf-b247-b60e08f18d19"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "Burstable",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "etcd",
+        "image": "registry.k8s.io/etcd:3.7.0-0",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "kindnet-r9vwc",
+      "namespace": "kube-system",
+      "uid": "483da922-d617-48db-98ce-84cf5378453b",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {
+       "app": "kindnet",
+       "controller-revision-hash": "6b656f6975",
+       "k8s-app": "kindnet",
+       "pod-template-generation": "1",
+       "tier": "node"
+      },
+      "ownerRefs": [
+       {
+        "kind": "DaemonSet",
+        "name": "kindnet",
+        "uid": "755dbeda-831c-4a8e-9e69-eb8ed89bcc0f"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "Burstable",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "kindnet-cni",
+        "image": "docker.io/kindest/kindnetd:v20260820-69b56db7",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane",
+      "namespace": "kube-system",
+      "uid": "08fb08b9-d454-431d-b34b-11ebdfe2fd9b",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {
+       "component": "kube-apiserver",
+       "tier": "control-plane"
+      },
+      "ownerRefs": [
+       {
+        "kind": "Node",
+        "name": "producer-lab-control-plane",
+        "uid": "fdd56b71-d599-4bdf-b247-b60e08f18d19"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "Burstable",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "kube-apiserver",
+        "image": "registry.k8s.io/kube-apiserver-arm64:v1.37.0",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "kube-controller-manager-producer-lab-control-plane",
+      "namespace": "kube-system",
+      "uid": "57fe5d88-32d3-4009-972f-5f379549ce88",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {
+       "component": "kube-controller-manager",
+       "tier": "control-plane"
+      },
+      "ownerRefs": [
+       {
+        "kind": "Node",
+        "name": "producer-lab-control-plane",
+        "uid": "fdd56b71-d599-4bdf-b247-b60e08f18d19"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "Burstable",
+      "restarts": 1,
+      "containers": [
+       {
+        "name": "kube-controller-manager",
+        "image": "registry.k8s.io/kube-controller-manager-arm64:v1.37.0",
+        "ready": true,
+        "restarts": 1,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "kube-proxy-mjqwm",
+      "namespace": "kube-system",
+      "uid": "99bef336-2f38-4b48-a5fa-8c70407d374b",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {
+       "controller-revision-hash": "6f6bf99bf5",
+       "k8s-app": "kube-proxy",
+       "pod-template-generation": "1"
+      },
+      "ownerRefs": [
+       {
+        "kind": "DaemonSet",
+        "name": "kube-proxy",
+        "uid": "468cb266-df61-4dd7-a7ca-96e5d4b5f4e7"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "BestEffort",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "kube-proxy",
+        "image": "registry.k8s.io/kube-proxy-arm64:v1.37.0",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane",
+      "namespace": "kube-system",
+      "uid": "7e6c45d8-fc41-4aee-bfac-ec1cdc547763",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {
+       "component": "kube-scheduler",
+       "tier": "control-plane"
+      },
+      "ownerRefs": [
+       {
+        "kind": "Node",
+        "name": "producer-lab-control-plane",
+        "uid": "fdd56b71-d599-4bdf-b247-b60e08f18d19"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "Burstable",
+      "restarts": 1,
+      "containers": [
+       {
+        "name": "kube-scheduler",
+        "image": "registry.k8s.io/kube-scheduler-arm64:v1.37.0",
+        "ready": true,
+        "restarts": 1,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "local-path-provisioner-75f7fc7dc5-x46pj",
+      "namespace": "local-path-storage",
+      "uid": "59d97ba8-b188-4f91-b3e6-4441605e322b",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {
+       "app": "local-path-provisioner",
+       "pod-template-hash": "75f7fc7dc5"
+      },
+      "ownerRefs": [
+       {
+        "kind": "ReplicaSet",
+        "name": "local-path-provisioner-75f7fc7dc5",
+        "uid": "32b9e79e-a9fd-4cc3-b2b3-06d32705041a"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "BestEffort",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "local-path-provisioner",
+        "image": "docker.io/kindest/local-path-provisioner:v20260820-69b56db7",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "name": "observer-b866f64c5-k5866",
+      "namespace": "openkubes-observer",
+      "uid": "87683c42-2bcc-4767-ab78-885d5faa6e50",
+      "createdAt": "2026-12-25T11:10:12Z",
+      "labels": {
+       "app.kubernetes.io/instance": "observer",
+       "pod-template-hash": "b866f64c5"
+      },
+      "ownerRefs": [
+       {
+        "kind": "ReplicaSet",
+        "name": "observer-b866f64c5",
+        "uid": "c3c2cca8-0f7e-465f-98c6-a2f12168ef30"
+       }
+      ],
+      "phase": "Running",
+      "ready": "True",
+      "nodeName": "producer-lab-control-plane",
+      "qosClass": "Burstable",
+      "restarts": 0,
+      "containers": [
+       {
+        "name": "producer",
+        "image": "docker.io/library/observed-state-producer:resource-inventory-dev",
+        "ready": true,
+        "restarts": 0,
+        "state": "running",
+        "reason": null
+       }
+      ]
+     }
+    ]
+   },
+   "deployments": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "web",
+      "namespace": "demo",
+      "uid": "c1b32d01-c6d2-421e-8eee-d0fcccd465b0",
+      "createdAt": "2026-12-25T11:10:08Z",
+      "labels": {},
+      "ownerRefs": [],
+      "replicas": {
+       "desired": 2,
+       "ready": 0,
+       "available": 0,
+       "updated": 2
+      },
+      "strategy": "RollingUpdate",
+      "conditions": [
+       {
+        "type": "Available",
+        "status": "False",
+        "reason": "MinimumReplicasUnavailable"
+       },
+       {
+        "type": "Progressing",
+        "status": "True",
+        "reason": "ReplicaSetUpdated"
+       }
+      ]
+     },
+     {
+      "name": "coredns",
+      "namespace": "kube-system",
+      "uid": "275467da-47fa-4263-bb81-44955330a913",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {
+       "k8s-app": "kube-dns"
+      },
+      "ownerRefs": [],
+      "replicas": {
+       "desired": 2,
+       "ready": 2,
+       "available": 2,
+       "updated": 2
+      },
+      "strategy": "RollingUpdate",
+      "conditions": [
+       {
+        "type": "Available",
+        "status": "True",
+        "reason": "MinimumReplicasAvailable"
+       },
+       {
+        "type": "Progressing",
+        "status": "True",
+        "reason": "NewReplicaSetAvailable"
+       }
+      ]
+     },
+     {
+      "name": "local-path-provisioner",
+      "namespace": "local-path-storage",
+      "uid": "2b6ce071-0f80-409a-bd96-984d29188b14",
+      "createdAt": "2026-12-25T11:07:30Z",
+      "labels": {},
+      "ownerRefs": [],
+      "replicas": {
+       "desired": 1,
+       "ready": 1,
+       "available": 1,
+       "updated": 1
+      },
+      "strategy": "RollingUpdate",
+      "conditions": [
+       {
+        "type": "Available",
+        "status": "True",
+        "reason": "MinimumReplicasAvailable"
+       },
+       {
+        "type": "Progressing",
+        "status": "True",
+        "reason": "NewReplicaSetAvailable"
+       }
+      ]
+     },
+     {
+      "name": "observer",
+      "namespace": "openkubes-observer",
+      "uid": "1e73c2c5-a09e-4193-b66d-b530d7405fc2",
+      "createdAt": "2026-12-25T11:10:10Z",
+      "labels": {
+       "app.kubernetes.io/managed-by": "Helm"
+      },
+      "ownerRefs": [],
+      "replicas": {
+       "desired": 1,
+       "ready": 1,
+       "available": 1,
+       "updated": 1
+      },
+      "strategy": "RollingUpdate",
+      "conditions": [
+       {
+        "type": "Available",
+        "status": "True",
+        "reason": "MinimumReplicasAvailable"
+       },
+       {
+        "type": "Progressing",
+        "status": "True",
+        "reason": "NewReplicaSetAvailable"
+       }
+      ]
+     }
+    ]
+   },
+   "replicasets": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "web-6c8878d6f",
+      "namespace": "demo",
+      "uid": "dc1a45e5-92c8-4788-ad05-73c4ef4be554",
+      "createdAt": "2026-12-25T11:10:11Z",
+      "labels": {
+       "app": "web",
+       "pod-template-hash": "6c8878d6f"
+      },
+      "ownerRefs": [
+       {
+        "kind": "Deployment",
+        "name": "web",
+        "uid": "c1b32d01-c6d2-421e-8eee-d0fcccd465b0"
+       }
+      ],
+      "replicas": {
+       "desired": 2,
+       "ready": 0,
+       "available": 0
+      }
+     },
+     {
+      "name": "coredns-559f6c778d",
+      "namespace": "kube-system",
+      "uid": "9ceb8392-405b-47cb-aff0-29f70cde8a40",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {
+       "k8s-app": "kube-dns",
+       "pod-template-hash": "559f6c778d"
+      },
+      "ownerRefs": [
+       {
+        "kind": "Deployment",
+        "name": "coredns",
+        "uid": "275467da-47fa-4263-bb81-44955330a913"
+       }
+      ],
+      "replicas": {
+       "desired": 2,
+       "ready": 2,
+       "available": 2
+      }
+     },
+     {
+      "name": "local-path-provisioner-75f7fc7dc5",
+      "namespace": "local-path-storage",
+      "uid": "32b9e79e-a9fd-4cc3-b2b3-06d32705041a",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {
+       "app": "local-path-provisioner",
+       "pod-template-hash": "75f7fc7dc5"
+      },
+      "ownerRefs": [
+       {
+        "kind": "Deployment",
+        "name": "local-path-provisioner",
+        "uid": "2b6ce071-0f80-409a-bd96-984d29188b14"
+       }
+      ],
+      "replicas": {
+       "desired": 1,
+       "ready": 1,
+       "available": 1
+      }
+     },
+     {
+      "name": "observer-b866f64c5",
+      "namespace": "openkubes-observer",
+      "uid": "c3c2cca8-0f7e-465f-98c6-a2f12168ef30",
+      "createdAt": "2026-12-25T11:10:11Z",
+      "labels": {
+       "app.kubernetes.io/instance": "observer",
+       "pod-template-hash": "b866f64c5"
+      },
+      "ownerRefs": [
+       {
+        "kind": "Deployment",
+        "name": "observer",
+        "uid": "1e73c2c5-a09e-4193-b66d-b530d7405fc2"
+       }
+      ],
+      "replicas": {
+       "desired": 1,
+       "ready": 1,
+       "available": 1
+      }
+     }
+    ]
+   },
+   "statefulsets": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "db",
+      "namespace": "demo",
+      "uid": "62b84739-764d-4c13-9ddf-896ac227f0ff",
+      "createdAt": "2026-12-25T11:10:08Z",
+      "labels": {},
+      "ownerRefs": [],
+      "replicas": {
+       "desired": 1,
+       "ready": 1,
+       "current": 1,
+       "updated": 1
+      },
+      "serviceName": "db"
+     }
+    ]
+   },
+   "daemonsets": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "agent",
+      "namespace": "demo",
+      "uid": "de357d09-4219-48bf-a30c-cbda254f28ee",
+      "createdAt": "2026-12-25T11:10:08Z",
+      "labels": {},
+      "ownerRefs": [],
+      "scheduled": {
+       "desired": 1,
+       "current": 1,
+       "ready": 1,
+       "available": 1,
+       "misscheduled": 0
+      }
+     },
+     {
+      "name": "kindnet",
+      "namespace": "kube-system",
+      "uid": "755dbeda-831c-4a8e-9e69-eb8ed89bcc0f",
+      "createdAt": "2026-12-25T11:07:29Z",
+      "labels": {
+       "app": "kindnet",
+       "k8s-app": "kindnet",
+       "tier": "node"
+      },
+      "ownerRefs": [],
+      "scheduled": {
+       "desired": 1,
+       "current": 1,
+       "ready": 1,
+       "available": 1,
+       "misscheduled": 0
+      }
+     },
+     {
+      "name": "kube-proxy",
+      "namespace": "kube-system",
+      "uid": "468cb266-df61-4dd7-a7ca-96e5d4b5f4e7",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {
+       "k8s-app": "kube-proxy"
+      },
+      "ownerRefs": [],
+      "scheduled": {
+       "desired": 1,
+       "current": 1,
+       "ready": 1,
+       "available": 1,
+       "misscheduled": 0
+      }
+     }
+    ]
+   },
+   "services": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "kubernetes",
+      "namespace": "default",
+      "uid": "502687ad-8489-49cd-b6be-f70679e5381c",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {
+       "component": "apiserver",
+       "provider": "kubernetes"
+      },
+      "ownerRefs": [],
+      "type": "ClusterIP",
+      "clusterIP": "10.96.0.1",
+      "ports": [
+       {
+        "name": "https",
+        "port": 443,
+        "protocol": "TCP",
+        "targetPort": 6443
+       }
+      ],
+      "selector": {},
+      "external": []
+     },
+     {
+      "name": "db",
+      "namespace": "demo",
+      "uid": "b623df5e-69e9-4920-94d8-52778b64290c",
+      "createdAt": "2026-12-25T11:10:08Z",
+      "labels": {},
+      "ownerRefs": [],
+      "type": "ClusterIP",
+      "clusterIP": "None",
+      "ports": [
+       {
+        "name": "pg",
+        "port": 5432,
+        "protocol": "TCP",
+        "targetPort": 5432
+       }
+      ],
+      "selector": {
+       "app": "db"
+      },
+      "external": []
+     },
+     {
+      "name": "web",
+      "namespace": "demo",
+      "uid": "95119996-bee1-4b43-b5bc-1584d38de9e7",
+      "createdAt": "2026-12-25T11:10:08Z",
+      "labels": {},
+      "ownerRefs": [],
+      "type": "ClusterIP",
+      "clusterIP": "10.96.77.172",
+      "ports": [
+       {
+        "name": "http",
+        "port": 80,
+        "protocol": "TCP",
+        "targetPort": 8080
+       }
+      ],
+      "selector": {
+       "app": "web"
+      },
+      "external": []
+     },
+     {
+      "name": "kube-dns",
+      "namespace": "kube-system",
+      "uid": "7879b31d-b2de-4c74-8bf9-c6b530616f98",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {
+       "k8s-app": "kube-dns",
+       "kubernetes.io/cluster-service": "true",
+       "kubernetes.io/name": "CoreDNS"
+      },
+      "ownerRefs": [],
+      "type": "ClusterIP",
+      "clusterIP": "10.96.0.10",
+      "ports": [
+       {
+        "name": "dns",
+        "port": 53,
+        "protocol": "UDP",
+        "targetPort": 53
+       },
+       {
+        "name": "dns-tcp",
+        "port": 53,
+        "protocol": "TCP",
+        "targetPort": 53
+       },
+       {
+        "name": "metrics",
+        "port": 9153,
+        "protocol": "TCP",
+        "targetPort": 9153
+       }
+      ],
+      "selector": {
+       "k8s-app": "kube-dns"
+      },
+      "external": []
+     },
+     {
+      "name": "observer",
+      "namespace": "openkubes-observer",
+      "uid": "0e3d8c02-8be0-4d39-acd4-8dc5284090c3",
+      "createdAt": "2026-12-25T11:10:10Z",
+      "labels": {
+       "app.kubernetes.io/managed-by": "Helm"
+      },
+      "ownerRefs": [],
+      "type": "ClusterIP",
+      "clusterIP": "10.96.169.4",
+      "ports": [
+       {
+        "name": "https",
+        "port": 8443,
+        "protocol": "TCP",
+        "targetPort": "https"
+       }
+      ],
+      "selector": {
+       "app.kubernetes.io/instance": "observer"
+      },
+      "external": []
+     }
+    ]
+   },
+   "jobs": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "once",
+      "namespace": "demo",
+      "uid": "7e6b02c0-72f7-45de-8b18-8592fcbedd28",
+      "createdAt": "2026-12-25T11:10:08Z",
+      "labels": {
+       "batch.kubernetes.io/controller-uid": "7e6b02c0-72f7-45de-8b18-8592fcbedd28",
+       "batch.kubernetes.io/job-name": "once",
+       "controller-uid": "7e6b02c0-72f7-45de-8b18-8592fcbedd28",
+       "job-name": "once"
+      },
+      "ownerRefs": [],
+      "completions": 1,
+      "active": 0,
+      "succeeded": 0,
+      "failed": 1,
+      "startTime": "2026-12-25T11:10:11Z",
+      "completionTime": null
+     },
+     {
+      "name": "tick-29969951",
+      "namespace": "demo",
+      "uid": "9540dc6f-7cdc-4570-8ab4-9fbbde362374",
+      "createdAt": "2026-12-25T11:11:00Z",
+      "labels": {
+       "batch.kubernetes.io/controller-uid": "9540dc6f-7cdc-4570-8ab4-9fbbde362374",
+       "batch.kubernetes.io/job-name": "tick-29969951",
+       "controller-uid": "9540dc6f-7cdc-4570-8ab4-9fbbde362374",
+       "job-name": "tick-29969951"
+      },
+      "ownerRefs": [
+       {
+        "kind": "CronJob",
+        "name": "tick",
+        "uid": "0948d962-b6d2-41e4-8457-ff7b9033fb71"
+       }
+      ],
+      "completions": 1,
+      "active": 1,
+      "succeeded": 0,
+      "failed": 0,
+      "startTime": "2026-12-25T11:11:00Z",
+      "completionTime": null
+     }
+    ]
+   },
+   "cronjobs": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "tick",
+      "namespace": "demo",
+      "uid": "0948d962-b6d2-41e4-8457-ff7b9033fb71",
+      "createdAt": "2026-12-25T11:10:08Z",
+      "labels": {},
+      "ownerRefs": [],
+      "schedule": "*/1 * * * *",
+      "suspend": false,
+      "lastScheduleTime": "2026-12-25T11:11:00Z",
+      "active": 1
+     }
+    ]
+   },
+   "persistentvolumeclaims": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "data",
+      "namespace": "demo",
+      "uid": "e9d947a3-f15d-4edb-a88b-13f1782f0677",
+      "createdAt": "2026-12-25T11:10:08Z",
+      "labels": {},
+      "ownerRefs": [],
+      "phase": "Bound",
+      "storageClass": "standard",
+      "capacity": "1Gi",
+      "accessModes": [
+       "ReadWriteOnce"
+      ]
+     }
+    ]
+   },
+   "events": {
+    "status": "observed",
+    "truncated": false,
+    "items": [
+     {
+      "name": "once.18f47aac62cfca92",
+      "namespace": "demo",
+      "uid": "65d4afe4-d70a-4940-8246-6a7212b23fd4",
+      "createdAt": "2026-12-25T11:10:32Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "DeadlineExceeded",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:32Z",
+      "object": {
+       "kind": "Job",
+       "name": "once",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-kpscx.18f47aa9676d3d1f",
+      "namespace": "kube-system",
+      "uid": "cb1e67c2-a52f-4838-9d69-b320c839dadc",
+      "createdAt": "2026-12-25T11:10:19Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-kpscx",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-sxdg4.18f47aa9675cae30",
+      "namespace": "kube-system",
+      "uid": "ae5f0d92-9c87-4e5f-a66e-70cd1b656444",
+      "createdAt": "2026-12-25T11:10:19Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-sxdg4",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "observer-b866f64c5-k5866.18f47aa95ec591db",
+      "namespace": "openkubes-observer",
+      "uid": "8ab73ae2-8357-4b0b-8219-6877fde4efbb",
+      "createdAt": "2026-12-25T11:10:19Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 2,
+      "lastSeen": "2026-12-25T11:10:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "observer-b866f64c5-k5866",
+       "namespace": "openkubes-observer"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a9388861059",
+      "namespace": "kube-system",
+      "uid": "22fbc500-0506-411c-b758-5cfdb6e96923",
+      "createdAt": "2026-12-25T11:09:52Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 15,
+      "lastSeen": "2026-12-25T11:09:54Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a93181c122a",
+      "namespace": "kube-system",
+      "uid": "35d2eba7-d82a-4b85-900f-0344675c96db",
+      "createdAt": "2026-12-25T11:09:52Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 6,
+      "lastSeen": "2026-12-25T11:09:46Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47aa12c185aa5",
+      "namespace": "kube-system",
+      "uid": "d623bfe2-c0b9-46cc-9267-552bb812da47",
+      "createdAt": "2026-12-25T11:09:52Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:09:43Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47a915826637f",
+      "namespace": "kube-system",
+      "uid": "4ca62062-f68f-4e54-8f72-fcf4af1ee94d",
+      "createdAt": "2026-12-25T11:09:51Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 2,
+      "lastSeen": "2026-12-25T11:09:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47a9bb9349cc3",
+      "namespace": "kube-system",
+      "uid": "553f1299-6cd4-4eb8-95ff-5206ddcae5f8",
+      "createdAt": "2026-12-25T11:09:52Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:09:20Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-controller-manager-producer-lab-control-plane.18f47a8f12d30bda",
+      "namespace": "kube-system",
+      "uid": "bfd87f20-7521-41a5-aa06-6060480ee2a0",
+      "createdAt": "2026-12-25T11:09:51Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 7,
+      "lastSeen": "2026-12-25T11:09:20Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-controller-manager-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47a9016aa037e",
+      "namespace": "kube-system",
+      "uid": "129c47bc-34d1-46e6-a319-cc1e3adf28c7",
+      "createdAt": "2026-12-25T11:09:51Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 3,
+      "lastSeen": "2026-12-25T11:09:14Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47a8d9138c1c4",
+      "namespace": "kube-system",
+      "uid": "13abea07-851d-413a-9ba1-8b35677408fc",
+      "createdAt": "2026-12-25T11:09:51Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 2,
+      "lastSeen": "2026-12-25T11:08:59Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "etcd-producer-lab-control-plane.18f47a8d915c1222",
+      "namespace": "kube-system",
+      "uid": "728caea4-1034-46fd-a35b-f610bab057cf",
+      "createdAt": "2026-12-25T11:09:51Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 2,
+      "lastSeen": "2026-12-25T11:08:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "etcd-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a91a7a6f64a",
+      "namespace": "kube-system",
+      "uid": "bdb18f91-059c-45bc-b81b-729c4a084f0c",
+      "createdAt": "2026-12-25T11:09:52Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:08:37Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a914ff695c8",
+      "namespace": "kube-system",
+      "uid": "306a6623-2c40-4897-81f7-67c236b057fa",
+      "createdAt": "2026-12-25T11:09:51Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:08:35Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-controller-manager-producer-lab-control-plane.18f47a8da749e698",
+      "namespace": "kube-system",
+      "uid": "a1f873a9-b93b-4fac-84c2-f2512f2f742c",
+      "createdAt": "2026-12-25T11:09:51Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:08:20Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-controller-manager-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a8c6be73502",
+      "namespace": "kube-system",
+      "uid": "acf86430-2368-47cb-aead-6b1323f003e0",
+      "createdAt": "2026-12-25T11:09:51Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:08:14Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a8b583bbc20",
+      "namespace": "kube-system",
+      "uid": "87e401ff-40b1-40ab-b618-e90cbd18bec6",
+      "createdAt": "2026-12-25T11:09:51Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:08:10Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47a899b9b1739",
+      "namespace": "kube-system",
+      "uid": "ee0feb9d-f762-4bd2-8be6-3b5a888faae7",
+      "createdAt": "2026-12-25T11:09:50Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:08:02Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-kpscx.18f47a83b9762708",
+      "namespace": "kube-system",
+      "uid": "7706efde-d1f9-426d-bca9-7fb4e76e5d75",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "FailedScheduling",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-kpscx",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-sxdg4.18f47a83b8d25029",
+      "namespace": "kube-system",
+      "uid": "21f36eda-0424-43e6-8ebd-a30ccc7b71e9",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "FailedScheduling",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-sxdg4",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "local-path-provisioner-75f7fc7dc5-x46pj.18f47a83b9b039bb",
+      "namespace": "local-path-storage",
+      "uid": "a6f22e07-6664-43e0-bfa2-dd4ae535380c",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "FailedScheduling",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "Pod",
+       "name": "local-path-provisioner-75f7fc7dc5-x46pj",
+       "namespace": "local-path-storage"
+      }
+     },
+     {
+      "name": "etcd-producer-lab-control-plane.18f47a83732b93b4",
+      "namespace": "kube-system",
+      "uid": "d1475ee6-194c-4d7c-b897-e23ca1b4e04c",
+      "createdAt": "2026-12-25T11:07:36Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "NodeNotReady",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:36Z",
+      "object": {
+       "kind": "Pod",
+       "name": "etcd-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47a8373339f1c",
+      "namespace": "kube-system",
+      "uid": "86dacc22-d891-4dfb-afaf-17e11f110f31",
+      "createdAt": "2026-12-25T11:07:36Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "NodeNotReady",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:36Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-controller-manager-producer-lab-control-plane.18f47a83733a58ca",
+      "namespace": "kube-system",
+      "uid": "ed844093-9609-4413-a6da-4a22b38c01d6",
+      "createdAt": "2026-12-25T11:07:36Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "NodeNotReady",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:36Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-controller-manager-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a83733a4e36",
+      "namespace": "kube-system",
+      "uid": "95622af2-8dc2-4b11-88b0-9f5f1dbd7087",
+      "createdAt": "2026-12-25T11:07:36Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "NodeNotReady",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:36Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a81abded8e7",
+      "namespace": "default",
+      "uid": "ec4af2bb-d49d-4dd6-be9b-0b3f00104579",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "SystemOOM",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a81abe980c4",
+      "namespace": "default",
+      "uid": "66f040ed-84b3-43b2-95c4-5c005c7d8a43",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "SystemOOM",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a81abf1e394",
+      "namespace": "default",
+      "uid": "73538df8-3ced-46cd-95b1-2e70c1a12282",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "SystemOOM",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a81634df936",
+      "namespace": "kube-system",
+      "uid": "136eaf34-09b0-4f65-bd8d-b568d38a12b8",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 3,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47a80ff7d5094",
+      "namespace": "kube-system",
+      "uid": "3a84e5f9-fd0a-4f55-9b67-6e0a113f08a6",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 2,
+      "lastSeen": "2026-12-25T11:07:26Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "etcd-producer-lab-control-plane.18f47a80304ce87f",
+      "namespace": "kube-system",
+      "uid": "f9c220be-0873-47aa-90af-16622518e932",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:22Z",
+      "object": {
+       "kind": "Pod",
+       "name": "etcd-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47a7fab0cbb88",
+      "namespace": "kube-system",
+      "uid": "ac345134-66ee-4835-9aec-de1343ade313",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a7fab8cc91b",
+      "namespace": "kube-system",
+      "uid": "8299b0f9-9f6d-41be-a3eb-04a36427ca70",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-controller-manager-producer-lab-control-plane.18f47a7f09461429",
+      "namespace": "kube-system",
+      "uid": "7c821c39-ddb4-4f6a-8135-c00c4208a9ff",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "Unhealthy",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:17Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-controller-manager-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a7607eac24a",
+      "namespace": "default",
+      "uid": "161348a4-91c2-4ba0-a4d5-4510a4645384",
+      "createdAt": "2026-12-25T11:07:26Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "SystemOOM",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:38Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a7607f47657",
+      "namespace": "default",
+      "uid": "b7060ceb-f035-4e0b-a98a-d4fc072e03e4",
+      "createdAt": "2026-12-25T11:07:26Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "SystemOOM",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:38Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a7607fc4751",
+      "namespace": "default",
+      "uid": "348e6e7b-b1f3-45b6-8005-36c893368824",
+      "createdAt": "2026-12-25T11:07:26Z",
+      "labels": {},
+      "type": "Warning",
+      "reason": "SystemOOM",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:38Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "tick-29969951-z5h89.18f47ab31857c1b6",
+      "namespace": "demo",
+      "uid": "c9055e12-9da8-45e2-baf2-f76eafbc552b",
+      "createdAt": "2026-12-25T11:11:00Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:11:00Z",
+      "object": {
+       "kind": "Pod",
+       "name": "tick-29969951-z5h89",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "tick-29969951-z5h89.18f47ab3192c0e2e",
+      "namespace": "demo",
+      "uid": "ee0ed241-0c0b-4c01-9e26-4c7709879d4d",
+      "createdAt": "2026-12-25T11:11:00Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:11:00Z",
+      "object": {
+       "kind": "Pod",
+       "name": "tick-29969951-z5h89",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "tick-29969951-z5h89.18f47ab31c230885",
+      "namespace": "demo",
+      "uid": "2daceeea-223a-43e5-9b57-3bc2a2555440",
+      "createdAt": "2026-12-25T11:11:00Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:11:00Z",
+      "object": {
+       "kind": "Pod",
+       "name": "tick-29969951-z5h89",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "tick-29969951.18f47ab2edd90d4e",
+      "namespace": "demo",
+      "uid": "987ffe01-f9d5-4da8-9f68-a78c3c1b156a",
+      "createdAt": "2026-12-25T11:11:00Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:11:00Z",
+      "object": {
+       "kind": "Job",
+       "name": "tick-29969951",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "tick.18f47ab2ed5e719c",
+      "namespace": "demo",
+      "uid": "b95f3432-3559-44b1-b036-ae13318ef21d",
+      "createdAt": "2026-12-25T11:11:00Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:11:00Z",
+      "object": {
+       "kind": "CronJob",
+       "name": "tick",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "tick-29969951-z5h89.18f47ab2eec43d50",
+      "namespace": "demo",
+      "uid": "31a1f120-8006-42bd-9e4c-f814d68cbcf0",
+      "createdAt": "2026-12-25T11:11:00Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": null,
+      "lastSeen": "2026-12-25T11:11:00.156270Z",
+      "object": {
+       "kind": "Pod",
+       "name": "tick-29969951-z5h89",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "canary-pod.18f47aae15e74f93",
+      "namespace": "demo",
+      "uid": "445fc124-727c-4eb5-b173-2fd28e205e79",
+      "createdAt": "2026-12-25T11:10:39Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "canary-pod",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "canary-pod.18f47aae16d77dbd",
+      "namespace": "demo",
+      "uid": "96525e1f-f4bb-4b02-9b13-802bbc82196a",
+      "createdAt": "2026-12-25T11:10:39Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "canary-pod",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "canary-pod.18f47aae19595b73",
+      "namespace": "demo",
+      "uid": "7bd20077-ae8d-4323-a15e-2dfabdb62a9c",
+      "createdAt": "2026-12-25T11:10:39Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "canary-pod",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "canary-pod.18f47aadfd7d75fc",
+      "namespace": "demo",
+      "uid": "70d23b83-48d8-436d-ad65-6114b959cbac",
+      "createdAt": "2026-12-25T11:10:38Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": null,
+      "lastSeen": "2026-12-25T11:10:38.928447Z",
+      "object": {
+       "kind": "Pod",
+       "name": "canary-pod",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "data.18f47aadc60f1f95",
+      "namespace": "demo",
+      "uid": "689480e6-698c-44ef-bd75-d66aa3225066",
+      "createdAt": "2026-12-25T11:10:38Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "ProvisioningSucceeded",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:37Z",
+      "object": {
+       "kind": "PersistentVolumeClaim",
+       "name": "data",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "helper-pod-create-pvc-e9d947a3-f15d-4edb-a88b-13f1782f0677.18f47aad27dd04ee",
+      "namespace": "local-path-storage",
+      "uid": "fe99f6e7-1417-4311-92a6-4da3be0c1dac",
+      "createdAt": "2026-12-25T11:10:35Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:35Z",
+      "object": {
+       "kind": "Pod",
+       "name": "helper-pod-create-pvc-e9d947a3-f15d-4edb-a88b-13f1782f0677",
+       "namespace": "local-path-storage"
+      }
+     },
+     {
+      "name": "helper-pod-create-pvc-e9d947a3-f15d-4edb-a88b-13f1782f0677.18f47aad2d5ca98a",
+      "namespace": "local-path-storage",
+      "uid": "d58079b9-ad30-462d-b06b-4e7fff0bdf92",
+      "createdAt": "2026-12-25T11:10:35Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:35Z",
+      "object": {
+       "kind": "Pod",
+       "name": "helper-pod-create-pvc-e9d947a3-f15d-4edb-a88b-13f1782f0677",
+       "namespace": "local-path-storage"
+      }
+     },
+     {
+      "name": "helper-pod-create-pvc-e9d947a3-f15d-4edb-a88b-13f1782f0677.18f47aad304bef8c",
+      "namespace": "local-path-storage",
+      "uid": "7b4e399a-02e4-4315-85de-c0a4f082fc8c",
+      "createdAt": "2026-12-25T11:10:35Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:35Z",
+      "object": {
+       "kind": "Pod",
+       "name": "helper-pod-create-pvc-e9d947a3-f15d-4edb-a88b-13f1782f0677",
+       "namespace": "local-path-storage"
+      }
+     },
+     {
+      "name": "data.18f47aad0f118040",
+      "namespace": "demo",
+      "uid": "0f404660-5689-455f-8479-b3a1cde6d3a9",
+      "createdAt": "2026-12-25T11:10:34Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "ExternalProvisioning",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:34Z",
+      "object": {
+       "kind": "PersistentVolumeClaim",
+       "name": "data",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "data.18f47aad0f7311ca",
+      "namespace": "demo",
+      "uid": "bdba505b-bef8-4385-9416-186b73bdaab3",
+      "createdAt": "2026-12-25T11:10:34Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Provisioning",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:34Z",
+      "object": {
+       "kind": "PersistentVolumeClaim",
+       "name": "data",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "once-f7827.18f47aac26d1dabc",
+      "namespace": "demo",
+      "uid": "4ad2d5d3-b7e5-423f-bf6e-e9dc6ef4aa80",
+      "createdAt": "2026-12-25T11:10:31Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Killing",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:31Z",
+      "object": {
+       "kind": "Pod",
+       "name": "once-f7827",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "once.18f47aac2643a0e7",
+      "namespace": "demo",
+      "uid": "af1337da-d5d6-465b-93b3-53db357fac39",
+      "createdAt": "2026-12-25T11:10:31Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulDelete",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:31Z",
+      "object": {
+       "kind": "Job",
+       "name": "once",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "data.18f47aa78deee0b2",
+      "namespace": "demo",
+      "uid": "dbb1dc2a-2a9e-447a-ad09-98978aa0b35b",
+      "createdAt": "2026-12-25T11:10:11Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "WaitForFirstConsumer",
+      "count": 3,
+      "lastSeen": "2026-12-25T11:10:26Z",
+      "object": {
+       "kind": "PersistentVolumeClaim",
+       "name": "data",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-kpscx.18f47aa965203e91",
+      "namespace": "kube-system",
+      "uid": "b5c8e408-b4f0-48c8-a306-e5696714e540",
+      "createdAt": "2026-12-25T11:10:19Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-kpscx",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-kpscx.18f47aa96753a48c",
+      "namespace": "kube-system",
+      "uid": "a4b62d76-1fcf-4bf6-817f-3682b2553864",
+      "createdAt": "2026-12-25T11:10:19Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-kpscx",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-sxdg4.18f47aa963f39748",
+      "namespace": "kube-system",
+      "uid": "3487cfff-52b3-4999-a201-889aa57de31a",
+      "createdAt": "2026-12-25T11:10:19Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-sxdg4",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-sxdg4.18f47aa967018d16",
+      "namespace": "kube-system",
+      "uid": "14d16aef-aa40-45ee-b0fd-8a86220b8bef",
+      "createdAt": "2026-12-25T11:10:19Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-sxdg4",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "local-path-provisioner-75f7fc7dc5-x46pj.18f47aa963f71c7c",
+      "namespace": "local-path-storage",
+      "uid": "86e60fc3-d98e-4d1c-aaec-881939a649c0",
+      "createdAt": "2026-12-25T11:10:19Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "local-path-provisioner-75f7fc7dc5-x46pj",
+       "namespace": "local-path-storage"
+      }
+     },
+     {
+      "name": "local-path-provisioner-75f7fc7dc5-x46pj.18f47aa967003ec7",
+      "namespace": "local-path-storage",
+      "uid": "1bb91c0c-2685-4378-a39e-4197e58793d9",
+      "createdAt": "2026-12-25T11:10:19Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "local-path-provisioner-75f7fc7dc5-x46pj",
+       "namespace": "local-path-storage"
+      }
+     },
+     {
+      "name": "observer-b866f64c5-k5866.18f47aa95e8d3d1f",
+      "namespace": "openkubes-observer",
+      "uid": "cbd90b33-f634-4024-b662-949795118958",
+      "createdAt": "2026-12-25T11:10:19Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:19Z",
+      "object": {
+       "kind": "Pod",
+       "name": "observer-b866f64c5-k5866",
+       "namespace": "openkubes-observer"
+      }
+     },
+     {
+      "name": "agent-5wcvj.18f47aa94de071ec",
+      "namespace": "demo",
+      "uid": "53c48b8a-1c36-46b5-9bee-7e13fbd3d56a",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "agent-5wcvj",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "agent-5wcvj.18f47aa9508339bd",
+      "namespace": "demo",
+      "uid": "ad112a8d-54f9-45f3-8855-fdac9ccfecb8",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "agent-5wcvj",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "agent-5wcvj.18f47aa953f386ac",
+      "namespace": "demo",
+      "uid": "00b39478-9352-40a6-8487-77565dab3470",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "agent-5wcvj",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "db-0.18f47aa94b1e716e",
+      "namespace": "demo",
+      "uid": "50fde7ff-5993-475d-bd97-bc6a3f3bdf74",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "db-0",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "db-0.18f47aa94da0f42e",
+      "namespace": "demo",
+      "uid": "c9e6b314-066c-45e8-9dc1-ef439c8bc9f4",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "db-0",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "db-0.18f47aa9508fff1b",
+      "namespace": "demo",
+      "uid": "538a4236-a741-4696-988f-f607ba9f62c1",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "db-0",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "once-f7827.18f47aa94ad5745f",
+      "namespace": "demo",
+      "uid": "8c8e5229-eb2f-401c-908e-07615927b583",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "once-f7827",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "once-f7827.18f47aa94d0307a1",
+      "namespace": "demo",
+      "uid": "8982aa9b-142b-40d1-9085-6db8179f86c6",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "once-f7827",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "once-f7827.18f47aa950bbfe9d",
+      "namespace": "demo",
+      "uid": "c2886847-5558-40df-a2ff-bea9f4b0903e",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "once-f7827",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "web-6c8878d6f-tlxn8.18f47aa94e750ce4",
+      "namespace": "demo",
+      "uid": "f0397dc2-f65c-41b3-8268-eaa64447b88a",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "web-6c8878d6f-tlxn8",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "web-6c8878d6f-tlxn8.18f47aa951bc8242",
+      "namespace": "demo",
+      "uid": "4ad02164-f503-4e02-a5a3-f779c106aa66",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "web-6c8878d6f-tlxn8",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "web-6c8878d6f-tlxn8.18f47aa9550b5fc9",
+      "namespace": "demo",
+      "uid": "9cd9ca04-ffe6-4d84-b29b-475842125764",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "web-6c8878d6f-tlxn8",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "web-6c8878d6f-x5xsd.18f47aa94e3b618b",
+      "namespace": "demo",
+      "uid": "c541269d-3957-4308-8988-8ead6c12e64d",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "web-6c8878d6f-x5xsd",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "web-6c8878d6f-x5xsd.18f47aa9512084d4",
+      "namespace": "demo",
+      "uid": "ee2b2456-8bbf-4737-9f6e-d12ad2c5ab75",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "web-6c8878d6f-x5xsd",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "web-6c8878d6f-x5xsd.18f47aa953bf661b",
+      "namespace": "demo",
+      "uid": "a780c308-000d-44be-993e-dc7d4248b1ea",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "web-6c8878d6f-x5xsd",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-kpscx.18f47aa94d9690d6",
+      "namespace": "kube-system",
+      "uid": "2530052a-7a11-45ad-bbc3-1ffba33fd9fd",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-kpscx",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-sxdg4.18f47aa94ad5e64e",
+      "namespace": "kube-system",
+      "uid": "7f5cca97-4850-44b6-b086-9064fa0a44b2",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-sxdg4",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler.18f47aa92f1a57a6",
+      "namespace": "kube-system",
+      "uid": "9704f700-35a1-4ad2-8349-872d8b2a4c40",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "LeaderElection",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Lease",
+       "name": "kube-scheduler",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "local-path-provisioner-75f7fc7dc5-x46pj.18f47aa94af105d4",
+      "namespace": "local-path-storage",
+      "uid": "9d5bfe46-fec0-470e-a8cd-6bfa211f46c8",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "local-path-provisioner-75f7fc7dc5-x46pj",
+       "namespace": "local-path-storage"
+      }
+     },
+     {
+      "name": "observer-b866f64c5-k5866.18f47aa94e0e5869",
+      "namespace": "openkubes-observer",
+      "uid": "5d316a8b-2442-4b91-81f2-11621e1548a4",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "observer-b866f64c5-k5866",
+       "namespace": "openkubes-observer"
+      }
+     },
+     {
+      "name": "observer-b866f64c5-k5866.18f47aa95228b83e",
+      "namespace": "openkubes-observer",
+      "uid": "44e708b3-9b77-422e-bdd0-83a8b6d52f4d",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:18Z",
+      "object": {
+       "kind": "Pod",
+       "name": "observer-b866f64c5-k5866",
+       "namespace": "openkubes-observer"
+      }
+     },
+     {
+      "name": "web-6c8878d6f-tlxn8.18f47aa92fa59a5e",
+      "namespace": "demo",
+      "uid": "d3961cbe-71fd-4937-a34c-6242d576af26",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": null,
+      "lastSeen": "2026-12-25T11:10:18.295112Z",
+      "object": {
+       "kind": "Pod",
+       "name": "web-6c8878d6f-tlxn8",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "agent-5wcvj.18f47aa92fa328e1",
+      "namespace": "demo",
+      "uid": "b79225c7-d70f-4cfb-b0df-0988479cd705",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": null,
+      "lastSeen": "2026-12-25T11:10:18.294952Z",
+      "object": {
+       "kind": "Pod",
+       "name": "agent-5wcvj",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "observer-b866f64c5-k5866.18f47aa92f8a195a",
+      "namespace": "openkubes-observer",
+      "uid": "60a59eda-6ba3-4b09-b4e9-fa8919f46de2",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": null,
+      "lastSeen": "2026-12-25T11:10:18.293306Z",
+      "object": {
+       "kind": "Pod",
+       "name": "observer-b866f64c5-k5866",
+       "namespace": "openkubes-observer"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-kpscx.18f47aa92f714853",
+      "namespace": "kube-system",
+      "uid": "7424aac7-fcb7-44d3-ad37-cba95c0d9104",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": null,
+      "lastSeen": "2026-12-25T11:10:18.291681Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-kpscx",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "local-path-provisioner-75f7fc7dc5-x46pj.18f47aa92f71351e",
+      "namespace": "local-path-storage",
+      "uid": "75f36d14-d590-472b-905a-7912c8095cf6",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": null,
+      "lastSeen": "2026-12-25T11:10:18.291673Z",
+      "object": {
+       "kind": "Pod",
+       "name": "local-path-provisioner-75f7fc7dc5-x46pj",
+       "namespace": "local-path-storage"
+      }
+     },
+     {
+      "name": "web-6c8878d6f-x5xsd.18f47aa92f6e171a",
+      "namespace": "demo",
+      "uid": "837bccae-b4d3-4c8e-9e71-d2e25135eb95",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": null,
+      "lastSeen": "2026-12-25T11:10:18.291469Z",
+      "object": {
+       "kind": "Pod",
+       "name": "web-6c8878d6f-x5xsd",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "db-0.18f47aa92f630d42",
+      "namespace": "demo",
+      "uid": "1e2bd2fc-9519-4629-9962-b71faf159e1a",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": null,
+      "lastSeen": "2026-12-25T11:10:18.290750Z",
+      "object": {
+       "kind": "Pod",
+       "name": "db-0",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "once-f7827.18f47aa92f62f049",
+      "namespace": "demo",
+      "uid": "a8d3615b-1dc4-42ae-9113-d224c3e0d1a9",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": null,
+      "lastSeen": "2026-12-25T11:10:18.290740Z",
+      "object": {
+       "kind": "Pod",
+       "name": "once-f7827",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d-sxdg4.18f47aa92f624d86",
+      "namespace": "kube-system",
+      "uid": "68a9a8d0-743f-4664-862c-4b0563a493d4",
+      "createdAt": "2026-12-25T11:10:18Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": null,
+      "lastSeen": "2026-12-25T11:10:18.290698Z",
+      "object": {
+       "kind": "Pod",
+       "name": "coredns-559f6c778d-sxdg4",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "agent.18f47aa7c9c5285a",
+      "namespace": "demo",
+      "uid": "8deaddc1-6b09-4c80-a2da-e8dc57bda934",
+      "createdAt": "2026-12-25T11:10:12Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:12Z",
+      "object": {
+       "kind": "DaemonSet",
+       "name": "agent",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "db.18f47aa7c6d4f369",
+      "namespace": "demo",
+      "uid": "87ce8bf3-c9eb-485e-ae08-685c4298ba9f",
+      "createdAt": "2026-12-25T11:10:12Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:12Z",
+      "object": {
+       "kind": "StatefulSet",
+       "name": "db",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "once.18f47aa7c372a911",
+      "namespace": "demo",
+      "uid": "ef9135c1-847d-4e8a-8179-2a8e058056d0",
+      "createdAt": "2026-12-25T11:10:12Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:12Z",
+      "object": {
+       "kind": "Job",
+       "name": "once",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "web-6c8878d6f.18f47aa7cf9454fd",
+      "namespace": "demo",
+      "uid": "d92ce56f-af35-49db-9399-defea57aaae6",
+      "createdAt": "2026-12-25T11:10:12Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:12Z",
+      "object": {
+       "kind": "ReplicaSet",
+       "name": "web-6c8878d6f",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "web-6c8878d6f.18f47aa7cfbda4ff",
+      "namespace": "demo",
+      "uid": "31736b0d-8d67-49c4-a9a6-2648f1f5e458",
+      "createdAt": "2026-12-25T11:10:12Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:12Z",
+      "object": {
+       "kind": "ReplicaSet",
+       "name": "web-6c8878d6f",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "observer-b866f64c5.18f47aa7cfa7adc9",
+      "namespace": "openkubes-observer",
+      "uid": "e9afccf9-2de6-4b71-b4fd-6ede3744b431",
+      "createdAt": "2026-12-25T11:10:12Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:12Z",
+      "object": {
+       "kind": "ReplicaSet",
+       "name": "observer-b866f64c5",
+       "namespace": "openkubes-observer"
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47aa78dda9d08",
+      "namespace": "default",
+      "uid": "b34435d1-07c4-445c-8e78-43f007a046c9",
+      "createdAt": "2026-12-25T11:10:11Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "RegisteredNode",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:11Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "web.18f47aa7b4b6f53d",
+      "namespace": "demo",
+      "uid": "c8f60bab-d9a9-49fd-ac12-2bd2f175499c",
+      "createdAt": "2026-12-25T11:10:11Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "ScalingReplicaSet",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:11Z",
+      "object": {
+       "kind": "Deployment",
+       "name": "web",
+       "namespace": "demo"
+      }
+     },
+     {
+      "name": "observer.18f47aa7b4be20da",
+      "namespace": "openkubes-observer",
+      "uid": "6b18d5ce-b1a7-4ac1-bbc4-85d9b1b05c34",
+      "createdAt": "2026-12-25T11:10:11Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "ScalingReplicaSet",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:11Z",
+      "object": {
+       "kind": "Deployment",
+       "name": "observer",
+       "namespace": "openkubes-observer"
+      }
+     },
+     {
+      "name": "kube-controller-manager.18f47aa72e2bbc64",
+      "namespace": "kube-system",
+      "uid": "d97b2541-5a81-4697-90c6-53df3e41f504",
+      "createdAt": "2026-12-25T11:10:09Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "LeaderElection",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:09Z",
+      "object": {
+       "kind": "Lease",
+       "name": "kube-controller-manager",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47aa581137c09",
+      "namespace": "kube-system",
+      "uid": "fb3a5286-07a6-467c-9704-e1cf5344e7c8",
+      "createdAt": "2026-12-25T11:10:02Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:02Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47aa581fd30cf",
+      "namespace": "kube-system",
+      "uid": "e7ac23b2-d85a-40e7-86da-4a109eb2acaf",
+      "createdAt": "2026-12-25T11:10:02Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:02Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47aa584c10fa7",
+      "namespace": "kube-system",
+      "uid": "b97165ac-0ccb-43cc-a9ce-a97e0c435ebd",
+      "createdAt": "2026-12-25T11:10:02Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:10:02Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-controller-manager-producer-lab-control-plane.18f47aa31f441234",
+      "namespace": "kube-system",
+      "uid": "5e3369bf-ea0f-42ce-93b0-fe96a628ca0e",
+      "createdAt": "2026-12-25T11:09:52Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:09:52Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-controller-manager-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-controller-manager-producer-lab-control-plane.18f47aa2f40424f4",
+      "namespace": "kube-system",
+      "uid": "c7add4a8-2087-4e70-a498-97adc15e23be",
+      "createdAt": "2026-12-25T11:09:52Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:09:51Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-controller-manager-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a9b1106be3b",
+      "namespace": "default",
+      "uid": "b598a5e8-9c75-44c9-aae9-f0daa18d4fa2",
+      "createdAt": "2026-12-25T11:09:52Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeReady",
+      "count": 2,
+      "lastSeen": "2026-12-25T11:09:50Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "kube-controller-manager-producer-lab-control-plane.18f47aa2d0f27c5b",
+      "namespace": "kube-system",
+      "uid": "d3833349-d612-4737-a67a-c31d341dbd16",
+      "createdAt": "2026-12-25T11:09:52Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:09:50Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-controller-manager-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47aa2c3c9bd97",
+      "namespace": "kube-system",
+      "uid": "8023bd83-222c-40e3-9b70-15ed7b5f57b2",
+      "createdAt": "2026-12-25T11:09:52Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Killing",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:09:50Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kindnet-r9vwc.18f47a83e9f959a6",
+      "namespace": "kube-system",
+      "uid": "e81c5373-db75-4959-9cb9-b0f050e16c2f",
+      "createdAt": "2026-12-25T11:07:38Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:38Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kindnet-r9vwc",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kindnet-r9vwc.18f47a83edcef239",
+      "namespace": "kube-system",
+      "uid": "9793b2dd-b87d-4115-b2e9-d74a43075db7",
+      "createdAt": "2026-12-25T11:07:38Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:38Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kindnet-r9vwc",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-proxy-mjqwm.18f47a83e02e1cc9",
+      "namespace": "kube-system",
+      "uid": "fc15b6c1-bcfa-407c-b120-43481dbb4305",
+      "createdAt": "2026-12-25T11:07:38Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:38Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-proxy-mjqwm",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-proxy-mjqwm.18f47a83e6e7eccd",
+      "namespace": "kube-system",
+      "uid": "6b3a704d-3923-46f2-b6e0-a3807f30cdfb",
+      "createdAt": "2026-12-25T11:07:38Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:38Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-proxy-mjqwm",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a83f3e37c82",
+      "namespace": "default",
+      "uid": "ce9187b0-1315-4fa7-a55b-085cc73aaedb",
+      "createdAt": "2026-12-25T11:07:38Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Starting",
+      "count": null,
+      "lastSeen": "2026-12-25T11:07:38.378744Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "coredns-559f6c778d.18f47a83b8ced536",
+      "namespace": "kube-system",
+      "uid": "35d51536-2ab9-40d2-822e-9bfc01993544",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "ReplicaSet",
+       "name": "coredns-559f6c778d",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "coredns-559f6c778d.18f47a83b9589dff",
+      "namespace": "kube-system",
+      "uid": "b918d0e4-f911-4b17-ac2f-78e58b646600",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "ReplicaSet",
+       "name": "coredns-559f6c778d",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "coredns.18f47a83a757e263",
+      "namespace": "kube-system",
+      "uid": "3305034f-37e6-4f1a-9473-65de14247a61",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "ScalingReplicaSet",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "Deployment",
+       "name": "coredns",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kindnet-r9vwc.18f47a83b3948ee7",
+      "namespace": "kube-system",
+      "uid": "282fd58e-7e5e-49a1-b77b-aad4198b0389",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kindnet-r9vwc",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kindnet-r9vwc.18f47a83cf1d65ac",
+      "namespace": "kube-system",
+      "uid": "08211e95-6672-4fad-8013-f7f04f08af79",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kindnet-r9vwc",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kindnet.18f47a83b301beeb",
+      "namespace": "kube-system",
+      "uid": "1532e6b0-2afa-4c4b-835d-eed6f119e0de",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "DaemonSet",
+       "name": "kindnet",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-proxy-mjqwm.18f47a83b39e9c25",
+      "namespace": "kube-system",
+      "uid": "680c0bbb-84ac-4210-87cf-91d65791f2e3",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Scheduled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-proxy-mjqwm",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-proxy-mjqwm.18f47a83ce7ab660",
+      "namespace": "kube-system",
+      "uid": "e913ae14-54e8-4fc9-8cfb-78762761ef10",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-proxy-mjqwm",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-proxy.18f47a83b31a7735",
+      "namespace": "kube-system",
+      "uid": "ad321c21-e95a-4358-9c62-e3796911b886",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "DaemonSet",
+       "name": "kube-proxy",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "local-path-provisioner-75f7fc7dc5.18f47a83b939749f",
+      "namespace": "local-path-storage",
+      "uid": "93367898-ef19-444d-ac3e-f8d1545f8d06",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "SuccessfulCreate",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "ReplicaSet",
+       "name": "local-path-provisioner-75f7fc7dc5",
+       "namespace": "local-path-storage"
+      }
+     },
+     {
+      "name": "local-path-provisioner.18f47a83a74d4c43",
+      "namespace": "local-path-storage",
+      "uid": "a3be4185-fc77-457d-9a52-a741b8f233fb",
+      "createdAt": "2026-12-25T11:07:37Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "ScalingReplicaSet",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:37Z",
+      "object": {
+       "kind": "Deployment",
+       "name": "local-path-provisioner",
+       "namespace": "local-path-storage"
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a8372641223",
+      "namespace": "default",
+      "uid": "888009c4-366d-49c0-aa2e-b38a2a048131",
+      "createdAt": "2026-12-25T11:07:36Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "RegisteredNode",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:36Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "kube-controller-manager.18f47a8222e332b1",
+      "namespace": "kube-system",
+      "uid": "80ef5d95-00c4-48aa-8c51-996e0a8f980e",
+      "createdAt": "2026-12-25T11:07:30Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "LeaderElection",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:30Z",
+      "object": {
+       "kind": "Lease",
+       "name": "kube-controller-manager",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a81ab568e47",
+      "namespace": "default",
+      "uid": "c8088123-6d5f-4c26-9f3d-0ee4e8981de4",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Starting",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a81acdffa43",
+      "namespace": "default",
+      "uid": "a4b02d2b-1cd2-45ce-a585-5272f9b4ccf1",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeHasSufficientMemory",
+      "count": 2,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a81ace02705",
+      "namespace": "default",
+      "uid": "a851d6c4-e8d2-4973-b877-3d1f83810b67",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeHasNoDiskPressure",
+      "count": 2,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a81ace03293",
+      "namespace": "default",
+      "uid": "85026ae3-e46c-4c8e-89d1-bc618a9ee934",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeHasSufficientPID",
+      "count": 2,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a81ad35402d",
+      "namespace": "default",
+      "uid": "a90bf7e1-24e4-427b-9c33-febf52d381f0",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeAllocatableEnforced",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a81b33329d1",
+      "namespace": "default",
+      "uid": "bd6f8bfb-cd93-4c10-8f08-63303220a793",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeHasSufficientMemory",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a81b3335c99",
+      "namespace": "default",
+      "uid": "3735e203-05ad-43ca-974d-3fffe04b311a",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeHasNoDiskPressure",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a81b3336ff7",
+      "namespace": "default",
+      "uid": "4c6c9107-47ca-4803-9b36-a187049336ab",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeHasSufficientPID",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "kube-scheduler.18f47a81b1995a32",
+      "namespace": "kube-system",
+      "uid": "a1c98c3e-e285-4c6b-a6e6-47e4d82d850a",
+      "createdAt": "2026-12-25T11:07:28Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "LeaderElection",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:07:28Z",
+      "object": {
+       "kind": "Lease",
+       "name": "kube-scheduler",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "etcd-producer-lab-control-plane.18f47a7663cdf448",
+      "namespace": "kube-system",
+      "uid": "0a17cee4-b1bf-49ba-93d1-18ac27aa9b2e",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:40Z",
+      "object": {
+       "kind": "Pod",
+       "name": "etcd-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47a765fd79e85",
+      "namespace": "kube-system",
+      "uid": "b302a30f-b304-437c-b99e-d5dd31c914a2",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:40Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-controller-manager-producer-lab-control-plane.18f47a7663cff165",
+      "namespace": "kube-system",
+      "uid": "2e4bf4f0-8d14-42f2-a272-3852171143c7",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:40Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-controller-manager-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a765fd63b8a",
+      "namespace": "kube-system",
+      "uid": "9fb2987c-dac9-4c3d-8c95-62e5548a694f",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Started",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:40Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "etcd-producer-lab-control-plane.18f47a762b33cba6",
+      "namespace": "kube-system",
+      "uid": "7dd03d98-d18c-4e16-8b54-b5204c2cc940",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "etcd-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "etcd-producer-lab-control-plane.18f47a7658a68c11",
+      "namespace": "kube-system",
+      "uid": "fd6a310d-60ff-433b-bd68-831320147733",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "etcd-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47a762ac3bfe4",
+      "namespace": "kube-system",
+      "uid": "d10b8272-6fed-45bc-844f-a2de763e63b5",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-apiserver-producer-lab-control-plane.18f47a7654f70449",
+      "namespace": "kube-system",
+      "uid": "6703973b-1250-433e-8919-58d5bd29c363",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-apiserver-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-controller-manager-producer-lab-control-plane.18f47a762d955ccd",
+      "namespace": "kube-system",
+      "uid": "0beda7f2-e893-44cf-b893-b1188b3ddcce",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-controller-manager-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-controller-manager-producer-lab-control-plane.18f47a76580c9313",
+      "namespace": "kube-system",
+      "uid": "e045840f-30c2-4ca6-82bc-9505d45a2fa3",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-controller-manager-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a762ac2ecf4",
+      "namespace": "kube-system",
+      "uid": "92d24775-a4e2-4441-afc3-7b5aaece8c2f",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Pulled",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "kube-scheduler-producer-lab-control-plane.18f47a7653459ded",
+      "namespace": "kube-system",
+      "uid": "b9bb0f47-d9b4-4fa0-8e86-da57f1b15340",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "Created",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:39Z",
+      "object": {
+       "kind": "Pod",
+       "name": "kube-scheduler-producer-lab-control-plane",
+       "namespace": "kube-system"
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a76087cccaf",
+      "namespace": "default",
+      "uid": "1a84c38c-82d7-4ad0-bec4-42c5bb82cd12",
+      "createdAt": "2026-12-25T11:07:26Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeHasSufficientMemory",
+      "count": 8,
+      "lastSeen": "2026-12-25T11:06:38Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a76087cf1f4",
+      "namespace": "default",
+      "uid": "ca4cf6e2-c38a-4499-8011-429357c2f4a1",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeHasNoDiskPressure",
+      "count": 8,
+      "lastSeen": "2026-12-25T11:06:38Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a76087cfc89",
+      "namespace": "default",
+      "uid": "f063857b-1a1b-49ba-a6f1-310bf0c49dbb",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeHasSufficientPID",
+      "count": 7,
+      "lastSeen": "2026-12-25T11:06:38Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     },
+     {
+      "name": "producer-lab-control-plane.18f47a760d0236b2",
+      "namespace": "default",
+      "uid": "e0bf6f45-7368-4081-8e42-7dede18d46ca",
+      "createdAt": "2026-12-25T11:07:27Z",
+      "labels": {},
+      "type": "Normal",
+      "reason": "NodeAllocatableEnforced",
+      "count": 1,
+      "lastSeen": "2026-12-25T11:06:38Z",
+      "object": {
+       "kind": "Node",
+       "name": "producer-lab-control-plane",
+       "namespace": null
+      }
+     }
+    ]
+   }
+  }
+ }
+}

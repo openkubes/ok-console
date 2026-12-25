@@ -17,6 +17,7 @@ import { curatedAgents } from './agentCatalog'
 import { conservativeVerdict } from '../observationPresentation'
 import { VM_INVENTORY_HEADER } from '../../bff/virtualMachineInventory.mjs'
 import { WORKLOAD_INVENTORY_HEADER } from '../../bff/workloadInventory.mjs'
+import { RESOURCE_INVENTORY_HEADER } from '../../bff/resourceInventory.mjs'
 
 export const BFF_REQUEST_TIMEOUT_MS = 15_000
 
@@ -306,6 +307,19 @@ export class BffConsoleAdapter implements ConsoleDataPort {
     )
     const inventory = overview.data.workloadInventory
     return inventory?.clusterId === clusterId ? inventory : undefined
+  }
+
+  // Only the Resource Explorer negotiates the default resource inventory; other views keep the smaller overview.
+  async getResourceInventory(clusterId: string, selected: boolean, controller = new AbortController()) {
+    const overview = await this.request<PlatformOverviewResponse>(
+      selected ? `/overview?workloadClusterId=${encodeURIComponent(clusterId)}` : '/overview', 'PlatformOverview', controller,
+      { [WORKLOAD_INVENTORY_HEADER]: 'v1', [RESOURCE_INVENTORY_HEADER]: 'v1' },
+    )
+    const { resourceInventory, workloadInventory } = overview.data
+    return {
+      ...(resourceInventory?.clusterId === clusterId ? { resources: resourceInventory } : {}),
+      ...(workloadInventory?.clusterId === clusterId ? { workload: workloadInventory } : {}),
+    }
   }
 
   // Absent means the cluster reports no VM inventory; the per-cluster view stays hidden.

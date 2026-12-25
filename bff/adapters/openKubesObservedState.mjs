@@ -1,13 +1,16 @@
 import { createAttempt, attachAttempt } from '../diagnostics.mjs'
+import { hasCredentialShape, hasCredentialValue, matchingText } from '../credentialShapes.mjs'
 import { normalizeVirtualMachineInventory, VM_INVENTORY_HEADER } from '../virtualMachineInventory.mjs'
 import { normalizeWorkloadInventory, WORKLOAD_INVENTORY_HEADER } from '../workloadInventory.mjs'
+import { normalizeResourceInventory, RESOURCE_INVENTORY_HEADER } from '../resourceInventory.mjs'
 import { classifySourceFailure, sourceTransportError, sourceDeadlineError, sourceHttpError } from './sourceFailure.mjs'
 
 const QUERY_VERSION = 'observed.openkubes.io/v0alpha2'
 const QUERY_KIND = 'ConsoleObservedState'
 const DEFAULT_TIMEOUT_MS = 5_000
 export const DEFAULT_STALE_AFTER_MS = 5 * 60 * 1_000
-const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+// The default resource inventory (≤12 kinds × ≤500 items) needs the same 4 MiB as the Outbound receiver.
+export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const MAX_FUTURE_SKEW_MS = 60 * 1_000
 
 const READINESS = new Set(['Ready', 'Pending', 'Failed', 'Unknown'])
@@ -22,23 +25,6 @@ const redactSummary = () => ({
   redacted: true,
 })
 
-// Match normalized text, but preserve the original scalar unless withholding it.
-// Credential value shapes apply to every field, including identifiers and ownership.
-const CREDENTIAL_SHAPES = new RegExp([
-  /-----\s*BEGIN\b[\s\S]*?-----/, // PEM armor
-  /PuTTY-User-Key-File-/,
-  /authorization(?:[\W_]|%[0-9a-f]{2}|\\[trn])+(?:bearer|basic|negotiate|ntlm|digest)(?!-)(?:[\W_]|%[0-9a-f]{2}|\\[trn])+\S{8,}/,
-  /bearer\s+(?=[a-z0-9._~+/-]*[0-9._~+/=])[a-z0-9._~+/-]{16,}=*/,
-  /(?<![a-z0-9+.-])[a-z0-9+.-]+:(?:\\?\/){2}[^\s/@?#]+@/, // URL userinfo
-].map((pattern) => pattern.source).join('|'), 'i')
-// Base64 of `-----BEGIN` at each byte alignment, and the OpenSSH key header; case-sensitive.
-const ENCODED_KEY_MARKERS = /LS0tLS1CRUdJT|tLS0tQkVHSU4|LS0tLUJFR0lO|b3BlbnNzaC1rZXktdjE/
-// One candidate per base64url run (the lookbehind keeps the scan linear); a JWT has an `eyJ` header.
-const DOTTED_TOKEN = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:=*\.[A-Za-z0-9_-]+){1,2}=*\.?/g
-const hasJwt = (text) => [...text.matchAll(DOTTED_TOKEN)].some(([token]) => {
-  const header = token.indexOf('eyJ')
-  return header !== -1 && token.indexOf('.', header) !== -1
-})
 // Keywords and assignment forms apply to display fields only.
 const DISPLAY_ONLY_PATTERN = new RegExp([
   /(?:password|passphrase|token|secret|private[_\s-]*key|api[_\s-]*key|kubeconfig|client[_\s-]*(?:key|certificate)[_\s-]*data|auth[_\s-]*provider|passwd|pwd|credential|access[_\s-]*key|cookie|auth(?=["'\s]*[:=]))/,
@@ -50,12 +36,6 @@ const DISPLAY_ONLY_PATTERN = new RegExp([
 // Marks a single value withheld because it failed a grammar or credential check. The BFF reports such withholding
 // as degradation only for values inside the caller's authorized projection (bff/app.mjs).
 export const REDACTED_TEXT = 'Value withheld by the Console redaction boundary.'
-const matchingText = (value) => /^[\x20-\x7e]*$/.test(value)
-  ? value : value.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '')
-const hasCredentialShape = (text) => CREDENTIAL_SHAPES.test(text)
-  || ENCODED_KEY_MARKERS.test(text)
-  || (text.includes('.') && hasJwt(text))
-const hasCredentialValue = (value) => hasCredentialShape(matchingText(value))
 const redactText = (value) => {
   const text = matchingText(value)
   return hasCredentialShape(text) || DISPLAY_ONLY_PATTERN.test(text)
@@ -543,6 +523,21 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
       }
     } catch { /* An invalid inventory conveys no authority or observations. */ }
   }
+  let resourceInventory
+  if (data.resourceInventory !== undefined) {
+    try {
+      // Same rules as the workload inventory: the observed hosting cluster only, closed and bounded, credential-free
+      // (normalizeResourceInventory), and current; an aged inventory is unavailable, never shown as current.
+      const inventory = normalizeResourceInventory(data.resourceInventory)
+      const cluster = clusters.find(item => item.id === inventory.clusterId && item.revision !== 'not-observed-by-hosting-source')
+      if (cluster) {
+        const age = inventory.status === 'observed' ? nowMs - Date.parse(inventory.observedAt) : 0
+        resourceInventory = stale || age > staleAfterMs || age < -MAX_FUTURE_SKEW_MS
+          ? { schema: inventory.schema, clusterId: inventory.clusterId, status: 'unavailable' }
+          : inventory
+      }
+    } catch { /* An invalid inventory conveys no authority or observations. */ }
+  }
   let virtualMachineInventory
   if (data.virtualMachineInventory !== undefined) {
     try {
@@ -570,6 +565,7 @@ export const normalizeOpenKubesObservedState = (payload, { now = () => new Date(
     clusters,
     placements,
     ...(workloadInventory ? { workloadInventory } : {}),
+    ...(resourceInventory ? { resourceInventory } : {}),
     ...(virtualMachineInventory ? { virtualMachineInventory } : {}),
     // Validate the complete identity/ownership graph above, then make only invalid
     // Evidence unavailable. Existing references resolve to 404, never fabricated time.
@@ -619,7 +615,7 @@ export class OpenKubesObservedStateAdapter {
     this.expectedClusterUid = expectedClusterUid
   }
 
-  async readSnapshot({ includeWorkloadInventory = false, includeVMInventory = false } = {}) {
+  async readSnapshot({ includeWorkloadInventory = false, includeResourceInventory = false, includeVMInventory = false } = {}) {
     const attempt = createAttempt()
     const controller = new AbortController()
     const deadline = Symbol('adapter deadline')
@@ -634,6 +630,7 @@ export class OpenKubesObservedStateAdapter {
           Accept: `application/json; profile="${QUERY_VERSION}"`,
           ...(this.expectedClusterUid ? { 'X-OpenKubes-Cluster-Identity': 'v1' } : {}),
           ...(includeWorkloadInventory ? { [WORKLOAD_INVENTORY_HEADER]: 'v1' } : {}),
+          ...(includeResourceInventory ? { [RESOURCE_INVENTORY_HEADER]: 'v1' } : {}),
           ...(includeVMInventory ? { [VM_INVENTORY_HEADER]: 'v1' } : {}),
         },
         redirect: 'error',

@@ -572,7 +572,7 @@ it.each([
   ['absent content type', {}, 502],
   ['media type', { 'Content-Type': 'text/html; profile="observed.openkubes.io/v0alpha2"' }, 502],
   ['profile', { 'Content-Type': 'application/json; profile="observed.openkubes.io/unknown"' }, 502],
-  ['declared length', { ...profile, 'Content-Length': String(2 * 1024 * 1024 + 1) }, 503],
+  ['declared length', { ...profile, 'Content-Length': String(4 * 1024 * 1024 + 1) }, 503],
 ] as const)('closes a streaming 2xx rejected for %s before server teardown', async (_name, headers, status) => {
   let closed = false
   const server = await producer({}, (_req, res) => { res.on('close', () => { closed = true }); res.writeHead(200, headers); res.write('partial') })
@@ -585,7 +585,7 @@ it.each([
 })
 it('closes a streaming body exceeding the measured size limit before server teardown', async () => {
   let closed = false
-  const server = await producer({}, (_req, res) => { res.on('close', () => { closed = true }); res.writeHead(200, profile); res.write(Buffer.alloc(2 * 1024 * 1024 + 1)) })
+  const server = await producer({}, (_req, res) => { res.on('close', () => { closed = true }); res.writeHead(200, profile); res.write(Buffer.alloc(4 * 1024 * 1024 + 1)) })
   try {
     const result = await request(environment(server.port))
     assertFailure(result, 'INCONCLUSIVE', 'UNCLASSIFIED')
@@ -594,7 +594,7 @@ it('closes a streaming body exceeding the measured size limit before server tear
 })
 it.each([
   ['profile', { 'Content-Type': 'application/json; profile="observed.openkubes.io/unknown"' }, 'CONTRACT_INCOMPATIBLE'],
-  ['declared length', { ...profile, 'Content-Length': String(2 * 1024 * 1024 + 1) }, 'SOURCE_UNAVAILABLE'],
+  ['declared length', { ...profile, 'Content-Length': String(4 * 1024 * 1024 + 1) }, 'SOURCE_UNAVAILABLE'],
 ] as const)('preserves the %s rejection when body cancellation fails', async (_name, headers, expected) => {
   let cancelled = false
   const result = await request(environment(1), 'overview', { sourceFactory: () => new OpenKubesObservedStateAdapter({
@@ -607,7 +607,7 @@ it.each([
 })
 it('preserves the measured size rejection when reader cancellation fails', async () => {
   const adapter = new OpenKubesObservedStateAdapter({ url: 'https://localhost/', fetchImpl: async () => new Response(new ReadableStream({
-    start(controller) { controller.enqueue(new Uint8Array(2 * 1024 * 1024 + 1)) },
+    start(controller) { controller.enqueue(new Uint8Array(4 * 1024 * 1024 + 1)) },
     cancel() { throw Object.assign(new Error(canary), { code: 'ETIMEDOUT' }) },
   }), { headers: profile }) })
   await expect(adapter.readSnapshot().catch(classifySourceFailure)).resolves.toEqual({ class: 'INCONCLUSIVE', reason: 'UNCLASSIFIED', nodeCode: 'OTHER', httpStatus: 'NONE' })
@@ -637,7 +637,7 @@ it.each([
   try { assertFailure(await request(environment(server.port)), 'INCONCLUSIVE', 'UNCLASSIFIED') } finally { await server.close() }
 })
 it.each([true, false])('accepts a body exactly at the size limit (declared length: %s)', async (declared) => {
-  const limit = 2 * 1024 * 1024
+  const limit = 4 * 1024 * 1024
   const bytes = Buffer.concat([Buffer.from(body), Buffer.alloc(limit - Buffer.byteLength(body), 32)])
   const server = await producer({}, (_req, res) => { res.writeHead(200, { ...profile, ...(declared ? { 'Content-Length': String(limit) } : {}) }); res.end(bytes) })
   try { const result = await request(environment(server.port)); expect(result.status, result.lines.join('\n')).toBe(200); expect(result.lines).toEqual([]) } finally { await server.close() }

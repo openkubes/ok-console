@@ -142,9 +142,11 @@ A downloaded kubeconfig points at the gateway on `127.0.0.1:8790` and keeps work
 after sign-out and Console restarts until it expires, is replaced or is revoked
 (**Revoke kubeconfigs** on the cluster page).
 
-The Outbound Producer observes only its own namespace (the enrollment contract fixes its
-workload inventory scope), so the demo Deployments are visible through `kubectl` with the
-downloaded kubeconfig, not in the Console inventory.
+Outbound and Pull Producers report the same default resource inventory
+(`openkubes.resource-inventory/v1`) without any namespace or Deployment scope; the Resource Explorer shows it, filtered
+per session by R1 (assigned namespaces AND Kubernetes `list` permission per kind; Nodes withheld from restricted
+sessions). The okdev Producer pin (chart 0.5.0, rc.32) predates that inventory and reports none, so with the current
+pin the demo Deployments are visible through `kubectl` with the downloaded kubeconfig rather than in the Explorer.
 
 ### Optional native-access cluster
 

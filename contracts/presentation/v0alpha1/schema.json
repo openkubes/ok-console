@@ -235,6 +235,7 @@
         },
         "managementPlane": { "anyOf": [{ "$ref": "#/$defs/clusterSummary" }, { "type": "null" }] },
         "workloadInventory": { "$ref": "#/$defs/workloadInventory" },
+        "resourceInventory": { "$ref": "#/$defs/resourceInventory" },
         "virtualMachineInventory": { "$ref": "#/$defs/virtualMachineInventory" },
         "recentPlacements": {
           "type": "array",
@@ -349,6 +350,605 @@
         "required": ["observedAt", "deployments"]
       },
       "else": { "properties": { "observedAt": false, "deployments": false } }
+    },
+    "resourceLabels": {
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": {
+        "maxLength": 63,
+        "pattern": "^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$"
+      },
+      "additionalProperties": { "type": "string", "maxLength": 63, "pattern": "^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$" }
+    },
+    "resourceKindName": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]{0,62}$" },
+    "resourceReason": { "type": ["string", "null"], "pattern": "^[A-Z][A-Za-z0-9]{0,63}$" },
+    "resourceConditionStatus": { "enum": ["True", "False", "Unknown"] },
+    "resourceQuantity": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{1,14}(\\.[0-9]{1,8})?([eE][+-]?[0-9]{1,3}|[EPTGMK]i|[eEPTGMkmun])?$"
+    },
+    "resourceOptionalTimestamp": {
+      "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }]
+    },
+    "resourceOwnerRefs": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "name", "uid"],
+        "properties": {
+          "kind": { "$ref": "#/$defs/resourceKindName" },
+          "name": { "$ref": "#/$defs/inventoryResourceName" },
+          "uid": { "$ref": "#/$defs/inventoryId" }
+        }
+      }
+    },
+    "resourceQuantities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu", "memory", "pods"],
+      "properties": {
+        "cpu": { "$ref": "#/$defs/resourceQuantity" },
+        "memory": { "$ref": "#/$defs/resourceQuantity" },
+        "pods": { "$ref": "#/$defs/resourceQuantity" }
+      }
+    },
+    "resourceNodesItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "uid", "createdAt", "labels", "ownerRefs", "ready", "unschedulable", "roles", "kubeletVersion", "osImage", "architecture", "capacity", "allocatable", "conditions", "taintCount"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "ready": { "$ref": "#/$defs/resourceConditionStatus" },
+        "unschedulable": { "type": "boolean" },
+        "roles": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "$ref": "#/$defs/inventoryName" } },
+        "kubeletVersion": { "type": ["string", "null"], "pattern": "^v?[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$" },
+        "osImage": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,127}$" },
+        "architecture": { "type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$" },
+        "capacity": { "$ref": "#/$defs/resourceQuantities" },
+        "allocatable": { "$ref": "#/$defs/resourceQuantities" },
+        "conditions": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "status"],
+            "properties": {
+              "type": { "enum": ["Ready", "MemoryPressure", "DiskPressure", "PIDPressure"] },
+              "status": { "$ref": "#/$defs/resourceConditionStatus" }
+            }
+          }
+        },
+        "taintCount": { "$ref": "#/$defs/inventoryCount" }
+      }
+    },
+    "resourceNamespacesItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "uid", "createdAt", "labels", "ownerRefs", "phase"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "phase": { "enum": ["Active", "Terminating", null] }
+      }
+    },
+    "resourcePodsItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "phase", "ready", "nodeName", "qosClass", "restarts", "containers"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "phase": { "enum": ["Pending", "Running", "Succeeded", "Failed", "Unknown"] },
+        "ready": { "$ref": "#/$defs/resourceConditionStatus" },
+        "nodeName": {
+          "anyOf": [{ "$ref": "#/$defs/inventoryResourceName" }, { "type": "null" }]
+        },
+        "qosClass": { "enum": ["Guaranteed", "Burstable", "BestEffort", null] },
+        "restarts": { "$ref": "#/$defs/inventoryCount" },
+        "containers": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "image", "ready", "restarts", "state", "reason"],
+            "properties": {
+              "name": { "$ref": "#/$defs/inventoryName" },
+              "image": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$" },
+              "ready": { "type": ["boolean", "null"] },
+              "restarts": { "$ref": "#/$defs/inventoryCount" },
+              "state": { "enum": ["running", "waiting", "terminated", "unknown"] },
+              "reason": { "$ref": "#/$defs/resourceReason" }
+            }
+          }
+        }
+      }
+    },
+    "resourceDeploymentsItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "replicas", "strategy", "conditions"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "replicas": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["desired", "ready", "available", "updated"],
+          "properties": {
+            "desired": { "$ref": "#/$defs/inventoryCount" },
+            "ready": { "$ref": "#/$defs/inventoryCount" },
+            "available": { "$ref": "#/$defs/inventoryCount" },
+            "updated": { "$ref": "#/$defs/inventoryCount" }
+          }
+        },
+        "strategy": { "enum": ["RollingUpdate", "Recreate", null] },
+        "conditions": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "status", "reason"],
+            "properties": {
+              "type": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]{0,63}$" },
+              "status": { "$ref": "#/$defs/resourceConditionStatus" },
+              "reason": { "$ref": "#/$defs/resourceReason" }
+            }
+          }
+        }
+      }
+    },
+    "resourceReplicasetsItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "replicas"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "replicas": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["desired", "ready", "available"],
+          "properties": {
+            "desired": { "$ref": "#/$defs/inventoryCount" },
+            "ready": { "$ref": "#/$defs/inventoryCount" },
+            "available": { "$ref": "#/$defs/inventoryCount" }
+          }
+        }
+      }
+    },
+    "resourceStatefulsetsItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "replicas", "serviceName"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "replicas": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["desired", "ready", "current", "updated"],
+          "properties": {
+            "desired": { "$ref": "#/$defs/inventoryCount" },
+            "ready": { "$ref": "#/$defs/inventoryCount" },
+            "current": { "$ref": "#/$defs/inventoryCount" },
+            "updated": { "$ref": "#/$defs/inventoryCount" }
+          }
+        },
+        "serviceName": {
+          "anyOf": [{ "$ref": "#/$defs/inventoryName" }, { "type": "null" }]
+        }
+      }
+    },
+    "resourceDaemonsetsItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "scheduled"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "scheduled": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["desired", "current", "ready", "available", "misscheduled"],
+          "properties": {
+            "desired": { "$ref": "#/$defs/inventoryCount" },
+            "current": { "$ref": "#/$defs/inventoryCount" },
+            "ready": { "$ref": "#/$defs/inventoryCount" },
+            "available": { "$ref": "#/$defs/inventoryCount" },
+            "misscheduled": { "$ref": "#/$defs/inventoryCount" }
+          }
+        }
+      }
+    },
+    "resourceServicesItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "type", "clusterIP", "ports", "selector", "external"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "type": { "enum": ["ClusterIP", "NodePort", "LoadBalancer", "ExternalName"] },
+        "clusterIP": { "type": ["string", "null"], "maxLength": 45, "pattern": "^(None|[0-9.]{7,15}|[0-9a-fA-F:.]{2,45})$" },
+        "ports": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "port", "protocol", "targetPort"],
+            "properties": {
+              "name": {
+                "anyOf": [{ "$ref": "#/$defs/inventoryName" }, { "type": "null" }]
+              },
+              "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+              "protocol": { "enum": ["TCP", "UDP", "SCTP"] },
+              "targetPort": {
+                "anyOf": [
+                  { "type": "integer", "minimum": 1, "maximum": 65535 },
+                  { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,13}[a-z0-9])?$" },
+                  { "type": "null" }
+                ]
+              }
+            }
+          }
+        },
+        "selector": { "$ref": "#/$defs/resourceLabels" },
+        "external": {
+          "type": "array",
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": { "type": "string", "maxLength": 253, "pattern": "^[A-Za-z0-9:.-]+$" }
+        }
+      }
+    },
+    "resourceJobsItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "completions", "active", "succeeded", "failed", "startTime", "completionTime"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "completions": { "$ref": "#/$defs/inventoryCount" },
+        "active": { "$ref": "#/$defs/inventoryCount" },
+        "succeeded": { "$ref": "#/$defs/inventoryCount" },
+        "failed": { "$ref": "#/$defs/inventoryCount" },
+        "startTime": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "completionTime": { "$ref": "#/$defs/resourceOptionalTimestamp" }
+      }
+    },
+    "resourceCronjobsItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "schedule", "suspend", "lastScheduleTime", "active"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "schedule": { "type": "string", "pattern": "^[A-Za-z0-9*/,?#@ -]{1,64}$" },
+        "suspend": { "type": "boolean" },
+        "lastScheduleTime": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "active": { "$ref": "#/$defs/inventoryCount" }
+      }
+    },
+    "resourcePersistentVolumeClaimItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "phase", "storageClass", "capacity", "accessModes"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "phase": { "enum": ["Pending", "Bound", "Lost", null] },
+        "storageClass": {
+          "anyOf": [{ "$ref": "#/$defs/inventoryResourceName" }, { "type": "null" }]
+        },
+        "capacity": { "$ref": "#/$defs/resourceQuantity" },
+        "accessModes": {
+          "type": "array",
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": { "enum": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"] }
+        }
+      }
+    },
+    "resourceEventsItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "uid", "createdAt", "labels", "ownerRefs", "type", "reason", "count", "lastSeen", "object"],
+      "properties": {
+        "name": { "$ref": "#/$defs/inventoryResourceName" },
+        "namespace": { "$ref": "#/$defs/inventoryName" },
+        "uid": { "$ref": "#/$defs/inventoryId" },
+        "createdAt": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "labels": { "$ref": "#/$defs/resourceLabels" },
+        "ownerRefs": { "$ref": "#/$defs/resourceOwnerRefs" },
+        "type": { "enum": ["Normal", "Warning"] },
+        "reason": { "$ref": "#/$defs/resourceReason" },
+        "count": { "$ref": "#/$defs/inventoryCount" },
+        "lastSeen": { "$ref": "#/$defs/resourceOptionalTimestamp" },
+        "object": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "name", "namespace"],
+          "properties": {
+            "kind": { "$ref": "#/$defs/resourceKindName" },
+            "name": { "$ref": "#/$defs/inventoryResourceName" },
+            "namespace": {
+              "anyOf": [{ "$ref": "#/$defs/inventoryName" }, { "type": "null" }]
+            }
+          }
+        }
+      }
+    },
+    "resourceKindStatus": {
+      "description": "observed, forbidden or unavailable as reported by the Producer; withheld when the Console's R1 release filter does not release the kind to this session.",
+      "enum": ["observed", "forbidden", "unavailable", "withheld"]
+    },
+    "resourceInventory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "clusterId", "status"],
+      "properties": {
+        "schema": { "const": "openkubes.resource-inventory/v1" },
+        "clusterId": { "$ref": "#/$defs/inventoryId" },
+        "status": { "enum": ["observed", "unavailable"] },
+        "observedAt": { "$ref": "#/$defs/timestamp" },
+        "kinds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nodes", "namespaces", "pods", "deployments", "replicasets", "statefulsets", "daemonsets", "services", "jobs", "cronjobs", "persistentvolumeclaims", "events"],
+          "properties": {
+            "nodes": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/resourceNodesItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            },
+            "namespaces": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceNamespacesItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            },
+            "pods": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourcePodsItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            },
+            "deployments": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceDeploymentsItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            },
+            "replicasets": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceReplicasetsItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            },
+            "statefulsets": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceStatefulsetsItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            },
+            "daemonsets": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceDaemonsetsItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            },
+            "services": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceServicesItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            },
+            "jobs": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceJobsItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            },
+            "cronjobs": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourceCronjobsItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            },
+            "persistentvolumeclaims": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/resourcePersistentVolumeClaimItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            },
+            "events": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "truncated", "items"],
+              "properties": {
+                "status": { "$ref": "#/$defs/resourceKindStatus" },
+                "truncated": { "type": "boolean" },
+                "items": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/resourceEventsItem" } }
+              },
+              "if": {
+                "properties": { "status": { "const": "observed" } }
+              },
+              "else": {
+                "properties": { "truncated": { "const": false }, "items": { "maxItems": 0 } }
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": { "status": { "const": "observed" } }
+      },
+      "then": {
+        "properties": { "observedAt": true, "kinds": true },
+        "required": ["observedAt", "kinds"]
+      },
+      "else": {
+        "properties": { "observedAt": false, "kinds": false }
+      }
     },
     "clusterDetailData": {
       "allOf": [

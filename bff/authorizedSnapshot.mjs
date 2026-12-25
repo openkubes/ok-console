@@ -14,7 +14,7 @@ const placeholderManagement = (cluster) => cluster.role === 'Management plane' &
   cluster.name === PLACEHOLDER_MANAGEMENT_NAME && cluster.revision === 'not-observed-by-hosting-source'
 
 // Work exclusively on the adapter's validated graph, before any presentation lookup or aggregate.
-export const authorizedSnapshot = (snapshot, scope, { includeWorkloadInventory = false, includeVMInventory = false } = {}) => {
+export const authorizedSnapshot = (snapshot, scope, { includeWorkloadInventory = false, includeResourceInventory = false, includeVMInventory = false } = {}) => {
   if (!scope || scope.environmentId !== snapshot.environment.id || !Array.isArray(scope.tenantIds)) {
     throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot read the requested Console projection.')
   }
@@ -38,6 +38,8 @@ export const authorizedSnapshot = (snapshot, scope, { includeWorkloadInventory =
     clusters,
     workloadInventory: includeWorkloadInventory && clusters.some(cluster => cluster.id === snapshot.workloadInventory?.clusterId)
       ? snapshot.workloadInventory : undefined,
+    resourceInventory: includeResourceInventory && clusters.some(cluster => cluster.id === snapshot.resourceInventory?.clusterId)
+      ? snapshot.resourceInventory : undefined,
     virtualMachineInventory: includeVMInventory && clusters.some(cluster => cluster.id === snapshot.virtualMachineInventory?.clusterId)
       ? snapshot.virtualMachineInventory : undefined,
     placements: snapshot.placements.filter(visible),

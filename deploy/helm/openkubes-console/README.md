@@ -2,7 +2,8 @@
 
 One chart for the OpenKubes Console, as specified by the ADR-046 amendment (standalone installation). It renders the
 reviewed manifests from `deploy/kubernetes/base` (Deployment, Service, ServiceAccount, default-deny NetworkPolicy,
-PDB). It adds an optional Ingress, bundled or external PostgreSQL, a migrations Job, and generated keys and certificates.
+PDB). It adds an optional Ingress, bundled or external PostgreSQL, schema migrations as init containers of the Console
+pod, optional Outbound registration, and generated keys and certificates.
 
 Nothing secret goes into values. Passwords, session envelope keys, the pepper and the chart CA are generated in the
 cluster on first install and read back with `lookup` on every upgrade, so they never change. External credentials
@@ -11,13 +12,12 @@ stay in Secrets you create.
 ## Install
 
 ```sh
-helm install console deploy/helm/openkubes-console -n openkubes --create-namespace \
+helm install console deploy/helm/openkubes-console -n openkubes --create-namespace --wait --timeout 10m \
   --set image.digest=sha256:<digest> --set console.origin=https://console.example.com
-kubectl -n openkubes rollout status deploy/console-console --timeout=5m
 ```
 
-Install without `--wait`. The migrations Job is a `post-install` hook, so with `--wait` Helm would wait for a Console
-that cannot be Ready before its migrations have run. Upgrades run the Job `pre-upgrade`, so `--wait` is fine there.
+`--wait` works for install and upgrade: the migrations run in init containers before the Console container starts,
+so there is no Helm hook to wait for.
 
 Build the image with `VITE_CONSOLE_DATA_MODE=bff`, for example:
 `docker build --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=local-oidc .`
@@ -86,15 +86,18 @@ non-root StatefulSet with a read-only root filesystem and a PVC.
 in `existingSecret` must own the schema and be allowed to create roles. A superuser-equivalent admin is the tested
 path. The Console itself never receives these credentials.
 
-**Migrations.** The Job copies `bff/security/postgres/*.sql` out of the same Console image, so the schema always
-matches the Console version. It applies them with `psql`, exactly as `scripts/dev/okdev.sh` does. It then applies
+**Migrations.** Two init containers of the Console pod. The first copies `bff/security/postgres/*.sql` out of the
+same Console image, so the schema always matches the Console version. The second waits for PostgreSQL
+(`migrations.waitSeconds`) and applies them with `psql`, exactly as `scripts/dev/okdev.sh` does, under a session
+advisory lock so concurrent replicas serialize. It then applies
 `files/runtime-roles.sql`, a byte-identical copy of okdev's role and grant block (a test keeps them identical):
 
 - a NOLOGIN identity owner (`ok_console_identity_owner`);
 - a non-owning runtime login (`ok_console_runtime`) with least privilege.
 
-The Console connects only as the runtime role. The migrations replay idempotently. During an upgrade the old pods
-keep running while the `pre-upgrade` Job runs.
+The Console connects only as the runtime role, and the migration identity reaches only the `migrate` init container.
+The migrations replay idempotently. During a rolling upgrade the old pods keep serving until the new pod has migrated
+and is Ready.
 
 ## Keys and certificates
 
@@ -133,6 +136,24 @@ The chart CA cannot issue this material. The Producer authenticates the Console 
 certificate functions cannot write URI SANs. Issue it with openssl, as `scripts/dev/okdev-clusters.sh`
 (`issue_leaf`) does, or with your PKI.
 
+## Register Existing Cluster (Outbound) and native access
+
+`registration.enabled=true` lets an administrator register further clusters: each runs the Producer, which pushes
+observations over mutual TLS to a separate receiver port of the Console (`registration.outbound.listenPort`, Service
+`<release>-console-receiver`). It requires Local identity (the Console serves HTTPS), the primary Producer, an HTTPS
+Producer chart archive with its sha256 and a digest-pinned Producer image, and the exact receiver URL, whose host is
+added to the Console certificate. With OIDC, `registration.terminal.clientId` and `registration.terminal.jwks` are
+required.
+
+`accessProfiles.existingSecret` names a Secret with `profiles.json` (the kubeconfig access profiles) and the issuer
+and writer seed tokens it references under `/run/secrets/ok-console/access/`. Apply the target cluster's access setup
+first (`docs/install/access-setup.md`) and allow egress to its API server with `networkPolicy.extraEgress`.
+
+**Not production-ready yet.** The seeds are one-hour tokens (the issuer admission guard allows no longer). The Console
+renews its own token while it runs, but a Console that restarts after its last token expired cannot issue until a
+cluster owner provides a fresh seed. This is an open release gate (OK-269). Use `accessProfiles` only for
+evaluation until it is closed.
+
 ## Tests
 
 `deploy/helm/openkubes-console.test.ts` runs `helm lint`, then renders the chart in both PostgreSQL modes and asserts:
@@ -142,7 +163,8 @@ certificate functions cannot write URI SANs. Issue it with openssl, as `scripts/
 - pod and container security contexts;
 - default-deny NetworkPolicies;
 - okdev role parity;
-- the hook;
+- migrations in init containers, no Helm hook, and the migration identity only in the `migrate` init container;
+- Outbound registration (enrollment file, receiver port, certificate name, NetworkPolicy) and its validation;
 - the NOTES first-admin step;
 - fail-closed validation.
 

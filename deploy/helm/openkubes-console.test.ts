@@ -2,6 +2,7 @@
 // Renders deploy/helm/openkubes-console with both PostgreSQL modes and checks its security properties.
 
 import { execFileSync, spawnSync } from 'node:child_process'
+import { X509Certificate } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
@@ -39,6 +40,14 @@ const one = (docs: Doc[], kind: string, name: string) => {
 const pods = (docs: Doc[]) => docs.filter((doc) => ['Deployment', 'StatefulSet', 'Job'].includes(doc.kind))
   .map((doc) => ({ name: `${doc.kind}/${doc.metadata.name}`, spec: doc.spec.template.spec, labels: doc.spec.template.metadata.labels }))
 const containers = (spec: K8s) => [...(spec.initContainers ?? []), ...spec.containers]
+
+const migrateContainer = (docs: Doc[]) => one(docs, 'Deployment', 'qa-console').spec.template.spec.initContainers
+  .find((container: K8s) => container.name === 'migrate')
+const H = '0'.repeat(64)
+const registration = ['producer.enabled=true', 'producer.clientTlsSecret=console-producer-client', 'console.environmentId=lab',
+  'registration.enabled=true', 'registration.producerChart.archive=https://charts.example.test/producer-0.8.0.tgz',
+  `registration.producerChart.sha256=${H}`, `registration.producerChart.image=registry.example.test/producer@sha256:${H}`,
+  'registration.outbound.url=https://receiver.example.test:30789/api/cluster-connection/v0alpha1/observations']
 
 const modes = { bundled: ['bundled-values.yaml'], external: ['external-values.yaml'] }
 
@@ -104,8 +113,8 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
       expect(url.search, mode).toBe('')
       const console = one(docs, 'Deployment', 'qa-console').spec.template.spec.containers[0]
       expect(console.env.find((item: K8s) => item.name === 'OK_CONSOLE_POSTGRES_CA_FILE').value).toMatch(/^\//)
-      const job = one(docs, 'Job', 'qa-migrations').spec.template.spec.containers[0]
-      const env = Object.fromEntries(job.env.map((item: K8s) => [item.name, item]))
+      const migrate = migrateContainer(docs)
+      const env = Object.fromEntries(migrate.env.map((item: K8s) => [item.name, item]))
       expect(env.PGSSLMODE.value).toBe('verify-full')
       expect(env.PGUSER.value ?? env.PGUSER.valueFrom.secretKeyRef.key).toBe(mode === 'bundled' ? 'postgres' : 'admin-username')
     }
@@ -157,21 +166,66 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
     const postgres = one(render(modes.bundled), 'NetworkPolicy', 'qa-postgresql')
     expect(postgres.spec.egress).toEqual([])
     expect(postgres.spec.ingress[0].from.map((peer: K8s) => peer.podSelector.matchLabels['app.kubernetes.io/component']))
-      .toEqual(['console', 'migrations'])
+      .toEqual(['console'])
   })
 
-  it('migrates with the okdev SQL and the identical least-privilege roles, as a Helm hook', () => {
+  it('migrates with the okdev SQL and the identical roles in init containers, so helm install --wait works', () => {
     const okdevRoles = /psql_admin -v pw="\$\(cat "\$STATE\/pg-runtime"\)" >\/dev\/null <<'SQL'\n([\s\S]*?)\nSQL/.exec(readFileSync(okdev, 'utf8'))?.[1]
     expect(okdevRoles).toBeTruthy()
     expect(readFileSync(`${chart}/files/runtime-roles.sql`, 'utf8')).toBe(`${okdevRoles}\n`)
-    const job = one(render(modes.bundled), 'Job', 'qa-migrations')
-    expect(job.metadata.annotations).toMatchObject({ 'helm.sh/hook': 'post-install,pre-upgrade' })
-    const [sql] = job.spec.template.spec.initContainers
-    expect(sql.args.join(' ')).toContain('/app/bff/security/postgres')
-    const roles = job.spec.template.spec.containers[0].env.find((item: K8s) => item.name === 'OKC_ROLES_SQL').value
-    expect(roles).not.toMatch(/okdev_/)
-    expect(roles).toContain('GRANT SELECT, INSERT, UPDATE ON ok_identity.accounts TO ok_console_runtime;')
-    expect(roles).toContain("PASSWORD :'pw'")
+    for (const [mode, files] of Object.entries(modes)) {
+      const docs = render(files)
+      // No Helm hook: a post-install hook Job deadlocked `helm install --wait` (the Console waited for its schema).
+      expect(byKind(docs, 'Job'), mode).toEqual([])
+      for (const doc of docs) expect(doc.metadata.annotations?.['helm.sh/hook'], `${mode} ${doc.kind}/${doc.metadata.name}`).toBeUndefined()
+      const spec = one(docs, 'Deployment', 'qa-console').spec.template.spec
+      expect(spec.initContainers.map((container: K8s) => container.name), mode).toEqual(['migrations-sql', 'migrate'])
+      expect(spec.initContainers[0].args.join(' ')).toContain('/app/bff/security/postgres')
+      const migrate = migrateContainer(docs)
+      // Concurrent replicas serialize on one advisory lock; the roles run in the same psql session.
+      expect(migrate.args[0]).toContain('pg_advisory_lock(8787001)')
+      // Kubernetes expands $(VAR) in args and turns $$ into $: dollar-quoted SQL would reach psql broken.
+      expect(migrate.args[0]).not.toContain('$$')
+      expect(migrate.args[0]).toContain('ON_ERROR_STOP=1')
+      const roles = migrate.env.find((item: K8s) => item.name === 'OKC_ROLES_SQL').value
+      expect(roles).not.toMatch(/okdev_/)
+      expect(roles).toContain('GRANT SELECT, INSERT, UPDATE ON ok_identity.accounts TO ok_console_runtime;')
+      expect(roles).toContain("PASSWORD :'pw'")
+      // The migration identity reaches the migrate init container only, never the Console container.
+      expect(migrate.env.find((item: K8s) => item.name === 'PGPASSWORD').valueFrom.secretKeyRef.key, mode)
+        .toBe(mode === 'bundled' ? 'postgres-password' : 'admin-password')
+      const consoleContainer = spec.containers[0]
+      expect(JSON.stringify(consoleContainer)).not.toMatch(/postgres-password|admin-password|admin-username|runtime-password/)
+    }
+  })
+
+  it('configures Outbound registration: enrollment file, receiver port, certificate name and NetworkPolicy', () => {
+    const docs = render(modes.bundled, [...registration, 'registration.outbound.service.type=NodePort', 'registration.outbound.service.nodePort=30789',
+      'accessProfiles.existingSecret=console-access'])
+    const enrollment = JSON.parse(one(docs, 'ConfigMap', 'qa-console-enrollment').data['enrollment.json'])
+    expect(enrollment).toEqual({
+      chart: { archive: 'https://charts.example.test/producer-0.8.0.tgz', sha256: H, image: `registry.example.test/producer@sha256:${H}` },
+      outbound: { url: 'https://receiver.example.test:30789/api/cluster-connection/v0alpha1/observations', namespace: 'openkubes-observer',
+        listenPort: 8789, caFile: '/run/secrets/ok-console/tls/ca.crt' },
+    })
+    const consoleContainer = one(docs, 'Deployment', 'qa-console').spec.template.spec.containers[0]
+    const env = Object.fromEntries(consoleContainer.env.map((item: K8s) => [item.name, item.value]))
+    expect(env.OK_CONSOLE_ENROLLMENT_FILE).toBe('/run/secrets/ok-console/enrollment/enrollment.json')
+    expect(env.OK_CONSOLE_KUBECONFIG_PROFILES_FILE).toBe('/run/secrets/ok-console/access/profiles.json')
+    expect(consoleContainer.ports).toContainEqual({ name: 'receiver', containerPort: 8789, protocol: 'TCP' })
+    expect(one(docs, 'Service', 'qa-console-receiver').spec).toMatchObject({ type: 'NodePort',
+      ports: [{ name: 'receiver', port: 8789, targetPort: 'receiver', protocol: 'TCP', nodePort: 30789 }] })
+    // The receiver presents the Console certificate: its host must be in it.
+    const pem = Buffer.from(one(docs, 'Secret', 'qa-tls').data['console.crt'], 'base64').toString()
+    expect(new X509Certificate(pem).checkHost('receiver.example.test')).toBe('receiver.example.test')
+    // The Console port stays closed; the receiver port is open to any (certificate-authenticated) Producer.
+    expect(one(docs, 'NetworkPolicy', 'qa-console').spec.ingress).toEqual([{ ports: [{ protocol: 'TCP', port: 8789 }] }])
+    expect(renderFails(['bundled-values.yaml'], [...registration, 'producer.enabled=false'])).toMatch(/requires the primary Producer/)
+    expect(renderFails(['bundled-values.yaml'], [...registration, 'identity.local.enabled=false'])).toMatch(/requires identity.local.enabled/)
+    expect(renderFails(['bundled-values.yaml'], [...registration, 'registration.producerChart.image=producer:0.8.0'])).toMatch(/digest-pinned/)
+    expect(renderFails(['bundled-values.yaml'], [...registration, 'registration.outbound.url=https://receiver.example.test/x'])).toMatch(/outbound.url/)
+    expect(renderFails(['external-values.yaml'], registration)).toMatch(/terminal.clientId and registration.terminal.jwks are required/)
+    expect(renderFails(['bundled-values.yaml'], ['accessProfiles.existingSecret=console-access'])).toMatch(/requires registration.enabled/)
   })
 
   it('renders the attended first-admin step and makes the Console pod exec-ready with its database settings', () => {

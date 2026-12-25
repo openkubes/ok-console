@@ -1,7 +1,6 @@
 {{/* Names. Every resource is prefixed with the release name. */}}
 {{- define "okc.console" -}}{{ .Release.Name }}-console{{- end -}}
 {{- define "okc.postgresql" -}}{{ .Release.Name }}-postgresql{{- end -}}
-{{- define "okc.migrations" -}}{{ .Release.Name }}-migrations{{- end -}}
 {{- define "okc.generated" -}}{{ .Release.Name }}-generated{{- end -}}
 {{- define "okc.tls" -}}{{ .Release.Name }}-tls{{- end -}}
 {{- define "okc.consoleDatabase" -}}{{ .Release.Name }}-console-database{{- end -}}
@@ -55,6 +54,13 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- end -}}
 {{- end -}}
 
+{{/* Host of the Outbound receiver URL (registration), empty when registration is off. */}}
+{{- define "okc.receiverHost" -}}
+{{- if .Values.registration.enabled -}}
+{{ regexReplaceAll "^https://([a-z0-9.-]+).*$" .Values.registration.outbound.url "${1}" }}
+{{- end -}}
+{{- end -}}
+
 {{- define "okc.dbPort" -}}
 {{- if eq .Values.postgresql.mode "bundled" -}}5432{{- else -}}{{ .Values.postgresql.external.port }}{{- end -}}
 {{- end -}}
@@ -73,6 +79,20 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- end -}}
 {{- if and .Values.producer.enabled (not .Values.producer.clientTlsSecret) -}}
 {{- fail "producer.clientTlsSecret is required when the Producer is enabled" -}}
+{{- end -}}
+{{- if .Values.registration.enabled -}}
+{{- $r := .Values.registration -}}
+{{- if not .Values.identity.local.enabled -}}{{- fail "registration requires identity.local.enabled (the Console serves the receiver over HTTPS)" -}}{{- end -}}
+{{- if not .Values.producer.enabled -}}{{- fail "registration requires the primary Producer (producer.enabled)" -}}{{- end -}}
+{{- if not (regexMatch "^https://[^/@?#]+/[^?#]+$" $r.producerChart.archive) -}}{{- fail "registration.producerChart.archive must be an HTTPS URL" -}}{{- end -}}
+{{- if not (regexMatch "^[0-9a-f]{64}$" $r.producerChart.sha256) -}}{{- fail "registration.producerChart.sha256 must be 64 lowercase hex characters" -}}{{- end -}}
+{{- if not (regexMatch "^[A-Za-z0-9./:_-]+@sha256:[a-f0-9]{64}$" $r.producerChart.image) -}}{{- fail "registration.producerChart.image must be digest-pinned (repository@sha256:...)" -}}{{- end -}}
+{{- if not (regexMatch "^https://[a-z0-9.-]+(:[0-9]{1,5})?/api/cluster-connection/v0alpha1/observations$" $r.outbound.url) -}}{{- fail "registration.outbound.url must be https://<host>[:<port>]/api/cluster-connection/v0alpha1/observations" -}}{{- end -}}
+{{- if or (lt ($r.outbound.listenPort | int) 1024) (eq ($r.outbound.listenPort | int) 8787) -}}{{- fail "registration.outbound.listenPort must be 1024-65535 and differ from 8787" -}}{{- end -}}
+{{- if and .Values.identity.oidc.enabled (not (and $r.terminal.clientId $r.terminal.jwks)) -}}{{- fail "registration.terminal.clientId and registration.terminal.jwks are required with OIDC" -}}{{- end -}}
+{{- end -}}
+{{- if and .Values.accessProfiles.existingSecret (not .Values.registration.enabled) -}}
+{{- fail "accessProfiles requires registration.enabled" -}}
 {{- end -}}
 {{- range $role := list .Values.postgresql.runtimeRole .Values.postgresql.identityOwnerRole .Values.postgresql.database -}}
 {{- if not (regexMatch "^[a-z_][a-z0-9_]{0,62}$" $role) -}}{{- fail "PostgreSQL role and database names must be lowercase identifiers" -}}{{- end -}}

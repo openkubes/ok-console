@@ -848,3 +848,15 @@ fieldset legend,
 .security-warning { margin: 14px 0 0; padding: 8px 12px; border-inline-start: 3px solid var(--ui-warning); border-radius: 4px; background: var(--ui-warning-bg); font-size: 12px; }
 .security-problem { margin: 10px 0 0; color: var(--ui-danger); font-size: 12px; }
 .security-done { display: grid; gap: 8px; justify-items: start; margin-top: 18px; padding: 12px 14px; border-inline-start: 3px solid var(--ui-success); border-radius: 6px; background: var(--ui-success-bg); }
+.registration-aside { display: grid; gap: 14px; align-content: start; }
+.registration-prerequisites ul { display: grid; gap: 8px; margin: 10px 0 0; padding-inline-start: 18px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.registration-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin: 12px 0; }
+.registration-facts > div { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.registration-facts dt { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+.registration-facts dd { margin: 4px 0 0; font-family: var(--ui-font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.registration-status { display: grid; gap: 4px; margin: 12px 0; padding: 10px 12px; border-inline-start: 3px solid var(--ui-link); border-radius: 6px; background: var(--ui-surface-raised); font-size: 13px; }
+.registration-status[data-tone='success'] { border-color: var(--ui-success); background: var(--ui-success-bg); }
+.registration-status[data-tone='warning'] { border-color: var(--ui-warning); background: var(--ui-warning-bg); }
+.registration-status[data-tone='danger'] { border-color: var(--ui-danger); background: var(--ui-danger-bg); }
+.registration-status span { color: var(--muted); }
+.registration-status code { justify-self: start; font-family: var(--ui-font-mono); font-size: 12px; }

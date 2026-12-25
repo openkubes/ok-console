@@ -3,17 +3,26 @@ import { changeEnrollment, enrollmentPath as path } from './connectionApi'
 
 type Route = { id: string; clusterName: string }
 type Connection = { clusterName: string; expiresAt: string; state: 'Current' | 'Stale' | 'Expired' | 'WaitingForObservation' | 'WaitingForInstallation' }
-type Options = { routes: Route[]; outbound?: { environmentId: string; connections: Connection[] } }
+type Producer = { version?: string; image?: string }
+type Options = { routes: Route[]; outbound?: { environmentId: string; receiverUrl?: string; namespace?: string; producer?: Producer; connections: Connection[] } }
 type Enrollment = { intent: string; expiresAt: string; installerSha256: string }
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 const dnsLabel = '[a-z0-9](?:[a-z0-9\\-]{0,61}[a-z0-9])?'
-const states: Record<Connection['state'], string> = {
-  Current: 'Connected. The first current observation was verified.',
-  Stale: 'Observation is stale. Waiting for fresh data.',
-  Expired: 'This install command has expired. Start a new connection.',
-  WaitingForObservation: 'Cluster identity verified. Waiting for the first observation.',
-  WaitingForInstallation: 'Waiting for the installer to connect.',
+type Tone = 'success' | 'warning' | 'danger' | 'info'
+// What each verified connection state means and what the operator does next. States come from the Console, never the browser.
+const states: Record<Connection['state'], { tone: Tone; title: string; action: string }> = {
+  Current: { tone: 'success', title: 'Connected. The cluster identity and its first current observation were verified.',
+    action: 'Open the cluster to see its observed state.' },
+  Stale: { tone: 'warning', title: 'Connected, but the latest observation is stale.',
+    action: 'Check that the Producer pods are running and that the cluster can still reach the receiver URL.' },
+  Expired: { tone: 'danger', title: 'This install command expired before the installer connected.',
+    action: 'Go back and start a new connection. Nothing was registered.' },
+  WaitingForObservation: { tone: 'info', title: 'Cluster identity verified. Waiting for the first observation.',
+    action: 'The Producer usually reports within a minute. If it does not, check its pods and outbound access to the receiver URL.' },
+  WaitingForInstallation: { tone: 'info', title: 'Waiting for the installer to connect.',
+    action: 'Run the install command. The installer asks your signed-in Console browser to authorize it.' },
 }
+const STEPS = ['Connect', 'Install', 'Verify'] as const
 
 async function loadOptions(signal: AbortSignal): Promise<Options> {
   const response = await fetch(path, { signal })
@@ -21,8 +30,9 @@ async function loadOptions(signal: AbortSignal): Promise<Options> {
   return response.json()
 }
 
-export function RegisterObservedCluster({ lifecycleAvailable, openRegisteredCluster }: {
-  lifecycleAvailable: boolean; openRegisteredCluster: (name: string) => Promise<void>
+// lifecycleAvailable is accepted until App.tsx drops it (after the OKAI merge); the lifecycle prototype is no longer linked.
+export function RegisterObservedCluster({ openRegisteredCluster }: {
+  lifecycleAvailable?: boolean; openRegisteredCluster: (name: string) => Promise<void>
 }) {
   const [options, setOptions] = useState<Options>()
   const [method, setMethod] = useState<'Outbound' | 'Pull'>('Outbound')
@@ -36,7 +46,10 @@ export function RegisterObservedCluster({ lifecycleAvailable, openRegisteredClus
   const displayName = method === 'Outbound' ? clusterName : options?.routes.find(route => route.id === routeId)?.clusterName ?? ''
   const connection = outbound?.connections.find(item => item.clusterName === displayName)
   const connected = method === 'Outbound' && connection?.state === 'Current'
-  const step = enrollment ? 1 : 0
+  const verifying = Boolean(connection && connection.state !== 'WaitingForInstallation' && connection.state !== 'Expired')
+  const step = !enrollment ? 0 : connected ? 3 : verifying ? 2 : 1
+  const state: Connection['state'] = connected ? 'Current' : expired ? 'Expired' : connection?.state ?? 'WaitingForInstallation'
+  const facts = method === 'Outbound' ? outbound : undefined
 
   useEffect(() => {
     const request = new AbortController()
@@ -95,11 +108,10 @@ export function RegisterObservedCluster({ lifecycleAvailable, openRegisteredClus
   return <section className="registration-observation" aria-labelledby="register-observed-cluster">
     <header className="page-title">
       <div><span className="eyebrow">Fleet</span><h1 id="register-observed-cluster">Register Existing Cluster</h1>
-        <p>Connect an existing Kubernetes cluster for read-only observation.</p></div>
-      {lifecycleAvailable && <a className="secondary-button" href="#/register-lifecycle">Lifecycle registration draft</a>}
+        <p>Connect any conformant Kubernetes cluster for read-only observation. Its owner keeps lifecycle control.</p></div>
     </header>
     <ol className="stepper registration-stepper" aria-label="Registration progress">
-      {['Connect', 'Install & Connect'].map((name, index) => <li key={name}
+      {STEPS.map((name, index) => <li key={name}
         className={index === step ? 'active' : index < step ? 'done' : ''} aria-current={index === step ? 'step' : undefined}>
         <span>{index < step ? '✓' : index + 1}</span><strong>{name}</strong></li>)}
     </ol>
@@ -132,13 +144,23 @@ export function RegisterObservedCluster({ lifecycleAvailable, openRegisteredClus
         </form>}
         {command && enrollment && <>
           <div className="panel-title"><h2>Install the OpenKubes Producer</h2><span className="ownership-badge">{displayName}</span></div>
-          <p>{method === 'Outbound' ? 'Run the command once in the target Kubernetes context. Keep the Console signed in in your default browser. The installer uses that session to verify the connection automatically.' : 'Run the command in the terminal for this Kubernetes context. The installer will verify the context and ask you to sign in with the same account.'}</p>
-          <label className="form-grid"><span>Install command</span><textarea className="contract-preview" aria-label="Helm install command" readOnly value={command} rows={6}/></label>
-          <p><small>Install by <time dateTime={enrollment.expiresAt}>{new Date(enrollment.expiresAt).toLocaleTimeString()}</time>.</small></p>
-          <p role="status">{connected ? states.Current : expired ? states.Expired : connection ? states[connection.state] : states.WaitingForInstallation}</p>
+          <p>{method === 'Outbound' ? 'Switch kubectl to the target cluster, then run the command once. Keep the Console signed in in your default browser: the installer uses that session to authorize itself.' : 'Run the command in the terminal for this Kubernetes context. The installer will verify the context and ask you to sign in with the same account.'}</p>
+          {facts && <dl className="registration-facts" aria-label="Installation details">
+            <div><dt>Receiver URL</dt><dd>{facts.receiverUrl ?? 'Configured by the Console'}</dd></div>
+            <div><dt>Namespace</dt><dd>{facts.namespace ?? 'Configured by the Console'}</dd></div>
+            <div><dt>Producer</dt><dd>{facts.producer?.version ? `Version ${facts.producer.version}` : 'Pinned release'}
+              {facts.producer?.image && <small title={facts.producer.image}> · image pinned by digest</small>}</dd></div>
+          </dl>}
+          <label className="form-grid"><span>Install command</span><textarea className="contract-preview" aria-label="Install command" readOnly value={command} rows={6}/></label>
+          <p><small>Install by <time dateTime={enrollment.expiresAt}>{new Date(enrollment.expiresAt).toLocaleTimeString()}</time>. The command works once.</small></p>
+          <div className="registration-status" data-tone={states[state].tone} role="status" aria-label="Connection status">
+            <strong>{states[state].title}</strong><span>{states[state].action}</span>
+            {facts?.namespace && (state === 'Stale' || state === 'WaitingForObservation') &&
+              <code>kubectl get pods --namespace {facts.namespace}</code>}
+          </div>
           <footer className="form-actions">
             <button type="button" className="secondary-button" onClick={() => { setEnrollment(undefined); setStatus('') }}>Back</button>
-            {connected ? <button className="primary-button" onClick={() => void openRegisteredCluster(displayName).catch(error => setStatus(error.message))}>Open cluster details</button>
+            {connected ? <button type="button" className="primary-button" onClick={() => void openRegisteredCluster(displayName).catch(error => setStatus(error.message))}>Open {displayName}</button>
               : <button type="button" className="primary-button" disabled={expired} onClick={() => {
                 void navigator.clipboard.writeText(command).then(() => setStatus('Install command copied.'), () => setStatus('Select and copy the install command.'))
               }}>Copy install command</button>}
@@ -152,9 +174,23 @@ export function RegisterObservedCluster({ lifecycleAvailable, openRegisteredClus
         }}>Revoke connection</button>{enrollment && <> · <a href="#/clusters">View clusters</a></>}</p>}
         {status && <p role="status">{status}</p>}
       </section>
-      <aside className="panel guardrail-panel registration-guardrails">
-        <span className="eyebrow">Connection scope</span><h2>Observe only</h2>
-        <p>Cluster identity and the first observation are verified before the Console displays the cluster. Lifecycle authority stays with the cluster owner.</p>
+      <aside className="registration-aside">
+        <section className="panel registration-prerequisites" aria-labelledby="registration-prerequisites">
+          <span className="eyebrow">Before you start</span><h2 id="registration-prerequisites">Prerequisites</h2>
+          <ul>
+            <li>A Kubernetes cluster from any distribution or provider, including externally managed clusters.</li>
+            <li><code>kubectl</code> and <code>helm</code> 3 on your workstation, with a context that can create a namespace, a Secret and the Producer's read-only RBAC.</li>
+            <li><code>node</code> 20 or later, <code>curl</code> and <code>shasum</code> to fetch and verify the installer.</li>
+            {method === 'Outbound' ? <li>Outbound HTTPS from the cluster to the receiver URL. No inbound route to the cluster is needed.</li>
+              : <li>The private route selected below, already authorized by your administrator.</li>}
+            <li>This browser signed in to the Console with permission to register clusters.</li>
+          </ul>
+        </section>
+        <section className="panel guardrail-panel registration-guardrails">
+          <span className="eyebrow">Connection scope</span><h2>Observe only</h2>
+          <p>The Producer authenticates with its own mutual-TLS certificate. The Console verifies the cluster identity and its first observation before showing the cluster.</p>
+          <p>The Console never receives a kubeconfig. You can revoke the connection at any time, and lifecycle authority stays with the cluster owner.</p>
+        </section>
       </aside>
     </div>
   </section>

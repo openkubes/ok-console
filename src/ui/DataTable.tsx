@@ -13,6 +13,8 @@ export type Column<T> = {
   hiddenHeader?: boolean
   /** aria-sort for a view sorted by its own control (no header button). */
   ariaSort?: 'ascending' | 'descending' | 'other'
+  /** Class for this column's body cells, for example numeric alignment. */
+  cellClassName?: string
 }
 type Sort = { id: string, direction: 'ascending' | 'descending' }
 
@@ -65,7 +67,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, empty, onRowClick, 
         </th>
       })}</tr></thead>
       <tbody onKeyDown={moveFocus}>{shown.map(row => <tr key={rowKey(row)} role="row" className={[onRowClick ? 'ui-table-clickable' : '', rowClassName?.(row) ?? ''].join(' ').trim() || undefined} onClick={rowClick(row)}>
-        {columns.map(item => item.rowHeader ? <th key={item.id} scope="row">{item.cell(row)}</th> : <td key={item.id}>{item.cell(row)}</td>)}
+        {columns.map(item => item.rowHeader ? <th key={item.id} scope="row" className={item.cellClassName}>{item.cell(row)}</th> : <td key={item.id} className={item.cellClassName}>{item.cell(row)}</td>)}
       </tr>)}</tbody>
     </table>
     {!rows.length && empty && <div className="ui-table-empty" role="status">{empty}</div>}

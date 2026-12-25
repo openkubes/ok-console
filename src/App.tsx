@@ -1,4 +1,5 @@
 import { metricConfigured, type MetricCategory } from './domain/presentationContract'
+import { DataTable } from './ui/DataTable'
 import { ClusterKubeconfigDownload } from './kubeconfig/ClusterKubeconfigDownload'
 import { ClusterConnectionActions, useDeregisterTargets } from './enrollment/ClusterConnectionActions'
 import { RegisterObservedCluster } from './enrollment/RegisterObservedCluster'
@@ -356,22 +357,21 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
       </select></label>
     </div>
     <p className="cluster-list-summary" role="status">{rows.length} {rows.length === 1 ? 'cluster' : 'clusters'} shown · {data.source === 'bff' ? 'Console BFF · Read only' : 'Fixture data'}</p>
-    {rows.length > 0 ? <section className="table-panel cluster-table" role="table" aria-label="Cluster inventory">
-      <div className="table-head cluster-columns" role="row">
-        <span role="columnheader" aria-sort={controls.sort === 'Name' ? 'ascending' : undefined}>Cluster</span><span role="columnheader">Role &amp; profile</span><span role="columnheader">Provider</span><span role="columnheader" aria-sort={controls.sort !== 'Name' ? 'other' : undefined}>Readiness</span><span role="columnheader">Evidence</span>
-      </div>
-      {rows.map(({ cluster, presentation, status }) => <div className={`table-row cluster-columns${cluster.role === 'Management plane' ? ' management-row' : ''}`} role="row" key={cluster.id}>
-        <span role="cell"><button ref={cluster.id === returnToClusterId ? returnTarget : undefined} className="cluster-name-cell" aria-label={`Open ${cluster.name}`} onClick={() => openCluster(cluster)}><span className="cluster-symbol small"><Icon name={cluster.role === 'Management plane' ? 'shield' : 'cube'} size={18}/></span><span><strong>{cluster.name}</strong><small>{cluster.version} · {cluster.region}</small></span><Icon name="chevron" size={14}/></button>{connectionActions(cluster)}</span>
-        <span role="cell"><strong>{cluster.role}</strong><small>{cluster.profile}</small></span>
-        <span role="cell">{cluster.provider}</span>
-        <span role="cell">{cluster.lifecycleEvidenceId && <small>Lifecycle readiness</small>}<StatusBadge status={status}/>
-          {!cluster.lifecycleEvidenceId && hasUnverifiedManagementLifecycle(cluster, presentation.current) && <small>Lifecycle unverified</small>}
-          {cluster.lifecycleEvidenceId && <small>Kubernetes health · {presentation.current ? data.evidence.find(item => item.id === cluster.evidenceId)?.outcome ?? 'Unknown' : 'Unknown'}</small>}
-          <ObservationLabel presentation={presentation}/>
-        </span>
-        <span role="cell"><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/>{cluster.lifecycleEvidenceId && <EvidenceLink id={cluster.lifecycleEvidenceId} evidence={data.evidence} onSelect={openEvidence}/>}</span>
-      </div>)}
-    </section> : <section className="table-panel"><EmptyState title={data.clusters.length === 0 ? 'No clusters available' : 'No clusters match'} description={data.clusters.length === 0 ? 'The current source returned an empty cluster inventory.' : 'Try a different search or status filter.'}/></section>}
+    {rows.length > 0 ? <DataTable label="Cluster inventory" className="table-panel cluster-table" rows={rows} rowKey={row => row.cluster.id}
+      rowClassName={({ cluster }) => `table-row${cluster.role === 'Management plane' ? ' management-row' : ''}`}
+      columns={[
+        { id: 'cluster', header: 'Cluster', rowHeader: true, ariaSort: controls.sort === 'Name' ? 'ascending' : undefined,
+          cell: ({ cluster }) => <><button ref={cluster.id === returnToClusterId ? returnTarget : undefined} className="cluster-name-cell" aria-label={`Open ${cluster.name}`} onClick={() => openCluster(cluster)}><span className="cluster-symbol small"><Icon name={cluster.role === 'Management plane' ? 'shield' : 'cube'} size={18}/></span><span><strong>{cluster.name}</strong><small>{cluster.version} · {cluster.region}</small></span><Icon name="chevron" size={14}/></button>{connectionActions(cluster)}</> },
+        { id: 'role', header: 'Role & profile', cell: ({ cluster }) => <><strong>{cluster.role}</strong><small>{cluster.profile}</small></> },
+        { id: 'provider', header: 'Provider', cell: ({ cluster }) => cluster.provider },
+        { id: 'readiness', header: 'Readiness', ariaSort: controls.sort !== 'Name' ? 'other' : undefined,
+          cell: ({ cluster, presentation, status }) => <>{cluster.lifecycleEvidenceId && <small>Lifecycle readiness</small>}<StatusBadge status={status}/>
+            {!cluster.lifecycleEvidenceId && hasUnverifiedManagementLifecycle(cluster, presentation.current) && <small>Lifecycle unverified</small>}
+            {cluster.lifecycleEvidenceId && <small>Kubernetes health · {presentation.current ? data.evidence.find(item => item.id === cluster.evidenceId)?.outcome ?? 'Unknown' : 'Unknown'}</small>}
+            <ObservationLabel presentation={presentation}/></> },
+        { id: 'evidence', header: 'Evidence', cell: ({ cluster }) => <><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/>{cluster.lifecycleEvidenceId && <EvidenceLink id={cluster.lifecycleEvidenceId} evidence={data.evidence} onSelect={openEvidence}/>}</> },
+      ]}/>
+      : <section className="table-panel"><EmptyState title={data.clusters.length === 0 ? 'No clusters available' : 'No clusters match'} description={data.clusters.length === 0 ? 'The current source returned an empty cluster inventory.' : 'Try a different search or status filter.'}/></section>}
   </>
 }
 

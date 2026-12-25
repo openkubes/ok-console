@@ -11,6 +11,8 @@ export type Column<T> = {
   rowHeader?: boolean
   /** Visually hidden header, for example an actions column. */
   hiddenHeader?: boolean
+  /** aria-sort for a view sorted by its own control (no header button). */
+  ariaSort?: 'ascending' | 'descending' | 'other'
 }
 type Sort = { id: string, direction: 'ascending' | 'descending' }
 
@@ -36,9 +38,9 @@ const moveFocus = (event: KeyboardEvent<HTMLTableSectionElement>) => {
 
 // One table for Console lists (Users, Resource Explorer, …): a labelled scroll region, optional sortable columns with
 // aria-sort, keyboard row navigation and an empty state. Rows keep their given order until a column is sorted.
-export function DataTable<T>({ label, columns, rows, rowKey, empty, onRowClick, className = '' }: {
+export function DataTable<T>({ label, columns, rows, rowKey, empty, onRowClick, rowClassName, className = '' }: {
   label: string, columns: Column<T>[], rows: T[], rowKey: (row: T) => string, empty?: ReactNode,
-  onRowClick?: (row: T) => void, className?: string,
+  onRowClick?: (row: T) => void, rowClassName?: (row: T) => string, className?: string,
 }) {
   const [sort, setSort] = useState<Sort>()
   const column = columns.find(item => item.id === sort?.id && item.sortValue)
@@ -52,17 +54,17 @@ export function DataTable<T>({ label, columns, rows, rowKey, empty, onRowClick, 
     if (!(event.target as HTMLElement).closest('button, a, input, select')) onRowClick(row)
   })
   return <div className={`ui-table ${className}`.trim()} role="region" aria-label={label} tabIndex={0}>
-    <table>
+    <table aria-label={label}>
       <thead><tr>{columns.map(item => {
         const direction = sort?.id === item.id ? sort.direction : undefined
-        return <th key={item.id} scope="col" aria-sort={item.sortValue ? direction ?? 'none' : undefined}>
+        return <th key={item.id} scope="col" aria-sort={item.sortValue ? direction ?? 'none' : item.ariaSort}>
           {item.hiddenHeader ? <span className="sr-only">{item.header}</span>
             : item.sortValue ? <button type="button" className="ui-table-sort" onClick={() => toggle(item.id)}>
               {item.header}<span aria-hidden="true" className="ui-table-sort-mark">{direction === 'ascending' ? '▲' : direction === 'descending' ? '▼' : '↕'}</span>
             </button> : item.header}
         </th>
       })}</tr></thead>
-      <tbody onKeyDown={moveFocus}>{shown.map(row => <tr key={rowKey(row)} className={onRowClick ? 'ui-table-clickable' : undefined} onClick={rowClick(row)}>
+      <tbody onKeyDown={moveFocus}>{shown.map(row => <tr key={rowKey(row)} role="row" className={[onRowClick ? 'ui-table-clickable' : '', rowClassName?.(row) ?? ''].join(' ').trim() || undefined} onClick={rowClick(row)}>
         {columns.map(item => item.rowHeader ? <th key={item.id} scope="row">{item.cell(row)}</th> : <td key={item.id}>{item.cell(row)}</td>)}
       </tr>)}</tbody>
     </table>

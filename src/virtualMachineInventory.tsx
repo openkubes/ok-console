@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { VirtualMachineInventory, VirtualMachineObservation } from '../bff/virtualMachineInventory.mjs'
 import { formatObservedAt } from './formatObservedAt'
 import './workloadInventory.css'
+import { ScopeSelect } from './ui/ScopeSelect'
 
 const managementLabels: Record<string, string> = {
   OpenKubes: 'OpenKubes managed', CAPK: 'Cluster API (CAPK)', KubeVirt: 'Native KubeVirt', Unverified: 'Ownership unverified',
@@ -82,18 +83,10 @@ export function VirtualMachineInventoryView({ sources, showClusters = sources.le
           {item.label} · {all.filter(row => item.matches(row.vm)).length}
         </button>)}
       </div>
-      {showClusters && <label className="workload-filter"><span>Infrastructure cluster</span>
-        <select value={selectedCluster} onChange={(event) => setClusterId(event.target.value)}>
-          <option value="">All clusters</option>
-          {available.map(source => <option key={source.clusterId} value={source.clusterId}>{source.clusterName}</option>)}
-        </select>
-      </label>}
-      <label className="workload-filter"><span>Namespace</span>
-        <select value={selectedNamespace} onChange={(event) => setNamespace(event.target.value)}>
-          <option value="">All observed namespaces</option>
-          {namespaces.map(name => <option key={name}>{name}</option>)}
-        </select>
-      </label>
+      {showClusters && <ScopeSelect label="Infrastructure cluster" value={selectedCluster} onChange={setClusterId}
+        all={{ value: '', label: 'All clusters' }} options={available.map(source => ({ value: source.clusterId, label: source.clusterName }))}/>}
+      <ScopeSelect label="Namespace" value={selectedNamespace} onChange={setNamespace}
+        all={{ value: '', label: 'All observed namespaces' }} options={namespaces.map(name => ({ value: name, label: name }))}/>
       <span className="workload-count" aria-live="polite">{rows.length} {rows.length === 1 ? 'VM' : 'VMs'}</span>
       {single && <span>Cluster {single.clusterName} · {isStale(single) ? 'Last observed' : 'Observed'} {formatObservedAt(single.inventory.observedAt)}</span>}
     </div>

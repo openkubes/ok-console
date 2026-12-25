@@ -1,5 +1,6 @@
 import { metricConfigured, type MetricCategory } from './domain/presentationContract'
 import { DataTable } from './ui/DataTable'
+import { ScopeSelect } from './ui/ScopeSelect'
 import { ClusterKubeconfigDownload } from './kubeconfig/ClusterKubeconfigDownload'
 import { ClusterConnectionActions, useDeregisterTargets } from './enrollment/ClusterConnectionActions'
 import { RegisterObservedCluster } from './enrollment/RegisterObservedCluster'
@@ -507,10 +508,8 @@ function Workloads({ claims, data, generation, openEvidence, onSessionEnded }: {
     <PageTitle eyebrow="Intent & observation" title="Workloads" description="Inspect observed workloads, their placement, readiness, and evidence."/>
     <ObservationWarning data={data}/>
     <div className="workload-toolbar workload-cluster-toolbar">
-      <label className="workload-filter"><span>Cluster</span><select aria-label="Filter workloads by cluster" value={clusterFilter} onChange={(event) => setClusterFilter(event.target.value)}>
-        <option value="all">All clusters</option>
-        {clusterNames.map((name) => <option key={name}>{name}</option>)}
-      </select></label>
+      <ScopeSelect label="Cluster" ariaLabel="Filter workloads by cluster" value={clusterFilter} onChange={setClusterFilter}
+        all={{ value: 'all', label: 'All clusters' }} options={clusterNames.map(name => ({ value: name, label: name }))}/>
       <span className="workload-count" aria-live="polite">{workloadCount} {workloadCount === 1 ? 'workload shown' : 'workloads shown'}</span>
     </div>
     {clusterFilter === 'all' && <p className="workload-scope-note" role="note">All clusters does not currently give a complete detailed inventory for every cluster. Detailed live inventory is per cluster: select a cluster above or open the cluster&apos;s Workloads tab.</p>}

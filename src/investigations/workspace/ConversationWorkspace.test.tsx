@@ -59,7 +59,7 @@ describe('conversational Ask OKAI workspace (presentation only)', () => {
     expect(within(log).queryByRole('button')).toBeNull()
     expect(within(log).getByText('<b>steady</b>')).toBeInTheDocument()
     expect(within(log).getByText('Model interpretation · unverified')).toBeInTheDocument()
-    expect(within(log).getByText('Insufficient evidence')).toBeInTheDocument()
+    expect(within(log).getByText('Model declined')).toBeInTheDocument()
     fireEvent.click(within(screen.getByRole('region', { name: 'Snapshot evidence' })).getByRole('button', { name: 'View source' }))
     expect(props.onToggleSource).toHaveBeenCalledOnce()
     cleanup()

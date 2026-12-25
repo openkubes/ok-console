@@ -6,10 +6,11 @@ import { sha256Digest } from './canonical.mjs'
 import { createReasoningBudget } from './reasoningBudget.mjs'
 import { createInvestigationService, MAX_STORED_INVESTIGATIONS } from './service.mjs'
 import { arm, canFollow, consumeDecision, remaining, validQuestion } from './conversation.mjs'
-import { sampleCounts } from './conversationPrompt.mjs'
+import { asksForInventory, sampleCounts } from './conversationPrompt.mjs'
 
 const scenario = 'observed-deployment'
 const sample = 'provider-sample'
+const GENERAL_MS = 10 * 60_000
 function syntheticObservation(started) {
   const target = { cluster: 'synthetic', namespace: 'sample', workload: { kind: 'Deployment', name: 'example' } }
   const facts = { ...sampleCounts, observedAt: new Date(started).toISOString() }
@@ -63,6 +64,18 @@ function observationSummary({ desired, available, ready, updated, observedAt }, 
       : 'One snapshot cannot establish continuous health or a root cause.', citations: ['replicas'] }
 }
 
+function reply(plan, general) {
+  const decline = (kind, text) => ({ focus: 'abstain', kind, text })
+  if (!plan) return decline('scope', 'I could not map that question to a supported topic. Try asking about Pod readiness, rollout behavior or troubleshooting steps.')
+  if (plan.focus === 'inventory') return decline('scope', general
+    ? 'I can explain how to assess Deployments, but I cannot list workloads or inspect a cluster in general discussion.'
+    : 'This investigation covers one Deployment. I can discuss its replica status or explain how to compare Deployments in general.')
+  if (plan.focus === 'abstain') return decline('abstention', 'The model declined to answer. Try asking about a possible explanation or how to check it.')
+  if (plan.focus === 'invalid' || (general && plan.focus !== 'guidance'))
+    return decline('invalid', 'The model response did not pass validation. It was discarded. You can try rephrasing the question.')
+  return { focus: plan.focus, text: plan.text, kind: plan.focus === 'guidance' ? 'guidance' : 'interpretation' }
+}
+
 export function createObservedInvestigation({ readSnapshot, grant, providers, now = Date.now, clock = () => performance.now() }) {
   const base = createInvestigationService({ packs: new Map() })
   const reason = createReasoningBudget({ reasoning: { reason: ({ provider, ...args }, execution) => provider.converse(args, execution) }, direct: true })
@@ -76,7 +89,8 @@ export function createObservedInvestigation({ readSnapshot, grant, providers, no
     entries.delete(entry.id)
   }
   function alive(entry) {
-    if (entries.get(entry.id) !== entry || !(remaining(entry, now(), clock()) > 0) || !fresh(entry.observation.facts.observedAt, now())) {
+    if (entries.get(entry.id) !== entry || !(remaining(entry, now(), clock()) > 0) ||
+        (!entry.general && !fresh(entry.observation.facts.observedAt, now()))) {
       retire(entry)
       missing()
     }
@@ -93,13 +107,15 @@ export function createObservedInvestigation({ readSnapshot, grant, providers, no
     try { provider = await providers.active() } catch { if (entry) retire(entry); unavailable() }
     const synthetic = provider.id !== 'ollama'
     const scenarioId = synthetic ? sample : scenario
+    const guidanceId = scenarioId + '-guidance'
+    const general = entry ? entry.general : !list && input.scenarioId === guidanceId
     if (entry && entry.pin !== provider.pin) { retire(entry); missing() }
     const current = async () => {
       try {
         checkActive()
         await provider.ready(signal)
         checkActive()
-        const observation = synthetic ? syntheticObservation(entry?.started ?? now())
+        const observation = synthetic ? syntheticObservation(general ? now() : entry?.started ?? now())
           : observedDeployment(await readSnapshot({ includeResourceInventory: true, includeWorkloadInventory: true }), scopeObject, grant, now())
         const latest = await authorize()
         if (!await provider.current()) deny()
@@ -108,7 +124,7 @@ export function createObservedInvestigation({ readSnapshot, grant, providers, no
         if (!(sessionEnd > now()) || (entry && sessionEnd < entry.expires)) deny()
         if (entry) {
           alive(entry)
-          if (sha256Digest(observation.target) !== sha256Digest(entry.observation.target)) deny()
+          if (sha256Digest(observation.target) !== entry.targetDigest) deny()
         }
         checkActive()
         return observation
@@ -120,26 +136,31 @@ export function createObservedInvestigation({ readSnapshot, grant, providers, no
     }
 
     if (!id) {
-      if (!list && (Object.keys(input).length !== 1 || input.scenarioId !== scenarioId)) invalid()
+      if (!list && (Object.keys(input).length !== 1 || (!general && input.scenarioId !== scenarioId))) invalid()
       const observation = await current()
       const { target } = observation
-      if (list) return { scenarios: [{ id: scenarioId, target, evidenceMode: synthetic ? 'sample' : 'observed' }],
+      if (list) return { scenarios: [{ id: scenarioId, guidanceId, target, evidenceMode: synthetic ? 'sample' : 'observed' }],
         provider: provider.id, model: provider.model }
       const started = now()
-      const expires = Math.min(started + 60_000, Date.parse(observation.facts.observedAt) + 60_000,
+      // General discussion is a fresh, independent context. Keep the same eligibility
+      // checks but never store or send the checked observation in this mode.
+      const limit = general ? started + GENERAL_MS : Math.min(started + 60_000, Date.parse(observation.facts.observedAt) + 60_000)
+      const expires = Math.min(limit,
         Date.parse(context.session.idleExpiresAt), Date.parse(context.session.absoluteExpiresAt))
       if (!(expires > started)) deny()
       const proposal = { provider: provider.id, model: provider.model, endpoint: provider.endpoint,
-        evidenceMode: synthetic ? 'sample' : 'observed', id: 'inv-' + randomUUID(), decision: randomUUID(), target, expires }
+        evidenceMode: general ? 'general' : synthetic ? 'sample' : 'observed', id: 'inv-' + randomUUID(),
+        decision: randomUUID(), ...(general ? {} : { target }), expires }
       while (entries.size >= MAX_STORED_INVESTIGATIONS) retire(entries.values().next().value)
       const pending = { id: proposal.id, nonce: proposal.decision, state: 'pending', count: 0,
-        pin: provider.pin, owner, observation, started, clock: clock(), ends: expires, messages: [] }
+        pin: provider.pin, owner, general, targetDigest: sha256Digest(target),
+        observation: general ? null : observation, started, clock: clock(), ends: expires, messages: [] }
       entries.set(proposal.id, pending)
       arm(pending, expires, retire, now(), clock())
       return proposal
     }
 
-    const { facts, source, digest } = entry.observation
+    const { facts, source, digest } = entry.observation ?? {}
     if (turn) {
       const first = entry.state === 'pending'
       if (entry.busy || (!first && (!canFollow(entry) || 'decision' in input))) deny()
@@ -152,14 +173,11 @@ export function createObservedInvestigation({ readSnapshot, grant, providers, no
         const question = input.question.trim()
         let plan
         try {
-          plan = await reason({ provider, question, messages: entry.messages, facts }, { signal, deadline }, subject)
-          if (plan) provider.report(true)
+          plan = asksForInventory(question) ? { focus: 'inventory' }
+            : await reason({ provider, question, messages: entry.messages, facts, general }, { signal, deadline }, subject)
+          if (plan && plan.focus !== 'inventory' && plan.focus !== 'invalid') provider.report(true)
         } catch { provider.report(false); unavailable() }
-        const answer = plan
-          ? { focus: plan.focus, text: plan.text, kind: 'interpretation' }
-          : { focus: 'abstain', kind: 'abstention', text: synthetic
-            ? 'I could not answer from this synthetic example. Try asking about readiness, availability or the rollout.'
-            : 'I cannot support an answer from this snapshot. Try asking about replicas or rollout status.' }
+        const answer = reply(plan, general)
         await current()
         entry.messages.push({ question, ...answer })
         entry.count++
@@ -172,12 +190,14 @@ export function createObservedInvestigation({ readSnapshot, grant, providers, no
     } else {
       await current()
       if (evidence) {
-        if (evidence !== 'replicas' || !entry.messages.some(msg => msg.kind === 'interpretation')) missing()
+        if (general || evidence !== 'replicas' || !entry.messages.some(msg => msg.kind === 'interpretation')) missing()
         return { id: evidence, source, digest, expires: entry.expires }
       }
       if (!entry.messages.length) return { id, pending: true, expires: entry.expires }
     }
-    return { id, target: entry.observation.target, expires: entry.expires, observedAt: facts.observedAt, messages: structuredClone(entry.messages),
+    const messages = structuredClone(entry.messages)
+    if (general) return { id, expires: entry.expires, messages }
+    return { id, target: entry.observation.target, expires: entry.expires, observedAt: facts.observedAt, messages,
       ...(entry.messages.some(msg => msg.kind === 'interpretation') && { observation: observationSummary(facts, synthetic) }) }
   }
   return { begin: base.begin, settings: providers.settings, observed, eligible, presentation: { startTimeoutMs: 55_000 } }

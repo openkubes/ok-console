@@ -70,10 +70,10 @@ it('rejects ambiguous repeated keys and claims without data',()=>{
   expect(parsePlan(JSON.stringify(answer),{...facts, ready:null})).toBeNull()
 })
 
-function scenario() {
+function scenario(idle = 55000) {
   let wall = Date.now(), tick = 0, authorized = true
   const context = { deploymentEpoch:'e', subject:{ method:'OIDC',providerId:'test' },
-    session:{ absoluteExpiresAt:new Date(wall+120000).toISOString(),idleExpiresAt:new Date(wall+55000).toISOString() } }
+    session:{ absoluteExpiresAt:new Date(wall+1200000).toISOString(),idleExpiresAt:new Date(wall+idle).toISOString() } }
   const actor = {owner:'original-session',subject:'test-subject',context}
   const converse = vi.fn(async () => answer)
   const service = createObservedInvestigation({ readSnapshot:()=>{throw new Error('must not read')},
@@ -146,4 +146,142 @@ describe('bounded WP15 conversation', () => {
     await expect(s.ask({id:first.id})).rejects.toMatchObject({status:403})
     await expect(s.run({id:first.id,evidence:'replicas'})).rejects.toMatchObject({status:404})
   })
+})
+
+const guidance = {focus:'guidance',text:'A rollout could explain a temporary difference. Check Pod conditions to test that hypothesis.',refs:[]}
+const generalStart = s => s.run({}, {scenarioId:'provider-sample-guidance'})
+
+it.each(models)('explains the founder questions without releasing raw conversation to %s',async(provider,endpoint)=>{
+  const bodies=[]
+  const connect=async()=>async(_path,_signal,body)=>{
+    bodies.push(body)
+    const content=['```json',JSON.stringify(guidance),'```'].join('\n')
+    return provider==='anthropic' ? {role:'assistant',content:[{type:'text',text:content}],stop_reason:'end_turn'}
+      : {choices:[{message:{role:'assistant',content},finish_reason:'stop'}]}
+  }
+  const adapter=await connectProvider({provider,endpoint,model:'test'},'example-key',connect)
+  const messages=[]
+  for(const question of ['Why would a pod be ready but not available?', 'Could a rolling update explain this?',
+    'How would you distinguish between those possibilities?', 'What would you check first and why?',
+    'Explain that to a junior Kubernetes administrator.', 'What about readiness at PRIVATE-FOUNDER?']) {
+    const plan=await adapter.converse({question,messages,facts},{signal})
+    expect(plan).toEqual({focus:'guidance',text:guidance.text})
+    messages.push({question,text:'previous-private-text'})
+  }
+  const wire=bodies.map(body=>JSON.parse(body.messages.at(-1).content))
+  expect(wire[0].question.task).toContain('readiness can precede availability')
+  expect(wire[1].question.task).toContain('hypothesis')
+  expect(wire[1].history).toEqual([wire[0].question])
+  expect(wire[2].question.task).toContain('contrast possible explanations')
+  expect(wire[3].question.task).toBe('suggest read-only checks')
+  expect(wire[4].question.style).toBe('beginner')
+  expect(wire[5].history).toHaveLength(4)
+  for(const marker of ['PRIVATE-FOUNDER','previous-private-text','private-time','731',...messages.map(m=>m.question)])
+    expect(JSON.stringify(bodies)).not.toContain(marker)
+})
+
+it('rejects invented sources, mixed prose and snapshot claims in a general discussion',()=>{
+  const parse=value=>parsePlan(JSON.stringify(value),undefined,true)
+  expect(parse(guidance)).toEqual({focus:'guidance',text:guidance.text})
+  expect(parse({...guidance,refs:['replicas']})).toBeNull()
+  expect(parse({...guidance,text:'3 replicas are ready.'})).toBeNull()
+  expect(parse({...guidance,tool_calls:[]})).toBeNull()
+  expect(parse(answer)).toBeNull()
+  expect(parsePlan('extra '+JSON.stringify(guidance),facts)).toBeNull()
+  expect(parse({focus:'abstain',refs:[],text:''})).toEqual({focus:'abstain'})
+})
+
+it('distinguishes scope, model abstention and rejected output without promoting any to evidence',async()=>{
+  const s=scenario()
+  const {id,decision}=await s.start()
+  const broad=await s.run({id,turn:true},{decision,question:'ask about all deployments',consent:true})
+  expect(broad.messages[0]).toMatchObject({kind:'scope',text:expect.stringContaining('one Deployment')})
+  expect(s.converse).not.toHaveBeenCalled()
+  for (const [plan,kind] of [[null,'scope'],[{focus:'abstain'},'abstention'],[{focus:'invalid'},'invalid'],[guidance,'guidance']]) {
+    s.converse.mockResolvedValueOnce(plan)
+    const reply=await s.ask({id})
+    expect(reply.messages.at(-1).kind).toBe(kind)
+    expect(reply.messages.at(-1).citations).toBeUndefined()
+    expect(reply.observation).toBeUndefined()
+    await expect(s.run({id,evidence:'replicas'})).rejects.toMatchObject({status:404})
+  }
+})
+
+it('uses an empty context after expiry and never revives or transfers evidence',async()=>{
+  const s=scenario(900000)
+  const old=await s.start()
+  await s.ask(old)
+  s.setTime(60_000,60_000)
+  await expect(s.run({id:old.id})).rejects.toMatchObject({status:404})
+  await expect(s.run({id:old.id,evidence:'replicas'})).rejects.toMatchObject({status:404})
+  const proposal=await generalStart(s)
+  const {id,decision}=proposal
+  expect(id).not.toBe(old.id)
+  expect(proposal.target).toBeUndefined()
+  expect(proposal.expires-old.expires).toBe(600000)
+  await expect(s.run({id,turn:true},{decision,question:'Why?'})).rejects.toMatchObject({status:403})
+  await expect(s.ask({id,decision:old.decision})).rejects.toMatchObject({status:403})
+  s.converse.mockImplementation(async ({general,messages,facts})=>{
+    expect(general).toBe(true)
+    expect(facts).toBeUndefined()
+    expect(messages.every(m=>m.kind==='guidance')).toBe(true)
+    return guidance
+  })
+  const first=await s.ask(proposal)
+  expect(first.messages).toHaveLength(1)
+  expect(first.target).toBeUndefined()
+  expect(first.observation).toBeUndefined()
+  await expect(s.ask(proposal)).rejects.toMatchObject({status:403})
+  await expect(s.run({id,evidence:'replicas'})).rejects.toMatchObject({status:404})
+  await expect(s.run({id},null,{...s.actor,owner:'foreign'})).rejects.toMatchObject({status:404})
+  s.setTime(180000,240000)
+  const next=await s.ask({id})
+  expect(next.expires).toBe(first.expires)
+  expect(next.messages).toHaveLength(2)
+  s.setTime(420000,660000)
+  await expect(s.run({id})).rejects.toMatchObject({status:404})
+  s.setTime(-500000,160000)
+  await expect(s.ask({id})).rejects.toMatchObject({status:404})
+})
+
+it.each([false,true])('drops answers at the session deadline and on withdrawal (general=%s)',async general=>{
+  for (const withdrawn of [false,true]) {
+    const s=scenario()
+    const first=general ? await generalStart(s) : await s.start()
+    s.converse.mockImplementationOnce(async()=>{
+      if(withdrawn) s.withdraw()
+      else s.setTime(55000,55000)
+      return guidance
+    })
+    await expect(s.ask(first)).rejects.toMatchObject({status:403})
+    await expect(s.run({id:first.id})).rejects.toMatchObject({status:404})
+  }
+})
+
+it.each(models)('omits all observation fields and private turns from hosted general discussion on %s',async(provider,endpoint)=>{
+  const calls=[]
+  let output=JSON.stringify(guidance)
+  const connect=async()=>async(_path,_signal,body)=>{
+    calls.push(body)
+    return provider==='anthropic' ? {role:'assistant',content:[{type:'text',text:output}],stop_reason:'end_turn'}
+      : {choices:[{message:{role:'assistant',content:output},finish_reason:'stop'}]}
+  }
+  const adapter=await connectProvider({provider,endpoint,model:'test'},'example-key',connect)
+  const input={general:true,question:'Could this affect service availability in private-name?',facts,
+    messages:[{question:'What is a readiness probe in private-name?',text:'private-response'}]}
+  expect((await adapter.converse(input,{signal})).focus).toBe('guidance')
+  const payload=JSON.parse(calls[0].messages.at(-1).content)
+  expect(Object.keys(payload).sort()).toEqual(['general','history','question','synthetic'])
+  expect(payload.general).toBe(true)
+  expect(payload.synthetic).toBe(true)
+  expect(payload.history[0].topics).toContain('readiness probes')
+  expect(JSON.stringify(calls)).not.toMatch(/private-name|private-response|private-time|readyVsDesired|731|401/)
+  output=JSON.stringify(answer)
+  expect((await adapter.converse(input,{signal})).focus).toBe('invalid')
+  output=JSON.stringify({...guidance,refs:['replicas']})
+  expect((await adapter.converse(input,{signal})).focus).toBe('invalid')
+  output=JSON.stringify({focus:'abstain',text:'',refs:[]})
+  expect((await adapter.converse(input,{signal})).focus).toBe('abstain')
+  output='unparseable private-marker'
+  expect(await adapter.converse(input,{signal})).toEqual({focus:'invalid'})
 })

@@ -222,4 +222,20 @@ it('binds Local TOTP, exact target, session, provider generation and evidence th
   approved=true
   await expect(run({id:next.id})).rejects.toMatchObject({status:404})
   expect(reason).toHaveBeenCalledTimes(3)
+
+  const chat=await run({}, {scenarioId:'observed-deployment-guidance'})
+  let dispatched
+  reason.mockImplementationOnce(async (input) => {
+    dispatched=structuredClone(input)
+    return {focus:'guidance',text:'A readiness probe checks whether a Pod can receive traffic.'}
+  })
+  const discussion=await run({id:chat.id,turn:true},{decision:chat.decision,question:'What is a readiness probe?'})
+  expect(dispatched).toMatchObject({general:true,facts:undefined,messages:[]})
+  expect(discussion.observation).toBeUndefined()
+  expect(discussion.target).toBeUndefined()
+  expect(discussion.messages.at(-1).kind).toBe('guidance')
+  grant.deploymentUid='replaced'
+  await expect(run({id:chat.id})).rejects.toMatchObject({status:403})
+  grant.deploymentUid='du'
+  await expect(run({id:chat.id})).rejects.toMatchObject({status:404})
 })

@@ -169,3 +169,58 @@ it('shares the WP15 composer without enabling fixture requests in the regular wo
     window.history.replaceState({},'',original||'/')
   }
 })
+
+it('starts general discussion with empty state, a separate approval and no snapshot or old transcript',async()=>{
+  const {end,fetcher,proposal,reply}=setup()
+  render(<ObservedAsk endSession={end}/>)
+  fireEvent.change(await screen.findByLabelText('Your question'),{target:{value:'Previous investigation'}})
+  fireEvent.click(screen.getByText('Approve and ask Anthropic'))
+  await screen.findByText('2 ready')
+  fireEvent.click(screen.getByText('View source'))
+  await screen.findByText(/approved source/)
+  const fresh = {...proposal,id:'inv-fresh',decision:'fresh',evidenceMode:'general',target:undefined,expires:Date.now()+500000}
+  fetcher.mockResolvedValueOnce(reply({scenarios:[{guidanceId:'provider-sample-guidance'}]}))
+    .mockResolvedValueOnce(reply(fresh))
+    .mockResolvedValueOnce(reply({id:fresh.id,expires:fresh.expires,messages:[
+      {question:'Explain rollouts',kind:'guidance',text:'Rollouts gradually replace Pods.'},
+    ]}))
+  fireEvent.click(screen.getByText('Start general discussion'))
+  expect(screen.queryByText('Previous investigation')).toBeNull()
+  expect(screen.queryByText(/approved source/)).toBeNull()
+  await screen.findByText('General discussion')
+  expect(screen.queryByText('2 ready')).toBeNull()
+  expect(screen.queryByLabelText('Investigation target')).toBeNull()
+  expect(screen.queryByRole('log')).toBeNull()
+  expect(screen.getByText(/Access · 8:/)).toBeVisible()
+  expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({scenarioId:'provider-sample-guidance'})
+  fireEvent.change(screen.getByLabelText('Your question'),{target:{value:'Explain rollouts'}})
+  fireEvent.click(screen.getByText('Approve and ask Anthropic'))
+  await screen.findByText('Rollouts gradually replace Pods.')
+  expect(screen.queryByText('View source')).toBeNull()
+  expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({decision:'fresh',consent:true,question:'Explain rollouts'})
+  expect(fetcher.mock.calls.at(-1)?.[0]).toMatch(/inv-fresh\/turn$/)
+  expect(screen.getByText('Start new investigation')).toBeVisible()
+})
+
+it('offers a fresh discussion after the observation expires, without auto-sending or restoring a late answer', async()=>{
+  const {end,fetcher,proposal,reply}=setup()
+  const now=Date.now()
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout','setInterval','clearInterval','Date','performance']})
+  try {
+    await act(async()=>{render(<ObservedAsk endSession={end}/>)})
+    fireEvent.change(screen.getByLabelText('Your question'),{target:{value:'Old question'}})
+    await act(async()=>{fireEvent.click(screen.getByText('Approve and ask Anthropic'))})
+    expect(screen.getByText('2 ready')).toBeVisible()
+    let finish!: (value:Response)=>void
+    fetcher.mockImplementationOnce(()=>new Promise<Response>(done=>{finish=done}))
+    fireEvent.change(screen.getByLabelText('Follow-up question'),{target:{value:'Old follow up'}})
+    fireEvent.click(screen.getByText('Send to Anthropic'))
+    await act(async()=>{await vi.advanceTimersByTimeAsync(proposal.expires-now+10)})
+    await act(async()=>finish(reply({...proposal,messages:[{}, {text:'Late response'}]})))
+    expect(screen.queryByRole('log')).toBeNull()
+    expect(screen.queryByText('2 ready')).toBeNull()
+    expect(screen.queryByText('Late response')).toBeNull()
+    expect(screen.getByText('Start general discussion')).toBeVisible()
+    expect(fetcher.mock.calls.filter(([url])=>url.endsWith('/investigations'))).toHaveLength(1)
+  } finally { vi.useRealTimers() }
+})

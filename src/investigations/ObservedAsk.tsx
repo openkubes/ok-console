@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { csrfToken } from '../auth/authClient'
 import { recordInvestigation, useInvestigationOwner } from './aiHub/history'
-import { ConversationWorkspace, type WorkspaceEnd } from './workspace/ConversationWorkspace'
+import { ConversationWorkspace, type WorkspaceEnd, type WorkspaceMessage } from './workspace/ConversationWorkspace'
 
-type Answer = { question: string; text: string; kind: 'interpretation' | 'abstention' }
+type Answer = Required<WorkspaceMessage>
 type Observation = { text: string; qualification: string; citations: string[] }
 type Proposal = {
   id: string; decision: string; expires: number; provider: string; model: string; endpoint: string
-  target: { cluster: string; namespace: string; workload: { name: string } }
-  evidenceMode: 'sample' | 'observed'
+  target?: { cluster: string; namespace: string; workload: { name: string } }
+  evidenceMode: 'sample' | 'observed' | 'general'
 }
 const root = '/api/console/v0/investigations'
 export default function ObservedAsk({ endSession }: { endSession: () => void }) {
@@ -49,7 +49,7 @@ function Chat({ owner, endSession }: { owner: string; endSession: () => void }) 
     if (signal.aborted || owner !== csrfToken(document.cookie) || document.hidden || Date.now() >= data.expires) throw new Error()
     return data
   }, [owner, endSession])
-  const open = useCallback(async () => {
+  const open = useCallback(async (general = false) => {
     reset('Verifying access and scope…')
     const seq = generation.current
     const controller = new AbortController()
@@ -57,13 +57,19 @@ function Chat({ owner, endSession }: { owner: string; endSession: () => void }) 
     setBusy(true)
     try {
       const list = await request('/scenarios', controller.signal)
-      const next: Proposal = await request('', controller.signal, { scenarioId: list.scenarios[0].id })
       if (seq !== generation.current) return
-      if (!Number.isFinite(next.expires) || !['observed', 'sample'].includes(next.evidenceMode)
-        || (next.provider === 'ollama') !== (next.evidenceMode === 'observed')) throw new Error()
+      const scenario = list.scenarios[0]
+      const scenarioId = general ? scenario.guidanceId : scenario.id
+      if (!scenarioId) throw new Error()
+      const next: Proposal = await request('', controller.signal, { scenarioId })
+      if (seq !== generation.current) return
+      const mode = general ? 'general' : next.provider === 'ollama' ? 'observed' : 'sample'
+      if (!Number.isFinite(next.expires) || next.evidenceMode !== mode ||
+          (general ? next.target !== undefined : !next.target)) throw new Error()
       started.current = performance.now()
-      deadline.current = started.current + Math.min(next.expires - Date.now(), 60000)
-      setEndsAt(Math.min(next.expires, Date.now() + 60000))
+      const duration = Math.min(next.expires - Date.now(), general ? 600_000 : 60_000)
+      deadline.current = started.current + duration
+      setEndsAt(Math.min(next.expires, Date.now() + duration))
       setProposal(next); setQuestion(''); setNotice(''); setBusy(false)
     } catch { if (seq === generation.current) reset('Investigation unavailable. Verify access, provider and observation freshness.', 'unavailable') }
   }, [request, reset])
@@ -100,7 +106,11 @@ function Chat({ owner, endSession }: { owner: string; endSession: () => void }) 
     if (!busy && messages.length) input.current?.focus({ preventScroll: true })
   }, [busy, messages.length])
 
+  const general = proposal?.evidenceMode === 'general'
+  const hosted = proposal?.provider !== 'ollama'
+
   async function send(citation = false) {
+    if (general && citation) return
     if (!proposal || busy || Date.now() >= proposal.expires || performance.now() >= deadline.current) return
     if (!citation && !question.trim()) return
     const seq = generation.current
@@ -118,10 +128,11 @@ function Chat({ owner, endSession }: { owner: string; endSession: () => void }) 
       if (citation) setSource(JSON.stringify(data, null, 2))
       else {
         if (data.id !== proposal.id || data.messages.length !== messages.length + 1) throw new Error()
-        if (!messages.length) recordInvestigation(owner, {
+        if (general && (data.observation || data.target || data.messages.some((m: Answer) => m.kind === 'interpretation'))) throw new Error()
+        if (!general && !messages.length) recordInvestigation(owner, {
           workload: 'Deployment', namespace: proposal.evidenceMode === 'sample' ? 'Synthetic' : 'Observed',
           scenarioTitle: 'Ask OKAI', startedAt: new Date(Date.now() - (performance.now() - started.current)).toISOString(),
-          durationMs: performance.now() - started.current, state: data.observation ? 'completed' : 'abstained',
+          durationMs: performance.now() - started.current, state: data.observation || data.messages[0]?.kind === 'guidance' ? 'completed' : 'abstained',
         })
         setObservation(data.observation); setSource(''); setMessages(data.messages); setQuestion('')
       }
@@ -132,12 +143,14 @@ function Chat({ owner, endSession }: { owner: string; endSession: () => void }) 
     phase={proposal ? (busy ? 'waiting' : 'ready') : busy ? 'starting' : ending}
     target={proposal?.target} provider={proposal} evidenceMode={proposal?.evidenceMode}
     messages={messages} observation={observation} expires={proposal ? endsAt : undefined} followUpsLeft={20 - messages.length}
-    disclosure={proposal && (proposal.evidenceMode === 'sample'
-      ? 'Each send shares topic, intent, language and style labels from this and recent questions, plus synthetic comparisons. Your wording and cluster data stay private.'
-      : 'Each send shares your question, recent turns and snapshot comparisons with the private model. Do not enter secrets.')}
+    disclosure={proposal && (hosted
+      ? 'Each send shares topic, intent, language and style labels from this and recent questions' +
+        (general ? ' only.' : ', plus synthetic comparisons.') + ' Your wording and cluster data stay private.'
+      : (general ? 'Each send shares this question and recent general turns' : 'Each send shares your question, recent turns and snapshot comparisons') +
+        ' with the private model. Do not enter secrets.')}
     draft={question} inputRef={input} source={source || undefined} sourcePending={busy && checkingSource}
     notice={proposal ? undefined : notice}
     onDraftChange={setQuestion} onSend={() => void send()} onCancel={() => reset('Investigation closed.')}
     onClose={() => reset('Investigation closed.')} onToggleSource={() => source ? setSource('') : void send(true)}
-    onRestart={() => void open()}/>
+    onRestart={() => void open()} onGeneral={() => void open(true)}/>
 }

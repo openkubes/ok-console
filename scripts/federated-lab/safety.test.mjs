@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -75,24 +75,26 @@ describe('federated lab failure reporting', () => {
 const tool = name => { try { execFileSync('sh', ['-c', `command -v ${name}`], { stdio: 'ignore' }); return true } catch { return false } }
 const openkubes = process.env.LAB_OPENKUBES_REPO ?? `${process.env.HOME}/Engineering/repos/OpenKubes/openkubes`
 const labTools = tool('docker') && tool('kind') && existsSync(`${openkubes}/.git`)
+// Non-mutating view of the checkout's dist/: entry names and modification times (or absence).
+const distSnapshot = () => existsSync('dist') ? readdirSync('dist', { recursive: true }).sort().map(name => `${name}:${statSync(join('dist', String(name))).mtimeMs}`) : null
+const canaryProcesses = canary => { try { return execFileSync('pgrep', ['-f', canary], { encoding: 'utf8' }).trim().split('\n').filter(Boolean) } catch { return [] } }
 describe.skipIf(!labTools)('federated lab failure path (synthetic secret canary)', () => {
-  it('keeps the canary out of stdout and evidence, stops its children, restores and leaves dist/ alone', () => {
+  it('keeps the canary out of the evidence, stops a descendant that outlives its group leader, restores, leaves dist/ untouched', () => {
     const canary = `canary-${randomBytes(12).toString('hex')}`
     const evidence = mkdtempSync(join(tmpdir(), 'okfed-probe-'))
-    const distFile = 'dist/.okfed-probe-sentinel'
-    const hadDist = existsSync('dist')
-    mkdirSync('dist', { recursive: true }); writeFileSync(distFile, 'keep')
+    const distBefore = distSnapshot()
     try {
       const run = spawnSync(process.execPath, ['scripts/federated-lab/run.mjs', evidence], {
         env: { ...process.env, LAB_FAILURE_PROBE: 'true', LAB_CANARY: canary }, encoding: 'utf8', timeout: 120_000 })
       const result = readFileSync(join(evidence, 'result.json'), 'utf8')
       expect(run.status).toBe(1)
       expect(`${run.stdout}${run.stderr}${result}`).not.toContain(canary)
-      const parsed = JSON.parse(result)
-      expect(parsed).toMatchObject({ pass: false, probe: true, error: 'command-failed:sh:exit-3', processesRestored: true, baselineRestored: true })
-      expect(readFileSync(distFile, 'utf8')).toBe('keep')
+      expect(JSON.parse(result)).toMatchObject({ pass: false, probe: true, error: 'command-failed:sh:exit-3', processesRestored: true, baselineRestored: true })
+      // The probe's leader exits first; its descendant (argv carries the canary) must not survive the run.
+      expect(canaryProcesses(canary)).toEqual([])
+      expect(distSnapshot()).toEqual(distBefore)
     } finally {
-      rmSync(distFile, { force: true }); if (!hadDist) rmSync('dist', { recursive: true, force: true })
+      for (const pid of canaryProcesses(canary)) { try { process.kill(Number(pid), 'SIGKILL') } catch { /* gone */ } }
       rmSync(evidence, { recursive: true, force: true })
     }
   }, 150_000)

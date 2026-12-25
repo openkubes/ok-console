@@ -72,7 +72,9 @@ const keycloakLogin = async (page, username, password) => {
 const pw = Object.fromEntries(['alice', 'bob', 'carol', 'dave', 'admin', 'pg', 'client', 'canary'].map(name => [name, randomBytes(18).toString('base64url')]))
 // The failure-path test supplies its own canary value to search the evidence for it.
 if (process.env.LAB_CANARY) pw.canary = process.env.LAB_CANARY
-const children = new Set()
+// Process-group leaders (pids) this run started. A group stays owned until cleanup confirms the whole group is gone,
+// also after its leader exited: descendants can outlive the leader in the same group.
+const groups = new Set()
 // Every generated secret, plus bearer and JWT shapes, is replaced before anything is logged or written as evidence.
 const redact = createRedactor(() => [...Object.values(pw), ...Object.values(seeds)])
 
@@ -133,9 +135,10 @@ const realm = (consoleOrigin) => ({
       credentialData: JSON.stringify({ subType: 'totp', digits: 6, period: 30, algorithm: 'HmacSHA1', counter: 0, secretEncoding: 'BASE32' }) }] : [])] })),
 })
 
-// Every child runs in its own process group (detached) and is tracked until it exits, so cleanup reaches grandchildren
+// Every child runs in its own process group (detached). Its group is never dropped on the leader's exit, so cleanup
+// reaches every descendant still in that group.
 // such as kubelogin's callback listener.
-const track = child => { children.add(child); child.on('exit', () => children.delete(child)); return child }
+const track = child => { if (child.pid) groups.add(child.pid); return child }
 const startProcess = (label, command, args, env, cwd = ROOT) => {
   const logFile = `${D}/${label}.log`
   const child = track(spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true }))
@@ -150,7 +153,7 @@ const failureCode = error => {
   return `error:${error?.name ?? 'Error'}`
 }
 const diffLists = (before, after) => ({ added: after.filter(item => !before.includes(item)), removed: before.filter(item => !after.includes(item)) })
-const stopChildren = () => stopProcessGroups([...children].map(child => child.pid))
+const stopChildren = () => stopProcessGroups([...groups])
 
 // --- kubectl with a Console-issued kubeconfig: the exec block unchanged except the two client-side deviations above.
 const browserOpener = () => put('open-browser.sh', `#!/bin/sh\necho "$1" > "${D}/login-url"\n`, 0o755)
@@ -231,7 +234,9 @@ try {
   // fails before anything is created; the evidence must hold only a safe failure code and never the canary.
   if (process.env.LAB_FAILURE_PROBE === 'true') {
     out.probe = true
-    startProcess('probe', 'sh', ['-c', 'sleep 60', 'probe-child', pw.canary], { PATH: process.env.PATH })
+    // The leader exits first and leaves a descendant (carrying the canary) in its group: cleanup must still stop it.
+    startProcess('probe', 'sh', ['-c', 'sh -c "sleep 60; :" probe-descendant "$1" & exit 0', 'probe-leader', pw.canary], { PATH: process.env.PATH })
+    await sleep(500)
     sh('sh', ['-c', 'echo "probe failure $1" >&2; exit 3', 'probe', pw.canary])
   }
   const ports = { keycloak: await freePort(), postgres: await freePort(), bff: await freePort(), console: await freePort(), primary: await freePort(), route: await freePort() }

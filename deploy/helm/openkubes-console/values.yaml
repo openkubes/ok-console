@@ -57,14 +57,18 @@ identity:
     requiredAmr: ""           # optional, e.g. "pwd,otp"
     caSecret: ""              # optional Secret with key ca.crt (private issuer CA)
 
-# Opt-in deployment-managed Console security policy. Existing installations retain their current settings.
+# Console authentication and session policy (Settings → Security). Sessions end after idleMinutes without user
+# activity and after maximumMinutes in all; background requests never extend a session.
 security:
-  enabled: false
-  management: deployment    # deployment or console; Console changes can only tighten the deployed limits
-  profile: production       # production or shared-dev; isolated-local is loopback-only outside Helm
-  localTotp: required
-  idleMinutes: 60
-  maximumMinutes: null      # choose an explicit ceiling; idleMinutes <= maximumMinutes <= 1440
+  enabled: true
+  management: console       # console: a Super Admin configures it within these limits; deployment: read-only
+  profile: production       # production or shared-dev (label shown in Settings)
+  # Organization-wide Local TOTP. console management: the minimum. "disabled" lets the Super Admin choose TOTP
+  # Disabled or Required (a new installation starts at Required); "required" locks TOTP on.
+  # deployment management: the policy itself.
+  localTotp: disabled
+  idleMinutes: 60           # default and ceiling for the idle timeout
+  maximumMinutes: 480       # default and ceiling for the session lifetime; idleMinutes <= maximumMinutes <= 1440
 
 # Observed-state Producer (Console -> Producer mutual TLS). Off by default: without it the Console
 # serves its built-in sample observation. Enable it after installing the signed

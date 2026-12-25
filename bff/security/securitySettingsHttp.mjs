@@ -1,6 +1,7 @@
 import { IdentityError } from './localIdentity.mjs'
 import { validateCsrf } from './session.mjs'
 import { securityPolicyDraft } from './securityPolicyStore.mjs'
+import { validMfa } from './securityPolicy.mjs'
 
 const settingsPath = '/api/console/v0/settings/security'
 const draftKeys = ['revision', 'localTotp', 'idleMinutes', 'maximumMinutes']
@@ -12,9 +13,12 @@ export function createSecuritySettingsHandler({ floor, store, identity, authoriz
   async function verified(request) {
     const { decision, context } = await authorize(request)
     const subject = context?.subject
+    // A password-only Local Super Admin is eligible only while TOTP is Disabled (founder D1); the session store already
+    // refuses such sessions once TOTP is Required.
     const eligible = subject?.method === 'Local'
-      ? subject.providerId === 'installation-local' && subject.assurance.includes('Password') && subject.assurance.includes('TOTP')
-      : subject?.method === 'OIDC' && subject.providerId === oidcProvider
+      ? subject.providerId === 'installation-local' && subject.assurance.includes('Password')
+      // OIDC MFA stays with the identity provider; administering Security needs its signed pwd and otp on every sign-in.
+      : subject?.method === 'OIDC' && subject.providerId === oidcProvider && validMfa(floor.requiredAmr)
     if (!decision.allowed || !eligible) throw new IdentityError(403)
     return context
   }
@@ -55,7 +59,11 @@ export function createSecuritySettingsHandler({ floor, store, identity, authoriz
       }
       if (input.revision !== current.revision) throw new IdentityError(409, 'SECURITY_POLICY_CHANGED')
       const draft = securityPolicyDraft(floor, input)
-      await identity().verifySecurityReauthentication(actor, input, correlationId)
+      // Relaxing (TOTP Disabled, longer idle or maximum) needs password and a fresh authenticator code. Tightening,
+      // such as a password-only Super Admin turning TOTP back on, needs the current password.
+      const relaxes = (draft.localTotp === 'disabled' && current.localTotp === 'required')
+        || draft.idleMinutes > current.idleMinutes || draft.maximumMinutes > current.maximumMinutes
+      await identity().verifySecurityReauthentication(actor, input, correlationId, { relaxes })
       controller.signal.throwIfAborted()
       const after = await commit({ request, actor, revision: input.revision, draft, signal: controller.signal, correlationId })
       return reply(200, { data: { ...after, editable: false, signInRequired: true } })

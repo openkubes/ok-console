@@ -76,22 +76,29 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
     expect(spec.containers[0].volumeMounts).toContainEqual({ name:'okai-key',mountPath:'/run/secrets/ok-console/okai-key',readOnly:true })
   })
 
-  it('renders opt-in Security settings and rejects attempts to weaken them', () => {
-    const policy = ['security.enabled=true', 'security.maximumMinutes=120']
-    const deployment = one(render(modes.bundled, policy), 'Deployment', 'qa-console')
-    expect(deployment.spec.template.spec.containers[0].env).toEqual(expect.arrayContaining([
+  it('renders the Console-managed Security policy by default and rejects invalid policy', () => {
+    const env = (values: string[] = []) => one(render(modes.bundled, values), 'Deployment', 'qa-console').spec.template.spec.containers[0].env
+    // Founder D1/D2: a Super Admin chooses TOTP Disabled or Required (starting Required); 60 minutes idle, 8 hours maximum.
+    expect(env()).toEqual(expect.arrayContaining([
+      { name: 'OK_CONSOLE_SECURITY_MANAGEMENT', value: 'console' },
+      { name: 'OK_CONSOLE_SECURITY_LOCAL_TOTP', value: 'disabled' },
+      { name: 'OK_CONSOLE_SECURITY_IDLE_MINUTES', value: '60' },
+      { name: 'OK_CONSOLE_SECURITY_MAXIMUM_MINUTES', value: '480' },
+    ]))
+    const locked = ['security.management=deployment', 'security.localTotp=required', 'security.maximumMinutes=120']
+    expect(env(locked)).toEqual(expect.arrayContaining([
       { name: 'OK_CONSOLE_SECURITY_MANAGEMENT', value: 'deployment' },
       { name: 'OK_CONSOLE_SECURITY_LOCAL_TOTP', value: 'required' },
-      { name: 'OK_CONSOLE_SECURITY_IDLE_MINUTES', value: '60' },
       { name: 'OK_CONSOLE_SECURITY_MAXIMUM_MINUTES', value: '120' },
     ]))
-    expect(renderFails(modes.bundled, ['security.enabled=true'])).toMatch(/Security session lifetimes/)
-    expect(renderFails(modes.bundled, [...policy, 'security.localTotp=optional'])).toMatch(/mandatory Local TOTP/)
-    expect(renderFails(modes.bundled, [...policy, 'security.profile=isolated-local'])).toMatch(/mandatory Local TOTP/)
+    expect(JSON.stringify(env(['security.enabled=false']))).not.toContain('OK_CONSOLE_SECURITY_')
+    expect(renderFails(modes.bundled, ['security.maximumMinutes=30'])).toMatch(/Security session lifetimes/)
+    expect(renderFails(modes.bundled, ['security.localTotp=optional'])).toMatch(/Local TOTP required or disabled/)
+    expect(renderFails(modes.bundled, ['security.profile=isolated-local'])).toMatch(/Local TOTP required or disabled/)
     const oidc = ['identity.oidc.enabled=true', 'identity.oidc.providerId=realm',
       'identity.oidc.issuer=https://keycloak.example.test/realms/qa', 'identity.oidc.clientId=console', 'identity.oidc.existingSecret=oidc']
-    expect(renderFails(modes.bundled, [...policy, ...oidc])).toMatch(/signed OIDC pwd and otp/)
-    expect(renderFails(modes.bundled, [...policy, 'console.extraEnv[0].name=OK_CONSOLE_OIDC_REQUIRED_AMR'])).toMatch(/console.extraEnv/)
+    expect(env(oidc)).toEqual(expect.arrayContaining([{ name: 'OK_CONSOLE_SECURITY_MANAGEMENT', value: 'console' }]))
+    expect(renderFails(modes.bundled, ['console.extraEnv[0].name=OK_CONSOLE_OIDC_REQUIRED_AMR'])).toMatch(/console.extraEnv/)
     expect(renderFails(modes.bundled, ['console.extraEnv[0].name=OK_CONSOLE_SECURITY_PROFILE'])).toMatch(/console.extraEnv/)
   })
 

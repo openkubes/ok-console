@@ -17,7 +17,7 @@ function effectivePolicy(floor, row) {
 
 export function securityPolicyDraft(floor, input) {
   const { localTotp, idleMinutes, maximumMinutes } = input
-  if (!(localTotp === 'required' || localTotp === 'optional' && floor.localTotp === 'optional')
+  if (!(localTotp === 'required' || localTotp === 'disabled' && floor.localTotp === 'disabled')
     || !Number.isInteger(idleMinutes) || idleMinutes < 1 || idleMinutes > floor.idleMinutes
     || !Number.isInteger(maximumMinutes) || maximumMinutes < idleMinutes || maximumMinutes > floor.maximumMinutes) {
     throw new IdentityError(400, 'SECURITY_POLICY_CONSTRAINT')
@@ -30,7 +30,9 @@ export function createSecurityPolicyStore({ floor, pool, environmentId, tenantId
   async function current(db = pool) {
     if (floor?.management !== 'console') return floor
     const { rows: [row] } = await db.query('SELECT * FROM ok_console.security_settings WHERE installation=$1', [installation])
-    return row ? effectivePolicy(floor, row) : floor
+    // Console management starts at Required (founder D1) until a Super Admin chooses otherwise within the minimum.
+    if (row) return effectivePolicy(floor, row)
+    return floor.localTotp === 'required' ? floor : { ...floor, localTotp: 'required', revision: fingerprint([floor.revision, 'initial']) }
   }
 
   async function apply({ expectedRevision, draft, actor, identity, correlationId, recheck, signal }) {

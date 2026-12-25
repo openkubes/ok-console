@@ -251,7 +251,7 @@ const flow = async (root, mode) => {
     let policyChanges = 0
     const securityPath = '/api/console/v0/auth/oidc/reauth/security'
     const securityOrigin = new URL(redirectUri).origin
-    const policy = { management: 'console', revision: 'policy-1', idleMinutes: 60, maximumMinutes: 120, localTotp: 'required' }
+    const policy = { management: 'console', revision: 'policy-1', idleMinutes: 60, maximumMinutes: 120, localTotp: 'required', requiredAmr: REQUIRED_AMR }
     const securityCsrf = opaque()
     const securityAuthorizer = async request => request.headers.cookie?.split('; ').includes('fixture-console-session=active')
       ? { decision: { allowed: true }, context: { subject: { id: 'user', method: 'OIDC',

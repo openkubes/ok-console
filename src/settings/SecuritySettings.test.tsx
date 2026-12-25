@@ -59,7 +59,7 @@ describe('Settings → Security', () => {
     serve(answer(200, { data: policy() }))
     render(<SecuritySettings/>)
     const idle = await screen.findByRole('spinbutton', { name: /Idle timeout/ })
-    expect(screen.getByRole('combobox', { name: /Local authenticator code/ })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: /TOTP for Local users/ })).toBeDisabled()
     fireEvent.change(idle, { target: { value: '121' } })
     expect(screen.getByRole('alert')).toHaveTextContent('Idle timeout must be 1 to 120 minutes.')
     fireEvent.change(idle, { target: { value: '90' } })
@@ -89,6 +89,36 @@ describe('Settings → Security', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }))
     expect(endSession).toHaveBeenCalledOnce()
     expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('pass phrase')
+  })
+
+  it('offers TOTP Disabled or Required, and lets a password-only Super Admin turn TOTP back on with the password alone', async () => {
+    const disabled = policy({ localTotp: 'disabled', limits: { maximumIdleMinutes: 120, maximumLifetimeMinutes: 720, minimumLocalTotp: 'disabled' } })
+    serve(answer(200, { data: disabled }), answer(200, { data: { ...disabled, signInRequired: true } }))
+    render(<SecuritySettings/>)
+    const totp = await screen.findByRole('combobox', { name: /TOTP for Local users/ })
+    expect([...(totp as HTMLSelectElement).options].map(option => option.text)).toEqual(['TOTP Required', 'TOTP Disabled'])
+    expect(screen.getByText(/TOTP Disabled: password only/)).toBeInTheDocument()
+    fireEvent.change(totp, { target: { value: 'required' } })
+    expect(screen.getByText(/sets up an authenticator and enters a code at each sign-in/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/Authenticator code \(optional\)/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'pass phrase' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save and sign everyone out' }))
+    expect(await screen.findByText(/Every session has ended/)).toBeInTheDocument()
+    const [, init] = fetcher.mock.calls.find(([, options]) => options?.method)!
+    expect(JSON.parse(init.body)).toEqual({ revision: 'rev-0123456789abcdef', localTotp: 'required', idleMinutes: 60, maximumMinutes: 480,
+      password: 'pass phrase' })
+  })
+
+  it('requires a fresh code to disable TOTP or lengthen sessions', async () => {
+    serve(answer(200, { data: policy({ limits: { maximumIdleMinutes: 120, maximumLifetimeMinutes: 720, minimumLocalTotp: 'disabled' } }) }))
+    render(<SecuritySettings/>)
+    fireEvent.change(await screen.findByRole('combobox', { name: /TOTP for Local users/ }), { target: { value: 'disabled' } })
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'pass phrase' } })
+    const save = screen.getByRole('button', { name: 'Save and sign everyone out' })
+    expect(save).toBeDisabled()
+    expect(screen.getByText('Relaxing the policy needs a new code from your authenticator.')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/^Authenticator code/), { target: { value: '123456' } })
+    expect(save).toBeEnabled()
   })
 
   it('explains a rejected Local change and clears the proof for a new attempt', async () => {

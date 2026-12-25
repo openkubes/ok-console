@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS ok_console.security_settings (
   installation text PRIMARY KEY,
   revision uuid NOT NULL,
-  local_totp text NOT NULL CHECK (local_totp IN ('required', 'optional')),
+  local_totp text NOT NULL CHECK (local_totp IN ('required', 'disabled')),
   idle_minutes integer NOT NULL CHECK (idle_minutes BETWEEN 1 AND 1440),
   maximum_minutes integer NOT NULL CHECK (maximum_minutes BETWEEN idle_minutes AND 1440)
 );

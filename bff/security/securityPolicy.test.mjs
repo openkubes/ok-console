@@ -30,16 +30,20 @@ describe('deployment Security policy', () => {
     expect(loadSecurityPolicy({ ...deployed, OK_CONSOLE_SECURITY_IDLE_MINUTES: '30' }, ordinaryLocal).revision).not.toBe(policy.revision)
   })
 
-  it('fails closed outside loopback isolation and refuses weak signed AMR or unsafe durations', () => {
-    const optional = { ...deployed, OK_CONSOLE_SECURITY_LOCAL_TOTP: 'optional' }
-    expect(() => loadSecurityPolicy(optional, ordinaryLocal)).toThrow()
-    const isolated = { ...optional, OK_CONSOLE_SECURITY_PROFILE: 'isolated-local', OK_CONSOLE_PROFILE: 'ok-local',
+  it('accepts an organization-wide Required or Disabled TOTP policy, fails closed outside loopback isolation and on unsafe durations', () => {
+    expect(() => loadSecurityPolicy({ ...deployed, OK_CONSOLE_SECURITY_LOCAL_TOTP: 'optional' }, ordinaryLocal)).toThrow()
+    const disabled = { ...deployed, OK_CONSOLE_SECURITY_LOCAL_TOTP: 'disabled' }
+    expect(loadSecurityPolicy(disabled, ordinaryLocal).localTotp).toBe('disabled')
+    const isolated = { ...disabled, OK_CONSOLE_SECURITY_PROFILE: 'isolated-local', OK_CONSOLE_PROFILE: 'ok-local',
       NODE_ENV: 'development', OK_CONSOLE_BFF_HOST: '127.0.0.1' }
-    expect(loadSecurityPolicy(isolated, ordinaryLocal).localTotp).toBe('optional')
+    expect(loadSecurityPolicy(isolated, ordinaryLocal).localTotp).toBe('disabled')
     expect(() => loadSecurityPolicy({ ...isolated, OK_CONSOLE_BFF_HOST: '0.0.0.0' }, ordinaryLocal)).toThrow()
     const federated = { ...deployed, OK_CONSOLE_OIDC_ENABLED: 'true' }
-    expect(() => loadSecurityPolicy(federated, ordinaryLocal)).toThrow()
+    expect(loadSecurityPolicy(federated, ordinaryLocal).requiredAmr).toEqual([])
     expect(loadSecurityPolicy(federated, { ...ordinaryLocal, requiredAmr: ['pwd', 'otp'] }).requiredAmr).toEqual(['otp', 'pwd'])
+    const defaults = { ...deployed }
+    delete defaults.OK_CONSOLE_SECURITY_MAXIMUM_MINUTES
+    expect(loadSecurityPolicy(defaults, ordinaryLocal)).toMatchObject({ idleMinutes: 60, maximumMinutes: 480 })
     for (const maximum of ['', 'NaN', '59', '1441', '120.5']) {
       expect(() => loadSecurityPolicy({ ...deployed, OK_CONSOLE_SECURITY_MAXIMUM_MINUTES: maximum }, ordinaryLocal)).toThrow()
     }
@@ -79,7 +83,8 @@ describe('deployment Security policy', () => {
 })
 
 describe('reauthenticated Settings changes', () => {
-  const consolePolicy = loadSecurityPolicy({ ...deployed, OK_CONSOLE_SECURITY_MANAGEMENT: 'console' }, ordinaryLocal)
+  const consolePolicy = loadSecurityPolicy({ ...deployed, OK_CONSOLE_SECURITY_MANAGEMENT: 'console', OK_CONSOLE_OIDC_ENABLED: 'true' },
+    { ...ordinaryLocal, requiredAmr: ['pwd', 'otp'] })
   const draft = { revision: consolePolicy.revision, localTotp: 'required', idleMinutes: 45, maximumMinutes: 90 }
   const header = { origin: 'https://console.test', 'x-csrf-token': 'test-csrf', 'content-type': 'application/json' }
   const request = { url: '/api/console/v0/settings/security', method: 'PUT', headers: header }
@@ -114,12 +119,20 @@ describe('reauthenticated Settings changes', () => {
     expect(store.apply).not.toHaveBeenCalled()
     await run(input)
     expect(identity.verifySecurityReauthentication).toHaveBeenCalledTimes(1)
+    // Shortening both lifetimes only tightens the policy, so the password alone is enough (founder D1 recovery path).
+    expect(identity.verifySecurityReauthentication.mock.calls[0][3]).toEqual({ relaxes: false })
     expect(store.apply.mock.calls[0][0].draft).toEqual({ localTotp: 'required', idleMinutes: 45, maximumMinutes: 90 })
     expect(JSON.parse(response.end.mock.lastCall[0]).data.signInRequired).toBe(true)
   })
 
   it('binds federated reauthentication to fresh signed authentication time and the initiating identity and session', async () => {
     const { handler, actor, store, subject } = await fixture('OIDC')
+    const unsigned = loadSecurityPolicy({ ...deployed, OK_CONSOLE_SECURITY_MANAGEMENT: 'console', OK_CONSOLE_OIDC_ENABLED: 'true' }, ordinaryLocal)
+    const { createSecuritySettingsHandler } = await import('./securitySettingsHttp.mjs')
+    const withoutMfa = createSecuritySettingsHandler({ floor: unsigned, store: { current: async () => unsigned }, identity: () => ({}),
+      authorize: async () => ({ decision: { allowed: true }, context: { ...actor, securityPolicyRevision: unsigned.revision } }),
+      oidcProvider: 'realm', expectedOrigin: 'https://console.test' })
+    await expect(withoutMfa.prepareOidc({ request: { ...request, method: 'POST' }, readJson: async () => draft })).rejects.toMatchObject({ status: 403 })
     const pending = await handler.prepareOidc({ request: { ...request, method: 'POST' }, readJson: async () => draft })
     const command = { request, authorization: { subject }, claims: { auth_time: pending.requestedAt },
       pending, correlationId: 'corr-test' }

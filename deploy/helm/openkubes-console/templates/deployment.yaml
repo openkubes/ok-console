@@ -35,15 +35,11 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- end -}}
 {{- if $security.enabled -}}
 {{- if not (has $security.management (list "deployment" "console")) }}{{ fail "Invalid Security management mode" }}{{ end -}}
-{{- if or (not (has $security.profile (list "shared-dev" "production"))) (ne $security.localTotp "required") -}}
-{{- fail "Helm Security policy requires shared-dev or production with mandatory Local TOTP" -}}
+{{- if or (not (has $security.profile (list "shared-dev" "production"))) (not (has $security.localTotp (list "required" "disabled"))) -}}
+{{- fail "Helm Security policy requires the shared-dev or production profile and Local TOTP required or disabled" -}}
 {{- end -}}
 {{- if or (not (regexMatch "^[1-9][0-9]{0,3}$" (toString $security.idleMinutes))) (not (regexMatch "^[1-9][0-9]{0,3}$" (toString $security.maximumMinutes))) (gt (int $security.idleMinutes) (int $security.maximumMinutes)) (gt (int $security.maximumMinutes) 1440) -}}
 {{- fail "Set Security session lifetimes to 1–1440 minutes with idle no greater than maximum" -}}
-{{- end -}}
-{{- $amr := splitList "," $oidc.requiredAmr -}}
-{{- if and $oidc.enabled (not (and (has "pwd" $amr) (has "otp" $amr))) -}}
-{{- fail "Helm Security policy requires signed OIDC pwd and otp" -}}
 {{- end -}}
 {{- end -}}
 {{- $scheme := include "okc.scheme" . -}}

@@ -476,13 +476,19 @@ export class LocalIdentity {
     }
   }
 
-  async verifySecurityReauthentication(context, input, correlationId) {
+  async verifySecurityReauthentication(context, input, correlationId, { relaxes = true } = {}) {
     const { rows: [account] } = await this.pool.query('SELECT username FROM ok_identity.accounts WHERE id=$1', [context.subject.id])
     if (!account) throw new IdentityError(403)
     const { row, reservation, username } = await this.verifyPassword({ username: account.username, password: input.password }, correlationId)
-    if (row.id !== context.subject.id || !row.administrator || !row.super_admin || !row.totp_confirmed
+    if (row.id !== context.subject.id || !row.administrator || !row.super_admin
       || revisionFor(row) !== context.authorizationRevision) throw new IdentityError(403)
-    await this.consumeTotp(row, input.code, correlationId)
+    // A supplied code is always verified. Relaxing the policy requires one, so the account needs an authenticator.
+    const code = typeof input.code === 'string' && input.code !== ''
+    if (relaxes && !(row.totp_confirmed && code)) throw new IdentityError(403, 'AUTHENTICATOR_REQUIRED')
+    if (code) {
+      if (!row.totp_confirmed) throw new IdentityError(403)
+      await this.consumeTotp(row, input.code, correlationId)
+    }
     await this.finishAuthentication(row, reservation, username, correlationId)
   }
 
@@ -495,7 +501,8 @@ export class LocalIdentity {
     const totpRequired = currentPolicy ? currentPolicy.localTotp === 'required' : this.totpRequired
     const expectedSecurityPolicyRevision = currentPolicy?.revision
     const enrolment = this.totp && !row.totp_confirmed && (totpRequired || input.enrolMfa === true)
-    const usesTotp = this.totp && row.totp_confirmed
+    // TOTP Disabled (founder D1): nobody is asked for a code, but an enrolled user who supplies one gets a TOTP session.
+    const usesTotp = this.totp && row.totp_confirmed && (totpRequired || (typeof input.code === 'string' && input.code !== ''))
     if (usesTotp) await this.consumeTotp(row, input.code, correlationId)
     await this.finishAuthentication(row, reservation, username, correlationId)
     const issued = await this.transaction(async (db) => {
@@ -509,7 +516,7 @@ export class LocalIdentity {
           authorizationRevision: enrolmentRevisionFor(row), expectedSecurityPolicyRevision }, db)
         : await this.sessions.create({
           subject: { ...subject, assurance: usesTotp ? [...this.assurance, 'TOTP'] : this.assurance },
-          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY, ACCESS_ASSIGN, ...(this.okai && usesTotp ? ['okai.settings.manage'] : []), ...(this.securitySettings && usesTotp ? [settingsPermission] : [])] : [])] : [...READER], authorizationRevision: revisionFor(row), expectedSecurityPolicyRevision,
+          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY, ACCESS_ASSIGN, ...(this.okai && usesTotp ? ['okai.settings.manage'] : []), ...(this.securitySettings && (usesTotp || !totpRequired) ? [settingsPermission] : [])] : [])] : [...READER], authorizationRevision: revisionFor(row), expectedSecurityPolicyRevision,
         }, db)
       await this.audit(db, row.id, row.id, enrolment ? 'MfaEnrolmentSession' : 'LoginGranted', correlationId)
       return enrolment ? { ...issued, mfaEnrolmentRequired: true } : issued

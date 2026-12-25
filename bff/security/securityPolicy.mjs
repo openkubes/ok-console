@@ -5,7 +5,7 @@ const prefix = 'OK_CONSOLE_SECURITY_'
 const supportedKeys = new Set(['MANAGEMENT', 'PROFILE', 'LOCAL_TOTP', 'IDLE_MINUTES', 'MAXIMUM_MINUTES'])
 const settingsPermission = 'security.settings.manage'
 const minute = 60_000
-const validMfa = (methods) => methods.includes('pwd') && methods.includes('otp')
+export const validMfa = (methods) => methods.includes('pwd') && methods.includes('otp')
 const revisionOf = (policy) => createHash('sha256').update(JSON.stringify(policy)).digest('hex')
 
 export { settingsPermission }
@@ -32,16 +32,14 @@ export function loadSecurityPolicy(env, { ordinaryLocal, requiredAmr, fixtureOid
   if ((!ordinaryLocal && !oidcEnabled) || (ordinaryLocal && !isolated && env.OK_CONSOLE_PROFILE !== 'standalone')) {
     throw new Error('Security policy requires an ordinary sign-in method with supported MFA.')
   }
+  // Founder D1: one organization-wide Local TOTP policy, Required or Disabled. With deployment management this value
+  // is the policy. With Console management it is the minimum: 'required' locks TOTP on; 'disabled' lets an
+  // authorized Super Admin choose, starting from Required.
   const localTotp = env[prefix + 'LOCAL_TOTP'] ?? 'required'
-  if (localTotp !== 'required' && !(localTotp === 'optional' && isolated)) {
-    throw new Error('Optional Local TOTP requires isolated local development.')
-  }
-  if (oidcEnabled && !validMfa(requiredAmr)) {
-    throw new Error('Security policy requires signed OIDC pwd and otp.')
-  }
+  if (!['required', 'disabled'].includes(localTotp)) throw new Error('Local TOTP must be required or disabled.')
   const minutes = (value) => typeof value === 'string' && /^[1-9][0-9]{0,3}$/.test(value) ? Number(value) : NaN
   const idleMinutes = minutes(env[prefix + 'IDLE_MINUTES'] ?? '60')
-  const maximumMinutes = minutes(env[prefix + 'MAXIMUM_MINUTES'])
+  const maximumMinutes = minutes(env[prefix + 'MAXIMUM_MINUTES'] ?? '480')
   if (!(idleMinutes <= maximumMinutes && maximumMinutes <= 1440)) {
     throw new Error('Security policy requires 1–1440 session minutes and idle no greater than maximum.')
   }
@@ -63,5 +61,5 @@ export function securityPolicyAllows(policy, context) {
   if (!isOrdinarySession(context.subject.method)) return true
   if (context.securityPolicyRevision !== policy?.revision) return false
   if (!policy || context.subject.method !== 'Local' || context.authorizationRevision.startsWith('local-mfa:')) return true
-  return policy.localTotp === 'optional' || context.subject.assurance.includes('TOTP')
+  return policy.localTotp === 'disabled' || context.subject.assurance.includes('TOTP')
 }

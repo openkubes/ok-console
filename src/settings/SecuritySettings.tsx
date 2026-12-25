@@ -13,18 +13,18 @@ export type SecurityPolicy = {
   management: 'deployment' | 'console'
   deploymentProfile: string
   localEnabled: boolean
-  localTotp: 'required' | 'optional'
+  localTotp: 'required' | 'disabled'
   oidcEnabled: boolean
   requiredAmr: string[]
   idleMinutes: number
   maximumMinutes: number
   revision: string
-  limits: { maximumIdleMinutes: number; maximumLifetimeMinutes: number; minimumLocalTotp: 'required' | 'optional' }
+  limits: { maximumIdleMinutes: number; maximumLifetimeMinutes: number; minimumLocalTotp: 'required' | 'disabled' }
   editable: boolean
   reauthentication: 'local-totp' | 'oidc'
 }
 type Load = { state: 'loading' } | { state: 'absent' } | { state: 'denied' } | { state: 'unavailable' } | { state: 'ready'; policy: SecurityPolicy }
-type Draft = { localTotp: 'required' | 'optional'; idleMinutes: string; maximumMinutes: string }
+type Draft = { localTotp: 'required' | 'disabled'; idleMinutes: string; maximumMinutes: string }
 
 const PROFILES: Record<string, string> = { 'isolated-local': 'Isolated local development', 'shared-dev': 'Shared development', production: 'Production' }
 const AMR: Record<string, string> = { pwd: 'Password', otp: 'One-time code', mfa: 'Multi-factor', hwk: 'Hardware key', swk: 'Software key' }
@@ -97,7 +97,7 @@ function PolicyView({ policy, endSession, reload }: { policy: SecurityPolicy; en
       <div><dt>Authority</dt><dd>{policy.management === 'console' ? 'Console, within deployment limits' : 'Deployment (Helm or GitOps)'}</dd></div>
       <div><dt>Deployment profile</dt><dd>{PROFILES[policy.deploymentProfile] ?? policy.deploymentProfile}</dd></div>
       <div><dt>Local sign-in</dt><dd>{!policy.localEnabled ? 'Disabled'
-        : policy.localTotp === 'required' ? 'Password and authenticator code' : 'Password; authenticator code once enrolled'}</dd></div>
+        : policy.localTotp === 'required' ? 'TOTP Required: password and authenticator code' : 'TOTP Disabled: password only'}</dd></div>
       <div><dt>Single sign-on</dt><dd>{!policy.oidcEnabled ? 'Disabled'
         : `Requires ${policy.requiredAmr.map(value => AMR[value] ?? value).join(' + ') || 'signed assurance'}`}</dd></div>
       <div><dt>Idle timeout</dt><dd>{minutes(policy.idleMinutes)}</dd></div>
@@ -129,14 +129,17 @@ function PolicyForm({ policy, endSession, reload }: { policy: SecurityPolicy; en
     : !(maximum >= 1 && maximum <= policy.limits.maximumLifetimeMinutes) ? `Maximum session must be 1 to ${policy.limits.maximumLifetimeMinutes} minutes.`
       : idle > maximum ? 'Idle timeout cannot be longer than the maximum session.' : ''
   const changed = draft.localTotp !== policy.localTotp || idle !== policy.idleMinutes || maximum !== policy.maximumMinutes
-  const ready = changed && !problem && !busy && (!local || (password.length > 0 && /^[0-9]{6}$/.test(code)))
+  // Relaxing the policy needs a fresh authenticator code; tightening it (such as turning TOTP back on) needs only the password.
+  const relaxes = (draft.localTotp === 'disabled' && policy.localTotp === 'required') || idle > policy.idleMinutes || maximum > policy.maximumMinutes
+  const codeOk = relaxes ? /^[0-9]{6}$/.test(code) : code === '' || /^[0-9]{6}$/.test(code)
+  const ready = changed && !problem && !busy && (!local || (password.length > 0 && codeOk))
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!ready) return
     const csrf = csrfToken(document.cookie)
     const body = { revision: policy.revision, localTotp: draft.localTotp, idleMinutes: idle, maximumMinutes: maximum }
-    const proof = local ? { password, code } : {}
+    const proof = local ? { password, ...(code ? { code } : {}) } : {}
     setPassword(''); setCode(''); setMessage(''); setBusy(true)
     try {
       if (!csrf) throw new Error(REJECTIONS[401])
@@ -170,11 +173,14 @@ function PolicyForm({ policy, endSession, reload }: { policy: SecurityPolicy; en
     <fieldset disabled={busy}>
       <legend>Policy</legend>
       <div className="form-grid">
-        {policy.localEnabled && <label><span>Local authenticator code</span>
+        {policy.localEnabled && <label><span>TOTP for Local users</span>
           <select value={draft.localTotp} disabled={lockedTotp} onChange={event => setDraft({ ...draft, localTotp: event.target.value as Draft['localTotp'] })}>
-            <option value="required">Required for every account</option>
-            {!lockedTotp && <option value="optional">Required once enrolled (isolated development only)</option>}
-          </select>{lockedTotp && <small>The deployment requires it.</small>}</label>}
+            <option value="required">TOTP Required</option>
+            {!lockedTotp && <option value="disabled">TOTP Disabled</option>}
+          </select>
+          <small>{lockedTotp ? 'The deployment requires it.' : draft.localTotp === 'required'
+            ? 'Every Local user, Super Admins included, sets up an authenticator and enters a code at each sign-in.'
+            : 'Local users sign in with their password only. Single sign-on users follow their identity provider.'}</small></label>}
         <label><span>Idle timeout (minutes)</span>
           <input type="number" inputMode="numeric" min={1} max={policy.limits.maximumIdleMinutes} step={1} value={draft.idleMinutes}
             onChange={event => setDraft({ ...draft, idleMinutes: event.target.value })}/>
@@ -191,10 +197,11 @@ function PolicyForm({ policy, endSession, reload }: { policy: SecurityPolicy; en
       {local ? <div className="form-grid">
         <label><span>Current password</span>
           <input type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)}/></label>
-        <label><span>Authenticator code</span>
+        <label><span>Authenticator code{relaxes ? '' : ' (optional)'}</span>
           <input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code}
             onChange={event => setCode(event.target.value.replace(/\D/g, ''))}/>
-          <small>Use a new code, not the one you signed in with.</small></label>
+          <small>{relaxes ? 'Relaxing the policy needs a new code from your authenticator.'
+            : 'Tightening the policy needs only your password.'}</small></label>
       </div> : <p className="settings-hint">Saving sends you to your identity provider for a fresh sign-in. The change is applied only after it confirms
         the same account with the required assurance.</p>}
     </fieldset>

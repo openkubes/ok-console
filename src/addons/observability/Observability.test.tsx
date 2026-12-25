@@ -1,0 +1,154 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ResourceInventory } from '../../../bff/resourceInventory.mjs'
+import overviewExample from '../../../contracts/presentation/v0alpha1/examples/platform-overview.json'
+import { ConsoleDataError } from '../../data/bffAdapter'
+import { consoleData } from '../../data/consoleData'
+import { platformFixture } from '../../data/fixtures'
+import type { PlatformSnapshot } from '../../domain/contracts'
+import type { PlatformOverviewData } from '../../domain/presentationContract'
+import { addOns } from '../registry'
+import { resourceInventoryFixture } from '../resourceExplorer/fixture'
+import Observability from './Observability'
+
+const observedAt = '2026-12-24T10:00:00Z'
+const snapshot = (source: 'bff' | 'fixture' = 'bff'): PlatformSnapshot => {
+  const data = structuredClone(platformFixture)
+  Object.assign(data, { source, freshness: 'Current', generatedAt: observedAt })
+  for (const cluster of data.clusters) cluster.freshness = 'Current'
+  data.overview = structuredClone(overviewExample.data) as PlatformOverviewData
+  return data
+}
+const original = consoleData.getResourceInventory
+const serve = (mutate: (inventory: ReturnType<typeof resourceInventoryFixture>) => void = () => {}) => {
+  const read = vi.fn(async (clusterId: string) => {
+    const inventory = resourceInventoryFixture(clusterId, observedAt)
+    mutate(inventory)
+    return { resources: inventory as ResourceInventory }
+  })
+  consoleData.getResourceInventory = read as typeof consoleData.getResourceInventory
+  return read
+}
+const show = async (data = snapshot(), onSessionEnded = vi.fn()) => {
+  render(<Observability data={data} generation={1} onSessionEnded={onSessionEnded}/>)
+  await waitFor(() => expect(screen.queryByText(/Loading the resource inventory/)).not.toBeInTheDocument())
+}
+const tile = (name: string) => screen.getByRole('article', { name })
+const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name }))
+
+afterEach(() => { cleanup(); consoleData.getResourceInventory = original; window.history.replaceState(null, '', '#/addons/observability') })
+
+describe('Observability add-on', () => {
+  it('is registered as a read-only built-in add-on guarded by clusters.read', () => {
+    expect(addOns.find(addOn => addOn.id === 'observability')).toMatchObject({ name: 'Observability', requiredPermission: 'clusters.read', maturity: 'Preview' })
+  })
+
+  it('shows exactly three views: Overview, Events and Metrics', async () => {
+    serve()
+    await show()
+    expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Overview', 'Events', 'Metrics'])
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('summarizes health with a figure and a status word per tile', async () => {
+    serve()
+    await show()
+    expect(within(tile('Nodes ready')).getByText('2/3')).toBeInTheDocument()
+    expect(tile('Nodes ready')).toHaveTextContent('Attention')
+    expect(tile('Nodes ready')).toHaveTextContent('1 cordoned · 1 under pressure')
+    expect(within(tile('Pods running')).getByText('5/7')).toBeInTheDocument()
+    expect(tile('Pods running')).toHaveTextContent('1 failing')
+    expect(within(tile('Workloads available')).getByText('2/4')).toBeInTheDocument()
+    expect(within(tile('Warning events')).getByText('2')).toBeInTheDocument()
+    expect(tile('Warning events')).toHaveTextContent('45 occurrences')
+    expect(screen.getByRole('img', { name: 'Pods by phase: Running 5, Pending 1, Completed 1' })).toBeInTheDocument()
+  })
+
+  it('links items that need attention into the Resource Explorer', async () => {
+    serve()
+    await show()
+    const attention = screen.getByRole('region', { name: 'Needs attention' })
+    expect(within(attention).getByRole('link', { name: 'shop/api-5f6b8-kq2xz' })).toHaveAttribute('href', expect.stringMatching(/^#\/addons\/resource-explorer\?cluster=[^&]+&pod=api-5f6b8-kq2xz-uid$/))
+    expect(within(attention).getByRole('link', { name: 'shop/api' })).toHaveAttribute('href', expect.stringContaining('kind=deployments&item=api-uid'))
+    expect(within(attention).getByRole('link', { name: 'worker-1' })).toHaveAttribute('href', expect.stringContaining('kind=nodes&item=worker-1-uid'))
+  })
+
+  it('keeps declared capacity and allocatable apart from utilization', async () => {
+    serve()
+    await show()
+    const resources = screen.getByRole('region', { name: 'Declared node resources' })
+    expect(within(resources).getByRole('note')).toHaveTextContent(/not utilization/)
+    expect(resources).toHaveTextContent('CPU allocatable19.4 coresof 20 cores capacity')
+    expect(resources).toHaveTextContent('Memory allocatable77 GiBof 80 GiB capacity')
+    const table = within(resources).getByRole('region', { name: /^Declared resources of Nodes on / })
+    expect(within(table).getByRole('columnheader', { name: /CPU allocatable \/ capacity/ })).toBeInTheDocument()
+    expect(within(table).getByRole('row', { name: /control-plane-1/ })).toHaveTextContent('3.8 cores / 4 cores')
+  })
+
+  it('narrows every figure to the selected namespace and keeps it in the address', async () => {
+    serve()
+    await show()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: 'shop' } })
+    expect(within(tile('Pods running')).getByText('2/2')).toBeInTheDocument()
+    expect(within(tile('Warning events')).getByText('1')).toBeInTheDocument()
+    expect(within(tile('Nodes ready')).getByText('2/3')).toBeInTheDocument()
+    expect(screen.getByText('Nodes are cluster-scoped: the namespace filter does not apply.')).toBeInTheDocument()
+    expect(window.location.hash).toMatch(/namespace=shop/)
+  })
+
+  it('gives no figure for kinds not released to a namespace-limited session', async () => {
+    serve(inventory => { inventory.kinds.nodes = { status: 'withheld', truncated: false, items: [] } })
+    await show()
+    expect(within(tile('Nodes ready')).getByText('—')).toBeInTheDocument()
+    expect(tile('Nodes ready')).toHaveTextContent('Not released to this session')
+    expect(screen.getByRole('alert')).toHaveTextContent('Nodes are cluster-scoped and are not released')
+  })
+
+  it('lists events newest first with filters, reason shortcuts and object links', async () => {
+    serve()
+    await show()
+    openTab('Events')
+    expect(window.location.hash).toMatch(/tab=events/)
+    const table = screen.getByRole('region', { name: /^Events on / })
+    const reasonsOf = () => within(table).getAllByRole('row').slice(1).map(row => row.querySelector('th')?.textContent)
+    expect(reasonsOf()).toEqual(['BackOff', 'FailedScheduling', 'ScalingReplicaSet'])
+    expect(within(table).getByRole('link', { name: 'api-5f6b8-kq2xz' })).toHaveAttribute('href', expect.stringContaining('pod=api-5f6b8-kq2xz-uid'))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Type' }), { target: { value: 'Warning' } })
+    expect(reasonsOf()).toEqual(['BackOff', 'FailedScheduling'])
+    const backoff = within(screen.getByRole('group', { name: 'Filter by reason' })).getByRole('button', { name: /BackOff/ })
+    fireEvent.click(backoff)
+    expect(backoff).toHaveAttribute('aria-pressed', 'true')
+    expect(reasonsOf()).toEqual(['BackOff'])
+    expect(screen.getByText('1 of 3 Events')).toBeInTheDocument()
+  })
+
+  it('states honestly that no metrics source is connected', async () => {
+    serve()
+    await show()
+    openTab('Metrics')
+    expect(screen.getByRole('status')).toHaveTextContent('No metrics source connected')
+    expect(screen.getByRole('tabpanel')).toHaveTextContent(/capacity and allocatable resources .* not what they use/)
+    expect(window.location.hash).toMatch(/tab=metrics/)
+  })
+
+  it('withholds figures when the read is denied and ends the session on 401', async () => {
+    consoleData.getResourceInventory = vi.fn(async () => { throw new ConsoleDataError('denied', 'FORBIDDEN', false) })
+    await show()
+    expect(screen.getByRole('alert')).toHaveTextContent('not permitted to read the resource inventory')
+    expect(screen.queryByRole('article')).not.toBeInTheDocument()
+    cleanup()
+    consoleData.getResourceInventory = vi.fn(async () => { throw new ConsoleDataError('ended', 'UNAUTHENTICATED', false) })
+    const ended = vi.fn()
+    // The session ends; the page never shows figures for it.
+    render(<Observability data={snapshot()} generation={1} onSessionEnded={ended}/>)
+    await waitFor(() => expect(ended).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('article')).not.toBeInTheDocument()
+  })
+
+  it('labels fixture data as sample data', async () => {
+    serve()
+    await show(snapshot('fixture'))
+    expect(screen.getByText(/^Sample data · Observed/)).toBeInTheDocument()
+    expect(screen.getByText(/^Fixture mode: illustrative sample data/)).toBeInTheDocument()
+  })
+})

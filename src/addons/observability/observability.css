@@ -1,0 +1,81 @@
+/* Observability add-on: stat tiles, a thin segmented bar, lists and tables. Design tokens only (light, dark, high contrast). */
+.observability .tabs { margin-bottom: 0; }
+.observability .ui-tab-panel { display: grid; gap: var(--ui-space-4); min-width: 0; padding-top: var(--ui-space-4); }
+.observability-observed { align-self: center; color: var(--ui-text-muted); font-size: 11px; }
+.observability-overview, .observability-events, .observability-metrics { display: grid; gap: var(--ui-space-4); min-width: 0; }
+
+.observability-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--ui-space-3); }
+.observability-tile { display: grid; align-content: start; gap: var(--ui-space-2); padding: var(--ui-space-4); border: 1px solid var(--ui-border);
+  border-top: 3px solid var(--ui-neutral); border-radius: var(--ui-panel-radius, var(--ui-radius)); background: var(--ui-surface); }
+.observability-tile.observability-tone-ready { border-top-color: var(--ui-success); }
+.observability-tile.observability-tone-pending { border-top-color: var(--ui-warning); }
+.observability-tile.observability-tone-failed { border-top-color: var(--ui-danger); }
+.observability-tile header { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2); }
+.observability-tile h3 { margin: 0; color: var(--ui-text-muted); font-size: 12px; font-weight: 700; }
+.observability-figure { color: var(--ui-text); font-family: var(--ui-font-heading, inherit); font-size: 30px; font-weight: 650; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.observability-tile p { margin: 0; color: var(--ui-text-muted); font-size: 12px; line-height: 1.4; }
+
+.observability-columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--ui-space-3); align-items: start; }
+.observability-section { display: grid; gap: var(--ui-space-3); min-width: 0; padding: var(--ui-space-4); border: 1px solid var(--ui-border);
+  border-radius: var(--ui-panel-radius, var(--ui-radius)); background: var(--ui-surface); }
+.observability-section h2 { margin: 0; font-size: 15px; }
+.observability-subheading { margin: var(--ui-space-2) 0 0; color: var(--ui-text-muted); font-size: 12px; }
+.observability-explainer { margin: 0; padding: var(--ui-space-2) var(--ui-space-3); border-left: 3px solid var(--ui-accent); border-radius: var(--ui-radius);
+  background: var(--ui-accent-soft); color: var(--ui-text); font-size: 12px; line-height: 1.5; }
+.observability-section .workload-scope-note, .observability-section .data-warning { margin: 0; }
+.observability-muted { color: var(--ui-text-muted); }
+.observability-kind { color: var(--ui-text-muted); font-family: var(--ui-font-mono, ui-monospace, monospace); font-size: 11px; }
+.observability .numeric { font-variant-numeric: tabular-nums; }
+
+.observability-attention, .observability-restarts { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+/* One column grid for all rows (subgrid), so names align whatever the badge width. */
+.observability-attention { grid-template-columns: max-content max-content minmax(0, 1fr) auto; column-gap: var(--ui-space-3); }
+.observability-attention li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center;
+  padding: var(--ui-space-2) 0; border-bottom: 1px solid var(--ui-border); font-size: 12px; }
+.observability-attention li:last-child, .observability-restarts li:last-child { border-bottom: 0; }
+.observability-attention small { color: var(--ui-text-muted); }
+.observability-attention .text-button, .observability-restarts .text-button, .observability-object .text-button { justify-self: start; padding: 2px 0; overflow-wrap: anywhere; text-align: left; }
+.observability-restarts li { display: flex; justify-content: space-between; gap: var(--ui-space-2); padding: var(--ui-space-1) 0; border-bottom: 1px solid var(--ui-border); font-size: 12px; }
+.observability-restarts .numeric { flex: none; color: var(--ui-text-muted); }
+
+/* Thin segmented bar: 8px, rounded ends, a 2px surface gap between parts; the legend carries names and counts. */
+.observability-phases { display: grid; gap: var(--ui-space-2); }
+.observability-bar { display: flex; gap: 2px; height: 8px; overflow: hidden; border-radius: 4px; }
+.observability-segment { min-width: 4px; height: 100%; }
+.observability-segment-ready { background: var(--ui-success); }
+.observability-segment-pending { background: var(--ui-warning); }
+.observability-segment-failed { background: var(--ui-danger); }
+.observability-segment-done { background: var(--ui-accent); }
+.observability-segment-unknown { background: var(--ui-neutral); }
+.observability-legend { display: flex; flex-wrap: wrap; gap: var(--ui-space-1) var(--ui-space-3); margin: 0; padding: 0; list-style: none; color: var(--ui-text); font-size: 12px; }
+.observability-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.observability-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+
+.observability-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ui-space-3); margin: 0; }
+.observability-totals div { display: grid; gap: 2px; padding: var(--ui-space-3); border: 1px solid var(--ui-border); border-radius: var(--ui-radius); background: var(--ui-surface-raised); }
+.observability-totals dt { color: var(--ui-text-muted); font-size: 11px; font-weight: 700; }
+.observability-totals dd { margin: 0; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.observability-totals dd.observability-muted { font-size: 11px; font-weight: 500; }
+
+.observability-reasons { display: flex; flex-wrap: wrap; gap: var(--ui-space-2); }
+.observability-reason { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--ui-border);
+  border-radius: 15px; background: var(--ui-surface-raised); color: var(--ui-text); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.observability-reason.warning > span:first-child { color: var(--ui-warning); font-weight: 800; }
+.observability-reason:hover { border-color: var(--ui-control-border); }
+.observability-reason:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
+.observability-reason.active { border-color: var(--ui-accent); background: var(--ui-accent-soft); color: var(--ui-link); }
+.observability-reason-count { padding: 0 6px; border-radius: 9px; background: var(--ui-neutral-bg); font-size: 11px; font-variant-numeric: tabular-nums; }
+.observability-object { display: inline-flex; align-items: baseline; gap: var(--ui-space-2); }
+
+@media (max-width: 1100px) {
+  .observability-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .observability-columns { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .observability-tiles, .observability-totals { grid-template-columns: minmax(0, 1fr); }
+  .observability-attention { grid-template-columns: max-content minmax(0, 1fr); }
+  .observability-attention .observability-kind, .observability-attention small { display: none; }
+}
+@media (forced-colors: active) {
+  .observability-segment, .observability-swatch { forced-color-adjust: none; border: 1px solid CanvasText; }
+}

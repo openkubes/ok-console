@@ -98,6 +98,20 @@ The Outbound Producer observes only its own namespace (the enrollment contract f
 workload inventory scope), so the demo Deployments are visible through `kubectl` with the
 downloaded kubeconfig, not in the Console inventory.
 
+### Optional native-access cluster
+
+Set `OKDEV_NATIVE_CLUSTER=<name>` and `OKDEV_NATIVE_DEVELOPER=<local username>` (optionally `OKDEV_NATIVE_PRODUCER_PORT`,
+default 8795) to add a third kind cluster for **Native Kubernetes access** (ADR-046 two-role):
+
+1. `make dev-restart` creates the cluster with the pilot-equivalent native RBAC: an issuer that may issue tokens only
+   for the Developer's ServiceAccount, a read-only Role in `demo`, and the R1 review permission
+   (`create localsubjectaccessreviews` in `demo`) that lets the Console verify Developer inventory with Kubernetes.
+2. As a Local administrator, open **Register Existing Cluster**, choose **Private mTLS pull** and the native cluster, and
+   run the install command in an attended terminal:
+   `eval "$(OKDEV_ENV_CLUSTER=<name> make -s dev-env)"`. The installer asks for the administrator's username and password.
+3. `make dev-restart` again. okdev writes the native issuer profile (with a fresh one-hour issuer seed) and the Developer
+   can download **Native Kubernetes access** on that cluster's Access tab.
+
 ### What lightweight mode enforces
 
 - Exceptional local access is `bootstrap` only until `ok_identity.state.initialized` is true, then `disabled`.

@@ -322,10 +322,18 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
     expect(envOf(['addOns.enabled=null']).OK_CONSOLE_ADDONS ?? '').toBe('')
   })
 
+  it('installs with no values at all: default image, localhost origin, bundled PostgreSQL, browser setup', () => {
+    const docs = render([], [])
+    const console = one(docs, 'Deployment', 'qa-console').spec.template.spec.containers[0]
+    expect(console.image).toMatch(/^ghcr\.io\/openkubes\/ok-console:/)
+    expect(console.env).toContainEqual({ name: 'OK_CONSOLE_ORIGIN', value: 'https://localhost:8443' })
+    expect(byKind(docs, 'StatefulSet').map((doc: K8s) => doc.metadata.name)).toEqual(['qa-postgresql'])
+    const ingress = render([], ['ingress.enabled=true', 'ingress.host=console.example.test'])
+    expect(one(ingress, 'Deployment', 'qa-console').spec.template.spec.containers[0].env).toContainEqual({ name: 'OK_CONSOLE_ORIGIN', value: 'https://console.example.test' })
+  })
+
   it('fails closed on missing or unsafe settings', () => {
-    expect(renderFails(['bundled-values.yaml'], ['console.origin='])).toMatch(/console.origin is required/)
     expect(renderFails(['bundled-values.yaml'], ['console.origin=http://console.example.test'])).toMatch(/exact HTTPS origin/)
-    expect(renderFails(['bundled-values.yaml'], ['image.tag='])).toMatch(/image.digest or image.tag is required/)
     expect(renderFails(['bundled-values.yaml'], ['postgresql.mode=sqlite'])).toMatch(/bundled or external/)
     expect(renderFails(['external-values.yaml'], ['postgresql.external.existingSecret='])).toMatch(/existingSecret is required/)
     expect(renderFails(['bundled-values.yaml'], ['producer.enabled=true'])).toMatch(/clientTlsSecret is required/)

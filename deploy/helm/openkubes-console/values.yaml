@@ -4,7 +4,7 @@
 
 image:
   repository: ghcr.io/openkubes/ok-console
-  # Set exactly one of digest (preferred) or tag. No default image is published yet.
+  # Optional: one of digest or tag. Default: the chart's appVersion tag.
   digest: ""
   tag: ""
   pullPolicy: IfNotPresent
@@ -16,7 +16,8 @@ imagePullSecrets: []
 replicaCount: 1
 
 console:
-  # Exact external HTTPS origin users open, e.g. https://console.example.com (required).
+  # Exact external HTTPS origin users open, e.g. https://console.example.com. Default: https://<ingress.host>
+  # with an Ingress, otherwise https://localhost:8443 (kubectl port-forward, see the install notes).
   origin: ""
   # Must equal the environment of the observation the Console reads (sessions are scoped to it). Empty: the built-in
   # sample observation's environment (community-preview) without a Producer; required with a Producer (its environmentId).

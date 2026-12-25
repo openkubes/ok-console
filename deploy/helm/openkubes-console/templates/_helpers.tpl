@@ -31,12 +31,13 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- else if $image.tag -}}
 {{ $image.repository }}:{{ $image.tag }}
 {{- else -}}
-{{- fail "image.digest or image.tag is required (no default Console image is published)" -}}
+{{ $image.repository }}:{{ .Chart.AppVersion }}
 {{- end -}}
 {{- end -}}
 
 {{- define "okc.origin" -}}
-{{- $origin := required "console.origin is required (exact HTTPS origin)" .Values.console.origin -}}
+{{- /* Default: the Ingress host, or https://localhost:8443 for kubectl port-forward (see NOTES). */ -}}
+{{- $origin := .Values.console.origin | default (ternary (printf "https://%s" .Values.ingress.host) "https://localhost:8443" (and .Values.ingress.enabled (ne .Values.ingress.host ""))) -}}
 {{- if not (regexMatch "^https://[a-z0-9.-]+(:[0-9]{1,5})?$" $origin) -}}
 {{- fail "console.origin must be an exact HTTPS origin such as https://console.example.com" -}}
 {{- end -}}

@@ -30,11 +30,14 @@ PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled
 {{- end }}
 {{- end }}
 
-3. Open {{ .Values.console.origin }}
+3. Open {{ include "okc.origin" . }}
 {{- if not .Values.ingress.enabled }}
-   No Ingress is rendered. For a quick check:
+   Reach it from this machine with:
 
-     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "okc.console" . }} 8787:{{ .Values.service.port }}
+     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "okc.console" . }} 8443:{{ .Values.service.port }}
+
+   The browser shows a one-time warning for the chart-generated certificate. Set ingress.host and a
+   trusted certificate to avoid it.
 {{- end }}
 {{- if .Values.identity.local.enabled }}
    The Console serves HTTPS with a certificate from this release's CA:

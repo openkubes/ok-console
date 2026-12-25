@@ -1,4 +1,4 @@
-# openkubes-console Helm chart
+# ok-console Helm chart
 
 One chart for the OpenKubes Console, as specified by the ADR-046 amendment (standalone installation). It renders the
 reviewed manifests from `deploy/kubernetes/base` (Deployment, Service, ServiceAccount, default-deny NetworkPolicy,
@@ -12,16 +12,24 @@ stay in Secrets you create.
 ## Install
 
 ```sh
-helm install console deploy/helm/openkubes-console -n openkubes --create-namespace --wait --timeout 10m \
-  --set image.digest=sha256:<digest> --set console.origin=https://console.example.com
+helm install ok-console oci://ghcr.io/openkubes/charts/ok-console --namespace openkubes --create-namespace --wait --timeout 10m
 ```
+
+No values are required.
+- The chart pulls the matching Console image.
+- It runs a bundled PostgreSQL and generates every password, key and certificate inside the cluster.
+- The install notes print the next two steps:
+  1. Get a setup code for the first Super Admin (see below).
+  2. Open the Console. Without an Ingress, run `kubectl -n openkubes port-forward svc/ok-console-console 8443:8787`
+     and open `https://localhost:8443`.
+- For a public address, set `ingress.enabled=true`, `ingress.host=console.example.com` and `ingress.tlsSecret` (or
+  your cert-manager annotations). `console.origin` then defaults to `https://<ingress.host>`.
 
 `--wait` works for install and upgrade: the migrations run in init containers before the Console container starts,
 so there is no Helm hook to wait for.
 
-Build the image with `VITE_CONSOLE_DATA_MODE=bff`, for example:
+To use your own image, set `image.repository` and `image.digest` (or `image.tag`). Build it with
 `docker build --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=local-oidc .`
-No Console image is published for this chart yet.
 
 ## First administrator (Local identity)
 

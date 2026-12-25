@@ -4,6 +4,7 @@ import './workloadInventory.css'
 import { prototypesVisible } from './previewContent'
 import { formatObservedAt } from './formatObservedAt'
 import { ScopeSelect } from './ui/ScopeSelect'
+import { DataTable } from './ui/DataTable'
 
 const label = (value: string | number | null) => value ?? 'Unknown'
 const readiness = (status: WorkloadDeployment['readiness']) => <span className={`status status-${status.toLowerCase()}`}>{status}</span>
@@ -15,16 +16,13 @@ const NO_FILTERS = { namespace: '', type: '', status: '' }
 export function Events({ events }: { events: WorkloadEvent[] | null }) {
   return <section aria-label="Kubernetes events">
     <h3>Kubernetes events</h3>
-    {events === null ? <p>Kubernetes events are unavailable for this resource.</p> : events.length ? <div className="workload-detail-table" role="region" tabIndex={0} aria-label="Kubernetes events">
-      <table>
-        <thead><tr><th>Type</th><th>Reason</th><th>Observed</th><th>Count</th></tr></thead>
-        <tbody>{events.map(event => <tr key={event.uid}>
-          <td>{event.type}</td><td>{label(event.reason)}</td>
-          <td>{event.observedAt ? new Date(event.observedAt).toLocaleString() : 'Unknown'}</td>
-          <td>{label(event.count)}</td>
-        </tr>)}</tbody>
-      </table>
-    </div> : <p>No events observed for this resource.</p>}
+    {events === null ? <p>Kubernetes events are unavailable for this resource.</p> : events.length ? <DataTable label="Kubernetes events" className="workload-detail-table" rows={events} rowKey={event => event.uid} columns={[
+      { id: 'type', header: 'Type', sortValue: event => event.type, cell: event => event.type },
+      { id: 'reason', header: 'Reason', sortValue: event => event.reason ?? '', cell: event => label(event.reason) },
+      { id: 'observed', header: 'Observed', sortValue: event => event.observedAt ? Date.parse(event.observedAt) : 0,
+        cell: event => event.observedAt ? new Date(event.observedAt).toLocaleString() : 'Unknown' },
+      { id: 'count', header: 'Count', sortValue: event => event.count ?? -1, cell: event => label(event.count) },
+    ]}/> : <p>No events observed for this resource.</p>}
   </section>
 }
 
@@ -61,15 +59,13 @@ export function PodDetail({ deployment, pod, inventory, id }: {
 }) {
   return <section className="workload-pod-detail" id={id} aria-label="Pod details">
     <h4>{pod.name} containers</h4>
-    {!pod.containers.length ? <p>Container status is unavailable.</p> : <div className="workload-detail-table" role="region" tabIndex={0} aria-label={`${pod.name} containers`}>
-      <table>
-        <thead><tr><th>Container</th><th>State</th><th>Reason</th><th>Ready</th><th>Restarts</th></tr></thead>
-        <tbody>{pod.containers.map(item => <tr key={item.name}>
-          <th scope="row">{item.name}</th><td>{item.state}</td><td>{label(item.reason)}</td>
-          <td>{item.ready === null ? 'Unknown' : item.ready ? 'Yes' : 'No'}</td><td>{label(item.restartCount)}</td>
-        </tr>)}</tbody>
-      </table>
-    </div>}
+    {!pod.containers.length ? <p>Container status is unavailable.</p> : <DataTable label={`${pod.name} containers`} className="workload-detail-table" rows={pod.containers} rowKey={item => item.name} columns={[
+      { id: 'container', header: 'Container', rowHeader: true, sortValue: item => item.name, cell: item => item.name },
+      { id: 'state', header: 'State', sortValue: item => item.state, cell: item => item.state },
+      { id: 'reason', header: 'Reason', cell: item => label(item.reason) },
+      { id: 'ready', header: 'Ready', cell: item => item.ready === null ? 'Unknown' : item.ready ? 'Yes' : 'No' },
+      { id: 'restarts', header: 'Restarts', sortValue: item => item.restartCount ?? -1, cell: item => label(item.restartCount) },
+    ]}/>}
     <Events events={pod.events}/>
     <InvestigationContext deployment={deployment} pod={pod} observedAt={inventory.observedAt} clusterId={inventory.clusterId}/>
   </section>
@@ -83,17 +79,14 @@ function DeploymentDetail({ deployment, inventory, id }: {
   const podDetailId = `${id}-pod`
   return <section className="workload-inventory-detail" id={id} aria-label="Deployment details">
     <h3>{deployment.namespace}/{deployment.name} Pods</h3>
-    {!deployment.pods.length ? <p>No Pods with a verified owner chain were observed.</p> : <div className="workload-detail-table" role="region" tabIndex={0} aria-label={`${deployment.name} Pods`}>
-      <table>
-        <thead><tr><th>Pod</th><th>Phase</th><th>Readiness</th><th>ReplicaSet</th></tr></thead>
-        <tbody>{deployment.pods.map(item => <tr key={item.uid}>
-          <th scope="row"><button className="text-button" type="button" aria-expanded={pod?.uid === item.uid}
-            aria-controls={pod?.uid === item.uid ? podDetailId : undefined}
-            onClick={() => selectPod(pod?.uid === item.uid ? '' : item.uid)}>{item.name}</button></th>
-          <td>{item.phase}</td><td>{readiness(item.readiness)}</td><td>{item.replicaSet}</td>
-        </tr>)}</tbody>
-      </table>
-    </div>}
+    {!deployment.pods.length ? <p>No Pods with a verified owner chain were observed.</p> : <DataTable label={`${deployment.name} Pods`} className="workload-detail-table" rows={deployment.pods} rowKey={item => item.uid} columns={[
+      { id: 'pod', header: 'Pod', rowHeader: true, sortValue: item => item.name, cell: item => <button className="text-button" type="button" aria-expanded={pod?.uid === item.uid}
+        aria-controls={pod?.uid === item.uid ? podDetailId : undefined}
+        onClick={() => selectPod(pod?.uid === item.uid ? '' : item.uid)}>{item.name}</button> },
+      { id: 'phase', header: 'Phase', sortValue: item => item.phase, cell: item => item.phase },
+      { id: 'readiness', header: 'Readiness', sortValue: item => item.readiness, cell: item => readiness(item.readiness) },
+      { id: 'replicaset', header: 'ReplicaSet', sortValue: item => item.replicaSet, cell: item => item.replicaSet },
+    ]}/>}
     {pod && <PodDetail deployment={deployment} pod={pod} inventory={inventory} id={podDetailId}/>}
     <Events events={deployment.events}/>
     <InvestigationContext deployment={deployment} observedAt={inventory.observedAt} clusterId={inventory.clusterId}/>

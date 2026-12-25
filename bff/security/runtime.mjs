@@ -31,6 +31,7 @@ import { PostgresOidcTransactionStore } from './oidcTransactionStore.mjs'
 import { PostgresSessionStore } from './postgresSessionStore.mjs'
 import { sessionMeetsRequiredAmr, validateSessionCreationInput, validSessionString } from './session.mjs'
 import { federatedEntries, nativeEntries } from './directory.mjs'
+import { gatewayAssignment, nativeAssignments } from './assignments.mjs'
 
 const { Pool } = pg
 const MAX_SECRET_FILE_BYTES = 64 * 1_024
@@ -396,6 +397,8 @@ export const createSessionRuntime = async ({
   let kubeconfig = null
   let nativeAccess = null
   let localGateway = null
+  // R1 assignment entries: native account mappings (startup configuration) + the Local Gateway operator (re-read per call).
+  let assignments = async () => []
   let enrollmentOidc
   let authenticationAudit = null
   let authenticationAuditPepper
@@ -637,6 +640,14 @@ export const createSessionRuntime = async ({
       }
       const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader)
       directoryKubernetesAccounts = nativeEntries(profiles)
+      const nativeAssigned = nativeAssignments(profiles, directoryFederated)
+      const gatewayAssigned = accessEnabled && settings.outbound ? async () => {
+        try {
+          const profile = await loadAccessProfile(accessFile)
+          return profile.environmentId === environmentId && profile.tenantId === tenantId ? gatewayAssignment(profile) : []
+        } catch { return [] }
+      } : async () => []
+      assignments = async () => [...nativeAssigned, ...await gatewayAssigned()]
       if (profiles.size) kubeconfig = createKubeconfigService({
         profiles, routes: settings.routes, store, pepper: authenticationAuditPepper,
         primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
@@ -702,6 +713,7 @@ export const createSessionRuntime = async ({
     enrollment,
     kubeconfig,
     localGateway,
+    assignments,
     prototypeEnabled: false,
     sessionStore,
     expectedOrigin,

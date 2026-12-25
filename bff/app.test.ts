@@ -121,7 +121,8 @@ describe('read-only Console BFF provider', () => {
         displayName: 'Test',
         identitySource: 'OIDC',
         assurance: 'Federated',
-        permissions: ['platform.read'],
+        // Tenant isolation is under test here: an unrestricted platform operator (R1 assignment filtering is tested separately).
+        permissions: ['platform.read', 'inventory.all'],
       },
     })
     await stopBff()
@@ -306,7 +307,8 @@ const startMixed = async (snapshot: Awaited<ReturnType<typeof mixedSnapshot>>, a
     authorizer: async ({ permission }) => authorizeSecurityContext({
       ...structuredClone(authorizationContext),
       scope: { environmentId: snapshot.environment.id, tenantIds: ['A', 'B'] },
-      permissions: allowed ? ['platform.read', 'clusters.read', 'evidence.read'] : [],
+      // Tenant isolation is under test: an unrestricted platform operator (R1 assignment filtering is tested separately).
+      permissions: allowed ? ['platform.read', 'clusters.read', 'evidence.read', 'inventory.all'] : [],
     }, { permission, environmentId: snapshot.environment.id, tenantId: 'A' }, () => new Date('2026-08-21T19:05:00Z')),
     correlationId: () => 'corr-object-auth',
   })
@@ -463,4 +465,27 @@ it('does not reveal hidden evidence through object-derived metadata on overview 
     expect((result.body.meta as { warnings?: Array<{ code: string }> }).warnings ?? []).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: 'REDACTED' })]))
     expect(validateConsoleResponse(result.body)).toEqual({ valid: true, errors: [] })
   }
+})
+
+type Data = { data: { items: Array<Record<string, unknown> & { id: string }>, clusters: { total: number } } }
+describe('R1 assignment release filter over HTTP', () => {
+  it('shows a restricted session only its assigned cluster; unassigned clusters and Evidence are not found', async () => {
+    const identity = { id: 'dev-1', displayName: 'Developer', identitySource: 'Local', assurance: 'Password', permissions: ['platform.read', 'clusters.read', 'evidence.read'] }
+    const scope = { environmentId: 'community-preview', tenantIds: ['platform'] }
+    await stopBff()
+    await startBff({ source: fixtureSource, authorizer: async ({ permission }) => ({ allowed: identity.permissions.includes(permission), identity, scope }),
+      assignments: async () => [{ method: 'Local', identityId: 'dev-1', clusterId: 'cluster-ok-ai', namespace: null, environmentId: 'community-preview', tenantId: 'platform' }] })
+    const list = await getJson('/api/console/v0/clusters')
+    expect(list.response.status).toBe(200)
+    expect((list.body as Data).data.items.map((item: { id: string }) => item.id)).toEqual(['cluster-ok-ai'])
+    expect((list.body as Data).data.items[0]).toMatchObject({ provider: 'Withheld', region: 'Withheld', revision: 'Withheld', capabilityCount: 0 })
+    expect((await getJson('/api/console/v0/clusters/cluster-ok-mgmt')).response.status).toBe(404)
+    expect((await getJson('/api/console/v0/evidence/ev-mgmt-ready')).response.status).toBe(404)
+    const overview = await getJson('/api/console/v0/overview')
+    expect((overview.body as Data).data.clusters.total).toBe(1)
+    expect(JSON.stringify(overview.body)).not.toContain('ok-mgmt')
+    await stopBff()
+    await startBff({ source: fixtureSource, authorizer: async ({ permission }) => ({ allowed: identity.permissions.includes(permission), identity, scope }) })
+    expect(((await getJson('/api/console/v0/clusters')).body as Data).data.items).toEqual([])
+  })
 })

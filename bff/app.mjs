@@ -27,6 +27,7 @@ import { VM_INVENTORY_HEADER } from './virtualMachineInventory.mjs'
 import { WORKLOAD_INVENTORY_HEADER } from './workloadInventory.mjs'
 import { classifyKubeconfigTarget, KubeconfigAuthorizationDenied, KubeconfigDenied, sendKubeconfig } from './kubeconfig/http.mjs'
 import { PILOT_CLUSTER_ID, projectOk162Pilot } from './ok162Pilot.mjs'
+import { restrictSnapshot, UNRESTRICTED_INVENTORY } from './security/assignments.mjs'
 
 const ROUTE_PREFIX = '/api/console/v0'
 const ROUTE_PATTERN_PREFIX = ROUTE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -35,7 +36,7 @@ const DEFAULT_IDENTITY = {
   displayName: 'Arash Kaffamanesh',
   identitySource: 'OIDC',
   assurance: 'Federated',
-  permissions: ['platform.read', 'clusters.read', 'evidence.read'],
+  permissions: ['platform.read', 'clusters.read', 'evidence.read', 'inventory.all'],
 }
 
 const permissionFor = (pathname) => {
@@ -254,6 +255,8 @@ export const createConsoleBffHandler = ({
   investigationAuthorizer = null,
   kubeconfig = null,
   kubeconfigAudit = null,
+  // R1: owner-controlled assignment entries (bff/security/assignments.mjs); none means restricted sessions see nothing.
+  assignments = async () => [],
 }) => {
   if (typeof authorizer !== 'function') {
     throw new TypeError('createConsoleBffHandler requires an explicit callable authorizer.')
@@ -459,6 +462,12 @@ export const createConsoleBffHandler = ({
       if (selectVMInventory && (snapshot.virtualMachineInventory?.clusterId !== vmClusterId ||
         !(snapshot.clusters.some(cluster => cluster.id === vmClusterId) || snapshot.enrolledClusterIds?.includes(vmClusterId)))) {
         snapshot = { ...snapshot, virtualMachineInventory: undefined }
+      }
+      // R1 release filter: sessions without inventory.all see only their assigned clusters and namespaces.
+      if (!authorization.identity.permissions.includes(UNRESTRICTED_INVENTORY)) {
+        let entries = []
+        try { entries = await assignments() } catch { entries = [] }
+        snapshot = restrictSnapshot(snapshot, authorization.identity, authorization.scope, entries)
       }
       const payload = routeResponse({
         pathname: url.pathname,

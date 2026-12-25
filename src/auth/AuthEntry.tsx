@@ -288,13 +288,17 @@ function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError
   const [notice, setNotice] = useState('')
   const [pending, setPending] = useState(false)
   const [enrolling, setEnrolling] = useState(false)
-  const submit = async (event: FormEvent) => {
+  // An explicit enrolment action for accounts without an authenticator where the policy makes it optional (isolated
+  // development). The server ignores it for enrolled accounts and already forces enrolment where one is required.
+  const submit = async (event: FormEvent, setUpAuthenticator = false) => {
     event.preventDefault()
     if (pending) return
     setPending(true)
     setError(''); setNotice('')
     try {
-      const session = await onAuthenticateLocal?.({ username, password, reason: '', ...(code ? { code } : {}) })
+      const credentials: LocalAccessCredentials & { enrolMfa?: true } = { username, password, reason: '',
+        ...(code ? { code } : setUpAuthenticator ? { enrolMfa: true } : {}) }
+      const session = await onAuthenticateLocal?.(credentials)
       if (!session) throw new Error()
       setPassword('')
       onAuthenticated(session)
@@ -315,9 +319,13 @@ function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError
       <label><span>Username</span><input required value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" maxLength={32}/></label>
       <label><span>Password</span><input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" maxLength={256}/></label>
       <label><span>Authenticator code</span><input aria-label="Authenticator code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}/><small>First sign-in without an authenticator: leave empty to enrol one.</small></label>
+
       {notice && <div className="auth-note" role="status">{notice}</div>}
       {error && <div className="auth-error" role="alert">{error}</div>}
       <button className="auth-primary" disabled={pending} type="submit">{pending ? 'Signing in…' : 'Sign in'}</button>
+      {!code && <button className="auth-text-button" type="button" disabled={pending || !username || !password}
+        onClick={event => { const form = event.currentTarget.form; if (form?.reportValidity()) void submit(event, true) }}>
+        No authenticator yet? Sign in and set one up</button>}
     </form><p className="auth-privacy">Signing in grants no Kubernetes privileges.{localUsersEnabled && <> Have a one-time code? <a href="#/set-password">Set your password</a>.</>}</p>
   </>
 }

@@ -3,6 +3,7 @@ import type { VirtualMachineInventory, VirtualMachineObservation } from '../bff/
 import { formatObservedAt } from './formatObservedAt'
 import './workloadInventory.css'
 import { ScopeSelect } from './ui/ScopeSelect'
+import { DataTable, type Column } from './ui/DataTable'
 
 const managementLabels: Record<string, string> = {
   OpenKubes: 'OpenKubes managed', CAPK: 'Cluster API (CAPK)', KubeVirt: 'Native KubeVirt', Unverified: 'Ownership unverified',
@@ -19,6 +20,7 @@ type OwnershipFilter = typeof OWNERSHIP_FILTERS[number]['id']
 /** One cluster's VM inventory as the Console BFF returned it for this session. */
 export type VirtualMachineSource = { clusterId: string; clusterName: string; inventory: VirtualMachineInventory; stale?: boolean }
 type ObservedSource = VirtualMachineSource & { inventory: Extract<VirtualMachineInventory, { status: 'observed' }> }
+type VmRow = { vm: VirtualMachineObservation, source: ObservedSource }
 
 const vmCount = (count: number) => `${count} ${count === 1 ? 'virtual machine' : 'virtual machines'}`
 const observed = (source: VirtualMachineSource): source is ObservedSource => source.inventory.status === 'observed'
@@ -102,27 +104,25 @@ export function VirtualMachineInventoryView({ sources, showClusters = sources.le
     </p>}
     {all.length === 0 ? <p>No virtual machines were observed in the configured namespaces.</p>
       : !rows.length ? <p>{filter.empty}{selectedNamespace ? ` in namespace ${selectedNamespace}` : ''} · {vmCount(all.length)} in total.</p> :
-      <div className="workload-detail-table vm-table" role="region" tabIndex={0} aria-label="Virtual machines">
-        <table>
-          <thead><tr><th>VM</th>{showClusters && <th>Cluster</th>}<th>Namespace</th><th>Status</th><th>CPU</th><th>Memory</th><th>Operating system</th><th>Storage</th><th>IP addresses</th></tr></thead>
-          <tbody>{rows.map(({ vm, source }) => <tr key={`${source.clusterId}/${vm.namespace}/${vm.name}`}>
-            <th scope="row"><Identifier value={vm.name}/><span className="vm-detail">{managementLabels[vm.management] ?? managementLabels.Unverified}</span></th>
-            {showClusters && <td>{source.clusterName}{isStale(source) && <span className="vm-detail">Last observed</span>}</td>}
-            <td><Identifier value={vm.namespace}/></td>
-            <td>{vm.status}{vm.conditions.length > 0 && <details>
-              <summary>Conditions<span className="sr-only"> for {vm.name}</span></summary>
-              <ul>{vm.conditions.map(condition => <li key={condition.type}>{condition.type} · {condition.status}</li>)}</ul>
-            </details>}</td>
-            <td className="vm-number">{vm.vcpu === null ? 'Unknown' : `${vm.vcpu} vCPU`}</td>
-            <td className="vm-number">{vm.memory ?? 'Unknown'}</td>
-            <td>{vm.operatingSystem ?? 'Unknown'}</td>
-            <td>{vm.storage.length === 0 ? '—' : <ul className="vm-list">{vm.storage.map(disk => <li key={disk.claim}>
-              <Identifier value={disk.claim}/><span className="vm-detail">{disk.size ?? 'Unknown size'} · {disk.storageClass ?? 'Unknown class'}</span>
-            </li>)}</ul>}</td>
-            <td>{vm.ipAddresses.length === 0 ? '—' : <ul className="vm-list">{vm.ipAddresses.map(ip => <li key={ip}><Identifier value={ip}/></li>)}</ul>}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>}
+      <DataTable label="Virtual machines" className="workload-detail-table vm-table" rows={rows} rowKey={({ vm, source }) => `${source.clusterId}/${vm.namespace}/${vm.name}`}
+        columns={([
+          { id: 'vm', header: 'VM', rowHeader: true, sortValue: ({ vm }) => vm.name,
+            cell: ({ vm }) => <><Identifier value={vm.name}/><span className="vm-detail">{managementLabels[vm.management] ?? managementLabels.Unverified}</span></> },
+          ...(showClusters ? [{ id: 'cluster', header: 'Cluster', sortValue: ({ source }: VmRow) => source.clusterName,
+            cell: ({ source }: VmRow) => <>{source.clusterName}{isStale(source) && <span className="vm-detail">Last observed</span>}</> }] : []),
+          { id: 'namespace', header: 'Namespace', sortValue: ({ vm }) => vm.namespace, cell: ({ vm }) => <Identifier value={vm.namespace}/> },
+          { id: 'status', header: 'Status', sortValue: ({ vm }) => vm.status, cell: ({ vm }) => <>{vm.status}{vm.conditions.length > 0 && <details>
+            <summary>Conditions<span className="sr-only"> for {vm.name}</span></summary>
+            <ul>{vm.conditions.map(condition => <li key={condition.type}>{condition.type} · {condition.status}</li>)}</ul>
+          </details>}</> },
+          { id: 'cpu', header: 'CPU', cellClassName: 'vm-number', sortValue: ({ vm }) => vm.vcpu ?? -1, cell: ({ vm }) => vm.vcpu === null ? 'Unknown' : `${vm.vcpu} vCPU` },
+          { id: 'memory', header: 'Memory', cellClassName: 'vm-number', cell: ({ vm }) => vm.memory ?? 'Unknown' },
+          { id: 'os', header: 'Operating system', sortValue: ({ vm }) => vm.operatingSystem ?? '', cell: ({ vm }) => vm.operatingSystem ?? 'Unknown' },
+          { id: 'storage', header: 'Storage', cell: ({ vm }) => vm.storage.length === 0 ? '—' : <ul className="vm-list">{vm.storage.map(disk => <li key={disk.claim}>
+            <Identifier value={disk.claim}/><span className="vm-detail">{disk.size ?? 'Unknown size'} · {disk.storageClass ?? 'Unknown class'}</span>
+          </li>)}</ul> },
+          { id: 'ip', header: 'IP addresses', cell: ({ vm }) => vm.ipAddresses.length === 0 ? '—' : <ul className="vm-list">{vm.ipAddresses.map(ip => <li key={ip}><Identifier value={ip}/></li>)}</ul> },
+        ] as Column<VmRow>[])}/>}
   </section>
 }
 

@@ -21,7 +21,8 @@ it('shows OpenKubes VMs by default and filters by management classification only
   expect(within(table).getByText('192.0.2.10')).toBeVisible()
   fireEvent.click(within(table).getByText('Conditions', { exact: false }))
   expect(within(table).getByText('Ready · True')).toBeVisible()
-  expect(within(table).queryByRole('button')).not.toBeInTheDocument()
+  // Read-only: no action on any VM row (sortable column headers are not VM actions).
+  expect(within(table.querySelector('tbody')!).queryByRole('button')).not.toBeInTheDocument()
 
   fireEvent.click(ownership(/^CAPK · 1$/))
   table = screen.getByRole('table')

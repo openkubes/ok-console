@@ -31,6 +31,8 @@ import { PostgresOidcTransactionStore } from './oidcTransactionStore.mjs'
 import { PostgresSessionStore } from './postgresSessionStore.mjs'
 import { sessionMeetsRequiredAmr, validateSessionCreationInput, validSessionString } from './session.mjs'
 import { federatedEntries, nativeEntries } from './directory.mjs'
+import { gatewayAssignment, nativeAssignments, UNRESTRICTED_INVENTORY } from './assignments.mjs'
+import { createKubernetesDecisions } from './kubernetesDecisions.mjs'
 
 const { Pool } = pg
 const MAX_SECRET_FILE_BYTES = 64 * 1_024
@@ -389,13 +391,17 @@ export const createSessionRuntime = async ({
   const investigationAuthorizer = ({ request, starting }) => sessionStore.authorizeContext(
     request.headers.cookie,
     authorizationRequest('evidence.read'),
-    { additionalPermissions: starting ? ['clusters.read'] : [] },
+    // R1: investigations are not assignment-scoped yet, so they require unrestricted inventory visibility (fail closed).
+    { additionalPermissions: starting ? ['clusters.read', UNRESTRICTED_INVENTORY] : [UNRESTRICTED_INVENTORY] },
   )
   let oidcHandler = null
   let enrollment = null
   let kubeconfig = null
   let nativeAccess = null
   let localGateway = null
+  // R1 assignment entries: native account mappings (startup configuration) + the Local Gateway operator (re-read per call).
+  let assignments = async () => []
+  let decisions = async () => () => false
   let enrollmentOidc
   let authenticationAudit = null
   let authenticationAuditPepper
@@ -637,6 +643,14 @@ export const createSessionRuntime = async ({
       }
       const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader)
       directoryKubernetesAccounts = nativeEntries(profiles)
+      const nativeAssigned = nativeAssignments(profiles, directoryFederated)
+      const gatewayAssigned = accessEnabled && settings.outbound ? async () => {
+        try {
+          const profile = await loadAccessProfile(accessFile)
+          return profile.environmentId === environmentId && profile.tenantId === tenantId ? gatewayAssignment(profile) : []
+        } catch { return [] }
+      } : async () => []
+      assignments = async () => [...nativeAssigned, ...await gatewayAssigned()]
       if (profiles.size) kubeconfig = createKubeconfigService({
         profiles, routes: settings.routes, store, pepper: authenticationAuditPepper,
         primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
@@ -654,6 +668,12 @@ export const createSessionRuntime = async ({
       if (nativeEnabled) {
         const registry = createIssuerRegistry()
         await registry.sync(profiles)
+        // R1: LocalSubjectAccessReview with this cluster's native issuer; no issuer → deny.
+        decisions = createKubernetesDecisions({ call: async (clusterId, review) => {
+          const issuer = registry.get(clusterId)
+          if (!issuer) throw new Error('No native issuer for this cluster.')
+          return issuer.call(review)
+        } })
         const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,
           authorize: request => authorizer({ request, permission: 'clusters.read', touch: false }),
           environmentId, tenantId, allowPeer: allowLocalPeer, issuance: () => nativeLock,
@@ -702,6 +722,8 @@ export const createSessionRuntime = async ({
     enrollment,
     kubeconfig,
     localGateway,
+    assignments,
+    decisions,
     prototypeEnabled: false,
     sessionStore,
     expectedOrigin,

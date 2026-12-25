@@ -1,0 +1,54 @@
+// R1 Kubernetes decision source: LocalSubjectAccessReview (namespaced, verb list, exact group/resource) for the exact
+// Kubernetes principal of an assignment, asked with the per-cluster credential the Console already holds for it (the
+// native issuer). Decisions are cached for at most `ttlMs`; errors, timeouts, an unavailable issuer and every case
+// without a native ServiceAccount principal deny (fail closed).
+import { RESOURCES } from './assignments.mjs'
+
+export const DECISION_TTL_MS = 30_000
+export const MAX_DECISIONS_PER_REQUEST = 60
+const ACCESS_NAMESPACE = 'openkubes-access'
+
+/** The exact ServiceAccount principal Kubernetes authenticates for a native credential. */
+export const serviceAccountPrincipal = ({ name, uid }) => ({
+  user: `system:serviceaccount:${ACCESS_NAMESPACE}:${name}`, uid,
+  groups: ['system:serviceaccounts', `system:serviceaccounts:${ACCESS_NAMESPACE}`, 'system:authenticated'],
+})
+
+export const reviewRequest = (namespace, principal, { group, resource }) => ({
+  method: 'POST', path: `/apis/authorization.k8s.io/v1/namespaces/${encodeURIComponent(namespace)}/localsubjectaccessreviews`,
+  body: { apiVersion: 'authorization.k8s.io/v1', kind: 'LocalSubjectAccessReview',
+    spec: { ...principal, resourceAttributes: { namespace, verb: 'list', group, resource } } },
+})
+
+const allowedBy = (response) => response?.status === 201 && response.json?.status?.allowed === true && response.json.status.denied !== true
+
+/**
+ * `call(clusterId, request)` performs a Kubernetes request with that cluster's native issuer (throws when unavailable).
+ * `permitted(entries, scopeKeys)` resolves the decisions for one response and returns a synchronous lookup.
+ */
+export function createKubernetesDecisions({ call, ttlMs = DECISION_TTL_MS, now = () => Date.now(), limit = MAX_DECISIONS_PER_REQUEST }) {
+  const cache = new Map()
+  const decide = async (clusterId, namespace, principal, key) => {
+    const id = JSON.stringify([clusterId, principal.user, principal.uid, namespace, key])
+    const cached = cache.get(id)
+    if (cached && now() - cached.at < ttlMs) return cached.allowed
+    let allowed = false
+    try { allowed = allowedBy(await call(clusterId, reviewRequest(namespace, principal, RESOURCES[key]))) } catch { allowed = false }
+    cache.set(id, { at: now(), allowed })
+    return allowed
+  }
+  return async function permittedFor(entries) {
+    // Only native ServiceAccount principals with a namespace can be reviewed; everything else stays denied.
+    const work = []
+    for (const item of entries) {
+      if (item.principal?.kind !== 'ServiceAccount' || !item.namespace || typeof item.principal.uid !== 'string') continue
+      for (const key of Object.keys(RESOURCES)) work.push({ clusterId: item.clusterId, namespace: item.namespace, key, principal: serviceAccountPrincipal(item.principal) })
+    }
+    const allowed = new Set()
+    // Bounded: beyond the limit, the remaining tuples stay denied.
+    await Promise.all(work.slice(0, limit).map(async task => {
+      if (await decide(task.clusterId, task.namespace, task.principal, task.key)) allowed.add(`${task.clusterId}\0${task.namespace}\0${task.key}`)
+    }))
+    return (clusterId, namespace, key) => allowed.has(`${clusterId}\0${namespace}\0${key}`)
+  }
+}

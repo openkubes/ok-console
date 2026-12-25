@@ -3,6 +3,7 @@ import { classifyPgError } from './pgFailure.mjs'
 import { createKdf } from './kdf.mjs'
 import { CREDENTIAL_COLUMNS, CREDENTIAL_LIST_LIMIT, GRANT_ID, credentialView } from '../accessGateway/credentials.mjs'
 import { scopeDirectory } from './directory.mjs'
+import { UNRESTRICTED_INVENTORY } from './assignments.mjs'
 
 export const LOCAL_IDENTITY_HASH = { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
 const READER = ['platform.read', 'clusters.read', 'evidence.read']
@@ -379,7 +380,7 @@ export class LocalIdentity {
       if (!current?.enabled || current.revision !== row.revision) throw new IdentityError(401)
       const issued = await this.sessions.create({
         subject: { id: row.id, providerId: 'installation-local', subjectId: row.id, displayName: row.username, method: 'Local', assurance: this.assurance },
-        scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, ...(row.super_admin ? [POLICY] : [])] : [...READER], authorizationRevision: revisionFor(row),
+        scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY] : [])] : [...READER], authorizationRevision: revisionFor(row),
       }, db)
       await this.audit(db, row.id, row.id, 'LoginGranted', correlationId)
       return issued

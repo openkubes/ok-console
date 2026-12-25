@@ -136,6 +136,15 @@ export interface ConsoleDataPort {
   getSnapshot(controller?: AbortController, options?: { includeVMInventory?: boolean }): Promise<PlatformSnapshot>
   getWorkloadInventory?(clusterId: string, controller?: AbortController): Promise<import('../../bff/workloadInventory.mjs').WorkloadInventory | undefined>
   getVirtualMachineInventory?(clusterId: string, controller?: AbortController): Promise<import('../../bff/virtualMachineInventory.mjs').VirtualMachineInventory | undefined>
+  /**
+   * The default resource inventory (openkubes.resource-inventory/v1) of one cluster, with the workload inventory of the
+   * released Producer as fallback. `selected` reads the cluster through the per-cluster selector; otherwise the primary
+   * cluster's inventory is read through the overview.
+   */
+  getResourceInventory?(clusterId: string, selected: boolean, controller?: AbortController): Promise<{
+    resources?: import('../../bff/resourceInventory.mjs').ResourceInventory
+    workload?: import('../../bff/workloadInventory.mjs').WorkloadInventory
+  }>
   getCluster(id: string, controller?: AbortController): Promise<Cluster | undefined>
   getEvidence(id: string, controller?: AbortController): Promise<EvidenceRef | undefined>
 }

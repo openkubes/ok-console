@@ -10,7 +10,8 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createEnrollmentHttp, enrollmentNonce } from './http.mjs'
 import { createEnrollmentProjection } from './project.mjs'
-import { createOutboundReceiver, outboundSource } from './outbound.mjs'
+import { createOutboundReceiver, MAX_SNAPSHOT_BYTES, outboundSource } from './outbound.mjs'
+import { resourceInventoryFixture } from '../../src/addons/resourceExplorer/fixture'
 import { enrollmentSettings, outboundRoute, OUTBOUND_OBSERVATION_PATH, vmInventorySettings } from './settings.mjs'
 import { OpenKubesObservedStateAdapter } from '../adapters/openKubesObservedState.mjs'
 import { deploymentPolicyAllows, resolveDeploymentPolicy } from '../deploymentPolicy.mjs'
@@ -478,6 +479,92 @@ describe('Console enrollment boundary', () => {
     expect(writeHead.mock.calls[0]).toEqual([204, expect.anything()])
     const [, , snapshot] = receiveOutbound.mock.calls[0] as unknown as [string, string, { virtualMachineInventory: unknown }]
     expect(snapshot.virtualMachineInventory).toMatchObject({ clusterId: host.id, status: 'observed', truncated: true, virtualMachines: [vmRow] })
+  })
+
+  describe('default resource inventory on the Outbound receiver', () => {
+    const pushed = (mutate: (envelope: Record<string, any>) => void = () => {}) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+      const fixtures = JSON.parse(readFileSync(new URL('../openKubesObservedState.fixtures.json', import.meta.url), 'utf8'))
+      const envelope = structuredClone(fixtures.snapshots['hosting-cluster'])
+      const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+      envelope.metadata.observedAt = now
+      for (const item of envelope.data.evidence) item.observedAt = now
+      const host = envelope.data.clusters.find((cluster: { role: string }) => cluster.role === 'Workload cluster')
+      host.profile = 'Kubernetes observation'
+      envelope.data.clusterIdentity = { schema: 'openkubes.cluster-identity/v1', kubeSystemUid: uid }
+      envelope.data.resourceInventory = resourceInventoryFixture(host.id, now)
+      mutate(envelope)
+      return { envelope, host }
+    }
+    const deliver = async (envelope: unknown, host: { name: string, ownership: { tenantId: string } }, raw?: Buffer) => {
+      const environmentId = (envelope as { data: { environment: { id: string } } }).data.environment.id
+      const receiveOutbound = vi.fn(async () => true)
+      const outboundRow = { intent_id: intent, route_id: host.name, outbound_cluster_name: host.name, cluster_uid: uid, environment_id: environmentId, tenant_id: host.ownership.tenantId }
+      const receive = createOutboundReceiver({ store: { outboundPeer: async () => outboundRow, receiveOutbound },
+        settings: { environmentId, tenantId: host.ownership.tenantId, namespace: 'observations' } })
+      const body = raw ?? Buffer.from(JSON.stringify(envelope))
+      const request = Object.assign((async function* () { for (let offset = 0; offset < body.length; offset += 65536) yield body.subarray(offset, offset + 65536) })(), {
+        method: 'POST', url: OUTBOUND_OBSERVATION_PATH, headers: { 'content-type': 'application/json; profile="observed.openkubes.io/v0alpha2"' },
+        socket: { encrypted: true, getPeerCertificate: () => ({ raw: new X509Certificate(certificate).raw }) },
+      })
+      const writeHead = vi.fn(() => ({ end: () => {} }))
+      await receive(request as never, { writeHead } as never)
+      return { status: (writeHead.mock.calls[0] as unknown[])[0], receiveOutbound }
+    }
+
+    it('accepts and persists a multi-namespace inventory with no per-Deployment scope (204)', async () => {
+      const { envelope, host } = pushed()
+      const { status, receiveOutbound } = await deliver(envelope, host)
+      expect(status).toBe(204)
+      const [, , snapshot] = receiveOutbound.mock.calls[0] as unknown as [string, string, { resourceInventory: ReturnType<typeof resourceInventoryFixture> }]
+      expect(snapshot.resourceInventory).toEqual(envelope.data.resourceInventory)
+      expect(new Set(snapshot.resourceInventory.kinds.deployments.items.map(item => item.namespace))).toEqual(new Set(['demo', 'shop']))
+      // Replayed while current; reported unavailable once the push ages out.
+      const row = { outbound_snapshot: snapshot }
+      expect((await outboundSource(row).readSnapshot()).resourceInventory).toEqual(envelope.data.resourceInventory)
+      expect((await outboundSource(row, Date.now() + 10 * 60_000).readSnapshot()).resourceInventory)
+        .toEqual({ schema: 'openkubes.resource-inventory/v1', clusterId: host.id, status: 'unavailable' })
+    })
+
+    it('still accepts a workload inventory of any namespace from the released Producer', async () => {
+      const { envelope, host } = pushed(value => {
+        delete value.data.resourceInventory
+        value.data.workloadInventory = { schema: 'openkubes.workload-inventory/v1', clusterId: value.data.clusters.find((item: { role: string }) => item.role === 'Workload cluster').id,
+          status: 'observed', observedAt: value.metadata.observedAt, deployments: [{ name: 'web', uid: 'web-uid', resourceVersion: '1', namespace: 'demo',
+            readiness: 'Ready', desiredReplicas: 1, availableReplicas: 1, replicaSets: [], pods: [], events: null }] }
+      })
+      const { status, receiveOutbound } = await deliver(envelope, host)
+      expect(status).toBe(204)
+      expect((receiveOutbound.mock.calls[0] as unknown as [string, string, { workloadInventory: { deployments: unknown[] } }])[2].workloadInventory.deployments).toHaveLength(1)
+    })
+
+    it('rejects an inventory that does not survive the closed normalizer (422) and an oversize body (413)', async () => {
+      for (const mutate of [
+        (value: Record<string, any>) => { value.data.resourceInventory.kinds.pods.items[0].labels = Object.fromEntries(Array.from({ length: 17 }, (_, index) => [`k${index}`, 'v'])) }, // eslint-disable-line @typescript-eslint/no-explicit-any
+        (value: Record<string, any>) => { value.data.resourceInventory.clusterId = 'cluster-elsewhere' }, // eslint-disable-line @typescript-eslint/no-explicit-any
+        (value: Record<string, any>) => { value.data.resourceInventory.kinds.pods.items[0].labels = { leak: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc' } }, // eslint-disable-line @typescript-eslint/no-explicit-any
+      ]) {
+        const { envelope, host } = pushed(mutate)
+        const { status, receiveOutbound } = await deliver(envelope, host)
+        expect(status).toBe(422)
+        expect(receiveOutbound).not.toHaveBeenCalled()
+      }
+      expect(MAX_SNAPSHOT_BYTES).toBe(4 * 1024 * 1024)
+      const { envelope, host } = pushed()
+      const { status, receiveOutbound } = await deliver(envelope, host, Buffer.alloc(MAX_SNAPSHOT_BYTES + 1, 32))
+      expect(status).toBe(413)
+      expect(receiveOutbound).not.toHaveBeenCalled()
+    })
+
+    it('accepts a body just under the 4 MiB cap', async () => {
+      const { envelope, host } = pushed()
+      const json = JSON.stringify(envelope)
+      const { status } = await deliver(envelope, host, Buffer.concat([Buffer.from(json), Buffer.alloc(MAX_SNAPSHOT_BYTES - Buffer.byteLength(json), 32)]))
+      expect(status).toBe(204)
+    })
+
+    it('sends Outbound installs no per-namespace or per-Deployment scope', () => {
+      expect(outboundRoute({ namespace: 'observations', url: new URL(`https://receiver.example.test${OUTBOUND_OBSERVATION_PATH}`) }, { ...row, route_id: 'pushed' }).scopes).toEqual({})
+    })
   })
 
   it('validates explicit VM inventory namespaces and passes them to the Producer installation plan', async () => {

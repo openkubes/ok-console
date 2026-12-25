@@ -4,6 +4,8 @@
 // No new store: assignments come from the existing native issuer profiles (nativeIssuer.accounts) and the Local
 // Gateway profile (operator + namespace). kubectl access is unaffected: Kubernetes RBAC stays the authority there.
 
+import { NAMESPACED_KINDS } from '../resourceInventory.mjs'
+
 export const UNRESTRICTED_INVENTORY = 'inventory.all'
 export const WITHHELD = 'Withheld'
 
@@ -68,14 +70,54 @@ const minimalCluster = (cluster) => ({
   capabilities: [], lifecycle: [],
 })
 
-// Kubernetes resources a namespaced Console row needs a `list` decision for.
+// Kubernetes resources a namespaced Console row needs a `list` decision for: every namespaced kind of
+// openkubes.resource-inventory/v1 plus KubeVirt VirtualMachines. Kept identical to access-gateway/operations.mjs
+// REVIEW_RESOURCES (a test pins the equality).
 export const RESOURCES = Object.freeze({
+  pods: { group: '', resource: 'pods' },
   deployments: { group: 'apps', resource: 'deployments' },
   replicasets: { group: 'apps', resource: 'replicasets' },
-  pods: { group: '', resource: 'pods' },
+  statefulsets: { group: 'apps', resource: 'statefulsets' },
+  daemonsets: { group: 'apps', resource: 'daemonsets' },
+  services: { group: '', resource: 'services' },
+  jobs: { group: 'batch', resource: 'jobs' },
+  cronjobs: { group: 'batch', resource: 'cronjobs' },
+  persistentvolumeclaims: { group: '', resource: 'persistentvolumeclaims' },
   events: { group: '', resource: 'events' },
   virtualmachines: { group: 'kubevirt.io', resource: 'virtualmachines' },
 })
+
+const withheldKind = () => ({ status: 'withheld', truncated: false, items: [] })
+
+/**
+ * R1 over the default resource inventory. Namespaced kinds: only items whose namespace is assigned AND where Kubernetes
+ * allows `list` on that resource; a kind with no such namespace is `withheld` (never an empty list that would read as
+ * "nothing exists"). Namespaces: only assigned ones. Nodes: withheld (cluster-scoped; no namespace grant covers them).
+ * Truncation hints are cleared: they describe the whole cluster, including namespaces outside the assignment.
+ * A kind the Producer could not list keeps its honest forbidden/unavailable status.
+ */
+export function restrictResourceInventory(inventory, namespaces, allows) {
+  if (inventory.status !== 'observed') return inventory
+  const assigned = namespaces ?? new Set()
+  const { nodes, namespaces: namespaceKind, ...rest } = inventory.kinds
+  const namespaced = Object.fromEntries(NAMESPACED_KINDS.map(kind => {
+    const entry = rest[kind]
+    if (entry.status !== 'observed') return [kind, entry]
+    const permittedNamespaces = [...assigned].filter(namespace => allows(namespace, kind))
+    if (!permittedNamespaces.length) return [kind, withheldKind()]
+    return [kind, { status: 'observed', truncated: false, items: entry.items.filter(item => permittedNamespaces.includes(item.namespace)) }]
+  }))
+  return {
+    schema: inventory.schema, clusterId: inventory.clusterId, status: inventory.status, observedAt: inventory.observedAt,
+    kinds: {
+      nodes: nodes.status === 'observed' ? withheldKind() : nodes,
+      namespaces: namespaceKind.status === 'observed'
+        ? { status: 'observed', truncated: false, items: namespaceKind.items.filter(item => assigned.has(item.name)) }
+        : namespaceKind,
+      ...namespaced,
+    },
+  }
+}
 
 /**
  * The single release filter for restricted sessions, applied to the fully composed snapshot right before the response.
@@ -89,6 +131,7 @@ export function restrictSnapshot(snapshot, identity, scope, entries, permitted =
   // Both conditions: the namespace is assigned (GitOps) and Kubernetes allows the resource there.
   const allows = (clusterId, namespace, key) => assigned.get(clusterId)?.has(namespace) === true && permitted(clusterId, namespace, key) === true
   const workload = snapshot.workloadInventory
+  const resources = snapshot.resourceInventory
   const vms = snapshot.virtualMachineInventory
   const deployment = (clusterId) => (item) => ({
     ...item,
@@ -111,6 +154,9 @@ export function restrictSnapshot(snapshot, identity, scope, entries, permitted =
       ? (workload.status === 'observed'
         ? { ...workload, deployments: workload.deployments.filter(item => allows(workload.clusterId, item.namespace, 'deployments')).map(deployment(workload.clusterId)) }
         : workload)
+      : undefined,
+    resourceInventory: resources && visible(resources.clusterId)
+      ? restrictResourceInventory(resources, assigned.get(resources.clusterId), (namespace, kind) => allows(resources.clusterId, namespace, kind))
       : undefined,
     virtualMachineInventory: vms && visible(vms.clusterId)
       ? (vms.status === 'observed'

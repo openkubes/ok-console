@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { combineDecisions, createGatewayDecisions, createKubernetesDecisions, reviewRequest, serviceAccountPrincipal } from './kubernetesDecisions.mjs'
+import { combineDecisions, createGatewayDecisions, GATEWAY_CONCURRENCY, createKubernetesDecisions, MAX_ASSIGNED_NAMESPACES_PER_REQUEST, MAX_DECISIONS_PER_REQUEST, reviewRequest, serviceAccountPrincipal } from './kubernetesDecisions.mjs'
+import { RESOURCES } from './assignments.mjs'
+
+const KINDS = Object.keys(RESOURCES).length
 
 const entry = (namespace: string | null, principal: unknown = { kind: 'ServiceAccount', name: 'dev-a', uid: 'uid-a' }) =>
   ({ method: 'Local', identityId: 'dev-1', clusterId: 'cluster-a', namespace, principal, environmentId: 'dev', tenantId: 'operators' })
@@ -46,13 +49,25 @@ describe('R1 Kubernetes decisions (LocalSubjectAccessReview)', () => {
     const decisions = createKubernetesDecisions({ call, ttlMs: 30_000, now: () => time })
     await decisions([entry('ns-a')])
     await decisions([entry('ns-a')])
-    expect(call).toHaveBeenCalledTimes(5)
+    expect(call).toHaveBeenCalledTimes(KINDS)
     time = 30_000
     await decisions([entry('ns-a')])
-    expect(call).toHaveBeenCalledTimes(10)
+    expect(call).toHaveBeenCalledTimes(2 * KINDS)
     const bounded = createKubernetesDecisions({ call: vi.fn(async () => allow(true)), limit: 3 })
     const permitted = await bounded([entry('ns-a')])
-    expect(['deployments', 'replicasets', 'pods', 'events', 'virtualmachines'].filter(key => permitted('cluster-a', 'ns-a', key))).toHaveLength(3)
+    expect(Object.keys(RESOURCES).filter(key => permitted('cluster-a', 'ns-a', key))).toHaveLength(3)
+  })
+
+  it('reviews every resource-inventory kind for up to 16 assigned namespaces and stays bounded beyond', async () => {
+    expect(Object.keys(RESOURCES)).toEqual(['pods', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'services', 'jobs',
+      'cronjobs', 'persistentvolumeclaims', 'events', 'virtualmachines'])
+    expect(MAX_DECISIONS_PER_REQUEST).toBe(KINDS * MAX_ASSIGNED_NAMESPACES_PER_REQUEST)
+    const call = vi.fn(async () => allow(true))
+    const namespaces = Array.from({ length: 20 }, (_, index) => `ns-${index}`)
+    const permitted = await createKubernetesDecisions({ call })(namespaces.map(namespace => entry(namespace)))
+    expect(call).toHaveBeenCalledTimes(MAX_DECISIONS_PER_REQUEST)
+    expect(Object.keys(RESOURCES).every(key => permitted('cluster-a', 'ns-15', key))).toBe(true)
+    expect(Object.keys(RESOURCES).some(key => permitted('cluster-a', 'ns-16', key))).toBe(false)
   })
 })
 
@@ -63,15 +78,15 @@ describe('R1 Kubernetes decisions (Local Gateway SelfSubjectAccessReview)', () =
     const review = vi.fn(async (_entry: unknown, key: string) => key === 'pods')
     const permittedFor = createGatewayDecisions({ review, now: () => clock })
     const permitted = await permittedFor([entry('ns-a', user), entry(null, user), entry('ns-b')])
-    expect(review).toHaveBeenCalledTimes(5)
+    expect(review).toHaveBeenCalledTimes(KINDS)
     expect(permitted('cluster-a', 'ns-a', 'pods')).toBe(true)
     expect(permitted('cluster-a', 'ns-a', 'deployments')).toBe(false)
     expect(permitted('cluster-a', 'ns-b', 'pods')).toBe(false)
     await permittedFor([entry('ns-a', user)])
-    expect(review).toHaveBeenCalledTimes(5)
+    expect(review).toHaveBeenCalledTimes(KINDS)
     clock = 30_001
     await permittedFor([entry('ns-a', user)])
-    expect(review).toHaveBeenCalledTimes(10)
+    expect(review).toHaveBeenCalledTimes(2 * KINDS)
   })
 
   it('denies on errors and non-true answers', async () => {
@@ -91,5 +106,14 @@ describe('R1 Kubernetes decisions (Local Gateway SelfSubjectAccessReview)', () =
     expect(permitted('c', 'n', 'pods')).toBe(true)
     expect(permitted('c', 'n', 'events')).toBe(true)
     expect(permitted('c', 'n', 'deployments')).toBe(false)
+  })
+
+  it('never has more than GATEWAY_CONCURRENCY reviews in flight, so the worker never refuses one as overload', async () => {
+    let inFlight = 0, peak = 0
+    const review = vi.fn(async () => { inFlight++; peak = Math.max(peak, inFlight); await new Promise(r => setTimeout(r, 2)); inFlight--; return true })
+    const permitted = await createGatewayDecisions({ review })([entry('ns-a', user)])
+    expect(peak).toBeLessThanOrEqual(GATEWAY_CONCURRENCY)
+    expect(review.mock.calls.length).toBeGreaterThan(GATEWAY_CONCURRENCY)
+    expect(permitted('cluster-a', 'ns-a', 'events')).toBe(true)
   })
 })

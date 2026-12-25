@@ -1,0 +1,70 @@
+import { useEffect, useState } from 'react'
+import type { ResourceInventory } from '../../../bff/resourceInventory.mjs'
+import type { WorkloadInventory } from '../../../bff/workloadInventory.mjs'
+import { ConsoleDataError } from '../../data/bffAdapter'
+import { consoleData } from '../../data/consoleData'
+import { useDeploymentPolicy } from '../../deploymentPolicy'
+import type { Cluster, PlatformSnapshot } from '../../domain/contracts'
+import { fromWorkloadInventory, type ObservedResourceInventory } from './model'
+
+const PILOT_CLUSTER_ID = 'cluster-ok-ai'
+type Read = { key: string, resources?: ResourceInventory, workload?: WorkloadInventory, denied?: boolean, failed?: boolean }
+
+export type ResourceInventoryView = {
+  /** Rows may be shown: a current, observed inventory of the selected cluster. */
+  live?: ObservedResourceInventory
+  /** The cluster's Producer reports the workload inventory only (released Producer 0.5.0). */
+  legacy: boolean
+  /** Fixture mode: illustrative sample data, not an observation. */
+  sample: boolean
+  loading: boolean
+  denied: boolean
+  failed: boolean
+  /** The cluster reports its inventory as unavailable, or the observation is not current. */
+  unavailable: boolean
+  stale: boolean
+}
+
+/**
+ * The Resource Explorer's authorized read of one cluster. The BFF decides what is released (tenant scope, clusters.read,
+ * R1); this hook only asks. Like the workload inventory, each accepted snapshot (`generation`) requires a new read, and
+ * rows are withheld until that read answers: a refreshed or replaced session never sees the previous answer.
+ * The default resource inventory is preferred; the workload inventory of a released Producer is the fallback.
+ */
+export function useResourceInventory(data: PlatformSnapshot, generation: number, cluster: Cluster | undefined, onSessionEnded: () => void): ResourceInventoryView {
+  const { enrollmentAvailable } = useDeploymentPolicy()
+  const sample = data.source !== 'bff'
+  const primaryId = data.overview?.workloadInventory?.clusterId
+  const selected = !sample && Boolean(cluster) && (enrollmentAvailable || (cluster?.id === PILOT_CLUSTER_ID && primaryId !== PILOT_CLUSTER_ID))
+  // Rows need an explicit Current verdict (fixture mode shows labelled sample data instead).
+  const stale = !sample && Boolean(cluster) && !((selected || data.freshness === 'Current') && cluster?.freshness === 'Current')
+  const key = cluster && !stale ? `${generation}:${cluster.id}:${selected}` : undefined
+  const [read, setRead] = useState<Read>()
+  const [readFor, setReadFor] = useState(key)
+  if (readFor !== key) { setReadFor(key); setRead(undefined) }
+  const clusterId = cluster?.id
+  useEffect(() => {
+    if (!key || !clusterId || !consoleData.getResourceInventory) return
+    let active = true
+    const controller = new AbortController()
+    void consoleData.getResourceInventory(clusterId, selected, controller).then(result => {
+      if (active) setRead({ key, ...result })
+    }).catch((error: unknown) => {
+      if (!active) return
+      if (error instanceof ConsoleDataError && error.code === 'UNAUTHENTICATED') onSessionEnded()
+      else setRead({ key, denied: error instanceof ConsoleDataError && error.code === 'FORBIDDEN', failed: !(error instanceof ConsoleDataError && error.code === 'FORBIDDEN') })
+    })
+    return () => { active = false; controller.abort() }
+  }, [key, clusterId, selected, onSessionEnded])
+  const settled = read?.key === key ? read : undefined
+  const loading = Boolean(key && !settled && consoleData.getResourceInventory)
+  const resources = settled?.resources
+  const workload = settled?.workload
+  const live = resources?.status === 'observed' ? resources
+    : !resources && workload?.status === 'observed' ? fromWorkloadInventory(workload) : undefined
+  return {
+    live: stale ? undefined : live, legacy: Boolean(live && !resources), sample, loading, stale,
+    denied: Boolean(settled?.denied), failed: Boolean(settled?.failed),
+    unavailable: resources?.status === 'unavailable' || (!resources && workload?.status === 'unavailable'),
+  }
+}

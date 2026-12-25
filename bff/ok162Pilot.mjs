@@ -13,11 +13,12 @@ const unavailableInventory = { schema: WORKLOAD_INVENTORY_SCHEMA, clusterId: PIL
 
 export async function readHostingObservation(source, primary, catalog, includeWorkloadInventory, {
   clusterId = PILOT_CLUSTER_ID, clusterName = 'ok-ai', environment = environmentId, tenant = tenantId,
-  evidenceId = hostingEvidenceId, profile = 'Console hosting cluster', includeVMInventory = false,
+  evidenceId = hostingEvidenceId, profile = 'Console hosting cluster', includeVMInventory = false, includeResourceInventory = false,
 } = {}) {
   let snapshot
   try {
-    snapshot = await source.readSnapshot({ includeWorkloadInventory, ...(includeVMInventory ? { includeVMInventory } : {}) })
+    snapshot = await source.readSnapshot({ includeWorkloadInventory, ...(includeResourceInventory ? { includeResourceInventory } : {}),
+      ...(includeVMInventory ? { includeVMInventory } : {}) })
   } catch {
     return undefined
   }
@@ -40,12 +41,13 @@ export async function readHostingObservation(source, primary, catalog, includeWo
     sourceRevision: snapshot.sourceRevision,
     freshness,
     workloadInventory: inventory?.clusterId === clusterId ? inventory : undefined,
+    resourceInventory: snapshot.resourceInventory?.clusterId === clusterId ? snapshot.resourceInventory : undefined,
     virtualMachineInventory: includeVMInventory && vmInventory?.clusterId === clusterId ? vmInventory : undefined,
     clusterApiLifecycle: snapshot.clusterApiLifecycle,
   }
 }
 
-export async function projectOk162Pilot({ primary, source, resource, selectInventory }) {
+export async function projectOk162Pilot({ primary, source, resource, selectInventory, includeResourceInventory = false }) {
   // The already-authorized primary catalog grants the slot and takes precedence over remote self-assertions.
   const catalog = primary.clusters.find(item => item.id === PILOT_CLUSTER_ID)
   if (!source || primary.environment.id !== environmentId || !owned(catalog) || catalog.name !== 'ok-ai' ||
@@ -58,12 +60,16 @@ export async function projectOk162Pilot({ primary, source, resource, selectInven
   const evidenceRoute = scope?.[1] === 'evidence' && decodeURIComponent(scope[2]) === catalog.evidenceId
   if (!list && !detail && !evidenceRoute && !selectInventory) return primary
 
-  const observed = await readHostingObservation(source, primary, catalog, selectInventory)
+  const observed = await readHostingObservation(source, primary, catalog, selectInventory,
+    selectInventory && includeResourceInventory ? { includeResourceInventory } : {})
   const freshness = observed?.freshness ?? 'Unknown'
   if (selectInventory) {
+    const resources = observed?.resourceInventory
     return {
       ...primary,
       workloadInventory: freshness === 'Current' ? observed.workloadInventory ?? unavailableInventory : unavailableInventory,
+      ...(includeResourceInventory && resources ? { resourceInventory: freshness === 'Current' ? resources
+        : { schema: resources.schema, clusterId: resources.clusterId, status: 'unavailable' } } : {}),
     }
   }
 

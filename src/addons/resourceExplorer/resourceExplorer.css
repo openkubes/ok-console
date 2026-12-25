@@ -1,0 +1,40 @@
+/* Resource Explorer: kind navigation beside one consistent table. Design tokens only (light, dark, high contrast). */
+.resource-explorer-layout { display: grid; grid-template-columns: minmax(180px, 220px) minmax(0, 1fr); gap: var(--ui-space-4); align-items: start; min-width: 0; }
+.resource-kinds { display: grid; gap: var(--ui-space-3); padding: var(--ui-space-3); border: 1px solid var(--ui-border); border-radius: var(--ui-panel-radius, var(--ui-radius)); background: var(--ui-surface); }
+.resource-kind-group { display: grid; gap: 2px; }
+.resource-kind-group-label { padding: 0 var(--ui-space-2) var(--ui-space-1); color: var(--ui-text-muted); font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.resource-kind { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2); min-height: 32px; padding: 6px var(--ui-space-2);
+  border: 1px solid transparent; border-radius: var(--ui-radius); background: transparent; color: var(--ui-text); font: inherit; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; }
+.resource-kind:hover { background: var(--ui-surface-raised); }
+.resource-kind:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
+.resource-kind.active { border-color: var(--ui-accent); background: var(--ui-accent-soft); color: var(--ui-link); }
+.resource-kind > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.resource-kind-count { flex: none; padding: 1px 7px; border-radius: 10px; background: var(--ui-neutral-bg); color: var(--ui-text); font-size: 11px; font-variant-numeric: tabular-nums; }
+.resource-kind-count.muted { color: var(--ui-text-muted); font-style: italic; }
+.resource-kind-view { display: grid; gap: var(--ui-space-3); min-width: 0; }
+.resource-kind-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--ui-space-2); }
+.resource-kind-header h2 { margin: 0; font-size: 16px; }
+.resource-kind-view .data-warning { margin: 0; font-size: 12px; }
+.resource-explorer .resource-search input { min-width: 180px; min-height: 38px; padding: 8px 11px; border: 1px solid var(--ui-control-border); border-radius: 9px; background: var(--ui-surface); color: var(--ui-text); font: inherit; font-size: 12px; }
+.resource-explorer .resource-observed { align-self: center; color: var(--ui-text-muted); font-size: 11px; }
+.resource-explorer td.numeric { font-variant-numeric: tabular-nums; }
+.resource-detail-heading { margin: var(--ui-space-4) 0 var(--ui-space-2); font-size: 13px; }
+.resource-relations { display: grid; gap: var(--ui-space-1); margin: 0; padding: 0; list-style: none; }
+.resource-relations li { display: grid; grid-template-columns: 96px 120px minmax(0, 1fr); align-items: center; gap: var(--ui-space-2); padding: var(--ui-space-1) 0; border-bottom: 1px solid var(--ui-border); font-size: 12px; }
+.resource-relations small { color: var(--ui-text-muted); }
+.resource-relation-label { color: var(--ui-text-muted); font-weight: 700; }
+.resource-relation-kind { font-family: var(--ui-font-mono, ui-monospace, monospace); font-size: 11px; }
+.resource-relations .text-button { justify-self: start; padding: 2px 0; overflow-wrap: anywhere; text-align: left; }
+.resource-break { overflow-wrap: anywhere; }
+
+@media (max-width: 900px) {
+  .resource-explorer-layout { grid-template-columns: minmax(0, 1fr); }
+  .resource-kinds { display: flex; gap: var(--ui-space-2); overflow-x: auto; padding: var(--ui-space-2); }
+  .resource-kind-group { display: flex; align-items: center; gap: var(--ui-space-1); flex: none; }
+  .resource-kind-group-label { padding: 0 var(--ui-space-1); }
+  .resource-kind { flex: none; white-space: nowrap; }
+  .resource-explorer .resource-search, .resource-explorer .resource-search input { width: 100%; min-width: 0; }
+  .resource-relations li { grid-template-columns: 80px minmax(0, 1fr); }
+  .resource-relation-kind { display: none; }
+}
+.resource-explorer .workload-inventory-detail .workload-detail-table td { overflow-wrap: anywhere; }

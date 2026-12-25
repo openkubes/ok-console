@@ -139,7 +139,9 @@ export const hasManagedLifecycle = cluster => cluster?.role === 'Management plan
 export const outboundRoute = (settings, row) => ({
   id: row.route_id, clusterName: row.outbound_cluster_name ?? row.route_id, environmentId: row.environment_id, tenantId: row.tenant_id,
   namespace: settings.namespace, outbound: settings.url, endpoint: settings.url, expectedClusterUid: row.cluster_uid ?? undefined,
-  scopes: { [settings.namespace]: ['openkubes-observer'] }, ingressPeers: [],
+  // No per-namespace or per-Deployment scope: a current Producer reports the default resource inventory and R1 decides
+  // what each session sees. A released Producer (0.5.0) with an empty scope reports no workload rows.
+  scopes: {}, ingressPeers: [],
   ...(settings.vmInventory?.get(row.outbound_cluster_name ?? row.route_id)
     ? { vmInventory: settings.vmInventory.get(row.outbound_cluster_name ?? row.route_id) } : {}),
 })

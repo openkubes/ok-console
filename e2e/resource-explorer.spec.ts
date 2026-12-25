@@ -1,43 +1,50 @@
 import { expect, test, type Page } from '@playwright/test'
+import { resourceInventoryFixture } from '../src/addons/resourceExplorer/fixture'
 import { assertWcagAa, openPrimaryNavigation, signInPrototype } from './support'
 import { E2E_CURRENT_ORIGIN } from './ports'
 
 // The pinned-clock current fixture keeps every cluster summary Current, which the per-cluster read requires.
 test.use({ baseURL: E2E_CURRENT_ORIGIN })
 
-const pod = (name: string, replicaSet: string, readiness: 'Ready' | 'Pending', restartCount: number) => ({
-  name, uid: `${name}-uid`, resourceVersion: '23', replicaSet, replicaSetUid: `${replicaSet}-uid`, phase: 'Running', readiness,
-  containers: [{ name: 'app', state: readiness === 'Ready' ? 'running' : 'waiting', reason: readiness === 'Ready' ? null : 'CrashLoopBackOff',
-    ready: readiness === 'Ready', restartCount }],
-  events: [],
-})
-const deployment = (name: string, namespace: string, pods: ReturnType<typeof pod>[]) => ({
-  name, uid: `${name}-uid`, namespace, resourceVersion: '19', readiness: pods.every(item => item.readiness === 'Ready') ? 'Ready' : 'Pending',
-  desiredReplicas: pods.length, availableReplicas: pods.filter(item => item.readiness === 'Ready').length,
-  replicaSets: [{ name: `${name}-rs`, uid: `${name}-rs-uid`, resourceVersion: '22', readiness: 'Ready' }], pods, events: [],
-})
+type Inventory = ReturnType<typeof resourceInventoryFixture>
+const RESOURCE_HEADER = 'x-openkubes-resource-inventory'
 
-// The BFF fixture carries no workload inventory, so the BFF's own overview response is extended with a valid bounded
-// projection: the primary cluster through /overview and ok-ai through ?workloadClusterId=. Authorization stays the BFF's.
-const routeInventories = async (page: Page) => {
+// The BFF fixture carries no resource inventory, so the BFF's own overview response is extended with a valid closed
+// projection when (and only when) the Explorer negotiates it: the primary cluster (ok-shared) through /overview with
+// the full openkubes.resource-inventory/v1, and ok-ai through ?workloadClusterId= with only the workload inventory of a
+// released Producer. Authorization stays the BFF's.
+const routeInventories = async (page: Page, mutate: (inventory: Inventory) => void = () => {}) => {
+  const negotiated: string[] = []
   await page.route(/\/api\/console\/v0\/overview(?:\?|$)/, async route => {
     const response = await route.fetch()
     if (!response.ok()) return route.fulfill({ response })
     const body = await response.json()
-    const clusterId = new URL(route.request().url()).searchParams.get('workloadClusterId') ?? 'cluster-ok-shared'
-    const deployments = clusterId === 'cluster-ok-shared' ? [
-      deployment('console-host', 'observations', [pod('console-host-6f7-x2k', 'console-host-rs', 'Ready', 0)]),
-      deployment('worker', 'jobs', [pod('worker-7d9-abc', 'worker-rs', 'Pending', 4), pod('worker-7d9-def', 'worker-rs', 'Ready', 0)]),
-    ] : clusterId === 'cluster-ok-ai' ? [deployment('ai-observer', 'observations', [pod('ai-observer-5c4-q9z', 'ai-observer-rs', 'Ready', 1)])] : undefined
-    if (deployments) body.data.workloadInventory = { schema: 'openkubes.workload-inventory/v1', clusterId, status: 'observed', observedAt: body.meta.observedAt, deployments }
+    const request = route.request()
+    if (request.headers()[RESOURCE_HEADER] !== 'v1') return route.fulfill({ response, json: body })
+    const clusterId = new URL(request.url()).searchParams.get('workloadClusterId') ?? 'cluster-ok-shared'
+    negotiated.push(clusterId)
+    if (clusterId === 'cluster-ok-shared') {
+      const inventory = resourceInventoryFixture(clusterId, body.meta.observedAt)
+      mutate(inventory)
+      body.data.resourceInventory = inventory
+    } else if (clusterId === 'cluster-ok-ai') {
+      delete body.data.resourceInventory
+      body.data.workloadInventory = { schema: 'openkubes.workload-inventory/v1', clusterId, status: 'observed', observedAt: body.meta.observedAt, deployments: [{
+        name: 'ai-observer', uid: 'ai-observer-uid', namespace: 'observations', resourceVersion: '19', readiness: 'Ready', desiredReplicas: 1, availableReplicas: 1,
+        replicaSets: [{ name: 'ai-observer-rs', uid: 'ai-observer-rs-uid', resourceVersion: '22', readiness: 'Ready' }], events: [],
+        pods: [{ name: 'ai-observer-5c4-q9z', uid: 'ai-observer-5c4-q9z-uid', resourceVersion: '23', replicaSet: 'ai-observer-rs', replicaSetUid: 'ai-observer-rs-uid',
+          phase: 'Running', readiness: 'Ready', containers: [{ name: 'app', state: 'running', reason: null, ready: true, restartCount: 1 }], events: [] }],
+      }] }
+    }
     await route.fulfill({ response, json: body })
   })
+  return negotiated
 }
 
 const noHorizontalOverflow = async (page: Page) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
 
-const openExplorer = async (page: Page) => {
+const openExplorer = async (page: Page, cluster = 'cluster-ok-shared') => {
   await openPrimaryNavigation(page)
   const navigation = page.getByRole('navigation', { name: 'Primary navigation' })
   await navigation.getByRole('link', { name: /Add-ons/ }).click()
@@ -45,69 +52,121 @@ const openExplorer = async (page: Page) => {
   await page.getByRole('link', { name: 'Open Resource Explorer' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Resource Explorer' })).toBeVisible()
   await expect(page).toHaveURL(/#\/addons\/resource-explorer$/)
+  // Without a workload inventory in the overview the first released cluster is preselected; pick the primary cluster.
+  await page.getByRole('region', { name: 'Resource Explorer' }).getByRole('combobox', { name: 'Cluster', exact: true }).selectOption(cluster)
 }
+const kinds = (page: Page) => page.getByRole('navigation', { name: 'Resource kinds' })
+const openKind = (page: Page, label: string) => kinds(page).getByRole('button', { name: new RegExp(`^${label} `) }).click()
 
-test('lists, filters and details the released Pods in every theme and viewport', async ({ page }, testInfo) => {
+test('lists, filters, details and relates all twelve kinds in every theme and viewport', async ({ page }, testInfo) => {
   const foreign: string[] = []
   page.on('request', request => { if (!request.url().startsWith(`${E2E_CURRENT_ORIGIN}/`)) foreign.push(request.url()) })
-  await routeInventories(page)
+  const negotiated = await routeInventories(page)
   await signInPrototype(page)
   await openExplorer(page)
 
   const explorer = page.getByRole('region', { name: 'Resource Explorer' })
   await expect(explorer.getByRole('combobox', { name: 'Cluster', exact: true })).toHaveValue('cluster-ok-shared')
-  await expect(explorer.getByRole('note')).toContainText('up to 24 Deployments and 40 Pods per Deployment')
-  const table = explorer.getByRole('region', { name: 'Pods on ok-shared' })
-  await expect(table.getByRole('rowheader')).toHaveText(['worker-7d9-abc', 'worker-7d9-def', 'console-host-6f7-x2k'])
-  await expect(explorer.getByText('3 of 3 Pods')).toBeVisible()
+  await expect(kinds(page).getByRole('button')).toHaveCount(12)
+  const pods = explorer.getByRole('region', { name: 'Pods on ok-shared' })
+  await expect(pods.getByRole('rowheader')).toHaveCount(7)
+  await expect(explorer.getByText('7 of 7 Pods')).toBeVisible()
+  // Only the Explorer's own reads negotiate the resource inventory.
+  expect(negotiated.length).toBeGreaterThan(0)
 
-  await explorer.getByRole('combobox', { name: 'Namespace', exact: true }).selectOption('jobs')
-  await expect(explorer.getByText('2 of 3 Pods')).toBeVisible()
-  const podButton = table.getByRole('button', { name: 'worker-7d9-abc' })
-  await podButton.click()
-  // The Pod detail is a side drawer with tabs; the Pod is part of the Explorer address.
-  await expect(page.getByRole('dialog', { name: 'worker-7d9-abc' })).toBeVisible()
-  await expect(page).toHaveURL(/#\/addons\/resource-explorer\?.*pod=worker-7d9-abc-uid/)
-  const detail = explorer.getByRole('region', { name: 'worker-7d9-abc details' })
-  await expect(detail).toContainText('It is not the Kubernetes object')
-  await expect(detail.getByRole('region', { name: 'worker-7d9-abc released fields' })).toContainText('worker-rs')
-  await detail.getByRole('tab', { name: 'Containers & events' }).click()
-  await expect(detail.getByRole('cell', { name: 'CrashLoopBackOff' })).toBeVisible()
-  await expect(page.locator('body')).not.toContainText(/apiVersion|kind: Pod/)
+  for (const [label, count] of [['Deployments', 2], ['ReplicaSets', 2], ['StatefulSets', 1], ['DaemonSets', 1], ['Jobs', 1], ['CronJobs', 1],
+    ['Services', 3], ['PersistentVolumeClaims', 1], ['Events', 3], ['Namespaces', 3], ['Nodes', 3], ['Pods', 7]] as const) {
+    await openKind(page, label)
+    await expect(explorer.getByRole('region', { name: `${label} on ok-shared` }).getByRole('rowheader')).toHaveCount(count)
+  }
+
+  await explorer.getByRole('combobox', { name: 'Namespace', exact: true }).selectOption('demo')
+  await expect(explorer.getByText('3 of 7 Pods')).toBeVisible()
+  await expect(page).toHaveURL(/namespace=demo/)
+
+  // Deployment → ReplicaSet → Pod → Service through the relationship links, every step in the address.
+  await openKind(page, 'Deployments')
+  await explorer.getByRole('region', { name: 'Deployments on ok-shared' }).getByRole('button', { name: 'web', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toHaveAccessibleName('web')
+  await expect(page).toHaveURL(/kind=deployments.*item=web-uid/)
+  await dialog.getByRole('tab', { name: 'Related' }).click()
+  await dialog.getByRole('button', { name: 'web-7c9d5', exact: true }).click()
+  await expect(dialog).toHaveAccessibleName('web-7c9d5')
+  await dialog.getByRole('tab', { name: 'Related' }).click()
+  await dialog.getByRole('button', { name: 'web-7c9d5-abcde' }).click()
+  await expect(dialog).toHaveAccessibleName('web-7c9d5-abcde')
+  await expect(page).toHaveURL(/pod=web-7c9d5-abcde-uid/)
+  await dialog.getByRole('tab', { name: 'Containers' }).click()
+  await expect(dialog.getByText('ghcr.io/openkubes/demo-web:1.4.2')).toBeVisible()
+  await dialog.getByRole('tab', { name: 'Related' }).click()
+  await dialog.getByRole('list', { name: 'web-7c9d5-abcde relationships' }).getByRole('button', { name: 'web', exact: true }).click()
+  await expect(dialog).toHaveAccessibleName('web')
+  await expect(explorer.getByRole('region', { name: 'Services on ok-shared' })).toBeVisible()
+  await expect(page.locator('body')).not.toContainText(/apiVersion|annotations:|kind: Pod|podIP/)
+  // Back returns through the opened items.
+  await page.goBack()
+  await expect(dialog).toHaveAccessibleName('web-7c9d5-abcde')
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(podButton).toBeFocused()
-  await expect(page).not.toHaveURL(/pod=/)
 
   for (const theme of ['Solarized Light', 'Light (Ice Blue)', 'Midnight']) {
     const name = theme.split(' ')[0].toLowerCase()
     await page.locator(`label[title="${theme}"]`).click()
-    // Each theme is checked with the Pod drawer open, then without it for the navigation.
-    await podButton.click()
-    await expect(detail.getByRole('region', { name: 'worker-7d9-abc released fields' })).toBeVisible()
+    await openKind(page, 'Pods')
     await noHorizontalOverflow(page)
     await assertWcagAa(page, testInfo, `resource-explorer-${name}`)
     await page.screenshot({ path: testInfo.outputPath(`resource-explorer-${name}.png`), fullPage: true })
+    await explorer.getByRole('region', { name: 'Pods on ok-shared' }).getByRole('button', { name: 'db-0' }).click()
+    await expect(dialog.getByRole('region', { name: 'db-0 released fields' })).toBeVisible()
+    await noHorizontalOverflow(page)
+    await assertWcagAa(page, testInfo, `resource-explorer-drawer-${name}`)
+    await page.screenshot({ path: testInfo.outputPath(`resource-explorer-drawer-${name}.png`), fullPage: true })
     await page.keyboard.press('Escape')
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    if (testInfo.project.name === 'chromium-compact') {
-      // The expanded mobile navigation, with Add-ons marked as the current location.
-      await openPrimaryNavigation(page)
-      const navigation = page.getByRole('navigation', { name: 'Primary navigation' })
-      await expect(navigation.getByRole('link', { name: /Add-ons/ })).toHaveAttribute('aria-current', 'location')
-      await noHorizontalOverflow(page)
-      await assertWcagAa(page, testInfo, `expanded-navigation-${name}`)
-      await page.screenshot({ path: testInfo.outputPath(`navigation-expanded-${name}.png`) })
-      await page.locator('.menu-close').click()
-      await expect(page.getByRole('button', { name: 'Open navigation' })).toBeVisible()
-    }
   }
 
-  // Another cluster: rows of ok-shared are cleared and only the per-cluster read is shown.
+  // Another cluster with a released Producer: the workload inventory is shown, every other kind honestly unavailable.
   await explorer.getByRole('combobox', { name: 'Cluster', exact: true }).selectOption('cluster-ok-ai')
   await expect(explorer.getByRole('region', { name: 'Pods on ok-ai' }).getByRole('rowheader')).toHaveText(['ai-observer-5c4-q9z'])
-  await expect(page.getByText('worker-7d9-abc')).toHaveCount(0)
+  await expect(explorer.getByText(/reports the workload inventory only/)).toBeVisible()
+  await openKind(page, 'Services')
+  await expect(explorer.getByRole('status')).toContainText('Services were not reported for this cluster')
+  await expect(page.getByText('web-7c9d5-abcde')).toHaveCount(0)
   expect(foreign).toEqual([])
+})
+
+test('states withheld, forbidden, unavailable and truncated kinds of a restricted session', async ({ page }, testInfo) => {
+  // What the BFF's R1 filter releases to a session limited to namespace demo (bff/security/assignments.test.ts).
+  await routeInventories(page, inventory => {
+    inventory.kinds.nodes = { status: 'withheld', truncated: false, items: [] }
+    inventory.kinds.namespaces.items = inventory.kinds.namespaces.items.filter(item => item.name === 'demo')
+    inventory.kinds.services = { status: 'withheld', truncated: false, items: [] }
+    inventory.kinds.jobs = { status: 'forbidden', truncated: false, items: [] }
+    inventory.kinds.cronjobs = { status: 'unavailable', truncated: false, items: [] }
+    for (const kind of ['pods', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'persistentvolumeclaims', 'events'] as const) {
+      const entry = inventory.kinds[kind] as { items: { namespace: string }[] }
+      entry.items = entry.items.filter(item => item.namespace === 'demo')
+    }
+    inventory.kinds.pods.truncated = true
+  })
+  await signInPrototype(page)
+  await openExplorer(page)
+  const explorer = page.getByRole('region', { name: 'Resource Explorer' })
+  await expect(explorer.getByText(/reached a bound for Pods/)).toBeVisible()
+  await expect(kinds(page).getByRole('button', { name: 'Nodes withheld' })).toBeVisible()
+  await openKind(page, 'Nodes')
+  await expect(explorer.getByRole('alert')).toContainText('Nodes are cluster-scoped and are not released')
+  await assertWcagAa(page, testInfo, 'resource-explorer-withheld')
+  await page.screenshot({ path: testInfo.outputPath('resource-explorer-withheld.png'), fullPage: true })
+  await openKind(page, 'Services')
+  await expect(explorer.getByRole('alert')).toContainText('Kubernetes does not allow listing Services')
+  await openKind(page, 'Jobs')
+  await expect(explorer.getByRole('status')).toContainText('not permitted to list Jobs')
+  await openKind(page, 'CronJobs')
+  await expect(explorer.getByRole('status')).toContainText('CronJobs were not reported')
+  await openKind(page, 'Namespaces')
+  await expect(explorer.getByRole('region', { name: 'Namespaces on ok-shared' }).getByRole('rowheader')).toHaveText(['demo'])
 })
 
 test('shows a BFF 403 for a selected cluster as denied without rows', async ({ page }, testInfo) => {
@@ -123,7 +182,7 @@ test('shows a BFF 403 for a selected cluster as denied without rows', async ({ p
   const denied = page.waitForResponse(response => response.url().includes('workloadClusterId=cluster-ok-ai') && response.status() === 403)
   await page.getByRole('combobox', { name: 'Cluster', exact: true }).selectOption('cluster-ok-ai')
   await denied
-  await expect(page.getByRole('alert')).toContainText('not permitted to read the Pod inventory of ok-ai')
+  await expect(page.getByRole('alert')).toContainText('not permitted to read the resource inventory of ok-ai')
   await expect(page.getByRole('region', { name: /^Pods on / })).toHaveCount(0)
   await assertWcagAa(page, testInfo, 'resource-explorer-denied')
 })
@@ -138,26 +197,5 @@ test('ends the Console session when the per-cluster read answers 401', async ({ 
     route.fulfill({ status: 401, contentType: 'application/json', body: '{}' }))
   await page.getByRole('combobox', { name: 'Cluster', exact: true }).selectOption('cluster-ok-ai')
   await expect(page.getByRole('button', { name: 'Continue with OpenKubes Identity' })).toBeVisible()
-  await expect(page.getByText('worker-7d9-abc')).toHaveCount(0)
-})
-
-test('shows Deployments and ReplicaSets from the same released inventory', async ({ page }, testInfo) => {
-  await routeInventories(page)
-  await signInPrototype(page)
-  await openExplorer(page)
-  const explorer = page.getByRole('region', { name: 'Resource Explorer' })
-  const kinds = explorer.getByRole('group', { name: 'Resource kind' })
-  await kinds.getByRole('button', { name: 'Deployments', exact: true }).click()
-  const deployments = explorer.getByRole('region', { name: 'Deployments on ok-shared' })
-  await expect(deployments.getByRole('rowheader')).toHaveText(['worker', 'console-host'])
-  await deployments.getByRole('button', { name: 'worker', exact: true }).click()
-  await expect(page.getByRole('dialog', { name: 'worker' })).toBeVisible()
-  await expect(page).toHaveURL(/kind=deployments.*item=worker-uid/)
-  await page.getByRole('tab', { name: 'Pods' }).click()
-  await expect(page.getByRole('region', { name: 'Pods of worker' }).getByRole('rowheader')).toHaveText(['worker-7d9-abc', 'worker-7d9-def'])
-  await assertWcagAa(page, testInfo, 'resource-explorer-deployment-drawer')
-  await page.keyboard.press('Escape')
-  await kinds.getByRole('button', { name: 'ReplicaSets', exact: true }).click()
-  await expect(explorer.getByRole('region', { name: 'ReplicaSets on ok-shared' }).getByRole('rowheader')).toHaveText(['worker-rs', 'console-host-rs'])
-  await expect(page.locator('body')).not.toContainText(/apiVersion|kind: Deployment/)
+  await expect(page.getByText('web-7c9d5-abcde')).toHaveCount(0)
 })

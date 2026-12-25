@@ -25,6 +25,7 @@ import { authorizedSnapshot } from './authorizedSnapshot.mjs'
 import { handleInvestigationHttp, isInvestigationPath } from './investigations/http.mjs'
 import { VM_INVENTORY_HEADER } from './virtualMachineInventory.mjs'
 import { WORKLOAD_INVENTORY_HEADER } from './workloadInventory.mjs'
+import { RESOURCE_INVENTORY_HEADER } from './resourceInventory.mjs'
 import { classifyKubeconfigTarget, KubeconfigAuthorizationDenied, KubeconfigDenied, sendKubeconfig } from './kubeconfig/http.mjs'
 import { PILOT_CLUSTER_ID, projectOk162Pilot } from './ok162Pilot.mjs'
 import { ownEntries, restrictSnapshot, UNRESTRICTED_INVENTORY } from './security/assignments.mjs'
@@ -404,6 +405,11 @@ export const createConsoleBffHandler = ({
       // Pod and Deployment summaries are cluster detail: like the VM inventory and the selector, they require clusters.read.
       const includeWorkloadInventory = wantsWorkloadInventory && authorization.identity.permissions.includes('clusters.read') &&
         (!selectInventory || inventoryClusterId !== PILOT_CLUSTER_ID)
+      // The default resource inventory (openkubes.resource-inventory/v1) is negotiated on top of the workload inventory:
+      // same permission, same selector, same release filter. Only the Resource Explorer asks for it.
+      const wantsResourceInventory = wantsWorkloadInventory && request.headers[RESOURCE_INVENTORY_HEADER] === 'v1' &&
+        authorization.identity.permissions.includes('clusters.read')
+      const includeResourceInventory = includeWorkloadInventory && wantsResourceInventory
       const wantsVMInventory = overview && request.headers[VM_INVENTORY_HEADER] === 'v1'
       const selectedVMClusters = url.searchParams.getAll('vmClusterId')
       const selectVMInventory = overview && selectedVMClusters.length > 0
@@ -421,6 +427,7 @@ export const createConsoleBffHandler = ({
       try {
         const options = {
           ...(includeWorkloadInventory ? { includeWorkloadInventory } : {}),
+          ...(includeResourceInventory ? { includeResourceInventory } : {}),
           ...(includeVMInventory ? { includeVMInventory } : {}),
         }
         sourceSnapshot = includeWorkloadInventory || includeVMInventory ? await source.readSnapshot(options) : await source.readSnapshot()
@@ -436,14 +443,14 @@ export const createConsoleBffHandler = ({
       if (diagnostic?.withheldClusterCount > 0) {
         try { Promise.resolve(sourceFailureObserver(JSON.stringify({ event: 'observed_state_clusters_withheld', time: now().toISOString(), correlationId: boundedCorrelation(requestCorrelationId), withheldClusterCount: diagnostic.withheldClusterCount }))).catch(() => {}) } catch { /* Telemetry cannot change the response. */ }
       }
-      const primary = authorizedSnapshot(sourceSnapshot, authorization.scope, { includeWorkloadInventory, includeVMInventory })
+      const primary = authorizedSnapshot(sourceSnapshot, authorization.scope, { includeWorkloadInventory, includeResourceInventory, includeVMInventory })
       const resource = url.pathname.slice(ROUTE_PREFIX.length)
       let snapshot = primary
       let enrollmentUnavailable = false
       if (enrollment) {
         try {
           snapshot = await enrollment.project({ primary, scope: authorization.scope, resource, inventoryClusterId,
-            ...(vmClusterId ? { vmClusterId } : {}) })
+            ...(vmClusterId ? { vmClusterId } : {}), ...(wantsResourceInventory ? { includeResourceInventory: true } : {}) })
         } catch (error) {
           if (error instanceof ConsoleBffError) throw error
           // A separate catalogue failure must not make the primary source unavailable.
@@ -453,10 +460,14 @@ export const createConsoleBffHandler = ({
       }
       if (ok162Source && !snapshot.enrolledClusterIds?.includes(PILOT_CLUSTER_ID) &&
         !(enrollmentUnavailable && enrollment.migratesPilot)) {
-        snapshot = await projectOk162Pilot({ primary: snapshot, source: ok162Source, resource, selectInventory: pilotInventory })
+        snapshot = await projectOk162Pilot({ primary: snapshot, source: ok162Source, resource, selectInventory: pilotInventory,
+          ...(wantsResourceInventory ? { includeResourceInventory: true } : {}) })
       }
       if (selectInventory && snapshot.workloadInventory?.clusterId !== inventoryClusterId) {
         snapshot = { ...snapshot, workloadInventory: undefined }
+      }
+      if (snapshot.resourceInventory && (!wantsResourceInventory || (selectInventory && snapshot.resourceInventory.clusterId !== inventoryClusterId))) {
+        snapshot = { ...snapshot, resourceInventory: undefined }
       }
       // An unknown or invisible cluster yields no inventory rather than another cluster's observations.
       // A selected enrolled cluster is visible through the authorized projection (enrolledClusterIds); its cluster

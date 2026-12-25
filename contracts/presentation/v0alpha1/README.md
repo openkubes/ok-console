@@ -45,6 +45,15 @@ An empty Events array indicates a completed UID-scoped read with no matching Eve
 The scope is server-configured. Other endpoints and requests without
 the header retain the existing payload.
 
+A request that sends both `X-OpenKubes-Workload-Inventory: v1` and
+`X-OpenKubes-Resource-Inventory: v1` (only the Resource Explorer does) can also receive
+`data.resourceInventory`: the default `openkubes.resource-inventory/v1` of the same cluster
+(selected with `?workloadClusterId=` or the primary cluster). It carries twelve kinds, each
+with `status`, `truncated` and closed, bounded `items`. A kind is `forbidden` or `unavailable`
+when the Producer could not list it, and `withheld` when the Console's R1 release filter does
+not release it to the session (Nodes for every session without `inventory.all`; a namespaced
+kind when Kubernetes allows `list` in none of the assigned namespaces). Such kinds carry no rows.
+
 ## Envelope decisions
 
 Every successful response contains:

@@ -17,7 +17,7 @@ import { useWorkloadInventory } from './useWorkloadInventory'
 // Acceptance tests for the WP03 independent review (F02): the review's witnesses, asserted as the required behavior.
 vi.mock('./data/consoleData', () => ({
   consoleDataMode: 'bff',
-  consoleData: { getSnapshot: vi.fn(), getCluster: vi.fn(), getWorkloadInventory: vi.fn() },
+  consoleData: { getSnapshot: vi.fn(), getCluster: vi.fn(), getWorkloadInventory: vi.fn(), getResourceInventory: vi.fn() },
 }))
 
 const inventory = (clusterId: string, pod: string): WorkloadInventory => ({
@@ -115,6 +115,9 @@ describe('F02 session replacement', () => {
       startOidc: vi.fn(), authenticateLocal: vi.fn(), logout: vi.fn(),
     } as unknown as ConsoleAuthClient)
     getSnapshot.mockResolvedValueOnce(snapshot('session-a-pod'))
+    // The Resource Explorer reads its own inventory per accepted snapshot; it answers with the current session's Pods.
+    let released = 'session-a-pod'
+    vi.mocked(consoleData.getResourceInventory!).mockImplementation(async clusterId => ({ workload: inventory(clusterId, released) }))
     const readB = pending()
     window.location.hash = '#/addons/resource-explorer'
     const view = render(<App auth={auth('Reviewer Session A')}/>)
@@ -124,6 +127,7 @@ describe('F02 session replacement', () => {
     await vi.waitFor(() => expect(getSnapshot).toHaveBeenCalledTimes(2))
     expect(screen.queryByRole('button', { name: 'session-a-pod' })).not.toBeInTheDocument()
     expect(screen.queryByText('Reviewer Session A')).not.toBeInTheDocument()
+    released = 'session-b-pod'
     await readB.resolve(snapshot('session-b-pod'))
     expect(await screen.findByRole('button', { name: 'session-b-pod' })).toBeVisible()
     expect(screen.getByText('Reviewer Session B')).toBeVisible()

@@ -1,9 +1,15 @@
 // R1: the resources the Console may ask about with a SelfSubjectAccessReview (verb list, the profile namespace only).
 // Kept identical to bff/security/assignments.mjs RESOURCES; only the Console runtime builds review operations.
 export const REVIEW_RESOURCES = Object.freeze({
+  pods: { group: '', resource: 'pods' },
   deployments: { group: 'apps', resource: 'deployments' },
   replicasets: { group: 'apps', resource: 'replicasets' },
-  pods: { group: '', resource: 'pods' },
+  statefulsets: { group: 'apps', resource: 'statefulsets' },
+  daemonsets: { group: 'apps', resource: 'daemonsets' },
+  services: { group: '', resource: 'services' },
+  jobs: { group: 'batch', resource: 'jobs' },
+  cronjobs: { group: 'batch', resource: 'cronjobs' },
+  persistentvolumeclaims: { group: '', resource: 'persistentvolumeclaims' },
   events: { group: '', resource: 'events' },
   virtualmachines: { group: 'kubevirt.io', resource: 'virtualmachines' },
 })

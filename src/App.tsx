@@ -421,7 +421,7 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
             {!cluster.lifecycleEvidenceId && hasUnverifiedManagementLifecycle(cluster, presentation.current) && <small>Lifecycle unverified</small>}
             {cluster.lifecycleEvidenceId && <small>Kubernetes health · {presentation.current ? data.evidence.find(item => item.id === cluster.evidenceId)?.outcome ?? 'Unknown' : 'Unknown'}</small>}
             <ObservationLabel presentation={presentation}/></> },
-        { id: 'evidence', header: 'Evidence', secondary: true, cell: ({ cluster }) => <><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/>{cluster.lifecycleEvidenceId && <EvidenceLink id={cluster.lifecycleEvidenceId} evidence={data.evidence} onSelect={openEvidence}/>}</> },
+        { id: 'evidence', header: 'Evidence', cell: ({ cluster }) => <><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/>{cluster.lifecycleEvidenceId && <EvidenceLink id={cluster.lifecycleEvidenceId} evidence={data.evidence} onSelect={openEvidence}/>}</> },
       ]}/>
       : <section className="table-panel"><EmptyState title={data.clusters.length === 0 ? 'No clusters available' : 'No clusters match'} description={data.clusters.length === 0 ? 'No clusters are visible to this session yet. Clusters appear here once they are registered and, for developers, assigned to you by a platform administrator.' : 'Try a different search or status filter.'}/></section>}
   </>

@@ -194,7 +194,10 @@ Limitations in this release (enforced by the chart):
 
 - **Native access** (`accessProfiles`) needs `replicaCount: 1`. Its issuer renewal and its Kubernetes writes are
   serialized within one Console process.
-- **Ask OKAI** (`okai.enabled`) needs `replicaCount: 1` and uses the Recreate strategy.
+- **Ask OKAI** (`okai.enabled`) needs `replicaCount: 1`.
+- With either of them the Deployment uses the **Recreate** strategy: during an upgrade or restart the old pod stops
+  before the new one starts (a short interruption), so two Console processes never overlap. Native access recovers
+  its issuer from the sealed custody in PostgreSQL within the token lifetime.
 - The bundled PostgreSQL is a single instance. For a highly available database use `postgresql.mode: external`.
 
 ## Keys and certificates

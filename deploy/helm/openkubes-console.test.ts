@@ -462,10 +462,20 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     expect(renderFails(modes.bundled, ['replicaCount=1.5'])).toMatch(/whole number/)
   })
 
-  it('keeps native access and OKAI on one replica', () => {
+  it('keeps native access and OKAI on one replica, and on one process during upgrades (Recreate)', () => {
     expect(renderFails(modes.bundled, [...registration, 'accessProfiles.existingSecret=console-access', 'replicaCount=3',
       'podDisruptionBudget.minAvailable=2'])).toMatch(/Native access \(accessProfiles\) requires replicaCount: 1/)
-    expect(one(render(modes.bundled, [...registration, 'accessProfiles.existingSecret=console-access']), 'Deployment', 'qa-console').spec.replicas).toBe(1)
     expect(renderFails(modes.bundled, ['okai.enabled=true', 'replicaCount=2'])).toMatch(/OKAI requires one replica/)
+    // Native access: a surge pod would run a second issuer and writer next to the old one, so the old pod stops first.
+    const native = render(modes.bundled, [...registration, 'accessProfiles.existingSecret=console-access'])
+    const deployment = one(native, 'Deployment', 'qa-console')
+    expect(deployment.spec.replicas).toBe(1)
+    expect(deployment.spec.strategy).toEqual({ type: 'Recreate' })
+    expect(byKind(native, 'PodDisruptionBudget')).toEqual([])
+    // Supported configurations keep the zero-downtime rolling update, also with several replicas and a PDB.
+    const rolling = { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+    expect(one(render([], [observerImage]), 'Deployment', 'qa-console').spec.strategy).toEqual(rolling)
+    expect(one(render(modes.bundled, registration), 'Deployment', 'qa-console').spec.strategy).toEqual(rolling)
+    expect(one(render(modes.external, ['replicaCount=3', 'podDisruptionBudget.minAvailable=2']), 'Deployment', 'qa-console').spec.strategy).toEqual(rolling)
   })
 })

@@ -54,7 +54,9 @@ metadata:
 spec:
   replicas: {{ .Values.replicaCount }}
   revisionHistoryLimit: 2
-  {{- if $ai.enabled }}
+  {{- /* One Console process at a time also during upgrades: OKAI and native access (issuer renewal, Kubernetes writes)
+  are serialized per process, so a surge pod must never run next to the old one. */}}
+  {{- if or $ai.enabled $profiles }}
   strategy: { type: Recreate }
   {{- else }}
   strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }

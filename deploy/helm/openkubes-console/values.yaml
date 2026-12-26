@@ -12,8 +12,8 @@ image:
 imagePullSecrets: []
 
 # One replica by default. More replicas are supported for sign-in, sessions, settings, observation and registration
-# (their state is in PostgreSQL). Native access (accessProfiles) and OKAI need exactly one replica (README:
-# "Several replicas").
+# (their state is in PostgreSQL). Native access (accessProfiles) and OKAI need exactly one replica and use the
+# Recreate strategy (README: "Several replicas").
 replicaCount: 1
 
 console:

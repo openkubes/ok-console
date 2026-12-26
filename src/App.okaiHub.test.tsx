@@ -88,7 +88,10 @@ describe('OK AI Hub discoverability (product build)', () => {
     let current: Reply = reply
     const fetch = serve(() => current())
     await renderBuild(productBuild, policy(true), local, '#/ok-ai')
-    expect(await screen.findByText('Not connected', { selector: '.okai-hub-status' })).toBeInTheDocument()
+    // One quiet retry first (2 s), then Not connected.
+    expect(screen.queryByText('Not connected', { selector: '.okai-hub-status' })).not.toBeInTheDocument()
+    expect(await screen.findByText('Not connected', { selector: '.okai-hub-status' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(fetch.mock.calls.filter(([url]) => url === SCENARIOS)).toHaveLength(2)
     expect(screen.getByText(/did not answer for this session/)).toBeInTheDocument()
     expect(hubLink()).toHaveTextContent('Not connected')
     expect(screen.queryByRole('link', { name: 'Open Ask OKAI' })).not.toBeInTheDocument()
@@ -97,6 +100,14 @@ describe('OK AI Hub discoverability (product build)', () => {
     screen.getByRole('button', { name: 'Check again' }).click()
     expect(await screen.findByRole('link', { name: 'Open Ask OKAI' })).toBeInTheDocument()
     expect(fetch.mock.calls.filter(([url]) => url === SCENARIOS).length).toBeGreaterThan(probes)
+  }, 15_000)
+
+  it('recovers quietly when the first probe fails transiently', async () => {
+    let calls = 0
+    serve(async () => ++calls === 1 ? new Response(null, { status: 503 }) : Response.json(scenarioList))
+    await renderBuild(productBuild, policy(true), local, '#/ok-ai')
+    expect(await screen.findByRole('link', { name: 'Open Ask OKAI' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.queryByText('Not connected', { selector: '.okai-hub-status' })).not.toBeInTheDocument()
   })
 
   it('states Not authorized when the enabled backend refuses this session (403), without a retry loop', async () => {

@@ -61,6 +61,7 @@ const ProductHub = productUi && !fixtureOkaiUi ? lazy(() => import('./investigat
 const ObservedAsk = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/ObservedAsk')) : null
 // The OK AI Hub landing while this installation has no usable OKAI backend (product builds only).
 const OkAiNotConnected = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/aiHub/NotConnected')) : null
+const OKAI_PROBE_RETRY_MS = 2000
 const AskOkai = fixtureOkaiUi || liveOkaiUi ? lazy(() => import('./investigations/AskOkai')) : null
 const WorkloadInvestigationLinks = fixtureOkaiUi || liveOkaiUi
   ? lazy(() => import('./investigations/AskOkai').then(({ WorkloadInvestigationLinks }) => ({ default: WorkloadInvestigationLinks }))) : null
@@ -896,7 +897,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const canRegister = policy.enrollmentAvailable === true && canRegisterEnrollment
   const [pilotSession, setPilotSession] = useState<PrototypeSession>()
   // Outcome of the session-bound readiness probe below (product builds): checking until it settles.
-  const [okaiProbe, setOkaiProbe] = useState<'checking' | 'ready' | 'unavailable' | 'denied'>('checking')
+  // Keyed by session: a replaced session reads as 'checking' until its own probe settles (no stale state for one paint).
+  const [okaiProbeState, setOkaiProbeState] = useState<{ session?: PrototypeSession, state: 'checking' | 'ready' | 'unavailable' | 'denied' }>({ state: 'checking' })
   const [settingsRevision, setSettingsRevision] = useState(0)
   const product = productUi && Boolean(ObservedAsk && policy.observedOkai && session && !session.exceptionalMethod)
   const livePilot = liveOkaiUi && policy.liveWorkloadPilot === true && session?.method === 'oidc'
@@ -904,24 +906,37 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const fixtureIdentity = demoAuthentication
     && (policy.policy === 'fixture-read-only' || policy.policy === 'okai-functional-local-development')
   const askOkaiAvailable = AskOkai && (fixtureIdentity || (livePilot && pilotSession === session))
+  const okaiProbe = okaiProbeState.session === session ? okaiProbeState.state : 'checking'
   useEffect(() => {
     if ((!livePilot && !product) || !session) return
     setPilotSession(undefined)
-    setOkaiProbe('checking')
+    const settle = (state: 'checking' | 'ready' | 'unavailable' | 'denied') => setOkaiProbeState({ session, state })
+    settle('checking')
     const controller = new AbortController()
-    void fetch('/api/console/v0/investigations/scenarios', {
-      credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
-    }).then(async (response) => {
-      if (response.status === 403 && !controller.signal.aborted) setOkaiProbe('denied')
-      return response.ok ? response.json() : null
-    }).then((body) => {
-      if (!controller.signal.aborted && body?.kind === 'InvestigationScenarioList'
-        && Array.isArray(body.data?.scenarios)
+    // Product builds retry once, quietly: a transient failure (busy service, provider hiccup) should not replace the
+    // Hub with Not connected. 403 is final: the session is not authorized.
+    const probe = async (retry: boolean): Promise<void> => {
+      let status = 0
+      let body: { kind?: unknown, data?: { scenarios?: unknown } } | null = null
+      try {
+        const response = await fetch('/api/console/v0/investigations/scenarios', {
+          credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
+        })
+        status = response.status
+        body = response.ok ? await response.json() : null
+      } catch { /* unreachable: treated as not ready */ }
+      if (controller.signal.aborted) return
+      if (body?.kind === 'InvestigationScenarioList' && Array.isArray(body.data?.scenarios)
         && body.data.scenarios.some((scenario: { evidenceMode?: unknown }) => product ? ['observed', 'sample'].includes(String(scenario?.evidenceMode)) : scenario?.evidenceMode === 'live')) {
         setPilotSession(session)
-        setOkaiProbe('ready')
-      } else if (!controller.signal.aborted) setOkaiProbe(probe => probe === 'denied' ? probe : 'unavailable')
-    }).catch(() => { if (!controller.signal.aborted) setOkaiProbe('unavailable') })
+        settle('ready')
+      } else if (status === 403) settle('denied')
+      else if (retry && product) {
+        await new Promise(resolve => setTimeout(resolve, OKAI_PROBE_RETRY_MS))
+        if (!controller.signal.aborted) await probe(false)
+      } else settle('unavailable')
+    }
+    void probe(true)
     return () => controller.abort()
   }, [livePilot, session, product, settingsRevision])
   const [authStatus, setAuthStatus] = useState<'checking' | 'ready'>(auth.mode === 'prototype' ? 'ready' : 'checking')

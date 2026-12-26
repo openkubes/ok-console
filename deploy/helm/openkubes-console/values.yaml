@@ -84,7 +84,7 @@ security:
 observer:
   enabled: true
   nameOverride: ok-console-observer       # fixed: the Console and the generated trust refer to it
-  image: ""                               # digest-pinned Producer image; the release sets the default
+  image: "ghcr.io/openkubes/observed-state-producer@sha256:c1ef138a3c86bbcae6c3aa1b7c22e9c6c3c2b73f57eda107859e11467178e471"  # Producer 0.9.0 (console-observer-dev-v0.9.0), signed
   clusterName: local
   environmentId: local
   tenantId: platform

@@ -898,7 +898,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   // Register entries appear only where enrollment exists, for sessions the server authorizes to register.
   // Product builds also ask without enrollment: the server then tells sessions allowed to register (only them) that
   // registration is not configured, and Register Existing Cluster opens the setup steps instead of being hidden.
-  const registrationAsked = policy.enrollmentAvailable === true || productRegistrationSetup
+  const registrationAsked = policy.enrollmentAvailable === true || (productRegistrationSetup && !session?.exceptionalMethod)
   const canRegisterEnrollment = useCanRegister(Boolean(session) && registrationAsked, session ? `${session.method}:${session.identity}` : undefined)
   const canRegister = registrationAsked && canRegisterEnrollment
   const [pilotSession, setPilotSession] = useState<PrototypeSession>()

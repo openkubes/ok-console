@@ -50,6 +50,7 @@ const secretData = (docs: Doc[], name: string) => Object.fromEntries(Object.entr
 const migrateContainer = (docs: Doc[]) => one(docs, 'Deployment', 'qa-console').spec.template.spec.initContainers
   .find((container: K8s) => container.name === 'migrate')
 const H = '0'.repeat(64)
+const GOLDEN_PKI_INPUTS = 'e6ee96fbb7b6dfb2f027aec13074e0c207a16a07676b1994feb7bc85fb1f5afb'
 const registration = ['observer.enabled=false', 'producer.enabled=true', 'producer.clientTlsSecret=console-producer-client', 'console.environmentId=lab',
   'registration.enabled=true', 'registration.producerChart.archive=https://charts.example.test/producer-0.8.0.tgz',
   `registration.producerChart.sha256=${H}`, `registration.producerChart.image=registry.example.test/producer@sha256:${H}`,
@@ -264,6 +265,9 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
         console: one(docs, 'Deployment', 'qa-console').spec.template.metadata.annotations['checksum/pki'] }
     }
     const before = pki()
+    // Golden value: the hash of the certificate names must never change for unchanged names, or every installation
+    // would be re-issued a new CA on upgrade.
+    expect(before.inputs).toBe(GOLDEN_PKI_INPUTS)
     expect(before.postgresql).toBe(before.inputs)
     expect(before.console).toBe(before.inputs)
     // Enabling registration adds the receiver host to the Console certificate: the set is re-issued, both roll.

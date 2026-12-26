@@ -313,7 +313,11 @@ export const createConsoleBffHandler = ({
       if (!enrollment && url.pathname === '/api/console/v0/enrollment' && request.method === 'GET') {
         if (url.search) throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'Enrollment does not accept query parameters.')
         const authorization = await authorizer({ request, pathname: url.pathname, permission: 'clusters.register' })
-        if (!authorization?.allowed) throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot register clusters.')
+        if (sessionEnded(authorization?.reason)) throw new ConsoleBffError(401, 'UNAUTHENTICATED', 'A valid Console session is required.')
+        // Same identities as the enrollment service itself: OIDC or ordinary Local, never Break Glass or Bootstrap.
+        if (!authorization?.allowed || !['OIDC', 'Local'].includes(authorization.identity?.identitySource)) {
+          throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot register clusters.')
+        }
         sendJson(response, 200, { configured: false }, requestCorrelationId)
         return
       }

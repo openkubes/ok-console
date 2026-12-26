@@ -31,7 +31,7 @@ export function RegistrationSetup() {
       <pre className="registration-setup-values"><code>{VALUES}</code></pre>
       <ul>
         <li>The receiver <code>&lt;host&gt;</code> must be reachable from every cluster you register. It is added to the Console certificate. Without shared DNS, also set <code>registration.outbound.receiverAddress</code> to its IPv4 address.</li>
-        <li>With OIDC sign-in, also set <code>registration.terminal.clientId</code> and <code>registration.terminal.jwks</code>.</li>
+        <li>Registration needs Local identity (<code>identity.local.enabled</code>, the default). With OIDC sign-in as well, also set <code>registration.terminal.clientId</code> and <code>registration.terminal.jwks</code>.</li>
         <li>The release pins the Producer chart and image; nothing else is required. Apply the values with <code>helm upgrade</code> or your GitOps tool.</li>
         <li>The chart README, section “Register Existing Cluster”, describes every value.</li>
       </ul>

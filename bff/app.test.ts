@@ -202,6 +202,21 @@ describe('read-only Console BFF provider', () => {
     expect(response.status).toBe(200)
     expect(body).toEqual({ configured: false })
     expect((await fetch(`${baseUrl}/api/console/v0/enrollment?x=1`)).status).toBe(400)
+    await stopBff()
+    // Break Glass and Bootstrap sessions never learn about registration, even with clusters.register.
+    for (const identitySource of ['BreakGlass', 'Bootstrap']) {
+      await startBff({ source: fixtureSource, authorizer: async ({ permission }: { permission: string }) => {
+        const decision = await prototypeAuthorizer({ permission })
+        return { ...decision, allowed: true, identity: { ...decision.identity, identitySource } }
+      } })
+      expect((await fetch(`${baseUrl}/api/console/v0/enrollment`)).status).toBe(403)
+      await stopBff()
+    }
+    // An ended session is asked to sign in again.
+    await startBff({ source: fixtureSource, authorizer: async () => ({ allowed: false, reason: 'SESSION_EXPIRED' }) })
+    expect((await fetch(`${baseUrl}/api/console/v0/enrollment`)).status).toBe(401)
+    await stopBff()
+    await startBff({ source: fixtureSource, authorizer: async ({ permission }: { permission: string }) => ({ ...await prototypeAuthorizer({ permission }), allowed: true }) })
     // Every other enrollment operation stays unavailable.
     expect((await fetch(`${baseUrl}/api/console/v0/enrollment`, { method: 'POST' })).status).not.toBe(200)
     expect((await fetch(`${baseUrl}/api/console/v0/enrollment/connections`)).status).not.toBe(200)

@@ -216,7 +216,8 @@ release of the Producer chart vendored in `charts/`), its sha256 and the Produce
         url: https://console.example.com:30789/api/cluster-connection/v0alpha1/observations
         service: {type: NodePort, nodePort: 30789}
 
-Without it, Super Admins still find Register Existing Cluster on the Clusters page; it shows these setup steps.
+Without it, administrators allowed to register clusters (`clusters.register`) still find Register Existing Cluster on
+the Clusters page; it shows these setup steps.
 
 `accessProfiles.existingSecret` names a Secret with `profiles.json` (the kubeconfig access profiles) and the issuer
 and writer seed tokens it references under `/run/secrets/ok-console/access/`. Apply the target cluster's access setup

@@ -99,6 +99,16 @@ describe('OK AI Hub discoverability (product build)', () => {
     expect(fetch.mock.calls.filter(([url]) => url === SCENARIOS).length).toBeGreaterThan(probes)
   })
 
+  it('states Not authorized when the enabled backend refuses this session (403), without a retry loop', async () => {
+    serve(async () => new Response(null, { status: 403 }))
+    await renderBuild(productBuild, policy(true), local, '#/ok-ai')
+    expect(await screen.findByText('Not authorized', { selector: '.okai-hub-status' })).toBeInTheDocument()
+    expect(screen.getByText(/your account is not authorized for investigations/)).toBeInTheDocument()
+    expect(hubLink()).toHaveTextContent('Not authorized')
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open Ask OKAI' })).not.toBeInTheDocument()
+  })
+
   it('offers no Hub to break-glass sessions, even with OKAI enabled', async () => {
     serve(async () => Response.json(scenarioList))
     await renderBuild(productBuild, policy(true), breakGlass, '#/ok-ai')

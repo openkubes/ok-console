@@ -896,7 +896,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const canRegister = policy.enrollmentAvailable === true && canRegisterEnrollment
   const [pilotSession, setPilotSession] = useState<PrototypeSession>()
   // Outcome of the session-bound readiness probe below (product builds): checking until it settles.
-  const [okaiProbe, setOkaiProbe] = useState<'checking' | 'ready' | 'unavailable'>('checking')
+  const [okaiProbe, setOkaiProbe] = useState<'checking' | 'ready' | 'unavailable' | 'denied'>('checking')
   const [settingsRevision, setSettingsRevision] = useState(0)
   const product = productUi && Boolean(ObservedAsk && policy.observedOkai && session && !session.exceptionalMethod)
   const livePilot = liveOkaiUi && policy.liveWorkloadPilot === true && session?.method === 'oidc'
@@ -911,13 +911,16 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     const controller = new AbortController()
     void fetch('/api/console/v0/investigations/scenarios', {
       credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
-    }).then(async (response) => response.ok ? response.json() : null).then((body) => {
+    }).then(async (response) => {
+      if (response.status === 403 && !controller.signal.aborted) setOkaiProbe('denied')
+      return response.ok ? response.json() : null
+    }).then((body) => {
       if (!controller.signal.aborted && body?.kind === 'InvestigationScenarioList'
         && Array.isArray(body.data?.scenarios)
         && body.data.scenarios.some((scenario: { evidenceMode?: unknown }) => product ? ['observed', 'sample'].includes(String(scenario?.evidenceMode)) : scenario?.evidenceMode === 'live')) {
         setPilotSession(session)
         setOkaiProbe('ready')
-      } else if (!controller.signal.aborted) setOkaiProbe('unavailable')
+      } else if (!controller.signal.aborted) setOkaiProbe(probe => probe === 'denied' ? probe : 'unavailable')
     }).catch(() => { if (!controller.signal.aborted) setOkaiProbe('unavailable') })
     return () => controller.abort()
   }, [livePilot, session, product, settingsRevision])
@@ -1115,7 +1118,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         : session.exceptionalMethod || signingOut ? <p role="status">Investigations are unavailable in this Console session.</p>
         : product && okaiProbe === 'checking' ? <p role="status">Checking the OK AI connection…</p>
         : <Suspense fallback={<p role="status">Loading {okAiPageTitle}…</p>}>
-          <OkAiNotConnected availability={product ? 'unavailable' : 'not-configured'} onRetry={() => setSettingsRevision(n => n + 1)}/>
+          <OkAiNotConnected availability={!product ? 'not-configured' : okaiProbe === 'denied' ? 'denied' : 'unavailable'} onRetry={() => setSettingsRevision(n => n + 1)}/>
         </Suspense>
     : (fixtureOkaiUi || liveOkaiUi) && okAiPageTitle
       ? okAiAccessible && OkAiHub
@@ -1158,7 +1161,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         <span className="nav-group">Extensions</span>
         <AddOnsNavLink active={activePage === 'addons'} icon={<Icon name="addons"/>}/>
         {/* Product builds: always discoverable for signed-in, non-exceptional sessions; the page states the connection. */}
-        {productUi && !fixtureOkaiUi && !session.exceptionalMethod && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI Hub</strong><small>{okaiConnected ? 'Investigate & verify' : product ? (okaiProbe === 'checking' ? 'Checking connection' : 'Not connected') : 'Not configured'}</small></span></a>}
+        {productUi && !fixtureOkaiUi && !session.exceptionalMethod && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI Hub</strong><small>{okaiConnected ? 'Investigate & verify' : product ? (okaiProbe === 'checking' ? 'Checking connection' : okaiProbe === 'denied' ? 'Not authorized' : 'Not connected') : 'Not configured'}</small></span></a>}
         {((localUsersEnabled && session.method === 'local' && !session.exceptionalMethod) || wjaxLocalPreviewEnabled) && <span className="nav-group">Administration</span>}
         {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}

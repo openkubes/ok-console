@@ -184,3 +184,7 @@
   .okai-run, .okai-hub .panel, .okai-view .panel { padding: var(--ui-space-4); }
   .okai-tiles .metric strong { font-size: 21px; }
 }
+
+/* OK AI Hub landing without a connected backend (NotConnected.tsx). */
+.okai-capability-list { margin: var(--ui-space-3, 12px) 0 0; padding-left: 1.2em; display: grid; gap: 8px; }
+.okai-capability-list span { color: var(--ui-text-muted); }

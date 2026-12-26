@@ -1,11 +1,17 @@
-{{- if and .Values.podDisruptionBudget.enabled (gt (int .Values.replicaCount) 1) }}
+{{- /* Validated in okc.validate: one of minAvailable/maxUnavailable, each leaving a voluntary eviction possible. */ -}}
+{{- $pdb := .Values.podDisruptionBudget -}}
+{{- if and $pdb.enabled (gt (int .Values.replicaCount) 1) }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: {{ include "okc.console" . }}
   labels: {{- include "okc.labels" . | nindent 4 }}
 spec:
-  minAvailable: 1
+  {{- if kindIs "invalid" $pdb.maxUnavailable }}
+  minAvailable: {{ kindIs "invalid" $pdb.minAvailable | ternary 1 $pdb.minAvailable | int }}
+  {{- else }}
+  maxUnavailable: {{ $pdb.maxUnavailable | int }}
+  {{- end }}
   selector:
     matchLabels: {{- include "okc.selector" (list . "console") | nindent 6 }}
 {{- end }}

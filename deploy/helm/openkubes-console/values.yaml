@@ -11,8 +11,9 @@ image:
 
 imagePullSecrets: []
 
-# One replica by default (a single bundled PostgreSQL). More replicas are supported: sessions,
-# throttles and audit are in PostgreSQL.
+# One replica by default. More replicas are supported for sign-in, sessions, settings, observation and registration
+# (their state is in PostgreSQL). Native access (accessProfiles) and OKAI need exactly one replica (README:
+# "Several replicas").
 replicaCount: 1
 
 console:
@@ -32,6 +33,9 @@ console:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  # Extra /etc/hosts entries, e.g. a private OIDC issuer name your cluster DNS does not resolve:
+  #   [{ip: 192.0.2.10, hostnames: [keycloak.example.internal]}]
+  hostAliases: []
   # Additional non-secret environment, e.g. OK_CONSOLE_POSTGRES_POOL_MAX.
   extraEnv: []
 
@@ -147,9 +151,15 @@ postgresql:
   external:
     host: ""
     port: 5432
-    # Secret with keys admin-username, admin-password (migration identity: owns the schema and may
-    # create roles) and ca.pem (CA that signed the server certificate; verify-full).
+    # Either one Secret with keys admin-username, admin-password (migration identity: owns the schema and may
+    # create roles) and ca.pem (CA that signed the server certificate; verify-full) ...
     existingSecret: ""
+    # ... or the operator's own Secrets as they are, e.g. CloudNativePG <cluster>-superuser and <cluster>-ca.
+    adminSecret: ""
+    adminUsernameKey: username
+    adminPasswordKey: password
+    caSecret: ""
+    caKey: ca.crt
     # NetworkPolicy peers for the database (default: any address on the port).
     networkPolicyTo: []
 
@@ -208,6 +218,9 @@ accessProfiles:
 service:
   type: ClusterIP
   port: 8787
+  # e.g. for an ingress controller that must reach the HTTPS backend (Local identity), such as Traefik's
+  # traefik.ingress.kubernetes.io/service.serversscheme: https
+  annotations: {}
 
 ingress:
   enabled: false
@@ -227,3 +240,7 @@ networkPolicy:
 
 podDisruptionBudget:
   enabled: true               # rendered only when replicaCount > 1
+  # Set one: minAvailable or maxUnavailable (neither: minAvailable 1). Each must leave a voluntary eviction possible:
+  # minAvailable < replicaCount, e.g. minAvailable: 2 with replicaCount: 3.
+  minAvailable: null
+  maxUnavailable: null

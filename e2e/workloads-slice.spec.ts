@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { assertWcagAa, openPrimaryNavigation, signInPrototype } from './support'
+import { assertWcagAa, signInPrototype } from './support'
 import { E2E_CURRENT_ORIGIN } from './ports'
 
 test.use({ baseURL: E2E_CURRENT_ORIGIN })
@@ -21,8 +21,10 @@ test('places the cluster selector before live inventory and switches the invento
     await route.fulfill({ response, json: body })
   })
   await signInPrototype(page)
-  await openPrimaryNavigation(page)
-  await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /^Workloads / }).click()
+  // Console 0.1.1: Resource Explorer replaces Workloads in the navigation; the Workloads page keeps its address.
+  await expect(page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /^Workloads / })).toHaveCount(0)
+  await page.evaluate(() => { window.location.hash = '#/workloads' })
+  await expect(page.getByRole('heading', { level: 1, name: 'Workloads' })).toBeVisible()
 
   const filter = page.getByRole('combobox', { name: 'Filter workloads by cluster' })
   const inventory = page.getByRole('region', { name: 'Live Kubernetes workload inventory' })

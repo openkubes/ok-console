@@ -301,7 +301,7 @@ describe('F02 browser resume and clock discontinuities', () => {
 })
 
 describe('Workloads navigation during revalidation', () => {
-  it('keeps the selected cluster Workloads tab during a same-timestamp refresh, withholding rows until the BFF answers', async () => {
+  it('keeps the selected cluster Workloads tab and its rows during a same-timestamp refresh; a denial removes them', async () => {
     clocks()
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })))
     const data = snapshot()
@@ -326,8 +326,8 @@ describe('Workloads navigation during revalidation', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(30_001) })
     expect(read).toHaveBeenCalledTimes(2)
     expect(screen.getByRole('tab', { name: 'Workloads' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('tabpanel', { name: 'Workloads' })).toHaveTextContent('Refreshing workload inventory')
-    expect(screen.queryByRole('button', { name: /^app Deployment/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('Refreshing workload inventory')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^app Deployment/ })).toBeVisible()
     // A denial still removes the view; it was never an authorization boundary.
     await act(async () => { deny(new ConsoleDataError('Forbidden', 'FORBIDDEN', false)) })
     expect(screen.queryByRole('tab', { name: 'Workloads' })).not.toBeInTheDocument()

@@ -380,9 +380,28 @@ describe('OpenKubes Console', () => {
 
   it('exposes all curated product areas in navigation', async () => {
     await renderSignedIn()
-    for (const label of ['Platform Overview', 'Clusters', 'Virtual Machines', 'Workloads', 'AI Agents', 'Capabilities', 'Evidence & Audit']) {
+    for (const label of ['Platform Overview', 'Clusters', 'Virtual Machines', 'Resource Explorer', 'AI Agents', 'Capabilities', 'Evidence & Audit']) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0)
     }
+  })
+
+  // Console 0.1.1: the built-in add-ons are first-class entries; Resource Explorer replaces the Workloads entry.
+  it('lists the platform pages, the built-in add-ons and Evidence in one primary order, the catalog under Extensions', async () => {
+    await renderSignedIn()
+    const nav = screen.getByRole('navigation', { name: 'Primary navigation' })
+    const labels = within(nav).getAllByRole('link').map(link => link.querySelector('strong')?.textContent?.trim() ?? '')
+    const order = ['Platform Overview', 'Clusters', 'Virtual Machines', 'Resource Explorer', 'Resource Map', 'Observability', 'Security Posture', 'Evidence & Audit', 'GitOps and Skills Planned', 'Add-ons']
+    expect(labels.filter(label => order.includes(label))).toEqual(order)
+    expect(within(nav).queryByRole('link', { name: /^Workloads/ })).toBeNull()
+    const text = nav.textContent ?? ''
+    expect(text.indexOf('Extensions')).toBeGreaterThan(text.indexOf('GitOps and Skills'))
+  })
+
+  it('keeps the Workloads page, its route and direct links without a navigation entry', async () => {
+    window.location.hash = '#/workloads'
+    await renderSignedIn()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Workloads' })).toBeInTheDocument()
+    expect(within(screen.getByRole('navigation', { name: 'Primary navigation' })).queryByRole('link', { name: /^Workloads/ })).toBeNull()
   })
 
   it('groups Add-ons under Extensions after the product pages (ADR-049)', async () => {
@@ -964,7 +983,10 @@ describe('Add-ons navigation', () => {
       const navigation = screen.getByRole('navigation', { name: 'Primary navigation' })
       fireEvent.click(await screen.findByRole('link', { name: 'Open Resource Explorer' }))
       expect(await screen.findByRole('heading', { level: 1, name: 'Resource Explorer' })).toBeInTheDocument()
-      expect(within(navigation).getByRole('link', { name: /Add-ons/ })).toHaveAttribute('aria-current', 'location')
+      // A promoted add-on is its own current page; the catalog entry is not highlighted.
+      expect(within(navigation).getByRole('link', { name: /^Resource Explorer/ })).toHaveAttribute('aria-current', 'page')
+      expect(within(navigation).getByRole('link', { name: /Add-ons/ })).not.toHaveAttribute('aria-current')
+      expect(screen.getByText('Resource Explorer', { selector: '.breadcrumbs strong' })).toBeInTheDocument()
       expect(screen.getByRole('combobox', { name: 'Cluster' })).toHaveValue(shared.id)
       expect(await screen.findByRole('button', { name: 'console-host-pod' })).toBeInTheDocument()
 
@@ -1302,7 +1324,7 @@ it('ends the session when a cluster Workloads read is unauthenticated', async ()
   }
 })
 
-it('always lists Virtual Machines between Clusters and Workloads and distinguishes every inventory state', async () => {
+it('always lists Virtual Machines between Clusters and Resource Explorer and distinguishes every inventory state', async () => {
   const snapshot = currentSnapshot()
   const [first, second, ...others] = snapshot.clusters
   const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
@@ -1323,7 +1345,7 @@ it('always lists Virtual Machines between Clusters and Workloads and distinguish
     const index = (name: string) => within(screen.getByRole('navigation')).getAllByRole('link')
       .map(link => link.textContent ?? '').findIndex(label => label.startsWith(name))
     expect(index('Clusters')).toBeLessThan(index('Virtual Machines'))
-    expect(index('Virtual Machines')).toBeLessThan(index('Workloads'))
+    expect(index('Virtual Machines')).toBeLessThan(index('Resource Explorer'))
     expect(consoleData.getVirtualMachineInventory).not.toHaveBeenCalled()
     await page()
     expect(await screen.findByRole('heading', { name: 'No VM inventory reported' })).toBeVisible()

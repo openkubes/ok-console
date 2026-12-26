@@ -25,6 +25,14 @@ No values are required.
 - For a public address, set `ingress.enabled=true`, `ingress.host=console.example.com` and `ingress.tlsSecret` (or
   your cert-manager annotations). `console.origin` then defaults to `https://<ingress.host>`.
 
+**Prerequisite: storage.** The bundled PostgreSQL requests a 5 Gi `ReadWriteOnce` PersistentVolumeClaim from the
+cluster's default StorageClass (`kubectl get storageclass` shows one marked `(default)`). kind, k3s, minikube and most
+managed clusters provide one.
+- Without a default StorageClass, the PVC and the `ok-console-postgresql-0` Pod stay `Pending`, and `--wait` times
+  out. Check with `kubectl -n openkubes get pvc` and `kubectl -n openkubes describe pvc ok-console-postgresql`.
+- Fix: mark a StorageClass as default, or name one with `postgresql.bundled.persistence.storageClass=<class>`. Change
+  the size with `postgresql.bundled.persistence.size`. Alternatively use `postgresql.mode=external`.
+
 `--wait` works for install and upgrade: the migrations run in init containers before the Console container starts,
 so there is no Helm hook to wait for.
 
@@ -42,9 +50,10 @@ Super Admin, the others then refuse. Every way is audited (actor `bootstrap`). T
 
 **Browser (default).** Get a single-use setup code with your own cluster access (`pods/exec` in the release
 namespace). Open the Console and enter it with the username and password you choose:
+(the Deployment is `<release>-console`; for the release name `ok-console` used here that is `ok-console-console`):
 
 ```sh
-kubectl -n openkubes exec deploy/console-console -- /nodejs/bin/node bff/cli/setupCode.mjs
+kubectl -n openkubes exec deploy/ok-console-console -- /nodejs/bin/node bff/cli/setupCode.mjs
 ```
 
 - The code is valid once, for 15 minutes. Running the command again replaces it. Only its digest is stored.
@@ -53,7 +62,7 @@ kubectl -n openkubes exec deploy/console-console -- /nodejs/bin/node bff/cli/set
 **Terminal.** The attended alternative reads username and password from a protected TTY prompt:
 
 ```sh
-kubectl -n openkubes exec -it deploy/console-console -- /nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
+kubectl -n openkubes exec -it deploy/ok-console-console -- /nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
 ```
 
 A fresh installation starts with TOTP Disabled (with the default `security.localTotp: disabled`): the Super Admin
@@ -103,16 +112,23 @@ secrets, so they are generated once and preserved across upgrades like every oth
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `image.digest` / `image.tag` | — | Exactly one is required. Prefer `digest`. |
-| `console.origin` | — | Exact external HTTPS origin (required). |
-| `console.environmentId`, `console.tenantId` | sample observation's (`community-preview`), `platform` | Authorization scope. Sessions only see observations of this environment: without a Producer it must be the built-in sample's `community-preview` (the default); with a Producer set it to the Producer's `environmentId` (required). |
+| `image.digest` / `image.tag` | the released Console image, pinned by digest | The published chart already pins its image. Set one of them only for your own image (prefer `digest`). |
+| `console.origin` | `https://localhost:8443`, or `https://<ingress.host>` with an Ingress | Exact external HTTPS origin users open. The default matches the port-forward in the install notes. |
+| `console.environmentId`, `console.tenantId` | `local` (from `observer.environmentId`), `platform` | Authorization scope: sessions only see observations of this environment. With the bundled observer (default) it follows `observer.environmentId`. With an external Producer set it to the Producer's `environmentId` (required). Without any Producer it is the built-in sample's `community-preview`. |
 | `console.sessionEpoch`, `console.authorizationRevision` | `<release>-1`, `v1` | Changing either ends all sessions. |
-| `identity.local.enabled` | `true` | Local accounts; TOTP per Settings → Security. When enabled, the Console serves HTTPS itself with a certificate from the chart CA. |
+| `identity.local.enabled` | `true` | Local accounts. When enabled, the Console serves HTTPS itself with a certificate from the chart CA. |
+| `security.localTotp` | `disabled` | TOTP for Local accounts is optional and off on a fresh installation. A Super Admin can require it in Settings → Security. |
+| `security.idleMinutes` / `security.maximumMinutes` | `60` / `480` | Session idle timeout and lifetime (defaults and ceilings for Settings → Security). |
 | `identity.oidc.*` | off | `issuer`, `clientId` and `providerId`, plus `existingSecret` holding the keys `client-secret` and `subjects.json`. Optional: `caSecret` (key `ca.crt`) and `requiredAmr`. |
+| `observer.enabled` | `true` | Bundled read-only observer for the cluster the Console runs on. See below. |
+| `addOns.enabled` | `[resource-explorer, observability, security-posture, resource-map]` | Add-ons this installation shows. See below. |
+| `registration.enabled` | `false` | Register Existing Cluster. The Console shows Super Admins how to enable it. See below. |
+| `okai.enabled` | `false` | Ask OKAI. The OK AI Hub shows Not configured until it is enabled. See below. |
 | `postgresql.mode` | `bundled` | `bundled` or `external`. |
+| `postgresql.bundled.persistence.size` / `storageClass` | `5Gi` / empty (cluster default StorageClass) | See the storage prerequisite under Install. |
 | `postgresql.bundled.persistence.retainOnUninstall` | `false` | `true` keeps the PVC and the generated Secrets on uninstall, so a reinstall reuses them. |
-| `postgresql.external.host` / `port` / `existingSecret` | — | `existingSecret` holds the keys `admin-username`, `admin-password` and `ca.pem`. |
-| `producer.enabled` | `false` | Console→Producer mutual TLS. See below. |
+| `postgresql.external.host` / `port` / `existingSecret` | —, `5432`, — | `existingSecret` holds the keys `admin-username`, `admin-password` and `ca.pem`. |
+| `producer.enabled` | `false` | Console→external Producer mutual TLS, instead of the bundled observer. See below. |
 | `networkPolicy.ingressFrom` | `[]` | Peers allowed to reach the Console, such as your ingress controller. Without an entry only `kubectl port-forward` reaches it. |
 | `networkPolicy.extraEgress` | `[]` | Additional egress, for example your OIDC issuer. |
 | `ingress.*` | off | `host` defaults to the origin host. Point your controller at the HTTPS backend when Local identity is enabled. |

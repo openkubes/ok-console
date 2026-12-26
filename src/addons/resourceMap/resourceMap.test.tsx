@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ResourceInventory } from '../../../bff/resourceInventory.mjs'
 import overviewExample from '../../../contracts/presentation/v0alpha1/examples/platform-overview.json'
+import { ConsoleDataError } from '../../data/bffAdapter'
 import { consoleData } from '../../data/consoleData'
 import { platformFixture } from '../../data/fixtures'
 import type { PlatformSnapshot } from '../../domain/contracts'
@@ -163,6 +164,79 @@ describe('Resource Map add-on', () => {
     for (const button of screen.getAllByRole('button', { name: /^(Service|Deployment|StatefulSet|DaemonSet|CronJob|ReplicaSet|Job|Node|PersistentVolumeClaim) / })) {
       expect(button).toHaveClass(/map-tone-(failed|pending)/)
     }
+  })
+
+  // Founder acceptance (v0.1.1): a background refresh (a new accepted snapshot every 30 s) replaced the map with a
+  // loading state and remounted it, so Issues only, search, zoom and the open details were lost.
+  it('keeps every user selection through several consecutive background refreshes', async () => {
+    const answers: Array<() => void> = []
+    consoleData.getResourceInventory = vi.fn((clusterId: string) => new Promise(resolve => {
+      answers.push(() => resolve({ resources: resourceInventoryFixture(clusterId, observedAt) as ResourceInventory }))
+    })) as typeof consoleData.getResourceInventory
+    const onSessionEnded = vi.fn()
+    const view = render(<ResourceMap data={snapshot()} generation={1} onSessionEnded={onSessionEnded}/>)
+    await act(async () => answers[0]())
+    await screen.findByRole('group', { name: /^Resource map of / })
+    fireEvent.click(screen.getByRole('checkbox', { name: /Issues only/ }))
+    // Search for the name of one resource with an issue, so the filtered map is not empty.
+    const issue = screen.getAllByRole('button', { name: /^(Deployment|StatefulSet|DaemonSet|CronJob|Job|ReplicaSet|Pod) / })[0]
+    const term = /^\S+ (?:\S+\/)?([^,\s]+)/.exec(issue.getAttribute('aria-label') ?? issue.textContent ?? '')![1]
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Find by name' }), { target: { value: term } })
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    const shown = screen.getByText(/ of 27 resources$/).textContent
+    fireEvent.click(screen.getAllByRole('button', { name: new RegExp(`^\\S+ (\\S+/)?${term}`) })[0])
+    const inspector = screen.getByRole('complementary').getAttribute('aria-labelledby')
+    const selected = () => {
+      expect(screen.getByRole('checkbox', { name: /Issues only/ })).toBeChecked()
+      expect(screen.getByRole('searchbox', { name: 'Find by name' })).toHaveValue(term)
+      expect(screen.getByText('120 %')).toBeInTheDocument()
+      expect(screen.getByText(/ of 27 resources$/).textContent).toBe(shown)
+      expect(screen.getByRole('complementary').getAttribute('aria-labelledby')).toBe(inspector)
+      expect(screen.queryByText(/Loading the resource inventory/)).not.toBeInTheDocument()
+    }
+    for (let generation = 2; generation <= 5; generation++) {
+      const data = snapshot()
+      data.generatedAt = `2026-12-24T10:00:${String(generation * 10).padStart(2, '0')}Z`
+      view.rerender(<ResourceMap data={data} generation={generation} onSessionEnded={onSessionEnded}/>)
+      selected() // while the refresh is read
+      await act(async () => answers[generation - 1]())
+      selected() // after the new answer
+    }
+    expect(consoleData.getResourceInventory).toHaveBeenCalledTimes(5) // refresh is not disabled
+    expect(onSessionEnded).not.toHaveBeenCalled()
+  })
+
+  it('withdraws the map at once when a background refresh is denied, and when the cluster turns stale', async () => {
+    let deny: (error: unknown) => void = () => {}
+    serve()
+    const view = render(<ResourceMap data={snapshot()} generation={1} onSessionEnded={vi.fn()}/>)
+    await screen.findByRole('group', { name: /^Resource map of / })
+    consoleData.getResourceInventory = vi.fn(() => new Promise((_, fail) => { deny = fail })) as typeof consoleData.getResourceInventory
+    view.rerender(<ResourceMap data={snapshot()} generation={2} onSessionEnded={vi.fn()}/>)
+    await act(async () => deny(new ConsoleDataError('Forbidden', 'FORBIDDEN', false)))
+    expect(screen.queryByRole('group', { name: /^Resource map of / })).not.toBeInTheDocument()
+    expect(screen.getByText(/you don.t have access to the resources/)).toBeInTheDocument()
+    serve()
+    view.rerender(<ResourceMap data={snapshot()} generation={3} onSessionEnded={vi.fn()}/>)
+    await screen.findByRole('group', { name: /^Resource map of / })
+    const stale = snapshot()
+    for (const cluster of stale.clusters) cluster.freshness = 'Stale'
+    view.rerender(<ResourceMap data={stale} generation={4} onSessionEnded={vi.fn()}/>)
+    expect(screen.queryByRole('group', { name: /^Resource map of / })).not.toBeInTheDocument()
+    expect(screen.getByText(/out of date/)).toBeInTheDocument()
+  })
+
+  it('keeps the reader\'s filters when a stale observation briefly withholds the map', async () => {
+    serve()
+    const view = render(<ResourceMap data={snapshot()} generation={1} onSessionEnded={vi.fn()}/>)
+    await screen.findByRole('group', { name: /^Resource map of / })
+    fireEvent.click(screen.getByRole('checkbox', { name: /Issues only/ }))
+    const stale = snapshot()
+    for (const cluster of stale.clusters) cluster.freshness = 'Stale'
+    view.rerender(<ResourceMap data={stale} generation={2} onSessionEnded={vi.fn()}/>)
+    expect(screen.queryByRole('checkbox', { name: /Issues only/ })).not.toBeInTheDocument()
+    view.rerender(<ResourceMap data={snapshot()} generation={3} onSessionEnded={vi.fn()}/>)
+    expect(await screen.findByRole('checkbox', { name: /Issues only/ })).toBeChecked()
   })
 
   it('zooms with the toolbar and the keyboard', async () => {

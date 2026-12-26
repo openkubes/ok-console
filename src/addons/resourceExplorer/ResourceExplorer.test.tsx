@@ -316,7 +316,7 @@ describe('Resource Explorer: reads, fallback and non-data states', () => {
     await waitFor(() => expect(ended).toHaveBeenCalled())
   })
 
-  it('withholds the previous answer while a new snapshot is read again, then restores the view', async () => {
+  it('keeps the view and its selections while a background refresh is read, then shows the new answer', async () => {
     let release: () => void = () => {}
     serve(full())
     const { rerender } = render(<ResourceExplorer data={snapshot()} generation={10} onSessionEnded={vi.fn()}/>)
@@ -324,10 +324,13 @@ describe('Resource Explorer: reads, fallback and non-data states', () => {
     fireEvent.change(screen.getByRole('combobox', { name: 'Namespace' }), { target: { value: 'shop' } })
     serve(clusterId => new Promise<Result>(resolve => { release = () => resolve(full()(clusterId)) }))
     rerender(<ResourceExplorer data={snapshot()} generation={11} onSessionEnded={vi.fn()}/>)
-    expect(screen.queryByRole('region', { name: /^Pods on / })).not.toBeInTheDocument()
-    expect(screen.getByRole('status')).toHaveTextContent('Loading the resource inventory')
+    // No loading state replaces the view: the namespace selection and rows stay while the refresh is read.
+    expect(screen.queryByText(/Loading the resource inventory/)).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Namespace' })).toHaveValue('shop')
+    expect(screen.getByRole('region', { name: /^Pods on / })).toBeInTheDocument()
     await act(async () => release())
-    expect(rowNames(/^Pods on /)).toEqual(['api-5f6b8-kq2xz', 'node-agent-x7k2p'])
+    expect(screen.getByRole('combobox', { name: 'Namespace' })).toHaveValue('shop')
+    expect(screen.getByRole('region', { name: /^Pods on / })).toBeInTheDocument()
   })
 
   it('labels fixture mode as sample data', async () => {

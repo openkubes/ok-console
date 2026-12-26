@@ -1,8 +1,35 @@
 /* OpenKubes UI tokens v1. The host chooses a theme with data-ui. */
+
+/* Inter (SIL OFL 1.1, see src/assets/fonts/Inter-OFL-LICENSE.txt), bundled and served by the Console itself:
+   no external font service. One variable file covers every weight. */
+@font-face {
+  font-family: 'Inter Variable';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('../../../assets/fonts/inter-latin-wght-normal.woff2') format('woff2-variations'), url('../../../assets/fonts/inter-latin-wght-normal.woff2') format('woff2');
+}
+
+/* Typography (Console 0.1.1): one family, three weights and one scale for every theme and screen. */
+:root {
+  --ui-font: 'Inter Variable', Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --ui-font-heading: var(--ui-font);
+  --ui-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ui-weight-regular: 400;
+  --ui-weight-medium: 500;
+  --ui-weight-semibold: 600;
+  --ui-text-xs: 12px;
+  --ui-text-sm: 13px;
+  --ui-text-md: 14px;
+  --ui-text-lg: 16px;
+  --ui-text-xl: 18px;
+  --ui-text-2xl: 22px;
+  --ui-text-3xl: 28px;
+  --ui-leading-tight: 1.25;
+  --ui-leading: 1.5;
+}
+
 [data-ui] {
-  --ui-font: Inter, ui-sans-serif, system-ui, sans-serif;
-  --ui-font-heading: 'Space Grotesk', var(--ui-font);
-  --ui-font-mono: 'JetBrains Mono', ui-monospace, monospace;
   --ui-space-1: 4px;
   --ui-space-2: 8px;
   --ui-space-3: 12px;

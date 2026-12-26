@@ -1,7 +1,7 @@
 /* GitOps and Skills roadmap preview. Theme tokens only (light, Midnight, Solarized). */
 .roadmap-page { display: flex; flex-direction: column; gap: 24px; max-width: 1080px; }
 .roadmap-badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: -8px; }
-.roadmap-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.roadmap-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: var(--ui-weight-semibold); white-space: nowrap; }
 .roadmap-badge-planned, .roadmap-badge-changes-state { background: var(--ui-warning-bg); color: var(--ui-warning); }
 .roadmap-badge-read-only { background: var(--ui-success-bg); color: var(--ui-success); }
 .roadmap-badge-target { background: var(--ui-accent-soft); color: var(--ui-link); }
@@ -20,14 +20,14 @@
 .roadmap-skills header { justify-content: space-between; }
 .roadmap-kinds ul { margin: 10px 0 0; padding-left: 18px; font-size: 14px; line-height: 1.6; color: var(--ui-text-muted); }
 .roadmap-filters { display: flex; flex-wrap: wrap; gap: 8px; }
-.roadmap-filters button { font: inherit; font-size: 13px; font-weight: 600; min-height: 36px; padding: 7px 14px; border-radius: 999px; cursor: pointer; background: var(--ui-surface); color: var(--ui-text); border: 1px solid var(--ui-control-border, var(--ui-border)); }
+.roadmap-filters button { font: inherit; font-size: 13px; font-weight: var(--ui-weight-semibold); min-height: 36px; padding: 7px 14px; border-radius: 999px; cursor: pointer; background: var(--ui-surface); color: var(--ui-text); border: 1px solid var(--ui-control-border, var(--ui-border)); }
 .roadmap-filters button[aria-pressed='true'] { background: var(--ui-accent); color: var(--ui-on-accent); border-color: var(--ui-accent); }
 .roadmap-filters button:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
 .roadmap-skills { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 .roadmap-skills article { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; }
 .roadmap-skills p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--ui-text-muted); }
 .roadmap-skills .roadmap-verified { font-size: 13px; border-top: 1px solid var(--ui-border); padding-top: 10px; margin-top: auto; }
-.roadmap-verified strong { color: var(--ui-text); font-weight: 600; }
+.roadmap-verified strong { color: var(--ui-text); font-weight: var(--ui-weight-semibold); }
 .roadmap-built { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 .roadmap-built li { border: 1px dashed var(--ui-control-border, var(--ui-border)); border-radius: var(--ui-radius, 10px); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; line-height: 1.5; color: var(--ui-text-muted); }
 .roadmap-built strong { color: var(--ui-text); }

@@ -63,13 +63,23 @@ const sessionKey = (session: object) => {
   return key
 }
 
+// Built-in add-ons promoted to the primary navigation (Console 0.1.1), in this order. Only enabled add-ons are listed;
+// the catalog under Extensions keeps listing every add-on of the release, including future ones.
+const PRIMARY_ADD_ONS: ReadonlyArray<{ id: string, caption: string }> = [
+  { id: 'resource-explorer', caption: 'Workloads & resources' },
+  { id: 'resource-map', caption: 'Declared relationships' },
+  { id: 'observability', caption: 'Health & events' },
+  { id: 'security-posture', caption: 'Observed indicators' },
+]
+const primary = (id?: string) => PRIMARY_ADD_ONS.some(item => item.id === id)
+
 function AddOnPage({ addOn, data, generation, session, currentSession, onSessionEnded }: {
   addOn: AddOn; data: PlatformSnapshot; generation: number; session: object; currentSession: RefObject<object | undefined>; onSessionEnded: () => void
 }) {
   // A late authentication failure from an earlier session must never end the current one.
   const ended = useCallback(() => { if (currentSession.current === session) onSessionEnded() }, [currentSession, session, onSessionEnded])
   return <>
-    <a className="back-button addon-back" href="#/addons">← All add-ons</a>
+    {!primary(addOn.id) && <a className="back-button addon-back" href="#/addons">← All add-ons</a>}
     <addOn.Page data={data} generation={generation} onSessionEnded={ended}/>
   </>
 }
@@ -92,8 +102,29 @@ export function AddOns({ data, generation, session, onSessionEnded, addOns: give
   </Suspense>
 }
 
-// The permanent sidebar entry. The catalog is the current page; an open add-on is a location within Add-ons.
+// The permanent catalog entry under Extensions. The catalog is the current page; an open add-on that is not in the
+// primary navigation is a location within Add-ons.
 export function AddOnsNavLink({ active, icon, addOns: given }: { active: boolean; icon: ReactNode; addOns?: readonly AddOn[] }) {
   const { addOn } = useSelectedAddOn(useEnabledAddOns(given))
-  return <a href="#/addons" aria-current={active ? addOn ? 'location' : 'page' : undefined} className={active ? 'active' : ''}>{icon}<span><strong>Add-ons</strong><small>Built-in extensions</small></span></a>
+  const current = active && !primary(addOn?.id)
+  return <a href="#/addons" aria-current={current ? addOn ? 'location' : 'page' : undefined} className={current ? 'active' : ''}>{icon}<span><strong>Add-ons</strong><small>Built-in extensions</small></span></a>
+}
+
+// The primary navigation entries of the promoted add-ons that are enabled for this installation.
+export function AddOnPrimaryLinks({ icon, addOns: given }: { icon: (id: string) => ReactNode; addOns?: readonly AddOn[] }) {
+  const addOns = useEnabledAddOns(given)
+  const { addOn: open } = useSelectedAddOn(addOns)
+  return <>{PRIMARY_ADD_ONS.map(({ id, caption }) => {
+    const addOn = addOns.find(item => item.id === id)
+    if (!addOn) return null
+    const active = open?.id === id
+    return <a key={id} href={addOnHref(id)} aria-current={active ? 'page' : undefined} className={active ? 'active' : ''}>{icon(id)}<span><strong>{addOn.name}</strong><small>{caption}</small></span></a>
+  })}</>
+}
+
+// The page title of the add-on route: the open add-on's name, or Add-ons for the catalog.
+// eslint-disable-next-line react-refresh/only-export-components
+export function useAddOnTitle(given?: readonly AddOn[]) {
+  const { addOn } = useSelectedAddOn(useEnabledAddOns(given))
+  return addOn?.name ?? 'Add-ons'
 }

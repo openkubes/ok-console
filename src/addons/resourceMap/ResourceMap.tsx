@@ -16,20 +16,26 @@ const readAddress = (): Address => { const query = readQuery(); return { cluster
 const ALL = new Set<Category>(CATEGORIES.map(item => item.key))
 const HEALTH = [{ tone: 'ready', label: 'Healthy' }, { tone: 'pending', label: 'Progressing or pending' }, { tone: 'failed', label: 'Failed' }, { tone: 'unknown', label: 'Unknown' }]
 
-function Topology({ inventory, clusterId, clusterName, namespace }: { inventory: ObservedResourceInventory, clusterId: string, clusterName: string, namespace: string }) {
+// The reader's selections on the map. Kept by the page, not the map, so a stale observation that briefly withholds the
+// map does not reset them; a new cluster or namespace starts from the defaults.
+type MapFilters = { categories: ReadonlySet<Category>, search: string, issuesOnly: boolean, selected?: string }
+const DEFAULT_FILTERS: MapFilters = { categories: ALL, search: '', issuesOnly: false }
+
+function Topology({ inventory, clusterId, clusterName, namespace, filters, onFilters }: { inventory: ObservedResourceInventory, clusterId: string,
+  clusterName: string, namespace: string, filters: MapFilters, onFilters: (value: MapFilters) => void }) {
   const graph = useMemo(() => buildGraph(inventory, namespace), [inventory, namespace])
-  const [categories, setCategories] = useState<ReadonlySet<Category>>(ALL)
-  const [search, setSearch] = useState('')
-  const [issuesOnly, setIssuesOnly] = useState(false)
-  const [selected, setSelected] = useState<string>()
+  const { categories, search, issuesOnly, selected } = filters
+  const setSearch = (value: string) => onFilters({ ...filters, search: value })
+  const setIssuesOnly = (value: boolean) => onFilters({ ...filters, issuesOnly: value })
+  const setSelected = (value?: string) => onFilters({ ...filters, selected: value })
   const visible = useMemo(() => filterGraph(graph, { categories, search, issuesOnly }), [graph, categories, search, issuesOnly])
   const selection = visible.nodes.find(node => node.id === selected)
   const issues = graph.nodes.filter(isIssue).length
-  const toggle = (key: Category) => setCategories(current => {
-    const next = new Set(current)
+  const toggle = (key: Category) => {
+    const next = new Set(categories)
     if (!next.delete(key)) next.add(key)
-    return next
-  })
+    onFilters({ ...filters, categories: next })
+  }
   const count = (key: Category) => graph.nodes.filter(node => node.category === key).length
   return <>
     <p className="addon-explainer" role="note"><strong>Declared relationships, not traffic.</strong> Every connector comes from a field of a
@@ -89,6 +95,8 @@ export default function ResourceMap({ data, generation, onSessionEnded }: AddOnP
   }, [])
   const scope = useInventoryScope(data, generation, onSessionEnded, address)
   const { cluster, live, name, namespace, state } = scope
+  const [filters, setFilters] = useState<{ scope: string, value: MapFilters }>()
+  const filterScope = `${cluster?.id}/${namespace}`
   return <>
     <PageHeader eyebrow="Add-on" title="Resource Map"
       description="An interactive, read-only map of one cluster: how Services, workloads, Pods, Nodes and storage are declared to relate, with their health."/>
@@ -97,7 +105,8 @@ export default function ResourceMap({ data, generation, onSessionEnded }: AddOnP
         The map shows only resources the Console server released to this session, and only relationships between them: a hidden resource is never drawn
         or named. Nodes are cluster-scoped and stay on the map when a namespace is selected.
       </ScopeBar>
-      {state ?? (live && cluster && <Topology key={`${cluster.id}/${namespace}`} inventory={live} clusterId={cluster.id} clusterName={name} namespace={namespace}/>)}
+      {state ?? (live && cluster && <Topology key={filterScope} inventory={live} clusterId={cluster.id} clusterName={name} namespace={namespace}
+        filters={filters?.scope === filterScope ? filters.value : DEFAULT_FILTERS} onFilters={value => setFilters({ scope: filterScope, value })}/>)}
     </section>
   </>
 }

@@ -98,9 +98,12 @@ export function MapCanvas({ graph, selected, onSelect, label, reserve = 0 }: {
     else if (event.key === 'Escape') onSelect(undefined)
   }
 
-  // Keep the selected card in view, clear of the overlay.
+  // Keep the selected card in view, clear of the overlay: when the selection or the frame changes, not on a background
+  // refresh (a new inventory rebuilds byId with the same content and must not pan the reader's view back).
+  const byIdRef = useRef(byId)
+  byIdRef.current = byId
   useEffect(() => {
-    const card = selected ? byId.get(selected) : undefined
+    const card = selected ? byIdRef.current.get(selected) : undefined
     if (!card || !width) return
     setView(current => {
       const left = card.x * current.k + current.x, right = (card.x + CARD.width) * current.k + current.x
@@ -110,7 +113,7 @@ export function MapCanvas({ graph, selected, onSelect, label, reserve = 0 }: {
       touched.current = true
       return { ...current, x: current.x + dx }
     })
-  }, [selected, byId, width, reserve])
+  }, [selected, width, reserve])
   const path = useMemo(() => selected ? lineage(graph, selected) : undefined, [graph, selected])
   const select = (id: string) => onSelect(id === selected ? undefined : id)
   return <div className="map-canvas">

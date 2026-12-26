@@ -66,7 +66,7 @@ describe('useWorkloadInventory lifecycle', () => {
     expect(view.result.current.inventory?.clusterId).toBe(second.id)
   })
 
-  it('withholds released rows while a newer snapshot is read and reports a 403 as denied', async () => {
+  it('keeps released rows while a background refresh of the same cluster is read, and a 403 then withdraws them', async () => {
     const reads = pendingReads()
     const onSessionEnded = vi.fn()
     const view = renderHook(({ data, generation }) => useWorkloadInventory(data, generation, data.clusters[0], onSessionEnded),
@@ -74,9 +74,12 @@ describe('useWorkloadInventory lifecycle', () => {
     reads[0].resolve(inventory(platformFixture.clusters[0].id))
     await settle()
     expect(view.result.current.liveInventory?.clusterId).toBe(platformFixture.clusters[0].id)
-    // A new authorized snapshot (for example after an authorization change) releases nothing until the BFF answers again.
+    // A background refresh of the same cluster (same mounted view, so the same session) keeps the last answer until the
+    // BFF answers again; the view and its filters stay mounted. The new read is still made.
     view.rerender({ data: snapshot('2026-12-24T10:00:30Z'), generation: 2 })
-    expect(view.result.current).toMatchObject({ inventory: undefined, liveInventory: undefined, loading: true, denied: false })
+    expect(reads).toHaveLength(2)
+    expect(view.result.current).toMatchObject({ loading: false, denied: false })
+    expect(view.result.current.liveInventory?.clusterId).toBe(platformFixture.clusters[0].id)
     reads[1].reject(new ConsoleDataError('Forbidden', 'FORBIDDEN', false))
     await settle()
     expect(view.result.current).toMatchObject({ inventory: undefined, liveInventory: undefined, loading: false, denied: true })
@@ -135,7 +138,7 @@ describe('useWorkloadInventory lifecycle', () => {
     expect(view.result.current.liveInventory).toBeDefined()
     view.rerender({ data: snapshot(), generation: 8 })
     expect(reads).toHaveLength(2)
-    expect(view.result.current).toMatchObject({ liveInventory: undefined, loading: true })
+    expect(view.result.current.liveInventory).toBeDefined()
     reads[1].reject(new ConsoleDataError('Forbidden', 'FORBIDDEN', false))
     await settle()
     expect(view.result.current).toMatchObject({ liveInventory: undefined, denied: true })

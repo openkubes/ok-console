@@ -90,9 +90,9 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     try { authorization = await reauthorize() } catch { return { unavailable: 'forbidden' } }
     if (authorization?.allowed !== true || authorization.sessionId !== context.sessionId) return { unavailable: 'forbidden' }
     try {
-      const { enrollment } = await kubeconfig.prepare({ operation: 'native', clusterId, authorization, source: { readSnapshot: readCatalogue },
+      const { enrollment, binding } = await kubeconfig.prepare({ operation: 'native', clusterId, authorization, source: { readSnapshot: readCatalogue },
         now: () => new Date(now()), reauthorize })
-      return { target: { profile, native, issuer, enrollment } }
+      return { target: { profile, native, issuer, enrollment, binding } }
     } catch (error) {
       if (error instanceof KubeconfigAuthorizationDenied) return { unavailable: 'forbidden' }
       if (error instanceof KubeconfigDenied && error.reason !== 'OBSERVATION_UNVERIFIED') return { unavailable: 'not-offered' }
@@ -146,10 +146,13 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     const grantId = randomUUID()
     const anchorName = `${mapping.serviceAccount.name}-cred-${grantId.replaceAll('-', '')}`
     // The grant records the route of the enrollment it is issued on (for Outbound the enrollment's route_id), so the
-    // 020 cluster guard and the reconciler find it from that enrollment.
-    const routeId = t.enrollment.route_id
+    // 020 cluster guard and the reconciler find it from that enrollment. A Local Cluster grant has no enrollment: its
+    // binding is the Local Cluster UID pin (030), and retireLocal withdraws it when that binding no longer holds.
+    const local = native.local === true
+    if (local !== (t.binding?.kind === 'Local')) return null
+    const routeId = local ? null : t.enrollment.route_id
     const grant = { grant_id: grantId, account_id: accountIdOf(subject), revision: native.generation, lifetime_seconds: native.lifetimeSeconds,
-      route_id: routeId, cluster_uid: profile.clusterUid, enrollment_id: native.enrollmentId,
+      route_id: routeId, cluster_uid: profile.clusterUid, enrollment_id: local ? null : native.enrollmentId, binding: local ? 'Local' : 'Enrollment',
       service_account: mapping.serviceAccount.name, service_account_uid: mapping.serviceAccount.uid, anchor_name: anchorName }
     const journaled = await store.journal(grant, requestId)
     if (journaled.capped) return { capped: true, limit: journaled.limit }
@@ -197,23 +200,28 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     let delivered = false
     try {
       const current = await recheck()
-      delivered = Boolean(current?.enrollment) && await store.issue(grantId, { requestId, expiresAt, authorized: async (db) => {
+      const bound = local ? current?.binding?.kind === 'Local' && current.binding.clusterUid === profile.clusterUid : Boolean(current?.enrollment)
+      delivered = bound && await store.issue(grantId, { requestId, expiresAt, authorized: async (db) => {
         if (subject.method === 'Local') {
           const { rows: [account] } = await db.query(`SELECT enabled, revision, super_admin FROM ok_identity.accounts WHERE id = $1 FOR SHARE`, [grant.account_id])
           if (account?.enabled !== true || `local:${grant.account_id}:${account.revision}` !== context.authorizationRevision) return false
           // The owner-authorized administration mapping holds only while the account is still a Super Admin.
           if (mapping.superAdmin && account.super_admin !== true) return false
         }
-        const row = current.enrollment
-        // The shared row lock goes through the narrowly scoped definer function (023), so the issuing login needs no
-        // UPDATE privilege on enrollments. The pin is the one the fence verified: the Pull server certificate, or the
-        // Outbound connector's peer fingerprint.
-        const method = row.connection_method
-        const pin = method === 'Pull' ? row.server_certificate : method === 'Outbound' ? row.peer_fingerprint : null
-        if (row.intent_id !== native.enrollmentId || row.route_id !== routeId || typeof pin !== 'string' || !pin) return false
-        const { rows: [enrolled] } = await db.query(`SELECT ok_console.native_lock_binding($1, $2, $3, $4, $5, $6, $7) AS locked`,
-          [routeId, native.enrollmentId, profile.clusterUid, environmentId, tenantId, method, pin])
-        if (enrolled?.locked !== true) return false
+        // A Local Cluster binding is installation configuration (the UID pin, verified by the fence just now): there is
+        // no enrollment row that a concurrent revocation could change, so only the enrollment lock is skipped.
+        if (!local) {
+          const row = current.enrollment
+          // The shared row lock goes through the narrowly scoped definer function (023), so the issuing login needs no
+          // UPDATE privilege on enrollments. The pin is the one the fence verified: the Pull server certificate, or the
+          // Outbound connector's peer fingerprint.
+          const method = row.connection_method
+          const pin = method === 'Pull' ? row.server_certificate : method === 'Outbound' ? row.peer_fingerprint : null
+          if (row.intent_id !== native.enrollmentId || row.route_id !== routeId || typeof pin !== 'string' || !pin) return false
+          const { rows: [enrolled] } = await db.query(`SELECT ok_console.native_lock_binding($1, $2, $3, $4, $5, $6, $7) AS locked`,
+            [routeId, native.enrollmentId, profile.clusterUid, environmentId, tenantId, method, pin])
+          if (enrolled?.locked !== true) return false
+        }
         const digest = /^sha256:([A-Za-z0-9_-]{43})$/.exec(context.sessionId ?? '')?.[1]
         if (!digest) return false
         // A Local session is locked directly (the canonical login sees its operator's sessions). An OIDC session goes
@@ -242,7 +250,10 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     // Interrupted issuance: never minted from, never deleted by name. A known anchor UID is queued for deletion; an
     // unknown one needs the administrator cleanup of the journaled name.
     // A revoked or replaced enrollment withdraws every credential issued on it (issuance is already refused by 023).
-    await store.retire({ enrollmentId: profile.nativeIssuer.enrollmentId, clusterUid: profile.clusterUid, requestId: randomUUID() })
+    // Local Cluster credentials are withdrawn by retireLocal in reconcile(), never exempted.
+    if (!profile.nativeIssuer.local) {
+      await store.retire({ enrollmentId: profile.nativeIssuer.enrollmentId, clusterUid: profile.clusterUid, requestId: randomUUID() })
+    }
     // OK-269 Q1 follow-up: credentials of withdrawn full administration are queued for revocation (and so stop counting
     // toward the per-user limit): all of them when the owner switch is off or Kubernetes denies the Super Admin
     // ServiceAccount, and those of an earlier ServiceAccount UID when it was re-created. Never on 'unknown'.
@@ -279,7 +290,13 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     }
   }
 
-  const reconcile = async () => { await Promise.allSettled(registry.clusters().map(clusterId => reconcileCluster(clusterId))) }
+  // Local Cluster credentials whose binding no longer holds (another UID pin, or no enabled Local profile) are queued for
+  // revocation first, on every pass, independently of any issuer; then every cluster's pass runs as before.
+  const localUid = [...byCluster.values()].find(profile => profile.nativeIssuer.local && profile.nativeIssuer.enabled)?.clusterUid ?? null
+  const reconcile = async () => {
+    try { await store.retireLocal({ keepClusterUid: localUid, requestId: randomUUID() }) } catch { /* retried on the next pass */ }
+    await Promise.allSettled(registry.clusters().map(clusterId => reconcileCluster(clusterId)))
+  }
 
   return {
     clusters: () => [...byCluster.keys()],

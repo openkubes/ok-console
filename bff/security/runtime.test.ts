@@ -177,6 +177,7 @@ describe('session runtime configuration', () => {
 
   it('reports readiness only when PostgreSQL and the required session schema are available', async () => {
     const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ ready: true }] })
       .mockRejectedValueOnce(new Error('database unavailable'))
     const runtime = await createSessionRuntime({
@@ -187,8 +188,11 @@ describe('session runtime configuration', () => {
       storeFactory: () => ({ authorize: vi.fn() }),
     })
 
+    // A live-source start first withdraws Local Cluster credentials whose binding no longer holds (here: no Local profile).
+    expect(query.mock.calls[0][0]).toContain("binding = 'Local'")
+    expect(query.mock.calls[0][1]?.[0]).toBeNull()
     await expect(runtime.ready()).resolves.toBe(true)
-    expect(query.mock.calls[0][1]).toEqual([['ok_console.sessions']])
+    expect(query.mock.calls[1][1]).toEqual([['ok_console.sessions']])
     await expect(runtime.ready()).resolves.toBe(false)
   })
 

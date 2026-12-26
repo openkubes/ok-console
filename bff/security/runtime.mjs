@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { loadAccessProfile } from '../../access-gateway/profile.mjs'
 import { createGatewayConsoleAdapter } from '../accessGateway/console.mjs'
 import { createLocalGatewayStore } from '../accessGateway/store.mjs'
@@ -310,9 +311,11 @@ export const createSessionRuntime = async ({
   }
   const accessEnabled = accessFile !== undefined && ordinaryLocal && env.OK_CONSOLE_DEPLOYMENT_POLICY === undefined &&
     env.OK_CONSOLE_ENROLLMENT_FILE !== undefined && env.OK_CONSOLE_OBSERVED_STATE_MODE === 'openkubes'
+  // Registered clusters need live enrollment; the Local Cluster needs the primary source pinned to its kube-system UID.
   if (profileFile !== undefined && (mode !== 'postgres' || env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes' ||
-      env.OK_CONSOLE_ENROLLMENT_FILE === undefined || env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true' || fixtureOidcSessions)) {
-    throw new SessionRuntimeConfigurationError('Kubeconfig access profiles require live enrollment and PostgreSQL sessions.')
+      (env.OK_CONSOLE_ENROLLMENT_FILE === undefined && !env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID) ||
+      env.OK_CONSOLE_DEV_PROTOTYPE_ENABLED === 'true' || fixtureOidcSessions)) {
+    throw new SessionRuntimeConfigurationError('Kubeconfig access profiles require live enrollment or a pinned Local Cluster, and PostgreSQL sessions.')
   }
   if (mode === 'disabled') {
     if ((env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled') !== 'disabled') {
@@ -704,6 +707,82 @@ export const createSessionRuntime = async ({
     }
   }
 
+  // Native access (ADR-046): registered clusters (with enrollment settings) and the Local Cluster (with the primary UID pin).
+  let localKeep = null
+  const wireNative = async (settings, store) => {
+    // Native credentials record their binding (030): fail closed before any native path starts without it.
+    await localPool.query('SELECT binding FROM ok_console.local_gateway_credentials LIMIT 0')
+    // A native profile may name an Outbound cluster only where Outbound registration is configured; it is then scoped
+    // to this installation's environment and tenant and bound at runtime to the enrollment row with its cluster UID.
+    // A Local profile (the Local Cluster, never enrolled) is accepted only where the primary source is pinned to the
+    // hosting cluster's kube-system UID; it is then scoped to this installation's environment and tenant.
+    const localPin = env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID
+    const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader, {
+      ...(settings.outbound ? { outbound: { environmentId, tenantId } } : {}),
+      ...(localPin ? { local: { clusterUid: localPin, environmentId, tenantId } } : {}) })
+    localKeep = [...profiles.values()].find(profile => profile.nativeIssuer?.local && profile.nativeIssuer.enabled)?.clusterUid ?? null
+    directoryKubernetesAccounts = nativeEntries(profiles)
+    const nativeAssigned = nativeAssignments(profiles, directoryFederated)
+    const gatewayAssigned = accessEnabled && settings.outbound ? async () => {
+      try {
+        const profile = await loadAccessProfile(accessFile)
+        return profile.environmentId === environmentId && profile.tenantId === tenantId ? gatewayAssignment(profile) : []
+      } catch { return [] }
+    } : async () => []
+    // Direct management (I2a) needs the ordinary Local identity management surface (Super Admin), which the in-cluster
+    // Kubernetes Local profiles do not serve. A cluster's writer is optional: without a ready one, it is read-only.
+    // OK-269 Q3: renewed issuer and writer tokens survive restarts and upgrades, sealed with a key derived from the
+    // envelope key (custody.mjs). Any custody failure falls back to the mounted seed.
+    const custody = createIssuerCustody({ pool: localPool, keys, primaryKeyId, environmentId, tenantId })
+    if (identity && !kubernetesLocal) {
+      writers = createIssuerRegistry({ custody })
+      await writers.sync(new Map([...profiles].filter(([, profile]) => profile.nativeIssuer?.enabled && profile.nativeIssuer.writer)
+        .map(([routeId, profile]) => [routeId, writerProfileOf(profile)])))
+      accessAssignments = createAccessAssignments({ store: createAssignmentStore(localPool, { environmentId, tenantId }), profiles, writers,
+        fileEntries: nativeAssigned, federated: () => directoryFederated, environmentId, tenantId, protectedNamespaces,
+        onWithdrawn: (clusterId, serviceAccount) => decisions.forget?.(clusterId, serviceAccount) })
+    }
+    const consoleAssigned = async () => accessAssignments ? accessAssignments.entries() : []
+    assignments = async () => [...nativeAssigned, ...await consoleAssigned(), ...await gatewayAssigned()]
+    if (profiles.size) kubeconfig = createKubeconfigService({
+      profiles, routes: settings.routes, store, pepper: authenticationAuditPepper, outbound: settings.outbound,
+      primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
+    })
+    // ADR-046 amendment (two-role access): one isolated native issuer per explicitly enabled cluster. Optional and
+    // independent of the OIDC kubeconfig and the Local gateway; a cluster without an enabled nativeIssuer has none.
+    // It reuses the OIDC kubeconfig's target, freshness and reauthorization fence.
+    // Fail closed for issuance, keep revocation operational: without the reviewed lock functions (023, 019; missing,
+    // unsafe or not granted), or if it cannot be checked at startup, no native credential is issued until a restart
+    // passes the check. Listing, revocation and anchor reconciliation of credentials issued earlier stay available
+    // with their unchanged issuer, audit, cluster and UID fences. Every other path is unaffected.
+    const nativeEnabled = !isolatedLocal && [...profiles.values()].some(profile => profile.nativeIssuer?.enabled)
+    const nativeLock = nativeEnabled && await nativeLocksReady(localPool).catch(() => false)
+    if (nativeEnabled && !nativeLock) console.error(JSON.stringify({ event: 'NATIVE_ISSUANCE_DISABLED', cause: 'LOCK_FUNCTIONS_UNAVAILABLE' }))
+    if (nativeEnabled) {
+      const registry = createIssuerRegistry({ custody })
+      await registry.sync(profiles)
+      // R1: LocalSubjectAccessReview with this cluster's native issuer; no issuer or an unready one → deny, cache or not.
+      decisions = createKubernetesDecisions({ ready: clusterId => registry.get(clusterId)?.ready() === true, call: async (clusterId, review) => {
+        const issuer = registry.get(clusterId)
+        if (!issuer) throw new Error('No native issuer for this cluster.')
+        return issuer.call(review)
+      } })
+      const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,
+        authorize: request => authorizer({ request, permission: 'clusters.read', touch: false }),
+        environmentId, tenantId, allowPeer: allowLocalPeer, issuance: () => nativeLock,
+        consoleMapping: async (clusterId, subject) => accessAssignments?.mapping(clusterId, subject),
+        store: createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, environmentId, tenantId, requireDurableAudit: kubernetesLocal }) })
+      // One 15 s pass: native anchor revocations, then the access-assignment reconcile (all-namespaces scope, protected
+      // and no longer eligible namespaces), each cluster independently.
+      const timer = setInterval(() => {
+        void access.reconcile().catch(() => {})
+        void accessAssignments?.reconcile().catch(() => {})
+      }, 15_000)
+      timer.unref?.()
+      nativeAccess = { handler: access.handler, close: () => { clearInterval(timer); registry.stopAll() } }
+    }
+  }
+
   if (env.OK_CONSOLE_ENROLLMENT_FILE !== undefined) {
     try {
       if ((!enrollmentOidc && !ordinaryLocal) || env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes') {
@@ -728,70 +807,7 @@ export const createSessionRuntime = async ({
           }) }
         }
       }
-      // A native profile may name an Outbound cluster only where Outbound registration is configured; it is then scoped
-      // to this installation's environment and tenant and bound at runtime to the enrollment row with its cluster UID.
-      const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader,
-        settings.outbound ? { outbound: { environmentId, tenantId } } : {})
-      directoryKubernetesAccounts = nativeEntries(profiles)
-      const nativeAssigned = nativeAssignments(profiles, directoryFederated)
-      const gatewayAssigned = accessEnabled && settings.outbound ? async () => {
-        try {
-          const profile = await loadAccessProfile(accessFile)
-          return profile.environmentId === environmentId && profile.tenantId === tenantId ? gatewayAssignment(profile) : []
-        } catch { return [] }
-      } : async () => []
-      // Direct management (I2a) needs the ordinary Local identity management surface (Super Admin), which the in-cluster
-      // Kubernetes Local profiles do not serve. A cluster's writer is optional: without a ready one, it is read-only.
-      // OK-269 Q3: renewed issuer and writer tokens survive restarts and upgrades, sealed with a key derived from the
-      // envelope key (custody.mjs). Any custody failure falls back to the mounted seed.
-      const custody = createIssuerCustody({ pool: localPool, keys, primaryKeyId, environmentId, tenantId })
-      if (identity && !kubernetesLocal) {
-        writers = createIssuerRegistry({ custody })
-        await writers.sync(new Map([...profiles].filter(([, profile]) => profile.nativeIssuer?.enabled && profile.nativeIssuer.writer)
-          .map(([routeId, profile]) => [routeId, writerProfileOf(profile)])))
-        accessAssignments = createAccessAssignments({ store: createAssignmentStore(localPool, { environmentId, tenantId }), profiles, writers,
-          fileEntries: nativeAssigned, federated: () => directoryFederated, environmentId, tenantId, protectedNamespaces,
-          onWithdrawn: (clusterId, serviceAccount) => decisions.forget?.(clusterId, serviceAccount) })
-      }
-      const consoleAssigned = async () => accessAssignments ? accessAssignments.entries() : []
-      assignments = async () => [...nativeAssigned, ...await consoleAssigned(), ...await gatewayAssigned()]
-      if (profiles.size) kubeconfig = createKubeconfigService({
-        profiles, routes: settings.routes, store, pepper: authenticationAuditPepper, outbound: settings.outbound,
-        primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
-      })
-      // ADR-046 amendment (two-role access): one isolated native issuer per explicitly enabled cluster. Optional and
-      // independent of the OIDC kubeconfig and the Local gateway; a cluster without an enabled nativeIssuer has none.
-      // It reuses the OIDC kubeconfig's target, freshness and reauthorization fence.
-      // Fail closed for issuance, keep revocation operational: without the reviewed lock functions (023, 019; missing,
-      // unsafe or not granted), or if it cannot be checked at startup, no native credential is issued until a restart
-      // passes the check. Listing, revocation and anchor reconciliation of credentials issued earlier stay available
-      // with their unchanged issuer, audit, cluster and UID fences. Every other path is unaffected.
-      const nativeEnabled = !isolatedLocal && [...profiles.values()].some(profile => profile.nativeIssuer?.enabled)
-      const nativeLock = nativeEnabled && await nativeLocksReady(localPool).catch(() => false)
-      if (nativeEnabled && !nativeLock) console.error(JSON.stringify({ event: 'NATIVE_ISSUANCE_DISABLED', cause: 'LOCK_FUNCTIONS_UNAVAILABLE' }))
-      if (nativeEnabled) {
-        const registry = createIssuerRegistry({ custody })
-        await registry.sync(profiles)
-        // R1: LocalSubjectAccessReview with this cluster's native issuer; no issuer or an unready one → deny, cache or not.
-        decisions = createKubernetesDecisions({ ready: clusterId => registry.get(clusterId)?.ready() === true, call: async (clusterId, review) => {
-          const issuer = registry.get(clusterId)
-          if (!issuer) throw new Error('No native issuer for this cluster.')
-          return issuer.call(review)
-        } })
-        const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,
-          authorize: request => authorizer({ request, permission: 'clusters.read', touch: false }),
-          environmentId, tenantId, allowPeer: allowLocalPeer, issuance: () => nativeLock,
-          consoleMapping: async (clusterId, subject) => accessAssignments?.mapping(clusterId, subject),
-          store: createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, environmentId, tenantId, requireDurableAudit: kubernetesLocal }) })
-        // One 15 s pass: native anchor revocations, then the access-assignment reconcile (all-namespaces scope, protected
-        // and no longer eligible namespaces), each cluster independently.
-        const timer = setInterval(() => {
-          void access.reconcile().catch(() => {})
-          void accessAssignments?.reconcile().catch(() => {})
-        }, 15_000)
-        timer.unref?.()
-        nativeAccess = { handler: access.handler, close: () => { clearInterval(timer); registry.stopAll() } }
-      }
+      await wireNative(settings, store)
       await pool.query('SELECT authentication_method FROM ok_console.cluster_enrollments LIMIT 0')
       await pool.query('SELECT connection_method, peer_fingerprint, outbound_snapshot, enrollment_session_id, terminal_grant_digest, outbound_cluster_name FROM ok_console.cluster_enrollments LIMIT 0')
       enrollment = {
@@ -826,6 +842,27 @@ export const createSessionRuntime = async ({
       await pool.end().catch(() => {})
       throw error
     }
+  } else if (profileFile !== undefined) {
+    // Without registration only Local profiles can load: there are no routes and no Outbound settings.
+    try {
+      if (!enrollmentOidc && !ordinaryLocal) {
+        throw new SessionRuntimeConfigurationError('Native access requires ordinary local or federated authentication.')
+      }
+      await wireNative({ routes: new Map() }, createEnrollmentStore(pool))
+    } catch (error) {
+      await Promise.all(kdfs.map(kdf => kdf.close()))
+      if (localPool !== pool) await localPool.end().catch(() => {})
+      await pool.end().catch(() => {})
+      throw error
+    }
+  }
+  // Local Cluster credentials whose binding no longer holds (profile removed or disabled, or another UID pin) are queued
+  // for revocation at every start of a live-source installation (the only kind that can hold native credentials), also
+  // where no native access or pin is configured any more; the 15 s pass repeats it while native access runs.
+  if (!isolatedLocal && env.OK_CONSOLE_OBSERVED_STATE_MODE === 'openkubes') {
+    await createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, environmentId, tenantId,
+      requireDurableAudit: kubernetesLocal }).retireLocal({ keepClusterUid: localKeep, requestId: randomUUID() })
+      .catch(() => console.error(JSON.stringify({ event: 'NATIVE_LOCAL_RETIRE_FAILED' })))
   }
   return {
     mode,

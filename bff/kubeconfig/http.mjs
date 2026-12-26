@@ -103,6 +103,7 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
     const tenantId = native.tenantId
     requireAccess(typeof environmentId === 'string' && typeof tenantId === 'string' && scope?.environmentId === environmentId &&
       Array.isArray(scope.tenantIds) && scope.tenantIds.includes(tenantId), 'OUTSIDE_SCOPE')
+    if (native.local) return prepareLocal({ profile, native, clusterId, authorization, source, now, reauthorize })
 
     const readRow = async (reason) => {
       const rows = (await store.eligible(scope)).filter(row => row.cluster_uid === profile.clusterUid &&
@@ -175,6 +176,35 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
     requireAccess(fresh(), 'OBSERVATION_UNVERIFIED')
     // The native issuer re-locks this exact enrollment with its pin inside its issuance transaction (023).
     return { body: null, filename: `${native.clusterName}.kubeconfig`, enrollment: current }
+  }
+
+  // The Local Cluster: the cluster the Console runs on, observed by the bundled observer and never enrolled. Its binding is
+  // the primary source's kube-system UID pin, which the adapter verifies on every read over the chart's mutual TLS
+  // (an observer of another cluster fails the read). The profile was accepted only with clusterUid equal to that pin,
+  // and the pin is installation configuration: it changes only with a restart, so there is no row to lock. Issuance
+  // still needs exactly one catalogue entry of this cluster in the Console's scope, a current observation before and
+  // after session reauthorization, and the unchanged session, account and MFA checks of every native issuance.
+  async function prepareLocal({ profile, native, clusterId, authorization, source, now, reauthorize }) {
+    const { identity, scope } = authorization
+    requireAccess(typeof primaryClusterUid === 'string' && primaryClusterUid === profile.clusterUid, 'LOCAL_UID_MISMATCH')
+    const raw = await source.readSnapshot()
+    const primary = authorizedSnapshot(raw, scope)
+    const owner = { environmentId: native.environmentId, tenantId: native.tenantId }
+    const hosts = primary.clusters.filter(item => item.id === clusterId || item.name === native.clusterName)
+    requireAccess(hosts.length === 1 && hosts[0].id === clusterId && hosts[0].name === native.clusterName && owns(hosts[0], owner),
+      'CATALOGUE_OWNER_MISMATCH')
+    const fresh = () => raw.sourceHealth?.freshness === 'Current' && typeof raw.observedAt === 'string' &&
+      now().getTime() - Date.parse(raw.observedAt) <= DEFAULT_STALE_AFTER_MS
+    requireAccess(fresh(), 'OBSERVATION_UNVERIFIED')
+    let confirmed
+    try { confirmed = await reauthorize() }
+    catch { throw new KubeconfigAuthorizationDenied() }
+    if (confirmed?.allowed !== true) throw new KubeconfigAuthorizationDenied(confirmed?.reason)
+    if (typeof authorization.sessionId !== 'string' || !authorization.sessionId ||
+      confirmed.sessionId !== authorization.sessionId || !isDeepStrictEqual(confirmed.identity, identity) ||
+      !isDeepStrictEqual(confirmed.scope, scope)) throw new KubeconfigAuthorizationDenied()
+    requireAccess(fresh(), 'OBSERVATION_UNVERIFIED')
+    return { body: null, filename: `${native.clusterName}.kubeconfig`, binding: Object.freeze({ kind: 'Local', clusterUid: profile.clusterUid }) }
   }
 
   return {

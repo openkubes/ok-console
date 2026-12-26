@@ -107,8 +107,12 @@ function superAdmin(value, taken) {
 
 // ADR-046 amendment (two-role access): an optional, owner-controlled native issuer for this cluster. The profile is the
 // explicit enablement and the account mapping record; a ServiceAccount name or a successful TokenRequest is never one.
+// A Local profile (the Local Cluster, bound to the primary source's UID pin instead of an enrollment) has no
+// enrollmentId and names its catalogue cluster explicitly.
 function nativeIssuer(value, route) {
-  exactKeys(value, ['enabled', 'enrollmentId', 'serviceAccount', 'seedFile', 'accounts'], ['clusterName', 'audience', 'lifetimeSeconds', 'writer', 'superAdmin'])
+  const local = route?.local === true
+  exactKeys(value, ['enabled', 'serviceAccount', 'seedFile', 'accounts', ...(local ? ['clusterName'] : ['enrollmentId'])],
+    ['audience', 'lifetimeSeconds', 'writer', 'superAdmin', ...(local ? [] : ['clusterName'])])
   if (typeof value.enabled !== 'boolean') throw invalid()
   if (typeof value.seedFile !== 'string' || !value.seedFile.startsWith('/') || hasControls(value.seedFile)) throw invalid()
   const audience = value.audience ?? API_AUDIENCE
@@ -136,7 +140,7 @@ function nativeIssuer(value, route) {
   const issuer = serviceAccount(value.serviceAccount)
   const parsedWriter = value.writer === undefined ? undefined : writer(value.writer, issuer, value.seedFile, accounts)
   if (accounts.some(account => account.serviceAccount.name === SUPER_ADMIN_SERVICE_ACCOUNT)) throw invalid()
-  return { enabled: value.enabled, enrollmentId: uuid(value.enrollmentId), serviceAccount: issuer,
+  return { enabled: value.enabled, ...(local ? {} : { enrollmentId: uuid(value.enrollmentId) }), serviceAccount: issuer,
     seedFile: value.seedFile, audience, lifetimeSeconds, clusterName, clusterId: `cluster-${clusterName}`, accounts: Object.freeze(accounts),
     ...(parsedWriter ? { writer: parsedWriter } : {}),
     ...(value.superAdmin === undefined ? {} : { superAdmin: superAdmin(value.superAdmin,
@@ -147,7 +151,13 @@ function nativeIssuer(value, route) {
 // name an Outbound cluster instead of a Pull route. Its routeId is then the Outbound cluster name
 // (COALESCE(outbound_cluster_name, route_id)); the runtime binds it to exactly one active enrollment with this cluster UID
 // in that environment and tenant and verifies the UID and peer pin against the row before every issuance.
-export async function loadKubeconfigProfiles(file, routes, fileReader = readFile, { outbound } = {}) {
+//
+// `local` ({ clusterUid, environmentId, tenantId }, only where the primary source is the UID-pinned bundled observer) lets
+// one native-only profile `{"local": true, clusterUid, apiServer, apiCa, nativeIssuer}` serve the Local Cluster: the
+// cluster the Console runs on, which has no enrollment. Its clusterUid must equal the primary pin; its environment and
+// tenant are the Console's own. The UID is unique across all profiles, so the Local Cluster is never also served as a
+// registered cluster.
+export async function loadKubeconfigProfiles(file, routes, fileReader = readFile, { outbound, local } = {}) {
   const profiles = new Map()
   if (file === undefined) return profiles
   try {
@@ -159,6 +169,20 @@ export async function loadKubeconfigProfiles(file, routes, fileReader = readFile
     const pullNames = new Set([...routes.values()].map(item => item.clusterName))
     for (const entry of document) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw invalid()
+      if (Object.hasOwn(entry, 'local')) {
+        exactKeys(entry, ['local', 'clusterUid', 'apiServer', 'apiCa', 'nativeIssuer'])
+        if (entry.local !== true || !local || !UUID.test(local.clusterUid ?? '') || uuid(entry.clusterUid) !== local.clusterUid) throw invalid()
+        const clusterName = label(entry.nativeIssuer?.clusterName)
+        const key = `local:${clusterName}`
+        if (pullNames.has(clusterName) || [...profiles.keys()].some(name => name.startsWith('local:'))) throw invalid()
+        const route = { clusterName, expectedClusterUid: entry.clusterUid, environmentId: local.environmentId, tenantId: local.tenantId, local: true }
+        const base = { clusterUid: entry.clusterUid, apiServer: https(entry.apiServer), apiCa: ca(entry.apiCa) }
+        const parsed = nativeIssuer(entry.nativeIssuer, route)
+        const generation = createHash('sha256').update(JSON.stringify([key, base, parsed])).digest('hex')
+        profiles.set(key, Object.freeze({ ...base, nativeIssuer: Object.freeze({ ...parsed, routeId: null, generation,
+          environmentId: local.environmentId, tenantId: local.tenantId, local: true }) }))
+        continue
+      }
       if (requiredKeys.some(key => !Object.hasOwn(entry, key)) ||
         Object.keys(entry).some(key => !requiredKeys.includes(key) && !oidcKeys.includes(key) && !optionalKeys.includes(key))) throw invalid()
       const { routeId, clusterUid, oidcClientId } = entry

@@ -120,7 +120,7 @@ describe('kubeconfig runtime exclusions', () => {
     ['prototype sessions', { OK_CONSOLE_SESSION_STORE_MODE: 'disabled' }],
     ['prototype flag', { OK_CONSOLE_DEV_PROTOTYPE_ENABLED: 'true' }],
     ['fixture observations', { OK_CONSOLE_OBSERVED_STATE_MODE: 'fixture' }],
-    ['missing live enrollment', { OK_CONSOLE_ENROLLMENT_FILE: undefined }],
+    ['missing live enrollment without a Local Cluster pin', { OK_CONSOLE_ENROLLMENT_FILE: undefined }],
   ])('rejects %s before reading mounts or connecting to PostgreSQL', async (_name, change) => {
     const fileReader = vi.fn()
     const poolFactory = vi.fn()
@@ -128,7 +128,7 @@ describe('kubeconfig runtime exclusions', () => {
       env: { OK_CONSOLE_KUBECONFIG_PROFILES_FILE: file, OK_CONSOLE_ENROLLMENT_FILE: '/mounted/enrollment.json',
         OK_CONSOLE_SESSION_STORE_MODE: 'postgres', OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes', ...change },
       fileReader, poolFactory,
-    })).rejects.toThrow('Kubeconfig access profiles require live enrollment and PostgreSQL sessions.')
+    })).rejects.toThrow('Kubeconfig access profiles require live enrollment or a pinned Local Cluster, and PostgreSQL sessions.')
     expect(fileReader).not.toHaveBeenCalled()
     expect(poolFactory).not.toHaveBeenCalled()
   })
@@ -356,5 +356,66 @@ describe('native issuer profiles (ADR-046 two-role access)', () => {
       await expect(loadOutbound([{ ...entry, routeId: 'e1-outbound', clusterUid: uid(7) }])).rejects.toThrow(invalid)
       await expect(loadOutbound([nativeOnly(), outboundEntry({}, { clusterUid: route.expectedClusterUid })])).rejects.toThrow(invalid)
     })
+  })
+})
+
+describe('Local Cluster native profiles (the hosting cluster, bound to the primary UID pin)', () => {
+  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+  const pin = '71fe8042-381c-4640-8349-79057bd64067'
+  const local = { clusterUid: pin, environmentId: 'local', tenantId: 'platform' }
+  const localNative = (overrides: Record<string, unknown> = {}) => ({
+    enabled: true, clusterName: 'local', serviceAccount: { name: 'console-issuer', uid: id(2) }, seedFile: '/run/secrets/ok-console/access/issuer',
+    accounts: [], writer: { serviceAccount: { name: 'console-writer', uid: id(5) }, seedFile: '/run/secrets/ok-console/access/writer' },
+    ...overrides,
+  })
+  const localEntry = (overrides: Record<string, unknown> = {}, nativeOverrides: Record<string, unknown> = {}) => ({
+    local: true, clusterUid: pin, apiServer: 'https://kubernetes.default.svc:443', apiCa: entry.apiCa,
+    nativeIssuer: localNative(nativeOverrides), ...overrides,
+  })
+  const loadLocal = (value: unknown, options: Record<string, unknown> = { local }, routeMap = routes) =>
+    loadKubeconfigProfiles(file, routeMap, async () => Buffer.from(JSON.stringify(value)), options)
+
+  it('accepts one Local profile scoped to the Console, without route or enrollment', async () => {
+    const loaded = (await loadLocal([localEntry()])).get('local:local')
+    expect(loaded.clusterUid).toBe(pin)
+    expect(loaded.nativeIssuer).toMatchObject({ enabled: true, local: true, routeId: null, clusterName: 'local', clusterId: 'cluster-local',
+      environmentId: 'local', tenantId: 'platform', lifetimeSeconds: 3600 })
+    expect(loaded.nativeIssuer).not.toHaveProperty('enrollmentId')
+    expect(loaded.nativeIssuer.generation).toMatch(/^[0-9a-f]{64}$/)
+  })
+  it('keeps full administration explicit: absent unless the profile names the owner-bound ServiceAccount', async () => {
+    expect((await loadLocal([localEntry()])).get('local:local').nativeIssuer).not.toHaveProperty('superAdmin')
+    const enabled = await loadLocal([localEntry({}, { superAdmin: { serviceAccount: { name: 'ok-super-admin', uid: id(7) } } })])
+    expect(enabled.get('local:local').nativeIssuer.superAdmin.serviceAccount.name).toBe('ok-super-admin')
+  })
+  it('serves the Local Cluster next to registered clusters', async () => {
+    const { oidcIssuer, oidcClientId, oidcIssuerCa, ...target } = entry
+    void oidcIssuer; void oidcClientId; void oidcIssuerCa
+    const registered = { ...target, nativeIssuer: { enabled: true, enrollmentId: id(1), serviceAccount: { name: 'console-issuer', uid: id(8) },
+      seedFile: '/run/secrets/issuer/seed', accounts: [] } }
+    const loaded = await loadLocal([registered, localEntry()])
+    expect([...loaded.keys()].sort()).toEqual([route.id, 'local:local'])
+  })
+  it.each([
+    ['without a primary UID pin', () => [localEntry()], {}],
+    ['with a UID other than the pin', () => [localEntry({ clusterUid: otherUid })], { local }],
+    ['with an invalid pin', () => [localEntry()], { local: { ...local, clusterUid: 'not-a-uid' } }],
+    ['when local is not true', () => [localEntry({ local: 'yes' })], { local }],
+    ['with an enrollmentId', () => [localEntry({}, { enrollmentId: id(1) })], { local }],
+    ['without a clusterName', () => [localEntry({}, { clusterName: undefined })], { local }],
+    ['with a routeId', () => [localEntry({ routeId: 'local' })], { local }],
+    ['with OIDC kubeconfig fields', () => [localEntry({ oidcIssuer: 'https://identity.example.test/issuer', oidcClientId: 'kubectl' })], { local }],
+    ['twice', () => [localEntry(), localEntry({}, { clusterName: 'local-two', serviceAccount: { name: 'console-issuer', uid: id(9) } })], { local }],
+    ['named like a registered Pull cluster', () => [localEntry({}, { clusterName: route.clusterName })], { local }],
+  ])('refuses a Local profile %s', async (_name, document, options) => {
+    await expect(loadLocal(document(), options)).rejects.toThrow(invalid)
+  })
+  it('refuses serving the Local Cluster also as a registered cluster (one UID, one profile)', async () => {
+    const { oidcIssuer, oidcClientId, oidcIssuerCa, ...target } = entry
+    void oidcIssuer; void oidcClientId; void oidcIssuerCa
+    const pinned = new Map([[route.id, { ...route, expectedClusterUid: pin }]])
+    const registered = { ...target, clusterUid: pin, nativeIssuer: { enabled: true, enrollmentId: id(1), serviceAccount: { name: 'console-issuer', uid: id(8) },
+      seedFile: '/run/secrets/issuer/seed', accounts: [] } }
+    await expect(loadLocal([registered, localEntry()], { local }, pinned)).rejects.toThrow(invalid)
   })
 })

@@ -113,10 +113,10 @@ export function createNativeStore(pool, { installationId, environmentId, tenantI
         if (capacity.active >= capacity.limit) return { capped: true, limit: capacity.limit }
         // The grant records the Console's environment and tenant; row security and the scope trigger (020) keep it there.
         await pgQuery(db, `INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, issued_at, expires_at,
-            route_id, cluster_uid, enrollment_id, service_account, service_account_uid, anchor_name, native_state, environment_id, tenant_id)
-          VALUES ($1, 'native', $2, $3, clock_timestamp(), clock_timestamp() + make_interval(secs => $4), $5, $6, $7, $8, $9, $10, 'Starting', $11, $12)`,
+            route_id, cluster_uid, enrollment_id, service_account, service_account_uid, anchor_name, native_state, environment_id, tenant_id, binding)
+          VALUES ($1, 'native', $2, $3, clock_timestamp(), clock_timestamp() + make_interval(secs => $4), $5, $6, $7, $8, $9, $10, 'Starting', $11, $12, $13)`,
         [grant.grant_id, grant.account_id, grant.revision, grant.lifetime_seconds, grant.route_id, grant.cluster_uid, grant.enrollment_id,
-          grant.service_account, grant.service_account_uid, grant.anchor_name, environmentId, tenantId])
+          grant.service_account, grant.service_account_uid, grant.anchor_name, environmentId, tenantId, grant.binding ?? 'Enrollment'])
         await audit(db, grant, { requestId, operation: 'native-journal', outcome: 'started', status: 202 })
         return { journaled: true }
       })
@@ -188,7 +188,7 @@ export function createNativeStore(pool, { installationId, environmentId, tenantI
         await durable(db)
         const { rows } = await pgQuery(db, `UPDATE ok_console.local_gateway_credentials c SET native_state = 'RevokePending',
             revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked')
-          WHERE kind = 'native' AND cluster_uid = $2::uuid AND native_state IN ('Starting', 'Issued')
+          WHERE kind = 'native' AND binding = 'Enrollment' AND cluster_uid = $2::uuid AND native_state IN ('Starting', 'Issued')
             AND (environment_id IS NULL OR environment_id = $3) AND (tenant_id IS NULL OR tenant_id = $4)
             AND (NOT EXISTS (SELECT 1 FROM ok_console.cluster_enrollments e WHERE e.route_id = c.route_id AND e.intent_id = c.enrollment_id
                 AND e.cluster_uid = c.cluster_uid AND e.environment_id = $3 AND e.tenant_id = $4 AND e.revoked_at IS NULL)
@@ -196,6 +196,24 @@ export function createNativeStore(pool, { installationId, environmentId, tenantI
                 AND e.cluster_uid = $2::uuid AND e.environment_id = $3 AND e.tenant_id = $4 AND e.revoked_at IS NULL))
           RETURNING ${NATIVE_COLUMNS}`, [enrollmentId, clusterUid, environmentId, tenantId])
         await audited(rows, requestId, 'native-enrollment-withdrawn', 'revoke-pending', 202)(db)
+        return rows.length
+      })
+    },
+
+    // Local Cluster credentials (030) whose binding no longer holds: every live one when no enabled Local profile exists
+    // (keepClusterUid null: the profile was removed or disabled), otherwise those issued for another Local Cluster UID (the
+    // pin changed, or the hosting cluster was replaced and re-pinned). Queued like every other withdrawal: the issuer of
+    // that cluster deletes the anchors when it can, and each token ends at its expiry in any case. Audited per grant.
+    async retireLocal({ keepClusterUid, requestId }) {
+      return transaction(pool, async (db) => {
+        await durable(db)
+        const { rows } = await pgQuery(db, `UPDATE ok_console.local_gateway_credentials SET native_state = 'RevokePending',
+            revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked')
+          WHERE kind = 'native' AND binding = 'Local' AND native_state IN ('Starting', 'Issued')
+            AND ($1::uuid IS NULL OR cluster_uid IS DISTINCT FROM $1::uuid)
+            AND environment_id = $2 AND tenant_id = $3
+          RETURNING ${NATIVE_COLUMNS}`, [keepClusterUid ?? null, environmentId, tenantId])
+        await audited(rows, requestId, keepClusterUid ? 'native-local-uid-changed' : 'native-local-profile-withdrawn', 'revoke-pending', 202)(db)
         return rows.length
       })
     },

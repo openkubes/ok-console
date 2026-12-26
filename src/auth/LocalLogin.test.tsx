@@ -9,7 +9,7 @@ describe('ordinary ok-local login', () => {
     const login = vi.fn(async () => ({method:'local' as const,identity:'reader',source:'Local account',assurance:'Password',expiresIn:'15 minutes'}))
     render(<AuthEntry authMode="local" onAuthenticated={authenticated} onAuthenticateLocal={login}/>)
     expect(screen.queryByLabelText('Operational reason')).not.toBeInTheDocument()
-    expect(screen.getByText(/password and authenticator code \(TOTP\)/)).toBeInTheDocument()
+    expect(screen.getByText(/an authenticator code \(TOTP\) when your organization requires one/)).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Username'),{target:{value:'reader'}})
     fireEvent.change(screen.getByLabelText('Password'),{target:{value:'disposable-example-password'}})
     fireEvent.change(screen.getByLabelText('Authenticator code'),{target:{value:'12 34-56'}})

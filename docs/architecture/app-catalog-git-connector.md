@@ -273,8 +273,8 @@ Admins under the Security settings TOTP rule; OIDC Super Admins through their su
 enable the add-on by default; enabling it needs `addOns.enabled` and `networkPolicy.extraEgress` naming only the Git
 hosts (the egress policy is the boundary for private addresses, which sources may use). Readers choose among a
 source's listed tags and branches; fetches run one at a time process-wide with a bounded queue. A stored token never
-follows a source to another origin. Ships as Console 0.1.4 (image and chart together): the chart grants on the 029
-tables, so it cannot run with an older image.
+follows a source to another origin. Ships as Console app 0.1.2 with chart 0.1.4 (image and chart together): the chart
+grants on the 029 tables, so it cannot run with an older image.
 
 ## 10. Decisions requested
 

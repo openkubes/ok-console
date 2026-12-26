@@ -29,7 +29,7 @@ describe('Console release publication (founder D5)', () => {
     expect(workflow).toContain('git merge-base --is-ancestor "${GITHUB_SHA}" origin/main')
     expect(workflow).toContain('pnpm test:non-postgres')
     expect(workflow).toContain('OK_CONSOLE_TEST_LOCAL_BROWSER=true pnpm test:postgres')
-    expect(workflow).toContain('AUTH_MODE: local-oidc')
+    expect(workflow).toContain('AUTH_MODE: local\n')
     expect(workflow).toContain('VITE_CONSOLE_AUTH_MODE=${{ env.AUTH_MODE }}')
     expect(workflow).toContain('severity: CRITICAL,HIGH')
     expect(workflow).toContain('format: spdx-json')

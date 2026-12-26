@@ -1,7 +1,7 @@
 name: publish-release
 
-# The publishable Console (founder D5, Option B): the image built for the standard Helm installation (local identity with
-# optional OIDC) and the ok-console chart pinned to that image's digest. Same controls as publish-dev-image.yaml:
+# The publishable Console (founder D5, Option B): the image built for the standard Helm installation (Local accounts;
+# OIDC installations build a local-oidc image) and the ok-console chart pinned to that image's digest. Same controls as publish-dev-image.yaml:
 # candidate on main, full verification with PostgreSQL, no overwrite, vulnerability gate, SBOM, provenance and keyless
 # signatures. The tag is console-v<chart version>.
 
@@ -24,7 +24,7 @@ env:
   IMAGE_NAME: ghcr.io/openkubes/ok-console
   CHART_REPOSITORY: ghcr.io/openkubes/charts
   CHART_NAME: ok-console
-  AUTH_MODE: local-oidc
+  AUTH_MODE: local
   OBSERVER_IDENTITY: ^https://github\.com/openkubes/openkubes/\.github/workflows/publish-console-observed-state-producer\.yaml@refs/tags/console-observer-dev-v
 
 jobs:

@@ -28,7 +28,9 @@ No values are required.
 `--wait` works for install and upgrade: the migrations run in init containers before the Console container starts,
 so there is no Helm hook to wait for.
 
-To use your own image, set `image.repository` and `image.digest` (or `image.tag`). Build it with
+The published image signs in with Local accounts (`VITE_CONSOLE_AUTH_MODE=local`). Sign-in methods are fixed when
+the image is built, so an installation that enables OIDC needs an image built with `local-oidc`. To use your own
+image, set `image.repository` and `image.digest` (or `image.tag`). Build it with
 `docker build --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=local-oidc .`
 
 ## First administrator (Local identity)

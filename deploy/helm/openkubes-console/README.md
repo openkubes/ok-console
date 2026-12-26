@@ -3,7 +3,7 @@
 One chart for the OpenKubes Console, as specified by the ADR-046 amendment (standalone installation). It renders the
 reviewed manifests from `deploy/kubernetes/base` (Deployment, Service, ServiceAccount, default-deny NetworkPolicy,
 PDB). It adds an optional Ingress, bundled or external PostgreSQL, schema migrations as init containers of the Console
-pod, optional Outbound registration, and generated keys and certificates.
+pod, optional Pull and Outbound registration, and generated keys and certificates.
 
 Nothing secret goes into values. Passwords, session envelope keys, the pepper and the chart CA are generated in the
 cluster on first install and read back with `lookup` on every upgrade, so they never change. External credentials
@@ -258,15 +258,16 @@ Add-ons are compiled into the Console image. `addOns.enabled` decides which of t
 runtime toggle, and a change rolls out like any other value change. An unknown id refuses startup. Enablement controls
 navigation and pages only; every data read stays authorized per request by the Console server and Kubernetes RBAC.
 
-## Register Existing Cluster (Outbound) and native access
+## Register Existing Cluster and native access
 
-`registration.enabled=true` lets an administrator register further clusters: each runs the Producer, which pushes
-observations over mutual TLS to a separate receiver port of the Console (`registration.outbound.listenPort`, Service
-`<release>-console-receiver`). It requires Local identity (the Console serves HTTPS), the primary Producer and the
-exact receiver URL, whose host is added to the Console certificate. The release pins the Producer chart archive (the
-release of the Producer chart vendored in `charts/`), its sha256 and the Producer image (`observer.image`); override
-`registration.producerChart` only to use your own mirror. With OIDC, `registration.terminal.clientId` and
-`registration.terminal.jwks` are required. Expose the receiver to the clusters you register, for example:
+Registration is off by default. To offer **Outbound**, **Private mTLS pull**, or both to users with
+`clusters.register`, set `registration.enabled=true` and configure the corresponding sections below.
+Keep Local HTTPS and the primary Producer enabled. With OIDC also set `registration.terminal.clientId`
+and `registration.terminal.jwks`. Both methods use the pinned Producer archive, SHA-256 and image.
+Override `registration.producerChart` only for a trusted mirror.
+
+**Outbound** sends observations to the Console receiver over mTLS. Its exact URL adds the hostname to
+the Console certificate. Restrict receiver access with `registration.outbound.ingressFrom`.
 
     registration:
       enabled: true
@@ -274,8 +275,43 @@ release of the Producer chart vendored in `charts/`), its sha256 and the Produce
         url: https://console.example.com:30789/api/cluster-connection/v0alpha1/observations
         service: {type: NodePort, nodePort: 30789}
 
-Without it, administrators allowed to register clusters (`clusters.register`) still find Register Existing Cluster on
-the Clusters page; it shows these setup steps.
+**Pull** uses an existing private route to the target Producer. For both methods, put `pull` and
+`outbound` under the same `registration` key. Omitting the receiver URL leaves the receiver disabled.
+
+    registration:
+      enabled: true
+      pull:
+        routes:
+          - id: edge
+            clusterName: edge
+            namespace: console-observer-v2
+            expectedClusterUid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+            endpoint: https://10.23.1.5:8443/api/console-observed-state/v0alpha2
+            clientIdentity: spiffe://example.internal/console
+            existingSecret: edge-observer-client
+            ingressPeers: [{ipBlock: {cidr: 10.23.1.2/32}}]
+    networkPolicy:
+      extraEgress:
+        - to: [{ipBlock: {cidr: 10.23.1.5/32}}]
+          ports: [{protocol: TCP, port: 8443}]
+
+- Replace the example UID with the target's `kubectl get ns kube-system -o jsonpath='{.metadata.uid}'`.
+  Verify the private endpoint, port and actual source seen at the target. Helm creates no private route,
+  public listener or automatic egress exception for Pull. The Producer Service is ClusterIP on port 8443.
+- Supply a dedicated Secret in the Console namespace containing `ca.crt` (client issuer), `tls.crt`
+  (client certificate with the exact SPIFFE URI SAN) and `tls.key`. Keep keys out of values.
+  Enrollment pins the target certificate. Configure up to 16 routes with unique IDs, names, UIDs and endpoints.
+  Optional route fields include `hosting`, `workloadInventory`, `vmInventory` and `stableEvidenceId`.
+- Preserve lifecycle mappings with `registration.pull.lifecycleBindings`. Each entry names
+  `sourceRouteId`, `targetRouteId`, and the Cluster API object's `namespace`, `name`, and `uid`.
+  Retain the target's `stableEvidenceId`. The source Producer must separately report that object.
+  The installer does not provision Cluster API watches or transfer earlier enrollment records.
+- Choose **Register Existing Cluster** and the authorized route. Check the target context and namespace
+  before running the command. The installer uses `helm upgrade --install openkubes-observer`.
+  Reusing an existing release namespace can replace it. Use a fresh namespace, independent TLS identities,
+  separate routing and check all RBAC names first. One cluster UID identifies one cluster in a Console.
+  Verify Pull in the Clusters list. The installer in v0.1.1 requires a loopback HTTPS origin for Local
+  Pull sign-in. For a named HTTPS origin use an authorized OIDC identity with the terminal client configured.
 
 `accessProfiles.existingSecret` names a Secret with `profiles.json` (the kubeconfig access profiles) and the issuer
 and writer seed tokens it references under `/run/secrets/ok-console/access/`. Apply the target cluster's access setup

@@ -169,10 +169,11 @@ registration:
   enabled: false
   # The Producer chart the install command deploys on a registered cluster: an HTTPS URL of the chart archive (.tgz),
   # its sha256 and the digest-pinned Producer image (repository@sha256:...). The installer verifies the digest.
+  # Defaults: the Producer 0.9.0 chart release archive and observer.image, so enabling needs only the receiver below.
   producerChart:
-    archive: ""
-    sha256: ""
-    image: ""
+    archive: "https://github.com/openkubes/openkubes/releases/download/console-observer-chart-v0.9.0/openkubes-observed-state-producer-0.9.0.tgz"
+    sha256: "50e49344d99a8743abb932fb31a86168624fb9fd4450acde7e24b51385e281a4"
+    image: ""   # empty: observer.image
   outbound:
     # Exact receiver URL as registered clusters reach it:
     # https://<host>[:<port>]/api/cluster-connection/v0alpha1/observations. <host> is added to the Console certificate.

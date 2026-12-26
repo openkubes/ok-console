@@ -190,6 +190,23 @@ describe('read-only Console BFF provider', () => {
     }
   })
 
+  it('tells only sessions allowed to register that registration is not configured', async () => {
+    // Prototype identity: no clusters.register.
+    expect((await fetch(`${baseUrl}/api/console/v0/enrollment`)).status).toBe(403)
+    await stopBff()
+    const permissions: string[] = []
+    await startBff({ source: fixtureSource, authorizer: async ({ permission }: { permission: string }) => ({ ...await prototypeAuthorizer({ permission }), allowed: permissions.includes(permission) }) })
+    expect((await fetch(`${baseUrl}/api/console/v0/enrollment`)).status).toBe(403)
+    permissions.push('clusters.register')
+    const { response, body } = await getJson('/api/console/v0/enrollment')
+    expect(response.status).toBe(200)
+    expect(body).toEqual({ configured: false })
+    expect((await fetch(`${baseUrl}/api/console/v0/enrollment?x=1`)).status).toBe(400)
+    // Every other enrollment operation stays unavailable.
+    expect((await fetch(`${baseUrl}/api/console/v0/enrollment`, { method: 'POST' })).status).not.toBe(200)
+    expect((await fetch(`${baseUrl}/api/console/v0/enrollment/connections`)).status).not.toBe(200)
+  })
+
   it('rejects mutation methods and arbitrary proxy paths', async () => {
     const mutation = await getJson('/api/console/v0/clusters', { method: 'POST' })
     const proxy = await getJson('/api/console/v0/api/v1/secrets')

@@ -256,6 +256,19 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     }
   })
 
+  it('enables registration with the receiver URL alone: the release pins the vendored Producer chart and image', () => {
+    const url = 'https://receiver.example.test:30789/api/cluster-connection/v0alpha1/observations'
+    const docs = render(modes.bundled, ['registration.enabled=true', `registration.outbound.url=${url}`, observerImage])
+    const { chart } = JSON.parse(one(docs, 'ConfigMap', 'qa-console-enrollment').data['enrollment.json'])
+    // The archive is the release of the Producer chart this chart vendors (charts/), so both move together.
+    const vendored = /^version: (\S+)$/m.exec(readFileSync(new URL('./openkubes-console/charts/openkubes-observed-state-producer/Chart.yaml', import.meta.url), 'utf8'))![1]
+    expect(chart.archive).toBe(`https://github.com/openkubes/openkubes/releases/download/console-observer-chart-v${vendored}/openkubes-observed-state-producer-${vendored}.tgz`)
+    expect(chart.sha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(chart.image).toBe(`registry.example.test/observed-state-producer@sha256:${'b'.repeat(64)}`)
+    // Without the receiver URL the chart names the one missing value.
+    expect(renderFails(modes.bundled, ['registration.enabled=true'])).toMatch(/registration.outbound.url must be/)
+  })
+
   it('configures Outbound registration: enrollment file, receiver port, certificate name and NetworkPolicy', () => {
     const docs = render(modes.bundled, [...registration, 'registration.outbound.service.type=NodePort', 'registration.outbound.service.nodePort=30789',
       'accessProfiles.existingSecret=console-access'])

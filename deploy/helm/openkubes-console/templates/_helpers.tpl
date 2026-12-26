@@ -89,6 +89,10 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- if and .Values.accessProfiles.existingSecret (gt (int $replicas) 1) -}}
 {{- fail "Native access (accessProfiles) requires replicaCount: 1 in this release: its issuer renewal and Kubernetes writes are serialized per Console process" -}}
 {{- end -}}
+{{- with .Values.service.externalTrafficPolicy -}}
+{{- if not (has . (list "Cluster" "Local")) -}}{{- fail "service.externalTrafficPolicy must be Cluster or Local" -}}{{- end -}}
+{{- if not (has $.Values.service.type (list "LoadBalancer" "NodePort")) -}}{{- fail "service.externalTrafficPolicy requires service.type LoadBalancer or NodePort" -}}{{- end -}}
+{{- end -}}
 {{- $pdb := .Values.podDisruptionBudget -}}
 {{- if $pdb.enabled -}}
 {{- $min := $pdb.minAvailable -}}

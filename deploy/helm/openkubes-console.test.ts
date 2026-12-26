@@ -424,6 +424,20 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     expect(one(docs, 'Service', 'qa-console').metadata.annotations).toEqual({ 'traefik.ingress.kubernetes.io/service.serversscheme': 'https' })
   })
 
+  // Chart 0.1.3: a MetalLB L2 address with a NetworkPolicy needs the client address (Local); the default stays as before.
+  it('sets externalTrafficPolicy on the Console Service only when asked, and only for LoadBalancer or NodePort', () => {
+    const policies = (docs: Doc[]) => byKind(docs, 'Service').filter((svc: K8s) => svc.spec.externalTrafficPolicy)
+      .map((svc: K8s) => [svc.metadata.name, svc.spec.externalTrafficPolicy])
+    expect(policies(render([], [observerImage]))).toEqual([])
+    expect(policies(render(modes.bundled, [...registration, 'registration.outbound.service.type=LoadBalancer', 'service.type=LoadBalancer']))).toEqual([])
+    // The receiver Service is untouched: only the Console Service gets the policy.
+    expect(policies(render(modes.bundled, [...registration, 'registration.outbound.service.type=LoadBalancer', 'service.type=LoadBalancer',
+      'service.externalTrafficPolicy=Local']))).toEqual([['qa-console', 'Local']])
+    expect(policies(render([], [observerImage, 'service.type=NodePort', 'service.externalTrafficPolicy=Cluster']))).toEqual([['qa-console', 'Cluster']])
+    expect(renderFails([], [observerImage, 'service.externalTrafficPolicy=Local'])).toMatch(/requires service.type LoadBalancer or NodePort/)
+    expect(renderFails([], [observerImage, 'service.type=LoadBalancer', 'service.externalTrafficPolicy=local'])).toMatch(/must be Cluster or Local/)
+  })
+
   it('uses operator-managed PostgreSQL Secrets (e.g. CloudNativePG superuser and CA) as they are, or the single Secret', () => {
     const cnpg = ['postgresql.external.existingSecret=', 'postgresql.external.adminSecret=db-superuser', 'postgresql.external.caSecret=db-ca']
     const docs = render(modes.external, cnpg)

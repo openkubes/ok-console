@@ -136,7 +136,7 @@ describe('App Catalog HTTP', () => {
     const unlisted = await call(`/apps/${sourceId}/demo?ref=${commits[0]}`)
     expect(unlisted.status).toBe(404)
     expect((await unlisted.json()).error.code).toBe('SOURCE_REF_NOT_LISTED')
-    expect(git.requests.slice(fetchesBefore).filter(entry => entry.method === 'POST' && entry.path.endsWith('/git-upload-pack')).length).toBeLessThanOrEqual(2)
+    expect(git.requests.slice(fetchesBefore).filter(entry => entry.method === 'POST' && entry.path.endsWith('/git-upload-pack')).length).toBe(1)
   })
 
   it('never sends or keeps a stored token for another origin', async () => {

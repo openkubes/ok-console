@@ -66,7 +66,7 @@ export function createCatalogService({ store, connector, now = () => Date.now(),
     const source = await store.get(sourceId)
     if (!source) return null
     const refs = await connector.refs(source, { signal })
-    const resolved = await connector.resolve(source, ref ?? source.defaultRef, { signal })
+    const resolved = await connector.resolve(source, ref ?? source.defaultRef, { signal, listed: refs })
     if (ref !== undefined && ref !== source.defaultRef && resolved.kind === 'commit'
       && ![refs.head, ...refs.tags.map(item => item.commit), ...refs.branches.map(item => item.commit)].includes(resolved.commit)) {
       throw new GitError('REF_NOT_LISTED', 'Choose a listed tag or branch of this source.')

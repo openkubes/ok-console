@@ -62,11 +62,12 @@ export function createGitConnector({ transport = createSmartHttpTransport(), cac
   }
 
   // Resolves a tag, branch, full ref name or commit id to a commit id, once. Tags win over branches of the same name.
-  async function resolve(source, ref, { signal } = {}) {
+  // `listed` (the result of refs()) avoids a second ls-refs when the caller already listed them.
+  async function resolve(source, ref, { signal, listed } = {}) {
     if (typeof ref !== 'string' || !REF.test(ref)) throw new GitError('REF_INVALID', 'Enter a tag, branch or commit.')
     const resolvedAt = new Date().toISOString()
     if (COMMIT.test(ref)) return { ref, commit: ref, kind: 'commit', resolvedAt }
-    const all = await refs(source, { signal })
+    const all = listed ?? await refs(source, { signal })
     if (ref === 'HEAD' && all.head) return { ref, commit: all.head, kind: 'head', resolvedAt }
     const short = ref.replace(/^refs\/(tags|heads)\//, '')
     const tag = (!ref.startsWith('refs/heads/')) && all.tags.find(item => item.name === short)

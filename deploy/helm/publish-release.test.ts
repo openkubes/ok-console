@@ -10,6 +10,8 @@ const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 const workflow = readFileSync(here('../../.github/workflows/publish-release.yaml'), 'utf8')
 const script = here('./package-release.sh')
 const digest = `sha256:${'c'.repeat(64)}`
+// The release version is the chart version.
+const version = /^version: (\S+)$/m.exec(readFileSync(here('./openkubes-console/Chart.yaml'), 'utf8'))![1]
 const observer = `ghcr.io/openkubes/observed-state-producer@sha256:${'d'.repeat(64)}`
 const run = (...args: string[]) => {
   const out = mkdtempSync(join(tmpdir(), 'okc-release-'))
@@ -43,16 +45,16 @@ describe('Console release publication (founder D5)', () => {
   })
 
   it('packages the chart with the Console digest and refuses an unpinned observer, a wrong version or a bad digest', () => {
-    const ok = run('0.1.0', digest, 'OUT', '', observer)
+    const ok = run(version, digest, 'OUT', '', observer)
     expect(ok.status, ok.stderr).toBe(0)
     expect(ok.values).toContain(`  digest: "${digest}"`)
     expect(ok.values).toContain(`  image: "${observer}"`)
     // The release commit pins the published Producer in values.yaml: packaging keeps it as is.
-    const pinned = run('0.1.0', digest, 'OUT')
+    const pinned = run(version, digest, 'OUT')
     expect(pinned.status, pinned.stderr).toBe(0)
     expect(pinned.values).toMatch(/^ {2}image: "ghcr\.io\/openkubes\/observed-state-producer@sha256:[0-9a-f]{64}"/m)
-    expect(run('0.1.0', digest, 'OUT', '', 'ghcr.io/openkubes/observed-state-producer:latest').stderr).toMatch(/observer.image must be pinned/)
+    expect(run(version, digest, 'OUT', '', 'ghcr.io/openkubes/observed-state-producer:latest').stderr).toMatch(/observer.image must be pinned/)
     expect(run('9.9.9', digest, 'OUT', '', observer).stderr).toMatch(/does not match release/)
-    expect(run('0.1.0', 'sha256:abc', 'OUT', '', observer).stderr).toMatch(/sha256:<64 hex>/)
+    expect(run(version, 'sha256:abc', 'OUT', '', observer).stderr).toMatch(/sha256:<64 hex>/)
   })
 })

@@ -3,6 +3,9 @@ kind: Service
 metadata:
   name: {{ include "okc.console" . }}
   labels: {{- include "okc.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   type: {{ .Values.service.type }}
   selector: {{- include "okc.selector" (list . "console") | nindent 4 }}

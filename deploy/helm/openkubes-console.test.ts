@@ -407,8 +407,75 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
   it('fails closed on missing or unsafe settings', () => {
     expect(renderFails(['bundled-values.yaml'], ['console.origin=http://console.example.test'])).toMatch(/exact HTTPS origin/)
     expect(renderFails(['bundled-values.yaml'], ['postgresql.mode=sqlite'])).toMatch(/bundled or external/)
-    expect(renderFails(['external-values.yaml'], ['postgresql.external.existingSecret='])).toMatch(/existingSecret is required/)
+    expect(renderFails(['external-values.yaml'], ['postgresql.external.existingSecret='])).toMatch(/existingSecret \(or adminSecret and caSecret\) is required/)
     expect(renderFails(['bundled-values.yaml'], ['observer.enabled=false', 'producer.enabled=true'])).toMatch(/clientTlsSecret is required/)
     expect(renderFails(['bundled-values.yaml'], ['observer.enabled=false', 'producer.enabled=true', 'producer.clientTlsSecret=x'])).toMatch(/environmentId is required/)
+  })
+
+  // Chart 0.1.2: private issuer names, ingress backend annotations, operator-managed PostgreSQL Secrets, configurable PDB.
+  it('adds hostAliases and Service annotations only when set, so the zero-values installation is unchanged', () => {
+    const plain = render([], [observerImage])
+    expect(one(plain, 'Deployment', 'qa-console').spec.template.spec.hostAliases).toBeUndefined()
+    expect(one(plain, 'Service', 'qa-console').metadata.annotations).toBeUndefined()
+    expect(byKind(plain, 'PodDisruptionBudget')).toEqual([])
+    const docs = render([], [observerImage, 'console.hostAliases[0].ip=192.0.2.10', 'console.hostAliases[0].hostnames[0]=keycloak.example.internal',
+      'service.annotations.traefik\\.ingress\\.kubernetes\\.io/service\\.serversscheme=https'])
+    expect(one(docs, 'Deployment', 'qa-console').spec.template.spec.hostAliases).toEqual([{ ip: '192.0.2.10', hostnames: ['keycloak.example.internal'] }])
+    expect(one(docs, 'Service', 'qa-console').metadata.annotations).toEqual({ 'traefik.ingress.kubernetes.io/service.serversscheme': 'https' })
+  })
+
+  it('uses operator-managed PostgreSQL Secrets (e.g. CloudNativePG superuser and CA) as they are, or the single Secret', () => {
+    const cnpg = ['postgresql.external.existingSecret=', 'postgresql.external.adminSecret=db-superuser', 'postgresql.external.caSecret=db-ca']
+    const docs = render(modes.external, cnpg)
+    const env = migrateContainer(docs).env
+    expect(env).toContainEqual({ name: 'PGUSER', valueFrom: { secretKeyRef: { name: 'db-superuser', key: 'username' } } })
+    expect(env).toContainEqual({ name: 'PGPASSWORD', valueFrom: { secretKeyRef: { name: 'db-superuser', key: 'password' } } })
+    const sources = one(docs, 'Deployment', 'qa-console').spec.template.spec.volumes.find((v: K8s) => v.name === 'postgres').projected.sources
+    expect(sources).toContainEqual({ secret: { name: 'db-ca', items: [{ key: 'ca.crt', path: 'ca.pem' }] } })
+    const keys = render(modes.external, [...cnpg, 'postgresql.external.adminUsernameKey=user', 'postgresql.external.caKey=root.crt'])
+    expect(migrateContainer(keys).env).toContainEqual({ name: 'PGUSER', valueFrom: { secretKeyRef: { name: 'db-superuser', key: 'user' } } })
+    expect(JSON.stringify(one(keys, 'Deployment', 'qa-console').spec.template.spec.volumes)).toContain('"key":"root.crt","path":"ca.pem"')
+    // The single-Secret form is unchanged.
+    const single = render(modes.external)
+    expect(migrateContainer(single).env).toContainEqual({ name: 'PGUSER', valueFrom: { secretKeyRef: { name: 'console-postgres-admin', key: 'admin-username' } } })
+    expect(JSON.stringify(one(single, 'Deployment', 'qa-console').spec.template.spec.volumes)).toContain('"name":"console-postgres-admin","items":[{"key":"ca.pem","path":"ca.pem"}]')
+    expect(renderFails(modes.external, ['postgresql.external.adminSecret=db-superuser', 'postgresql.external.caSecret=db-ca'])).toMatch(/not both/)
+    expect(renderFails(modes.external, ['postgresql.external.existingSecret=', 'postgresql.external.adminSecret=db-superuser'])).toMatch(/is required in external mode/)
+    expect(renderFails(modes.external, [...cnpg, 'postgresql.external.caKey=a/b'])).toMatch(/caKey must be a Secret key name/)
+  })
+
+  it('renders a PodDisruptionBudget for several replicas and refuses one that blocks every voluntary eviction', () => {
+    const pdb = (sets: string[]) => byKind(render(modes.bundled, sets), 'PodDisruptionBudget').map((doc: K8s) => doc.spec)
+    const selector = { matchLabels: { 'app.kubernetes.io/name': 'openkubes-console', 'app.kubernetes.io/instance': 'qa', 'app.kubernetes.io/component': 'console' } }
+    expect(pdb([])).toEqual([])
+    expect(pdb(['replicaCount=2'])).toEqual([{ minAvailable: 1, selector }])
+    expect(pdb(['replicaCount=3', 'podDisruptionBudget.minAvailable=2'])).toEqual([{ minAvailable: 2, selector }])
+    expect(pdb(['replicaCount=3', 'podDisruptionBudget.maxUnavailable=1'])).toEqual([{ maxUnavailable: 1, selector }])
+    expect(pdb(['replicaCount=3', 'podDisruptionBudget.enabled=false', 'podDisruptionBudget.minAvailable=5'])).toEqual([])
+    expect(one(render(modes.bundled, ['replicaCount=3', 'podDisruptionBudget.minAvailable=2']), 'Deployment', 'qa-console').spec.replicas).toBe(3)
+    expect(renderFails(modes.bundled, ['replicaCount=2', 'podDisruptionBudget.minAvailable=2'])).toMatch(/minAvailable \(2\) must be lower than replicaCount \(2\).*at least 3/)
+    expect(renderFails(modes.bundled, ['podDisruptionBudget.minAvailable=2'])).toMatch(/lower than replicaCount \(1\)/)
+    expect(renderFails(modes.bundled, ['replicaCount=3', 'podDisruptionBudget.maxUnavailable=3'])).toMatch(/maxUnavailable \(3\) must be lower/)
+    expect(renderFails(modes.bundled, ['replicaCount=3', 'podDisruptionBudget.minAvailable=1', 'podDisruptionBudget.maxUnavailable=1'])).toMatch(/not both/)
+    expect(renderFails(modes.bundled, ['replicaCount=3', 'podDisruptionBudget.minAvailable=50%'])).toMatch(/percentages are not supported/)
+    expect(renderFails(modes.bundled, ['replicaCount=3', 'podDisruptionBudget.minAvailable=0'])).toMatch(/at least 1/)
+    expect(renderFails(modes.bundled, ['replicaCount=1.5'])).toMatch(/whole number/)
+  })
+
+  it('keeps native access and OKAI on one replica, and on one process during upgrades (Recreate)', () => {
+    expect(renderFails(modes.bundled, [...registration, 'accessProfiles.existingSecret=console-access', 'replicaCount=3',
+      'podDisruptionBudget.minAvailable=2'])).toMatch(/Native access \(accessProfiles\) requires replicaCount: 1/)
+    expect(renderFails(modes.bundled, ['okai.enabled=true', 'replicaCount=2'])).toMatch(/OKAI requires one replica/)
+    // Native access: a surge pod would run a second issuer and writer next to the old one, so the old pod stops first.
+    const native = render(modes.bundled, [...registration, 'accessProfiles.existingSecret=console-access'])
+    const deployment = one(native, 'Deployment', 'qa-console')
+    expect(deployment.spec.replicas).toBe(1)
+    expect(deployment.spec.strategy).toEqual({ type: 'Recreate' })
+    expect(byKind(native, 'PodDisruptionBudget')).toEqual([])
+    // Supported configurations keep the zero-downtime rolling update, also with several replicas and a PDB.
+    const rolling = { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+    expect(one(render([], [observerImage]), 'Deployment', 'qa-console').spec.strategy).toEqual(rolling)
+    expect(one(render(modes.bundled, registration), 'Deployment', 'qa-console').spec.strategy).toEqual(rolling)
+    expect(one(render(modes.external, ['replicaCount=3', 'podDisruptionBudget.minAvailable=2']), 'Deployment', 'qa-console').spec.strategy).toEqual(rolling)
   })
 })

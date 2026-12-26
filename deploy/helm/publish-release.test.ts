@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 const workflow = readFileSync(here('../../.github/workflows/publish-release.yaml'), 'utf8')
+const chartWorkflow = readFileSync(here('../../.github/workflows/publish-chart.yaml'), 'utf8')
 const script = here('./package-release.sh')
 const digest = `sha256:${'c'.repeat(64)}`
 // The release version is the chart version.
@@ -56,5 +57,24 @@ describe('Console release publication (founder D5)', () => {
     expect(run(version, digest, 'OUT', '', 'ghcr.io/openkubes/observed-state-producer:latest').stderr).toMatch(/observer.image must be pinned/)
     expect(run('9.9.9', digest, 'OUT', '', observer).stderr).toMatch(/does not match release/)
     expect(run(version, 'sha256:abc', 'OUT', '', observer).stderr).toMatch(/sha256:<64 hex>/)
+  })
+
+  it('publishes a chart-only release pinned to the signed image of its appVersion, without rebuilding the image', () => {
+    expect(chartWorkflow).toContain("tags:\n      - 'console-chart-v*'")
+    // The tag patterns do not overlap: a chart-only tag never starts the image release, and vice versa.
+    expect('console-chart-v0.1.2'.startsWith('console-v')).toBe(false)
+    expect(chartWorkflow).not.toMatch(/pull_request:|workflow_dispatch:|contents: write|docker\/build-push-action|cosign sign --yes "\$\{IMAGE_NAME\}/)
+    for (const permission of ['contents: read', 'packages: write', 'id-token: write', 'attestations: write']) expect(chartWorkflow).toContain(permission)
+    expect(chartWorkflow).toContain('git merge-base --is-ancestor "${GITHUB_SHA}" origin/main')
+    expect(chartWorkflow).toContain('pnpm exec vitest run deploy/helm')
+    expect(chartWorkflow).toContain('"${IMAGE_NAME}:console-v${APP_VERSION}"')
+    expect(chartWorkflow).toContain('publish-release.yaml@refs/tags/console-v${APP_VERSION}')
+    expect(chartWorkflow).toContain('deploy/helm/package-release.sh "${VERSION}" "${DIGEST}" dist')
+    expect(chartWorkflow).toContain('already exists in GHCR')
+    expect(chartWorkflow.match(/cosign sign --yes/g)).toHaveLength(1)
+    expect(chartWorkflow.match(/cosign verify/g)).toHaveLength(3)
+    expect(chartWorkflow).toContain('publish-chart.yaml@${GITHUB_REF}')
+    expect(chartWorkflow).not.toMatch(/DOCKER_PASSWORD|REGISTRY_PASSWORD|COSIGN_PRIVATE_KEY/)
+    for (const action of chartWorkflow.matchAll(/uses: ([^\s#]+)/g)) expect(action[1]).toMatch(/@[a-f0-9]{40}$/)
   })
 })

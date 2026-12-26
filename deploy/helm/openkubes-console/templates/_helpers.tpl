@@ -70,8 +70,42 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- if not (has .Values.postgresql.mode (list "bundled" "external")) -}}
 {{- fail "postgresql.mode must be bundled or external" -}}
 {{- end -}}
-{{- if and (eq .Values.postgresql.mode "external") (not .Values.postgresql.external.existingSecret) -}}
-{{- fail "postgresql.external.existingSecret is required in external mode" -}}
+{{- if eq .Values.postgresql.mode "external" -}}
+{{- $x := .Values.postgresql.external -}}
+{{- if and $x.existingSecret (or $x.adminSecret $x.caSecret) -}}
+{{- fail "Use either postgresql.external.existingSecret or postgresql.external.adminSecret with caSecret, not both" -}}
+{{- end -}}
+{{- if not (or $x.existingSecret (and $x.adminSecret $x.caSecret)) -}}
+{{- fail "postgresql.external.existingSecret (or adminSecret and caSecret) is required in external mode" -}}
+{{- end -}}
+{{- range $key := list "adminUsernameKey" "adminPasswordKey" "caKey" -}}
+{{- if not (regexMatch "^[-._a-zA-Z0-9]{1,253}$" (toString (index $x $key))) -}}{{- fail (printf "postgresql.external.%s must be a Secret key name" $key) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $replicas := .Values.replicaCount -}}
+{{- if not (regexMatch "^[0-9]{1,3}$" (toString $replicas)) -}}
+{{- fail "replicaCount must be a whole number (0 or more)" -}}
+{{- end -}}
+{{- if and .Values.accessProfiles.existingSecret (gt (int $replicas) 1) -}}
+{{- fail "Native access (accessProfiles) requires replicaCount: 1 in this release: its issuer renewal and Kubernetes writes are serialized per Console process" -}}
+{{- end -}}
+{{- $pdb := .Values.podDisruptionBudget -}}
+{{- if $pdb.enabled -}}
+{{- $min := $pdb.minAvailable -}}
+{{- $max := $pdb.maxUnavailable -}}
+{{- if not (or (kindIs "invalid" $min) (kindIs "invalid" $max)) -}}
+{{- fail "Set either podDisruptionBudget.minAvailable or podDisruptionBudget.maxUnavailable, not both" -}}
+{{- end -}}
+{{- range $name, $v := dict "minAvailable" $min "maxUnavailable" $max -}}
+{{- if not (kindIs "invalid" $v) -}}
+{{- if not (regexMatch "^[1-9][0-9]{0,2}$" (toString $v)) -}}
+{{- fail (printf "podDisruptionBudget.%s must be a whole number of at least 1 (percentages are not supported)" $name) -}}
+{{- end -}}
+{{- if ge (int $v) (int $replicas) -}}
+{{- fail (printf "podDisruptionBudget.%s (%d) must be lower than replicaCount (%d) so that a node drain can evict a Console pod; raise replicaCount to at least %d" $name (int $v) (int $replicas) (add (int $v) 1)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if .Values.identity.oidc.enabled -}}
 {{- range $key := list "providerId" "issuer" "clientId" "existingSecret" -}}

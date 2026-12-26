@@ -54,7 +54,9 @@ metadata:
 spec:
   replicas: {{ .Values.replicaCount }}
   revisionHistoryLimit: 2
-  {{- if $ai.enabled }}
+  {{- /* One Console process at a time also during upgrades: OKAI and native access (issuer renewal, Kubernetes writes)
+  are serialized per process, so a surge pod must never run next to the old one. */}}
+  {{- if or $ai.enabled $profiles }}
   strategy: { type: Recreate }
   {{- else }}
   strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
@@ -98,6 +100,9 @@ spec:
       {{- end }}
       {{- with .Values.console.affinity }}
       affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.console.hostAliases }}
+      hostAliases: {{- toYaml . | nindent 8 }}
       {{- end }}
       initContainers:
         - name: migrations-sql
@@ -151,10 +156,11 @@ spec:
             - name: PGPASSWORD
               valueFrom: { secretKeyRef: { name: {{ include "okc.generated" . }}, key: postgres-password } }
             {{- else }}
+            {{- $x := .Values.postgresql.external }}
             - name: PGUSER
-              valueFrom: { secretKeyRef: { name: {{ .Values.postgresql.external.existingSecret }}, key: admin-username } }
+              valueFrom: { secretKeyRef: { name: {{ $x.adminSecret | default $x.existingSecret }}, key: {{ ternary $x.adminUsernameKey "admin-username" (not (empty $x.adminSecret)) }} } }
             - name: PGPASSWORD
-              valueFrom: { secretKeyRef: { name: {{ .Values.postgresql.external.existingSecret }}, key: admin-password } }
+              valueFrom: { secretKeyRef: { name: {{ $x.adminSecret | default $x.existingSecret }}, key: {{ ternary $x.adminPasswordKey "admin-password" (not (empty $x.adminSecret)) }} } }
             {{- end }}
             - name: OKC_RUNTIME_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ include "okc.generated" . }}, key: runtime-password } }
@@ -339,8 +345,9 @@ spec:
                   name: {{ include "okc.tls" . }}
                   items: [{ key: ca.crt, path: ca.pem }]
                   {{- else }}
-                  name: {{ .Values.postgresql.external.existingSecret }}
-                  items: [{ key: ca.pem, path: ca.pem }]
+                  {{- $x := .Values.postgresql.external }}
+                  name: {{ $x.caSecret | default $x.existingSecret }}
+                  items: [{ key: {{ ternary $x.caKey "ca.pem" (not (empty $x.caSecret)) }}, path: ca.pem }]
                   {{- end }}
         - name: session
           secret:

@@ -128,10 +128,15 @@ secrets, so they are generated once and preserved across upgrades like every oth
 | `postgresql.bundled.persistence.size` / `storageClass` | `5Gi` / empty (cluster default StorageClass) | See the storage prerequisite under Install. |
 | `postgresql.bundled.persistence.retainOnUninstall` | `false` | `true` keeps the PVC and the generated Secrets on uninstall, so a reinstall reuses them. |
 | `postgresql.external.host` / `port` / `existingSecret` | —, `5432`, — | `existingSecret` holds the keys `admin-username`, `admin-password` and `ca.pem`. |
+| `postgresql.external.adminSecret` / `caSecret` | — | Instead of `existingSecret`: your operator's Secrets as they are, such as CloudNativePG `<cluster>-superuser` and `<cluster>-ca`. Key names: `adminUsernameKey` (`username`), `adminPasswordKey` (`password`), `caKey` (`ca.crt`). |
+| `replicaCount` | `1` | See *Several replicas*. |
+| `podDisruptionBudget.*` | `enabled: true`, `minAvailable: 1` when neither is set | Rendered only with `replicaCount` > 1. Set `minAvailable` or `maxUnavailable` (whole numbers), each lower than `replicaCount`. |
+| `console.hostAliases` | `[]` | Extra host entries for the Console pod, such as a private OIDC issuer name that cluster DNS does not resolve. |
+| `service.annotations` | `{}` | Annotations on the Console Service, for example the HTTPS backend settings of your ingress controller. |
 | `producer.enabled` | `false` | Console→external Producer mutual TLS, instead of the bundled observer. See below. |
 | `networkPolicy.ingressFrom` | `[]` | Peers allowed to reach the Console, such as your ingress controller. Without an entry only `kubectl port-forward` reaches it. |
 | `networkPolicy.extraEgress` | `[]` | Additional egress, for example your OIDC issuer. |
-| `ingress.*` | off | `host` defaults to the origin host. Point your controller at the HTTPS backend when Local identity is enabled. |
+| `ingress.*` | off | `host` defaults to the origin host. Point your controller at the HTTPS backend when Local identity is enabled (see *Ingress*). |
 
 ## PostgreSQL
 
@@ -143,8 +148,19 @@ non-root StatefulSet with a read-only root filesystem and a PVC.
 - Clients verify it with `verify-full` (migrations) or `rejectUnauthorized` (Console).
 
 **External.** PostgreSQL 16 or later, reached over TLS that the Console verifies against `ca.pem`. The admin identity
-in `existingSecret` must own the schema and be allowed to create roles. A superuser-equivalent admin is the tested
-path. The Console itself never receives these credentials.
+must own the schema and be allowed to create roles. A superuser-equivalent admin is the tested path. The Console
+itself never receives these credentials. Give the admin identity and CA either in one `existingSecret` or as your
+operator maintains them. With CloudNativePG (`enableSuperuserAccess: true`), for example:
+
+    postgresql:
+      mode: external
+      external:
+        host: ok-console-db-rw.openkubes.svc
+        adminSecret: ok-console-db-superuser   # keys username, password
+        caSecret: ok-console-db-ca             # key ca.crt; follows the operator's CA rotation
+        networkPolicyTo: [{podSelector: {matchLabels: {cnpg.io/cluster: ok-console-db}}}]
+
+Backups of an external database are the operator's (for CloudNativePG: an object store or volume snapshots).
 
 **Migrations.** Two init containers of the Console pod. The first copies `bff/security/postgres/*.sql` out of the
 same Console image, so the schema always matches the Console version. The second waits for PostgreSQL
@@ -158,6 +174,31 @@ advisory lock so concurrent replicas serialize. It then applies
 The Console connects only as the runtime role, and the migration identity reaches only the `migrate` init container.
 The migrations replay idempotently. During a rolling upgrade the old pods keep serving until the new pod has migrated
 and is Ready.
+
+## Several replicas
+
+`replicaCount: 1` is the default and the tested baseline. Sign-in (Local and OIDC), sessions, Settings, observation,
+Resource Explorer, add-ons and the Register Existing Cluster receiver keep their state in PostgreSQL, so they work with
+any replica. The migrations serialize under an advisory lock. The Deployment spreads replicas across nodes, and the
+rolling update keeps every old pod until a new one is Ready.
+
+For voluntary disruptions (node drains) set a budget that still allows one eviction, for example:
+
+    replicaCount: 3
+    podDisruptionBudget: {minAvailable: 2}
+
+The chart refuses a budget that would block every drain (`minAvailable` or `maxUnavailable` not lower than
+`replicaCount`), both settings at once, and percentages.
+
+Limitations in this release (enforced by the chart):
+
+- **Native access** (`accessProfiles`) needs `replicaCount: 1`. Its issuer renewal and its Kubernetes writes are
+  serialized within one Console process.
+- **Ask OKAI** (`okai.enabled`) needs `replicaCount: 1`.
+- With either of them the Deployment uses the **Recreate** strategy: during an upgrade or restart the old pod stops
+  before the new one starts (a short interruption), so two Console processes never overlap. Native access recovers
+  its issuer from the sealed custody in PostgreSQL within the token lifetime.
+- The bundled PostgreSQL is a single instance. For a highly available database use `postgresql.mode: external`.
 
 ## Keys and certificates
 
@@ -246,6 +287,36 @@ an hour, or if `keys.json` changed, a cluster owner writes a new seed into the S
 every 30 seconds, without a restart. Until the issuer is ready again, kubeconfig revocations are queued and issued
 kubeconfigs keep working until they expire. This stays an open release gate (OK-269) until independently qualified.
 Use `accessProfiles` only for evaluation until then.
+
+## Ingress
+
+With Local identity the Console serves HTTPS with a certificate from the chart CA (Secret `<release>-tls`, key
+`ca.crt`; DNS name `<release>-console.<namespace>.svc`). Point the ingress controller at that HTTPS backend and
+let it verify the chart CA. With Traefik, for example:
+
+    service:
+      annotations:
+        traefik.ingress.kubernetes.io/service.serversscheme: https
+        traefik.ingress.kubernetes.io/service.serverstransport: openkubes-ok-console-backend@kubernetescrd
+    ingress:
+      enabled: true
+      className: traefik
+      host: console.example.com
+      tlsSecret: ok-console-ingress-tls
+      annotations: {cert-manager.io/cluster-issuer: my-issuer}
+    networkPolicy:
+      ingressFrom: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: traefik}},
+                     podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}}]
+
+and, in the release namespace:
+
+    apiVersion: traefik.io/v1alpha1
+    kind: ServersTransport
+    metadata: {name: ok-console-backend, namespace: openkubes}
+    spec: {serverName: ok-console-console.openkubes.svc, rootCAsSecrets: [ok-console-tls]}
+
+If the OIDC issuer has a private name that cluster DNS does not resolve, add it with `console.hostAliases` and allow
+egress to it with `networkPolicy.extraEgress`.
 
 ## Tests
 

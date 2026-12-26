@@ -2,9 +2,9 @@
 .resource-explorer-layout { display: grid; grid-template-columns: minmax(180px, 220px) minmax(0, 1fr); gap: var(--ui-space-4); align-items: start; min-width: 0; }
 .resource-kinds { display: grid; gap: var(--ui-space-3); padding: var(--ui-space-3); border: 1px solid var(--ui-border); border-radius: var(--ui-panel-radius, var(--ui-radius)); background: var(--ui-surface); }
 .resource-kind-group { display: grid; gap: 2px; }
-.resource-kind-group-label { padding: 0 var(--ui-space-2) var(--ui-space-1); color: var(--ui-text-muted); font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.resource-kind-group-label { padding: 0 var(--ui-space-2) var(--ui-space-1); color: var(--ui-text-muted); font-size: 10px; font-weight: var(--ui-weight-semibold); letter-spacing: .06em; text-transform: uppercase; }
 .resource-kind { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2); min-height: 32px; padding: 6px var(--ui-space-2);
-  border: 1px solid transparent; border-radius: var(--ui-radius); background: transparent; color: var(--ui-text); font: inherit; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; }
+  border: 1px solid transparent; border-radius: var(--ui-radius); background: transparent; color: var(--ui-text); font: inherit; font-size: 12px; font-weight: var(--ui-weight-semibold); text-align: left; cursor: pointer; }
 .resource-kind:hover { background: var(--ui-surface-raised); }
 .resource-kind:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
 .resource-kind.active { border-color: var(--ui-accent); background: var(--ui-accent-soft); color: var(--ui-link); }
@@ -21,7 +21,7 @@
 .resource-relations { display: grid; gap: var(--ui-space-1); margin: 0; padding: 0; list-style: none; }
 .resource-relations li { display: grid; grid-template-columns: 96px 120px minmax(0, 1fr); align-items: center; gap: var(--ui-space-2); padding: var(--ui-space-1) 0; border-bottom: 1px solid var(--ui-border); font-size: 12px; }
 .resource-relations small { color: var(--ui-text-muted); }
-.resource-relation-label { color: var(--ui-text-muted); font-weight: 700; }
+.resource-relation-label { color: var(--ui-text-muted); font-weight: var(--ui-weight-semibold); }
 .resource-relation-kind { font-family: var(--ui-font-mono, ui-monospace, monospace); font-size: 11px; }
 .resource-relations .text-button { justify-self: start; padding: 2px 0; overflow-wrap: anywhere; text-align: left; }
 .resource-break { overflow-wrap: anywhere; }

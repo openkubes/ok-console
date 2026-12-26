@@ -3,9 +3,9 @@
 .ui-table:focus-visible { outline: 2px solid var(--ui-focus, var(--blue)); outline-offset: 2px; }
 .ui-table table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
 .ui-table :is(th, td) { padding: 10px 14px; border-top: 1px solid var(--ui-border, var(--line)); vertical-align: middle; }
-.ui-table thead th { position: sticky; top: 0; z-index: 1; border-top: 0; background: var(--ui-surface-raised, var(--surface)); color: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: 800; }
-.ui-table tbody th { font-weight: 700; }
-.ui-table small { display: block; margin-top: 3px; color: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: 400; }
+.ui-table thead th { position: sticky; top: 0; z-index: 1; border-top: 0; background: var(--ui-surface-raised, var(--surface)); color: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: var(--ui-weight-semibold); }
+.ui-table tbody th { font-weight: var(--ui-weight-semibold); }
+.ui-table small { display: block; margin-top: 3px; color: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: var(--ui-weight-regular); }
 .ui-table-sort { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .ui-table-sort:hover { color: var(--ui-link, var(--blue)); }
 .ui-table-sort-mark { font-size: 9px; opacity: .7; }
@@ -14,7 +14,7 @@ th[aria-sort="none"] .ui-table-sort-mark { opacity: .35; }
 .ui-table-clickable:hover > * { background: var(--ui-accent-soft, rgba(0, 0, 0, .03)); }
 .ui-table-empty { padding: 18px 14px; border-top: 1px solid var(--ui-border, var(--line)); color: var(--ui-text-muted, var(--muted)); font-size: 13px; }
 .ui-state { display: flex; align-items: flex-start; gap: 10px; margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--ui-border, var(--line)); border-radius: 10px; background: var(--ui-surface-raised, var(--surface)); font-size: 13px; line-height: 1.55; }
-.ui-state-mark { display: inline-grid; flex: 0 0 auto; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--ui-accent-soft, var(--blue-soft)); font-size: 11px; font-weight: 800; }
+.ui-state-mark { display: inline-grid; flex: 0 0 auto; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--ui-accent-soft, var(--blue-soft)); font-size: 11px; font-weight: var(--ui-weight-semibold); }
 .ui-state-denied { border-left: 3px solid var(--red); }
 .ui-state-stale, .ui-state-unavailable { border-left: 3px solid var(--ui-warning, #b7791f); }
 .ui-state-loading .ui-state-mark { animation: ui-state-pulse 1.2s ease-in-out infinite; }

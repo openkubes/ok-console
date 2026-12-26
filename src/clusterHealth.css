@@ -8,7 +8,7 @@
 .health-tile strong { overflow-wrap: anywhere; }
 .health-tile .status { margin: 13px 0 8px; font-size: 12px; }
 .health-tile strong:has(> .status) { margin: 0; font-size: inherit; letter-spacing: normal; }
-.health-of { color: var(--ui-text-muted, var(--muted)); font-size: 15px; font-weight: 600; letter-spacing: 0; }
+.health-of { color: var(--ui-text-muted, var(--muted)); font-size: 15px; font-weight: var(--ui-weight-semibold); letter-spacing: 0; }
 .health-gap { color: var(--ui-text-muted, var(--muted)); font-size: 20px; letter-spacing: -.01em; }
 .health-coverage { margin: 0; color: var(--ui-text-muted, var(--muted)); font-size: 12px; line-height: 1.5; }
 .health-coverage strong { color: var(--ui-text, var(--ink)); }
@@ -19,18 +19,18 @@
 .health-table table { font-size: 12px; }
 .health-cell-sub { white-space: nowrap; }
 .health-hotspots .ui-table table { min-width: 440px; }
-.health-normal { color: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: 700; }
+.health-normal { color: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: var(--ui-weight-semibold); }
 .health-events .ui-table table { min-width: 560px; }
 
 /* Readiness donut: status colors are reserved for readiness; the legend names every state with its count. */
 .readiness-donut { margin: 0; }
-.readiness-donut-title { display: block; margin-bottom: 8px; color: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.readiness-donut-title { display: block; margin-bottom: 8px; color: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: var(--ui-weight-semibold); text-transform: uppercase; }
 .readiness-donut-body { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; }
 .readiness-donut svg { flex: 0 0 auto; width: 132px; height: 132px; }
 .readiness-donut-track { fill: none; stroke: var(--ui-surface-raised, var(--line)); }
 .readiness-donut-segment { fill: none; stroke-linecap: butt; }
-.readiness-donut-value { fill: var(--ui-text, var(--ink)); font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
-.readiness-donut-caption { fill: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: 600; }
+.readiness-donut-value { fill: var(--ui-text, var(--ink)); font-size: 22px; font-weight: var(--ui-weight-semibold); font-variant-numeric: tabular-nums; }
+.readiness-donut-caption { fill: var(--ui-text-muted, var(--muted)); font-size: 11px; font-weight: var(--ui-weight-semibold); }
 .readiness-ready { stroke: var(--ui-success); background: var(--ui-success); }
 .readiness-pending { stroke: var(--ui-warning); background: var(--ui-warning); }
 .readiness-failed { stroke: var(--ui-danger); background: var(--ui-danger); }

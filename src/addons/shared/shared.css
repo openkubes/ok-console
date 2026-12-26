@@ -6,8 +6,8 @@
 .addon-tile.addon-tone-pending { border-top-color: var(--ui-warning); }
 .addon-tile.addon-tone-failed { border-top-color: var(--ui-danger); }
 .addon-tile header { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2); }
-.addon-tile h3 { margin: 0; color: var(--ui-text-muted); font-size: 12px; font-weight: 700; }
-.addon-figure { color: var(--ui-text); font-family: var(--ui-font-heading, inherit); font-size: 30px; font-weight: 650; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.addon-tile h3 { margin: 0; color: var(--ui-text-muted); font-size: 12px; font-weight: var(--ui-weight-semibold); }
+.addon-figure { color: var(--ui-text); font-family: var(--ui-font-heading, inherit); font-size: 30px; font-weight: var(--ui-weight-semibold); line-height: 1.1; font-variant-numeric: tabular-nums; }
 .addon-tile p { margin: 0; color: var(--ui-text-muted); font-size: 12px; line-height: 1.4; }
 .addon-section { display: grid; gap: var(--ui-space-3); min-width: 0; padding: var(--ui-space-4); border: 1px solid var(--ui-border);
   border-radius: var(--ui-panel-radius, var(--ui-radius)); background: var(--ui-surface); }

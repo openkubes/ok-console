@@ -30,7 +30,7 @@
   background: var(--ui-neutral-bg);
   color: var(--ui-neutral);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: var(--ui-weight-semibold);
 }
 
 .okai-hub-status--available {

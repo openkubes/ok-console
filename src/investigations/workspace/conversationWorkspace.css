@@ -20,7 +20,7 @@
 .okai-bubble { display: grid; gap: 6px; max-width: min(720px, 92%); padding: 10px 14px; border: 1px solid var(--ui-border); border-radius: 12px;
   font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .okai-bubble p { margin: 0; color: var(--ui-text); white-space: pre-wrap; }
-.okai-bubble-author { color: var(--ui-text-muted); font-size: 11px; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; }
+.okai-bubble-author { color: var(--ui-text-muted); font-size: 11px; font-weight: var(--ui-weight-semibold); letter-spacing: .02em; text-transform: uppercase; }
 .okai-bubble--you { justify-self: end; border-color: color-mix(in srgb, var(--ui-link) 30%, transparent); border-end-end-radius: 4px; background: var(--ui-accent-soft); }
 .okai-bubble--okai { justify-self: start; border-end-start-radius: 4px; background: var(--ui-surface-raised); }
 .okai-bubble--pending { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
@@ -35,7 +35,7 @@
 .okai-qualifier { padding-top: 6px; border-top: 1px dashed var(--ui-border); color: var(--ui-text-muted) !important; font-size: 12px; }
 .okai-citations { display: flex; flex-wrap: wrap; gap: 6px; }
 .okai-citation { padding: 3px 10px; border: 1px solid var(--ui-control-border); border-radius: 999px; background: var(--ui-surface); color: var(--ui-link);
-  font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+  font: inherit; font-size: 12px; font-weight: var(--ui-weight-semibold); cursor: pointer; }
 .okai-citation[aria-pressed='true'] { border-color: var(--ui-link); background: var(--ui-accent-soft); }
 .okai-citation:disabled { cursor: progress; opacity: .6; }
 .okai-citation:focus-visible, .okai-composer textarea:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }

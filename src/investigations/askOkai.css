@@ -3,7 +3,7 @@
 .okai-view h3 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
 .okai-view p { color: var(--muted); }
 .okai-view a { color: var(--blue-dark); overflow-wrap: anywhere; text-decoration: underline; }
-.okai-picker label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 700; }
+.okai-picker label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: var(--ui-weight-semibold); }
 .okai-picker-actions { display: flex; gap: 12px; align-items: stretch; }
 .okai-picker select { min-width: 0; max-width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
 .okai-picker .primary-button { font-size: 13px; white-space: nowrap; }
@@ -12,11 +12,11 @@
 .okai-results { display: grid; gap: 16px; margin-top: 20px; }
 .okai-summary-heading, .okai-results li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px 16px; }
 .okai-summary-heading p { margin: 6px 0 0; }
-.okai-notice { margin-top: 16px; padding: 10px 12px; border-inline-start: 3px solid var(--ui-accent); border-radius: 4px; background: var(--ui-accent-soft); color: var(--ui-link); font-size: 13px; font-weight: 600; line-height: 1.5; }
+.okai-notice { margin-top: 16px; padding: 10px 12px; border-inline-start: 3px solid var(--ui-accent); border-radius: 4px; background: var(--ui-accent-soft); color: var(--ui-link); font-size: 13px; font-weight: var(--ui-weight-semibold); line-height: 1.5; }
 .okai-metadata { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); }
 .okai-metadata dt { color: var(--muted); font-size: 12px; }
-.okai-metadata dd { margin: 4px 0 0; font-weight: 700; }
-.okai-status { display: inline-block; padding: 4px 8px; border-radius: 5px; background: var(--ui-neutral-bg); color: var(--ui-neutral); font-size: 11px; font-weight: 700; }
+.okai-metadata dd { margin: 4px 0 0; font-weight: var(--ui-weight-semibold); }
+.okai-status { display: inline-block; padding: 4px 8px; border-radius: 5px; background: var(--ui-neutral-bg); color: var(--ui-neutral); font-size: 11px; font-weight: var(--ui-weight-semibold); }
 .okai-status[data-tone="success"] { background: var(--ui-success-bg); color: var(--ui-success); }
 .okai-status[data-tone="warning"] { background: var(--ui-warning-bg); color: var(--ui-warning); }
 .okai-status[data-tone="danger"] { background: var(--ui-danger-bg); color: var(--ui-danger); }

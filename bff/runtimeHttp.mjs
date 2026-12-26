@@ -50,10 +50,11 @@ const assetFor = (pathname) => {
   const branding = BRANDING_PATH.exec(decoded)
   if (branding) return { root: 'branding', filename: branding[1] }
   if (decoded === '/openkubes-icon.png') return { filename: 'openkubes-icon.png', contentType: 'image/png', cache: 'public, max-age=3600' }
-  if (!/^\/assets\/[A-Za-z0-9._-]+\.(?:css|js)$/.test(decoded)) return null
+  // Built assets: scripts, styles and the bundled UI font (woff2, served same-origin under font-src 'self').
+  if (!/^\/assets\/[A-Za-z0-9._-]+\.(?:css|js|woff2)$/.test(decoded)) return null
   return {
     filename: decoded.slice(1),
-    contentType: decoded.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8',
+    contentType: decoded.endsWith('.css') ? 'text/css; charset=utf-8' : decoded.endsWith('.woff2') ? 'font/woff2' : 'application/javascript; charset=utf-8',
     cache: 'public, max-age=31536000, immutable',
   }
 }

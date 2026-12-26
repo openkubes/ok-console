@@ -12,7 +12,7 @@
 .identity-table th, .identity-table td { padding: 14px 16px; border-top: 1px solid var(--line); }
 .identity-table thead { background: var(--surface); color: var(--muted); font-size: 11px; }
 .identity-table tbody th { overflow-wrap: anywhere; }
-.identity-table small { display: block; margin-top: 6px; color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+.identity-table small { display: block; margin-top: 6px; color: var(--muted); font-weight: var(--ui-weight-regular); overflow-wrap: anywhere; }
 @media (max-width: 700px) {
   .identity-preview .page-title { flex-direction: column; gap: 12px; }
   .identity-section, .identity-disclosure { padding: 18px; }

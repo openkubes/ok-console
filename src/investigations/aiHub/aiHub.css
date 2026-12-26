@@ -3,7 +3,7 @@
 
 /* Source labels: where a piece of content comes from. Text carries the meaning; the border style reinforces it. */
 .okai-source { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--ui-border); border-radius: 999px;
-  background: var(--ui-surface); color: var(--ui-text-muted); font-size: 11px; font-weight: 700; line-height: 18px; white-space: nowrap; }
+  background: var(--ui-surface); color: var(--ui-text-muted); font-size: 11px; font-weight: var(--ui-weight-semibold); line-height: 18px; white-space: nowrap; }
 .okai-source::before { content: ''; width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: currentColor; }
 .okai-source[data-source='backend'] { color: var(--ui-success); border-color: color-mix(in srgb, var(--ui-success) 40%, transparent); background: var(--ui-success-bg); }
 .okai-source[data-source='recorded'] { color: var(--ui-link); border-color: color-mix(in srgb, var(--ui-link) 35%, transparent); background: var(--ui-accent-soft); }
@@ -19,7 +19,7 @@
 .okai-breadcrumbs li + li::before { content: '›'; margin-right: 6px; }
 .okai-breadcrumbs a, .okai-view .okai-breadcrumbs a { color: var(--ui-link); text-decoration: none; }
 .okai-breadcrumbs a:hover, .okai-view .okai-breadcrumbs a:hover { text-decoration: underline; }
-.okai-breadcrumbs [aria-current='page'] { color: var(--ui-text); font-weight: 700; }
+.okai-breadcrumbs [aria-current='page'] { color: var(--ui-text); font-weight: var(--ui-weight-semibold); }
 
 /* Banners reuse the data-warning composition with tone variants. */
 .okai-banner { display: flex; align-items: flex-start; gap: 12px; margin-bottom: var(--ui-space-4); padding: 12px 14px; border: 1px solid var(--ui-border);
@@ -38,7 +38,7 @@
 .okai-section-head p { margin: 4px 0 0; color: var(--ui-text-muted); font-size: 13px; }
 .okai-empty { margin: 0; color: var(--ui-text-muted); font-size: 13px; line-height: 1.5; }
 .okai-empty a { color: var(--ui-link); }
-.okai-hub .text-button, .okai-view .text-button { color: var(--ui-link); font-size: 12px; font-weight: 700; text-decoration: none; }
+.okai-hub .text-button, .okai-view .text-button { color: var(--ui-link); font-size: 12px; font-weight: var(--ui-weight-semibold); text-decoration: none; }
 .okai-hub .text-button:hover, .okai-view .text-button:hover { text-decoration: underline; }
 :is(.okai-view, .okai-hub) :is(a.secondary-button, a.primary-button) { text-decoration: none; }
 :is(.okai-view, .okai-hub) a.secondary-button { color: var(--ui-text); }
@@ -98,7 +98,7 @@
 .okai-recommendation code, .okai-proposal { font-family: var(--ui-font-mono); }
 .okai-review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; margin: 0; }
 .okai-review-grid dt { color: var(--ui-text-muted); font-size: 12px; }
-.okai-review-grid dd { margin: 3px 0 0; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+.okai-review-grid dd { margin: 3px 0 0; font-size: 13px; font-weight: var(--ui-weight-semibold); overflow-wrap: anywhere; }
 .okai-proposal { margin: 0; padding: 14px; overflow-x: auto; border: 1px solid var(--ui-border); border-radius: var(--ui-radius); background: var(--ui-bg); color: var(--ui-text); font-size: 12px; line-height: 1.6; }
 .okai-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius); color: var(--ui-text-muted); font-size: 13px; }
 .okai-remediation .okai-actions { margin: 0; }
@@ -108,7 +108,7 @@
   border: 1px solid var(--ui-border); border-radius: var(--ui-radius); background: var(--ui-surface-raised); }
 .okai-context-card > div { min-width: 0; }
 .okai-context-card dt { color: var(--ui-text-muted); font-size: 12px; }
-.okai-context-card dd { margin: 3px 0 0; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+.okai-context-card dd { margin: 3px 0 0; font-size: 13px; font-weight: var(--ui-weight-semibold); overflow-wrap: anywhere; }
 
 /* Progress and cancellation */
 .okai-run { margin-top: var(--ui-space-4); padding: 21px; border: 1px solid var(--ui-border); border-radius: var(--ui-panel-radius); background: var(--ui-surface); }
@@ -141,7 +141,7 @@
 .okai-signals li[data-state='observed'] { border-top-color: var(--ui-link); }
 .okai-signals li[data-state='absent'] { border-style: dashed; background: transparent; }
 .okai-signals li[data-state='absent'] .okai-signal-label { color: var(--ui-text-muted); }
-.okai-signal-label { font-size: 13px; font-weight: 700; }
+.okai-signal-label { font-size: 13px; font-weight: var(--ui-weight-semibold); }
 .okai-signals small { color: var(--ui-text-muted); overflow-wrap: anywhere; }
 .okai-view .okai-correlation { margin: 12px 0 0; color: var(--ui-text-muted); font-size: 13px; }
 .okai-hypothesis-card { padding: 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius); }
@@ -156,7 +156,7 @@
 .okai-evidence-card[data-role='support'] { border-inline-start-color: var(--ui-success); }
 .okai-evidence-card[data-role='counter'] { border-inline-start-color: var(--ui-danger); }
 .okai-finding .okai-evidence-card > .okai-evidence-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; color: var(--ui-text-muted); font-size: 12px; }
-.okai-evidence-card a, .okai-evidence-card > strong { font-family: var(--ui-font-mono); font-size: 13px; font-weight: 700; }
+.okai-evidence-card a, .okai-evidence-card > strong { font-family: var(--ui-font-mono); font-size: 13px; font-weight: var(--ui-weight-semibold); }
 .okai-evidence-card small { color: var(--ui-text-muted); font-size: 12px; }
 .okai-subhead { margin: 14px 0 8px; color: var(--ui-text-muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
 .okai-view .okai-why { margin: 12px 0 0; padding: 10px 12px; border-radius: var(--ui-radius); background: var(--ui-warning-bg); color: var(--ui-warning); font-size: 12px; line-height: 1.5; }

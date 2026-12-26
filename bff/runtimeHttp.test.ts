@@ -59,6 +59,22 @@ describe('secure Console runtime HTTP boundary', () => {
     expect(traversal.status).toBe(404)
   })
 
+  it('serves the bundled UI font from /assets with its font type, and no other new file type', async () => {
+    const body = Buffer.from('wOF2')
+    const baseUrl = await start({
+      apiHandler: vi.fn(),
+      readAsset: async () => body,
+      statAsset: async () => ({ isFile: () => true, size: body.length }),
+    })
+    const font = await fetch(`${baseUrl}/assets/inter-latin-wght-normal-Ab12.woff2`)
+    expect(font.status).toBe(200)
+    expect(font.headers.get('content-type')).toBe('font/woff2')
+    expect(font.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    for (const path of ['/assets/font.woff', '/assets/font.ttf', '/assets/../font.woff2', '/fonts/font.woff2']) {
+      expect((await fetch(`${baseUrl}${path}`)).status).toBe(404)
+    }
+  })
+
   it('supports body-free HEAD and rejects static mutations', async () => {
     const body = Buffer.from('console')
     const baseUrl = await start({

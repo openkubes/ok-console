@@ -99,7 +99,7 @@
   border-radius: var(--ui-radius);
   background: var(--ui-surface-raised);
 }
-.workload-investigation-context summary { color: var(--ui-link); font-weight: 700; cursor: pointer; }
+.workload-investigation-context summary { color: var(--ui-link); font-weight: var(--ui-weight-semibold); cursor: pointer; }
 .workload-investigation-context dd { margin-inline-start: 0; overflow-wrap: anywhere; }
 .workload-investigation-context dt { color: var(--ui-text-muted); }
 
@@ -118,5 +118,5 @@
 .vm-table th, .vm-table td { vertical-align: top; }
 .vm-table thead th { white-space: nowrap; }
 .vm-identifier { display: block; max-width: 28ch; font-family: var(--ui-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; overflow-wrap: anywhere; }
-.vm-detail { display: block; margin-top: 2px; color: var(--ui-text-muted); font-size: 11px; font-weight: 400; }
+.vm-detail { display: block; margin-top: 2px; color: var(--ui-text-muted); font-size: 11px; font-weight: var(--ui-weight-regular); }
 .vm-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }

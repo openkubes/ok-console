@@ -256,6 +256,23 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     }
   })
 
+  it('rolls PostgreSQL and the Console when the certificate names change (new chart CA)', () => {
+    const pki = (sets: string[] = []) => {
+      const docs = render(modes.bundled, sets)
+      return { inputs: one(docs, 'Secret', 'qa-tls').metadata.annotations['openkubes.io/pki-inputs'],
+        postgresql: one(docs, 'StatefulSet', 'qa-postgresql').spec.template.metadata.annotations['checksum/pki'],
+        console: one(docs, 'Deployment', 'qa-console').spec.template.metadata.annotations['checksum/pki'] }
+    }
+    const before = pki()
+    expect(before.postgresql).toBe(before.inputs)
+    expect(before.console).toBe(before.inputs)
+    // Enabling registration adds the receiver host to the Console certificate: the set is re-issued, both roll.
+    const after = pki(['registration.enabled=true', 'registration.outbound.url=https://receiver.example.test:30789/api/cluster-connection/v0alpha1/observations'])
+    expect(after.inputs).not.toBe(before.inputs)
+    expect(after.postgresql).toBe(after.inputs)
+    expect(after.console).toBe(after.inputs)
+  })
+
   it('enables registration with the receiver URL alone: the release pins the vendored Producer chart and image', () => {
     const url = 'https://receiver.example.test:30789/api/cluster-connection/v0alpha1/observations'
     const docs = render(modes.bundled, ['registration.enabled=true', `registration.outbound.url=${url}`, observerImage])

@@ -59,6 +59,8 @@ spec:
   template:
     metadata:
       labels: {{- include "okc.selector" (list . "postgresql") | nindent 8 }}
+      annotations:
+        checksum/pki: {{ include "okc.pkiInputs" . }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

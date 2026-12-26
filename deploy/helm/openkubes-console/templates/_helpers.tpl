@@ -123,3 +123,34 @@ app.kubernetes.io/component: {{ index . 1 }}
 community-preview
 {{- end -}}
 {{- end -}}
+
+{{- /*
+Certificate names of the chart PKI. Their hash is the PKI input: when it changes the whole set is re-issued with a new
+CA (secrets.yaml), so the bundled PostgreSQL and the Console roll with it (pod annotation checksum/pki); otherwise
+PostgreSQL keeps serving a certificate of the previous CA and the new Console cannot connect.
+*/ -}}
+{{- define "okc.pkiNames" -}}
+{{- $ns := .Release.Namespace -}}
+{{- $console := include "okc.console" . -}}
+{{- $originHost := regexReplaceAll ":[0-9]+$" (trimPrefix "https://" (include "okc.origin" .)) "" -}}
+{{- $consoleDns := list $console (printf "%s.%s" $console $ns) (printf "%s.%s.svc" $console $ns) (printf "%s.%s.svc.cluster.local" $console $ns) -}}
+{{- $consoleIps := list -}}
+{{- if regexMatch "^[0-9.]+$" $originHost -}}
+{{- $consoleIps = append $consoleIps $originHost -}}
+{{- else -}}
+{{- $consoleDns = append $consoleDns $originHost -}}
+{{- end -}}
+{{- $receiver := include "okc.receiverHost" . -}}
+{{- if and $receiver (not (has $receiver $consoleDns)) (not (has $receiver $consoleIps)) -}}
+{{- if regexMatch "^[0-9.]+$" $receiver -}}
+{{- $consoleIps = append $consoleIps $receiver -}}
+{{- else -}}
+{{- $consoleDns = append $consoleDns $receiver -}}
+{{- end -}}
+{{- end -}}
+{{- $pg := include "okc.postgresql" . -}}
+{{- $pgDns := list $pg (printf "%s.%s" $pg $ns) (printf "%s.%s.svc" $pg $ns) (printf "%s.%s.svc.cluster.local" $pg $ns) -}}
+{{- dict "console" $consoleDns "consoleIps" $consoleIps "postgresql" (ternary $pgDns (list) (eq .Values.postgresql.mode "bundled")) | toJson -}}
+{{- end -}}
+
+{{- define "okc.pkiInputs" -}}{{- include "okc.pkiNames" . | sha256sum -}}{{- end -}}

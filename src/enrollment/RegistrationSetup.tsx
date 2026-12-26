@@ -10,7 +10,7 @@ const VALUES = `registration:
       nodePort: <port>      # NodePort only`
 
 export function RegistrationSetup() {
-  return <section className="registration-observation" aria-labelledby="register-existing-cluster-setup">
+  return <section className="registration-observation registration-setup" aria-labelledby="register-existing-cluster-setup">
     <header className="page-title">
       <div><span className="eyebrow">Fleet</span><h1 id="register-existing-cluster-setup">Register Existing Cluster</h1>
         <p>Connect any conformant Kubernetes cluster for read-only observation. Its owner keeps lifecycle control.</p></div>

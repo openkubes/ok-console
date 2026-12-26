@@ -57,7 +57,8 @@ const registration = ['observer.enabled=false', 'producer.enabled=true', 'produc
 
 const modes = { bundled: ['bundled-values.yaml'], external: ['external-values.yaml'] }
 
-describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
+// Each case runs several helm renders; the default 5 s is too tight on a loaded CI runner.
+describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_000 }, () => {
   it('prevents OKAI profile overrides, insecure transport and external observation switches', () => {
     const target = ['okai.enabled=true', 'observer.enabled=false', 'producer.enabled=true', 'console.environmentId=lab',
       'producer.clientTlsSecret=observation', 'producer.clusterUid=233d1630-f3a2-4c8e-b5a3-4fbc80aee266',

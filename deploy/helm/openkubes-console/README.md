@@ -133,6 +133,7 @@ secrets, so they are generated once and preserved across upgrades like every oth
 | `podDisruptionBudget.*` | `enabled: true`, `minAvailable: 1` when neither is set | Rendered only with `replicaCount` > 1. Set `minAvailable` or `maxUnavailable` (whole numbers), each lower than `replicaCount`. |
 | `console.hostAliases` | `[]` | Extra host entries for the Console pod, such as a private OIDC issuer name that cluster DNS does not resolve. |
 | `service.annotations` | `{}` | Annotations on the Console Service, for example the HTTPS backend settings of your ingress controller. |
+| `service.externalTrafficPolicy` | empty (Kubernetes default `Cluster`) | `Local` or `Cluster`, with `service.type` `LoadBalancer` or `NodePort` only. `Local` keeps the client address, so `networkPolicy.ingressFrom` can allow your clients by `ipBlock`, and a MetalLB L2 address is announced only from a node that runs the Console. |
 | `producer.enabled` | `false` | Console→external Producer mutual TLS, instead of the bundled observer. See below. |
 | `networkPolicy.ingressFrom` | `[]` | Peers allowed to reach the Console, such as your ingress controller. Without an entry only `kubectl port-forward` reaches it. |
 | `networkPolicy.extraEgress` | `[]` | Additional egress, for example your OIDC issuer. |

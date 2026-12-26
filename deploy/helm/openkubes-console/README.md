@@ -239,7 +239,7 @@ Helm runs offline in this test (`KUBECONFIG=/dev/null`).
 
 ### Opt-in Ask OKAI
 
-This build uses one regular BFF replica and the installation PostgreSQL database. Enable only on a trusted network with enforced egress restrictions. The default is off. Configure the existing mTLS Producer with its cluster UID, both inventory projections and a single opted-in Deployment. Pin the namespace and Deployment UIDs. Use the regular local-oidc build for both sign-in methods. With OKAI enabled the chart uses Recreate to fence process-local investigations. Expect a brief interruption during an upgrade.
+This build uses one regular BFF replica and the installation PostgreSQL database. Enable only on a trusted network with enforced egress restrictions. The default is off. Configure the existing mTLS Producer with its cluster UID, both inventory projections and a single opted-in Deployment. Pin the namespace and Deployment UIDs. The published image supports both sign-in methods. Without OKAI the Console lists the OK AI Hub under Extensions with these setup steps. With OKAI enabled the chart uses Recreate to fence process-local investigations. Expect a brief interruption during an upgrade.
 
 Example shape for a Console-managed installation (replace all example identifiers before use).
 

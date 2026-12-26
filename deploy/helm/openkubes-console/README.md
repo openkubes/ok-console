@@ -176,6 +176,10 @@ live data from the cluster it runs on. No separate installation or certificates 
 
 ### External Producer
 
+**Existing installations with an external Producer must set `observer.enabled=false`** when they upgrade to this chart.
+The bundled observer is on by default, and the chart refuses to render with both
+(`helm upgrade … --reuse-values --set observer.enabled=false`). Nothing else changes for them.
+
 Remote clusters join through Register Existing Cluster. To use a separately installed Producer for this cluster
 instead, set `observer.enabled=false` and `producer.enabled=true`:
 1. Install the signed `openkubes-observed-state-producer` chart in the same namespace, in pull mode:

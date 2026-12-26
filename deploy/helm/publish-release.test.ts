@@ -50,7 +50,7 @@ describe('Console release publication (founder D5)', () => {
     // The release commit pins the published Producer in values.yaml: packaging keeps it as is.
     const pinned = run('0.1.0', digest, 'OUT')
     expect(pinned.status, pinned.stderr).toBe(0)
-    expect(pinned.values).toMatch(/^  image: "ghcr\.io\/openkubes\/observed-state-producer@sha256:[0-9a-f]{64}"/m)
+    expect(pinned.values).toMatch(/^ {2}image: "ghcr\.io\/openkubes\/observed-state-producer@sha256:[0-9a-f]{64}"/m)
     expect(run('0.1.0', digest, 'OUT', '', 'ghcr.io/openkubes/observed-state-producer:latest').stderr).toMatch(/observer.image must be pinned/)
     expect(run('9.9.9', digest, 'OUT', '', observer).stderr).toMatch(/does not match release/)
     expect(run('0.1.0', 'sha256:abc', 'OUT', '', observer).stderr).toMatch(/sha256:<64 hex>/)

@@ -264,6 +264,14 @@ Evidence & Audit shows them next to the existing records.
 
 Each step is one or two small PRs, with its own tests and acceptance.
 
+**M1 status (local branch, not merged or deployed):** implemented as the built-in add-on `app-catalog` (Preview).
+Git Connector in `bff/gitConnector/` (Git smart HTTP protocol v2 in Node, since the runtime image has no `git`),
+catalog, sources and HTTP in `bff/appCatalog/`, page in `src/addons/appCatalog/`, migration
+`029_catalog_sources.sql`, contract in `contracts/catalog/v0alpha1/`, reference catalog staged in
+`examples/app-catalog-reference/` (publication not approved). Sources need `catalog.sources.manage` (Local Super
+Admins under the Security settings TOTP rule; OIDC Super Admins through their subject mapping). The chart does not
+enable the add-on by default; enabling it needs `addOns.enabled` and `networkPolicy.extraEgress` to the Git hosts.
+
 ## 10. Decisions requested
 
 1. **Execution identity:** the requesting user's own short-lived credential (recommended), instead of a new deployer

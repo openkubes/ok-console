@@ -180,7 +180,8 @@ describe('session runtime configuration', () => {
       .mockResolvedValueOnce({ rows: [{ ready: true }] })
       .mockRejectedValueOnce(new Error('database unavailable'))
     const runtime = await createSessionRuntime({
-      env: baseEnv,
+      // The chart's default add-on list: the App Catalog is not enabled.
+      env: { ...baseEnv, OK_CONSOLE_ADDONS: 'resource-explorer,observability,security-posture,resource-map' },
       fileReader,
       poolFactory: () => ({ query, end: async () => {} }),
       storeFactory: () => ({ authorize: vi.fn() }),
@@ -189,6 +190,19 @@ describe('session runtime configuration', () => {
     await expect(runtime.ready()).resolves.toBe(true)
     expect(query.mock.calls[0][1]).toEqual([['ok_console.sessions']])
     await expect(runtime.ready()).resolves.toBe(false)
+  })
+
+  it('requires the App Catalog tables (migration 029) only when the App Catalog add-on is enabled', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [{ ready: true }] })
+    const runtime = await createSessionRuntime({
+      env: { ...baseEnv, OK_CONSOLE_ADDONS: 'app-catalog' },
+      fileReader,
+      poolFactory: () => ({ query, end: async () => {} }),
+      storeFactory: () => ({ authorize: vi.fn() }),
+    })
+    await expect(runtime.ready()).resolves.toBe(true)
+    expect(query.mock.calls[0][1]).toEqual([['ok_console.sessions', 'ok_console.catalog_sources', 'ok_console.catalog_sources_audit']])
+    expect(runtime.appCatalog).toMatchObject({ installation: expect.any(String) })
   })
 
   it('wires OIDC only from a trusted issuer, confidential client secret, and explicit subject map', async () => {

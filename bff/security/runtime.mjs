@@ -35,6 +35,7 @@ import { createKdf } from './kdf.mjs'
 import { createOidcHttpHandler, createOidcProtocolClient, createStaticOidcIdentityMapper } from './oidc.mjs'
 import { PostgresOidcTransactionStore } from './oidcTransactionStore.mjs'
 import { createSecuritySettingsHandler } from './securitySettingsHttp.mjs'
+import { resolveEnabledAddOns } from '../addOns.mjs'
 import { createSecurityPolicyStore } from './securityPolicyStore.mjs'
 import { isOrdinarySession, loadSecurityPolicy, securityLifetimesFor, securityPolicyAllows, settingsPermission } from './securityPolicy.mjs'
 import { PostgresSessionStore } from './postgresSessionStore.mjs'
@@ -298,6 +299,8 @@ export const createSessionRuntime = async ({
   let identity
   const kdfs = []
   const mode = env.OK_CONSOLE_SESSION_STORE_MODE ?? 'disabled'
+  // The App Catalog add-on (OK_CONSOLE_ADDONS) needs its tables and the Super Admin sources permission.
+  const appCatalogEnabled = resolveEnabledAddOns(env).includes('app-catalog')
   const requiredAmr = env.OK_CONSOLE_OIDC_REQUIRED_AMR === undefined ? [] : env.OK_CONSOLE_OIDC_REQUIRED_AMR.split(',')
   const securityPolicy = loadSecurityPolicy(env, { ordinaryLocal, requiredAmr, fixtureOidcSessions })
   const profileFile = env.OK_CONSOLE_KUBECONFIG_PROFILES_FILE
@@ -626,6 +629,7 @@ export const createSessionRuntime = async ({
         totp: !kubernetesLocal, totpRequired: securityPolicy?.localTotp !== 'disabled',
         securitySettings: Boolean(securityPolicy), getSecurityPolicy: securityPolicyStore.current, codec, clock,
         okai: env.OK_CONSOLE_OKAI_ENABLED === 'true',
+        appCatalog: appCatalogEnabled,
         ...(env.OK_CONSOLE_PROFILE === STANDALONE_PROFILE ? { assurance: ['Password'] } : {}),
         ...(kubernetesLocal ? { assurance: localIdentityAssurance(env) === LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator
           ? ['Password', 'KubernetesDevelopment']
@@ -662,6 +666,7 @@ export const createSessionRuntime = async ({
   let closed = false
   const requiredRelations = [
     'ok_console.sessions',
+    ...(appCatalogEnabled ? ['ok_console.catalog_sources', 'ok_console.catalog_sources_audit'] : []),
     ...(ordinaryLocal && !canonicalLocal ? ['ok_identity.accounts','ok_identity.state','ok_identity.audit','ok_identity.login_throttle','ok_console.local_access_throttle','ok_console.authentication_audit'] : []),
     ...(env.OK_CONSOLE_OIDC_ENABLED === 'true' ? ['ok_console.oidc_transactions'] : []),
     ...(localAccessMode !== 'disabled' ? ['ok_console.local_access_throttle', 'ok_console.local_access_audit'] : []),
@@ -834,6 +839,9 @@ export const createSessionRuntime = async ({
     expectedOrigin,
     authorizer,
     investigationAuthorizer,
+    // App Catalog M1: sources sealed with the session envelope codec; only catalog.sources.manage changes them.
+    ...(appCatalogEnabled ? { appCatalog: { pool, codec, identity, installation: JSON.stringify([environmentId, tenantId]),
+      authorize: (request, permission) => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(permission)) } } : {}),
     ...(env.OK_CONSOLE_OKAI_ENABLED === 'true' ? { okai: { pool, codec, identity,
       authorize: request => currentOkai(sessionStore.authorizeContext(request.headers.cookie, authorizationRequest('okai.settings.manage'))) } } : {}),
     oidcHandler,

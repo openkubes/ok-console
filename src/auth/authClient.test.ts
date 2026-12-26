@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ConsoleAuthError, MfaEnrolmentRequiredError, confirmMfa, createConsoleAuthClient, enrolMfa } from './authClient'
+import { ConsoleAuthError, MfaEnrolmentRequiredError, confirmMfa, createConsoleAuthClient, enrolMfa, runtimeAuthenticationMode } from './authClient'
 
 const session = {
   apiVersion: 'auth.console.openkubes.io/v0alpha1',
@@ -188,5 +188,22 @@ describe('OK-214 ordinary local client boundary', () => {
     expect(fetcher).toHaveBeenCalledWith('/api/console/v0/local-identity/login',expect.objectContaining({credentials:'same-origin',method:'POST'}))
     const wrong = createConsoleAuthClient({mode:'local',fetcher:async()=>new Response(JSON.stringify(localSession))})
     await expect(wrong.authenticateLocal({username:'reader',password:'disposable-example-password',reason:''})).rejects.toBeInstanceOf(ConsoleAuthError)
+  })
+})
+
+describe('one image: sign-in page from the installation\'s configured methods', () => {
+  const methods = (patch: Partial<Record<'oidc' | 'local' | 'breakGlass' | 'bootstrap', boolean>>) => ({ oidc: false, local: false, breakGlass: false, bootstrap: false, ...patch })
+  it('selects the existing page for each combination', () => {
+    expect(runtimeAuthenticationMode(methods({ local: true }))).toBe('local')
+    expect(runtimeAuthenticationMode(methods({ local: true, oidc: true }))).toBe('breakglass')
+    expect(runtimeAuthenticationMode(methods({ oidc: true }))).toBe('oidc')
+    expect(runtimeAuthenticationMode(methods({ oidc: true, breakGlass: true, local: true }))).toBe('breakglass')
+    expect(runtimeAuthenticationMode(methods({ oidc: true, breakGlass: true }))).toBe('breakglass')
+    expect(runtimeAuthenticationMode(methods({ bootstrap: true }))).toBe('bootstrap')
+    expect(runtimeAuthenticationMode(methods({ bootstrap: true, local: true }))).toBe('local')
+  })
+  it('offers no federation the installation has not configured', () => {
+    expect(runtimeAuthenticationMode(null)).toBe('local')
+    expect(runtimeAuthenticationMode(methods({ breakGlass: true }))).toBe('local')
   })
 })

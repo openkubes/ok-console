@@ -28,10 +28,11 @@ No values are required.
 `--wait` works for install and upgrade: the migrations run in init containers before the Console container starts,
 so there is no Helm hook to wait for.
 
-The published image signs in with Local accounts (`VITE_CONSOLE_AUTH_MODE=local`). Sign-in methods are fixed when
-the image is built, so an installation that enables OIDC needs an image built with `local-oidc`. To use your own
-image, set `image.repository` and `image.digest` (or `image.tag`). Build it with
-`docker build --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=local-oidc .`
+The published image is the same for every installation (`VITE_CONSOLE_AUTH_MODE=runtime`): its sign-in page offers
+the methods this installation configures. Local accounts only (the default) open the Local sign-in; with
+`identity.oidc.enabled` it also offers the OIDC provider. To use your own image, set `image.repository` and
+`image.digest` (or `image.tag`). Build it with
+`docker build --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=runtime .`
 
 ## First administrator (Local identity)
 
@@ -55,7 +56,8 @@ kubectl -n openkubes exec deploy/console-console -- /nodejs/bin/node bff/cli/set
 kubectl -n openkubes exec -it deploy/console-console -- /nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
 ```
 
-With TOTP Required (the default policy), the Super Admin sets up an authenticator at first sign-in.
+A fresh installation starts with TOTP Disabled (with the default `security.localTotp: disabled`): the Super Admin
+signs in with username and password and can require TOTP in Settings → Security.
 
 ### Unattended first administrator (Helm/GitOps)
 
@@ -73,7 +75,7 @@ identity:
 - The Secret is mounted read-only into the Console container only, never into the migration step.
 - The Console runs the same one-time initialization as `bootstrapAdmin`, under the same lock and audit (actor
   `bootstrap`). It applies only while no administrator exists, and the account becomes the Super Admin.
-- TOTP enrolment is mandatory at first sign-in.
+- TOTP enrolment follows Settings → Security (Disabled on a fresh installation).
 - Once the installation is initialized, the Secret is ignored for good: later restarts, upgrades or a changed
   Secret never create, reset or rotate an account.
 - Until the first sign-in, anyone who can read the Secret can claim the account and enrol their own TOTP. Restrict
@@ -89,7 +91,7 @@ The chart only makes this possible:
 
 **Required Console version.** Local identity uses the `standalone` profile (`OK_CONSOLE_PROFILE=standalone`,
 `identity.local.profile`), introduced with mandatory Local TOTP and `bootstrapAdmin` in #324. Older images refuse to
-start (fail closed: `IdentityError`). Build with `VITE_CONSOLE_AUTH_MODE=local` (or `local-oidc`) and
+start (fail closed: `IdentityError`). Build with `VITE_CONSOLE_AUTH_MODE=runtime` and
 `VITE_CONSOLE_DATA_MODE=bff`.
 
 The chart never sets what the profile forbids: exceptional access (`OK_CONSOLE_LOCAL_ACCESS_MODE` stays `disabled`),
@@ -105,7 +107,7 @@ secrets, so they are generated once and preserved across upgrades like every oth
 | `console.origin` | — | Exact external HTTPS origin (required). |
 | `console.environmentId`, `console.tenantId` | sample observation's (`community-preview`), `platform` | Authorization scope. Sessions only see observations of this environment: without a Producer it must be the built-in sample's `community-preview` (the default); with a Producer set it to the Producer's `environmentId` (required). |
 | `console.sessionEpoch`, `console.authorizationRevision` | `<release>-1`, `v1` | Changing either ends all sessions. |
-| `identity.local.enabled` | `true` | Local accounts with mandatory MFA. When enabled, the Console serves HTTPS itself with a certificate from the chart CA. |
+| `identity.local.enabled` | `true` | Local accounts; TOTP per Settings → Security. When enabled, the Console serves HTTPS itself with a certificate from the chart CA. |
 | `identity.oidc.*` | off | `issuer`, `clientId` and `providerId`, plus `existingSecret` holding the keys `client-secret` and `subjects.json`. Optional: `caSecret` (key `ca.crt`) and `requiredAmr`. |
 | `postgresql.mode` | `bundled` | `bundled` or `external`. |
 | `postgresql.bundled.persistence.retainOnUninstall` | `false` | `true` keeps the PVC and the generated Secrets on uninstall, so a reinstall reuses them. |
@@ -266,8 +268,8 @@ Example shape for a Console-managed installation (replace all example identifier
 The policy is on by default. Sessions end after 60 minutes without user activity (`security.idleMinutes`) and after 8 hours in all (`security.maximumMinutes`). Only real user activity in the browser extends a session. Background requests, such as Ask OKAI status polling, never do. Set `security.enabled=false` to keep the earlier fixed session lifetimes.
 
 With `security.management=console` (the default), an authorized Super Admin manages the policy in Settings → Security, within the deployment limits. No restart is needed.
-- **TOTP Required:** every Local user, Super Admins included, sets up an authenticator and enters a code at each sign-in. New installations start here.
-- **TOTP Disabled:** Local users sign in with their password only. Anyone may still set up an authenticator voluntarily at sign-in.
+- **TOTP Required:** every Local user, Super Admins included, sets up an authenticator and enters a code at each sign-in. Installations that were initialized before this version keep it on upgrade.
+- **TOTP Disabled:** Local users sign in with their password only. Anyone may still set up an authenticator voluntarily at sign-in. Fresh installations start here.
 - `security.localTotp` is the deployment minimum. `disabled` (default) lets the Super Admin choose. `required` locks TOTP on so the UI cannot turn it off.
 - With `security.management=deployment`, the values are the policy itself and Settings shows them read-only.
 

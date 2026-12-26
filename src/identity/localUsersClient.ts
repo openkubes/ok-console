@@ -1,4 +1,5 @@
 import { csrfToken } from '../auth/authClient'
+import { localAccountsEnabled } from '../auth/authClient'
 
 // OK-260: client for the existing Local Identity routes. Credentials and reset codes stay in memory only.
 export type LocalUser = { id: string, username: string, enabled: boolean, administrator: boolean, superAdmin?: boolean, createdAt?: string, resetPending: boolean, mfaEnrolled?: boolean }
@@ -55,7 +56,7 @@ const ASSIGNMENT_ERRORS: Record<string, string> = {
   CHANGED: 'The assignment changed meanwhile. Reload the list.',
 }
 
-export const localUsersEnabled = ['local', 'local-oidc'].includes(String(import.meta.env.VITE_CONSOLE_AUTH_MODE))
+export const localUsersEnabled = localAccountsEnabled
 
 export class LocalUsersError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) {

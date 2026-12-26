@@ -72,6 +72,24 @@ suite('ADR-038 PostgreSQL Session Store conformance', () => {
     authorizationRevision: 'mapping-revision-7',
   })
 
+  it('pins the starting Local TOTP policy once: fresh Disabled, initialized Required, a stored choice kept', async () => {
+    const floor = loadSecurityPolicy({ OK_CONSOLE_SESSION_STORE_MODE: 'postgres', OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true',
+      OK_CONSOLE_PROFILE: 'standalone', OK_CONSOLE_SECURITY_MANAGEMENT: 'console', OK_CONSOLE_SECURITY_PROFILE: 'production',
+      OK_CONSOLE_SECURITY_LOCAL_TOTP: 'disabled' },
+    { ordinaryLocal: true, requiredAmr: [] })!
+    const options = { floor, pool, environmentId: scope.environmentId, tenantId: scope.tenantIds[0], deploymentEpoch: 'initial-totp-epoch' }
+    const fresh = createSecurityPolicyStore(options)
+    expect((await fresh.current())!.localTotp).toBe('required')
+    await fresh.initialize({ initialized: async () => false })
+    expect(await fresh.current()).toMatchObject({ localTotp: 'disabled', idleMinutes: floor.idleMinutes, maximumMinutes: floor.maximumMinutes })
+    await fresh.initialize({ initialized: async () => true })
+    expect((await fresh.current())!.localTotp).toBe('disabled')
+    expect((await pool.query('SELECT count(*)::int AS n FROM ok_console.security_settings')).rows[0].n).toBe(1)
+    await pool.query('TRUNCATE ok_console.security_settings')
+    await createSecurityPolicyStore(options).initialize({ initialized: async () => true })
+    expect((await createSecurityPolicyStore(options).current())!.localTotp).toBe('required')
+  })
+
   it('commits Security policy, audit and session revocation together and preserves them across migration replay', async () => {
     const floor = loadSecurityPolicy({
       OK_CONSOLE_SESSION_STORE_MODE: 'postgres', OK_CONSOLE_OIDC_ENABLED: 'true',

@@ -35,6 +35,17 @@ export function createSecurityPolicyStore({ floor, pool, environmentId, tenantId
     return floor.localTotp === 'required' ? floor : { ...floor, localTotp: 'required', revision: fingerprint([floor.revision, 'initial']) }
   }
 
+  // Pins the starting Local TOTP policy once, before the first administrator: a fresh installation starts Disabled
+  // when the deployment minimum allows it; an installation that is already initialized keeps Required,
+  // the policy it ran with until now. The minutes stay at the deployment limits (effectivePolicy takes the lower
+  // value) until a Super Admin sets them. An existing preference row is never changed.
+  async function initialize({ initialized }) {
+    if (floor?.management !== 'console' || floor.localTotp === 'required') return
+    const localTotp = await initialized() ? 'required' : 'disabled'
+    await pool.query(`INSERT INTO ok_console.security_settings (installation,revision,local_totp,idle_minutes,maximum_minutes)
+      VALUES ($1,$2,$3,1440,1440) ON CONFLICT (installation) DO NOTHING`, [installation, randomUUID(), localTotp])
+  }
+
   async function apply({ expectedRevision, draft, actor, identity, correlationId, recheck, signal }) {
     if (floor.management !== 'console') throw new IdentityError(403)
     const candidate = securityPolicyDraft(floor, draft)
@@ -77,5 +88,5 @@ export function createSecurityPolicyStore({ floor, pool, environmentId, tenantId
       throw error
     } finally { db.release() }
   }
-  return { current, apply }
+  return { current, apply, initialize }
 }

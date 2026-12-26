@@ -27,7 +27,7 @@ import DiagnosticWidget from './DiagnosticWidget'
 import { PoweredBy, useBrandTerms, useBranding } from './branding/BrandingContext'
 import { useDeploymentPolicy } from './deploymentPolicy'
 import DeveloperWorkspaces from './workspaces/DeveloperWorkspaces'
-import { consoleAuth, ConsoleAuthError, type ConsoleAuthClient } from './auth/authClient'
+import { consoleAuth, ConsoleAuthError, exceptionalAccessEnabled, localAccountsEnabled, type ConsoleAuthClient } from './auth/authClient'
 import { clearInvestigationHistory } from './investigations/aiHub/history'
 import { consoleData, consoleDataMode } from './data/consoleData'
 import type { WorkloadDeployment, WorkloadInventory } from '../bff/workloadInventory.mjs'
@@ -51,10 +51,12 @@ import { GitOpsSkillsPreview, PlannedBadge } from './roadmap/GitOpsSkillsPreview
 const GetKubeconfig = import.meta.env.DEV ? lazy(() => import('./kubeconfig/GetKubeconfig')) : null
 const WjaxClusterView = import.meta.env.DEV ? lazy(() => import('./wjax/WjaxClusterView')) : null
 const fixtureOkaiUi = import.meta.env.MODE === 'okai-fixture'
+// Build-time constants, so each build ships only its own OKAI UI. The one-image "runtime" build ships the governed
+// product UI for every sign-in combination and never the Dev break-glass pilot.
 const liveOkaiUi = import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff'
   && import.meta.env.VITE_CONSOLE_AUTH_MODE === 'breakglass'
 const productUi = import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff' &&
-  (import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local-oidc' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'oidc')
+  (import.meta.env.VITE_CONSOLE_AUTH_MODE === 'runtime' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local-oidc' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'oidc')
 const ProductHub = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/aiHub/Hub')) : null
 const ObservedAsk = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/ObservedAsk')) : null
 const AskOkai = fixtureOkaiUi || liveOkaiUi ? lazy(() => import('./investigations/AskOkai')) : null
@@ -1073,7 +1075,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   if (!session && demoAuthentication) return <DemoSessionNotice title={entryTitle}/>
   if (!session && needsSetup && localUsersEnabled) return <FirstSetup onDone={() => setNeedsSetup(false)}/>
   if (!session && page === 'set-password' && localUsersEnabled) return <SetPassword onDone={() => { window.location.hash = '#/overview' }}/>
-  if (!session) return <AuthEntry onAuthenticated={setSession} authMode={auth.mode} onStartOidc={auth.startOidc} onAuthenticateLocal={auth.authenticateLocal} onAuthenticateOrdinary={policy.canonicalLocalLogin && auth.mode === 'breakglass' ? credentials => auth.authenticateLocal(credentials, 'Local') : undefined} serviceError={authError} onRetry={() => setAuthAttempt((attempt) => attempt + 1)}/>
+  if (!session) return <AuthEntry onAuthenticated={setSession} authMode={auth.mode} onStartOidc={auth.startOidc} onAuthenticateLocal={auth.authenticateLocal} onAuthenticateOrdinary={(policy.canonicalLocalLogin || (import.meta.env.VITE_CONSOLE_AUTH_MODE === 'runtime' && localAccountsEnabled)) && auth.mode === 'breakglass' ? credentials => auth.authenticateLocal(credentials, 'Local') : undefined} exceptionalAccess={exceptionalAccessEnabled} serviceError={authError} onRetry={() => setAuthAttempt((attempt) => attempt + 1)}/>
   const publicDemo = publicDemoBuild() && auth.mode === 'prototype' && consoleDataMode === 'fixture'
   // The signed-in identity and its sign-out, shared by the sidebar and the failure view that replaces the shell.
   const sessionAccount = (className: string) => <div className={className}><div className="avatar">{session.identity.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase()}</div><span><strong>{session.identity}</strong><small>{signOutError ?? sessionMethodLabel(session, { simulated: publicDemo, fixtureIdentity })}</small></span><button className="signout-button" aria-label={`Sign out of ${branding.productName}`} disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>

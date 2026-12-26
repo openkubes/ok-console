@@ -94,11 +94,12 @@ function SessionReview({ session, title, onEnter, onBack }: { session: Prototype
   </>
 }
 
-function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStartOidc, onAuthenticateLocal, onAuthenticateOrdinary, serviceError, onRetry }: {
+function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStartOidc, onAuthenticateLocal, onAuthenticateOrdinary, exceptionalAccess = true, serviceError, onRetry }: {
   onAuthenticated: (session: PrototypeSession) => void
   authMode?: AuthMode
   onStartOidc?: () => void
   onAuthenticateOrdinary?: (credentials: LocalAccessCredentials) => Promise<PrototypeSession>
+  exceptionalAccess?: boolean
   onAuthenticateLocal?: (credentials: LocalAccessCredentials) => Promise<PrototypeSession>
   serviceError?: string
   onRetry?: () => void
@@ -114,7 +115,7 @@ function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStart
   const [authenticating, setAuthenticating] = useState(false)
   const live = authMode !== 'prototype'
   const oidcEnabled = authMode === 'oidc' || authMode === 'breakglass'
-  const localEnabled = authMode === 'bootstrap' || authMode === 'breakglass'
+  const localEnabled = (authMode === 'bootstrap' || authMode === 'breakglass') && exceptionalAccess
   const availableProviders = live ? (oidcEnabled ? providers.slice(0, 1) : []) : providers
   const localTitle = authMode === 'bootstrap' ? 'Bootstrap access' : authMode === 'breakglass' ? 'Break-glass access' : 'Bootstrap / break-glass'
   const localSource = authMode === 'bootstrap' ? 'Local Bootstrap' : authMode === 'breakglass' ? 'Local Break-glass' : 'Local bootstrap / break-glass'

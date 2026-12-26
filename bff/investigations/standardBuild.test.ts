@@ -40,7 +40,7 @@ it.each([
   for (const [file, contents] of textAssets) expect(contents.match(excluded)?.[0], file).toBeUndefined()
 }, 30_000)
 
-it.each(['local', 'oidc', 'local-oidc'])('ships governed Ask for regular %s without fixture or pilot code', async auth => {
+it.each(['local', 'oidc', 'local-oidc', 'runtime'])('ships governed Ask for regular %s without fixture or pilot code', async auth => {
   const { textAssets } = await scanBuild('production', 'bff', auth)
   const js = textAssets.filter(([file]) => file.endsWith('.js')).map(([, contents]) => contents).join('\n')
   expect(js).toContain('Ask OKAI')

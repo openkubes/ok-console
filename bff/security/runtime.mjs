@@ -635,6 +635,11 @@ export const createSessionRuntime = async ({
         access: () => accessAssignments,
         // Administrators see credentials of an earlier access-profile revision as Inactive (OK-214 S1).
         ...(accessFile ? { credentialRevision: async () => (await loadAccessProfile(accessFile)).revision } : {}) })
+      // Before any first administrator: a fresh installation starts with the deployment's Local TOTP minimum.
+      if (securityPolicy?.management === 'console' && !kubernetesLocal) {
+        await securityPolicyStore.initialize({ initialized: async () => (await localPool.query(`SELECT s.initialized
+          OR EXISTS (SELECT 1 FROM ok_identity.accounts) AS done FROM ok_identity.state s WHERE s.singleton`)).rows[0]?.done !== false })
+      }
       // Unattended first administrator (standalone only): a no-op once the installation is initialized.
       if (env.OK_CONSOLE_LOCAL_BOOTSTRAP_DIR !== undefined) {
         if (env.OK_CONSOLE_PROFILE !== STANDALONE_PROFILE || !env.OK_CONSOLE_LOCAL_BOOTSTRAP_DIR.startsWith('/')) {

@@ -1,4 +1,5 @@
 import type { PrototypeSession } from './AuthEntry'
+import { readInstallation, type AuthenticationMethods } from '../installation'
 
 export type AuthMode = 'prototype' | 'oidc' | 'bootstrap' | 'breakglass' | 'local' | 'local-oidc'
 
@@ -216,10 +217,26 @@ export const createConsoleAuthClient = ({
 
 const configuredMode = import.meta.env.VITE_CONSOLE_AUTH_MODE
 const liveModes: AuthMode[] = ['oidc', 'bootstrap', 'breakglass', 'local', 'local-oidc']
-if (configuredMode && configuredMode !== 'prototype' && !liveModes.includes(configuredMode as AuthMode)) {
-  throw new Error('VITE_CONSOLE_AUTH_MODE must be prototype, oidc, bootstrap, breakglass, local, or local-oidc.')
+if (configuredMode && configuredMode !== 'prototype' && configuredMode !== 'runtime' && !liveModes.includes(configuredMode as AuthMode)) {
+  throw new Error('VITE_CONSOLE_AUTH_MODE must be prototype, runtime, oidc, bootstrap, breakglass, local, or local-oidc.')
 }
-export const consoleAuthMode: AuthMode = liveModes.includes(configuredMode as AuthMode) ? configuredMode as AuthMode : 'prototype'
+
+// "runtime": one image for every installation. The sign-in methods come from the installation data the BFF writes
+// into index.html, read from the settings it enforces, and select the existing sign-in page: with OIDC the federated
+// entry page (OpenKubes Identity, Local account button, break-glass section), otherwise the Local sign-in.
+export const runtimeAuthenticationMode = (methods: AuthenticationMethods | null): AuthMode =>
+  methods?.oidc && (methods.breakGlass || methods.local) ? 'breakglass'
+    : methods?.oidc ? 'oidc'
+      : methods?.bootstrap && !methods.local ? 'bootstrap'
+        : 'local'
+const runtimeMethods = configuredMode === 'runtime' ? readInstallation().authentication : null
+export const consoleAuthMode: AuthMode = configuredMode === 'runtime' ? runtimeAuthenticationMode(runtimeMethods)
+  : liveModes.includes(configuredMode as AuthMode) ? configuredMode as AuthMode : 'prototype'
+// Ordinary Local accounts (sign-in, first setup, user management).
+export const localAccountsEnabled = configuredMode === 'runtime' ? (runtimeMethods ? runtimeMethods.local : true)
+  : consoleAuthMode === 'local' || consoleAuthMode === 'local-oidc'
+// The break-glass / bootstrap entry on the federated page: only when the installation configures it.
+export const exceptionalAccessEnabled = configuredMode !== 'runtime' || runtimeMethods?.breakGlass === true || runtimeMethods?.bootstrap === true
 export const consoleAuth = createConsoleAuthClient({ mode: consoleAuthMode })
 
 // Local MFA enrolment, with the enrolment-limited session from sign-in. The secret is shown once and kept in memory only.

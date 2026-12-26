@@ -1,7 +1,7 @@
 name: publish-release
 
-# The publishable Console (founder D5, Option B): the image built for the standard Helm installation (Local accounts;
-# OIDC installations build a local-oidc image) and the ok-console chart pinned to that image's digest. Same controls as publish-dev-image.yaml:
+# The publishable Console (founder D5, Option B): one image for every installation (its sign-in page shows the
+# methods the installation configures: Local, OIDC, break-glass) and the ok-console chart pinned to that image's digest. Same controls as publish-dev-image.yaml:
 # candidate on main, full verification with PostgreSQL, no overwrite, vulnerability gate, SBOM, provenance and keyless
 # signatures. The tag is console-v<chart version>.
 
@@ -24,7 +24,7 @@ env:
   IMAGE_NAME: ghcr.io/openkubes/ok-console
   CHART_REPOSITORY: ghcr.io/openkubes/charts
   CHART_NAME: ok-console
-  AUTH_MODE: local
+  AUTH_MODE: runtime
   OBSERVER_IDENTITY: ^https://github\.com/openkubes/openkubes/\.github/workflows/publish-console-observed-state-producer\.yaml@refs/tags/console-observer-dev-v
 
 jobs:
@@ -87,7 +87,7 @@ jobs:
             \( -iname '*google*' -o -iname '*chrome*' \) -delete
           sudo apt-get update
           pnpm exec playwright install --with-deps chromium
-          VITE_CONSOLE_DATA_MODE=bff VITE_CONSOLE_AUTH_MODE=local pnpm build
+          VITE_CONSOLE_DATA_MODE=bff VITE_CONSOLE_AUTH_MODE=runtime pnpm build
           OK_CONSOLE_TEST_LOCAL_BROWSER=true pnpm test:postgres
 
       - name: Install Cosign

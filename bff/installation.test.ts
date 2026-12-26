@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { describe, expect, it } from 'vitest'
-import { injectInstallation, installationDocument } from './installation.mjs'
+import { authenticationMethods, injectInstallation, installationDocument } from './installation.mjs'
 
 const html = '<html><head><title>OpenKubes Console</title></head><body></body></html>'
 const block = (out: string) => /<script type="application\/json" id="ok-console-installation">([^<]*)<\/script>/.exec(out)?.[1]
@@ -25,6 +25,15 @@ describe('installation data block', () => {
     expect(installationDocument({ addOns: ['observability'] }).addOns).toEqual({ enabled: ['observability'] })
     expect(installationDocument({ addOns: [] }).addOns).toEqual({ enabled: [] })
     expect(installationDocument({})).not.toHaveProperty('addOns')
+  })
+
+  it('publishes the sign-in methods the session runtime accepts, read from the same settings', () => {
+    expect(authenticationMethods({ OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true' })).toEqual({ oidc: false, local: true, breakGlass: false, bootstrap: false })
+    expect(authenticationMethods({ OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true', OK_CONSOLE_OIDC_ENABLED: 'true', OK_CONSOLE_LOCAL_ACCESS_MODE: 'breakglass' }))
+      .toEqual({ oidc: true, local: true, breakGlass: true, bootstrap: false })
+    expect(authenticationMethods({ OK_CONSOLE_LOCAL_ACCESS_MODE: 'bootstrap', OK_CONSOLE_OIDC_ENABLED: 'yes' })).toEqual({ oidc: false, local: false, breakGlass: false, bootstrap: true })
+    expect(installationDocument({ authentication: authenticationMethods({}) }).authentication).toEqual({ oidc: false, local: false, breakGlass: false, bootstrap: false })
+    expect(installationDocument({})).not.toHaveProperty('authentication')
   })
 
   it('still embeds the data when index.html has no head', () => {

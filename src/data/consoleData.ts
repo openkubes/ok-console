@@ -7,7 +7,7 @@ export type ConsoleDataMode = 'fixture' | 'bff'
 export const consoleDataMode: ConsoleDataMode =
   import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff' ? 'bff' : 'fixture'
 
-if (['oidc', 'bootstrap', 'breakglass'].includes(import.meta.env.VITE_CONSOLE_AUTH_MODE) && consoleDataMode !== 'bff') {
+if (['oidc', 'bootstrap', 'breakglass', 'runtime'].includes(import.meta.env.VITE_CONSOLE_AUTH_MODE) && consoleDataMode !== 'bff') {
   throw new Error('Live Console authentication requires VITE_CONSOLE_DATA_MODE=bff.')
 }
 

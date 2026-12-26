@@ -1,5 +1,5 @@
 OpenKubes Console {{ .Chart.AppVersion }} · release {{ .Release.Name }} in namespace {{ .Release.Namespace }}
-PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled" "disabled" .Values.identity.local.enabled }} · OIDC: {{ ternary "enabled" "disabled" .Values.identity.oidc.enabled }} · Producer: {{ ternary "enabled" "disabled (sample observation)" .Values.producer.enabled }}
+PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled" "disabled" .Values.identity.local.enabled }} · OIDC: {{ ternary "enabled" "disabled" .Values.identity.oidc.enabled }} · Observation: {{ if .Values.observer.enabled }}this cluster (bundled observer){{ else if .Values.producer.enabled }}external Producer{{ else }}sample data{{ end }}
 
 1. Wait for the migrations and the Console:
 
@@ -7,23 +7,37 @@ PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled
 
 {{- if .Values.identity.local.enabled }}
 
-2. Create the first administrator (attended, one time). The Console has no account and refuses
-   every Local sign-in until you do this. Your own Kubernetes RBAC (pods/exec in this namespace)
-   is the authority; username and password are read from the protected TTY prompt, never from
-   flags, environment or files. The new administrator enrols TOTP at first sign-in.
+{{- if .Values.identity.local.bootstrap.existingSecret }}
+
+2. First administrator: unattended from Secret {{ .Values.identity.local.bootstrap.existingSecret }}
+   (keys username, password). The Console creates it once, as the Super Admin, only while no
+   administrator exists; it enrols TOTP at first sign-in. Afterwards the Secret is ignored and
+   changing it never resets an account. Delete it after the first sign-in.
+{{- else }}
+
+2. Create the first Super Admin in the browser. Get a single-use setup code (valid 15 minutes):
+
+     kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "okc.console" . }} -- /nodejs/bin/node bff/cli/setupCode.mjs
+
+   Open the Console (step 3) and enter the code with your username and password. Your own
+   Kubernetes RBAC (pods/exec in this namespace) is the authority. It works only while no
+   administrator exists. There is no default password.
+
+   Terminal alternative (same one-time step):
 
      kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ include "okc.console" . }} -- \
        /nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
-
-   It refuses when any administrator already exists. There is no default password, generated
-   admin secret or setup URL.
+{{- end }}
 {{- end }}
 
-3. Open {{ .Values.console.origin }}
+3. Open {{ include "okc.origin" . }}
 {{- if not .Values.ingress.enabled }}
-   No Ingress is rendered. For a quick check:
+   Reach it from this machine with:
 
-     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "okc.console" . }} 8787:{{ .Values.service.port }}
+     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "okc.console" . }} 8443:{{ .Values.service.port }}
+
+   The browser shows a one-time warning for the chart-generated certificate. Set ingress.host and a
+   trusted certificate to avoid it.
 {{- end }}
 {{- if .Values.identity.local.enabled }}
    The Console serves HTTPS with a certificate from this release's CA:

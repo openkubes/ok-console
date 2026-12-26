@@ -1,0 +1,56 @@
+{{- /*
+Local per-installation trust for the bundled observer (founder decision 2026-12-26, Option A). A dedicated CA issues
+exactly two leaf certificates: the observer's server certificate (its Service names) and the Console's client
+certificate (one DNS SAN, the local identity dns:<name>.svc, no URI SAN). The CA key is discarded after issuance, so
+no further certificate can be minted; upgrades reuse the stored certificates while the inputs are unchanged. The
+observer trusts only this CA, so another installation's Console fails the handshake. SPIFFE identities for remote
+clusters and external PKI are untouched.
+*/ -}}
+{{- if .Values.observer.enabled }}
+{{- $ns := .Release.Namespace -}}
+{{- $server := .Values.observer.nameOverride -}}
+{{- $serverDns := list $server (printf "%s.%s" $server $ns) (printf "%s.%s.svc" $server $ns) (printf "%s.%s.svc.cluster.local" $server $ns) -}}
+{{- if not (hasPrefix "dns:" .Values.observer.tls.clientIdentity) -}}{{- fail "observer.tls.clientIdentity must be the local identity dns:<name>.svc" -}}{{- end -}}
+{{- $identity := trimPrefix "dns:" .Values.observer.tls.clientIdentity -}}
+{{- $inputs := dict "server" $serverDns "client" $identity | toJson | sha256sum -}}
+{{- $clientName := printf "%s-observer-client" .Release.Name -}}
+{{- $oldServer := lookup "v1" "Secret" $ns .Values.observer.tls.existingSecret | default dict -}}
+{{- $oldClient := lookup "v1" "Secret" $ns $clientName | default dict -}}
+{{- $reuse := and $oldServer.data $oldClient.data (eq (index (($oldServer.metadata).annotations | default dict) "openkubes.io/pki-inputs" | default "") $inputs) -}}
+{{- $serverData := $oldServer.data -}}
+{{- $clientData := $oldClient.data -}}
+{{- if not $reuse -}}
+{{- $ca := genCA (printf "OpenKubes Console %s/%s observer CA" $ns .Release.Name) 3650 -}}
+{{- $serving := genSignedCert $server nil $serverDns 3650 $ca -}}
+{{- $client := genSignedCert "ok-console" nil (list $identity) 3650 $ca -}}
+{{- $serverData = dict "tls.crt" ($serving.Cert | b64enc) "tls.key" ($serving.Key | b64enc) "client-ca.crt" ($ca.Cert | b64enc) -}}
+{{- $clientData = dict "ca.crt" ($ca.Cert | b64enc) "tls.crt" ($client.Cert | b64enc) "tls.key" ($client.Key | b64enc) -}}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.observer.tls.existingSecret }}
+  labels: {{- include "okc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observer
+  annotations:
+    openkubes.io/pki-inputs: {{ $inputs }}
+type: Opaque
+data:
+{{- range $key := list "tls.crt" "tls.key" "client-ca.crt" }}
+  {{ $key }}: {{ index $serverData $key }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $clientName }}
+  labels: {{- include "okc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: console
+  annotations:
+    openkubes.io/pki-inputs: {{ $inputs }}
+type: Opaque
+data:
+{{- range $key := list "ca.crt" "tls.crt" "tls.key" }}
+  {{ $key }}: {{ index $clientData $key }}
+{{- end }}
+{{- end }}

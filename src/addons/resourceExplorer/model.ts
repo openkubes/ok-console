@@ -1,5 +1,6 @@
+import { withoutHiddenReferences } from '../../../bff/resourceInventory.mjs'
 import type {
-  KindEntry, ObservedResourceInventory, OwnerRef, PodItem, ResourceItems, ResourceKindKey, ServiceItem,
+  KindEntry, ObservedResourceInventory, OwnerRef, PodItem, ReferenceField, ResourceItems, ResourceKindKey, ServiceItem,
 } from '../../../bff/resourceInventory.mjs'
 import type { WorkloadInventory } from '../../../bff/workloadInventory.mjs'
 
@@ -9,8 +10,9 @@ export type Tone = 'ready' | 'pending' | 'failed' | 'unknown'
 export type Status = { label: string, tone: Tone }
 
 export type KindMeta = { key: ResourceKindKey, label: string, singular: string, kubernetesKind: string, group: string, namespaced: boolean }
-// The twelve kinds of openkubes.resource-inventory/v1, in navigation order, grouped as Workloads, Traffic, Storage and Cluster.
-// Configuration and Security & RBAC groups appear only with kinds the inventory actually releases (none yet).
+// The nineteen kinds of openkubes.resource-inventory/v1, in navigation order and groups. ConfigMaps, Secrets and the RBAC
+// kinds are not part of the inventory (owner decision 2026-12-25), so Configuration holds HPAs and PDBs, and Security & RBAC
+// holds ServiceAccounts only.
 export const KINDS: readonly KindMeta[] = [
   { key: 'pods', label: 'Pods', singular: 'Pod', kubernetesKind: 'Pod', group: 'Workloads', namespaced: true },
   { key: 'deployments', label: 'Deployments', singular: 'Deployment', kubernetesKind: 'Deployment', group: 'Workloads', namespaced: true },
@@ -20,7 +22,14 @@ export const KINDS: readonly KindMeta[] = [
   { key: 'jobs', label: 'Jobs', singular: 'Job', kubernetesKind: 'Job', group: 'Workloads', namespaced: true },
   { key: 'cronjobs', label: 'CronJobs', singular: 'CronJob', kubernetesKind: 'CronJob', group: 'Workloads', namespaced: true },
   { key: 'services', label: 'Services', singular: 'Service', kubernetesKind: 'Service', group: 'Traffic', namespaced: true },
+  { key: 'ingresses', label: 'Ingresses', singular: 'Ingress', kubernetesKind: 'Ingress', group: 'Traffic', namespaced: true },
+  { key: 'networkpolicies', label: 'NetworkPolicies', singular: 'NetworkPolicy', kubernetesKind: 'NetworkPolicy', group: 'Traffic', namespaced: true },
   { key: 'persistentvolumeclaims', label: 'PersistentVolumeClaims', singular: 'PersistentVolumeClaim', kubernetesKind: 'PersistentVolumeClaim', group: 'Storage', namespaced: true },
+  { key: 'persistentvolumes', label: 'PersistentVolumes', singular: 'PersistentVolume', kubernetesKind: 'PersistentVolume', group: 'Storage', namespaced: false },
+  { key: 'storageclasses', label: 'StorageClasses', singular: 'StorageClass', kubernetesKind: 'StorageClass', group: 'Storage', namespaced: false },
+  { key: 'horizontalpodautoscalers', label: 'HorizontalPodAutoscalers', singular: 'HorizontalPodAutoscaler', kubernetesKind: 'HorizontalPodAutoscaler', group: 'Configuration', namespaced: true },
+  { key: 'poddisruptionbudgets', label: 'PodDisruptionBudgets', singular: 'PodDisruptionBudget', kubernetesKind: 'PodDisruptionBudget', group: 'Configuration', namespaced: true },
+  { key: 'serviceaccounts', label: 'ServiceAccounts', singular: 'ServiceAccount', kubernetesKind: 'ServiceAccount', group: 'Security & RBAC', namespaced: true },
   { key: 'nodes', label: 'Nodes', singular: 'Node', kubernetesKind: 'Node', group: 'Cluster', namespaced: false },
   { key: 'namespaces', label: 'Namespaces', singular: 'Namespace', kubernetesKind: 'Namespace', group: 'Cluster', namespaced: false },
   { key: 'events', label: 'Events', singular: 'Event', kubernetesKind: 'Event', group: 'Cluster', namespaced: true },
@@ -32,6 +41,26 @@ const byKubernetesKind = new Map(KINDS.map(item => [item.kubernetesKind, item.ke
 export const entry = <K extends ResourceKindKey>(inventory: ObservedResourceInventory, key: K) =>
   inventory.kinds[key] as KindEntry<ResourceItems[K]>
 export const itemNamespace = (item: AnyItem) => 'namespace' in item ? item.namespace : undefined
+/** The server removed this field's referenced name, or the client did (hidden-target rule): show "Hidden", never "none". */
+export const isHidden = (item: AnyItem, field: ReferenceField) => item.hiddenReferences?.includes(field) === true
+export const HIDDEN = 'Hidden'
+
+/**
+ * The hidden-target rule in the browser, as defense in depth behind the server (bff/security/assignments.mjs, which also
+ * hides kinds outside the inventory): a row names another object only when that object's kind is not withheld and, for a
+ * namespace-limited session, is released in the object's namespace. Applied once, where the inventory enters the client.
+ */
+export function withoutHiddenTargets(inventory: ObservedResourceInventory): ObservedResourceInventory {
+  const visible = (key: ResourceKindKey | undefined, namespace: string | null) => {
+    if (!key) return true
+    const value = inventory.kinds[key]
+    return value.status !== 'withheld' && (namespace === null || !value.releasedNamespaces || value.releasedNamespaces.includes(namespace))
+  }
+  const kinds = Object.fromEntries(Object.entries(inventory.kinds).map(([key, value]) => [key, {
+    ...value, items: (value.items as AnyItem[]).map(item => withoutHiddenReferences(key as ResourceKindKey, item as never, visible)),
+  }]))
+  return { ...inventory, kinds: kinds as ObservedResourceInventory['kinds'] }
+}
 
 /** Namespaces the released inventory mentions: the Namespace rows and the namespaces of every namespaced row. */
 export const namespacesOf = (inventory: ObservedResourceInventory) => [...new Set([
@@ -117,11 +146,47 @@ export function statusOf(key: ResourceKindKey, value: AnyItem): Status {
       const item = value as ResourceItems['events']
       return item.type === 'Warning' ? { label: 'Warning', tone: 'failed' } : { label: 'Normal', tone: 'unknown' }
     }
+    case 'ingresses': {
+      const item = value as ResourceItems['ingresses']
+      return item.external.length ? { label: 'Address assigned', tone: 'ready' } : { label: 'No address', tone: 'unknown' }
+    }
+    case 'networkpolicies': {
+      const item = value as ResourceItems['networkpolicies']
+      return { label: item.policyTypes.join(' + ') || 'Ingress', tone: 'unknown' }
+    }
+    case 'horizontalpodautoscalers': {
+      const item = value as ResourceItems['horizontalpodautoscalers']
+      const state = (type: string) => item.conditions.find(condition => condition.type === type)?.status
+      if (state('AbleToScale') === 'False' || state('ScalingActive') === 'False') return { label: 'Not scaling', tone: 'pending' }
+      if (state('ScalingLimited') === 'True') return { label: 'At limit', tone: 'pending' }
+      return state('ScalingActive') === 'True' ? { label: 'Active', tone: 'ready' } : { label: 'Unknown', tone: 'unknown' }
+    }
+    case 'poddisruptionbudgets': {
+      const item = value as ResourceItems['poddisruptionbudgets']
+      if (item.currentHealthy !== null && item.desiredHealthy !== null && item.currentHealthy < item.desiredHealthy) return { label: 'Below budget', tone: 'failed' }
+      if (item.disruptionsAllowed === 0) return { label: 'No disruptions allowed', tone: 'pending' }
+      return item.disruptionsAllowed === null ? { label: 'Unknown', tone: 'unknown' } : { label: 'Healthy', tone: 'ready' }
+    }
+    case 'serviceaccounts': {
+      const item = value as ResourceItems['serviceaccounts']
+      return item.automountToken === false ? { label: 'No token automount', tone: 'unknown' } : { label: 'Token automount', tone: 'unknown' }
+    }
+    case 'persistentvolumes': {
+      const item = value as ResourceItems['persistentvolumes']
+      return item.phase === 'Bound' || item.phase === 'Available' ? { label: item.phase, tone: 'ready' }
+        : item.phase === 'Released' || item.phase === 'Pending' ? { label: item.phase, tone: 'pending' }
+          : item.phase === 'Failed' ? { label: 'Failed', tone: 'failed' } : { label: 'Unknown', tone: 'unknown' }
+    }
+    case 'storageclasses': {
+      const item = value as ResourceItems['storageclasses']
+      return item.isDefault ? { label: 'Default', tone: 'ready' } : { label: 'Available', tone: 'unknown' }
+    }
   }
 }
 
 export type Link = { kind: ResourceKindKey, uid: string, name: string, namespace?: string }
-export type Reference = { label: string, kubernetesKind: string, name: string, link?: Link }
+/** `name` is null when the referenced object is hidden from this session: it is never named. */
+export type Reference = { label: string, kubernetesKind: string, name: string | null, link?: Link }
 const linkTo = (kind: ResourceKindKey, item: AnyItem): Link => ({ kind, uid: item.uid, name: item.name, namespace: itemNamespace(item) })
 const find = (inventory: ObservedResourceInventory, kind: ResourceKindKey, predicate: (item: AnyItem) => boolean) =>
   (entry(inventory, kind).items as AnyItem[]).find(predicate)
@@ -129,7 +194,7 @@ const find = (inventory: ObservedResourceInventory, kind: ResourceKindKey, predi
 /** An owner reference, linked when the owner itself is released in this inventory (same UID). */
 export function owner(inventory: ObservedResourceInventory, ref: OwnerRef): Reference {
   const kind = byKubernetesKind.get(ref.kind)
-  const found = kind && find(inventory, kind, item => item.uid === ref.uid)
+  const found = kind && ref.uid !== null && find(inventory, kind, item => item.uid === ref.uid)
   return { label: 'Owner', kubernetesKind: ref.kind, name: ref.name, ...(kind && found ? { link: linkTo(kind, found) } : {}) }
 }
 
@@ -138,8 +203,10 @@ const selects = (selector: Record<string, string>, labels: Record<string, string
 
 /**
  * Relationships derivable from released fields only: owners and owned items (ownerRefs UIDs, e.g. Deployment →
- * ReplicaSet → Pod, CronJob → Job → Pod), Service selector ↔ Pods in the same namespace, Pod → Node, PVC ← nothing
- * inferred. Nothing is guessed from names.
+ * ReplicaSet → Pod, CronJob → Job → Pod), Service selector ↔ Pods in the same namespace, Pod → Node, Ingress → Service
+ * backends, HorizontalPodAutoscaler → scale target, PodDisruptionBudget and NetworkPolicy selectors → Pods (label equality
+ * only; a selector with expressions is not evaluated), PersistentVolume ↔ claim, claim and volume → StorageClass.
+ * Names come only from the item's own fields; a link is added when the target itself is released.
  */
 export function relationships(inventory: ObservedResourceInventory, key: ResourceKindKey, item: AnyItem): Reference[] {
   const references: Reference[] = item.ownerRefs.map(ref => owner(inventory, ref))
@@ -163,12 +230,58 @@ export function relationships(inventory: ObservedResourceInventory, key: Resourc
     if (pod.nodeName) {
       const node = inventory.kinds.nodes.items.find(candidate => candidate.name === pod.nodeName)
       references.push({ label: 'Runs on', kubernetesKind: 'Node', name: pod.nodeName, ...(node ? { link: linkTo('nodes', node) } : {}) })
+    } else if (isHidden(pod, 'nodeName')) references.push({ label: 'Runs on', kubernetesKind: 'Node', name: null })
+  }
+  const named = (kind: ResourceKindKey, name: string, namespace: string | undefined) =>
+    find(inventory, kind, candidate => candidate.name === name && itemNamespace(candidate) === namespace)
+  const reference = (label: string, kind: ResourceKindKey, name: string | null, namespace?: string): Reference => {
+    const found = name === null ? undefined : named(kind, name, namespace)
+    return { label, kubernetesKind: kindMeta(kind).kubernetesKind, name, ...(found ? { link: linkTo(kind, found) } : {}) }
+  }
+  const podsSelectedBy = (selector: Record<string, string>, expressions: number | null, namespace: string, all = false) =>
+    expressions ? [] : inventory.kinds.pods.items.filter(pod => pod.namespace === namespace && (all ? Object.keys(selector).length === 0 || selects(selector, pod.labels) : selects(selector, pod.labels)))
+  const namespace = itemNamespace(item)
+  if (key === 'ingresses') for (const name of (item as ResourceItems['ingresses']).services) references.push(reference('Routes to', 'services', name, namespace))
+  if (key === 'services') {
+    for (const ingress of entry(inventory, 'ingresses').items) if (ingress.namespace === namespace && ingress.services.includes(item.name)) references.push({ label: 'Routed by', kubernetesKind: 'Ingress', name: ingress.name, link: linkTo('ingresses', ingress) })
+  }
+  if (key === 'horizontalpodautoscalers') {
+    const { target } = item as ResourceItems['horizontalpodautoscalers']
+    const kind = byKubernetesKind.get(target.kind)
+    references.push(kind ? reference('Scales', kind, target.name, namespace) : { label: 'Scales', kubernetesKind: target.kind, name: target.name })
+  }
+  if (['deployments', 'statefulsets', 'replicasets'].includes(key)) {
+    for (const hpa of entry(inventory, 'horizontalpodautoscalers').items) {
+      if (hpa.namespace === namespace && hpa.target.name !== null && hpa.target.name === item.name && byKubernetesKind.get(hpa.target.kind) === key) references.push({ label: 'Scaled by', kubernetesKind: 'HorizontalPodAutoscaler', name: hpa.name, link: linkTo('horizontalpodautoscalers', hpa) })
     }
+  }
+  if (key === 'poddisruptionbudgets') {
+    const pdb = item as ResourceItems['poddisruptionbudgets']
+    for (const pod of podsSelectedBy(pdb.selector, pdb.selectorExpressions, pdb.namespace)) references.push({ label: 'Selects', kubernetesKind: 'Pod', name: pod.name, link: linkTo('pods', pod) })
+  }
+  if (key === 'networkpolicies') {
+    const policy = item as ResourceItems['networkpolicies']
+    for (const pod of podsSelectedBy(policy.podSelector, policy.selectorExpressions, policy.namespace, true)) references.push({ label: 'Applies to', kubernetesKind: 'Pod', name: pod.name, link: linkTo('pods', pod) })
+  }
+  if (key === 'pods') {
+    const pod = item as PodItem
+    for (const pdb of entry(inventory, 'poddisruptionbudgets').items) if (podsSelectedBy(pdb.selector, pdb.selectorExpressions, pdb.namespace).includes(pod)) references.push({ label: 'Disruption budget', kubernetesKind: 'PodDisruptionBudget', name: pdb.name, link: linkTo('poddisruptionbudgets', pdb) })
+    for (const policy of entry(inventory, 'networkpolicies').items) if (podsSelectedBy(policy.podSelector, policy.selectorExpressions, policy.namespace, true).includes(pod)) references.push({ label: 'NetworkPolicy', kubernetesKind: 'NetworkPolicy', name: policy.name, link: linkTo('networkpolicies', policy) })
+  }
+  if (key === 'persistentvolumes') {
+    const volume = item as ResourceItems['persistentvolumes']
+    if (volume.claim) references.push(reference('Bound to', 'persistentvolumeclaims', volume.claim.name, volume.claim.namespace))
+    if (volume.storageClass) references.push(reference('Storage class', 'storageclasses', volume.storageClass))
+  }
+  if (key === 'persistentvolumeclaims') {
+    const claim = item as ResourceItems['persistentvolumeclaims']
+    for (const volume of entry(inventory, 'persistentvolumes').items) if (volume.claim?.namespace === claim.namespace && volume.claim.name === claim.name) references.push({ label: 'Volume', kubernetesKind: 'PersistentVolume', name: volume.name, link: linkTo('persistentvolumes', volume) })
+    if (claim.storageClass || isHidden(claim, 'storageClass')) references.push(reference('Storage class', 'storageclasses', claim.storageClass))
   }
   if (key === 'events') {
     const event = item as ResourceItems['events']
     const kind = byKubernetesKind.get(event.object.kind)
-    const found = kind && find(inventory, kind, candidate => candidate.name === event.object.name && (itemNamespace(candidate) ?? null) === (KINDS.find(meta => meta.key === kind)!.namespaced ? event.object.namespace : null))
+    const found = kind && event.object.name !== null && find(inventory, kind, candidate => candidate.name === event.object.name && (itemNamespace(candidate) ?? null) === (KINDS.find(meta => meta.key === kind)!.namespaced ? event.object.namespace : null))
     references.push({ label: 'About', kubernetesKind: event.object.kind, name: event.object.name, ...(kind && found ? { link: linkTo(kind, found) } : {}) })
   }
   return references
@@ -197,6 +310,8 @@ export function fromWorkloadInventory(inventory: Extract<WorkloadInventory, { st
     kinds: {
       nodes: unavailableKind(), namespaces: unavailableKind(), statefulsets: unavailableKind(), daemonsets: unavailableKind(),
       services: unavailableKind(), jobs: unavailableKind(), cronjobs: unavailableKind(), persistentvolumeclaims: unavailableKind(),
+      ingresses: unavailableKind(), networkpolicies: unavailableKind(), horizontalpodautoscalers: unavailableKind(),
+      poddisruptionbudgets: unavailableKind(), serviceaccounts: unavailableKind(), persistentvolumes: unavailableKind(), storageclasses: unavailableKind(),
       deployments: { status: 'observed', truncated: false, items: deployments.map(item => ({
         ...base, name: item.name, namespace: item.namespace, uid: item.uid, ownerRefs: [],
         replicas: { desired: item.desiredReplicas, ready: null, available: item.availableReplicas, updated: null }, strategy: null, conditions: [],

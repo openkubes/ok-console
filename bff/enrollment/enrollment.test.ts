@@ -155,6 +155,27 @@ describe('Console enrollment boundary', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  it('lists the public install facts and actionable connection states for Outbound onboarding', async () => {
+    const now = Date.now()
+    const settings = { terminal: { clientId: 'terminal' }, routes: new Map(),
+      chart: { archive: 'https://charts.example.test/openkubes-observer-0.5.0.tgz', sha256: 'a'.repeat(64), image: `registry.example.test/observer@sha256:${'b'.repeat(64)}` },
+      outbound: { environmentId: 'lab', tenantId: 'team', namespace: 'openkubes-observer', url: new URL('https://receiver.example.test/api/cluster-connection/v0alpha1/observations') } }
+    const outboundStatus = vi.fn(async () => [
+      { route_id: 'current', expires_at: new Date(now + 60_000), activated_at: new Date(now - 60_000), outbound_observed_at: new Date(now - 1_000) },
+      { route_id: 'waiting', expires_at: new Date(now + 60_000), activated_at: null, bound: false },
+    ])
+    const listed = createHttp({ settings, store: { outboundStatus } })
+    await listed.request('GET', '', undefined)
+    expect(listed.send).toHaveBeenCalledWith(200, { routes: [], outbound: {
+      environmentId: 'lab', receiverUrl: 'https://receiver.example.test/api/cluster-connection/v0alpha1/observations', namespace: 'openkubes-observer',
+      producer: { version: '0.5.0', image: `registry.example.test/observer@sha256:${'b'.repeat(64)}` },
+      connections: [expect.objectContaining({ clusterName: 'current', state: 'Current' }), expect.objectContaining({ clusterName: 'waiting', state: 'WaitingForInstallation' })],
+    } })
+    const unversioned = createHttp({ settings: { ...settings, chart: { ...settings.chart, archive: 'https://charts.example.test/producer.tgz' } }, store: { outboundStatus } })
+    await unversioned.request('GET', '', undefined)
+    expect(unversioned.send.mock.calls[0][1].outbound.producer).not.toHaveProperty('version')
+  })
+
   it('passes a scoped Pull route to Outbound enrollment and preserves its public alias and pinned UID', async () => {
     const pull = { ...route, id: 'legacy-route', expectedClusterUid: uid }
     const settings = { terminal: { clientId: 'terminal' }, chart: {}, routes: new Map([[pull.id, pull]]),

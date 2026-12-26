@@ -85,8 +85,10 @@ export const deploymentPolicyAllows = (policy, method, pathname) => {
   let path
   try { path = decodeURIComponent(pathname).toLowerCase() } catch { return false }
   if (/\/operations(?:\/|$)/.test(path)) return false
+  if (policy.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY && policy.observedOkai && method === 'POST' &&
+      (pathname === API_ROOT + '/settings/okai' || /^\/api\/console\/v0\/investigations\/inv-[a-f0-9-]{36}\/turn$/.test(pathname))) return true
   if (policy.name === DEPLOYMENT_POLICY_OBSERVED_READ_ONLY && /\/investigations(?:\/|$)/.test(path)) {
-    if (policy.liveWorkloadPilot !== true || pathname !== path) return false
+    if ((policy.liveWorkloadPilot !== true && !policy.observedOkai) || pathname !== path) return false
     return (method === 'POST' && pathname === `${API_ROOT}/investigations`)
       || (method === 'GET' && pathname.startsWith(`${API_ROOT}/investigations/`))
   }
@@ -103,5 +105,6 @@ export const deploymentPolicyDocument = (policy) => ({
   clusterLifecycle: policy ? policy.clusterLifecycle : true,
   ...(policy?.enrollment ? { enrollment: true } : {}),
   ...(policy?.liveWorkloadPilot === true ? { liveWorkloadPilot: true } : {}),
+  ...(policy?.observedOkai ? { observedOkai: true } : {}),
   ...(policy?.canonicalLocalLogin ? { canonicalLocalLogin: true } : {}),
 })

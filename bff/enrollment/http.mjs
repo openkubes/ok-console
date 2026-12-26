@@ -31,6 +31,12 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
     requiredClaims: ['iss', 'aud', 'sub', 'iat', 'exp', 'nonce'],
   }).then(({ payload }) => payload))
   const hash = createHash('sha256').update(installer).digest('hex')
+  // Public install facts for the onboarding page: where the Producer sends observations, where it is installed and which
+  // pinned release it deploys. The version is read from a conventional archive name (<chart>-<semver>.tgz) for display only;
+  // the installer still verifies the archive digest and the digest-pinned image.
+  const producerVersion = /-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.tgz$/.exec(chart?.archive ? new URL(chart.archive).pathname : '')?.[1]
+  const installFacts = outbound && { receiverUrl: outbound.url.href, namespace: outbound.namespace,
+    producer: { ...(producerVersion && { version: producerVersion }), ...(chart?.image && { image: chart.image }) } }
 
   const operator = async (request, mutation = false) => {
     const { decision, context } = await authorize(request)
@@ -99,7 +105,7 @@ export const createEnrollmentHttp = ({ settings, store, identityMapper, authoriz
       const { scope } = await operator(request)
       const body = { routes: [...routes.values()].filter(route => scopedRoute(route, scope)).map(({ id, clusterName }) => ({ id, clusterName })) }
       if (outbound && scopedRoute(outbound, scope)) {
-        body.outbound = { environmentId: outbound.environmentId, connections: (await store.outboundStatus(scope)).map(row => ({
+        body.outbound = { environmentId: outbound.environmentId, ...installFacts, connections: (await store.outboundStatus(scope)).map(row => ({
           clusterName: row.route_id, expiresAt: row.expires_at.toISOString(), state: row.activated_at
             ? Date.now() - row.outbound_observed_at.getTime() <= DEFAULT_STALE_AFTER_MS ? 'Current' : 'Stale'
             : row.expires_at.getTime() <= Date.now() ? 'Expired' : row.bound ? 'WaitingForObservation' : 'WaitingForInstallation',

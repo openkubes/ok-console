@@ -1,7 +1,10 @@
-// openkubes.resource-inventory/v1: the default resource inventory of one cluster (founder decision 2026-12-25).
+// openkubes.resource-inventory/v1: the default resource inventory of one cluster (founder decision 2026-12-25; seven
+// low-sensitivity kinds added additively on 2026-12-25: Ingresses, NetworkPolicies, HorizontalPodAutoscalers,
+// PodDisruptionBudgets, ServiceAccounts, PersistentVolumes and StorageClasses).
 // The same closed projection arrives on both transports (Outbound push and private mTLS Pull). The Console never
 // trusts the Producer's filtering: every item is rebuilt from the closed field list below, everything else (spec,
-// annotations, env, command, volumes, probes, managedFields, messages, Pod and host IPs, Secrets, ConfigMaps) is
+// annotations, env, command, volumes, probes, managedFields, messages, Pod and host IPs, Secrets, ConfigMaps, Ingress TLS
+// Secret names, ServiceAccount secret references, StorageClass parameters, PersistentVolume sources) is
 // dropped, every bound is enforced (larger input is rejected, not truncated) and the result must pass the existing
 // credential-shape check. Kinds the Producer cannot list stay `forbidden` or `unavailable`, never an empty list.
 import { hasCredentialValue } from './credentialShapes.mjs'
@@ -12,11 +15,12 @@ export const RESOURCE_INVENTORY_HEADER = 'x-openkubes-resource-inventory'
 // Bounds of the contract. The Producer truncates to them; the Console rejects anything larger.
 export const RESOURCE_INVENTORY_BOUNDS = Object.freeze({
   items: 500, nodes: 200, events: 200, labels: 16, labelText: 63, ownerRefs: 4, containers: 8, ports: 16, conditions: 8,
-  external: 4, roles: 8, accessModes: 4,
+  external: 4, roles: 8, accessModes: 4, hosts: 8, backends: 16, releasedNamespaces: 64,
 })
-export const CLUSTER_KINDS = Object.freeze(['nodes', 'namespaces'])
+export const CLUSTER_KINDS = Object.freeze(['nodes', 'namespaces', 'persistentvolumes', 'storageclasses'])
 export const NAMESPACED_KINDS = Object.freeze(['pods', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'services',
-  'jobs', 'cronjobs', 'persistentvolumeclaims', 'events'])
+  'jobs', 'cronjobs', 'persistentvolumeclaims', 'events', 'ingresses', 'networkpolicies', 'horizontalpodautoscalers',
+  'poddisruptionbudgets', 'serviceaccounts'])
 export const RESOURCE_KINDS = Object.freeze([...CLUSTER_KINDS, ...NAMESPACED_KINDS])
 const KIND_STATUSES = ['observed', 'forbidden', 'unavailable']
 // Only the Console's release filter produces `withheld` (R1: not released to this session).
@@ -35,6 +39,8 @@ const ARCHITECTURE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const OS_IMAGE = /^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,127}$/
 const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$/
 const SCHEDULE = /^[A-Za-z0-9*/,?#@ -]{1,64}$/
+const PROVISIONER = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/
+const INT_OR_PERCENT = /^[0-9]{1,9}%?$/
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/
 
 const invalid = () => { throw new Error('Invalid bounded resource inventory.') }
@@ -71,18 +77,27 @@ function labelMap(value) {
   }))
 }
 
-const ownerRefs = value => list(value, RESOURCE_INVENTORY_BOUNDS.ownerRefs, item => {
+// A name the Console's release filter removed (hidden-target rule) is null; only a Console response may carry one.
+const refName = released => released ? nullable(resourceName) : resourceName
+const ownerRefs = (value, released) => list(value, RESOURCE_INVENTORY_BOUNDS.ownerRefs, item => {
   const owner = record(item)
-  return { kind: matched(KIND, owner.kind), name: resourceName(owner.name), uid: matched(IDENTIFIER, owner.uid) }
-}, owner => owner.uid)
+  return { kind: matched(KIND, owner.kind), name: refName(released)(owner.name),
+    uid: released ? nullable(uid => matched(IDENTIFIER, uid))(owner.uid) : matched(IDENTIFIER, owner.uid) }
+}, owner => owner.uid ?? Symbol('hidden'))
 
-const common = (item, namespaced) => ({
+/** Fields whose referenced object names the release filter can remove (see withoutHiddenReferences). */
+export const REFERENCE_FIELDS = Object.freeze(['ownerRefs', 'nodeName', 'serviceName', 'storageClass', 'services', 'target', 'object'])
+const hiddenReferences = (item, released) => released && item.hiddenReferences !== undefined
+  ? { hiddenReferences: list(item.hiddenReferences, REFERENCE_FIELDS.length, field => choice(REFERENCE_FIELDS, field), field => field) } : {}
+
+const common = (item, namespaced, released) => ({
   name: resourceName(item.name),
   ...(namespaced ? { namespace: matched(LABEL, item.namespace) } : {}),
   uid: matched(IDENTIFIER, item.uid),
   createdAt: optionalTimestamp(item.createdAt),
   labels: labelMap(item.labels),
-  ownerRefs: ownerRefs(item.ownerRefs),
+  ownerRefs: ownerRefs(item.ownerRefs, released),
+  ...hiddenReferences(item, released),
 })
 
 const resources = value => {
@@ -106,10 +121,16 @@ function address(value) {
 const host = value => {
   try { return address(value) } catch { return resourceName(value) }
 }
+// An Ingress rule host: a DNS name, optionally with one leading wildcard label.
+const ingressHost = value => typeof value === 'string' && value.startsWith('*.') ? `*.${resourceName(value.slice(2))}` : resourceName(value)
+const accessModes = value => list(value, RESOURCE_INVENTORY_BOUNDS.accessModes,
+  mode => choice(['ReadWriteOnce', 'ReadOnlyMany', 'ReadWriteMany', 'ReadWriteOncePod'], mode), mode => mode)
+const reclaimPolicy = nullable(value => choice(['Delete', 'Retain', 'Recycle'], value))
+const intOrPercent = nullable(value => matched(INT_OR_PERCENT, value))
 
 const PROJECTIONS = {
-  nodes: item => ({
-    ...common(item, false),
+  nodes: (item, released) => ({
+    ...common(item, false, released),
     ready: conditionStatus(item.ready ?? 'Unknown'),
     unschedulable: flag(item.unschedulable ?? false),
     roles: list(item.roles, RESOURCE_INVENTORY_BOUNDS.roles, role => matched(LABEL, role), role => role),
@@ -123,9 +144,9 @@ const PROJECTIONS = {
     })),
     taintCount: count(item.taintCount),
   }),
-  namespaces: item => ({ ...common(item, false), phase: nullable(value => choice(['Active', 'Terminating'], value))(item.phase) }),
-  pods: item => ({
-    ...common(item, true),
+  namespaces: (item, released) => ({ ...common(item, false, released), phase: nullable(value => choice(['Active', 'Terminating'], value))(item.phase) }),
+  pods: (item, released) => ({
+    ...common(item, true, released),
     phase: choice(['Pending', 'Running', 'Succeeded', 'Failed', 'Unknown'], item.phase ?? 'Unknown'),
     // The Pod Ready condition, as for Nodes.
     ready: conditionStatus(item.ready ?? 'Unknown'),
@@ -141,22 +162,22 @@ const PROJECTIONS = {
       }
     }, container => container.name),
   }),
-  deployments: item => ({
-    ...common(item, true),
+  deployments: (item, released) => ({
+    ...common(item, true, released),
     replicas: counts(item.replicas, ['desired', 'ready', 'available', 'updated']),
     strategy: nullable(value => choice(['RollingUpdate', 'Recreate'], value))(item.strategy),
     conditions: conditions(item.conditions, condition => ({
       type: matched(CONDITION_TYPE, condition.type), status: conditionStatus(condition.status), reason: reason(condition.reason),
     })),
   }),
-  replicasets: item => ({ ...common(item, true), replicas: counts(item.replicas, ['desired', 'ready', 'available']) }),
-  statefulsets: item => ({
-    ...common(item, true), replicas: counts(item.replicas, ['desired', 'ready', 'current', 'updated']),
+  replicasets: (item, released) => ({ ...common(item, true, released), replicas: counts(item.replicas, ['desired', 'ready', 'available']) }),
+  statefulsets: (item, released) => ({
+    ...common(item, true, released), replicas: counts(item.replicas, ['desired', 'ready', 'current', 'updated']),
     serviceName: nullable(value => matched(LABEL, value))(item.serviceName),
   }),
-  daemonsets: item => ({ ...common(item, true), scheduled: counts(item.scheduled, ['desired', 'current', 'ready', 'available', 'misscheduled']) }),
-  services: item => ({
-    ...common(item, true),
+  daemonsets: (item, released) => ({ ...common(item, true, released), scheduled: counts(item.scheduled, ['desired', 'current', 'ready', 'available', 'misscheduled']) }),
+  services: (item, released) => ({
+    ...common(item, true, released),
     type: choice(['ClusterIP', 'NodePort', 'LoadBalancer', 'ExternalName'], item.type ?? 'ClusterIP'),
     clusterIP: nullable(value => value === 'None' ? value : address(value))(item.clusterIP),
     ports: list(item.ports, RESOURCE_INVENTORY_BOUNDS.ports, value => {
@@ -174,26 +195,67 @@ const PROJECTIONS = {
     selector: labelMap(item.selector),
     external: list(item.external, RESOURCE_INVENTORY_BOUNDS.external, host, value => value),
   }),
-  jobs: item => ({
-    ...common(item, true), completions: count(item.completions), active: count(item.active), succeeded: count(item.succeeded),
+  jobs: (item, released) => ({
+    ...common(item, true, released), completions: count(item.completions), active: count(item.active), succeeded: count(item.succeeded),
     failed: count(item.failed), startTime: optionalTimestamp(item.startTime), completionTime: optionalTimestamp(item.completionTime),
   }),
-  cronjobs: item => ({
-    ...common(item, true), schedule: matched(SCHEDULE, item.schedule), suspend: flag(item.suspend ?? false),
+  cronjobs: (item, released) => ({
+    ...common(item, true, released), schedule: matched(SCHEDULE, item.schedule), suspend: flag(item.suspend ?? false),
     lastScheduleTime: optionalTimestamp(item.lastScheduleTime), active: count(item.active),
   }),
-  persistentvolumeclaims: item => ({
-    ...common(item, true), phase: nullable(value => choice(['Pending', 'Bound', 'Lost'], value))(item.phase),
-    storageClass: nullable(resourceName)(item.storageClass), capacity: quantity(item.capacity),
-    accessModes: list(item.accessModes, RESOURCE_INVENTORY_BOUNDS.accessModes,
-      mode => choice(['ReadWriteOnce', 'ReadOnlyMany', 'ReadWriteMany', 'ReadWriteOncePod'], mode), mode => mode),
+  persistentvolumeclaims: (item, released) => ({
+    ...common(item, true, released), phase: nullable(value => choice(['Pending', 'Bound', 'Lost'], value))(item.phase),
+    storageClass: nullable(resourceName)(item.storageClass), capacity: quantity(item.capacity), accessModes: accessModes(item.accessModes),
   }),
-  events: item => {
+  ingresses: (item, released) => ({
+    ...common(item, true, released), className: nullable(resourceName)(item.className),
+    hosts: list(item.hosts, RESOURCE_INVENTORY_BOUNDS.hosts, ingressHost, value => value),
+    services: list(item.services, RESOURCE_INVENTORY_BOUNDS.backends, refName(released), value => value ?? Symbol('hidden')),
+    tls: flag(item.tls ?? false),
+    external: list(item.external, RESOURCE_INVENTORY_BOUNDS.external, host, value => value),
+  }),
+  networkpolicies: (item, released) => ({
+    ...common(item, true, released), podSelector: labelMap(item.podSelector), selectorExpressions: count(item.selectorExpressions ?? 0),
+    policyTypes: list(item.policyTypes, 2, value => choice(['Ingress', 'Egress'], value), value => value),
+    ingressRules: count(item.ingressRules), egressRules: count(item.egressRules),
+  }),
+  horizontalpodautoscalers: (item, released) => {
+    const target = record(item.target)
+    return {
+      ...common(item, true, released), target: { kind: matched(KIND, target.kind), name: refName(released)(target.name) },
+      minReplicas: count(item.minReplicas), maxReplicas: count(item.maxReplicas),
+      currentReplicas: count(item.currentReplicas), desiredReplicas: count(item.desiredReplicas),
+      conditions: conditions(item.conditions, condition => ({
+        type: choice(['AbleToScale', 'ScalingActive', 'ScalingLimited'], condition.type), status: conditionStatus(condition.status),
+      })),
+    }
+  },
+  poddisruptionbudgets: (item, released) => ({
+    ...common(item, true, released), selector: labelMap(item.selector), selectorExpressions: count(item.selectorExpressions ?? 0),
+    minAvailable: intOrPercent(item.minAvailable), maxUnavailable: intOrPercent(item.maxUnavailable),
+    currentHealthy: count(item.currentHealthy), desiredHealthy: count(item.desiredHealthy),
+    disruptionsAllowed: count(item.disruptionsAllowed), expectedPods: count(item.expectedPods),
+  }),
+  serviceaccounts: (item, released) => ({ ...common(item, true, released), automountToken: nullable(flag)(item.automountToken) }),
+  persistentvolumes: (item, released) => ({
+    ...common(item, false, released),
+    phase: nullable(value => choice(['Pending', 'Available', 'Bound', 'Released', 'Failed'], value))(item.phase),
+    capacity: quantity(item.capacity), accessModes: accessModes(item.accessModes), reclaimPolicy: reclaimPolicy(item.reclaimPolicy),
+    storageClass: nullable(resourceName)(item.storageClass),
+    volumeMode: nullable(value => choice(['Filesystem', 'Block'], value))(item.volumeMode),
+    claim: nullable(value => { const claim = record(value); return { namespace: matched(LABEL, claim.namespace), name: resourceName(claim.name) } })(item.claim),
+  }),
+  storageclasses: (item, released) => ({
+    ...common(item, false, released), provisioner: matched(PROVISIONER, item.provisioner), reclaimPolicy: reclaimPolicy(item.reclaimPolicy),
+    volumeBindingMode: nullable(value => choice(['Immediate', 'WaitForFirstConsumer'], value))(item.volumeBindingMode),
+    allowVolumeExpansion: nullable(flag)(item.allowVolumeExpansion), isDefault: flag(item.isDefault ?? false),
+  }),
+  events: (item, released) => {
     const object = record(item.object)
     return {
-      ...common(item, true), type: choice(['Normal', 'Warning'], item.type), reason: reason(item.reason), count: count(item.count),
+      ...common(item, true, released), type: choice(['Normal', 'Warning'], item.type), reason: reason(item.reason), count: count(item.count),
       lastSeen: optionalTimestamp(item.lastSeen),
-      object: { kind: matched(KIND, object.kind), name: resourceName(object.name), namespace: nullable(value => matched(LABEL, value))(object.namespace) },
+      object: { kind: matched(KIND, object.kind), name: refName(released)(object.name), namespace: nullable(value => matched(LABEL, value))(object.namespace) },
     }
   },
 }
@@ -201,7 +263,7 @@ const PROJECTIONS = {
 export const kindLimit = kind => kind === 'nodes' ? RESOURCE_INVENTORY_BOUNDS.nodes
   : kind === 'events' ? RESOURCE_INVENTORY_BOUNDS.events : RESOURCE_INVENTORY_BOUNDS.items
 
-function kindEntry(kind, value, statuses) {
+function kindEntry(kind, value, statuses, released) {
   // A kind the Producer did not report conveys nothing: unavailable, never an empty observed list.
   if (value === undefined) return { status: 'unavailable', truncated: false, items: [] }
   const entry = record(value)
@@ -213,10 +275,13 @@ function kindEntry(kind, value, statuses) {
     return { status, truncated: false, items: [] }
   }
   const namespaced = NAMESPACED_KINDS.includes(kind)
-  const items = list(entry.items, kindLimit(kind), item => PROJECTIONS[kind](record(item)),
+  const items = list(entry.items, kindLimit(kind), item => PROJECTIONS[kind](record(item), released),
     namespaced && kind !== 'events' ? item => `${item.namespace}/${item.name}` : item => item.uid)
   if (new Set(items.map(item => item.uid)).size !== items.length) invalid()
-  return { status, truncated, items }
+  // A namespace-limited session: the namespaces where the release filter released this kind (R1).
+  const releasedNamespaces = released && namespaced && entry.releasedNamespaces !== undefined
+    ? { releasedNamespaces: list(entry.releasedNamespaces, RESOURCE_INVENTORY_BOUNDS.releasedNamespaces, namespace => matched(LABEL, namespace), namespace => namespace) } : {}
+  return { status, truncated, items, ...releasedNamespaces }
 }
 
 /**
@@ -235,9 +300,50 @@ export function normalizeResourceInventory(input, { released = false } = {}) {
   const inventory = {
     ...identity, observedAt: timestamp(value.observedAt),
     // Unknown kinds (for example secrets or configmaps) are dropped, never passed on.
-    kinds: Object.fromEntries(RESOURCE_KINDS.map(kind => [kind, kindEntry(kind, kinds[kind], statuses)])),
+    kinds: Object.fromEntries(RESOURCE_KINDS.map(kind => [kind, kindEntry(kind, kinds[kind], statuses, released)])),
   }
   if (hasCredentialValue(JSON.stringify(inventory))) invalid()
   return inventory
 }
 
+
+/** Kubernetes kind → inventory kind, for the objects the resource inventory can release. */
+export const KIND_KEYS = Object.freeze({
+  Node: 'nodes', Namespace: 'namespaces', PersistentVolume: 'persistentvolumes', StorageClass: 'storageclasses', Pod: 'pods',
+  Deployment: 'deployments', ReplicaSet: 'replicasets', StatefulSet: 'statefulsets', DaemonSet: 'daemonsets', Service: 'services',
+  Job: 'jobs', CronJob: 'cronjobs', PersistentVolumeClaim: 'persistentvolumeclaims', Event: 'events', Ingress: 'ingresses',
+  NetworkPolicy: 'networkpolicies', HorizontalPodAutoscaler: 'horizontalpodautoscalers', PodDisruptionBudget: 'poddisruptionbudgets',
+  ServiceAccount: 'serviceaccounts',
+})
+
+/**
+ * Hidden-target rule: a released item names another object only when that object's kind is released to the session in
+ * the object's namespace. `visible(key, namespace)` decides; `key` is undefined for a kind outside the inventory and
+ * `namespace` is null for a cluster-scoped kind. A removed name becomes null (the kind stays) and the field is listed in
+ * `hiddenReferences`, so a removed name never reads as "none". PersistentVolume claims are not covered: PersistentVolumes
+ * are cluster-scoped and never released to a namespace-limited session.
+ */
+export function withoutHiddenReferences(kind, item, visible) {
+  const namespace = item.namespace ?? null
+  const sees = (kubernetesKind, objectNamespace) => {
+    const key = KIND_KEYS[kubernetesKind]
+    return visible(key, key && CLUSTER_KINDS.includes(key) ? null : objectNamespace ?? null)
+  }
+  const hidden = new Set()
+  const keep = (field, shown) => { if (!shown) hidden.add(field); return shown }
+  const out = { ...item }
+  if (item.ownerRefs) out.ownerRefs = item.ownerRefs.map(ref => ref.name === null || keep('ownerRefs', sees(ref.kind, namespace)) ? ref : { kind: ref.kind, name: null, uid: null })
+  if (kind === 'pods' && item.nodeName && !keep('nodeName', sees('Node', null))) out.nodeName = null
+  if (kind === 'statefulsets' && item.serviceName && !keep('serviceName', sees('Service', namespace))) out.serviceName = null
+  if (kind === 'persistentvolumeclaims' && item.storageClass && !keep('storageClass', sees('StorageClass', null))) out.storageClass = null
+  if (kind === 'ingresses' && item.services) out.services = item.services.map(name => name === null || keep('services', sees('Service', namespace)) ? name : null)
+  if (kind === 'horizontalpodautoscalers' && item.target?.name && !keep('target', sees(item.target.kind, namespace))) out.target = { kind: item.target.kind, name: null }
+  // A hidden Event target keeps its kind; its namespace stays only when it is the Event's own (released) namespace, so a
+  // namespace outside the session's scope is never named either.
+  if (kind === 'events' && item.object?.name && !keep('object', sees(item.object.kind, item.object.namespace))) {
+    out.object = { kind: item.object.kind, name: null, namespace: item.object.namespace === namespace ? item.object.namespace : null }
+  }
+  if (!hidden.size) return item
+  out.hiddenReferences = [...new Set([...(item.hiddenReferences ?? []), ...hidden])].sort()
+  return out
+}

@@ -1,4 +1,5 @@
 import { ConsoleBffError, responseMeta, successResponse } from '../contract.mjs'
+import { sessionEnded } from '../security/authorization.mjs'
 import { validateCsrf } from '../security/session.mjs'
 
 export const INVESTIGATIONS_PATH = '/api/console/v0/investigations'
@@ -22,7 +23,7 @@ const MOCK_WARNING = Object.freeze({ code: 'SYNTHETIC_FIXTURE', message: 'Synthe
 const LOCAL_WARNING = Object.freeze({ code: 'SYNTHETIC_FIXTURE', message: 'Synthetic fixture with local model-assisted analysis. The Console verified the proposed claims. No cluster was contacted.' })
 const LIST_WARNING = Object.freeze({ code: 'SYNTHETIC_FIXTURE', message: 'Only synthetic investigation fixtures are available.' })
 
-const readStartRequest = async (request) => {
+const readStartRequest = async (request, observed = false) => {
   if (request.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
     throw new ConsoleBffError(415, 'VALIDATION_FAILED', 'An investigation start request must be application/json.')
   }
@@ -35,6 +36,7 @@ const readStartRequest = async (request) => {
   }
   let input
   try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'The investigation start request must be valid JSON.') }
+  if (observed && input && typeof input === 'object' && !Array.isArray(input)) return input
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some((key) => key !== 'scenarioId') || typeof input.scenarioId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(input.scenarioId)) {
     throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'The investigation start request accepts exactly one field: scenarioId.')
   }
@@ -52,12 +54,13 @@ const operatorResult = (result) => {
   return { ...result, analysis }
 }
 
-const ownerFor = ({ context, decision }) => {
+const ownerFor = ({ context, decision }, service) => {
   const subject = context?.subject
   const scope = decision?.scope
-  if (decision?.allowed !== true || subject?.method !== 'OIDC' || !Array.isArray(scope?.tenantIds) || !scope.tenantIds.length) throw forbidden()
+  if (decision?.allowed !== true || (service.observed ? !subject || !service.eligible(context) : subject?.method !== 'OIDC') || !Array.isArray(scope?.tenantIds) || !scope.tenantIds.length) throw forbidden()
   const fields = [subject.id, subject.providerId, subject.subjectId, subject.method, context.sessionId, context.deploymentEpoch, scope.environmentId]
   if (!fields.every((field) => typeof field === 'string' && field.length > 0)) throw forbidden()
+  if (service.observed) fields.push(context.authorizationRevision)
   return JSON.stringify([...fields, [...scope.tenantIds].sort()])
 }
 
@@ -65,7 +68,8 @@ export const handleInvestigationHttp = async ({
   request, response, pathname, correlationId, service, authorizeContext, expectedOrigin,
   send, markAuthorized, timeoutMs,
 }) => {
-  const starting = pathname === INVESTIGATIONS_PATH
+  const turn = service.observed && pathname.endsWith('/turn') && RESULT_PATH.exec(pathname.slice(0,-5))
+  const starting = pathname === INVESTIGATIONS_PATH || Boolean(turn)
   if (request.method !== (starting ? 'POST' : 'GET')) {
     throw new ConsoleBffError(405, 'FORBIDDEN', 'This investigation method is not supported.')
   }
@@ -107,13 +111,16 @@ export const handleInvestigationHttp = async ({
   }
   const authorize = async () => {
     checkActive()
-    const validation = await authorizeContext({ request, starting })
+    const validation = await authorizeContext({ request, starting: starting || Boolean(service.observed) })
     checkActive()
     markAuthorized()
-    const owner = ownerFor(validation)
+    if (service.observed && validation.decision?.allowed !== true && sessionEnded(validation.decision?.reason)) {
+      throw new ConsoleBffError(401, 'UNAUTHENTICATED', 'Session ended.')
+    }
+    const owner = ownerFor(validation, service)
     const { environmentId, tenantIds } = validation.decision.scope
     const { providerId, subjectId } = validation.context.subject
-    return { owner, context: validation.context, scope: JSON.stringify([environmentId, [...tenantIds].sort()]),
+    return { owner, scopeObject: validation.decision.scope, context: validation.context, scope: JSON.stringify([environmentId, [...tenantIds].sort()]),
       subject: JSON.stringify([providerId, subjectId]) }
   }
 
@@ -128,6 +135,20 @@ export const handleInvestigationHttp = async ({
         context: admitted.context,
       })) throw forbidden()
 
+    }
+    if (service.observed) {
+      const list = pathname === SCENARIOS_PATH
+      const match = turn || RESULT_PATH.exec(pathname) || EVIDENCE_PATH.exec(pathname)
+      if (!starting && !list && !match) throw new ConsoleBffError(404, 'NOT_FOUND', 'Unknown investigation.')
+      const input = starting ? await readStartRequest(request, true) : null
+      const data = await service.observed({ admitted, authorize, signal, deadline, checkActive, input,
+        path: { list, turn: Boolean(turn), id: match?.[1], evidence: match?.[2] } })
+      checkActive()
+      send(starting && !turn ? 201 : 200, successResponse(list ? 'InvestigationScenarioList' : 'InvestigationResult', data,
+        responseMeta({ correlationId, observedAt: data.observedAt, freshness: 'Unknown', warnings: [] })))
+      return
+    }
+    if (starting) {
       const { scenarioId } = await readStartRequest(request)
       const ready = await authorize()
       if (ready.owner !== admitted.owner) throw forbidden()

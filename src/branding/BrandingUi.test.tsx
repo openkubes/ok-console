@@ -78,7 +78,7 @@ describe('white-label branding in the Console', () => {
     const { container } = render(<DeploymentPolicyProvider policy={readOnly}><App/></DeploymentPolicyProvider>)
     await enterConsole()
     expect(screen.getByRole('button', { name: 'Sign out of OpenKubes Console' })).toBeInTheDocument()
-    expect(await screen.findByRole('note', { name: 'Cluster lifecycle not available' })).toHaveTextContent('fixture-read-only deployment policy')
+    expect(await screen.findByRole('note', { name: 'Cluster registration not configured' })).toHaveTextContent('sample data only')
     expect(container.querySelector('a[href="#/create"], a[href="#/register"]')).toBeNull()
     // An installation without cluster lifecycle offers no disabled placeholders.
     expect(container.querySelector('.cluster-quick-actions')).toBeNull()
@@ -86,13 +86,14 @@ describe('white-label branding in the Console', () => {
     fetchSpy.mockRestore()
   })
 
-  it('never lets branding decide: a white-label brand without a policy keeps cluster lifecycle', async () => {
+  it('never lets branding decide: a white-label brand offers registration exactly like the default brand', async () => {
     window.location.hash = '#/overview'
     const { container } = render(<BrandingProvider branding={example}><App/></BrandingProvider>)
     await enterConsole()
     expect(screen.getByRole('button', { name: 'Sign out of Example Ops Console' })).toBeInTheDocument()
     expect(container.querySelector('a[href="#/create"]')).toBeNull()
-    expect(container.querySelector('a[href="#/register"]')).not.toBeNull()
+    // Without the enrollment service there is nothing to register, whatever the brand.
+    expect(container.querySelector('a[href="#/register"]')).toBeNull()
   })
 
   it('combines a brand with the policy for MVP-0 installations', async () => {
@@ -103,13 +104,13 @@ describe('white-label branding in the Console', () => {
     expect(container.querySelector('.brand')).toHaveTextContent('Example Ops')
   })
 
-  it('keeps cluster registration available without configuration', async () => {
+  it('offers no simulated registration without the enrollment service', async () => {
     window.location.hash = '#/overview'
     const { container } = render(<App/>)
     await enterConsole()
     expect(screen.getByRole('button', { name: 'Sign out of OpenKubes Console' })).toBeInTheDocument()
     expect(container.querySelector('a[href="#/create"]')).toBeNull()
-    expect(container.querySelector('a[href="#/register"]')).not.toBeNull()
+    expect(container.querySelector('a[href="#/register"]')).toBeNull()
     expect(screen.getByRole('button', { name: /Ask OK AI/ })).toBeInTheDocument()
   })
 

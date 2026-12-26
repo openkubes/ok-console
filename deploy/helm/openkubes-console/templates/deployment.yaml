@@ -11,7 +11,39 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- $registration := .Values.registration -}}
 {{- $profiles := .Values.accessProfiles.existingSecret -}}
 {{- $local := .Values.identity.local.enabled -}}
+{{- $bootstrap := .Values.identity.local.bootstrap.existingSecret -}}
+{{- if and $bootstrap (or (not $local) (ne .Values.identity.local.profile "standalone")) -}}{{- fail "identity.local.bootstrap.existingSecret requires identity.local.enabled with profile standalone" -}}{{- end -}}
 {{- $oidc := .Values.identity.oidc -}}
+{{- $ai := .Values.okai -}}
+{{- range .Values.console.extraEnv -}}
+{{- if hasPrefix "OK_CONSOLE_OKAI_" .name }}{{ fail "Use okai values instead of overriding OKAI in console.extraEnv" }}{{ end -}}
+{{- end -}}
+{{- if $ai.enabled -}}
+{{- if or (ne (int .Values.replicaCount) 1) (not (include "okc.observed" .)) (not .Values.producer.clusterUid) (not $ai.profiles) (not (has $ai.management (list "deployment" "console"))) -}}
+{{- fail "OKAI requires one replica, a UID-pinned Producer, management mode and approved profiles" -}}
+{{- end -}}
+{{- if and (eq $ai.management "console") $ai.existingSecret }}{{ fail "Console management cannot import a deployment API key" }}{{ end -}}
+{{- range $index, $profile := $ai.profiles -}}
+{{- if or (omit $profile "provider" "model" "endpoint" "digest") (not (has $profile.provider (list "ollama" "anthropic" "openai" "openai-compatible"))) }}{{ fail "Invalid OKAI profile. Credentials must never be in values." }}{{ end -}}
+{{- if not (hasPrefix "https://" (default "" $profile.endpoint)) }}{{ fail "OKAI requires an HTTPS origin" }}{{ end -}}
+{{- if and (eq $profile.provider "ollama") (or (not $ai.clientTlsSecret) (not $profile.digest)) }}{{ fail "Ollama requires a client TLS Secret and pinned digest" }}{{ end -}}
+{{- if and (eq $index 0) (eq $ai.management "deployment") (ne $profile.provider "ollama") (not $ai.existingSecret) }}{{ fail "Deployment-managed provider requires an API key Secret" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- $security := .Values.security -}}
+{{- range .Values.console.extraEnv -}}
+{{- $identityNames := list "OK_CONSOLE_PROFILE" "OK_CONSOLE_LOCAL_IDENTITY_ENABLED" "OK_CONSOLE_OIDC_ENABLED" "OK_CONSOLE_OIDC_REQUIRED_AMR" "OK_CONSOLE_SESSION_STORE_MODE" -}}
+{{- if or (hasPrefix "OK_CONSOLE_SECURITY_" .name) (and $security.enabled (has .name $identityNames)) }}{{ fail "Use security values instead of overriding Security policy in console.extraEnv" }}{{ end -}}
+{{- end -}}
+{{- if $security.enabled -}}
+{{- if not (has $security.management (list "deployment" "console")) }}{{ fail "Invalid Security management mode" }}{{ end -}}
+{{- if or (not (has $security.profile (list "shared-dev" "production"))) (not (has $security.localTotp (list "required" "disabled"))) -}}
+{{- fail "Helm Security policy requires the shared-dev or production profile and Local TOTP required or disabled" -}}
+{{- end -}}
+{{- if or (not (regexMatch "^[1-9][0-9]{0,3}$" (toString $security.idleMinutes))) (not (regexMatch "^[1-9][0-9]{0,3}$" (toString $security.maximumMinutes))) (gt (int $security.idleMinutes) (int $security.maximumMinutes)) (gt (int $security.maximumMinutes) 1440) -}}
+{{- fail "Set Security session lifetimes to 1–1440 minutes with idle no greater than maximum" -}}
+{{- end -}}
+{{- end -}}
 {{- $scheme := include "okc.scheme" . -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -22,7 +54,11 @@ metadata:
 spec:
   replicas: {{ .Values.replicaCount }}
   revisionHistoryLimit: 2
+  {{- if $ai.enabled }}
+  strategy: { type: Recreate }
+  {{- else }}
   strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  {{- end }}
   selector:
     matchLabels: {{- include "okc.selector" (list . "console") | nindent 6 }}
   template:
@@ -173,6 +209,13 @@ spec:
             - { name: OK_CONSOLE_TENANT_ID, value: {{ .Values.console.tenantId | quote }} }
             - { name: OK_CONSOLE_SESSION_EPOCH, value: {{ .Values.console.sessionEpoch | default (printf "%s-1" .Release.Name) | quote }} }
             - { name: OK_CONSOLE_AUTHORIZATION_REVISION, value: {{ .Values.console.authorizationRevision | quote }} }
+            {{- if $security.enabled }}
+            - { name: OK_CONSOLE_SECURITY_MANAGEMENT, value: {{ $security.management | quote }} }
+            - { name: OK_CONSOLE_SECURITY_PROFILE, value: {{ $security.profile | quote }} }
+            - { name: OK_CONSOLE_SECURITY_LOCAL_TOTP, value: {{ $security.localTotp | quote }} }
+            - { name: OK_CONSOLE_SECURITY_IDLE_MINUTES, value: {{ $security.idleMinutes | quote }} }
+            - { name: OK_CONSOLE_SECURITY_MAXIMUM_MINUTES, value: {{ $security.maximumMinutes | quote }} }
+            {{- end }}
             - { name: OK_CONSOLE_DEV_PROTOTYPE_ENABLED, value: "false" }
             - { name: OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION, value: "false" }
             - { name: OK_CONSOLE_POSTGRES_URL_FILE, value: /run/secrets/ok-console/postgres/url }
@@ -182,6 +225,15 @@ spec:
             - { name: OK_CONSOLE_LOCAL_ACCESS_PEPPER_FILE, value: /run/secrets/ok-console/local/pepper }
             # Exceptional file-provisioned access stays off: there is no bootstrap credential.
             - { name: OK_CONSOLE_LOCAL_ACCESS_MODE, value: disabled }
+            {{- if $ai.enabled }}
+            - { name: OK_CONSOLE_OKAI_ENABLED, value: "true" }
+            - { name: OK_CONSOLE_OKAI_MANAGEMENT, value: {{ $ai.management | quote }} }
+            - { name: OK_CONSOLE_OKAI_PROFILES, value: {{ $ai.profiles | toJson | quote }} }
+            - { name: OK_CONSOLE_OKAI_NAMESPACE, value: {{ required "Set okai.namespace" $ai.namespace | quote }} }
+            - { name: OK_CONSOLE_OKAI_NAMESPACE_UID, value: {{ required "Set okai.namespaceUid" $ai.namespaceUid | quote }} }
+            - { name: OK_CONSOLE_OKAI_DEPLOYMENT, value: {{ required "Set okai.deployment" $ai.deployment | quote }} }
+            - { name: OK_CONSOLE_OKAI_DEPLOYMENT_UID, value: {{ required "Set okai.deploymentUid" $ai.deploymentUid | quote }} }
+            {{- end }}
             - { name: OK_CONSOLE_ADDONS, value: {{ join "," .Values.addOns.enabled | quote }} }
             - { name: OK_CONSOLE_LOCAL_IDENTITY_ENABLED, value: {{ $local | quote }} }
             {{- if $local }}
@@ -204,9 +256,9 @@ spec:
             - { name: NODE_EXTRA_CA_CERTS, value: /run/secrets/ok-console/oidc-ca/ca.crt }
             {{- end }}
             {{- end }}
-            {{- if .Values.producer.enabled }}
+            {{- if include "okc.observed" . }}
             - { name: OK_CONSOLE_OBSERVED_STATE_MODE, value: openkubes }
-            - { name: OK_CONSOLE_OBSERVED_STATE_URL, value: {{ printf "https://%s.%s.svc:%v/api/console-observed-state/v0alpha2" .Values.producer.serviceName .Release.Namespace .Values.producer.port | quote }} }
+            - { name: OK_CONSOLE_OBSERVED_STATE_URL, value: {{ printf "https://%s.%s.svc:%v/api/console-observed-state/v0alpha2" (include "okc.producerService" .) .Release.Namespace (include "okc.producerPort" .) | quote }} }
             - { name: OK_CONSOLE_OBSERVED_STATE_CA_FILE, value: /run/secrets/ok-console/observed-state/ca.crt }
             - { name: OK_CONSOLE_OBSERVED_STATE_CLIENT_CERT_FILE, value: /run/secrets/ok-console/observed-state/tls.crt }
             - { name: OK_CONSOLE_OBSERVED_STATE_CLIENT_KEY_FILE, value: /run/secrets/ok-console/observed-state/tls.key }
@@ -222,11 +274,20 @@ spec:
             {{- if $profiles }}
             - { name: OK_CONSOLE_KUBECONFIG_PROFILES_FILE, value: /run/secrets/ok-console/access/profiles.json }
             {{- end }}
+            {{- if $bootstrap }}
+            - { name: OK_CONSOLE_LOCAL_BOOTSTRAP_DIR, value: /run/secrets/ok-console/bootstrap }
+            {{- end }}
             {{- with .Values.console.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           volumeMounts:
             - { name: postgres, mountPath: /run/secrets/ok-console/postgres, readOnly: true }
+            {{- if and $ai.enabled $ai.clientTlsSecret }}
+            - { name: okai-client, mountPath: /run/secrets/ok-console/okai, readOnly: true }
+            {{- end }}
+            {{- if and $ai.enabled $ai.existingSecret }}
+            - { name: okai-key, mountPath: /run/secrets/ok-console/okai-key, readOnly: true }
+            {{- end }}
             - { name: session, mountPath: /run/secrets/ok-console/session, readOnly: true }
             - { name: local, mountPath: /run/secrets/ok-console/local, readOnly: true }
             {{- if $local }}
@@ -238,7 +299,7 @@ spec:
             - { name: oidc-ca, mountPath: /run/secrets/ok-console/oidc-ca, readOnly: true }
             {{- end }}
             {{- end }}
-            {{- if .Values.producer.enabled }}
+            {{- if include "okc.observed" . }}
             - { name: observed-state, mountPath: /run/secrets/ok-console/observed-state, readOnly: true }
             {{- end }}
             {{- if $registration.enabled }}
@@ -247,7 +308,24 @@ spec:
             {{- if $profiles }}
             - { name: access, mountPath: /run/secrets/ok-console/access, readOnly: true }
             {{- end }}
+            {{- if $bootstrap }}
+            - { name: bootstrap, mountPath: /run/secrets/ok-console/bootstrap, readOnly: true }
+            {{- end }}
       volumes:
+        {{- if and $ai.enabled $ai.clientTlsSecret }}
+        - name: okai-client
+          secret:
+            secretName: {{ $ai.clientTlsSecret | quote }}
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}, {key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
+        {{- end }}
+        {{- if and $ai.enabled $ai.existingSecret }}
+        - name: okai-key
+          secret:
+            secretName: {{ $ai.existingSecret | quote }}
+            defaultMode: 288 # 0440 in octal, unambiguous in YAML 1.1 and 1.2
+            items: [{key: api-key, path: api-key}]
+        {{- end }}
         - name: postgres
           projected:
             defaultMode: 0440
@@ -299,10 +377,10 @@ spec:
             items: [{ key: ca.crt, path: ca.crt }]
         {{- end }}
         {{- end }}
-        {{- if .Values.producer.enabled }}
+        {{- if include "okc.observed" . }}
         - name: observed-state
           secret:
-            secretName: {{ .Values.producer.clientTlsSecret }}
+            secretName: {{ include "okc.producerClientSecret" . }}
             defaultMode: 0440
             items:
               - { key: ca.crt, path: ca.crt }
@@ -320,6 +398,17 @@ spec:
           secret:
             secretName: {{ $profiles }}
             defaultMode: 0440
+        {{- end }}
+        {{- if $bootstrap }}
+        # Console container only; optional so the Secret can be deleted once the installation is initialized.
+        - name: bootstrap
+          secret:
+            secretName: {{ $bootstrap }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - { key: username, path: username }
+              - { key: password, path: password }
         {{- end }}
         - name: migrations
           emptyDir: { sizeLimit: 16Mi }

@@ -15,3 +15,7 @@ identity:
     issuer: https://identity.example.test/realms/openkubes
     clientId: ok-console
     existingSecret: console-oidc
+
+# A release pins the observer image digest in values.yaml; CI uses a placeholder digest.
+observer:
+  image: registry.example.test/observed-state-producer@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

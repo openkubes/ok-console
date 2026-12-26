@@ -9,21 +9,23 @@ const fixture = () => structuredClone(resourceInventoryFixture()) as unknown as 
 const reject = (value: unknown) => expect(() => normalizeResourceInventory(value)).toThrow('Invalid bounded resource inventory.')
 
 describe('openkubes.resource-inventory/v1 normalizer', () => {
-  it('round-trips the closed sample unchanged for all twelve kinds', () => {
+  it('round-trips the closed sample unchanged for all nineteen kinds', () => {
     const value = fixture()
     const normalized = normalizeResourceInventory(value)
     expect(normalized).toEqual(value)
     expect(Object.keys((normalized as Loose).kinds)).toEqual([...RESOURCE_KINDS])
-    expect(RESOURCE_KINDS).toEqual(['nodes', 'namespaces', 'pods', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'services',
-      'jobs', 'cronjobs', 'persistentvolumeclaims', 'events'])
+    expect(RESOURCE_KINDS).toEqual(['nodes', 'namespaces', 'persistentvolumes', 'storageclasses', 'pods', 'deployments', 'replicasets',
+      'statefulsets', 'daemonsets', 'services', 'jobs', 'cronjobs', 'persistentvolumeclaims', 'events', 'ingresses', 'networkpolicies',
+      'horizontalpodautoscalers', 'poddisruptionbudgets', 'serviceaccounts'])
   })
 
   it('accepts real Producer output (openkubes #644, kind lab) and keeps every reported row', () => {
     const sample = structuredClone(producerSample.resourceInventory) as Loose
     const normalized = normalizeResourceInventory(sample) as Loose
     for (const kind of RESOURCE_KINDS) {
-      expect(normalized.kinds[kind].status, kind).toBe(sample.kinds[kind].status)
-      expect(normalized.kinds[kind].items.length, kind).toBe(sample.kinds[kind].items?.length ?? 0)
+      // The #644 Producer predates the seven additional kinds: they are unavailable, never empty.
+      expect(normalized.kinds[kind].status, kind).toBe(sample.kinds[kind]?.status ?? 'unavailable')
+      expect(normalized.kinds[kind].items.length, kind).toBe(sample.kinds[kind]?.items?.length ?? 0)
     }
     expect(normalized.kinds.pods.items.map((pod: Loose) => pod.ready)).toEqual(sample.kinds.pods.items.map((pod: Loose) => pod.ready))
     // The Producer omits empty ownerRefs on cluster-scoped kinds and events; the Console rebuilds them as [].
@@ -46,7 +48,7 @@ describe('openkubes.resource-inventory/v1 normalizer', () => {
     const normalized = normalizeResourceInventory(value) as Loose
     expect(normalized).toEqual(fixture())
     const text = JSON.stringify(normalized)
-    for (const forbidden of ['annotations', 'podIP', 'hostIP', 'managedFields', 'volumes', 'env', 'command', 'args', 'Probe', 'message', 'hunter2', 'resourceVersion', 'spec']) {
+    for (const forbidden of ['annotations', 'podIP', 'hostIP', 'managedFields', '"volumes"', 'env', 'command', 'args', 'Probe', 'message', 'hunter2', 'resourceVersion', 'spec']) {
       expect(text).not.toContain(forbidden)
     }
   })

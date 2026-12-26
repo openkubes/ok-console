@@ -19,9 +19,12 @@ const subjectsOf = (objects: K8sObject[], roleName: string) => objects.filter(it
 
 describe('presets: Viewer and Editor (ADR-046 §4, pinned)', () => {
   it('Viewer lists every Console inventory kind (same visibility as Editor) and carries no mutating verb', () => {
+    // Founder D4 (2026-12-26): Developers read every namespaced inventory kind, including NetworkPolicies,
+    // PodDisruptionBudgets and ServiceAccounts, in their assigned namespaces.
     for (const { group, resource } of Object.values(RESOURCES)) {
       for (const verb of ['get', 'list', 'watch']) expect({ resource, verb, viewer: allows(VIEWER_RULES, group, resource, verb) }).toEqual({ resource, verb, viewer: true })
     }
+    expect(allows(VIEWER_RULES, '', 'serviceaccounts/token', 'create')).toBe(false)
     for (const [group, resource] of [['', 'configmaps'], ['networking.k8s.io', 'ingresses'], ['autoscaling', 'horizontalpodautoscalers'], ['', 'pods/log']]) {
       expect(allows(VIEWER_RULES, group, resource, 'get')).toBe(true)
     }
@@ -63,7 +66,10 @@ describe('presets: Viewer and Editor (ADR-046 §4, pinned)', () => {
       expect(groups).not.toContain(forbidden)
     }
     const resources = EDITOR_RULES.flatMap(rule => rule.resources)
-    for (const forbidden of ['serviceaccounts', 'serviceaccounts/token', 'namespaces', 'pods/exec', 'pods/attach', 'pods/portforward',
+    // ServiceAccounts are readable (Viewer, founder D4) but never written.
+    const written = EDITOR_RULES.filter(rule => rule.verbs.some(verb => !['get', 'list', 'watch'].includes(verb))).flatMap(rule => rule.resources)
+    expect(written).not.toContain('serviceaccounts')
+    for (const forbidden of ['serviceaccounts/token', 'namespaces', 'pods/exec', 'pods/attach', 'pods/portforward',
       'pods/ephemeralcontainers', 'endpoints', 'endpointslices', 'nodes', 'roles', 'rolebindings', '*']) expect(resources).not.toContain(forbidden)
   })
 })

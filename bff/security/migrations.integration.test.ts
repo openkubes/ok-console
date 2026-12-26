@@ -33,7 +33,7 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
   it('re-applies 001 onwards on a populated database without losing or rejecting rows', async () => {
     const directory = new URL('./postgres/', import.meta.url)
     const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
-    expect(files.at(-1)).toMatch(/^025_/)
+    expect(files.at(-1)).toBe('028_setup_code.sql')
     const pool = new pg.Pool({ connectionString, max: 1, statement_timeout: 10000 })
     const client = await pool.connect()
     try {
@@ -56,9 +56,20 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
             preset, service_account, state, created_by) VALUES ($1, 'dev', 'operators', 'cluster-native', 'Local', $2, $3, $4, 'Viewer', 'ok-dev-aaaaaaaaaaaa', 'Pending', 'x')`,
         [randomUUID(), account, scope, namespace])
       }
+      const installation = randomUUID()
+      const revision = randomUUID()
+      await client.query(`INSERT INTO ok_console.okai_provider (installation, revision, key_id, ciphertext)
+        VALUES ($1, $2, 'test-envelope', 'opaque')`, [installation, revision])
+      await client.query(`INSERT INTO ok_console.okai_provider_audit (revision, installation, actor, action, provider, model)
+        VALUES ($1, $2, $3, 'save', 'ollama', 'test-model')`, [revision, installation, account])
       // Second and third application, as on every okdev restart: 022's IF NOT EXISTS objects stay replaced by 024's.
       await applyAll()
       await applyAll()
+      const { rows: providers } = await client.query(`SELECT revision, key_id, ciphertext, actor, action, provider, model
+        FROM ok_console.okai_provider JOIN ok_console.okai_provider_audit USING (installation, revision)
+        WHERE installation = $1`, [installation])
+      expect(providers).toEqual([{ revision, key_id: 'test-envelope', ciphertext: 'opaque', actor: account,
+        action: 'save', provider: 'ollama', model: 'test-model' }])
       const { rows: indexes } = await client.query(`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'ok_console'
         AND indexname IN ('access_assignments_live_idx', 'access_assignments_service_account_idx') ORDER BY indexname`)
       expect(indexes.map(row => [row.indexname, /UNIQUE/.test(row.indexdef), /COALESCE/.test(row.indexdef)])).toEqual([

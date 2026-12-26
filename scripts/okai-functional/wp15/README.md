@@ -2,7 +2,7 @@
 
 Use only the dedicated fixture launcher. It creates a short-lived PostgreSQL database,
 loopback TLS BFF, Chromium profile trusting its single leaf, and an isolated
-fixture-operator session. The normal server and other builds have no WP15 surface.
+fixture-operator session. The regular Helm build shares the composer, transcript and bounded turn controls. The fixture route, worker and standalone tools stay out of the regular Console.
 The fixture is synthetic. No external login, production stored GETs, cluster,
 new collection from infrastructure, hosted inference, model tools or shell actions.
 

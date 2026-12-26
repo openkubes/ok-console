@@ -12,6 +12,8 @@ import { scenarioBudgetsMs, setupBudgetMs, fixtureBudgetMs } from './oidcCallbac
 import { issueTestCertificate } from './certificates.mjs'
 import { createOidcHttpHandler, createOidcProtocolClient, createStaticOidcIdentityMapper } from '../security/oidc.mjs'
 import { oidcTransactionCookie } from '../security/oidcTransactionStore.mjs'
+import { createSecuritySettingsHandler } from '../security/securitySettingsHttp.mjs'
+import { digestSessionValue } from '../security/session.mjs'
 import { InMemorySessionStore } from '../security/session.mjs'
 
 const clientId = 'callback-fixture'
@@ -32,7 +34,8 @@ const validHashModes = {
 // Sign-in assurance policy (OK_CONSOLE_OIDC_REQUIRED_AMR=pwd,otp): the signed amr claim per mode; undefined omits it.
 const REQUIRED_AMR = ['pwd', 'otp']
 const amrModes = { 'amr-mfa': ['otp', 'pwd'], 'amr-password-only': ['pwd'], 'amr-missing': undefined, 'amr-malformed': 'pwd otp', 'amr-non-string': ['pwd', 1] }
-const modes = [...Object.keys(amrModes), 'positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', ...Object.keys(validHashModes), 'missing-id-token', 'nonstring-sub', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
+const securityModes = ['security-fresh', 'security-stale', 'security-missing-auth-time', 'security-no-otp']
+const modes = [...Object.keys(amrModes), ...securityModes, 'positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', ...Object.keys(validHashModes), 'missing-id-token', 'nonstring-sub', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
 
 
 let activeChild
@@ -195,6 +198,7 @@ export const createCallbackIssuer = async (root, mode = 'positive') => {
 
 const flow = async (root, mode) => {
   const fixture = await createCallbackIssuer(root, mode)
+  const securityMode = securityModes.includes(mode)
   const transactions = new Map(), audit = [], lines = []
   const originals = Object.fromEntries(['error', 'warn', 'log', 'info', 'debug'].map(method => [method, console[method]]))
   const realNow = Date.now
@@ -205,7 +209,7 @@ const flow = async (root, mode) => {
     for (const method of Object.keys(originals)) console[method] = (...args) => lines.push(format(...args))
     let protocol
     try {
-      protocol = await createOidcProtocolClient({ issuer: fixture.issuer, clientId, clientSecret, ...(mode in amrModes ? { requiredAmr: REQUIRED_AMR } : {}) })
+      protocol = await createOidcProtocolClient({ issuer: fixture.issuer, clientId, clientSecret, ...(mode in amrModes || securityMode ? { requiredAmr: REQUIRED_AMR } : {}) })
     } catch (error) {
       if (!['untrusted-tls', 'http-issuer'].includes(mode)) throw error
       // Discovery fails before a handler/session store can be constructed.
@@ -244,22 +248,54 @@ const flow = async (root, mode) => {
     }
     const identityMapper = createStaticOidcIdentityMapper({ providerId: 'fixture', environmentId: 'test', authorizationRevision: '1', subjects: [{ providerSubject: 'fixture-subject', identityId: 'user', displayName: 'Fixture', assurance: ['Federated'], tenantIds: ['test'], permissions: ['platform.read'] }] })
     let mappings = 0
-    const handler = createOidcHttpHandler({ protocol, transactionStore, sessionStore, identityMapper: claims => { mappings++; return identityMapper(claims) }, redirectUri, audit: async event => { audit.push(event) } })
+    let policyChanges = 0
+    const securityPath = '/api/console/v0/auth/oidc/reauth/security'
+    const securityOrigin = new URL(redirectUri).origin
+    const policy = { management: 'console', revision: 'policy-1', idleMinutes: 60, maximumMinutes: 120, localTotp: 'required', requiredAmr: REQUIRED_AMR }
+    const securityCsrf = opaque()
+    const securityAuthorizer = async request => request.headers.cookie?.split('; ').includes('fixture-console-session=active')
+      ? { decision: { allowed: true }, context: { subject: { id: 'user', method: 'OIDC',
+        providerId: 'fixture', subjectId: 'fixture-subject' }, securityPolicyRevision: policy.revision,
+        sessionId: 'fixture-console-session', csrfDigest: digestSessionValue(securityCsrf) } }
+      : { decision: { allowed: false } }
+    const securityReauthentication = securityMode ? createSecuritySettingsHandler({
+      floor: policy, identity: () => null, expectedOrigin: securityOrigin, oidcProvider: 'fixture', authorize: securityAuthorizer,
+      store: { current: async () => policy, apply: async ({ recheck }) => { await recheck(); policyChanges++ } },
+    }) : null
+    const handler = createOidcHttpHandler({ protocol, transactionStore, sessionStore,
+      identityMapper: claims => { mappings++; return identityMapper(claims) }, redirectUri,
+      securityReauthentication, ...(securityMode ? { policyRevision: async () => policy.revision } : {}),
+      audit: async event => { audit.push(event) } })
     const invoke = async (pathname, url, cookie) => {
       const result = { headers: {} }
-      await handler({ pathname, correlationId: 'corr-00000000-0000-4000-8000-000000000163', request: { method: 'GET', url, headers: { cookie, host: 'request-host.invalid', 'x-forwarded-host': 'forwarded-host.invalid', 'x-forwarded-proto': 'http' } }, response: {
-        setHeader(name, value) { result.headers[name] = value }, writeHead(status, headers) { result.status = status; Object.assign(result.headers, headers) }, end(body) { result.body = body },
-      } })
+      const reauth = pathname === securityPath
+      const request = { method: reauth ? 'POST' : 'GET', url, headers: { cookie, host: 'request-host.invalid',
+        'x-forwarded-host': 'forwarded-host.invalid', 'x-forwarded-proto': 'http',
+        ...(reauth ? { origin: securityOrigin, 'content-type': 'application/json', 'x-csrf-token': securityCsrf } : {}) } }
+      await handler({ pathname, correlationId: 'corr-00000000-0000-4000-8000-000000000163', request,
+        readJson: async () => ({ revision: policy.revision, localTotp: 'required', idleMinutes: 30, maximumMinutes: 90 }),
+        response: { setHeader(name, value) { result.headers[name] = value },
+          writeHead(status, headers) { result.status = status; Object.assign(result.headers, headers) },
+          end(body) { result.body = body } },
+      })
       return result
     }
-    const startPath = '/api/console/v0/auth/oidc/start'
+    const startPath = securityMode ? securityPath : '/api/console/v0/auth/oidc/start'
     const login = async ({ replay = false, allowSession = false } = {}) => {
-      const start = await invoke(startPath, startPath)
-      if (start.status !== 302 || transactions.size !== 1) throw new Error('Fixture start failed')
-      const location = new URL(start.headers.Location)
-      const cookie = start.headers['Set-Cookie'].split(';')[0]
+      const initiator = securityMode ? 'fixture-console-session=active' : undefined
+      const start = await invoke(startPath, startPath, initiator)
+      if (start.status !== (securityMode ? 200 : 302) || transactions.size !== 1) throw new Error('Fixture start failed')
+      const location = new URL(securityMode ? JSON.parse(start.body).data.authorizationUrl : start.headers.Location)
+      const reference = start.headers['Set-Cookie'].split(';')[0]
+      const cookie = initiator ? reference + '; ' + initiator : reference
       const transaction = [...transactions.values()][0]
       const claims = {}
+      if (securityMode) {
+        claims.amr = mode === 'security-no-otp' ? ['pwd'] : REQUIRED_AMR
+        if (mode !== 'security-missing-auth-time') {
+          claims.auth_time = mode === 'security-stale' ? transaction.security.requestedAt - 60 : transaction.security.requestedAt
+        }
+      }
       if (mode === 'nonstring-sub') claims.sub = 123
       if (mode === 'wrong-iss') claims.iss = 'https://foreign.invalid'
       if (mode === 'wrong-aud') claims.aud = 'foreign-client'
@@ -294,7 +330,7 @@ const flow = async (root, mode) => {
           return cookie
         })
         const diagnostic = lines.map(line => JSON.parse(line)).find(event => event.event === 'OIDC_CALLBACK_FAILED')?.errorCode
-        return { cookieStrings, status: result.status, error: result.body ? JSON.parse(result.body).error?.code : null, cookieNames: cookies.map(value => value.split('=')[0]), onlyClearTransaction: cookies.length === 1 && cookies[0] === clearedTransaction, mappings, sessions: sessionStore.sessions.size, transactions: transactions.size, audit: structuredClone(audit), leaks: scanLeaks(serialized, candidates), tokenRequests: fixture.records.tokenRequests, redemptions: fixture.records.redemptions, signedTokens: fixture.records.idTokens.length, jwks: fixture.records.jwks, diagnostic, verifiedAmr: verifiedAmr.at(-1) ?? null }
+        return { cookieStrings, status: result.status, error: result.body ? JSON.parse(result.body).error?.code : null, cookieNames: cookies.map(value => value.split('=')[0]), onlyClearTransaction: cookies.length === 1 && cookies[0] === clearedTransaction, mappings, sessions: sessionStore.sessions.size, transactions: transactions.size, audit: structuredClone(audit), leaks: scanLeaks(serialized, candidates), tokenRequests: fixture.records.tokenRequests, redemptions: fixture.records.redemptions, signedTokens: fixture.records.idTokens.length, jwks: fixture.records.jwks, diagnostic, verifiedAmr: verifiedAmr.at(-1) ?? null, ...(securityMode ? { policyChanges } : {}) }
       }
       const first = snapshot(await invoke(callbackPath, url, cookie))
       let second
@@ -302,7 +338,9 @@ const flow = async (root, mode) => {
         audit.length = 0; lines.length = 0
         second = snapshot(await invoke(callbackPath, url, cookie))
       }
-      return { start: { status: start.status, method: location.searchParams.get('code_challenge_method'), challengeMatches: location.searchParams.get('code_challenge') === challenge(transaction.codeVerifier), stateMatches: location.searchParams.get('state') === transaction.state, nonceMatches: location.searchParams.get('nonce') === transaction.nonce, redirectMatches: location.searchParams.get('redirect_uri') === redirectUri }, first, replay: second }
+      return { start: { status: start.status, method: location.searchParams.get('code_challenge_method'), challengeMatches: location.searchParams.get('code_challenge') === challenge(transaction.codeVerifier), stateMatches: location.searchParams.get('state') === transaction.state, nonceMatches: location.searchParams.get('nonce') === transaction.nonce, redirectMatches: location.searchParams.get('redirect_uri') === redirectUri,
+        ...(securityMode ? { freshRequested: location.searchParams.get('max_age') === '0' && location.searchParams.get('prompt') === 'login' } : {}) },
+        first, replay: second }
     }
     // Keep unexpected grants observable in assertion/mutation runs without printing raw cookies.
     const initial = await login({ replay: mode === 'replay', allowSession: Boolean(validHashModes[mode]) || mode in amrModes || ['positive', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'jwks-rotation'].includes(mode) })

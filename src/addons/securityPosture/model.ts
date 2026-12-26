@@ -1,4 +1,4 @@
-import type { KindStatus, NodeItem, PodItem, ServiceItem } from '../../../bff/resourceInventory.mjs'
+import type { IngressItem, KindStatus, NodeItem, PodItem, ServiceItem } from '../../../bff/resourceInventory.mjs'
 import { entry, itemNamespace, kindMeta, type AnyItem, type Link, type ObservedResourceInventory, type ResourceKindKey } from '../resourceExplorer/model'
 
 // Observed security indicators, derived only from the resource inventory the Console server released to this session.
@@ -44,6 +44,43 @@ export function exposure(inventory: ObservedResourceInventory, namespace: string
     ports: item.ports.map(port => `${port.port}/${port.protocol}`).join(', ') || 'None listed', external: item.external,
   }))
   return { status: value.status, truncated: value.truncated, rows, total: value.status === 'observed' ? rows.length : null }
+}
+
+/** A backend Service hidden from this session is null: it is never named. */
+export type IngressRow = { link: Link, hosts: string[], tls: boolean, services: Array<string | null>, external: string[] }
+/** Ingresses, without TLS first. "No TLS" means the Ingress declares no tls section; a controller default may still apply. */
+export function ingresses(inventory: ObservedResourceInventory, namespace: string) {
+  const value = scoped<IngressItem>(inventory, 'ingresses', namespace)
+  const rows: IngressRow[] = value.items.map(item => ({ link: linkOf('ingresses', item), hosts: item.hosts, tls: item.tls, services: item.services, external: item.external }))
+    .sort((a, b) => Number(a.tls) - Number(b.tls))
+  return { status: value.status, truncated: value.truncated, rows, withoutTls: value.status === 'observed' ? rows.filter(row => !row.tls).length : null }
+}
+
+/** `policies` is null (Unknown) where this session cannot establish which NetworkPolicies exist in the namespace. */
+export type PolicyRow = { link: Link, policies: number | null, atLeast: boolean, types: Array<'Ingress' | 'Egress'> }
+/**
+ * Observed NetworkPolicies per released Namespace: an indicator about declared policies, not about enforced traffic
+ * (enforcement depends on the network plugin, which the Console cannot see). Needs both kinds: without the Namespaces or
+ * the NetworkPolicies of a session there is no figure. A namespace counts as having none only where the policy list is
+ * established for it: the kind is released there (`releasedNamespaces` of a namespace-limited session) and the list is
+ * complete. Otherwise it is Unknown, never "none"; a count in a truncated list is a lower bound.
+ */
+export function policyCoverage(inventory: ObservedResourceInventory, namespace: string) {
+  const namespaces = entry(inventory, 'namespaces')
+  const policies = entry(inventory, 'networkpolicies')
+  const status: KindStatus = namespaces.status !== 'observed' ? namespaces.status : policies.status
+  const visibleIn = (name: string) => !policies.releasedNamespaces || policies.releasedNamespaces.includes(name)
+  const rows: PolicyRow[] = status !== 'observed' ? [] : namespaces.items.filter(item => !namespace || item.name === namespace).map(item => {
+    const own = visibleIn(item.name) ? policies.items.filter(policy => policy.namespace === item.name) : []
+    const known = visibleIn(item.name) && (own.length > 0 || !policies.truncated)
+    return { link: linkOf('namespaces', item), policies: known ? own.length : null, atLeast: known && policies.truncated,
+      types: (['Ingress', 'Egress'] as const).filter(type => own.some(policy => policy.policyTypes.includes(type))) }
+  }).sort((a, b) => (a.policies ?? -1) - (b.policies ?? -1) || a.link.name.localeCompare(b.link.name))
+  const observed = status === 'observed'
+  return { status, missing: namespaces.status !== 'observed' ? 'Namespaces' : 'NetworkPolicies', truncated: policies.truncated,
+    namespacesTruncated: namespaces.truncated, rows,
+    uncovered: observed ? rows.filter(row => row.policies === 0).length : null,
+    unknown: observed ? rows.filter(row => row.policies === null).length : null }
 }
 
 export type Pinning = 'Digest' | 'Tag' | 'latest' | 'No tag'

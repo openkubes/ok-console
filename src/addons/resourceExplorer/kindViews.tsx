@@ -1,9 +1,13 @@
 import type { ReactNode } from 'react'
-import type { ResourceItems } from '../../../bff/resourceInventory.mjs'
+import type { ReferenceField, ResourceItems } from '../../../bff/resourceInventory.mjs'
 import type { Column } from '../../ui/DataTable'
 import { formatObservedAt } from '../../formatObservedAt'
-import { age, ratio, shown, statusOf, type AnyItem, type ResourceKindKey } from './model'
+import { age, HIDDEN, isHidden, ratio, shown, statusOf, type AnyItem, type ResourceKindKey } from './model'
 import { StatusBadge } from './StatusBadge'
+
+/** A reference field the release filter removed reads "Hidden"; otherwise its own value (including "none"). */
+const hiddenOr = (item: AnyItem, field: ReferenceField, value: string) => isHidden(item, field) ? HIDDEN : value
+const names = (values: Array<string | null>) => values.map(name => name ?? HIDDEN).join(', ') || 'None'
 
 
 type Item<K extends ResourceKindKey> = ResourceItems[K]
@@ -14,6 +18,8 @@ type View<K extends ResourceKindKey> = {
   fields: (item: Item<K>) => [string, ReactNode][]
 }
 const time = (value: string | null) => value ? formatObservedAt(value) : 'Unknown'
+const selector = (labels: Record<string, string>, expressions: number | null, empty = 'None') =>
+  [Object.entries(labels).map(([key, value]) => `${key}=${value}`).join(', ') || empty, expressions ? `+ ${expressions} expression${expressions === 1 ? '' : 's'}` : ''].filter(Boolean).join(' ')
 const number = (value: number | null) => value ?? -1
 
 const VIEWS: { [K in ResourceKindKey]: View<K> } = {
@@ -39,9 +45,9 @@ const VIEWS: { [K in ResourceKindKey]: View<K> } = {
       { id: 'ready', header: 'Ready', numeric: true, cell: item => item.containers.some(container => container.ready === null) ? 'Unknown'
         : `${item.containers.filter(container => container.ready).length}/${item.containers.length}` },
       { id: 'restarts', header: 'Restarts', sortValue: item => number(item.restarts), cell: item => shown(item.restarts), numeric: true },
-      { id: 'node', header: 'Node', secondary: true, sortValue: item => item.nodeName ?? '', cell: item => shown(item.nodeName) },
+      { id: 'node', header: 'Node', secondary: true, sortValue: item => item.nodeName ?? '', cell: item => hiddenOr(item, 'nodeName', shown(item.nodeName)) },
     ],
-    fields: item => [['Phase', item.phase], ['Ready', item.ready], ['Node', shown(item.nodeName)], ['QoS class', shown(item.qosClass)],
+    fields: item => [['Phase', item.phase], ['Ready', item.ready], ['Node', hiddenOr(item, 'nodeName', shown(item.nodeName))], ['QoS class', shown(item.qosClass)],
       ['Restarts', shown(item.restarts)]],
   },
   deployments: {
@@ -64,10 +70,10 @@ const VIEWS: { [K in ResourceKindKey]: View<K> } = {
   statefulsets: {
     columns: [
       { id: 'ready', header: 'Ready', numeric: true, cell: item => ratio(item.replicas.ready, item.replicas.desired) },
-      { id: 'service', header: 'Service', secondary: true, cell: item => shown(item.serviceName) },
+      { id: 'service', header: 'Service', secondary: true, cell: item => hiddenOr(item, 'serviceName', shown(item.serviceName)) },
     ],
     fields: item => [['Desired replicas', shown(item.replicas.desired)], ['Ready replicas', shown(item.replicas.ready)],
-      ['Current replicas', shown(item.replicas.current)], ['Updated replicas', shown(item.replicas.updated)], ['Governing Service', shown(item.serviceName)]],
+      ['Current replicas', shown(item.replicas.current)], ['Updated replicas', shown(item.replicas.updated)], ['Governing Service', hiddenOr(item, 'serviceName', shown(item.serviceName))]],
   },
   daemonsets: {
     columns: [
@@ -108,20 +114,85 @@ const VIEWS: { [K in ResourceKindKey]: View<K> } = {
   persistentvolumeclaims: {
     columns: [
       { id: 'capacity', header: 'Capacity', numeric: true, cell: item => shown(item.capacity) },
-      { id: 'class', header: 'Storage class', secondary: true, sortValue: item => item.storageClass ?? '', cell: item => shown(item.storageClass) },
+      { id: 'class', header: 'Storage class', secondary: true, sortValue: item => item.storageClass ?? '', cell: item => hiddenOr(item, 'storageClass', shown(item.storageClass)) },
       { id: 'modes', header: 'Access modes', secondary: true, cell: item => item.accessModes.join(', ') || 'None' },
     ],
-    fields: item => [['Phase', shown(item.phase)], ['Capacity', shown(item.capacity)], ['Storage class', shown(item.storageClass)],
+    fields: item => [['Phase', shown(item.phase)], ['Capacity', shown(item.capacity)], ['Storage class', hiddenOr(item, 'storageClass', shown(item.storageClass))],
       ['Access modes', item.accessModes.join(', ') || 'None']],
+  },
+  ingresses: {
+    columns: [
+      { id: 'hosts', header: 'Hosts', sortValue: item => item.hosts.join(','), cell: item => item.hosts.join(', ') || 'Any host' },
+      { id: 'services', header: 'Backends', secondary: true, cell: item => names(item.services) },
+      { id: 'tls', header: 'TLS', cell: item => item.tls ? 'Yes' : 'No' },
+      { id: 'external', header: 'Address', secondary: true, cell: item => item.external.join(', ') || 'None' },
+    ],
+    fields: item => [['Class', shown(item.className)], ['Hosts', item.hosts.join(', ') || 'Any host'], ['Backend Services', names(item.services)],
+      ['TLS', item.tls ? 'Configured (certificate Secret not shown)' : 'Not configured'], ['Addresses', item.external.join(', ') || 'None']],
+  },
+  networkpolicies: {
+    columns: [
+      { id: 'selector', header: 'Pod selector', cell: item => selector(item.podSelector, item.selectorExpressions, 'All Pods') },
+      { id: 'types', header: 'Policy types', secondary: true, cell: item => item.policyTypes.join(', ') || 'Ingress' },
+      { id: 'rules', header: 'Rules (in/out)', numeric: true, cell: item => `${shown(item.ingressRules)}/${shown(item.egressRules)}` },
+    ],
+    fields: item => [['Pod selector', selector(item.podSelector, item.selectorExpressions, 'All Pods in the namespace')], ['Policy types', item.policyTypes.join(', ') || 'Ingress'],
+      ['Ingress rules', shown(item.ingressRules)], ['Egress rules', shown(item.egressRules)]],
+  },
+  horizontalpodautoscalers: {
+    columns: [
+      { id: 'target', header: 'Target', sortValue: item => `${item.target.kind}/${item.target.name ?? ''}`, cell: item => `${item.target.kind}/${item.target.name ?? HIDDEN}` },
+      { id: 'replicas', header: 'Replicas', numeric: true, cell: item => `${shown(item.currentReplicas)} (${shown(item.minReplicas)}–${shown(item.maxReplicas)})` },
+    ],
+    fields: item => [['Scale target', `${item.target.kind} ${item.target.name ?? HIDDEN}`], ['Minimum replicas', shown(item.minReplicas)], ['Maximum replicas', shown(item.maxReplicas)],
+      ['Current replicas', shown(item.currentReplicas)], ['Desired replicas', shown(item.desiredReplicas)],
+      ['Conditions', item.conditions.map(condition => `${condition.type}=${condition.status}`).join(', ') || 'None']],
+  },
+  poddisruptionbudgets: {
+    columns: [
+      { id: 'budget', header: 'Budget', cell: item => item.minAvailable !== null ? `min available ${item.minAvailable}` : item.maxUnavailable !== null ? `max unavailable ${item.maxUnavailable}` : 'Unknown' },
+      { id: 'healthy', header: 'Healthy', numeric: true, cell: item => ratio(item.currentHealthy, item.desiredHealthy) },
+      { id: 'allowed', header: 'Disruptions allowed', numeric: true, cell: item => shown(item.disruptionsAllowed) },
+    ],
+    fields: item => [['Selector', selector(item.selector, item.selectorExpressions)], ['Minimum available', shown(item.minAvailable)],
+      ['Maximum unavailable', shown(item.maxUnavailable)], ['Healthy Pods', ratio(item.currentHealthy, item.desiredHealthy)],
+      ['Expected Pods', shown(item.expectedPods)], ['Disruptions allowed', shown(item.disruptionsAllowed)]],
+  },
+  serviceaccounts: {
+    columns: [
+      { id: 'automount', header: 'Token automount', cell: item => item.automountToken === false ? 'Disabled' : item.automountToken ? 'Enabled' : 'Default (enabled)' },
+    ],
+    fields: item => [['Token automount', item.automountToken === false ? 'Disabled' : item.automountToken ? 'Enabled' : 'Not set (Kubernetes default: enabled)'],
+      ['Tokens and secrets', 'Not shown: the inventory never carries token values or Secret references']],
+  },
+  persistentvolumes: {
+    columns: [
+      { id: 'capacity', header: 'Capacity', numeric: true, cell: item => shown(item.capacity) },
+      { id: 'claim', header: 'Claim', sortValue: item => item.claim ? `${item.claim.namespace}/${item.claim.name}` : '', cell: item => item.claim ? `${item.claim.namespace}/${item.claim.name}` : 'None' },
+      { id: 'class', header: 'Storage class', secondary: true, cell: item => shown(item.storageClass) },
+      { id: 'reclaim', header: 'Reclaim', secondary: true, cell: item => shown(item.reclaimPolicy) },
+    ],
+    fields: item => [['Phase', shown(item.phase)], ['Capacity', shown(item.capacity)], ['Claim', item.claim ? `${item.claim.namespace}/${item.claim.name}` : 'None'],
+      ['Storage class', shown(item.storageClass)], ['Access modes', item.accessModes.join(', ') || 'None'], ['Reclaim policy', shown(item.reclaimPolicy)],
+      ['Volume mode', shown(item.volumeMode)]],
+  },
+  storageclasses: {
+    columns: [
+      { id: 'provisioner', header: 'Provisioner', sortValue: item => item.provisioner, cell: item => <code>{item.provisioner}</code> },
+      { id: 'binding', header: 'Binding', secondary: true, cell: item => shown(item.volumeBindingMode) },
+      { id: 'expansion', header: 'Expansion', secondary: true, cell: item => item.allowVolumeExpansion ? 'Allowed' : item.allowVolumeExpansion === false ? 'No' : 'Unknown' },
+    ],
+    fields: item => [['Provisioner', <code key="provisioner">{item.provisioner}</code>], ['Default class', item.isDefault ? 'Yes' : 'No'], ['Reclaim policy', shown(item.reclaimPolicy)],
+      ['Volume binding', shown(item.volumeBindingMode)], ['Volume expansion', shown(item.allowVolumeExpansion)], ['Parameters', 'Not shown (may name provisioner credentials)']],
   },
   events: {
     columns: [
       { id: 'reason', header: 'Reason', sortValue: item => item.reason ?? '', cell: item => shown(item.reason) },
-      { id: 'object', header: 'Object', sortValue: item => `${item.object.kind}/${item.object.name}`, cell: item => `${item.object.kind}/${item.object.name}` },
+      { id: 'object', header: 'Object', sortValue: item => `${item.object.kind}/${item.object.name ?? ''}`, cell: item => `${item.object.kind}/${item.object.name ?? HIDDEN}` },
       { id: 'count', header: 'Count', sortValue: item => number(item.count), cell: item => shown(item.count), numeric: true },
       { id: 'lastSeen', header: 'Last seen', secondary: true, sortValue: item => item.lastSeen ?? '', cell: item => time(item.lastSeen) },
     ],
-    fields: item => [['Type', item.type], ['Reason', shown(item.reason)], ['Object', `${item.object.kind} ${item.object.name}`],
+    fields: item => [['Type', item.type], ['Reason', shown(item.reason)], ['Object', `${item.object.kind} ${item.object.name ?? HIDDEN}`],
       ['Count', shown(item.count)], ['Last seen', time(item.lastSeen)]],
   },
 }

@@ -380,7 +380,7 @@ describe('OpenKubes Console', () => {
 
   it('exposes all curated product areas in navigation', async () => {
     await renderSignedIn()
-    for (const label of ['Platform Overview', 'Clusters', 'Virtual Machines', 'Workloads', 'AI Agents', 'Capabilities', 'Evidence & Audit', 'Register Existing Cluster']) {
+    for (const label of ['Platform Overview', 'Clusters', 'Virtual Machines', 'Workloads', 'AI Agents', 'Capabilities', 'Evidence & Audit']) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0)
     }
   })
@@ -423,7 +423,7 @@ describe('OpenKubes Console', () => {
     expect(await screen.findByRole('heading', { name: /^Welcome to/ })).toBeInTheDocument()
     expect(screen.queryByText('Create Cluster')).not.toBeInTheDocument()
     expect(document.querySelector('a[href="#/create"]')).toBeNull()
-    expect(document.querySelector('a[href="#/register"]')).not.toBeNull()
+    expect(document.querySelector('a[href="#/register"]')).toBeNull()
   })
 
   it('opens a cluster-scoped shell and blocks mutating commands', async () => {
@@ -738,29 +738,12 @@ describe('OpenKubes Console', () => {
     expect(await screen.findByRole('heading', { name: 'Shared services convergence' })).toBeInTheDocument()
   })
 
-  it('registers an existing cluster with external ownership and least authority', async () => {
+  it('says plainly that cluster registration is not configured without the enrollment service and simulates nothing', async () => {
     window.location.hash = '#/register'
     await renderSignedIn()
-    expect(await screen.findByRole('heading', { name: 'Register Existing Cluster' })).toBeInTheDocument()
-    expect(screen.getByRole('radio', { name: /Outbound Connector/i })).toBeChecked()
-    expect(screen.getByRole('radio', { name: /Upload kubeconfig/i })).toBeDisabled()
-
-    fireEvent.click(screen.getByRole('button', { name: /Run safe discovery/i }))
-    expect(await screen.findByText(/No cluster was contacted/i)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Review management scope/i }))
-    expect(screen.getByRole('radio', { name: /Observe only/i })).toBeChecked()
-    expect(screen.getByRole('radio', { name: /Full adoption/i })).toBeDisabled()
-
-    fireEvent.click(screen.getByRole('button', { name: /Generate registration/i }))
-    expect(await screen.findByRole('heading', { name: /Review ExternalClusterRegistration/i })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Continue to authorization/i }))
-    const authorize = screen.getByRole('button', { name: /Authorize prototype/i })
-    expect(authorize).toBeDisabled()
-    fireEvent.click(screen.getByRole('checkbox', { name: /I reviewed this exact ExternalClusterRegistration/i }))
-    expect(authorize).toBeEnabled()
-    fireEvent.click(authorize)
-    expect(await screen.findByRole('heading', { name: /Registration journey validated/i })).toBeInTheDocument()
-    expect(screen.getByText(/Simulated only · no resource created/i)).toBeInTheDocument()
+    expect(await screen.findByRole('note', { name: 'Cluster registration not configured' })).toHaveTextContent('registration.enabled')
+    expect(screen.queryByRole('button', { name: /Run safe discovery/i })).toBeNull()
+    expect(document.body.textContent).not.toMatch(/NVKE|Simulated only/)
   })
 })
 

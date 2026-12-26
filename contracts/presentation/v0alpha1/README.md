@@ -48,11 +48,27 @@ the header retain the existing payload.
 A request that sends both `X-OpenKubes-Workload-Inventory: v1` and
 `X-OpenKubes-Resource-Inventory: v1` (only the Resource Explorer does) can also receive
 `data.resourceInventory`: the default `openkubes.resource-inventory/v1` of the same cluster
-(selected with `?workloadClusterId=` or the primary cluster). It carries twelve kinds, each
-with `status`, `truncated` and closed, bounded `items`. A kind is `forbidden` or `unavailable`
+(selected with `?workloadClusterId=` or the primary cluster). It carries up to nineteen kinds,
+each with `status`, `truncated` and closed, bounded `items`. The seven kinds added on 2026-12-25 (Ingresses,
+NetworkPolicies, HorizontalPodAutoscalers, PodDisruptionBudgets, ServiceAccounts, PersistentVolumes and
+StorageClasses) are optional: an older Producer reports them as `unavailable`. A kind is `forbidden` or `unavailable`
 when the Producer could not list it, and `withheld` when the Console's R1 release filter does
-not release it to the session (Nodes for every session without `inventory.all`; a namespaced
-kind when Kubernetes allows `list` in none of the assigned namespaces). Such kinds carry no rows.
+not release it to the session (Nodes, PersistentVolumes and StorageClasses for every session without
+`inventory.all`; a namespaced kind when Kubernetes allows `list` in none of the assigned namespaces). Such kinds carry
+no rows.
+
+For a namespace-limited session, two more rules apply:
+
+- Each released namespaced kind lists `releasedNamespaces`. A namespace that is missing from it is not visible to the
+  session, which is different from "nothing exists there".
+- Hidden-target rule: a released row names another object only where the session may list that object's kind in that
+  namespace. Otherwise the name (and an owner's `uid`) is `null` and the field is listed in the row's
+  `hiddenReferences`. This applies to `ownerRefs`, `nodeName`, `serviceName`, `storageClass`, Ingress `services`, the
+  scale `target` and the Event `object`. Cluster-scoped objects and kinds outside the inventory are never named to such
+  a session.
+- A hidden Event `object` keeps its `namespace` only when it is the Event's own namespace; any other namespace is `null`.
+- `truncated` is `false` for released kinds, because the Producer's hint describes the whole cluster. NetworkPolicies are
+  the exception: their hint is kept, so an incomplete policy list is never read as "no policy".
 
 ## Envelope decisions
 

@@ -4,7 +4,7 @@
 
 image:
   repository: ghcr.io/openkubes/ok-console
-  # Set exactly one of digest (preferred) or tag. No default image is published yet.
+  # Optional: one of digest or tag. Default: the chart's appVersion tag.
   digest: ""
   tag: ""
   pullPolicy: IfNotPresent
@@ -16,7 +16,8 @@ imagePullSecrets: []
 replicaCount: 1
 
 console:
-  # Exact external HTTPS origin users open, e.g. https://console.example.com (required).
+  # Exact external HTTPS origin users open, e.g. https://console.example.com. Default: https://<ingress.host>
+  # with an Ingress, otherwise https://localhost:8443 (kubectl port-forward, see the install notes).
   origin: ""
   # Must equal the environment of the observation the Console reads (sessions are scoped to it). Empty: the built-in
   # sample observation's environment (community-preview) without a Producer; required with a Producer (its environmentId).
@@ -47,6 +48,12 @@ identity:
   local:
     enabled: true
     profile: standalone
+    # Optional unattended first administrator (GitOps). Name an existing Secret with keys `username` and
+    # `password` (15+ characters). Used once: while no administrator exists the Console creates it as the
+    # Super Admin with TOTP enrolment at first sign-in; afterwards the Secret is ignored and can be deleted.
+    # Empty: create the first administrator with the attended bootstrap-admin command (see NOTES).
+    bootstrap:
+      existingSecret: ""
   # OIDC. client-secret and subjects.json come from an existing Secret.
   oidc:
     enabled: false
@@ -57,7 +64,40 @@ identity:
     requiredAmr: ""           # optional, e.g. "pwd,otp"
     caSecret: ""              # optional Secret with key ca.crt (private issuer CA)
 
-# Observed-state Producer (Console -> Producer mutual TLS). Off by default: without it the Console
+# Console authentication and session policy (Settings → Security). Sessions end after idleMinutes without user
+# activity and after maximumMinutes in all; background requests never extend a session.
+security:
+  enabled: true
+  management: console       # console: a Super Admin configures it within these limits; deployment: read-only
+  profile: production       # production or shared-dev (label shown in Settings)
+  # Organization-wide Local TOTP. console management: the minimum. "disabled" lets the Super Admin choose TOTP
+  # Disabled or Required (a new installation starts at Required); "required" locks TOTP on.
+  # deployment management: the policy itself.
+  localTotp: disabled
+  idleMinutes: 60           # default and ceiling for the idle timeout
+  maximumMinutes: 480       # default and ceiling for the session lifetime; idleMinutes <= maximumMinutes <= 1440
+
+# Observe this cluster out of the box: the bundled observed-state Producer (dependency "observer"), read-only, with a
+# trust generated for this installation (a dedicated CA, the Producer's server certificate and the Console's client
+# certificate; local identity dns:ok-console.local.svc). One bundled observer per namespace. Set enabled: false to
+# use the sample observation or an external Producer (producer.*).
+observer:
+  enabled: true
+  nameOverride: ok-console-observer       # fixed: the Console and the generated trust refer to it
+  image: "ghcr.io/openkubes/observed-state-producer@sha256:c1ef138a3c86bbcae6c3aa1b7c22e9c6c3c2b73f57eda107859e11467178e471"  # Producer 0.9.0 (console-observer-dev-v0.9.0), signed
+  clusterName: local
+  environmentId: local
+  tenantId: platform
+  clusterRole: management                 # this cluster runs the Console
+  tls:
+    existingSecret: ok-console-observer-tls
+    clientIdentity: dns:ok-console.local.svc
+  ingress:
+    from:
+      - podSelector:
+          matchLabels: { app.kubernetes.io/component: console }
+
+# External observed-state Producer (Console -> Producer mutual TLS). Off by default: without it the Console
 # serves its built-in sample observation. Enable it after installing the signed
 # openkubes-observed-state-producer chart in this namespace (see README.md).
 producer:
@@ -70,6 +110,20 @@ producer:
   clientTlsSecret: ""
   # Optional identity pin for the observed cluster (a Kubernetes namespace UID).
   clusterUid: ""
+
+# Disabled until a UID-bound target and an explicit provider allowlist are configured.
+# The first profile is authoritative in deployment mode. In console mode there
+# is no fallback: only a verified, saved selection can become active.
+okai:
+  enabled: false
+  management: deployment
+  namespace: ""
+  namespaceUid: ""
+  deployment: ""
+  deploymentUid: ""
+  clientTlsSecret: ""   # Ollama mTLS only (ca.crt, tls.crt, tls.key)
+  existingSecret: ""    # deployment-managed external provider only (api-key)
+  profiles: []          # provider, model, endpoint, digest (Ollama only)
 
 postgresql:
   # bundled: single-instance PostgreSQL in this release (TLS from the chart CA, generated passwords).

@@ -1,4 +1,5 @@
 import { csrfToken } from '../auth/authClient'
+import { localAccountsEnabled } from '../auth/authClient'
 
 // OK-260: client for the existing Local Identity routes. Credentials and reset codes stay in memory only.
 export type LocalUser = { id: string, username: string, enabled: boolean, administrator: boolean, superAdmin?: boolean, createdAt?: string, resetPending: boolean, mfaEnrolled?: boolean }
@@ -55,7 +56,7 @@ const ASSIGNMENT_ERRORS: Record<string, string> = {
   CHANGED: 'The assignment changed meanwhile. Reload the list.',
 }
 
-export const localUsersEnabled = ['local', 'local-oidc'].includes(String(import.meta.env.VITE_CONSOLE_AUTH_MODE))
+export const localUsersEnabled = localAccountsEnabled
 
 export class LocalUsersError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) {
@@ -138,4 +139,28 @@ export const redeemResetCode = async (input: { username: string, code: string, p
   if (response.status === 400) throw new LocalUsersError('Use a password of at least 15 characters.', 400)
   if (response.status === 401) throw new LocalUsersError('The username or code is not valid, or the code has expired. Ask an administrator for a new code.', 401)
   if (!response.ok) throw new LocalUsersError('Setting the password is temporarily unavailable. Try again.', response.status)
+}
+
+// Founder D3: browser first-time setup. Whether the installation still needs its first Super Admin. Fails quietly to
+// false: the ordinary sign-in stays available whenever the answer is unknown.
+export const setupRequired = async (fetcher: typeof fetch = window.fetch.bind(window)) => {
+  try {
+    const response = await fetcher(`${ROOT}/setup-status`, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } })
+    if (!response.ok) return false
+    const body: unknown = await response.json()
+    return typeof body === 'object' && body !== null && (body as { setupRequired?: unknown }).setupRequired === true
+  } catch { return false }
+}
+
+export const completeSetup = async (input: { code: string, username: string, password: string }, fetcher: typeof fetch = window.fetch.bind(window)) => {
+  let response: Response
+  try {
+    response = await fetcher(`${ROOT}/setup`, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
+  } catch {
+    throw new LocalUsersError('Setup is temporarily unavailable. Try again.', 503)
+  }
+  if (response.status === 400) throw new LocalUsersError('Use a username of 3-32 characters (a-z, 0-9, . _ -) and a password of at least 15 characters.', 400)
+  if (response.status === 401) throw new LocalUsersError('The setup code is not valid or has expired. Create a new one and try again.', 401)
+  if (response.status === 409) throw new LocalUsersError('The Console is already set up. Sign in instead.', 409)
+  if (!response.ok) throw new LocalUsersError('Setup is temporarily unavailable. Try again.', response.status)
 }

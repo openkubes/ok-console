@@ -33,11 +33,21 @@ async function scanBuild(mode: string, data: string, auth: string, publicDemo = 
 }
 
 it.each([
-  ['bff', 'prototype', false], ['bff', 'local', false], ['bff', 'oidc', false], ['fixture', 'prototype', true],
+  ['bff', 'prototype', false], ['fixture', 'prototype', true],
 ] as const)('excludes all OKAI code and markers from standard %s/%s (public demo %s)', async (data, auth, publicDemo) => {
   const { files, textAssets } = await scanBuild('production', data, auth, publicDemo)
   for (const file of files) expect(file).not.toMatch(excluded)
   for (const [file, contents] of textAssets) expect(contents.match(excluded)?.[0], file).toBeUndefined()
+}, 30_000)
+
+it.each(['local', 'oidc', 'local-oidc', 'runtime'])('ships governed Ask for regular %s without fixture or pilot code', async auth => {
+  const { textAssets } = await scanBuild('production', 'bff', auth)
+  const js = textAssets.filter(([file]) => file.endsWith('.js')).map(([, contents]) => contents).join('\n')
+  expect(js).toContain('Ask OKAI')
+  expect(js).toContain('OK AI Hub')
+  expect(js).not.toMatch(/\/__wp15|wp14-history|Recorded · 23 Dec 2026|okai-fixture-issuer/)
+  expect(js).toContain('/api/console/v0/investigations')
+  expect(js).not.toMatch(/okai-synthetic-pod-collector|okai-local-llama-qualification|okai-direct-mock-dev|recorded-synthetic-pod|investigation-result\/v1alpha[234567]|58474|wp15-local|HolmesGPT · Claude/)
 }, 30_000)
 
 it('ships the Dev breakglass pilot UI and its backend policy and scenario gates', async () => {

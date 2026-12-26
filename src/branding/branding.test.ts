@@ -76,7 +76,7 @@ const installation = (branding: unknown, deploymentPolicy: unknown = policyDefau
 describe('installation data read by the Console', () => {
   it('keeps built-in behaviour without a data block (static hosting without the BFF)', () => {
     installationHtml(undefined)
-    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY, addOns: null })
+    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY, addOns: null, authentication: null })
   })
 
   it('reads the enabled add-ons: absent means every installed one, malformed means none (fail closed)', () => {
@@ -90,9 +90,18 @@ describe('installation data read by the Console', () => {
     expect(readInstallation().addOns).toBeNull()
   })
 
+  it('reads the sign-in methods: booleans only, absent means not published', () => {
+    installationHtml({ ...installation(null), authentication: { oidc: true, local: true, breakGlass: false, bootstrap: false } })
+    expect(readInstallation().authentication).toEqual({ oidc: true, local: true, breakGlass: false, bootstrap: false })
+    installationHtml({ ...installation(null), authentication: { oidc: 'true', local: 1, breakGlass: true } })
+    expect(readInstallation().authentication).toEqual({ oidc: false, local: false, breakGlass: true, bootstrap: false })
+    installationHtml(installation(null))
+    expect(readInstallation().authentication).toBeNull()
+  })
+
   it('uses the built-in default when no branding is configured', () => {
     installationHtml(installation(null))
-    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY, addOns: null })
+    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY, addOns: null, authentication: null })
   })
 
   it('resolves a valid brand to same-origin asset URLs and derived tokens, independently of the policy', () => {
@@ -116,7 +125,7 @@ describe('installation data read by the Console', () => {
 
     for (const broken of ['{', JSON.stringify({ schema: 'other', branding: null })]) {
       installationHtml(broken)
-      expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'invalid', errors: ['installation data unreadable'] }, policy: READ_ONLY_UNKNOWN, addOns: [] })
+      expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'invalid', errors: ['installation data unreadable'] }, policy: READ_ONLY_UNKNOWN, addOns: [], authentication: null })
     }
   })
 

@@ -106,7 +106,8 @@ describe('R1 Kubernetes decisions (LocalSubjectAccessReview)', () => {
 
   it('reviews every resource-inventory kind for up to 64 assigned namespaces, concurrency-limited, and stays bounded beyond', async () => {
     expect(Object.keys(RESOURCES)).toEqual(['pods', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'services', 'jobs',
-      'cronjobs', 'persistentvolumeclaims', 'events', 'virtualmachines'])
+      'cronjobs', 'persistentvolumeclaims', 'events', 'ingresses', 'networkpolicies', 'horizontalpodautoscalers', 'poddisruptionbudgets',
+      'serviceaccounts', 'virtualmachines'])
     expect(MAX_ASSIGNED_NAMESPACES_PER_REQUEST).toBe(64)
     expect(MAX_DECISIONS_PER_REQUEST).toBe(KINDS * MAX_ASSIGNED_NAMESPACES_PER_REQUEST)
     let inFlight = 0

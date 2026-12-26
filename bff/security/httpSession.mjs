@@ -8,6 +8,7 @@ import {
 } from './session.mjs'
 import { deliverIssuedSession, RESPONSE_FAILED, WITHDRAWN_REASON } from './issuedSession.mjs'
 
+const ACTIVITY_PATH = '/api/console/v0/auth/session/activity'
 const SESSION_PATH = '/api/console/v0/auth/session'
 const ROTATE_PATH = `${SESSION_PATH}/rotate`
 
@@ -59,7 +60,8 @@ export const handleSessionHttp = async ({
   expectedOrigin,
   audit = async () => {},
 }) => {
-  if (pathname !== SESSION_PATH && pathname !== ROTATE_PATH) return false
+  const activity = pathname === ACTIVITY_PATH && Boolean(sessionStore?.getSecurityPolicy)
+  if (pathname !== SESSION_PATH && pathname !== ROTATE_PATH && !activity) return false
 
   if (!sessionStore) {
     sendJson(
@@ -94,6 +96,26 @@ export const handleSessionHttp = async ({
       return true
     }
     sendJson(response, 200, consoleSessionProjection(context), correlationId)
+    return true
+  }
+
+  if (activity && request.method === 'POST') {
+    const context = await run('SESSION_STORE', () => sessionStore.resolve(cookieHeader, { touch: false }))
+    if (!context || !context.securityPolicyRevision) {
+      rejectUnauthenticated(response, correlationId)
+      return true
+    }
+    if (!validateCsrf(csrfRequest(request, context, expectedOrigin))) {
+      sendJson(response, 403, securityError('CSRF_REJECTED', 'The session activity request was rejected.', correlationId), correlationId)
+      return true
+    }
+    const refreshed = await run('SESSION_STORE', () => sessionStore.resolve(cookieHeader, { activity: true }))
+    if (!refreshed) {
+      rejectUnauthenticated(response, correlationId)
+      return true
+    }
+    response.writeHead(204, { 'Cache-Control': 'no-store', 'X-Correlation-ID': correlationId })
+    response.end()
     return true
   }
 

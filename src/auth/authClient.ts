@@ -1,4 +1,5 @@
 import type { PrototypeSession } from './AuthEntry'
+import { readInstallation, type AuthenticationMethods } from '../installation'
 
 export type AuthMode = 'prototype' | 'oidc' | 'bootstrap' | 'breakglass' | 'local' | 'local-oidc'
 
@@ -88,110 +89,154 @@ export const createConsoleAuthClient = ({
   fetcher?: typeof fetch
   navigate?: (url: string) => void
   readCookie?: () => string
-}): ConsoleAuthClient => ({
-  mode,
-  restoreSession: async () => {
-    if (mode === 'prototype') return null
-    let response: Response
-    try {
-      response = await fetcher(`${API_ROOT}/auth/session`, {
-        method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' },
-      })
-    } catch {
-      throw new ConsoleAuthError('The authentication service is unavailable.', true)
-    }
-    if (response.status === 401) return null
-    if (!response.ok) throw new ConsoleAuthError('The authentication service is unavailable.', response.status >= 500)
-    try {
-      return sessionProjection(await response.json())
-    } catch (error) {
-      if (error instanceof ConsoleAuthError) throw error
+}): ConsoleAuthClient => {
+  let stopActivity = () => {}
+  const sessionFrom = (value: unknown, expectedLocalMethod?: string) => {
+    const session = sessionProjection(value)
+    const subjectMethod = (value as { data?: { subject?: { method?: unknown } } }).data?.subject?.method
+    if (expectedLocalMethod && (session.method !== 'local' || subjectMethod !== expectedLocalMethod)) {
       throw new ConsoleAuthError('The authentication service returned an incompatible session.', false)
     }
-  },
-  startOidc: () => {
-    if (mode !== 'oidc' && mode !== 'breakglass' && mode !== 'local-oidc') return
-    navigate(`${API_ROOT}/auth/oidc/start`)
-  },
-  authenticateLocal: async (credentials, method) => {
-    const ordinary = mode === 'local' || mode === 'local-oidc' || (mode === 'breakglass' && method === 'Local')
-    if (mode !== 'bootstrap' && mode !== 'breakglass' && !ordinary) {
-      throw new ConsoleAuthError('Exceptional local access is not enabled.', false)
+    stopActivity()
+    if ((value as { data?: { activityRequired?: boolean } }).data?.activityRequired === true) {
+      const sessionCsrf = csrfToken(readCookie())
+      let lastSent = -Infinity
+      let inFlight = false
+      const events = ['pointerdown', 'keydown'] as const
+      const activity = async (event: Event) => {
+        if (!event.isTrusted || document.hidden || !sessionCsrf || inFlight || performance.now() - lastSent < 15000) return
+        if (csrfToken(readCookie()) !== sessionCsrf) { stopActivity(); return }
+        inFlight = true
+        lastSent = performance.now()
+        try {
+          const reply = await fetcher(`${API_ROOT}/auth/session/activity`, {
+            method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': sessionCsrf },
+          })
+          if (reply.status === 401 && csrfToken(readCookie()) === sessionCsrf) stopActivity()
+        } catch { /* An unavailable service cannot extend the session. */ }
+        finally { inFlight = false }
+      }
+      for (const event of events) document.addEventListener(event, activity)
+      stopActivity = () => { for (const event of events) document.removeEventListener(event, activity) }
     }
-    let response: Response
-    try {
-      response = await fetcher(ordinary ? `${API_ROOT}/local-identity/login` : `${API_ROOT}/auth/local`, {
-        method: 'POST', credentials: 'same-origin',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify(credentials),
-      })
-    } catch {
-      throw new ConsoleAuthError('Exceptional local access is temporarily unavailable.', true)
-    }
-    if (response.status === 401 || response.status === 403) {
-      throw new ConsoleAuthError('Exceptional local access was rejected.', false)
-    }
-    if (!response.ok) {
-      throw new ConsoleAuthError('Exceptional local access is temporarily unavailable.', response.status >= 500)
-    }
-    try {
-      const value = await response.json()
-      if (ordinary && (value as { mfaEnrolmentRequired?: unknown }).mfaEnrolmentRequired === true) throw new MfaEnrolmentRequiredError()
-      const expectedMethod = ordinary ? 'Local' : mode === 'bootstrap' ? 'Bootstrap' : 'BreakGlass'
-      const returnedMethod = (value as { data?: { subject?: { method?: unknown } } }).data?.subject?.method
-      const projected = sessionProjection(value)
-      if (projected.method !== 'local' || returnedMethod !== expectedMethod) {
+    return session
+  }
+  return {
+    mode,
+    restoreSession: async () => {
+      if (mode === 'prototype') return null
+      let response: Response
+      try {
+        response = await fetcher(`${API_ROOT}/auth/session`, {
+          method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' },
+        })
+      } catch {
+        throw new ConsoleAuthError('The authentication service is unavailable.', true)
+      }
+      if (response.status === 401) { stopActivity(); return null }
+      if (!response.ok) throw new ConsoleAuthError('The authentication service is unavailable.', response.status >= 500)
+      try {
+        return sessionFrom(await response.json())
+      } catch (error) {
+        if (error instanceof ConsoleAuthError) throw error
         throw new ConsoleAuthError('The authentication service returned an incompatible session.', false)
       }
-      return projected
-    } catch (error) {
-      if (error instanceof ConsoleAuthError) throw error
-      throw new ConsoleAuthError('The authentication service returned an incompatible session.', false)
-    }
-  },
-  logout: async (options) => {
-    if (mode === 'prototype') return
-    // F-3: the Console session is revoked first; only then does the browser leave for the identity provider.
-    const federated = options?.endIdentityProviderSession === true && (mode === 'oidc' || mode === 'breakglass' || mode === 'local-oidc')
-    const endIdentityProviderSession = () => { if (federated) navigate(`${API_ROOT}/auth/oidc/logout`) }
-    const token = csrfToken(readCookie())
-    if (!token) {
-      // The CSRF cookie expires together with the session, so a missing token usually means the session has already
-      // ended. Only a session the server still recognises needs the token-protected sign-out.
-      let current: Response
+    },
+    startOidc: () => {
+      if (mode !== 'oidc' && mode !== 'breakglass' && mode !== 'local-oidc') return
+      navigate(`${API_ROOT}/auth/oidc/start`)
+    },
+    authenticateLocal: async (credentials, method) => {
+      const ordinary = mode === 'local' || mode === 'local-oidc' || (mode === 'breakglass' && method === 'Local')
+      if (mode !== 'bootstrap' && mode !== 'breakglass' && !ordinary) {
+        throw new ConsoleAuthError('Exceptional local access is not enabled.', false)
+      }
+      let response: Response
       try {
-        current = await fetcher(`${API_ROOT}/auth/session`, { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        response = await fetcher(ordinary ? `${API_ROOT}/local-identity/login` : `${API_ROOT}/auth/local`, {
+          method: 'POST', credentials: 'same-origin',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify(credentials),
+        })
+      } catch {
+        throw new ConsoleAuthError('Exceptional local access is temporarily unavailable.', true)
+      }
+      if (response.status === 401 || response.status === 403) {
+        throw new ConsoleAuthError('Exceptional local access was rejected.', false)
+      }
+      if (!response.ok) {
+        throw new ConsoleAuthError('Exceptional local access is temporarily unavailable.', response.status >= 500)
+      }
+      try {
+        const value = await response.json()
+        if (ordinary && (value as { mfaEnrolmentRequired?: unknown }).mfaEnrolmentRequired === true) throw new MfaEnrolmentRequiredError()
+        const expectedMethod = ordinary ? 'Local' : mode === 'bootstrap' ? 'Bootstrap' : 'BreakGlass'
+        return sessionFrom(value, expectedMethod)
+      } catch (error) {
+        if (error instanceof ConsoleAuthError) throw error
+        throw new ConsoleAuthError('The authentication service returned an incompatible session.', false)
+      }
+    },
+    logout: async (options) => {
+      if (mode === 'prototype') return
+      // F-3: the Console session is revoked first; only then does the browser leave for the identity provider.
+      const federated = options?.endIdentityProviderSession === true && (mode === 'oidc' || mode === 'breakglass' || mode === 'local-oidc')
+      const endIdentityProviderSession = () => { if (federated) navigate(`${API_ROOT}/auth/oidc/logout`) }
+      const token = csrfToken(readCookie())
+      if (!token) {
+        // The CSRF cookie expires together with the session, so a missing token usually means the session has already
+        // ended. Only a session the server still recognises needs the token-protected sign-out.
+        let current: Response
+        try {
+          current = await fetcher(`${API_ROOT}/auth/session`, { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        } catch {
+          throw new ConsoleAuthError('Sign-out could not reach the authentication service.', true)
+        }
+        if (current.status === 401) { stopActivity(); endIdentityProviderSession(); return }
+        throw new ConsoleAuthError('The session cannot be signed out safely. Refresh and try again.', true)
+      }
+      let response: Response
+      try {
+        response = await fetcher(`${API_ROOT}/auth/session`, {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: { 'X-CSRF-Token': token },
+        })
       } catch {
         throw new ConsoleAuthError('Sign-out could not reach the authentication service.', true)
       }
-      if (current.status === 401) { endIdentityProviderSession(); return }
-      throw new ConsoleAuthError('The session cannot be signed out safely. Refresh and try again.', true)
-    }
-    let response: Response
-    try {
-      response = await fetcher(`${API_ROOT}/auth/session`, {
-        method: 'DELETE',
-        credentials: 'same-origin',
-        headers: { 'X-CSRF-Token': token },
-      })
-    } catch {
-      throw new ConsoleAuthError('Sign-out could not reach the authentication service.', true)
-    }
-    if (response.status === 204 || response.status === 401) { endIdentityProviderSession(); return }
-    if (response.status === 503) {
-      const body = await response.json().catch(() => null)
-      if (body?.kind === 'SecurityError' && body.error?.code === 'SESSION_REVOKED_AUDIT_FAILED') { endIdentityProviderSession(); return }
-    }
-    throw new ConsoleAuthError('The authentication service did not confirm sign-out.', response.status >= 500)
-  },
-})
+      if (response.status === 204 || response.status === 401) { stopActivity(); endIdentityProviderSession(); return }
+      if (response.status === 503) {
+        const body = await response.json().catch(() => null)
+        if (body?.kind === 'SecurityError' && body.error?.code === 'SESSION_REVOKED_AUDIT_FAILED') { stopActivity(); endIdentityProviderSession(); return }
+      }
+      throw new ConsoleAuthError('The authentication service did not confirm sign-out.', response.status >= 500)
+    },
+  }
+}
 
 const configuredMode = import.meta.env.VITE_CONSOLE_AUTH_MODE
 const liveModes: AuthMode[] = ['oidc', 'bootstrap', 'breakglass', 'local', 'local-oidc']
-if (configuredMode && configuredMode !== 'prototype' && !liveModes.includes(configuredMode as AuthMode)) {
-  throw new Error('VITE_CONSOLE_AUTH_MODE must be prototype, oidc, bootstrap, breakglass, local, or local-oidc.')
+if (configuredMode && configuredMode !== 'prototype' && configuredMode !== 'runtime' && !liveModes.includes(configuredMode as AuthMode)) {
+  throw new Error('VITE_CONSOLE_AUTH_MODE must be prototype, runtime, oidc, bootstrap, breakglass, local, or local-oidc.')
 }
-export const consoleAuthMode: AuthMode = liveModes.includes(configuredMode as AuthMode) ? configuredMode as AuthMode : 'prototype'
+
+// "runtime": one image for every installation. The sign-in methods come from the installation data the BFF writes
+// into index.html, read from the settings it enforces, and select the existing sign-in page: with OIDC the federated
+// entry page (OpenKubes Identity, Local account button, break-glass section), otherwise the Local sign-in.
+export const runtimeAuthenticationMode = (methods: AuthenticationMethods | null): AuthMode =>
+  methods?.oidc && (methods.breakGlass || methods.local) ? 'breakglass'
+    : methods?.oidc ? 'oidc'
+      : methods?.bootstrap && !methods.local ? 'bootstrap'
+        : 'local'
+const runtimeMethods = configuredMode === 'runtime' ? readInstallation().authentication : null
+export const consoleAuthMode: AuthMode = configuredMode === 'runtime' ? runtimeAuthenticationMode(runtimeMethods)
+  : liveModes.includes(configuredMode as AuthMode) ? configuredMode as AuthMode : 'prototype'
+// Ordinary Local accounts (sign-in, first setup, user management).
+export const localAccountsEnabled = configuredMode === 'runtime' ? (runtimeMethods ? runtimeMethods.local : true)
+  : consoleAuthMode === 'local' || consoleAuthMode === 'local-oidc'
+// The break-glass / bootstrap entry on the federated page: only when the installation configures it.
+export const exceptionalAccessEnabled = configuredMode !== 'runtime' || runtimeMethods?.breakGlass === true || runtimeMethods?.bootstrap === true
 export const consoleAuth = createConsoleAuthClient({ mode: consoleAuthMode })
 
 // Local MFA enrolment, with the enrolment-limited session from sign-in. The secret is shown once and kept in memory only.

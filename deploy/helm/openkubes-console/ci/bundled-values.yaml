@@ -3,3 +3,7 @@ image:
   tag: helm-qa
 console:
   origin: https://console.example.test
+
+# A release pins the observer image digest in values.yaml; CI uses a placeholder digest.
+observer:
+  image: registry.example.test/observed-state-producer@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

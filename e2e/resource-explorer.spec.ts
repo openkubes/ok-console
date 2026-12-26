@@ -58,7 +58,7 @@ const openExplorer = async (page: Page, cluster = 'cluster-ok-shared') => {
 const kinds = (page: Page) => page.getByRole('navigation', { name: 'Resource kinds' })
 const openKind = (page: Page, label: string) => kinds(page).getByRole('button', { name: new RegExp(`^${label} `) }).click()
 
-test('lists, filters, details and relates all twelve kinds in every theme and viewport', async ({ page }, testInfo) => {
+test('lists, filters, details and relates all nineteen kinds in every theme and viewport', async ({ page }, testInfo) => {
   const foreign: string[] = []
   page.on('request', request => { if (!request.url().startsWith(`${E2E_CURRENT_ORIGIN}/`)) foreign.push(request.url()) })
   const negotiated = await routeInventories(page)
@@ -67,7 +67,7 @@ test('lists, filters, details and relates all twelve kinds in every theme and vi
 
   const explorer = page.getByRole('region', { name: 'Resource Explorer' })
   await expect(explorer.getByRole('combobox', { name: 'Cluster', exact: true })).toHaveValue('cluster-ok-shared')
-  await expect(kinds(page).getByRole('button')).toHaveCount(12)
+  await expect(kinds(page).getByRole('button')).toHaveCount(19)
   const pods = explorer.getByRole('region', { name: 'Pods on ok-shared' })
   await expect(pods.getByRole('rowheader')).toHaveCount(7)
   await expect(explorer.getByText('7 of 7 Pods')).toBeVisible()
@@ -75,7 +75,8 @@ test('lists, filters, details and relates all twelve kinds in every theme and vi
   expect(negotiated.length).toBeGreaterThan(0)
 
   for (const [label, count] of [['Deployments', 2], ['ReplicaSets', 2], ['StatefulSets', 1], ['DaemonSets', 1], ['Jobs', 1], ['CronJobs', 1],
-    ['Services', 3], ['PersistentVolumeClaims', 1], ['Events', 3], ['Namespaces', 3], ['Nodes', 3], ['Pods', 7]] as const) {
+    ['Services', 3], ['PersistentVolumeClaims', 1], ['Events', 3], ['Namespaces', 3], ['Nodes', 3], ['Ingresses', 2], ['NetworkPolicies', 2],
+    ['HorizontalPodAutoscalers', 1], ['PodDisruptionBudgets', 1], ['ServiceAccounts', 4], ['PersistentVolumes', 1], ['StorageClasses', 2], ['Pods', 7]] as const) {
     await openKind(page, label)
     await expect(explorer.getByRole('region', { name: `${label} on ok-shared` }).getByRole('rowheader')).toHaveCount(count)
   }

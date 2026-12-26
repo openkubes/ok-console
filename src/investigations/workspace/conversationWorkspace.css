@@ -1,0 +1,93 @@
+/* Conversational Ask OKAI workspace. Design tokens v1 only; breakpoints follow the existing 720px and 540px rules. */
+.okai-workspace-view { max-width: 1180px; }
+.okai-workspace-title { align-items: flex-start; }
+.okai-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 300px); gap: var(--ui-space-4); align-items: start; }
+
+.okai-conversation { display: flex; flex-direction: column; min-height: 520px; padding: 0; overflow: hidden; border-color: var(--ui-border); background: var(--ui-surface); }
+.okai-conversation-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 12px 16px;
+  border-bottom: 1px solid var(--ui-border); }
+.okai-conversation-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.okai-model-chip { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.okai-model-chip span { color: var(--ui-text-muted); font-family: var(--ui-font-mono); font-size: 12px; }
+
+.okai-thread { display: grid; flex: 1; align-content: start; gap: 14px; max-height: 58vh; min-height: 280px; padding: 16px; overflow-y: auto; }
+.okai-thread-note { margin: 0; color: var(--ui-text-muted); font-size: 13px; }
+.okai-thread-empty { display: grid; gap: 4px; align-self: center; justify-self: center; max-width: 420px; padding: 24px; text-align: center;
+  border: 1px dashed var(--ui-control-border); border-radius: var(--ui-radius); color: var(--ui-text-muted); font-size: 13px; line-height: 1.5; }
+.okai-thread-empty strong { color: var(--ui-text); font-size: 14px; }
+.okai-turn { display: grid; gap: 10px; }
+
+.okai-bubble { display: grid; gap: 6px; max-width: min(720px, 92%); padding: 10px 14px; border: 1px solid var(--ui-border); border-radius: 12px;
+  font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.okai-bubble p { margin: 0; color: var(--ui-text); white-space: pre-wrap; }
+.okai-bubble-author { color: var(--ui-text-muted); font-size: 11px; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; }
+.okai-bubble--you { justify-self: end; border-color: color-mix(in srgb, var(--ui-link) 30%, transparent); border-end-end-radius: 4px; background: var(--ui-accent-soft); }
+.okai-bubble--okai { justify-self: start; border-end-start-radius: 4px; background: var(--ui-surface-raised); }
+.okai-bubble--pending { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.okai-bubble--pending .okai-bubble-author { grid-column: 1 / -1; }
+.okai-observation { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--ui-success) 35%, transparent);
+  border-radius: var(--ui-radius); background: var(--ui-success-bg); }
+.okai-observation-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.okai-observation-head strong { color: var(--ui-success); }
+.okai-observation p { font-size: 13px; }
+.okai-explanation { color: var(--ui-text); }
+.okai-focus { justify-self: start; padding: 1px 8px; border: 1px dashed var(--ui-control-border); border-radius: 999px; color: var(--ui-text-muted); font-size: 11px; }
+.okai-qualifier { padding-top: 6px; border-top: 1px dashed var(--ui-border); color: var(--ui-text-muted) !important; font-size: 12px; }
+.okai-citations { display: flex; flex-wrap: wrap; gap: 6px; }
+.okai-citation { padding: 3px 10px; border: 1px solid var(--ui-control-border); border-radius: 999px; background: var(--ui-surface); color: var(--ui-link);
+  font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.okai-citation[aria-pressed='true'] { border-color: var(--ui-link); background: var(--ui-accent-soft); }
+.okai-citation:disabled { cursor: progress; opacity: .6; }
+.okai-citation:focus-visible, .okai-composer textarea:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
+
+.okai-composer { display: grid; gap: 8px; padding: 12px 16px 14px; border-top: 1px solid var(--ui-border); background: var(--ui-surface); }
+.okai-approval { margin: 0; padding: 8px 12px; border-inline-start: 3px solid var(--ui-warning); border-radius: 4px; background: var(--ui-warning-bg);
+  color: var(--ui-text); font-size: 12px; line-height: 1.5; }
+.okai-approval strong { color: var(--ui-warning); }
+.okai-composer-row { display: flex; align-items: flex-end; gap: 10px; }
+.okai-composer textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 160px; padding: 10px 12px; resize: vertical;
+  border: 1px solid var(--ui-control-border); border-radius: var(--ui-radius); background: var(--ui-surface); color: var(--ui-text); font: inherit; font-size: 14px; }
+.okai-composer textarea:disabled { opacity: .6; }
+.okai-composer-row .primary-button { white-space: nowrap; }
+.okai-composer-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; color: var(--ui-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.okai-composer-notice { margin: 0; color: var(--ui-text-muted); font-size: 12px; }
+.okai-workspace-end { align-items: center; margin: 0; border-width: 1px 0 0; border-radius: 0; }
+
+.okai-workspace-aside { display: grid; gap: var(--ui-space-4); }
+.okai-workspace-aside .panel { border-color: var(--ui-border); background: var(--ui-surface); }
+.okai-workspace-aside .okai-section-head { margin-bottom: 8px; }
+.okai-workspace-aside h2 { font-size: 14px; }
+.okai-aside-text { margin: 0; color: var(--ui-text-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.okai-aside-text + .okai-aside-text { margin-top: 6px; }
+.okai-source-detail { max-height: 260px; margin: 0; padding: 10px; overflow: auto; border: 1px solid var(--ui-border); border-radius: var(--ui-radius);
+  background: var(--ui-bg); color: var(--ui-text); font-family: var(--ui-font-mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.okai-limits { display: grid; gap: 6px; margin: 0; padding-inline-start: 18px; color: var(--ui-text-muted); font-size: 12px; line-height: 1.45; }
+
+@media (max-width: 960px) {
+  .okai-workspace { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 540px) {
+  .okai-composer-row { flex-direction: column; align-items: stretch; }
+  .okai-bubble { max-width: 100%; }
+}
+.okai-observation--pinned { margin: 12px 16px 0; }
+.okai-observation--pinned .okai-source-detail { margin-top: 4px; }
+.okai-thread--empty { display: grid; place-items: center; }
+.okai-disclosure { margin: 0; color: var(--ui-text-muted); font-size: 12px; line-height: 1.5; }
+.okai-disclosure[data-mode='sample'] { padding: 6px 10px; border-inline-start: 3px solid var(--ui-warning); border-radius: 4px; background: var(--ui-warning-bg); color: var(--ui-text); }
+.okai-composer-meta { align-items: center; }
+.okai-composer-meta .text-button { padding: 0; font-size: 12px; }
+.okai-workspace-notice { padding: 0 16px 12px; }
+.okai-bubble--okai[data-kind='abstention'] { border-style: dashed; }
+.okai-mode { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.okai-mode .filter-chip:disabled { cursor: default; }
+.okai-mode .filter-chip[aria-pressed='true']:disabled { opacity: 1; }
+.okai-mode-hint { margin: -4px 0 12px; color: var(--ui-text-muted); font-size: 12px; }
+.okai-bubble--okai:is([data-kind='invalid'], [data-kind='scope']) { border-style: dashed; border-color: color-mix(in srgb, var(--ui-warning) 45%, transparent); }
+.okai-source-rows { display: grid; gap: 2px; max-height: 280px; margin: 4px 0 0; padding: 8px 10px; overflow: auto; border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius); background: var(--ui-surface); font-size: 12px; }
+.okai-source-rows > div { display: grid; grid-template-columns: minmax(120px, 38%) minmax(0, 1fr); gap: 10px; padding: 3px 0; border-bottom: 1px dashed var(--ui-border); }
+.okai-source-rows > div:last-child { border-bottom: 0; }
+.okai-source-rows dt { color: var(--ui-text-muted); font-family: var(--ui-font-mono); overflow-wrap: anywhere; }
+.okai-source-rows dd { margin: 0; color: var(--ui-text); font-family: var(--ui-font-mono); overflow-wrap: anywhere; }
+@media (max-width: 540px) { .okai-source-rows > div { grid-template-columns: minmax(0, 1fr); gap: 0; } }

@@ -48,10 +48,21 @@ describe('shared branded login shell', () => {
     expect(ordinary).toHaveBeenCalledWith({ username: 'reader', password: 'fixture-password', reason: '' })
   })
 
+  it('without configured break-glass the same page offers OIDC and Local accounts only (one image, OIDC + Local)', () => {
+    render(<AuthEntry authMode="breakglass" exceptionalAccess={false} onAuthenticated={vi.fn()} onAuthenticateOrdinary={vi.fn(async () => session)}/>)
+    expect(screen.getByText('Federated authentication')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Continue with/ })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Sign in with a Local account' })).toBeVisible()
+    expect(screen.queryByText('Exceptional access')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Use a local account/ })).not.toBeInTheDocument()
+  })
+
   it('keeps ordinary local login distinct from exceptional access and federation', () => {
     render(<AuthEntry authMode="local" onAuthenticated={vi.fn()}/>)
     expect(screen.getByText('Local authentication')).toBeInTheDocument()
-    expect(screen.getByText(/password and authenticator code \(TOTP\)/)).toBeInTheDocument()
+    expect(screen.getByText(/an authenticator code \(TOTP\) when your organization requires one/)).toBeInTheDocument()
+    expect(screen.getByText(/Optional unless your organization requires TOTP/)).toBeInTheDocument()
+    expect(screen.queryByText(/leave empty to enrol/i)).not.toBeInTheDocument()
     expect(screen.queryByText('Federated by default')).not.toBeInTheDocument()
     expect(screen.queryByText('Exceptional access')).not.toBeInTheDocument()
     expect(screen.queryByLabelText(/Operational reason/)).not.toBeInTheDocument()

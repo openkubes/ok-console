@@ -1,25 +1,38 @@
-import { useState } from 'react'
+import { ProviderSettings } from './ProviderSettings'
+import { useEffect, useState } from 'react'
+import { SecuritySettings } from './SecuritySettings'
 import { PageHeader } from '../ui/PageHeader'
 import { AI_PROVIDERS, type AiProvider, type AiProviderId } from './aiProviders'
 
 // Platform-wide Settings: they apply to the whole Console installation, never to the selected cluster.
 //
-// OK AI (UI foundation). The provider itself is OKAI's (Codex-owned); the Console does not implement a provider.
-// Until the OKAI configuration contract and its security and integration gates are met, this page only presents the
-// configuration and changes nothing: OKAI's provider comes from its deployment (GitOps), which stays authoritative.
-// When it becomes functional: only a Super Admin can change it, the server authorizes every change, and an API key
-// is write-only. It goes to the server, which stores it encrypted, and is never returned, logged or kept in the browser.
-const SECTIONS = [{ id: 'ok-ai', label: 'OK AI', caption: 'AI provider & model' }] as const
+// Keep the disabled form for installations without the server-side OKAI contract.
+const SECTIONS = [{ id: 'ok-ai', label: 'OK AI', caption: 'AI provider & model' },
+  { id: 'security', label: 'Security', caption: 'Sign-in & sessions' }] as const
+type SectionId = typeof SECTIONS[number]['id']
+const sectionFromHash = (): SectionId => window.location.hash.split('/')[2] === 'security' ? 'security' : 'ok-ai'
+function useSection() {
+  const [section, setSection] = useState(sectionFromHash)
+  useEffect(() => {
+    const change = () => setSection(sectionFromHash())
+    window.addEventListener('hashchange', change)
+    return () => window.removeEventListener('hashchange', change)
+  }, [])
+  return section
+}
 
-export function Settings({ providers = AI_PROVIDERS }: { providers?: readonly AiProvider[] }) {
+export function Settings({ providers = AI_PROVIDERS, management }: { providers?: readonly AiProvider[]; management?: { changed: () => void; endSession: () => void } }) {
+  const active = useSection()
   return <>
     <PageHeader eyebrow="Platform" title="Settings" description="Settings for this Console installation. They apply to every cluster."/>
     <div className="settings-layout">
       <nav className="settings-nav" aria-label="Settings sections">
-        {SECTIONS.map(section => <a key={section.id} href={`#/settings/${section.id}`} aria-current="page" className="active">
+        {SECTIONS.map(section => <a key={section.id} href={`#/settings/${section.id}`} aria-current={section.id === active ? 'page' : undefined}
+          className={section.id === active ? 'active' : undefined}>
           <strong>{section.label}</strong><small>{section.caption}</small></a>)}
       </nav>
-      <OkAiSettings providers={providers.filter(provider => provider.supportedByOkai)}/>
+      {active === 'security' ? <SecuritySettings endSession={management?.endSession}/>
+        : management ? <ProviderSettings {...management}/> : <OkAiSettings providers={providers.filter(provider => provider.supportedByOkai)}/>}
     </div>
   </>
 }
@@ -32,9 +45,8 @@ function OkAiSettings({ providers }: { providers: readonly AiProvider[] }) {
       <div><span className="eyebrow">Super Admin</span><h2 id="settings-ok-ai-title">OK AI</h2></div>
       <span className="status status-unknown" aria-label="Connection status: managed by the OK AI deployment">Managed by deployment</span>
     </div>
-    <p className="capability-preview-note"><strong>Configuration from the Console is not available yet</strong>
-      <span>The OK AI deployment configures its provider (Helm or GitOps). Console configuration follows once the OK AI configuration
-        contract has passed its security and integration review. Only a Super Admin will be able to change it.</span></p>
+    <p className="capability-preview-note"><strong>OKAI is disabled for this installation</strong>
+      <span>The OK AI deployment configures its provider (Helm or GitOps). Only a Super Admin can change a Console-managed configuration.</span></p>
     {providers.length === 0
       ? <p>This Console release supports no OK AI provider.</p>
       : <form className="settings-form" onSubmit={event => event.preventDefault()}>

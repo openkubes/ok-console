@@ -10,12 +10,22 @@ export const INSTALLATION_ELEMENT_ID = 'ok-console-installation'
 // branding: null (not configured) | validated branding document | { errors } (dev server only; the BFF
 // refuses to start instead). deploymentPolicy: policy document | { errors } (dev server only).
 // addOns: the add-ons enabled for this installation (bff/addOns.mjs), omitted when not known (every installed one).
-export const installationDocument = ({ branding = null, deploymentPolicy = null, brandingErrors = null, policyErrors = null, addOns = null } = {}) => ({
+// authentication: the sign-in methods this installation accepts (authenticationMethods), omitted when not known.
+export const installationDocument = ({ branding = null, deploymentPolicy = null, brandingErrors = null, policyErrors = null, addOns = null, authentication = null } = {}) => ({
   schema: INSTALLATION_SCHEMA,
   branding: brandingErrors ? { errors: brandingErrors } : branding,
   deploymentPolicy: policyErrors ? { errors: policyErrors } : deploymentPolicyDocument(deploymentPolicy),
   ...(addOns ? { addOns: { enabled: [...addOns] } } : {}),
+  ...(authentication ? { authentication } : {}),
 })
+
+// Read from the same settings the session runtime enforces (bff/security/runtime.mjs), so one Console image shows
+// only the sign-in methods that are actually configured. The server refuses every other method either way.
+export const authenticationMethods = (env = {}) => {
+  const localAccess = env.OK_CONSOLE_LOCAL_ACCESS_MODE ?? 'disabled'
+  return { oidc: env.OK_CONSOLE_OIDC_ENABLED === 'true', local: env.OK_CONSOLE_LOCAL_IDENTITY_ENABLED === 'true',
+    breakGlass: localAccess === 'breakglass', bootstrap: localAccess === 'bootstrap' }
+}
 
 // JSON that cannot end the script element or start markup inside it.
 const scriptSafeJson = (value) => JSON.stringify(value)

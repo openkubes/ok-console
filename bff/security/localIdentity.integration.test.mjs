@@ -13,6 +13,8 @@ import { PostgresSessionStore } from './postgresSessionStore.mjs'
 import { PostgresLocalAccessThrottle } from './localAccess.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
 import { createSessionRuntime } from './runtime.mjs'
+import { unattendedBootstrap, UNATTENDED_REASON } from './unattendedBootstrap.mjs'
+import { SETUP_REASON } from './localIdentity.mjs'
 import { createConsoleServer } from '../server.mjs'
 import { LocalIdentityClient } from '../cli/localIdentity.mjs'
 import { totpCode, totpStep, base32Decode } from './totp.mjs'
@@ -49,7 +51,7 @@ suite('OK-214 real PostgreSQL local identity', () => {
 
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: url, max: 10 })
-    for (const file of ['001_console_sessions','002_oidc_transactions','003_local_access_throttle','004_local_access_audit','005_local_identity','012_local_user_management','014_credential_lifetime_policy','015_credential_inventory','021_local_mfa']) {
+    for (const file of ['001_console_sessions','002_oidc_transactions','003_local_access_throttle','004_local_access_audit','005_local_identity','012_local_user_management','014_credential_lifetime_policy','015_credential_inventory','021_local_mfa','027_security_settings','028_setup_code']) {
       await pool.query(await readFile(new URL(`./postgres/${file}.sql`, import.meta.url), 'utf8'))
     }
     await pool.query(`DO $$ BEGIN
@@ -65,6 +67,8 @@ suite('OK-214 real PostgreSQL local identity', () => {
     GRANT SELECT,INSERT,UPDATE,DELETE ON ok_console.sessions,ok_console.oidc_transactions,ok_console.local_access_throttle,ok_identity.login_throttle TO ok214_runtime;
     GRANT SELECT,INSERT,UPDATE ON ok_identity.accounts TO ok214_runtime;
     GRANT SELECT,UPDATE ON ok_identity.state TO ok214_runtime;
+    GRANT SELECT,INSERT,UPDATE ON ok_console.security_settings TO ok214_runtime;
+    GRANT INSERT ON ok_console.security_settings_audit TO ok214_runtime;
     GRANT INSERT ON ok_identity.audit,ok_console.authentication_audit,ok_console.local_access_audit TO ok214_runtime;
     GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console,ok_identity TO ok214_runtime;`)
     sessions = new PostgresSessionStore({ allowedMethods: ['OIDC', 'BreakGlass', 'Bootstrap', 'Local'], pool, codec: new SessionEnvelopeCodec({ primaryKeyId: 'test-key', keys: { 'test-key': Buffer.alloc(32,1) } }), deploymentEpoch: 'test-epoch', authorizationRevisionValidator: async () => true })
@@ -110,6 +114,79 @@ suite('OK-214 real PostgreSQL local identity', () => {
     await pool?.end()
     if (directory) await rm(directory,{recursive:true,force:true})
   })
+
+  it('qualifies opt-in Security Settings with real Local reauthentication and the runtime role', async () => {
+    await init()
+    const port = await new Promise(resolve => {
+      const probe = createServer()
+      probe.listen(0, '127.0.0.1', () => {
+        const selected = probe.address().port
+        probe.close(() => resolve(selected))
+      })
+    })
+    const isolatedOrigin = `https://127.0.0.1:${port}`
+    const policyRuntime = await createConsoleServer({ env: { ...env,
+      OK_CONSOLE_LOCAL_ACCESS_MODE: 'disabled', OK_CONSOLE_BFF_PORT: String(port), OK_CONSOLE_ORIGIN: isolatedOrigin,
+      OK_CONSOLE_SESSION_EPOCH: 'isolated-security-settings', OK_CONSOLE_SECURITY_MANAGEMENT: 'console',
+      OK_CONSOLE_SECURITY_PROFILE: 'isolated-local', OK_CONSOLE_SECURITY_LOCAL_TOTP: 'disabled',
+      OK_CONSOLE_SECURITY_MAXIMUM_MINUTES: '90',
+    }, sessionRuntimeFactory: options => createSessionRuntime({ ...options, clock }) })
+    try {
+      await new Promise(resolve => policyRuntime.server.listen(port, '127.0.0.1', resolve))
+      const signIn = async input => {
+        const c = new LocalIdentityClient({ origin: isolatedOrigin, ca })
+        await c.request('/api/console/v0/local-identity/login', input)
+        return c
+      }
+      const settings = (client, body) => new Promise((resolve, reject) => {
+        const req = https.request(new URL('/api/console/v0/settings/security', isolatedOrigin), {
+          method: body ? 'PUT' : 'GET', ca, headers: { Cookie: cookieHeader(client), ...(body && {
+            Origin: isolatedOrigin, 'Content-Type': 'application/json',
+            'X-CSRF-Token': client.cookies.get('__Host-ok_console_csrf'),
+          }) },
+        }, res => {
+          const chunks = []
+          res.on('data', chunk => chunks.push(chunk))
+          res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString()) }))
+        })
+        req.on('error', reject)
+        req.end(body ? JSON.stringify(body) : undefined)
+      })
+      await pool.query('TRUNCATE ok_console.security_settings, ok_console.security_settings_audit')
+      // Founder D1: a new installation starts at TOTP Required; an unenrolled password-only sign-in only enrols.
+      const passwordOnly = await signIn({ username: 'admin-one', password })
+      expect((await settings(passwordOnly)).status).toBe(403)
+      const loginInput = await credentials('admin-one')
+      const admin = await signIn(loginInput)
+      const readback = await settings(admin)
+      expect(readback).toMatchObject({ status: 200, json: { data: { localTotp: 'required', idleMinutes: 60, editable: true,
+        limits: { minimumLocalTotp: 'disabled' } } } })
+      // Relaxing (TOTP Disabled) needs the password and a fresh code: neither a missing nor a replayed code is accepted.
+      const relax = { revision: readback.json.data.revision, localTotp: 'disabled', idleMinutes: 30, maximumMinutes: 75 }
+      expect((await settings(admin, { ...relax, password })).status).toBe(403)
+      expect((await settings(admin, { ...relax, password, code: loginInput.code })).status).toBe(401)
+      const disabled = await settings(admin, { ...relax, password, code: code() })
+      expect(disabled).toMatchObject({ status: 200, json: { data: { signInRequired: true, localTotp: 'disabled', idleMinutes: 30 } } })
+      expect((await settings(admin)).status).toBe(403)
+      // TOTP Disabled: the enrolled Super Admin signs in with the password only and can still administer Security.
+      const withoutCode = await signIn({ username: 'admin-one', password })
+      const relaxed = await settings(withoutCode)
+      expect(relaxed).toMatchObject({ status: 200, json: { data: { localTotp: 'disabled', maximumMinutes: 75 } } })
+      // A password-only Super Admin turns TOTP back on with the current password alone (tightening).
+      const tighten = { revision: relaxed.json.data.revision, localTotp: 'required', idleMinutes: 30, maximumMinutes: 75 }
+      expect((await settings(withoutCode, { ...tighten, password: 'not the password at all' })).status).toBe(401)
+      expect(await settings(withoutCode, { ...tighten, password })).toMatchObject({ status: 200, json: { data: { signInRequired: true, localTotp: 'required' } } })
+      expect((await settings(withoutCode)).status).toBe(403)
+      await expect(signIn({ username: 'admin-one', password })).rejects.toThrow()
+      const signedInAgain = await signIn(await credentials('admin-one'))
+      expect(await settings(signedInAgain)).toMatchObject({ status: 200, json: { data: { localTotp: 'required', maximumMinutes: 75 } } })
+      const audit = await pool.query("SELECT previous, effective FROM ok_console.security_settings_audit WHERE method='Local' ORDER BY changed_at")
+      expect(audit.rows.map(row => [row.previous.localTotp, row.effective.localTotp])).toEqual([['required', 'disabled'], ['disabled', 'required']])
+    } finally {
+      if (policyRuntime.server.listening) await new Promise(resolve => policyRuntime.server.close(resolve))
+      await policyRuntime.sessionRuntime.close()
+    }
+  }, 30_000)
 
   it('durably audits each pre-verifier rejection once through the HTTPS runtime', async () => {
     const inputs = [
@@ -819,5 +896,70 @@ suite('OK-214 real PostgreSQL local identity', () => {
     await pool.query('UPDATE ok_identity.state SET initialized=true')
     // The new administrator must enrol TOTP at first sign-in.
     expect((await identity.login({ username: 'first-admin', password }, 'first')).mfaEnrolmentRequired).toBe(true)
+  }, 60000)
+
+  it('creates the first administrator once from the Helm existingSecret through the same one-time initialize', async () => {
+    const secret = await mkdtemp(`${tmpdir()}/ok-bootstrap-secret-`)
+    try {
+      await writeFile(`${secret}/username`, 'gitops-admin\n', { mode: 0o600 })
+      await writeFile(`${secret}/password`, `${password}\n`, { mode: 0o600 })
+      const run = () => unattendedBootstrap({ identity, pool, directory: secret, scope, authorizationRevision: 'mapping-1', host: 'console-0', log: () => {} })
+      // Two replicas starting together: exactly one account, one audit record.
+      expect((await Promise.all([run(), run()])).sort()).toEqual(['created', 'initialized'])
+      const account = (await pool.query("SELECT a.*, s.initialized FROM ok_identity.accounts a, ok_identity.state s WHERE username='gitops-admin'")).rows[0]
+      expect(account).toMatchObject({ administrator: true, super_admin: true, enabled: true, totp_confirmed: false, initialized: true })
+      const audit = (await pool.query('SELECT actor_id,target_id,action,reason,host FROM ok_identity.audit')).rows
+      expect(audit).toEqual([{ actor_id: 'bootstrap', target_id: account.id, action: 'Initialized', reason: UNATTENDED_REASON, host: 'console-0' }])
+      expect(JSON.stringify(audit)).not.toContain(password)
+      // A changed Secret on a later restart never resets or adds an account.
+      await writeFile(`${secret}/password`, 'A different credential 99!!', { mode: 0o600 })
+      await writeFile(`${secret}/username`, 'someone-else', { mode: 0o600 })
+      expect(await run()).toBe('initialized')
+      expect((await pool.query('SELECT count(*)::int AS n FROM ok_identity.accounts')).rows[0].n).toBe(1)
+      expect((await pool.query('SELECT verifier FROM ok_identity.accounts')).rows[0].verifier).toBe(account.verifier)
+      // Also refused when the state flag was reset but an administrator exists.
+      await pool.query('UPDATE ok_identity.state SET initialized=false')
+      expect(await run()).toBe('initialized')
+      await pool.query('UPDATE ok_identity.state SET initialized=true')
+      expect((await identity.login({ username: 'gitops-admin', password }, 'first')).mfaEnrolmentRequired).toBe(true)
+    } finally { await rm(secret, { recursive: true, force: true }) }
+  }, 60000)
+
+  it('creates the first Super Admin in the browser with a short-lived single-use setup code (founder D3)', async () => {
+    await pool.query('UPDATE ok_identity.state SET setup_digest=NULL, setup_expires_at=NULL')
+    expect(await identity.setupRequired()).toBe(true)
+    // Without an issued code, any code is refused.
+    await expect(identity.setup({ code: 'ABCD-EFGH-JKMN-PQRS-TVWX', username: 'browser-admin', password }, 'none')).rejects.toMatchObject({ status: 401 })
+    const first = await identity.issueSetupCode()
+    const { code: issued } = await identity.issueSetupCode()
+    expect(issued).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){4}$/)
+    // Only the digest is stored; issuing again replaces the earlier code.
+    expect(JSON.stringify((await pool.query('SELECT * FROM ok_identity.state')).rows)).not.toContain(issued.replaceAll('-', ''))
+    await expect(identity.setup({ code: first.code, username: 'browser-admin', password }, 'old')).rejects.toMatchObject({ status: 401 })
+    // An invalid password is rejected before the code is consumed.
+    await expect(identity.setup({ code: issued, username: 'browser-admin', password: 'short' }, 'weak')).rejects.toMatchObject({ status: 400 })
+    // Two submissions of the same code: exactly one Super Admin.
+    const outcomes = await Promise.allSettled([
+      identity.setup({ code: issued.toLowerCase(), username: 'browser-admin', password }, 'one'),
+      identity.setup({ code: issued, username: 'browser-other', password }, 'two'),
+    ])
+    expect(outcomes.filter(o => o.status === 'fulfilled')).toHaveLength(1)
+    const accounts = (await pool.query('SELECT username, administrator, super_admin, totp_confirmed FROM ok_identity.accounts')).rows
+    expect(accounts).toHaveLength(1)
+    expect(accounts[0]).toMatchObject({ administrator: true, super_admin: true, totp_confirmed: false })
+    const audit = (await pool.query("SELECT actor_id, reason, host FROM ok_identity.audit WHERE action='Initialized'")).rows
+    expect(audit).toEqual([{ actor_id: 'bootstrap', reason: SETUP_REASON, host: 'browser' }])
+    expect(await identity.setupRequired()).toBe(false)
+    expect((await pool.query('SELECT setup_digest FROM ok_identity.state')).rows[0].setup_digest).toBeNull()
+    // Once set up: no new code, and the other paths refuse too.
+    await expect(identity.issueSetupCode()).rejects.toMatchObject({ status: 409 })
+    await expect(init()).rejects.toMatchObject({ status: 409 })
+  }, 60000)
+
+  it('expires a setup code after its lifetime', async () => {
+    const { code: expiring } = await identity.issueSetupCode()
+    await pool.query("UPDATE ok_identity.state SET setup_expires_at = clock_timestamp() - interval '1 second'")
+    await expect(identity.setup({ code: expiring, username: 'late-admin', password }, 'late')).rejects.toMatchObject({ status: 401 })
+    expect((await pool.query('SELECT count(*)::int AS n FROM ok_identity.accounts')).rows[0].n).toBe(0)
   }, 60000)
 })

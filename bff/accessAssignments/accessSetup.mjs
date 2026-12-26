@@ -41,14 +41,16 @@ const READ = Object.freeze(['get', 'list', 'watch'])
 const WRITE = Object.freeze(['create', 'update', 'patch', 'delete'])
 const RBAC = 'rbac.authorization.k8s.io'
 
-// Every kind the Console inventory shows in a namespace (R1 RESOURCES), plus configmaps, ingresses, HPAs and quotas
-// (ADR-046 §4). Read only: no Secrets, exec, attach, port-forward or RBAC objects.
+// Every kind the Console inventory shows in a namespace (R1 RESOURCES), plus configmaps and quotas (ADR-046 §4).
+// Founder D4: namespace-scoped read of NetworkPolicies, PodDisruptionBudgets and ServiceAccounts (objects only; no
+// tokens). Read only: no Secrets, exec, attach, port-forward, token requests or RBAC objects.
 export const VIEWER_RULES = Object.freeze([
-  { apiGroups: [''], resources: ['pods', 'pods/log', 'services', 'configmaps', 'events', 'persistentvolumeclaims', 'resourcequotas', 'limitranges'], verbs: READ },
+  { apiGroups: [''], resources: ['pods', 'pods/log', 'services', 'configmaps', 'events', 'persistentvolumeclaims', 'resourcequotas', 'limitranges', 'serviceaccounts'], verbs: READ },
   { apiGroups: ['apps'], resources: ['deployments', 'replicasets', 'statefulsets', 'daemonsets'], verbs: READ },
   { apiGroups: ['batch'], resources: ['jobs', 'cronjobs'], verbs: READ },
-  { apiGroups: ['networking.k8s.io'], resources: ['ingresses'], verbs: READ },
+  { apiGroups: ['networking.k8s.io'], resources: ['ingresses', 'networkpolicies'], verbs: READ },
   { apiGroups: ['autoscaling'], resources: ['horizontalpodautoscalers'], verbs: READ },
+  { apiGroups: ['policy'], resources: ['poddisruptionbudgets'], verbs: READ },
   { apiGroups: ['events.k8s.io'], resources: ['events'], verbs: READ },
   { apiGroups: ['kubevirt.io'], resources: ['virtualmachines'], verbs: READ },
 ])

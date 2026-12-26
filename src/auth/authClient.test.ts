@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ConsoleAuthError, MfaEnrolmentRequiredError, confirmMfa, createConsoleAuthClient, enrolMfa } from './authClient'
+import { ConsoleAuthError, MfaEnrolmentRequiredError, confirmMfa, createConsoleAuthClient, enrolMfa, runtimeAuthenticationMode } from './authClient'
 
 const session = {
   apiVersion: 'auth.console.openkubes.io/v0alpha1',
@@ -19,6 +19,31 @@ const localSession = {
 }
 
 describe('Console auth client', () => {
+  it('signals only foreground user activity for the opted-in session and stops after logout', async () => {
+    const calls = vi.spyOn(document, 'addEventListener')
+    const removes = vi.spyOn(document, 'removeEventListener')
+    const token = 'a'.repeat(43)
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'GET'
+      ? new Response(JSON.stringify({ ...session, data: { ...session.data, activityRequired: true } }), { status: 200 })
+      : new Response(null, { status: 204 }))
+    const auth = createConsoleAuthClient({ mode: 'oidc', fetcher, readCookie: () => '__Host-ok_console_csrf=' + token })
+    try {
+      await auth.restoreSession()
+      const listener = calls.mock.calls.find(([event]) => event === 'keydown')?.[1] as EventListener
+      expect(listener).toBeDefined()
+      await listener({ isTrusted: false } as Event)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      await listener({ isTrusted: true } as Event)
+      await listener({ isTrusted: true } as Event)
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(fetcher).toHaveBeenLastCalledWith('/api/console/v0/auth/session/activity', expect.objectContaining({
+        method: 'POST', headers: { 'X-CSRF-Token': token },
+      }))
+      await auth.logout()
+      expect(removes).toHaveBeenCalledWith('keydown', listener)
+    } finally { calls.mockRestore(); removes.mockRestore() }
+  })
+
   it('carries the server-side exceptional-access method so the UI labels Bootstrap and Break-glass sessions apart', async () => {
     const bootstrap = { ...localSession, data: { ...localSession.data, subject: { ...localSession.data.subject, method: 'Bootstrap' } } }
     for (const [body, expected] of [[localSession, 'BreakGlass'], [bootstrap, 'Bootstrap'], [session, undefined]] as const) {
@@ -163,5 +188,22 @@ describe('OK-214 ordinary local client boundary', () => {
     expect(fetcher).toHaveBeenCalledWith('/api/console/v0/local-identity/login',expect.objectContaining({credentials:'same-origin',method:'POST'}))
     const wrong = createConsoleAuthClient({mode:'local',fetcher:async()=>new Response(JSON.stringify(localSession))})
     await expect(wrong.authenticateLocal({username:'reader',password:'disposable-example-password',reason:''})).rejects.toBeInstanceOf(ConsoleAuthError)
+  })
+})
+
+describe('one image: sign-in page from the installation\'s configured methods', () => {
+  const methods = (patch: Partial<Record<'oidc' | 'local' | 'breakGlass' | 'bootstrap', boolean>>) => ({ oidc: false, local: false, breakGlass: false, bootstrap: false, ...patch })
+  it('selects the existing page for each combination', () => {
+    expect(runtimeAuthenticationMode(methods({ local: true }))).toBe('local')
+    expect(runtimeAuthenticationMode(methods({ local: true, oidc: true }))).toBe('breakglass')
+    expect(runtimeAuthenticationMode(methods({ oidc: true }))).toBe('oidc')
+    expect(runtimeAuthenticationMode(methods({ oidc: true, breakGlass: true, local: true }))).toBe('breakglass')
+    expect(runtimeAuthenticationMode(methods({ oidc: true, breakGlass: true }))).toBe('breakglass')
+    expect(runtimeAuthenticationMode(methods({ bootstrap: true }))).toBe('bootstrap')
+    expect(runtimeAuthenticationMode(methods({ bootstrap: true, local: true }))).toBe('local')
+  })
+  it('offers no federation the installation has not configured', () => {
+    expect(runtimeAuthenticationMode(null)).toBe('local')
+    expect(runtimeAuthenticationMode(methods({ breakGlass: true }))).toBe('local')
   })
 })

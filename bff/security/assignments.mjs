@@ -4,7 +4,7 @@
 // No new store: assignments come from the existing native issuer profiles (nativeIssuer.accounts) and the Local
 // Gateway profile (operator + namespace). kubectl access is unaffected: Kubernetes RBAC stays the authority there.
 
-import { NAMESPACED_KINDS } from '../resourceInventory.mjs'
+import { CLUSTER_KINDS, NAMESPACED_KINDS, withoutHiddenReferences } from '../resourceInventory.mjs'
 
 export const UNRESTRICTED_INVENTORY = 'inventory.all'
 export const WITHHELD = 'Withheld'
@@ -84,6 +84,11 @@ export const RESOURCES = Object.freeze({
   cronjobs: { group: 'batch', resource: 'cronjobs' },
   persistentvolumeclaims: { group: '', resource: 'persistentvolumeclaims' },
   events: { group: '', resource: 'events' },
+  ingresses: { group: 'networking.k8s.io', resource: 'ingresses' },
+  networkpolicies: { group: 'networking.k8s.io', resource: 'networkpolicies' },
+  horizontalpodautoscalers: { group: 'autoscaling', resource: 'horizontalpodautoscalers' },
+  poddisruptionbudgets: { group: 'policy', resource: 'poddisruptionbudgets' },
+  serviceaccounts: { group: '', resource: 'serviceaccounts' },
   virtualmachines: { group: 'kubevirt.io', resource: 'virtualmachines' },
 })
 
@@ -92,27 +97,45 @@ const withheldKind = () => ({ status: 'withheld', truncated: false, items: [] })
 /**
  * R1 over the default resource inventory. Namespaced kinds: only items whose namespace is assigned AND where Kubernetes
  * allows `list` on that resource; a kind with no such namespace is `withheld` (never an empty list that would read as
- * "nothing exists"). Namespaces: only assigned ones. Nodes: withheld (cluster-scoped; no namespace grant covers them).
- * Truncation hints are cleared: they describe the whole cluster, including namespaces outside the assignment.
+ * "nothing exists"). Namespaces: only assigned ones. Nodes, PersistentVolumes and StorageClasses: withheld (cluster-scoped;
+ * no namespace grant covers them). A kind missing from an older snapshot (stored before the kind existed) is unavailable.
+ * Truncation hints are cleared (they describe the whole cluster, including namespaces outside the assignment), except for
+ * NetworkPolicies, where an incomplete list must not read as confirmed absence.
  * A kind the Producer could not list keeps its honest forbidden/unavailable status.
+ * Each released namespaced kind lists its `releasedNamespaces`, so "none in this namespace" is never confused with
+ * "not visible in this namespace". Nested references (owners, Node, Service, StorageClass, Ingress backends, scale
+ * target, Event object) follow the hidden-target rule (withoutHiddenReferences).
  */
 export function restrictResourceInventory(inventory, namespaces, allows) {
   if (inventory.status !== 'observed') return inventory
   const assigned = namespaces ?? new Set()
-  const { nodes, namespaces: namespaceKind, ...rest } = inventory.kinds
+  const kindOf = kind => inventory.kinds[kind] ?? { status: 'unavailable', truncated: false, items: [] }
+  const namespaceKind = kindOf('namespaces')
+  // Hidden-target rule at the response boundary: a released row names another object only where this session may list
+  // that object's kind in that namespace. Cluster-scoped kinds and kinds outside the inventory are never confirmed.
+  const visible = (key, namespace) => Boolean(key) && namespace !== null && !CLUSTER_KINDS.includes(key) && allows(namespace, key)
+  const release = (kind, items) => items.map(item => withoutHiddenReferences(kind, item, visible))
+  const clusterScoped = Object.fromEntries(CLUSTER_KINDS.filter(kind => kind !== 'namespaces').map(kind => {
+    const entry = kindOf(kind)
+    return [kind, entry.status === 'observed' ? withheldKind() : entry]
+  }))
   const namespaced = Object.fromEntries(NAMESPACED_KINDS.map(kind => {
-    const entry = rest[kind]
+    const entry = kindOf(kind)
     if (entry.status !== 'observed') return [kind, entry]
     const permittedNamespaces = [...assigned].filter(namespace => allows(namespace, kind))
     if (!permittedNamespaces.length) return [kind, withheldKind()]
-    return [kind, { status: 'observed', truncated: false, items: entry.items.filter(item => permittedNamespaces.includes(item.namespace)) }]
+    // NetworkPolicies keep the Producer's truncation hint: Security Posture reads a namespace without a listed policy
+    // as "none" only when the list is complete, so an incomplete list must never reach it as complete. The hint says
+    // only that the cluster-wide list reached its bound; other kinds keep clearing it.
+    return [kind, { status: 'observed', truncated: kind === 'networkpolicies' && entry.truncated, releasedNamespaces: [...permittedNamespaces].sort(),
+      items: release(kind, entry.items.filter(item => permittedNamespaces.includes(item.namespace))) }]
   }))
   return {
     schema: inventory.schema, clusterId: inventory.clusterId, status: inventory.status, observedAt: inventory.observedAt,
     kinds: {
-      nodes: nodes.status === 'observed' ? withheldKind() : nodes,
+      ...clusterScoped,
       namespaces: namespaceKind.status === 'observed'
-        ? { status: 'observed', truncated: false, items: namespaceKind.items.filter(item => assigned.has(item.name)) }
+        ? { status: 'observed', truncated: false, items: release('namespaces', namespaceKind.items.filter(item => assigned.has(item.name))) }
         : namespaceKind,
       ...namespaced,
     },

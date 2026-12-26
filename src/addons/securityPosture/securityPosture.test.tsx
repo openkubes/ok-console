@@ -7,6 +7,7 @@ import { platformFixture } from '../../data/fixtures'
 import type { PlatformSnapshot } from '../../domain/contracts'
 import type { PlatformOverviewData } from '../../domain/presentationContract'
 import { addOns } from '../registry'
+import { policyCoverage } from './model'
 import { resourceInventoryFixture } from '../resourceExplorer/fixture'
 import { bestEffort, exposure, images, kubeletVersions, pinning, podSecurity } from './model'
 import SecurityPosture from './SecurityPosture'
@@ -31,6 +32,27 @@ function withIndicators(inventory: Inventory) {
 const inventory = () => withIndicators(resourceInventoryFixture('cluster-a', observedAt))
 
 describe('Security Posture model: observed indicators only', () => {
+  it('reports NetworkPolicy coverage as Unknown where the session cannot list policies in a namespace', () => {
+    // Two assigned namespaces, NetworkPolicies released in demo only, and an observed list with zero rows.
+    const value = resourceInventoryFixture('cluster-a', observedAt)
+    value.kinds.namespaces.items = value.kinds.namespaces.items.filter(item => item.name !== 'batch')
+    value.kinds.networkpolicies = { status: 'observed', truncated: false, items: [], releasedNamespaces: ['demo'] }
+    const coverage = policyCoverage(value, '')
+    expect(coverage.rows.map(row => [row.link.name, row.policies])).toEqual([['shop', null], ['demo', 0]])
+    expect({ uncovered: coverage.uncovered, unknown: coverage.unknown }).toEqual({ uncovered: 1, unknown: 1 })
+    // Released in neither namespace: every row is Unknown, never "none".
+    value.kinds.networkpolicies.releasedNamespaces = []
+    expect(policyCoverage(value, '').rows.every(row => row.policies === null)).toBe(true)
+  })
+
+  it('never counts a namespace as uncovered when the policy list reached its bound', () => {
+    const value = resourceInventoryFixture('cluster-a', observedAt)
+    value.kinds.networkpolicies.truncated = true
+    const coverage = policyCoverage(value, '')
+    expect(coverage.rows.map(row => [row.link.name, row.policies, row.atLeast])).toEqual([['batch', null, false], ['shop', null, false], ['demo', 2, true]])
+    expect(coverage.uncovered).toBe(0)
+  })
+
   it('classifies image references by how they select content', () => {
     expect(['a/b@sha256:abc', 'a/b:1.2', 'a/b:latest', 'a/b', 'host:5000/b', 'host:5000/b:latest'].map(pinning))
       .toEqual(['Digest', 'Tag', 'latest', 'No tag', 'No tag', 'latest'])
@@ -155,9 +177,29 @@ describe('Security Posture add-on', () => {
     await show()
     expect(within(tile('Namespaces without enforced Pod Security')).getByText('—')).toBeInTheDocument()
     expect(tile('Namespaces without enforced Pod Security')).toHaveTextContent("Hidden — you don't have access")
+    // NetworkPolicy coverage needs the Namespaces too: the reason names the kind that is missing.
     expect(screen.getAllByRole('alert').map(alert => alert.textContent)).toEqual([
+      "Hidden — you don't have access to Namespaces. No indicator is shown; this does not mean that none applies.",
       "Hidden — you don't have access to Namespaces. No indicator is shown; this does not mean that none applies.",
       "Hidden — you don't have access to Nodes. No indicator is shown; this does not mean that none applies.",
     ].map(text => expect.stringContaining(text)))
+  })
+
+  it('reads Ingress TLS and NetworkPolicy coverage, with no figure when a Developer is not granted NetworkPolicies', async () => {
+    await show()
+    expect(within(tile('Ingresses without TLS')).getByText('1')).toBeInTheDocument()
+    const coverage = screen.getByRole('table', { name: /NetworkPolicy coverage on/ })
+    expect(within(coverage).getByRole('rowheader', { name: 'demo' }).closest('tr')).toHaveTextContent('2Ingress')
+    expect(within(coverage).getByRole('rowheader', { name: 'shop' }).closest('tr')).toHaveTextContent('None')
+    expect(within(tile('Namespaces without a NetworkPolicy')).getByText('2/3')).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: /Ingresses on/ })).toHaveTextContent('No TLS')
+    expect(document.body).not.toHaveTextContent(/secretName|tls-secret/)
+  })
+
+  it('withholds NetworkPolicy coverage when the session is not granted NetworkPolicies', async () => {
+    serve(value => { value.kinds.networkpolicies = { status: 'withheld', truncated: false, items: [] } })
+    await show()
+    expect(within(tile('Namespaces without a NetworkPolicy')).getByText('—')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent("Hidden — you don't have access to NetworkPolicies.")
   })
 })

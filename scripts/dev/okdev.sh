@@ -151,7 +151,7 @@ migrate() {
   local f
   for f in 001_console_sessions 002_oidc_transactions 003_local_access_throttle 004_local_access_audit 005_local_identity \
            006_cluster_enrollments 007_enrollment_authentication_method 008_outbound_enrollment 009_enrollment_lifecycle \
-           010_pull_to_outbound 011_local_gateway 012_local_user_management 013_local_gateway_credentials 014_credential_lifetime_policy 015_credential_inventory 016_multiple_credentials 017_native_access 018_native_enrollment_lock 019_native_session_lock 020_native_credential_scope 021_local_mfa 022_access_assignments 023_native_binding_lock 024_final_access_model 025_issuer_custody; do
+           010_pull_to_outbound 011_local_gateway 012_local_user_management 013_local_gateway_credentials 014_credential_lifetime_policy 015_credential_inventory 016_multiple_credentials 017_native_access 018_native_enrollment_lock 019_native_session_lock 020_native_credential_scope 021_local_mfa 022_access_assignments 023_native_binding_lock 024_final_access_model 025_issuer_custody 026_okai_provider 027_security_settings 028_setup_code; do
     psql_admin < "bff/security/postgres/$f.sql" >/dev/null
   done
   [ -f "$STATE/pg-runtime" ] || openssl rand -hex 24 > "$STATE/pg-runtime"
@@ -172,6 +172,8 @@ GRANT SELECT, UPDATE ON ok_identity.state TO okdev_runtime;
 GRANT INSERT ON ok_identity.audit, ok_console.authentication_audit, ok_console.local_access_audit TO okdev_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console, ok_identity TO okdev_runtime;
 GRANT SELECT, UPDATE ON ok_console.local_credential_policy TO okdev_runtime;
+GRANT SELECT, INSERT, UPDATE ON ok_console.security_settings TO okdev_runtime;
+GRANT INSERT ON ok_console.security_settings_audit TO okdev_runtime;
 GRANT SELECT, INSERT, UPDATE ON ok_console.cluster_enrollments, ok_console.local_gateway_credentials TO okdev_runtime;
 GRANT INSERT ON ok_console.cluster_deregistration_audit, ok_console.local_gateway_audit TO okdev_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console TO okdev_runtime;
@@ -180,6 +182,8 @@ GRANT SELECT, INSERT, UPDATE ON ok_console.access_assignments TO okdev_runtime;
 GRANT INSERT ON ok_console.access_assignment_audit TO okdev_runtime;
 -- Sealed issuer custody (025): the latest renewed issuer/writer token per cluster; replaced and deleted by the Console.
 GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.native_issuer_custody TO okdev_runtime;
+GRANT SELECT, INSERT, UPDATE ON ok_console.okai_provider TO okdev_runtime;
+GRANT INSERT ON ok_console.okai_provider_audit TO okdev_runtime;
 -- The runtime already may lock enrollments here; owning the definer function grants it nothing more than it has.
 ALTER FUNCTION ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text) OWNER TO okdev_runtime;
 ALTER FUNCTION ok_console.native_lock_session(text) OWNER TO okdev_runtime;

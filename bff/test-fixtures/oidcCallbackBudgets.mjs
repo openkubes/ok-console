@@ -40,6 +40,10 @@ export const scenarioBudgetsMs = {
   'amr-missing': 30000,
   'amr-malformed': 30000,
   'amr-non-string': 30000,
+  'security-fresh': 30000,
+  'security-stale': 30000,
+  'security-missing-auth-time': 30000,
+  'security-no-otp': 30000,
   'missing-id-token': 31000, // 3821 / 10095; four-run 8391
   'nonstring-sub': 42000, // 6789 / 8785; four-run 7014; S7 loaded 13707
   // S7 sizing: CI image, --cpus=0.5, seven busy Node workers in the same container.
@@ -64,6 +68,7 @@ export const setupBudgetMs = 120000
 // Claim-policy cases add nine ordinary signed exchanges to that 310s baseline.
 // Allow the S7 loaded positive exchange (~16.5s) for each plus ~11s headroom.
 // The five amr-policy cases add five more such exchanges: 5 x 16.5s, rounded up to 85s.
-export const fixtureBudgetMs = 555000
+// Four Security reauthentication cases add four ordinary signed exchanges, rounded up to 70s.
+export const fixtureBudgetMs = 625000
 export const execBudgetMs = fixtureBudgetMs + 10000
 export const hookBudgetMs = execBudgetMs + 4000

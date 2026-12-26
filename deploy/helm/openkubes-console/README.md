@@ -1,4 +1,4 @@
-# openkubes-console Helm chart
+# ok-console Helm chart
 
 One chart for the OpenKubes Console, as specified by the ADR-046 amendment (standalone installation). It renders the
 reviewed manifests from `deploy/kubernetes/base` (Deployment, Service, ServiceAccount, default-deny NetworkPolicy,
@@ -12,32 +12,76 @@ stay in Secrets you create.
 ## Install
 
 ```sh
-helm install console deploy/helm/openkubes-console -n openkubes --create-namespace --wait --timeout 10m \
-  --set image.digest=sha256:<digest> --set console.origin=https://console.example.com
+helm install ok-console oci://ghcr.io/openkubes/charts/ok-console --namespace openkubes --create-namespace --wait --timeout 10m
 ```
+
+No values are required.
+- The chart pulls the matching Console image.
+- It runs a bundled PostgreSQL and generates every password, key and certificate inside the cluster.
+- The install notes print the next two steps:
+  1. Get a setup code for the first Super Admin (see below).
+  2. Open the Console. Without an Ingress, run `kubectl -n openkubes port-forward svc/ok-console-console 8443:8787`
+     and open `https://localhost:8443`.
+- For a public address, set `ingress.enabled=true`, `ingress.host=console.example.com` and `ingress.tlsSecret` (or
+  your cert-manager annotations). `console.origin` then defaults to `https://<ingress.host>`.
 
 `--wait` works for install and upgrade: the migrations run in init containers before the Console container starts,
 so there is no Helm hook to wait for.
 
-Build the image with `VITE_CONSOLE_DATA_MODE=bff`, for example:
-`docker build --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=local-oidc .`
-No Console image is published for this chart yet.
+The published image is the same for every installation (`VITE_CONSOLE_AUTH_MODE=runtime`): its sign-in page offers
+the methods this installation configures. Local accounts only (the default) open the Local sign-in; with
+`identity.oidc.enabled` it also offers the OIDC provider. To use your own image, set `image.repository` and
+`image.digest` (or `image.tag`). Build it with
+`docker build --build-arg VITE_CONSOLE_DATA_MODE=bff --build-arg VITE_CONSOLE_AUTH_MODE=runtime .`
 
 ## First administrator (Local identity)
 
-After install the Console has no account and refuses every Local sign-in. Create the first administrator with an
-attended, one-time command:
+After install the Console has no account. Until the first Super Admin exists, the Console opens a first-time setup
+page instead of the sign-in. All three ways below share one one-time initialization: the first to finish creates the
+Super Admin, the others then refuse. Every way is audited (actor `bootstrap`). There is no default password.
+
+**Browser (default).** Get a single-use setup code with your own cluster access (`pods/exec` in the release
+namespace). Open the Console and enter it with the username and password you choose:
+
+```sh
+kubectl -n openkubes exec deploy/console-console -- /nodejs/bin/node bff/cli/setupCode.mjs
+```
+
+- The code is valid once, for 15 minutes. Running the command again replaces it. Only its digest is stored.
+- A failed attempt, such as a weak password, keeps the code. Repeated wrong codes are throttled.
+
+**Terminal.** The attended alternative reads username and password from a protected TTY prompt:
 
 ```sh
 kubectl -n openkubes exec -it deploy/console-console -- /nodejs/bin/node bff/cli/bootstrapAdmin.mjs --reason "<why, who, ticket>"
 ```
 
-- Authority is your own Kubernetes RBAC: `pods/exec` in the release namespace.
-- Username and password are read from the protected TTY prompt.
-- The command refuses when an administrator already exists.
-- The administrator enrols TOTP at first sign-in.
+A fresh installation starts with TOTP Disabled (with the default `security.localTotp: disabled`): the Super Admin
+signs in with username and password and can require TOTP in Settings → Security.
 
-There is no default password, no generated admin secret and no setup URL.
+### Unattended first administrator (Helm/GitOps)
+
+For unattended installations, create a Secret with the keys `username` and `password` (15+ characters) and reference
+it:
+
+```yaml
+identity:
+  local:
+    bootstrap:
+      existingSecret: console-first-admin
+```
+
+- Authority is whoever can create that Secret and set the Helm values.
+- The Secret is mounted read-only into the Console container only, never into the migration step.
+- The Console runs the same one-time initialization as `bootstrapAdmin`, under the same lock and audit (actor
+  `bootstrap`). It applies only while no administrator exists, and the account becomes the Super Admin.
+- TOTP enrolment follows Settings → Security (Disabled on a fresh installation).
+- Once the installation is initialized, the Secret is ignored for good: later restarts, upgrades or a changed
+  Secret never create, reset or rotate an account.
+- Until the first sign-in, anyone who can read the Secret can claim the account and enrol their own TOTP. Restrict
+  Secret read access in the namespace, sign in promptly, then delete the Secret; the mount is optional.
+- An invalid or incomplete Secret stops the Console at startup with a fixed message; the password is never logged.
+- Supported only with the `standalone` profile.
 
 The chart only makes this possible:
 
@@ -47,7 +91,7 @@ The chart only makes this possible:
 
 **Required Console version.** Local identity uses the `standalone` profile (`OK_CONSOLE_PROFILE=standalone`,
 `identity.local.profile`), introduced with mandatory Local TOTP and `bootstrapAdmin` in #324. Older images refuse to
-start (fail closed: `IdentityError`). Build with `VITE_CONSOLE_AUTH_MODE=local` (or `local-oidc`) and
+start (fail closed: `IdentityError`). Build with `VITE_CONSOLE_AUTH_MODE=runtime` and
 `VITE_CONSOLE_DATA_MODE=bff`.
 
 The chart never sets what the profile forbids: exceptional access (`OK_CONSOLE_LOCAL_ACCESS_MODE` stays `disabled`),
@@ -63,7 +107,7 @@ secrets, so they are generated once and preserved across upgrades like every oth
 | `console.origin` | — | Exact external HTTPS origin (required). |
 | `console.environmentId`, `console.tenantId` | sample observation's (`community-preview`), `platform` | Authorization scope. Sessions only see observations of this environment: without a Producer it must be the built-in sample's `community-preview` (the default); with a Producer set it to the Producer's `environmentId` (required). |
 | `console.sessionEpoch`, `console.authorizationRevision` | `<release>-1`, `v1` | Changing either ends all sessions. |
-| `identity.local.enabled` | `true` | Local accounts with mandatory MFA. When enabled, the Console serves HTTPS itself with a certificate from the chart CA. |
+| `identity.local.enabled` | `true` | Local accounts; TOTP per Settings → Security. When enabled, the Console serves HTTPS itself with a certificate from the chart CA. |
 | `identity.oidc.*` | off | `issuer`, `clientId` and `providerId`, plus `existingSecret` holding the keys `client-secret` and `subjects.json`. Optional: `caSecret` (key `ca.crt`) and `requiredAmr`. |
 | `postgresql.mode` | `bundled` | `bundled` or `external`. |
 | `postgresql.bundled.persistence.retainOnUninstall` | `false` | `true` keeps the PVC and the generated Secrets on uninstall, so a reinstall reuses them. |
@@ -116,25 +160,39 @@ To rotate everything, delete `<release>-tls` and run `helm upgrade`, then `kubec
 Tools that render without cluster access (`helm template`, some GitOps controllers) cannot `lookup`. They would
 generate new values on every render, so use `helm install` / `helm upgrade` for this chart.
 
-## Producer (observed state)
+## Observation of this cluster (bundled observer)
 
-The Producer is off by default. Without it the Console serves its built-in sample observation, not live cluster
-data. To observe the cluster:
+By default the chart installs the read-only observed-state Producer as the dependency `observer`, so the Console shows
+live data from the cluster it runs on. No separate installation or certificates are needed.
+- **Trust.** The chart generates a dedicated CA for each installation. It issues exactly two certificates:
+  - the observer's server certificate, for its Service names;
+  - the Console's client certificate, with exactly one DNS SAN, the local identity `dns:ok-console.local.svc`, and no
+    URI SAN.
 
-1. Install the signed `openkubes-observed-state-producer` chart (openkubes releases, 0.5.0) in the same namespace,
-   in pull mode:
+  The CA key is discarded after issuance, so no further certificate can be minted. Upgrades reuse the stored
+  certificates.
+- **Authentication.** The observer trusts only this CA. Another installation's Console fails the TLS handshake. A
+  SPIFFE workload certificate never satisfies the local identity.
+- **Access.** The observer reads the cluster with list-only RBAC: no Secrets or ConfigMaps. It accepts connections
+  only from Console pods.
+- **Limits.** One bundled observer per namespace (fixed name `ok-console-observer`). `observer.image` is the
+  digest-pinned Producer image the release sets.
+
+### External Producer
+
+**Existing installations with an external Producer must set `observer.enabled=false`** when they upgrade to this chart.
+The bundled observer is on by default, and the chart refuses to render with both
+(`helm upgrade … --reuse-values --set observer.enabled=false`). Nothing else changes for them.
+
+Remote clusters join through Register Existing Cluster. To use a separately installed Producer for this cluster
+instead, set `observer.enabled=false` and `producer.enabled=true`:
+1. Install the signed `openkubes-observed-state-producer` chart in the same namespace, in pull mode:
    - set `tls.existingSecret` to a Secret holding the keys `tls.crt`, `tls.key` and `client-ca.crt`;
    - set `tls.clientIdentity` to the Console's SPIFFE URI;
-   - set `ingress.from` to the Console pods
-     (`app.kubernetes.io/instance: <release>`, `app.kubernetes.io/component: console`).
-2. Create the Console client Secret with the keys `ca.crt` (Producer server CA), `tls.crt` and `tls.key`. `tls.crt`
-   carries exactly that SPIFFE URI SAN.
-3. Upgrade with `producer.enabled=true`, `producer.serviceName=<producer release>` and
-   `producer.clientTlsSecret=<secret>`.
-
-The chart CA cannot issue this material. The Producer authenticates the Console by a URI SAN, and Helm's
-certificate functions cannot write URI SANs. Issue it with openssl, as `scripts/dev/okdev-clusters.sh`
-(`issue_leaf`) does, or with your PKI.
+   - set `ingress.from` to the Console pods.
+2. Create the Console client Secret with the keys `ca.crt`, `tls.crt` and `tls.key`. `tls.crt` carries exactly that
+   SPIFFE URI SAN. Issue it with openssl (`scripts/dev/okdev-clusters.sh`, `issue_leaf`) or with your PKI.
+3. Set `producer.serviceName=<producer release>`, `producer.clientTlsSecret=<secret>` and `console.environmentId`.
 
 ## Add-ons
 Add-ons are compiled into the Console image. `addOns.enabled` decides which of them this installation shows (default:
@@ -178,3 +236,47 @@ Use `accessProfiles` only for evaluation until then.
 - fail-closed validation.
 
 Helm runs offline in this test (`KUBECONFIG=/dev/null`).
+
+### Opt-in Ask OKAI
+
+This build uses one regular BFF replica and the installation PostgreSQL database. Enable only on a trusted network with enforced egress restrictions. The default is off. Configure the existing mTLS Producer with its cluster UID, both inventory projections and a single opted-in Deployment. Pin the namespace and Deployment UIDs. Use the regular local-oidc build for both sign-in methods. With OKAI enabled the chart uses Recreate to fence process-local investigations. Expect a brief interruption during an upgrade.
+
+Example shape for a Console-managed installation (replace all example identifiers before use).
+
+    okai:
+      enabled: true
+      management: console
+      namespace: diagnostics
+      namespaceUid: "<namespace UID>"
+      deployment: sample
+      deploymentUid: "<Deployment UID>"
+      clientTlsSecret: private-ollama-client
+      profiles:
+        - {provider: ollama, endpoint: "https://ollama.inference.svc:8443", model: "gpt-oss:20b", digest: "<64 hex model digest>"}
+        - {provider: anthropic, endpoint: "https://api.anthropic.com", model: "<approved model>"}
+        - {provider: openai, endpoint: "https://api.openai.com", model: "<approved model>"}
+        - {provider: openai-compatible, endpoint: "https://approved.example.com", model: "<approved model>"}
+
+- Authorize exact combinations in GitOps. Add one entry for each permitted model. The UI can immediately test, switch or replace credentials within that list. Changing the allowlist is a deployment operation. No automatic NetworkPolicy openings. Limit extraEgress to approved destinations. Use a private, client-authenticated TLS endpoint for Ollama. External providers use public HTTPS origins, fixed API paths and public IPv4 addresses only. The compatible protocol requires a key and /v1/chat/completions.
+- In deployment mode (default) profile one is authoritative. Its external credential is the api-key item in okai.existingSecret. For Ollama configure okai.clientTlsSecret with ca.crt, tls.crt and tls.key. The Console can run a test but cannot edit deployment settings. In console mode omit existingSecret. There is no implicit fallback. Switching modes does not delete the previous encrypted UI selection. Deactivate it first if it should never return. Retain the session envelope key ring across upgrades, including keys needed by saved settings.
+- Local Super Admins must sign in with TOTP after enablement. Only assign okai.settings.manage to approved OIDC Super Admin subjects in the installation mapping. Never infer it from labels or IdP groups. Existing session and signed-AMR policy apply. Investigations require evidence.read, clusters.read and inventory.all. Plan withdrawal by fencing traffic, removing mappings, advancing authorizationRevision and draining previous Pods before resuming access. Secret projection alone is asynchronous.
+- Test connection and Save and activate each make one small synthetic model call. Testing consumes no cluster observations and does not store a submitted key. Enter the key again to save. A successful save replaces the single encrypted configuration and writes a non-secret audit event. Removing it also deactivates the provider. Provider status is the last check in the current process. The application rejects stale edits and invalidates investigations on a configuration change.
+- Only private Ollama handles observed replicas. Ask uses a single authorized snapshot. The model generates an explanation, while the Console supplies the verified counts and source. Private Ollama receives the question and up to four previous exchanges. For hosted Ask the BFF converts free text locally into a closed set of topics, tasks, styles and languages. Only those labels, up to four prior topic plans and comparisons from fixed synthetic counts are sent with explicit approval. Unsupported topics abstain locally. Raw questions, answers, identifiers and real observations never enter the hosted payload. Keep secrets out of questions. Treat connection tests and synthetic inference as billable. Provider keys, bodies and headers must never be logged by ingress, proxies, diagnostic tools or operators.
+
+### Authentication and session policy (Settings → Security)
+
+The policy is on by default. Sessions end after 60 minutes without user activity (`security.idleMinutes`) and after 8 hours in all (`security.maximumMinutes`). Only real user activity in the browser extends a session. Background requests, such as Ask OKAI status polling, never do. Set `security.enabled=false` to keep the earlier fixed session lifetimes.
+
+With `security.management=console` (the default), an authorized Super Admin manages the policy in Settings → Security, within the deployment limits. No restart is needed.
+- **TOTP Required:** every Local user, Super Admins included, sets up an authenticator and enters a code at each sign-in. Installations that were initialized before this version keep it on upgrade.
+- **TOTP Disabled:** Local users sign in with their password only. Anyone may still set up an authenticator voluntarily at sign-in. Fresh installations start here.
+- `security.localTotp` is the deployment minimum. `disabled` (default) lets the Super Admin choose. `required` locks TOTP on so the UI cannot turn it off.
+- With `security.management=deployment`, the values are the policy itself and Settings shows them read-only.
+
+Every change is audited and signs everyone out.
+- **Relaxing** (TOTP Disabled, longer timeouts) needs the Super Admin's password and a fresh authenticator code.
+- **Tightening** needs only the password, so a password-only Super Admin can always turn TOTP back on.
+- Federated (OIDC) users keep the MFA of their identity provider. Federated Super Admins can change Security settings only when `identity.oidc.requiredAmr` includes `pwd` and `otp`, with the explicit `security.settings.manage` permission in the installation subject mapping, after a fresh sign-in.
+
+Changing Security policy requires a new ordinary sign-in. For a live policy transition or recovery, fence traffic, advance `console.sessionEpoch`, drain old pods and pending callbacks, then resume after checking the new policy. Use a fresh epoch when reverting too. An intentional rollback to an older image requires its own verified deployment controls. Kubernetes API MFA and Gateway and native kubeconfig lifetimes have their own policies.
+

@@ -37,14 +37,20 @@ const one = (docs: Doc[], kind: string, name: string) => {
   expect(doc, `${kind}/${name}`).toBeDefined()
   return doc as Doc
 }
-const pods = (docs: Doc[]) => docs.filter((doc) => ['Deployment', 'StatefulSet', 'Job'].includes(doc.kind))
+// The Console's own workloads. The bundled observer (Producer dependency) has its own contract tests in openkubes; it
+// needs its service-account token to read the cluster.
+const pods = (docs: Doc[]) => docs.filter((doc) => ['Deployment', 'StatefulSet', 'Job'].includes(doc.kind) && doc.metadata.name !== 'ok-console-observer')
   .map((doc) => ({ name: `${doc.kind}/${doc.metadata.name}`, spec: doc.spec.template.spec, labels: doc.spec.template.metadata.labels }))
 const containers = (spec: K8s) => [...(spec.initContainers ?? []), ...spec.containers]
+
+const observerImage = `observer.image=registry.example.test/observed-state-producer@sha256:${'b'.repeat(64)}`
+const secretData = (docs: Doc[], name: string) => Object.fromEntries(Object.entries(one(docs, 'Secret', name).data as Record<string, string>)
+  .map(([key, value]) => [key, Buffer.from(value, 'base64').toString('utf8')]))
 
 const migrateContainer = (docs: Doc[]) => one(docs, 'Deployment', 'qa-console').spec.template.spec.initContainers
   .find((container: K8s) => container.name === 'migrate')
 const H = '0'.repeat(64)
-const registration = ['producer.enabled=true', 'producer.clientTlsSecret=console-producer-client', 'console.environmentId=lab',
+const registration = ['observer.enabled=false', 'producer.enabled=true', 'producer.clientTlsSecret=console-producer-client', 'console.environmentId=lab',
   'registration.enabled=true', 'registration.producerChart.archive=https://charts.example.test/producer-0.8.0.tgz',
   `registration.producerChart.sha256=${H}`, `registration.producerChart.image=registry.example.test/producer@sha256:${H}`,
   'registration.outbound.url=https://receiver.example.test:30789/api/cluster-connection/v0alpha1/observations']
@@ -52,6 +58,56 @@ const registration = ['producer.enabled=true', 'producer.clientTlsSecret=console
 const modes = { bundled: ['bundled-values.yaml'], external: ['external-values.yaml'] }
 
 describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
+  it('prevents OKAI profile overrides, insecure transport and external observation switches', () => {
+    const target = ['okai.enabled=true', 'observer.enabled=false', 'producer.enabled=true', 'console.environmentId=lab',
+      'producer.clientTlsSecret=observation', 'producer.clusterUid=233d1630-f3a2-4c8e-b5a3-4fbc80aee266',
+      'okai.namespace=lab', 'okai.namespaceUid=737f5a46-ab76-42d7-ae10-da89aa88c425', 'okai.deployment=sample',
+      'okai.deploymentUid=b2b78a13-8c8f-43d6-a8f7-b89021120b09', 'okai.profiles[0].model=test']
+    expect(renderFails(modes.bundled, ['console.extraEnv[0].name=OK_CONSOLE_OKAI_PROFILES'])).toMatch(/console.extraEnv/)
+    const local = [...target, 'okai.profiles[0].provider=ollama']
+    expect(renderFails(modes.bundled, [...local,'okai.profiles[0].endpoint=http://model.lab.svc'])).toMatch(/HTTPS origin/)
+    expect(renderFails(modes.bundled, [...local,'okai.profiles[0].endpoint=https://model.lab.svc'])).toMatch(/client TLS Secret/)
+    const remote = [...target, 'okai.profiles[0].provider=openai', 'okai.profiles[0].endpoint=https://api.openai.com']
+    expect(renderFails(modes.bundled, [...remote,'okai.profiles[0].allowObserved=true'])).toMatch(/Invalid OKAI profile/)
+    expect(renderFails(modes.bundled, remote)).toMatch(/API key Secret/)
+    const configured = [...remote,'okai.existingSecret=qa-provider-ref']
+    expect(renderFails(modes.bundled, [...configured,'okai.management=console'])).toMatch(/cannot import/)
+    const deployment = one(render(modes.bundled, configured), 'Deployment', 'qa-console')
+    expect(deployment.spec.strategy.type).toBe('Recreate')
+    const spec = deployment.spec.template.spec
+    expect(spec.volumes.find((v: K8s) => v.name === 'okai-key').secret).toEqual({
+      secretName:'qa-provider-ref', defaultMode:288, items:[{key:'api-key', path:'api-key'}],
+    })
+    expect(JSON.stringify(spec.initContainers)).not.toContain('okai-key')
+    expect(spec.containers[0].volumeMounts).toContainEqual({ name:'okai-key',mountPath:'/run/secrets/ok-console/okai-key',readOnly:true })
+  })
+
+  it('renders the Console-managed Security policy by default and rejects invalid policy', () => {
+    const env = (values: string[] = []) => one(render(modes.bundled, values), 'Deployment', 'qa-console').spec.template.spec.containers[0].env
+    // Founder D1/D2: a Super Admin chooses TOTP Disabled or Required (starting Required); 60 minutes idle, 8 hours maximum.
+    expect(env()).toEqual(expect.arrayContaining([
+      { name: 'OK_CONSOLE_SECURITY_MANAGEMENT', value: 'console' },
+      { name: 'OK_CONSOLE_SECURITY_LOCAL_TOTP', value: 'disabled' },
+      { name: 'OK_CONSOLE_SECURITY_IDLE_MINUTES', value: '60' },
+      { name: 'OK_CONSOLE_SECURITY_MAXIMUM_MINUTES', value: '480' },
+    ]))
+    const locked = ['security.management=deployment', 'security.localTotp=required', 'security.maximumMinutes=120']
+    expect(env(locked)).toEqual(expect.arrayContaining([
+      { name: 'OK_CONSOLE_SECURITY_MANAGEMENT', value: 'deployment' },
+      { name: 'OK_CONSOLE_SECURITY_LOCAL_TOTP', value: 'required' },
+      { name: 'OK_CONSOLE_SECURITY_MAXIMUM_MINUTES', value: '120' },
+    ]))
+    expect(JSON.stringify(env(['security.enabled=false']))).not.toContain('OK_CONSOLE_SECURITY_')
+    expect(renderFails(modes.bundled, ['security.maximumMinutes=30'])).toMatch(/Security session lifetimes/)
+    expect(renderFails(modes.bundled, ['security.localTotp=optional'])).toMatch(/Local TOTP required or disabled/)
+    expect(renderFails(modes.bundled, ['security.profile=isolated-local'])).toMatch(/Local TOTP required or disabled/)
+    const oidc = ['identity.oidc.enabled=true', 'identity.oidc.providerId=realm',
+      'identity.oidc.issuer=https://keycloak.example.test/realms/qa', 'identity.oidc.clientId=console', 'identity.oidc.existingSecret=oidc']
+    expect(env(oidc)).toEqual(expect.arrayContaining([{ name: 'OK_CONSOLE_SECURITY_MANAGEMENT', value: 'console' }]))
+    expect(renderFails(modes.bundled, ['console.extraEnv[0].name=OK_CONSOLE_OIDC_REQUIRED_AMR'])).toMatch(/console.extraEnv/)
+    expect(renderFails(modes.bundled, ['console.extraEnv[0].name=OK_CONSOLE_SECURITY_PROFILE'])).toMatch(/console.extraEnv/)
+  })
+
   it('passes helm lint in both PostgreSQL modes', () => {
     for (const values of Object.values(modes)) {
       execFileSync('helm', ['lint', chart, ...values.flatMap((file) => ['-f', `${chart}/ci/${file}`])], { encoding: 'utf8', env: helmEnv })
@@ -83,7 +139,7 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
         }
       }
       // Only chart-generated Secrets are rendered; external credentials stay in the operator's own Secret.
-      expect(byKind(docs, 'Secret').map((item) => item.metadata.name).sort()).toEqual(['qa-console-database', 'qa-generated', 'qa-tls'])
+      expect(byKind(docs, 'Secret').map((item) => item.metadata.name).sort()).toEqual(['ok-console-observer-tls', 'qa-console-database', 'qa-generated', 'qa-observer-client', 'qa-tls'])
     }
   })
 
@@ -242,7 +298,7 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
   })
 
   it('sets the standalone profile env and none of the settings it forbids', () => {
-    const console = one(render(modes.bundled), 'Deployment', 'qa-console').spec.template.spec.containers[0]
+    const console = one(render(modes.bundled, ['observer.enabled=false']), 'Deployment', 'qa-console').spec.template.spec.containers[0]
     const env = Object.fromEntries(console.env.map((item: K8s) => [item.name, item.value]))
     expect(env).toMatchObject({ OK_CONSOLE_PROFILE: 'standalone', OK_CONSOLE_LOCAL_IDENTITY_ENABLED: 'true', OK_CONSOLE_SESSION_STORE_MODE: 'postgres',
       OK_CONSOLE_LOCAL_ACCESS_MODE: 'disabled', OK_CONSOLE_LOCAL_TLS_CERT_FILE: '/run/secrets/ok-console/tls/tls.crt',
@@ -272,13 +328,52 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', () => {
     expect(envOf(['addOns.enabled=null']).OK_CONSOLE_ADDONS ?? '').toBe('')
   })
 
+  it('installs with no values at all: default image, localhost origin, bundled PostgreSQL, browser setup', () => {
+    // A release pins observer.image in values.yaml; this stands in for that pin.
+    const docs = render([], [observerImage])
+    const console = one(docs, 'Deployment', 'qa-console').spec.template.spec.containers[0]
+    expect(console.image).toMatch(/^ghcr\.io\/openkubes\/ok-console:/)
+    expect(console.env).toContainEqual({ name: 'OK_CONSOLE_ORIGIN', value: 'https://localhost:8443' })
+    expect(byKind(docs, 'StatefulSet').map((doc: K8s) => doc.metadata.name)).toEqual(['qa-postgresql'])
+    const ingress = render([], [observerImage, 'ingress.enabled=true', 'ingress.host=console.example.test'])
+    expect(one(ingress, 'Deployment', 'qa-console').spec.template.spec.containers[0].env).toContainEqual({ name: 'OK_CONSOLE_ORIGIN', value: 'https://console.example.test' })
+  })
+
+  it('observes its own cluster out of the box over a per-installation trust with the local identity (Option A)', () => {
+    const docs = render(modes.bundled)
+    const env = Object.fromEntries(one(docs, 'Deployment', 'qa-console').spec.template.spec.containers[0].env.map((item: K8s) => [item.name, item.value]))
+    expect(env).toMatchObject({ OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes', OK_CONSOLE_ENVIRONMENT_ID: 'local',
+      OK_CONSOLE_OBSERVED_STATE_URL: 'https://ok-console-observer.okc.svc:8443/api/console-observed-state/v0alpha2' })
+    const observer = Object.fromEntries(one(docs, 'Deployment', 'ok-console-observer').spec.template.spec.containers[0].env.map((item: K8s) => [item.name, item.value]))
+    expect(observer).toMatchObject({ OK_OBSERVER_TLS_CLIENT_IDENTITY: 'dns:ok-console.local.svc', OK_OBSERVER_ENVIRONMENT_ID: 'local', OK_OBSERVER_HOSTING_ROLE: 'management' })
+    const server = secretData(docs, 'ok-console-observer-tls')
+    const client = secretData(docs, 'qa-observer-client')
+    // The CA key is discarded: only certificates and the two leaf keys are stored.
+    expect(Object.keys(server).sort()).toEqual(['client-ca.crt', 'tls.crt', 'tls.key'])
+    expect(Object.keys(client).sort()).toEqual(['ca.crt', 'tls.crt', 'tls.key'])
+    expect(client['ca.crt']).toBe(server['client-ca.crt'])
+    const ca = new X509Certificate(server['client-ca.crt'])
+    const clientCert = new X509Certificate(client['tls.crt'])
+    const serverCert = new X509Certificate(server['tls.crt'])
+    // Exactly one DNS SAN and no URI SAN: never a SPIFFE workload identity.
+    expect(clientCert.subjectAltName).toBe('DNS:ok-console.local.svc')
+    expect(serverCert.subjectAltName).toContain('DNS:ok-console-observer.okc.svc')
+    expect(serverCert.subjectAltName).not.toContain('ok-console.local.svc')
+    expect(clientCert.verify(ca.publicKey) && serverCert.verify(ca.publicKey)).toBe(true)
+    // A second, independent installation gets its own CA: its Console certificate is not trusted by this observer.
+    const other = secretData(render(modes.bundled), 'qa-observer-client')
+    expect(other['ca.crt']).not.toBe(server['client-ca.crt'])
+    expect(new X509Certificate(other['tls.crt']).verify(ca.publicKey)).toBe(false)
+    expect(renderFails(modes.bundled, ['producer.enabled=true', 'producer.clientTlsSecret=x'])).toMatch(/not both/)
+    expect(renderFails(modes.bundled, ['observer.tls.clientIdentity=spiffe://openkubes.io/ns/okc/sa/console'])).toMatch(/local identity/)
+    expect(renderFails(modes.bundled, ['observer.tls.existingSecret=mine'])).toMatch(/generated by this chart/)
+  })
+
   it('fails closed on missing or unsafe settings', () => {
-    expect(renderFails(['bundled-values.yaml'], ['console.origin='])).toMatch(/console.origin is required/)
     expect(renderFails(['bundled-values.yaml'], ['console.origin=http://console.example.test'])).toMatch(/exact HTTPS origin/)
-    expect(renderFails(['bundled-values.yaml'], ['image.tag='])).toMatch(/image.digest or image.tag is required/)
     expect(renderFails(['bundled-values.yaml'], ['postgresql.mode=sqlite'])).toMatch(/bundled or external/)
     expect(renderFails(['external-values.yaml'], ['postgresql.external.existingSecret='])).toMatch(/existingSecret is required/)
-    expect(renderFails(['bundled-values.yaml'], ['producer.enabled=true'])).toMatch(/clientTlsSecret is required/)
-    expect(renderFails(['bundled-values.yaml'], ['producer.enabled=true', 'producer.clientTlsSecret=x'])).toMatch(/environmentId is required/)
+    expect(renderFails(['bundled-values.yaml'], ['observer.enabled=false', 'producer.enabled=true'])).toMatch(/clientTlsSecret is required/)
+    expect(renderFails(['bundled-values.yaml'], ['observer.enabled=false', 'producer.enabled=true', 'producer.clientTlsSecret=x'])).toMatch(/environmentId is required/)
   })
 })

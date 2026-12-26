@@ -46,6 +46,24 @@ afterEach(async () => {
 })
 
 describe('OK-163 Console session HTTP boundary', () => {
+  it('extends an opted-in idle deadline only after a same-origin CSRF-checked activity request', async () => {
+    const issued = store.create({ subject, scope, permissions })
+    const context = { ...store.resolve(issued.cookie, { touch: false }), securityPolicyRevision: 'policy-revision' }
+    const resolve = vi.fn(async () => context)
+    const sessionStore = { resolve, getSecurityPolicy: () => ({}) }
+    const request = { method: 'POST', headers: { cookie: issued.cookie, origin: expectedOrigin, 'x-csrf-token': issued.csrfToken } }
+    const response = { writeHead: vi.fn(), end: vi.fn() }
+    const options = { request, response, pathname: '/api/console/v0/auth/session/activity',
+      correlationId: 'corr-session-http', sessionStore, expectedOrigin }
+    await handleSessionHttp({ ...options, request: { ...request, headers: { ...request.headers, origin: 'https://other.invalid' } } })
+    expect(response.writeHead).toHaveBeenLastCalledWith(403, expect.anything())
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(issued.cookie, { touch: false })
+    resolve.mockClear()
+    await handleSessionHttp(options)
+    expect(resolve.mock.calls).toEqual([[issued.cookie, { touch: false }], [issued.cookie, { activity: true }]])
+    expect(response.writeHead).toHaveBeenLastCalledWith(204, expect.anything())
+  })
+
   it('returns only the browser-safe session projection for a valid cookie', async () => {
     const issued = store.create({ subject, scope, permissions })
     const response = await fetch(`${baseUrl}/api/console/v0/auth/session`, { headers: { Cookie: issued.cookie } })

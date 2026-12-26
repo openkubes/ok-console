@@ -1,8 +1,9 @@
 import type { NodeItem, ObservedResourceInventory } from '../../../bff/resourceInventory.mjs'
 
-// A complete, closed openkubes.resource-inventory/v1 sample covering all twelve kinds with derivable relationships:
+// A complete, closed openkubes.resource-inventory/v1 sample covering all nineteen kinds with derivable relationships:
 // Deployment → ReplicaSet → Pod, CronJob → Job → Pod, StatefulSet → Pod, DaemonSet → Pod, Service selector → Pods,
-// PVC used by a StatefulSet, and Events about Pods and Deployments. Used by fixture mode, unit tests and e2e.
+// Ingress → Service, HorizontalPodAutoscaler → Deployment, PodDisruptionBudget and NetworkPolicy selectors → Pods,
+// PersistentVolume → claim, StorageClasses, and Events about Pods and Deployments. Used by fixture mode, unit tests and e2e.
 // Only contract fields: no spec, annotations, env, command, volumes, probes, messages or Pod IPs.
 const at = (observedAt: string, minutes: number) => new Date(Date.parse(observedAt) - minutes * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
@@ -101,6 +102,43 @@ export function resourceInventoryFixture(clusterId = 'cluster-ok-shared', observ
           type: 'Warning', reason: 'FailedScheduling', count: 3, lastSeen: created(2), object: { kind: 'Pod', name: 'reindex-pv8qd', namespace: 'batch' } },
         { name: 'web.181a2b3e', namespace: 'demo', uid: 'event-scaling-uid', createdAt: created(900), labels: {}, ownerRefs: [],
           type: 'Normal', reason: 'ScalingReplicaSet', count: 1, lastSeen: created(899), object: { kind: 'Deployment', name: 'web', namespace: 'demo' } },
+      ]),
+      ingresses: observed([
+        { name: 'web', namespace: 'demo', uid: 'web-ing-uid', createdAt: created(900), labels: { app: 'web' }, ownerRefs: [],
+          className: 'nginx', hosts: ['demo.example.com'], services: ['web'], tls: true, external: ['203.0.113.20'] },
+        { name: 'api', namespace: 'shop', uid: 'api-ing-uid', createdAt: created(600), labels: { app: 'api' }, ownerRefs: [],
+          className: 'nginx', hosts: ['api.example.com'], services: ['api'], tls: false, external: ['203.0.113.20'] },
+      ]),
+      networkpolicies: observed([
+        { name: 'default-deny-ingress', namespace: 'demo', uid: 'demo-deny-uid', createdAt: created(1300), labels: {}, ownerRefs: [],
+          podSelector: {} as Record<string, string>, selectorExpressions: 0, policyTypes: ['Ingress' as const], ingressRules: 0, egressRules: null },
+        { name: 'allow-web', namespace: 'demo', uid: 'allow-web-uid', createdAt: created(900), labels: {}, ownerRefs: [],
+          podSelector: { app: 'web' }, selectorExpressions: 0, policyTypes: ['Ingress'], ingressRules: 1, egressRules: null },
+      ]),
+      horizontalpodautoscalers: observed([
+        { name: 'web', namespace: 'demo', uid: 'web-hpa-uid', createdAt: created(900), labels: {}, ownerRefs: [],
+          target: { kind: 'Deployment', name: 'web' }, minReplicas: 2, maxReplicas: 5, currentReplicas: 2, desiredReplicas: 2,
+          conditions: [{ type: 'AbleToScale', status: 'True' }, { type: 'ScalingActive', status: 'True' }, { type: 'ScalingLimited', status: 'False' }] },
+      ]),
+      poddisruptionbudgets: observed([
+        { name: 'db', namespace: 'demo', uid: 'db-pdb-uid', createdAt: created(1200), labels: { app: 'db' }, ownerRefs: [],
+          selector: { app: 'db' }, selectorExpressions: 0, minAvailable: '1', maxUnavailable: null,
+          currentHealthy: 1, desiredHealthy: 1, disruptionsAllowed: 0, expectedPods: 1 },
+      ]),
+      serviceaccounts: observed([
+        ...['demo', 'shop', 'batch'].map((namespace, index) => ({ name: 'default', namespace, uid: `${namespace}-default-sa-uid`, createdAt: created(10_000 - index),
+          labels: {}, ownerRefs: [], automountToken: null })),
+        { name: 'web', namespace: 'demo', uid: 'web-sa-uid', createdAt: created(900), labels: { app: 'web' }, ownerRefs: [], automountToken: false },
+      ]),
+      persistentvolumes: observed([
+        { name: 'pvc-data-db-0', uid: 'pvc-data-db-0-pv-uid', createdAt: created(1200), labels: {}, ownerRefs: [], phase: 'Bound', capacity: '10Gi',
+          accessModes: ['ReadWriteOnce'], reclaimPolicy: 'Delete', storageClass: 'longhorn', volumeMode: 'Filesystem', claim: { namespace: 'demo', name: 'data-db-0' } },
+      ]),
+      storageclasses: observed([
+        { name: 'longhorn', uid: 'longhorn-sc-uid', createdAt: created(20_000), labels: {}, ownerRefs: [], provisioner: 'driver.longhorn.io',
+          reclaimPolicy: 'Delete', volumeBindingMode: 'Immediate', allowVolumeExpansion: true, isDefault: true },
+        { name: 'local-path', uid: 'local-path-sc-uid', createdAt: created(20_000), labels: {}, ownerRefs: [], provisioner: 'rancher.io/local-path',
+          reclaimPolicy: 'Delete', volumeBindingMode: 'WaitForFirstConsumer', allowVolumeExpansion: false, isDefault: false },
       ]),
     },
   }

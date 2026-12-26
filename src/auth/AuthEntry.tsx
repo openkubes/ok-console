@@ -94,11 +94,12 @@ function SessionReview({ session, title, onEnter, onBack }: { session: Prototype
   </>
 }
 
-function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStartOidc, onAuthenticateLocal, onAuthenticateOrdinary, serviceError, onRetry }: {
+function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStartOidc, onAuthenticateLocal, onAuthenticateOrdinary, exceptionalAccess = true, serviceError, onRetry }: {
   onAuthenticated: (session: PrototypeSession) => void
   authMode?: AuthMode
   onStartOidc?: () => void
   onAuthenticateOrdinary?: (credentials: LocalAccessCredentials) => Promise<PrototypeSession>
+  exceptionalAccess?: boolean
   onAuthenticateLocal?: (credentials: LocalAccessCredentials) => Promise<PrototypeSession>
   serviceError?: string
   onRetry?: () => void
@@ -114,7 +115,7 @@ function ExceptionalAuthEntry({ onAuthenticated, authMode = 'prototype', onStart
   const [authenticating, setAuthenticating] = useState(false)
   const live = authMode !== 'prototype'
   const oidcEnabled = authMode === 'oidc' || authMode === 'breakglass'
-  const localEnabled = authMode === 'bootstrap' || authMode === 'breakglass'
+  const localEnabled = (authMode === 'bootstrap' || authMode === 'breakglass') && exceptionalAccess
   const availableProviders = live ? (oidcEnabled ? providers.slice(0, 1) : []) : providers
   const localTitle = authMode === 'bootstrap' ? 'Bootstrap access' : authMode === 'breakglass' ? 'Break-glass access' : 'Bootstrap / break-glass'
   const localSource = authMode === 'bootstrap' ? 'Local Bootstrap' : authMode === 'breakglass' ? 'Local Break-glass' : 'Local bootstrap / break-glass'
@@ -288,13 +289,17 @@ function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError
   const [notice, setNotice] = useState('')
   const [pending, setPending] = useState(false)
   const [enrolling, setEnrolling] = useState(false)
-  const submit = async (event: FormEvent) => {
+  // An explicit enrolment action for accounts without an authenticator where the policy makes it optional (isolated
+  // development). The server ignores it for enrolled accounts and already forces enrolment where one is required.
+  const submit = async (event: FormEvent, setUpAuthenticator = false) => {
     event.preventDefault()
     if (pending) return
     setPending(true)
     setError(''); setNotice('')
     try {
-      const session = await onAuthenticateLocal?.({ username, password, reason: '', ...(code ? { code } : {}) })
+      const credentials: LocalAccessCredentials & { enrolMfa?: true } = { username, password, reason: '',
+        ...(code ? { code } : setUpAuthenticator ? { enrolMfa: true } : {}) }
+      const session = await onAuthenticateLocal?.(credentials)
       if (!session) throw new Error()
       setPassword('')
       onAuthenticated(session)
@@ -308,16 +313,20 @@ function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError
     onDone={() => { setEnrolling(false); setNotice('Authenticator enrolled. Sign in with your password and the next code from your authenticator.') }}/>
   return <>
     {onBack && <button className="auth-back" type="button" onClick={onBack}>← Back to sign-in</button>}
-    <div className="auth-heading"><span className="auth-kicker">Local sign-in</span><h1>Sign in to <BrandShortName/></h1><p>{onBack ? 'Enter your Local username and password.' : federated ? 'Local sign-in requires your password and a possession factor: an authenticator code or an approved client certificate.' : 'Local development · ok-local · password and authenticator code (TOTP). No external identity provider is required.'}</p></div>
+    <div className="auth-heading"><span className="auth-kicker">Local sign-in</span><h1>Sign in to <BrandShortName/></h1><p>{onBack ? 'Enter your Local username and password.' : federated ? 'Local sign-in requires your password and a possession factor: an authenticator code or an approved client certificate.' : 'Local account: your username and password, plus an authenticator code (TOTP) when your organization requires one.'}</p></div>
     {serviceError && <div className="auth-error" role="alert">{serviceError}{onRetry && <button type="button" className="auth-text-button" onClick={onRetry}>Retry session check</button>}</div>}
     {federated && <button className="auth-primary" type="button" onClick={federated}>Continue with identity provider</button>}
     <form className="auth-local-form" onSubmit={submit}>
       <label><span>Username</span><input required value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" maxLength={32}/></label>
       <label><span>Password</span><input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" maxLength={256}/></label>
-      <label><span>Authenticator code</span><input aria-label="Authenticator code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}/><small>First sign-in without an authenticator: leave empty to enrol one.</small></label>
+      <label><span>Authenticator code</span><input aria-label="Authenticator code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}/><small>Optional unless your organization requires TOTP. Required and no authenticator yet? Leave it empty to set one up.</small></label>
+
       {notice && <div className="auth-note" role="status">{notice}</div>}
       {error && <div className="auth-error" role="alert">{error}</div>}
       <button className="auth-primary" disabled={pending} type="submit">{pending ? 'Signing in…' : 'Sign in'}</button>
+      {!code && <button className="auth-text-button" type="button" disabled={pending || !username || !password}
+        onClick={event => { const form = event.currentTarget.form; if (form?.reportValidity()) void submit(event, true) }}>
+        No authenticator yet? Sign in and set one up</button>}
     </form><p className="auth-privacy">Signing in grants no Kubernetes privileges.{localUsersEnabled && <> Have a one-time code? <a href="#/set-password">Set your password</a>.</>}</p>
   </>
 }

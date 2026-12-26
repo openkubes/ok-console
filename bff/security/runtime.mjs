@@ -18,9 +18,11 @@ import { createNativeStore, nativeLocksReady } from '../nativeAccess/store.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
 import { LocalIdentity, ordinaryThrottlePool } from './localIdentity.mjs'
+import { unattendedBootstrap } from './unattendedBootstrap.mjs'
+import { hostname } from 'node:os'
 import { createLocalIdentityHttp, localIdentityPeer, validateLocalIdentityProfile, localIdentityAssurance, LOCAL_IDENTITY_ASSURANCE } from './localIdentityHttp.mjs'
 import { canonicalLocalAccess, KUBERNETES_LOCAL_PROFILE, STANDALONE_PROFILE } from '../deploymentPolicy.mjs'
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import pg from 'pg'
@@ -32,6 +34,9 @@ import { createLocalAccessHttpHandler } from './localAccessHttp.mjs'
 import { createKdf } from './kdf.mjs'
 import { createOidcHttpHandler, createOidcProtocolClient, createStaticOidcIdentityMapper } from './oidc.mjs'
 import { PostgresOidcTransactionStore } from './oidcTransactionStore.mjs'
+import { createSecuritySettingsHandler } from './securitySettingsHttp.mjs'
+import { createSecurityPolicyStore } from './securityPolicyStore.mjs'
+import { isOrdinarySession, loadSecurityPolicy, securityLifetimesFor, securityPolicyAllows, settingsPermission } from './securityPolicy.mjs'
 import { PostgresSessionStore } from './postgresSessionStore.mjs'
 import { sessionMeetsRequiredAmr, validateSessionCreationInput, validSessionString } from './session.mjs'
 import { federatedEntries, nativeEntries } from './directory.mjs'
@@ -293,6 +298,8 @@ export const createSessionRuntime = async ({
   let identity
   const kdfs = []
   const mode = env.OK_CONSOLE_SESSION_STORE_MODE ?? 'disabled'
+  const requiredAmr = env.OK_CONSOLE_OIDC_REQUIRED_AMR === undefined ? [] : env.OK_CONSOLE_OIDC_REQUIRED_AMR.split(',')
+  const securityPolicy = loadSecurityPolicy(env, { ordinaryLocal, requiredAmr, fixtureOidcSessions })
   const profileFile = env.OK_CONSOLE_KUBECONFIG_PROFILES_FILE
   const accessFile = env.OK_CONSOLE_LOCAL_GATEWAY_PROFILE_FILE
   if (isolatedLocal && profileFile !== undefined) {
@@ -326,6 +333,8 @@ export const createSessionRuntime = async ({
   const tenantId = required(env, 'OK_CONSOLE_TENANT_ID')
   const deploymentEpoch = required(env, 'OK_CONSOLE_SESSION_EPOCH')
   const authorizationRevision = required(env, 'OK_CONSOLE_AUTHORIZATION_REVISION')
+  const oidcTransactionEpoch = securityPolicy
+    ? createHash('sha256').update(JSON.stringify([securityPolicy.revision, deploymentEpoch])).digest('hex') : deploymentEpoch
   // ADR-046 amendment (final access model): the central protected-namespace list (Developer assignment targets only).
   let protectedNamespaces
   try { protectedNamespaces = protectedNamespacesFrom(env) } catch { throw new SessionRuntimeConfigurationError('OK_CONSOLE_PROTECTED_NAMESPACES is invalid.') }
@@ -360,23 +369,28 @@ export const createSessionRuntime = async ({
   }
   // Optional: authentication methods every OIDC sign-in must prove in its signed ID token, e.g. "pwd,otp". Enforced at
   // sign-in and on every persisted OIDC session (sessionMeetsRequiredAmr), including sessions created before.
-  const requiredAmr = env.OK_CONSOLE_OIDC_REQUIRED_AMR === undefined ? [] : env.OK_CONSOLE_OIDC_REQUIRED_AMR.split(',')
   if (requiredAmr.length > 8 || requiredAmr.some(value => !/^[A-Za-z0-9_-]{1,32}$/.test(value))) {
     throw new SessionRuntimeConfigurationError('OK_CONSOLE_OIDC_REQUIRED_AMR must list one to eight authentication methods.')
   }
   const pool = poolFactory({ ...poolOptions, connectionString })
   let localPool = pool
+  const securityPolicyStore = createSecurityPolicyStore({ floor: securityPolicy, pool, environmentId, tenantId, deploymentEpoch })
   pool.on?.('error', error => {
     console.error(JSON.stringify({ event: 'PG_POOL_FAILED', errorCode: startErrorCode(classifyPgError(error)) }))
   })
   const allowedMethods = fixtureOidcSessions ? ['OIDC'] : allowedSessionMethods(env, ordinaryLocal)
   let sessionStore
   try {
+    if (securityPolicy?.management === 'console') await securityPolicyStore.current()
     sessionStore = storeFactory({
       pool,
       codec,
       deploymentEpoch,
       allowedMethods,
+      ...(securityPolicy ? {
+        lifetimesFor: (method, revision, policy) => securityLifetimesFor(policy, method, revision),
+        getSecurityPolicy: securityPolicyStore.current,
+      } : {}),
       authorizationRevisionValidator: async (input) => {
         if (ordinaryLocal && input.revision.startsWith('local:')) {
           return identity.current({ subject: { id: input.subjectId, method: 'Local' }, authorizationRevision: input.revision })
@@ -384,7 +398,9 @@ export const createSessionRuntime = async ({
         return exactRevision(authorizationRevision)(input)
       },
       // options.enrolment is set only by the Local MFA enrolment operations (localIdentityHttp.mjs).
-      contextValidator: async (context, database, options) => sessionMeetsRequiredAmr(context, requiredAmr)
+      contextValidator: async (context, database, options) => (!isOrdinarySession(context.subject.method)
+        || securityPolicyAllows(await securityPolicyStore.current(database), context))
+        && sessionMeetsRequiredAmr(context, requiredAmr)
         && (context.subject.method !== 'Local' || Boolean(ordinaryLocal && identity && await identity.current(context, database, options))),
     })
   } catch (error) {
@@ -399,12 +415,42 @@ export const createSessionRuntime = async ({
     const { decision, context } = await sessionStore.authorizeContext(cookie, input, { touch })
     return { ...decision, sessionId: context?.sessionId }
   }
-  const investigationAuthorizer = ({ request, starting }) => sessionStore.authorizeContext(
+  // A mounted mapping can revoke a grant before the next rollout. Never
+  // elevate an old session if a new grant appears in the projected file.
+  const currentOkai = async pending => {
+    const value = await pending
+    const { context } = value
+    if (env.OK_CONSOLE_OKAI_ENABLED !== 'true' || context?.subject.method !== 'OIDC') return value
+    try {
+      const current = parseIdentityMappings(await secretFile(required(env, 'OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE'),
+        'OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE', fileReader), env.OK_CONSOLE_OIDC_PROVIDER_ID, environmentId)
+      const mapping = current.find(m => m.providerSubject === context.subject.subjectId)
+      if (mapping?.identityId === context.subject.id && mapping.tenantIds.includes(tenantId) &&
+          context.permissions.every(permission => mapping.permissions.includes(permission))) return value
+    } catch { /* Missing or malformed mapping denies this operation. */ }
+    return { decision: { allowed: false, reason: 'PERMISSION_DENIED' } }
+  }
+  const investigationAuthorizer = ({ request, starting }) => currentOkai(sessionStore.authorizeContext(
     request.headers.cookie,
     authorizationRequest('evidence.read'),
     // R1: investigations are not assignment-scoped yet, so they require unrestricted inventory visibility (fail closed).
     { additionalPermissions: starting ? ['clusters.read', UNRESTRICTED_INVENTORY] : [UNRESTRICTED_INVENTORY] },
-  )
+  ))
+  const securitySettingsHandler = securityPolicy ? createSecuritySettingsHandler({
+    floor: securityPolicy, store: securityPolicyStore, identity: () => identity, expectedOrigin, oidcProvider: env.OK_CONSOLE_OIDC_PROVIDER_ID,
+    authorize: async request => {
+      const value = await sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(settingsPermission))
+      if (value.context?.subject.method !== 'OIDC') return value
+      try {
+        const mappings = parseIdentityMappings(await secretFile(required(env, 'OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE'),
+          'OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE', fileReader), env.OK_CONSOLE_OIDC_PROVIDER_ID, environmentId)
+        const subject = value.context.subject
+        const mapped = mappings.find(item => item.providerSubject === subject.subjectId)
+        if (mapped?.identityId === subject.id && mapped.permissions.includes(settingsPermission) && mapped.tenantIds.includes(tenantId)) return value
+      } catch { /* Missing or invalid mapping denies Settings access. */ }
+      return { decision: { allowed: false } }
+    },
+  }) : null
   let oidcHandler = null
   let enrollment = null
   let kubeconfig = null
@@ -448,7 +494,7 @@ export const createSessionRuntime = async ({
       if (!BASE64_32_BYTE_KEY_PATTERN.test(auditPepper)) throw new SessionRuntimeConfigurationError('The authentication audit pepper file is invalid.')
       authenticationAuditPepper = Buffer.from(auditPepper, 'base64')
       authenticationAudit = authenticationAuditFactory({ pool, pepper: authenticationAuditPepper })
-      const transactionStore = transactionStoreFactory({ pool, codec, deploymentEpoch })
+      const transactionStore = transactionStoreFactory({ pool, codec, deploymentEpoch: oidcTransactionEpoch })
       const identityMapper = createStaticOidcIdentityMapper({
         providerId,
         environmentId,
@@ -461,6 +507,8 @@ export const createSessionRuntime = async ({
         transactionStore,
         sessionStore,
         identityMapper,
+        securityReauthentication: securityPolicy?.management === 'console' ? securitySettingsHandler : null,
+        policyRevision: securityPolicy ? async () => (await securityPolicyStore.current()).revision : null,
         redirectUri,
         successRedirect,
         audit: (event) => authenticationAudit.record(event),
@@ -575,7 +623,9 @@ export const createSessionRuntime = async ({
         recoveryEnabled: env.OK_CONSOLE_LOCAL_IDENTITY_RECOVERY_ENABLED === 'true',
         // Mandatory Local TOTP, sealed with the session envelope keys. The OK-258 Kubernetes profile keeps its own
         // possession factor (pinned client certificate) or its DEV-only single-operator waiver.
-        totp: !kubernetesLocal, codec, clock,
+        totp: !kubernetesLocal, totpRequired: securityPolicy?.localTotp !== 'disabled',
+        securitySettings: Boolean(securityPolicy), getSecurityPolicy: securityPolicyStore.current, codec, clock,
+        okai: env.OK_CONSOLE_OKAI_ENABLED === 'true',
         ...(env.OK_CONSOLE_PROFILE === STANDALONE_PROFILE ? { assurance: ['Password'] } : {}),
         ...(kubernetesLocal ? { assurance: localIdentityAssurance(env) === LOCAL_IDENTITY_ASSURANCE.passwordSingleOperator
           ? ['Password', 'KubernetesDevelopment']
@@ -585,6 +635,19 @@ export const createSessionRuntime = async ({
         access: () => accessAssignments,
         // Administrators see credentials of an earlier access-profile revision as Inactive (OK-214 S1).
         ...(accessFile ? { credentialRevision: async () => (await loadAccessProfile(accessFile)).revision } : {}) })
+      // Before any first administrator: a fresh installation starts with the deployment's Local TOTP minimum.
+      if (securityPolicy?.management === 'console' && !kubernetesLocal) {
+        await securityPolicyStore.initialize({ initialized: async () => (await localPool.query(`SELECT s.initialized
+          OR EXISTS (SELECT 1 FROM ok_identity.accounts) AS done FROM ok_identity.state s WHERE s.singleton`)).rows[0]?.done !== false })
+      }
+      // Unattended first administrator (standalone only): a no-op once the installation is initialized.
+      if (env.OK_CONSOLE_LOCAL_BOOTSTRAP_DIR !== undefined) {
+        if (env.OK_CONSOLE_PROFILE !== STANDALONE_PROFILE || !env.OK_CONSOLE_LOCAL_BOOTSTRAP_DIR.startsWith('/')) {
+          throw new SessionRuntimeConfigurationError('The bootstrap Secret is supported only by the standalone profile.')
+        }
+        await unattendedBootstrap({ identity, pool: localPool, directory: env.OK_CONSOLE_LOCAL_BOOTSTRAP_DIR,
+          scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision, host: hostname() })
+      }
       localIdentityHandler = createLocalIdentityHttp({ identity, sessions: sessionStore, expectedOrigin, allowPeer: allowLocalPeer, management: !kubernetesLocal,
         ...(canonicalLocal ? { ready: localRoleReady } : {}),
         audit: (event) => authenticationAudit.record(event) })
@@ -771,11 +834,14 @@ export const createSessionRuntime = async ({
     expectedOrigin,
     authorizer,
     investigationAuthorizer,
+    ...(env.OK_CONSOLE_OKAI_ENABLED === 'true' ? { okai: { pool, codec, identity,
+      authorize: request => currentOkai(sessionStore.authorizeContext(request.headers.cookie, authorizationRequest('okai.settings.manage'))) } } : {}),
     oidcHandler,
     localAccessHandler,
     nativeAccessHandler: nativeAccess?.handler ?? null,
     authenticationAudit,
     localIdentityHandler,
+    securitySettingsHandler,
     ready,
     close: async () => {
       if (closed) return

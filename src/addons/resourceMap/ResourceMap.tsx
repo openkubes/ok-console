@@ -33,7 +33,7 @@ function Topology({ inventory, clusterId, clusterName, namespace }: { inventory:
   const count = (key: Category) => graph.nodes.filter(node => node.category === key).length
   return <>
     <p className="addon-explainer" role="note"><strong>Declared relationships, not traffic.</strong> Every connector comes from a field of a
-      Kubernetes object: an owner reference, a Service label selector, a StatefulSet's governing Service or the Node a Pod is scheduled on. The map
+      Kubernetes object: an owner reference, a Service label selector, a StatefulSet's governing Service, the Node a Pod is scheduled on, an Ingress backend, or a claim's volume and storage class. The map
       does not show which connections actually happen on the network.</p>
     {graph.missing.length > 0 && <p className="data-warning" role="note">Not on this map: {graph.missing.map(item =>
       `${kindMeta(item.kind).label} (${(NOT_RELEASED[item.status] ?? item.status).toLowerCase()})`).join(', ')}. Relationships to them are not drawn.</p>}

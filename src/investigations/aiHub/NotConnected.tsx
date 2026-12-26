@@ -40,8 +40,13 @@ export default function OkAiNotConnected({ availability, onRetry }: { availabili
       </ul>
     </section>
     <section className="panel" aria-labelledby="okai-setup">
-      <h2 id="okai-setup">Set up OK AI (Super Admin)</h2>
-      {configured
+      <h2 id="okai-setup">{denied ? 'Access to investigations' : 'Set up OK AI (Super Admin)'}</h2>
+      {denied
+        ? <ul>
+          <li>Local account: sign out and sign in again with your authenticator code. Without an authenticator yet, use “No authenticator yet? Sign in and set one up” on the sign-in page.</li>
+          <li>OIDC account: a Super Admin grants evidence and unrestricted inventory access in the installation mapping.</li>
+        </ul>
+        : configured
         ? <ul>
           <li>Console-managed OK AI: activate a provider in Settings → OK AI.</li>
           <li>Check that the Console reaches the model endpoint and the observed-state Producer, and that the opted-in
@@ -57,7 +62,9 @@ export default function OkAiNotConnected({ availability, onRetry }: { availabili
           </ul>
           <p>The chart README, section “Opt-in Ask OKAI”, lists every value.</p>
         </>}
-      <div className="okai-hub-actions"><a className="primary-button okai-hub-action" href="#/settings/ok-ai">Open OK AI Settings</a></div>
+      <div className="okai-hub-actions">{denied
+        ? <a className="primary-button okai-hub-action" href="#/settings/security">Open Security Settings</a>
+        : <a className="primary-button okai-hub-action" href="#/settings/ok-ai">Open OK AI Settings</a>}</div>
     </section>
   </section>
 }

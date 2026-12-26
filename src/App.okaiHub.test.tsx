@@ -107,6 +107,9 @@ describe('OK AI Hub discoverability (product build)', () => {
     expect(hubLink()).toHaveTextContent('Not authorized')
     expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Open Ask OKAI' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Access to investigations' })).toBeInTheDocument()
+    expect(screen.queryByText(/activate a provider/)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open Security Settings' })).toHaveAttribute('href', '#/settings/security')
   })
 
   it('offers no Hub to break-glass sessions, even with OKAI enabled', async () => {

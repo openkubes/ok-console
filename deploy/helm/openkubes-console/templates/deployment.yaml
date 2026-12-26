@@ -64,10 +64,11 @@ spec:
   template:
     metadata:
       labels: {{- include "okc.selector" (list . "console") | nindent 8 }}
-      {{- if $registration.enabled }}
       annotations:
+        checksum/pki: {{ include "okc.pkiInputs" . }}
+        {{- if $registration.enabled }}
         checksum/enrollment: {{ include (print $.Template.BasePath "/registration.yaml") . | sha256sum }}
-      {{- end }}
+        {{- end }}
     spec:
       serviceAccountName: {{ include "okc.console" . }}
       automountServiceAccountToken: false

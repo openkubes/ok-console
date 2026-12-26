@@ -860,3 +860,5 @@ fieldset legend,
 .registration-status[data-tone='danger'] { border-color: var(--ui-danger); background: var(--ui-danger-bg); }
 .registration-status span { color: var(--muted); }
 .registration-status code { justify-self: start; font-family: var(--ui-font-mono); font-size: 12px; }
+.registration-setup-values { overflow-x: auto; padding: 12px 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--ui-surface-raised); font-size: 11px; line-height: 1.5; }
+.registration-setup > .panel + .panel { margin-top: 16px; }

@@ -50,6 +50,7 @@ const secretData = (docs: Doc[], name: string) => Object.fromEntries(Object.entr
 const migrateContainer = (docs: Doc[]) => one(docs, 'Deployment', 'qa-console').spec.template.spec.initContainers
   .find((container: K8s) => container.name === 'migrate')
 const H = '0'.repeat(64)
+const GOLDEN_PKI_INPUTS = 'e6ee96fbb7b6dfb2f027aec13074e0c207a16a07676b1994feb7bc85fb1f5afb'
 const registration = ['observer.enabled=false', 'producer.enabled=true', 'producer.clientTlsSecret=console-producer-client', 'console.environmentId=lab',
   'registration.enabled=true', 'registration.producerChart.archive=https://charts.example.test/producer-0.8.0.tgz',
   `registration.producerChart.sha256=${H}`, `registration.producerChart.image=registry.example.test/producer@sha256:${H}`,
@@ -254,6 +255,39 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
       const consoleContainer = spec.containers[0]
       expect(JSON.stringify(consoleContainer)).not.toMatch(/postgres-password|admin-password|admin-username|runtime-password/)
     }
+  })
+
+  it('rolls PostgreSQL and the Console when the certificate names change (new chart CA)', () => {
+    const pki = (sets: string[] = []) => {
+      const docs = render(modes.bundled, sets)
+      return { inputs: one(docs, 'Secret', 'qa-tls').metadata.annotations['openkubes.io/pki-inputs'],
+        postgresql: one(docs, 'StatefulSet', 'qa-postgresql').spec.template.metadata.annotations['checksum/pki'],
+        console: one(docs, 'Deployment', 'qa-console').spec.template.metadata.annotations['checksum/pki'] }
+    }
+    const before = pki()
+    // Golden value: the hash of the certificate names must never change for unchanged names, or every installation
+    // would be re-issued a new CA on upgrade.
+    expect(before.inputs).toBe(GOLDEN_PKI_INPUTS)
+    expect(before.postgresql).toBe(before.inputs)
+    expect(before.console).toBe(before.inputs)
+    // Enabling registration adds the receiver host to the Console certificate: the set is re-issued, both roll.
+    const after = pki(['registration.enabled=true', 'registration.outbound.url=https://receiver.example.test:30789/api/cluster-connection/v0alpha1/observations'])
+    expect(after.inputs).not.toBe(before.inputs)
+    expect(after.postgresql).toBe(after.inputs)
+    expect(after.console).toBe(after.inputs)
+  })
+
+  it('enables registration with the receiver URL alone: the release pins the vendored Producer chart and image', () => {
+    const url = 'https://receiver.example.test:30789/api/cluster-connection/v0alpha1/observations'
+    const docs = render(modes.bundled, ['registration.enabled=true', `registration.outbound.url=${url}`, observerImage])
+    const { chart } = JSON.parse(one(docs, 'ConfigMap', 'qa-console-enrollment').data['enrollment.json'])
+    // The archive is the release of the Producer chart this chart vendors (charts/), so both move together.
+    const vendored = /^version: (\S+)$/m.exec(readFileSync(new URL('./openkubes-console/charts/openkubes-observed-state-producer/Chart.yaml', import.meta.url), 'utf8'))![1]
+    expect(chart.archive).toBe(`https://github.com/openkubes/openkubes/releases/download/console-observer-chart-v${vendored}/openkubes-observed-state-producer-${vendored}.tgz`)
+    expect(chart.sha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(chart.image).toBe(`registry.example.test/observed-state-producer@sha256:${'b'.repeat(64)}`)
+    // Without the receiver URL the chart names the one missing value.
+    expect(renderFails(modes.bundled, ['registration.enabled=true'])).toMatch(/registration.outbound.url must be/)
   })
 
   it('configures Outbound registration: enrollment file, receiver port, certificate name and NetworkPolicy', () => {

@@ -7,6 +7,7 @@ import { ClusterAccess } from './kubeconfig/ClusterAccess'
 import { ClusterConnectionActions, useDeregisterTargets } from './enrollment/ClusterConnectionActions'
 import { useCanRegister } from './enrollment/connectionApi'
 import { RegisterObservedCluster } from './enrollment/RegisterObservedCluster'
+import { RegistrationSetup } from './enrollment/RegistrationSetup'
 import { displayValues } from './displayValues'
 import { evidenceTitle, evidenceSummary } from './evidenceDisplay'
 import { operatorWarnings } from './operatorWarnings'
@@ -58,6 +59,8 @@ const liveOkaiUi = import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff'
 const productUi = import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff' &&
   (import.meta.env.VITE_CONSOLE_AUTH_MODE === 'runtime' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local-oidc' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'oidc')
 const ProductHub = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/aiHub/Hub')) : null
+// Console 0.1.1: Register Existing Cluster stays discoverable without the enrollment service (setup steps instead).
+const productRegistrationSetup = productUi && !fixtureOkaiUi
 const ObservedAsk = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/ObservedAsk')) : null
 // The OK AI Hub landing while this installation has no usable OKAI backend (product builds only).
 const OkAiNotConnected = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/aiHub/NotConnected')) : null
@@ -412,7 +415,7 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
   })
 
   return <>
-    <PageTitle eyebrow="Fleet" title="Clusters" description="Readiness, resources and evidence for the clusters you can access." action={canRegister ? <a className="secondary-button" href="#/register"><Icon name="register"/>Register Existing Cluster</a> : undefined}/>
+    <PageTitle eyebrow="Fleet" title="Clusters" description="Readiness, resources and evidence for the clusters you can access." action={canRegister ? <a className="primary-button" href="#/register"><Icon name="register"/>Register Existing Cluster</a> : undefined}/>
     <ObservationWarning data={data}/>
     {wjaxLocalPreviewEnabled && (
       <section aria-label="W-JAX local kind lab" style={{ padding: '18px 20px', marginBottom: 18, border: '1px solid #65a5d255', borderRadius: 12, background: '#e8f5ff' }}>
@@ -893,8 +896,11 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     && policy.policy === 'fixture-read-only'
   const [session, setSession] = useState<PrototypeSession>()
   // Register entries appear only where enrollment exists, for sessions the server authorizes to register.
-  const canRegisterEnrollment = useCanRegister(Boolean(session) && policy.enrollmentAvailable === true, session ? `${session.method}:${session.identity}` : undefined)
-  const canRegister = policy.enrollmentAvailable === true && canRegisterEnrollment
+  // Product builds also ask without enrollment: the server then tells sessions allowed to register (only them) that
+  // registration is not configured, and Register Existing Cluster opens the setup steps instead of being hidden.
+  const registrationAsked = policy.enrollmentAvailable === true || (productRegistrationSetup && !session?.exceptionalMethod)
+  const canRegisterEnrollment = useCanRegister(Boolean(session) && registrationAsked, session ? `${session.method}:${session.identity}` : undefined)
+  const canRegister = registrationAsked && canRegisterEnrollment
   const [pilotSession, setPilotSession] = useState<PrototypeSession>()
   // Outcome of the session-bound readiness probe below (product builds): checking until it settles.
   // Keyed by session: a replaced session reads as 'checking' until its own probe settles (no stale state for one paint).
@@ -1162,6 +1168,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         if (!cluster) throw new Error('The cluster detail is not available yet.')
         openCluster(cluster)
       }}/>
+    : page === 'register' && canRegister ? <RegistrationSetup/>
     : <RegistrationNotConfigured/>
 
   return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>

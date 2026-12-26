@@ -308,6 +308,19 @@ export const createConsoleBffHandler = ({
         if (await enrollment.http({ request, response, pathname: url.pathname, readJson: readJsonBody,
           send: (status, payload) => sendJson(response, status, payload, requestCorrelationId) })) return
       }
+      // Registration not configured (registration.enabled=false): a session allowed to register learns that, and only that,
+      // so the Console can show it the setup steps. Everyone else gets the same denial as before; no enrollment state exists.
+      if (!enrollment && url.pathname === '/api/console/v0/enrollment' && request.method === 'GET') {
+        if (url.search) throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'Enrollment does not accept query parameters.')
+        const authorization = await authorizer({ request, pathname: url.pathname, permission: 'clusters.register' })
+        if (sessionEnded(authorization?.reason)) throw new ConsoleBffError(401, 'UNAUTHENTICATED', 'A valid Console session is required.')
+        // Same identities as the enrollment service itself: OIDC or ordinary Local, never Break Glass or Bootstrap.
+        if (!authorization?.allowed || !['OIDC', 'Local'].includes(authorization.identity?.identitySource)) {
+          throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot register clusters.')
+        }
+        sendJson(response, 200, { configured: false }, requestCorrelationId)
+        return
+      }
 
       if (url.pathname === '/api/console/v0/settings/okai' && investigationService?.settings) {
         if (request.url !== url.pathname) throw new ConsoleBffError(400, 'VALIDATION_FAILED', 'Invalid settings path.')

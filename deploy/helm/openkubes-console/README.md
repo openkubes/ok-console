@@ -204,10 +204,20 @@ navigation and pages only; every data read stays authorized per request by the C
 
 `registration.enabled=true` lets an administrator register further clusters: each runs the Producer, which pushes
 observations over mutual TLS to a separate receiver port of the Console (`registration.outbound.listenPort`, Service
-`<release>-console-receiver`). It requires Local identity (the Console serves HTTPS), the primary Producer, an HTTPS
-Producer chart archive with its sha256 and a digest-pinned Producer image, and the exact receiver URL, whose host is
-added to the Console certificate. With OIDC, `registration.terminal.clientId` and `registration.terminal.jwks` are
-required.
+`<release>-console-receiver`). It requires Local identity (the Console serves HTTPS), the primary Producer and the
+exact receiver URL, whose host is added to the Console certificate. The release pins the Producer chart archive (the
+release of the Producer chart vendored in `charts/`), its sha256 and the Producer image (`observer.image`); override
+`registration.producerChart` only to use your own mirror. With OIDC, `registration.terminal.clientId` and
+`registration.terminal.jwks` are required. Expose the receiver to the clusters you register, for example:
+
+    registration:
+      enabled: true
+      outbound:
+        url: https://console.example.com:30789/api/cluster-connection/v0alpha1/observations
+        service: {type: NodePort, nodePort: 30789}
+
+Without it, administrators allowed to register clusters (`clusters.register`) still find Register Existing Cluster on
+the Clusters page; it shows these setup steps.
 
 `accessProfiles.existingSecret` names a Secret with `profiles.json` (the kubeconfig access profiles) and the issuer
 and writer seed tokens it references under `/run/secrets/ok-console/access/`. Apply the target cluster's access setup

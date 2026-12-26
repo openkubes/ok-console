@@ -6,7 +6,7 @@ to each Producer at installation.
 */ -}}
 {{- if .Values.registration.enabled }}
 {{- $r := .Values.registration -}}
-{{- $chart := dict "archive" $r.producerChart.archive "sha256" $r.producerChart.sha256 "image" $r.producerChart.image -}}
+{{- $chart := dict "archive" $r.producerChart.archive "sha256" $r.producerChart.sha256 "image" ($r.producerChart.image | default .Values.observer.image) -}}
 {{- $outbound := dict "url" $r.outbound.url "namespace" $r.outbound.namespace "listenPort" ($r.outbound.listenPort | int) "caFile" "/run/secrets/ok-console/tls/ca.crt" -}}
 {{- with $r.outbound.receiverAddress }}{{- $_ := set $outbound "receiverAddress" . -}}{{- end }}
 {{- $enrollment := dict "chart" $chart "outbound" $outbound -}}

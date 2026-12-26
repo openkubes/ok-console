@@ -465,19 +465,21 @@ type ClusterTab = typeof CLUSTER_TABS[number] | 'Virtual Machines' | 'Access'
 
 // The cluster's own VM inventory. Absent (no KubeVirt or no configuration) hides the tab; live mode has no fixture fallback.
 function useClusterVirtualMachines(cluster: Cluster, data: PlatformSnapshot) {
-  const [loaded, setLoaded] = useState<{ key: string; inventory?: VirtualMachineInventory }>()
+  const [loaded, setLoaded] = useState<{ key: string; cluster: string; inventory?: VirtualMachineInventory }>()
   const key = data.source === 'bff' && consoleData.getVirtualMachineInventory ? `${cluster.id}:${data.generatedAt}` : undefined
   useEffect(() => {
     if (!key || !consoleData.getVirtualMachineInventory) return
     const controller = new AbortController()
     void consoleData.getVirtualMachineInventory(cluster.id, controller).then((inventory) => {
-      if (!controller.signal.aborted) setLoaded({ key, inventory })
+      if (!controller.signal.aborted) setLoaded({ key, cluster: cluster.id, inventory })
     }).catch(() => {
-      if (!controller.signal.aborted) setLoaded({ key })
+      if (!controller.signal.aborted) setLoaded({ key, cluster: cluster.id })
     })
     return () => controller.abort()
   }, [cluster.id, key])
-  return key && loaded?.key === key ? loaded.inventory : undefined
+  // A background refresh of the same cluster keeps the last answer until the new read answers, so the tab (and the
+  // user's place in it) stays; a failed read or another cluster still clears it.
+  return key && (loaded?.key === key || loaded?.cluster === cluster.id) ? loaded.inventory : undefined
 }
 
 // Evidence for an observed Deployment: its placement claim, matched to the exact observed resourceVersion.

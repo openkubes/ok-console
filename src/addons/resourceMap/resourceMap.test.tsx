@@ -226,6 +226,19 @@ describe('Resource Map add-on', () => {
     expect(screen.getByText(/out of date/)).toBeInTheDocument()
   })
 
+  it('keeps the reader\'s filters when a stale observation briefly withholds the map', async () => {
+    serve()
+    const view = render(<ResourceMap data={snapshot()} generation={1} onSessionEnded={vi.fn()}/>)
+    await screen.findByRole('group', { name: /^Resource map of / })
+    fireEvent.click(screen.getByRole('checkbox', { name: /Issues only/ }))
+    const stale = snapshot()
+    for (const cluster of stale.clusters) cluster.freshness = 'Stale'
+    view.rerender(<ResourceMap data={stale} generation={2} onSessionEnded={vi.fn()}/>)
+    expect(screen.queryByRole('checkbox', { name: /Issues only/ })).not.toBeInTheDocument()
+    view.rerender(<ResourceMap data={snapshot()} generation={3} onSessionEnded={vi.fn()}/>)
+    expect(await screen.findByRole('checkbox', { name: /Issues only/ })).toBeChecked()
+  })
+
   it('zooms with the toolbar and the keyboard', async () => {
     serve()
     await show()

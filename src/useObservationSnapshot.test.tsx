@@ -314,6 +314,27 @@ it.each(['Current', 'Stale', 'Unknown'] as const)('R2 RT1 newer snapshot supplie
   expect(result.current.detail?.revision).toBe('new-detail-revision')
 })
 
+it('keeps the last detail lifecycle while the detail is read again after a newer snapshot (BFF summaries carry none)', async () => {
+  vi.useFakeTimers()
+  const data = snapshot()
+  const detail = { ...data.clusters[0], readiness: 'Ready' as const, freshness: 'Current' as const, lifecycle: [{ label: 'Nodes', state: 'Ready' as const, detail: 'Nodes ready' }] }
+  data.clusters = [{ ...detail, lifecycle: [] }]
+  vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(data)
+  const detailFetch = vi.spyOn(consoleData, 'getCluster').mockResolvedValue(detail)
+  const { result } = renderHook(() => useObservationSnapshot(true, detail))
+  await act(async () => {})
+  expect(result.current.detail?.lifecycle).toEqual(detail.lifecycle)
+  for (let cycle = 0; cycle < 3; cycle++) {
+    let resolve!: (cluster: Cluster) => void
+    detailFetch.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(result.current.detail?.lifecycle).toEqual(detail.lifecycle) // no "Loading cluster details" in between
+    expect(result.current.detail?.freshness).toBe('Current')
+    await act(async () => { resolve(detail) })
+    expect(result.current.detail?.lifecycle).toEqual(detail.lifecycle)
+  }
+})
+
 it('per-cluster fresh sibling ages at the browser ceiling and recovers on refresh', async () => {
   vi.useFakeTimers()
   const data: PlatformSnapshot = snapshot()

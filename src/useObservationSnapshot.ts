@@ -267,10 +267,20 @@ export function useObservationSnapshot(session: unknown, selected?: Cluster, onS
   }
   const summary = data?.clusters.find(item => item.id === selected?.id)
   const loadedDetail = detail?.data.id === selected?.id ? detail : undefined
-  const basis = loadedDetail && result && loadedDetail.startedAt >= result.startedAt ? loadedDetail.data : summary ?? loadedDetail?.data ?? selected
+  const detailNewer = Boolean(loadedDetail && result && loadedDetail.startedAt >= result.startedAt)
+  // While the detail of the same cluster is read again after a newer snapshot, the summary (readiness, freshness and
+  // the other list fields) is laid over the last detail instead of replacing it: a summary without lifecycle or
+  // capabilities keeps the detail's, so the detail does not flicker to "Loading cluster details" on every refresh. The freshness
+  // verdict below stays the conservative one of both.
+  const basis = detailNewer ? loadedDetail!.data
+    : summary && loadedDetail ? { ...loadedDetail.data, ...summary,
+      lifecycle: summary.lifecycle.length ? summary.lifecycle : loadedDetail.data.lifecycle,
+      capabilities: summary.capabilities.length ? summary.capabilities : loadedDetail.data.capabilities,
+      capabilityDetails: summary.capabilityDetails ?? loadedDetail.data.capabilityDetails }
+      : summary ?? loadedDetail?.data ?? selected
   const effectiveDetail = basis && data && {
     ...basis,
-    readiness: loadedDetail && result && loadedDetail.startedAt >= result.startedAt ? basis.readiness : summary?.readiness ?? basis.readiness,
+    readiness: detailNewer ? basis.readiness : summary?.readiness ?? basis.readiness,
     freshness: conservativeVerdict(basis.freshness, loadedDetail?.data.freshness ?? basis.freshness, summary?.freshness,
       lifecycleObservationVerdict(basis), lifecycleObservationVerdict(loadedDetail?.data), lifecycleObservationVerdict(summary), detailAged ? 'Stale' : 'Current'),
   }

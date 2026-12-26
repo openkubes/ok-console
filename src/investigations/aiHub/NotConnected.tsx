@@ -27,7 +27,7 @@ export default function OkAiNotConnected({ availability, onRetry }: { availabili
         <span className="okai-hub-status okai-hub-status--unavailable">{denied ? 'Not authorized' : configured ? 'Not connected' : 'Not configured'}</span>
       </header>
       <p>{denied
-        ? 'OK AI is enabled for this installation, but your account is not authorized for investigations. They need unrestricted inventory and evidence access; a Super Admin grants it.'
+        ? 'OK AI is enabled for this installation, but this session may not start investigations. They need evidence and unrestricted inventory access, and Local accounts must sign in with an authenticator code (TOTP). A Super Admin grants access and sets the TOTP policy in Settings → Security.'
         : configured
         ? 'OK AI is enabled for this installation, but its investigation service did not answer for this session. No investigation can start until it does.'
         : 'OK AI is not enabled for this installation. The Console works fully without it; nothing is installed or enabled automatically.'}</p>

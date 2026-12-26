@@ -103,7 +103,7 @@ describe('OK AI Hub discoverability (product build)', () => {
     serve(async () => new Response(null, { status: 403 }))
     await renderBuild(productBuild, policy(true), local, '#/ok-ai')
     expect(await screen.findByText('Not authorized', { selector: '.okai-hub-status' })).toBeInTheDocument()
-    expect(screen.getByText(/your account is not authorized for investigations/)).toBeInTheDocument()
+    expect(screen.getByText(/this session may not start investigations/)).toBeInTheDocument()
     expect(hubLink()).toHaveTextContent('Not authorized')
     expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Open Ask OKAI' })).not.toBeInTheDocument()

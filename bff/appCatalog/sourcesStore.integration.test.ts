@@ -49,6 +49,9 @@ suite('App Catalog sources on PostgreSQL', () => {
     // Keeping the credential re-seals it to the new revision; removing it clears both columns.
     const changed = await store.update(actor, 'corr-2', added.id, added.revision, { name: 'platform', url: added.url, defaultRef: 'v1', username: 'git', credential: undefined, ca: undefined })
     expect((await store.get(added.id))?.credential).toBe('read-value')
+    // A kept credential cannot move to another origin.
+    await expect(store.update(actor, 'corr-x', added.id, changed.revision, { name: 'platform', url: 'https://other.example.test/catalog.git', defaultRef: 'v1', username: 'git', credential: undefined, ca: undefined }))
+      .rejects.toMatchObject({ code: 'CREDENTIAL_REQUIRED' })
     await expect(store.update(actor, 'corr-3', added.id, added.revision, { name: 'platform', url: added.url, defaultRef: 'v2', username: 'git' })).rejects.toMatchObject({ code: 'SOURCE_CHANGED' })
 
     // A sealed value copied from another row is refused.

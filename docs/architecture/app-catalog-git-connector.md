@@ -270,7 +270,11 @@ catalog, sources and HTTP in `bff/appCatalog/`, page in `src/addons/appCatalog/`
 `029_catalog_sources.sql`, contract in `contracts/catalog/v0alpha1/`, reference catalog staged in
 `examples/app-catalog-reference/` (publication not approved). Sources need `catalog.sources.manage` (Local Super
 Admins under the Security settings TOTP rule; OIDC Super Admins through their subject mapping). The chart does not
-enable the add-on by default; enabling it needs `addOns.enabled` and `networkPolicy.extraEgress` to the Git hosts.
+enable the add-on by default; enabling it needs `addOns.enabled` and `networkPolicy.extraEgress` naming only the Git
+hosts (the egress policy is the boundary for private addresses, which sources may use). Readers choose among a
+source's listed tags and branches; fetches run one at a time process-wide with a bounded queue. A stored token never
+follows a source to another origin. Ships as Console 0.1.4 (image and chart together): the chart grants on the 029
+tables, so it cannot run with an older image.
 
 ## 10. Decisions requested
 

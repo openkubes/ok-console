@@ -19,12 +19,29 @@ const connection = (source) => ({
   auth: source.credential ? { username: source.username || 'git', credential: source.credential } : undefined,
 })
 
-export function createGitConnector({ transport = createSmartHttpTransport(), cacheBytes = 96 * 1024 * 1024, maxFiles = 20000 } = {}) {
+// Fetching and unpacking a commit is the expensive step (network, inflate, SHA-1 on the event loop). Any reader can ask
+// for a listed revision, so fetches run one at a time process-wide (maxFetches), the same commit is fetched once however
+// many requests wait for it, and at most maxWaiting further fetches may queue; beyond that the connector answers BUSY.
+export function createGitConnector({ transport = createSmartHttpTransport(), cacheBytes = 96 * 1024 * 1024, maxFiles = 20000,
+  maxFetches = 1, maxWaiting = 8 } = {}) {
   // Content-addressed by source and commit: a commit never changes, so a cached snapshot is always correct for it.
   const cache = new Map()
+  const inflight = new Map()
   let cachedBytes = 0
+  let running = 0
+  const queue = []
+  const slot = () => {
+    if (running < maxFetches) { running++; return Promise.resolve() }
+    if (queue.length >= maxWaiting) return Promise.reject(new GitError('BUSY', 'The catalog is busy reading other revisions. Try again shortly.'))
+    return new Promise(resolve => queue.push(resolve))
+  }
+  const release = () => {
+    const next = queue.shift()
+    if (next) next()
+    else running--
+  }
   const remember = (key, snapshot) => {
-    if (snapshot.bytes > cacheBytes) return
+    if (snapshot.bytes > cacheBytes || cache.has(key)) return
     cache.set(key, snapshot)
     cachedBytes += snapshot.bytes
     for (const [oldest, value] of cache) {
@@ -69,7 +86,24 @@ export function createGitConnector({ transport = createSmartHttpTransport(), cac
       cache.set(key, cached)
       return cached
     }
-    const pack = await transport.fetchCommit({ ...connection(source), signal }, commit)
+    // One fetch per (source, commit): later requests share it. It runs without any one request's signal, so a client
+    // that goes away does not fail the others; the transport's own timeout still bounds it.
+    if (!inflight.has(key)) {
+      const work = (async () => {
+        await slot()
+        try { return await build(source, commit) } finally { release() }
+      })()
+      inflight.set(key, work)
+      work.then(() => inflight.delete(key), () => inflight.delete(key))
+    }
+    const shared = inflight.get(key)
+    if (!signal) return shared
+    signal.throwIfAborted()
+    return Promise.race([shared, new Promise((_, reject) => signal.addEventListener('abort', () => reject(new GitError('TIMEOUT', 'The request was cancelled.')), { once: true }))])
+  }
+
+  async function build(source, commit) {
+    const pack = await transport.fetchCommit(connection(source), commit)
     const objects = readPack(pack)
     const root = objects.get(commit)
     if (!root || root.type !== 'commit' || objectId('commit', root.data) !== commit) {
@@ -90,17 +124,25 @@ export function createGitConnector({ transport = createSmartHttpTransport(), cac
       }
     }
     walk(commitTree(root.data), '', 0)
+    // Keep only the files of this commit (not the pack or its trees) and account for what stays in memory.
+    const blobs = new Map()
+    let bytes = 0
+    for (const id of new Set(files.values())) {
+      const blob = objects.get(id)
+      if (!blob || blob.type !== 'blob') throw new GitError('PACK_INVALID', 'A file is missing from the pack.')
+      blobs.set(id, blob.data)
+      bytes += blob.data.length
+    }
     const read = (path, maxBytes = 256 * 1024) => {
       const id = files.get(path)
       if (!id) return null
-      const blob = objects.get(id)
-      if (!blob || blob.type !== 'blob') throw new GitError('PACK_INVALID', 'A file is missing from the pack.')
-      if (blob.data.length > maxBytes) throw new GitError('TOO_LARGE', `${path} is larger than ${Math.round(maxBytes / 1024)} KiB.`)
-      return blob.data
+      const data = blobs.get(id)
+      if (data.length > maxBytes) throw new GitError('TOO_LARGE', `${path} is larger than ${Math.round(maxBytes / 1024)} KiB.`)
+      return data
     }
     const result = Object.freeze({ commit, paths: () => [...files.keys()], has: path => files.has(path), skipped, read,
-      digest: path => files.get(path) ?? null, bytes: pack.length })
-    remember(key, result)
+      digest: path => files.get(path) ?? null, bytes })
+    remember(`${source.id}\n${commit}`, result)
     return result
   }
 

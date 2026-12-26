@@ -22,6 +22,9 @@ const APP_NAME = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/
 const USERNAME = /^[A-Za-z0-9._@+-]{1,100}$/
 const FIELDS = ['name', 'url', 'defaultRef', 'username', 'credential', 'ca']
 
+// Scheme, host and port: a stored credential belongs to exactly one origin.
+export const sameOrigin = (a, b) => new URL(a).origin === new URL(b).origin
+
 class CatalogHttpError extends Error {
   constructor(status, code, message, details) {
     super(message)
@@ -128,7 +131,7 @@ export function createAppCatalogHandler({ service, store, authorize, expectedOri
           if (!detail) fail(404, 'NOT_FOUND', 'This app does not exist at the selected revision.')
           return reply(response, 200, { data: detail }, correlationId)
         } catch (error) {
-          if (error instanceof GitError) fail(error.code === 'REF_NOT_FOUND' || error.code === 'REF_INVALID' ? 404 : 502, `SOURCE_${error.code}`, error.message)
+          if (error instanceof GitError) fail(['REF_NOT_FOUND', 'REF_INVALID', 'REF_NOT_LISTED'].includes(error.code) ? 404 : error.code === 'BUSY' ? 503 : 502, `SOURCE_${error.code}`, error.message)
           throw error
         }
       }
@@ -152,6 +155,10 @@ export function createAppCatalogHandler({ service, store, authorize, expectedOri
           const input = sourceInput(await readJson(request, 96 * 1024), { allowHttp, partial: true })
           const current = await store.get(id)
           if (!current) fail(404, 'NOT_FOUND', 'Unknown source.')
+          // A stored credential never follows the source to another origin: not to the test request, not into storage.
+          if (input.credential === undefined && current.credentialConfigured && !sameOrigin(current.url, input.url)) {
+            fail(400, 'VALIDATION_FAILED', 'Check the highlighted fields.', [{ field: 'credential', reason: 'Enter the token again for the new host, or remove it.' }])
+          }
           const effective = { ...input, credential: input.credential === undefined ? current.credential : input.credential,
             ca: input.ca === undefined ? current.ca : input.ca }
           const test = await tested(effective, signal)
@@ -185,7 +192,7 @@ export function createAppCatalogHandler({ service, store, authorize, expectedOri
       }
       if (error instanceof SourceStoreError) {
         const messages = { SOURCE_NAME_TAKEN: 'A source with this name exists.', SOURCE_CHANGED: 'The source changed. Reload and try again.',
-          SOURCE_NOT_FOUND: 'Unknown source.', SESSION_ENDED: 'Sign in again.', CREDENTIAL_UNREADABLE: 'The stored credential cannot be read. Set it again.' }
+          SOURCE_NOT_FOUND: 'Unknown source.', CREDENTIAL_REQUIRED: 'Enter the token again for the new host, or remove it.', SESSION_ENDED: 'Sign in again.', CREDENTIAL_UNREADABLE: 'The stored credential cannot be read. Set it again.' }
         return reply(response, error.status, { error: { code: error.code, message: messages[error.code] ?? 'The change was refused.' } }, correlationId)
       }
       // readJson refuses oversized or malformed bodies with its own status.

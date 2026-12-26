@@ -106,7 +106,7 @@ export function createSmartHttpTransport({ allowHttp = false, allowLoopback = fa
         }
         if (status !== 200) {
           response.resume()
-          return reject(new GitError('UNAVAILABLE', `The Git server answered HTTP ${status}.`))
+          return reject(new GitError('UNAVAILABLE', 'The Git server answered with an error.'))
         }
         const chunks = []
         let size = 0

@@ -98,6 +98,7 @@ export function readPack(pack, { maxObjects = 20000, maxObjectBytes = 8 * 1024 *
   const byOffset = new Map()
   const byId = new Map()
   const deltas = []
+  const ready = []
   let pos = 12
   for (let index = 0; index < count; index++) {
     const start = pos
@@ -139,27 +140,38 @@ export function readPack(pack, { maxObjects = 20000, maxObjectBytes = 8 * 1024 *
       deltas.push({ start, base, data })
     } else {
       const object = { type: TYPES[type], data }
+      const id = objectId(object.type, data)
       byOffset.set(start, object)
-      byId.set(objectId(object.type, data), object)
+      byId.set(id, object)
+      ready.push({ offset: start, id, object })
     }
   }
   if (pos !== end) throw invalid('The pack has trailing data.')
-  // Resolve delta chains in passes; each pass resolves at least one delta or the pack is incomplete.
-  let pending = deltas
-  while (pending.length) {
-    const unresolved = []
-    for (const delta of pending) {
-      const base = delta.base.id === undefined ? byOffset.get(delta.base.offset) : byId.get(delta.base.id)
-      if (!base) { unresolved.push(delta); continue }
-      const data = applyDelta(base.data, delta.data, maxObjectBytes)
-      account(data.length)
-      const object = { type: base.type, data }
-      byOffset.set(delta.start, object)
-      byId.set(objectId(object.type, data), object)
+  // Resolve deltas by dependency in one pass (a worklist): each delta waits for its base by offset or id and is applied
+  // exactly once when that base becomes available, so hostile chains cost O(objects), not O(objects²).
+  const waiting = new Map()
+  const wait = (key, delta) => { const list = waiting.get(key); if (list) list.push(delta); else waiting.set(key, [delta]) }
+  for (const delta of deltas) wait(delta.base.id === undefined ? `o${delta.base.offset}` : `i${delta.base.id}`, delta)
+  let resolved = 0
+  while (ready.length) {
+    const { offset, id, object } = ready.pop()
+    for (const key of [`o${offset}`, `i${id}`]) {
+      const list = waiting.get(key)
+      if (!list) continue
+      waiting.delete(key)
+      for (const delta of list) {
+        const data = applyDelta(object.data, delta.data, maxObjectBytes)
+        account(data.length)
+        const next = { type: object.type, data }
+        const nextId = objectId(next.type, data)
+        byOffset.set(delta.start, next)
+        byId.set(nextId, next)
+        ready.push({ offset: delta.start, id: nextId, object: next })
+        resolved++
+      }
     }
-    if (unresolved.length === pending.length) throw invalid('The pack refers to objects it does not contain.')
-    pending = unresolved
   }
+  if (resolved !== deltas.length) throw invalid('The pack refers to objects it does not contain.')
   return byId
 }
 

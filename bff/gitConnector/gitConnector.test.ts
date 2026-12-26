@@ -5,7 +5,7 @@ import { deflateSync } from 'node:zlib'
 import { createHash } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createGitConnector, GitError } from './connector.mjs'
-import { applyDelta, readPack } from './pack.mjs'
+import { applyDelta, objectId, readPack } from './pack.mjs'
 import { blockedAddress, createSmartHttpTransport, parseSourceUrl, pktLine, pktLines } from './smartHttp.mjs'
 import { createRepository, startGitServer } from './testGitServer.mjs'
 import { appDetail, discoverApps } from '../appCatalog/discovery.mjs'
@@ -150,6 +150,71 @@ describe('pack reader and protocol framing', () => {
     expect(applyDelta(base, Buffer.from([11, 5, 0x90, 5]), 100).toString()).toBe('hello')
     expect(() => applyDelta(base, Buffer.from([11, 20, 0x90, 20]), 100)).toThrow(/out of range/)
     expect(() => applyDelta(base, Buffer.from([11, 0xc8, 0x01]), 100)).toThrow(/too large/)
+  })
+
+  it('resolves long delta chains in any order, by offset and by id', () => {
+    // Insert-only deltas: each version replaces the previous one; REF_DELTA objects come deepest first.
+    const versions = Array.from({ length: 300 }, (_, i) => Buffer.from(`version ${i} `.repeat(1 + (i % 5))))
+    const insert = (source: Buffer, target: Buffer) => Buffer.from([...varint(source.length), ...varint(target.length), target.length, ...target])
+    const varint = (value: number) => { const out = []; do { let byte = value & 0x7f; value >>= 7; if (value) byte |= 0x80; out.push(byte) } while (value); return out }
+    const refChain = [{ type: 3, data: versions[0] }, ...versions.slice(1).map((version, i) => ({ type: 7, data: insert(versions[i], version),
+      header: Buffer.from(objectId('blob', versions[i]), 'hex') })).reverse()]
+    const byRef = readPack(pack(refChain))
+    expect(byRef.size).toBe(300)
+    expect(byRef.get(objectId('blob', versions[299]))?.data.equals(versions[299])).toBe(true)
+    // OFS_DELTA chain: each delta points back to the object right before it, with real pack offsets.
+    const parts = [Buffer.from('PACK'), Buffer.from([0, 0, 0, 2]), Buffer.alloc(4)]
+    parts[2].writeUInt32BE(versions.length)
+    let offset = 12
+    let previous = 0
+    versions.forEach((version, i) => {
+      const type = i === 0 ? 3 : 6
+      const data = i === 0 ? version : insert(versions[i - 1], version)
+      let size = data.length
+      const header = [((type << 4) | (size & 15)) | (size > 15 ? 0x80 : 0)]
+      size >>= 4
+      while (size) { header.push((size & 0x7f) | (size > 0x7f ? 0x80 : 0)); size >>= 7 }
+      const back: number[] = []
+      if (i > 0) { let n = offset - previous; back.push(n & 127); while ((n >>= 7)) { n -= 1; back.unshift(128 | (n & 127)) } }
+      const chunk = Buffer.concat([Buffer.from(header), Buffer.from(back), deflateSync(data)])
+      parts.push(chunk)
+      previous = offset
+      offset += chunk.length
+    })
+    const body = Buffer.concat(parts)
+    const byOffset = readPack(Buffer.concat([body, createHash('sha1').update(body).digest()]))
+    expect(byOffset.size).toBe(300)
+    expect(byOffset.get(objectId('blob', versions[299]))?.data.equals(versions[299])).toBe(true)
+  })
+
+  it('fetches each commit once however many requests wait, one at a time, and refuses when the queue is full', async () => {
+    const started: Array<{ commit: string, reject: (error: Error) => void }> = []
+    const transport = { listRefs: async () => [], fetchCommit: (_: unknown, commit: string) => new Promise<Buffer>((_resolve, reject) => { started.push({ commit, reject }) }) }
+    const connector = createGitConnector({ transport, maxFetches: 1, maxWaiting: 1 })
+    const source = { id: 's', url: 'https://git.example.test/r.git', username: 'git', credential: null, ca: null }
+    const [a, b, c] = ['a', 'b', 'c'].map(char => char.repeat(40))
+    const first = connector.snapshot(source, a)
+    const again = connector.snapshot(source, a)
+    const queued = connector.snapshot(source, b)
+    await expect(connector.snapshot(source, c)).rejects.toMatchObject({ code: 'BUSY' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(started.map(item => item.commit)).toEqual([a])
+    started[0].reject(new GitError('UNAVAILABLE', 'down'))
+    await expect(first).rejects.toMatchObject({ code: 'UNAVAILABLE' })
+    await expect(again).rejects.toMatchObject({ code: 'UNAVAILABLE' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(started.map(item => item.commit)).toEqual([a, b])
+    started[1].reject(new GitError('UNAVAILABLE', 'down'))
+    await expect(queued).rejects.toMatchObject({ code: 'UNAVAILABLE' })
+    // A cancelled request stops waiting without failing the shared fetch for others.
+    const controller = new AbortController()
+    const waiting = connector.snapshot(source, c, { signal: controller.signal })
+    const other = connector.snapshot(source, c)
+    controller.abort()
+    await expect(waiting).rejects.toMatchObject({ code: 'TIMEOUT' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    started[2].reject(new GitError('NOT_FOUND', 'gone'))
+    await expect(other).rejects.toMatchObject({ code: 'NOT_FOUND' })
   })
 
   it('frames pkt-lines and refuses malformed ones', () => {

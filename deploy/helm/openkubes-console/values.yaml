@@ -43,7 +43,9 @@ console:
 # image; this list only enables them. GitOps (these values) is the authoritative source: there is no runtime toggle.
 # An unknown id refuses startup. [] enables none. Navigation and pages follow; every data read stays authorized.
 # app-catalog (Preview, not enabled by default) reads Git sources over HTTPS: add it here and allow the Console to
-# reach your Git hosts on 443 with networkPolicy.extraEgress. It needs no Kubernetes access.
+# reach your Git hosts on 443 with networkPolicy.extraEgress. Name only those Git hosts there, never cluster, node or
+# whole private ranges: the egress policy is what limits which servers a source may point at. It needs no Kubernetes
+# access. OIDC Super Admins manage sources only with catalog.sources.manage in their subject mapping.
 addOns:
   enabled: [resource-explorer, observability, security-posture, resource-map]
 

@@ -36,6 +36,7 @@ const readJson = async (request: NodeJS.ReadableStream) => {
 }
 
 let git: Awaited<ReturnType<typeof startGitServer>>
+let other: Awaited<ReturnType<typeof startGitServer>>
 let server: Server
 let base: string
 let commits: string[]
@@ -44,10 +45,15 @@ const connector = createGitConnector({ transport: createSmartHttpTransport({ all
 
 beforeAll(async () => {
   git = await startGitServer({ auth: { username: 'reader', credential: 'read-value' } })
-  commits = createRepository(git.root, 'apps', [
+  const history = [
+    { files: { 'apps/demo/openkubes-app.yaml': appYaml('demo'), 'apps/demo/values.yaml': 'replicas: 0\n', 'apps/demo/README.md': '# Demo\n' } },
     { files: { 'apps/demo/openkubes-app.yaml': appYaml('demo'), 'apps/demo/values.yaml': 'replicas: 1\n', 'apps/demo/README.md': '# Demo\n' }, tag: 'v1' },
     { files: { 'apps/demo/values.yaml': 'replicas: 2\n' } },
-  ])
+  ]
+  commits = createRepository(git.root, 'apps', history)
+  // The same repository on another origin, public: the target of a re-pointed source.
+  other = await startGitServer()
+  createRepository(other.root, 'apps', history)
   // Roles by test header: reader (platform.read) or admin (also catalog.sources.manage). Admin sessions carry a CSRF digest.
   const authorize = async (request: { headers: Record<string, string | undefined> }, permission: string) => {
     const role = request.headers['x-test-role']
@@ -66,6 +72,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await new Promise(resolve => server?.close(resolve))
   await git?.close()
+  await other?.close()
 })
 
 const call = (path: string, { role = 'reader', method = 'GET', body, csrf = true }: { role?: string | null, method?: string, body?: unknown, csrf?: boolean } = {}) =>
@@ -92,7 +99,7 @@ describe('App Catalog HTTP', () => {
     const added = await call('/sources', { role: 'admin', method: 'POST', body: { ...input, credential: 'read-value' } })
     expect(added.status).toBe(201)
     const { data } = await added.json()
-    expect(data.test).toMatchObject({ commit: commits[1], appCount: 1, invalidCount: 0 })
+    expect(data.test).toMatchObject({ commit: commits[2], appCount: 1, invalidCount: 0 })
     expect(data.source).toMatchObject({ name: 'platform', credentialConfigured: true, caConfigured: false, defaultRef: 'main' })
     expect(JSON.stringify(data)).not.toContain('read-value')
     expect(store.audit.at(-1)).toMatchObject({ action: 'add', credentialChanged: true })
@@ -104,8 +111,8 @@ describe('App Catalog HTTP', () => {
     const text = await response.text()
     expect(text).not.toContain('read-value')
     const { data } = JSON.parse(text)
-    expect(data.sources[0]).toMatchObject({ name: 'platform', commit: commits[1], refKind: 'branch', appCount: 1, problem: null })
-    expect(data.apps[0]).toMatchObject({ name: 'demo', valid: true, sourceName: 'platform', commit: commits[1] })
+    expect(data.sources[0]).toMatchObject({ name: 'platform', commit: commits[2], refKind: 'branch', appCount: 1, problem: null })
+    expect(data.apps[0]).toMatchObject({ name: 'demo', valid: true, sourceName: 'platform', commit: commits[2] })
     const admin = await (await call('', { role: 'admin' })).json()
     expect(admin.data.canManageSources).toBe(true)
   })
@@ -114,15 +121,46 @@ describe('App Catalog HTTP', () => {
     const { data: catalog } = await (await call('')).json()
     const sourceId = catalog.sources[0].id
     const pinned = await (await call(`/apps/${sourceId}/demo?ref=v1`)).json()
-    expect(pinned.data.resolved).toMatchObject({ ref: 'v1', commit: commits[0], kind: 'tag' })
+    expect(pinned.data.resolved).toMatchObject({ ref: 'v1', commit: commits[1], kind: 'tag' })
     expect(pinned.data.app.files.find((file: { path: string }) => file.path === 'apps/demo/values.yaml').content).toBe('replicas: 1\n')
-    expect(pinned.data.refs.tags).toEqual([{ name: 'v1', commit: commits[0] }])
+    expect(pinned.data.refs.tags).toEqual([{ name: 'v1', commit: commits[1] }])
     const latest = await (await call(`/apps/${sourceId}/demo`)).json()
-    expect(latest.data.resolved.commit).toBe(commits[1])
+    expect(latest.data.resolved.commit).toBe(commits[2])
     expect(latest.data.app.readme).toBe('# Demo\n')
     expect((await call(`/apps/${sourceId}/demo?ref=nope`)).status).toBe(404)
     expect((await call(`/apps/${sourceId}/missing`)).status).toBe(404)
     expect((await call(`/apps/${sourceId}/demo?ref=..%2Fx`)).status).toBe(400)
+    // Readers choose listed revisions: a commit at a listed tip works, any other commit is refused before fetching.
+    expect((await call(`/apps/${sourceId}/demo?ref=${commits[1]}`)).status).toBe(200)
+    const fetchesBefore = git.requests.length
+    const unlisted = await call(`/apps/${sourceId}/demo?ref=${commits[0]}`)
+    expect(unlisted.status).toBe(404)
+    expect((await unlisted.json()).error.code).toBe('SOURCE_REF_NOT_LISTED')
+    expect(git.requests.slice(fetchesBefore).filter(entry => entry.method === 'POST' && entry.path.endsWith('/git-upload-pack')).length).toBeLessThanOrEqual(2)
+  })
+
+  it('never sends or keeps a stored token for another origin', async () => {
+    const added = await (await call('/sources', { role: 'admin', method: 'POST', body: { name: 'retarget', url: git.url('apps'), defaultRef: 'main', username: 'reader', credential: 'read-value' } })).json()
+    const source = added.data.source
+    const audits = store.audit.length
+    const moved = { revision: source.revision, name: 'retarget', url: other.url('apps'), defaultRef: 'main', username: 'reader' }
+    const refused = await call(`/sources/${source.id}`, { role: 'admin', method: 'PUT', body: moved })
+    expect(refused.status).toBe(400)
+    expect((await refused.json()).error.details).toEqual([{ field: 'credential', reason: 'Enter the token again for the new host, or remove it.' }])
+    expect(other.requests).toEqual([])
+    expect(store.audit.length).toBe(audits)
+    // Defence in depth: the store refuses the same change on its own.
+    await expect(store.update({ subject: { providerId: 'idp', subjectId: 'admin' } }, 'corr', source.id, source.revision, { ...moved, credential: undefined }))
+      .rejects.toMatchObject({ code: 'CREDENTIAL_REQUIRED' })
+    // Removing the token (or entering a new one) re-points the source; the new host never sees the old token.
+    const cleared = await call(`/sources/${source.id}`, { role: 'admin', method: 'PUT', body: { ...moved, credential: null } })
+    expect(cleared.status).toBe(200)
+    expect((await cleared.json()).data.source).toMatchObject({ url: other.url('apps'), credentialConfigured: false })
+    expect(other.requests.length).toBeGreaterThan(0)
+    expect(other.requests.every(entry => entry.authorization === null)).toBe(true)
+    const { data: { sources } } = await (await call('/sources', { role: 'admin' })).json()
+    const current = sources.find((item: { id: string }) => item.id === source.id)
+    expect((await call(`/sources/${source.id}?revision=${current.revision}`, { role: 'admin', method: 'DELETE' })).status).toBe(200)
   })
 
   it('changes and removes a source only with its current revision', async () => {
@@ -132,11 +170,11 @@ describe('App Catalog HTTP', () => {
     expect(changed.status).toBe(200)
     const { data } = await changed.json()
     expect(data.source).toMatchObject({ defaultRef: 'v1', credentialConfigured: true })
-    expect(data.test.commit).toBe(commits[0])
+    expect(data.test.commit).toBe(commits[1])
     expect(store.audit.at(-1)).toMatchObject({ action: 'change', credentialChanged: false })
     expect((await call(`/sources/${source.id}`, { role: 'admin', method: 'PUT', body })).status).toBe(409)
     const { data: catalog } = await (await call('')).json()
-    expect(catalog.sources[0].commit).toBe(commits[0])
+    expect(catalog.sources[0].commit).toBe(commits[1])
     expect((await call(`/sources/${source.id}?revision=${source.revision}`, { role: 'admin', method: 'DELETE' })).status).toBe(409)
     const removed = await call(`/sources/${source.id}?revision=${data.source.revision}`, { role: 'admin', method: 'DELETE' })
     expect(removed.status).toBe(200)

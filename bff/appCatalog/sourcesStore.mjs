@@ -15,6 +15,10 @@ export class SourceStoreError extends Error {
   }
 }
 
+// Defence in depth for the HTTP check: a kept credential may not move to another origin (scheme, host, port).
+const keepsCredentialAcrossOrigins = (current, input, configured) =>
+  input.credential === undefined && configured && new URL(current.url).origin !== new URL(input.url).origin
+
 const actorDigest = (actor) => createHash('sha256').update(JSON.stringify([actor.subject.providerId, actor.subject.subjectId])).digest('hex')
 
 // What every reader may see about a source.
@@ -89,6 +93,7 @@ export function createPostgresSourceStore({ pool, codec, identity, installation 
     const { rows: [current] } = await db.query('SELECT * FROM ok_console.catalog_sources WHERE installation=$1 AND id=$2 FOR UPDATE', [installation, id])
     if (!current) throw new SourceStoreError(404, 'SOURCE_NOT_FOUND')
     if (current.revision !== expectedRevision) throw new SourceStoreError(409, 'SOURCE_CHANGED')
+    if (keepsCredentialAcrossOrigins(current, input, current.key_id !== null)) throw new SourceStoreError(400, 'CREDENTIAL_REQUIRED')
     const revision = randomUUID()
     const credential = input.credential === undefined ? open(current) : input.credential
     const sealed = credential ? seal(id, revision, credential) : null
@@ -138,6 +143,7 @@ export function createMemorySourceStore() {
       const current = rows.get(id)
       if (!current) throw new SourceStoreError(404, 'SOURCE_NOT_FOUND')
       if (current.revision !== expectedRevision) throw new SourceStoreError(409, 'SOURCE_CHANGED')
+      if (keepsCredentialAcrossOrigins(current, input, Boolean(current.credential))) throw new SourceStoreError(400, 'CREDENTIAL_REQUIRED')
       if (sorted().some(row => row.name === input.name && row.id !== id)) throw new SourceStoreError(409, 'SOURCE_NAME_TAKEN')
       const credential = input.credential === undefined ? current.credential : input.credential
       const row = { ...current, name: input.name, url: input.url, default_ref: input.defaultRef, username: input.username,

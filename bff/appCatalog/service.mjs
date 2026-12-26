@@ -59,12 +59,19 @@ export function createCatalogService({ store, connector, now = () => Date.now(),
     }
   }
 
-  // One app at a ref the user chose (default: the source's default ref), resolved to a commit once.
+  // One app at a ref the reader chose (default: the source's default ref), resolved to a commit once. Readers choose
+  // among the source's listed tags and branches (or a commit at one of their tips); only the Super Admin's default ref
+  // may name any commit. Arbitrary commits would let any reader make the Console fetch unbounded history.
   async function detail(sourceId, name, ref, { signal } = {}) {
     const source = await store.get(sourceId)
     if (!source) return null
+    const refs = await connector.refs(source, { signal })
     const resolved = await connector.resolve(source, ref ?? source.defaultRef, { signal })
-    const [snapshot, refs] = await Promise.all([connector.snapshot(source, resolved.commit, { signal }), connector.refs(source, { signal })])
+    if (ref !== undefined && ref !== source.defaultRef && resolved.kind === 'commit'
+      && ![refs.head, ...refs.tags.map(item => item.commit), ...refs.branches.map(item => item.commit)].includes(resolved.commit)) {
+      throw new GitError('REF_NOT_LISTED', 'Choose a listed tag or branch of this source.')
+    }
+    const snapshot = await connector.snapshot(source, resolved.commit, { signal })
     const app = appDetail(snapshot, name)
     if (!app) return null
     return {

@@ -61,6 +61,8 @@ describe('shared branded login shell', () => {
     render(<AuthEntry authMode="local" onAuthenticated={vi.fn()}/>)
     expect(screen.getByText('Local authentication')).toBeInTheDocument()
     expect(screen.getByText(/an authenticator code \(TOTP\) when your organization requires one/)).toBeInTheDocument()
+    expect(screen.getByText(/Optional unless your organization requires TOTP/)).toBeInTheDocument()
+    expect(screen.queryByText(/leave empty to enrol/i)).not.toBeInTheDocument()
     expect(screen.queryByText('Federated by default')).not.toBeInTheDocument()
     expect(screen.queryByText('Exceptional access')).not.toBeInTheDocument()
     expect(screen.queryByLabelText(/Operational reason/)).not.toBeInTheDocument()

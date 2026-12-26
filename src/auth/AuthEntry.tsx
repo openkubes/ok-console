@@ -319,7 +319,7 @@ function OrdinaryLocalLogin({ onAuthenticated, onAuthenticateLocal, serviceError
     <form className="auth-local-form" onSubmit={submit}>
       <label><span>Username</span><input required value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" maxLength={32}/></label>
       <label><span>Password</span><input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" maxLength={256}/></label>
-      <label><span>Authenticator code</span><input aria-label="Authenticator code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}/><small>First sign-in without an authenticator: leave empty to enrol one.</small></label>
+      <label><span>Authenticator code</span><input aria-label="Authenticator code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}/><small>Optional unless your organization requires TOTP. Required and no authenticator yet? Leave it empty to set one up.</small></label>
 
       {notice && <div className="auth-note" role="status">{notice}</div>}
       {error && <div className="auth-error" role="alert">{error}</div>}

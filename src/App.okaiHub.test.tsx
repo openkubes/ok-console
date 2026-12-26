@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConsoleAuthClient } from './auth/authClient'
 import type { PrototypeSession } from './auth/AuthEntry'
 
-// Console v0.1.1: the OK AI Hub is discoverable under Extensions in product builds. Without a usable OKAI backend it
+// Console v0.1.1: the OK AI Hub is discoverable in the primary navigation of product builds. Without a usable OKAI backend it
 // shows a static landing; the live Hub still needs the server policy (observedOkai) and the session readiness probe.
 vi.mock('./data/consoleData', async (importOriginal) => {
   const original = await importOriginal<typeof import('./data/consoleData')>()
@@ -43,15 +43,16 @@ const hubLink = () => within(nav()).queryByRole('link', { name: /OK AI Hub/ })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); window.location.hash = '#/overview' })
 
 describe('OK AI Hub discoverability (product build)', () => {
-  it('lists the Hub under Extensions on a zero-values installation and explains that OKAI is not configured', async () => {
+  it('lists the Hub in the primary navigation on a zero-values installation and explains that OKAI is not configured', async () => {
     const fetch = serve(async () => Response.json(scenarioList))
     await renderBuild(productBuild, policy(false), local, '#/ok-ai')
     const link = hubLink()!
     expect(link).toHaveAttribute('href', '#/ok-ai')
     expect(link).toHaveTextContent('Not configured')
-    // Under Extensions, after Add-ons.
+    // Console 0.1.1: after Security Posture, before Evidence & Audit (the catalog stays under Extensions).
     const order = within(nav()).getAllByRole('link').map(item => item.getAttribute('href'))
-    expect(order.indexOf('#/ok-ai')).toBe(order.indexOf('#/addons') + 1)
+    expect(order.indexOf('#/ok-ai')).toBe(order.indexOf('#/addons/security-posture') + 1)
+    expect(order.indexOf('#/evidence')).toBeGreaterThan(order.indexOf('#/ok-ai')) // prototype pages sit between them only in fixture builds
     expect(await screen.findByRole('heading', { name: 'OK AI Hub', level: 1 })).toBeInTheDocument()
     expect(screen.getByText('Not configured', { selector: '.okai-hub-status' })).toBeInTheDocument()
     expect(screen.getByText(/OK AI is not enabled for this installation/)).toBeInTheDocument()

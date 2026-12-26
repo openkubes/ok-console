@@ -6,6 +6,13 @@ import { consoleData } from './data/consoleData'
 import { platformFixture } from './data/fixtures'
 import type { ConsoleAuthClient } from './auth/authClient'
 
+// Opens a page through its navigation entry; Workloads (Console 0.1.1) has no entry and is opened by its address.
+const openPage = (page: string) => {
+  const link = document.querySelector<HTMLAnchorElement>(`nav a[href="#/${page}"]`)
+  if (link) fireEvent.click(link)
+  else window.location.hash = `#/${page}`
+}
+
 const auth: ConsoleAuthClient = {
   mode: 'oidc', restoreSession: async () => ({ method: 'oidc', identity: 'UX Viewer', source: 'test', assurance: 'Federated', expiresIn: '1h' }),
   startOidc: vi.fn(), authenticateLocal: vi.fn(), logout: vi.fn(),
@@ -131,7 +138,7 @@ it.each(['Stale', 'Unknown', 'Current'] as const)('D2 %s banner title is consist
   await screen.findByRole('button', { name: 'Sign out of OpenKubes Console' })
   const title = document.querySelector('.data-warning strong')!.textContent
   for (const page of ['clusters', 'workloads', 'capabilities', 'agents', 'evidence']) {
-    fireEvent.click(document.querySelector<HTMLAnchorElement>(`nav a[href="#/${page}"]`)!)
+    openPage(page)
     await screen.findByRole('heading', { name: page === 'agents' ? 'AI Agents' : page === 'evidence' ? 'Evidence & Audit' : page[0].toUpperCase() + page.slice(1) })
     expect(document.querySelector('.data-warning strong')).toHaveTextContent(title!)
   }
@@ -340,7 +347,7 @@ it.each(['current', 'stale', 'stale-item', 'stale-cluster', 'stale-list', 'unkno
   await screen.findByRole('button', { name: 'Sign out of OpenKubes Console' })
   for (const page of ['overview', 'clusters', 'workloads', 'capabilities', 'agents', 'evidence']) {
     if (page !== 'overview') {
-      fireEvent.click(document.querySelector<HTMLAnchorElement>(`nav a[href="#/${page}"]`)!)
+      openPage(page)
       await screen.findByRole('heading', { name: page === 'agents' ? 'AI Agents' : page === 'evidence' ? 'Evidence & Audit' : page[0].toUpperCase() + page.slice(1) })
     }
     const title = document.querySelector('.data-warning strong')
@@ -388,7 +395,7 @@ it('B3 all producer display sentinels are neutral in text and attributes includi
   }
   for (const page of ['overview', 'clusters', 'workloads', 'capabilities', 'agents', 'evidence']) {
     if (page !== 'overview') {
-      fireEvent.click(document.querySelector<HTMLAnchorElement>(`nav a[href="#/${page}"]`)!)
+      openPage(page)
       await screen.findByRole('heading', { name: page === 'agents' ? 'AI Agents' : page === 'evidence' ? 'Evidence & Audit' : page[0].toUpperCase() + page.slice(1) })
     }
     neutral()

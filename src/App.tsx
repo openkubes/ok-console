@@ -44,7 +44,7 @@ import LocalUsers from './identity/LocalUsers'
 import SetPassword from './identity/SetPassword'
 import FirstSetup from './identity/FirstSetup'
 import { localUsersEnabled, setupRequired } from './identity/localUsersClient'
-import { AddOns, AddOnsNavLink } from './addons/AddOns'
+import { AddOnPrimaryLinks, AddOns, AddOnsNavLink, useAddOnTitle } from './addons/AddOns'
 import { Settings } from './settings/Settings'
 import { GitOpsSkillsPreview, PlannedBadge } from './roadmap/GitOpsSkillsPreview'
 
@@ -74,6 +74,7 @@ const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identit
 type OkAiPage = 'ok-ai' | 'ask-okai'
 type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'register' | 'addons' | 'settings' | 'gitops-skills'
 type IconName = Exclude<Page, 'wjax' | 'local-users' | 'set-password' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise' | 'panel'
+  | 'resource-explorer' | 'resource-map' | 'observability' | 'security-posture'
 
 const APPEARANCES = [
   { id: 'light', label: 'Light (Ice Blue)', icon: 'sun' },
@@ -86,11 +87,12 @@ const DEFAULT_APPEARANCE: Appearance = 'solar'
 
 const publicDemoBuild = () => import.meta.env.VITE_CONSOLE_PUBLIC_DEMO === 'true'
 
-const NAV: Array<{ id: Exclude<Page, 'wjax' | 'local-users' | 'set-password' | OkAiPage>; label: string; caption: string; planned?: boolean }> = [
+const NAV: Array<{ id: Exclude<Page, 'wjax' | 'local-users' | 'set-password' | OkAiPage>; label: string; caption: string; planned?: boolean; hidden?: boolean }> = [
   { id: 'overview', label: 'Platform Overview', caption: 'Fleet & posture' },
   { id: 'clusters', label: 'Clusters', caption: 'Health, resources & access' },
   { id: 'virtual-machines', label: 'Virtual Machines', caption: 'Infrastructure inventory' },
-  { id: 'workloads', label: 'Workloads', caption: 'Deployments & placement' },
+  // Console 0.1.1: Resource Explorer (primary navigation) replaces this entry; the page, its route and APIs stay.
+  { id: 'workloads', label: 'Workloads', caption: 'Deployments & placement', hidden: true },
   { id: 'agents', label: 'AI Agents', caption: 'Catalog & deployments' },
   { id: 'workspaces', label: 'Developer Workspaces', caption: 'Preview · code & evidence' },
   { id: 'capabilities', label: 'Capabilities', caption: 'Platform capabilities' },
@@ -103,13 +105,17 @@ const NAV: Array<{ id: Exclude<Page, 'wjax' | 'local-users' | 'set-password' | O
 // Capabilities appears once its source reports data; Virtual Machines is always offered and explains its own state.
 // GitOps and Skills is a static roadmap preview that promises no data, so live mode keeps it. Fixture and demo builds
 // show all.
-const navigation = (data?: PlatformSnapshot) => NAV.filter((item) => {
+// The platform pages listed before the built-in add-ons; every other page follows OK AI Hub.
+const PRIMARY_HEAD = new Set<string>(['overview', 'clusters', 'virtual-machines'])
+// The pages this build offers (routes, titles, direct links); the navigation lists those that are not hidden.
+const routablePages = (data?: PlatformSnapshot) => NAV.filter((item) => {
   if (prototypesVisible()) return true
   if (item.id === 'workspaces' || item.id === 'agents') return false
   if (!data || data.source !== 'bff') return true
   if (item.id === 'capabilities') return capabilitiesConfigured(data)
   return true
 })
+const navigation = (data?: PlatformSnapshot) => routablePages(data).filter(item => !item.hidden)
 
 // A capability source that reported nothing is not configured; stale capabilities keep their last observation.
 const capabilitiesConfigured = (data: PlatformSnapshot) => data.capabilities.length > 0 ||
@@ -138,7 +144,7 @@ const pageFromHash = (): Page => {
   if ((value === 'local-users' || value === 'set-password') && localUsersEnabled) return value
   if (value === 'addons') return 'addons'
   if (value === 'settings') return 'settings'
-  return [...navigation().map((item) => item.id), 'register'].includes(value) ? value : 'overview'
+  return [...routablePages().map((item) => item.id), 'register'].includes(value) ? value : 'overview'
 }
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
@@ -150,6 +156,10 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     addons: <><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 14v7M14 17.5h7"/></>,
     'virtual-machines': <><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4M7 8h10m-10 4h3"/></>,
     workloads: <><path d="M4 5h16v14H4z"/><path d="M4 9h16M8 3v4M16 3v4"/></>,
+    'resource-explorer': <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M11.5 13H17M11.5 16.5H15"/></>,
+    'resource-map': <><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="12" cy="18" r="2.2"/><path d="M8.2 6h7.6M7.2 7.9l3.7 8.2M16.8 7.9l-3.7 8.2"/></>,
+    observability: <><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></>,
+    'security-posture': <><path d="M12 3 20 6v5c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3Z"/><path d="M12 8v4.5M12 16h.01"/></>,
     agents: <><circle cx="12" cy="8" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2M8 8H5m14 0h-3M12 4V2"/><circle cx="10.5" cy="8" r=".5" fill="currentColor"/><circle cx="13.5" cy="8" r=".5" fill="currentColor"/></>,
     workspaces: <><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m8 8-3 3 3 3m8-6 3 3-3 3M9 21h6m-3-3v3"/></>,
     capabilities: <><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3m13 5h3a2 2 0 0 0 2-2v-3"/><circle cx="12" cy="12" r="4"/></>,
@@ -1091,7 +1101,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const okAiPageTitle = fixtureOkaiUi || liveOkaiUi || productUi
     ? page === 'ok-ai' ? 'OK AI Hub' : page === 'ask-okai' ? 'Ask OKAI' : undefined
     : undefined
-  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'addons' ? 'Add-ons' : page === 'settings' ? 'Settings' : NAV.find((item) => item.id === page)?.label), [entryTitle, okAiPageTitle, page, selectedCluster, session])
+  const addOnTitle = useAddOnTitle()
+  const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'addons' ? addOnTitle : page === 'settings' ? 'Settings' : NAV.find((item) => item.id === page)?.label), [addOnTitle, entryTitle, okAiPageTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
   const vmCoverage = useConnectedVirtualMachines(session ? data : undefined, page === 'virtual-machines', session, endSession)
@@ -1150,7 +1161,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     : page === 'settings' ? <Settings management={product && !signingOut ? { changed: () => setSettingsRevision(n => n + 1), endSession } : undefined}/>
     : page === 'gitops-skills' ? <GitOpsSkillsPreview/>
     : page === 'addons' ? <AddOns data={data} generation={observation.generation} session={session} onSessionEnded={endSession}/>
-    : page === 'overview' || (NAV.some((item) => item.id === page) && !navigation(data).some((item) => item.id === page)) ? <Overview data={data} generation={observation.generation} onSessionEnded={endSession} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
+    : page === 'overview' || (NAV.some((item) => item.id === page) && !routablePages(data).some((item) => item.id === page)) ? <Overview data={data} generation={observation.generation} onSessionEnded={endSession} publicDemo={publicDemo} openCluster={openCluster} openEvidence={setSelectedEvidence}/>
     : page === 'clusters' ? <Clusters data={data} controls={clusterList} onControlsChange={setClusterList} returnToClusterId={returnToClusterId} openCluster={openCluster} openEvidence={setSelectedEvidence} connectionActions={connectionActions} canRegister={canRegister}/>
     : page === 'virtual-machines' ? <>
       <PageTitle eyebrow="Infrastructure inventory" title="Virtual Machines" description="Read-only virtual machine inventory across the connected infrastructure clusters visible to you."/>
@@ -1173,19 +1184,23 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     : page === 'register' && canRegister ? <RegistrationSetup/>
     : <RegistrationNotConfigured/>
 
+  const navLink = (item: typeof NAV[number]) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}{item.planned && <> <PlannedBadge/></>}</strong><small>{item.caption}</small></span></a>
   return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>
     <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable || (product && pilotSession === session) ? ' sidebar--okai' : ''}${navCollapsed ? ' sidebar--collapsed' : ''}`}>
       <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button><button className="nav-collapse" aria-label={navCollapsed ? 'Expand navigation' : 'Collapse navigation'} aria-expanded={!navCollapsed} onClick={toggleNav}><Icon name="panel"/></button></div>
       {prototypesVisible() && <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>}
       <nav aria-label="Primary navigation">
-        {navigation(data).map((item) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}{item.planned && <> <PlannedBadge/></>}</strong><small>{item.caption}</small></span></a>)}
+        {/* Console 0.1.1: one primary list. Platform pages, the built-in add-ons, OK AI Hub, then evidence and the
+            roadmap preview; Extensions keeps the Add-ons catalog (ADR-049). */}
+        {navigation(data).filter(item => PRIMARY_HEAD.has(item.id)).map(navLink)}
+        <AddOnPrimaryLinks icon={id => <Icon name={id as IconName}/>}/>
         {(fixtureOkaiUi || liveOkaiUi) && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>Investigate & verify</small></span></a>}
-        {/* ADR-049: Add-ons after the product pages, above administration and the account area. */}
-        <span className="nav-group">Extensions</span>
-        <AddOnsNavLink active={activePage === 'addons'} icon={<Icon name="addons"/>}/>
         {/* Product builds: always discoverable for signed-in, non-exceptional sessions; the page states the connection. */}
         {productUi && !fixtureOkaiUi && !session.exceptionalMethod && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI Hub</strong><small>{okaiConnected ? 'Investigate & verify' : product ? (okaiProbe === 'checking' ? 'Checking connection' : okaiProbe === 'denied' ? 'Not authorized' : 'Not connected') : 'Not configured'}</small></span></a>}
+        {navigation(data).filter(item => !PRIMARY_HEAD.has(item.id)).map(navLink)}
+        <span className="nav-group">Extensions</span>
+        <AddOnsNavLink active={activePage === 'addons'} icon={<Icon name="addons"/>}/>
         {((localUsersEnabled && session.method === 'local' && !session.exceptionalMethod) || wjaxLocalPreviewEnabled) && <span className="nav-group">Administration</span>}
         {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}

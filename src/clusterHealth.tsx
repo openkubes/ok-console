@@ -151,18 +151,21 @@ const readinessTone = (readiness: Readiness) => readiness === 'Ready' ? 'green' 
  * Cluster detail health: readiness from the cluster summary and counts from the cluster's released workload inventory.
  * `readinessBadge` and `readinessNote` come from the cluster view so readiness reads the same everywhere.
  */
-export function ClusterHealth({ clusterName, readiness, readinessBadge, readinessNote, health, resources }: {
+export function ClusterHealth({ clusterName, readiness, readinessBadge, readinessNote, health, resources, workloadSummary }: {
   clusterName: string; readiness: Readiness; readinessBadge: ReactNode; readinessNote: string; health: WorkloadHealthView
   /** Cluster resource figures (ClusterResources), shown below the readiness tiles. */
   resources?: ReactNode
+  workloadSummary?: boolean
 }) {
   const readinessTile = <HealthTile label="Cluster readiness" value={readinessBadge} note={readinessNote} tone={readinessTone(readiness)}/>
   if (health.status !== 'observed') return <section className="cluster-health" aria-labelledby="cluster-health-heading">
     <div className="cluster-health-header"><h2 id="cluster-health-heading">Cluster health</h2></div>
     <div className="cluster-health-tiles">
       {readinessTile}
-      {gapTile('Workload inventory', health.status, 'blue', health.status === 'not-reported'
-        ? `${clusterName} reports no workload inventory.` : GAP_NOTE[health.status])}
+      {workloadSummary
+        ? <HealthTile label="Workload inventory" value="Summary" tone="blue" note="See Cluster resources for reported Pods and Deployments."/>
+        : gapTile('Workload inventory', health.status, 'blue', health.status === 'not-reported'
+          ? `${clusterName} reports no workload inventory.` : GAP_NOTE[health.status])}
     </div>
     {resources}
   </section>
@@ -230,15 +233,16 @@ function resourceTile({ key, label, noun, good, tone }: typeof RESOURCE_TILES[nu
  * Cluster resources from the cluster's resource inventory: Nodes, Namespaces, Pods and Deployments. `state` explains a
  * missing inventory (loading, stale, hidden, not reported); every figure is counted, never estimated.
  */
-export function ClusterResources({ summary, state, observedAt, sample = false }: {
-  summary?: ResourceSummary; state?: Gap; observedAt?: string; sample?: boolean
+export function ClusterResources({ summary, state, observedAt, sample = false, workloadsOnly = false }: {
+  summary?: ResourceSummary; state?: Gap; observedAt?: string; sample?: boolean; workloadsOnly?: boolean
 }) {
+  const tiles = workloadsOnly ? RESOURCE_TILES.filter(tile => tile.key === 'pods' || tile.key === 'deployments') : RESOURCE_TILES
   return <section className="cluster-resources" aria-labelledby="cluster-resources-heading">
-    <div className="cluster-health-header"><h3 id="cluster-resources-heading">Cluster resources</h3>
+    <div className="cluster-health-header"><h3 id="cluster-resources-heading">{workloadsOnly ? 'Workload summary' : 'Cluster resources'}</h3>
       {summary && observedAt && <small>{sample ? 'Sample data · ' : ''}Observed {formatObservedAt(observedAt)}</small>}</div>
     <div className="cluster-health-tiles">
-      {summary ? RESOURCE_TILES.map(tile => resourceTile(tile, summary[tile.key]))
-        : RESOURCE_TILES.map(tile => resourceTile(tile, { state: state ?? 'not-reported' }))}
+      {summary ? tiles.map(tile => resourceTile(tile, summary[tile.key]))
+        : tiles.map(tile => resourceTile(tile, { state: state ?? 'not-reported' }))}
     </div>
   </section>
 }

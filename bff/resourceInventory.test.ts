@@ -19,6 +19,20 @@ describe('openkubes.resource-inventory/v1 normalizer', () => {
       'horizontalpodautoscalers', 'poddisruptionbudgets', 'serviceaccounts'])
   })
 
+  it.each(['scheduled', 'controller.sync:foo_bar-1', 'a'.repeat(64)])('preserves the full inventory for Producer reason %s', reason => {
+    const value = fixture()
+    value.kinds.events.items[0].reason = reason
+    value.kinds.pods.items[0].containers[0].reason = reason
+    value.kinds.deployments.items[0].conditions = [{ type: 'Available', status: 'True', reason }]
+    expect(normalizeResourceInventory(value)).toEqual(value)
+  })
+
+  it.each(['a'.repeat(65), '1bad', 'bad/token', 'free text', 'token\n', ''])('rejects invalid event reason %j', reason => {
+    const value = fixture()
+    value.kinds.events.items[0].reason = reason
+    reject(value)
+  })
+
   it('accepts real Producer output (openkubes #644, kind lab) and keeps every reported row', () => {
     const sample = structuredClone(producerSample.resourceInventory) as Loose
     const normalized = normalizeResourceInventory(sample) as Loose

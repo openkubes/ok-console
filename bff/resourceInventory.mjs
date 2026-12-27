@@ -31,7 +31,8 @@ const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const LABEL_KEY = /^(?:[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?\/)?[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/
 const LABEL_VALUE = /^(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$/
 const KIND = /^[A-Z][A-Za-z0-9]{0,62}$/
-const REASON = /^[A-Z][A-Za-z0-9]{0,63}$/
+// Producer v0.9.0 resource_inventory.py uses this bounded token for event, container and condition reasons.
+const REASON = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/
 const CONDITION_TYPE = /^[A-Z][A-Za-z0-9]{0,63}$/
 const QUANTITY = /^[0-9]{1,14}(?:\.[0-9]{1,8})?(?:[eE][+-]?[0-9]{1,3}|[EPTGMK]i|[eEPTGMkmun])?$/
 const VERSION = /^v?[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/

@@ -44,8 +44,11 @@ console:
 # An unknown id refuses startup. [] enables none. Navigation and pages follow; every data read stays authorized.
 # app-catalog (Preview, not enabled by default) reads Git sources over HTTPS: add it here and allow the Console to
 # reach your Git hosts on 443 with networkPolicy.extraEgress. Name only those Git hosts there, never cluster, node or
-# whole private ranges: the egress policy is what limits which servers a source may point at. It needs no Kubernetes
-# access. OIDC Super Admins manage sources only with catalog.sources.manage in their subject mapping.
+# whole private ranges: the egress policy is what limits which servers a source may point at. Reading the catalog needs
+# no Kubernetes access. OIDC Super Admins manage sources only with catalog.sources.manage in their subject mapping.
+# Deployments (App Catalog M2, Preview) are available only with native access: each install, upgrade or uninstall runs
+# with the user's own short-lived Developer token against the target cluster. Allow the hosts of external charts
+# (HTTPS repositories, OCI registries) in networkPolicy.extraEgress as well; values always come from Git.
 addOns:
   enabled: [resource-explorer, observability, security-posture, resource-map]
 

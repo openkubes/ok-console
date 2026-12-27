@@ -36,4 +36,14 @@
 .catalog-check { display: flex; align-items: center; gap: 8px; margin-top: var(--ui-space-2); font-size: 12px; }
 .catalog-form-error { color: var(--ui-danger, var(--ui-warning)); font-size: 12px; }
 .catalog-status { font-size: 12px; }
+.catalog-deploy, .catalog-preview, .catalog-confirm { display: grid; gap: var(--ui-space-2); }
+.catalog-confirm label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; font-weight: var(--ui-weight-semibold); }
+.catalog-confirm input, .catalog-toolbar input { min-height: 36px; padding: 6px 10px; border: 1px solid var(--ui-control-border); border-radius: 8px; background: var(--ui-surface); color: var(--ui-text); }
+.catalog-values { margin: 0; padding-left: 16px; }
+.catalog-diff { width: 100%; border-collapse: collapse; font-size: 11px; }
+.catalog-diff th, .catalog-diff td { padding: 4px 8px; border-bottom: 1px solid var(--ui-border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.catalog-change-delete summary strong, .catalog-state-NeedsAttention, .catalog-state-Failed { color: var(--ui-warning); }
+.catalog-state-NeedsAttention, .catalog-state-Failed { border-color: var(--ui-warning); background: var(--ui-warning-bg); }
+.catalog-actions-start { justify-content: flex-start; }
+.catalog-history { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12px; }
 @media (max-width: 640px) { .catalog-facts div { grid-template-columns: minmax(0, 1fr); } .catalog-sources-table thead { display: none; } }

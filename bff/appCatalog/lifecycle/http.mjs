@@ -16,7 +16,7 @@ import { LifecycleError } from './service.mjs'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CLUSTER = /^cluster-[a-z0-9-]{1,63}$/
 const NAME = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/
-const REF = /^[A-Za-z0-9._\/-]{1,200}$/
+const REF = /^[A-Za-z0-9._/-]{1,200}$/
 const PREFLIGHT_FIELDS = ['clusterId', 'namespace', 'action', 'sourceId', 'app', 'ref', 'environment', 'deploymentId']
 
 const bad = (message, details) => { throw new LifecycleError(400, 'VALIDATION_FAILED', message, details) }

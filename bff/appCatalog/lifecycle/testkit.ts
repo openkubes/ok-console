@@ -12,7 +12,7 @@ import { KubeError, HELM_OWNER_LABEL, HELM_RELEASE_NAME, HELM_RELEASE_NAMESPACE 
 import { parseManifest } from './manifest.mjs'
 import { OperationTokenRefused } from '../../nativeAccess/service.mjs'
 
-type Obj = Record<string, any>
+type Obj = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 export const CLUSTER_ID = 'cluster-local'
 export const CLUSTER_UID = 'uid-cluster-1'
 const RESOURCES: Record<string, { resource: string, namespaced: boolean }> = {
@@ -22,7 +22,7 @@ const RESOURCES: Record<string, { resource: string, namespaced: boolean }> = {
 }
 const keyOf = (apiVersion: string, kind: string, namespace: string, name: string) => `${apiVersion.includes('/') ? apiVersion.split('/')[0] : ''}/${kind}/${namespace}/${name}`
 
-function merge(base: any, patch: any): any {
+function merge(base: unknown, patch: unknown): unknown {
   if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) return structuredClone(patch)
   const out: Obj = base && typeof base === 'object' && !Array.isArray(base) ? structuredClone(base) : {}
   for (const [key, value] of Object.entries(patch)) out[key] = merge(out[key], value)
@@ -173,7 +173,7 @@ export const fakeKubeClient = (cluster: FakeCluster) => ({ token }: Obj) => ({
     const found = [...cluster.objects.values()].find(o => o.apiVersion === apiVersion && o.metadata.namespace === namespace && o.metadata.name === name)
     return found ? structuredClone(found) : null
   },
-  async dryRunApply(object: Obj, _resource: string, _fieldManager: string) {
+  async dryRunApply(object: Obj) {
     guard(cluster, object.metadata.namespace, 'kube')
     const live = [...cluster.objects.values()].find(o => o.kind === object.kind && o.metadata.namespace === object.metadata.namespace && o.metadata.name === object.metadata.name)
     if (live?.metadata.annotations?.['test/conflict']) return { conflict: true }

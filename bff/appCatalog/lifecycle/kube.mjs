@@ -40,10 +40,13 @@ export const objectPath = (apiVersion, resource, namespace, name) => {
 }
 
 // Server-managed metadata and status: never compared.
+const SERVER_METADATA = ['resourceVersion', 'managedFields', 'generation', 'uid', 'creationTimestamp', 'selfLink']
 export function comparable(object) {
-  const { status: _status, metadata = {}, ...rest } = object ?? {}
-  const { resourceVersion: _rv, managedFields: _mf, generation: _g, uid: _uid, creationTimestamp: _ct, selfLink: _sl, ...meta } = metadata
-  return canonicalJson({ ...rest, metadata: meta })
+  const rest = { ...(object ?? {}) }
+  delete rest.status
+  const metadata = { ...(rest.metadata ?? {}) }
+  for (const field of SERVER_METADATA) delete metadata[field]
+  return canonicalJson({ ...rest, metadata })
 }
 
 // The object as Helm applies it: the rendered object in the target namespace with Helm's ownership metadata.

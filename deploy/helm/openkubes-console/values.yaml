@@ -116,7 +116,8 @@ producer:
   # Secret with keys ca.crt (Producer server CA), tls.crt and tls.key (Console client certificate
   # carrying the Producer's expected SPIFFE URI SAN).
   clientTlsSecret: ""
-  # Optional identity pin for the observed cluster (a Kubernetes namespace UID).
+  # Optional identity pin for the observed cluster (its kube-system namespace UID). With the bundled observer it pins
+  # the Local Cluster, which native access for the Local Cluster requires.
   clusterUid: ""
 
 # Disabled until a UID-bound target and an explicit provider allowlist are configured.
@@ -218,7 +219,8 @@ registration:
 # Native Kubernetes access and R1 assignments (ADR-046 two-role): an existing Secret with `profiles.json` (the
 # kubeconfig access profiles, OK_CONSOLE_KUBECONFIG_PROFILES_FILE) and the issuer/writer seed tokens it names. It is
 # mounted at /run/secrets/ok-console/access, so profiles reference seeds as /run/secrets/ok-console/access/<key>.
-# Requires registration. Allow the Console to reach the target API servers with networkPolicy.extraEgress.
+# Requires registration, or, for the Local Cluster only (a "local": true profile), the bundled observer with
+# producer.clusterUid. Allow the Console to reach the target API servers with networkPolicy.extraEgress.
 accessProfiles:
   existingSecret: ""
 

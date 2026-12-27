@@ -326,8 +326,13 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     const container = deployment.spec.template.spec.containers.find((item: { name: string }) => item.name === 'console')
     const env = Object.fromEntries(container.env.map((item: { name: string, value?: string }) => [item.name, item.value]))
     expect(env).toMatchObject({ OK_CONSOLE_KUBECONFIG_PROFILES_FILE: '/run/secrets/ok-console/access/profiles.json',
-      OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID: uid, OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes' })
+      OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID: uid, OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes',
+      // The Console's own namespace is on the managed cluster: always protected from assignment.
+      OK_CONSOLE_NAMESPACE: 'okc' })
     expect(env.OK_CONSOLE_ENROLLMENT_FILE).toBeUndefined()
+    // Without access profiles nothing changes (zero-values render).
+    const plain = one(render(['bundled-values.yaml']), 'Deployment', 'qa-console').spec.template.spec.containers.find((item: { name: string }) => item.name === 'console')
+    expect(plain.env.some((item: { name: string }) => item.name === 'OK_CONSOLE_NAMESPACE')).toBe(false)
     expect(deployment.spec.strategy).toEqual({ type: 'Recreate' })
     expect(deployment.spec.template.spec.volumes.find((item: { name: string }) => item.name === 'access').secret.secretName).toBe('console-access')
     // Without the pin, or with an external Producer instead of the bundled observer, the Local Cluster is not identified.

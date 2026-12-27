@@ -3,7 +3,8 @@
 Registering a cluster (Pull or Outbound) installs only the read-only Producer. Developer access through the Console
 and full administration for the tenant's Super Admins need a separate, explicit **access setup** that you, the cluster
 owner, apply with your own credentials (ADR-046 amendment *final access model*). It is identical for Pull and Outbound
-registrations.
+registrations, and for the Local Cluster the Console runs on ([local-cluster-native-access.md](local-cluster-native-access.md)),
+which needs no registration.
 
 ## Render and apply
 

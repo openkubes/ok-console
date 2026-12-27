@@ -98,6 +98,19 @@ suite('Local Cluster native credentials (030)', () => {
     [randomUUID(), randomUUID(), ENV, TENANT, PIN])).rejects.toMatchObject({ code: '23514' })
   })
 
+  it('replays the whole chain on every start while Local credentials exist (017 no longer validates the old shape)', async () => {
+    await issued()
+    await applyAll()
+    const { rows } = await pool.query(`SELECT conname, convalidated FROM pg_constraint WHERE conname IN
+      ('local_gateway_credentials_kind_shape', 'local_gateway_audit_enrollment_shape') ORDER BY conname`)
+    expect(rows).toEqual([{ conname: 'local_gateway_audit_enrollment_shape', convalidated: true },
+      { conname: 'local_gateway_credentials_kind_shape', convalidated: true }])
+    // The trigger after the replay is 030's: binding stays immutable.
+    const { rows: [row] } = await pool.query(`SELECT grant_id FROM ok_console.local_gateway_credentials WHERE binding = 'Local' LIMIT 1`)
+    await expect(pool.query(`UPDATE ok_console.local_gateway_credentials SET binding = 'Enrollment', route_id = 'x', enrollment_id = $2 WHERE grant_id = $1`,
+      [row.grant_id, randomUUID()])).rejects.toMatchObject({ code: '42501' })
+  })
+
   it('withdraws Local credentials by their own rule and leaves enrollment credentials to theirs', async () => {
     const current = await issued()
     const previousCluster = await issued({ cluster_uid: OLD })

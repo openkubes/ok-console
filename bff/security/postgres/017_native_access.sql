@@ -26,7 +26,8 @@ ALTER TABLE ok_console.local_gateway_credentials ADD CONSTRAINT local_gateway_cr
       AND cluster_uid IS NOT NULL AND enrollment_id IS NOT NULL AND service_account IS NOT NULL
       AND service_account_uid IS NOT NULL AND anchor_name IS NOT NULL
       AND (native_state <> 'Issued' OR anchor_uid IS NOT NULL))) NOT VALID;
-ALTER TABLE ok_console.local_gateway_credentials VALIDATE CONSTRAINT local_gateway_credentials_kind_shape;
+-- 030 redefines this constraint (Local Cluster credentials have no route or enrollment) and validates every existing
+-- row. Validating here would break the replay of all migrations on every start once such rows exist.
 
 -- The reconciler reads pending revocations per cluster.
 CREATE INDEX IF NOT EXISTS local_gateway_credentials_native_pending_idx

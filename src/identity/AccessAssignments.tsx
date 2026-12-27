@@ -121,13 +121,13 @@ export function AccessAssignments({ client, users, directory, onSessionEnded }: 
     {writable.length === 0 && <p className="local-users-hint" role="note">{list.clusters.length === 0
       ? 'No native cluster is configured for direct access management.'
       : 'Read-only: no cluster has a Console writer configured. Existing assignments are listed below; ask the cluster owner to run the access setup to grant or remove access here.'}</p>}
-    {assigning && <form className="local-users-form local-users-create" onSubmit={assign} aria-label="Assign cluster access">
+    {assigning && <form className="local-users-form local-users-assign" onSubmit={assign} aria-label="Assign cluster access">
       <label><span>User</span><select value={identity} onChange={event => setIdentity(event.target.value)} required>
         <option value="">Choose a user…</option>{identities.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
       <label><span>Cluster</span><select value={clusterId} onChange={event => { setClusterId(event.target.value); setSelected([]); setAll(false) }} required>
         <option value="">Choose a cluster…</option>{writable.map(item => <option key={item.clusterId} value={item.clusterId} disabled={item.writer !== 'Ready'}>
           {item.clusterName}{item.writer === 'Ready' ? '' : ' (writer not ready)'}</option>)}</select></label>
-      <fieldset disabled={!cluster} aria-describedby="namespaces-help"><legend>Namespaces</legend>
+      <fieldset className="local-users-namespaces" disabled={!cluster} aria-describedby="namespaces-help"><legend>Namespaces</legend>
         <label className="local-users-choice"><input type="checkbox" checked={all} onChange={event => { setAll(event.target.checked); setSelected([]) }}/><span>{ALL}</span></label>
         {(cluster?.namespaces ?? []).map(item => <label key={item.name} className="local-users-choice">
           <input type="checkbox" checked={selected.includes(item.name)} disabled={all} onChange={() => toggle(item.name)}/>
@@ -140,7 +140,7 @@ export function AccessAssignments({ client, users, directory, onSessionEnded }: 
           <span><strong>{value}</strong> — {LEVEL_HELP[value]}</span></label>)}
         {level === 'Editor' && <p className="local-users-hint">Editor is granted only in namespaces that enforce Pod Security "restricted". With all namespaces, other namespaces get no binding and are listed as skipped.</p>}
       </fieldset>
-      <div><button type="submit" className="primary-button" disabled={busy === 'assign' || editorBlocked}>{busy === 'assign' ? 'Assigning…' : 'Assign access'}</button></div>
+      <div className="local-users-assign-actions"><button type="submit" className="primary-button" disabled={busy === 'assign' || editorBlocked}>{busy === 'assign' ? 'Assigning…' : 'Assign access'}</button></div>
     </form>}
     {message && <p className={message.error ? 'local-users-error' : 'local-users-note'} role={message.error ? 'alert' : 'status'}>{message.text}</p>}
     {live.length === 0 ? <p className="local-users-hint">No Console-owned cluster access yet.</p>

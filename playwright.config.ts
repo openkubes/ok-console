@@ -1,5 +1,5 @@
 import { defineConfig } from '@playwright/test'
-import { E2E_CURRENT_ORIGIN, E2E_CURRENT_PORT, E2E_ORIGIN, E2E_PORT } from './e2e/ports'
+import { E2E_CURRENT_ORIGIN, E2E_CURRENT_PORT, E2E_LAYOUT_ORIGIN, E2E_LAYOUT_PORT, E2E_ORIGIN, E2E_PORT } from './e2e/ports'
 
 export default defineConfig({
   testDir: './e2e',
@@ -37,6 +37,12 @@ export default defineConfig({
     url: `${E2E_CURRENT_ORIGIN}/health/ready`,
     reuseExistingServer: false,
     timeout: 30_000,
+  }, {
+    // Layout harness for e2e/layout.spec.ts: real components and stylesheets, fixed data, no backend.
+    command: `pnpm exec vite --host 127.0.0.1 --port ${E2E_LAYOUT_PORT} --strictPort`,
+    url: `${E2E_LAYOUT_ORIGIN}/e2e/layout/harness.html`,
+    reuseExistingServer: false,
+    timeout: 60_000,
   }],
   projects: [
     {

@@ -30,6 +30,42 @@ async function connect() {
 }
 
 describe('Register Existing Cluster onboarding', () => {
+  it('F04: always shows Private mTLS pull, disabled with setup guidance when no authorized route is configured', async () => {
+    render(<RegisterObservedCluster openRegisteredCluster={vi.fn()}/>)
+    const pull = await screen.findByRole('radio', { name: /Private mTLS pull/ })
+    expect(pull).toBeDisabled()
+    expect(pull).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: /Outbound connector/ })).toBeChecked()
+    expect(pull).toHaveAccessibleName(/Not available: no authorized private route is configured/)
+    const guidance = document.getElementById(pull.getAttribute('aria-describedby') ?? '')
+    expect(guidance).toHaveTextContent('registration.pull.routes')
+    expect(guidance).toHaveTextContent('Register Existing Cluster and native access')
+    fireEvent.click(pull)
+    expect(screen.getByLabelText(/^Cluster name/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Private cluster route')).toBeNull()
+  })
+
+  it('F04: offers Private mTLS pull with its authorized routes and no setup guidance once a route is configured', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ routes: [{ id: 'edge', clusterName: 'edge' }], outbound: outbound() }), { status: 200 })))
+    render(<RegisterObservedCluster openRegisteredCluster={vi.fn()}/>)
+    const pull = await screen.findByRole('radio', { name: /Private mTLS pull/ })
+    expect(pull).toBeEnabled()
+    expect(pull).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByRole('note')).toBeNull()
+    fireEvent.click(pull)
+    expect(pull).toBeChecked()
+    expect(screen.getByLabelText('Private cluster route')).toHaveValue('edge')
+  })
+
+  it('F04: with neither method configured, nothing can be submitted', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ routes: [] }), { status: 200 })))
+    render(<RegisterObservedCluster openRegisteredCluster={vi.fn()}/>)
+    expect(await screen.findByText('No authorized connection method is available.')).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /Private mTLS pull/ })).toBeDisabled()
+    expect(screen.queryByRole('radio', { name: /Outbound connector/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Get install command' })).toBeDisabled()
+  })
+
   it('starts at Connect with distribution-independent prerequisites and no lifecycle prototype', async () => {
     render(<RegisterObservedCluster openRegisteredCluster={vi.fn()}/>)
     await screen.findByLabelText(/^Cluster name/)

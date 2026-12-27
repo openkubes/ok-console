@@ -74,6 +74,22 @@
 .local-users-clusters strong { color: var(--ink); }
 .local-users-form fieldset { display: grid; gap: 6px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
 .local-users-form fieldset legend { padding: 0 4px; color: var(--muted); font-size: 12px; font-weight: var(--ui-weight-semibold); }
+/* Assign cluster access: User and Cluster side by side; Namespaces, Access level and the action on full-width rows. */
+.local-users-assign { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.local-users-assign fieldset { grid-column: 1 / -1; min-width: 0; }
+.local-users-assign select { width: 100%; min-width: 0; }
+.local-users-namespaces { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); column-gap: 14px; }
+.local-users-namespaces > p { grid-column: 1 / -1; margin: 4px 0 0; }
+.local-users-assign .local-users-choice { flex-wrap: nowrap; align-items: flex-start; min-width: 0; line-height: 1.5; }
+.local-users-assign .local-users-choice input { flex: none; margin-top: 3px; }
+.local-users-assign .local-users-choice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: var(--ui-weight-regular); }
+.local-users-assign .local-users-choice strong { font-weight: var(--ui-weight-semibold); }
+.local-users-assign .local-users-hint { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.local-users-assign-actions { display: flex; justify-content: flex-end; grid-column: 1 / -1; }
+@media (max-width: 760px) {
+  .local-users-assign { grid-template-columns: 1fr; }
+  .local-users-assign-actions .primary-button { width: 100%; justify-content: center; }
+}
 .local-users-access-group { margin-top: 18px; }
 .local-users-access-group > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .local-users-access-group > header h3 { margin: 0; font-size: 14px; }

@@ -1249,7 +1249,66 @@ it('shows a cluster-specific Virtual Machines tab only when that cluster reports
   }
 })
 
+it.each(['overview', 'observability', 'resource-explorer', 'resource-map', 'security-posture'])(
+  'keeps the validated Producer inventory visible in %s with a lowercase event reason', async view => {
+    const { resourceInventoryFixture } = await import('./addons/resourceExplorer/fixture')
+    const { normalizeResourceInventory } = await import('../bff/resourceInventory.mjs')
+    const snapshot = currentSnapshot()
+    const cluster = snapshot.clusters[0]
+    const raw = resourceInventoryFixture(cluster.id, snapshot.generatedAt)
+    raw.kinds.events.items[0].reason = 'controller.sync'
+    const resources = normalizeResourceInventory(raw)
+    const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+    const read = consoleData.getResourceInventory
+    consoleData.getResourceInventory = async id => id === cluster.id ? { resources } : {}
+    try {
+      window.location.hash = view === 'overview' ? '#/overview' : `#/addons/${view}?cluster=${cluster.id}`
+      await renderSignedIn()
+      if (view === 'overview') {
+        const row = await screen.findByRole('row', { name: new RegExp(cluster.name) })
+        await waitFor(() => expect(row).toHaveTextContent('2 / 3'))
+      } else if (view === 'observability') {
+        expect(await screen.findByRole('article', { name: 'Pods running' })).toHaveTextContent('5/7')
+      } else if (view === 'resource-explorer') {
+        expect(await screen.findByRole('button', { name: 'Pods 7' })).toBeVisible()
+      } else if (view === 'resource-map') {
+        expect(await screen.findByRole('group', { name: /^Resource map of / })).toBeVisible()
+      } else {
+        expect(await screen.findByRole('article', { name: 'Namespaces without enforced Pod Security' })).toHaveTextContent('3/3')
+      }
+    } finally { observation.mockRestore(); consoleData.getResourceInventory = read }
+  },
+)
+
+it('uses current resource counts when the legacy inventory is unavailable, without inventing ownership', async () => {
+  const { resourceInventoryFixture } = await import('./addons/resourceExplorer/fixture')
+  const snapshot = currentSnapshot()
+  const shared = snapshot.clusters.find(cluster => cluster.name === 'ok-shared')!
+  snapshot.overview!.workloadInventory = { schema: 'openkubes.workload-inventory/v1', clusterId: shared.id, status: 'unavailable' }
+  const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+  const read = consoleData.getResourceInventory
+  const resources = resourceInventoryFixture(shared.id, snapshot.generatedAt)
+  resources.kinds.pods = { status: 'withheld', truncated: false, items: [] }
+  resources.kinds.deployments.truncated = true
+  consoleData.getResourceInventory = async id => id === shared.id ? { resources } : {}
+  try {
+    window.location.hash = '#/clusters'
+    await renderSignedIn()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open ok-shared' }))
+    expect(await screen.findByText('Summary')).toBeVisible()
+    fireEvent.click(screen.getByRole('tab', { name: 'Workloads' }))
+    const panel = within(screen.getByRole('tabpanel', { name: 'Workloads' }))
+    expect(panel.getByText('Workload summary')).toBeVisible()
+    expect(panel.getByText('Pods').closest('article')).toHaveTextContent('Hidden')
+    expect(panel.getByText('Deployments').closest('article')).toHaveTextContent('list limit reached')
+    expect(panel.queryByText('Nodes')).not.toBeInTheDocument()
+  } finally { observation.mockRestore(); consoleData.getResourceInventory = read }
+})
+
 it('shows a cluster Workloads tab from the existing inventory paths only when the cluster reports one', async () => {
+  // Legacy-only Producer. Do not mix in the fixture adapter's default resource inventory.
+  const resources = consoleData.getResourceInventory
+  consoleData.getResourceInventory = async () => ({})
   const snapshot = currentSnapshot()
   const shared = snapshot.clusters.find(cluster => cluster.name === 'ok-shared')!
   const ai = snapshot.clusters.find(cluster => cluster.name === 'ok-ai')!
@@ -1304,6 +1363,7 @@ it('shows a cluster Workloads tab from the existing inventory paths only when th
     expect(screen.getByRole('heading', { name: 'Workload inventory unavailable' })).toBeVisible()
     expect(screen.queryByRole('region', { name: 'Live Kubernetes workload inventory' })).not.toBeInTheDocument()
   } finally {
+    consoleData.getResourceInventory = resources
     observation.mockRestore()
     delete consoleData.getWorkloadInventory
   }

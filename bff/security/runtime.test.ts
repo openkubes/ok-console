@@ -205,7 +205,8 @@ describe('session runtime configuration', () => {
       storeFactory: () => ({ authorize: vi.fn() }),
     })
     await expect(runtime.ready()).resolves.toBe(true)
-    expect(query.mock.calls[0][1]).toEqual([['ok_console.sessions', 'ok_console.catalog_sources', 'ok_console.catalog_sources_audit']])
+    // The readiness query (a live-source start first withdraws stale Local Cluster credentials).
+    expect(query.mock.calls.at(-1)?.[1]).toEqual([['ok_console.sessions', 'ok_console.catalog_sources', 'ok_console.catalog_sources_audit']])
     expect(runtime.appCatalog).toMatchObject({ installation: expect.any(String) })
   })
 

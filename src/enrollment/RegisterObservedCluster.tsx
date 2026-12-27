@@ -47,6 +47,8 @@ export function RegisterObservedCluster({ openRegisteredCluster }: { openRegiste
   const step = !enrollment ? 0 : connected ? 3 : verifying ? 2 : 1
   const state: Connection['state'] = connected ? 'Current' : expired ? 'Expired' : connection?.state ?? 'WaitingForInstallation'
   const facts = method === 'Outbound' ? outbound : undefined
+  // Pull is always shown; it can be chosen only with a route the administrator authorized in the Helm values.
+  const pullAvailable = Boolean(options?.routes.length)
 
   useEffect(() => {
     const request = new AbortController()
@@ -122,11 +124,20 @@ export function RegisterObservedCluster({ openRegisteredCluster }: { openRegiste
                 <input type="radio" name="connection" checked={method === 'Outbound'} onChange={() => setMethod('Outbound')}/>
                 <span><strong>Outbound connector</strong><small>The producer connects to the Console over mTLS. No inbound cluster route is required.</small></span>
               </label>}
-              {options.routes.length > 0 && <label className={method === 'Pull' ? 'selected' : ''}>
-                <input type="radio" name="connection" checked={method === 'Pull'} onChange={() => setMethod('Pull')}/>
-                <span><strong>Private mTLS pull</strong><small>Use an existing, authorized private route.</small></span>
-              </label>}
+              <label className={!pullAvailable ? 'disabled' : method === 'Pull' ? 'selected' : ''}>
+                <input type="radio" name="connection" checked={pullAvailable && method === 'Pull'} disabled={!pullAvailable}
+                  aria-describedby={pullAvailable ? undefined : 'pull-setup'} onChange={() => { if (pullAvailable) setMethod('Pull') }}/>
+                <span><strong>Private mTLS pull</strong><small>{pullAvailable ? 'Use an existing, authorized private route.'
+                  : 'Not available: no authorized private route is configured.'}</small></span>
+              </label>
             </div></fieldset>
+            {!pullAvailable && <div className="connection-setup" id="pull-setup" role="note">
+              <strong>Set up private mTLS pull</strong>
+              <p>An administrator authorizes each private route in the Console Helm values under <code>registration.pull.routes</code>: the
+                Producer endpoint, the cluster's pinned <code>kube-system</code> UID, a client-certificate Secret with the Console's SPIFFE
+                identity, and a NetworkPolicy egress rule to that endpoint. After a Helm upgrade the route appears here.</p>
+              <p>See &ldquo;Register Existing Cluster and native access&rdquo; in the Console Helm chart README.</p>
+            </div>}
             <div className="form-grid">{method === 'Outbound' && outbound ? <>
               <label><span>Cluster name</span><input value={clusterName} required maxLength={63} pattern={dnsLabel}
                 onChange={event => setClusterName(event.target.value)} /><small>Use a unique, lowercase Kubernetes-compatible name.</small></label>

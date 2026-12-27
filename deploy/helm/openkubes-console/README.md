@@ -308,6 +308,8 @@ the Console certificate. Restrict receiver access with `registration.outbound.in
   The installer does not provision Cluster API watches or transfer earlier enrollment records.
 - Choose **Register Existing Cluster** and the authorized route. Check the target context and namespace
   before running the command. The installer uses `helm upgrade --install openkubes-observer`.
+- Without a configured route, **Register Existing Cluster** still lists **Private mTLS pull**, disabled,
+  with these setup steps. It becomes selectable after a Helm upgrade adds an authorized route.
   Reusing an existing release namespace can replace it. Use a fresh namespace, independent TLS identities,
   separate routing and check all RBAC names first. One cluster UID identifies one cluster in a Console.
   Verify Pull in the Clusters list. The installer in v0.1.1 requires a loopback HTTPS origin for Local

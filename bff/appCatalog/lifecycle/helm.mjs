@@ -78,11 +78,12 @@ export function createHelm({ binary = process.env.OK_CONSOLE_HELM_BINARY || 'hel
   async function workspace() {
     await mkdir(workRoot, { recursive: true, mode: 0o700 })
     const dir = await mkdtemp(join(workRoot, 'op-'))
-    for (const name of ['home', 'cache', 'config', 'data']) await mkdir(join(dir, name), { mode: 0o700 })
+    for (const name of ['home', 'cache', 'config', 'data', 'tmp']) await mkdir(join(dir, name), { mode: 0o700 })
     return { dir, dispose: () => rm(dir, { recursive: true, force: true }) }
   }
 
-  const baseEnv = (dir) => ({ PATH: '/usr/local/bin:/usr/bin:/bin', HOME: join(dir, 'home'), KUBECONFIG: '/dev/null',
+  // The root filesystem is read-only: Helm's homes and temporary files stay in the operation directory.
+  const baseEnv = (dir) => ({ PATH: '/usr/local/bin:/usr/bin:/bin', HOME: join(dir, 'home'), TMPDIR: join(dir, 'tmp'), KUBECONFIG: '/dev/null',
     HELM_CACHE_HOME: join(dir, 'cache'), HELM_CONFIG_HOME: join(dir, 'config'), HELM_DATA_HOME: join(dir, 'data'),
     HELM_PLUGINS: join(dir, 'no-plugins'), HELM_DRIVER: 'secret', HELM_NO_PLUGINS: '1' })
 

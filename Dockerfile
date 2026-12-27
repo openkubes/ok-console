@@ -19,6 +19,21 @@ RUN pnpm build \
     && pnpm prune --prod \
     && test -z "$(find node_modules -type f -name '*.node' -print -quit)"
 
+# App Catalog M2 (D3): Helm v4.3.3, pinned by version and per-architecture archive SHA256, verified before it is copied
+# into the runtime image. Another version needs requalification (docs/architecture/app-catalog-m2.md §5).
+FROM --platform=${BUILDPLATFORM} node:22.22.0-alpine3.22@sha256:7aa86fa052f6e4b101557ccb56717cb4311be1334381f526fe013418fe157384 AS helm
+ARG TARGETARCH
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+      amd64) sum=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 ;; \
+      arm64) sum=4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 ;; \
+      *) echo "Unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    wget -q -O /tmp/helm.tar.gz "https://get.helm.sh/helm-v4.3.3-linux-${TARGETARCH}.tar.gz"; \
+    echo "${sum}  /tmp/helm.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/helm.tar.gz -C /tmp "linux-${TARGETARCH}/helm"; \
+    install -D -m 0555 "/tmp/linux-${TARGETARCH}/helm" /out/helm
+
 FROM --platform=${TARGETPLATFORM} gcr.io/distroless/nodejs22-debian13:nonroot@sha256:985b7a195968208e02e7af9713e0941b395b71a0cc861f218991076a73a28533 AS runtime
 
 ARG VCS_REF=unknown
@@ -32,7 +47,8 @@ LABEL org.opencontainers.image.source="https://github.com/openkubes/ok-console" 
 
 ENV NODE_ENV=production \
     OK_CONSOLE_BFF_HOST=0.0.0.0 \
-    OK_CONSOLE_BFF_PORT=8787
+    OK_CONSOLE_BFF_PORT=8787 \
+    OK_CONSOLE_HELM_BINARY=/usr/local/bin/helm
 
 WORKDIR /app
 COPY --chown=1000:1000 --from=build /workspace/package.json ./package.json
@@ -40,6 +56,7 @@ COPY --chown=1000:1000 --from=build /workspace/node_modules ./node_modules
 COPY --chown=1000:1000 --from=build /workspace/bff ./bff
 COPY --chown=1000:1000 --from=build /workspace/access-gateway ./access-gateway
 COPY --chown=1000:1000 --from=build /workspace/dist ./dist
+COPY --from=helm /out/helm /usr/local/bin/helm
 
 USER 1000:1000
 EXPOSE 8787

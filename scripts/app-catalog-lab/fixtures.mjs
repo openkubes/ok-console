@@ -78,15 +78,14 @@ const podinfo = (version) => ({
   ...(version !== 'v1' ? { 'apps/podinfo/chart/templates/extra.yaml': 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: podinfo-extra\ndata:\n  added: "v2"\n' } : {}),
 })
 
-// S12: v1 deploys; v2 changes the ConfigMap and adds a privileged Pod that Pod Security refuses (fast failure). The lab
-// harness installs a test-only admission policy that refuses the ConfigMap change back (2 → 1), so the rollback fails.
+// S12: v1 deploys; v2 changes the ConfigMap and uses an unpullable image (readiness timeout). The lab harness installs a
+// test-only admission policy that refuses the ConfigMap change back (2 → 1), so the rollback fails.
 const blocked = (version) => ({
   'apps/rollback-blocked/openkubes-app.yaml': app('rollback-blocked', LOCAL),
-  'apps/rollback-blocked/values.yaml': `image: ${args['image-v1']}\nstep: "${version === 'v1' ? '1' : '2'}"\n`,
+  'apps/rollback-blocked/values.yaml': `image: ${version === 'v1' ? args['image-v1'] : UNPULLABLE}\nstep: "${version === 'v1' ? '1' : '2'}"\n`,
   'apps/rollback-blocked/chart/Chart.yaml': chartYaml('rollback-blocked', version === 'v1' ? '1.0.0' : '2.0.0'),
   'apps/rollback-blocked/chart/templates/config.yaml': 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: blocked-config\ndata:\n  step: {{ .Values.step | quote }}\n',
   'apps/rollback-blocked/chart/templates/deployment.yaml': deployment('rollback-blocked'),
-  ...(version !== 'v1' ? { 'apps/rollback-blocked/chart/templates/privileged.yaml': 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: privileged\nspec:\n  containers:\n  - name: app\n    image: {{ .Values.image }}\n    securityContext: { privileged: true }\n' } : {}),
 })
 
 // D8 negatives (S6): each is refused at preflight, before any write.

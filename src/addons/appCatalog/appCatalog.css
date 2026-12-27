@@ -1,0 +1,39 @@
+/* App Catalog: read-only apps from Git. Design tokens only (light, dark, high contrast). */
+.app-catalog code, .app-catalog pre { font-family: var(--ui-font-mono, ui-monospace, monospace); font-size: 11px; }
+.catalog-sources-strip { display: flex; flex-wrap: wrap; gap: var(--ui-space-2); margin: var(--ui-space-2) 0; }
+.catalog-source-chip { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-1) var(--ui-space-2); padding: 6px 12px; border: 1px solid var(--ui-border); border-radius: 10px; font-size: 12px; }
+.catalog-toolbar { display: flex; flex-wrap: wrap; gap: var(--ui-space-2); margin-bottom: var(--ui-space-2); }
+.catalog-toolbar label, .catalog-ref { display: flex; flex-direction: column; gap: 4px; font-size: 11px; font-weight: var(--ui-weight-semibold); }
+.catalog-toolbar input, .catalog-toolbar select, .catalog-ref select { min-height: 36px; min-width: 220px; padding: 6px 10px; border: 1px solid var(--ui-control-border); border-radius: 8px; background: var(--ui-surface); color: var(--ui-text); }
+.catalog-ref small { font-weight: normal; color: var(--ui-text-muted, var(--muted)); overflow-wrap: anywhere; }
+.catalog-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.catalog-card header { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--ui-space-1); }
+.catalog-card h3 { margin: 0; font-size: 15px; }
+.catalog-card dl { display: grid; gap: 4px; margin: var(--ui-space-2) 0; font-size: 12px; }
+.catalog-card dl div { display: flex; gap: var(--ui-space-1); }
+.catalog-card dt { min-width: 52px; color: var(--ui-text-muted, var(--muted)); }
+.catalog-badge { display: inline-block; padding: 1px 8px; border: 1px solid var(--ui-border); border-radius: 10px; font-size: 11px; font-weight: var(--ui-weight-semibold); white-space: nowrap; }
+.catalog-badge-invalid { border-color: var(--ui-warning); color: var(--ui-warning); background: var(--ui-warning-bg); }
+.catalog-detail { display: grid; gap: var(--ui-space-2); }
+.catalog-detail h3 { margin: var(--ui-space-2) 0 0; font-size: 14px; }
+.catalog-git-note { margin: 0; padding: 8px 12px; border-left: 3px solid var(--ui-neutral); background: var(--ui-neutral-bg); font-size: 12px; }
+.catalog-facts { display: grid; gap: 6px; margin: 0; font-size: 12px; }
+.catalog-facts div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: var(--ui-space-1); }
+.catalog-facts dt { color: var(--ui-text-muted, var(--muted)); }
+.catalog-facts dd { margin: 0; overflow-wrap: anywhere; }
+.catalog-digest { overflow-wrap: anywhere; }
+.catalog-file { border: 1px solid var(--ui-border); border-radius: 8px; }
+.catalog-file summary { display: flex; justify-content: space-between; gap: var(--ui-space-2); padding: 8px 12px; cursor: pointer; font-size: 12px; }
+.catalog-roles { color: var(--ui-text-muted, var(--muted)); }
+.catalog-file-meta { display: flex; justify-content: space-between; gap: var(--ui-space-2); margin: 0; padding: 0 12px; font-size: 11px; }
+.catalog-file pre, .catalog-readme { max-height: 320px; margin: 8px 12px 12px; padding: 10px; overflow: auto; border-radius: 6px; background: var(--ui-neutral-bg); color: var(--ui-text); white-space: pre; }
+.catalog-problems { margin: 0; padding-left: 18px; }
+.catalog-sources-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.catalog-sources-table th, .catalog-sources-table td { padding: 8px; border-bottom: 1px solid var(--ui-border); text-align: left; vertical-align: top; }
+.catalog-sources-table code { overflow-wrap: anywhere; }
+.catalog-actions { display: flex; gap: var(--ui-space-2); justify-content: flex-end; }
+.catalog-source-form textarea { width: 100%; min-height: 64px; padding: 8px 10px; border: 1px solid var(--ui-control-border); border-radius: 8px; background: var(--ui-surface); color: var(--ui-text); font-family: var(--ui-font-mono, ui-monospace, monospace); font-size: 11px; }
+.catalog-check { display: flex; align-items: center; gap: 8px; margin-top: var(--ui-space-2); font-size: 12px; }
+.catalog-form-error { color: var(--ui-danger, var(--ui-warning)); font-size: 12px; }
+.catalog-status { font-size: 12px; }
+@media (max-width: 640px) { .catalog-facts div { grid-template-columns: minmax(0, 1fr); } .catalog-sources-table thead { display: none; } }

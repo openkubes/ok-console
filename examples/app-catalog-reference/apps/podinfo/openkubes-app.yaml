@@ -1,0 +1,16 @@
+apiVersion: catalog.openkubes.io/v0alpha1
+kind: App
+metadata:
+  name: podinfo
+  title: podinfo
+  description: Small sample web service for testing installs and upgrades in one namespace.
+  categories: [sample]
+spec:
+  chart:
+    local:
+      path: chart
+  values: [values.yaml]
+  install:
+    releaseName: podinfo
+    namespace: selectable
+    scope: Namespaced

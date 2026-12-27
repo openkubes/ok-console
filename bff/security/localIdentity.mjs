@@ -17,6 +17,8 @@ const POLICY = 'local.policy.admin'
 // Granular permission for direct access assignments (ADR-046 amendment, final access model). Granted only to Super Admins
 // at sign-in; every use also rechecks the account row (enabled Super Admin, unchanged revision) under a row lock.
 export const ACCESS_ASSIGN = 'access.assign'
+// App Catalog sources (bff/appCatalog/sourcesStore.mjs): Super Admins only, under the same TOTP rule as Security settings.
+const CATALOG_SOURCES = 'catalog.sources.manage'
 const ROLES = ['Reader', 'Administrator', 'Super Admin']
 export class IdentityError extends Error {
   // `code` is a fixed, non-sensitive reason the browser may show (access assignments); absent everywhere else.
@@ -52,9 +54,9 @@ export class LocalIdentity {
   // Kubernetes profile passes false, where the pinned client certificate is the possession factor (or the DEV-only
   // single-operator waiver applies). TOTP secrets are sealed with the session envelope codec.
   constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
-    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), okai = false, totp = true, totpRequired = true, getSecurityPolicy = null, securitySettings = false, codec, clock = () => Date.now(), access = () => null }) {
+    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), okai = false, totp = true, totpRequired = true, getSecurityPolicy = null, securitySettings = false, appCatalog = false, codec, clock = () => Date.now(), access = () => null }) {
     if (totp && (typeof codec?.encrypt !== 'function' || typeof codec?.decrypt !== 'function')) throw new IdentityError()
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, totpRequired, getSecurityPolicy, securitySettings, codec, clock, access, okai })
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, totpRequired, getSecurityPolicy, securitySettings, appCatalog, codec, clock, access, okai })
   }
   sealTotp(row, secret) {
     try { return sealLocalTotp(this.codec, row.id, secret) } catch { throw new IdentityError() }
@@ -148,7 +150,7 @@ export class LocalIdentity {
       const result = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR UPDATE', [context.subject.id])
       const row = result.rows[0]
       if (!row?.enabled || !row.administrator || revisionFor(row) !== context.authorizationRevision) throw new IdentityError(403)
-      if ((permission === POLICY || permission === ACCESS_ASSIGN || permission === 'okai.settings.manage' || permission === settingsPermission) && !row.super_admin) throw new IdentityError(403)
+      if ((permission === POLICY || permission === ACCESS_ASSIGN || permission === 'okai.settings.manage' || permission === settingsPermission || permission === CATALOG_SOURCES) && !row.super_admin) throw new IdentityError(403)
       return row
     } else if (context.subject.method !== 'Bootstrap' || permission === ADMIN
       || context.authorizationRevision !== this.authorizationRevision) throw new IdentityError(403)
@@ -569,7 +571,7 @@ export class LocalIdentity {
           authorizationRevision: enrolmentRevisionFor(row), expectedSecurityPolicyRevision }, db)
         : await this.sessions.create({
           subject: { ...subject, assurance: usesTotp ? [...this.assurance, 'TOTP'] : this.assurance },
-          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY, ACCESS_ASSIGN, ...(this.okai && usesTotp ? ['okai.settings.manage'] : []), ...(this.securitySettings && (usesTotp || !totpRequired) ? [settingsPermission] : [])] : [])] : [...READER], authorizationRevision: revisionFor(row), expectedSecurityPolicyRevision,
+          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY, ACCESS_ASSIGN, ...(this.okai && usesTotp ? ['okai.settings.manage'] : []), ...(this.securitySettings && (usesTotp || !totpRequired) ? [settingsPermission] : []), ...(this.appCatalog && (usesTotp || !totpRequired) ? [CATALOG_SOURCES] : [])] : [])] : [...READER], authorizationRevision: revisionFor(row), expectedSecurityPolicyRevision,
         }, db)
       await this.audit(db, row.id, row.id, enrolment ? 'MfaEnrolmentSession' : 'LoginGranted', correlationId)
       return enrolment ? { ...issued, mfaEnrolmentRequired: true } : issued

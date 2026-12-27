@@ -1,0 +1,24 @@
+apiVersion: catalog.openkubes.io/v0alpha1
+kind: App
+metadata:
+  name: argo-cd
+  title: Argo CD
+  description: Declarative GitOps continuous delivery. Installs CRDs and cluster roles.
+  categories: [gitops, platform]
+spec:
+  chart:
+    external:
+      repository: https://argoproj.github.io/argo-helm
+      name: argo-cd
+      version: 10.20.14
+      # sha256 of the chart archive, as published in the repository index.
+      digest: sha256:7968492da54e6185dfcdb87d51b15cea29b8a07025e263111d20bc77a2e5fb43
+  values: [values.yaml]
+  environments:
+    dev: [values-dev.yaml]
+  install:
+    releaseName: argo-cd
+    namespace: argocd
+    scope: Cluster
+  requires:
+    kubernetes: ">=1.30"

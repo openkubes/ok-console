@@ -23,6 +23,7 @@ import { loadObservedInvestigation } from './investigations/observed.mjs'
 import { providerSettings } from './investigations/providerSettings.mjs'
 import { loadLiveWorkloadEvaluation } from './investigations/liveWorkload.mjs'
 import { createTlsPairReload, MIN_RELOADED_TLS_VERSION, TLS_RELOAD_INTERVAL_MS } from './tlsFiles.mjs'
+import { createAppCatalogRuntime } from './appCatalog/runtime.mjs'
 
 const receiverIdentityMatches = (leaf, hostname) => isIP(hostname)
   ? leaf.checkIP(hostname) : leaf.checkHost(hostname, { subject: 'never', wildcards: false })
@@ -144,6 +145,7 @@ export const createConsoleServer = async ({
     authenticationAudit: sessionRuntime.authenticationAudit,
     localIdentityHandler: sessionRuntime.localIdentityHandler,
     securitySettingsHandler: sessionRuntime.securitySettingsHandler,
+    appCatalogHandler: enabledAddOns.includes('app-catalog') ? createAppCatalogRuntime({ sessionRuntime, authorizer: prototypeAuthorizer }) : null,
     enableFailureInjection: env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true',
     dryRunExecutor,
     investigationService,

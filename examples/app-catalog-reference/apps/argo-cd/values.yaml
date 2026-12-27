@@ -1,0 +1,11 @@
+# Argo CD for an OpenKubes management cluster. Reachable inside the cluster only.
+global:
+  domain: argocd.example.internal
+server:
+  service:
+    type: ClusterIP
+configs:
+  params:
+    server.insecure: false
+dex:
+  enabled: false

@@ -182,7 +182,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - { name: http, containerPort: 8787, protocol: TCP }
-            {{- if $registration.enabled }}
+            {{- if and $registration.enabled $registration.outbound.url }}
             - { name: receiver, containerPort: {{ $registration.outbound.listenPort }}, protocol: TCP }
             {{- end }}
           securityContext:
@@ -310,6 +310,11 @@ spec:
             - { name: observed-state, mountPath: /run/secrets/ok-console/observed-state, readOnly: true }
             {{- end }}
             {{- if $registration.enabled }}
+            {{- range $index, $route := ($registration.pull | default dict).routes }}
+            - name: pull-{{ $index }}
+              mountPath: /run/secrets/ok-console/pull/{{ $index }}
+              readOnly: true
+            {{- end }}
             - { name: enrollment, mountPath: /run/secrets/ok-console/enrollment, readOnly: true }
             {{- end }}
             {{- if $profiles }}
@@ -396,6 +401,16 @@ spec:
               - { key: tls.key, path: tls.key }
         {{- end }}
         {{- if $registration.enabled }}
+        {{- range $index, $route := ($registration.pull | default dict).routes }}
+        - name: pull-{{ $index }}
+          secret:
+            secretName: {{ $route.existingSecret | quote }}
+            defaultMode: 288  # 0440 in octal
+            items:
+              - { key: ca.crt, path: ca.crt }
+              - { key: tls.crt, path: tls.crt }
+              - { key: tls.key, path: tls.key }
+        {{- end }}
         - name: enrollment
           configMap:
             name: {{ include "okc.console" . }}-enrollment

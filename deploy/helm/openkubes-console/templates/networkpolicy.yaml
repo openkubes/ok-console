@@ -24,7 +24,7 @@ spec:
   podSelector:
     matchLabels: {{- include "okc.selector" (list . "console") | nindent 6 }}
   policyTypes: [Ingress, Egress]
-  {{- $receiver := .Values.registration.enabled }}
+  {{- $receiver := and .Values.registration.enabled .Values.registration.outbound.url }}
   {{- if or .Values.networkPolicy.ingressFrom $receiver }}
   ingress:
     {{- with .Values.networkPolicy.ingressFrom }}

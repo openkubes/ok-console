@@ -172,14 +172,17 @@ migrations:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { cpu: 500m, memory: 256Mi }
 
-# Register Existing Cluster (Outbound). Off by default. Registered clusters run the Producer, which pushes observations
-# over mutual TLS to a separate receiver port of the Console. Requires Local identity (the Console serves HTTPS) and the
-# primary Producer (producer.enabled). See README.md.
+# Register Existing Cluster. Enable registration and configure private Pull routes,
+# an Outbound URL, or both. Local identity and a primary Producer are required.
 registration:
   enabled: false
+  # Each route pins a cluster UID and references a client TLS Secret. See README.
+  pull:
+    routes: []
+    lifecycleBindings: []
   # The Producer chart the install command deploys on a registered cluster: an HTTPS URL of the chart archive (.tgz),
   # its sha256 and the digest-pinned Producer image (repository@sha256:...). The installer verifies the digest.
-  # Defaults: the Producer 0.9.0 chart release archive and observer.image, so enabling needs only the receiver below.
+  # Defaults: the Producer 0.9.0 chart release archive and observer.image, shared by both connection methods.
   producerChart:
     archive: "https://github.com/openkubes/openkubes/releases/download/console-observer-chart-v0.9.0/openkubes-observed-state-producer-0.9.0.tgz"
     sha256: "50e49344d99a8743abb932fb31a86168624fb9fd4450acde7e24b51385e281a4"

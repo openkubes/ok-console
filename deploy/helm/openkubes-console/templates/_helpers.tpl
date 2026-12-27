@@ -57,7 +57,7 @@ app.kubernetes.io/component: {{ index . 1 }}
 
 {{/* Host of the Outbound receiver URL (registration), empty when registration is off. */}}
 {{- define "okc.receiverHost" -}}
-{{- if .Values.registration.enabled -}}
+{{- if and .Values.registration.enabled .Values.registration.outbound.url -}}
 {{ regexReplaceAll "^https://([a-z0-9.-]+).*$" .Values.registration.outbound.url "${1}" }}
 {{- end -}}
 {{- end -}}
@@ -132,8 +132,10 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- if not (regexMatch "^https://[^/@?#]+/[^?#]+$" $r.producerChart.archive) -}}{{- fail "registration.producerChart.archive must be an HTTPS URL" -}}{{- end -}}
 {{- if not (regexMatch "^[0-9a-f]{64}$" $r.producerChart.sha256) -}}{{- fail "registration.producerChart.sha256 must be 64 lowercase hex characters" -}}{{- end -}}
 {{- if not (regexMatch "^[A-Za-z0-9./:_-]+@sha256:[a-f0-9]{64}$" ($r.producerChart.image | default .Values.observer.image)) -}}{{- fail "registration.producerChart.image must be digest-pinned (repository@sha256:...)" -}}{{- end -}}
+{{- if or $r.outbound.url (not ($r.pull | default dict).routes) -}}
 {{- if not (regexMatch "^https://[a-z0-9.-]+(:[0-9]{1,5})?/api/cluster-connection/v0alpha1/observations$" $r.outbound.url) -}}{{- fail "registration.outbound.url must be https://<host>[:<port>]/api/cluster-connection/v0alpha1/observations" -}}{{- end -}}
 {{- if or (lt ($r.outbound.listenPort | int) 1024) (eq ($r.outbound.listenPort | int) 8787) -}}{{- fail "registration.outbound.listenPort must be 1024-65535 and differ from 8787" -}}{{- end -}}
+{{- end -}}
 {{- if and .Values.identity.oidc.enabled (not (and $r.terminal.clientId $r.terminal.jwks)) -}}{{- fail "registration.terminal.clientId and registration.terminal.jwks are required with OIDC" -}}{{- end -}}
 {{- end -}}
 {{- if and .Values.accessProfiles.existingSecret (not .Values.registration.enabled) -}}

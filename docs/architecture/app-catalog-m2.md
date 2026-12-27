@@ -1,6 +1,7 @@
 # App Catalog M2: Git-backed lifecycle for namespace-scoped apps
 
-**Status:** G1 proposal for Console v1.2.4 (WP01). Architecture only; nothing implemented. Needs the
+**Status:** G1 accepted for independent G2 review (founder, 2026-12-27: D4 and D5 approved, D3 deferred to G2).
+Architecture only; nothing implemented; implementation needs a separate founder GO. Needs the
 [ADR-046 amendment](https://github.com/openkubes/openkubes/blob/main/architecture/decisions/ADR-Platform-046-amendment-app-catalog-lifecycle.md)
 (proposed alongside), an independent Codex architecture and security review (G2) and founder GO.
 **Builds on:** [App Catalog and Git Connector](app-catalog-git-connector.md) (M1, released in v0.1.4 as a disabled,
@@ -69,8 +70,9 @@ sidecar or database.
 
 - **Engine:** the official Helm CLI, pinned by exact version and sha256 in the Dockerfile build stage, copied into the
   distroless runtime image. Standard Helm release storage (Secrets in the target namespace) provides revisions,
-  rollback-on-failure and uninstall. The exact major version (current Helm 4 or Helm 3) is decided at implementation
-  after a flag review (decision D3).
+  rollback-on-failure and uninstall. The major version is decided at G2 (D3): Helm 4 is preferred if its compatibility,
+  maturity and lifecycle behaviour (server-side apply, rollback on failure, release labels, server dry run, uninstall
+  wait) are shown; otherwise Helm 3. Only the exact approved version is pinned.
 - **Process:** `execFile` without a shell, one Helm process per operation, a time limit (default 5 minutes), bounded
   output, an empty environment except:
   - `HELM_KUBEAPISERVER`, `HELM_KUBECAFILE` (the pinned CA, written to the operation directory), `HELM_KUBETOKEN` (the
@@ -97,7 +99,7 @@ sidecar or database.
 - **Execution identity:** always the user's own Console-managed (or file-mapped) Developer ServiceAccount on that
   cluster, the same identity their kubeconfig carries. Never the shared Super Admin ServiceAccount (even where the owner
   enabled cluster-admin), never the writer, never the issuer. A Super Admin who wants to deploy assigns themselves Editor
-  in that namespace, as for any other workload change (final access model, decision 2). (Decision D4.)
+  in that namespace, as for any other workload change (final access model, decision 2). (D4, approved.)
 - **Token:** minted per operation by the existing issuer: TokenRequest for the user's ServiceAccount, bound to a fresh
   anchor Secret, API audience, the existing minimum lifetime (600 s), claims checked as for kubeconfigs. The anchor is
   deleted when the operation ends, which invalidates the token. The token lives only in the BFF's memory and in the Helm
@@ -123,8 +125,24 @@ Two independent layers; either one alone refuses an out-of-scope object.
    whole plan with a per-object reason. Objects with `helm.sh/resource-policy: keep` are allowed and flagged ("left in
    place on uninstall").
 
-Charts that need ServiceAccounts, Ingresses or PVCs therefore cannot be installed by an Editor in v1.2.4. Widening the
-Editor preset is an ADR-046 preset change and is not proposed (decision D5).
+### 7.1 Unsupported chart requirements
+
+The existing Editor permissions stay unchanged (D5, approved; no privilege expansion for M2). Preflight names the first
+refusing object and the reason. In v1.2.4 an Editor cannot install a chart that needs any of:
+
+| Requirement | Why it is refused |
+|---|---|
+| ServiceAccounts, Roles, RoleBindings, ClusterRoles, ClusterRoleBindings | No RBAC or ServiceAccount writes for Developers (ADR-046) |
+| Ingresses | Read-only for Editor: annotations configure cluster-wide ingress controllers (OK-269) |
+| PersistentVolumeClaims (including StatefulSet `volumeClaimTemplates`) | Read-only for Editor: a claim can bind a pre-provisioned volume (OK-269). A StatefulSet with claim templates is accepted by RBAC but its controller creates PVCs as itself; the scope check therefore refuses claim templates too |
+| NetworkPolicies, PodDisruptionBudgets, LimitRanges, ResourceQuotas | Read-only for Editor |
+| CRDs (`crds/` or templates), any cluster-scoped object, Namespaces | Cluster scope is out of v1.2.4 |
+| Objects for another namespace | Namespace isolation |
+| Pods that are not Pod Security `restricted`, use a ServiceAccount other than `default` or an owner-approved one, project other ServiceAccount tokens, or Services with `externalIPs` | Existing admission policies |
+| Webhooks, APIServices, PriorityClasses, StorageClasses | Cluster scope |
+
+Generated objects (ReplicaSets from Deployments, Pods from controllers, Jobs from CronJobs) are not in the plan; their
+controllers create them and the admission policies still apply.
 
 ## 8. Preflight, preview and execution consistency
 
@@ -138,6 +156,10 @@ Editor preset is an ADR-046 preset change and is not proposed (decision D5).
 5. For an upgrade: the current release manifest (`helm get manifest` with the user's token) is diffed object by object
    against the new rendering.
 6. Result: objects to create, change and delete, warnings, refusals with reasons, and a **plan ID**.
+
+**Hooks:** hook objects are part of the rendering (`helm.sh/hook`), so they are scope-checked and dry-run like every
+other object and shown in the preview with their phase and delete policy. Helm creates them only at execution time.
+`test` hooks are never run. A hook that needs an unsupported object refuses the plan like any other.
 
 **Preview:** the UI shows the rendered objects and the diff. Secret `data` and `stringData` are always redacted (shown
 as "changed / unchanged" only). Nothing rendered is stored.
@@ -242,6 +264,10 @@ One PR, separate worktree, rebased on main; independent qualification (G3).
 
 ## 16. podinfo qualification scenario (disposable kind, okguard lease)
 
+The positive app comes from the planned public reference catalog (D7, [release plan §9](console-v1.2.4-plan.md#9-reference-application-catalog-d7-proposal));
+until it is published, and for the negative cases and the external OCI variant always, a local test repository served on
+kind is used.
+
 **Setup:** Console candidate with `app-catalog` enabled; one kind target with access setup; namespaces `team-a`
 (Pod Security restricted), `team-b`, `team-c`; users `editor` (Editor in `team-a` and `team-c`), `viewer` (Viewer in
 `team-a`); `team-c` holds a release `podinfo` installed with the Helm CLI. Reference repository with:
@@ -300,3 +326,7 @@ One PR, separate worktree, rebased on main; independent qualification (G3).
 - **Reproducibility:** charts with random non-Secret output cannot be confirmed (by design).
 - **Memory:** rendering large charts in a memory-backed directory; bounded by the size limit and one process at a time.
 - **First in-BFF use of user tokens:** the ADR-046 amendment and G2 review must accept it.
+- **Pre-existing, outside M2 (for G2):** the Editor preset can create StatefulSets, whose controller creates PVCs from
+  `volumeClaimTemplates` as itself, although PVCs are read-only for Editor (OK-269). M2's scope check refuses claim
+  templates; the plain kubectl path is unchanged. No RBAC change is proposed here; Codex to assess whether the
+  admission policies should cover it separately.

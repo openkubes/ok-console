@@ -1,6 +1,7 @@
 # OpenKubes Console v1.2.4: GitOps App Catalog, F06 and release version display
 
-**Status:** G1 proposal (architecture only). No implementation, merge, publication or deployment is authorized.
+**Status:** G1 accepted for independent G2 review (founder, 2026-12-27; decisions in §7). Architecture only: no
+implementation, merge, publication, repository creation or deployment is authorized.
 **Release:** Console application v1.2.4 and Helm chart v1.2.4, published together. Previous accepted baseline: v0.1.5.
 No v0.1.6 or v0.2.0. Console and BYOH keep independent releases.
 
@@ -13,7 +14,7 @@ No v0.1.6 or v0.2.0. Console and BYOH keep independent releases.
 | Published | Release `console-v0.1.5` (publish-release run 52110917155); image index `sha256:d6fb9bdc…`; chart `sha256:d22b8c41…` |
 | Included | App Catalog M1 (#360, disabled Preview add-on), Local Cluster native access (#363), Pull routes (#362), F01–F04 (#364, #365) |
 | Last migration | `030_native_local_binding.sql` |
-| Acceptance | Founder Acceptance PASS on the DEV installation (recorded in the evidence store) |
+| Acceptance | Founder Acceptance PASS on the DEV installation (recorded in the evidence store); standard `helm upgrade` to 0.1.5: revision 6, deployed, 18 s (founder-reported) |
 
 ## 2. Work packages
 
@@ -37,7 +38,7 @@ page show data, empty, denied or unavailable states. Collection is a separate, e
 `vmInventory.namespaces`, Pull route `vmInventory`). R1 keeps only VMs the user may list.
 
 **Design (reuses the Security settings pattern):**
-- **Persistence:** migration 031 adds `ok_console.platform_settings` (one row: `show_virtual_machines boolean not null
+- **Persistence (D2, approved: dedicated table and permission, separate from Security settings):** migration 031 adds `ok_console.platform_settings` (one row: `show_virtual_machines boolean not null
   default false`, revision, updated by, updated at) and `ok_console.platform_settings_audit` (actor, previous and new
   value, method, correlation id), modelled on `027_security_settings`. A missing row means off.
 - **Write:** `PUT /api/console/v0/settings/platform` with CSRF, permission `platform.settings.manage` (Super Admin only,
@@ -50,7 +51,8 @@ page show data, empty, denied or unavailable states. Collection is a separate, e
 - **Unchanged:** observer and route collection settings, R1 VM filtering, Viewer/Editor rules, the VM contract.
 - **UI:** a "Display" section in Settings with one switch and its last change (who, when).
 
-**Upgrade behaviour:** after upgrading from v0.1.5 the entry is hidden until a Super Admin switches it on (decision D1).
+**Upgrade behaviour (D1, approved):** after upgrading from v0.1.5 the entry is hidden until a Super Admin switches it on.
+The release notes say so.
 
 **Acceptance criteria**
 - A1 Fresh install and upgrade: off; no VM entry, route, tab or VM request.
@@ -116,28 +118,25 @@ refuses an existing version.
 | Gate | Scope | Status |
 |---|---|---|
 | G0 | v0.1.5 baseline reconciled | Reconciled (§1) |
-| G1 | This plan, M2 architecture, ADR-046 amendment | Proposed |
+| G1 | This plan, M2 architecture, ADR-046 amendment | Accepted for G2 handoff |
 | G2 | Independent Codex architecture and security review | Pending |
 | G3 | WP01 implementation and independent qualification | Not authorized |
 | G4 | WP02 implementation and qualification | Not authorized |
-| G4b | WP03 implementation and qualification | Not authorized (proposed gate) |
+| G4b | WP03 implementation and lightweight acceptance (D6) | Not authorized |
 | G5 | Combined v1.2.4 release qualification including upgrade from v0.1.5 | — |
 | G6 | Founder acceptance on DEV and release approval | — |
 
-## 7. Decisions requested
+## 7. Founder decisions (2026-12-27)
 
-- **D1 (WP02):** after upgrade, VMs hidden until a Super Admin switches them on (recommended, matches "default off"), or
-  a one-time Helm seed value for existing VM installations.
-- **D2 (WP02):** new `platform_settings` table and permission `platform.settings.manage` (recommended), or a column in
-  the existing Security settings.
-- **D3 (WP01):** Helm major version for the embedded CLI (Helm 4 current, or Helm 3), decided with Codex at G2.
-- **D4 (WP01):** catalog operations always use the user's own Developer ServiceAccount, never the shared Super Admin
-  identity (recommended).
-- **D5 (WP01):** keep the Editor preset unchanged, so charts needing ServiceAccounts, Ingresses or PVCs are not
-  installable in v1.2.4 (recommended), or widen the preset in a separate ADR-046 change.
-- **D6 (WP03):** gate G4b for WP03, or fold WP03 into G4.
-- **D7:** publication of the reference catalog repository (needed for S13 external variant only on kind; can stay a
-  local Git server for qualification).
+| # | Decision | Status |
+|---|---|---|
+| D1 | VM visibility stays off after upgrade until a Super Admin enables it | Approved |
+| D2 | Dedicated platform-settings table and permission, separate from Security settings | Approved |
+| D3 | Helm 4 or Helm 3 for the embedded CLI | Deferred to G2: prefer Helm 4 if compatibility, maturity and lifecycle behaviour are shown; pin the exact approved version |
+| D4 | Every lifecycle operation uses the requesting user's own Kubernetes ServiceAccount | Approved |
+| D5 | Existing Editor permissions unchanged; no privilege expansion; unsupported chart requirements documented ([M2 §7.1](app-catalog-m2.md#71-unsupported-chart-requirements)) | Approved |
+| D6 | WP03 gets its own lightweight acceptance gate G4b | Approved |
+| D7 | Public Git-backed OpenKubes reference catalog, initially podinfo only | Approved in principle; creation and publication need separate approval (§9) |
 
 ## 8. Regression risks
 
@@ -146,3 +145,48 @@ refuses an existing version.
   footer. Expected conflicts are small; rebase order is set at G5.
 - WP01 adds the Helm binary and an emptyDir to the image and chart; image size and Trivy gate.
 - Migrations 031 and 032 are additive; both PRs must keep the migrations list and test selections consistent.
+
+## 9. Reference application catalog (D7 proposal)
+
+- **Repository:** `openkubes/ok-app-catalog` (public, Apache-2.0). Alternative: `openkubes/app-catalog`.
+- **Structure** (the v0alpha1 contract, unchanged):
+
+  ```
+  README.md                    purpose, contract version, how to register it as a source
+  LICENSE
+  apps/podinfo/
+    openkubes-app.yaml         local chart, values, environments dev and prod, Namespaced
+    README.md
+    values.yaml                restricted-ready defaults (non-root, no privilege escalation, drop ALL, RuntimeDefault)
+    values-dev.yaml            1 replica
+    values-prod.yaml           2 replicas
+    chart/                     repository-owned chart: Deployment and Service only (Editor-installable)
+  .github/workflows/validate.yaml
+  ```
+
+- **Validation in CI:** contract validation, `helm lint`, `helm template`, and a check that every rendered object is a
+  namespaced kind in the Editor allowlist (the same rule as the Console scope check).
+- **Versions:** repository tags `v0.1.0`, `v0.2.0`, … (an upgrade path for podinfo). Protected `main`, reviewed changes
+  only, signed tags.
+- **Seed:** `examples/app-catalog-reference/apps/podinfo` from ok-console plus a Service and the two environments. The
+  Argo CD example stays out (cluster scope is out of v1.2.4).
+- **Qualification does not depend on publication:** the negative cases (scope violation, bad image) and the external OCI
+  variant live in a local test repository served on kind; the public catalog only carries the positive podinfo app.
+- **Publication steps (each needs approval):** create the repository, push the seed, enable CI and protections, tag
+  `v0.1.0`, then link it from the Console documentation.
+
+## 10. G2 review scope (Codex, independent)
+
+| Area | Where in the proposal |
+|---|---|
+| Preview-to-execution consistency, including Helm hooks and generated resources | M2 §7, §8 |
+| Actual token lifetime and invalidation semantics | M2 §6, §13; ADR-046 amendment decision 1 |
+| Namespace isolation and enforcement of existing Editor permissions | M2 §6, §7, §7.1 |
+| Protection of unmanaged and externally modified Helm releases | M2 §9 |
+| Failure handling, rollback and concurrency | M2 §11, §12 |
+| Consistency between Helm state, Kubernetes state and Console deployment records | M2 §10, §12 |
+| Secret handling in previews, diffs, logs and audit records | M2 §8, §13 |
+| Direct standard Helm upgrade from v0.1.5 to v1.2.4 | §5; M2 §14 |
+| Runtime release version provenance and display correctness | §4 |
+| Helm 4 versus Helm 3 (D3) | M2 §5, §18 |
+

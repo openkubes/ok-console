@@ -51,7 +51,7 @@ suite('OK-214 real PostgreSQL local identity', () => {
 
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: url, max: 10 })
-    for (const file of ['001_console_sessions','002_oidc_transactions','003_local_access_throttle','004_local_access_audit','005_local_identity','012_local_user_management','014_credential_lifetime_policy','015_credential_inventory','021_local_mfa','027_security_settings','028_setup_code','029_catalog_sources']) {
+    for (const file of ['001_console_sessions','002_oidc_transactions','003_local_access_throttle','004_local_access_audit','005_local_identity','012_local_user_management','014_credential_lifetime_policy','015_credential_inventory','021_local_mfa','027_security_settings','028_setup_code','029_catalog_sources','031_platform_settings']) {
       await pool.query(await readFile(new URL(`./postgres/${file}.sql`, import.meta.url), 'utf8'))
     }
     await pool.query(`DO $$ BEGIN
@@ -69,6 +69,8 @@ suite('OK-214 real PostgreSQL local identity', () => {
     GRANT SELECT,UPDATE ON ok_identity.state TO ok214_runtime;
     GRANT SELECT,INSERT,UPDATE ON ok_console.security_settings TO ok214_runtime;
     GRANT INSERT ON ok_console.security_settings_audit TO ok214_runtime;
+    GRANT SELECT,INSERT,UPDATE ON ok_console.platform_settings TO ok214_runtime;
+    GRANT INSERT ON ok_console.platform_settings_audit TO ok214_runtime;
     GRANT INSERT ON ok_identity.audit,ok_console.authentication_audit,ok_console.local_access_audit TO ok214_runtime;
     GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console,ok_identity TO ok214_runtime;`)
     sessions = new PostgresSessionStore({ allowedMethods: ['OIDC', 'BreakGlass', 'Bootstrap', 'Local'], pool, codec: new SessionEnvelopeCodec({ primaryKeyId: 'test-key', keys: { 'test-key': Buffer.alloc(32,1) } }), deploymentEpoch: 'test-epoch', authorizationRevisionValidator: async () => true })
@@ -114,6 +116,73 @@ suite('OK-214 real PostgreSQL local identity', () => {
     await pool?.end()
     if (directory) await rm(directory,{recursive:true,force:true})
   })
+
+  it('WP02: Show Virtual Machines changes only with Super Admin, password and a fresh code, atomically audited', async () => {
+    await init()
+    await pool.query('TRUNCATE ok_console.platform_settings, ok_console.platform_settings_audit')
+    const platform = (c, body, headers = {}) => new Promise((resolve, reject) => {
+      const req = https.request(new URL('/api/console/v0/settings/platform', origin), {
+        method: body ? 'PUT' : 'GET', ca, headers: { Cookie: cookieHeader(c), ...(body && {
+          Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': c.cookies.get('__Host-ok_console_csrf') ?? '',
+        }), ...headers },
+      }, res => {
+        const chunks = []
+        res.on('data', chunk => chunks.push(chunk))
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString() || '{}') }))
+      })
+      req.on('error', reject)
+      req.end(body ? JSON.stringify(body) : undefined)
+    })
+    // A1 / A7: no row means off.
+    const loginInput = await credentials('admin-one')
+    const admin = client(); await admin.request('/api/console/v0/local-identity/login', loginInput)
+    const initial = await platform(admin)
+    expect(initial).toMatchObject({ status: 200, json: { data: { showVirtualMachines: false, revision: null, canManage: true, reauthentication: 'local-totp' } } })
+    const on = { revision: null, showVirtualMachines: true, password }
+    // A3: an administrator who is not Super Admin, and a reader, may read but never change it.
+    const adminCtx = await adminContext()
+    await identity.manage('create', adminCtx, { username: 'admin-two', password, consoleReader: true, administrator: true }, 'create')
+    await identity.manage('create', adminCtx, { username: 'reader-one', password, consoleReader: true }, 'create')
+    for (const name of ['admin-two', 'reader-one']) {
+      const other = await login(name)
+      expect(await platform(other)).toMatchObject({ status: 200, json: { data: { showVirtualMachines: false, canManage: false } } })
+      expect(await platform(other, { ...on, code: code() })).toMatchObject({ status: 403, json: { error: { code: 'FORBIDDEN' } } })
+    }
+    // A3: no CSRF token, wrong password, missing, wrong and replayed codes are refused; nothing is written.
+    expect((await platform(admin, { ...on, code: code() }, { 'X-CSRF-Token': 'not-the-token' })).status).toBe(403)
+    expect((await platform(admin, { ...on, password: 'not the password', code: code() })).status).toBe(401)
+    expect((await platform(admin, { revision: null, showVirtualMachines: true, password })).status).toBe(400)
+    expect((await platform(admin, { ...on, code: '000000' })).status).toBe(401)
+    expect((await platform(admin, { ...on, code: loginInput.code })).status).toBe(401)
+    expect((await pool.query('SELECT count(*)::int AS n FROM ok_console.platform_settings')).rows[0].n).toBe(0)
+    // A2: Local Super Admin with password and a fresh code.
+    const enabled = await platform(admin, { ...on, code: code() })
+    expect(enabled).toMatchObject({ status: 200, json: { data: { showVirtualMachines: true, updatedBy: 'admin-one' } } })
+    // A3: a stale revision is refused; another session reads the new value.
+    expect(await platform(admin, { ...on, showVirtualMachines: false, code: code() })).toMatchObject({ status: 409, json: { error: { code: 'PLATFORM_SETTINGS_CHANGED' } } })
+    expect(await platform(await login('reader-one'))).toMatchObject({ status: 200, json: { data: { showVirtualMachines: true } } })
+    // A4: a failed audit insert fails the change and leaves the stored value.
+    await pool.query("CREATE OR REPLACE FUNCTION ok_console.reject_platform_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit unavailable'; END $$")
+    await pool.query('CREATE TRIGGER reject_platform_audit BEFORE INSERT ON ok_console.platform_settings_audit FOR EACH ROW EXECUTE FUNCTION ok_console.reject_platform_audit()')
+    try {
+      const off = { revision: enabled.json.data.revision, showVirtualMachines: false, password }
+      expect((await platform(admin, { ...off, code: code() })).status).toBe(503)
+      expect((await pool.query('SELECT show_virtual_machines, revision FROM ok_console.platform_settings')).rows[0])
+        .toEqual({ show_virtual_machines: true, revision: enabled.json.data.revision })
+    } finally {
+      await pool.query('DROP TRIGGER reject_platform_audit ON ok_console.platform_settings_audit')
+      await pool.query('DROP FUNCTION ok_console.reject_platform_audit()')
+    }
+    const disabled = await platform(admin, { revision: enabled.json.data.revision, showVirtualMachines: false, password, code: code() })
+    expect(disabled).toMatchObject({ status: 200, json: { data: { showVirtualMachines: false } } })
+    const audit = await pool.query("SELECT method, previous, effective, actor FROM ok_console.platform_settings_audit ORDER BY changed_at")
+    expect(audit.rows.map(row => [row.method, row.previous.showVirtualMachines, row.effective.showVirtualMachines]))
+      .toEqual([['Local', false, true], ['Local', true, false]])
+    expect(audit.rows.every(row => /^[0-9a-f]{64}$/.test(row.actor))).toBe(true)
+    // A password-only sign-in (no code) under mandatory TOTP only enrols: it cannot even read.
+    const passwordOnly = client(); await passwordOnly.request('/api/console/v0/local-identity/login', { username: 'admin-one', password }).catch(() => {})
+    expect((await platform(passwordOnly, { ...on, revision: disabled.json.data.revision, code: code() })).status).toBeGreaterThanOrEqual(401)
+  }, 60_000)
 
   it('qualifies opt-in Security Settings with real Local reauthentication and the runtime role', async () => {
     await init()

@@ -36,6 +36,7 @@ import { createKdf } from './kdf.mjs'
 import { createOidcHttpHandler, createOidcProtocolClient, createStaticOidcIdentityMapper } from './oidc.mjs'
 import { PostgresOidcTransactionStore } from './oidcTransactionStore.mjs'
 import { createSecuritySettingsHandler } from './securitySettingsHttp.mjs'
+import { createPlatformSettingsHandler, createPlatformSettingsStore } from '../platformSettings.mjs'
 import { resolveEnabledAddOns } from '../addOns.mjs'
 import { createSecurityPolicyStore } from './securityPolicyStore.mjs'
 import { isOrdinarySession, loadSecurityPolicy, securityLifetimesFor, securityPolicyAllows, settingsPermission } from './securityPolicy.mjs'
@@ -457,6 +458,10 @@ export const createSessionRuntime = async ({
       return { decision: { allowed: false } }
     },
   }) : null
+  // Console v1.2.4 WP02: platform settings (Show Virtual Machines), stored in this Console's database.
+  const platformSettings = createPlatformSettingsStore({ pool, environmentId, tenantId })
+  const platformSettingsHandler = createPlatformSettingsHandler({ store: platformSettings, identity: () => identity, expectedOrigin,
+    authorize: (request, permission) => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(permission)) })
   let oidcHandler = null
   let enrollment = null
   let kubeconfig = null
@@ -887,6 +892,8 @@ export const createSessionRuntime = async ({
     authenticationAudit,
     localIdentityHandler,
     securitySettingsHandler,
+    platformSettings,
+    platformSettingsHandler,
     ready,
     close: async () => {
       if (closed) return

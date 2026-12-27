@@ -145,6 +145,8 @@ export const createConsoleServer = async ({
     authenticationAudit: sessionRuntime.authenticationAudit,
     localIdentityHandler: sessionRuntime.localIdentityHandler,
     securitySettingsHandler: sessionRuntime.securitySettingsHandler,
+    platformSettingsHandler: sessionRuntime.platformSettingsHandler ?? null,
+    platformSettings: sessionRuntime.platformSettings ?? null,
     appCatalogHandler: enabledAddOns.includes('app-catalog') ? createAppCatalogRuntime({ sessionRuntime, authorizer: prototypeAuthorizer }) : null,
     enableFailureInjection: env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true',
     dryRunExecutor,

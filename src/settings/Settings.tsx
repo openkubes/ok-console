@@ -1,6 +1,7 @@
 import { ProviderSettings } from './ProviderSettings'
 import { useEffect, useState } from 'react'
 import { SecuritySettings } from './SecuritySettings'
+import { DisplaySettings } from './DisplaySettings'
 import { PageHeader } from '../ui/PageHeader'
 import { AI_PROVIDERS, type AiProvider, type AiProviderId } from './aiProviders'
 
@@ -8,9 +9,13 @@ import { AI_PROVIDERS, type AiProvider, type AiProviderId } from './aiProviders'
 //
 // Keep the disabled form for installations without the server-side OKAI contract.
 const SECTIONS = [{ id: 'ok-ai', label: 'OK AI', caption: 'AI provider & model' },
-  { id: 'security', label: 'Security', caption: 'Sign-in & sessions' }] as const
+  { id: 'security', label: 'Security', caption: 'Sign-in & sessions' },
+  { id: 'display', label: 'Display', caption: 'Virtual Machines' }] as const
 type SectionId = typeof SECTIONS[number]['id']
-const sectionFromHash = (): SectionId => window.location.hash.split('/')[2] === 'security' ? 'security' : 'ok-ai'
+const sectionFromHash = (): SectionId => {
+  const value = window.location.hash.split('/')[2]
+  return value === 'security' || value === 'display' ? value : 'ok-ai'
+}
 function useSection() {
   const [section, setSection] = useState(sectionFromHash)
   useEffect(() => {
@@ -32,6 +37,7 @@ export function Settings({ providers = AI_PROVIDERS, management }: { providers?:
           <strong>{section.label}</strong><small>{section.caption}</small></a>)}
       </nav>
       {active === 'security' ? <SecuritySettings endSession={management?.endSession}/>
+        : active === 'display' ? <DisplaySettings/>
         : management ? <ProviderSettings {...management}/> : <OkAiSettings providers={providers.filter(provider => provider.supportedByOkai)}/>}
     </div>
   </>

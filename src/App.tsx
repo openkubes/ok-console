@@ -17,6 +17,7 @@ import { capabilityPresentation, clusterPresentation, clusterReadinessPresentati
 import { useObservationSnapshot } from './useObservationSnapshot'
 import { VirtualMachineInventoryView } from './virtualMachineInventory'
 import { useConnectedVirtualMachines } from './useConnectedVirtualMachines'
+import { usePlatformSettings, useVirtualMachinesVisible, virtualMachinesVisible } from './platformSettings'
 import { KubernetesWorkloadInventory } from './workloadInventory'
 import { useWorkloadInventory } from './useWorkloadInventory'
 import { ClusterHealth, ClusterResources, FleetReadiness } from './clusterHealth'
@@ -109,6 +110,8 @@ const NAV: Array<{ id: Exclude<Page, 'wjax' | 'local-users' | 'set-password' | O
 const PRIMARY_HEAD = new Set<string>(['overview', 'clusters', 'virtual-machines'])
 // The pages this build offers (routes, titles, direct links); the navigation lists those that are not hidden.
 const routablePages = (data?: PlatformSnapshot) => NAV.filter((item) => {
+  // WP02 (F06): Virtual Machines only while the Console-wide setting is on, prototypes included (unknown means off).
+  if (item.id === 'virtual-machines' && !virtualMachinesVisible()) return false
   if (prototypesVisible()) return true
   if (item.id === 'workspaces' || item.id === 'agents') return false
   if (!data || data.source !== 'bff') return true
@@ -144,6 +147,8 @@ const pageFromHash = (): Page => {
   if ((value === 'local-users' || value === 'set-password') && localUsersEnabled) return value
   if (value === 'addons') return 'addons'
   if (value === 'settings') return 'settings'
+  // Kept as the requested page: it renders Overview while Virtual Machines are off and the page once they are on.
+  if (value === 'virtual-machines') return value
   return [...routablePages().map((item) => item.id), 'register'].includes(value) ? value : 'overview'
 }
 
@@ -476,7 +481,10 @@ type ClusterTab = typeof CLUSTER_TABS[number] | 'Virtual Machines' | 'Access'
 // The cluster's own VM inventory. Absent (no KubeVirt or no configuration) hides the tab; live mode has no fixture fallback.
 function useClusterVirtualMachines(cluster: Cluster, data: PlatformSnapshot) {
   const [loaded, setLoaded] = useState<{ key: string; cluster: string; inventory?: VirtualMachineInventory }>()
-  const key = data.source === 'bff' && consoleData.getVirtualMachineInventory ? `${cluster.id}:${data.generatedAt}` : undefined
+  // WP02: no VM request while Show Virtual Machines is off; turning it off drops what was read.
+  const visible = useVirtualMachinesVisible()
+  const key = visible && data.source === 'bff' && consoleData.getVirtualMachineInventory ? `${cluster.id}:${data.generatedAt}` : undefined
+  useEffect(() => { if (!visible) setLoaded(undefined) }, [visible])
   useEffect(() => {
     if (!key || !consoleData.getVirtualMachineInventory) return
     const controller = new AbortController()
@@ -1112,7 +1120,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const title = useMemo(() => !session ? entryTitle : selectedCluster?.name ?? okAiPageTitle ?? (page === 'local-users' || page === 'set-password' ? 'Users' : page === 'users' ? 'User & Project Management' : page === 'wjax' ? 'W-JAX Local Kubernetes' : page === 'register' ? 'Register Existing Cluster' : page === 'addons' ? addOnTitle : page === 'settings' ? 'Settings' : NAV.find((item) => item.id === page)?.label), [addOnTitle, entryTitle, okAiPageTitle, page, selectedCluster, session])
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
-  const vmCoverage = useConnectedVirtualMachines(session ? data : undefined, page === 'virtual-machines', session, endSession)
+  // WP02: read on sign-in, every background refresh and focus. Off clears the page's cache (no data means no scope).
+  // Only observations from the Console server (BFF) can carry VMs; fixture data asks no server and stays off.
+  const vmVisible = usePlatformSettings(Boolean(session) && observation.data?.source === 'bff', observation.data?.generatedAt)
+  const vmCoverage = useConnectedVirtualMachines(session && vmVisible ? data : undefined, page === 'virtual-machines' && vmVisible, session, endSession)
   // Founder D3: a fresh installation opens the browser first-time setup instead of the sign-in.
   const [needsSetup, setNeedsSetup] = useState(false)
   useEffect(() => {

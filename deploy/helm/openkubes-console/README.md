@@ -252,6 +252,15 @@ instead, set `observer.enabled=false` and `producer.enabled=true`:
    SPIFFE URI SAN. Issue it with openssl (`scripts/dev/okdev-clusters.sh`, `issue_leaf`) or with your PKI.
 3. Set `producer.serviceName=<producer release>`, `producer.clientTlsSecret=<secret>` and `console.environmentId`.
 
+### Show Virtual Machines
+
+The Virtual Machines page and the cluster tab are **off by default, also after an upgrade** (Console v1.2.4). A Local
+Super Admin turns them on under **Settings → Display → Show Virtual Machines**, with the current password and a fresh
+authenticator code. Federated Super Admins cannot change it yet. The setting is stored in the Console database, so Helm
+upgrades and restarts keep it; there is no Helm value for it. While it is off the Console serves no VM data, whatever
+a browser asks for. It changes neither VM collection (`observer.vmInventory`, Pull route `vmInventory`) nor anyone's
+permissions; every change is audited.
+
 ## Add-ons
 Add-ons are compiled into the Console image. `addOns.enabled` decides which of them this installation shows (default:
 `[resource-explorer, observability, security-posture, resource-map]`; `[]` enables none). These values are the authoritative source (GitOps): there is no

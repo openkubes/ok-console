@@ -46,6 +46,7 @@ import FirstSetup from './identity/FirstSetup'
 import { localUsersEnabled, setupRequired } from './identity/localUsersClient'
 import { AddOnPrimaryLinks, AddOns, AddOnsNavLink, useAddOnTitle } from './addons/AddOns'
 import { Settings } from './settings/Settings'
+import { consoleReleaseLabel, readInstallation } from './installation'
 import { GitOpsSkillsPreview, PlannedBadge } from './roadmap/GitOpsSkillsPreview'
 
 // Excluded from production builds; fetched only when this local demo route opens.
@@ -981,6 +982,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   // Desktop only: the narrow layout keeps its slide-in navigation. The preference (a single flag, nothing else) persists
   // in this browser; blocked storage simply means expanded.
   const [navCollapsed, setNavCollapsed] = useState(readNavCollapsed)
+  // WP03: the release this image was built as, from the installation data the server put into index.html.
+  const [releaseLabel] = useState(() => consoleReleaseLabel(readInstallation().release))
   const toggleNav = () => setNavCollapsed(value => { writeNavCollapsed(!value); return !value })
   const [appearance, setAppearance] = useState<Appearance>(DEFAULT_APPEARANCE)
 
@@ -1195,7 +1198,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>
     <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable || (product && pilotSession === session) ? ' sidebar--okai' : ''}${navCollapsed ? ' sidebar--collapsed' : ''}`}>
-      <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button><button className="nav-collapse" aria-label={navCollapsed ? 'Expand navigation' : 'Collapse navigation'} aria-expanded={!navCollapsed} onClick={toggleNav}><Icon name="panel"/></button></div>
+      <div className="brand"><img src={branding.logoUrl} alt={branding.logoAlt} title={navCollapsed ? releaseLabel : undefined}/><div><strong>{branding.productShortName}</strong><span>{branding.productTagline}</span></div><button className="menu-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><Icon name="x"/></button><button className="nav-collapse" aria-label={navCollapsed ? 'Expand navigation' : 'Collapse navigation'} aria-expanded={!navCollapsed} onClick={toggleNav}><Icon name="panel"/></button></div>
       {prototypesVisible() && <div className="context-switcher"><span className="context-mark">OK</span><span><small>Distribution</small><strong>OpenKubes Platform</strong></span><Icon name="chevron" size={15}/></div>}
       <nav aria-label="Primary navigation">
         {/* Console 0.1.1: one primary list. Platform pages, the built-in add-ons, OK AI Hub, then evidence and the
@@ -1218,6 +1221,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       {/* Platform-wide, independent of the selected cluster; directly above the account. */}
       <div className="sidebar-settings"><a href="#/settings" aria-current={activePage === 'settings' ? 'page' : undefined} className={`create-nav${activePage === 'settings' ? ' active' : ''}`}><Icon name="settings"/><span><strong>Settings</strong><small>Platform-wide</small></span></a></div>
       {sessionAccount('sidebar-footer')}
+      {/* WP03: collapsed, the line is hidden and the logo carries it as a tooltip. */}
+      <p className="sidebar-release">{releaseLabel}</p>
     </aside>
     {menuOpen && <button className="nav-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)}/>}
     <div className="main-column">

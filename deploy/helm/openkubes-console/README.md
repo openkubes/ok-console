@@ -252,6 +252,15 @@ instead, set `observer.enabled=false` and `producer.enabled=true`:
    SPIFFE URI SAN. Issue it with openssl (`scripts/dev/okdev-clusters.sh`, `issue_leaf`) or with your PKI.
 3. Set `producer.serviceName=<producer release>`, `producer.clientTlsSecret=<secret>` and `console.environmentId`.
 
+## Release version
+
+The navigation footer shows **OpenKubes Console v<version>** only for images built by the release workflow. That workflow
+checks that the tag, the chart version, `appVersion` and `package.json` name the same plain `MAJOR.MINOR.PATCH`, and
+bakes that version into the image (`/app/release.json`, label `org.opencontainers.image.version`). Every other image
+shows **OpenKubes Console · Development build**. No Helm value or environment variable changes it. The release chart
+pins the image by digest, so after `helm upgrade` the footer shows the new release. To verify an installation, compare
+its image digest with the signed release digest.
+
 ## Add-ons
 Add-ons are compiled into the Console image. `addOns.enabled` decides which of them this installation shows (default:
 `[resource-explorer, observability, security-posture, resource-map]`; `[]` enables none). These values are the authoritative source (GitOps): there is no

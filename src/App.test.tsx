@@ -916,6 +916,30 @@ describe('Collapsible navigation and platform Settings', () => {
     } finally { request.mockRestore() }
   })
 
+  // Console v1.2.4 WP03 (V1, V2, V5): the footer names the verified release or says "Development build".
+  it('shows the release at the bottom of the navigation, and as the logo tooltip when collapsed', async () => {
+    const block = document.createElement('script')
+    block.type = 'application/json'
+    block.id = 'ok-console-installation'
+    block.textContent = JSON.stringify({ schema: 'openkubes.console.installation/v1', branding: null, release: '1.2.4' })
+    document.head.append(block)
+    try {
+      await renderSignedIn()
+      const sidebar = screen.getByRole('complementary')
+      expect(within(sidebar).getByText('OpenKubes Console v1.2.4')).toHaveClass('sidebar-release')
+      expect(sidebar.lastElementChild).toHaveTextContent('OpenKubes Console v1.2.4')
+      expect(sidebar.querySelector('.brand img')).not.toHaveAttribute('title')
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse navigation' }))
+      expect(sidebar.querySelector('.brand img')).toHaveAttribute('title', 'OpenKubes Console v1.2.4')
+    } finally { block.remove() }
+  })
+
+  it('says "Development build" without verified release data', async () => {
+    await renderSignedIn()
+    expect(within(screen.getByRole('complementary')).getByText('OpenKubes Console · Development build')).toBeInTheDocument()
+    expect(screen.queryByText(/OpenKubes Console v\d/)).toBeNull()
+  })
+
   it('collapses to icons and back; every entry keeps its accessible name', async () => {
     await renderSignedIn()
     const sidebar = screen.getByRole('complementary')

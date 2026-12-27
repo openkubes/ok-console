@@ -316,7 +316,28 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     expect(renderFails(['bundled-values.yaml'], [...registration, 'registration.producerChart.image=producer:0.8.0'])).toMatch(/digest-pinned/)
     expect(renderFails(['bundled-values.yaml'], [...registration, 'registration.outbound.url=https://receiver.example.test/x'])).toMatch(/outbound.url/)
     expect(renderFails(['external-values.yaml'], registration)).toMatch(/terminal.clientId and registration.terminal.jwks are required/)
-    expect(renderFails(['bundled-values.yaml'], ['accessProfiles.existingSecret=console-access'])).toMatch(/requires registration.enabled/)
+    expect(renderFails(['bundled-values.yaml'], ['accessProfiles.existingSecret=console-access'])).toMatch(/requires registration.enabled, or the bundled observer with producer.clusterUid/)
+  })
+
+  it('serves native access for the Local Cluster without registration only with the bundled observer pinned to its UID', () => {
+    const uid = '71fe8042-381c-4640-8349-79057bd64067'
+    const docs = render(['bundled-values.yaml'], ['accessProfiles.existingSecret=console-access', `producer.clusterUid=${uid}`])
+    const deployment = one(docs, 'Deployment', 'qa-console')
+    const container = deployment.spec.template.spec.containers.find((item: { name: string }) => item.name === 'console')
+    const env = Object.fromEntries(container.env.map((item: { name: string, value?: string }) => [item.name, item.value]))
+    expect(env).toMatchObject({ OK_CONSOLE_KUBECONFIG_PROFILES_FILE: '/run/secrets/ok-console/access/profiles.json',
+      OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID: uid, OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes',
+      // The Console's own namespace is on the managed cluster: always protected from assignment.
+      OK_CONSOLE_NAMESPACE: 'okc' })
+    expect(env.OK_CONSOLE_ENROLLMENT_FILE).toBeUndefined()
+    // Without access profiles nothing changes (zero-values render).
+    const plain = one(render(['bundled-values.yaml']), 'Deployment', 'qa-console').spec.template.spec.containers.find((item: { name: string }) => item.name === 'console')
+    expect(plain.env.some((item: { name: string }) => item.name === 'OK_CONSOLE_NAMESPACE')).toBe(false)
+    expect(deployment.spec.strategy).toEqual({ type: 'Recreate' })
+    expect(deployment.spec.template.spec.volumes.find((item: { name: string }) => item.name === 'access').secret.secretName).toBe('console-access')
+    // Without the pin, or with an external Producer instead of the bundled observer, the Local Cluster is not identified.
+    expect(renderFails(['bundled-values.yaml'], ['accessProfiles.existingSecret=console-access', 'observer.enabled=false',
+      `producer.clusterUid=${uid}`])).toMatch(/requires registration.enabled, or the bundled observer/)
   })
 
   it('renders the attended first-admin step and makes the Console pod exec-ready with its database settings', () => {

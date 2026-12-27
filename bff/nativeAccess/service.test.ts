@@ -79,10 +79,12 @@ type Grant = Record<string, unknown> & { grant_id: string, native_state: string 
 // The native store contract in memory (journal → anchored → issue | settle; revoke; reconcile helpers).
 function memoryStore(accounts: Record<string, { enabled: boolean, superAdmin: boolean, revision: number }>) {
   const grants = new Map<string, Grant>()
+  const locks: string[] = []
+  const retired: { kind: string, keepClusterUid?: string | null, clusterUid?: string }[] = []
   const audit: { operation: string, account: string, grant: string, serviceAccount: string }[] = []
   const log = (row: Grant, operation: string) => audit.push({ operation, account: row.account_id as string, grant: row.grant_id, serviceAccount: row.service_account as string })
   return {
-    grants, audit, accounts,
+    grants, audit, accounts, locks, retired,
     accountEnabled: async (account: string) => accounts[account]?.enabled === true,
     superAdmin: async (account: string) => accounts[account]?.enabled === true && accounts[account].superAdmin,
     journal: async (grant: Grant) => {
@@ -101,7 +103,7 @@ function memoryStore(accounts: Record<string, { enabled: boolean, superAdmin: bo
           const account = accounts[row.account_id as string]
           return { rows: account ? [{ enabled: account.enabled, revision: account.revision, super_admin: account.superAdmin }] : [] }
         }
-        if (sql.includes('native_lock_binding')) return { rows: [{ locked: true }] }
+        if (sql.includes('native_lock_binding')) { locks.push(grantId); return { rows: [{ locked: true }] } }
         return { rowCount: 1, rows: [{}] }
       } }
       if (row.native_state !== 'Starting' || !await authorized(db)) return false
@@ -123,7 +125,14 @@ function memoryStore(accounts: Record<string, { enabled: boolean, superAdmin: bo
     },
     list: async (account: string) => [...grants.values()].filter(row => row.account_id === account)
       .map(row => ({ grantId: row.grant_id, state: row.native_state === 'RevokePending' ? 'RevocationPending' : row.native_state === 'Issued' ? 'Active' : row.native_state })),
-    retire: async () => 0,
+    retire: async ({ clusterUid }: { clusterUid: string }) => { retired.push({ kind: 'Enrollment', clusterUid }); return 0 },
+    retireLocal: async ({ keepClusterUid }: { keepClusterUid: string | null }) => {
+      retired.push({ kind: 'Local', keepClusterUid })
+      const rows = [...grants.values()].filter(row => row.binding === 'Local' && ['Starting', 'Issued'].includes(row.native_state) &&
+        (keepClusterUid === null || row.cluster_uid !== keepClusterUid))
+      for (const row of rows) { row.native_state = 'RevokePending'; log(row, 'native-local-withdrawn') }
+      return rows.length
+    },
     retireServiceAccount: async ({ serviceAccount, keepUid }: { serviceAccount: string, keepUid: string | null }) => {
       const rows = [...grants.values()].filter(row => row.service_account === serviceAccount && ['Starting', 'Issued'].includes(row.native_state) &&
         (keepUid === null || row.service_account_uid !== keepUid))
@@ -131,7 +140,8 @@ function memoryStore(accounts: Record<string, { enabled: boolean, superAdmin: bo
       return rows.length
     },
     interrupted: async () => [],
-    pending: async () => [...grants.values()].filter(row => row.native_state === 'RevokePending'),
+    // Per cluster, as the SQL store: pending revocations of another cluster UID are never this issuer's.
+    pending: async (clusterUid: string) => [...grants.values()].filter(row => row.native_state === 'RevokePending' && row.cluster_uid === clusterUid),
   }
 }
 
@@ -346,5 +356,94 @@ describe('owner-authorized Super Admin administration', () => {
     const result = await call('POST', '', ROOT)
     expect([result.status, result.json?.error?.code]).toEqual([503, 'TEMPORARILY_UNAVAILABLE'])
     expect([...store.grants.values()].map(row => row.native_state)).toEqual(['RevokePending'])
+  })
+})
+
+// The Local Cluster (hosting cluster, never enrolled): the same issuance, revocation and reconciliation as a registered
+// cluster, bound to the primary UID pin; only the enrollment lock is skipped, and retireLocal withdraws its credentials.
+describe('Local Cluster native access', () => {
+  const PIN = '71fe8042-381c-4640-8349-79057bd64067'
+  const LOCAL = 'cluster-local'
+  async function setupLocal({ enabled = true, superAdmin = false, binding = 'Local' as 'Local' | 'enrollment' } = {}) {
+    const profiles = await loadKubeconfigProfiles('/mounted/profiles.json', new Map(), async () => Buffer.from(JSON.stringify([{
+      local: true, clusterUid: PIN, apiServer: 'https://kubernetes.default.svc:443', apiCa: certificateFixture(true).cert,
+      nativeIssuer: { enabled, clusterName: 'local', serviceAccount: { name: 'console-issuer', uid: id(2) }, seedFile: '/run/secrets/issuer',
+        lifetimeSeconds: 600, accounts: [],
+        ...(superAdmin ? { superAdmin: { serviceAccount: { name: 'ok-super-admin', uid: SA_UID['ok-super-admin'] } } } : {}) } }])),
+    { local: { clusterUid: PIN, environmentId: 'local', tenantId: 'platform' } })
+    const profile = profiles.get('local:local')!
+    const cluster = fakeCluster()
+    const issuer = { profile, ready: () => true, call: cluster.call }
+    const registry = { get: (name: string) => (name === LOCAL && enabled ? issuer : undefined), clusters: () => (enabled ? [LOCAL] : []) }
+    const store = memoryStore({ [DEV]: { enabled: true, superAdmin: false, revision: 1 }, [ROOT]: { enabled: true, superAdmin: true, revision: 1 } })
+    const kubeconfig = { prepare: async () => binding === 'Local' ? { binding: { kind: 'Local', clusterUid: PIN } }
+      : { enrollment: { intent_id: id(1), route_id: 'x', connection_method: 'Pull', server_certificate: 'pin' } } }
+    const { consoleMapping, calls } = assignment()
+    let who = DEV
+    const context = () => ({ apiVersion: SECURITY_CONTRACT_VERSION, kind: 'AuthorizationContext', sessionId: `sha256:${'a'.repeat(43)}`,
+      authorizationRevision: `local:${who}:1`,
+      subject: { id: who, providerId: 'installation-local', subjectId: who, displayName: 'User', method: 'Local', assurance: [] },
+      permissions: ['clusters.read'], scope: { environmentId: 'local', tenantIds: ['platform'] },
+      session: { idleExpiresAt: new Date(Date.now() + 600_000).toISOString(), absoluteExpiresAt: new Date(Date.now() + 600_000).toISOString() },
+      csrfDigest: digestSessionValue(CSRF) })
+    const access = createNativeAccess({ profiles, registry, store, kubeconfig, expectedOrigin: ORIGIN, readCatalogue: async () => ({}),
+      authorize: async () => ({ allowed: true, sessionId: context().sessionId }), sessions: { resolve: async () => context() },
+      environmentId: 'local', tenantId: 'platform', issuance: () => true, consoleMapping })
+    const call = async (method: string, suffix = '', as = DEV) => {
+      who = as
+      let status = 0
+      let body = ''
+      const response = { headersSent: false, destroy() {}, writeHead(s: number) { status = s }, end(b?: string) { body = b ?? '' } }
+      await access.handler({ request: { method, url: `/api/console/v0/clusters/${LOCAL}/native-kubeconfig${suffix}`, socket: {},
+        headers: { cookie: 'c', origin: ORIGIN, 'x-csrf-token': CSRF } } as never, response: response as never })
+      return { status, body, json: (() => { try { return JSON.parse(body) } catch { return undefined } })() }
+    }
+    return { access, call, cluster, store, calls }
+  }
+
+  it('issue → use → revoke → old rejected → reissue: a Local binding, no enrollment, no enrollment lock', async () => {
+    const { access, call, cluster, store, calls } = await setupLocal()
+    const first = await call('POST')
+    expect(first.status).toBe(200)
+    expect(cluster.authenticate(tokenOf(first.body))).toBe(200)
+    const [grant] = [...store.grants.values()]
+    expect(grant).toMatchObject({ binding: 'Local', route_id: null, enrollment_id: null, cluster_uid: PIN, native_state: 'Issued', lifetime_seconds: 600 })
+    expect(store.locks).toEqual([])
+    expect((await call('POST', '-revoke')).status).toBe(202)
+    await access.reconcile()
+    expect(cluster.authenticate(tokenOf(first.body))).toBe(401)
+    expect(grant.native_state).toBe('Revoked')
+    const second = await call('POST')
+    expect(cluster.authenticate(tokenOf(second.body))).toBe(200)
+    // The Local grant is never withdrawn as an enrollment grant; retireLocal keeps the current pin.
+    expect(store.retired).toContainEqual({ kind: 'Local', keepClusterUid: PIN })
+    expect(store.retired.some(item => item.kind === 'Enrollment')).toBe(false)
+    expect(calls.every(cluster => cluster === LOCAL)).toBe(true)
+  })
+  it('withdraws Local credentials of another UID (pin changed, or the hosting cluster replaced and re-pinned)', async () => {
+    const { access, store } = await setupLocal()
+    store.grants.set('old', { grant_id: 'old', account_id: DEV, binding: 'Local', cluster_uid: id(99), native_state: 'Issued', service_account: 'ok-dev-0123456789ab' })
+    store.grants.set('enrolled', { grant_id: 'enrolled', account_id: DEV, binding: 'Enrollment', cluster_uid: id(98), native_state: 'Issued', service_account: 'ok-dev-x' })
+    await access.reconcile()
+    expect(store.grants.get('old')!.native_state).toBe('RevokePending')
+    expect(store.grants.get('enrolled')!.native_state).toBe('Issued')
+  })
+  it('withdraws every Local credential while the Local profile is disabled, and offers nothing', async () => {
+    const { access, call, store } = await setupLocal({ enabled: false })
+    store.grants.set('live', { grant_id: 'live', account_id: DEV, binding: 'Local', cluster_uid: PIN, native_state: 'Issued', service_account: 'ok-dev-0123456789ab' })
+    await access.reconcile()
+    expect(store.retired).toContainEqual({ kind: 'Local', keepClusterUid: null })
+    expect(store.grants.get('live')!.native_state).toBe('RevokePending')
+    expect((await call('POST')).status).toBe(404)
+  })
+  it('never delivers when the fence did not bind the Local Cluster', async () => {
+    const { call, store } = await setupLocal({ binding: 'enrollment' })
+    expect((await call('POST')).status).toBe(503)
+    expect(store.grants.size).toBe(0)
+  })
+  it('keeps full administration opt-in: a Super Admin without an assignment gets nothing unless the owner enabled it', async () => {
+    expect((await (await setupLocal()).call('GET', '-availability', ROOT)).json).toEqual({ error: { code: 'NOT_PROVISIONED' } })
+    const enabled = await setupLocal({ superAdmin: true })
+    expect((await enabled.call('GET', '-availability', ROOT)).json).toMatchObject({ available: true, access: 'cluster-admin' })
   })
 })

@@ -317,6 +317,12 @@ the Console certificate. Restrict receiver access with `registration.outbound.in
 and writer seed tokens it references under `/run/secrets/ok-console/access/`. Apply the target cluster's access setup
 first (`docs/install/access-setup.md`) and allow egress to its API server with `networkPolicy.extraEgress`.
 
+**The Local Cluster** (the cluster the Console runs on, discovered by the bundled observer) needs no registration:
+pin it with `producer.clusterUid` (its `kube-system` namespace UID) and add one `"local": true` profile. The chart
+then accepts `accessProfiles` without `registration.enabled`. See `docs/install/local-cluster-native-access.md` for
+the configuration and the complete workflow. Full administration (`superAdmin`) stays off unless the cluster owner
+enables it.
+
 **Not production-ready yet.** The seeds are one-hour tokens (the issuer admission guard allows no longer). The Console
 renews its own token while it runs and keeps the latest one sealed in PostgreSQL (key derived from `keys.json`), so
 a restart, reschedule or `helm upgrade` within that token's lifetime recovers on its own. After an outage longer than

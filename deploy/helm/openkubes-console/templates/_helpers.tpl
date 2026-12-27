@@ -138,8 +138,10 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- end -}}
 {{- if and .Values.identity.oidc.enabled (not (and $r.terminal.clientId $r.terminal.jwks)) -}}{{- fail "registration.terminal.clientId and registration.terminal.jwks are required with OIDC" -}}{{- end -}}
 {{- end -}}
-{{- if and .Values.accessProfiles.existingSecret (not .Values.registration.enabled) -}}
-{{- fail "accessProfiles requires registration.enabled" -}}
+{{- /* Native access serves registered clusters (registration) and/or the Local Cluster (the bundled observer pinned to the
+hosting cluster's kube-system UID with producer.clusterUid). */ -}}
+{{- if and .Values.accessProfiles.existingSecret (not .Values.registration.enabled) (not (and .Values.observer.enabled .Values.producer.clusterUid)) -}}
+{{- fail "accessProfiles requires registration.enabled, or the bundled observer with producer.clusterUid (Local Cluster)" -}}
 {{- end -}}
 {{- range $role := list .Values.postgresql.runtimeRole .Values.postgresql.identityOwnerRole .Values.postgresql.database -}}
 {{- if not (regexMatch "^[a-z_][a-z0-9_]{0,62}$" $role) -}}{{- fail "PostgreSQL role and database names must be lowercase identifiers" -}}{{- end -}}

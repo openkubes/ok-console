@@ -280,6 +280,9 @@ spec:
             {{- end }}
             {{- if $profiles }}
             - { name: OK_CONSOLE_KUBECONFIG_PROFILES_FILE, value: /run/secrets/ok-console/access/profiles.json }
+            # The Console's own namespace is never an assignment target (it is on the managed cluster for the Local
+            # Cluster): added to the protected list, as access-setup --console-namespace adds it to the admission guard.
+            - { name: OK_CONSOLE_NAMESPACE, value: {{ .Release.Namespace | quote }} }
             {{- end }}
             {{- if $bootstrap }}
             - { name: OK_CONSOLE_LOCAL_BOOTSTRAP_DIR, value: /run/secrets/ok-console/bootstrap }

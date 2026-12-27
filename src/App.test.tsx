@@ -17,6 +17,13 @@ const wjaxPreview = vi.hoisted(() => ({ enabled: false }))
 vi.mock('./wjax/localPreview', () => ({ get wjaxLocalPreviewEnabled() { return wjaxPreview.enabled } }))
 
 const dataMode = vi.hoisted(() => ({ value: 'fixture' as 'fixture' | 'bff' }))
+// WP02: these tests sign in with the prototype flow, which has no server-side platform settings. Tests that exercise
+// the setting make the real hook read it as a server session would (fetch, refresh, focus, fail closed).
+const serverSession = vi.hoisted(() => ({ value: false }))
+vi.mock('./platformSettings', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./platformSettings')>()
+  return { ...actual, usePlatformSettings: (active: boolean, key: unknown) => actual.usePlatformSettings(active || serverSession.value, key) }
+})
 vi.mock('./data/consoleData', async (importOriginal) => ({
   ...await importOriginal<typeof import('./data/consoleData')>(),
   get consoleDataMode() { return dataMode.value },
@@ -38,14 +45,18 @@ const renderSignedIn = async () => {
   await screen.findByRole('button', { name: /Sign out of OpenKubes Console/i })
 }
 
-beforeEach(() => { window.location.hash = '#/overview'; dataMode.value = 'fixture'; wjaxPreview.enabled = false; localStorage.clear() })
+beforeEach(() => { window.location.hash = '#/overview'; dataMode.value = 'fixture'; wjaxPreview.enabled = false; serverSession.value = false; localStorage.clear() })
 // WP02 (F06): answers the Console-wide setting the way the server does; every other request goes to the original fetch.
 const realFetch = globalThis.fetch
-const vmSetting = (show: boolean | 'error') => vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
-  String(input).endsWith('/api/console/v0/settings/platform')
-    ? show === 'error' ? new Response('{}', { status: 503 })
-      : new Response(JSON.stringify({ data: { showVirtualMachines: show, revision: null, updatedAt: null, updatedBy: null, canManage: false, reauthentication: null } }), { status: 200 })
-    : realFetch(input, init))
+const vmSetting = (show: boolean | 'error' | (() => boolean)) => {
+  serverSession.value = true
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (!String(input).endsWith('/api/console/v0/settings/platform')) return realFetch(input, init)
+    if (show === 'error') return new Response('{}', { status: 503 })
+    const value = typeof show === 'function' ? show() : show
+    return new Response(JSON.stringify({ data: { showVirtualMachines: value, revision: null, updatedAt: null, updatedBy: null, canManage: false, reauthentication: null } }), { status: 200 })
+  })
+}
 
 const openShell = async (name = 'ok-mgmt') => {
   window.location.hash = '#/clusters'
@@ -1495,15 +1506,35 @@ describe('Show Virtual Machines (WP02)', () => {
     })
   }
 
+  it('prototype sign-in has no server-side setting: it sends no settings request and shows no VMs', async () => {
+    const { snapshot, read } = vmSnapshot()
+    const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+    consoleData.getVirtualMachineInventory = read
+    dataMode.value = 'bff'
+    const request = vi.spyOn(globalThis, 'fetch')
+    try {
+      window.location.hash = '#/virtual-machines'
+      await renderSignedIn()
+      expect(await screen.findByRole('heading', { name: /^Welcome to/ })).toBeInTheDocument()
+      window.dispatchEvent(new Event('focus'))
+      expect(request.mock.calls.filter(([input]) => String(input).includes('/settings/platform'))).toEqual([])
+      expect(within(screen.getByRole('navigation')).queryByRole('link', { name: /Virtual Machines/ })).toBeNull()
+      expect(read).not.toHaveBeenCalled()
+    } finally {
+      request.mockRestore()
+      observation.mockRestore()
+      delete consoleData.getVirtualMachineInventory
+      dataMode.value = 'fixture'
+    }
+  })
+
   it('A6: switched off elsewhere, an open page re-reads on focus, returns to Overview and stops reading VMs', async () => {
     const { snapshot, read } = vmSnapshot()
     const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
     consoleData.getVirtualMachineInventory = read
     dataMode.value = 'bff'
     let show = true
-    const setting = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => String(input).endsWith('/api/console/v0/settings/platform')
-      ? new Response(JSON.stringify({ data: { showVirtualMachines: show, revision: null, updatedAt: null, updatedBy: null, canManage: false, reauthentication: null } }), { status: 200 })
-      : realFetch(input, init))
+    const setting = vmSetting(() => show)
     try {
       window.location.hash = '#/virtual-machines'
       await renderSignedIn()

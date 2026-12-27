@@ -1121,8 +1121,9 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   useEffect(() => { document.title = `${title} · ${branding.productName}` }, [title, branding.productName])
 
   // WP02: read on sign-in, every background refresh and focus. Off clears the page's cache (no data means no scope).
-  // Only observations from the Console server (BFF) can carry VMs; fixture data asks no server and stays off.
-  const vmVisible = usePlatformSettings(Boolean(session) && observation.data?.source === 'bff', observation.data?.generatedAt)
+  // Only a server session with observations from the Console server (BFF) can have VMs. Fixture data and prototype
+  // sign-in have no platform settings on the server (it serves no VMs then), so they ask nothing and stay off.
+  const vmVisible = usePlatformSettings(Boolean(session) && auth.mode !== 'prototype' && observation.data?.source === 'bff', observation.data?.generatedAt)
   const vmCoverage = useConnectedVirtualMachines(session && vmVisible ? data : undefined, page === 'virtual-machines' && vmVisible, session, endSession)
   // Founder D3: a fresh installation opens the browser first-time setup instead of the sign-in.
   const [needsSetup, setNeedsSetup] = useState(false)

@@ -1,7 +1,8 @@
 # OpenKubes Console v1.2.4: GitOps App Catalog, F06 and release version display
 
-**Status:** G2 remediation for independent re-review (2026-12-27). G2 was NO-GO for implementation; the findings and
-their resolution are in [console-v1.2.4-g2-remediation.md](console-v1.2.4-g2-remediation.md). Architecture only: no
+**Status:** G2 remediation round 2 for independent re-review (2026-12-27). G2 re-review: WP02 GO, WP03 GO, WP01 and
+ADR-046 NO-GO (four High findings, answered here and in [app-catalog-m2.md](app-catalog-m2.md)); findings and resolution
+in [console-v1.2.4-g2-remediation.md](console-v1.2.4-g2-remediation.md). D8 and D9 accepted by the founder. Architecture only: no
 implementation, migration, merge, publication, repository creation or deployment is authorized.
 **Release:** Console application v1.2.4 and Helm chart v1.2.4, published together. Previous accepted baseline: v0.1.5.
 No v0.1.6 or v0.2.0. Console and BYOH keep independent releases.
@@ -55,8 +56,8 @@ the VM header and `vmClusterId` (`bff/app.mjs` 439–479). Collection is a separ
 
   The row update and its audit row are written in **one transaction**.
 - **Read:** `GET /api/console/v0/settings/platform` for any signed-in user (`platform.read`).
-- **Server-side enforcement (authoritative):** the BFF reads the setting per request with a short cache (≤ 5 s,
-  invalidated on write). While it is off **or unknown** (missing row means off; read error means off), the overview
+- **Server-side enforcement (authoritative):** every VM request (header or `vmClusterId` present) reads the setting
+  from the database, with no cache, so an ON cached on one replica cannot outlive OFF written on another. While it is off **or unknown** (missing row means off; read error means off), the overview
   handler ignores both the VM header and `vmClusterId` **before any local or remote read** and returns no VM section.
   No VM data leaves the BFF while off.
 - **Client:** unknown means off (fail closed). On off: the navigation entry and the cluster detail tab disappear, a direct
@@ -82,7 +83,8 @@ release notes say so.
 - A4 Every change has an audit row written atomically with it; a failed audit write fails the change.
 - A5 With it on, VM rows equal v0.1.5 for the same data and user on Local, Pull and Outbound, including a remote-only
   KubeVirt cluster; limited and denied users see what R1 allows.
-- A6 Off after on: stale tabs stop showing VMs on the next refresh; the BFF refuses immediately; cached data cleared.
+- A6 Off after on: stale tabs stop showing VMs on the next refresh; the BFF refuses immediately, also on another replica;
+  cached data cleared. Requests with the header alone or the selector alone get no VM section while off.
 - A7 Settings read failure or missing row: off on client and server.
 - A8 No change to RBAC, R1, collection values or the VM contract (diff review); producer collection unchanged.
 
@@ -161,7 +163,7 @@ existing version.
 |---|---|---|
 | G0 | v0.1.5 baseline reconciled | Reconciled (§1) |
 | G1 | This plan, M2 architecture, ADR-046 amendment | Accepted for G2 handoff |
-| G2 | Independent Codex architecture and security review | NO-GO (2026-12-27); remediation submitted for re-review |
+| G2 | Independent Codex architecture and security review | Re-review 2026-12-27: WP02 GO, WP03 GO; WP01 and ADR NO-GO; round 2 remediation submitted |
 | G3 | WP01 implementation and independent qualification | Not authorized |
 | G4 | WP02 implementation and qualification | Not authorized |
 | G4b | WP03 implementation and lightweight acceptance (D6) | Not authorized |
@@ -176,11 +178,11 @@ existing version.
 | D2 | Dedicated platform-settings table and permission, separate from Security settings | Approved |
 | D3 | Helm for the embedded CLI | **Approved: Helm v4.3.3**, pinned with per-architecture SHA256 ([M2 §5](app-catalog-m2.md#5-helm-execution)) |
 | D4 | Every lifecycle operation uses the requesting user's own Kubernetes ServiceAccount | Approved |
-| D5 | Existing Editor permissions unchanged; no privilege expansion; unsupported chart requirements documented ([M2 §7.1](app-catalog-m2.md#71-unsupported-chart-requirements)) | Approved |
+| D5 | Existing Editor permissions unchanged; no privilege expansion; unsupported chart requirements documented ([M2 §7.3](app-catalog-m2.md#73-unsupported-chart-requirements-documented-d5)) | Approved |
 | D6 | WP03 gets its own lightweight acceptance gate G4b | Approved |
 | D7 | Public Git-backed OpenKubes reference catalog, initially podinfo only | Approved in principle; creation and publication need separate approval (§9) |
-| D8 | Restricted chart contract for M2: no Secret objects, no hooks except `test` (stripped), no `lookup`, no undeclared dependencies, no claim templates ([M2 §7.2](app-catalog-m2.md#72-restricted-chart-contract-d8-founder-decision-required)) | **Open: founder decision required before G3** (G2 offered "final-write guard or founder-approved restriction"; the proposal uses both) |
-| D9 | M2 lifecycle only on Kubernetes 1.34–1.37 targets (Helm v4.3.3 skew), refused elsewhere ([M2 §5](app-catalog-m2.md#5-helm-execution)) | **Open: founder decision** |
+| D8 | Restricted chart contract for M2: no Secret objects, no hooks except `test` (stripped), no `lookup`, no undeclared dependencies, no claim templates ([M2 §7.2](app-catalog-m2.md#72-restricted-chart-contract-d8-accepted)) | **Accepted** (founder, 2026-12-27); M2 uses it together with the final-write guard |
+| D9 | M2 lifecycle only on Kubernetes 1.34–1.37 targets (Helm v4.3.3 skew), refused elsewhere ([M2 §5](app-catalog-m2.md#5-helm-execution)) | **Accepted** (founder, 2026-12-27) |
 
 ## 8. Regression risks
 
@@ -223,8 +225,8 @@ existing version.
   Argo CD example stays out (cluster scope is out of v1.2.4).
 - **Qualification does not depend on publication:** the negative cases (scope violation, bad image) and the external OCI
   variant live in a local test repository served on kind; the public catalog only carries the positive podinfo app.
-- **Publication steps (each needs approval):** create the repository, push the seed, enable CI and protections, tag
-  `v0.1.0`, then link it from the Console documentation.
+- **Publication steps (each needs approval):** create the repository, push the seed, enable CI and protections, verify the
+  signature and tag `podinfo-v1`, then link it from the Console documentation.
 
 ## 10. G2 findings and re-review
 

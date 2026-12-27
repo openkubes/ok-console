@@ -11,6 +11,7 @@ import { HelmError } from './helm.mjs'
 import { KubeError, HELM_OWNER_LABEL, HELM_RELEASE_NAME, HELM_RELEASE_NAMESPACE } from './kube.mjs'
 import { parseManifest } from './manifest.mjs'
 import { OperationTokenRefused } from '../../nativeAccess/service.mjs'
+import { GitError } from '../../gitConnector/connector.mjs'
 
 type Obj = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 export const CLUSTER_ID = 'cluster-local'
@@ -266,7 +267,7 @@ export function fakeGit(commits: Record<string, Record<string, string>>, tags: R
     sources: { get: async (id: string) => (id === source.id ? source : null) },
     connector: {
       refs: async () => ({ head: tags.v1, tags: Object.entries(tags).map(([name, commit]) => ({ name, commit })), branches: [] }),
-      resolve: async (_s: unknown, ref: string) => { if (!tags[ref]) throw new Error('unknown ref'); return { commit: tags[ref], kind: 'tag' } },
+      resolve: async (_s: unknown, ref: string) => { if (!tags[ref]) throw new GitError('REF_NOT_FOUND', `No tag or branch named "${ref}".`); return { commit: tags[ref], kind: 'tag' } },
       snapshot: async (_s: unknown, commit: string) => snapshotOf(commit, commits[commit]),
     },
   }

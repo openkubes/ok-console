@@ -84,6 +84,16 @@ describe('preflight', () => {
     expect(cluster.objects.size).toBe(0)
     expect(store.events.filter(e => e.event_type === 'preflight_rejected')).toHaveLength(3)
   })
+  it('S6/S23: input refusals reach the HTTP boundary as mapped errors with their code', async () => {
+    const { preflight, cluster } = setup()
+    const input = await preflight('editor', { environment: 'nope' }).catch(caught => caught)
+    expect(input).toBeInstanceOf(LifecycleError)
+    expect([input.status, input.code]).toEqual([422, 'CATALOG_INPUT_ENVIRONMENT_UNKNOWN'])
+    const ref = await preflight('editor', { ref: 'not-listed' }).catch(caught => caught)
+    expect(ref).toBeInstanceOf(LifecycleError)
+    expect(ref.code).toMatch(/^SOURCE_REF_/)
+    expect(cluster.objects.size).toBe(0)
+  })
   it('refuses Kubernetes outside 1.34–1.37 (D9)', async () => {
     const { preflight, cluster } = setup()
     cluster.version = 'v1.33.4'

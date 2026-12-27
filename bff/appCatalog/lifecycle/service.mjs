@@ -313,7 +313,9 @@ export function createLifecycleService({ store, sources, connector, native, helm
     if (record && record.clusterUid !== clusterUid) fail(409, 'CATALOG_RELEASE_FOREIGN', 'The cluster changed identity.')
 
     const inputs = action === 'uninstall' ? null
+      // Input refusals (links, escapes, sizes, digests, refs) keep their code at the HTTP boundary (G3 S6, S23).
       : await loadInputs({ sourceId: record?.sourceId ?? sourceId, appName: record?.app ?? appName, ref, environment: environment ?? undefined })
+        .catch(error => { throw mapError(error) })
     if (inputs && inputs.app.spec.install.namespace !== 'selectable' && inputs.app.spec.install.namespace !== namespace) {
       fail(422, 'CATALOG_CONTRACT_REFUSED', `This app installs only into ${inputs.app.spec.install.namespace}.`, [`spec.install.namespace is ${inputs.app.spec.install.namespace}.`])
     }

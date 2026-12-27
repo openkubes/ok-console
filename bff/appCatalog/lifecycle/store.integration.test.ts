@@ -57,6 +57,8 @@ function contract(name: string, make: () => Promise<Store> | Store) {
       const [known, unknown, closed, conflict] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()]
       for (const op of [known, unknown, closed, conflict]) await store.event({ ...base(op), type: 'preflight_started', anchorName: `ok-dev-editor-cred-${op.slice(0, 8)}` })
       await store.event({ ...base(known), type: 'anchor_created', anchorUid: 'uid-known' })
+      // token_issued (M2 §6 step 5) is accepted by the schema and keeps the anchor open until its deletion is confirmed.
+      await store.event({ ...base(known), type: 'token_issued', anchorUid: 'uid-known', tokenJti: 'jti-known', requestedSeconds: 600, actualSeconds: 600 })
       await store.event({ ...base(unknown), type: 'cleanup_required', errorCode: 'anchor-unknown' })
       await store.event({ ...base(closed), type: 'anchor_created', anchorUid: 'uid-closed' })
       await store.event({ ...base(closed), type: 'anchor_absent', anchorUid: 'uid-closed' })

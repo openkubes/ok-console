@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS ok_console.catalog_operation_events (
   namespace text NOT NULL,
   release_name text NOT NULL,
   event_type text NOT NULL CHECK (event_type IN ('preflight_started', 'preflight_rejected', 'preflight_completed', 'operation_started',
-    'anchor_created', 'cleanup_required', 'anchor_deleted', 'anchor_absent', 'operation_outcome', 'interrupted', 'recheck')),
+    'anchor_created', 'token_issued', 'cleanup_required', 'anchor_deleted', 'anchor_absent', 'operation_outcome', 'interrupted', 'recheck')),
   action text NOT NULL CHECK (action IN ('install', 'upgrade', 'uninstall', 'recheck')),
   actor_id text NOT NULL,
   actor_display text NOT NULL,
@@ -68,6 +68,12 @@ CREATE TABLE IF NOT EXISTS ok_console.catalog_operation_events (
   correlation_id text NOT NULL,
   occurred_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+-- The event types are kept current here as well, so a database that applied an earlier draft of 032 gets token_issued
+-- (the verified token jti, journaled before the credential is used: M2 §6 step 5). Repeatable.
+ALTER TABLE ok_console.catalog_operation_events DROP CONSTRAINT IF EXISTS catalog_operation_events_event_type_check;
+ALTER TABLE ok_console.catalog_operation_events ADD CONSTRAINT catalog_operation_events_event_type_check CHECK (event_type IN (
+    'preflight_started', 'preflight_rejected', 'preflight_completed', 'operation_started',
+    'anchor_created', 'token_issued', 'cleanup_required', 'anchor_deleted', 'anchor_absent', 'operation_outcome', 'interrupted', 'recheck'));
 CREATE INDEX IF NOT EXISTS catalog_operation_events_deployment ON ok_console.catalog_operation_events (deployment_id, seq);
 CREATE INDEX IF NOT EXISTS catalog_operation_events_anchor ON ok_console.catalog_operation_events (event_type, anchor_name);
 CREATE INDEX IF NOT EXISTS catalog_operation_events_actor ON ok_console.catalog_operation_events (installation, event_type, actor_id);

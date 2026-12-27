@@ -216,7 +216,7 @@ function DeploymentDrawer({ record, data, generation, onClose, onChanged, onSess
       <ObjectStatus record={record} data={data} generation={generation} onSessionEnded={onSessionEnded}/>
       <h3>History</h3>
       {!history && !failure && <StateMessage kind="loading">Reading the history…</StateMessage>}
-      {history && <ol className="catalog-history">{history.filter(event => !event.type.startsWith('anchor_')).map((event, index) => <li key={`${event.operationId}-${index}`}>
+      {history && <ol className="catalog-history">{history.filter(event => !event.type.startsWith('anchor_') && event.type !== 'token_issued').map((event, index) => <li key={`${event.operationId}-${index}`}>
         <span>{new Date(event.at).toLocaleString()}</span> <strong>{event.type.replaceAll('_', ' ')}</strong> {event.action} by {event.actor}
         {event.outcome ? ` · ${event.outcome.replaceAll('_', ' ')}` : ''}{event.code ? ` (${event.code})` : ''}
         {event.revisionAfter ? ` · revision ${event.revisionBefore ?? '—'} → ${event.revisionAfter}` : ''}{event.commit ? <> · <code>{short(event.commit)}</code></> : null}

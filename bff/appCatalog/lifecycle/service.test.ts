@@ -111,7 +111,7 @@ describe('install, upgrade and uninstall', () => {
     expect(record).toMatchObject({ revision: 1, commit: C1, objectSetDigest: plan.objectSetDigest, confirmedChartDigest: plan.confirmedChartDigest })
     expect(record.objects.map((o: { uid: string, fieldManager: string }) => [Boolean(o.uid), o.fieldManager])).toEqual([[true, 'helm'], [true, 'helm'], [true, 'helm']])
     expect(cluster.helmCalls).toHaveLength(1)
-    expect(types(result.deploymentId)).toEqual(['operation_started', 'anchor_created', 'anchor_deleted', 'anchor_absent', 'operation_outcome'])
+    expect(types(result.deploymentId)).toEqual(['operation_started', 'anchor_created', 'token_issued', 'anchor_deleted', 'anchor_absent', 'operation_outcome'])
     expect(allAnchorsGone(native)).toBe(true)
     expect(await code(confirm('editor', plan.planId))).toBe('CATALOG_PLAN_STALE')
   })
@@ -292,6 +292,53 @@ describe('ownership and drift', () => {
     s.cluster.put({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'podinfo-extra' }, data: {} }, 'team-a')
     expect(await code(s.confirm('editor', plan.planId, 'podinfo'))).toBe('CATALOG_PLAN_STALE')
     expect(await code(s.preflight('editor', { action: 'upgrade', deploymentId: first.deploymentId, ref: 'v2' }))).toBe('CATALOG_RELEASE_FOREIGN')
+  })
+})
+
+describe('token jti journal (M2 §6 step 5)', () => {
+  const UUID = /^[0-9a-f-]{36}$/
+  it('journals the verified jti after the anchor and before the credential is used; the outcome carries the same jti; no raw token is stored', async () => {
+    const s = setup()
+    const plan = await s.preflight('editor', {})
+    const result = await s.confirm('editor', plan.planId)
+    const events = s.store.events.filter(e => e.operation_id === result.operationId)
+    const types = events.map(e => e.event_type)
+    expect(types.indexOf('anchor_created')).toBeGreaterThanOrEqual(0)
+    expect(types.indexOf('token_issued')).toBeGreaterThan(types.indexOf('anchor_created'))
+    expect(types.indexOf('token_issued')).toBeLessThan(types.indexOf('operation_outcome'))
+    const issued = events.find(e => e.event_type === 'token_issued')!
+    expect(issued.token_jti).toMatch(UUID)
+    expect(issued.anchor_uid).toBeTruthy()
+    expect([issued.requested_seconds, issued.actual_seconds]).toEqual([600, 600])
+    expect(events.find(e => e.event_type === 'operation_outcome')!.token_jti).toBe(issued.token_jti)
+    expect(JSON.stringify(s.store.events)).not.toMatch(/token-ok-dev/)
+  })
+  it('an interrupted operation (outcome write fails after Helm) still correlates: its jti was journaled before use', async () => {
+    const s = setup()
+    const first = await s.installed()
+    const plan = await s.preflight('editor', { action: 'upgrade', deploymentId: first.deploymentId, ref: 'v2', environment: 'prod' })
+    const helmBefore = s.cluster.helmCalls.length
+    s.store.finish = async () => { throw new Error('database unavailable') }
+    expect(await code(s.confirm('editor', plan.planId, 'podinfo'))).toBe('CATALOG_OUTCOME_UNRECORDED')
+    expect(s.cluster.helmCalls.length).toBeGreaterThan(helmBefore)
+    const started = s.store.events.filter(e => e.event_type === 'operation_started').at(-1)!
+    const ofOp = s.store.events.filter(e => e.operation_id === started.operation_id)
+    expect(ofOp.some(e => e.event_type === 'operation_outcome')).toBe(false)
+    expect(ofOp.find(e => e.event_type === 'token_issued')?.token_jti).toMatch(UUID)
+  })
+  it('fails closed when the jti cannot be journaled: no credential use, no Helm, anchor deleted by UID, record unchanged', async () => {
+    const s = setup()
+    const plan = await s.preflight('editor', {})
+    const event = s.store.event
+    s.store.event = async (e: Record<string, unknown>) => { if (e.type === 'token_issued') throw new Error('database unavailable'); return event(e) }
+    const helmBefore = s.cluster.helmCalls.length
+    expect(await code(s.confirm('editor', plan.planId))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    expect(s.cluster.helmCalls.length).toBe(helmBefore)
+    expect(s.cluster.objects.size).toBe(0)
+    expect(allAnchorsGone(s.native)).toBe(true)
+    expect(await code(s.preflight('editor', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    expect(s.cluster.helmCalls.length).toBe(helmBefore)
+    expect(allAnchorsGone(s.native)).toBe(true)
   })
 })
 

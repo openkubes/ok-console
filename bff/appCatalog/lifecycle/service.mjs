@@ -145,6 +145,14 @@ export function createLifecycleService({ store, sources, connector, native, helm
       const minted = await native.mint(t, mapping, { anchorName, operationId: op.operationId, minRemainingSeconds,
         onAnchor: async (uid) => { anchorUid = uid; await op.event('anchor_created', { anchorName, anchorUid: uid }) } })
       op.token = { jti: minted.jti, requestedSeconds: minted.requestedSeconds, actualSeconds: minted.actualSeconds }
+      // M2 §6 step 5: the verified jti (not secret) is journaled before the credential is used, so even an interrupted
+      // operation correlates with the target's audit log. Without that record the token is never used (fail closed);
+      // the anchor is still deleted by UID below.
+      try {
+        await op.event('token_issued', { anchorName, anchorUid, tokenJti: minted.jti, requestedSeconds: minted.requestedSeconds, actualSeconds: minted.actualSeconds })
+      } catch {
+        throw new LifecycleError(503, 'CATALOG_AUDIT_UNAVAILABLE', 'The operation could not be recorded, so nothing was changed. Try again shortly.')
+      }
       const credential = { apiServer: t.profile.apiServer, ca: native.apiTarget(t).apiCa, token: minted.token, expiresAt: minted.expiresAt }
       return await work(credential)
     } catch (error) {

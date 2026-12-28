@@ -1,6 +1,9 @@
 # App Catalog and Git Connector: architecture proposal
 
-**Status:** Proposal for founder review. Design only: nothing is implemented, nothing is deployed.
+**Historical design proposal.** This document preserves the original scope for review.
+[Console v1.2.5](https://github.com/openkubes/ok-console/releases/tag/console-v1.2.5)
+ships an opt-in App Catalog M2 Preview. See the [reference catalog](../../examples/app-catalog-reference/)
+for examples and the release notes for supported operations and limitations.
 **Date:** 2026-12-26
 **Related:** OK-270 (GitOps and Skills), ADR-Platform-011 (GitOps and its Secret Contract), ADR-Platform-030 (execution
 model), ADR-Platform-046 and its amendments (two-role access, GitOps optional, final access model).

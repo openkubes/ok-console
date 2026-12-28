@@ -5,7 +5,14 @@ See the [Console architecture ADR](https://github.com/openkubes/openkubes/blob/m
 for the design and the [Presentation Contract](../../contracts/presentation/v0alpha1)
 for versioned interface behavior.
 
-## First read-only vertical slice
+## Current references
+
+- [Release scope and limitations](https://github.com/openkubes/ok-console/releases)
+- [Cluster registration and access](../install/access-setup.md)
+- [Application catalog contract](../../contracts/catalog/v0alpha1/)
+- [Runtime and verification](../development/runtime-and-verification.md)
+
+## Historical first read-only vertical slice
 
 - [Component diagram](ok-155-component-architecture.png) for the initial browser and BFF integration
 - [Editable Graphviz source](ok-155-component-architecture.dot)

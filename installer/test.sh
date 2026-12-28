@@ -47,7 +47,7 @@ rm -rf "$h"
 setup; out=$(run); rc=$?; calls=$(cat "$h/stub/calls")
 check "fresh install succeeds" test "$rc" -eq 0
 check "creates kind cluster with its own kubeconfig" has "$calls" "kind create cluster --name ok-console --kubeconfig $h/.kube/ok-console --wait 120s"
-check "installs the official chart, pinned version" has "$calls" "helm upgrade --install ok-console oci://ghcr.io/openkubes/charts/ok-console --version 0.1.5 --namespace openkubes --create-namespace --wait --timeout 10m --kubeconfig $h/.kube/ok-console"
+check "installs the official chart, pinned version" has "$calls" "helm upgrade --install ok-console oci://ghcr.io/openkubes/charts/ok-console --version 1.2.5 --namespace openkubes --create-namespace --wait --timeout 10m --kubeconfig $h/.kube/ok-console"
 check "waits for the Console rollout" has "$calls" "kubectl --kubeconfig $h/.kube/ok-console -n openkubes rollout status deploy/ok-console-console --timeout=5m"
 check "user's ~/.kube/config untouched" grep -qx 'apiVersion: v1 # existing user config' "$h/.kube/config"
 check "no command uses the default kubeconfig" sh -c '! grep -E "^(kubectl|helm) " "$1" | grep -v -- "--kubeconfig"' _ "$h/stub/calls"
@@ -72,8 +72,8 @@ setup; touch "$h/stub/kind-fail"; out=$(run)
 check "kind failure: STOP" has "$out" "kind could not create the cluster"
 rm -rf "$h"
 
-setup; out=$(run --version 0.1.4 --cluster lab2); calls=$(cat "$h/stub/calls")
-check "--version and --cluster are honoured" sh -c 'case "$1" in *"--name lab2 --kubeconfig"*"--version 0.1.4"*) exit 0;; esac; exit 1' _ "$calls"
+setup; out=$(run --version 0.1.5 --cluster lab2); calls=$(cat "$h/stub/calls")
+check "--version and --cluster are honoured" sh -c 'case "$1" in *"--name lab2 --kubeconfig"*"--version 0.1.5"*) exit 0;; esac; exit 1' _ "$calls"
 out=$(run --version 'x;rm' ); check "invalid version refused" has "$out" "version must look like"
 out=$(run --cluster 'Bad_Name'); check "invalid cluster name refused" has "$out" "cluster name must start"
 out=$(sh -c 'cat "$1" | HOME=$2 PATH="$3:/usr/bin:/bin" sh -s -- --bogus 2>&1; echo "parent continues"' _ "$here/ok-console.sh" "$h" "$b")

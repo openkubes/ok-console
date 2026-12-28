@@ -76,7 +76,7 @@ const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identit
 type OkAiPage = 'ok-ai' | 'ask-okai'
 type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'register' | 'addons' | 'settings' | 'gitops-skills'
 type IconName = Exclude<Page, 'wjax' | 'local-users' | 'set-password' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise' | 'panel'
-  | 'resource-explorer' | 'resource-map' | 'observability' | 'security-posture'
+  | 'resource-explorer' | 'resource-map' | 'observability' | 'security-posture' | 'app-catalog'
 
 const APPEARANCES = [
   { id: 'light', label: 'Light (Ice Blue)', icon: 'sun' },
@@ -166,6 +166,7 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     'resource-map': <><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="12" cy="18" r="2.2"/><path d="M8.2 6h7.6M7.2 7.9l3.7 8.2M16.8 7.9l-3.7 8.2"/></>,
     observability: <><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></>,
     'security-posture': <><path d="M12 3 20 6v5c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3Z"/><path d="M12 8v4.5M12 16h.01"/></>,
+    'app-catalog': <><path d="m12 3 8 4v10l-8 4-8-4V7l8-4Z"/><path d="m4 7 8 4 8-4M12 11v10"/></>,
     agents: <><circle cx="12" cy="8" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2M8 8H5m14 0h-3M12 4V2"/><circle cx="10.5" cy="8" r=".5" fill="currentColor"/><circle cx="13.5" cy="8" r=".5" fill="currentColor"/></>,
     workspaces: <><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m8 8-3 3 3 3m8-6 3 3-3 3M9 21h6m-3-3v3"/></>,
     capabilities: <><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3m13 5h3a2 2 0 0 0 2-2v-3"/><circle cx="12" cy="12" r="4"/></>,
@@ -1206,6 +1207,9 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     : page === 'register' && canRegister ? <RegistrationSetup/>
     : <RegistrationNotConfigured/>
 
+  // F07: the catalog needs platform.read, which an exceptional (Bootstrap or Break-glass) session is not given; such a
+  // session gets no App Catalog entry, and a direct link to it stays a location within Add-ons.
+  const withheldAddOns: readonly string[] = session.exceptionalMethod ? ['app-catalog'] : []
   const navLink = (item: typeof NAV[number]) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}{item.planned && <> <PlannedBadge/></>}</strong><small>{item.caption}</small></span></a>
   return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>
@@ -1215,14 +1219,17 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <nav aria-label="Primary navigation">
         {/* Console 0.1.1: one primary list. Platform pages, the built-in add-ons, OK AI Hub, then evidence and the
             roadmap preview; Extensions keeps the Add-ons catalog (ADR-049). */}
-        {navigation(data).filter(item => PRIMARY_HEAD.has(item.id)).map(navLink)}
-        <AddOnPrimaryLinks icon={id => <Icon name={id as IconName}/>}/>
+        {navigation(data).filter(item => PRIMARY_HEAD.has(item.id) && item.id !== 'virtual-machines').map(navLink)}
+        {/* F07: App Catalog directly under Clusters, before Virtual Machines and the other built-in add-ons. */}
+        <AddOnPrimaryLinks only={['app-catalog']} withheld={withheldAddOns} icon={id => <Icon name={id as IconName}/>}/>
+        {navigation(data).filter(item => item.id === 'virtual-machines').map(navLink)}
+        <AddOnPrimaryLinks except={['app-catalog']} withheld={withheldAddOns} icon={id => <Icon name={id as IconName}/>}/>
         {(fixtureOkaiUi || liveOkaiUi) && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>Investigate & verify</small></span></a>}
         {/* Product builds: always discoverable for signed-in, non-exceptional sessions; the page states the connection. */}
         {productUi && !fixtureOkaiUi && !session.exceptionalMethod && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI Hub</strong><small>{okaiConnected ? 'Investigate & verify' : product ? (okaiProbe === 'checking' ? 'Checking connection' : okaiProbe === 'denied' ? 'Not authorized' : 'Not connected') : 'Not configured'}</small></span></a>}
         {navigation(data).filter(item => !PRIMARY_HEAD.has(item.id)).map(navLink)}
         <span className="nav-group">Extensions</span>
-        <AddOnsNavLink active={activePage === 'addons'} icon={<Icon name="addons"/>}/>
+        <AddOnsNavLink active={activePage === 'addons'} withheld={withheldAddOns} icon={<Icon name="addons"/>}/>
         {((localUsersEnabled && session.method === 'local' && !session.exceptionalMethod) || wjaxLocalPreviewEnabled) && <span className="nav-group">Administration</span>}
         {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}

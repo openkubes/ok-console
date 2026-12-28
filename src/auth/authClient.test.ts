@@ -52,6 +52,15 @@ describe('Console auth client', () => {
     }
   })
 
+  it('carries the permissions the server granted the session (F07 navigation), none when they are missing', async () => {
+    const granted = { ...session, data: { ...session.data, permissions: ['platform.read', 'clusters.read', 7] } }
+    const bare = { ...session, data: { ...session.data, permissions: undefined } }
+    for (const [body, expected] of [[granted, ['platform.read', 'clusters.read']], [bare, []]] as const) {
+      const auth = createConsoleAuthClient({ mode: 'oidc', fetcher: vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })) })
+      expect((await auth.restoreSession())?.permissions).toEqual(expected)
+    }
+  })
+
   it('restores only a compatible public Console session', async () => {
     const fetcher = vi.fn(async () => new Response(JSON.stringify(session), { status: 200 }))
     const auth = createConsoleAuthClient({ mode: 'oidc', fetcher })

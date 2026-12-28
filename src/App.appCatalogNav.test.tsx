@@ -11,8 +11,11 @@ vi.mock('./data/consoleData', async (importOriginal) => {
   return { ...original, consoleDataMode: 'fixture', consoleData: original.createConsoleData('fixture') }
 })
 
-const ordinary: PrototypeSession = { method: 'local', identity: 'Operator', source: 'local account', assurance: 'Password + TOTP', expiresIn: 'Until 10:00' }
-const breakGlass: PrototypeSession = { ...ordinary, exceptionalMethod: 'BreakGlass' }
+const ordinary: PrototypeSession = { method: 'local', identity: 'Operator', source: 'local account', assurance: 'Password + TOTP', expiresIn: 'Until 10:00',
+  permissions: ['platform.read', 'clusters.read', 'evidence.read'] }
+// Permissions as the server published them (consoleSessionProjection): the catalog API requires platform.read.
+const withoutCatalog: PrototypeSession = { ...ordinary, exceptionalMethod: 'Bootstrap', permissions: ['local.users.initialize', 'local.users.recover'] }
+const breakGlassReader: PrototypeSession = { ...ordinary, exceptionalMethod: 'BreakGlass' }
 const authWith = (session: PrototypeSession): ConsoleAuthClient => ({
   mode: 'breakglass', restoreSession: vi.fn(async () => session), startOidc: vi.fn(), authenticateLocal: vi.fn(), logout: vi.fn(async () => {}),
 })
@@ -79,9 +82,14 @@ describe('F07 App Catalog in the primary navigation', () => {
     expect(current(nav)[0]).toHaveAccessibleName(/Add-ons/)
   })
 
-  it('is not offered to an exceptional session, whose direct link stays a location within Add-ons', async () => {
+  it('is offered to any session that may read the catalog, a Break-glass reader included', async () => {
+    const nav = await renderShell({ session: breakGlassReader })
+    expect(within(nav).getByRole('link', { name: /App Catalog/ })).toHaveAttribute('href', '#/addons/app-catalog')
+  })
+
+  it('is not offered to a session without platform.read, whose direct link stays a location within Add-ons', async () => {
     window.location.hash = '#/addons/app-catalog'
-    const nav = await renderShell({ session: breakGlass })
+    const nav = await renderShell({ session: withoutCatalog })
     expect(within(nav).queryByRole('link', { name: /App Catalog/ })).toBeNull()
     expect(within(nav).getByRole('link', { name: /Resource Explorer/ })).toBeInTheDocument()
     await waitFor(() => expect(current(nav)).toHaveLength(1))

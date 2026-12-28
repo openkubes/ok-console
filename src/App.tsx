@@ -1207,9 +1207,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     : page === 'register' && canRegister ? <RegistrationSetup/>
     : <RegistrationNotConfigured/>
 
-  // F07: the catalog needs platform.read, which an exceptional (Bootstrap or Break-glass) session is not given; such a
-  // session gets no App Catalog entry, and a direct link to it stays a location within Add-ons.
-  const withheldAddOns: readonly string[] = session.exceptionalMethod ? ['app-catalog'] : []
+  // F07: the catalog API requires platform.read. A server session without it gets no App Catalog entry, and a direct
+  // link stays a location within Add-ons (the server refuses the catalog either way). Prototype sessions carry no
+  // permissions and see every enabled add-on.
+  const withheldAddOns: readonly string[] = session.permissions && !session.permissions.includes('platform.read') ? ['app-catalog'] : []
   const navLink = (item: typeof NAV[number]) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}{item.planned && <> <PlannedBadge/></>}</strong><small>{item.caption}</small></span></a>
   return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>

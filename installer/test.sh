@@ -21,7 +21,7 @@ case "$t \$1" in
   "docker info") [ ! -f "$h/stub/docker-down" ] ;;
   "kind get") [ -f "$h/stub/cluster-exists" ] && echo ok-console; exit 0 ;;
   "kind create") exit \$( [ -f "$h/stub/kind-fail" ] && echo 1 || echo 0 ) ;;
-  "helm upgrade") [ ! -f "$h/stub/helm-fail" ] ;;
+  "helm upgrade") echo "HELM-NOTES kubectl -n openkubes port-forward"; [ ! -f "$h/stub/helm-fail" ] ;;
   *) case "$t \$*" in
        *"get storageclass"*) [ -f "$h/stub/no-default-sc" ] && echo "standard rancher.io/local-path" || echo "standard (default) rancher.io/local-path" ;;
      esac ;;
@@ -51,6 +51,8 @@ check "installs the official chart, pinned version" has "$calls" "helm upgrade -
 check "waits for the Console rollout" has "$calls" "kubectl --kubeconfig $h/.kube/ok-console -n openkubes rollout status deploy/ok-console-console --timeout=5m"
 check "user's ~/.kube/config untouched" grep -qx 'apiVersion: v1 # existing user config' "$h/.kube/config"
 check "no command uses the default kubeconfig" sh -c '! grep -E "^(kubectl|helm) " "$1" | grep -v -- "--kubeconfig"' _ "$h/stub/calls"
+check "Helm's own notes (default kubeconfig) are not shown" sh -c 'case "$1" in *HELM-NOTES*) exit 1;; esac; exit 0' _ "$out"
+check "prints the CA export with the right kubeconfig" has "$out" "--kubeconfig $h/.kube/ok-console -n openkubes get secret ok-console-tls -o jsonpath='{.data.ca\\.crt}'"
 check "prints port-forward and setup code commands" sh -c 'case "$1" in *"port-forward svc/ok-console-console 8443:8787"*"setupCode.mjs"*"kind delete cluster --name ok-console"*) exit 0;; esac; exit 1' _ "$out"
 rm -rf "$h"
 

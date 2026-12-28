@@ -1,8 +1,7 @@
 name: verify
 
-# Main-only CI: the full suite runs once after every merge into main. Pull requests and feature branches get no
-# automatic run (local tests and independent review happen before merge); run it on a branch by hand when needed:
-#   gh workflow run verify.yaml --ref <branch>
+# Pushes to main run full CI unless the entire change is documentation only.
+# Manual runs always verify the full suite: gh workflow run verify.yaml --ref <branch>
 # A red main comes first: fix forward or revert before further merges.
 on:
   push:
@@ -19,10 +18,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # Docs-only shortcut for pull request diffs; inactive while pull requests have no automatic run. On main and on
-  # manual runs it is skipped and the full suite runs.
   docs:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -30,44 +27,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          # A push can contain multiple commits or a squash, not just a merge.
+          fetch-depth: 0
           persist-credentials: false
-      - name: Classify the pull request diff
+      - name: Test documentation classification
+        run: python3 -B .github/scripts/test_docs_only.py
+      - name: Classify the complete push
         id: paths
-        run: |
-          python3 - <<'PYTHON'
-          import os
-          import subprocess
-
-          # Compare the tested merge commit with its base parent. A rename
-          # out of a code path must still count as a code change.
-          subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD^2'])
-          fields = subprocess.check_output([
-              'git', 'diff', '--raw', '--no-renames', '-z', 'HEAD^1', 'HEAD', '--',
-          ]).split(b'\0')[:-1]
-          allowed_modes = {b'000000', b'100644'}
-          image_extensions = {b'png', b'jpg', b'jpeg', b'webp', b'gif', b'svg', b'avif'}
-          # Evidence can contain runbooks consumed as inputs by executable tests.
-          markdown_files = {b'README.md', b'contracts/presentation/v0alpha1/README.md'}
-          markdown_dirs = (b'docs/architecture/', b'docs/development/', b'docs/security/')
-          for metadata, path in zip(fields[::2], fields[1::2], strict=True):
-              old_mode, new_mode, _ = metadata.removeprefix(b':').split(maxsplit=2)
-              if old_mode not in allowed_modes or new_mode not in allowed_modes:
-                  break
-              if path in markdown_files or (path.startswith(markdown_dirs) and path.endswith(b'.md')):
-                  continue
-              if not (path.startswith(b'docs/images/') and b'.' in path.rsplit(b'/', 1)[-1]
-                      and path.rsplit(b'.', 1)[-1].lower() in image_extensions):
-                  break
-          else:
-              if fields:
-                  with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-                      output.write('docs_only=true\n')
-          PYTHON
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: python3 .github/scripts/docs_only.py
       - name: Check documentation diff and README images
         if: steps.paths.outputs.docs_only == 'true'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
         run: |
-          git diff --check HEAD^1 HEAD
+          git diff --check "$BEFORE" "$AFTER"
           python3 - <<'PYTHON'
           import re
           from pathlib import Path

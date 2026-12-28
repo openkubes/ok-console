@@ -19,20 +19,29 @@ RUN pnpm build \
     && pnpm prune --prod \
     && test -z "$(find node_modules -type f -name '*.node' -print -quit)"
 
-# App Catalog M2 (D3): Helm v4.3.3, pinned by version and per-architecture archive SHA256, verified before it is copied
-# into the runtime image. Another version needs requalification (docs/architecture/app-catalog-m2.md §5).
-FROM --platform=${BUILDPLATFORM} node:22.22.0-alpine3.22@sha256:7aa86fa052f6e4b101557ccb56717cb4311be1334381f526fe013418fe157384 AS helm
+# Keep Helm v4.3.3 and its client-go compatibility. Rebuild with patched Go and x/net.
+FROM --platform=${BUILDPLATFORM} golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS helm
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+WORKDIR /src
+RUN set -eu; \
+    go mod download -json helm.sh/helm/v4@v4.3.3 > /tmp/helm.json; \
+    grep -F '"Sum": "h1:vg9PIJylWMmDbodbGctjtV+BOwRk+wzXLcJvRvCecGA="' /tmp/helm.json; \
+    cp -R /go/pkg/mod/helm.sh/helm/v4@v4.3.3/. .; \
+    go get golang.org/x/net@v0.64.0; \
+    go mod download
 ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    GOOS=linux GOARCH="${TARGETARCH}" go build -mod=readonly -trimpath \
+    -ldflags="-s -w -X helm.sh/helm/v4/internal/version.version=v4.3.3 -X helm.sh/helm/v4/internal/version.gitCommit=cd79a8946f4c14b5c153fe988f14d0b2fe32f11c -X helm.sh/helm/v4/internal/version.gitTreeState=dirty" \
+    -o /out/helm ./cmd/helm
 RUN set -eu; \
     case "${TARGETARCH}" in \
-      amd64) sum=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 ;; \
-      arm64) sum=4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 ;; \
+      amd64) sum=1a334325123b0c0a65407c1f42a07ed1b90f9dc14ac274b26ddf7a6cdf04c3bd ;; \
+      arm64) sum=5c8f9f938806fdcd75aea1d800be8b5b571a741f4dd44fa233c396dc401ffcc9 ;; \
       *) echo "Unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
-    wget -q -O /tmp/helm.tar.gz "https://get.helm.sh/helm-v4.3.3-linux-${TARGETARCH}.tar.gz"; \
-    echo "${sum}  /tmp/helm.tar.gz" | sha256sum -c -; \
-    tar -xzf /tmp/helm.tar.gz -C /tmp "linux-${TARGETARCH}/helm"; \
-    install -D -m 0555 "/tmp/linux-${TARGETARCH}/helm" /out/helm
+    echo "${sum}  /out/helm" | sha256sum -c -; \
+    chmod 0555 /out/helm
 
 # Console v1.2.4 WP03: release marker. Only the release workflow passes OK_CONSOLE_RELEASE; without it the stage
 # produces an empty directory and the image is a development build. A set value must be plain MAJOR.MINOR.PATCH and

@@ -16,8 +16,9 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { capabilityPresentation, clusterPresentation, clusterReadinessPresentation, conservativeVerdict, evidencePresentation, lifecycleObservationVerdict, observationPresentation, observedText, observationWarningTitle, observedClusterReadiness, overviewPresentation, placementPresentation } from './observationPresentation'
 import { useObservationSnapshot } from './useObservationSnapshot'
 import { VirtualMachineInventoryView } from './virtualMachineInventory'
+import { useClusterVirtualMachines } from './useClusterVirtualMachines'
 import { useConnectedVirtualMachines } from './useConnectedVirtualMachines'
-import { usePlatformSettings, useVirtualMachinesVisible, virtualMachinesVisible } from './platformSettings'
+import { usePlatformSettings, virtualMachinesVisible } from './platformSettings'
 import { KubernetesWorkloadInventory } from './workloadInventory'
 import { useWorkloadInventory } from './useWorkloadInventory'
 import { ClusterHealth, ClusterResources, FleetReadiness } from './clusterHealth'
@@ -33,7 +34,6 @@ import { consoleAuth, ConsoleAuthError, exceptionalAccessEnabled, localAccountsE
 import { clearInvestigationHistory } from './investigations/aiHub/history'
 import { consoleData, consoleDataMode } from './data/consoleData'
 import type { WorkloadDeployment, WorkloadInventory } from '../bff/workloadInventory.mjs'
-import type { VirtualMachineInventory } from '../bff/virtualMachineInventory.mjs'
 import { platformFixture } from './data/fixtures'
 import { previewContentEnabled, prototypesVisible } from './previewContent'
 import { ConsoleDataError } from './data/bffAdapter'
@@ -480,28 +480,6 @@ const clusterTabs = (workloads: boolean) => CLUSTER_TABS.filter((item) =>
   (item !== 'Changes' || prototypesVisible()) && (item !== 'Workloads' || workloads))
 type ClusterTab = typeof CLUSTER_TABS[number] | 'Virtual Machines' | 'Access'
 
-// The cluster's own VM inventory. Absent (no KubeVirt or no configuration) hides the tab; live mode has no fixture fallback.
-function useClusterVirtualMachines(cluster: Cluster, data: PlatformSnapshot) {
-  const [loaded, setLoaded] = useState<{ key: string; cluster: string; inventory?: VirtualMachineInventory }>()
-  // WP02: no VM request while Show Virtual Machines is off; turning it off drops what was read.
-  const visible = useVirtualMachinesVisible()
-  const key = visible && data.source === 'bff' && consoleData.getVirtualMachineInventory ? `${cluster.id}:${data.generatedAt}` : undefined
-  useEffect(() => { if (!visible) setLoaded(undefined) }, [visible])
-  useEffect(() => {
-    if (!key || !consoleData.getVirtualMachineInventory) return
-    const controller = new AbortController()
-    void consoleData.getVirtualMachineInventory(cluster.id, controller).then((inventory) => {
-      if (!controller.signal.aborted) setLoaded({ key, cluster: cluster.id, inventory })
-    }).catch(() => {
-      if (!controller.signal.aborted) setLoaded({ key, cluster: cluster.id })
-    })
-    return () => controller.abort()
-  }, [cluster.id, key])
-  // A background refresh of the same cluster keeps the last answer until the new read answers, so the tab (and the
-  // user's place in it) stays; a failed read or another cluster still clears it.
-  return key && (loaded?.key === key || loaded?.cluster === cluster.id) ? loaded.inventory : undefined
-}
-
 // Evidence for an observed Deployment: its placement claim, matched to the exact observed resourceVersion.
 const workloadEvidenceFor = (data: PlatformSnapshot, inventory: Extract<WorkloadInventory, { status: 'observed' }>,
   clusterName: string | undefined, openEvidence: (e: EvidenceRef) => void) => (deployment: WorkloadDeployment) => {
@@ -545,7 +523,7 @@ const shownValue = (value: string) => value === 'Withheld' ? 'Hidden' : value
 
 function ClusterDetail({ cluster, data, generation, detailError, close, openEvidence, openShell, onSessionEnded, connectionActions, kubeconfigEnabled, preferLocalKubeconfig }: { cluster: Cluster; data: PlatformSnapshot; generation: number; detailError?: ConsoleDataError; close: () => void; openEvidence: (e: EvidenceRef) => void; openShell: (cluster: Cluster) => void; onSessionEnded: () => void; connectionActions: ReactNode; kubeconfigEnabled: boolean; preferLocalKubeconfig: boolean }) {
   const [selectedTab, setTab] = useState<ClusterTab>('Overview')
-  const vmInventory = useClusterVirtualMachines(cluster, data)
+  const vm = useClusterVirtualMachines(cluster, data, generation, onSessionEnded)
   const workloads = useWorkloadInventory(data, generation, cluster, onSessionEnded)
   const resources = useResourceInventory(data, generation, cluster, onSessionEnded)
   // The default Producer reports independent Pod and Deployment lists, not the legacy ownership tree.
@@ -554,7 +532,7 @@ function ClusterDetail({ cluster, data, generation, detailError, close, openEvid
     resources.live?.clusterId === cluster.id && kinds && (kinds.pods.status === 'observed' || kinds.deployments.status === 'observed')
     ? resourceSummary(kinds) : undefined
   // Unified Cluster Access: one tab for all Get Kubeconfig methods, offered where the Console issues kubeconfigs.
-  const tabs: readonly ClusterTab[] = [...clusterTabs(workloads.available || Boolean(workloadSummary)), ...(vmInventory ? ['Virtual Machines' as const] : []), ...(kubeconfigEnabled ? ['Access' as const] : [])]
+  const tabs: readonly ClusterTab[] = [...clusterTabs(workloads.available || Boolean(workloadSummary)), ...(vm.state === 'reported' || vm.state === 'denied' || (vm.state === 'loading' && (vm.listed || selectedTab === 'Virtual Machines')) ? ['Virtual Machines' as const] : []), ...(kubeconfigEnabled ? ['Access' as const] : [])]
   const tab = tabs.includes(selectedTab) ? selectedTab : 'Overview'
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [cluster.id])
@@ -601,8 +579,9 @@ function ClusterDetail({ cluster, data, generation, detailError, close, openEvid
     {tab === 'Workloads' && (workloadSummary
       ? <ClusterResources summary={workloadSummary} observedAt={resources.live?.observedAt} workloadsOnly/>
       : <ClusterWorkloads cluster={cluster} data={data} workloads={workloads} openEvidence={openEvidence}/>)}
-    {tab === 'Virtual Machines' && vmInventory && <VirtualMachineInventoryView key={cluster.id} showClusters={false}
-      sources={[{ clusterId: cluster.id, clusterName: cluster.name, inventory: vmInventory, stale: cluster.freshness === 'Stale' }]}/>}
+    {tab === 'Virtual Machines' && vm.state !== 'hidden' && <VirtualMachineInventoryView key={cluster.id} showClusters={false}
+      pending={vm.state === 'loading'} denied={vm.state === 'denied' ? [cluster.name] : []}
+      sources={vm.state === 'reported' ? [{ clusterId: cluster.id, clusterName: cluster.name, inventory: vm.inventory, stale: cluster.freshness === 'Stale' }] : []}/>}
     {tab === 'Changes' && <article className="empty-state panel"><Icon name="code" size={32}/><h2>No pending changes</h2><p>Changes remain proposals until review, authorization, and execution are independently recorded.</p><button className="secondary-button">Propose change</button></article>}
     </div>
     </>}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { csrfToken } from '../../auth/authClient'
 import type { PlatformSnapshot } from '../../domain/contracts'
 import { Drawer } from '../../ui/Drawer'
@@ -126,24 +126,37 @@ export function DeployPanel({ sourceId, app, refName, environments, targets, fix
   const [result, setResult] = useState<Result | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
   const [busy, setBusy] = useState(false)
+  const request = useRef(0)
   if (!targets.length) return <p className="catalog-git-note" role="note">To deploy, you need your own Developer assignment on a cluster. The catalog stays read-only.</p>
+  // A preview belongs to the target it was requested for: the selectors are locked while it is checked, a selection
+  // change discards it, and a late answer for an earlier selection is dropped (the server binds the plan anyway).
+  const select = (next: { clusterId?: string, namespace?: string, environment?: string }) => {
+    request.current += 1
+    if (next.clusterId !== undefined) { setClusterId(next.clusterId); setNamespace(namespacesOf(next.clusterId)[0] ?? '') }
+    if (next.namespace !== undefined) setNamespace(next.namespace)
+    if (next.environment !== undefined) setEnvironment(next.environment)
+    setPreview(null); setResult(null); setFailure(null); setBusy(false)
+  }
   const run = () => {
+    const current = ++request.current
     setBusy(true); setFailure(null); setPreview(null); setResult(null)
     post<Preview>('/preflight', { action: 'install', clusterId, namespace, sourceId, app, ref: refName, ...(environment ? { environment } : {}) }, onSessionEnded)
-      .then(setPreview, (error: LifecycleFailure) => setFailure(error.failure)).finally(() => setBusy(false))
+      .then(next => { if (current === request.current) setPreview(next) }, (error: LifecycleFailure) => { if (current === request.current) setFailure(error.failure) })
+      .finally(() => { if (current === request.current) setBusy(false) })
   }
+  const shown = preview && preview.clusterId === clusterId && preview.namespace === namespace ? preview : null
   return <section className="catalog-deploy" aria-label="Deploy">
     <h3>Deploy <span className="catalog-badge">Preview</span></h3>
     <div className="catalog-toolbar">
-      <label>Cluster<select value={clusterId} onChange={event => { setClusterId(event.target.value); setNamespace(namespacesOf(event.target.value)[0] ?? ''); setPreview(null); setResult(null); setFailure(null) }}>
+      <label>Cluster<select value={clusterId} disabled={busy} onChange={event => select({ clusterId: event.target.value })}>
         {targets.map(item => <option key={item.clusterId} value={item.clusterId}>{item.clusterId.replace(/^cluster-/, '')}</option>)}</select></label>
-      <label>Namespace<select value={namespace} disabled={!namespaces.length} onChange={event => setNamespace(event.target.value)}>{namespaces.map(item => <option key={item} value={item}>{item}</option>)}</select></label>
-      {environments.length > 0 && <label>Environment<select value={environment} onChange={event => setEnvironment(event.target.value)}>{environments.map(item => <option key={item} value={item}>{item}</option>)}</select></label>}
+      <label>Namespace<select value={namespace} disabled={busy || !namespaces.length} onChange={event => select({ namespace: event.target.value })}>{namespaces.map(item => <option key={item} value={item}>{item}</option>)}</select></label>
+      {environments.length > 0 && <label>Environment<select value={environment} disabled={busy} onChange={event => select({ environment: event.target.value })}>{environments.map(item => <option key={item} value={item}>{item}</option>)}</select></label>}
     </div>
     {fixedNamespace && !namespaces.length && <p className="catalog-git-note" role="note">This app installs only into namespace <code>{fixedNamespace}</code>. You have no Developer access to it on this cluster, so it cannot be previewed here.</p>}
     <button type="button" className="secondary-button" disabled={busy || !namespace} onClick={run}>{busy ? 'Checking…' : 'Preview install'}</button>
     {failure && <FailureView failure={failure}/>}
-    {preview && !result && <><PreviewView preview={preview}/><Confirm preview={preview} onSessionEnded={onSessionEnded} onDone={next => { setResult(next); onDeployed() }}/></>}
+    {shown && !result && <><PreviewView preview={shown}/><Confirm preview={shown} onSessionEnded={onSessionEnded} onDone={next => { setResult(next); onDeployed() }}/></>}
     {result && <ResultView result={result}/>}
   </section>
 }

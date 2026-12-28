@@ -161,6 +161,41 @@ describe('App Catalog M2', () => {
     await waitFor(() => expect(calls.find(call => call.path === '/deployments/preflight')?.body).toMatchObject({ clusterId: 'cluster-two', namespace: 'team-b' }))
   })
 
+  it('a delayed preview stays with its target: selectors are locked while checking, and a late answer for an earlier selection never becomes confirmable', async () => {
+    mockApi({ install: 'team-a', targets: [{ clusterId: 'cluster-local', namespaces: ['team-a'] }, { clusterId: 'cluster-two', namespaces: ['team-b'] }] })
+    const original = globalThis.fetch
+    let release!: () => void
+    const pause = new Promise<void>(resolve => { release = resolve })
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => { if (String(args[0]).endsWith('/preflight')) await pause; return original(...args) })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'View podinfo' }))
+    const dialog = await screen.findByRole('dialog')
+    const cluster = await within(dialog).findByLabelText('Cluster') as HTMLSelectElement
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview install' }))
+    expect(cluster).toBeDisabled()
+    expect(within(dialog).getByLabelText('Namespace')).toBeDisabled()
+    // Even if a change got through (for example a programmatic one), the answer for cluster-local is dropped.
+    cluster.disabled = false
+    fireEvent.change(cluster, { target: { value: 'cluster-two' } })
+    release()
+    await waitFor(() => expect(within(dialog).queryByText('Checking…')).toBeNull())
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(cluster.value).toBe('cluster-two')
+    expect(within(dialog).queryByRole('button', { name: 'Install podinfo' })).toBeNull()
+    expect(within(dialog).getByText(/installs only into namespace/)).toBeTruthy()
+  })
+
+  it('a preview is discarded when the target changes after it was shown', async () => {
+    mockApi({ targets: [{ clusterId: 'cluster-local', namespaces: ['team-a', 'team-c'] }] })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'View podinfo' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Preview install' }))
+    expect(await within(dialog).findByRole('button', { name: 'Install podinfo' })).toBeTruthy()
+    fireEvent.change(within(dialog).getByLabelText('Namespace'), { target: { value: 'team-c' } })
+    expect(within(dialog).queryByRole('button', { name: 'Install podinfo' })).toBeNull()
+  })
+
   it('keeps freely selectable namespaces for apps without a fixed namespace', async () => {
     mockApi({ targets: [{ clusterId: 'cluster-local', namespaces: ['team-a', 'team-c'] }] })
     renderPage()

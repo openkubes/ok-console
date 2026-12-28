@@ -1,6 +1,7 @@
 # App Catalog and Git Connector: architecture proposal
 
-**Status:** Proposal for founder review. Design only: nothing is implemented, nothing is deployed.
+**Status:** M1 released in Console v0.1.4 (disabled, read-only Preview add-on). M2 is proposed separately in
+[App Catalog M2](app-catalog-m2.md) for Console v1.2.4; M3 and M4 below are not part of v1.2.4.
 **Date:** 2026-12-26
 **Related:** OK-270 (GitOps and Skills), ADR-Platform-011 (GitOps and its Secret Contract), ADR-Platform-030 (execution
 model), ADR-Platform-046 and its amendments (two-role access, GitOps optional, final access model).
@@ -264,7 +265,7 @@ Evidence & Audit shows them next to the existing records.
 
 Each step is one or two small PRs, with its own tests and acceptance.
 
-**M1 status (local branch, not merged or deployed):** implemented as the built-in add-on `app-catalog` (Preview).
+**M1 status (merged in #360, released in v0.1.4):** implemented as the built-in add-on `app-catalog` (Preview).
 Git Connector in `bff/gitConnector/` (Git smart HTTP protocol v2 in Node, since the runtime image has no `git`),
 catalog, sources and HTTP in `bff/appCatalog/`, page in `src/addons/appCatalog/`, migration
 `029_catalog_sources.sql`, contract in `contracts/catalog/v0alpha1/`, reference catalog staged in

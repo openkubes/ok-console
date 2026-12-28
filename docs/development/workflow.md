@@ -10,8 +10,9 @@ missing observations stay visible. Hidden in live mode: the demo capability cata
 Developer Workspaces, AI Agents, the simulated cluster shell, change proposals, global
 search, notifications and disabled lifecycle placeholders. The Console has no Create Cluster:
 provisioning and infrastructure lifecycle belong to OK CLI and declarative GitOps workflows. The
-Console registers and manages existing clusters; Register Existing Cluster is the onboarding entry. Virtual Machines and Capabilities
-appear once their source reports data. An explicit demo build shows the prototypes with
+Console registers and manages existing clusters; Register Existing Cluster is the onboarding entry. Capabilities
+appears once its source reports data; in v0.1.5 Virtual Machines is always offered and explains its own state
+(empty, denied, unavailable); Console v1.2.4 (F06) is planned to add a Super Admin setting, off by default. An explicit demo build shows the prototypes with
 `VITE_CONSOLE_PREVIEW_CONTENT=true` (the e2e suite builds this way); fixture mode
 (`pnpm dev`) always shows them.
 

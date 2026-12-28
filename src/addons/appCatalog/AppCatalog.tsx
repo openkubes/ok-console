@@ -101,7 +101,8 @@ function AppDetail({ app, targets, onClose, onDeployed, onSessionEnded }: { app:
         </details>)}
         {view.readme && <><h3>README</h3><pre className="catalog-readme" tabIndex={0}>{view.readme}</pre></>}
         {targets && view.valid && view.install && <DeployPanel key={detail.resolved.commit} sourceId={app.sourceId} app={app.name} refName={ref ?? detail.source.defaultRef}
-          environments={view.environments} targets={targets} onSessionEnded={onSessionEnded} onDeployed={onDeployed}/>}
+          environments={view.environments} targets={targets} fixedNamespace={view.install.namespace === 'selectable' ? null : view.install.namespace}
+          onSessionEnded={onSessionEnded} onDeployed={onDeployed}/>}
       </>}
     </div>
   </Drawer>

@@ -43,6 +43,8 @@ const short = (value: string | null | undefined, length = 12) => value ? value.r
 const label = (identity: Identity) => `${identity.kind}/${identity.name}`
 const show = (value: unknown) => value === undefined ? '—' : typeof value === 'string' ? value : JSON.stringify(value)
 const STATE_LABEL: Record<string, string> = { NeedsAttention: 'Needs attention', Installing: 'Installing…', Upgrading: 'Upgrading…', Uninstalling: 'Uninstalling…' }
+// Refusals that come from the deployment's current state (#374): the shown record is out of date, so it is read again.
+const STATE_CODES = new Set(['CATALOG_OPERATION_IN_PROGRESS', 'CATALOG_RECHECK_REQUIRED', 'CATALOG_RELEASE_UNINSTALLED', 'CATALOG_RELEASE_FAILED'])
 
 function FailureView({ failure }: { failure: Failure }) {
   return <StateMessage kind={failure.status === 403 ? 'denied' : failure.status === 409 ? 'stale' : 'unavailable'} title={failure.code.replaceAll('_', ' ').toLowerCase()}>
@@ -76,7 +78,8 @@ export function PreviewView({ preview }: { preview: Preview }) {
 }
 
 /** Confirmation of a preview: install directly, upgrade and uninstall with the typed release name. */
-function Confirm({ preview, onDone, onSessionEnded }: { preview: Preview, onDone: (result: Result) => void, onSessionEnded: () => void }) {
+function Confirm({ preview, onDone, onRefused, onSessionEnded }: { preview: Preview, onDone: (result: Result) => void, onRefused?: (failure: Failure) => boolean,
+  onSessionEnded: () => void }) {
   const [typed, setTyped] = useState('')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<Failure | null>(null)
@@ -86,7 +89,7 @@ function Confirm({ preview, onDone, onSessionEnded }: { preview: Preview, onDone
     setBusy(true)
     setFailure(null)
     post<Result>('/confirm', { planId: preview.planId, ...(needsName ? { typedName: typed } : {}) }, onSessionEnded)
-      .then(onDone, (error: LifecycleFailure) => setFailure(error.failure)).finally(() => setBusy(false))
+      .then(onDone, (error: LifecycleFailure) => { if (!onRefused?.(error.failure)) setFailure(error.failure) }).finally(() => setBusy(false))
   }
   return <div className="catalog-confirm">
     {needsName && <label>Type <code>{preview.release}</code> to confirm<input value={typed} onChange={event => setTyped(event.target.value)} autoComplete="off" spellCheck={false}/></label>}
@@ -108,10 +111,15 @@ function ResultView({ result }: { result: Result }) {
 }
 
 /** In the app drawer: preview and confirm an install into one of your own namespaces. */
-export function DeployPanel({ sourceId, app, refName, environments, targets, onSessionEnded, onDeployed }: { sourceId: string, app: string, refName: string,
-  environments: string[], targets: Target[], onSessionEnded: () => void, onDeployed: () => void }) {
-  const [clusterId, setClusterId] = useState(targets[0]?.clusterId ?? '')
-  const namespaces = targets.find(item => item.clusterId === clusterId)?.namespaces ?? []
+export function DeployPanel({ sourceId, app, refName, environments, targets, fixedNamespace = null, onSessionEnded, onDeployed }: { sourceId: string, app: string,
+  refName: string, environments: string[], targets: Target[], fixedNamespace?: string | null, onSessionEnded: () => void, onDeployed: () => void }) {
+  // An app with a fixed namespace offers only that namespace, and only where you have access to it (the server checks both).
+  const namespacesOf = (id: string) => {
+    const own = targets.find(item => item.clusterId === id)?.namespaces ?? []
+    return fixedNamespace ? own.filter(item => item === fixedNamespace) : own
+  }
+  const [clusterId, setClusterId] = useState(() => (fixedNamespace ? targets.find(item => item.namespaces.includes(fixedNamespace)) : null)?.clusterId ?? targets[0]?.clusterId ?? '')
+  const namespaces = namespacesOf(clusterId)
   const [namespace, setNamespace] = useState(namespaces[0] ?? '')
   const [environment, setEnvironment] = useState(environments[0] ?? '')
   const [preview, setPreview] = useState<Preview | null>(null)
@@ -127,11 +135,12 @@ export function DeployPanel({ sourceId, app, refName, environments, targets, onS
   return <section className="catalog-deploy" aria-label="Deploy">
     <h3>Deploy <span className="catalog-badge">Preview</span></h3>
     <div className="catalog-toolbar">
-      <label>Cluster<select value={clusterId} onChange={event => { setClusterId(event.target.value); setNamespace(targets.find(item => item.clusterId === event.target.value)?.namespaces[0] ?? '') }}>
+      <label>Cluster<select value={clusterId} onChange={event => { setClusterId(event.target.value); setNamespace(namespacesOf(event.target.value)[0] ?? ''); setPreview(null); setResult(null); setFailure(null) }}>
         {targets.map(item => <option key={item.clusterId} value={item.clusterId}>{item.clusterId.replace(/^cluster-/, '')}</option>)}</select></label>
-      <label>Namespace<select value={namespace} onChange={event => setNamespace(event.target.value)}>{namespaces.map(item => <option key={item} value={item}>{item}</option>)}</select></label>
+      <label>Namespace<select value={namespace} disabled={!namespaces.length} onChange={event => setNamespace(event.target.value)}>{namespaces.map(item => <option key={item} value={item}>{item}</option>)}</select></label>
       {environments.length > 0 && <label>Environment<select value={environment} onChange={event => setEnvironment(event.target.value)}>{environments.map(item => <option key={item} value={item}>{item}</option>)}</select></label>}
     </div>
+    {fixedNamespace && !namespaces.length && <p className="catalog-git-note" role="note">This app installs only into namespace <code>{fixedNamespace}</code>. You have no Developer access to it on this cluster, so it cannot be previewed here.</p>}
     <button type="button" className="secondary-button" disabled={busy || !namespace} onClick={run}>{busy ? 'Checking…' : 'Preview install'}</button>
     {failure && <FailureView failure={failure}/>}
     {preview && !result && <><PreviewView preview={preview}/><Confirm preview={preview} onSessionEnded={onSessionEnded} onDone={next => { setResult(next); onDeployed() }}/></>}
@@ -176,11 +185,18 @@ function DeploymentDrawer({ record, data, generation, onClose, onChanged, onSess
     call<{ events: HistoryEvent[] }>(`/${record.id}/history`, {}, onSessionEnded).then(next => setHistory(next.events), (error: LifecycleFailure) => setFailure(error.failure))
   }, [record.id, onSessionEnded])
   useEffect(() => { load() }, [load])
-  const done = (next: Result) => { setResult(next); setPreview(null); onChanged(); load() }
+  // Upgrade and uninstall are offered only for a deployed release; after an operation the result and history stay (#374).
+  const active = record.state === 'Deployed' && (!result || result.state === 'Deployed')
+  const done = (next: Result) => { setResult(next); setPreview(null); setMode({ kind: 'history' }); onChanged(); load() }
+  const refused = (next: Failure) => {
+    if (!STATE_CODES.has(next.code)) return false
+    setFailure(next); setPreview(null); setMode({ kind: 'history' }); onChanged(); load()
+    return true
+  }
   const preflight = (action: 'upgrade' | 'uninstall') => {
     setBusy(true); setFailure(null); setPreview(null); setResult(null)
     post<Preview>('/preflight', { action, deploymentId: record.id, ...(action === 'upgrade' ? { ...(ref ? { ref } : {}), ...(environment ? { environment } : {}) } : {}) }, onSessionEnded)
-      .then(setPreview, (error: LifecycleFailure) => setFailure(error.failure)).finally(() => setBusy(false))
+      .then(setPreview, (error: LifecycleFailure) => { if (!refused(error.failure)) setFailure(error.failure) }).finally(() => setBusy(false))
   }
   const recheck = () => {
     setBusy(true); setFailure(null)
@@ -195,22 +211,22 @@ function DeploymentDrawer({ record, data, generation, onClose, onChanged, onSess
         {record.objectSetDigest && <div><dt>Object set</dt><dd><code className="catalog-digest">{record.objectSetDigest}</code></dd></div>}
       </dl>
       <div className="catalog-actions catalog-actions-start">
-        {record.state === 'Deployed' && <><button type="button" className="secondary-button" onClick={() => { setMode({ kind: 'upgrade' }); setPreview(null); setResult(null) }}>Upgrade…</button>
-          <button type="button" className="secondary-button" onClick={() => { setMode({ kind: 'uninstall' }); setPreview(null); setResult(null) }}>Uninstall…</button></>}
+        {active && <><button type="button" className="secondary-button" onClick={() => { setMode({ kind: 'upgrade' }); setPreview(null); setResult(null); setFailure(null) }}>Upgrade…</button>
+          <button type="button" className="secondary-button" onClick={() => { setMode({ kind: 'uninstall' }); setPreview(null); setResult(null); setFailure(null) }}>Uninstall…</button></>}
         {record.state === 'NeedsAttention' && <button type="button" className="secondary-button" disabled={busy} onClick={recheck}>{busy ? 'Re-checking…' : 'Re-check'}</button>}
-        {mode.kind !== 'history' && <button type="button" className="text-button" onClick={() => { setMode({ kind: 'history' }); setPreview(null) }}>Back to history</button>}
+        {active && mode.kind !== 'history' && <button type="button" className="text-button" onClick={() => { setMode({ kind: 'history' }); setPreview(null) }}>Back to history</button>}
       </div>
       {record.state === 'NeedsAttention' && <p className="catalog-git-note" role="note">The Console could not verify this deployment. Resolve it with your own tools if needed, then re-check with your own access. Nothing is repaired automatically.</p>}
-      {mode.kind === 'upgrade' && <section aria-label="Upgrade">
+      {active && mode.kind === 'upgrade' && <section aria-label="Upgrade">
         <div className="catalog-toolbar">
           <label>Revision (tag or branch)<input value={ref} onChange={event => setRef(event.target.value)} placeholder="source default"/></label>
           <label>Environment<input value={environment} onChange={event => setEnvironment(event.target.value)} placeholder="none"/></label>
         </div>
         <button type="button" className="secondary-button" disabled={busy} onClick={() => preflight('upgrade')}>{busy ? 'Checking…' : 'Preview upgrade'}</button>
       </section>}
-      {mode.kind === 'uninstall' && !preview && <button type="button" className="secondary-button" disabled={busy} onClick={() => preflight('uninstall')}>{busy ? 'Checking…' : 'Preview uninstall'}</button>}
+      {active && mode.kind === 'uninstall' && !preview && <button type="button" className="secondary-button" disabled={busy} onClick={() => preflight('uninstall')}>{busy ? 'Checking…' : 'Preview uninstall'}</button>}
       {failure && <FailureView failure={failure}/>}
-      {preview && <><PreviewView preview={preview}/><Confirm preview={preview} onDone={done} onSessionEnded={onSessionEnded}/></>}
+      {active && preview && <><PreviewView preview={preview}/><Confirm preview={preview} onDone={done} onRefused={refused} onSessionEnded={onSessionEnded}/></>}
       {result && <ResultView result={result}/>}
       <h3>Objects</h3>
       <ObjectStatus record={record} data={data} generation={generation} onSessionEnded={onSessionEnded}/>

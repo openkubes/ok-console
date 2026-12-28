@@ -1957,6 +1957,8 @@ describe('tenant cluster isolation', () => {
 
 describe('negotiated VM inventory', () => {
   const header = 'x-openkubes-virtual-machine-inventory'
+  // These cases describe Show Virtual Machines switched on (WP02); the off and unknown cases are below.
+  const vmOn = { showVirtualMachines: async () => true }
   const now = () => new Date('2026-10-22T12:00:10Z')
   const inventoryEnvelope = async () => {
     const envelope = await golden('hosting-cluster')
@@ -1978,6 +1980,7 @@ describe('negotiated VM inventory', () => {
     }))
     const server = await listen(createServer(createConsoleBffHandler({
       source: new OpenKubesObservedStateAdapter({ url, now }), now,
+      platformSettings: vmOn,
       authorizer: async (input: Parameters<typeof prototypeAuthorizer>[0] & { request: import('node:http').IncomingMessage }) => {
         const authorization = await prototypeAuthorizer(input)
         const permissions = input.request.headers['x-test-no-cluster-read'] ? ['platform.read'] : authorization.identity.permissions
@@ -2049,6 +2052,7 @@ describe('negotiated VM inventory', () => {
     const projected: unknown[] = []
     const server = await listen(createServer(createConsoleBffHandler({
       source: new OpenKubesObservedStateAdapter({ url, now }), now,
+      platformSettings: vmOn,
       enrollment: { project: async (input: { primary: unknown; vmClusterId?: string }) => { projected.push(input.vmClusterId); return input.primary } },
       authorizer: async (input: Parameters<typeof prototypeAuthorizer>[0] & { request: import('node:http').IncomingMessage }) => {
         const authorization = await prototypeAuthorizer(input)
@@ -2094,6 +2098,7 @@ describe('negotiated VM inventory', () => {
       observedAt: '2026-10-22T10:15:00Z', virtualMachines: [] }
     const server = await listen(createServer(createConsoleBffHandler({
       source: new OpenKubesObservedStateAdapter({ url, now }), now,
+      platformSettings: vmOn,
       // Mirrors bff/enrollment/project.mjs: a selected cluster returns the primary clusters plus enrolledClusterIds.
       enrollment: { project: async (input: { primary: Record<string, unknown>; vmClusterId?: string }) =>
         input.vmClusterId === 'cluster-enrolled'
@@ -2106,6 +2111,66 @@ describe('negotiated VM inventory', () => {
     expect((await read('cluster-enrolled')).virtualMachineInventory).toMatchObject({ clusterId: 'cluster-enrolled', status: 'observed' })
     // An inventory for a cluster the projection does not name as enrolled or primary is withheld.
     expect(await read('cluster-foreign')).not.toHaveProperty('virtualMachineInventory')
+  })
+
+  it('WP02: serves no VM inventory while Show Virtual Machines is off or unknown, before any local or remote read', async () => {
+    const envelope = await inventoryEnvelope()
+    const requests: (string | undefined)[] = []
+    const url = await listen(createServer((request, response) => {
+      requests.push(request.headers[header] as string | undefined)
+      response.writeHead(200, { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' })
+      response.end(JSON.stringify(envelope))
+    }))
+    const projected: unknown[] = []
+    let reads = 0
+    const settings = [
+      ['no store (unknown)', undefined],
+      ['off', { showVirtualMachines: async () => { reads++; return false } }],
+      ['read error', { showVirtualMachines: async () => { reads++; throw new Error('database unavailable') } }],
+    ] as const
+    for (const [label, platformSettings] of settings) {
+      const server = await listen(createServer(createConsoleBffHandler({
+        source: new OpenKubesObservedStateAdapter({ url, now }), now, ...(platformSettings ? { platformSettings } : {}),
+        enrollment: { project: async (input: { primary: unknown; vmClusterId?: string }) => { projected.push(input.vmClusterId); return input.primary } },
+        authorizer: async (input: Parameters<typeof prototypeAuthorizer>[0]) => ({ ...await prototypeAuthorizer(input),
+          scope: { environmentId: envelope.data.environment.id, tenantIds: ['platform'] } }),
+      } as Parameters<typeof createConsoleBffHandler>[0])))
+      // The header, a valid selector and even a malformed one are ignored: 200 without a VM section.
+      // Header alone, header with selector, selector alone, and a malformed selector.
+      for (const [query, headers] of [['', { [header]: 'v1' }], ['?vmClusterId=cluster-ok-shared', { [header]: 'v1' }],
+        ['?vmClusterId=cluster-ok-shared', {}], ['?vmClusterId=not-a-cluster', { [header]: 'v1' }]] as const) {
+        const response = await fetch(`${server}/api/console/v0/overview${query}`, { headers })
+        expect(response.status, `${label} ${query}`).toBe(200)
+        expect((await response.json()).data, `${label} ${query}`).not.toHaveProperty('virtualMachineInventory')
+      }
+    }
+    // No VM header reached the observed source and no cluster was selected for a remote VM read.
+    expect(requests.filter(Boolean)).toEqual([])
+    expect(projected.filter(Boolean)).toEqual([])
+    expect(reads).toBe(8)
+  })
+
+  it('WP02: reads the setting only for requests that ask for VMs', async () => {
+    const envelope = await inventoryEnvelope()
+    const url = await listen(createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json; profile="observed.openkubes.io/v0alpha2"' })
+      response.end(JSON.stringify(envelope))
+    }))
+    let reads = 0
+    const server = await listen(createServer(createConsoleBffHandler({
+      source: new OpenKubesObservedStateAdapter({ url, now }), now, platformSettings: { showVirtualMachines: async () => { reads++; return true } },
+      authorizer: async (input: Parameters<typeof prototypeAuthorizer>[0]) => ({ ...await prototypeAuthorizer(input),
+        scope: { environmentId: envelope.data.environment.id, tenantIds: ['platform'] } }),
+    } as Parameters<typeof createConsoleBffHandler>[0])))
+    await fetch(`${server}/api/console/v0/overview`)
+    await fetch(`${server}/api/console/v0/clusters`, { headers: { [header]: 'v1' } })
+    expect(reads).toBe(0)
+    const response = await (await fetch(`${server}/api/console/v0/overview`, { headers: { [header]: 'v1' } })).json()
+    expect(reads).toBe(1)
+    // No cache: each VM request reads the setting again.
+    await fetch(`${server}/api/console/v0/overview?vmClusterId=cluster-ok-shared`, { headers: { [header]: 'v1' } })
+    expect(reads).toBe(2)
+    expect(response.data.virtualMachineInventory).toMatchObject({ clusterId: 'cluster-ok-shared' })
   })
 
   it('withholds stale or invalid VM fields without withholding the cluster projection', async () => {

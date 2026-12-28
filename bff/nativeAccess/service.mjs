@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { authorizeSecurityContext } from '../security/authorization.mjs'
 import { validateCsrf } from '../security/session.mjs'
 import { GRANT_ID } from '../accessGateway/credentials.mjs'
-import { IssuerUnavailable } from './issuer.mjs'
+import { IssuerUnavailable, targetOf } from './issuer.mjs'
 import { KubeconfigAuthorizationDenied, KubeconfigDenied } from '../kubeconfig/http.mjs'
 import { serviceAccountPrincipal } from '../security/kubernetesDecisions.mjs'
 
@@ -38,6 +38,54 @@ export function checkDeveloperToken(token, { mapping, anchor, native, seconds })
     claims.exp > seconds
   if (!valid) throw new Error('The minted credential does not match the approved mapping.')
   return claims
+}
+
+// App Catalog M2 §6: a per-operation token is pinned like a kubeconfig token and additionally checked for its actual
+// lifetime (`exp - iat` at most the requested 600 s and positive), its reported expiry (`status.expirationTimestamp`
+// equal to `exp` within 5 s) and the remaining lifetime the next step needs. Refusal reasons: `overlong`,
+// `insufficient-lifetime`, `claims-mismatch`.
+export const CATALOG_TOKEN_SECONDS = 600
+export class OperationTokenRefused extends Error {
+  constructor(reason) {
+    super(`The per-operation credential was refused (${reason}).`)
+    this.name = 'OperationTokenRefused'
+    this.reason = reason
+  }
+}
+export function checkOperationToken(token, { mapping, anchor, audience, expirationTimestamp, seconds, requestedSeconds = CATALOG_TOKEN_SECONDS, minRemainingSeconds }) {
+  let claims
+  try { claims = claimsOf(token) } catch { throw new OperationTokenRefused('claims-mismatch') }
+  const k = claims['kubernetes.io'] ?? {}
+  const pinned = claims.sub === `system:serviceaccount:${ACCESS_NAMESPACE}:${mapping.serviceAccount.name}` &&
+    k.namespace === ACCESS_NAMESPACE && k.serviceaccount?.name === mapping.serviceAccount.name &&
+    k.serviceaccount?.uid === mapping.serviceAccount.uid && k.secret?.name === anchor.name && k.secret?.uid === anchor.uid &&
+    Array.isArray(claims.aud) && claims.aud.length === 1 && claims.aud[0] === audience &&
+    Number.isInteger(claims.iat) && Number.isInteger(claims.exp)
+  if (!pinned) throw new OperationTokenRefused('claims-mismatch')
+  const actualSeconds = claims.exp - claims.iat
+  if (actualSeconds <= 0 || actualSeconds > requestedSeconds) throw new OperationTokenRefused('overlong')
+  const reported = Date.parse(expirationTimestamp ?? '')
+  if (!Number.isFinite(reported) || Math.abs(reported / 1000 - claims.exp) > 5) throw new OperationTokenRefused('claims-mismatch')
+  if (claims.exp - seconds < minRemainingSeconds) throw new OperationTokenRefused('insufficient-lifetime')
+  return { claims, actualSeconds, requestedSeconds, jti: typeof claims.jti === 'string' ? claims.jti : null }
+}
+
+// One UID-scoped anchor delete through a cluster's issuer, as the reconciler has always done it: a DELETE with a UID
+// precondition, repeated once when accepted, so absence is confirmed by NotFound. Returns `absent`, `pending` (still
+// there or not confirmed), `conflict` (another object holds the name: never deleted by name) or `unavailable`.
+export async function deleteAnchorByUid(issuer, name, uid) {
+  const remove = () => issuer.call({ method: 'DELETE', path: `/api/v1/namespaces/${ACCESS_NAMESPACE}/secrets/${name}`,
+    body: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid } } })
+  let result
+  try {
+    result = await remove()
+    if (result.status === 200 || result.status === 202) result = await remove()
+  } catch (error) {
+    return error instanceof IssuerUnavailable ? 'unavailable' : 'pending'
+  }
+  if (anchorGone(result)) return 'absent'
+  if (result.status === 409) return 'conflict'
+  return 'pending'
 }
 
 const kubeconfigFile = (profile, native, mapping, token) => JSON.stringify({
@@ -274,19 +322,11 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
         await store.settle(row.grant_id, 'CleanupRequired', { requestId, reason: 'reconcile-unknown-uid' })
         continue
       }
-      const remove = () => issuer.call({ method: 'DELETE', path: `/api/v1/namespaces/${ACCESS_NAMESPACE}/secrets/${row.anchor_name}`,
-        body: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: row.anchor_uid } } })
-      let result
-      try {
-        result = await remove()
-        // Accepted is not absence: repeat the UID-scoped DELETE to confirm. Otherwise it stays pending for the next pass.
-        if (result.status === 200 || result.status === 202) result = await remove()
-      } catch (error) {
-        if (error instanceof IssuerUnavailable) return
-        continue
-      }
-      if (anchorGone(result)) await store.settle(row.grant_id, 'Revoked', { requestId, reason: 'reconcile' })
-      else if (result.status === 409) await store.settle(row.grant_id, 'CleanupRequired', { requestId, reason: 'reconcile-uid-mismatch' })
+      // Accepted is not absence: the helper repeats the UID-scoped DELETE to confirm; otherwise it stays pending.
+      const outcome = await deleteAnchorByUid(issuer, row.anchor_name, row.anchor_uid)
+      if (outcome === 'unavailable') return
+      if (outcome === 'absent') await store.settle(row.grant_id, 'Revoked', { requestId, reason: 'reconcile' })
+      else if (outcome === 'conflict') await store.settle(row.grant_id, 'CleanupRequired', { requestId, reason: 'reconcile-uid-mismatch' })
     }
   }
 
@@ -298,9 +338,79 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     await Promise.allSettled(registry.clusters().map(clusterId => reconcileCluster(clusterId)))
   }
 
+  // App Catalog M2 §6: the personal Developer mapping only. The shared Super Admin mapping is skipped even where the owner
+  // enabled it; a file and a Console mapping together are ambiguous; none is refused.
+  async function personalMapping(native, subject) {
+    const file = native.accounts.find(item => item.providerId === subject.providerId && item.subjectId === subject.subjectId)
+    const assigned = await consoleMapping(native.clusterId, subject)
+    if (file && assigned) return { refused: 'ambiguous' }
+    const mapping = file ?? assigned
+    if (!mapping || mapping.superAdmin || mapping.serviceAccount?.name === SUPER_ADMIN_SERVICE_ACCOUNT ||
+      typeof mapping.serviceAccount?.uid !== 'string' || !mapping.serviceAccount.uid) return { refused: 'no-mapping' }
+    return { mapping }
+  }
+
+  const personal = Object.freeze({
+    /** The verified target and the personal mapping, or `{ refused }`: forbidden, not-offered, issuer-starting,
+     * cluster-not-current, ambiguous or no-mapping. Same eligibility and fence as kubeconfig issuance. */
+    async resolve(clusterId, incoming, context) {
+      if (!await eligible(context)) return { refused: 'forbidden' }
+      const profile = byCluster.get(clusterId)
+      if (!profile?.nativeIssuer) return { refused: 'not-offered' }
+      const chosen = await personalMapping(profile.nativeIssuer, context.subject)
+      if (chosen.refused) return chosen
+      const resolved = await resolveTarget(clusterId, incoming, context)
+      if (!resolved.target) return { refused: resolved.unavailable }
+      return { target: resolved.target, mapping: chosen.mapping }
+    },
+    /** The pinned cluster UID of a native cluster (for audit of refusals before a target is resolved). */
+    clusterUidOf: (clusterId) => byCluster.get(clusterId)?.clusterUid ?? null,
+    /** The pinned API target of the resolved cluster, for requests with the personal token. */
+    apiTarget: (t) => targetOf(t.profile),
+    /**
+     * One per-operation token. The caller has committed the start event with `anchorName` first. The issuer creates the
+     * anchor; `onAnchor(uid)` must commit `anchor_created` before the TokenRequest. Throws OperationTokenRefused with
+     * `anchor-unknown` (lost create result), `anchor-refused` (nothing created), `mint-refused`, `overlong`,
+     * `insufficient-lifetime` or `claims-mismatch`. The anchor is never deleted here: the caller deletes it on every exit.
+     */
+    async mint(t, mapping, { anchorName, onAnchor, minRemainingSeconds, operationId }) {
+      const { native, issuer } = t
+      let created
+      try {
+        created = await issuer.call({ method: 'POST', path: `/api/v1/namespaces/${ACCESS_NAMESPACE}/secrets`, body: {
+          apiVersion: 'v1', kind: 'Secret', type: 'Opaque', metadata: { name: anchorName, labels: {
+            'openkubes.io/credential-anchor': mapping.serviceAccount.name, 'catalog.openkubes.io/operation': operationId } } } })
+      } catch { throw new OperationTokenRefused('anchor-unknown') }
+      const anchorUid = created.json?.metadata?.uid
+      if (created.status !== 201 || typeof anchorUid !== 'string' || created.json?.metadata?.name !== anchorName) {
+        throw new OperationTokenRefused(definitelyRefused(created.status) ? 'anchor-refused' : 'anchor-unknown')
+      }
+      await onAnchor(anchorUid)
+      let minted
+      try {
+        minted = await issuer.call({ method: 'POST', path: `/api/v1/namespaces/${ACCESS_NAMESPACE}/serviceaccounts/${mapping.serviceAccount.name}/token`,
+          body: { apiVersion: 'authentication.k8s.io/v1', kind: 'TokenRequest', spec: { audiences: [native.audience],
+            expirationSeconds: CATALOG_TOKEN_SECONDS, boundObjectRef: { apiVersion: 'v1', kind: 'Secret', name: anchorName, uid: anchorUid } } } })
+      } catch { throw new OperationTokenRefused('mint-refused') }
+      if (minted.status !== 201 || typeof minted.json?.status?.token !== 'string') throw new OperationTokenRefused('mint-refused')
+      const token = minted.json.status.token
+      const checked = checkOperationToken(token, { mapping, anchor: { name: anchorName, uid: anchorUid }, audience: native.audience,
+        expirationTimestamp: minted.json.status.expirationTimestamp, seconds: Math.floor(now() / 1000), minRemainingSeconds })
+      return { token, anchorUid, jti: checked.jti, requestedSeconds: checked.requestedSeconds, actualSeconds: checked.actualSeconds,
+        expiresAt: checked.claims.exp * 1000 }
+    },
+    /** UID-scoped anchor delete through the cluster's current issuer (see deleteAnchorByUid). */
+    async deleteAnchor(clusterId, name, uid) {
+      const issuer = registry.get(clusterId)
+      if (!issuer?.ready()) return 'unavailable'
+      return deleteAnchorByUid(issuer, name, uid)
+    },
+  })
+
   return {
     clusters: () => [...byCluster.keys()],
     reconcile,
+    personal,
     async handler({ request: incoming, response }) {
       const match = ROUTE.exec(new URL(incoming.url ?? '/', 'https://console.invalid').pathname)
       if (!match) return false

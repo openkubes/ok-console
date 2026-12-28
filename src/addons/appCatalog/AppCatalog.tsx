@@ -5,10 +5,13 @@ import { PageHeader } from '../../ui/PageHeader'
 import { StateMessage } from '../../ui/StateMessage'
 import { Tabs } from '../../ui/Tabs'
 import type { AddOnPageProps } from '../contract'
+import { DeployPanel, DeploymentsTab } from './Deployments'
+import { useTargets, type Target } from './useTargets'
 import './appCatalog.css'
 
 // App Catalog M1: Git sources and their apps, read-only at an exact commit (docs/architecture/app-catalog-git-connector.md).
-// Nothing here installs, edits values or touches a cluster: to change configuration, change Git.
+// M2 (Preview, docs/architecture/app-catalog-m2.md): where the installation enables it, a user with their own Developer
+// assignment previews and confirms install, upgrade and uninstall with their own access. Values come from Git only.
 
 const API = '/api/console/v0/catalog'
 type Problem = { code: string, message: string }
@@ -55,7 +58,7 @@ function AppCard({ app, onOpen }: { app: App, onOpen: () => void }) {
   </article>
 }
 
-function AppDetail({ app, onClose, onSessionEnded }: { app: App, onClose: () => void, onSessionEnded: () => void }) {
+function AppDetail({ app, targets, onClose, onDeployed, onSessionEnded }: { app: App, targets: Target[] | null, onClose: () => void, onDeployed: () => void, onSessionEnded: () => void }) {
   const [ref, setRef] = useState<string | undefined>(undefined)
   const [detail, setDetail] = useState<Detail | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
@@ -76,7 +79,7 @@ function AppDetail({ app, onClose, onSessionEnded }: { app: App, onClose: () => 
       {failure && <StateMessage kind={failure.status === 404 ? 'empty' : 'unavailable'}>{failure.message}</StateMessage>}
       {!detail && !failure && <StateMessage kind="loading">Reading the app at its commit…</StateMessage>}
       {view && <>
-        <p className="catalog-git-note" role="note">Read-only. To change configuration, change Git.</p>
+        <p className="catalog-git-note" role="note">{targets ? 'Configuration comes from Git only. To change it, change Git.' : 'Read-only. To change configuration, change Git.'}</p>
         {!view.valid && <StateMessage kind="unavailable" title="Invalid metadata"><ul className="catalog-problems">{view.problems.map(problem => <li key={problem}>{problem}</li>)}</ul></StateMessage>}
         {view.valid && view.description && <p>{view.description}</p>}
         <dl className="catalog-facts">
@@ -97,6 +100,8 @@ function AppDetail({ app, onClose, onSessionEnded }: { app: App, onClose: () => 
             <pre tabIndex={0} aria-label={`${file.path} content`}>{file.content}</pre></>}
         </details>)}
         {view.readme && <><h3>README</h3><pre className="catalog-readme" tabIndex={0}>{view.readme}</pre></>}
+        {targets && view.valid && view.install && <DeployPanel key={detail.resolved.commit} sourceId={app.sourceId} app={app.name} refName={ref ?? detail.source.defaultRef}
+          environments={view.environments} targets={targets} onSessionEnded={onSessionEnded} onDeployed={onDeployed}/>}
       </>}
     </div>
   </Drawer>
@@ -214,19 +219,22 @@ function SourcesTab({ onChanged, onSessionEnded }: { onChanged: () => void, onSe
   </>
 }
 
-export default function AppCatalog({ onSessionEnded }: AddOnPageProps) {
+type TabName = 'Catalog' | 'Deployments' | 'Sources'
+export default function AppCatalog({ data, generation, onSessionEnded }: AddOnPageProps) {
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
-  const [tab, setTab] = useState<'Catalog' | 'Sources'>('Catalog')
+  const [tab, setTab] = useState<TabName>('Catalog')
+  // Deployments exist only where the installation enables them (native personal access); otherwise read-only as in M1.
+  const lifecycle = useTargets(onSessionEnded)
   const [open, setOpen] = useState<App | null>(null)
-  const generation = useRef(0)
+  const loads = useRef(0)
   const load = useCallback(() => {
-    const current = ++generation.current
-    request<Catalog>('', {}, onSessionEnded).then(next => { if (current === generation.current) { setCatalog(next); setFailure(null) } },
-      (error: RequestFailure) => { if (current === generation.current) setFailure(error.failure) })
+    const current = ++loads.current
+    request<Catalog>('', {}, onSessionEnded).then(next => { if (current === loads.current) { setCatalog(next); setFailure(null) } },
+      (error: RequestFailure) => { if (current === loads.current) setFailure(error.failure) })
   }, [onSessionEnded])
   useEffect(() => { load() }, [load])
-  const tabs = catalog?.canManageSources ? ['Catalog', 'Sources'] as const : ['Catalog'] as const
+  const tabs: TabName[] = ['Catalog', ...(lifecycle.available ? ['Deployments' as const] : []), ...(catalog?.canManageSources ? ['Sources' as const] : [])]
   return <div className="app-catalog">
     <PageHeader eyebrow="Add-on" title="App Catalog" description="Applications defined in Git, each shown read-only at an exact commit. Git is the source of truth."/>
     {failure && <StateMessage kind={failure.status === 403 ? 'denied' : 'unavailable'}>{failure.message}</StateMessage>}
@@ -235,8 +243,9 @@ export default function AppCatalog({ onSessionEnded }: AddOnPageProps) {
       {tab === 'Catalog' ? catalog.sources.length === 0
         ? <StateMessage kind="empty" title="No sources yet">{catalog.canManageSources ? 'Add a Git source on the Sources tab.' : 'A Super Admin adds Git sources for this catalog.'}</StateMessage>
         : <CatalogTab catalog={catalog} onOpen={setOpen}/>
-        : <SourcesTab onChanged={load} onSessionEnded={onSessionEnded}/>}
+        : tab === 'Deployments' ? <DeploymentsTab data={data} generation={generation} onSessionEnded={onSessionEnded}/>
+          : <SourcesTab onChanged={load} onSessionEnded={onSessionEnded}/>}
     </Tabs>}
-    {open && <AppDetail app={open} onClose={() => setOpen(null)} onSessionEnded={onSessionEnded}/>}
+    {open && <AppDetail app={open} targets={lifecycle.available ? lifecycle.targets : null} onClose={() => setOpen(null)} onDeployed={() => undefined} onSessionEnded={onSessionEnded}/>}
   </div>
 }

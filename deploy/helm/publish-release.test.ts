@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -76,5 +76,53 @@ describe('Console release publication (founder D5)', () => {
     expect(chartWorkflow).toContain('publish-chart.yaml@${GITHUB_REF}')
     expect(chartWorkflow).not.toMatch(/DOCKER_PASSWORD|REGISTRY_PASSWORD|COSIGN_PRIVATE_KEY/)
     for (const action of chartWorkflow.matchAll(/uses: ([^\s#]+)/g)) expect(action[1]).toMatch(/@[a-f0-9]{40}$/)
+  })
+})
+
+// Console v1.2.4 WP03 (G4b V6): only a tag that names one release everywhere builds a release image, and only the
+// release workflow passes the marker; the Dockerfile refuses a marker that is not package.json's plain version.
+describe('Console release version marker (WP03)', () => {
+  const check = here('./check-release-version.sh')
+  const dockerfile = readFileSync(here('../../Dockerfile'), 'utf8')
+  const devWorkflow = readFileSync(here('../../.github/workflows/publish-dev-image.yaml'), 'utf8')
+  const verify = (tag: string, chartVersion: string, appVersion: string, packageVersion: string) => {
+    const root = mkdtempSync(join(tmpdir(), 'okc-version-'))
+    try {
+      mkdirSync(join(root, 'deploy/helm/openkubes-console'), { recursive: true })
+      writeFileSync(join(root, 'deploy/helm/openkubes-console/Chart.yaml'),
+        `apiVersion: v2\nname: openkubes-console\nversion: ${chartVersion}\nappVersion: "${appVersion}"\n`)
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'ok-console', version: packageVersion }))
+      const result = spawnSync('bash', [check, tag, root], { encoding: 'utf8' })
+      return { status: result.status, stderr: result.stderr }
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  }
+
+  it('V6: refuses a tag, chart version, appVersion or package.json that does not name the same plain release', () => {
+    expect(verify('1.2.4', '1.2.4', '1.2.4', '1.2.4')).toEqual({ status: 0, stderr: '' })
+    expect(verify('1.2.4', '1.2.3', '1.2.4', '1.2.4').stderr).toMatch(/chart version 1.2.3 does not match release 1.2.4/)
+    expect(verify('1.2.4', '1.2.4', '1.2.3', '1.2.4').stderr).toMatch(/chart appVersion 1.2.3 does not match release 1.2.4/)
+    expect(verify('1.2.4', '1.2.4', '1.2.4', '1.2.3').stderr).toMatch(/package.json version 1.2.3 does not match release 1.2.4/)
+    for (const tag of ['1.2.4-rc.1', '1.2.4+b1', 'v1.2.4', '1.2', '01.2.4']) {
+      expect(verify(tag, tag, tag, tag).stderr, tag).toMatch(/must be MAJOR.MINOR.PATCH/)
+    }
+    // The checked-in release metadata agrees with itself.
+    const pkg = JSON.parse(readFileSync(here('../../package.json'), 'utf8')).version
+    expect(spawnSync('bash', [check, pkg], { encoding: 'utf8' }).status).toBe(0)
+  })
+
+  it('passes the marker only from the release workflow, after the check, and writes it only when set', () => {
+    expect(workflow.indexOf('deploy/helm/check-release-version.sh "${VERSION}"')).toBeGreaterThan(workflow.indexOf('actions/setup-node@'))
+    expect(workflow.indexOf('deploy/helm/check-release-version.sh "${VERSION}"')).toBeLessThan(workflow.indexOf('docker/build-push-action@'))
+    expect(workflow).toContain('OK_CONSOLE_RELEASE=${{ env.VERSION }}')
+    // Development images and chart-only releases never carry a marker.
+    expect(devWorkflow).not.toContain('OK_CONSOLE_RELEASE')
+    expect(chartWorkflow).not.toContain('OK_CONSOLE_RELEASE')
+    expect(dockerfile).toContain('AS release-marker')
+    expect(dockerfile).toContain('if (!version) process.exit(0)')
+    expect(dockerfile).toContain('version !== expected')
+    expect(dockerfile).toContain('COPY --chown=1000:1000 --from=release-marker /marker/ ./')
+    expect(dockerfile).toContain('org.opencontainers.image.version="${OK_CONSOLE_RELEASE}"')
+    // No ENV carries the release into the running Console.
+    expect(dockerfile).not.toMatch(/^ENV[^\n]*OK_CONSOLE_RELEASE/m)
   })
 })

@@ -7,6 +7,7 @@
 //   PUT    /api/console/v0/catalog/sources/<id>            change (tested first)         catalog.sources.manage + CSRF
 //   DELETE /api/console/v0/catalog/sources/<id>?revision=  remove                        catalog.sources.manage + CSRF
 //   POST   /api/console/v0/catalog/sources/<id>/refresh    resolve the default ref now   catalog.sources.manage + CSRF
+//   …      /api/console/v0/catalog/deployments…           App Catalog M2 lifecycle (lifecycle/http.mjs), when configured
 import { randomUUID, X509Certificate } from 'node:crypto'
 import { ConsoleBffError, findForbiddenFieldPaths } from '../contract.mjs'
 import { sessionEnded } from '../security/authorization.mjs'
@@ -14,6 +15,7 @@ import { validateCsrf } from '../security/session.mjs'
 import { GitError, REF } from '../gitConnector/connector.mjs'
 import { parseSourceUrl } from '../gitConnector/smartHttp.mjs'
 import { SOURCES_PERMISSION, SourceStoreError } from './sourcesStore.mjs'
+import { LifecycleError } from './lifecycle/service.mjs'
 
 const PREFIX = '/api/console/v0/catalog'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -67,7 +69,7 @@ function sourceInput(body, { allowHttp, partial }) {
   return { name: body.name, url, defaultRef: body.defaultRef, username, credential, ca, revision: body.revision }
 }
 
-export function createAppCatalogHandler({ service, store, authorize, expectedOrigin, allowHttp = false }) {
+export function createAppCatalogHandler({ service, store, authorize, expectedOrigin, allowHttp = false, lifecycle = null }) {
   const reply = (response, status, payload, correlationId) => {
     // The same response guard as every Console projection: no credential-like key may leave the BFF.
     const safe = findForbiddenFieldPaths(payload).length
@@ -184,10 +186,17 @@ export function createAppCatalogHandler({ service, store, authorize, expectedOri
         }
         fail(405, 'METHOD_NOT_ALLOWED', 'This operation is not supported.')
       }
+      if (segments[0] === 'deployments') {
+        // Without native personal access the catalog stays read-only (M1): no lifecycle routes exist.
+        if (!lifecycle) fail(404, 'NOT_FOUND', 'Deployments are not available in this installation.')
+        await lifecycle({ segments, method, request, verify, readJson, correlationId,
+          reply: (status, payload) => reply(response, status, payload, correlationId) })
+        return true
+      }
       fail(404, 'NOT_FOUND', 'Unknown App Catalog route.')
     } catch (error) {
       if (response.destroyed) return true
-      if (error instanceof CatalogHttpError) {
+      if (error instanceof CatalogHttpError || error instanceof LifecycleError) {
         return reply(response, error.status, { error: { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) } }, correlationId)
       }
       if (error instanceof SourceStoreError) {

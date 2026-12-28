@@ -17,7 +17,7 @@ describe('installation data block', () => {
 
   it('carries dev-server problems so the Console fails closed', () => {
     const out = injectInstallation(html, installationDocument({ brandingErrors: ['colors.primary: too light'], policyErrors: ['bad policy'] }))
-    expect(JSON.parse(block(out)!)).toEqual({ schema: 'openkubes.console.installation/v1', branding: { errors: ['colors.primary: too light'] }, deploymentPolicy: { errors: ['bad policy'] } })
+    expect(JSON.parse(block(out)!)).toEqual({ schema: 'openkubes.console.installation/v1', branding: { errors: ['colors.primary: too light'] }, deploymentPolicy: { errors: ['bad policy'] }, release: null })
     expect(out).toContain('<title>OpenKubes Console</title>')
   })
 

@@ -250,6 +250,9 @@ export const createConsoleBffHandler = ({
   nativeAccessHandler = null,
   localIdentityHandler = null,
   securitySettingsHandler = null,
+  // Console v1.2.4 WP02 (bff/platformSettings.mjs). Without a store, Virtual Machines read as off.
+  platformSettingsHandler = null,
+  platformSettings = null,
   // App Catalog M1 (bff/appCatalog/http.mjs): read-only Git sources and catalog; it has no cluster access.
   appCatalogHandler = null,
   authenticationAudit = null,
@@ -291,6 +294,7 @@ export const createConsoleBffHandler = ({
       }
       url ??= new URL(request.url, 'http://console.local')
       if (securitySettingsHandler && await securitySettingsHandler({ request, response, readJson: readJsonBody, correlationId: requestCorrelationId })) return
+      if (platformSettingsHandler && await platformSettingsHandler({ request, response, readJson: readJsonBody, correlationId: requestCorrelationId })) return
       if (localIdentityHandler && await localIdentityHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
       if (oidcHandler && await oidcHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId, readJson: readJsonBody })) return
       if (localAccessHandler && await localAccessHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
@@ -436,8 +440,12 @@ export const createConsoleBffHandler = ({
       const wantsResourceInventory = wantsWorkloadInventory && request.headers[RESOURCE_INVENTORY_HEADER] === 'v1' &&
         authorization.identity.permissions.includes('clusters.read')
       const includeResourceInventory = includeWorkloadInventory && wantsResourceInventory
-      const wantsVMInventory = overview && request.headers[VM_INVENTORY_HEADER] === 'v1'
-      const selectedVMClusters = url.searchParams.getAll('vmClusterId')
+      // WP02 (F06): while Show Virtual Machines is off or unknown, the VM header and vmClusterId are ignored before any
+      // local or remote read, so no VM inventory leaves the BFF. The setting is read only when a request asks for VMs.
+      const asksForVMs = overview && (request.headers[VM_INVENTORY_HEADER] !== undefined || url.searchParams.has('vmClusterId'))
+      const showVirtualMachines = asksForVMs && platformSettings ? await platformSettings.showVirtualMachines().catch(() => false) : false
+      const wantsVMInventory = showVirtualMachines && request.headers[VM_INVENTORY_HEADER] === 'v1'
+      const selectedVMClusters = showVirtualMachines ? url.searchParams.getAll('vmClusterId') : []
       const selectVMInventory = overview && selectedVMClusters.length > 0
       const vmClusterId = selectVMInventory ? selectedVMClusters[0] : undefined
       if (selectVMInventory) {

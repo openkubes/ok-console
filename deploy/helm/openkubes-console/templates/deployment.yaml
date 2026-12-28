@@ -326,6 +326,10 @@ spec:
             {{- if $bootstrap }}
             - { name: bootstrap, mountPath: /run/secrets/ok-console/bootstrap, readOnly: true }
             {{- end }}
+            {{- if has "app-catalog" .Values.addOns.enabled }}
+            # App Catalog M2: per-operation Helm directories (charts, values, confirmed chart; no credential is written here).
+            - { name: catalog-work, mountPath: /run/ok-console/catalog }
+            {{- end }}
       volumes:
         {{- if and $ai.enabled $ai.clientTlsSecret }}
         - name: okai-client
@@ -438,3 +442,7 @@ spec:
         {{- end }}
         - name: migrations
           emptyDir: { sizeLimit: 16Mi }
+        {{- if has "app-catalog" .Values.addOns.enabled }}
+        - name: catalog-work
+          emptyDir: { medium: Memory, sizeLimit: 64Mi }
+        {{- end }}

@@ -76,7 +76,19 @@ const installation = (branding: unknown, deploymentPolicy: unknown = policyDefau
 describe('installation data read by the Console', () => {
   it('keeps built-in behaviour without a data block (static hosting without the BFF)', () => {
     installationHtml(undefined)
-    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY, addOns: null, authentication: null })
+    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY, addOns: null, authentication: null, release: null })
+  })
+
+  // Console v1.2.4 WP03 (V3): only a plain MAJOR.MINOR.PATCH counts; anything else is a development build.
+  it('reads the release version: plain MAJOR.MINOR.PATCH or a development build', () => {
+    installationHtml({ ...installation(null), release: '1.2.4' })
+    expect(readInstallation().release).toBe('1.2.4')
+    for (const release of [null, undefined, '1.2.4-rc.1', '1.2.4+b1', 'v1.2.4', '1.2', 124, { version: '1.2.4' }]) {
+      installationHtml({ ...installation(null), release })
+      expect(readInstallation().release).toBeNull()
+    }
+    installationHtml('not json')
+    expect(readInstallation().release).toBeNull()
   })
 
   it('reads the enabled add-ons: absent means every installed one, malformed means none (fail closed)', () => {
@@ -101,7 +113,7 @@ describe('installation data read by the Console', () => {
 
   it('uses the built-in default when no branding is configured', () => {
     installationHtml(installation(null))
-    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY, addOns: null, authentication: null })
+    expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY, addOns: null, authentication: null, release: null })
   })
 
   it('resolves a valid brand to same-origin asset URLs and derived tokens, independently of the policy', () => {
@@ -125,7 +137,7 @@ describe('installation data read by the Console', () => {
 
     for (const broken of ['{', JSON.stringify({ schema: 'other', branding: null })]) {
       installationHtml(broken)
-      expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'invalid', errors: ['installation data unreadable'] }, policy: READ_ONLY_UNKNOWN, addOns: [], authentication: null })
+      expect(readInstallation()).toEqual({ branding: { branding: DEFAULT_BRANDING, status: 'invalid', errors: ['installation data unreadable'] }, policy: READ_ONLY_UNKNOWN, addOns: [], authentication: null, release: null })
     }
   })
 

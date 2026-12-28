@@ -16,7 +16,8 @@ function readText(snapshot, path, maxBytes) {
   return data.toString('utf8')
 }
 
-function loadApp(snapshot, name) {
+// Also used by App Catalog M2 (lifecycle/service.mjs) to load the validated contract of one app at a pinned commit.
+export function loadApp(snapshot, name) {
   const dir = `apps/${name}`
   const path = `${dir}/${APP_FILE}`
   try {

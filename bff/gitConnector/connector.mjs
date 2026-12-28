@@ -112,10 +112,13 @@ export function createGitConnector({ transport = createSmartHttpTransport(), cac
     }
     const files = new Map()
     const skipped = []
+    // Tree ids by directory path ('' for the root, 'apps/x' for a directory): App Catalog M2 binds an app's canonical tree.
+    const trees = new Map()
     const walk = (treeId, prefix, depth) => {
       const tree = objects.get(treeId)
       if (!tree || tree.type !== 'tree') throw new GitError('PACK_INVALID', 'A tree is missing from the pack.')
       if (depth > 32) throw new GitError('TOO_LARGE', 'The repository is nested too deeply.')
+      trees.set(prefix.replace(/\/$/, ''), treeId)
       for (const entry of treeEntries(tree.data)) {
         const path = prefix + entry.name
         if (entry.mode === '40000') walk(entry.id, `${path}/`, depth + 1)
@@ -142,7 +145,7 @@ export function createGitConnector({ transport = createSmartHttpTransport(), cac
       return data
     }
     const result = Object.freeze({ commit, paths: () => [...files.keys()], has: path => files.has(path), skipped, read,
-      digest: path => files.get(path) ?? null, bytes })
+      digest: path => files.get(path) ?? null, tree: path => trees.get(path) ?? null, bytes })
     remember(`${source.id}\n${commit}`, result)
     return result
   }

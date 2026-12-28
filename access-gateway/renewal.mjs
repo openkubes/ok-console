@@ -10,7 +10,9 @@ export const RENEWED_LIFETIME_SECONDS = 3600
 // One bounded JSON request to a pinned Kubernetes API: the target's CA, and its TLS leaf when one is pinned. Also used
 // by the native issuer (ADR-046 two-role access). Response bodies are never logged by callers.
 // `maxBytes` bounds the response (default 64 KiB); only bounded, paginated list reads pass a larger value.
-export function kubernetesRequest(target, { method, path, body, bearer, timeoutMs = 5000, maxBytes = 65_536 }) {
+// `contentType` defaults to JSON; App Catalog M2 sends server-side apply dry runs as application/apply-patch+yaml (JSON
+// is valid YAML).
+export function kubernetesRequest(target, { method, path, body, bearer, timeoutMs = 5000, maxBytes = 65_536, contentType = 'application/json' }) {
   const payload = body === undefined ? undefined : JSON.stringify(body)
   return new Promise((resolve, reject) => {
     const upstream = request(new URL(target.apiOrigin), {
@@ -20,7 +22,7 @@ export function kubernetesRequest(target, { method, path, body, bearer, timeoutM
         (target.apiLeafSha256 === undefined || certificate.fingerprint256?.replaceAll(':', '').toLowerCase() === target.apiLeafSha256
           ? undefined : new Error('Kubernetes TLS leaf mismatch.')),
       headers: { Accept: 'application/json', Authorization: 'Bearer ' + bearer,
-        ...(payload === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }) },
+        ...(payload === undefined ? {} : { 'Content-Type': contentType, 'Content-Length': Buffer.byteLength(payload) }) },
     }, async response => {
       try {
         let length = 0

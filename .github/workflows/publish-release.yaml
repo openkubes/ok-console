@@ -72,6 +72,9 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      - name: Require the tag, chart version, appVersion and package.json to name one release
+        run: deploy/helm/check-release-version.sh "${VERSION}"
+
       - name: Verify the tagged source
         run: |
           pnpm install --frozen-lockfile
@@ -138,6 +141,7 @@ jobs:
           sbom: false
           build-args: |
             VCS_REF=${{ github.sha }}
+            OK_CONSOLE_RELEASE=${{ env.VERSION }}
             VITE_CONSOLE_DATA_MODE=bff
             VITE_CONSOLE_AUTH_MODE=${{ env.AUTH_MODE }}
           tags: |

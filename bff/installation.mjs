@@ -11,12 +11,14 @@ export const INSTALLATION_ELEMENT_ID = 'ok-console-installation'
 // refuses to start instead). deploymentPolicy: policy document | { errors } (dev server only).
 // addOns: the add-ons enabled for this installation (bff/addOns.mjs), omitted when not known (every installed one).
 // authentication: the sign-in methods this installation accepts (authenticationMethods), omitted when not known.
-export const installationDocument = ({ branding = null, deploymentPolicy = null, brandingErrors = null, policyErrors = null, addOns = null, authentication = null } = {}) => ({
+// release: the verified release version of this image (bff/release.mjs), null for a development build.
+export const installationDocument = ({ branding = null, deploymentPolicy = null, brandingErrors = null, policyErrors = null, addOns = null, authentication = null, release = null } = {}) => ({
   schema: INSTALLATION_SCHEMA,
   branding: brandingErrors ? { errors: brandingErrors } : branding,
   deploymentPolicy: policyErrors ? { errors: policyErrors } : deploymentPolicyDocument(deploymentPolicy),
   ...(addOns ? { addOns: { enabled: [...addOns] } } : {}),
   ...(authentication ? { authentication } : {}),
+  release,
 })
 
 // Read from the same settings the session runtime enforces (bff/security/runtime.mjs), so one Console image shows

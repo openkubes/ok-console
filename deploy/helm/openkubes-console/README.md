@@ -252,6 +252,24 @@ instead, set `observer.enabled=false` and `producer.enabled=true`:
    SPIFFE URI SAN. Issue it with openssl (`scripts/dev/okdev-clusters.sh`, `issue_leaf`) or with your PKI.
 3. Set `producer.serviceName=<producer release>`, `producer.clientTlsSecret=<secret>` and `console.environmentId`.
 
+### Show Virtual Machines
+
+The Virtual Machines page and the cluster tab are **off by default, also after an upgrade** (Console v1.2.4). A Local
+Super Admin turns them on under **Settings → Display → Show Virtual Machines**, with the current password and a fresh
+authenticator code. Federated Super Admins cannot change it yet. The setting is stored in the Console database, so Helm
+upgrades and restarts keep it; there is no Helm value for it. While it is off the Console serves no VM data, whatever
+a browser asks for. It changes neither VM collection (`observer.vmInventory`, Pull route `vmInventory`) nor anyone's
+permissions; every change is audited.
+
+## Release version
+
+The navigation footer shows **OpenKubes Console v<version>** only for images built by the release workflow. That workflow
+checks that the tag, the chart version, `appVersion` and `package.json` name the same plain `MAJOR.MINOR.PATCH`, and
+bakes that version into the image (`/app/release.json`, label `org.opencontainers.image.version`). Every other image
+shows **OpenKubes Console · Development build**. No Helm value or environment variable changes it. The release chart
+pins the image by digest, so after `helm upgrade` the footer shows the new release. To verify an installation, compare
+its image digest with the signed release digest.
+
 ## Add-ons
 Add-ons are compiled into the Console image. `addOns.enabled` decides which of them this installation shows (default:
 `[resource-explorer, observability, security-posture, resource-map]`; `[]` enables none). These values are the authoritative source (GitOps): there is no

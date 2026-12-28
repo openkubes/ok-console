@@ -19,6 +19,9 @@ const POLICY = 'local.policy.admin'
 export const ACCESS_ASSIGN = 'access.assign'
 // App Catalog sources (bff/appCatalog/sourcesStore.mjs): Super Admins only, under the same TOTP rule as Security settings.
 const CATALOG_SOURCES = 'catalog.sources.manage'
+// Console v1.2.4 WP02: platform settings (Show Virtual Machines). Only a Super Admin session opened with an authenticator
+// code holds it; every change also needs the password and a fresh code (bff/platformSettings.mjs).
+const PLATFORM_SETTINGS = 'platform.settings.manage'
 const ROLES = ['Reader', 'Administrator', 'Super Admin']
 export class IdentityError extends Error {
   // `code` is a fixed, non-sensitive reason the browser may show (access assignments); absent everywhere else.
@@ -150,7 +153,7 @@ export class LocalIdentity {
       const result = await db.query('SELECT * FROM ok_identity.accounts WHERE id=$1 FOR UPDATE', [context.subject.id])
       const row = result.rows[0]
       if (!row?.enabled || !row.administrator || revisionFor(row) !== context.authorizationRevision) throw new IdentityError(403)
-      if ((permission === POLICY || permission === ACCESS_ASSIGN || permission === 'okai.settings.manage' || permission === settingsPermission || permission === CATALOG_SOURCES) && !row.super_admin) throw new IdentityError(403)
+      if ((permission === POLICY || permission === ACCESS_ASSIGN || permission === 'okai.settings.manage' || permission === settingsPermission || permission === CATALOG_SOURCES || permission === PLATFORM_SETTINGS) && !row.super_admin) throw new IdentityError(403)
       return row
     } else if (context.subject.method !== 'Bootstrap' || permission === ADMIN
       || context.authorizationRevision !== this.authorizationRevision) throw new IdentityError(403)
@@ -571,7 +574,7 @@ export class LocalIdentity {
           authorizationRevision: enrolmentRevisionFor(row), expectedSecurityPolicyRevision }, db)
         : await this.sessions.create({
           subject: { ...subject, assurance: usesTotp ? [...this.assurance, 'TOTP'] : this.assurance },
-          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY, ACCESS_ASSIGN, ...(this.okai && usesTotp ? ['okai.settings.manage'] : []), ...(this.securitySettings && (usesTotp || !totpRequired) ? [settingsPermission] : []), ...(this.appCatalog && (usesTotp || !totpRequired) ? [CATALOG_SOURCES] : [])] : [])] : [...READER], authorizationRevision: revisionFor(row), expectedSecurityPolicyRevision,
+          scope: this.scope, permissions: row.administrator ? [...READER, ADMIN, REGISTER, UNRESTRICTED_INVENTORY, ...(row.super_admin ? [POLICY, ACCESS_ASSIGN, ...(this.okai && usesTotp ? ['okai.settings.manage'] : []), ...(usesTotp ? [PLATFORM_SETTINGS] : []), ...(this.securitySettings && (usesTotp || !totpRequired) ? [settingsPermission] : []), ...(this.appCatalog && (usesTotp || !totpRequired) ? [CATALOG_SOURCES] : [])] : [])] : [...READER], authorizationRevision: revisionFor(row), expectedSecurityPolicyRevision,
         }, db)
       await this.audit(db, row.id, row.id, enrolment ? 'MfaEnrolmentSession' : 'LoginGranted', correlationId)
       return enrolment ? { ...issued, mfaEnrolmentRequired: true } : issued

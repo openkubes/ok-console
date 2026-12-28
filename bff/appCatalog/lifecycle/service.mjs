@@ -404,6 +404,7 @@ export function createLifecycleService({ store, sources, connector, native, helm
           observed: { objectSetDigest: rendered?.digest ?? null, confirmedChartDigest: rendered?.confirmedChartDigest ?? null, objects: plan.objects.length } })
       } catch {
         plans.take(plan.id) // an unrecorded preflight never yields a usable plan
+        log({ event: 'CATALOG_AUDIT_WRITE_FAILED', operationId: op.operationId, type: 'preflight_completed' })
         throw auditUnavailable()
       }
       return {

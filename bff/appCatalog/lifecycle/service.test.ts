@@ -446,6 +446,41 @@ describe('preflight audit (M2 §8.4, §17 S-8)', () => {
     expect(allAnchorsGone(s.native)).toBe(true)
     expect(s.store.events.filter(e => e.event_type === 'preflight_rejected').map(e => e.error_code)).toEqual(['CATALOG_AUDIT_UNAVAILABLE'])
     expect(s.cluster.helmCalls).toEqual([])
+    expect(s.logged).toEqual([{ event: 'CATALOG_AUDIT_WRITE_FAILED', operationId: s.store.events[0].operation_id, type: 'preflight_completed' }])
+  })
+
+  // An unclear commit: the database wrote the event, but the Console saw a failure (for example a connection lost after
+  // COMMIT). The Console cannot tell, so it answers 503 as for a failed write. What remains in the audit is named here
+  // (v1.2.6 WP04; residual, not changed): the qualification reports these shapes, it does not count them as passes.
+  const unclear = (s: S, type: string) => {
+    const event = s.store.event
+    s.store.event = async (e: Record<string, unknown>) => { await event(e); if (e.type === type) throw new Error('connection lost after commit') }
+  }
+  it('unclear commit of the start: 503, and the start stays without an outcome (residual: missing outcome)', async () => {
+    const s = setup()
+    unclear(s, 'preflight_started')
+    expect(await code(s.preflight('editor', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    expect(s.store.events.map(e => e.event_type)).toEqual(['preflight_started'])
+    expect(s.cluster.helmCalls).toEqual([])
+    expect(allAnchorsGone(s.native)).toBe(true)
+    // The start names an anchor that was never created: the reconciler sees an open operation without an anchor UID.
+    await s.service.reconcileAnchors()
+    expect(s.store.events.map(e => [e.event_type, e.error_code])).toEqual([['preflight_started', null], ['cleanup_required', 'anchor-unknown']])
+  })
+  it('unclear commit of the rejection: 503 although the rejection is recorded (one outcome; the answer understates it)', async () => {
+    const s = setup()
+    unclear(s, 'preflight_rejected')
+    expect(await code(s.preflight('outsider', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    expect(s.store.events.map(e => e.event_type)).toEqual(['preflight_started', 'preflight_rejected'])
+  })
+  it('unclear commit of the completion: no usable plan, but two outcomes, completed and rejected (residual: duplicate outcome)', async () => {
+    const s = setup()
+    unclear(s, 'preflight_completed')
+    expect(await code(s.preflight('editor', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    const outcomes = s.store.events.filter(e => ['preflight_completed', 'preflight_rejected'].includes(e.event_type)).map(e => [e.event_type, e.error_code])
+    expect(outcomes).toEqual([['preflight_completed', null], ['preflight_rejected', 'CATALOG_AUDIT_UNAVAILABLE']])
+    expect(allAnchorsGone(s.native)).toBe(true)
+    expect(s.cluster.helmCalls).toEqual([])
   })
 
   it('a rejected preflight on a deployment stays out of its history, start and anchors included; the actor and Super Admins see it', async () => {

@@ -28,6 +28,8 @@ GRANT SELECT, INSERT, UPDATE ON ok_console.okai_provider TO okdev_runtime;
 GRANT INSERT ON ok_console.okai_provider_audit TO okdev_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.catalog_sources TO okdev_runtime;
 GRANT INSERT ON ok_console.catalog_sources_audit TO okdev_runtime;
+GRANT SELECT, INSERT, UPDATE ON ok_console.platform_settings TO okdev_runtime;
+GRANT INSERT ON ok_console.platform_settings_audit TO okdev_runtime;
 -- App Catalog M2 (032): deployment records are updated, never deleted; operation events are append-only.
 GRANT SELECT, INSERT, UPDATE ON ok_console.catalog_deployments TO okdev_runtime;
 GRANT SELECT, INSERT ON ok_console.catalog_operation_events TO okdev_runtime;

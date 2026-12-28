@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { consoleData } from './data/consoleData'
@@ -17,6 +17,13 @@ const wjaxPreview = vi.hoisted(() => ({ enabled: false }))
 vi.mock('./wjax/localPreview', () => ({ get wjaxLocalPreviewEnabled() { return wjaxPreview.enabled } }))
 
 const dataMode = vi.hoisted(() => ({ value: 'fixture' as 'fixture' | 'bff' }))
+// WP02: these tests sign in with the prototype flow, which has no server-side platform settings. Tests that exercise
+// the setting make the real hook read it as a server session would (fetch, refresh, focus, fail closed).
+const serverSession = vi.hoisted(() => ({ value: false }))
+vi.mock('./platformSettings', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./platformSettings')>()
+  return { ...actual, usePlatformSettings: (active: boolean, key: unknown) => actual.usePlatformSettings(active || serverSession.value, key) }
+})
 vi.mock('./data/consoleData', async (importOriginal) => ({
   ...await importOriginal<typeof import('./data/consoleData')>(),
   get consoleDataMode() { return dataMode.value },
@@ -38,7 +45,18 @@ const renderSignedIn = async () => {
   await screen.findByRole('button', { name: /Sign out of OpenKubes Console/i })
 }
 
-beforeEach(() => { window.location.hash = '#/overview'; dataMode.value = 'fixture'; wjaxPreview.enabled = false; localStorage.clear() })
+beforeEach(() => { window.location.hash = '#/overview'; dataMode.value = 'fixture'; wjaxPreview.enabled = false; serverSession.value = false; localStorage.clear() })
+// WP02 (F06): answers the Console-wide setting the way the server does; every other request goes to the original fetch.
+const realFetch = globalThis.fetch
+const vmSetting = (show: boolean | 'error' | (() => boolean)) => {
+  serverSession.value = true
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (!String(input).endsWith('/api/console/v0/settings/platform')) return realFetch(input, init)
+    if (show === 'error') return new Response('{}', { status: 503 })
+    const value = typeof show === 'function' ? show() : show
+    return new Response(JSON.stringify({ data: { showVirtualMachines: value, revision: null, updatedAt: null, updatedBy: null, canManage: false, reauthentication: null } }), { status: 200 })
+  })
+}
 
 const openShell = async (name = 'ok-mgmt') => {
   window.location.hash = '#/clusters'
@@ -259,8 +277,8 @@ describe('OpenKubes Console', () => {
       expect(await screen.findByRole('heading', { name: /^Welcome to/ })).toBeInTheDocument()
       expect(screen.queryByText('Demo catalog')).not.toBeInTheDocument()
       const nav = screen.getByRole('navigation')
-      // Virtual Machines is always offered to authorized users and explains its own state.
-      expect(within(nav).getByRole('link', { name: /Virtual Machines/ })).toBeInTheDocument()
+      // WP02: Virtual Machines appear only once the Console-wide setting is on; unknown (no answer) is off.
+      expect(within(nav).queryByRole('link', { name: /Virtual Machines/ })).not.toBeInTheDocument()
       for (const hidden of [/Developer Workspaces/, /AI Agents/, /Capabilities/]) {
         expect(within(nav).queryByRole('link', { name: hidden })).not.toBeInTheDocument()
       }
@@ -344,6 +362,7 @@ describe('OpenKubes Console', () => {
     consoleData.getVirtualMachineInventory = vi.fn(async (id: string) => id === hosting.id
       ? { schema: 'openkubes.virtual-machine-inventory/v1' as const, clusterId: hosting.id, status: 'unavailable' as const } : undefined)
     window.location.hash = '#/virtual-machines'
+    const setting = vmSetting(true)
     try {
       await renderSignedIn()
       expect(await screen.findByRole('heading', { name: 'VM inventory unavailable' })).toBeInTheDocument()
@@ -354,6 +373,7 @@ describe('OpenKubes Console', () => {
       expect(screen.queryByRole('button', { name: /Open Shell/ })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Propose change' })).not.toBeInTheDocument()
     } finally {
+      setting.mockRestore()
       getSnapshot.mockRestore()
       delete consoleData.getVirtualMachineInventory
       dataMode.value = 'fixture'
@@ -380,9 +400,11 @@ describe('OpenKubes Console', () => {
 
   it('exposes all curated product areas in navigation', async () => {
     await renderSignedIn()
-    for (const label of ['Platform Overview', 'Clusters', 'Virtual Machines', 'Resource Explorer', 'AI Agents', 'Capabilities', 'Evidence & Audit']) {
+    for (const label of ['Platform Overview', 'Clusters', 'Resource Explorer', 'AI Agents', 'Capabilities', 'Evidence & Audit']) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0)
     }
+    // WP02: fixture data has no Console-wide setting, so Virtual Machines stay hidden, prototypes included.
+    expect(screen.queryByText('Virtual Machines')).not.toBeInTheDocument()
   })
 
   // Console 0.1.1: the built-in add-ons are first-class entries; Resource Explorer replaces the Workloads entry.
@@ -390,7 +412,7 @@ describe('OpenKubes Console', () => {
     await renderSignedIn()
     const nav = screen.getByRole('navigation', { name: 'Primary navigation' })
     const labels = within(nav).getAllByRole('link').map(link => link.querySelector('strong')?.textContent?.trim() ?? '')
-    const order = ['Platform Overview', 'Clusters', 'Virtual Machines', 'Resource Explorer', 'Resource Map', 'Observability', 'Security Posture', 'Evidence & Audit', 'GitOps and Skills Planned', 'Add-ons']
+    const order = ['Platform Overview', 'Clusters', 'Resource Explorer', 'Resource Map', 'Observability', 'Security Posture', 'Evidence & Audit', 'GitOps and Skills Planned', 'Add-ons']
     expect(labels.filter(label => order.includes(label))).toEqual(order)
     expect(within(nav).queryByRole('link', { name: /^Workloads/ })).toBeNull()
     const text = nav.textContent ?? ''
@@ -1224,6 +1246,7 @@ it('shows a cluster-specific Virtual Machines tab only when that cluster reports
   const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
   const read = vi.fn(async (id: string) => inventories[id])
   consoleData.getVirtualMachineInventory = read
+  const setting = vmSetting(true)
   try {
     window.location.hash = '#/clusters'
     await renderSignedIn()
@@ -1244,6 +1267,7 @@ it('shows a cluster-specific Virtual Machines tab only when that cluster reports
     fireEvent.click(await screen.findByRole('tab', { name: 'Virtual Machines' }))
     expect(screen.getByText('VM inventory unavailable')).toBeVisible()
   } finally {
+    setting.mockRestore()
     observation.mockRestore()
     delete consoleData.getVirtualMachineInventory
   }
@@ -1384,7 +1408,7 @@ it('ends the session when a cluster Workloads read is unauthenticated', async ()
   }
 })
 
-it('always lists Virtual Machines between Clusters and Resource Explorer and distinguishes every inventory state', async () => {
+it('lists Virtual Machines between Clusters and Resource Explorer once shown, and distinguishes every inventory state', async () => {
   const snapshot = currentSnapshot()
   const [first, second, ...others] = snapshot.clusters
   const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
@@ -1392,6 +1416,7 @@ it('always lists Virtual Machines between Clusters and Resource Explorer and dis
   let answer: (id: string) => Promise<Inventory | undefined> = async () => undefined
   consoleData.getVirtualMachineInventory = vi.fn((id: string) => answer(id))
   dataMode.value = 'bff'
+  const setting = vmSetting(true)
   const page = async () => {
     cleanup()
     window.location.hash = '#/virtual-machines'
@@ -1402,6 +1427,7 @@ it('always lists Virtual Machines between Clusters and Resource Explorer and dis
     // No cluster reports an inventory: the entry stays, reads happen only on the page, and the state is explicit.
     window.location.hash = '#/overview'
     await renderSignedIn()
+    await within(screen.getByRole('navigation')).findByRole('link', { name: /Virtual Machines/ })
     const index = (name: string) => within(screen.getByRole('navigation')).getAllByRole('link')
       .map(link => link.textContent ?? '').findIndex(label => label.startsWith(name))
     expect(index('Clusters')).toBeLessThan(index('Virtual Machines'))
@@ -1434,8 +1460,98 @@ it('always lists Virtual Machines between Clusters and Resource Explorer and dis
     expect(screen.getByText(`VM inventory access denied for ${second.name}. Their virtual machines are not included.`)).toBeVisible()
     if (others.length) expect(screen.getByText(new RegExp(`No VM inventory reported by ${others.map(cluster => cluster.name).join(', ')}`))).toBeVisible()
   } finally {
+    setting.mockRestore()
     observation.mockRestore()
     delete consoleData.getVirtualMachineInventory
     dataMode.value = 'fixture'
   }
+})
+
+// WP02 (F06), acceptance A1, A6 and A7 in the browser: off or unknown hides the entry, the route, the cluster tab and every
+// VM request; turning it off while the page is open stops VM reads and returns to Overview.
+describe('Show Virtual Machines (WP02)', () => {
+  const vmSnapshot = () => {
+    const snapshot = currentSnapshot()
+    const shared = snapshot.clusters.find(cluster => cluster.name === 'ok-shared')!
+    const read = vi.fn(async (id: string) => id === shared.id
+      ? { schema: 'openkubes.virtual-machine-inventory/v1' as const, clusterId: id, status: 'observed' as const, observedAt: snapshot.generatedAt, virtualMachines: [] }
+      : undefined)
+    return { snapshot, read }
+  }
+
+  for (const state of [false, 'error'] as const) {
+    it(`${state === 'error' ? 'A7 a failed read' : 'A1 off'}: no entry, no route, no cluster tab and no VM request`, async () => {
+      const { snapshot, read } = vmSnapshot()
+      const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+      consoleData.getVirtualMachineInventory = read
+      dataMode.value = 'bff'
+      const setting = vmSetting(state)
+      try {
+        window.location.hash = '#/virtual-machines'
+        await renderSignedIn()
+        await waitFor(() => expect(setting).toHaveBeenCalledWith('/api/console/v0/settings/platform', expect.anything()))
+        expect(await screen.findByRole('heading', { name: /^Welcome to/ })).toBeInTheDocument()
+        expect(within(screen.getByRole('navigation')).queryByRole('link', { name: /Virtual Machines/ })).toBeNull()
+        fireEvent.click(within(screen.getByRole('navigation')).getByRole('link', { name: /Clusters/ }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Open ok-shared' }))
+        expect(await screen.findByRole('tab', { name: 'Overview' })).toBeInTheDocument()
+        expect(screen.queryByRole('tab', { name: 'Virtual Machines' })).toBeNull()
+        expect(read).not.toHaveBeenCalled()
+      } finally {
+        setting.mockRestore()
+        observation.mockRestore()
+        delete consoleData.getVirtualMachineInventory
+        dataMode.value = 'fixture'
+      }
+    })
+  }
+
+  it('prototype sign-in has no server-side setting: it sends no settings request and shows no VMs', async () => {
+    const { snapshot, read } = vmSnapshot()
+    const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+    consoleData.getVirtualMachineInventory = read
+    dataMode.value = 'bff'
+    const request = vi.spyOn(globalThis, 'fetch')
+    try {
+      window.location.hash = '#/virtual-machines'
+      await renderSignedIn()
+      expect(await screen.findByRole('heading', { name: /^Welcome to/ })).toBeInTheDocument()
+      window.dispatchEvent(new Event('focus'))
+      expect(request.mock.calls.filter(([input]) => String(input).includes('/settings/platform'))).toEqual([])
+      expect(within(screen.getByRole('navigation')).queryByRole('link', { name: /Virtual Machines/ })).toBeNull()
+      expect(read).not.toHaveBeenCalled()
+    } finally {
+      request.mockRestore()
+      observation.mockRestore()
+      delete consoleData.getVirtualMachineInventory
+      dataMode.value = 'fixture'
+    }
+  })
+
+  it('A6: switched off elsewhere, an open page re-reads on focus, returns to Overview and stops reading VMs', async () => {
+    const { snapshot, read } = vmSnapshot()
+    const observation = vi.spyOn(consoleData, 'getSnapshot').mockResolvedValue(snapshot)
+    consoleData.getVirtualMachineInventory = read
+    dataMode.value = 'bff'
+    let show = true
+    const setting = vmSetting(() => show)
+    try {
+      window.location.hash = '#/virtual-machines'
+      await renderSignedIn()
+      expect(await screen.findByText('No virtual machines were observed in the configured namespaces.')).toBeVisible()
+      const reads = read.mock.calls.length
+      expect(reads).toBeGreaterThan(0)
+      show = false
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      expect(await screen.findByRole('heading', { name: /^Welcome to/ })).toBeInTheDocument()
+      expect(within(screen.getByRole('navigation')).queryByRole('link', { name: /Virtual Machines/ })).toBeNull()
+      expect(screen.queryByText('No virtual machines were observed in the configured namespaces.')).toBeNull()
+      expect(read.mock.calls.length).toBe(reads)
+    } finally {
+      setting.mockRestore()
+      observation.mockRestore()
+      delete consoleData.getVirtualMachineInventory
+      dataMode.value = 'fixture'
+    }
+  })
 })

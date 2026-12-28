@@ -35,6 +35,9 @@ export class LifecycleError extends Error {
   }
 }
 const fail = (status, code, message, details) => { throw new LifecycleError(status, code, message, details) }
+const auditUnavailable = () => new LifecycleError(503, 'CATALOG_AUDIT_UNAVAILABLE', 'The operation could not be recorded, so nothing was changed. Try again shortly.')
+// Requested names in the audit of a preflight: printable ASCII, bounded; never values content.
+const auditText = (value, max) => (typeof value === 'string' ? value.replace(/[^\x20-\x7e]/g, '').slice(0, max) || null : null)
 
 const REFUSED = {
   forbidden: [403, 'FORBIDDEN', 'This session cannot use personal cluster access.'],
@@ -151,7 +154,7 @@ export function createLifecycleService({ store, sources, connector, native, helm
       try {
         await op.event('token_issued', { anchorName, anchorUid, tokenJti: minted.jti, requestedSeconds: minted.requestedSeconds, actualSeconds: minted.actualSeconds })
       } catch {
-        throw new LifecycleError(503, 'CATALOG_AUDIT_UNAVAILABLE', 'The operation could not be recorded, so nothing was changed. Try again shortly.')
+        throw auditUnavailable()
       }
       const credential = { apiServer: t.profile.apiServer, ca: native.apiTarget(t).apiCa, token: minted.token, expiresAt: minted.expiresAt }
       return await work(credential)
@@ -293,6 +296,12 @@ export function createLifecycleService({ store, sources, connector, native, helm
   const interrupt = () => store.interrupt(running, randomUUID()).catch(() => 0)
 
   // ---- preflight ------------------------------------------------------------------------------------------------------
+  // M2 §8.4 and §17 S-8: a preflight that names an attributable target (pinned cluster UID, valid namespace) commits
+  // `preflight_started` before any state, Git, input, contract or cluster step and ends with `preflight_completed` or
+  // `preflight_rejected`. A response is given only when its outcome is recorded (else 503 CATALOG_AUDIT_UNAVAILABLE, and a
+  // completed plan is discarded). Identity resolution (session, mapping, fence; no cluster request) runs first, so the
+  // start names the ServiceAccount and the anchor; its refusal is raised inside the audited part, in the earlier order.
+  // Requests without such a target (unknown action, deployment, namespace or cluster) are request validation only.
   async function preflight({ incoming, context, clusterId, namespace, action, sourceId, app: appName, ref, environment, deploymentId, correlationId }) {
     if (!ACTIONS.has(action)) fail(400, 'VALIDATION_FAILED', 'Choose install, upgrade or uninstall.')
     await interrupt()
@@ -300,42 +309,54 @@ export function createLifecycleService({ store, sources, connector, native, helm
     if (action !== 'install') {
       record = deploymentId ? await store.get(deploymentId) : null
       if (!record || record.tenantId !== tenantId) fail(404, 'NOT_FOUND', 'Unknown deployment.')
-      if (record.state !== 'Deployed') fail(409, record.state === 'NeedsAttention' ? 'CATALOG_RECHECK_REQUIRED' : 'CATALOG_OPERATION_IN_PROGRESS',
-        record.state === 'NeedsAttention' ? 'Re-check this deployment first.' : 'Another operation is running for this deployment.')
       clusterId = record.clusterId
       namespace = record.namespace
     }
     if (typeof namespace !== 'string' || !NAMESPACE.test(namespace)) fail(400, 'VALIDATION_FAILED', 'Choose a namespace.')
-    let resolvedPersonal
-    try { resolvedPersonal = await resolvePersonal(clusterId, incoming, context) } catch (error) {
-      // Refused before any cluster access (no or ambiguous personal mapping, fence): audited for the actor and Super Admins.
-      const clusterUid = native.clusterUidOf(clusterId)
-      if (clusterUid) {
-        await operation({ deploymentId: record?.id ?? null, clusterId, clusterUid, namespace, release: record?.release ?? String(appName ?? 'unknown').slice(0, 53),
-          action, context, mapping: null, correlationId }).event('preflight_rejected', { errorCode: error.code }).catch(() => {})
-      }
-      throw error
-    }
-    const { target: t, mapping } = resolvedPersonal
-    const clusterUid = t.profile.clusterUid
-    if (record && record.clusterUid !== clusterUid) fail(409, 'CATALOG_RELEASE_FOREIGN', 'The cluster changed identity.')
-
-    const inputs = action === 'uninstall' ? null
-      // Input refusals (links, escapes, sizes, digests, refs) keep their code at the HTTP boundary (G3 S6, S23).
-      : await loadInputs({ sourceId: record?.sourceId ?? sourceId, appName: record?.app ?? appName, ref, environment: environment ?? undefined })
-        .catch(error => { throw mapError(error) })
-    if (inputs && inputs.app.spec.install.namespace !== 'selectable' && inputs.app.spec.install.namespace !== namespace) {
-      fail(422, 'CATALOG_CONTRACT_REFUSED', `This app installs only into ${inputs.app.spec.install.namespace}.`, [`spec.install.namespace is ${inputs.app.spec.install.namespace}.`])
-    }
-    const release = record?.release ?? inputs.app.spec.install.releaseName
-    const op = operation({ deploymentId: record?.id ?? null, clusterId, clusterUid, namespace, release, action, context, mapping, correlationId })
-    const inputsEvent = inputs ? { sourceId: inputs.source.id, app: inputs.app.metadata.name, ref: inputs.ref, commit: inputs.commit, tree: inputs.tree,
-      chartDigest: inputs.chartDigest, values: inputs.values.map(value => ({ path: value.path, digest: value.digest })), environment: inputs.environment } : null
-    const anchorName = anchorNameFor(mapping)
-    await op.event('preflight_started', { anchorName, inputs: inputsEvent, revisionBefore: record?.revision ?? null })
+    const clusterUid = record?.clusterUid ?? native.clusterUidOf(clusterId)
+    // No pinned cluster UID: nothing to attribute; the resolver's refusal stands as before.
+    if (!clusterUid) { await resolvePersonal(clusterId, incoming, context); fail(404, 'CATALOG_NOT_OFFERED', 'Deployments are not offered for this cluster.') }
+    const stateRefusal = record && record.state !== 'Deployed'
+      ? new LifecycleError(409, record.state === 'NeedsAttention' ? 'CATALOG_RECHECK_REQUIRED' : 'CATALOG_OPERATION_IN_PROGRESS',
+        record.state === 'NeedsAttention' ? 'Re-check this deployment first.' : 'Another operation is running for this deployment.') : null
+    let resolved = null
+    let refusal = null
+    try { resolved = await resolvePersonal(clusterId, incoming, context) } catch (error) { refusal = error }
+    const mapping = resolved?.mapping ?? null
+    const op = operation({ deploymentId: record?.id ?? null, clusterId, clusterUid, namespace,
+      release: record?.release ?? auditText(appName, 53) ?? 'unknown', action, context, mapping, correlationId })
+    const anchorName = mapping ? anchorNameFor(mapping) : null
+    // The request as given (names only, bounded); the resolved pins follow in preflight_completed.
+    const requested = action === 'uninstall' ? null : { sourceId: auditText(record?.sourceId ?? sourceId, 253), app: auditText(record?.app ?? appName, 253),
+      ref: auditText(ref, 253), environment: auditText(environment, 63) }
     running.add(op.operationId)
-    const workspace = await helm.workspace()
     try {
+      await op.event('preflight_started', { anchorName, inputs: requested, revisionBefore: record?.revision ?? null })
+    } catch {
+      running.delete(op.operationId)
+      log({ event: 'CATALOG_AUDIT_WRITE_FAILED', operationId: op.operationId, type: 'preflight_started' })
+      throw auditUnavailable()
+    }
+    let workspace = null
+    let minting = false
+    try {
+      if (stateRefusal) throw stateRefusal
+      if (refusal) throw refusal
+      const { target: t } = resolved
+      if (record && record.clusterUid !== t.profile.clusterUid) fail(409, 'CATALOG_RELEASE_FOREIGN', 'The cluster changed identity.')
+      const inputs = action === 'uninstall' ? null
+        // Input refusals (links, escapes, sizes, digests, refs) keep their code at the HTTP boundary (G3 S6, S23).
+        : await loadInputs({ sourceId: record?.sourceId ?? sourceId, appName: record?.app ?? appName, ref, environment: environment ?? undefined })
+          .catch(error => { throw mapError(error) })
+      if (inputs && inputs.app.spec.install.namespace !== 'selectable' && inputs.app.spec.install.namespace !== namespace) {
+        fail(422, 'CATALOG_CONTRACT_REFUSED', `This app installs only into ${inputs.app.spec.install.namespace}.`, [`spec.install.namespace is ${inputs.app.spec.install.namespace}.`])
+      }
+      const release = record?.release ?? inputs.app.spec.install.releaseName
+      op.base.release = release
+      const inputsEvent = inputs ? { sourceId: inputs.source.id, app: inputs.app.metadata.name, ref: inputs.ref, commit: inputs.commit, tree: inputs.tree,
+        chartDigest: inputs.chartDigest, values: inputs.values.map(value => ({ path: value.path, digest: value.digest })), environment: inputs.environment } : null
+      workspace = await helm.workspace()
+      minting = true
       const result = await withToken(op, t, mapping, anchorName, READ_BUDGET_SECONDS, async (credential) => {
         const kube = kubeFor(credential, t)
         let rendered = null
@@ -373,8 +394,13 @@ export function createLifecycleService({ store, sources, connector, native, helm
         observed: observed ? { revision: observed.latest.revision, status: observed.latest.status, digest: observed.digest } : null,
         liveUids: Object.fromEntries(liveUids), previousState: record?.state ?? null,
       })
-      await op.event('preflight_completed', { inputs: inputsEvent, revisionBefore: observed?.latest.revision ?? null,
-        observed: { objectSetDigest: rendered?.digest ?? null, confirmedChartDigest: rendered?.confirmedChartDigest ?? null, objects: plan.objects.length } })
+      try {
+        await op.event('preflight_completed', { inputs: inputsEvent, revisionBefore: observed?.latest.revision ?? null,
+          observed: { objectSetDigest: rendered?.digest ?? null, confirmedChartDigest: rendered?.confirmedChartDigest ?? null, objects: plan.objects.length } })
+      } catch {
+        plans.take(plan.id) // an unrecorded preflight never yields a usable plan
+        throw auditUnavailable()
+      }
       return {
         planId: plan.id, expiresAt: new Date(plan.expiresAt).toISOString(), action, release, namespace, clusterId,
         commit: inputs?.commit ?? record?.commit ?? null, tree: inputs?.tree ?? record?.tree ?? null, chartDigest: inputs?.chartDigest ?? record?.chartDigest ?? null,
@@ -386,11 +412,19 @@ export function createLifecycleService({ store, sources, connector, native, helm
       }
     } catch (error) {
       const mapped = mapError(error)
-      await op.event('preflight_rejected', { errorCode: mapped.code, observed: mapped.details ? { problems: mapped.details.slice(0, 50) } : null }).catch(() => {})
+      try {
+        // Refused before the token step: the anchor named by the start was never created; recorded absent (as for
+        // anchor-refused) so the reconciler never flags it.
+        if (anchorName && !minting) await op.event('anchor_absent', { anchorName, errorCode: 'anchor-not-created' })
+        await op.event('preflight_rejected', { errorCode: mapped.code, observed: mapped.details ? { problems: mapped.details.slice(0, 50) } : null })
+      } catch {
+        log({ event: 'CATALOG_AUDIT_WRITE_FAILED', operationId: op.operationId, type: 'preflight_rejected', code: mapped.code })
+        throw auditUnavailable()
+      }
       throw mapped
     } finally {
       running.delete(op.operationId)
-      await workspace.dispose().catch(() => {})
+      await workspace?.dispose().catch(() => {})
     }
   }
 
@@ -635,7 +669,10 @@ export function createLifecycleService({ store, sources, connector, native, helm
     await interrupt()
     const record = await store.get(deploymentId)
     if (!record || record.tenantId !== tenantId || !scope(record.clusterId, record.namespace)) fail(404, 'NOT_FOUND', 'Unknown deployment.')
-    const events = (await store.history(record.id)).filter(event => event.type !== 'preflight_rejected')
+    const all = await store.history(record.id)
+    // A rejected preflight, its start and anchor events included, is shown to the actor and Super Admins only (§10).
+    const rejectedOperations = new Set(all.filter(event => event.type === 'preflight_rejected').map(event => event.operationId))
+    const events = all.filter(event => !rejectedOperations.has(event.operationId))
     return { deployment: recordView(record), events: events.map(historyView) }
   }
   async function rejected({ context, superAdmin }) {

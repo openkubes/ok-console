@@ -52,6 +52,20 @@ function contract(name: string, make: () => Promise<Store> | Store) {
       expect((await store.get(record!.id))!).toMatchObject({ state: 'Deployed', revision: 2 })
       expect(await store.resolve(record!.id, { state: 'Deployed' }, { ...base(op3, { action: 'recheck' }), type: 'recheck' })).toBe(false)
     })
+    it('persists an early-refused preflight (M2 S-8): start without ServiceAccount or anchor, requested names, mapped code; no open anchor', async () => {
+      const store = await make()
+      const op = randomUUID()
+      const early = base(op, { serviceAccount: null, serviceAccountUid: null })
+      await store.event({ ...early, type: 'preflight_started', inputs: { sourceId: 's', app: 'podinfo', ref: 'v1', environment: 'dev' } })
+      await store.event({ ...early, type: 'preflight_rejected', errorCode: 'CATALOG_NO_PERSONAL_MAPPING' })
+      await store.event({ ...base(randomUUID()), type: 'preflight_rejected', errorCode: 'SOURCE_REF_NOT_FOUND' })
+      const own = await store.rejected('tenant', 'Local:editor')
+      expect(own.find(event => event.operationId === op)).toMatchObject({ type: 'preflight_rejected', errorCode: 'CATALOG_NO_PERSONAL_MAPPING',
+        serviceAccount: null, anchorName: null, tokenJti: null })
+      expect(own.map(event => event.errorCode)).toEqual(['SOURCE_REF_NOT_FOUND', 'CATALOG_NO_PERSONAL_MAPPING'])
+      expect(await store.rejected('tenant', 'Local:someone-else')).toEqual([])
+      expect((await store.openAnchors()).some(entry => entry.operationId === op)).toBe(false)
+    })
     it('lists open anchors: known UIDs to delete, unknown UIDs and UID conflicts terminal, absent ones closed', async () => {
       const store = await make()
       const [known, unknown, closed, conflict] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()]

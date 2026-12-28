@@ -22,8 +22,9 @@ function setup({ commits = { [C1]: podinfoFiles('v1'), [C2]: podinfoFiles('v2'),
   const git = fakeGit(commits, tags)
   const store = createMemoryLifecycleStore()
   const plans = createPlans({ now: () => clock.now })
+  const logged: Record<string, unknown>[] = []
   const service = createLifecycleService({ store, sources: git.sources, connector: git.connector, native, helm, tenantId: 'tenant',
-    protectedNamespaces: DEFAULT_PROTECTED_NAMESPACES, plans, kubeClient: fakeKubeClient(cluster), now: () => Date.now() })
+    protectedNamespaces: DEFAULT_PROTECTED_NAMESPACES, plans, kubeClient: fakeKubeClient(cluster), now: () => Date.now(), log: (entry: Record<string, unknown>) => logged.push(entry) })
   const ctx = (id: string) => contextOf(id)
   const preflight = (as: string, input: Record<string, unknown>) => service.preflight({ incoming: {}, context: ctx(as), clusterId: CLUSTER_ID,
     namespace: 'team-a', sourceId: git.source.id, app: 'podinfo', ref: 'v1', environment: 'dev', action: 'install', correlationId: 'c', ...input })
@@ -34,7 +35,7 @@ function setup({ commits = { [C1]: podinfoFiles('v1'), [C2]: podinfoFiles('v2'),
     return confirm('editor', plan.planId)
   }
   const types = (deploymentId: string) => store.events.filter(e => e.deployment_id === deploymentId).map(e => e.event_type)
-  return { cluster, helm, native, git, store, plans, service, preflight, confirm, recheck, installed, types, clock }
+  return { cluster, helm, native, git, store, plans, service, preflight, confirm, recheck, installed, types, clock, logged }
 }
 const code = async (promise: Promise<unknown>) => { try { await promise; return 'resolved' } catch (error) { return (error as LifecycleError).code } }
 const allAnchorsGone = (native: ReturnType<typeof fakeNative>) => native.anchors.size === 0
@@ -339,6 +340,128 @@ describe('token jti journal (M2 §6 step 5)', () => {
     expect(await code(s.preflight('editor', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
     expect(s.cluster.helmCalls.length).toBe(helmBefore)
     expect(allAnchorsGone(s.native)).toBe(true)
+  })
+})
+
+describe('preflight audit (M2 §8.4, §17 S-8)', () => {
+  type S = ReturnType<typeof setup>
+  const preflightTypes = (s: S, op: string) => s.store.events.filter(e => e.operation_id === op && e.event_type.startsWith('preflight_')).map(e => e.event_type)
+  const operationsOf = (s: S, types: string[]) => [...new Set(s.store.events.filter(e => types.includes(e.event_type)).map(e => e.operation_id))]
+  const failing = (s: S, type: string) => {
+    const event = s.store.event
+    s.store.event = async (e: Record<string, unknown>) => { if (e.type === type) throw new Error('database unavailable'); return event(e) }
+  }
+
+  it('every attributable preflight has a durable start before any step and exactly one outcome, early refusals included', async () => {
+    const s = setup()
+    const first = await s.installed()
+    const early = [
+      [() => s.preflight('admin', {}), 'CATALOG_NO_PERSONAL_MAPPING'],
+      [() => s.preflight('both', {}), 'CATALOG_MAPPING_AMBIGUOUS'],
+      [() => s.preflight('editor', { environment: 'nope' }), 'CATALOG_INPUT_ENVIRONMENT_UNKNOWN'],
+      [() => s.preflight('editor', { ref: 'not-listed' }), 'SOURCE_REF_NOT_FOUND'],
+    ] as const
+    for (const [run, expected] of early) expect(await code(run())).toBe(expected)
+    s.store.records.get(first.deploymentId)!.state = 'NeedsAttention'
+    expect(await code(s.preflight('editor', { action: 'upgrade', deploymentId: first.deploymentId, ref: 'v2' }))).toBe('CATALOG_RECHECK_REQUIRED')
+    s.store.records.get(first.deploymentId)!.state = 'Deployed'
+    expect(await code(s.preflight('editor', {}))).toBe('CATALOG_RELEASE_EXISTS')
+    await s.preflight('editor', { action: 'upgrade', deploymentId: first.deploymentId, ref: 'v2' })
+    const started = operationsOf(s, ['preflight_started'])
+    expect(operationsOf(s, ['preflight_started', 'preflight_rejected', 'preflight_completed']).sort()).toEqual([...started].sort())
+    for (const op of started) {
+      const types = preflightTypes(s, op)
+      expect(types[0]).toBe('preflight_started')
+      expect(types).toHaveLength(2)
+      expect(['preflight_completed', 'preflight_rejected']).toContain(types[1])
+    }
+    // Early refusals: no anchor created, no credential. Without a mapping the start names no anchor; with one, the named
+    // anchor is recorded absent (never created) and the reconciler has nothing to do.
+    const rejected = s.store.events.filter(e => e.event_type === 'preflight_rejected')
+    const earlyOps = rejected.filter(e => e.error_code !== 'CATALOG_RELEASE_EXISTS').map(e => e.operation_id)
+    expect(rejected.map(e => e.error_code)).toEqual(['CATALOG_NO_PERSONAL_MAPPING', 'CATALOG_MAPPING_AMBIGUOUS', 'CATALOG_INPUT_ENVIRONMENT_UNKNOWN',
+      'SOURCE_REF_NOT_FOUND', 'CATALOG_RECHECK_REQUIRED', 'CATALOG_RELEASE_EXISTS'])
+    const shape = (op: string) => s.store.events.filter(e => e.operation_id === op).map(e => e.event_type)
+    for (const op of earlyOps.slice(0, 2)) expect(shape(op)).toEqual(['preflight_started', 'preflight_rejected'])
+    for (const op of earlyOps.slice(2)) expect(shape(op)).toEqual(['preflight_started', 'anchor_absent', 'preflight_rejected'])
+    expect(s.store.events.filter(e => earlyOps.includes(e.operation_id) && e.event_type === 'anchor_absent').every(e => e.error_code === 'anchor-not-created' && !e.anchor_uid)).toBe(true)
+    const mintsBefore = s.native.log.length
+    expect(await s.store.openAnchors()).toEqual([])
+    await s.service.reconcileAnchors()
+    expect(s.store.events.some(e => e.event_type === 'cleanup_required')).toBe(false)
+    expect(s.native.log.length).toBe(mintsBefore)
+    // Attribution: the mapping refusal has no ServiceAccount; the others name it and the anchor before the anchor exists.
+    const startOf = (op: string) => s.store.events.find(e => e.operation_id === op && e.event_type === 'preflight_started')!
+    expect(startOf(earlyOps[0])).toMatchObject({ service_account: null, anchor_name: null, actor_id: expect.stringContaining('admin') })
+    expect(startOf(earlyOps[2])).toMatchObject({ service_account: 'ok-dev-editor', anchor_name: expect.stringMatching(/^ok-dev-editor-cred-/) })
+    expect(startOf(earlyOps[4])).toMatchObject({ deployment_id: first.deploymentId, release_name: 'podinfo', action: 'upgrade' })
+  })
+
+  it('audit events are sanitized: requested names bounded and printable, mapped codes only, no raw errors or tokens', async () => {
+    const s = setup()
+    expect(await code(s.preflight('editor', { ref: `v9\u0000\n${'x'.repeat(400)}`, environment: 'dev\u001b[31m' }))).toBe('SOURCE_REF_NOT_FOUND')
+    const start = s.store.events.find(e => e.event_type === 'preflight_started')!
+    const inputs = start.inputs as Record<string, string>
+    expect(inputs.ref).toMatch(/^v9x+$/)
+    expect(inputs.ref.length).toBeLessThanOrEqual(253)
+    expect(inputs.environment).toBe('dev[31m')
+    expect(Object.keys(inputs).sort()).toEqual(['app', 'environment', 'ref', 'sourceId'])
+    expect(JSON.stringify(s.store.events)).not.toMatch(/No tag or branch|token-ok-dev|\\u0000/)
+  })
+
+  it('fails closed when the start cannot be recorded: no Git read, no anchor, no credential, no event', async () => {
+    const s = setup()
+    let gitReads = 0
+    const resolve = s.git.connector.resolve
+    s.git.connector.resolve = async (...args: Parameters<typeof resolve>) => { gitReads += 1; return resolve(...args) }
+    failing(s, 'preflight_started')
+    expect(await code(s.preflight('editor', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    expect(await code(s.preflight('admin', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    expect(gitReads).toBe(0)
+    expect(s.native.log).toEqual([])
+    expect(s.store.events).toHaveLength(0)
+    expect(s.service.running.size).toBe(0)
+    expect(s.logged).toContainEqual(expect.objectContaining({ event: 'CATALOG_AUDIT_WRITE_FAILED', type: 'preflight_started' }))
+  })
+
+  it('an unrecordable rejection is not reported as a refusal; the failure is logged without detail', async () => {
+    const s = setup()
+    failing(s, 'preflight_rejected')
+    expect(await code(s.preflight('admin', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    expect(await code(s.preflight('editor', { environment: 'nope' }))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    expect(s.logged.filter(e => e.event === 'CATALOG_AUDIT_WRITE_FAILED').map(e => e.code)).toEqual(['CATALOG_NO_PERSONAL_MAPPING', 'CATALOG_INPUT_ENVIRONMENT_UNKNOWN'])
+    expect(JSON.stringify(s.logged)).not.toMatch(/database|token-|environment "nope"/)
+    expect(allAnchorsGone(s.native)).toBe(true)
+  })
+
+  it('an unrecordable completion yields no usable plan; anchors are deleted and the rejection is recorded', async () => {
+    const s = setup()
+    const ids: string[] = []
+    const put = s.plans.put
+    s.plans.put = (plan: Parameters<typeof put>[0]) => { const stored = put(plan); ids.push(stored.id); return stored }
+    failing(s, 'preflight_completed')
+    expect(await code(s.preflight('editor', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    expect(ids).toHaveLength(1)
+    expect(s.plans.take(ids[0])).toBeNull()
+    expect(allAnchorsGone(s.native)).toBe(true)
+    expect(s.store.events.filter(e => e.event_type === 'preflight_rejected').map(e => e.error_code)).toEqual(['CATALOG_AUDIT_UNAVAILABLE'])
+    expect(s.cluster.helmCalls).toEqual([])
+  })
+
+  it('a rejected preflight on a deployment stays out of its history, start and anchors included; the actor and Super Admins see it', async () => {
+    const s = setup()
+    const first = await s.installed()
+    s.cluster.forbidden.add('team-a')
+    expect(await code(s.preflight('viewer', { action: 'upgrade', deploymentId: first.deploymentId, ref: 'v2' }))).toBe('CATALOG_KUBERNETES_REFUSED')
+    s.cluster.forbidden.delete('team-a')
+    const refusedOp = s.store.events.find(e => e.event_type === 'preflight_rejected')!.operation_id
+    expect(s.store.events.filter(e => e.operation_id === refusedOp && e.deployment_id === first.deploymentId).length).toBeGreaterThan(1)
+    const history = await s.service.history({ scope: () => true, deploymentId: first.deploymentId })
+    expect(history.events.some((e: { operationId: string }) => e.operationId === refusedOp)).toBe(false)
+    expect(history.events.map((e: { type: string }) => e.type)).toContain('operation_outcome')
+    expect(await s.service.rejected({ context: contextOf('viewer'), superAdmin: false })).toHaveLength(1)
+    expect(await s.service.rejected({ context: contextOf('editor'), superAdmin: false })).toHaveLength(0)
+    expect(await s.service.rejected({ context: contextOf('root'), superAdmin: true })).toHaveLength(1)
   })
 })
 

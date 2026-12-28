@@ -139,7 +139,14 @@ describe('per-installation branding assets', () => {
       schema: 'openkubes.console.installation/v1',
       branding: brandingDocument,
       deploymentPolicy: { schema: 'openkubes.console.deployment-policy/v1', policy: 'default', clusterLifecycle: true },
+      release: null,
     })
+  })
+
+  // Console v1.2.4 WP03: the verified release travels in the same document; no new endpoint.
+  it('embeds the release version the server verified at start', async () => {
+    const baseUrl = await start({ apiHandler: vi.fn(), ...staticIo(), release: '1.2.4' })
+    expect(installationOf(await (await fetch(`${baseUrl}/`)).text()).release).toBe('1.2.4')
   })
 
   it('keeps index.html unbranded without configuration, adding only the installation data', async () => {

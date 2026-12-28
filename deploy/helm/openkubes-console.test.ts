@@ -384,6 +384,17 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     expect(envOf(['addOns.enabled=null']).OK_CONSOLE_ADDONS ?? '').toBe('')
   })
 
+  it('App Catalog M2: a memory-backed, size-limited Helm work directory only with app-catalog enabled', () => {
+    const podOf = (sets: string[] = []) => one(render(modes.bundled, sets), 'Deployment', 'qa-console').spec.template.spec
+    const plain = podOf()
+    expect(plain.volumes.map((volume: K8s) => volume.name)).not.toContain('catalog-work')
+    expect(plain.containers[0].volumeMounts.map((mount: K8s) => mount.name)).not.toContain('catalog-work')
+    const enabled = podOf(['addOns.enabled={app-catalog}'])
+    expect(enabled.volumes).toContainEqual({ name: 'catalog-work', emptyDir: { medium: 'Memory', sizeLimit: '64Mi' } })
+    expect(enabled.containers[0].volumeMounts).toContainEqual({ name: 'catalog-work', mountPath: '/run/ok-console/catalog' })
+    expect(enabled.containers[0].securityContext.readOnlyRootFilesystem).toBe(true)
+  })
+
   it('installs with no values at all: default image, localhost origin, bundled PostgreSQL, browser setup', () => {
     // A release pins observer.image in values.yaml; this stands in for that pin.
     const docs = render([], [observerImage])

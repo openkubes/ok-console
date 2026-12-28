@@ -42,7 +42,7 @@ import { isOrdinarySession, loadSecurityPolicy, securityLifetimesFor, securityPo
 import { PostgresSessionStore } from './postgresSessionStore.mjs'
 import { sessionMeetsRequiredAmr, validateSessionCreationInput, validSessionString } from './session.mjs'
 import { federatedEntries, nativeEntries } from './directory.mjs'
-import { gatewayAssignment, nativeAssignments, UNRESTRICTED_INVENTORY } from './assignments.mjs'
+import { gatewayAssignment, nativeAssignments, ownEntries, UNRESTRICTED_INVENTORY } from './assignments.mjs'
 import { createKubernetesDecisions } from './kubernetesDecisions.mjs'
 
 const { Pool } = pg
@@ -461,6 +461,8 @@ export const createSessionRuntime = async ({
   let enrollment = null
   let kubeconfig = null
   let nativeAccess = null
+  // App Catalog M2: the native personal-access surface (personal mapping, per-operation token, UID-scoped anchor delete).
+  let nativePersonal = null
   let localGateway = null
   // R1 assignment entries: native account mappings (startup configuration) + the Local Gateway operator (re-read per call).
   let assignments = async () => []
@@ -779,6 +781,7 @@ export const createSessionRuntime = async ({
         void accessAssignments?.reconcile().catch(() => {})
       }, 15_000)
       timer.unref?.()
+      nativePersonal = access.personal
       nativeAccess = { handler: access.handler, close: () => { clearInterval(timer); registry.stopAll() } }
     }
   }
@@ -864,6 +867,8 @@ export const createSessionRuntime = async ({
       requireDurableAudit: kubernetesLocal }).retireLocal({ keepClusterUid: localKeep, requestId: randomUUID() })
       .catch(() => console.error(JSON.stringify({ event: 'NATIVE_LOCAL_RETIRE_FAILED' })))
   }
+  // App Catalog M2 (032): required only where the lifecycle is offered (app-catalog with native personal access).
+  if (appCatalogEnabled && nativePersonal) requiredRelations.push('ok_console.catalog_deployments', 'ok_console.catalog_operation_events')
   return {
     mode,
     enrollment,
@@ -878,7 +883,32 @@ export const createSessionRuntime = async ({
     investigationAuthorizer,
     // App Catalog M1: sources sealed with the session envelope codec; only catalog.sources.manage changes them.
     ...(appCatalogEnabled ? { appCatalog: { pool, codec, identity, installation: JSON.stringify([environmentId, tenantId]),
-      authorize: (request, permission) => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(permission)) } } : {}),
+      authorize: (request, permission) => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(permission)),
+      // App Catalog M2: offered only with native personal access; otherwise the catalog stays read-only (M1).
+      lifecycle: nativePersonal ? { native: nativePersonal, tenantId, protectedNamespaces,
+        superAdmin: (context) => context.permissions.includes(UNRESTRICTED_INVENTORY),
+        // R1: list on apps/deployments in that cluster and namespace, or inventory.all. Fail closed.
+        scopeFor: async (context) => {
+          if (context.permissions.includes(UNRESTRICTED_INVENTORY)) return () => true
+          const identity = { id: context.subject.id, identitySource: context.subject.method }
+          let entries = []
+          try { entries = ownEntries(await assignments(), identity, context.scope) } catch { entries = [] }
+          let permitted = () => false
+          try { permitted = await decisions(entries) } catch { permitted = () => false }
+          return (clusterId, namespace) => entries.some(item => item.clusterId === clusterId && item.namespace === namespace) &&
+            permitted(clusterId, namespace, 'deployments') === true
+        },
+        // The reader's own assigned clusters and namespaces with native access (the install drawer's choices).
+        targetsFor: async (context) => {
+          let entries = []
+          try { entries = ownEntries(await assignments(), { id: context.subject.id, identitySource: context.subject.method }, context.scope) } catch { entries = [] }
+          const byCluster = new Map()
+          for (const item of entries) {
+            if (!item.namespace || !nativePersonal.clusterUidOf(item.clusterId)) continue
+            byCluster.set(item.clusterId, new Set([...(byCluster.get(item.clusterId) ?? []), item.namespace]))
+          }
+          return [...byCluster].map(([clusterId, namespaces]) => ({ clusterId, namespaces: [...namespaces].sort() }))
+        } } : null } } : {}),
     ...(env.OK_CONSOLE_OKAI_ENABLED === 'true' ? { okai: { pool, codec, identity,
       authorize: request => currentOkai(sessionStore.authorizeContext(request.headers.cookie, authorizationRequest('okai.settings.manage'))) } } : {}),
     oidcHandler,

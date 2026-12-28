@@ -55,7 +55,8 @@ function fakeCluster() {
       if (method === 'POST' && minted) {
         const ref = (body as unknown as { spec: { boundObjectRef: { name: string, uid: string }, expirationSeconds: number } }).spec
         const now = Math.floor(Date.now() / 1000)
-        return { status: 201, json: { status: { token: jwt({ sub: `system:serviceaccount:openkubes-access:${minted[1]}`, aud: [AUD], iat: now, exp: now + ref.expirationSeconds,
+        return { status: 201, json: { status: { expirationTimestamp: new Date((now + ref.expirationSeconds) * 1000).toISOString(),
+          token: jwt({ sub: `system:serviceaccount:openkubes-access:${minted[1]}`, aud: [AUD], iat: now, exp: now + ref.expirationSeconds,
           'kubernetes.io': { namespace: 'openkubes-access', serviceaccount: { name: minted[1], uid: SA_UID[minted[1]] }, secret: { name: ref.boundObjectRef.name, uid: ref.boundObjectRef.uid } } }) } } }
       }
       if (method === 'POST' && path === '/apis/authorization.k8s.io/v1/namespaces/kube-system/localsubjectaccessreviews') {
@@ -146,10 +147,10 @@ function memoryStore(accounts: Record<string, { enabled: boolean, superAdmin: bo
 }
 
 async function setup({ superAdmin = false, ready = true, prepare = 'ok' as 'ok' | 'stale' | 'revoked' | 'throws', issuance = true,
-  consoleMapping = async (...args: [string, unknown]) => { void args; return undefined as unknown } } = {}) {
+  fileAccounts = [] as unknown[], consoleMapping = async (...args: [string, unknown]) => { void args; return undefined as unknown } } = {}) {
   const profiles = await loadKubeconfigProfiles('/mounted/profiles.json', new Map([[route.id, route]]), async () => Buffer.from(JSON.stringify([{
     ...base, nativeIssuer: { enabled: true, enrollmentId: id(1), serviceAccount: { name: 'console-issuer', uid: id(2) }, seedFile: '/run/secrets/issuer',
-      lifetimeSeconds: 3600, accounts: [],
+      lifetimeSeconds: 3600, accounts: fileAccounts,
       ...(superAdmin ? { superAdmin: { serviceAccount: { name: 'ok-super-admin', uid: SA_UID['ok-super-admin'] } } } : {}) } }])))
   const profile = profiles.get(route.id)!
   const cluster = fakeCluster()
@@ -186,7 +187,8 @@ async function setup({ superAdmin = false, ready = true, prepare = 'ok' as 'ok' 
       headers: { cookie: 'c', origin: ORIGIN, 'x-csrf-token': CSRF } } as never, response: response as never })
     return { status, headers, body, json: (() => { try { return JSON.parse(body) } catch { return undefined } })() }
   }
-  return { access, call, cluster, store, state, mode, clock }
+  const contextOf = (as = DEV) => { who = as; return context() }
+  return { access, call, cluster, store, state, mode, clock, contextOf, issuer }
 }
 
 // A Console assignment of DEV on the cluster (as accessAssignments.mapping returns it); the test checks it never changes.
@@ -445,5 +447,87 @@ describe('Local Cluster native access', () => {
     expect((await (await setupLocal()).call('GET', '-availability', ROOT)).json).toEqual({ error: { code: 'NOT_PROVISIONED' } })
     const enabled = await setupLocal({ superAdmin: true })
     expect((await enabled.call('GET', '-availability', ROOT)).json).toMatchObject({ available: true, access: 'cluster-admin' })
+  })
+})
+
+// App Catalog M2 §6: the personal Developer mapping and the per-operation token (fake API server).
+describe('catalog personal access', () => {
+  const incoming = { headers: { cookie: 'c' } } as never
+  it('resolves the personal Console mapping; the shared Super Admin mapping is skipped', async () => {
+    const { consoleMapping } = assignment()
+    const { access, contextOf } = await setup({ superAdmin: true, consoleMapping })
+    const dev = await access.personal.resolve(clusterId, incoming, contextOf(DEV))
+    expect(dev.mapping.serviceAccount).toEqual({ name: 'ok-dev-0123456789ab', uid: SA_UID['ok-dev-0123456789ab'] })
+    expect(dev.target.profile.clusterUid).toBeTruthy()
+    // ROOT is an enabled Super Admin with the owner switch on: kubeconfig issuance would map it, the catalog never does.
+    expect(await access.personal.resolve(clusterId, incoming, contextOf(ROOT))).toEqual({ refused: 'no-mapping' })
+  })
+  it('refuses ambiguous (file and Console) and missing mappings', async () => {
+    const { consoleMapping } = assignment()
+    const file = { providerId: 'installation-local', subjectId: DEV, serviceAccount: { name: 'ok-dev-file', uid: id(3) } }
+    const both = await setup({ fileAccounts: [file], consoleMapping })
+    expect(await both.access.personal.resolve(clusterId, incoming, both.contextOf(DEV))).toEqual({ refused: 'ambiguous' })
+    const none = await setup()
+    expect(await none.access.personal.resolve(clusterId, incoming, none.contextOf(DEV))).toEqual({ refused: 'no-mapping' })
+    const fileOnly = await setup({ fileAccounts: [file] })
+    expect((await fileOnly.access.personal.resolve(clusterId, incoming, fileOnly.contextOf(DEV))).mapping.serviceAccount.name).toBe('ok-dev-file')
+  })
+  it('follows the kubeconfig fence (stale observation, unready issuer)', async () => {
+    const { consoleMapping } = assignment()
+    const stale = await setup({ prepare: 'stale', consoleMapping })
+    expect(await stale.access.personal.resolve(clusterId, incoming, stale.contextOf(DEV))).toEqual({ refused: 'cluster-not-current' })
+    const starting = await setup({ ready: false, consoleMapping })
+    expect(await starting.access.personal.resolve(clusterId, incoming, starting.contextOf(DEV))).toEqual({ refused: 'issuer-starting' })
+  })
+  it('mints a 600 s token bound to the journaled anchor; onAnchor runs before the TokenRequest', async () => {
+    const { consoleMapping } = assignment()
+    const { access, contextOf, cluster } = await setup({ consoleMapping })
+    const { target, mapping } = await access.personal.resolve(clusterId, incoming, contextOf(DEV))
+    const order: string[] = []
+    const original = cluster.call
+    const anchorName = `ok-dev-0123456789ab-cred-${'a'.repeat(32)}`
+    const issuer = { ...target.issuer, call: async (req: { method: string, path: string, body?: never }) => { order.push(`${req.method} ${req.path.split('/').pop()}`); return original(req) } }
+    const minted = await access.personal.mint({ ...target, issuer }, mapping, { anchorName, operationId: id(9), minRemainingSeconds: 450,
+      onAnchor: async (uid: string) => { order.push(`anchor ${uid === cluster.secrets.get(anchorName)}`) } })
+    expect(order).toEqual(['POST secrets', 'anchor true', 'POST token'])
+    expect(minted.requestedSeconds).toBe(600)
+    expect(minted.actualSeconds).toBe(600)
+    expect(cluster.authenticate(minted.token)).toBe(200)
+    expect(await access.personal.deleteAnchor(clusterId, anchorName, minted.anchorUid)).toBe('absent')
+    expect(cluster.authenticate(minted.token)).toBe(401)
+    // An unknown UID is never deleted by name: the precondition fails (conflict) and the Secret stays.
+    cluster.secrets.set(anchorName, id(77))
+    const conflicting = { ...target.issuer, call: async (req: { method: string, path: string, body?: { preconditions?: { uid: string } } }) =>
+      req.method === 'DELETE' && req.body?.preconditions?.uid !== cluster.secrets.get(anchorName) ? { status: 409, json: { kind: 'Status', reason: 'Conflict' } } : original(req as never) }
+    const { deleteAnchorByUid } = await import('./service.mjs')
+    expect(await deleteAnchorByUid(conflicting, anchorName, id(78))).toBe('conflict')
+    expect(cluster.secrets.get(anchorName)).toBe(id(77))
+  })
+  it('refuses overlong, insufficient-lifetime and mismatched tokens; reports lost and refused anchors', async () => {
+    const { consoleMapping } = assignment()
+    const { access, contextOf, cluster } = await setup({ consoleMapping })
+    const { target, mapping } = await access.personal.resolve(clusterId, incoming, contextOf(DEV))
+    const anchorName = `ok-dev-0123456789ab-cred-${'b'.repeat(32)}`
+    const withToken = (mutate: (claims: Record<string, unknown>, status: Record<string, unknown>) => void) => ({ ...target.issuer, call: async (req: { method: string, path: string, body?: never }) => {
+      const result = await cluster.call(req)
+      if (req.path.endsWith('/token')) {
+        const claims = claimsOf(result.json.status.token)
+        const status: Record<string, unknown> = {}
+        mutate(claims, status)
+        status.expirationTimestamp ??= new Date(claims.exp * 1000).toISOString()
+        return { status: 201, json: { status: { token: jwt(claims), ...status } } }
+      }
+      return result
+    } })
+    const mint = (issuer: unknown, minRemainingSeconds = 450) => access.personal.mint({ ...target, issuer }, mapping, { anchorName, operationId: id(9), minRemainingSeconds, onAnchor: async () => {} })
+    await expect(mint(withToken(() => {}))).resolves.toMatchObject({ actualSeconds: 600 })
+    await expect(mint(withToken(claims => { claims.exp = (claims.iat as number) + 3600 }))).rejects.toMatchObject({ reason: 'overlong' })
+    await expect(mint(withToken(claims => { claims.exp = claims.iat }))).rejects.toMatchObject({ reason: 'overlong' })
+    await expect(mint(withToken(claims => { claims.iat = (claims.iat as number) - 300; claims.exp = (claims.exp as number) - 300 }))).rejects.toMatchObject({ reason: 'insufficient-lifetime' })
+    await expect(mint(withToken((claims, status) => { status.expirationTimestamp = new Date((claims.exp as number) * 1000 + 60_000).toISOString() }))).rejects.toMatchObject({ reason: 'claims-mismatch' })
+    await expect(mint(withToken(claims => { (claims['kubernetes.io'] as { serviceaccount: { uid: string } }).serviceaccount.uid = id(99) }))).rejects.toMatchObject({ reason: 'claims-mismatch' })
+    await expect(mint({ ...target.issuer, call: async () => { throw new Error('ECONNRESET') } })).rejects.toMatchObject({ reason: 'anchor-unknown' })
+    await expect(mint({ ...target.issuer, call: async () => ({ status: 403, json: {} }) })).rejects.toMatchObject({ reason: 'anchor-refused' })
+    await expect(mint({ ...target.issuer, call: async () => ({ status: 500, json: {} }) })).rejects.toMatchObject({ reason: 'anchor-unknown' })
   })
 })

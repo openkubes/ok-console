@@ -4,7 +4,6 @@ import { createGitConnector } from '../gitConnector/connector.mjs'
 import { createPostgresSourceStore } from '../appCatalog/sourcesStore.mjs'
 import { authorizedSnapshot } from '../authorizedSnapshot.mjs'
 import { ownEntries } from '../security/assignments.mjs'
-import { reviewRequest, serviceAccountPrincipal } from '../security/kubernetesDecisions.mjs'
 import { validateCsrf } from '../security/session.mjs'
 import { createSkills, Refusal } from './governance.ts'
 import { skillsHttp } from './http.mjs'
@@ -25,21 +24,19 @@ function qualification(raw) {
   return q
 }
 
-// The Producer inventory is list-derived. Require list AND the named get from the skill,
-// both for the same native principal. No issuer GET or personal credential issuance.
+// The Producer inventory is list-derived. Require list AND the named get from the skill, both for the same native
+// ServiceAccount, through the shared R1 decision source (uncached, fail closed). No issuer GET or credential issuance.
+// Local Gateway (User) principals and cluster-wide assignments without a namespace are not reviewed and deny.
 async function review(access, context, scope, target) {
   const identity = { id: context.subject.id, identitySource: context.subject.method }
   const matches = ownEntries(await access.assignments(), identity, scope)
     .filter(row => row.clusterId === target.cluster && row.namespace === target.namespace)
   const principal = matches[0]?.principal
   requireAccess(matches.length === 1 && principal?.kind === 'ServiceAccount' && principal.uid && principal.name)
-  for (const verb of ['list', 'get']) {
-    const query = reviewRequest(target.namespace, serviceAccountPrincipal(principal), { group: 'apps', resource: 'deployments' })
-    if (verb === 'get') Object.assign(query.body.spec.resourceAttributes, { verb, name: target.deployment })
-    const response = await access.review(target.cluster, query)
-    const result = response?.json?.status
-    requireAccess(response?.status === 201 && result?.allowed === true && !result.denied && !result.evaluationError)
-  }
+  const account = { name: principal.name, uid: principal.uid }
+  requireAccess(await access.decide(target.cluster, target.namespace, account, { verb: 'list', group: 'apps', resource: 'deployments' }) === true)
+  requireAccess(await access.decide(target.cluster, target.namespace, account,
+    { verb: 'get', group: 'apps', resource: 'deployments', name: target.deployment }) === true)
   return JSON.stringify([principal.name, principal.uid, scope.environmentId, scope.tenantIds])
 }
 

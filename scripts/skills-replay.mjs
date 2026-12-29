@@ -7,6 +7,7 @@ import { createGitConnector } from '../bff/gitConnector/connector.mjs'
 import { createSmartHttpTransport } from '../bff/gitConnector/smartHttp.mjs'
 import { OpenKubesObservedStateAdapter, OPENKUBES_QUERY_VERSION } from '../bff/adapters/openKubesObservedState.mjs'
 import { authorizeSecurityContext } from '../bff/security/authorization.mjs'
+import { createKubernetesDecisions } from '../bff/security/kubernetesDecisions.mjs'
 import { digestSessionValue } from '../bff/security/session.mjs'
 import { createSkillsRuntime } from '../bff/skills/runtime.mjs'
 
@@ -56,11 +57,14 @@ export async function replay({ bytes = read(path), origin = 'http://127.0.0.1:52
           { permission, environmentId: 'openkubes-management', tenantId: 'platform' }, now))
         return { decision: checks.find(x => !x.allowed) ?? checks[0], context: { ...context, csrfDigest: digestSessionValue(owner) } }
       },
+      // Simulated Kubernetes API answer for the native issuer call; tests may replace it.
       async review(cluster, query) {
         reviews.push({ cluster, query })
         return { status: 201, json: { status: { allowed: true } } }
       },
     }
+    // The real shared R1 decision source decides; only the issuer's HTTP answer is simulated.
+    access.decide = createKubernetesDecisions({ call: (cluster, query) => access.review(cluster, query) }).decideOnce
     const sessionRuntime = { expectedOrigin: origin, skillAccess: access, appCatalog: {} }
     const store = { get: async id => id === repo.id ? repo : null }
     const handler = createSkillsRuntime({ env, sessionRuntime, store, source, connector, now })

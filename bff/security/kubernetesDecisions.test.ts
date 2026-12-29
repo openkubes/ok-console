@@ -49,6 +49,45 @@ describe('R1 Kubernetes decisions (LocalSubjectAccessReview)', () => {
     expect(permitted('cluster-a', 'ns-a', 'deployments')).toBe(true)
   })
 
+  it('OK-270 decideOnce: one uncached review with the same principal binding, allowlisted attributes only', async () => {
+    const call = vi.fn(async () => allow(true))
+    const decisions = createKubernetesDecisions({ call })
+    const account = { name: 'dev-a', uid: 'uid-a' }
+    expect(await decisions.decideOnce('cluster-a', 'ns-a', account, { verb: 'get', group: 'apps', resource: 'deployments', name: 'web' })).toBe(true)
+    expect(await decisions.decideOnce('cluster-a', 'ns-a', account, { verb: 'get', group: 'apps', resource: 'deployments', name: 'web' })).toBe(true)
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(call.mock.calls[0]).toEqual(['cluster-a', { ...reviewRequest('ns-a', serviceAccountPrincipal(account), RESOURCES.deployments),
+      body: { apiVersion: 'authorization.k8s.io/v1', kind: 'LocalSubjectAccessReview', spec: { ...serviceAccountPrincipal(account),
+        resourceAttributes: { namespace: 'ns-a', verb: 'get', group: 'apps', resource: 'deployments', name: 'web' } } } }])
+    call.mockClear()
+    for (const [namespace, who, attributes] of [
+      ['ns-a', account, { verb: 'create', group: 'apps', resource: 'deployments' }],
+      ['ns-a', account, { verb: 'get', group: '', resource: 'secrets' }],
+      ['ns-a', account, { verb: 'get', group: 'apps', resource: 'deployments', name: '../x' }],
+      ['ns-a', account, { verb: 'get', group: 'apps', resource: 'deployments', subresource: 'scale' }],
+      ['', account, { verb: 'list', group: 'apps', resource: 'deployments' }],
+      ['ns-a', { name: 'dev-a' }, { verb: 'list', group: 'apps', resource: 'deployments' }],
+    ] as const) expect(await decisions.decideOnce('cluster-a', namespace, who, attributes)).toBe(false)
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it('OK-270 decideOnce: unready issuer, errors, evaluationError and saturation deny', async () => {
+    const account = { name: 'dev-a', uid: 'uid-a' }
+    const attrs = { verb: 'list', group: 'apps', resource: 'deployments' }
+    expect(await createKubernetesDecisions({ call: async () => allow(true), ready: () => false }).decideOnce('cluster-a', 'ns-a', account, attrs)).toBe(false)
+    expect(await createKubernetesDecisions({ call: async () => { throw new Error('timeout') } }).decideOnce('cluster-a', 'ns-a', account, attrs)).toBe(false)
+    expect(await createKubernetesDecisions({ call: async () => ({ status: 201, json: { status: { allowed: true, evaluationError: 'x' } } }) })
+      .decideOnce('cluster-a', 'ns-a', account, attrs)).toBe(false)
+    let release = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const decisions = createKubernetesDecisions({ concurrency: 2, call: async () => { await gate; return allow(true) } })
+    const pending = [decisions.decideOnce('cluster-a', 'ns-a', account, attrs), decisions.decideOnce('cluster-a', 'ns-a', account, attrs)]
+    expect(await decisions.decideOnce('cluster-a', 'ns-a', account, attrs)).toBe(false)
+    release()
+    expect(await Promise.all(pending)).toEqual([true, true])
+    expect(await decisions.decideOnce('cluster-a', 'ns-a', account, attrs)).toBe(true)
+  })
+
   it('never reviews Gateway users, namespace-less or malformed principals (they stay denied)', async () => {
     const call = vi.fn(async () => allow(true))
     const permitted = await createKubernetesDecisions({ call })([entry(null), entry('ns-a', { kind: 'User', name: 'ok-access:x' }), entry('ns-a', { kind: 'ServiceAccount', name: 'x' })])

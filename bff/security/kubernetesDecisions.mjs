@@ -26,6 +26,10 @@ export const NATIVE_CONCURRENCY = 8
 export const GATEWAY_CONCURRENCY = 4
 export const MAX_DECISIONS_PER_REQUEST = Object.keys(RESOURCES).length * MAX_ASSIGNED_NAMESPACES_PER_REQUEST
 const ACCESS_NAMESPACE = 'openkubes-access'
+// decideOnce accepts only these verbs, a resource kind from RESOURCES and Kubernetes object names.
+export const ONCE_VERBS = Object.freeze(['get', 'list'])
+const DNS_LABEL = /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/
+const DNS_SUBDOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)*$/
 
 /** The exact ServiceAccount principal Kubernetes authenticates for a native credential. */
 export const serviceAccountPrincipal = ({ name, uid }) => ({
@@ -94,6 +98,28 @@ export function createKubernetesDecisions({ call, ready = () => true, ttlMs = DE
     }
     await Promise.all(Array.from({ length: concurrency }, next))
     return (clusterId, namespace, key) => allowed.has(`${clusterId}\0${namespace}\0${key}`)
+  }
+  // One uncached decision for one explicit request (OK-270 Skills: list for the inventory, then get on the named
+  // Deployment, before the read and again before disclosure). Same principal binding (ServiceAccount name and UID),
+  // readiness gate, call path and fail-closed rule as the cached path. Only allowlisted attributes are reviewed, and at
+  // most `concurrency` single decisions are in flight process-wide; beyond that the request denies instead of queuing.
+  let onceInFlight = 0
+  permittedFor.decideOnce = async (clusterId, namespace, account, attributes) => {
+    const { verb, group, resource, name } = attributes ?? {}
+    if (!ONCE_VERBS.includes(verb) || !Object.values(RESOURCES).some(kind => kind.group === group && kind.resource === resource)
+      || typeof namespace !== 'string' || !DNS_LABEL.test(namespace) || typeof account?.name !== 'string' || !account.name
+      || typeof account.uid !== 'string' || !account.uid || (name !== undefined && (typeof name !== 'string' || !DNS_SUBDOMAIN.test(name)))
+      || Object.keys(attributes).some(key => !['verb', 'group', 'resource', 'name'].includes(key))) return false
+    let live = false
+    try { live = ready(clusterId) === true } catch { live = false }
+    if (!live) { dropFrom(cache, clusterId); return false }
+    if (onceInFlight >= concurrency) return false
+    onceInFlight++
+    try {
+      const review = reviewRequest(namespace, serviceAccountPrincipal(account), { group, resource })
+      Object.assign(review.body.spec.resourceAttributes, { verb }, name === undefined ? {} : { name })
+      return allowedBy(await call(clusterId, review))
+    } catch { return false } finally { onceInFlight-- }
   }
   permittedFor.forget = (clusterId, serviceAccountName) =>
     dropFrom(cache, clusterId, serviceAccountName === undefined ? undefined : serviceAccountPrincipal({ name: serviceAccountName }).user)

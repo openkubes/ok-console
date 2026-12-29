@@ -4,7 +4,7 @@
 #
 #   KUBECONFIG=<disposable cluster> OLD_CHART=<published ok-console-1.2.6.tgz> OUT=<0700 dir> \
 #     deploy/helm/upgrade-matrix/matrix.sh <profile>...
-#   profiles: p1a p1b p1h p1h-host p3 p234 negatives
+#   profiles: p1a p1b p1h p1h-host p3 p234 negatives p5
 #
 # Never point KUBECONFIG at a shared or production cluster: the script creates and deletes namespaces, cluster RBAC
 # for its namespaces and a scoped deployer ServiceAccount.
@@ -158,6 +158,86 @@ negatives() { # never mint on upgrade; never re-issue the observer trust implici
   kubectl -n $ns delete secret "$REL-observer-client" >/dev/null
   refused $ns "observer trust pair"
   cleanup $ns
+}
+
+served() { # serial of the certificate Traefik serves for host $2 (a throwaway client Pod in namespace $1)
+  kubectl -n "$1" run "tls-probe-$RANDOM" --rm -i --restart=Never --quiet --image=alpine/openssl:3.3.2 --command -- \
+    sh -c "openssl s_client -connect traefik.kube-system.svc:443 -servername $2 </dev/null 2>/dev/null | openssl x509 -noout -serial" \
+    2>/dev/null | grep -o 'serial=.*'
+}
+
+cert_manager() { # cert-manager plus a private CA ClusterIssuer (disposable)
+  helm upgrade --install cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.16.2 \
+    -n cert-manager --create-namespace --set crds.enabled=true --wait --timeout 10m --registry-config "$(mktemp)" > "$OUT/p5-cert-manager.log"
+  kubectl apply -f - > /dev/null <<'EOF'
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata: {name: matrix-selfsigned}
+spec: {selfSigned: {}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: matrix-private-ca, namespace: cert-manager}
+spec: {isCA: true, commonName: matrix private CA, secretName: matrix-private-ca, privateKey: {algorithm: ECDSA, size: 256},
+       issuerRef: {name: matrix-selfsigned, kind: ClusterIssuer}}
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata: {name: matrix-private-ca}
+spec: {ca: {secretName: matrix-private-ca}}
+EOF
+  kubectl wait --for=condition=Ready clusterissuer/matrix-private-ca --timeout=120s > /dev/null
+}
+
+p5() { # external HTTPS isolation: private cert-manager issuer renewal and customer Secret replacement never touch the internal PKI
+  local ns=p5 host=console.okc127.test
+  local edge=("${INGRESS[@]}" --set ingress.host=$host --set ingress.tlsSecret=console-ingress
+    --set-string 'ingress.annotations.cert-manager\.io/cluster-issuer=matrix-private-ca'
+    --set-string 'service.annotations.traefik\.ingress\.kubernetes\.io/service\.serversscheme=https'
+    --set 'networkPolicy.ingressFrom[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=kube-system')
+  cert_manager
+  old $ns "${edge[@]}"
+  new $ns "${edge[@]}" > /dev/null
+  kubectl -n $ns wait --for=condition=Ready certificate/console-ingress --timeout=180s > /dev/null
+  snap $ns before; local first; first=$(served $ns $host); echo "served before: $first" | tee -a "$OUT/$ns.result"
+  # 1. cert-manager renewal (manual trigger, as cmctl renew does), without any Console Helm operation.
+  kubectl -n $ns patch certificate console-ingress --subresource=status --type=merge \
+    -p '{"status":{"conditions":[{"type":"Issuing","status":"True","reason":"ManuallyTriggered","message":"upgrade matrix"}]}}' > /dev/null
+  for _ in $(seq 1 60); do [ "$(kubectl -n $ns get certificate console-ingress -o jsonpath='{.status.revision}')" -ge 2 ] 2>/dev/null && break; sleep 2; done
+  sleep 5; local renewed; renewed=$(served $ns $host); echo "served after renewal: $renewed" | tee -a "$OUT/$ns.result"
+  [ -n "$first" ] && [ -n "$renewed" ] && [ "$first" != "$renewed" ] && echo "PASS renewal served a new certificate over a new connection" | tee -a "$OUT/$ns.result" \
+    || echo "FAIL renewal not served" | tee -a "$OUT/$ns.result"
+  snap $ns renewed
+  expect $ns before renewed tls-bytes tls-annotations pki-checksums postgresql-not-restarted ready
+  python3 - "$OUT/$ns-before.json" "$OUT/$ns-renewed.json" <<'EOF' | tee -a "$OUT/$ns.result"
+import json, sys
+a, b = (json.load(open(f)) for f in sys.argv[1:])
+console = lambda s: {k: v['uid'] for k, v in s['pods'].items() if '-console-' in k and 'observer' not in k}
+print(('PASS' if console(a) == console(b) else 'FAIL') + ' Console pod not restarted by the renewal')
+print(('PASS' if a['revision'] == b['revision'] else 'FAIL') + ' no Helm operation during the renewal')
+EOF
+  # 2. Customer PKI: a kubernetes.io/tls Secret (no ca.crt), referenced without issuer annotations, then replaced in place.
+  local keys; keys=$(mktemp -d)
+  for n in 1 2; do
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=$host" \
+      -addext "subjectAltName=DNS:$host" -keyout "$keys/$n.key" -out "$keys/$n.crt" 2>/dev/null
+  done
+  kubectl -n $ns create secret tls customer-tls --cert="$keys/1.crt" --key="$keys/1.key" > /dev/null
+  new $ns "${INGRESS[@]}" --set ingress.host=$host --set ingress.tlsSecret=customer-tls \
+    --set-string 'service.annotations.traefik\.ingress\.kubernetes\.io/service\.serversscheme=https' \
+    --set 'networkPolicy.ingressFrom[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=kube-system' > /dev/null
+  sleep 5; snap $ns customer; local c1; c1=$(served $ns $host)
+  expect $ns renewed customer new-revision tls-bytes tls-annotations pki-checksums postgresql-not-restarted ready
+  kubectl -n $ns create secret tls customer-tls --cert="$keys/2.crt" --key="$keys/2.key" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
+  rm -rf "$keys"
+  sleep 10; local c2; c2=$(served $ns $host); snap $ns replaced
+  [ -n "$c1" ] && [ -n "$c2" ] && [ "$c1" != "$c2" ] && echo "PASS customer Secret replaced in place is served without a Console upgrade" | tee -a "$OUT/$ns.result" \
+    || echo "FAIL customer replacement not served ($c1 / $c2)" | tee -a "$OUT/$ns.result"
+  expect $ns customer replaced tls-bytes tls-annotations pki-checksums postgresql-not-restarted ready
+  cleanup $ns
+  helm uninstall cert-manager -n cert-manager --wait > /dev/null 2>&1 || true
+  kubectl delete clusterissuer matrix-selfsigned matrix-private-ca --ignore-not-found > /dev/null
+  kubectl delete namespace cert-manager --wait=true > /dev/null 2>&1 || true
 }
 
 for profile in "$@"; do

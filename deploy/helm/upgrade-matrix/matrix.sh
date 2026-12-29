@@ -125,8 +125,11 @@ p234() { # owner RBAC (incl. VM namespaces) + scoped deployer with a g2-style po
   helm template "$REL" "$CHART" -n $ns "${vm[@]}" --set observer.rbac.create=false --set observer.rbac.ownerManifest=true \
     --show-only charts/observer/templates/rbac.yaml | kubectl apply -f - > "$OUT/$ns-owner-rbac.log"
   # 1.2.6 cannot omit them, so the scoped deployer installs it through a g2-style post-renderer (fixture only).
-  G2_NAMESPACE=$ns KUBECONFIG=$dk helm install "$REL" "$OLD_CHART" -n $ns "${vm[@]}" --wait --timeout "$TIMEOUT" \
-    --post-renderer "$here/g2-fixture.py" > "$OUT/$ns-install.log"
+  # Helm 4 post-renderers are plugins: load the fixture from a private plugin directory (the user's plugins are untouched).
+  local plugins; plugins=$(mktemp -d); cp -R "$here/g2-fixture" "$plugins/g2-fixture"
+  HELM_PLUGINS=$plugins G2_NAMESPACE=$ns KUBECONFIG=$dk helm install "$REL" "$OLD_CHART" -n $ns "${vm[@]}" --wait --timeout "$TIMEOUT" \
+    --post-renderer g2-fixture > "$OUT/$ns-install.log"
+  rm -rf "$plugins"
   kubectl -n $ns annotate secret "$REL-tls" openkubes.io/pki-inputs="$(printf stale | shasum -a 256 | cut -d' ' -f1)" --overwrite >/dev/null
   snap $ns before
   # Historical RBAC preflight: a server dry run as the deployer, and the prune check against the current release.

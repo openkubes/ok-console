@@ -4,6 +4,7 @@ import { createGitConnector } from '../gitConnector/connector.mjs'
 import { createPostgresSourceStore } from '../appCatalog/sourcesStore.mjs'
 import { authorizedSnapshot } from '../authorizedSnapshot.mjs'
 import { ownEntries } from '../security/assignments.mjs'
+import { createHash } from 'node:crypto'
 import { validateCsrf } from '../security/session.mjs'
 import { createSkills, Refusal } from './governance.ts'
 import { skillsHttp } from './http.mjs'
@@ -40,7 +41,7 @@ async function review(access, context, scope, target) {
   return JSON.stringify([principal.name, principal.uid, scope.environmentId, scope.tenantIds])
 }
 
-export function createSkillsRuntime({ env, sessionRuntime, source, connector = createGitConnector(), store, now = () => new Date() }) {
+export function createSkillsRuntime({ env, sessionRuntime, source, connector = createGitConnector(), store, now = () => new Date(), log }) {
   if (!env.OK_CONSOLE_SKILL_QUALIFICATION) return null
   const q = qualification(env.OK_CONSOLE_SKILL_QUALIFICATION)
   const { appCatalog, skillAccess: access, expectedOrigin } = sessionRuntime
@@ -53,7 +54,10 @@ export function createSkillsRuntime({ env, sessionRuntime, source, connector = c
     if (!repo || repo.id !== q.sourceId || repo.revision !== q.revision) throw new Refusal(409)
     return repo
   }
-  return skillsHttp(async request => {
+  // A log handle for the session: correlates lines of one session without writing its identifier.
+  const sessionHandle = id => createHash('sha256').update(String(id)).digest('hex').slice(0, 16)
+  return skillsHttp(async (request, trail = {}) => {
+    trail.target = target.cluster + '/' + target.namespace + '/deployments/' + target.deployment
     const session = async () => {
       const { decision, context } = await access.authorize(request)
       requireAccess(decision?.allowed === true && context?.sessionId && context.authorizationRevision && ['Local', 'OIDC'].includes(context.subject.method)
@@ -61,13 +65,17 @@ export function createSkillsRuntime({ env, sessionRuntime, source, connector = c
           origin: request.headers.origin, expectedOrigin, token: request.headers['x-csrf-token'] }))
       return { context, scope: decision.scope }
     }
+    trail.stage = 'session'
     const initial = await session()
+    Object.assign(trail, { actor: initial.context.subject.id, method: initial.context.subject.method, session: sessionHandle(initial.context.sessionId) })
     const sameSession = ({ context, scope }) => requireAccess(context.sessionId === initial.context.sessionId
       && context.authorizationRevision === initial.context.authorizationRevision && context.subject.id === initial.context.subject.id
       && context.subject.method === initial.context.subject.method && scope.environmentId === initial.scope.environmentId
       && scope.tenantIds.length === 1 && scope.tenantIds[0] === initial.scope.tenantIds[0])
     sameSession(initial)
+    trail.stage = 'source'
     const repo = await currentSource()
+    trail.stage = 'git'
     // Resolve even on warm cache. A moved default ref or unavailable server must stop a run.
     if (!repo.defaultRef || /^[a-f0-9]{40}$/.test(repo.defaultRef)) throw new Refusal(409)
     const { commit } = await connector.resolve(repo, repo.defaultRef)
@@ -76,12 +84,14 @@ export function createSkillsRuntime({ env, sessionRuntime, source, connector = c
     const blob = snapshot.read(path, 16384)
     if (!blob) throw new Refusal(409)
     const bytes = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(blob)
-    return createSkills({
+    trail.stage = 'definition'
+    const skills = await createSkills({
       source: { bytes, label: repo.name + ' · ' + repo.defaultRef + ' · ' + path,
         git: { commit, sourceId: repo.id, revision: repo.revision, uid: q.uid, clusterUid: q.clusterUid } },
       qualification: { profile: 'Kubernetes Troubleshooting · read only', digest: q.digest },
       bindings: [{ target, uid: q.uid }], now,
       async authorize() {
+        trail.stage = 'authorize'
         const { context, scope } = await session()
         sameSession({ context, scope })
         const binding = await review(access, context, scope, target)
@@ -90,6 +100,7 @@ export function createSkillsRuntime({ env, sessionRuntime, source, connector = c
         return { subject: context.subject.id, scope: binding, revision: context.authorizationRevision }
       },
       async investigate() {
+        trail.stage = 'producer'
         const data = await source.readSnapshot({ includeWorkloadInventory: true })
         const inventory = authorizedSnapshot(data, initial.scope, { includeWorkloadInventory: true }).workloadInventory
         if (!inventory || inventory.clusterId !== target.cluster || inventory.status !== 'observed') return null
@@ -99,5 +110,7 @@ export function createSkillsRuntime({ env, sessionRuntime, source, connector = c
           observedAt: inventory.observedAt, available: row.availableReplicas, desired: row.desiredReplicas, progress: 'Unknown' }
       },
     })
-  }, '/api/console/v0/skills')
+    trail.pin = { commit: q.commit, digest: q.digest }
+    return skills
+  }, '/api/console/v0/skills', log ? { log } : undefined)
 }

@@ -44,7 +44,7 @@ it('resolves real Git and checks IAM and exact LSARs before and after a bounded 
 it.each(['platform.read', 'clusters.read', 'evidence.read'])('denies without %s before Git', async permission => {
   lab = await replay()
   lab.context.permissions = lab.context.permissions.filter((p: string) => p !== permission)
-  expect(await call()).toEqual({ status: 403, data: {} })
+  expect(await call()).toEqual({ status: 403, data: { error: { code: 'FORBIDDEN', correlationId: null } } })
   expect(lab.git.requests).toHaveLength(0)
 })
 it('denies missing session, CSRF, wrong namespace, wrong principal and ambiguous assignments', async () => {
@@ -67,7 +67,7 @@ it.each([1, 2, 4])('withholds all facts when review %i denies', async denied => 
     response.json.status.allowed = lab.reviews.length !== denied
     return response
   }
-  expect(await call(op)).toEqual({ status: 403, data: {} })
+  expect(await call(op)).toEqual({ status: 403, data: { error: { code: 'FORBIDDEN', correlationId: null } } })
   expect(lab.reads.length).toBe(denied === 4 ? 1 : 0)
 })
 it('rejects changed source, deployment and commit pins and a removed source', async () => {
@@ -85,12 +85,12 @@ it('rejects changed source, deployment and commit pins and a removed source', as
 it('checks Git availability again despite warm cache', async () => {
   const op = await setup()
   await lab.git.close()
-  expect(await call(op)).toEqual({ status: 503, data: {} })
+  expect(await call(op)).toEqual({ status: 503, data: { error: { code: 'UNAVAILABLE', correlationId: null } } })
   expect(lab.reads.length).toBe(0)
 })
 it('rejects unsupported Git definitions even with matching digest', async () => {
   lab = await replay({ bytes: JSON.stringify({ ...JSON.parse(fixtureDependencies().source.bytes), steps: ['unsupported'] }) })
-  expect(await call()).toEqual({ status: 409, data: {} })
+  expect(await call()).toEqual({ status: 409, data: { error: { code: 'QUALIFICATION_CHANGED', correlationId: null } } })
 })
 it('withholds stale or replaced inventory and rejects a different cluster identity', async () => {
   const op = await setup()
@@ -100,7 +100,7 @@ it('withholds stale or replaced inventory and rejects a different cluster identi
   lab.row.uid = 'different'
   expect(await call(op)).toMatchObject({ data: { outcome: 'unknown', evidence: null } })
   lab.payload.data.clusterIdentity.kubeSystemUid = 'wrong'
-  expect(await call(op)).toEqual({ status: 503, data: {} })
+  expect(await call(op)).toEqual({ status: 503, data: { error: { code: 'UNAVAILABLE', correlationId: null } } })
 })
 it('rechecks the session revision before disclosure', async () => {
   const op = await setup()
@@ -109,7 +109,7 @@ it('rechecks the session revision before disclosure', async () => {
     lab.context.authorizationRevision = 'new'
     return read(options)
   })
-  expect(await call(op)).toEqual({ status: 403, data: {} })
+  expect(await call(op)).toEqual({ status: 403, data: { error: { code: 'FORBIDDEN', correlationId: null } } })
 })
 it('disables discovery without qualification, native access or the pinned Producer', async () => {
   const { createSkillsRuntime } = await import('./runtime.mjs')
@@ -123,4 +123,41 @@ it('disables discovery without qualification, native access or the pinned Produc
   expect(createSkillsRuntime({ ...options, env: { ...env, OK_CONSOLE_OBSERVED_STATE_MODE: 'fixture' } })).toBeNull()
   expect(createSkillsRuntime({ ...options, env: { ...env, OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID: 'other' } })).toBeNull()
   expect(() => createSkillsRuntime({ ...options, env: { ...env, OK_CONSOLE_SKILL_QUALIFICATION: '{}' } })).toThrow()
+})
+it('C2: records one server line per run and per denial with actor, session handle, target, pin and outcome', async () => {
+  const op = await setup()
+  lab.logs.length = 0
+  const result = await call(op)
+  const line = lab.logs.at(-1)
+  expect(lab.logs).toHaveLength(1)
+  expect(line).toMatchObject({ event: 'SKILL_RUN_RECORDED', runId: result.data.runId, outcome: 'mismatch', reason: 'replicas', origin: 'manual',
+    actor: lab.context.subject.id, method: lab.context.subject.method, target: 'cluster-ok-shared/team-a/deployments/web',
+    commit: lab.q.commit, digest: lab.q.digest, skill: op.skill.id + '@' + op.skill.version, evidence: { uid: lab.q.uid } })
+  expect(line.session).toMatch(/^[a-f0-9]{16}$/)
+  expect(JSON.stringify(line)).not.toContain(lab.context.sessionId)
+  expect(line.evidence).not.toHaveProperty('available')
+  lab.access.assignments = async () => []
+  expect((await call(op)).status).toBe(403)
+  expect(lab.logs.at(-1)).toMatchObject({ event: 'SKILL_REQUEST_REFUSED', route: 'run', status: 403, code: 'FORBIDDEN', stage: 'authorize',
+    actor: lab.context.subject.id, commit: lab.q.commit })
+  expect((await call(op, { cookie: '' })).status).toBe(403)
+  expect(lab.logs.at(-1)).toMatchObject({ event: 'SKILL_REQUEST_REFUSED', stage: 'session' })
+  expect(lab.logs.at(-1)).not.toHaveProperty('actor')
+})
+it('C1: a server failure answers with a correlation ID, logs the stage and a safe cause, never a URL or message', async () => {
+  const op = await setup()
+  await lab.git.close()
+  const request = Object.assign(Readable.from([JSON.stringify(op)]), { method: 'POST', url: '/api/console/v0/skills/runs',
+    headers: { cookie: 'ok270_fixture_owner=' + token, 'content-type': 'application/json', origin: 'http://127.0.0.1:5294', 'x-csrf-token': token } })
+  let status = 0
+  let headers: Record<string, string> = {}
+  let body = ''
+  await lab.handler(request, { writeHead(code: number, h: Record<string, string>) { status = code; headers = h }, end(text: string) { body = text } }, 'corr-1')
+  expect(status).toBe(503)
+  expect(headers['X-Correlation-ID']).toBe('corr-1')
+  expect(JSON.parse(body)).toEqual({ error: { code: 'UNAVAILABLE', correlationId: 'corr-1' } })
+  const line = lab.logs.at(-1)
+  expect(line).toMatchObject({ event: 'SKILL_REQUEST_FAILED', correlationId: 'corr-1', route: 'run', status: 503, stage: 'git' })
+  expect(JSON.stringify(lab.logs)).not.toContain(lab.repo.url)
+  expect(Object.keys(line)).not.toContain('message')
 })

@@ -67,8 +67,9 @@ export async function replay({ bytes = read(path), origin = 'http://127.0.0.1:52
     access.decide = createKubernetesDecisions({ call: (cluster, query) => access.review(cluster, query) }).decideOnce
     const sessionRuntime = { expectedOrigin: origin, skillAccess: access, appCatalog: {} }
     const store = { get: async id => id === repo.id ? repo : null }
-    const handler = createSkillsRuntime({ env, sessionRuntime, store, source, connector, now })
-    return { handler, close, q, git, repo, payload, row, access, context, assignment, reviews, reads, store, source }
+    const logs = []
+    const handler = createSkillsRuntime({ env, sessionRuntime, store, source, connector, now, log: entry => logs.push(entry) })
+    return { handler, close, q, git, repo, payload, row, access, context, assignment, reviews, reads, store, source, logs }
   } catch (error) {
     await close()
     throw error

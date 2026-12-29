@@ -300,7 +300,7 @@ export const createConsoleBffHandler = ({
       if (oidcHandler && await oidcHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId, readJson: readJsonBody })) return
       if (localAccessHandler && await localAccessHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
       if (nativeAccessHandler && await nativeAccessHandler({ request, response })) return
-      if (skillsHandler && url.pathname.startsWith('/api/console/v0/skills/')) return await skillsHandler(request, response)
+      if (skillsHandler && url.pathname.startsWith('/api/console/v0/skills/')) return await skillsHandler(request, response, requestCorrelationId)
       if (appCatalogHandler && await appCatalogHandler({ request, response, readJson: readJsonBody, correlationId: requestCorrelationId })) return
       if (await handleSessionHttp({
         request,

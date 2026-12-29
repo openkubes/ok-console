@@ -273,6 +273,19 @@ only newly generated material rolls the Console and PostgreSQL.
 {{- end -}}
 {{- end -}}
 
+{{- /*
+Names the served Console leaf must cover, checked at Console startup and by the TLS preflight (JSON {dns, ips}): the
+Service name the ingress controller verifies (<release>-console.<namespace>.svc), a direct origin and the receiver host
+or IP. Ingress-only hosts are never required.
+*/ -}}
+{{- define "okc.internalTlsNames" -}}
+{{- $names := include "okc.pkiNames" . | fromJson -}}
+{{- $service := printf "%s.%s.svc" (include "okc.console" .) .Release.Namespace -}}
+{{- $dns := list $service -}}
+{{- range slice $names.console 4 -}}{{- $dns = append $dns . -}}{{- end -}}
+{{- dict "dns" $dns "ips" $names.consoleIps | toJson -}}
+{{- end -}}
+
 {{- define "okc.pkiInputs" -}}{{- (include "okc.pkiState" . | fromJson).inputs -}}{{- end -}}
 
 {{- /*

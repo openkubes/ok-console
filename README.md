@@ -25,7 +25,7 @@ With App Catalog enabled, deploy supported applications from Git using your Kube
 
 **App Catalog M2 is an opt-in Preview.** Deployments require [Native Access](docs/install/access-setup.md)
 and Kubernetes permissions on the target. Console administration alone grants no deployment rights.
-See the [reference catalog](examples/app-catalog-reference/) and [v1.2.5 limits](https://github.com/openkubes/ok-console/releases/tag/console-v1.2.5).
+See the [reference catalog](examples/app-catalog-reference/) and [v1.2.6 limits](https://github.com/openkubes/ok-console/releases/tag/console-v1.2.6).
 
 ## Learn it
 
@@ -55,12 +55,12 @@ Bundled PostgreSQL requires a default StorageClass.
 
 ```sh
 helm install ok-console oci://ghcr.io/openkubes/charts/ok-console \
-  --version 1.2.5 \
+  --version 1.2.6 \
   --namespace openkubes --create-namespace \
   --wait --timeout 10m
 ```
 
-[Helm configuration](deploy/helm/openkubes-console/README.md) · [Local cluster access](docs/install/local-cluster-native-access.md) · [Upgrade notes](https://github.com/openkubes/ok-console/releases/tag/console-v1.2.5)
+[Helm configuration](deploy/helm/openkubes-console/README.md) · [Local cluster access](docs/install/local-cluster-native-access.md) · [Upgrade notes](https://github.com/openkubes/ok-console/releases/tag/console-v1.2.6)
 
 ## Engineering
 

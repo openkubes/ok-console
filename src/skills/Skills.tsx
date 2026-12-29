@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import type { EvidenceRef } from '../domain/contracts'
+import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from 'react'
 import { apiVersion, type Catalog, type Result } from '../../contracts/skills/v0alpha1'
 import { PageHeader } from '../ui/PageHeader'
 import { Tabs } from '../ui/Tabs'
@@ -6,10 +7,32 @@ import { skillsClient } from './client'
 import './skills.css'
 
 const tabs = ['Catalog', 'Runs', 'Approvals', 'Sources'] as const
-const titles = { 'gitops-skills': 'GitOps and Skills', 'ok-ai': 'AI Operations', 'ask-okai': 'Ask OKAI' }
 const outcomes = { matched: 'Replica count matches', mismatch: 'Replica count differs', unknown: 'Inconclusive' }
 
-function RunDetail({ result }: { result: Result }) {
+export type SkillRun = { result: Result, receipt?: EvidenceRef }
+type Props = {
+  runs: SkillRun[]
+  setRuns: Dispatch<SetStateAction<SkillRun[]>>
+  openEvidence: (item: EvidenceRef) => void
+}
+
+function record(result: Result): SkillRun {
+  const { operation, evidence, runId, outcome } = result
+  if (!evidence) return { result }
+  const { deployment, namespace, cluster } = operation.target
+  return { result, receipt: {
+    id: 'skill-' + runId, type: 'Observation', immutable: false,
+    title: 'Troubleshooting · ' + namespace + ' / ' + deployment, cluster,
+    contract: operation.skill.id, revision: operation.skill.version,
+    observedAt: evidence.observedAt, source: 'Local fixture · ' + evidence.ref,
+    freshness: result.reason === 'stale' ? 'Stale' : 'Unknown',
+    outcome: outcome === 'matched' ? 'Ready' : outcome === 'mismatch' ? 'Failed' : 'Unknown',
+    summary: [outcomes[outcome], evidence.available + ' of ' + evidence.desired + ' replicas available',
+      evidence.progress, 'Synthetic observation', 'Run ' + runId].join(' · '),
+  } }
+}
+
+function RunDetail({ result, receipt, openEvidence }: SkillRun & Pick<Props, 'openEvidence'>) {
   const { operation, evidence, reason, outcome } = result
   const { cluster, namespace, deployment } = operation.target
   return <article className="skill-card">
@@ -34,15 +57,15 @@ function RunDetail({ result }: { result: Result }) {
         <dt>Evaluated</dt><dd>{result.evaluatedAt}</dd>
       </dl>
     </details>}
+    {receipt && <div><button className="secondary-button" onClick={() => openEvidence(receipt)}>View in Evidence &amp; Audit</button></div>}
     <details><summary>Run details</summary><p>{result.runId}</p><p>Skill SHA-256 · {operation.skill.digest}</p></details>
   </article>
 }
 
-export default function Skills({ page }: { page: keyof typeof titles }) {
+export default function Skills({ runs, setRuns, openEvidence }: Props) {
   const [catalog, setCatalog] = useState<Catalog>()
   const [tab, setTab] = useState<typeof tabs[number]>('Catalog')
   const [index, setIndex] = useState(0)
-  const [runs, setRuns] = useState<Result[]>([])
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
   const active = useRef<AbortController | null>(null)
@@ -54,9 +77,8 @@ export default function Skills({ page }: { page: keyof typeof titles }) {
     }).catch(() => { if (!controller.signal.aborted) setFailed(true) })
     return () => controller.abort()
   }, [])
-  useEffect(() => { setTab('Catalog') }, [page])
 
-  const suggested = page === 'ask-okai'
+  const suggested = window.location.hash === '#/gitops-skills/troubleshooting'
   const run = async () => {
     const signal = active.current?.signal
     if (!catalog || pending || !signal || signal.aborted) return
@@ -65,26 +87,19 @@ export default function Skills({ page }: { page: keyof typeof titles }) {
       const result = await skillsClient.run({ apiVersion, skill: catalog.pin, target: catalog.targets[index],
         origin: suggested ? 'recommendation' : 'manual' }, signal)
       if (signal.aborted) return
-      setRuns(previous => [result, ...previous].slice(0, 10))
+      setRuns(previous => [record(result), ...previous].slice(0, 10))
       setTab('Runs')
     } catch {
       if (!signal.aborted) { setFailed(true); setCatalog(undefined); setRuns([]) }
     } finally { if (!signal.aborted) setPending(false) }
   }
   return <div className="roadmap-page skills-workspace">
-    <PageHeader eyebrow={page === 'gitops-skills' ? 'Skills-as-Code' : 'OK AI Hub'} title={titles[page]}
+    <PageHeader eyebrow="Skills-as-Code" title="GitOps and Skills"
       description="Local demonstration · Synthetic observations and identity · No live cluster or model"/>
-    <nav aria-label="Skill entry points">
-      <a href="#/gitops-skills">GitOps and Skills</a>
-      <a href="#/ok-ai">AI Operations</a>
-      <a href="#/ask-okai">Ask OKAI</a>
-    </nav>
     {failed ? <p role="alert">Skills unavailable or access denied. Reload to check access again.</p>
       : !catalog ? <p role="status">Checking access…</p>
       : <Tabs id="skills" label="Skills workspace" tabs={tabs} value={tab} onChange={setTab}>
         {tab === 'Catalog' && <article className="skill-card">
-          {suggested && <div className="roadmap-note"><strong>Example question · Why is my deployment unavailable?</strong>
-            <p>Simulated recommendation · Check the latest replica counts before investigating the cause. Choose a deployment and start the check yourself.</p></div>}
           <div className="roadmap-section-head"><h2>{catalog.definition.title}</h2>
             <span className="roadmap-badge roadmap-badge-read-only">Read-only · v{catalog.pin.version}</span></div>
           <p>Compare available and desired replicas for one Deployment. Observations must be within {catalog.definition.verification.maxAgeSeconds} seconds of evaluation.</p>
@@ -97,8 +112,8 @@ export default function Skills({ page }: { page: keyof typeof titles }) {
           <div><button type="button" className="primary-button" disabled={pending} onClick={run}>{pending ? 'Checking…' : 'Run read-only check'}</button></div>
         </article>}
         {tab === 'Runs' && <div className="roadmap-section">
-          <p role="status">{runs.length ? 'Latest checks' : 'No checks yet'} · Up to 10 results while this workspace is open.</p>
-          {runs.map(result => <RunDetail key={result.runId} result={result}/>)}
+          <p role="status">{runs.length ? 'Latest checks' : 'No checks yet'} · Up to 10 results in this demo session.</p>
+          {runs.map(run => <RunDetail key={run.result.runId} {...run} openEvidence={openEvidence}/>)}
         </div>}
         {tab === 'Approvals' && <section className="skill-card"><h2>No approvals required</h2>
           <p>This skill only reads observations. Changes and automated runs are disabled.</p></section>}

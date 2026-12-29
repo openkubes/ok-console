@@ -1,6 +1,4 @@
 .skills-workspace { max-width: 920px; overflow-wrap: anywhere; }
-.skills-workspace nav { display: flex; flex-wrap: wrap; gap: 12px 20px; }
-.skills-workspace a { color: var(--ui-link); font-weight: var(--ui-weight-semibold); }
 .skills-workspace .tabs { flex-wrap: wrap; }
 .skill-card {
   display: grid; gap: 16px; padding: clamp(14px, 3vw, 26px);

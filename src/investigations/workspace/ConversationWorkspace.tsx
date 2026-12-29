@@ -168,6 +168,9 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
               {'text' in message && message.text !== undefined ? <div className="okai-bubble okai-bubble--okai" data-kind={message.kind}>
                 <span className="okai-bubble-author">{LABELS[message.kind ?? 'interpretation']}</span>
                 <p className="okai-explanation">{message.text}</p>
+                {import.meta.env.DEV && import.meta.env.MODE === 'skills-local'
+                  && 'suggestion' in message && message.suggestion === 'kubernetes.troubleshooting' &&
+                  <a className="text-button" href="#/gitops-skills/troubleshooting">Review Kubernetes Troubleshooting</a>}
               </div> : <div className="okai-bubble okai-bubble--okai okai-bubble--pending">
                 <span className="okai-bubble-author">{name || 'Model'}</span><p className="okai-progress">Waiting for the model…</p>
               </div>}

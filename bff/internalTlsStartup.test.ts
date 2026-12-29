@@ -40,7 +40,7 @@ describe('Console startup validates the internal PKI it serves', () => {
   const pair = { OK_CONSOLE_LOCAL_TLS_CERT_FILE: file('leaf.crt'), OK_CONSOLE_LOCAL_TLS_KEY_FILE: file('leaf.key') }
 
   it('starts with a leaf that matches its key and chains to ca.crt', async () => {
-    const { started } = compose({ ...pair, OK_CONSOLE_LOCAL_TLS_CA_FILE: file('ca.crt') })
+    const { started } = compose({ ...pair, OK_CONSOLE_LOCAL_TLS_CA_FILE: file('ca.crt'), OK_CONSOLE_INTERNAL_TLS_NAMES: '{"dns":["qa-console.okc.svc"],"ips":[]}' })
     const runtime = await started
     expect(runtime.server).toBeDefined()
     await runtime.close?.()
@@ -49,6 +49,8 @@ describe('Console startup validates the internal PKI it serves', () => {
   it.each([
     ['a foreign CA', { OK_CONSOLE_LOCAL_TLS_CA_FILE: file('other-ca.crt') }, /CHAIN_NOT_TO_CA/],
     ['a foreign key', { OK_CONSOLE_LOCAL_TLS_KEY_FILE: file('other-ca.key'), OK_CONSOLE_LOCAL_TLS_CA_FILE: file('ca.crt') }, /KEY_MISMATCH/],
+    ['a required name it does not cover', { OK_CONSOLE_LOCAL_TLS_CA_FILE: file('ca.crt'),
+      OK_CONSOLE_INTERNAL_TLS_NAMES: '{"dns":["qa-console.okc.svc","direct.example.test"],"ips":[]}' }, /NAME_NOT_COVERED direct.example.test/],
   ])('refuses to start with %s and releases the session runtime', async (_, change, reason) => {
     const { started, close } = compose({ ...pair, ...change })
     await expect(started).rejects.toThrow(reason)

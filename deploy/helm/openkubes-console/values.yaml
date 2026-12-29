@@ -244,6 +244,8 @@ tls:
   # true: keep the existing <release>-tls bytes and annotations exactly, also when the chart cannot prove they match
   # the current names (Secrets from chart 1.2.6 or earlier). Run the TLS preflight first.
   retainExisting: false
+  # Render-only TLS preflight Pod for sites without pods/exec (README, Keys and certificates). Never set in a release.
+  preflightPod: false
 
 ingress:
   enabled: false

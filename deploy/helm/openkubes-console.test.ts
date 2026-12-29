@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
 import { describe, expect, it } from 'vitest'
-import { checkInternalTls } from '../../bff/internalTls.mjs'
+import { checkInternalTls, expectedNames } from '../../bff/internalTls.mjs'
 
 const chart = fileURLToPath(new URL('./openkubes-console', import.meta.url))
 const okdev = fileURLToPath(new URL('../../scripts/dev/okdev.sh', import.meta.url))
@@ -321,7 +321,39 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
       const b = material()
       expect(checkInternalTls({ ...a, key: b.key }).failures).toEqual(['KEY_MISMATCH'])
       expect(checkInternalTls({ ...a, ca: b.ca }).failures).toEqual(['CHAIN_NOT_TO_CA'])
-      expect(checkInternalTls({ ...a, time: Date.now() + 11 * 365 * 86_400_000 }).failures).toEqual(['LEAF_NOT_CURRENT'])
+      expect(checkInternalTls({ ...a, time: Date.now() + 11 * 365 * 86_400_000 }).failures).toEqual(['LEAF_NOT_CURRENT', 'CA_NOT_CURRENT'])
+    })
+
+    const names = (sets: string[] = []) => {
+      const env = one(render(modes.bundled, sets), 'Deployment', 'qa-console').spec.template.spec.containers[0].env
+      return expectedNames(env.find((item: K8s) => item.name === 'OK_CONSOLE_INTERNAL_TLS_NAMES').value)
+    }
+
+    it('startup and the preflight require every internal name of the candidate, never an Ingress-only host', () => {
+      expect(names(ingress('console.example.test'))).toEqual({ dns: ['qa-console.okc.svc'], hosts: [] })
+      expect(names()).toEqual({ dns: ['qa-console.okc.svc', 'console.example.test'], hosts: [] })
+      expect(names(['registration.enabled=true', 'registration.outbound.url=https://192.0.2.10:30789/api/cluster-connection/v0alpha1/observations']))
+        .toEqual({ dns: ['qa-console.okc.svc', 'console.example.test'], hosts: ['192.0.2.10'] })
+      // Codex C review: a retained certificate for the direct origin one.example.test fails the candidate two.example.test.
+      const one_ = material(['console.origin=https://one.example.test'])
+      expect(checkInternalTls({ ...one_, ...names(['console.origin=https://one.example.test']) }).failures).toEqual([])
+      expect(checkInternalTls({ ...one_, ...names(['console.origin=https://two.example.test']) }).failures)
+        .toEqual(['NAME_NOT_COVERED two.example.test'])
+    })
+
+    it('renders the restricted TLS preflight Pod only for helm template, never in a release', () => {
+      expect(byKind(render(modes.bundled), 'Pod')).toEqual([])
+      const pod = one(render(modes.bundled, ['tls.preflightPod=true']), 'Pod', 'qa-console-tls-preflight')
+      expect(pod.spec).toMatchObject({ restartPolicy: 'Never', automountServiceAccountToken: false, activeDeadlineSeconds: 120,
+        securityContext: { runAsNonRoot: true, seccompProfile: { type: 'RuntimeDefault' } } })
+      const [check] = pod.spec.containers
+      expect(check.securityContext).toEqual({ allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } })
+      expect(check.command).toEqual(['/nodejs/bin/node', 'bff/internalTls.mjs', '--expect-names', '{"dns":["qa-console.okc.svc","console.example.test"],"ips":[]}'])
+      expect(check.volumeMounts).toEqual([{ name: 'tls', mountPath: '/run/secrets/ok-console/tls', readOnly: true }])
+      const upgrade = spawnSync('helm', ['template', 'qa', chart, '--namespace', 'okc', '--is-upgrade', '-f', `${chart}/ci/bundled-values.yaml`,
+        '--set', 'tls.preflightPod=true'], { encoding: 'utf8', env: helmEnv })
+      expect(upgrade.stderr).toMatch(/tls.preflightPod is only for helm template|missing or unreadable on upgrade/)
+      expect(upgrade.status).not.toBe(0)
     })
 
     it('never mints on upgrade: without the existing Secret (no cluster access, or deleted) the upgrade stops', () => {

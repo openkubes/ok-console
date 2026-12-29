@@ -17,11 +17,11 @@ clusters and external PKI are untouched.
 {{- $oldServer := lookup "v1" "Secret" $ns .Values.observer.tls.existingSecret | default dict -}}
 {{- $oldClient := lookup "v1" "Secret" $ns $clientName | default dict -}}
 {{- $reuse := and $oldServer.data $oldClient.data (eq (index (($oldServer.metadata).annotations | default dict) "openkubes.io/pki-inputs" | default "") $inputs) -}}
-{{- /* Never re-issue the observer trust on upgrade by accident: a partial or foreign pair, or a missing pair next to a running
-observer, stops. Deleting both Secrets re-issues it deliberately. */ -}}
+{{- /* Never re-issue the observer trust on upgrade: a partial or foreign pair, or a missing pair next to a running observer,
+stops. There is no rotation feature; restore the original pair. */ -}}
 {{- $running := lookup "apps/v1" "Deployment" $ns $server | default dict -}}
 {{- if and .Release.IsUpgrade (not $reuse) (or $oldServer.data $oldClient.data $running.metadata) -}}
-{{- fail (printf "The observer trust pair (Secrets %s and %s) is incomplete or was issued for other names. Upgrades never re-issue it implicitly. To re-issue it deliberately, delete both Secrets and upgrade again (the observer and Console restart)." .Values.observer.tls.existingSecret $clientName) -}}
+{{- fail (printf "The observer trust pair (Secrets %s and %s) is incomplete or was issued for other names. Upgrades never re-issue it. Restore the original pair of this installation (for example from your backup) and upgrade again." .Values.observer.tls.existingSecret $clientName) -}}
 {{- end -}}
 {{- $serverData := $oldServer.data -}}
 {{- $clientData := $oldClient.data -}}

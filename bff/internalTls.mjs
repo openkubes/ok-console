@@ -3,7 +3,7 @@
 // - Console startup (server.mjs) refuses to serve material that fails;
 // - the upgrade preflight pipes this file into the *running* Console pod, which may be an older release:
 //     kubectl exec -i deploy/<release>-console -c console -- \
-//       /nodejs/bin/node --input-type=module - --expect-dns <name> … [--expect-host <receiver host or IP>] < bff/internalTls.mjs
+//       /nodejs/bin/node --input-type=module - --expect-names '<OK_CONSOLE_INTERNAL_TLS_NAMES of the candidate>' < bff/internalTls.mjs
 //   It prints PASS or FAIL with reasons and fingerprints only. Keys never leave the pod.
 // Self-contained on purpose (node:crypto only), so it runs in images that predate it.
 import { createPrivateKey, X509Certificate } from 'node:crypto'
@@ -30,22 +30,36 @@ export const checkInternalTls = ({ cert, key, ca, dns = [], hosts = [], time = D
   } catch {
     failures.push('KEY_UNREADABLE')
   }
-  if (!(Date.parse(leaf.validFrom) <= time && time <= Date.parse(leaf.validTo))) failures.push('LEAF_NOT_CURRENT')
+  const current = (certificate) => Date.parse(certificate.validFrom) <= time && time <= Date.parse(certificate.validTo)
+  if (!current(leaf)) failures.push('LEAF_NOT_CURRENT')
   // The leaf must chain to ca.crt, directly or through intermediates in the certificate file.
-  let current = leaf
-  let anchored = false
-  for (let depth = 0; depth < 5 && !anchored; depth += 1) {
-    const issuedBy = (candidate) => current.checkIssued(candidate) && current.verify(candidate.publicKey)
-    if (anchors.some(issuedBy)) anchored = true
-    else {
+  // Every certificate on the path (intermediates and the issuing CA) must be within its validity too.
+  let subject = leaf
+  let anchor
+  for (let depth = 0; depth < 5 && !anchor; depth += 1) {
+    const issuedBy = (candidate) => subject.checkIssued(candidate) && subject.verify(candidate.publicKey)
+    anchor = anchors.find(issuedBy)
+    if (!anchor) {
       const next = chain.slice(1).find(issuedBy)
-      if (!next || next === current) break
-      current = next
+      if (!next || next === subject) break
+      if (!current(next)) failures.push('INTERMEDIATE_NOT_CURRENT')
+      subject = next
     }
   }
-  if (!anchored) failures.push('CHAIN_NOT_TO_CA')
+  if (!anchor) failures.push('CHAIN_NOT_TO_CA')
+  else if (!current(anchor)) failures.push('CA_NOT_CURRENT')
   for (const name of [...dns, ...hosts]) if (!covers(leaf, name)) failures.push(`NAME_NOT_COVERED ${name}`)
   return { failures, leaf, anchors }
+}
+
+/** The chart's OK_CONSOLE_INTERNAL_TLS_NAMES ({"dns": [...], "ips": [...]}) as check input. */
+export const expectedNames = (json) => {
+  if (!json) return {}
+  const { dns = [], ips = [] } = JSON.parse(json)
+  if (!Array.isArray(dns) || !Array.isArray(ips) || ![...dns, ...ips].every((name) => typeof name === 'string')) {
+    throw new Error('OK_CONSOLE_INTERNAL_TLS_NAMES must be {"dns": [names], "ips": [addresses]}.')
+  }
+  return { dns, hosts: ips }
 }
 
 /** Console startup: the material the Console is about to serve must pass. */
@@ -54,7 +68,8 @@ export const requireInternalTls = (material) => {
   if (failures.length) throw new Error(`Internal TLS material failed validation: ${failures.join(', ')}. See the chart README, Keys and certificates.`)
 }
 
-if (process.argv[1] === '-' && process.argv.includes('--expect-dns')) {
+// Preflight entry: piped into a running pod (`node -`), or run as a file in the restricted fallback Pod.
+if ((process.argv[1] === '-' || process.argv[1]?.endsWith('internalTls.mjs')) && /^--expect-(dns|host|names)$/.test(process.argv[2] ?? '')) {
   const args = process.argv.slice(2)
   const values = (flag) => args.flatMap((arg, index) => arg === flag && args[index + 1] ? [args[index + 1]] : [])
   const file = (variable, fallback) => readFileSync(process.env[variable] || fallback)
@@ -63,7 +78,8 @@ if (process.argv[1] === '-' && process.argv.includes('--expect-dns')) {
       cert: file('OK_CONSOLE_LOCAL_TLS_CERT_FILE', '/run/secrets/ok-console/tls/tls.crt'),
       key: file('OK_CONSOLE_LOCAL_TLS_KEY_FILE', '/run/secrets/ok-console/tls/tls.key'),
       ca: file('OK_CONSOLE_LOCAL_TLS_CA_FILE', '/run/secrets/ok-console/tls/ca.crt'),
-      dns: values('--expect-dns'), hosts: values('--expect-host'),
+      dns: [...values('--expect-dns'), ...(expectedNames(values('--expect-names')[0]).dns ?? [])],
+      hosts: [...values('--expect-host'), ...(expectedNames(values('--expect-names')[0]).hosts ?? [])],
     })
     console.log(failures.length ? `FAIL ${failures.join('; ')}` : 'PASS')
     console.log(`leaf sha256 ${leaf.fingerprint256} valid until ${leaf.validTo}`)

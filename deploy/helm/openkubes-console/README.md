@@ -233,14 +233,27 @@ it. Therefore:
 - **At startup** the Console refuses to serve a leaf that does not match its key, is outside its validity, or does not
   chain to `ca.crt`.
 
-**TLS preflight before an upgrade.** It runs in the running Console pod, reads only the mounted files, and prints PASS
-or FAIL with fingerprints. Keys never leave the pod. Pass the Service name the ingress controller verifies, plus the
-receiver host if registration is enabled:
+**TLS preflight before an upgrade.** It checks that the existing internal certificate matches its key, that it and
+its CA are within validity, that it chains to `ca.crt`, and that it covers every name the candidate requires. Those
+names are the Service name the ingress controller verifies, a direct origin, and the receiver host or IP; Ingress-only
+hosts are never required. The Console runs the same check at startup. Take the names from the candidate chart with your
+values (an offline render), then run the check in the running Console pod. It reads only the mounted files and prints
+PASS or FAIL with fingerprints. Keys never leave the pod:
 
+    NAMES=$(helm template <release> <chart> -n <namespace> -f values.yaml --show-only templates/deployment.yaml \
+      | sed -n "s/.*OK_CONSOLE_INTERNAL_TLS_NAMES, value: '\(.*\)' }$/\1/p")
     kubectl -n <namespace> exec -i deploy/<release>-console -c console -- /nodejs/bin/node --input-type=module - \
-      --expect-dns <release>-console.<namespace>.svc [--expect-host <receiver host or IP>] < bff/internalTls.mjs
+      --expect-names "$NAMES" < bff/internalTls.mjs
 
-Run it from a checkout of the target Console version. Proceed only on PASS.
+Run it from a checkout of the target Console version, and proceed only on PASS. Where `pods/exec` is forbidden, use the
+restricted check Pod instead. It runs the same check with the candidate image, mounts the Secret read-only, has no
+ServiceAccount token, and stops itself after 120 seconds:
+
+    helm template <release> <chart> -n <namespace> -f values.yaml --set tls.preflightPod=true \
+      --show-only templates/tls-preflight.yaml | kubectl apply -f -
+    kubectl -n <namespace> wait --for=jsonpath='{.status.phase}'=Succeeded pod/<release>-console-tls-preflight --timeout=120s
+    kubectl -n <namespace> logs pod/<release>-console-tls-preflight
+    kubectl -n <namespace> delete pod <release>-console-tls-preflight
 
 **Rotation** is not part of v1.2.7. Upgrades never mint, so a deleted `<release>-tls` stops the upgrade. A deliberate
 internal CA rotation re-enrolls every registered cluster and will be a separate, planned procedure.

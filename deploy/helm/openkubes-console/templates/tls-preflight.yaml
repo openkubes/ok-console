@@ -14,6 +14,8 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: {{ include "okc.console" . }}-tls-preflight
+  # Explicit: `kubectl apply -f -` must create it next to the Secret, never in the kubeconfig's default namespace.
+  namespace: {{ .Release.Namespace }}
   labels: {{- include "okc.selector" (list . "tls-preflight") | nindent 4 }}
 spec:
   restartPolicy: Never

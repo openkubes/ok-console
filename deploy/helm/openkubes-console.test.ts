@@ -344,6 +344,7 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     it('renders the restricted TLS preflight Pod only for helm template, never in a release', () => {
       expect(byKind(render(modes.bundled), 'Pod')).toEqual([])
       const pod = one(render(modes.bundled, ['tls.preflightPod=true']), 'Pod', 'qa-console-tls-preflight')
+      expect(pod.metadata.namespace).toBe('okc')
       expect(pod.spec).toMatchObject({ restartPolicy: 'Never', automountServiceAccountToken: false, activeDeadlineSeconds: 120,
         securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: 'RuntimeDefault' } } })
       expect(pod.spec.securityContext.fsGroup).toBe(one(render(modes.bundled), 'Deployment', 'qa-console').spec.template.spec.securityContext.fsGroup)

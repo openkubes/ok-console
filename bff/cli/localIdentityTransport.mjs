@@ -1,11 +1,26 @@
 import https from 'node:https'
 import { emitKeypressEvents } from 'node:readline'
 
+// Local credentials only ever travel to the loopback interface. `localhost` (the chart's default port-forward origin) is
+// accepted as a name, but never resolved: the connection is pinned to 127.0.0.1 or ::1 and TLS still verifies the name.
+const LOOPBACK_HOSTS = ['127.0.0.1', '[::1]', 'localhost']
+const LOOPBACK_ADDRESSES = [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }]
+export const isLoopbackOrigin = (origin) => {
+  try {
+    const url = new URL(origin)
+    return url.origin === origin && url.protocol === 'https:' && LOOPBACK_HOSTS.includes(url.hostname)
+  } catch { return false }
+}
+export const loopbackLookup = (hostname, options, callback) => {
+  const done = typeof options === 'function' ? options : callback
+  if (typeof options === 'object' && options?.all) done(null, LOOPBACK_ADDRESSES)
+  else done(null, LOOPBACK_ADDRESSES[0].address, LOOPBACK_ADDRESSES[0].family)
+}
+
 // No password flags, environment variables, cookie files or database access.
 export class LocalIdentityClient {
   constructor({ origin, ca }) {
-    const url = new URL(origin)
-    if (url.origin !== origin || url.protocol !== 'https:' || !['127.0.0.1','[::1]'].includes(url.hostname)) throw new Error('An exact HTTPS loopback origin is required.')
+    if (!isLoopbackOrigin(origin)) throw new Error('An exact HTTPS loopback origin is required.')
     this.origin = origin
     this.ca = ca
     this.cookies = new Map()
@@ -17,7 +32,7 @@ export class LocalIdentityClient {
     return new Promise((resolveRequest, reject) => {
       const fail = () => reject(new Error('Local identity request failed; no credential details are available.'))
       const request = https.request(new URL(path, this.origin), {
-        method, ca: this.ca, rejectUnauthorized: true, timeout: 10000,
+        method, ca: this.ca, rejectUnauthorized: true, timeout: 10000, lookup: loopbackLookup, autoSelectFamily: true,
         headers: { Origin: this.origin, Accept: 'application/json', 'Content-Type': 'application/json',
           ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
           Cookie: [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; '),

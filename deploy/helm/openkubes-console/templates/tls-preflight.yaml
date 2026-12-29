@@ -20,7 +20,8 @@ spec:
   activeDeadlineSeconds: 120
   automountServiceAccountToken: false
   enableServiceLinks: false
-  securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+  # fsGroup as in the Console Deployment: the Secret volume (0440) is group-readable for the check.
+  securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
   containers:
     - name: check
       image: {{ include "okc.image" . | quote }}

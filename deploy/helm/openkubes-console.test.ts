@@ -345,7 +345,8 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
       expect(byKind(render(modes.bundled), 'Pod')).toEqual([])
       const pod = one(render(modes.bundled, ['tls.preflightPod=true']), 'Pod', 'qa-console-tls-preflight')
       expect(pod.spec).toMatchObject({ restartPolicy: 'Never', automountServiceAccountToken: false, activeDeadlineSeconds: 120,
-        securityContext: { runAsNonRoot: true, seccompProfile: { type: 'RuntimeDefault' } } })
+        securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: 'RuntimeDefault' } } })
+      expect(pod.spec.securityContext.fsGroup).toBe(one(render(modes.bundled), 'Deployment', 'qa-console').spec.template.spec.securityContext.fsGroup)
       const [check] = pod.spec.containers
       expect(check.securityContext).toEqual({ allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } })
       expect(check.command).toEqual(['/nodejs/bin/node', 'bff/internalTls.mjs', '--expect-names', '{"dns":["qa-console.okc.svc","console.example.test"],"ips":[]}'])

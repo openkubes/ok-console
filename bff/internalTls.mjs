@@ -52,15 +52,27 @@ export const checkInternalTls = ({ cert, key, ca, dns = [], hosts = [], time = D
   return { failures, leaf, anchors }
 }
 
-/** The chart's OK_CONSOLE_INTERNAL_TLS_NAMES ({"dns": [...], "ips": [...]}) as check input. */
-export const expectedNames = (json) => {
-  if (!json) return {}
-  const { dns = [], ips = [] } = JSON.parse(json)
-  if (!Array.isArray(dns) || !Array.isArray(ips) || ![...dns, ...ips].every((name) => typeof name === 'string')) {
-    throw new Error('OK_CONSOLE_INTERNAL_TLS_NAMES must be {"dns": [names], "ips": [addresses]}.')
+const NAMES_SHAPE = 'The internal TLS names must be the chart\'s {"dns": [names], "ips": [addresses]} with the Service name <release>-console.<namespace>.svc.'
+
+/**
+ * The chart's OK_CONSOLE_INTERNAL_TLS_NAMES ({"dns": [...], "ips": [...]}) as check input. Strict: a non-empty set that
+ * includes the Service name; an empty, partial or malformed value is refused, never treated as "nothing to check".
+ */
+export const requiredNames = (json) => {
+  let parsed
+  try {
+    parsed = JSON.parse(json)
+  } catch {
+    throw new Error(NAMES_SHAPE)
   }
+  const { dns, ips = [] } = parsed ?? {}
+  const valid = Array.isArray(dns) && Array.isArray(ips) && [...dns, ...ips].every((name) => typeof name === 'string' && name.length > 0)
+  if (!valid || !dns.some((name) => name.endsWith('.svc'))) throw new Error(NAMES_SHAPE)
   return { dns, hosts: ips }
 }
+
+/** Console startup: the chart sets the names; images run without it (development) check key, dates and chain only. */
+export const expectedNames = (json) => json === undefined ? {} : requiredNames(json)
 
 /** Console startup: the material the Console is about to serve must pass. */
 export const requireInternalTls = (material) => {
@@ -68,18 +80,17 @@ export const requireInternalTls = (material) => {
   if (failures.length) throw new Error(`Internal TLS material failed validation: ${failures.join(', ')}. See the chart README, Keys and certificates.`)
 }
 
-// Preflight entry: piped into a running pod (`node -`), or run as a file in the restricted fallback Pod.
-if ((process.argv[1] === '-' || process.argv[1]?.endsWith('internalTls.mjs')) && /^--expect-(dns|host|names)$/.test(process.argv[2] ?? '')) {
-  const args = process.argv.slice(2)
-  const values = (flag) => args.flatMap((arg, index) => arg === flag && args[index + 1] ? [args[index + 1]] : [])
+// Preflight entry: piped into a running pod (`node -`), or run as a file in the restricted fallback Pod. It requires the
+// candidate's names (--expect-names '<OK_CONSOLE_INTERNAL_TLS_NAMES>'); missing, empty or invalid names FAIL.
+if ((process.argv[1] === '-' || process.argv[1]?.endsWith('internalTls.mjs')) && process.argv[2] === '--expect-names') {
   const file = (variable, fallback) => readFileSync(process.env[variable] || fallback)
   try {
+    const names = requiredNames(process.argv[3] ?? '')
     const { failures, leaf, anchors } = checkInternalTls({
       cert: file('OK_CONSOLE_LOCAL_TLS_CERT_FILE', '/run/secrets/ok-console/tls/tls.crt'),
       key: file('OK_CONSOLE_LOCAL_TLS_KEY_FILE', '/run/secrets/ok-console/tls/tls.key'),
       ca: file('OK_CONSOLE_LOCAL_TLS_CA_FILE', '/run/secrets/ok-console/tls/ca.crt'),
-      dns: [...values('--expect-dns'), ...(expectedNames(values('--expect-names')[0]).dns ?? [])],
-      hosts: [...values('--expect-host'), ...(expectedNames(values('--expect-names')[0]).hosts ?? [])],
+      ...names,
     })
     console.log(failures.length ? `FAIL ${failures.join('; ')}` : 'PASS')
     console.log(`leaf sha256 ${leaf.fingerprint256} valid until ${leaf.validTo}`)

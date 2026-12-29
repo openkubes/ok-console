@@ -526,9 +526,11 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
       '--set', 'observer.rbac.create=false', '--set', 'observer.rbac.ownerManifest=true'], { encoding: 'utf8', env: helmEnv })
     expect(upgrade.status).not.toBe(0)
     expect(upgrade.stderr).toMatch(/never install or upgrade with it/)
-    const externalUpgrade = execFileSync('helm', ['template', 'qa', chart, '--namespace', 'okc', '--is-upgrade', '-f', `${chart}/ci/bundled-values.yaml`,
+    // With the v1.2.7 internal PKI an offline upgrade render stops before RBAC (no existing <release>-tls to reuse), so
+    // "an external upgrade keeps every local grant" is asserted by the Producer chart test and live in the upgrade matrix (P2).
+    const externalUpgrade = spawnSync('helm', ['template', 'qa', chart, '--namespace', 'okc', '--is-upgrade', '-f', `${chart}/ci/bundled-values.yaml`,
       ...vm.flatMap((set) => ['--set', set]), '--set', 'observer.rbac.create=false'], { encoding: 'utf8', env: helmEnv })
-    expect((yaml.loadAll(externalUpgrade) as Doc[]).filter(Boolean).map(key).sort()).toEqual(external.map(key).sort())
+    expect(externalUpgrade.stderr).toMatch(/qa-tls is missing or unreadable on upgrade/)
   })
 
   it('fails closed on missing or unsafe settings', () => {

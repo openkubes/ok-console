@@ -7,6 +7,7 @@
 """
 import hashlib
 import json
+import os
 import subprocess
 import sys
 
@@ -74,7 +75,7 @@ def expect(before, after, rules):
         print(('PASS ' if ok else 'FAIL ') + name)
         if not ok:
             failures.append(name)
-    tls = next(k for k in before['secrets'] if k.endswith('-tls') and 'observer' not in k)
+    tls = os.environ.get('RELEASE', 'ok') + '-tls'  # the internal PKI Secret, never an Ingress Secret such as customer-tls
     for rule in rules:
         if rule == 'tls-bytes':
             check(f'{tls} data unchanged', before['secrets'][tls]['data'] == after['secrets'][tls]['data'])

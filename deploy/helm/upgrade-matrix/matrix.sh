@@ -24,21 +24,23 @@ refused() { # an upgrade that must stop before changing anything
   if grep -q "$pattern" "$OUT/$ns-refused.log"; then echo "PASS upgrade stopped: $pattern" | tee -a "$OUT/$ns.result"
   else echo "FAIL upgrade stopped for another reason" | tee -a "$OUT/$ns.result"; return 1; fi
 }
-preflight() { # gate 9.3: the self-contained check, piped into the running (old) Console pod
+preflight() { # gate 9.3: the names come from the candidate render with the same values; the check runs in the running pod
   local ns=$1; shift
-  kubectl -n "$ns" exec -i "deploy/$REL-console" -c console -- /nodejs/bin/node --input-type=module - "$@" \
-    < "$here/../../../bff/internalTls.mjs" | tee "$OUT/$ns-preflight.txt"
+  local names; names=$(helm template "$REL" "$CHART" -n "$ns" "$@" --show-only templates/deployment.yaml \
+    | sed -n "s/.*OK_CONSOLE_INTERNAL_TLS_NAMES, value: '\(.*\)' }$/\1/p")
+  echo "expected names: $names" > "$OUT/$ns-preflight.txt"
+  kubectl -n "$ns" exec -i "deploy/$REL-console" -c console -- /nodejs/bin/node --input-type=module - --expect-names "$names" \
+    < "$here/../../../bff/internalTls.mjs" | tee -a "$OUT/$ns-preflight.txt"
 }
 cleanup() { helm uninstall "$REL" -n "$1" --wait --timeout 5m >/dev/null 2>&1 || true
   kubectl delete namespace "$1" --wait=true --timeout=5m >/dev/null 2>&1 || true
   kubectl delete clusterrole,clusterrolebinding -l "app.kubernetes.io/instance=$REL" --ignore-not-found >/dev/null
   kubectl get clusterrole,clusterrolebinding -o name | grep -- "/$1-" | xargs -r kubectl delete >/dev/null 2>&1 || true; }
-svc() { echo "$REL-console.$1.svc"; }
 INGRESS=(--set ingress.enabled=true --set ingress.className=traefik)
 
 p1a() { # default 1.2.6 → candidate, defaults; then a repeated upgrade
   local ns=p1a; old $ns; snap $ns before
-  preflight $ns --expect-dns "$(svc $ns)"
+  preflight $ns
   new $ns >/dev/null; snap $ns after
   expect $ns before after new-revision tls-bytes tls-names-recorded other-secrets pki-checksums postgresql-not-restarted rbac-uids pvcs ready
   new $ns >/dev/null; snap $ns again
@@ -56,7 +58,7 @@ tls = s['secrets']['ok-tls']
 print(('PASS' if 'openkubes.io/pki-names' in tls['annotations'] else 'FAIL') + ' generated internal PKI records its names')
 print(('PASS' if all(w['ready'] >= 1 for w in s['workloads'].values()) else 'FAIL') + ' all workloads ready')
 EOF
-  preflight $ns --expect-dns "$(svc $ns)"
+  preflight $ns
   cleanup $ns
 }
 
@@ -73,7 +75,7 @@ p1h-host() { # host change in the same upgrade as the format change: unprovable 
   local ns=p1h-host; old $ns "${INGRESS[@]}" --set ingress.host=a.okc127.test; snap $ns before
   refused $ns "issued for other internal names" "${INGRESS[@]}" --set ingress.host=b.okc127.test --set console.origin=https://b.okc127.test
   snap $ns refused; expect $ns before refused same-revision
-  preflight $ns --expect-dns "$(svc $ns)"
+  preflight $ns "${INGRESS[@]}" --set ingress.host=b.okc127.test --set console.origin=https://b.okc127.test
   new $ns "${INGRESS[@]}" --set ingress.host=b.okc127.test --set console.origin=https://b.okc127.test --set tls.retainExisting=true >/dev/null
   snap $ns retained
   expect $ns before retained new-revision tls-bytes tls-annotations other-secrets pki-checksums postgresql-not-restarted ready
@@ -86,7 +88,7 @@ p3() { # stale legacy annotation (the ok-infra shape) with Outbound registration
   old $ns "${reg[@]}"
   kubectl -n $ns annotate secret "$REL-tls" openkubes.io/pki-inputs="$(printf stale | shasum -a 256 | cut -d' ' -f1)" --overwrite >/dev/null
   snap $ns before
-  preflight $ns --expect-dns "$(svc $ns)" --expect-host receiver.okc127.test
+  preflight $ns "${reg[@]}"
   refused $ns "issued for other internal names" "${reg[@]}"
   snap $ns refused; expect $ns before refused same-revision
   new $ns "${reg[@]}" --set tls.retainExisting=true >/dev/null; snap $ns after

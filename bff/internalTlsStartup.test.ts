@@ -1,22 +1,24 @@
 // @vitest-environment node
 // Console startup refuses internal TLS material whose leaf does not match its key or chain to ca.crt (v1.2.7).
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { X509Certificate } from 'node:crypto'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createConsoleServer } from './server.mjs'
+import { issueTestCertificate } from './test-fixtures/certificates.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'internal-tls-'))
 const openssl = (...args: string[]) => execFileSync('openssl', args, { cwd: root, stdio: 'ignore' })
+// Shared validity-margin fixtures (bff/test-fixtures/certificates.mjs); only the keys and requests come from openssl here.
 for (const ca of ['ca', 'other-ca']) {
-  openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${ca}.key`, '-out', `${ca}.crt`, '-subj', `/CN=${ca}`, '-days', '2')
+  openssl('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${ca}.key`, '-out', `${ca}.csr`, '-subj', `/CN=${ca}`)
+  issueTestCertificate({ root, name: ca, issuer: ca, selfSigned: true, extensions: 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' })
 }
-writeFileSync(join(root, 'leaf.ext'), 'subjectAltName=DNS:qa-console.okc.svc\n')
-openssl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'leaf.key', '-out', 'leaf.csr', '-subj', '/CN=qa-console')
-openssl('x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-set_serial', '2', '-days', '2',
-  '-out', 'leaf.crt', '-extfile', 'leaf.ext')
+openssl('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'leaf.key', '-out', 'leaf.csr', '-subj', '/CN=qa-console')
+issueTestCertificate({ root, name: 'leaf', issuer: 'ca', extensions: 'subjectAltName=DNS:qa-console.okc.svc\n' })
 const file = (name: string) => join(root, name)
 
 const compose = (tls: Record<string, string>) => {
@@ -37,6 +39,15 @@ const compose = (tls: Record<string, string>) => {
 }
 
 describe('Console startup validates the internal PKI it serves', () => {
+  it('uses fixtures that are valid now with the shared margin', () => {
+    const now = Date.now()
+    for (const name of ['ca', 'other-ca', 'leaf']) {
+      const cert = new X509Certificate(readFileSync(file(`${name}.crt`)))
+      expect(Date.parse(cert.validFrom), name).toBeLessThan(now - 3600000)
+      expect(Date.parse(cert.validTo), name).toBeGreaterThan(now + 3600000)
+    }
+  })
+
   const pair = { OK_CONSOLE_LOCAL_TLS_CERT_FILE: file('leaf.crt'), OK_CONSOLE_LOCAL_TLS_KEY_FILE: file('leaf.key') }
 
   it('starts with a leaf that matches its key and chains to ca.crt', async () => {

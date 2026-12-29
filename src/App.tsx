@@ -53,6 +53,8 @@ import { GitOpsSkillsPreview, PlannedBadge } from './roadmap/GitOpsSkillsPreview
 // Excluded from production builds; fetched only when this local demo route opens.
 const GetKubeconfig = import.meta.env.DEV ? lazy(() => import('./kubeconfig/GetKubeconfig')) : null
 const WjaxClusterView = import.meta.env.DEV ? lazy(() => import('./wjax/WjaxClusterView')) : null
+const skillsDemo = import.meta.env.DEV && import.meta.env.MODE === 'skills-local'
+const Skills = skillsDemo ? lazy(() => import('./skills/Skills')) : null
 const fixtureOkaiUi = import.meta.env.MODE === 'okai-fixture'
 // Build-time constants, so each build ships only its own OKAI UI. The one-image "runtime" build ships the governed
 // product UI for every sign-in combination and never the Dev break-glass pilot.
@@ -142,7 +144,7 @@ const writeNavCollapsed = (collapsed: boolean) => {
 
 const pageFromHash = (): Page => {
   const value = window.location.hash.replace('#/', '').split('/')[0] as Page
-  if ((fixtureOkaiUi || liveOkaiUi || productUi) && (value === 'ok-ai' || value === 'ask-okai')) return value
+  if ((skillsDemo || fixtureOkaiUi || liveOkaiUi || productUi) && (value === 'ok-ai' || value === 'ask-okai')) return value
   if (value === 'wjax' && wjaxLocalPreviewEnabled) return 'wjax'
   if (value === 'users' && wjaxLocalPreviewEnabled) return 'users'
   if ((value === 'local-users' || value === 'set-password') && localUsersEnabled) return value
@@ -1096,7 +1098,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   }, [])
 
   const entryTitle = demoAuthentication ? (authError ? 'Demo-Sitzung nicht verfügbar' : 'Demo-Sitzung beendet') : 'Sign in'
-  const okAiPageTitle = fixtureOkaiUi || liveOkaiUi || productUi
+  const okAiPageTitle = skillsDemo || fixtureOkaiUi || liveOkaiUi || productUi
     ? page === 'ok-ai' ? 'OK AI Hub' : page === 'ask-okai' ? 'Ask OKAI' : undefined
     : undefined
   const addOnTitle = useAddOnTitle()
@@ -1140,6 +1142,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         setClusterRoute(undefined)
         window.location.hash = '#/clusters'
       }} openEvidence={setSelectedEvidence} openShell={(cluster) => { setSelectedEvidence(undefined); setShellCluster(cluster) }}/>
+    : Skills && (page === 'gitops-skills' || page === 'ok-ai' || page === 'ask-okai')
+      ? <Suspense fallback={<p role="status">Loading skills…</p>}><Skills page={page}/></Suspense>
     : page === 'wjax' && wjaxLocalPreviewEnabled && WjaxClusterView
       ? <Suspense fallback={<p role="status">Loading local Kubernetes view…</p>}><WjaxClusterView/></Suspense>
     : (page === 'local-users' || page === 'set-password') && localUsersEnabled && session.method === 'local' && !session.exceptionalMethod
@@ -1190,7 +1194,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   // link stays a location within Add-ons (the server refuses the catalog either way). Prototype sessions carry no
   // permissions and see every enabled add-on.
   const withheldAddOns: readonly string[] = session.permissions && !session.permissions.includes('platform.read') ? ['app-catalog'] : []
-  const navLink = (item: typeof NAV[number]) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}{item.planned && <> <PlannedBadge/></>}</strong><small>{item.caption}</small></span></a>
+  const navLink = (item: typeof NAV[number]) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}{item.planned && !(skillsDemo && item.id === 'gitops-skills') && <> <PlannedBadge/></>}</strong><small>{item.caption}</small></span></a>
   return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>
     <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable || (product && pilotSession === session) ? ' sidebar--okai' : ''}${navCollapsed ? ' sidebar--collapsed' : ''}`}>
@@ -1203,6 +1207,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         {/* F07: App Catalog directly under Clusters, before Virtual Machines and the other built-in add-ons. */}
         <AddOnPrimaryLinks only={['app-catalog']} withheld={withheldAddOns} icon={id => <Icon name={id as IconName}/>}/>
         {navigation(data).filter(item => item.id === 'virtual-machines').map(navLink)}
+        {skillsDemo && <a href="#/ok-ai" aria-current={okAiPageTitle ? 'page' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI Hub</strong><small>AI Operations</small></span></a>}
         <AddOnPrimaryLinks except={['app-catalog']} withheld={withheldAddOns} icon={id => <Icon name={id as IconName}/>}/>
         {(fixtureOkaiUi || liveOkaiUi) && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>Investigate & verify</small></span></a>}
         {/* Product builds: always discoverable for signed-in, non-exceptional sessions; the page states the connection. */}
@@ -1231,7 +1236,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         : terms.whiteLabel ? `${branding.productName} Prototype · Built on OpenKubes Console` : `${branding.productName} Prototype`}</span><span>{page === 'wjax' && wjaxLocalPreviewEnabled ? 'W-JAX local Reader · read-only Kubernetes observation' : <>{data.presentationVersion} · {consoleDataMode === 'bff' ? 'Console BFF' : 'deterministic fixtures'}</>}</span></footer></main>
     </div>
     {/* The OK AI diagnostic is a read-only preview without a live AI backend. */}
-    {prototypesVisible() && !okAiPageTitle && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}
+    {prototypesVisible() && !(skillsDemo && page === 'gitops-skills') && !okAiPageTitle && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}
     {selectedEvidence && <EvidenceDrawer observedStale={observation.originalEvidence?.some(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster && item.freshness === 'Stale')} fixture={data.source !== 'bff'} item={data.evidence.find(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster) ?? { ...selectedEvidence, freshness: 'Unknown' }} close={() => setSelectedEvidence(undefined)}/>}
     {latestShellCluster && <ClusterShell generation={observation.generation} observedAt={data.generatedAt} cluster={latestShellCluster} source={data.source} presentation={consoleDataMode === 'bff' ? clusterReadinessPresentation(latestShellCluster, data) : undefined} close={() => setShellCluster(undefined)}/>}
   </div>

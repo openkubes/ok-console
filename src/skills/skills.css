@@ -1,0 +1,16 @@
+.skills-workspace { max-width: 920px; overflow-wrap: anywhere; }
+.skills-workspace nav { display: flex; flex-wrap: wrap; gap: 12px 20px; }
+.skills-workspace a { color: var(--ui-link); font-weight: var(--ui-weight-semibold); }
+.skills-workspace .tabs { flex-wrap: wrap; }
+.skill-card {
+  display: grid; gap: 16px; padding: clamp(14px, 3vw, 26px);
+  border: 1px solid var(--ui-border); border-radius: var(--ui-panel-radius, 14px);
+  background: var(--ui-surface); color: var(--ui-text); font-size: 14px; line-height: 1.5;
+}
+.skill-card :is(h2, p, dd) { margin: 0; }
+.skill-card h2 { font-size: 19px; }
+.skill-card :is(summary, label, dt) { font-weight: var(--ui-weight-semibold); }
+.skill-card summary { cursor: pointer; color: var(--ui-link); }
+.skill-card select { display: block; width: min(100%, 380px); margin-top: 6px; padding: 10px; border: 1px solid var(--ui-control-border); border-radius: 6px; font: inherit; background: var(--ui-surface); color: inherit; }
+.skill-card dl { display: grid; grid-template-columns: minmax(110px, 1fr) 3fr; gap: 8px; }
+@media (max-width: 560px) { .skill-card dl { grid-template-columns: 1fr; } }

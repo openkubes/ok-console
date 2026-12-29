@@ -92,3 +92,21 @@ test('accepts the optional configured metric declaration and keeps every categor
   assert.ok(openFindings)
   rejects({ ...example, data: withoutFindings }, 'required', '/data')
 })
+
+test('accepts the optional display-only visibility block on ClusterList and keeps it closed', () => {
+  const example = json('examples/cluster-list.json')
+  const row = { name: 'ok-ai', role: 'Workload cluster', readiness: 'Unknown', kubernetesVersion: 'v1.34.1', freshness: 'Stale', observedAt: '2026-12-29T18:00:00Z' }
+  const withBlock = (visibility) => ({ ...example, data: { ...example.data, visibility } })
+  accepts(withBlock({ status: 'available', clusters: [row, { ...row, name: 'ok-mgmt', observedAt: null, freshness: 'Unknown' }] }))
+  accepts(withBlock({ status: 'available', clusters: [] }))
+  accepts(withBlock({ status: 'unavailable', reason: 'signInRequired', clusters: [] }))
+  accepts(withBlock({ status: 'unavailable', reason: 'notAuthorized', clusters: [] }))
+  assert.equal(validate(withBlock({ status: 'unavailable', clusters: [] })), false)
+  assert.equal(validate(withBlock({ status: 'unavailable', reason: 'notAuthorized', clusters: [row] })), false)
+  assert.equal(validate(withBlock({ status: 'available', reason: 'notAuthorized', clusters: [] })), false)
+  assert.equal(validate(withBlock({ status: 'available', clusters: [], revision: 1 })), false)
+  for (const field of ['id', 'evidenceId', 'clusterUid', 'tenantId', 'route', 'connectionMethod', 'issuer', 'drillDownRef']) {
+    assert.equal(validate(withBlock({ status: 'available', clusters: [{ ...row, [field]: 'canary' }] })), false, field)
+  }
+  assert.equal(validate(withBlock({ status: 'available', clusters: [{ ...row, readiness: 'Healthy' }] })), false)
+})

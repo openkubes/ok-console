@@ -106,7 +106,10 @@ export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleB
       revision: observed?.cluster.revision ?? 'unknown', evidenceId: reference, capabilities: previous?.capabilities ?? [],
       lifecycle: current ? observed.cluster.lifecycle : [],
     }
-    return { cluster, reference, observed, current, pullRouteId: pushes ? undefined : row.route_id, activatedPull: !pushes && Boolean(row.activated_at),
+    // Activated: recorded on the row, or a Pull row whose first current observation was just activated above. A pending
+    // row presented only through a current observation is not activated (v1.2.7 visibility.all eligibility).
+    const activated = Boolean(row.activated_at) || (current && !pushes && activatePull)
+    return { cluster, reference, observed, current, activated, pullRouteId: pushes ? undefined : row.route_id, activatedPull: !pushes && Boolean(row.activated_at),
       vmKey: `${row.intent_id}/${clusterId}` }
   }))
   const allowed = views.filter(Boolean)
@@ -140,6 +143,8 @@ export const createEnrollmentProjection = ({ store, routes, outbound, lifecycleB
     const replacedEvidence = new Set(allowed.map(view => view.reference))
     return {
       ...primary, enrolledClusterIds,
+      // Internal (never serialized): the activated registrations of this list view.
+      activatedClusterIds: allowed.filter(view => view.activated).map(view => view.cluster.id),
       clusters: [...primary.clusters.map(item => byId.get(item.id)?.cluster ?? item),
         ...allowed.filter(view => !known.has(view.cluster.id)).map(view => view.cluster)],
       evidence: [...primary.evidence.filter(item => !replacedEvidence.has(item.id)),

@@ -130,6 +130,8 @@ export interface PlatformSnapshot {
   agents: AgentDefinition[]
   agentDeployments: AgentDeployment[]
   evidence: EvidenceRef[]
+  /** Console v1.2.7 visibility.all: display-only rows from the ClusterList response; never merged into `clusters`. */
+  visibility?: import('./presentationContract').ClusterVisibilityData & { expired?: true }
 }
 
 export interface ConsoleDataPort {

@@ -1,5 +1,6 @@
 import { metricConfigured, type MetricCategory } from './domain/presentationContract'
 import { DataTable } from './ui/DataTable'
+import { ClusterVisibilitySection } from './clusterVisibility'
 import { PageHeader } from './ui/PageHeader'
 import { StateMessage } from './ui/StateMessage'
 import { ScopeSelect } from './ui/ScopeSelect'
@@ -431,6 +432,8 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
     return order || clusterNameOrder.compare(a.cluster.name, b.cluster.name) || a.cluster.id.localeCompare(b.cluster.id, 'en')
   })
 
+  const visibleOnly = data.visibility?.status === 'available' ? data.visibility.clusters.length : 0
+
   return <>
     <PageTitle eyebrow="Fleet" title="Clusters" description="Readiness, resources and evidence for the clusters you can access." action={canRegister ? <a className="primary-button" href="#/register"><Icon name="register"/>Register Existing Cluster</a> : undefined}/>
     <ObservationWarning data={data}/>
@@ -469,7 +472,8 @@ function Clusters({ data, controls, onControlsChange, returnToClusterId, openClu
             <ObservationLabel presentation={presentation}/></> },
         { id: 'evidence', header: 'Evidence', cell: ({ cluster }) => <><EvidenceLink id={cluster.evidenceId} evidence={data.evidence.filter((item) => item.cluster === cluster.id || item.cluster === cluster.name)} onSelect={openEvidence}/>{cluster.lifecycleEvidenceId && <EvidenceLink id={cluster.lifecycleEvidenceId} evidence={data.evidence} onSelect={openEvidence}/>}</> },
       ]}/>
-      : <section className="table-panel"><EmptyState title={data.clusters.length === 0 ? 'No clusters available' : 'No clusters match'} description={data.clusters.length === 0 ? 'No clusters are visible to this session yet. Clusters appear here once they are registered and, for developers, assigned to you by a platform administrator.' : 'Try a different search or status filter.'}/></section>}
+      : <section className="table-panel"><EmptyState title={data.clusters.length === 0 ? (visibleOnly ? 'No assigned clusters' : 'No clusters available') : 'No clusters match'} description={data.clusters.length === 0 ? (visibleOnly ? 'No cluster is assigned to you yet. The clusters below are shown for awareness only.' : 'No clusters are visible to this session yet. Clusters appear here once they are registered and, for developers, assigned to you by a platform administrator.') : 'Try a different search or status filter.'}/></section>}
+    <ClusterVisibilitySection visibility={data.visibility}/>
   </>
 }
 

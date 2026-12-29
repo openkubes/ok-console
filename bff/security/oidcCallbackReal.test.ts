@@ -10,7 +10,7 @@ type Result = {
   cookieStrings: string[]; status: number; error: string | null; cookieNames: string[]; onlyClearTransaction: boolean
   mappings: number; sessions: number; transactions: number; audit: { method: string; outcome: string; cause: string }[]
   leaks: string[]; tokenRequests: number; redemptions: number; signedTokens: number; jwks: number; diagnostic?: string
-  verifiedAmr: string[] | null; policyChanges?: number
+  verifiedAmr: string[] | null; policyChanges?: number; issuerRecorded: 'configured' | 'absent' | 'other' | null
 }
 type Flow = { elapsedMs: number; fixtureError?: string; mode: string; rejected: string[]; start: { status: number; method: string; challengeMatches: boolean; stateMatches: boolean; nonceMatches: boolean; redirectMatches: boolean }; first: Result; replay?: Result; rotation?: Record<'warm' | 'earlyMiss' | 'refreshed' | 'beforeExpiry' | 'expired', Result> }
 const knownModes = ['amr-mfa', 'amr-password-only', 'amr-missing', 'amr-malformed', 'amr-non-string', 'security-fresh', 'security-stale', 'security-missing-auth-time', 'security-no-otp', 'positive', 'wrong-iss', 'wrong-aud', 'multi-aud-no-azp', 'multi-aud-foreign-azp', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-iat', 'non-finite-iat', 'iat-at-tolerance', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'http-issuer', 'replay', 'single-aud-foreign-azp', 'single-aud-null-azp', 'bad-at-hash', 'null-at-hash', 'non-ascii-at-hash', 'valid-at-hash-rs256', 'valid-at-hash-rs384', 'valid-at-hash-rs512', 'missing-id-token', 'nonstring-sub', 'untrusted-tls', 'wrong-signature', 'unknown-kid', 'alg-none', 'alg-hs256', 'missing-jwks-uri', 'jwks-non-200', 'jwks-stalled', 'jwks-rotation']
@@ -63,6 +63,15 @@ it.each([
 
 it('verifies the ID token using JWKS before issuing a session', () => {
   granted(get('positive').first)
+})
+
+// Console v1.2.7 visibility.all (A7): the session records the issuer of its validated, signed ID token, which the
+// protocol client has matched to the configured issuer; a token from another issuer creates no session at all.
+it('records the validated issuer on every session the real callback creates', () => {
+  for (const mode of ['positive', 'amr-mfa', 'valid-at-hash-rs256']) expect(get(mode).first.issuerRecorded, mode).toBe('configured')
+  const { warm, refreshed } = get('jwks-rotation').rotation!
+  expect([warm.issuerRecorded, refreshed.issuerRecorded]).toEqual(['configured', 'configured'])
+  expect(get('wrong-iss').first).toMatchObject({ sessions: 0, issuerRecorded: null })
 })
 
 it.each(['wrong-iss', 'wrong-aud', 'nonce', 'state', 'pkce', 'redirect', 'expired', 'future-nbf', 'token-untrusted-tls', 'token-wrong-name', 'missing-id-token', 'nonstring-sub'])('rejects %s through the real protocol client without session or secret disclosure', mode => {

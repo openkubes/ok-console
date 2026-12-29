@@ -422,6 +422,27 @@ every 30 seconds, without a restart. Until the issuer is ready again, kubeconfig
 kubeconfigs keep working until they expire. This stays an open release gate (OK-269) until independently qualified.
 Use `accessProfiles` only for evaluation until then.
 
+### Tenant-wide cluster visibility (`visibility.all`)
+
+Grant `visibility.all` together with `clusters.read` to an OIDC subject in `subjects.json`, with this installation's
+`console.tenantId` in its `tenantIds`. The Clusters page then also lists the Local Cluster and every activated
+registered cluster (Pull and Outbound) that the user is not assigned to. These rows are display-only: they show name, role,
+Kubernetes version, readiness and observation freshness. They do not provide detail, Evidence, resources, kubeconfig,
+native access or operations. Newly activated clusters appear automatically. Sessions with `inventory.all` already see
+every cluster. Local accounts cannot use the permission.
+
+- A session must be signed in on Console 1.2.7 or later, which records the validated ID token issuer. Older
+  sessions, and sessions from another issuer, show "Sign in again".
+- Every Clusters request reads the mounted mapping again. If you remove the permission, `clusters.read`, the subject
+  or the tenant, the rows disappear on the next request after the kubelet updates the mounted Secret. That update is
+  asynchronous and happens on each Pod separately. Re-adding the permission restores the rows for sessions that are
+  still valid.
+- To withdraw it urgently: fence traffic, update and verify the mapping, advance `console.authorizationRevision`
+  (this ends all sessions), drain the previous Pods, and verify the denial. A database restore never restores
+  visibility: the current mapping decides.
+- Ask OKAI rechecks that every permission of a session is still mapped. If you withdraw `visibility.all` from a subject
+  who also uses OKAI, OKAI is denied until that user signs in again.
+
 ## Ingress
 
 With Local identity the Console serves HTTPS with a certificate from the chart CA (Secret `<release>-tls`, key

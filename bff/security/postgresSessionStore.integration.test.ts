@@ -198,6 +198,58 @@ suite('ADR-038 PostgreSQL Session Store conformance', () => {
       .toEqual([403, 403, 403, 404])
   })
 
+  // Console v1.2.7 visibility.all (A7/A9): the validated ID token issuer is recorded inside the encrypted context only,
+  // carried by rotation, and an absent or unusable value keeps the session valid for ordinary access.
+  it('records the authenticated issuer of an OIDC session, carries it on rotation and tolerates absent or unusable values', async () => {
+    const oidc = { ...subject, method: 'OIDC', providerId: 'keycloak' }
+    const issuer = 'https://identity.example/realms/openkubes'
+    const request = { permission: 'clusters.read', environmentId: scope.environmentId, tenantId: 'tenant-platform' }
+    const validated = new PostgresSessionStore({ allowedMethods: ['OIDC', 'BreakGlass', 'Bootstrap', 'Local'], pool, codec,
+      deploymentEpoch: 'epoch-test-1', authorizationRevisionValidator: async () => true })
+    const issued = await store.create({ subject: oidc, scope, permissions, authorizationRevision: 'r', authenticatedIssuer: issuer } as never)
+    expect(await store.resolve(issued.cookie, { touch: false })).toMatchObject({ authenticatedIssuer: issuer })
+    // The touched context (the one the runtime gate reads) keeps it too.
+    const { context } = await validated.authorizeContext(issued.cookie, request, { touch: true })
+    expect(context).toMatchObject({ authenticatedIssuer: issuer })
+    const rotated = await store.rotate(issued.cookie)
+    expect(await store.resolve(rotated!.cookie, { touch: false })).toMatchObject({ authenticatedIssuer: issuer })
+    // Never in the database columns: only the encrypted envelope holds it.
+    const columns = await pool.query('SELECT * FROM ok_console.sessions')
+    expect(JSON.stringify(columns.rows.map(row => ({ ...row, context_envelope: undefined })))).not.toContain(issuer)
+    // Legacy and other methods: no issuer, ordinary access unchanged.
+    const legacy = await store.create({ subject: oidc, scope, permissions, authorizationRevision: 'r' } as never)
+    const legacyContext = await store.resolve(legacy.cookie, { touch: false })
+    expect(legacyContext).toBeTruthy()
+    expect(legacyContext).not.toHaveProperty('authenticatedIssuer')
+    expect((await validated.authorizeContext(legacy.cookie, request)).decision).toMatchObject({ allowed: true })
+    // Create rejects an unusable issuer and an issuer on a non-OIDC session; 512 characters is the limit.
+    for (const authenticatedIssuer of ['', 'x'.repeat(513), 7, null]) {
+      await expect(store.create({ subject: oidc, scope, permissions, authorizationRevision: 'r', authenticatedIssuer } as never))
+        .rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    }
+    expect(await store.create({ subject: oidc, scope, permissions, authorizationRevision: 'r', authenticatedIssuer: 'x'.repeat(512) } as never)).toBeTruthy()
+    await expect(store.create({ subject: { ...subject, method: 'Local', providerId: 'installation-local' }, scope, permissions,
+      authorizationRevision: 'r', authenticatedIssuer: issuer } as never)).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    // A stored but unusable value (or one on a Local envelope) is ignored, not trusted, and the session stays readable.
+    const reseal = async (cookie: string, change: (payload: Record<string, unknown>) => Record<string, unknown>) => {
+      const { rows: [row] } = await pool.query('SELECT session_digest, key_id, context_envelope FROM ok_console.sessions ORDER BY issued_at DESC LIMIT 1')
+      const payload = codec.decrypt({ keyId: row.key_id, ciphertext: row.context_envelope }) as Record<string, unknown>
+      const sealed = codec.encrypt(change(payload))
+      await pool.query('UPDATE ok_console.sessions SET context_envelope = $1, key_id = $2 WHERE session_digest = $3', [sealed.ciphertext, sealed.keyId, row.session_digest])
+      return cookie
+    }
+    for (const authenticatedIssuer of ['', 'x'.repeat(513), 7, { href: issuer }, [issuer]]) {
+      const cookie = await reseal((await store.create({ subject: oidc, scope, permissions, authorizationRevision: 'r' } as never)).cookie,
+        payload => ({ ...payload, authenticatedIssuer }))
+      const resolved = await store.resolve(cookie, { touch: false })
+      expect(resolved).toBeTruthy()
+      expect(resolved).not.toHaveProperty('authenticatedIssuer')
+    }
+    const localCookie = await reseal((await store.create({ subject: { ...subject, method: 'Local', providerId: 'installation-local' }, scope, permissions,
+      authorizationRevision: 'r' } as never)).cookie, payload => ({ ...payload, authenticatedIssuer: issuer }))
+    expect(await store.resolve(localCookie, { touch: false })).not.toHaveProperty('authenticatedIssuer')
+  })
+
   // RC.49 Increment 7A: the read boundary rejects a decrypted envelope whose verifiedAmr is present but malformed, as it
   // rejects any other invalid context; legacy envelopes without the field stay readable and fail only the policy.
   it('fails closed on a stored envelope with present but malformed verifiedAmr', async () => {

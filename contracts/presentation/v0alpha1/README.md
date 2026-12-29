@@ -70,6 +70,14 @@ For a namespace-limited session, two more rules apply:
 - `truncated` is `false` for released kinds, because the Producer's hint describes the whole cluster. NetworkPolicies are
   the exception: their hint is kept, so an incomplete policy list is never read as "no policy".
 
+`ClusterList` can carry an optional, closed `data.visibility` block (Console v1.2.7, `visibility.all`). It appears only
+for an OIDC session that holds `visibility.all` without `inventory.all`. With `status: available` its `clusters` are
+display-only rows for the installation's activated clusters that `items` does not already list: `name`, `role`,
+`readiness`, `kubernetesVersion`, `freshness` and `observedAt`. Rows carry no cluster ID, Evidence reference or other
+selector, so no other request can address them. `readiness` is `Unknown` unless the row's own observation is current.
+With `status: unavailable`, `reason` is `signInRequired` or `notAuthorized` and `clusters` is empty. A response
+without the block is the earlier `ClusterList`. The browser withholds the rows once the list observation ages.
+
 ## Envelope decisions
 
 Every successful response contains:

@@ -154,6 +154,8 @@ export const createConsoleServer = async ({
     dryRunExecutor,
     investigationService,
     investigationAuthorizer: sessionRuntime.investigationAuthorizer,
+    // v1.2.7 visibility.all: the UID pin (enforced by the openkubes source adapter) verifies the Local Cluster record.
+    localPrimaryPinned: env.OK_CONSOLE_OBSERVED_STATE_MODE === 'openkubes' && Boolean(env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID),
     sourceFailureObserver: sourceFailureLog,
     requestObserver: ({ stage, method, pathname, correlationId }) => {
       console.log(`${method} ${pathname} · ${correlationId} stage=${stage}`)

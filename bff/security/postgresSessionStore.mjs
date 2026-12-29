@@ -69,6 +69,8 @@ const issueValues = ({ random, lifetime, databaseNow }) => {
   }
 }
 
+const recordedIssuer = ({ subject, authenticatedIssuer }) => subject?.method === 'OIDC' && validSessionString(authenticatedIssuer)
+
 const rowContext = (row, codec) => {
   let payload
   try {
@@ -92,6 +94,9 @@ const rowContext = (row, codec) => {
     permissions: payload.permissions,
     // Only the OIDC callback records it; sessions from before it existed have none.
     verifiedAmr: payload.verifiedAmr ?? [],
+    // v1.2.7: the issuer that signed this session's ID token (OIDC only, internal). Absent or unusable metadata keeps
+    // the session valid for ordinary access; only the visibility.all gate requires it.
+    ...(recordedIssuer(payload) ? { authenticatedIssuer: payload.authenticatedIssuer } : {}),
     authorizationRevision: row.authorization_revision,
     securityPolicyRevision: payload.securityPolicyRevision,
     deploymentEpoch: row.deployment_epoch,
@@ -150,8 +155,9 @@ export class PostgresSessionStore {
     this.now = now
   }
 
-  async create({ subject, scope, permissions, authorizationRevision, verifiedAmr = [], expectedSecurityPolicyRevision }, database = this.pool) {
+  async create({ subject, scope, permissions, authorizationRevision, verifiedAmr = [], authenticatedIssuer, expectedSecurityPolicyRevision }, database = this.pool) {
     validateSessionCreationInput({ subject, scope, permissions })
+    if (authenticatedIssuer !== undefined && !recordedIssuer({ subject, authenticatedIssuer })) throw new SessionStoreError('INVALID_INPUT')
     const amr = normalizeAmr(verifiedAmr)
     if (!amr || amr.length !== verifiedAmr.length || (amr.length && subject.method !== 'OIDC')) throw new SessionStoreError('INVALID_INPUT')
     if (!this.allowedMethods.includes(subject.method)) throw new SessionStoreError('INVALID_INPUT')
@@ -166,6 +172,7 @@ export class PostgresSessionStore {
       const lifetime = this.lifetimesFor(subject.method, authorizationRevision, policy)
       const values = issueValues({ random: this.random, lifetime, databaseNow: clock.rows[0].database_now })
       const envelope = this.codec.encrypt({ subject, scope, permissions, ...(amr.length ? { verifiedAmr: amr } : {}),
+        ...(authenticatedIssuer !== undefined ? { authenticatedIssuer } : {}),
         ...(policy ? { securityPolicyRevision: policy.revision } : {}) })
       const result = await pgQuery(database, `
         INSERT INTO ok_console.sessions (
@@ -310,6 +317,7 @@ export class PostgresSessionStore {
         permissions: oldContext.permissions,
         ...(oldContext.securityPolicyRevision ? { securityPolicyRevision: oldContext.securityPolicyRevision } : {}),
         ...(oldContext.verifiedAmr.length ? { verifiedAmr: oldContext.verifiedAmr } : {}),
+        ...(oldContext.authenticatedIssuer ? { authenticatedIssuer: oldContext.authenticatedIssuer } : {}),
       }
       const newSessionId = opaqueSessionValue(this.random)
       const csrfToken = opaqueSessionValue(this.random)

@@ -45,6 +45,7 @@ import { sessionMeetsRequiredAmr, validateSessionCreationInput, validSessionStri
 import { federatedEntries, nativeEntries } from './directory.mjs'
 import { gatewayAssignment, nativeAssignments, ownEntries, UNRESTRICTED_INVENTORY } from './assignments.mjs'
 import { createKubernetesDecisions } from './kubernetesDecisions.mjs'
+import { VISIBILITY_PERMISSION } from '../clusterVisibility.mjs'
 
 const { Pool } = pg
 const MAX_SECRET_FILE_BYTES = 64 * 1_024
@@ -415,9 +416,37 @@ export const createSessionRuntime = async ({
     throw error
   }
   const authorizationRequest = (permission) => ({ permission, environmentId, tenantId })
-  const authorizer = async ({ request, permission, touch }) => {
+  // v1.2.7 visibility.all: the private ClusterList gate (display rows in bff/clusterVisibility.mjs). It reads the context
+  // of the session resolution that produced the decision, never changes that decision and grants nothing beyond the
+  // display block. Set by the OIDC configuration below; without OIDC no session can pass it.
+  let visibilityOidc = null
+  const visibilityGate = async (context) => {
+    if (context?.subject?.method !== 'OIDC' || !context.permissions.includes(VISIBILITY_PERMISSION) ||
+      context.permissions.includes(UNRESTRICTED_INVENTORY)) return undefined
+    // Only the issuer recorded from this session's validated ID token counts; no fallback, no backfill.
+    if (!visibilityOidc || context.authenticatedIssuer !== visibilityOidc.issuer ||
+      context.subject.providerId !== visibilityOidc.providerId) return { status: 'unavailable', reason: 'signInRequired' }
+    // The mounted mapping is read for every gated request, as for OKAI and Settings: a withdrawn grant, subject,
+    // identity, tenant or clusters.read prerequisite ends the rows once the file is projected, without a new rollout.
+    try {
+      const current = parseIdentityMappings(await secretFile(required(env, 'OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE'),
+        'OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE', fileReader), visibilityOidc.providerId, environmentId)
+      const mapping = current.find(item => item.providerSubject === context.subject.subjectId)
+      if (mapping?.identityId === context.subject.id && mapping.tenantIds.includes(tenantId) &&
+          mapping.permissions.includes(VISIBILITY_PERMISSION) && mapping.permissions.includes('clusters.read')) return { status: 'available' }
+    } catch { /* A missing, unreadable or malformed mapping shows no rows. */ }
+    return { status: 'unavailable', reason: 'notAuthorized' }
+  }
+  const authorizer = async ({ request, permission, touch, visibility }) => {
     const cookie = request.headers.cookie
     const input = authorizationRequest(permission)
+    if (visibility === true && touch === undefined) {
+      // Exactly the call authorize() makes; its context is kept only for the gate.
+      const { decision, context } = await sessionStore.authorizeContext(cookie, input, { touch: true })
+      if (!decision.allowed || !context) return decision
+      const gate = await visibilityGate(context).catch(() => ({ status: 'unavailable', reason: 'notAuthorized' }))
+      return gate ? { ...decision, visibility: gate } : decision
+    }
     if (touch === undefined) return sessionStore.authorize(cookie, input)
     const { decision, context } = await sessionStore.authorizeContext(cookie, input, { touch })
     return { ...decision, sessionId: context?.sessionId }
@@ -493,6 +522,7 @@ export const createSessionRuntime = async ({
         environmentId,
       )
       directoryFederated = federatedEntries(subjects, { providerId, environmentId })
+      visibilityOidc = { issuer, providerId }
       const redirectUri = `${expectedOrigin}/api/console/v0/auth/oidc/callback`
       const successRedirect = localRedirect(env.OK_CONSOLE_OIDC_SUCCESS_REDIRECT ?? '/', expectedOrigin)
       const discover = () => oidcProtocolFactory({

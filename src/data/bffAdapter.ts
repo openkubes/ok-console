@@ -298,6 +298,8 @@ export class BffConsoleAdapter implements ConsoleDataPort {
       agents: curatedAgents.map(agent => ({ ...agent, deployments: 0 })),
       agentDeployments: [],
       evidence: evidence.filter((item): item is EvidenceRef => item !== undefined),
+      // v1.2.7 visibility.all: passed through as display rows only; no detail, evidence or inventory request uses them.
+      ...(clusters.data.visibility ? { visibility: clusters.data.visibility } : {}),
     }
   }
 

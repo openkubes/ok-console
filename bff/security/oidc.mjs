@@ -5,7 +5,7 @@ import { currentLifecycle, boundedCorrelation, startErrorCode } from '../diagnos
 import { deliverIssuedSession, RESPONSE_FAILED, WITHDRAWN_REASON } from './issuedSession.mjs'
 import * as client from 'openid-client'
 import { clearOidcTransactionCookie } from './oidcTransactionStore.mjs'
-import { normalizeAmr } from './session.mjs'
+import { normalizeAmr, validSessionString } from './session.mjs'
 
 const START_PATH = '/api/console/v0/auth/oidc/start'
 const SECURITY_REAUTH_PATH = '/api/console/v0/auth/oidc/reauth/security'
@@ -250,7 +250,10 @@ export const createOidcHttpHandler = ({
     }
     step = 'SESSION_STORE'
     // The verified amr of this signed ID token, kept apart from the mapping's assurance labels (none if malformed).
+    // v1.2.7: the issuer of this validated ID token (openid-client requires `iss` and matches it to the discovered issuer).
+    // Only the visibility.all gate reads it; an unusable value is not recorded and never blocks the sign-in.
     const issued = await sessionStore.create({ ...authorization, verifiedAmr: normalizeAmr(claims.amr) ?? [],
+      ...(validSessionString(claims.iss) ? { authenticatedIssuer: claims.iss } : {}),
       ...(transaction.settingsRevision ? { expectedSecurityPolicyRevision: transaction.settingsRevision } : {}) })
     step = 'AUDIT'
     await audit({ method: 'OIDC', outcome: 'Granted', cause: 'VERIFIED', correlationId, reason: 'OIDC session established' })

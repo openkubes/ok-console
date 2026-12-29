@@ -180,7 +180,22 @@ export interface EvidenceReferenceData {
 
 export type SessionContextResponse = PresentationResponse<'SessionContext', SessionContextData>
 export type PlatformOverviewResponse = PresentationResponse<'PlatformOverview', PlatformOverviewData>
-export type ClusterListResponse = PresentationResponse<'ClusterList', { items: ClusterSummaryData[] }>
+// Console v1.2.7 visibility.all: display-only rows, deliberately not a ClusterSummary (no ID, evidence or navigation),
+// so nothing that schedules cluster requests can read them.
+export interface VisibilityOnlyCluster {
+  name: string
+  role: 'Management plane' | 'Infrastructure plane' | 'Workload cluster'
+  readiness: Readiness
+  kubernetesVersion: string
+  freshness: 'Current' | 'Stale' | 'Unknown'
+  observedAt: string | null
+}
+export interface ClusterVisibilityData {
+  status: 'available' | 'unavailable'
+  reason?: 'signInRequired' | 'notAuthorized'
+  clusters: VisibilityOnlyCluster[]
+}
+export type ClusterListResponse = PresentationResponse<'ClusterList', { items: ClusterSummaryData[]; visibility?: ClusterVisibilityData }>
 export type ClusterDetailResponse = PresentationResponse<'ClusterDetail', ClusterDetailData>
 export type EvidenceReferenceResponse = PresentationResponse<'EvidenceReference', EvidenceReferenceData>
 
@@ -261,6 +276,44 @@ const validateMeta = (value: unknown, errors: string[]) => {
   if (!['Current', 'Stale', 'Unknown'].includes(String(value.freshness))) {
     errors.push('freshness must be Current, Stale, or Unknown')
   }
+}
+
+const VISIBILITY_ROLES = ['Management plane', 'Infrastructure plane', 'Workload cluster']
+const VISIBILITY_READINESS = ['Ready', 'Pending', 'Failed', 'Unknown']
+const VISIBILITY_FRESHNESS = ['Current', 'Stale', 'Unknown']
+const VISIBILITY_ROW_FIELDS = ['name', 'role', 'readiness', 'kubernetesVersion', 'freshness', 'observedAt']
+const VISIBILITY_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+
+// Closed like the published schema: unknown fields (an ID, an evidence reference, a route) fail the whole response.
+const validateClusterVisibility = (value: unknown, errors: string[]) => {
+  const path = 'data.visibility'
+  if (!isRecord(value)) {
+    errors.push(`${path} must be an object`)
+    return
+  }
+  for (const key of Object.keys(value)) if (!['status', 'reason', 'clusters'].includes(key)) errors.push(`${path}.${key} is not allowed`)
+  if (value.status !== 'available' && value.status !== 'unavailable') errors.push(`${path}.status is invalid`)
+  if (value.status === 'available' && value.reason !== undefined) errors.push(`${path}.reason is not allowed when available`)
+  if (value.status === 'unavailable' && value.reason !== 'signInRequired' && value.reason !== 'notAuthorized') errors.push(`${path}.reason is invalid`)
+  if (!Array.isArray(value.clusters)) {
+    errors.push(`${path}.clusters must be an array`)
+    return
+  }
+  if (value.status === 'unavailable' && value.clusters.length > 0) errors.push(`${path}.clusters must be empty when unavailable`)
+  value.clusters.forEach((row, index) => {
+    const at = `${path}.clusters[${index}]`
+    if (!isRecord(row)) {
+      errors.push(`${at} must be an object`)
+      return
+    }
+    for (const key of Object.keys(row)) if (!VISIBILITY_ROW_FIELDS.includes(key)) errors.push(`${at}.${key} is not allowed`)
+    if (typeof row.name !== 'string' || !VISIBILITY_NAME.test(row.name)) errors.push(`${at}.name is invalid`)
+    if (!VISIBILITY_ROLES.includes(row.role as string)) errors.push(`${at}.role is invalid`)
+    if (!VISIBILITY_READINESS.includes(row.readiness as string)) errors.push(`${at}.readiness is invalid`)
+    if (!isNonEmptyString(row.kubernetesVersion) || row.kubernetesVersion.length > 96) errors.push(`${at}.kubernetesVersion is invalid`)
+    if (!VISIBILITY_FRESHNESS.includes(row.freshness as string)) errors.push(`${at}.freshness is invalid`)
+    if (row.observedAt !== null && !isTimestamp(row.observedAt)) errors.push(`${at}.observedAt is invalid`)
+  })
 }
 
 const validateClusterSummary = (value: unknown, errors: string[], path = 'data') => {
@@ -385,6 +438,7 @@ const validateData = (kind: PresentationKind, value: unknown, errors: string[]) 
       } else {
         value.items.forEach((item, index) => validateClusterSummary(item, errors, `data.items[${index}]`))
       }
+      if (value.visibility !== undefined) validateClusterVisibility(value.visibility, errors)
       break
     }
     case 'ClusterDetail': {

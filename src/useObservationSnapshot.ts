@@ -259,6 +259,9 @@ export function useObservationSnapshot(session: unknown, selected?: Cluster, onS
     freshness: aged ? conservativeVerdict(rawData.freshness, 'Stale') : rawData.freshness,
     clusterListFreshness: aged ? conservativeVerdict(rawData.clusterListFreshness, 'Stale') : rawData.clusterListFreshness,
     clusters: rawData.clusters.map(item => aged ? { ...item, freshness: conservativeVerdict(item.freshness, 'Stale') } : item),
+    // v1.2.7 visibility.all: display rows are withheld, not shown as stale, once the list observation has aged (failed
+    // refresh, the browser ceiling from its request start, an invalidated generation); only a newer read restores them.
+    ...(rawData.visibility ? { visibility: aged ? { status: 'unavailable' as const, expired: true as const, clusters: [] } : rawData.visibility } : {}),
     evidence: rawData.evidence.map(item => {
       const cap = caps[item.cluster]
       const released = cap && (cap.released?.includes(item.id) || result.generation >= cap.generation && item.freshness === 'Current')

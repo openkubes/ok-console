@@ -21,7 +21,9 @@ const authorize = async (request: IncomingMessage, permission: string) => {
   const who = request.headers['x-test-who'] as Who
   if (who === 'ended') return { decision: { allowed: false, reason: 'SESSION_EXPIRED' } }
   const context = { ...contexts[who], csrfToken: csrf } as { permissions: string[] }
-  return { decision: { allowed: context.permissions.includes(permission) }, context }
+  // As postgresSessionStore.authorizeContext: a denial carries a reason and no context (G5-F1).
+  if (!context.permissions.includes(permission)) return { decision: { allowed: false, reason: 'PERMISSION_DENIED' } }
+  return { decision: { allowed: true }, context }
 }
 vi.mock('./security/session.mjs', () => ({ validateCsrf: ({ token, origin: sent }: { token?: string, origin?: string }) => token === csrf && sent === origin }))
 

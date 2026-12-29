@@ -214,14 +214,19 @@ export const GAP_NOTE: Record<Gap, string> = {
   withheld: 'Hidden — you don\'t have access.',
 }
 
-/** One resource count of a cluster: how many exist, how many are in a good state, and whether the list was cut off. */
-export type ResourceCount = { total: number; good: number | null; truncated: boolean }
+/**
+ * One resource count of a cluster: how many exist, how many are in a good state, and whether the list was cut off.
+ * `scoped` (OK-280): the kind was released to a namespace-limited session. Its count covers the permitted namespaces of
+ * the cluster-wide list, whose completeness is not released (bff/security/assignments.mjs), so it is not a total.
+ */
+export type ResourceCount = { total: number; good: number | null; truncated: boolean; scoped?: boolean }
 export type ResourceSummary = Record<'nodes' | 'namespaces' | 'pods' | 'deployments', Measured<ResourceCount>>
-type KindLike<T> = { status: 'observed' | 'forbidden' | 'unavailable' | 'withheld'; truncated: boolean; items: T[] }
+type KindLike<T> = { status: 'observed' | 'forbidden' | 'unavailable' | 'withheld'; truncated: boolean; items: T[]; releasedNamespaces?: readonly string[] }
 
 // A kind the session may not list is hidden; one the cluster's Producer may not list or does not report is not reported.
 const kindCount = <T>(entry: KindLike<T>, good?: (item: T) => boolean): Measured<ResourceCount> =>
-  entry.status === 'observed' ? { state: 'observed', value: { total: entry.items.length, good: good ? entry.items.filter(good).length : null, truncated: entry.truncated } }
+  entry.status === 'observed' ? { state: 'observed', value: {
+    total: entry.items.length, good: good ? entry.items.filter(good).length : null, truncated: entry.truncated, ...(entry.releasedNamespaces ? { scoped: true } : {}) } }
     : { state: entry.status === 'withheld' ? 'withheld' : 'not-reported' }
 
 /**

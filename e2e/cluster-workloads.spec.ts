@@ -100,9 +100,16 @@ test('shows the selected cluster\'s workload inventory in its Workloads tab', as
   await expect(aiInventory.getByRole('button', { name: /^ai-observer Deployment · observations/ })).toBeVisible()
   await expect(aiInventory.getByRole('button', { name: /^console-host/ })).toHaveCount(0)
 
-  // A cluster without a reported inventory has no Workloads tab.
+  // A cluster without a reported inventory has no Workloads tab. The absence is asserted only after ok-mgmt's own
+  // inventory read has been answered; before that, no tab is not yet an answer.
   await page.getByRole('button', { name: '← All clusters' }).click()
+  const managementRead = page.waitForResponse(response => response.request().headers()['x-openkubes-resource-inventory'] === 'v1'
+    && new URL(response.url()).pathname.endsWith('/overview') && !new URL(response.url()).search)
   const managementTabs = await openCluster(page, 'ok-mgmt')
+  expect((await managementRead).ok()).toBe(true)
   await expect(managementTabs.getByRole('tab', { name: 'Overview' })).toBeVisible()
   await expect(managementTabs.getByRole('tab', { name: 'Workloads' })).toHaveCount(0)
+  // Background refreshes keep reading the overview: stop intercepting and let running rewrites finish (their errors
+  // still fail the test) before the context closes, so no reply is disposed mid-rewrite.
+  await page.unrouteAll({ behavior: 'wait' })
 })

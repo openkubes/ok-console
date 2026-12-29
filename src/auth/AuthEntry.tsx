@@ -8,6 +8,8 @@ export type PrototypeSession = {
   method: 'oidc' | 'local'
   /** Server-side exceptional-access method of a restored BFF session; absent for prototype and ordinary local sessions. */
   exceptionalMethod?: 'Bootstrap' | 'BreakGlass'
+  /** Console permissions of a restored BFF session (navigation hints only; the server decides). Absent for prototype sessions. */
+  permissions?: readonly string[]
   identity: string
   source: string
   assurance: string

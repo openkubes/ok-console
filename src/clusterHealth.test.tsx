@@ -1,8 +1,12 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it } from 'vitest'
 import { normalizeWorkloadInventory, type WorkloadInventory } from '../bff/workloadInventory.mjs'
-import { ClusterHealth, FleetReadiness } from './clusterHealth'
-import { workloadHealth, type WorkloadHealthView } from './clusterHealthModel'
+import { normalizeResourceInventory, type ResourceInventory } from '../bff/resourceInventory.mjs'
+// @ts-expect-error The BFF release filter is plain ESM without declarations; OK-280 exercises the real filter.
+import { restrictResourceInventory } from '../bff/security/assignments.mjs'
+import producerFixture from '../bff/fixtures/resource-inventory-producer-417f8b2.json'
+import { ClusterHealth, ClusterResources, FleetReadiness } from './clusterHealth'
+import { resourceSummary, workloadHealth, type WorkloadHealthView } from './clusterHealthModel'
 
 type Observed = Extract<WorkloadInventory, { status: 'observed' }>
 
@@ -98,4 +102,37 @@ it('shows cluster resources as counts with plain gap labels: Hidden, Not reporte
   expect(tile('Deployments')).toHaveTextContent('Not reportedNot reported by this cluster.')
   rerender(<ClusterResources state="loading"/>)
   expect(within(screen.getByRole('region', { name: 'Cluster resources' })).getAllByText('Refreshing')).toHaveLength(4)
+})
+
+// OK-280: the release filter clears the cluster-wide truncation hint for a namespace-limited session (confidentiality),
+// so its count can never claim a total: a permitted namespace past the Producer's bound would otherwise read "0 of 0"
+// exactly like an empty cluster, while an administrator sees "list limit reached". Restricted wording is the same
+// whether or not the list was cut off, so it reveals nothing about namespaces outside the assignment.
+it('presents namespace-limited resource counts as what was listed, the same with and without upstream truncation', () => {
+  const base = producerFixture.resourceInventory
+  const pod = (namespace: string, index: number) => ({ ...structuredClone(base.kinds.pods.items[0]), namespace, name: `p-${index}`, uid: `uid-${namespace}-${index}`, ownerReferences: [] })
+  const pods = (truncated: boolean) => {
+    const input = structuredClone(base)
+    // 500 Pods (the bound) in a foreign namespace; the permitted namespace 'quiet' holds Pods only past the bound.
+    input.kinds.pods = { status: 'observed', truncated, items: Array.from({ length: 500 }, (_, index) => pod('busy', index)) }
+    const full = normalizeResourceInventory(input)
+    const restricted: ResourceInventory = normalizeResourceInventory(restrictResourceInventory(full, new Set(['quiet']), (namespace: string, kind: string) =>
+      namespace === 'quiet' && kind === 'pods'), { released: true })
+    expect(JSON.stringify(restricted)).not.toContain('busy')
+    return { full, restricted }
+  }
+  const tileText = (inventory: ResourceInventory) => {
+    if (inventory.status !== 'observed') throw new Error('expected an observed inventory')
+    const { unmount } = render(<ClusterResources summary={resourceSummary(inventory.kinds)} observedAt={inventory.observedAt} workloadsOnly/>)
+    const text = screen.getByText('Pods').closest('.health-tile')?.textContent
+    unmount()
+    return text
+  }
+  const complete = pods(false)
+  const cut = pods(true)
+  expect(tileText(cut.full)).toContain('list limit reached, more may exist')
+  expect(tileText(complete.full)).not.toContain('may')
+  for (const { restricted } of [complete, cut]) {
+    expect(tileText(restricted)).toBe('Pods0 of 00 running and ready · listed in the namespaces you can access; the list may be incomplete')
+  }
 })

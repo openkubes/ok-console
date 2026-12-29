@@ -82,7 +82,15 @@ export function createPlatformSettingsHandler({ store, identity, authorize, expe
   }
   const allowed = async (request, permission) => {
     const { decision, context } = await authorize(request, permission)
-    return { allowed: Boolean(decision?.allowed), ended: sessionEnded(decision?.reason), context }
+    return { allowed: Boolean(decision?.allowed), ended: sessionEnded(decision?.reason), reason: decision?.reason, context }
+  }
+  // G5-F1: a denial carries no session context (postgresSessionStore.authorizeContext), so whether the caller is a Local
+  // Super Admin without an authenticator code is asked of the same session: it holds local.policy.admin but not
+  // platform.settings.manage (A3). The answer concerns only the caller's own session.
+  const mfaRequired = async (request, denied) => {
+    if (denied.reason !== 'PERMISSION_DENIED') return false
+    const admin = await allowed(request, 'local.policy.admin')
+    return admin.allowed && admin.context?.subject?.method === 'Local'
   }
 
   return async function handlePlatformSettings({ request, response, readJson, correlationId }) {
@@ -106,7 +114,7 @@ export function createPlatformSettingsHandler({ store, identity, authorize, expe
         if (manager.ended) throw new IdentityError(401)
         // A Local Super Admin (local.policy.admin) whose session was not opened with an authenticator code holds no
         // platform.settings.manage (A3); everyone else is simply not allowed.
-        throw new IdentityError(403, actor?.subject?.method === 'Local' && actor.permissions?.includes('local.policy.admin') ? 'MFA_REQUIRED' : 'FORBIDDEN')
+        throw new IdentityError(403, await mfaRequired(request, manager) ? 'MFA_REQUIRED' : 'FORBIDDEN')
       }
       // No verified OIDC step-up exists yet: federated Super Admins use a Local Super Admin for this switch.
       if (actor.subject.method === 'OIDC') throw new IdentityError(428, 'FEDERATED_REAUTHENTICATION_REQUIRED')

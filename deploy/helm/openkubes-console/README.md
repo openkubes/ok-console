@@ -279,6 +279,7 @@ provisions those grants and the release sets `observer.rbac.create: false`:
   ```
 
   Re-render after changing the release name or namespace, `observer.vmInventory` or any other observer inventory value.
+  `observer.rbac.ownerManifest` is render-only; the chart refuses it on upgrades and on renders connected to a cluster.
 - A release whose observer RBAC the chart created cannot switch to `false`. The chart refuses, because Helm would delete
   those grants. Moving them to owner provisioning is a separate, planned ownership migration. Releases from chart
   1.2.6 or earlier carry no marker, so before such a switch compare `helm get manifest` with the

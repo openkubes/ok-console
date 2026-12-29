@@ -458,6 +458,14 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
       .filter((doc) => /Role/.test(doc.kind))
     expect(owner.map(key).sort()).toEqual(owned.filter(outside).map(key).sort())
     expect(renderFails(modes.bundled, ['observer.rbac.ownerManifest=true'])).toMatch(/requires rbac.create=false/)
+    // Render-only (Codex A finding): an upgrade with the owner manifest is refused, so the release keeps its local grants.
+    const upgrade = spawnSync('helm', ['template', 'qa', chart, '--namespace', 'okc', '--is-upgrade', '-f', `${chart}/ci/bundled-values.yaml`,
+      '--set', 'observer.rbac.create=false', '--set', 'observer.rbac.ownerManifest=true'], { encoding: 'utf8', env: helmEnv })
+    expect(upgrade.status).not.toBe(0)
+    expect(upgrade.stderr).toMatch(/never install or upgrade with it/)
+    const externalUpgrade = execFileSync('helm', ['template', 'qa', chart, '--namespace', 'okc', '--is-upgrade', '-f', `${chart}/ci/bundled-values.yaml`,
+      ...vm.flatMap((set) => ['--set', set]), '--set', 'observer.rbac.create=false'], { encoding: 'utf8', env: helmEnv })
+    expect((yaml.loadAll(externalUpgrade) as Doc[]).filter(Boolean).map(key).sort()).toEqual(external.map(key).sort())
   })
 
   it('fails closed on missing or unsafe settings', () => {

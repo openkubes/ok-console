@@ -198,7 +198,7 @@ registration:
   # Defaults: the Producer 0.9.1 chart release archive and observer.image, shared by both connection methods.
   producerChart:
     archive: "https://github.com/openkubes/openkubes/releases/download/console-observer-chart-v0.9.1/openkubes-observed-state-producer-0.9.1.tgz"
-    sha256: "b63293e839783238bdc1866a2f09114e4263874c731bd71bbba4b90522108d16"  # RELEASE BLOCKER: replace with the published asset digest
+    sha256: "b7cbbbf6c29bb48d8aebd7fcfc563028d400756fb6908b6b00f623f2b0d3e670"  # RELEASE BLOCKER: replace with the published asset digest
     image: ""   # empty: observer.image
   outbound:
     # Exact receiver URL as registered clusters reach it:

@@ -4,7 +4,9 @@
 #
 #   KUBECONFIG=<disposable cluster> OLD_CHART=<published ok-console-1.2.6.tgz> OUT=<0700 dir> \
 #     deploy/helm/upgrade-matrix/matrix.sh <profile>...
-#   profiles: p1a p1b p1h p1h-host p3 p234 negatives p5
+#   profiles: p1a p1b p1h p1h-host p3 p234 negatives neg-rbac p5 startup
+#   IMAGE=<repository:tag> (optional; required by startup): the candidate image, already in the cluster's image store.
+#   Every candidate install/upgrade/render then uses it, so the candidate's startup TLS validation runs in each upgrade.
 #
 # Never point KUBECONFIG at a shared or production cluster: the script creates and deletes namespaces, cluster RBAC
 # for its namespaces and a scoped deployer ServiceAccount.
@@ -14,10 +16,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 CHART=${CHART:-$(cd "$here/.." && pwd)/openkubes-console}
 REL=ok
 TIMEOUT=${TIMEOUT:-10m}
+IMG=(); [ -n "${IMAGE:-}" ] && IMG=(--set "image.repository=${IMAGE%:*}" --set "image.tag=${IMAGE##*:}" --set image.pullPolicy=Never)
+result() { echo "$1" | tee -a "$OUT/$2.result"; }
 snap() { python3 "$here/snapshot.py" take "$1" "$REL" "$OUT/$1-$2.json"; }
 expect() { local ns=$1 a=$2 b=$3; shift 3; python3 "$here/snapshot.py" expect "$OUT/$ns-$a.json" "$OUT/$ns-$b.json" "$@" | tee -a "$OUT/$ns.result"; }
 old() { local ns=$1; shift; helm install "$REL" "$OLD_CHART" -n "$ns" --create-namespace --wait --timeout "$TIMEOUT" "$@" > "$OUT/$ns-install.log"; }
-new() { local ns=$1; shift; helm upgrade "$REL" "$CHART" -n "$ns" --wait --timeout "$TIMEOUT" "$@"; }
+new() { local ns=$1; shift; helm upgrade "$REL" "$CHART" -n "$ns" --wait --timeout "$TIMEOUT" "${IMG[@]}" "$@"; }
+fresh() { local ns=$1; shift; helm install "$REL" "$CHART" -n "$ns" --create-namespace --wait --timeout "$TIMEOUT" "${IMG[@]}" "$@" > "$OUT/$ns-install.log"; }
 refused() { # an upgrade that must stop before changing anything
   local ns=$1 pattern=$2; shift 2
   if new "$ns" "$@" > "$OUT/$ns-refused.log" 2>&1; then echo "FAIL upgrade was expected to stop ($pattern)" | tee -a "$OUT/$ns.result"; return 1; fi
@@ -26,11 +31,24 @@ refused() { # an upgrade that must stop before changing anything
 }
 preflight() { # gate 9.3: the names come from the candidate render with the same values; the check runs in the running pod
   local ns=$1; shift
-  local names; names=$(helm template "$REL" "$CHART" -n "$ns" "$@" --show-only templates/deployment.yaml \
+  local names; names=$(helm template "$REL" "$CHART" -n "$ns" "${IMG[@]}" "$@" --show-only templates/deployment.yaml \
     | sed -n "s/.*OK_CONSOLE_INTERNAL_TLS_NAMES, value: '\(.*\)' }$/\1/p")
   echo "expected names: $names" > "$OUT/$ns-preflight.txt"
-  kubectl -n "$ns" exec -i "deploy/$REL-console" -c console -- /nodejs/bin/node --input-type=module - --expect-names "$names" \
-    < "$here/../../../bff/internalTls.mjs" | tee -a "$OUT/$ns-preflight.txt"
+  if [ -n "$names" ] && kubectl -n "$ns" exec -i "deploy/$REL-console" -c console -- /nodejs/bin/node --input-type=module - \
+      --expect-names "$names" < "$here/../../../bff/internalTls.mjs" >> "$OUT/$ns-preflight.txt"; then
+    result "PASS preflight: the running material covers the candidate names $names" "$ns"
+  else result "FAIL preflight (see $ns-preflight.txt)" "$ns"; return 1; fi
+}
+dry_run() { # a server dry run as $KUBECONFIG; raw output (holds Secrets) stays in a private temp file; only a summary is kept
+  local ns=$1 raw=$2; shift 2
+  helm upgrade "$REL" "$CHART" -n "$ns" "${IMG[@]}" "$@" --dry-run=server -o json > "$raw"
+  python3 - "$raw" > "$OUT/$ns-dry-run.summary.json" <<'EOF'
+import json, sys, yaml
+d = json.load(open(sys.argv[1]))
+docs = [x for x in yaml.safe_load_all(d.get('manifest', '')) if x]
+print(json.dumps({'release': d.get('name'), 'namespace': d.get('namespace'), 'revision': d.get('version'),
+  'objects': sorted(f"{x['kind']}/{x['metadata'].get('namespace', '')}/{x['metadata']['name']}" for x in docs)}, indent=1))
+EOF
 }
 cleanup() { helm uninstall "$REL" -n "$1" --wait --timeout 5m >/dev/null 2>&1 || true
   kubectl delete namespace "$1" --wait=true --timeout=5m >/dev/null 2>&1 || true
@@ -50,7 +68,7 @@ p1a() { # default 1.2.6 → candidate, defaults; then a repeated upgrade
 
 p1b() { # fresh standalone candidate, no cert-manager
   local ns=p1b
-  helm install "$REL" "$CHART" -n $ns --create-namespace --wait --timeout "$TIMEOUT" > "$OUT/$ns-install.log"; snap $ns after
+  fresh $ns; snap $ns after
   python3 - "$OUT/$ns-after.json" <<'EOF' | tee -a "$OUT/$ns.result"
 import json, sys
 s = json.load(open(sys.argv[1]))
@@ -132,17 +150,20 @@ p234() { # owner RBAC (incl. VM namespaces) + scoped deployer with a g2-style po
   rm -rf "$plugins"
   kubectl -n $ns annotate secret "$REL-tls" openkubes.io/pki-inputs="$(printf stale | shasum -a 256 | cut -d' ' -f1)" --overwrite >/dev/null
   snap $ns before
+  # Internal TLS preflight before the explicit retain, as the deployer: the material must cover the candidate names.
+  KUBECONFIG=$dk preflight $ns "${vm[@]}" --set observer.rbac.create=false --set tls.retainExisting=true
   # Historical RBAC preflight: a server dry run as the deployer, and the prune check against the current release.
-  KUBECONFIG=$dk helm upgrade "$REL" "$CHART" -n $ns "${vm[@]}" --set observer.rbac.create=false --set tls.retainExisting=true \
-    --dry-run=server -o json > "$OUT/$ns-dry-run.json"
-  KUBECONFIG=$dk python3 "$here/snapshot.py" prune-check $ns "$REL" "$OUT/$ns-dry-run.json" | tee -a "$OUT/$ns.result"
-  python3 - "$OUT/$ns-dry-run.json" $ns <<'EOF' | tee -a "$OUT/$ns.result"
+  local priv; priv=$(mktemp -d); chmod 700 "$priv"
+  KUBECONFIG=$dk dry_run $ns "$priv/dry-run.json" "${vm[@]}" --set observer.rbac.create=false --set tls.retainExisting=true
+  KUBECONFIG=$dk python3 "$here/snapshot.py" prune-check $ns "$REL" "$priv/dry-run.json" | tee -a "$OUT/$ns.result"
+  python3 - "$priv/dry-run.json" $ns <<'EOF' | tee -a "$OUT/$ns.result"
 import json, sys, yaml
 docs = [d for d in yaml.safe_load_all(json.load(open(sys.argv[1]))['manifest']) if d]
 foreign = [(d['kind'], d['metadata']['name']) for d in docs if d['kind'].startswith('Cluster') or d['metadata'].get('namespace') not in (None, sys.argv[2])]
 print(('PASS' if not foreign else 'FAIL') + f' candidate release has no cluster-scoped or foreign object {foreign}')
 EOF
-  KUBECONFIG=$dk helm upgrade "$REL" "$CHART" -n $ns "${vm[@]}" --set observer.rbac.create=false --set tls.retainExisting=true \
+  rm -rf "$priv"
+  KUBECONFIG=$dk helm upgrade "$REL" "$CHART" -n $ns "${IMG[@]}" "${vm[@]}" --set observer.rbac.create=false --set tls.retainExisting=true \
     --wait --timeout "$TIMEOUT" > "$OUT/$ns-upgrade.log"; snap $ns after
   expect $ns before after new-revision tls-bytes tls-annotations other-secrets pki-checksums postgresql-not-restarted rbac-untouched pvcs ready
   cleanup $ns; kubectl delete namespace vm-a vm-b --wait=true >/dev/null
@@ -151,7 +172,7 @@ EOF
 
 negatives() { # never mint on upgrade; never re-issue the observer trust implicitly
   local ns=neg
-  helm install "$REL" "$CHART" -n $ns --create-namespace --wait --timeout "$TIMEOUT" > "$OUT/$ns-install.log"
+  fresh $ns
   # Disposable test keys, kept outside the evidence directory and removed right after the restore.
   local keep; keep=$(mktemp -d); chmod 700 "$keep"
   kubectl -n $ns get secret "$REL-tls" -o json | python3 -c 'import json,sys; d=json.load(sys.stdin); [d["metadata"].pop(k,None) for k in ("uid","resourceVersion","creationTimestamp","managedFields")]; json.dump(d,open(sys.argv[1],"w"))' "$keep/tls.json"
@@ -160,6 +181,76 @@ negatives() { # never mint on upgrade; never re-issue the observer trust implici
   kubectl apply -f "$keep/tls.json" >/dev/null && rm "$keep/tls.json" && rmdir "$keep"
   kubectl -n $ns delete secret "$REL-observer-client" >/dev/null
   refused $ns "observer trust pair"
+  cleanup $ns
+}
+
+neg-rbac() { # never prune observer RBAC the release created: unmarked (1.2.6) → documented preflight stops; marked → chart stops
+  local ns=neg-rbac; old $ns; snap $ns before
+  local priv; priv=$(mktemp -d); chmod 700 "$priv"
+  dry_run $ns "$priv/dry-run.json" --set observer.rbac.create=false
+  if python3 "$here/snapshot.py" prune-check $ns "$REL" "$priv/dry-run.json" > "$OUT/$ns-prune-check.json"; then
+    result "FAIL documented RBAC preflight did not detect the deletion of release-created RBAC" $ns
+  else
+    result "PASS documented RBAC preflight stops the unmarked 1.2.6 switch: $(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["wouldBeDeleted"]))' "$OUT/$ns-prune-check.json") RBAC objects would be deleted" $ns
+  fi
+  rm -rf "$priv"
+  snap $ns checked; expect $ns before checked same-revision rbac-uids
+  new $ns > /dev/null; snap $ns marked                    # candidate with rbac.create=true marks the ServiceAccount "chart"
+  expect $ns before marked new-revision rbac-uids
+  refused $ns "would delete the observer RBAC this release created" --set observer.rbac.create=false
+  snap $ns refused; expect $ns marked refused same-revision rbac-uids
+  cleanup $ns
+}
+
+startup() { # the candidate image validates its internal TLS at startup; the restricted check Pod reads the Secret
+  : "${IMAGE:?startup needs IMAGE}"
+  local ns=startup console="app.kubernetes.io/instance=$REL,app.kubernetes.io/component=console"
+  fresh $ns; snap $ns before
+  local running; running=$(kubectl -n $ns get pods -l "$console" -o jsonpath='{.items[0].spec.containers[0].image}')
+  [ "$running" = "$IMAGE" ] && result "PASS candidate image $IMAGE starts with valid internal TLS" $ns || result "FAIL running image $running" $ns
+  local names; names=$(kubectl -n $ns get deploy "$REL-console" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="OK_CONSOLE_INTERNAL_TLS_NAMES")].value}')
+  refuses() { # wait until the current console pod logs the reason, then restore
+    local reason=$1 log=
+    for _ in $(seq 1 60); do
+      log=$(kubectl -n $ns logs -l "$console" -c console --tail=200 2>/dev/null; kubectl -n $ns logs -l "$console" -c console --previous --tail=200 2>/dev/null) || true
+      grep -q "Internal TLS material failed validation.*$reason" <<< "$log" && break; sleep 3
+    done
+    grep -m1 -o "Internal TLS material failed validation[^.]*" <<< "$log" > "$OUT/$ns-$2.log" || true
+    grep -q "$reason" "$OUT/$ns-$2.log" && result "PASS startup refuses $2: $(cat "$OUT/$ns-$2.log")" $ns || result "FAIL startup did not refuse $2" $ns
+  }
+  # 1. A required name the material does not cover.
+  kubectl -n $ns set env deploy/"$REL-console" -c console "OK_CONSOLE_INTERNAL_TLS_NAMES={\"dns\":[\"$REL-console.$ns.svc\",\"uncovered.okc127.test\"],\"ips\":[]}" > /dev/null
+  refuses "NAME_NOT_COVERED uncovered.okc127.test" uncovered-name
+  kubectl -n $ns set env deploy/"$REL-console" -c console "OK_CONSOLE_INTERNAL_TLS_NAMES=$names" > /dev/null
+  kubectl -n $ns rollout status deploy/"$REL-console" --timeout=5m > /dev/null && result "PASS restored names start again" $ns
+  # 2. A serving key that does not match the certificate (test key; the original Secret is restored byte-identically).
+  local keep; keep=$(mktemp -d); chmod 700 "$keep"
+  kubectl -n $ns get secret "$REL-tls" -o json | python3 -c 'import json,sys; d=json.load(sys.stdin); [d["metadata"].pop(k,None) for k in ("uid","resourceVersion","creationTimestamp","managedFields")]; json.dump(d,open(sys.argv[1],"w"))' "$keep/tls.json"
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$keep/other.key" 2>/dev/null
+  kubectl -n $ns patch secret "$REL-tls" --type=merge -p "{\"data\":{\"console.key\":\"$(base64 < "$keep/other.key" | tr -d '\n')\"}}" > /dev/null
+  kubectl -n $ns delete pod -l "$console" --wait=false > /dev/null
+  refuses KEY_MISMATCH foreign-key
+  kubectl replace -f "$keep/tls.json" > /dev/null && rm -rf "$keep"
+  kubectl -n $ns delete pod -l "$console" --wait=false > /dev/null; sleep 5
+  kubectl -n $ns rollout status deploy/"$REL-console" --timeout=5m > /dev/null && result "PASS restored material starts again" $ns
+  snap $ns restored; expect $ns before restored tls-bytes postgresql-not-restarted ready
+  # 3. The restricted check Pod (no exec): PASS with the release's names, FAIL on a name the certificate lacks.
+  local pod="$REL-console-tls-preflight"
+  for case in pass wrong; do
+    local extra=(); [ $case = wrong ] && extra=(--set console.origin=https://wrong.okc127.test)
+    helm template "$REL" "$CHART" -n $ns "${IMG[@]}" "${extra[@]}" --set tls.preflightPod=true --show-only templates/tls-preflight.yaml \
+      | kubectl apply -f - > /dev/null
+    for _ in $(seq 1 60); do phase=$(kubectl -n $ns get pod $pod -o jsonpath='{.status.phase}'); [[ $phase =~ Succeeded|Failed ]] && break; sleep 2; done
+    kubectl -n $ns logs $pod > "$OUT/$ns-preflight-pod-$case.log" 2>&1 || true
+    if [ $case = pass ]; then
+      [ "$phase" = Succeeded ] && grep -q '^PASS' "$OUT/$ns-preflight-pod-$case.log" \
+        && result "PASS restricted check Pod reads the Secret and passes" $ns || result "FAIL restricted check Pod: $phase" $ns
+    else
+      [ "$phase" = Failed ] && grep -q 'NAME_NOT_COVERED wrong.okc127.test' "$OUT/$ns-preflight-pod-$case.log" \
+        && result "PASS restricted check Pod fails on a name the certificate lacks" $ns || result "FAIL restricted check Pod wrong-name: $phase" $ns
+    fi
+    kubectl -n $ns delete pod $pod --wait=true > /dev/null
+  done
   cleanup $ns
 }
 

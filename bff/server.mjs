@@ -114,13 +114,20 @@ export const createConsoleServer = async ({
   const dryRunExecutor = env.OK_CONSOLE_DRY_RUN_URL
     ? dryRunFactory({ url: env.OK_CONSOLE_DRY_RUN_URL })
     : null
-  try { observedStateSource = sourceFactory(env) }
-  catch (error) {
+  let skillsHandler = null
+  try {
+    observedStateSource = sourceFactory(env)
+    if (env.OK_CONSOLE_SKILL_QUALIFICATION && enabledAddOns.includes('app-catalog')) {
+      const { createSkillsRuntime } = await import('./skills/runtime.mjs')
+      skillsHandler = createSkillsRuntime({ env, sessionRuntime, source: observedStateSource })
+    }
+  } catch (error) {
     await sessionRuntime.close?.()
     throw error
   }
   let gatewayRuntime
   const apiHandler = createConsoleBffHandler({
+    skillsHandler,
     source: observedStateSource,
     ok162Source,
     enrollment: sessionRuntime.enrollment,
@@ -208,7 +215,7 @@ export const createConsoleServer = async ({
     factory = serverFactory ?? ((handler) => createHttpsServer(consoleTls, handler))
   }
   if (outbound && !outboundServer) throw new Error('Outbound observations require TLS.')
-  const server = factory(runtimeHttpFactory({ apiHandler,
+  const server = factory(runtimeHttpFactory({ apiHandler, skills: Boolean(skillsHandler),
     staticRoot: isolatedInvestigationTrial?.presentation?.staticRoot,
     localGatewayBrowser: gatewayRuntime?.browser, kubeconfigEnabled: Boolean(sessionRuntime.kubeconfig), readiness: sessionRuntime.ready, brandingAssets: branding?.assets ?? null, brandingDocument: branding?.branding ?? null, deploymentPolicy, addOns: enabledAddOns,
     authentication: authenticationMethods(env), release: await readConsoleRelease() }))

@@ -1,0 +1,106 @@
+// D2 accepts one reviewed source revision and one Deployment binding per installation.
+// The request cannot select a repository endpoint, credential, policy or Kubernetes principal.
+import { createGitConnector } from '../gitConnector/connector.mjs'
+import { createPostgresSourceStore } from '../appCatalog/sourcesStore.mjs'
+import { authorizedSnapshot } from '../authorizedSnapshot.mjs'
+import { ownEntries } from '../security/assignments.mjs'
+import { reviewRequest, serviceAccountPrincipal } from '../security/kubernetesDecisions.mjs'
+import { validateCsrf } from '../security/session.mjs'
+import { createSkills, Refusal } from './governance.ts'
+import { skillsHttp } from './http.mjs'
+
+const path = 'contracts/skills/v0alpha1/troubleshooting.json'
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+const name = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const requireAccess = allowed => { if (!allowed) throw new Refusal(403) }
+
+function qualification(raw) {
+  let q
+  try { q = JSON.parse(raw) } catch { throw new Error('Invalid troubleshooting qualification') }
+  if (!q || Object.keys(q).sort().join() !== 'cluster,clusterUid,commit,deployment,digest,namespace,revision,sourceId,uid'
+    || !Object.values(q).every(v => typeof v === 'string') || ![q.sourceId, q.revision, q.uid, q.clusterUid].every(v => uuid.test(v))
+    || !/^[a-f0-9]{40}$/.test(q.commit) || !/^[a-f0-9]{64}$/.test(q.digest) || !name.test(q.namespace)
+    || !/^cluster-[a-z0-9-]{1,63}$/.test(q.cluster) || q.deployment.length > 253
+    || !q.deployment.split('.').every(part => name.test(part))) throw new Error('Invalid troubleshooting qualification')
+  return q
+}
+
+// The Producer inventory is list-derived. Require list AND the named get from the skill,
+// both for the same native principal. No issuer GET or personal credential issuance.
+async function review(access, context, scope, target) {
+  const identity = { id: context.subject.id, identitySource: context.subject.method }
+  const matches = ownEntries(await access.assignments(), identity, scope)
+    .filter(row => row.clusterId === target.cluster && row.namespace === target.namespace)
+  const principal = matches[0]?.principal
+  requireAccess(matches.length === 1 && principal?.kind === 'ServiceAccount' && principal.uid && principal.name)
+  for (const verb of ['list', 'get']) {
+    const query = reviewRequest(target.namespace, serviceAccountPrincipal(principal), { group: 'apps', resource: 'deployments' })
+    if (verb === 'get') Object.assign(query.body.spec.resourceAttributes, { verb, name: target.deployment })
+    const response = await access.review(target.cluster, query)
+    const result = response?.json?.status
+    requireAccess(response?.status === 201 && result?.allowed === true && !result.denied && !result.evaluationError)
+  }
+  return JSON.stringify([principal.name, principal.uid, scope.environmentId, scope.tenantIds])
+}
+
+export function createSkillsRuntime({ env, sessionRuntime, source, connector = createGitConnector(), store, now = () => new Date() }) {
+  if (!env.OK_CONSOLE_SKILL_QUALIFICATION) return null
+  const q = qualification(env.OK_CONSOLE_SKILL_QUALIFICATION)
+  const { appCatalog, skillAccess: access, expectedOrigin } = sessionRuntime
+  if (env.OK_CONSOLE_OBSERVED_STATE_MODE !== 'openkubes' || q.clusterUid !== env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID
+    || sessionRuntime.prototypeEnabled || !appCatalog || !access || !expectedOrigin) return null
+  const sources = store ?? createPostgresSourceStore(appCatalog)
+  const target = { cluster: q.cluster, namespace: q.namespace, deployment: q.deployment }
+  const currentSource = async () => {
+    const repo = await sources.get(q.sourceId)
+    if (!repo || repo.id !== q.sourceId || repo.revision !== q.revision) throw new Refusal(409)
+    return repo
+  }
+  return skillsHttp(async request => {
+    const session = async () => {
+      const { decision, context } = await access.authorize(request)
+      requireAccess(decision?.allowed === true && context?.sessionId && context.authorizationRevision && ['Local', 'OIDC'].includes(context.subject.method)
+        && access.clusterUidOf(q.cluster) === q.clusterUid && validateCsrf({ method: request.method, context,
+          origin: request.headers.origin, expectedOrigin, token: request.headers['x-csrf-token'] }))
+      return { context, scope: decision.scope }
+    }
+    const initial = await session()
+    const sameSession = ({ context, scope }) => requireAccess(context.sessionId === initial.context.sessionId
+      && context.authorizationRevision === initial.context.authorizationRevision && context.subject.id === initial.context.subject.id
+      && context.subject.method === initial.context.subject.method && scope.environmentId === initial.scope.environmentId
+      && scope.tenantIds.length === 1 && scope.tenantIds[0] === initial.scope.tenantIds[0])
+    sameSession(initial)
+    const repo = await currentSource()
+    // Resolve even on warm cache. A moved default ref or unavailable server must stop a run.
+    if (!repo.defaultRef || /^[a-f0-9]{40}$/.test(repo.defaultRef)) throw new Refusal(409)
+    const { commit } = await connector.resolve(repo, repo.defaultRef)
+    if (commit !== q.commit) throw new Refusal(409)
+    const snapshot = await connector.snapshot(repo, commit)
+    const blob = snapshot.read(path, 16384)
+    if (!blob) throw new Refusal(409)
+    const bytes = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(blob)
+    return createSkills({
+      source: { bytes, label: repo.name + ' · ' + repo.defaultRef + ' · ' + path,
+        git: { commit, sourceId: repo.id, revision: repo.revision, uid: q.uid, clusterUid: q.clusterUid } },
+      qualification: { profile: 'Kubernetes Troubleshooting · read only', digest: q.digest },
+      bindings: [{ target, uid: q.uid }], now,
+      async authorize() {
+        const { context, scope } = await session()
+        sameSession({ context, scope })
+        const binding = await review(access, context, scope, target)
+        await currentSource()
+        sameSession(await session())
+        return { subject: context.subject.id, scope: binding, revision: context.authorizationRevision }
+      },
+      async investigate() {
+        const data = await source.readSnapshot({ includeWorkloadInventory: true })
+        const inventory = authorizedSnapshot(data, initial.scope, { includeWorkloadInventory: true }).workloadInventory
+        if (!inventory || inventory.clusterId !== target.cluster || inventory.status !== 'observed') return null
+        const row = inventory.deployments.find(d => d.namespace === target.namespace && d.name === target.deployment)
+        if (!row || row.uid !== q.uid) return null
+        return { uid: row.uid, ref: 'apps/v1/deployments/' + row.name + '@' + row.resourceVersion,
+          observedAt: inventory.observedAt, available: row.availableReplicas, desired: row.desiredReplicas, progress: 'Unknown' }
+      },
+    })
+  }, '/api/console/v0/skills')
+}

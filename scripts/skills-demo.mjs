@@ -9,14 +9,17 @@ import { createSkills } from '../bff/skills/governance.ts'
 import { fixtureDependencies } from '../bff/skills/fixture.mjs'
 
 if (Object.keys(process.env).some(key => key.startsWith('VITE_'))) throw new Error('Use a clean fixture environment without VITE_ overrides.')
-const service = await createSkills(fixtureDependencies())
+const gitReplay = process.argv.includes('--git-replay')
+const port = gitReplay ? 5294 : process.argv.includes('--test-port') ? 5293 : 5292
+const service = gitReplay ? null : await createSkills(fixtureDependencies())
+let lab
 const server = await createServer({
-  cacheDir: 'node_modules/.vite-d1-ux', configFile: false, envFile: false, mode: 'skills-local',
-  server: { host: '127.0.0.1', port: process.argv.includes('--test-port') ? 5293 : 5292, strictPort: true, cors: false },
+  cacheDir: gitReplay ? 'node_modules/.vite-d2' : 'node_modules/.vite-d1-ux', configFile: false, envFile: false, mode: 'skills-local',
+  server: { host: '127.0.0.1', port, strictPort: true, cors: false },
   plugins: [react(), {
     name: 'skills-fixture',
     transformIndexHtml(html, context) {
-      const connected = new URL(context.originalUrl ?? '/', 'http://localhost').searchParams.get('hub') === 'on'
+      const connected = !gitReplay && new URL(context.originalUrl ?? '/', 'http://localhost').searchParams.get('hub') === 'on'
       return injectInstallation(html, {
         schema: INSTALLATION_SCHEMA,
         deploymentPolicy: { schema: 'openkubes.console.deployment-policy/v1', policy: 'default',
@@ -30,11 +33,30 @@ const server = await createServer({
         }
         next()
       })
-      middlewares.use('/api/console/v0/skills', skillsHttp(() => service))
-      middlewares.use('/api/console/v0', fixtureHub(service))
+      if (gitReplay) {
+        middlewares.use((req, res, next) => req.url.startsWith('/api/console/v0/skills/')
+          ? lab.handler(req, res) : next())
+      } else {
+        middlewares.use('/api/console/v0/skills', skillsHttp(() => service))
+        middlewares.use('/api/console/v0', fixtureHub(service))
+      }
       middlewares.use('/api', (_req, res) => { res.writeHead(404).end() })
     },
   }],
 })
-await server.listen()
+if (gitReplay) {
+  const { createConsoleBffHandler } = await import('../bff/app.mjs')
+  const { createRuntimeHttpHandler } = await import('../bff/runtimeHttp.mjs')
+  lab = await (await import('./skills-replay.mjs')).replay()
+  const apiHandler = createConsoleBffHandler({ source: lab.source, skillsHandler: lab.handler,
+    authorizer: async () => ({ allowed: false }) })
+  lab.handler = createRuntimeHttpHandler({ apiHandler, skills: true })
+  const stop = async () => { await server.close(); await lab.close(); process.exit(0) }
+  process.once('SIGINT', stop)
+  process.once('SIGTERM', stop)
+}
+try { await server.listen() } catch (error) {
+  await lab?.close()
+  throw error
+}
 server.printUrls()

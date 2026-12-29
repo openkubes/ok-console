@@ -467,6 +467,7 @@ export const createSessionRuntime = async ({
   let kubeconfig = null
   let nativeAccess = null
   // App Catalog M2: the native personal-access surface (personal mapping, per-operation token, UID-scoped anchor delete).
+  let skillReview = null
   let nativePersonal = null
   let localGateway = null
   // R1 assignment entries: native account mappings (startup configuration) + the Local Gateway operator (re-read per call).
@@ -768,6 +769,11 @@ export const createSessionRuntime = async ({
     if (nativeEnabled) {
       const registry = createIssuerRegistry({ custody })
       await registry.sync(profiles)
+      if (env.OK_CONSOLE_SKILL_QUALIFICATION) skillReview = (clusterId, query) => {
+        const issuer = registry.get(clusterId)
+        if (!issuer?.ready()) return null
+        return issuer.call(query)
+      }
       // R1: LocalSubjectAccessReview with this cluster's native issuer; no issuer or an unready one → deny, cache or not.
       decisions = createKubernetesDecisions({ ready: clusterId => registry.get(clusterId)?.ready() === true, call: async (clusterId, review) => {
         const issuer = registry.get(clusterId)
@@ -886,6 +892,11 @@ export const createSessionRuntime = async ({
     expectedOrigin,
     authorizer,
     investigationAuthorizer,
+    ...(skillReview && nativePersonal && appCatalogEnabled ? { skillAccess: {
+      assignments, review: skillReview, clusterUidOf: nativePersonal.clusterUidOf,
+      authorize: request => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest('platform.read'),
+        { additionalPermissions: ['clusters.read', 'evidence.read'] }),
+    } } : {}),
     // App Catalog M1: sources sealed with the session envelope codec; only catalog.sources.manage changes them.
     ...(appCatalogEnabled ? { appCatalog: { pool, codec, identity, installation: JSON.stringify([environmentId, tenantId]),
       authorize: (request, permission) => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(permission)),

@@ -19,16 +19,17 @@ type Props = {
 function record(result: Result): SkillRun {
   const { operation, evidence, runId, outcome } = result
   if (!evidence) return { result }
+  const git = operation.skill.git
   const { deployment, namespace, cluster } = operation.target
   return { result, receipt: {
     id: 'skill-' + runId, type: 'Observation', immutable: false,
     title: 'Troubleshooting · ' + namespace + ' / ' + deployment, cluster,
-    contract: operation.skill.id, revision: operation.skill.version,
-    observedAt: evidence.observedAt, source: 'Local fixture · ' + evidence.ref,
+    contract: operation.skill.id, revision: git?.commit ?? operation.skill.version,
+    observedAt: evidence.observedAt, source: (git ? 'Git ' + git.sourceId + ' · ' : 'Local fixture · ') + evidence.ref,
     freshness: result.reason === 'stale' ? 'Stale' : 'Unknown',
     outcome: outcome === 'matched' ? 'Ready' : outcome === 'mismatch' ? 'Failed' : 'Unknown',
     summary: [outcomes[outcome], evidence.available + ' of ' + evidence.desired + ' replicas available',
-      evidence.progress, 'Synthetic observation', 'Run ' + runId].join(' · '),
+      evidence.progress, git ? (import.meta.env.MODE === 'skills-local' ? 'Test replay · Skill v' : 'Skill v') + operation.skill.version + ' · ' + operation.skill.digest : 'Synthetic observation', 'Run ' + runId].join(' · '),
   } }
 }
 
@@ -58,7 +59,7 @@ function RunDetail({ result, receipt, openEvidence }: SkillRun & Pick<Props, 'op
       </dl>
     </details>}
     {receipt && <div><button className="secondary-button" onClick={() => openEvidence(receipt)}>View in Evidence &amp; Audit</button></div>}
-    <details><summary>Run details</summary><p>{result.runId}</p><p>Skill SHA-256 · {operation.skill.digest}</p></details>
+    <details><summary>Run details</summary><p>{result.runId}</p>{operation.skill.git && <p>Git commit · {operation.skill.git.commit}</p>}<p>Skill SHA-256 · {operation.skill.digest}</p></details>
   </article>
 }
 
@@ -74,9 +75,9 @@ export default function Skills({ runs, setRuns, openEvidence }: Props) {
     active.current = controller
     skillsClient.catalog(controller.signal).then(value => {
       if (!controller.signal.aborted) setCatalog(value)
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    }).catch(() => { if (!controller.signal.aborted) { setFailed(true); setRuns([]) } })
     return () => controller.abort()
-  }, [])
+  }, [setRuns])
 
   const suggested = window.location.hash === '#/gitops-skills/troubleshooting'
   const run = async () => {
@@ -95,7 +96,10 @@ export default function Skills({ runs, setRuns, openEvidence }: Props) {
   }
   return <div className="roadmap-page skills-workspace">
     <PageHeader eyebrow="Skills-as-Code" title="GitOps and Skills"
-      description="Local demonstration · Synthetic observations and identity · No live cluster or model"/>
+      description={import.meta.env.MODE === 'skills-local' && catalog?.pin.git
+        ? 'Local Git replay · Recorded Producer envelope · Simulated identity, RBAC and Deployment'
+        : import.meta.env.MODE === 'skills-local' ? 'Local demonstration · Synthetic observations and identity · No live cluster or model'
+        : 'Git-backed skills · Read-only Kubernetes observations · Manual checks'}/>
     {failed ? <p role="alert">Skills unavailable or access denied. Reload to check access again.</p>
       : !catalog ? <p role="status">Checking access…</p>
       : <Tabs id="skills" label="Skills workspace" tabs={tabs} value={tab} onChange={setTab}>
@@ -103,7 +107,7 @@ export default function Skills({ runs, setRuns, openEvidence }: Props) {
           <div className="roadmap-section-head"><h2>{catalog.definition.title}</h2>
             <span className="roadmap-badge roadmap-badge-read-only">Read-only · v{catalog.pin.version}</span></div>
           <p>Compare available and desired replicas for one Deployment. Observations must be within {catalog.definition.verification.maxAgeSeconds} seconds of evaluation.</p>
-          <p>Required access · clusters.read · {catalog.definition.access.verb} {catalog.definition.access.resource} · evidence.read</p>
+          <p>Required access · {catalog.pin.git && 'platform.read · list apps/deployments · '}clusters.read · {catalog.definition.access.verb} {catalog.definition.access.resource} · evidence.read</p>
           <label htmlFor="skill-target">Deployment</label>
           <select id="skill-target" disabled={pending} value={index} onChange={event => setIndex(Number(event.target.value))}>
             {catalog.targets.map(({ cluster, namespace, deployment }, i) =>
@@ -112,14 +116,18 @@ export default function Skills({ runs, setRuns, openEvidence }: Props) {
           <div><button type="button" className="primary-button" disabled={pending} onClick={run}>{pending ? 'Checking…' : 'Run read-only check'}</button></div>
         </article>}
         {tab === 'Runs' && <div className="roadmap-section">
-          <p role="status">{runs.length ? 'Latest checks' : 'No checks yet'} · Up to 10 results in this demo session.</p>
+          <p role="status">{runs.length ? 'Latest checks' : 'No checks yet'} · Up to 10 results in this session.</p>
           {runs.map(run => <RunDetail key={run.result.runId} {...run} openEvidence={openEvidence}/>)}
         </div>}
         {tab === 'Approvals' && <section className="skill-card"><h2>No approvals required</h2>
           <p>This skill only reads observations. Changes and automated runs are disabled.</p></section>}
         {tab === 'Sources' && <section className="skill-card"><h2>{catalog.definition.title} · v{catalog.pin.version}</h2>
           <p>{catalog.source}</p><p>SHA-256 · {catalog.pin.digest}</p><p>Qualification · {catalog.profile}</p>
-          <p>Local versioned definition. No remote Git access.</p></section>}
+          {catalog.pin.git ? <dl>
+            <dt>Git commit</dt><dd>{catalog.pin.git.commit}</dd>
+            <dt>Source ID</dt><dd>{catalog.pin.git.sourceId}</dd>
+            <dt>Source revision</dt><dd>{catalog.pin.git.revision}</dd>
+          </dl> : <p>Local versioned definition. No remote Git access.</p>}</section>}
       </Tabs>}
   </div>
 }

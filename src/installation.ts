@@ -6,7 +6,7 @@ import { DEFAULT_DEPLOYMENT_POLICY, READ_ONLY_UNKNOWN, resolveDeploymentPolicyVa
 // authentication: the sign-in methods the BFF accepts (bff/installation.mjs); null when not published.
 export type AuthenticationMethods = { oidc: boolean; local: boolean; breakGlass: boolean; bootstrap: boolean }
 // release: the verified release version (bff/release.mjs); null for a development build or anything unreadable.
-export type Installation = { branding: BrandingLoadResult; policy: ConsoleDeploymentPolicy; addOns: readonly string[] | null; authentication: AuthenticationMethods | null; release: string | null }
+export type Installation = { skills?: boolean; branding: BrandingLoadResult; policy: ConsoleDeploymentPolicy; addOns: readonly string[] | null; authentication: AuthenticationMethods | null; release: string | null }
 
 // Reads the installation data the BFF (or the dev server) put into index.html. Synchronous, so the Console
 // renders as early as before. No data block: static hosting without the BFF, built-in behaviour. A block
@@ -14,7 +14,7 @@ export type Installation = { branding: BrandingLoadResult; policy: ConsoleDeploy
 export function readInstallation(doc: Document = document): Installation {
   const element = doc.getElementById(INSTALLATION_ELEMENT_ID)
   if (!element) return { branding: { branding: DEFAULT_BRANDING, status: 'absent', errors: [] }, policy: DEFAULT_DEPLOYMENT_POLICY, addOns: null, authentication: null, release: null }
-  let data: { schema?: unknown; branding?: unknown; deploymentPolicy?: unknown; addOns?: unknown; authentication?: unknown; release?: unknown }
+  let data: { skills?: unknown; schema?: unknown; branding?: unknown; deploymentPolicy?: unknown; addOns?: unknown; authentication?: unknown; release?: unknown }
   try {
     data = JSON.parse(element.textContent ?? '')
   } catch {
@@ -23,7 +23,7 @@ export function readInstallation(doc: Document = document): Installation {
   if (data?.schema !== INSTALLATION_SCHEMA) {
     return { branding: { branding: DEFAULT_BRANDING, status: 'invalid', errors: ['installation data unreadable'] }, policy: READ_ONLY_UNKNOWN, addOns: [], authentication: null, release: null }
   }
-  return { branding: resolveBrandingValue(data.branding), policy: resolveDeploymentPolicyValue(data.deploymentPolicy), addOns: resolveAddOns(data.addOns),
+  return { ...(data.skills === true && { skills: true }), branding: resolveBrandingValue(data.branding), policy: resolveDeploymentPolicyValue(data.deploymentPolicy), addOns: resolveAddOns(data.addOns),
     authentication: resolveAuthentication(data.authentication), release: resolveRelease(data.release) }
 }
 

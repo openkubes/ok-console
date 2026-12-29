@@ -81,6 +81,7 @@ WORKDIR /app
 COPY --chown=1000:1000 --from=build /workspace/package.json ./package.json
 COPY --chown=1000:1000 --from=build /workspace/node_modules ./node_modules
 COPY --chown=1000:1000 --from=build /workspace/bff ./bff
+COPY --chown=1000:1000 --from=build /workspace/contracts/skills/v0alpha1/index.ts ./contracts/skills/v0alpha1/index.ts
 COPY --chown=1000:1000 --from=build /workspace/access-gateway ./access-gateway
 COPY --chown=1000:1000 --from=build /workspace/dist ./dist
 COPY --from=helm /out/helm /usr/local/bin/helm

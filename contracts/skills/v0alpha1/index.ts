@@ -13,7 +13,8 @@ export type Skill = {
   diagnostic: 'investigate_workload'
   verification: { condition: 'availableReplicasMatchDesired', maxAgeSeconds: number }
 }
-export type Pin = Pick<Skill, 'id' | 'version'> & { digest: string }
+export type GitPin = { commit: string, sourceId: string, revision: string, uid: string, clusterUid: string }
+export type Pin = Pick<Skill, 'id' | 'version'> & { digest: string, git?: GitPin }
 export type Catalog = {
   definition: Skill, pin: Pin, source: string, profile: string, targets: Target[]
 }

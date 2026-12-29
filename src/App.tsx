@@ -55,7 +55,8 @@ import { GitOpsSkillsPreview, PlannedBadge } from './roadmap/GitOpsSkillsPreview
 const GetKubeconfig = import.meta.env.DEV ? lazy(() => import('./kubeconfig/GetKubeconfig')) : null
 const WjaxClusterView = import.meta.env.DEV ? lazy(() => import('./wjax/WjaxClusterView')) : null
 const skillsDemo = import.meta.env.DEV && import.meta.env.MODE === 'skills-local'
-const Skills = skillsDemo ? lazy(() => import('./skills/Skills')) : null
+const skillsEnabled = skillsDemo || (import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff' && readInstallation().skills === true)
+const Skills = skillsEnabled ? lazy(() => import('./skills/Skills')) : null
 const fixtureOkaiUi = import.meta.env.MODE === 'okai-fixture'
 // Build-time constants, so each build ships only its own OKAI UI. The one-image "runtime" build ships the governed
 // product UI for every sign-in combination and never the Dev break-glass pilot.
@@ -103,7 +104,7 @@ const NAV: Array<{ id: Exclude<Page, 'wjax' | 'local-users' | 'set-password' | O
   { id: 'capabilities', label: 'Capabilities', caption: 'Platform capabilities' },
   { id: 'evidence', label: 'Evidence & Audit', caption: 'Receipts & provenance' },
   // Roadmap preview (OK-270 Track A): a static page with no data source, offered to every signed-in user in every mode.
-  { id: 'gitops-skills', label: 'GitOps and Skills', caption: 'Skills-as-Code', planned: true },
+  { id: 'gitops-skills', label: 'GitOps and Skills', caption: 'Skills-as-Code', planned: !skillsEnabled },
 ]
 
 // Live mode offers only pages backed by a real integration. Developer Workspaces and AI Agents are prototypes;
@@ -968,7 +969,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const [clusterList, setClusterList] = useState(initialClusterList)
   const [returnToClusterId, setReturnToClusterId] = useState<string>()
   const [shellCluster, setShellCluster] = useState<Cluster>()
-  // Only synthetic D1 observations share this in-memory workspace. Never persist across sessions.
+  // Skill receipts are visible in the current session only. Never persist across sessions.
   const [skillRuns, setSkillRuns] = useState<SkillRun[]>([])
   const [selectedEvidence, setSelectedEvidence] = useState<EvidenceRef>()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -995,7 +996,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   }, [auth, authAttempt])
 
   // Investigation history never outlives the session it belongs to: sign-out, session end, replacement or a new identity.
-  useEffect(() => { clearInvestigationHistory(); if (skillsDemo) setSkillRuns([]) }, [session])
+  useEffect(() => { clearInvestigationHistory(); if (skillsEnabled) setSkillRuns([]) }, [session])
 
   const signOut = async () => {
     setSigningOut(true)
@@ -1051,7 +1052,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     ...observation.data,
     clusters: localKubeconfig && auth.mode === 'prototype' && observation.data.source === 'fixture'
       ? [...observation.data.clusters, localKubeconfigCluster] : observation.data.clusters,
-    evidence: (skillsDemo && (page === 'evidence' || page === 'gitops-skills') ? [...skillRuns.flatMap(run => run.receipt ? [run.receipt] : []), ...observation.data.evidence]
+    evidence: (skillsEnabled && (page === 'evidence' || page === 'gitops-skills') ? [...skillRuns.flatMap(run => run.receipt ? [run.receipt] : []), ...observation.data.evidence]
       : observation.data.evidence).map(item => ({
       ...(rawDetail && (item.cluster === rawDetail.id || item.cluster === rawDetail.name)
         ? { ...item, freshness: conservativeVerdict(item.freshness, rawDetail.freshness, lifecycleObservationVerdict(rawDetail)) } : item),
@@ -1198,7 +1199,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   // link stays a location within Add-ons (the server refuses the catalog either way). Prototype sessions carry no
   // permissions and see every enabled add-on.
   const withheldAddOns: readonly string[] = session.permissions && !session.permissions.includes('platform.read') ? ['app-catalog'] : []
-  const navLink = (item: typeof NAV[number]) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}{item.planned && !(skillsDemo && item.id === 'gitops-skills') && <> <PlannedBadge/></>}</strong><small>{item.caption}</small></span></a>
+  const navLink = (item: typeof NAV[number]) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}{item.planned && <> <PlannedBadge/></>}</strong><small>{item.caption}</small></span></a>
   return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>
     <aside className={`sidebar ${menuOpen ? 'open' : ''}${askOkaiAvailable || (product && pilotSession === session) ? ' sidebar--okai' : ''}${navCollapsed ? ' sidebar--collapsed' : ''}`}>

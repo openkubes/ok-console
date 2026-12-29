@@ -253,6 +253,7 @@ export const createConsoleBffHandler = ({
   // Console v1.2.4 WP02 (bff/platformSettings.mjs). Without a store, Virtual Machines read as off.
   platformSettingsHandler = null,
   platformSettings = null,
+  skillsHandler = null,
   // App Catalog M1 (bff/appCatalog/http.mjs): read-only Git sources and catalog; it has no cluster access.
   appCatalogHandler = null,
   authenticationAudit = null,
@@ -299,6 +300,7 @@ export const createConsoleBffHandler = ({
       if (oidcHandler && await oidcHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId, readJson: readJsonBody })) return
       if (localAccessHandler && await localAccessHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
       if (nativeAccessHandler && await nativeAccessHandler({ request, response })) return
+      if (skillsHandler && url.pathname.startsWith('/api/console/v0/skills/')) return await skillsHandler(request, response)
       if (appCatalogHandler && await appCatalogHandler({ request, response, readJson: readJsonBody, correlationId: requestCorrelationId })) return
       if (await handleSessionHttp({
         request,

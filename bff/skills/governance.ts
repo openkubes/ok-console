@@ -1,10 +1,10 @@
 import { apiVersion } from '../../contracts/skills/v0alpha1/index.ts'
-import type { Catalog, Evidence, Operation, Result, Skill, Target } from '../../contracts/skills/v0alpha1/index.ts'
+import type { Catalog, Evidence, GitPin, Operation, Result, Skill, Target } from '../../contracts/skills/v0alpha1/index.ts'
 
 type Binding = { target: Target, uid: string }
 type Decision = { subject: string, scope: string, revision: string }
 export type Dependencies = {
-  source: { bytes: string, label: string }
+  source: { bytes: string, label: string, git?: GitPin }
   qualification: { digest: string, profile: string }
   bindings: Binding[]
   // Bound by the server to the current session, including permission to view evidence.
@@ -62,7 +62,7 @@ export async function createSkills(deps: Dependencies) {
   const skill: unknown = JSON.parse(source.bytes)
   if (!isSkill(skill) || digest !== qualification.digest || !qualification.profile) throw new Refusal(409)
   const definition = skill
-  const pin = { id: definition.id, version: definition.version, digest }
+  const pin = { id: definition.id, version: definition.version, digest, ...(source.git && { git: source.git }) }
   return {
     async catalog(): Promise<Catalog> {
       const targets = []
@@ -74,9 +74,13 @@ export async function createSkills(deps: Dependencies) {
     },
     async run(input: unknown): Promise<Result> {
       if (!exact(input, 'apiVersion skill target origin') || input.apiVersion !== apiVersion
-        || !exact(input.skill, 'id version digest')
+        || !exact(input.skill, pin.git ? 'id version digest git' : 'id version digest')
         || (input.origin !== 'manual' && input.origin !== 'recommendation')) throw new Refusal(400)
       if (input.skill.id !== pin.id || input.skill.version !== pin.version || input.skill.digest !== digest) throw new Refusal(409)
+      if (pin.git) {
+        const git = input.skill.git
+        if (!exact(git, 'commit sourceId revision uid clusterUid') || Object.entries(pin.git).some(([k, v]) => git[k] !== v)) throw new Refusal(409)
+      }
       const matches = bindings.filter(b => targetMatches(input.target, b.target))
       if (matches.length !== 1) throw new Refusal(403)
       const binding = matches[0]

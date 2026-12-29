@@ -241,11 +241,12 @@ values (an offline render), then run the check in the running Console pod. It re
 PASS or FAIL with fingerprints. Keys never leave the pod:
 
     NAMES=$(helm template <release> <chart> -n <namespace> -f values.yaml --show-only templates/deployment.yaml \
-      | sed -n "s/.*OK_CONSOLE_INTERNAL_TLS_NAMES, value: '\(.*\)' }$/\1/p")
+      | sed -n "s/.*OK_CONSOLE_INTERNAL_TLS_NAMES, value: '\\(.*\\)' }$/\\1/p")
+    [ -n "$NAMES" ] || { echo "No internal TLS names rendered: stop"; exit 1; }
     kubectl -n <namespace> exec -i deploy/<release>-console -c console -- /nodejs/bin/node --input-type=module - \
       --expect-names "$NAMES" < bff/internalTls.mjs
 
-Run it from a checkout of the target Console version, and proceed only on PASS. Where `pods/exec` is forbidden, use the
+Run it from a checkout of the target Console version, and proceed only on PASS. Missing, empty or invalid names fail. Where `pods/exec` is forbidden, use the
 restricted check Pod instead. It runs the same check with the candidate image, mounts the Secret read-only, has no
 ServiceAccount token, and stops itself after 120 seconds:
 

@@ -56,6 +56,11 @@ const interruptedEvent = (record, correlationId) => ({ operationId: record.claim
   action: Object.entries(TRANSITIONAL).find(([, state]) => state === record.state)?.[0] ?? 'recheck', actorId: 'console', actorDisplay: 'Console',
   revisionBefore: record.revision, outcome: 'needs_attention', errorCode: 'INTERRUPTED', correlationId })
 
+// A preflight has exactly one durable outcome (v1.2.6 G3). Its outcome write is idempotent per operation: a retry after an
+// unclear commit, or recovery of a start left without an outcome, never adds a second, contradictory one.
+export const PREFLIGHT_OUTCOMES = Object.freeze(['preflight_completed', 'preflight_rejected'])
+const ORPHAN_BATCH = 50
+
 // Cleanup codes that end automatic anchor cleanup: the UID is unknown, or another object holds the name. Both need an
 // administrator; the Console never deletes an anchor by name.
 export const TERMINAL_CLEANUP = new Set(['anchor-unknown', 'uid-mismatch'])
@@ -124,7 +129,27 @@ export function createPostgresLifecycleStore({ pool, installation }) {
         AND event_type = 'preflight_rejected' AND ($3::text IS NULL OR actor_id = $3) ORDER BY seq DESC LIMIT 200`, [installation, tenantId, actorId ?? null])
       return rows.map(eventOf)
     },
-    async event(event) { await insertEvent(pool, event) },
+    // Returns false when a preflight outcome was already recorded for the operation (nothing written).
+    async event(event) {
+      if (!PREFLIGHT_OUTCOMES.includes(event.type)) return insertEvent(pool, event)
+      return transaction(async (db) => {
+        // Serializes with an outcome write whose commit is still in flight, so its result is seen, never raced.
+        await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('ok-catalog-preflight:' || $1 || ':' || $2, 0))`, [installation, event.operationId])
+        const { rowCount } = await db.query(`SELECT 1 FROM ok_console.catalog_operation_events WHERE installation = $1 AND operation_id = $2
+          AND event_type = ANY($3::text[]) LIMIT 1`, [installation, event.operationId, PREFLIGHT_OUTCOMES])
+        if (rowCount) return false
+        await insertEvent(db, event)
+        return true
+      })
+    },
+    // Preflight starts without an outcome, oldest first (bounded); the caller skips operations still running here.
+    async orphanedPreflights() {
+      const { rows } = await pool.query(`SELECT * FROM ok_console.catalog_operation_events s WHERE s.installation = $1 AND s.event_type = 'preflight_started'
+          AND NOT EXISTS (SELECT 1 FROM ok_console.catalog_operation_events o WHERE o.installation = $1 AND o.operation_id = s.operation_id
+            AND o.event_type = ANY($2::text[]))
+        ORDER BY s.seq LIMIT ${ORPHAN_BATCH}`, [installation, PREFLIGHT_OUTCOMES])
+      return rows.map(row => ({ ...eventOf(row), tenantId: row.tenant_id }))
+    },
     // First install: a new record, or the retry of a Failed one (no release left). Conflicts: `in-progress` (claimed) or
     // `exists` (a live record holds the identity).
     async claimInstall(deployment, event) {
@@ -237,7 +262,17 @@ export function createMemoryLifecycleStore({ installation = 'memory' } = {}) {
     async rejected(tenantId, actorId) {
       return events.filter(row => row.tenant_id === tenantId && row.event_type === 'preflight_rejected' && (!actorId || row.actor_id === actorId)).reverse().map(eventOf)
     },
-    async event(event) { push(event) },
+    async event(event) {
+      if (!PREFLIGHT_OUTCOMES.includes(event.type)) { push(event); return }
+      if (events.some(row => row.operation_id === event.operationId && PREFLIGHT_OUTCOMES.includes(row.event_type))) return false
+      push(event)
+      return true
+    },
+    async orphanedPreflights() {
+      const closed = new Set(events.filter(row => PREFLIGHT_OUTCOMES.includes(row.event_type)).map(row => row.operation_id))
+      return events.filter(row => row.event_type === 'preflight_started' && !closed.has(row.operation_id)).slice(0, ORPHAN_BATCH)
+        .map(row => ({ ...eventOf(row), tenantId: row.tenant_id }))
+    },
     async claimInstall(deployment, event) {
       let row = liveRow(deployment)
       if (row && row.state === 'Failed' && !row.claiming_operation) {

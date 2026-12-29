@@ -66,6 +66,24 @@ function contract(name: string, make: () => Promise<Store> | Store) {
       expect(await store.rejected('tenant', 'Local:someone-else')).toEqual([])
       expect((await store.openAnchors()).some(entry => entry.operationId === op)).toBe(false)
     })
+    it('records at most one preflight outcome per operation (v1.2.6 G3); starts without one are listed until closed', async () => {
+      const store = await make()
+      const [done, orphan, raced] = [randomUUID(), randomUUID(), randomUUID()]
+      for (const op of [done, orphan, raced]) await store.event({ ...base(op), type: 'preflight_started' })
+      expect(await store.event({ ...base(done), type: 'preflight_completed' })).toBe(true)
+      // A retry after an unclear commit, or a recovery, never adds a second, contradictory outcome.
+      expect(await store.event({ ...base(done), type: 'preflight_rejected', errorCode: 'CATALOG_AUDIT_UNAVAILABLE' })).toBe(false)
+      expect(await store.event({ ...base(done), type: 'preflight_completed' })).toBe(false)
+      expect((await store.rejected('tenant', null)).some(event => event.operationId === done)).toBe(false)
+      const written = await Promise.all([store.event({ ...base(raced), type: 'preflight_completed' }),
+        store.event({ ...base(raced), type: 'preflight_rejected', errorCode: 'INTERRUPTED' })])
+      expect(written.filter(Boolean)).toHaveLength(1)
+      const orphans = await store.orphanedPreflights()
+      expect(orphans.map(event => event.operationId)).toEqual([orphan])
+      expect(orphans[0]).toMatchObject({ type: 'preflight_started', tenantId: 'tenant', actorId: 'Local:editor', serviceAccount: 'ok-dev-editor', action: 'install' })
+      expect(await store.event({ ...base(orphan), type: 'preflight_rejected', errorCode: 'INTERRUPTED' })).toBe(true)
+      expect(await store.orphanedPreflights()).toEqual([])
+    })
     it('lists open anchors: known UIDs to delete, unknown UIDs and UID conflicts terminal, absent ones closed', async () => {
       const store = await make()
       const [known, unknown, closed, conflict] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()]
@@ -104,6 +122,29 @@ pgSuite('PostgreSQL lifecycle store (032)', () => {
   const make = () => createPostgresLifecycleStore({ pool, installation: `test-${randomUUID()}` }) as unknown as Store
   contract('PostgreSQL store contract', make)
 
+  it('an outcome write waits for an outcome commit still in flight and then sees it (unclear acknowledgement, v1.2.6 G3)', async () => {
+    const installation = `test-${randomUUID()}`
+    const store = createPostgresLifecycleStore({ pool, installation }) as unknown as Store
+    const op = randomUUID()
+    await store.event({ ...base(op), type: 'preflight_started' })
+    // Another session holds the operation's outcome lock with an uncommitted completion, as a commit whose answer is lost.
+    const other = await pool.connect()
+    try {
+      await other.query('BEGIN')
+      await other.query(`SELECT pg_advisory_xact_lock(hashtextextended('ok-catalog-preflight:' || $1 || ':' || $2, 0))`, [installation, op])
+      await other.query(`INSERT INTO ok_console.catalog_operation_events (id, installation, operation_id, tenant_id, cluster_id, cluster_uid, namespace,
+        release_name, event_type, action, actor_id, actor_display, correlation_id) VALUES ($1, $2, $3, 'tenant', 'cluster-local', 'uid-1', 'team-a',
+        'podinfo', 'preflight_completed', 'install', 'Local:editor', 'Editor', 'corr')`, [randomUUID(), installation, op])
+      let settled = false
+      const rejection = store.event({ ...base(op), type: 'preflight_rejected', errorCode: 'CATALOG_AUDIT_UNAVAILABLE' }).finally(() => { settled = true })
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(settled).toBe(false)
+      await other.query('COMMIT')
+      expect(await rejection).toBe(false)
+    } finally { other.release() }
+    const { rows } = await pool.query(`SELECT event_type FROM ok_console.catalog_operation_events WHERE installation = $1 AND operation_id = $2 ORDER BY seq`, [installation, op])
+    expect(rows.map(row => row.event_type)).toEqual(['preflight_started', 'preflight_completed'])
+  })
   it('keeps events append-only, also for the owner', async () => {
     const store = make()
     const op = randomUUID()

@@ -300,14 +300,33 @@ export function createLifecycleService({ store, sources, connector, native, helm
   }
 
   // ---- reads ----------------------------------------------------------------------------------------------------------
-  const interrupt = () => store.interrupt(running, randomUUID()).catch(() => 0)
+  const interrupt = async () => {
+    const count = await store.interrupt(running, randomUUID()).catch(() => 0)
+    await recoverPreflights().catch(() => {})
+    return count
+  }
+  // A preflight start left without an outcome (lost acknowledgement, failed outcome write, restart) and not running here
+  // receives exactly one rejection, attributed like its start. Recovery only records: its plan, if any, was already
+  // discarded, nothing is executed, and an outcome that did commit is kept (the write is idempotent per operation).
+  async function recoverPreflights() {
+    for (const start of await store.orphanedPreflights()) {
+      if (running.has(start.operationId)) continue
+      const written = await store.event({ operationId: start.operationId, deploymentId: start.deploymentId, tenantId: start.tenantId,
+        clusterId: start.clusterId, clusterUid: start.clusterUid, namespace: start.namespace, release: start.release, action: start.action,
+        actorId: start.actorId, actorDisplay: start.actorDisplay, serviceAccount: start.serviceAccount, serviceAccountUid: start.serviceAccountUid,
+        type: 'preflight_rejected', errorCode: 'INTERRUPTED', correlationId: randomUUID() })
+      if (written) log({ event: 'CATALOG_PREFLIGHT_RECOVERED', operationId: start.operationId })
+    }
+  }
 
   // ---- preflight ------------------------------------------------------------------------------------------------------
   // M2 §8.4 and §17 S-8: a preflight that names an attributable target (pinned cluster UID, valid namespace) commits
   // `preflight_started` before any state, Git, input, contract or cluster step and ends with `preflight_completed` or
   // `preflight_rejected`. A response is given only when its outcome is recorded (else 503 CATALOG_AUDIT_UNAVAILABLE, and a
-  // completed plan is discarded). Identity resolution (session, mapping, fence; no cluster request) runs first, so the
-  // start names the ServiceAccount and the anchor; its refusal is raised inside the audited part, in the earlier order.
+  // completed plan is discarded). The outcome write is idempotent per operation, so a rejection after an unclear completion
+  // commit never contradicts it, and recovery closes a start whose outcome is missing (v1.2.6 G3). Identity resolution
+  // (session, mapping, fence; no cluster request) runs first, so the start names the ServiceAccount and the anchor; its
+  // refusal is raised inside the audited part, in the earlier order.
   // Requests without such a target (unknown action, deployment, namespace or cluster) are request validation only.
   async function preflight({ incoming, context, clusterId, namespace, action, sourceId, app: appName, ref, environment, deploymentId, correlationId }) {
     if (!ACTIONS.has(action)) fail(400, 'VALIDATION_FAILED', 'Choose install, upgrade or uninstall.')

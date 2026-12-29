@@ -3,7 +3,7 @@
 // - Console startup (server.mjs) refuses to serve material that fails;
 // - the upgrade preflight pipes this file into the *running* Console pod, which may be an older release:
 //     kubectl exec -i deploy/<release>-console -c console -- \
-//       node --input-type=module - --expect-dns <name> … [--expect-host <receiver host or IP>] < bff/internalTls.mjs
+//       /nodejs/bin/node --input-type=module - --expect-dns <name> … [--expect-host <receiver host or IP>] < bff/internalTls.mjs
 //   It prints PASS or FAIL with reasons and fingerprints only. Keys never leave the pod.
 // Self-contained on purpose (node:crypto only), so it runs in images that predate it.
 import { createPrivateKey, X509Certificate } from 'node:crypto'

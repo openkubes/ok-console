@@ -2,8 +2,8 @@ apiVersion: v2
 name: ok-console
 description: OpenKubes Console with bundled or external PostgreSQL, Local and/or OIDC identity.
 type: application
-version: 1.2.5
-appVersion: "1.2.5"
+version: 1.2.6
+appVersion: "1.2.6"
 kubeVersion: ">=1.27.0-0"
 home: https://github.com/openkubes/ok-console
 sources:

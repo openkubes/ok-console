@@ -97,7 +97,7 @@ p3() { # stale legacy annotation (the ok-infra shape) with Outbound registration
 }
 
 deployer() { # namespace-scoped Helm deployer (namespace admin only), as on ok-infra
-  local ns=$1 file="$OUT/$1-deployer.kubeconfig"
+  local ns=$1 file; file=$(mktemp -d)/deployer.kubeconfig  # a credential: never in the evidence directory
   kubectl create namespace "$ns" >/dev/null
   kubectl -n "$ns" create serviceaccount deployer >/dev/null
   kubectl -n "$ns" create rolebinding deployer-admin --clusterrole=admin --serviceaccount="$ns:deployer" >/dev/null

@@ -46,7 +46,7 @@ curl -fsSL https://get.openkubes.ai/ok-console | sh
 ```
 
 The installer creates or reuses the local kind cluster `ok-console` with its own kubeconfig.
-Running it again can upgrade that installation.
+Running it again can upgrade that installation. It currently installs Console 1.2.5. For 1.2.7, use Helm below.
 
 ### Install with Helm
 

@@ -248,11 +248,13 @@ PASS or FAIL with fingerprints. Keys never leave the pod:
 
 Run it from a checkout of the target Console version, and proceed only on PASS. Missing, empty or invalid names fail. Where `pods/exec` is forbidden, use the
 restricted check Pod instead. It runs the same check with the candidate image, mounts the Secret read-only, has no
-ServiceAccount token, and stops itself after 120 seconds:
+ServiceAccount token, and stops itself after 120 seconds. It must run in the release namespace, next to the Secret: the
+rendered Pod names that namespace, and `kubectl -n` states it again. Wait for `Succeeded` (PASS) or `Failed` (FAIL):
 
     helm template <release> <chart> -n <namespace> -f values.yaml --set tls.preflightPod=true \
-      --show-only templates/tls-preflight.yaml | kubectl apply -f -
-    kubectl -n <namespace> wait --for=jsonpath='{.status.phase}'=Succeeded pod/<release>-console-tls-preflight --timeout=120s
+      --show-only templates/tls-preflight.yaml | kubectl -n <namespace> apply -f -
+    kubectl -n <namespace> wait --for=jsonpath='{.status.phase}'=Succeeded pod/<release>-console-tls-preflight --timeout=120s \
+      || kubectl -n <namespace> get pod <release>-console-tls-preflight -o jsonpath='{.status.phase}'
     kubectl -n <namespace> logs pod/<release>-console-tls-preflight
     kubectl -n <namespace> delete pod <release>-console-tls-preflight
 

@@ -39,7 +39,11 @@ export const reviewRequest = (namespace, principal, { group, resource }) => ({
     spec: { ...principal, resourceAttributes: { namespace, verb: 'list', group, resource } } },
 })
 
+// An evaluationError means an authorizer could not evaluate the request (for example a webhook or a malformed RBAC
+// object). Kubernetes may still report allowed: true from another authorizer; the Console treats that answer as
+// incomplete and denies (fail closed), for the Resource Explorer and every other caller alike.
 const allowedBy = (response) => response?.status === 201 && response.json?.status?.allowed === true && response.json.status.denied !== true
+  && !response.json.status.evaluationError
 
 // Drops cached decisions of one cluster, optionally only those of one principal user (keys start [clusterId, user, …]).
 const dropFrom = (cache, clusterId, user) => {

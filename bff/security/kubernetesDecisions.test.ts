@@ -36,6 +36,19 @@ describe('R1 Kubernetes decisions (LocalSubjectAccessReview)', () => {
     expect(permitted('cluster-b', 'ns-a', 'pods')).toBe(false)
   })
 
+  it('OK-270: an allowed answer that carries an evaluationError denies (stricter Resource Explorer gate)', async () => {
+    const call = vi.fn(async (_cluster: string, review: { body: { spec: { resourceAttributes: { resource: string } } } }) =>
+      review.body.spec.resourceAttributes.resource === 'pods'
+        ? { status: 201, json: { status: { allowed: true, evaluationError: 'webhook authorizer unavailable' } } }
+        : review.body.spec.resourceAttributes.resource === 'services'
+          ? { status: 201, json: { status: { allowed: true, evaluationError: '' } } }
+          : allow(true))
+    const permitted = await createKubernetesDecisions({ call })([entry('ns-a')])
+    expect(permitted('cluster-a', 'ns-a', 'pods')).toBe(false)
+    expect(permitted('cluster-a', 'ns-a', 'services')).toBe(true)
+    expect(permitted('cluster-a', 'ns-a', 'deployments')).toBe(true)
+  })
+
   it('never reviews Gateway users, namespace-less or malformed principals (they stay denied)', async () => {
     const call = vi.fn(async () => allow(true))
     const permitted = await createKubernetesDecisions({ call })([entry(null), entry('ns-a', { kind: 'User', name: 'ok-access:x' }), entry('ns-a', { kind: 'ServiceAccount', name: 'x' })])

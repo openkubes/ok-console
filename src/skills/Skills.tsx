@@ -3,13 +3,24 @@ import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from 
 import { apiVersion, type Catalog, type Result } from '../../contracts/skills/v0alpha1'
 import { PageHeader } from '../ui/PageHeader'
 import { Tabs } from '../ui/Tabs'
-import { skillsClient } from './client'
+import { SkillsRequestError, skillsClient } from './client'
 import './skills.css'
 
 const tabs = ['Catalog', 'Runs', 'Approvals', 'Sources'] as const
 const outcomes = { matched: 'Replica count matches', mismatch: 'Replica count differs', unknown: 'Inconclusive' }
 
 export type SkillRun = { result: Result, receipt?: EvidenceRef }
+type Failure = { status: number, correlationId: string | null }
+
+// Distinguishes the refusal classes without revealing which check failed or what exists (review R5).
+function failureMessage({ status, correlationId }: Failure) {
+  const reference = correlationId ? ' Reference ' + correlationId + '.' : ''
+  if (status === 401 || status === 403) return 'You do not have access to this check. Access is checked again on every request.'
+  if (status === 409) return 'The qualified skill or its source changed. An administrator must renew the qualification before checks can run.' + reference
+  return 'The skill source or the cluster observations are unavailable. Try again shortly.' + reference
+}
+const failureOf = (error: unknown): Failure => error instanceof SkillsRequestError
+  ? { status: error.status, correlationId: error.correlationId } : { status: 503, correlationId: null }
 type Props = {
   runs: SkillRun[]
   setRuns: Dispatch<SetStateAction<SkillRun[]>>
@@ -26,9 +37,11 @@ function record(result: Result): SkillRun {
     title: 'Troubleshooting · ' + namespace + ' / ' + deployment, cluster,
     contract: operation.skill.id, revision: git?.commit ?? operation.skill.version,
     observedAt: evidence.observedAt, source: (git ? 'Git ' + git.sourceId + ' · ' : 'Local fixture · ') + evidence.ref,
-    freshness: result.reason === 'stale' ? 'Stale' : 'Unknown',
-    outcome: outcome === 'matched' ? 'Ready' : outcome === 'mismatch' ? 'Failed' : 'Unknown',
-    summary: [outcomes[outcome], evidence.available + ' of ' + evidence.desired + ' replicas available',
+    // Review R4: a fresh observation is Current. A replica difference can be a normal rollout, so it is Pending, not
+    // Failed. The receipt lives in this browser session only and says so next to server evidence.
+    freshness: result.reason === 'stale' ? 'Stale' : result.reason === 'replicas' ? 'Current' : 'Unknown',
+    outcome: outcome === 'matched' ? 'Ready' : outcome === 'mismatch' ? 'Pending' : 'Unknown',
+    summary: ['Session receipt, not stored in Evidence & Audit', outcomes[outcome], evidence.available + ' of ' + evidence.desired + ' replicas available',
       evidence.progress, git ? (import.meta.env.MODE === 'skills-local' ? 'Test replay · Skill v' : 'Skill v') + operation.skill.version + ' · ' + operation.skill.digest : 'Synthetic observation', 'Run ' + runId].join(' · '),
   } }
 }
@@ -68,14 +81,21 @@ export default function Skills({ runs, setRuns, openEvidence }: Props) {
   const [tab, setTab] = useState<typeof tabs[number]>('Catalog')
   const [index, setIndex] = useState(0)
   const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<Failure | null>(null)
+  const [runFailure, setRunFailure] = useState<Failure | null>(null)
   const active = useRef<AbortController | null>(null)
   useEffect(() => {
     const controller = new AbortController()
     active.current = controller
     skillsClient.catalog(controller.signal).then(value => {
       if (!controller.signal.aborted) setCatalog(value)
-    }).catch(() => { if (!controller.signal.aborted) { setFailed(true); setRuns([]) } })
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      const failure = failureOf(error)
+      setFailed(failure)
+      // Withdrawn access also withdraws this session's earlier receipts; other failures keep them.
+      if (failure.status === 401 || failure.status === 403) setRuns([])
+    })
     return () => controller.abort()
   }, [setRuns])
 
@@ -84,14 +104,18 @@ export default function Skills({ runs, setRuns, openEvidence }: Props) {
     const signal = active.current?.signal
     if (!catalog || pending || !signal || signal.aborted) return
     setPending(true)
+    setRunFailure(null)
     try {
       const result = await skillsClient.run({ apiVersion, skill: catalog.pin, target: catalog.targets[index],
         origin: suggested ? 'recommendation' : 'manual' }, signal)
       if (signal.aborted) return
       setRuns(previous => [record(result), ...previous].slice(0, 10))
       setTab('Runs')
-    } catch {
-      if (!signal.aborted) { setFailed(true); setCatalog(undefined); setRuns([]) }
+    } catch (error) {
+      if (signal.aborted) return
+      const failure = failureOf(error)
+      if (failure.status === 401 || failure.status === 403) { setFailed(failure); setCatalog(undefined); setRuns([]) }
+      else setRunFailure(failure)
     } finally { if (!signal.aborted) setPending(false) }
   }
   return <div className="roadmap-page skills-workspace">
@@ -100,7 +124,7 @@ export default function Skills({ runs, setRuns, openEvidence }: Props) {
         ? 'Local Git replay · Recorded Producer envelope · Simulated identity, RBAC and Deployment'
         : import.meta.env.MODE === 'skills-local' ? 'Local demonstration · Synthetic observations and identity · No live cluster or model'
         : 'Git-backed skills · Read-only Kubernetes observations · Manual checks'}/>
-    {failed ? <p role="alert">Skills unavailable or access denied. Reload to check access again.</p>
+    {failed ? <p role="alert">{failureMessage(failed)} Reload to check again.</p>
       : !catalog ? <p role="status">Checking access…</p>
       : <Tabs id="skills" label="Skills workspace" tabs={tabs} value={tab} onChange={setTab}>
         {tab === 'Catalog' && <article className="skill-card">
@@ -114,6 +138,7 @@ export default function Skills({ runs, setRuns, openEvidence }: Props) {
               <option key={i} value={i}>{cluster} / {namespace} / {deployment}</option>)}
           </select>
           <div><button type="button" className="primary-button" disabled={pending} onClick={run}>{pending ? 'Checking…' : 'Run read-only check'}</button></div>
+          {runFailure && <p role="alert">{failureMessage(runFailure)}{runs.length ? ' Earlier results in this session remain under Runs.' : ''}</p>}
         </article>}
         {tab === 'Runs' && <div className="roadmap-section">
           <p role="status">{runs.length ? 'Latest checks' : 'No checks yet'} · Up to 10 results in this session.</p>

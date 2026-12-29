@@ -133,14 +133,15 @@ test('the BFF refuses an unapproved target, alternate effect and automation', as
   const root = '/api/console/v0/skills'
   const { definition, pin, targets } = await (await request.get(root + '/catalog')).json()
   const operation = { apiVersion: definition.apiVersion, skill: pin, target: targets[0], origin: 'manual' }
-  for (const [patch, code] of [
-    [{ target: { ...targets[0], namespace: 'not-allowed' } }, 403],
-    [{ effect: 'ChangesState' }, 400],
-    [{ origin: 'policy' }, 400],
-    [{ skill: { ...pin, digest: 'other' } }, 409],
+  for (const [patch, status, code] of [
+    [{ target: { ...targets[0], namespace: 'not-allowed' } }, 403, 'FORBIDDEN'],
+    [{ effect: 'ChangesState' }, 400, 'VALIDATION_FAILED'],
+    [{ origin: 'policy' }, 400, 'VALIDATION_FAILED'],
+    [{ skill: { ...pin, digest: 'other' } }, 409, 'QUALIFICATION_CHANGED'],
   ] as const) {
     const response = await request.post(root + '/runs', { data: { ...operation, ...patch } })
-    expect(response.status()).toBe(code)
-    expect(await response.json()).toEqual({})
+    expect(response.status()).toBe(status)
+    // A code and a correlation reference only: never which check failed or what exists.
+    expect(await response.json()).toEqual({ error: { code, correlationId: null } })
   }
 })

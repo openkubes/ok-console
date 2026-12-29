@@ -215,7 +215,8 @@ startup() { # the candidate image validates its internal TLS at startup; the res
       log=$(kubectl -n $ns logs -l "$console" -c console --tail=200 2>/dev/null; kubectl -n $ns logs -l "$console" -c console --previous --tail=200 2>/dev/null) || true
       grep -q "Internal TLS material failed validation.*$reason" <<< "$log" && break; sleep 3
     done
-    grep -m1 -o "Internal TLS material failed validation[^.]*" <<< "$log" > "$OUT/$ns-$2.log" || true
+    # The thrown message (Node also prints the throwing source line, which holds no reason code).
+    grep -m1 -o "Error: Internal TLS material failed validation: [A-Z_][^.]*" <<< "$log" > "$OUT/$ns-$2.log" || true
     grep -q "$reason" "$OUT/$ns-$2.log" && result "PASS startup refuses $2: $(cat "$OUT/$ns-$2.log")" $ns || result "FAIL startup did not refuse $2" $ns
   }
   # 1. A required name the material does not cover.
@@ -240,7 +241,8 @@ startup() { # the candidate image validates its internal TLS at startup; the res
     local extra=(); [ $case = wrong ] && extra=(--set console.origin=https://wrong.okc127.test)
     helm template "$REL" "$CHART" -n $ns "${IMG[@]}" "${extra[@]}" --set tls.preflightPod=true --show-only templates/tls-preflight.yaml \
       | kubectl apply -f - > /dev/null
-    for _ in $(seq 1 60); do phase=$(kubectl -n $ns get pod $pod -o jsonpath='{.status.phase}'); [[ $phase =~ Succeeded|Failed ]] && break; sleep 2; done
+    local phase=
+    for _ in $(seq 1 60); do phase=$(kubectl -n $ns get pod $pod -o jsonpath='{.status.phase}' 2>/dev/null || true); [[ $phase =~ Succeeded|Failed ]] && break; sleep 2; done
     kubectl -n $ns logs $pod > "$OUT/$ns-preflight-pod-$case.log" 2>&1 || true
     if [ $case = pass ]; then
       [ "$phase" = Succeeded ] && grep -q '^PASS' "$OUT/$ns-preflight-pod-$case.log" \

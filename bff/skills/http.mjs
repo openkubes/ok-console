@@ -13,7 +13,9 @@ const defaultLog = entry => console.error(JSON.stringify(entry))
  * Lines carry identifiers and outcomes only: no credential, URL, token, error message or observed count.
  */
 export function skillsHttp(resolve, prefix = '', { log = defaultLog } = {}) {
-  return async (request, response, correlationId = null) => {
+  return async (request, response, correlation) => {
+    // The BFF passes its request correlation ID; middleware hosts (the local demonstration) pass `next` instead.
+    const correlationId = typeof correlation === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(correlation) ? correlation : null
     const trail = { stage: 'request' }
     let route = 'unknown'
     const reply = (status, data) => {

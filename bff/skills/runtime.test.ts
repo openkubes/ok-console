@@ -186,3 +186,11 @@ it('R3: catalog loads share one recent tag resolution; concurrent requests share
   await call(op)
   expect(posts()).toBe(before + 3)
 })
+it('C1: ignores a non-string third argument (a middleware next) as correlation ID', async () => {
+  lab = await replay()
+  let headers: Record<string, string> = {}
+  const request = Object.assign(Readable.from([]), { method: 'GET', url: '/api/console/v0/skills/other', headers: {} })
+  await lab.handler(request, { writeHead(_: number, h: Record<string, string>) { headers = h }, end() {} }, (() => {}) as unknown as string)
+  expect(headers).not.toHaveProperty('X-Correlation-ID')
+  expect(lab.logs.at(-1)).toMatchObject({ status: 404, correlationId: null })
+})

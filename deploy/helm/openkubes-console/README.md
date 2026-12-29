@@ -237,7 +237,7 @@ it. Therefore:
 or FAIL with fingerprints. Keys never leave the pod. Pass the Service name the ingress controller verifies, plus the
 receiver host if registration is enabled:
 
-    kubectl -n <namespace> exec -i deploy/<release>-console -c console -- node --input-type=module - \
+    kubectl -n <namespace> exec -i deploy/<release>-console -c console -- /nodejs/bin/node --input-type=module - \
       --expect-dns <release>-console.<namespace>.svc [--expect-host <receiver host or IP>] < bff/internalTls.mjs
 
 Run it from a checkout of the target Console version. Proceed only on PASS.

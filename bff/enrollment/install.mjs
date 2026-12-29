@@ -7,9 +7,11 @@ import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { LocalIdentityClient, protectedPrompt } from '../cli/localIdentityTransport.mjs'
+import { isLoopbackOrigin, LocalIdentityClient, protectedPrompt } from '../cli/localIdentityTransport.mjs'
 
 class InstallError extends Error {}
+// The step in progress, named in the failure message when an unexpected error has no safe detail of its own.
+let stage = 'start'
 
 process.umask(0o077)
 const digest = value => createHash('sha256').update(value)
@@ -125,7 +127,12 @@ const terminalIdentity = async (plan, nonce) => {
 }
 
 async function install() {
+  stage = 'enrollment request'
   const plan = await terminalRequest({})
+  if (plan.authentication === 'Local' && !plan.outboundUrl && !isLoopbackOrigin(origin.origin)) {
+    throw new InstallError('Terminal sign-in as a Local administrator needs the Console at a loopback address (https://localhost, https://127.0.0.1 or https://[::1]). Open the Console there and request a new command, or use OIDC sign-in or the Outbound connector.')
+  }
+  stage = 'cluster identity'
   const clusterUid = k('get', 'namespace', 'kube-system', '-o', 'jsonpath={.metadata.uid}').trim()
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(clusterUid) || !/^[A-Za-z0-9.-]{1,253}$/.test(plan.hostname) ||
     (plan.expectedClusterUid && plan.expectedClusterUid !== clusterUid)) {
@@ -140,6 +147,7 @@ async function install() {
   const secretName = `${name}-${args.intent.slice(0, 12)}`
   let localClient
   try {
+    stage = 'observer certificate'
     const existing = k('-n', plan.namespace, 'get', 'secret', secretName, '--ignore-not-found', '-o', 'json')
     if (existing) {
       const data = JSON.parse(existing).data
@@ -154,6 +162,7 @@ async function install() {
     const certificate = new X509Certificate(await readFile(cert))
     const nonce = digest(JSON.stringify(['openkubes.cluster-connection/v0alpha1', args.intent, clusterUid, certificate.fingerprint256])).digest('base64url')
     const proof = { clusterUid, certificate: certificate.toString() }
+    stage = plan.outboundUrl ? 'browser confirmation' : plan.authentication === 'Local' ? 'Local administrator sign-in' : 'OIDC sign-in'
     if (plan.outboundUrl) Object.assign(proof, await consoleProof(clusterUid, certificate))
     else if (plan.authentication === 'Local') {
       localClient = new LocalIdentityClient({ origin: origin.origin })
@@ -163,6 +172,7 @@ async function install() {
     } else {
       proof.assertion = await terminalIdentity(plan, nonce)
     }
+    stage = 'chart download'
     await writeFile(ca, plan.outboundUrl ? plan.receiverCa : plan.clientCa, { mode: 0o600 })
     const chart = join(root, 'producer.tgz')
     const archive = await fetch(https(plan.chart.archive), { signal: AbortSignal.timeout(20_000), redirect: 'follow' })
@@ -185,8 +195,10 @@ async function install() {
         ...(plan.receiverAddress ? { receiverAddress: plan.receiverAddress } : {}) } } : {}),
       workloadInventory: plan.workloadInventory, hosting: plan.hosting,
       ...(plan.vmInventory === undefined ? {} : { vmInventory: { namespaces: vmNamespaces(plan.vmInventory) } }) }), { mode: 0o600 })
+    stage = 'registration'
     if (localClient) await localClient.request('/api/console/v0/enrollment/terminal', { intent: args.intent, ...proof })
     else await terminalRequest(proof)
+    stage = 'Producer installation'
     if (!k('get', 'namespace', plan.namespace, '--ignore-not-found', '-o', 'name').trim()) k('create', 'namespace', plan.namespace)
     if (!existing) k('-n', plan.namespace, 'create', 'secret', 'generic', secretName, '--type=kubernetes.io/tls',
       `--from-file=tls.crt=${cert}`, `--from-file=tls.key=${key}`, `--from-file=client-ca.crt=${ca}`)
@@ -200,6 +212,6 @@ async function install() {
 }
 
 try { await install() } catch (error) {
-  process.stderr.write(`${error instanceof InstallError ? error.message : 'Enrollment failed during installation or authentication.'}\n`)
+  process.stderr.write(`${error instanceof InstallError ? error.message : `Enrollment failed during the ${stage} step. No further detail is shown to protect credentials.`}\n`)
   process.exitCode = 1
 }

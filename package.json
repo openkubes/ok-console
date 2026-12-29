@@ -1,7 +1,7 @@
 {
   "name": "@openkubes/ok-console",
   "private": true,
-  "version": "1.2.5",
+  "version": "1.2.6",
   "type": "module",
   "packageManager": "pnpm@10.17.1",
   "bin": {

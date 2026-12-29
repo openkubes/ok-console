@@ -84,6 +84,10 @@ export function createAppCatalogHandler({ service, store, authorize, expectedOri
     const { decision, context } = await authorize(request, permission)
     if (!decision?.allowed) {
       if (sessionEnded(decision?.reason)) fail(401, 'UNAUTHENTICATED', 'A valid Console session is required.')
+      // WP03: a Local Super Admin (local.policy.admin) whose session was opened without the required authenticator code
+      // holds no catalog.sources.manage; tell them so instead of "only a Super Admin". A second decision on the same
+      // session, nothing granted: the denial stands either way.
+      if (permission === SOURCES_PERMISSION && await localSuperAdmin(request)) fail(403, 'MFA_REQUIRED', 'Sign in again with your authenticator code to manage catalog sources.')
       fail(403, 'FORBIDDEN', permission === SOURCES_PERMISSION ? 'Only a Super Admin can manage catalog sources.' : 'This identity cannot read the App Catalog.')
     }
     if (write && !validateCsrf({ method: request.method, origin: request.headers.origin, expectedOrigin, token: request.headers['x-csrf-token'], context })) {
@@ -91,6 +95,12 @@ export function createAppCatalogHandler({ service, store, authorize, expectedOri
     }
     if (write && request.headers['content-type']?.split(';')[0] !== 'application/json' && request.method !== 'DELETE') fail(415, 'VALIDATION_FAILED', 'Send JSON.')
     return context
+  }
+  const localSuperAdmin = async (request) => {
+    try {
+      const { decision, context } = await authorize(request, 'local.policy.admin')
+      return Boolean(decision?.allowed) && context?.subject?.method === 'Local'
+    } catch { return false }
   }
   const canManage = async (request) => {
     try { return Boolean((await authorize(request, SOURCES_PERMISSION)).decision?.allowed) } catch { return false }

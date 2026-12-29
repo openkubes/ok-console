@@ -35,6 +35,13 @@ export class LifecycleError extends Error {
   }
 }
 const fail = (status, code, message, details) => { throw new LifecycleError(status, code, message, details) }
+// Why a recorded state refuses a new upgrade or uninstall (#374): only a transitional state means another operation is
+// running; NeedsAttention needs a re-check; Uninstalled and Failed are ended, with nothing left to change.
+const stateRefusal = (state) => state === 'Deployed' ? null
+  : state === 'NeedsAttention' ? new LifecycleError(409, 'CATALOG_RECHECK_REQUIRED', 'Re-check this deployment first.')
+    : state === 'Uninstalled' ? new LifecycleError(409, 'CATALOG_RELEASE_UNINSTALLED', 'This deployment is already uninstalled. Nothing was changed.')
+      : state === 'Failed' ? new LifecycleError(409, 'CATALOG_RELEASE_FAILED', 'This install failed and left nothing to change. Nothing was changed. Install the app again from the catalog.')
+        : new LifecycleError(409, 'CATALOG_OPERATION_IN_PROGRESS', 'Another operation is running for this deployment.')
 const auditUnavailable = () => new LifecycleError(503, 'CATALOG_AUDIT_UNAVAILABLE', 'The operation could not be recorded, so nothing was changed. Try again shortly.')
 // Requested names in the audit of a preflight: printable ASCII, bounded; never values content.
 const auditText = (value, max) => (typeof value === 'string' ? value.replace(/[^\x20-\x7e]/g, '').slice(0, max) || null : null)
@@ -293,14 +300,33 @@ export function createLifecycleService({ store, sources, connector, native, helm
   }
 
   // ---- reads ----------------------------------------------------------------------------------------------------------
-  const interrupt = () => store.interrupt(running, randomUUID()).catch(() => 0)
+  const interrupt = async () => {
+    const count = await store.interrupt(running, randomUUID()).catch(() => 0)
+    await recoverPreflights().catch(() => {})
+    return count
+  }
+  // A preflight start left without an outcome (lost acknowledgement, failed outcome write, restart) and not running here
+  // receives exactly one rejection, attributed like its start. Recovery only records: its plan, if any, was already
+  // discarded, nothing is executed, and an outcome that did commit is kept (the write is idempotent per operation).
+  async function recoverPreflights() {
+    for (const start of await store.orphanedPreflights()) {
+      if (running.has(start.operationId)) continue
+      const written = await store.event({ operationId: start.operationId, deploymentId: start.deploymentId, tenantId: start.tenantId,
+        clusterId: start.clusterId, clusterUid: start.clusterUid, namespace: start.namespace, release: start.release, action: start.action,
+        actorId: start.actorId, actorDisplay: start.actorDisplay, serviceAccount: start.serviceAccount, serviceAccountUid: start.serviceAccountUid,
+        type: 'preflight_rejected', errorCode: 'INTERRUPTED', correlationId: randomUUID() })
+      if (written) log({ event: 'CATALOG_PREFLIGHT_RECOVERED', operationId: start.operationId })
+    }
+  }
 
   // ---- preflight ------------------------------------------------------------------------------------------------------
   // M2 §8.4 and §17 S-8: a preflight that names an attributable target (pinned cluster UID, valid namespace) commits
   // `preflight_started` before any state, Git, input, contract or cluster step and ends with `preflight_completed` or
   // `preflight_rejected`. A response is given only when its outcome is recorded (else 503 CATALOG_AUDIT_UNAVAILABLE, and a
-  // completed plan is discarded). Identity resolution (session, mapping, fence; no cluster request) runs first, so the
-  // start names the ServiceAccount and the anchor; its refusal is raised inside the audited part, in the earlier order.
+  // completed plan is discarded). The outcome write is idempotent per operation, so a rejection after an unclear completion
+  // commit never contradicts it, and recovery closes a start whose outcome is missing (v1.2.6 G3). Identity resolution
+  // (session, mapping, fence; no cluster request) runs first, so the start names the ServiceAccount and the anchor; its
+  // refusal is raised inside the audited part, in the earlier order.
   // Requests without such a target (unknown action, deployment, namespace or cluster) are request validation only.
   async function preflight({ incoming, context, clusterId, namespace, action, sourceId, app: appName, ref, environment, deploymentId, correlationId }) {
     if (!ACTIONS.has(action)) fail(400, 'VALIDATION_FAILED', 'Choose install, upgrade or uninstall.')
@@ -316,9 +342,7 @@ export function createLifecycleService({ store, sources, connector, native, helm
     const clusterUid = record?.clusterUid ?? native.clusterUidOf(clusterId)
     // No pinned cluster UID: nothing to attribute; the resolver's refusal stands as before.
     if (!clusterUid) { await resolvePersonal(clusterId, incoming, context); fail(404, 'CATALOG_NOT_OFFERED', 'Deployments are not offered for this cluster.') }
-    const stateRefusal = record && record.state !== 'Deployed'
-      ? new LifecycleError(409, record.state === 'NeedsAttention' ? 'CATALOG_RECHECK_REQUIRED' : 'CATALOG_OPERATION_IN_PROGRESS',
-        record.state === 'NeedsAttention' ? 'Re-check this deployment first.' : 'Another operation is running for this deployment.') : null
+    const refusedByState = record ? stateRefusal(record.state) : null
     let resolved = null
     let refusal = null
     try { resolved = await resolvePersonal(clusterId, incoming, context) } catch (error) { refusal = error }
@@ -340,7 +364,7 @@ export function createLifecycleService({ store, sources, connector, native, helm
     let workspace = null
     let minting = false
     try {
-      if (stateRefusal) throw stateRefusal
+      if (refusedByState) throw refusedByState
       if (refusal) throw refusal
       const { target: t } = resolved
       if (record && record.clusterUid !== t.profile.clusterUid) fail(409, 'CATALOG_RELEASE_FOREIGN', 'The cluster changed identity.')
@@ -399,6 +423,7 @@ export function createLifecycleService({ store, sources, connector, native, helm
           observed: { objectSetDigest: rendered?.digest ?? null, confirmedChartDigest: rendered?.confirmedChartDigest ?? null, objects: plan.objects.length } })
       } catch {
         plans.take(plan.id) // an unrecorded preflight never yields a usable plan
+        log({ event: 'CATALOG_AUDIT_WRITE_FAILED', operationId: op.operationId, type: 'preflight_completed' })
         throw auditUnavailable()
       }
       return {
@@ -468,8 +493,11 @@ export function createLifecycleService({ store, sources, connector, native, helm
     }
     if (claimed.conflict) {
       running.delete(operationId)
-      fail(409, claimed.conflict === 'exists' ? 'CATALOG_RELEASE_EXISTS' : 'CATALOG_OPERATION_IN_PROGRESS',
-        claimed.conflict === 'exists' ? 'The Console already records a deployment of this release.' : 'Another operation is running for this release.')
+      if (claimed.conflict === 'exists') fail(409, 'CATALOG_RELEASE_EXISTS', 'The Console already records a deployment of this release.')
+      // A refusal before the claim (§11, S10): the current state says why (#374); a stale plan for an ended deployment is
+      // not reported as a running operation.
+      const current = plan.deploymentId ? await store.get(plan.deploymentId).catch(() => null) : null
+      throw (current && stateRefusal(current.state)) ?? new LifecycleError(409, 'CATALOG_OPERATION_IN_PROGRESS', 'Another operation is running for this release.')
     }
     op.deploymentId = claimed.record.id
     let helmStarted = false

@@ -222,11 +222,13 @@ const RESOURCE_GAP_NOTE: Partial<Record<Gap, string>> = {
 function resourceTile({ key, label, noun, good, tone }: typeof RESOURCE_TILES[number], value: Measured<ResourceCount>) {
   if (value.state !== 'observed') return <HealthTile key={key} label={label} tone={tone} value={<span className="health-gap">{GAP_LABEL[value.state]}</span>}
     note={RESOURCE_GAP_NOTE[value.state] ?? GAP_NOTE[value.state]}/>
-  const { total, good: count, truncated } = value.value
+  const { total, good: count, truncated, scoped } = value.value
   const more = truncated ? '+' : ''
+  // OK-280: a namespace-limited count is a neutral statement about what was listed, never a definitive total.
   return <HealthTile key={key} label={label} tone={tone}
     value={good && count !== null ? <>{count}<span className="health-of"> of {total}{more}</span></> : `${total}${more}`}
-    note={[good && count !== null ? `${count} ${good}` : plural(total, noun), truncated ? 'list limit reached, more may exist' : ''].filter(Boolean).join(' · ')}/>
+    note={[good && count !== null ? `${count} ${good}` : plural(total, noun), truncated ? 'list limit reached, more may exist'
+      : scoped ? 'listed in the namespaces you can access; the list may be incomplete' : ''].filter(Boolean).join(' · ')}/>
 }
 
 /**

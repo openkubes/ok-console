@@ -65,13 +65,17 @@ const sessionKey = (session: object) => {
 
 // Built-in add-ons promoted to the primary navigation (Console 0.1.1), in this order. Only enabled add-ons are listed;
 // the catalog under Extensions keeps listing every add-on of the release, including future ones.
+// Console v1.2.6 F07: App Catalog has its own entry directly under Clusters (the host places it there with `only`).
 const PRIMARY_ADD_ONS: ReadonlyArray<{ id: string, caption: string }> = [
+  { id: 'app-catalog', caption: 'Preview · apps from Git' },
   { id: 'resource-explorer', caption: 'Workloads & resources' },
   { id: 'resource-map', caption: 'Declared relationships' },
   { id: 'observability', caption: 'Health & events' },
   { id: 'security-posture', caption: 'Observed indicators' },
 ]
 const primary = (id?: string) => PRIMARY_ADD_ONS.some(item => item.id === id)
+// Add-ons that this session does not see in the primary navigation (`withheld`) open as a location within Add-ons.
+const promoted = (id: string | undefined, withheld: readonly string[]) => primary(id) && !withheld.includes(id!)
 
 function AddOnPage({ addOn, data, generation, session, currentSession, onSessionEnded }: {
   addOn: AddOn; data: PlatformSnapshot; generation: number; session: object; currentSession: RefObject<object | undefined>; onSessionEnded: () => void
@@ -104,19 +108,22 @@ export function AddOns({ data, generation, session, onSessionEnded, addOns: give
 
 // The permanent catalog entry under Extensions. The catalog is the current page; an open add-on that is not in the
 // primary navigation is a location within Add-ons.
-export function AddOnsNavLink({ active, icon, addOns: given }: { active: boolean; icon: ReactNode; addOns?: readonly AddOn[] }) {
+export function AddOnsNavLink({ active, icon, addOns: given, withheld = [] }: { active: boolean; icon: ReactNode; addOns?: readonly AddOn[]; withheld?: readonly string[] }) {
   const { addOn } = useSelectedAddOn(useEnabledAddOns(given))
-  const current = active && !primary(addOn?.id)
+  const current = active && !promoted(addOn?.id, withheld)
   return <a href="#/addons" aria-current={current ? addOn ? 'location' : 'page' : undefined} className={current ? 'active' : ''}>{icon}<span><strong>Add-ons</strong><small>Built-in extensions</small></span></a>
 }
 
 // The primary navigation entries of the promoted add-ons that are enabled for this installation.
-export function AddOnPrimaryLinks({ icon, addOns: given }: { icon: (id: string) => ReactNode; addOns?: readonly AddOn[] }) {
+// `only` / `except` let the host place entries (F07: App Catalog after Clusters); `withheld` ones are not listed.
+export function AddOnPrimaryLinks({ icon, addOns: given, only, except = [], withheld = [] }: {
+  icon: (id: string) => ReactNode; addOns?: readonly AddOn[]; only?: readonly string[]; except?: readonly string[]; withheld?: readonly string[]
+}) {
   const addOns = useEnabledAddOns(given)
   const { addOn: open } = useSelectedAddOn(addOns)
   return <>{PRIMARY_ADD_ONS.map(({ id, caption }) => {
     const addOn = addOns.find(item => item.id === id)
-    if (!addOn) return null
+    if (!addOn || (only && !only.includes(id)) || except.includes(id) || withheld.includes(id)) return null
     const active = open?.id === id
     return <a key={id} href={addOnHref(id)} aria-current={active ? 'page' : undefined} className={active ? 'active' : ''}>{icon(id)}<span><strong>{addOn.name}</strong><small>{caption}</small></span></a>
   })}</>

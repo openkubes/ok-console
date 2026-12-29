@@ -7,6 +7,8 @@ import { createHmac, scryptSync, randomUUID as randomId } from 'node:crypto'
 import { createServer } from 'node:net'
 import pg from 'pg'
 import https from 'node:https'
+import http from 'node:http'
+import { createPlatformSettingsHandler, createPlatformSettingsStore, PLATFORM_SETTINGS_PERMISSION } from '../platformSettings.mjs'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionEnvelopeCodec } from './envelope.mjs'
 import { PostgresSessionStore } from './postgresSessionStore.mjs'
@@ -182,6 +184,50 @@ suite('OK-214 real PostgreSQL local identity', () => {
     // A password-only sign-in (no code) under mandatory TOTP only enrols: it cannot even read.
     const passwordOnly = client(); await passwordOnly.request('/api/console/v0/local-identity/login', { username: 'admin-one', password }).catch(() => {})
     expect((await platform(passwordOnly, { ...on, revision: disabled.json.data.revision, code: code() })).status).toBeGreaterThanOrEqual(401)
+  }, 60_000)
+
+  it('G5-F1: a password-only Local Super Admin gets MFA_REQUIRED from the real session store; others stay refused', async () => {
+    await init()
+    await pool.query('TRUNCATE ok_console.platform_settings, ok_console.platform_settings_audit')
+    // TOTP not required (the fresh-install default): a Super Admin signing in with the password alone holds
+    // local.policy.admin but not platform.settings.manage (A3). Sessions are real rows in the PostgreSQL store.
+    const optional = new LocalIdentity({ pool, sessions, throttle: new PostgresLocalAccessThrottle({ pool: ordinaryThrottlePool(pool), pepper: Buffer.alloc(32,2) }),
+      scope, authorizationRevision: 'mapping-1', codec: sessions.codec, clock, totpRequired: false })
+    const adminCtx = await adminContext()
+    await identity.manage('create', adminCtx, { username: 'admin-two', password, consoleReader: true, administrator: true }, 'create')
+    await identity.manage('create', adminCtx, { username: 'reader-one', password, consoleReader: true }, 'create')
+    const passwordOnly = async (username) => (await optional.login({ username, password }, `g5f1-${username}`)).cookie
+    const superCookie = await passwordOnly('admin-one')
+    expect((await sessions.resolve(superCookie)).permissions).toEqual(expect.arrayContaining(['local.policy.admin']))
+    expect((await sessions.resolve(superCookie)).permissions).not.toContain(PLATFORM_SETTINGS_PERMISSION)
+    // The handler wired as bff/security/runtime.mjs wires it: the store's own authorizeContext.
+    const handler = createPlatformSettingsHandler({ store: createPlatformSettingsStore({ pool, environmentId: scope.environmentId, tenantId: 'platform' }),
+      identity: () => optional, expectedOrigin: origin,
+      authorize: (request, permission) => sessions.authorizeContext(request.headers.cookie, { permission, environmentId: scope.environmentId, tenantId: 'platform' }) })
+    const server = http.createServer(async (request, response) => {
+      const readJson = async () => JSON.parse(await new Promise(resolve => { let body = ''; request.on('data', c => { body += c }); request.on('end', () => resolve(body)) }))
+      if (!await handler({ request, response, readJson, correlationId: 'g5f1' })) { response.writeHead(404); response.end() }
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const put = async (cookie) => {
+        const response = await fetch(`http://127.0.0.1:${server.address().port}/api/console/v0/settings/platform`, { method: 'PUT',
+          headers: { ...(cookie && { Cookie: cookie }), Origin: origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ revision: null, showVirtualMachines: true, password, code: '123456' }) })
+        return { status: response.status, json: await response.json() }
+      }
+      expect(await put(superCookie)).toEqual({ status: 403, json: { error: { code: 'MFA_REQUIRED' } } })
+      // Denials are preserved: an administrator who is not Super Admin and a reader learn nothing more than FORBIDDEN.
+      expect(await put(await passwordOnly('admin-two'))).toEqual({ status: 403, json: { error: { code: 'FORBIDDEN' } } })
+      expect(await put(await passwordOnly('reader-one'))).toEqual({ status: 403, json: { error: { code: 'FORBIDDEN' } } })
+      // No session, and a revoked session, end in 401 as before.
+      expect((await put(undefined)).status).toBe(401)
+      await sessions.revoke(superCookie)
+      expect((await put(superCookie)).status).toBe(401)
+      expect((await pool.query('SELECT count(*)::int AS n FROM ok_console.platform_settings')).rows[0].n).toBe(0)
+    } finally {
+      await new Promise(resolve => server.close(resolve))
+    }
   }, 60_000)
 
   it('qualifies opt-in Security Settings with real Local reauthentication and the runtime role', async () => {

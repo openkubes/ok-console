@@ -47,9 +47,11 @@ const sessionProjection = (value: unknown): PrototypeSession => {
     data?: {
       subject?: { displayName?: unknown, provider?: unknown, method?: unknown, assurance?: unknown }
       session?: { absoluteExpiresAt?: unknown }
+      permissions?: unknown
     }
   }
   const subject = response.data?.subject
+  const permissions = response.data?.permissions
   const absoluteExpiresAt = response.data?.session?.absoluteExpiresAt
   if (response.apiVersion !== 'auth.console.openkubes.io/v0alpha1'
     || response.kind !== 'ConsoleSession'
@@ -65,6 +67,8 @@ const sessionProjection = (value: unknown): PrototypeSession => {
   return {
     method: subject.method === 'OIDC' ? 'oidc' : 'local',
     ...(subject.method === 'Bootstrap' || subject.method === 'BreakGlass' ? { exceptionalMethod: subject.method } : {}),
+    // F07: what the server granted this session, as published by consoleSessionProjection. Missing or malformed: none.
+    permissions: Array.isArray(permissions) ? permissions.filter((item): item is string => typeof item === 'string') : [],
     identity: subject.displayName,
     source: subject.method === 'OIDC' ? subject.provider : subject.method === 'Local' ? 'Ordinary local account' : `${subject.method} local account`,
     assurance: subject.assurance.join(' · '),

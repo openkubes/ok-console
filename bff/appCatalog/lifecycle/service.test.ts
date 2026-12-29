@@ -6,7 +6,7 @@ import { DEFAULT_PROTECTED_NAMESPACES } from '../../accessAssignments/protectedN
 import { createPlans } from './plans.mjs'
 import { createLifecycleService, LifecycleError } from './service.mjs'
 import { createMemoryLifecycleStore } from './store.mjs'
-import { CLUSTER_ID, contextOf, fakeCluster, fakeGit, fakeHelm, fakeKubeClient, fakeNative, podinfoFiles } from './testkit'
+import { APP_YAML, CLUSTER_ID, contextOf, fakeCluster, fakeGit, fakeHelm, fakeKubeClient, fakeNative, podinfoFiles } from './testkit'
 
 const C1 = '1'.repeat(40)
 const C2 = '2'.repeat(40)
@@ -446,6 +446,139 @@ describe('preflight audit (M2 §8.4, §17 S-8)', () => {
     expect(allAnchorsGone(s.native)).toBe(true)
     expect(s.store.events.filter(e => e.event_type === 'preflight_rejected').map(e => e.error_code)).toEqual(['CATALOG_AUDIT_UNAVAILABLE'])
     expect(s.cluster.helmCalls).toEqual([])
+    expect(s.logged).toEqual([{ event: 'CATALOG_AUDIT_WRITE_FAILED', operationId: s.store.events[0].operation_id, type: 'preflight_completed' }])
+  })
+
+  // An unclear commit: the database wrote the event, but the Console saw a failure (for example a connection lost after
+  // COMMIT). The Console cannot tell, so it answers 503 as for a failed write. v1.2.6 G3: after recovery every recorded
+  // start has exactly one durable outcome, and no plan from an audit error is usable.
+  const unclear = (s: S, type: string) => {
+    const event = s.store.event
+    s.store.event = async (e: Record<string, unknown>) => { const written = await event(e); if (e.type === type) throw new Error('connection lost after commit'); return written }
+  }
+  const outcomesOf = (s: S, op: string) => s.store.events.filter(e => e.operation_id === op && ['preflight_completed', 'preflight_rejected'].includes(e.event_type))
+    .map(e => [e.event_type, e.error_code])
+  const everyStartClosedOnce = (s: S) => operationsOf(s, ['preflight_started']).every(op => outcomesOf(s, op).length === 1)
+  const plansOf = (s: S) => {
+    const ids: string[] = []
+    const put = s.plans.put
+    s.plans.put = (plan: Parameters<typeof put>[0]) => { const stored = put(plan); ids.push(stored.id); return stored }
+    return ids
+  }
+  it('unclear commit of the start: 503; recovery records exactly one rejection, once, and executes nothing', async () => {
+    const s = setup()
+    unclear(s, 'preflight_started')
+    expect(await code(s.preflight('editor', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    const op = s.store.events[0].operation_id
+    expect(outcomesOf(s, op)).toEqual([])
+    await s.service.interrupt()
+    await s.service.interrupt()
+    expect(outcomesOf(s, op)).toEqual([['preflight_rejected', 'INTERRUPTED']])
+    expect(s.store.events.find(e => e.event_type === 'preflight_rejected')).toMatchObject({ actor_id: s.store.events[0].actor_id, service_account: 'ok-dev-editor' })
+    expect(s.logged).toContainEqual({ event: 'CATALOG_PREFLIGHT_RECOVERED', operationId: op })
+    expect(s.cluster.helmCalls).toEqual([])
+    expect(allAnchorsGone(s.native)).toBe(true)
+  })
+  it('unclear commit of the rejection: 503 although the rejection is recorded; recovery adds nothing', async () => {
+    const s = setup()
+    unclear(s, 'preflight_rejected')
+    expect(await code(s.preflight('outsider', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    await s.service.interrupt()
+    expect(s.store.events.map(e => e.event_type)).toEqual(['preflight_started', 'preflight_rejected'])
+  })
+  it('unclear commit of the completion: no usable plan and exactly one outcome, the completion (no contradicting rejection)', async () => {
+    const s = setup()
+    const ids = plansOf(s)
+    unclear(s, 'preflight_completed')
+    expect(await code(s.preflight('editor', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    const op = s.store.events[0].operation_id
+    expect(outcomesOf(s, op)).toEqual([['preflight_completed', null]])
+    await s.service.interrupt()
+    expect(outcomesOf(s, op)).toEqual([['preflight_completed', null]])
+    expect(ids).toHaveLength(1)
+    expect(await code(s.confirm('editor', ids[0]))).toBe('CATALOG_PLAN_STALE')
+    expect(allAnchorsGone(s.native)).toBe(true)
+    expect(s.cluster.helmCalls).toEqual([])
+  })
+  it('failed rejection writes (S-8 census shapes: start; start, anchor_absent): recovery closes each start with one rejection', async () => {
+    const s = setup()
+    const original = s.store.event
+    failing(s, 'preflight_rejected')
+    expect(await code(s.preflight('admin', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    expect(await code(s.preflight('editor', { environment: 'nope' }))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    const shape = (op: string) => s.store.events.filter(e => e.operation_id === op).map(e => e.event_type)
+    const [mappingOp, inputOp] = operationsOf(s, ['preflight_started'])
+    expect([shape(mappingOp), shape(inputOp)]).toEqual([['preflight_started'], ['preflight_started', 'anchor_absent']])
+    // While the database still refuses, recovery fails quietly and is retried on the next read.
+    await s.service.interrupt()
+    expect(everyStartClosedOnce(s)).toBe(false)
+    s.store.event = original
+    await s.service.interrupt()
+    expect([shape(mappingOp), shape(inputOp)]).toEqual([['preflight_started', 'preflight_rejected'], ['preflight_started', 'anchor_absent', 'preflight_rejected']])
+    expect(everyStartClosedOnce(s)).toBe(true)
+  })
+  it('completion and rejection both unrecordable: no usable plan; after the outage recovery records one rejection', async () => {
+    const s = setup()
+    const ids = plansOf(s)
+    const original = s.store.event
+    failing(s, 'preflight_completed')
+    const event = s.store.event
+    s.store.event = async (e: Record<string, unknown>) => { if (e.type === 'preflight_rejected') throw new Error('database unavailable'); return event(e) }
+    expect(await code(s.preflight('editor', {}))).toBe('CATALOG_AUDIT_UNAVAILABLE')
+    expect(await code(s.confirm('editor', ids[0]))).toBe('CATALOG_PLAN_STALE')
+    s.store.event = original
+    await s.service.interrupt()
+    expect(outcomesOf(s, s.store.events[0].operation_id)).toEqual([['preflight_rejected', 'INTERRUPTED']])
+    expect(everyStartClosedOnce(s)).toBe(true)
+    expect(s.cluster.helmCalls).toEqual([])
+  })
+  it('recovery never closes a preflight still running in this process; it ends with its own single outcome', async () => {
+    const s = setup()
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const resolveRef = s.git.connector.resolve
+    s.git.connector.resolve = async (...args: Parameters<typeof resolveRef>) => { await gate; return resolveRef(...args) }
+    const pending = s.preflight('editor', {})
+    while (!s.store.events.length) await new Promise(resolve => setTimeout(resolve, 1))
+    await s.service.interrupt()
+    expect(s.store.events.map(e => e.event_type)).toEqual(['preflight_started'])
+    release()
+    const plan = await pending
+    expect(outcomesOf(s, s.store.events[0].operation_id)).toEqual([['preflight_completed', null]])
+    expect(await s.confirm('editor', plan.planId)).toMatchObject({ state: 'Deployed', outcome: 'succeeded' })
+    expect(s.cluster.helmCalls).toHaveLength(1)
+  })
+  it('confirmation with an unclear claim commit: nothing runs; recovery marks the record NeedsAttention once; the plan is spent', async () => {
+    const s = setup()
+    const plan = await s.preflight('editor', {})
+    const claimInstall = s.store.claimInstall
+    s.store.claimInstall = async (...args: Parameters<typeof claimInstall>) => { await claimInstall(...args); throw new Error('connection lost after commit') }
+    expect(await code(s.confirm('editor', plan.planId))).not.toBe('resolved')
+    s.store.claimInstall = claimInstall
+    await s.service.interrupt()
+    await s.service.interrupt()
+    const [record] = [...s.store.records.values()]
+    expect(record).toMatchObject({ state: 'NeedsAttention', claiming_operation: null })
+    expect(s.types(record.id)).toEqual(['operation_started', 'interrupted'])
+    expect(await code(s.confirm('editor', plan.planId))).toBe('CATALOG_PLAN_STALE')
+    expect(s.cluster.helmCalls).toEqual([])
+  })
+  it('confirmation with an unclear or failed outcome commit: Helm ran once, one terminal event, never a second run', async () => {
+    for (const committed of [true, false]) {
+      const s = setup()
+      const plan = await s.preflight('editor', {})
+      const finish = s.store.finish
+      s.store.finish = async (...args: Parameters<typeof finish>) => { if (committed) await finish(...args); throw new Error('connection lost') }
+      expect(await code(s.confirm('editor', plan.planId))).toBe('CATALOG_OUTCOME_UNRECORDED')
+      s.store.finish = finish
+      await s.service.interrupt()
+      const [record] = [...s.store.records.values()]
+      const terminal = s.types(record.id).filter(type => ['operation_outcome', 'interrupted'].includes(type))
+      expect(terminal, String(committed)).toEqual([committed ? 'operation_outcome' : 'interrupted'])
+      expect(record.state).toBe(committed ? 'Deployed' : 'NeedsAttention')
+      expect(await code(s.confirm('editor', plan.planId))).toBe('CATALOG_PLAN_STALE')
+      expect(s.cluster.helmCalls).toHaveLength(1)
+    }
   })
 
   it('a rejected preflight on a deployment stays out of its history, start and anchors included; the actor and Super Admins see it', async () => {
@@ -462,6 +595,110 @@ describe('preflight audit (M2 §8.4, §17 S-8)', () => {
     expect(await s.service.rejected({ context: contextOf('viewer'), superAdmin: false })).toHaveLength(1)
     expect(await s.service.rejected({ context: contextOf('editor'), superAdmin: false })).toHaveLength(0)
     expect(await s.service.rejected({ context: contextOf('root'), superAdmin: true })).toHaveLength(1)
+  })
+})
+
+describe('ended deployments and stale requests (#374)', () => {
+  type S = ReturnType<typeof setup>
+  const uninstalled = async (s: S) => {
+    const first = await s.installed()
+    const plan = await s.preflight('editor', { action: 'uninstall', deploymentId: first.deploymentId })
+    expect(await s.confirm('editor', plan.planId, 'podinfo')).toMatchObject({ state: 'Uninstalled', outcome: 'succeeded' })
+    return first.deploymentId as string
+  }
+  // Helm pauses inside the confirmation until released: the record is claimed (transitional) meanwhile.
+  const pausedHelm = (s: S) => {
+    let entered!: () => void
+    let release!: () => void
+    const inside = new Promise<void>(resolve => { entered = resolve })
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const execute = s.helm.execute.bind(s.helm)
+    s.helm.execute = async (...args: Parameters<typeof execute>) => { entered(); await gate; return execute(...args) }
+    return { inside, release }
+  }
+
+  it('a stale preview of an uninstalled deployment reports the terminal state, is audited for the actor and changes nothing', async () => {
+    const s = setup()
+    const id = await uninstalled(s)
+    const helmCalls = s.cluster.helmCalls.length
+    const before = s.store.events.length
+    expect(await code(s.preflight('editor', { action: 'uninstall', deploymentId: id }))).toBe('CATALOG_RELEASE_UNINSTALLED')
+    expect(await code(s.preflight('editor', { action: 'upgrade', deploymentId: id, ref: 'v2' }))).toBe('CATALOG_RELEASE_UNINSTALLED')
+    const added = s.store.events.slice(before)
+    expect(added.map(e => e.event_type)).toEqual(['preflight_started', 'anchor_absent', 'preflight_rejected', 'preflight_started', 'anchor_absent', 'preflight_rejected'])
+    for (const e of added.filter(e => e.event_type === 'preflight_rejected')) {
+      expect(e).toMatchObject({ deployment_id: id, error_code: 'CATALOG_RELEASE_UNINSTALLED', actor_id: 'Local:editor', service_account: 'ok-dev-editor' })
+    }
+    expect(added.some(e => ['operation_started', 'token_issued', 'anchor_created'].includes(e.event_type))).toBe(false)
+    expect(s.cluster.helmCalls.length).toBe(helmCalls)
+    expect(s.cluster.objects.size).toBe(0)
+    expect(allAnchorsGone(s.native)).toBe(true)
+    expect((await s.store.get(id))!.state).toBe('Uninstalled')
+    // Status and history stay readable: both operations with their outcomes, the stale previews only for the actor.
+    const history = await s.service.history({ scope: () => true, deploymentId: id })
+    expect(history.events.filter((e: { type: string }) => e.type === 'operation_outcome').map((e: { outcome: string }) => e.outcome)).toEqual(['succeeded', 'succeeded'])
+    expect(await s.service.rejected({ context: contextOf('editor'), superAdmin: false })).toHaveLength(2)
+  })
+  it('a stale confirmation after another uninstall is refused before the claim with the terminal state; no second uninstall', async () => {
+    const s = setup()
+    const first = await s.installed()
+    const a = await s.preflight('editor', { action: 'uninstall', deploymentId: first.deploymentId })
+    const b = await s.preflight('editor', { action: 'uninstall', deploymentId: first.deploymentId })
+    await s.confirm('editor', a.planId, 'podinfo')
+    const uninstalls = s.cluster.helmCalls.filter(c => c.action === 'uninstall').length
+    const before = s.store.events.length
+    expect(await code(s.confirm('editor', b.planId, 'podinfo'))).toBe('CATALOG_RELEASE_UNINSTALLED')
+    expect(s.cluster.helmCalls.filter(c => c.action === 'uninstall').length).toBe(uninstalls)
+    expect(s.store.events.length).toBe(before)
+    expect((await s.store.get(first.deploymentId))!.state).toBe('Uninstalled')
+  })
+  it('a genuinely running operation still refuses previews and confirmations with CATALOG_OPERATION_IN_PROGRESS', async () => {
+    const s = setup()
+    const first = await s.installed()
+    const upgrade = await s.preflight('editor2', { action: 'upgrade', deploymentId: first.deploymentId, ref: 'v2' })
+    const plan = await s.preflight('editor', { action: 'uninstall', deploymentId: first.deploymentId })
+    const helm = pausedHelm(s)
+    const running = s.confirm('editor', plan.planId, 'podinfo')
+    await helm.inside
+    expect((await s.store.get(first.deploymentId))!.state).toBe('Uninstalling')
+    expect(await code(s.preflight('editor2', { action: 'upgrade', deploymentId: first.deploymentId, ref: 'v2' }))).toBe('CATALOG_OPERATION_IN_PROGRESS')
+    expect(await code(s.confirm('editor2', upgrade.planId, 'podinfo'))).toBe('CATALOG_OPERATION_IN_PROGRESS')
+    helm.release()
+    expect(await running).toMatchObject({ state: 'Uninstalled', outcome: 'succeeded' })
+    expect(s.cluster.helmCalls.filter(c => c.action !== 'uninstall' && c.action !== 'install')).toHaveLength(0)
+    expect(await code(s.preflight('editor2', { action: 'upgrade', deploymentId: first.deploymentId, ref: 'v2' }))).toBe('CATALOG_RELEASE_UNINSTALLED')
+  })
+  it('NeedsAttention still asks for a re-check; a failed install is reported as ended, not as running', async () => {
+    const s = setup()
+    const first = await s.installed()
+    const plan = await s.preflight('editor', { action: 'uninstall', deploymentId: first.deploymentId })
+    s.cluster.failNext = 'uninstall-blocked'
+    expect((await s.confirm('editor', plan.planId, 'podinfo')).state).toBe('NeedsAttention')
+    expect(await code(s.preflight('editor', { action: 'uninstall', deploymentId: first.deploymentId }))).toBe('CATALOG_RECHECK_REQUIRED')
+    const row = s.store.records.get(first.deploymentId) as { state: string }
+    row.state = 'Failed'
+    expect(await code(s.preflight('editor', { action: 'upgrade', deploymentId: first.deploymentId, ref: 'v2' }))).toBe('CATALOG_RELEASE_FAILED')
+    expect(s.store.events.at(-1)).toMatchObject({ event_type: 'preflight_rejected', error_code: 'CATALOG_RELEASE_FAILED' })
+  })
+})
+
+describe('fixed target namespace (server authoritative, independent of the UI)', () => {
+  const FIXED = { 'apps/podinfo/openkubes-app.yaml': APP_YAML.replace('namespace: selectable', 'namespace: team-a') }
+  it('refuses an install outside the app\'s namespace and without access to it; audited; no writes', async () => {
+    const s = setup({ commits: { [C1]: podinfoFiles('v1', FIXED) }, tags: { v1: C1 } })
+    const error = await s.preflight('editor', { namespace: 'team-b' }).catch(caught => caught)
+    expect(error).toMatchObject({ status: 422, code: 'CATALOG_CONTRACT_REFUSED' })
+    expect(error.details.join(' ')).toMatch(/spec\.install\.namespace is team-a/)
+    s.cluster.forbidden.add('team-a')
+    expect(await code(s.preflight('editor', { namespace: 'team-a' }))).toBe('CATALOG_KUBERNETES_REFUSED')
+    s.cluster.forbidden.delete('team-a')
+    expect(s.store.events.filter(e => e.event_type === 'preflight_rejected').map(e => [e.namespace, e.error_code]))
+      .toEqual([['team-b', 'CATALOG_CONTRACT_REFUSED'], ['team-a', 'CATALOG_KUBERNETES_REFUSED']])
+    expect(s.cluster.objects.size).toBe(0)
+    expect(s.cluster.helmCalls).toHaveLength(0)
+    expect(allAnchorsGone(s.native)).toBe(true)
+    // The allowed target still works.
+    expect((await s.preflight('editor', { namespace: 'team-a' })).namespace).toBe('team-a')
   })
 })
 

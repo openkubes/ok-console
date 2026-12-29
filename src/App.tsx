@@ -16,8 +16,9 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { capabilityPresentation, clusterPresentation, clusterReadinessPresentation, conservativeVerdict, evidencePresentation, lifecycleObservationVerdict, observationPresentation, observedText, observationWarningTitle, observedClusterReadiness, overviewPresentation, placementPresentation } from './observationPresentation'
 import { useObservationSnapshot } from './useObservationSnapshot'
 import { VirtualMachineInventoryView } from './virtualMachineInventory'
+import { useClusterVirtualMachines } from './useClusterVirtualMachines'
 import { useConnectedVirtualMachines } from './useConnectedVirtualMachines'
-import { usePlatformSettings, useVirtualMachinesVisible, virtualMachinesVisible } from './platformSettings'
+import { usePlatformSettings, virtualMachinesVisible } from './platformSettings'
 import { KubernetesWorkloadInventory } from './workloadInventory'
 import { useWorkloadInventory } from './useWorkloadInventory'
 import { ClusterHealth, ClusterResources, FleetReadiness } from './clusterHealth'
@@ -33,7 +34,6 @@ import { consoleAuth, ConsoleAuthError, exceptionalAccessEnabled, localAccountsE
 import { clearInvestigationHistory } from './investigations/aiHub/history'
 import { consoleData, consoleDataMode } from './data/consoleData'
 import type { WorkloadDeployment, WorkloadInventory } from '../bff/workloadInventory.mjs'
-import type { VirtualMachineInventory } from '../bff/virtualMachineInventory.mjs'
 import { platformFixture } from './data/fixtures'
 import { previewContentEnabled, prototypesVisible } from './previewContent'
 import { ConsoleDataError } from './data/bffAdapter'
@@ -76,7 +76,7 @@ const UserProjectManagement = import.meta.env.DEV ? lazy(() => import('./identit
 type OkAiPage = 'ok-ai' | 'ask-okai'
 type Page = OkAiPage | 'wjax' | 'users' | 'local-users' | 'set-password' | 'overview' | 'clusters' | 'virtual-machines' | 'workloads' | 'agents' | 'workspaces' | 'capabilities' | 'evidence' | 'register' | 'addons' | 'settings' | 'gitops-skills'
 type IconName = Exclude<Page, 'wjax' | 'local-users' | 'set-password' | OkAiPage> | 'search' | 'bell' | 'chevron' | 'shield' | 'cube' | 'arrow' | 'menu' | 'x' | 'check' | 'clock' | 'external' | 'code' | 'terminal' | 'spark' | 'sun' | 'moon' | 'sunrise' | 'panel'
-  | 'resource-explorer' | 'resource-map' | 'observability' | 'security-posture'
+  | 'resource-explorer' | 'resource-map' | 'observability' | 'security-posture' | 'app-catalog'
 
 const APPEARANCES = [
   { id: 'light', label: 'Light (Ice Blue)', icon: 'sun' },
@@ -166,6 +166,7 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     'resource-map': <><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="12" cy="18" r="2.2"/><path d="M8.2 6h7.6M7.2 7.9l3.7 8.2M16.8 7.9l-3.7 8.2"/></>,
     observability: <><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></>,
     'security-posture': <><path d="M12 3 20 6v5c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3Z"/><path d="M12 8v4.5M12 16h.01"/></>,
+    'app-catalog': <><path d="m12 3 8 4v10l-8 4-8-4V7l8-4Z"/><path d="m4 7 8 4 8-4M12 11v10"/></>,
     agents: <><circle cx="12" cy="8" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2M8 8H5m14 0h-3M12 4V2"/><circle cx="10.5" cy="8" r=".5" fill="currentColor"/><circle cx="13.5" cy="8" r=".5" fill="currentColor"/></>,
     workspaces: <><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m8 8-3 3 3 3m8-6 3 3-3 3M9 21h6m-3-3v3"/></>,
     capabilities: <><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3m13 5h3a2 2 0 0 0 2-2v-3"/><circle cx="12" cy="12" r="4"/></>,
@@ -479,28 +480,6 @@ const clusterTabs = (workloads: boolean) => CLUSTER_TABS.filter((item) =>
   (item !== 'Changes' || prototypesVisible()) && (item !== 'Workloads' || workloads))
 type ClusterTab = typeof CLUSTER_TABS[number] | 'Virtual Machines' | 'Access'
 
-// The cluster's own VM inventory. Absent (no KubeVirt or no configuration) hides the tab; live mode has no fixture fallback.
-function useClusterVirtualMachines(cluster: Cluster, data: PlatformSnapshot) {
-  const [loaded, setLoaded] = useState<{ key: string; cluster: string; inventory?: VirtualMachineInventory }>()
-  // WP02: no VM request while Show Virtual Machines is off; turning it off drops what was read.
-  const visible = useVirtualMachinesVisible()
-  const key = visible && data.source === 'bff' && consoleData.getVirtualMachineInventory ? `${cluster.id}:${data.generatedAt}` : undefined
-  useEffect(() => { if (!visible) setLoaded(undefined) }, [visible])
-  useEffect(() => {
-    if (!key || !consoleData.getVirtualMachineInventory) return
-    const controller = new AbortController()
-    void consoleData.getVirtualMachineInventory(cluster.id, controller).then((inventory) => {
-      if (!controller.signal.aborted) setLoaded({ key, cluster: cluster.id, inventory })
-    }).catch(() => {
-      if (!controller.signal.aborted) setLoaded({ key, cluster: cluster.id })
-    })
-    return () => controller.abort()
-  }, [cluster.id, key])
-  // A background refresh of the same cluster keeps the last answer until the new read answers, so the tab (and the
-  // user's place in it) stays; a failed read or another cluster still clears it.
-  return key && (loaded?.key === key || loaded?.cluster === cluster.id) ? loaded.inventory : undefined
-}
-
 // Evidence for an observed Deployment: its placement claim, matched to the exact observed resourceVersion.
 const workloadEvidenceFor = (data: PlatformSnapshot, inventory: Extract<WorkloadInventory, { status: 'observed' }>,
   clusterName: string | undefined, openEvidence: (e: EvidenceRef) => void) => (deployment: WorkloadDeployment) => {
@@ -544,7 +523,7 @@ const shownValue = (value: string) => value === 'Withheld' ? 'Hidden' : value
 
 function ClusterDetail({ cluster, data, generation, detailError, close, openEvidence, openShell, onSessionEnded, connectionActions, kubeconfigEnabled, preferLocalKubeconfig }: { cluster: Cluster; data: PlatformSnapshot; generation: number; detailError?: ConsoleDataError; close: () => void; openEvidence: (e: EvidenceRef) => void; openShell: (cluster: Cluster) => void; onSessionEnded: () => void; connectionActions: ReactNode; kubeconfigEnabled: boolean; preferLocalKubeconfig: boolean }) {
   const [selectedTab, setTab] = useState<ClusterTab>('Overview')
-  const vmInventory = useClusterVirtualMachines(cluster, data)
+  const vm = useClusterVirtualMachines(cluster, data, generation, onSessionEnded)
   const workloads = useWorkloadInventory(data, generation, cluster, onSessionEnded)
   const resources = useResourceInventory(data, generation, cluster, onSessionEnded)
   // The default Producer reports independent Pod and Deployment lists, not the legacy ownership tree.
@@ -553,7 +532,7 @@ function ClusterDetail({ cluster, data, generation, detailError, close, openEvid
     resources.live?.clusterId === cluster.id && kinds && (kinds.pods.status === 'observed' || kinds.deployments.status === 'observed')
     ? resourceSummary(kinds) : undefined
   // Unified Cluster Access: one tab for all Get Kubeconfig methods, offered where the Console issues kubeconfigs.
-  const tabs: readonly ClusterTab[] = [...clusterTabs(workloads.available || Boolean(workloadSummary)), ...(vmInventory ? ['Virtual Machines' as const] : []), ...(kubeconfigEnabled ? ['Access' as const] : [])]
+  const tabs: readonly ClusterTab[] = [...clusterTabs(workloads.available || Boolean(workloadSummary)), ...(vm.state === 'reported' || vm.state === 'denied' || (vm.state === 'loading' && (vm.listed || selectedTab === 'Virtual Machines')) ? ['Virtual Machines' as const] : []), ...(kubeconfigEnabled ? ['Access' as const] : [])]
   const tab = tabs.includes(selectedTab) ? selectedTab : 'Overview'
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [cluster.id])
@@ -600,8 +579,9 @@ function ClusterDetail({ cluster, data, generation, detailError, close, openEvid
     {tab === 'Workloads' && (workloadSummary
       ? <ClusterResources summary={workloadSummary} observedAt={resources.live?.observedAt} workloadsOnly/>
       : <ClusterWorkloads cluster={cluster} data={data} workloads={workloads} openEvidence={openEvidence}/>)}
-    {tab === 'Virtual Machines' && vmInventory && <VirtualMachineInventoryView key={cluster.id} showClusters={false}
-      sources={[{ clusterId: cluster.id, clusterName: cluster.name, inventory: vmInventory, stale: cluster.freshness === 'Stale' }]}/>}
+    {tab === 'Virtual Machines' && vm.state !== 'hidden' && <VirtualMachineInventoryView key={cluster.id} showClusters={false}
+      pending={vm.state === 'loading'} denied={vm.state === 'denied' ? [cluster.name] : []}
+      sources={vm.state === 'reported' ? [{ clusterId: cluster.id, clusterName: cluster.name, inventory: vm.inventory, stale: cluster.freshness === 'Stale' }] : []}/>}
     {tab === 'Changes' && <article className="empty-state panel"><Icon name="code" size={32}/><h2>No pending changes</h2><p>Changes remain proposals until review, authorization, and execution are independently recorded.</p><button className="secondary-button">Propose change</button></article>}
     </div>
     </>}
@@ -1206,6 +1186,10 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     : page === 'register' && canRegister ? <RegistrationSetup/>
     : <RegistrationNotConfigured/>
 
+  // F07: the catalog API requires platform.read. A server session without it gets no App Catalog entry, and a direct
+  // link stays a location within Add-ons (the server refuses the catalog either way). Prototype sessions carry no
+  // permissions and see every enabled add-on.
+  const withheldAddOns: readonly string[] = session.permissions && !session.permissions.includes('platform.read') ? ['app-catalog'] : []
   const navLink = (item: typeof NAV[number]) => <a href={`#/${item.id}`} aria-current={activePage === item.id ? 'page' : undefined} className={activePage === item.id ? 'active' : ''} key={item.id}><Icon name={item.id}/><span><strong>{item.label}{item.planned && <> <PlannedBadge/></>}</strong><small>{item.caption}</small></span></a>
   return <div className={`app-shell${navCollapsed ? ' app-shell--nav-collapsed' : ''}`} data-ui={appearance}>
     <a href="#main-content" className="skip-link">Skip to content</a>
@@ -1215,14 +1199,17 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       <nav aria-label="Primary navigation">
         {/* Console 0.1.1: one primary list. Platform pages, the built-in add-ons, OK AI Hub, then evidence and the
             roadmap preview; Extensions keeps the Add-ons catalog (ADR-049). */}
-        {navigation(data).filter(item => PRIMARY_HEAD.has(item.id)).map(navLink)}
-        <AddOnPrimaryLinks icon={id => <Icon name={id as IconName}/>}/>
+        {navigation(data).filter(item => PRIMARY_HEAD.has(item.id) && item.id !== 'virtual-machines').map(navLink)}
+        {/* F07: App Catalog directly under Clusters, before Virtual Machines and the other built-in add-ons. */}
+        <AddOnPrimaryLinks only={['app-catalog']} withheld={withheldAddOns} icon={id => <Icon name={id as IconName}/>}/>
+        {navigation(data).filter(item => item.id === 'virtual-machines').map(navLink)}
+        <AddOnPrimaryLinks except={['app-catalog']} withheld={withheldAddOns} icon={id => <Icon name={id as IconName}/>}/>
         {(fixtureOkaiUi || liveOkaiUi) && okAiAccessible && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI</strong><small>Investigate & verify</small></span></a>}
         {/* Product builds: always discoverable for signed-in, non-exceptional sessions; the page states the connection. */}
         {productUi && !fixtureOkaiUi && !session.exceptionalMethod && <a href="#/ok-ai" aria-current={activePage === 'ok-ai' ? 'page' : activePage === 'ask-okai' ? 'location' : undefined} className={okAiPageTitle ? 'active' : ''}><Icon name="spark"/><span><strong>OK AI Hub</strong><small>{okaiConnected ? 'Investigate & verify' : product ? (okaiProbe === 'checking' ? 'Checking connection' : okaiProbe === 'denied' ? 'Not authorized' : 'Not connected') : 'Not configured'}</small></span></a>}
         {navigation(data).filter(item => !PRIMARY_HEAD.has(item.id)).map(navLink)}
         <span className="nav-group">Extensions</span>
-        <AddOnsNavLink active={activePage === 'addons'} icon={<Icon name="addons"/>}/>
+        <AddOnsNavLink active={activePage === 'addons'} withheld={withheldAddOns} icon={<Icon name="addons"/>}/>
         {((localUsersEnabled && session.method === 'local' && !session.exceptionalMethod) || wjaxLocalPreviewEnabled) && <span className="nav-group">Administration</span>}
         {localUsersEnabled && session.method === 'local' && !session.exceptionalMethod && <a href="#/local-users" aria-current={activePage === 'local-users' ? 'page' : undefined} className={activePage === 'local-users' ? 'active' : ''}><Icon name="users"/><span><strong>Users</strong><small>Local accounts & roles</small></span></a>}
         {wjaxLocalPreviewEnabled && <a href="#/users" className={page === 'users' ? 'active' : ''}><Icon name="shield"/><span><strong>User & Project Management</strong><small>Preview · identity & access</small></span></a>}

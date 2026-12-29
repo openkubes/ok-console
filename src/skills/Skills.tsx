@@ -5,6 +5,7 @@ import { PageHeader } from '../ui/PageHeader'
 import { Tabs } from '../ui/Tabs'
 import { SkillsRequestError, skillsClient } from './client'
 import './skills.css'
+import { askRecommended, consumeAskRecommendation } from './askRecommendation'
 
 const tabs = ['Catalog', 'Runs', 'Approvals', 'Sources'] as const
 const outcomes = { matched: 'Replica count matches', mismatch: 'Replica count differs', unknown: 'Inconclusive' }
@@ -99,12 +100,13 @@ export default function Skills({ runs, setRuns, openEvidence }: Props) {
     return () => controller.abort()
   }, [setRuns])
 
-  const suggested = window.location.hash === '#/gitops-skills/troubleshooting'
   const run = async () => {
     const signal = active.current?.signal
     if (!catalog || pending || !signal || signal.aborted) return
     setPending(true)
     setRunFailure(null)
+    const suggested = askRecommended(catalog.pin.id)
+    if (suggested) consumeAskRecommendation()
     try {
       const result = await skillsClient.run({ apiVersion, skill: catalog.pin, target: catalog.targets[index],
         origin: suggested ? 'recommendation' : 'manual' }, signal)

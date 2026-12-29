@@ -52,7 +52,9 @@ export function skillsHttp(resolve, prefix = '', { log = defaultLog } = {}) {
       trail.stage = 'run'
       const result = await skill.run(operation)
       const { skill: pin, origin } = result.operation
-      log({ event: 'SKILL_RUN_RECORDED', correlationId, runId: result.runId, outcome: result.outcome, reason: result.reason, origin,
+      log({ event: 'SKILL_RUN_RECORDED', correlationId, runId: result.runId, outcome: result.outcome, reason: result.reason,
+        // Navigation context as the browser reported it (manual or from an Ask recommendation link); not proof of AI authorship.
+        clientReportedOrigin: origin,
         evaluatedAt: result.evaluatedAt, ...who(), skill: pin.id + '@' + pin.version, commit: pin.git?.commit ?? null, digest: pin.digest,
         evidence: result.evidence ? { uid: result.evidence.uid, ref: result.evidence.ref, observedAt: result.evidence.observedAt } : null })
       return reply(200, result)

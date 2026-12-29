@@ -145,3 +145,34 @@ test('the BFF refuses an unapproved target, alternate effect and automation', as
     expect(await response.json()).toEqual({ error: { code, correlationId: null } })
   }
 })
+
+test('a URL alone never claims an Ask recommendation', async ({ page, baseURL }) => {
+  const calls: string[] = []
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url())
+    if (url.origin !== baseURL) return route.abort()
+    if (url.pathname.endsWith('/skills/runs')) calls.push(route.request().postDataJSON().origin)
+    return route.continue()
+  })
+  const checkOnce = async () => {
+    await expect(page.getByRole('heading', { name: 'GitOps and Skills' })).toBeVisible()
+    await page.getByRole('button', { name: 'Run read-only check' }).click()
+    await expect(page.getByText('Manual', { exact: true })).toBeVisible()
+    await expect(page.getByText('Suggested by Ask')).toHaveCount(0)
+  }
+  await signInPrototype(page)
+  // Typed or edited fragment: the exact route the Ask link uses, without an Ask recommendation.
+  await page.evaluate(() => { window.location.hash = '#/gitops-skills/troubleshooting' })
+  await checkOnce()
+  // Bookmarked link: a fresh document load at that route.
+  await page.goto('about:blank')
+  await page.goto('/#/gitops-skills/troubleshooting')
+  if (await page.getByRole('button', { name: 'Continue with OpenKubes Identity' }).isVisible()) {
+    for (const name of ['Continue with OpenKubes Identity', 'Simulate identity provider return', 'Enter Console']) {
+      await page.getByRole('button', { name }).click()
+    }
+    await page.evaluate(() => { window.location.hash = '#/gitops-skills/troubleshooting' })
+  }
+  await checkOnce()
+  expect(calls).toEqual(['manual', 'manual'])
+})

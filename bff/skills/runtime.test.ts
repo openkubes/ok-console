@@ -138,7 +138,7 @@ it('C2: records one server line per run and per denial with actor, session handl
   const result = await call(op)
   const line = lab.logs.at(-1)
   expect(lab.logs).toHaveLength(1)
-  expect(line).toMatchObject({ event: 'SKILL_RUN_RECORDED', runId: result.data.runId, outcome: 'mismatch', reason: 'replicas', origin: 'manual',
+  expect(line).toMatchObject({ event: 'SKILL_RUN_RECORDED', runId: result.data.runId, outcome: 'mismatch', reason: 'replicas', clientReportedOrigin: 'manual',
     actor: lab.context.subject.id, method: lab.context.subject.method, target: 'cluster-ok-shared/team-a/deployments/web',
     commit: lab.q.commit, digest: lab.q.digest, skill: op.skill.id + '@' + op.skill.version, evidence: { uid: lab.q.uid } })
   expect(line.session).toMatch(/^[a-f0-9]{16}$/)

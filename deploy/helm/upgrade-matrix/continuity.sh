@@ -13,10 +13,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 CHART=${CHART:-$(cd "$here/.." && pwd)/openkubes-console}
 REL=ok; ns=cont; target=okc127-target; port=18443; producer=openkubes-observer
 work=$(mktemp -d); chmod 700 "$work"
-pfloop=; probe=
+pfloop=; probe=; readyloop=
 result() { echo "$1" | tee -a "$OUT/continuity.result"; }
 cleanup() {
   [ -n "$probe" ] && kill "$probe" 2>/dev/null || true
+  [ -n "$readyloop" ] && kill "$readyloop" 2>/dev/null || true
   [ -n "$pfloop" ] && { pkill -P "$pfloop" 2>/dev/null; kill "$pfloop" 2>/dev/null; } || true
   helm uninstall "$REL" -n "$ns" --wait --timeout 5m >/dev/null 2>&1 || true
   kubectl delete namespace "$ns" --wait=true --timeout=5m >/dev/null 2>&1 || true
@@ -43,8 +44,9 @@ helm install "$REL" "$OLD_CHART" -n "$ns" --wait --timeout 10m "${values[@]}" > 
 kubectl -n "$ns" get configmap "$REL-console-enrollment" -o jsonpath='{.data.enrollment\.json}' \
   | python3 -c 'import json,sys; c=json.load(sys.stdin)["chart"]; print(json.dumps({"archive": c["archive"], "sha256": c["sha256"]}))' > "$OUT/pin-1.2.6.json"
 kubectl -n "$ns" get secret "$REL-tls" -o jsonpath='{.data.ca\.crt}' | base64 -d > "$work/ca.crt"
-# The port-forward follows the Console Service across the pod replacement.
-( while :; do kubectl -n "$ns" port-forward "svc/$REL-console" "$port:8787" >> "$work/pf.log" 2>&1; sleep 1; done ) &
+# The test transport: a port-forward that reconnects after the pod replacement (its exit is expected, never fatal).
+( set +e; while :; do date +%s000 >> "$OUT/port-forward-starts.txt"
+    kubectl -n "$ns" port-forward "svc/$REL-console" "$port:8787" >> "$work/pf.log" 2>&1; sleep 1; done ) &
 pfloop=$!
 for _ in $(seq 1 30); do curl -fsS --cacert "$work/ca.crt" -o /dev/null "https://localhost:$port/" 2>/dev/null && break; sleep 1; done
 
@@ -63,6 +65,11 @@ tk python3 "$here/snapshot.py" take "$producer" "$producer" "$OUT/target-before.
 BASE=https://localhost:$port USERNAME=matrix-admin PASSWORD=$password OUT=$OUT CLUSTER_NAME=$target STOP_FILE=$work/stop \
   node "$here/continuity.mjs" > "$OUT/probe.log" 2>&1 &
 probe=$!
+# Application availability, independent of the test transport: Console pod readiness every 2 s.
+( set +e; while :; do printf '{"t": %s, "ready": "%s"}\n' "$(date +%s000)" \
+    "$(kubectl -n "$ns" get pods -l "app.kubernetes.io/instance=$REL,app.kubernetes.io/component=console" \
+       -o jsonpath='{range .items[*]}{.status.containerStatuses[0].ready}{" "}{end}' 2>/dev/null)" >> "$OUT/console-ready.jsonl"; sleep 2; done ) &
+readyloop=$!
 mark probe-start; sleep 90                                  # freshness before the upgrade
 
 # Internal TLS preflight (gate 9.3) with the candidate names, then the native upgrade: same values, candidate image.
@@ -77,7 +84,7 @@ mark upgrade-start
 helm upgrade "$REL" "$CHART" -n "$ns" --wait --timeout 10m "${values[@]}" "${img[@]}" > "$OUT/upgrade.log"
 mark upgrade-done
 sleep 180                                                   # freshness after the upgrade
-touch "$work/stop"; wait "$probe"; probe=
+touch "$work/stop"; wait "$probe"; probe=; kill "$readyloop" 2>/dev/null; readyloop=
 mark probe-end
 
 tk kubectl -n "$producer" logs "deploy/$producer" --since=10m --tail=400 > "$work/producer.log" 2>&1 || true
@@ -117,6 +124,14 @@ for s in samples:
     if current(s) and open_at is not None: gaps.append(round((s['t'] - open_at) / 1000, 1)); open_at = None
 after = [s for s in samples if s['t'] >= done]
 from datetime import datetime
+ready = [json.loads(line) for line in open(f'{out}/console-ready.jsonl')]
+app_up = lambda t: any('true' in r['ready'] and abs(r['t'] - t) <= 3000 for r in ready)
+unreachable = [s for s in samples if s['status'] == 0]
+summary['unreachableWhileConsoleReady'] = sum(app_up(s['t']) for s in unreachable)  # test transport (port-forward)
+summary['unreachableWhileConsoleNotReady'] = len(unreachable) - summary['unreachableWhileConsoleReady']  # application
+down = [r['t'] for r in ready if 'true' not in r['ready']]
+summary['consoleNotReadySeconds'] = round((max(down) - min(down)) / 1000 + 2, 1) if down else 0
+summary['portForwardStarts'] = len(open(f'{out}/port-forward-starts.txt').read().split())
 ms = lambda iso: datetime.fromisoformat(iso.replace('Z', '+00:00')).timestamp() * 1000 if iso else None
 first_current = next((s for s in after if current(s)), None)
 recovery = round((first_current['t'] - done) / 1000, 1) if first_current else None

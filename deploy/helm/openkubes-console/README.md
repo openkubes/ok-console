@@ -206,14 +206,44 @@ Limitations in this release (enforced by the chart):
 `<release>-generated` holds the runtime and bundled superuser passwords, `keys.json` (one 32-byte envelope key,
 `session-key-1`) and the 32-byte `pepper`.
 
-`<release>-tls` holds the chart CA certificate and two leaf certificates, all valid for ten years:
+`<release>-tls` is the **internal PKI**. OpenKubes owns it, and it stays independent of external HTTPS. It holds the
+chart CA certificate and two leaf certificates, all valid for ten years:
 
-- the Console serving certificate (Service DNS names and the origin host);
-- the bundled PostgreSQL server certificate.
+- **The Console certificate.** The backend and the Outbound receiver serve it. It covers:
+  - the Service DNS names;
+  - the receiver URL host or IP;
+  - the origin host only when clients reach the Console directly, without an Ingress for that host.
+- **The bundled PostgreSQL server certificate.**
 
-The CA private key is used once and never stored. If the certificate names change, the whole set is re-issued.
+The CA private key is used once and never stored. Registered Producers receive `ca.crt` at enrollment and keep trusting
+it. Therefore:
 
-To rotate everything, delete `<release>-tls` and run `helm upgrade`, then `kubectl rollout restart` both workloads.
+- **Generated only on install. Upgrades never re-issue it.** An upgrade reuses the stored bytes while their recorded
+  names (`openkubes.io/pki-names`) cover the required ones. It stops with guidance when:
+  - the Secret is missing or unreadable (for example, `helm upgrade` without cluster access);
+  - a required internal name changed: the Service, the receiver URL, a direct origin, or the PostgreSQL mode.
+- **External HTTPS never touches it.** An Ingress host, `ingress.tlsSecret`, or a certificate renewal by the customer
+  or cert-manager changes neither the internal certificates nor `checksum/pki`. It therefore neither restarts the
+  Console or PostgreSQL nor affects Producers. A change of `console.origin` can restart the Console for its settings,
+  never PostgreSQL.
+- **Secrets from chart 1.2.6 or earlier** are recognized while the internal names are unchanged; their names are then
+  recorded. If the chart cannot prove that (for example, an Ingress host changed in the same upgrade, or the
+  annotation is stale), keep the existing material deliberately with `tls.retainExisting: true` after the TLS
+  preflight. The bytes and annotations then stay exactly as they are.
+- **At startup** the Console refuses to serve a leaf that does not match its key, is outside its validity, or does not
+  chain to `ca.crt`.
+
+**TLS preflight before an upgrade.** It runs in the running Console pod, reads only the mounted files, and prints PASS
+or FAIL with fingerprints. Keys never leave the pod. Pass the Service name the ingress controller verifies, plus the
+receiver host if registration is enabled:
+
+    kubectl -n <namespace> exec -i deploy/<release>-console -c console -- node --input-type=module - \
+      --expect-dns <release>-console.<namespace>.svc [--expect-host <receiver host or IP>] < bff/internalTls.mjs
+
+Run it from a checkout of the target Console version. Proceed only on PASS.
+
+**Rotation** is not part of v1.2.7. Upgrades never mint, so a deleted `<release>-tls` stops the upgrade. A deliberate
+internal CA rotation re-enrolls every registered cluster and will be a separate, planned procedure.
 
 Tools that render without cluster access (`helm template`, some GitOps controllers) cannot `lookup`. They would
 generate new values on every render, so use `helm install` / `helm upgrade` for this chart.
@@ -377,6 +407,33 @@ and, in the release namespace:
     kind: ServersTransport
     metadata: {name: ok-console-backend, namespace: openkubes}
     spec: {serverName: ok-console-console.openkubes.svc, rootCAsSecrets: [ok-console-tls]}
+
+### External HTTPS certificate (customer PKI, private cert-manager issuer, Let's Encrypt)
+
+The Ingress terminates external HTTPS with a certificate you own, in its own Secret. The chart never writes that Secret
+and refuses an `ingress.tlsSecret` that names one of its internal Secrets. Choose exactly one owner:
+
+- **Customer PKI.** Create a `kubernetes.io/tls` Secret in the release namespace. `tls.crt` holds the leaf and its
+  intermediates, `tls.key` the key. Set `ingress.tlsSecret` to it, without issuer annotations. To renew, replace both
+  keys of the same Secret (`kubectl create secret tls … --dry-run=client -o yaml | kubectl apply -f -`). The controller
+  serves the new certificate without a Console upgrade or restart.
+- **cert-manager with a private issuer.** Set `ingress.tlsSecret` to a new Secret name, and set
+  `ingress.annotations` to `cert-manager.io/issuer: <name>` or `cert-manager.io/cluster-issuer: <name>`. Alternatively,
+  point `ingress.tlsSecret` at the output Secret of a Certificate you manage. cert-manager renews it in place.
+- **Let's Encrypt.** This is the same as the cert-manager path with an ACME issuer (HTTP-01 through the Ingress class,
+  or DNS-01). The host must be publicly resolvable, and the HTTP-01 solver must be reachable on port 80. *Not
+  qualified by OpenKubes yet:* the issuance and renewal behaviour follows cert-manager and was not exercised against
+  Let's Encrypt in v1.2.7 qualification.
+
+In every case:
+
+- **Backend.** The ingress controller keeps verifying the Console backend with the internal CA and the Service name,
+  as shown below.
+- **Producers.** They never use the external chain.
+- **Hostname changes.** Update `ingress.host` and `console.origin` together, and add the new redirect URI at the OIDC
+  provider. Internal certificates are unaffected.
+- **Clients.** Browsers must trust the external issuer. Private issuers need their CA distributed to clients.
+- **Rollback.** Restoring the previous Secret, or the previous issuer annotations, restores the previous certificate.
 
 If the OIDC issuer has a private name that cluster DNS does not resolve, add it with `console.hostAliases` and allow
 egress to it with `networkPolicy.extraEgress`.

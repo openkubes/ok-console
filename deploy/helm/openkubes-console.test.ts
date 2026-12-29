@@ -7,6 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
 import { describe, expect, it } from 'vitest'
+import { checkInternalTls } from '../../bff/internalTls.mjs'
 
 const chart = fileURLToPath(new URL('./openkubes-console', import.meta.url))
 const okdev = fileURLToPath(new URL('../../scripts/dev/okdev.sh', import.meta.url))
@@ -275,6 +276,68 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     expect(after.inputs).not.toBe(before.inputs)
     expect(after.postgresql).toBe(after.inputs)
     expect(after.console).toBe(after.inputs)
+  })
+
+  describe('internal PKI is independent of external HTTPS (v1.2.7)', () => {
+    const service = ['qa-console', 'qa-console.okc', 'qa-console.okc.svc', 'qa-console.okc.svc.cluster.local']
+    const receiver = 'registration.outbound.url=https://receiver.example.test:30789/api/cluster-connection/v0alpha1/observations'
+    const ingress = (host: string) => ['ingress.enabled=true', `ingress.host=${host}`, `console.origin=https://${host}`]
+    const material = (sets: string[] = []) => {
+      const docs = render(modes.bundled, sets)
+      const tls = one(docs, 'Secret', 'qa-tls')
+      const decode = (key: string) => Buffer.from(tls.data[key], 'base64').toString()
+      return { cert: decode('console.crt'), key: decode('console.key'), ca: decode('ca.crt'),
+        annotations: tls.metadata.annotations as Record<string, string>,
+        sans: new X509Certificate(decode('console.crt')).subjectAltName,
+        checksums: [one(docs, 'Deployment', 'qa-console'), one(docs, 'StatefulSet', 'qa-postgresql')]
+          .map((doc) => doc.spec.template.metadata.annotations['checksum/pki']) }
+    }
+
+    it('never issues the Ingress host internally, so an Ingress host change neither changes nor rolls the PKI', () => {
+      const a = material(ingress('console.example.test'))
+      const b = material(ingress('portal.example.test'))
+      expect(a.sans).not.toMatch(/console\.example\.test/)
+      expect(JSON.parse(a.annotations['openkubes.io/pki-names'])).toEqual({ console: service, consoleIps: [], postgresql: expect.any(Array) })
+      expect(b.annotations['openkubes.io/pki-inputs']).toBe(a.annotations['openkubes.io/pki-inputs'])
+      expect(a.checksums).toEqual([a.annotations['openkubes.io/pki-inputs'], a.annotations['openkubes.io/pki-inputs']])
+      expect(b.checksums).toEqual(a.checksums)
+      expect(checkInternalTls({ ...a, dns: service }).failures).toEqual([])
+      expect(checkInternalTls({ ...a, dns: ['console.example.test'] }).failures).toEqual(['NAME_NOT_COVERED console.example.test'])
+    })
+
+    it('keeps the direct origin and the receiver host, also when the receiver shares the Ingress host', () => {
+      expect(material().sans).toMatch(/DNS:console\.example\.test/)
+      const direct = material(['ingress.enabled=true', 'ingress.host=edge.example.test', 'console.origin=https://direct.example.test'])
+      expect(direct.sans).toMatch(/DNS:direct\.example\.test/)
+      expect(direct.sans).not.toMatch(/edge\.example\.test/)
+      const shared = material([...ingress('receiver.example.test'), 'registration.enabled=true', receiver])
+      expect(checkInternalTls({ ...shared, dns: service, hosts: ['receiver.example.test'] }).failures).toEqual([])
+      const ip = material(['registration.enabled=true', 'registration.outbound.url=https://192.0.2.10:30789/api/cluster-connection/v0alpha1/observations'])
+      expect(checkInternalTls({ ...ip, hosts: ['192.0.2.10'] }).failures).toEqual([])
+    })
+
+    it('the check rejects a foreign key, a foreign chain and a leaf outside its validity', () => {
+      const a = material()
+      const b = material()
+      expect(checkInternalTls({ ...a, key: b.key }).failures).toEqual(['KEY_MISMATCH'])
+      expect(checkInternalTls({ ...a, ca: b.ca }).failures).toEqual(['CHAIN_NOT_TO_CA'])
+      expect(checkInternalTls({ ...a, time: Date.now() + 11 * 365 * 86_400_000 }).failures).toEqual(['LEAF_NOT_CURRENT'])
+    })
+
+    it('never mints on upgrade: without the existing Secret (no cluster access, or deleted) the upgrade stops', () => {
+      const upgrade = spawnSync('helm', ['template', 'qa', chart, '--namespace', 'okc', '--is-upgrade', '-f', `${chart}/ci/bundled-values.yaml`],
+        { encoding: 'utf8', env: helmEnv })
+      expect(upgrade.status).not.toBe(0)
+      expect(upgrade.stderr).toMatch(/Secret okc\/qa-tls is missing or unreadable on upgrade/)
+      expect(upgrade.stderr).toMatch(/tls.retainExisting=true after the TLS preflight/)
+    })
+
+    it('refuses an Ingress Secret that the chart manages internally', () => {
+      for (const name of ['qa-tls', 'qa-generated', 'qa-observer-client', 'ok-console-observer-tls']) {
+        expect(renderFails(modes.bundled, ['ingress.enabled=true', `ingress.tlsSecret=${name}`])).toMatch(/manages for the internal PKI/)
+      }
+      expect(byKind(render(modes.bundled, ['ingress.enabled=true', 'ingress.tlsSecret=console-cert']), 'Ingress')[0].spec.tls[0].secretName).toBe('console-cert')
+    })
   })
 
   it('enables registration with the receiver URL alone: the release pins the vendored Producer chart and image', () => {

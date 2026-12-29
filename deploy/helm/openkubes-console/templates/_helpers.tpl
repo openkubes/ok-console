@@ -167,11 +167,36 @@ community-preview
 {{- end -}}
 
 {{- /*
-Certificate names of the chart PKI. Their hash is the PKI input: when it changes the whole set is re-issued with a new
-CA (secrets.yaml), so the bundled PostgreSQL and the Console roll with it (pod annotation checksum/pki); otherwise
-PostgreSQL keeps serving a certificate of the previous CA and the new Console cannot connect.
+Internal PKI (ok-console-tls): the CA, the Console leaf (backend and Outbound receiver) and the bundled PostgreSQL leaf.
+It is OpenKubes-owned and independent of external HTTPS: a terminating Ingress serves the customer's or cert-manager's
+certificate, so its host is never an internal name. Required names: the Service DNS names, the origin host only when
+clients reach the Console directly (no Ingress for that host), the receiver URL host or IP, and the PostgreSQL names in
+bundled mode.
 */ -}}
 {{- define "okc.pkiNames" -}}
+{{- $ns := .Release.Namespace -}}
+{{- $console := include "okc.console" . -}}
+{{- $originHost := regexReplaceAll ":[0-9]+$" (trimPrefix "https://" (include "okc.origin" .)) "" -}}
+{{- $edgeHost := ternary (.Values.ingress.host | default $originHost) "" .Values.ingress.enabled -}}
+{{- $consoleDns := list $console (printf "%s.%s" $console $ns) (printf "%s.%s.svc" $console $ns) (printf "%s.%s.svc.cluster.local" $console $ns) -}}
+{{- $consoleIps := list -}}
+{{- $direct := list -}}
+{{- if ne $originHost $edgeHost -}}{{- $direct = append $direct $originHost -}}{{- end -}}
+{{- with include "okc.receiverHost" . -}}{{- $direct = append $direct . -}}{{- end -}}
+{{- range $direct -}}
+{{- if regexMatch "^[0-9.]+$" . -}}
+{{- if not (has . $consoleIps) -}}{{- $consoleIps = append $consoleIps . -}}{{- end -}}
+{{- else if not (has . $consoleDns) -}}
+{{- $consoleDns = append $consoleDns . -}}
+{{- end -}}
+{{- end -}}
+{{- $pg := include "okc.postgresql" . -}}
+{{- $pgDns := list $pg (printf "%s.%s" $pg $ns) (printf "%s.%s.svc" $pg $ns) (printf "%s.%s.svc.cluster.local" $pg $ns) -}}
+{{- dict "console" $consoleDns "consoleIps" $consoleIps "postgresql" (ternary $pgDns (list) (eq .Values.postgresql.mode "bundled")) | toJson -}}
+{{- end -}}
+
+{{- /* Chart 1.2.6 and earlier: the origin host was always an internal name. Only used to recognise their Secrets. */ -}}
+{{- define "okc.legacyPkiNames" -}}
 {{- $ns := .Release.Namespace -}}
 {{- $console := include "okc.console" . -}}
 {{- $originHost := regexReplaceAll ":[0-9]+$" (trimPrefix "https://" (include "okc.origin" .)) "" -}}
@@ -195,4 +220,73 @@ PostgreSQL keeps serving a certificate of the previous CA and the new Console ca
 {{- dict "console" $consoleDns "consoleIps" $consoleIps "postgresql" (ternary $pgDns (list) (eq .Values.postgresql.mode "bundled")) | toJson -}}
 {{- end -}}
 
-{{- define "okc.pkiInputs" -}}{{- include "okc.pkiNames" . | sha256sum -}}{{- end -}}
+{{- /*
+What secrets.yaml does with ok-console-tls, as JSON {action, inputs, names}. It never mints on upgrade:
+- retain:   tls.retainExisting=true keeps the existing bytes and annotations exactly (after the operator preflight);
+- reuse:    the recorded names (openkubes.io/pki-names) cover the required names, or a chart 1.2.6 Secret whose
+            pki-inputs equals the legacy hash of the current values (its names are recorded from then on);
+- generate: only on install, without a reusable Secret.
+Anything else stops with guidance. "inputs" is the pki-inputs value of the Secret in use; checksum/pki takes it, so
+only newly generated material rolls the Console and PostgreSQL.
+*/ -}}
+{{- define "okc.pkiState" -}}
+{{- $name := include "okc.tls" . -}}
+{{- $required := include "okc.pkiNames" . | fromJson -}}
+{{- $old := lookup "v1" "Secret" .Release.Namespace $name | default dict -}}
+{{- $annotations := ($old.metadata).annotations | default dict -}}
+{{- $oldInputs := index $annotations "openkubes.io/pki-inputs" | default "" -}}
+{{- $recordedJson := index $annotations "openkubes.io/pki-names" | default "" -}}
+{{- $keys := list "ca.crt" "console.crt" "console.key" -}}
+{{- if eq .Values.postgresql.mode "bundled" -}}{{- $keys = concat $keys (list "postgresql.crt" "postgresql.key") -}}{{- end -}}
+{{- $missingKeys := list -}}
+{{- range $keys -}}{{- if not (hasKey ($old.data | default dict) .) -}}{{- $missingKeys = append $missingKeys . -}}{{- end -}}{{- end -}}
+{{- $guide := printf "The internal PKI is never re-issued on upgrade, because registered Producers trust its CA. Keep the existing material with tls.retainExisting=true after the TLS preflight (README, Keys and certificates), or revert the change of internal names (Service, receiver URL, direct origin, PostgreSQL mode)." -}}
+{{- if not $old.data -}}
+{{- if .Release.IsUpgrade -}}
+{{- fail (printf "Secret %s/%s is missing or unreadable on upgrade (helm upgrade without cluster access, or deleted). %s" .Release.Namespace $name $guide) -}}
+{{- end -}}
+{{- dict "action" "generate" "inputs" (toJson $required | sha256sum) "names" $required | toJson -}}
+{{- else if .Values.tls.retainExisting -}}
+{{- if $missingKeys -}}{{- fail (printf "tls.retainExisting: Secret %s lacks %s" $name (join ", " $missingKeys)) -}}{{- end -}}
+{{- dict "action" "retain" "inputs" $oldInputs "names" ($recordedJson | default "{}" | fromJson) | toJson -}}
+{{- else -}}
+{{- $recorded := dict -}}
+{{- if $recordedJson -}}
+{{- $recorded = fromJson $recordedJson -}}
+{{- else if eq $oldInputs (include "okc.legacyPkiNames" . | sha256sum) -}}
+{{- $recorded = include "okc.legacyPkiNames" . | fromJson -}}
+{{- end -}}
+{{- $uncovered := list -}}
+{{- range $kind := list "console" "consoleIps" "postgresql" -}}
+{{- range (index $required $kind) -}}{{- if not (has . (index $recorded $kind | default list)) -}}{{- $uncovered = append $uncovered . -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- if and $recorded (not $uncovered) (not $missingKeys) -}}
+{{- dict "action" "reuse" "inputs" $oldInputs "names" $recorded | toJson -}}
+{{- else if .Release.IsUpgrade -}}
+{{- if not $recorded -}}
+{{- fail (printf "Secret %s/%s was issued for other internal names than these values require (chart 1.2.6 or earlier, or a host change in this upgrade). %s" .Release.Namespace $name $guide) -}}
+{{- end -}}
+{{- fail (printf "Secret %s/%s does not cover the required internal names %s. %s" .Release.Namespace $name (join ", " (concat $uncovered $missingKeys)) $guide) -}}
+{{- else -}}
+{{- dict "action" "generate" "inputs" (toJson $required | sha256sum) "names" $required | toJson -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "okc.pkiInputs" -}}{{- (include "okc.pkiState" . | fromJson).inputs -}}{{- end -}}
+
+{{- /*
+checksum/pki of a workload that mounts the internal PKI: include "okc.pkiChecksum" (list $ "StatefulSet" "<name>").
+It changes only when material is generated. While the bytes are reused or retained the workload keeps its current
+value, so neither a chart upgrade nor an origin or Ingress change restarts the Console or PostgreSQL for the PKI.
+*/ -}}
+{{- define "okc.pkiChecksum" -}}
+{{- $root := index . 0 -}}
+{{- $pki := include "okc.pkiState" $root | fromJson -}}
+{{- $live := "" -}}
+{{- if ne $pki.action "generate" -}}
+{{- $workload := lookup "apps/v1" (index . 1) $root.Release.Namespace (index . 2) | default dict -}}
+{{- $live = index (((($workload.spec).template).metadata).annotations | default dict) "checksum/pki" | default "" -}}
+{{- end -}}
+{{- $live | default $pki.inputs -}}
+{{- end -}}

@@ -1,4 +1,9 @@
 {{- if .Values.ingress.enabled }}
+{{- /* External HTTPS stays separate from the internal PKI: the Ingress Secret is never one the chart writes. */ -}}
+{{- $internal := list (include "okc.tls" .) (include "okc.generated" .) (include "okc.consoleDatabase" .) .Values.observer.tls.existingSecret (printf "%s-observer-client" .Release.Name) -}}
+{{- if has .Values.ingress.tlsSecret $internal -}}
+{{- fail (printf "ingress.tlsSecret %s is a Secret this chart manages for the internal PKI; use a separate Secret (customer certificate or cert-manager output)" .Values.ingress.tlsSecret) -}}
+{{- end }}
 {{- $host := .Values.ingress.host | default (regexReplaceAll ":[0-9]+$" (trimPrefix "https://" (include "okc.origin" .)) "") }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress

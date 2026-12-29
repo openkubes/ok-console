@@ -67,7 +67,7 @@ spec:
     metadata:
       labels: {{- include "okc.selector" (list . "console") | nindent 8 }}
       annotations:
-        checksum/pki: {{ include "okc.pkiInputs" . }}
+        checksum/pki: {{ include "okc.pkiChecksum" (list . "Deployment" (include "okc.console" .)) | quote }}
         {{- if $registration.enabled }}
         checksum/enrollment: {{ include (print $.Template.BasePath "/registration.yaml") . | sha256sum }}
         {{- end }}

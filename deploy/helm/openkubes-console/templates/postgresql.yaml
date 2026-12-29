@@ -60,7 +60,7 @@ spec:
     metadata:
       labels: {{- include "okc.selector" (list . "postgresql") | nindent 8 }}
       annotations:
-        checksum/pki: {{ include "okc.pkiInputs" . }}
+        checksum/pki: {{ include "okc.pkiChecksum" (list . "StatefulSet" (include "okc.postgresql" .)) | quote }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

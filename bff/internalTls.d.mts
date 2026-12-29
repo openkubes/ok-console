@@ -1,0 +1,5 @@
+import type { X509Certificate } from 'node:crypto'
+
+export type InternalTlsMaterial = { cert: string | Buffer, key: string | Buffer, ca: string | Buffer, dns?: string[], hosts?: string[], time?: number }
+export function checkInternalTls(material: InternalTlsMaterial): { failures: string[], leaf: X509Certificate, anchors: X509Certificate[] }
+export function requireInternalTls(material: InternalTlsMaterial): void

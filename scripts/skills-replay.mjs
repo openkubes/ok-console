@@ -13,7 +13,7 @@ import { createSkillsRuntime } from '../bff/skills/runtime.mjs'
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8')
 const path = 'contracts/skills/v0alpha1/troubleshooting.json'
-export async function replay({ bytes = read(path), origin = 'http://127.0.0.1:5294' } = {}) {
+export async function replay({ bytes = read(path), origin = 'http://127.0.0.1:5294', clock } = {}) {
   const git = await startGitServer()
   const close = async () => {
     await git.close()
@@ -68,7 +68,7 @@ export async function replay({ bytes = read(path), origin = 'http://127.0.0.1:52
     const sessionRuntime = { expectedOrigin: origin, skillAccess: access, appCatalog: {} }
     const store = { get: async id => id === repo.id ? repo : null }
     const logs = []
-    const handler = createSkillsRuntime({ env, sessionRuntime, store, source, connector, now, log: entry => logs.push(entry) })
+    const handler = createSkillsRuntime({ env, sessionRuntime, store, source, connector, now, log: entry => logs.push(entry), ...(clock && { clock }) })
     return { handler, close, q, git, repo, payload, row, access, context, assignment, reviews, reads, store, source, logs }
   } catch (error) {
     await close()

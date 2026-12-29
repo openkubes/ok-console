@@ -13,6 +13,8 @@ const path = 'contracts/skills/v0alpha1/troubleshooting.json'
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const name = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const requireAccess = allowed => { if (!allowed) throw new Refusal(403) }
+// Catalog page loads may reuse a tag resolution this recent; runs always resolve again (review R3).
+export const CATALOG_RESOLVE_TTL_MS = 5_000
 
 function qualification(raw) {
   let q
@@ -41,7 +43,8 @@ async function review(access, context, scope, target) {
   return JSON.stringify([principal.name, principal.uid, scope.environmentId, scope.tenantIds])
 }
 
-export function createSkillsRuntime({ env, sessionRuntime, source, connector = createGitConnector(), store, now = () => new Date(), log }) {
+export function createSkillsRuntime({ env, sessionRuntime, source, connector = createGitConnector(), store, now = () => new Date(), log,
+  clock = () => Date.now() }) {
   if (!env.OK_CONSOLE_SKILL_QUALIFICATION) return null
   const q = qualification(env.OK_CONSOLE_SKILL_QUALIFICATION)
   const { appCatalog, skillAccess: access, expectedOrigin } = sessionRuntime
@@ -53,6 +56,22 @@ export function createSkillsRuntime({ env, sessionRuntime, source, connector = c
     const repo = await sources.get(q.sourceId)
     if (!repo || repo.id !== q.sourceId || repo.revision !== q.revision) throw new Refusal(409)
     return repo
+  }
+  // Concurrent requests share one in-flight ls-refs per source revision and ref (single flight). A catalog read may
+  // reuse a resolution younger than CATALOG_RESOLVE_TTL_MS; a run always resolves again, so a moved tag stops it.
+  const inflight = new Map()
+  let recent = null
+  const resolveRef = async (repo, { fresh }) => {
+    const key = JSON.stringify([repo.id, repo.revision, repo.defaultRef])
+    if (!fresh && recent?.key === key && clock() - recent.at < CATALOG_RESOLVE_TTL_MS) return recent.value
+    let pending = inflight.get(key)
+    if (!pending) {
+      pending = Promise.resolve().then(() => connector.resolve(repo, repo.defaultRef)).finally(() => inflight.delete(key))
+      inflight.set(key, pending)
+    }
+    const value = await pending
+    recent = { key, at: clock(), value }
+    return value
   }
   // A log handle for the session: correlates lines of one session without writing its identifier.
   const sessionHandle = id => createHash('sha256').update(String(id)).digest('hex').slice(0, 16)
@@ -80,7 +99,7 @@ export function createSkillsRuntime({ env, sessionRuntime, source, connector = c
     // source names an immutable tag; a branch or raw commit as default ref is refused, so unrelated commits to a branch
     // cannot invalidate (or silently change) the qualified definition.
     if (!repo.defaultRef || /^[a-f0-9]{40}$/.test(repo.defaultRef)) throw new Refusal(409)
-    const { commit, kind } = await connector.resolve(repo, repo.defaultRef)
+    const { commit, kind } = await resolveRef(repo, { fresh: request.method !== 'GET' })
     if (kind !== 'tag' || commit !== q.commit) throw new Refusal(409)
     const snapshot = await connector.snapshot(repo, commit)
     const blob = snapshot.read(path, 16384)

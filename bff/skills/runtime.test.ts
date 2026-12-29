@@ -169,3 +169,20 @@ it('C1: a server failure answers with a correlation ID, logs the stage and a saf
   expect(JSON.stringify(lab.logs)).not.toContain(lab.repo.url)
   expect(Object.keys(line)).not.toContain('message')
 })
+it('R3: catalog loads share one recent tag resolution; concurrent requests share one; runs always resolve again', async () => {
+  let at = 1_000_000
+  lab = await replay({ clock: () => at })
+  expect((await call()).status).toBe(200)
+  const posts = () => lab.git.requests.filter(r => r.method === 'POST').length
+  const before = posts()
+  expect((await Promise.all([call(), call(), call()])).map(r => r.status)).toEqual([200, 200, 200])
+  expect(posts()).toBe(before)
+  at += 5_001
+  expect((await Promise.all([call(), call(), call()])).map(r => r.status)).toEqual([200, 200, 200])
+  expect(posts()).toBe(before + 1)
+  const { data } = await call()
+  const op = { apiVersion, origin: 'manual', skill: data.pin, target: data.targets[0] }
+  await call(op)
+  await call(op)
+  expect(posts()).toBe(before + 3)
+})

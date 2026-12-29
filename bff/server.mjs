@@ -25,6 +25,7 @@ import { providerSettings } from './investigations/providerSettings.mjs'
 import { loadLiveWorkloadEvaluation } from './investigations/liveWorkload.mjs'
 import { createTlsPairReload, MIN_RELOADED_TLS_VERSION, TLS_RELOAD_INTERVAL_MS } from './tlsFiles.mjs'
 import { createAppCatalogRuntime } from './appCatalog/runtime.mjs'
+import { createGitConnector } from './gitConnector/connector.mjs'
 
 const receiverIdentityMatches = (leaf, hostname) => isIP(hostname)
   ? leaf.checkIP(hostname) : leaf.checkHost(hostname, { subject: 'never', wildcards: false })
@@ -115,11 +116,13 @@ export const createConsoleServer = async ({
     ? dryRunFactory({ url: env.OK_CONSOLE_DRY_RUN_URL })
     : null
   let skillsHandler = null
+  // One read-only Git connector (one snapshot cache, one fetch queue) for the App Catalog and GitOps and Skills.
+  const gitConnector = enabledAddOns.includes('app-catalog') ? createGitConnector() : null
   try {
     observedStateSource = sourceFactory(env)
     if (env.OK_CONSOLE_SKILL_QUALIFICATION && enabledAddOns.includes('app-catalog')) {
       const { createSkillsRuntime } = await import('./skills/runtime.mjs')
-      skillsHandler = createSkillsRuntime({ env, sessionRuntime, source: observedStateSource })
+      skillsHandler = createSkillsRuntime({ env, sessionRuntime, source: observedStateSource, connector: gitConnector })
     }
   } catch (error) {
     await sessionRuntime.close?.()
@@ -155,7 +158,7 @@ export const createConsoleServer = async ({
     securitySettingsHandler: sessionRuntime.securitySettingsHandler,
     platformSettingsHandler: sessionRuntime.platformSettingsHandler ?? null,
     platformSettings: sessionRuntime.platformSettings ?? null,
-    appCatalogHandler: enabledAddOns.includes('app-catalog') ? createAppCatalogRuntime({ sessionRuntime, authorizer: prototypeAuthorizer }) : null,
+    appCatalogHandler: enabledAddOns.includes('app-catalog') ? createAppCatalogRuntime({ sessionRuntime, authorizer: prototypeAuthorizer, connector: gitConnector }) : null,
     enableFailureInjection: env.OK_CONSOLE_BFF_ENABLE_FAILURE_INJECTION === 'true',
     dryRunExecutor,
     investigationService,

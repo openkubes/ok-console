@@ -176,3 +176,37 @@ test('a URL alone never claims an Ask recommendation', async ({ page, baseURL })
   await checkOnce()
   expect(calls).toEqual(['manual', 'manual'])
 })
+
+test('a modified click on the Ask link never attributes a later manual visit in the original tab', async ({ page, baseURL }) => {
+  const calls: string[] = []
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url())
+    if (url.origin !== baseURL) return route.abort()
+    if (url.pathname.endsWith('/skills/runs')) calls.push(route.request().postDataJSON().origin)
+    return route.continue()
+  })
+  await page.goto('/?hub=on')
+  for (const name of ['Continue with OpenKubes Identity', 'Simulate identity provider return', 'Enter Console']) {
+    await page.getByRole('button', { name }).click()
+  }
+  await openPrimaryNavigation(page)
+  await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /OK AI Hub/ }).click()
+  await page.getByRole('link', { name: 'Open Ask OKAI' }).click()
+  await page.getByRole('textbox', { name: 'Your question' }).fill('Why is my deployment unavailable?')
+  await page.getByRole('button', { name: /Approve and ask/ }).click()
+  const review = page.getByRole('link', { name: 'Review Kubernetes Troubleshooting' })
+  await expect(review).toBeVisible()
+  const ask = await page.evaluate(() => window.location.hash)
+  // Cmd/Ctrl-click opens the recommendation elsewhere; this tab stays on Ask (Codex K-edge case).
+  const popup = page.context().waitForEvent('page', { timeout: 5_000 }).catch(() => undefined)
+  await review.click({ modifiers: ['ControlOrMeta'] })
+  await (await popup)?.close()
+  expect(await page.evaluate(() => window.location.hash)).toBe(ask)
+  // Then the route is typed in the original tab.
+  await page.evaluate(() => { window.location.hash = '#/gitops-skills/troubleshooting' })
+  await expect(page.getByRole('heading', { name: 'GitOps and Skills' })).toBeVisible()
+  await page.getByRole('button', { name: 'Run read-only check' }).click()
+  await expect(page.getByText('Manual', { exact: true })).toBeVisible()
+  await expect(page.getByText('Suggested by Ask')).toHaveCount(0)
+  expect(calls).toEqual(['manual'])
+})

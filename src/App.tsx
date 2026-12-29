@@ -24,6 +24,7 @@ import { useWorkloadInventory } from './useWorkloadInventory'
 import { ClusterHealth, ClusterResources, FleetReadiness } from './clusterHealth'
 import { fleetReadiness, GAP_LABEL, resourceSummary, restrictedProjection, workloadHealth, type Gap } from './clusterHealthModel'
 import { useResourceInventory, type ResourceInventoryView } from './addons/resourceExplorer/useResourceInventory'
+import { endAskRecommendation } from './skills/askRecommendation'
 import AuthEntry, { type PrototypeSession } from './auth/AuthEntry'
 import { sessionMethodLabel } from './auth/sessionLabel'
 import DiagnosticWidget from './DiagnosticWidget'
@@ -907,6 +908,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const liveKindFixture = demoAuthentication && import.meta.env.VITE_OKAI_WP06_FIXTURE === 'true'
     && policy.policy === 'fixture-read-only'
   const [session, setSession] = useState<PrototypeSession>()
+  // An Ask recommendation never carries over to another session (or sign-out).
+  useEffect(() => endAskRecommendation, [session])
   // Register entries appear only where enrollment exists, for sessions the server authorizes to register.
   // Product builds also ask without enrollment: the server then tells sessions allowed to register (only them) that
   // registration is not configured, and Register Existing Cluster opens the setup steps instead of being hidden.

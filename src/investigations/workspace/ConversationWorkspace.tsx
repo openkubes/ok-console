@@ -172,7 +172,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                 {import.meta.env.DEV && import.meta.env.MODE === 'skills-local'
                   && 'suggestion' in message && message.suggestion === 'kubernetes.troubleshooting' &&
                   <a className="text-button" href="#/gitops-skills/troubleshooting"
-                    onClick={() => offerAskRecommendation('kubernetes.troubleshooting', '#/gitops-skills/troubleshooting')}>Review Kubernetes Troubleshooting</a>}
+                    onClick={(event) => offerAskRecommendation('kubernetes.troubleshooting', '#/gitops-skills/troubleshooting', event)}>Review Kubernetes Troubleshooting</a>}
               </div> : <div className="okai-bubble okai-bubble--okai okai-bubble--pending">
                 <span className="okai-bubble-author">{name || 'Model'}</span><p className="okai-progress">Waiting for the model…</p>
               </div>}

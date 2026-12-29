@@ -59,9 +59,10 @@ try {
   writeFileSync(join(OUT, 'installer-output.txt'), output.split(PASSWORD).join('<redacted>'))
   check('installer verified the pinned archive and Helm completed', code === 0 && output.includes('Producer enrolled.'), `exit ${code}`)
   check('installer output holds no secret', !output.includes(PASSWORD) && !/PRIVATE KEY|id_token|access_token/.test(output))
-  const details = page.getByRole('button', { name: 'Open cluster details' })
-  await details.waitFor({ timeout: 120_000 })
-  check('Verify: first current observation received', await details.isVisible())
+  const verified = page.getByText('Connected. The cluster identity and its first current observation were verified.')
+  await verified.waitFor({ timeout: 180_000 })
+  check('Verify: cluster identity and first current observation verified', await verified.isVisible())
+  check('Verify: the registered cluster can be opened', await page.getByRole('button', { name: `Open ${CLUSTER_NAME}` }).isVisible())
   await shot('enroll-02-verified')
 } catch (error) {
   console.log(`ERROR ${error.message.split('\n')[0]}`)

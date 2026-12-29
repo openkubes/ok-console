@@ -13,7 +13,7 @@ dependencies:
   # Observe this cluster out of the box (observer.enabled). Vendored in charts/ from openkubes
   # platform/console/observed-state-producer/chart; published as oci://ghcr.io/openkubes/charts.
   - name: openkubes-observed-state-producer
-    version: 0.9.0
+    version: 0.9.1
     repository: oci://ghcr.io/openkubes/charts
     alias: observer
     condition: observer.enabled

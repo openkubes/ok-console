@@ -291,6 +291,33 @@ upgrades and restarts keep it; there is no Helm value for it. While it is off th
 a browser asks for. It changes neither VM collection (`observer.vmInventory`, Pull route `vmInventory`) nor anyone's
 permissions; every change is audited.
 
+### Owner-provisioned Observer RBAC (restricted deployers)
+
+By default the release creates and owns the observer's RBAC (`observer.rbac.create: true`). Where the Helm deployer is
+restricted to the release namespace and may not create ClusterRoles or Roles in other namespaces, the cluster owner
+provisions those grants and the release sets `observer.rbac.create: false`:
+- The release then contains no cluster-scoped object and nothing outside its namespace. It keeps the observer's
+  ServiceAccount and namespace-local Role. Helm never adopts, changes or deletes the owner objects, and no
+  post-renderer is needed.
+- The owner renders exactly those grants from the same values (VM namespaces from `observer.vmInventory` included)
+  and applies them with their own credentials:
+
+  ```sh
+  helm template <release> <chart> -n <namespace> -f values.yaml \
+    --set observer.rbac.create=false --set observer.rbac.ownerManifest=true \
+    --show-only charts/observer/templates/rbac.yaml > owner-rbac.yaml
+  ```
+
+  Re-render after changing the release name or namespace, `observer.vmInventory` or any other observer inventory value.
+  `observer.rbac.ownerManifest` is render-only; the chart refuses it on upgrades and on renders connected to a cluster.
+- A release whose observer RBAC the chart created cannot switch to `false`. The chart refuses, because Helm would delete
+  those grants. Moving them to owner provisioning is a separate, planned ownership migration. Releases from chart
+  1.2.6 or earlier carry no marker, so before such a switch compare `helm get manifest` with the
+  `helm upgrade --dry-run=server` render and stop if any RBAC object would disappear.
+- If an upgrade reports that ClusterRole `<namespace>-ok-console-observer-observer` "exists and cannot be imported into
+  the current release", the grants are owner-provisioned. Set `observer.rbac.create: false`. Never use
+  `--take-ownership` or delete the owner objects.
+
 ## Release version
 
 The navigation footer shows **OpenKubes Console v<version>** only for images built by the release workflow. That workflow

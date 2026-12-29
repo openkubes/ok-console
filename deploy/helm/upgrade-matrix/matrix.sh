@@ -26,7 +26,7 @@ refused() { # an upgrade that must stop before changing anything
 }
 preflight() { # gate 9.3: the self-contained check, piped into the running (old) Console pod
   local ns=$1; shift
-  kubectl -n "$ns" exec -i "deploy/$REL-console" -c console -- node --input-type=module - "$@" \
+  kubectl -n "$ns" exec -i "deploy/$REL-console" -c console -- /nodejs/bin/node --input-type=module - "$@" \
     < "$here/../../../bff/internalTls.mjs" | tee "$OUT/$ns-preflight.txt"
 }
 cleanup() { helm uninstall "$REL" -n "$1" --wait --timeout 5m >/dev/null 2>&1 || true

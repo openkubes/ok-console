@@ -70,12 +70,20 @@ it.each([1, 2, 4])('withholds all facts when review %i denies', async denied => 
   expect(await call(op)).toEqual({ status: 403, data: { error: { code: 'FORBIDDEN', correlationId: null } } })
   expect(lab.reads.length).toBe(denied === 4 ? 1 : 0)
 })
-it('rejects changed source, deployment and commit pins and a removed source', async () => {
+it('rejects changed pins, a branch or commit as default ref (C3), a changed revision and a removed source', async () => {
   const op = await setup()
   for (const key of Object.keys(op.skill.git)) {
     const git = { ...op.skill.git, [key]: 'changed' }
     expect((await call({ ...op, skill: { ...op.skill, git } })).status).toBe(409)
   }
+  lab.repo.defaultRef = 'main'
+  expect((await call(op)).status).toBe(409)
+  expect(lab.logs.at(-1)).toMatchObject({ code: 'QUALIFICATION_CHANGED', stage: 'git' })
+  lab.repo.defaultRef = lab.q.commit
+  expect((await call(op)).status).toBe(409)
+  lab.repo.defaultRef = 'skills-v0.1.0'
+  expect((await call(op)).status).toBe(200)
+  lab.reads.length = 0
   lab.repo.revision = 'changed'
   expect((await call(op)).status).toBe(409)
   lab.store.get = async () => null

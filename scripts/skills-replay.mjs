@@ -20,8 +20,8 @@ export async function replay({ bytes = read(path), origin = 'http://127.0.0.1:52
     rmSync(git.root, { recursive: true, force: true })
   }
   try {
-    const [commit] = createRepository(git.root, 'skills', [{ files: { [path]: bytes } }])
-    const repo = { name: 'skills', defaultRef: 'main', url: git.url('skills'), id: randomUUID(), revision: randomUUID() }
+    const [commit] = createRepository(git.root, 'skills', [{ files: { [path]: bytes }, tag: 'skills-v0.1.0' }])
+    const repo = { name: 'skills', defaultRef: 'skills-v0.1.0', url: git.url('skills'), id: randomUUID(), revision: randomUUID() }
     const q = { commit, digest: createHash('sha256').update(bytes).digest('hex'), sourceId: repo.id, revision: repo.revision,
       cluster: 'cluster-ok-shared', clusterUid: randomUUID(), namespace: 'team-a', deployment: 'web', uid: randomUUID() }
     const env = { OK_CONSOLE_OBSERVED_STATE_MODE: 'openkubes', OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID: q.clusterUid,

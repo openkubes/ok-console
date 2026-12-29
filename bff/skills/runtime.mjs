@@ -76,10 +76,12 @@ export function createSkillsRuntime({ env, sessionRuntime, source, connector = c
     trail.stage = 'source'
     const repo = await currentSource()
     trail.stage = 'git'
-    // Resolve even on warm cache. A moved default ref or unavailable server must stop a run.
+    // Resolve even on warm cache. A moved default ref or unavailable server must stop a run. Review C3: the qualified
+    // source names an immutable tag; a branch or raw commit as default ref is refused, so unrelated commits to a branch
+    // cannot invalidate (or silently change) the qualified definition.
     if (!repo.defaultRef || /^[a-f0-9]{40}$/.test(repo.defaultRef)) throw new Refusal(409)
-    const { commit } = await connector.resolve(repo, repo.defaultRef)
-    if (commit !== q.commit) throw new Refusal(409)
+    const { commit, kind } = await connector.resolve(repo, repo.defaultRef)
+    if (kind !== 'tag' || commit !== q.commit) throw new Refusal(409)
     const snapshot = await connector.snapshot(repo, commit)
     const blob = snapshot.read(path, 16384)
     if (!blob) throw new Refusal(409)

@@ -443,6 +443,12 @@ and the Viewer role.
   again, and granting again creates a new record.
 - **Rolling back to 1.2.7.** The new tables (migration 033) are ignored, so database-granted access stops. Rolling
   forward again restores exactly the grants that were active.
+- **After a database recovery, access is paused.** A backup can still list grants that were removed after it was
+  taken. When the Console finds itself on a restored, recovered, failed-over or copied database, no Console access
+  grant gives access, and **Users → Console access** shows "Console access is paused". Remove every grant that
+  should not be active, then select **Review complete — resume Console access**. The resume is audited. A planned
+  failover to a new timeline, or a major PostgreSQL upgrade by dump and restore, pauses access the same way.
+  `subjects.json` subjects and Local accounts are not affected.
 
 ### Tenant-wide cluster visibility (`visibility.all`)
 

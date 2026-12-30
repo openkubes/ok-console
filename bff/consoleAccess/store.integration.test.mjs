@@ -168,11 +168,16 @@ suite('Console access on PostgreSQL (033, 034, 035)', () => {
       // Replaying the migrations on start does not clear the pause.
       for (const file of files) await copyAdmin.query(await readFile(new URL(file, directory), 'utf8'))
       expect((await restored.fence()).paused).toBe(true)
+      // Where the control functions are restricted (some managed services), the runtime cannot read them: that refused
+      // call must not abort the Resume or Move transaction (in this copy only; the revoke is per database).
+      await copyAdmin.query('REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC')
+      await expect(copyRuntime.query('SELECT system_identifier FROM pg_control_system()')).rejects.toMatchObject({ code: '42501' })
       // Only a Super Admin resumes, inside a transaction that rechecks the actor.
       await expect(restored.resume(actor(async () => false))).rejects.toMatchObject({ code: 'ACCESS_ACTOR_REFUSED' })
       expect((await restored.fence()).paused).toBe(true)
       await restored.resume(actor())
       expect(await restored.fence()).toMatchObject({ paused: false, differences: [], recordedBy: 'admin-1' })
+      expect(await restored.move({ method: 'OIDC', providerId: PROVIDER, subjectId: 'sub-carol', seeAllClusters: false }, actor())).toBe(true)
       expect((await copyAdmin.query(`SELECT action, grant_id, actor_id FROM ok_console.console_access_audit WHERE action = 'Resumed'`)).rows)
         .toEqual([{ action: 'Resumed', grant_id: null, actor_id: 'admin-1' }])
       // The runtime can neither delete the fence nor insert a second one.

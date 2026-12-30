@@ -180,14 +180,14 @@ export function restrictSnapshot(snapshot, identity, scope, entries, permitted =
   const assigned = assignedScope(entries, identity, scope)
   const byCluster = consoleGrantScope(grants)
   // UAM-1 M2: an All-clusters grant ('*') applies to every cluster of this tenant-authorized snapshot, including clusters
-  // activated after the grant. All clusters with all namespaces is the tenant's whole observed view, exactly as
-  // inventory.all releases it here (the permission itself is never derived, so nothing beyond viewing is unlocked).
+  // activated after the grant, exactly as a grant on each of them would: with all namespaces every cluster's whole
+  // observed view, but never the cross-cluster totals, placements, non-observation evidence or Cluster API lifecycle
+  // that only inventory.all releases (ADR-052 §8: inventory.all is never derived).
   const everywhere = byCluster.get(ALL_CLUSTERS)
-  if (everywhere?.all === true) return snapshot
   const granted = { get: (clusterId) => {
     const own = byCluster.get(clusterId)
     if (!everywhere || clusterId === ALL_CLUSTERS) return own
-    return { all: own?.all === true, namespaces: new Set([...(own?.namespaces ?? []), ...everywhere.namespaces]) }
+    return { all: own?.all === true || everywhere.all === true, namespaces: new Set([...(own?.namespaces ?? []), ...everywhere.namespaces]) }
   } }
   const clusterWide = (clusterId) => granted.get(clusterId)?.all === true
   const visible = (clusterId) => clusterId !== ALL_CLUSTERS && (assigned.has(clusterId) || Boolean(everywhere) || byCluster.has(clusterId))

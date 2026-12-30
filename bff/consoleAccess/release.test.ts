@@ -106,9 +106,20 @@ describe('All-clusters Console access grants (UAM-1 M2)', () => {
     expect(result).toMatchObject({ placements: [], metrics: { capabilities: { total: null, ready: null } } })
   })
 
-  it('all namespaces on all clusters: the whole tenant-authorized view, exactly as inventory.all releases it here', () => {
-    const value = snapshot()
-    expect(restrictSnapshot(value, federated(), scope, [], () => false, [all('*')])).toBe(value)
+  it('all namespaces on all clusters: exactly a grant with all namespaces on every cluster, never what only inventory.all releases', () => {
+    const value = { ...snapshot(), evidence: [
+      { id: 'ev-cluster-a', clusterId: 'cluster-a', type: 'Observation', classification: 'Current', detail: 'private' },
+      { id: 'decision-1', clusterId: 'cluster-a', type: 'AccessDecision', classification: 'Immutable' }] }
+    const everywhere = restrictSnapshot(value, federated(), scope, [], () => false, [all('*')])
+    const eachCluster = restrictSnapshot(value, federated(), scope, [], () => false, ['cluster-a', 'cluster-b', 'cluster-x'].map(all))
+    expect(everywhere).toEqual(eachCluster)
+    expect(everywhere).not.toBe(value)
+    expect(ids(everywhere)).toEqual(['cluster-a', 'cluster-b', 'cluster-x'])
+    expect(everywhere.clusters).toEqual(value.clusters)
+    expect(everywhere.resourceInventory).toBe(value.resourceInventory)
+    // Never: cross-cluster totals, placements, the Cluster API lifecycle, or evidence beyond each cluster's observation.
+    expect(everywhere).toMatchObject({ placements: [], metrics: { capabilities: { total: null, ready: null } }, clusterApiLifecycle: undefined })
+    expect(everywhere.evidence.map((item: { id: string }) => item.id)).toEqual(['ev-cluster-a'])
     // The permission itself is never derived: the identity is unchanged.
     expect(federated().permissions).not.toContain(UNRESTRICTED_INVENTORY)
   })

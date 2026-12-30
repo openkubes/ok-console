@@ -415,7 +415,9 @@ export class PostgresSessionStore {
     try { consoleAccess = await this.consoleAccessGrants(context.subject) } catch { consoleAccess = [] }
     if (!Array.isArray(consoleAccess)) consoleAccess = []
     if (!consoleAccess.length) return { effective: context, consoleAccess }
-    return { effective: { ...context, permissions: [...new Set([...context.permissions, ...CONSOLE_ACCESS_PERMISSIONS])] }, consoleAccess }
+    // The permissions only Console access gives: routes outside the release filter (OIDC kubeconfig, dry-run) refuse them.
+    const consoleAccessOnly = CONSOLE_ACCESS_PERMISSIONS.filter(permission => !context.permissions.includes(permission))
+    return { effective: { ...context, permissions: [...new Set([...context.permissions, ...CONSOLE_ACCESS_PERMISSIONS])] }, consoleAccess, consoleAccessOnly }
   }
 
   async authorizeContext(cookieHeader, request, { touch = false, additionalPermissions = [] } = {}) {
@@ -438,9 +440,9 @@ export class PostgresSessionStore {
     if (revisionCurrent !== true) {
       return denied('AUTHORIZATION_REVISION_STALE')
     }
-    const { effective, consoleAccess } = await this.withConsoleAccess(context)
+    const { effective, consoleAccess, consoleAccessOnly } = await this.withConsoleAccess(context)
     const authorized = authorizeSecurityContext(effective, request, this.now)
-    const result = consoleAccess && authorized.allowed ? { ...authorized, consoleAccess } : authorized
+    const result = consoleAccess && authorized.allowed ? { ...authorized, consoleAccess, consoleAccessOnly: consoleAccessOnly ?? [] } : authorized
     if (!result.allowed) return { decision: result }
     for (const permission of additionalPermissions) {
       const check = authorizeSecurityContext(effective, { ...request, permission }, this.now)

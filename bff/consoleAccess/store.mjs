@@ -41,10 +41,19 @@ const CURRENT_CONTROL = `SELECT (SELECT system_identifier::text FROM pg_control_
   substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8) AS timeline`
 const FENCE_COMPONENTS = { system_identifier: 'instance', timeline: 'timeline', database_oid: 'database', grants_oid: 'schema' }
 
-async function currentIdentity(db) {
+async function currentIdentity(db, { transaction = false } = {}) {
   const { rows: [identity] } = await pgQuery(db, CURRENT_IDENTITY)
   let control = { system_identifier: null, timeline: null }
-  try { control = (await pgQuery(db, CURRENT_CONTROL)).rows[0] ?? control } catch { /* restricted: not compared */ }
+  // Inside a transaction a refused call (a managed service may restrict these functions) would abort it: a savepoint
+  // keeps Resume and Move working there.
+  if (transaction) await pgQuery(db, 'SAVEPOINT console_access_control')
+  try {
+    control = (await pgQuery(db, CURRENT_CONTROL)).rows[0] ?? control
+    if (transaction) await pgQuery(db, 'RELEASE SAVEPOINT console_access_control')
+  } catch {
+    // Restricted: not compared.
+    if (transaction) await pgQuery(db, 'ROLLBACK TO SAVEPOINT console_access_control')
+  }
   return { ...control, ...identity }
 }
 
@@ -148,7 +157,7 @@ export function createConsoleAccessStore(pool, { environmentId, tenantId, uuid =
     async resume({ actorId, correlationId, authorize }) {
       return transaction(pool, async (db) => {
         if (authorize && await authorize(db) !== true) throw Object.assign(new Error('actor'), { status: 403, code: 'ACCESS_ACTOR_REFUSED' })
-        const current = await currentIdentity(db)
+        const current = await currentIdentity(db, { transaction: true })
         const { rowCount } = await pgQuery(db, `UPDATE ok_console.console_access_fence SET system_identifier = $1, timeline = $2,
             database_oid = $3::oid, grants_oid = $4::oid, recorded_by = $5, recorded_at = clock_timestamp() WHERE singleton`,
         [current.system_identifier, current.timeline, current.database_oid, current.grants_oid, actorId])
@@ -188,7 +197,7 @@ export function createConsoleAccessStore(pool, { environmentId, tenantId, uuid =
         if (authorize && await authorize(db) !== true) throw Object.assign(new Error('actor'), { status: 403, code: 'ACCESS_ACTOR_REFUSED' })
         const { rows: [recorded] } = await pgQuery(db, `SELECT system_identifier, timeline, database_oid::text AS database_oid,
             grants_oid::text AS grants_oid FROM ok_console.console_access_fence WHERE singleton FOR SHARE`)
-        if (fenceDifferences(recorded, await currentIdentity(db)).length) throw Object.assign(new Error('paused'), { status: 409, code: 'ACCESS_PAUSED' })
+        if (fenceDifferences(recorded, await currentIdentity(db, { transaction: true })).length) throw Object.assign(new Error('paused'), { status: 409, code: 'ACCESS_PAUSED' })
         const { rowCount } = await pgQuery(db, `SELECT 1 FROM ok_console.console_access_grants WHERE environment_id = $1 AND tenant_id = $2
             AND provider_id = $3 AND subject_id = $4 AND state = 'Active' FOR SHARE`, [environmentId, tenantId, providerId, subjectId])
         if (!rowCount) throw Object.assign(new Error('no access'), { status: 409, code: 'MOVE_NO_CONSOLE_ACCESS' })

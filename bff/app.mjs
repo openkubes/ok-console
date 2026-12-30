@@ -29,6 +29,11 @@ import { RESOURCE_INVENTORY_HEADER } from './resourceInventory.mjs'
 import { classifyKubeconfigTarget, KubeconfigAuthorizationDenied, KubeconfigDenied, sendKubeconfig } from './kubeconfig/http.mjs'
 import { PILOT_CLUSTER_ID, projectOk162Pilot } from './ok162Pilot.mjs'
 import { ownEntries, restrictSnapshot, UNRESTRICTED_INVENTORY } from './security/assignments.mjs'
+
+// UAM-1 (ADR-Platform-052): true when this request's permission comes only from Console access grants. Those grants are
+// released through restrictSnapshot alone; any other route that checks only the permission must refuse them.
+const grantedOnlyByConsoleAccess = (authorization, permission) =>
+  Array.isArray(authorization?.consoleAccessOnly) && authorization.consoleAccessOnly.includes(permission)
 import { visibilityBlock } from './clusterVisibility.mjs'
 
 const ROUTE_PREFIX = '/api/console/v0'
@@ -366,7 +371,9 @@ export const createConsoleBffHandler = ({
       if (request.method === 'POST' && url.pathname === dryRunPath) {
         const authorization = await authorizer({ request, pathname: url.pathname, permission: 'clusters.read' })
         lifecycle.mark('AUTHZ_CHECKED')
-      if (!authorization.allowed) throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot request a cluster dry-run.')
+      if (!authorization.allowed || grantedOnlyByConsoleAccess(authorization, 'clusters.read')) {
+        throw new ConsoleBffError(403, 'FORBIDDEN', 'This identity cannot request a cluster dry-run.')
+      }
         if (!dryRunExecutor) throw new ConsoleBffError(503, 'SOURCE_UNAVAILABLE', 'The Console dry-run runner is not configured.', true)
         const input = await readJsonBody(request)
         if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.contract !== 'object' || input.contract === null) {
@@ -409,6 +416,11 @@ export const createConsoleBffHandler = ({
 
       if (kubeconfigTarget) {
         kubeconfigIdentity = authorization.identity
+        // UAM-1 (ADR-Platform-052): Console access never issues a kubeconfig. A session whose cluster permission comes only
+        // from Console access gets neither the OIDC kubeconfig nor its availability (native access is its own service).
+        if (grantedOnlyByConsoleAccess(authorization, authorizationInput.permission)) {
+          throw new KubeconfigDenied('CONSOLE_ACCESS_ONLY')
+        }
         const result = await kubeconfig.prepare({
           ...kubeconfigTarget, authorization, source, now,
           reauthorize: () => authorizer({ ...authorizationInput, touch: false }),

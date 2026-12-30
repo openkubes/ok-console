@@ -38,7 +38,8 @@ function fakeCluster({ superAdmin = false } = {}) {
   const mint = (name: string, saUid: string, options = {}) => { const token = jwt(name, saUid, options); identities.set(token, { name, uid: saUid }); return token }
   const setup = new Map(renderAccessSetup({ superAdminClusterAdmin: superAdmin }).map(object => [`${object.kind}/${object.metadata.name}/${object.metadata.namespace ?? ''}`, object]))
   const state = { kubeSystemUid: CLUSTER_UID, extra: undefined as undefined | ((name: string, a: Record<string, string>) => boolean), missing: false,
-    drift: false, unreachable: false, rejectAll: false, renewRefused: false, superAdminUid: '00000000-0000-4000-8000-000000000004' }
+    drift: false, unreachable: false, rejectAll: false, renewRefused: false, superAdminUid: '00000000-0000-4000-8000-000000000004',
+    superAdminLeft: false as false | 'binding' | 'account' }
   const calls: Options[] = []
   const allowed = (name: string, a: Record<string, string>) => {
     if (state.extra?.(name, a)) return true
@@ -60,7 +61,10 @@ function fakeCluster({ superAdmin = false } = {}) {
       return { status: 201, json: { status: { allowed: allowed(who.name, a) } } }
     }
     if (options.path === '/api/v1/namespaces/openkubes-access/serviceaccounts') {
-      return { status: 200, json: { items: superAdmin ? [{ metadata: { name: 'ok-super-admin', uid: state.superAdminUid } }] : [] } }
+      return { status: 200, json: { items: superAdmin || state.superAdminLeft === 'account' ? [{ metadata: { name: 'ok-super-admin', uid: state.superAdminUid } }] : [] } }
+    }
+    if (options.path === '/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/openkubes-super-admin' && !superAdmin && state.superAdminLeft === 'binding') {
+      return { status: 200, json: { metadata: { name: 'openkubes-super-admin' }, roleRef: { name: 'cluster-admin' } } }
     }
     const token = /^\/api\/v1\/namespaces\/openkubes-system\/serviceaccounts\/(console-issuer|console-writer)\/token$/.exec(options.path)
     if (token && options.method === 'POST') {
@@ -257,6 +261,8 @@ describe('onboarding: start, submit, approve (D3)', () => {
     ['an identity bound to cluster-admin', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name) => name === 'console-issuer' }, 'excess-privilege'],
     ['a setup that is not applied', (c: ReturnType<typeof fakeCluster>) => { c.state.missing = true }, 'setup-incomplete'],
     ['a setup that differs from the rendered one (D4)', (c: ReturnType<typeof fakeCluster>) => { c.state.drift = true }, 'setup-drift'],
+    ['full administration left from an earlier setup with the switch off (M2): binding', (c: ReturnType<typeof fakeCluster>) => { c.state.superAdminLeft = 'binding' }, 'super-admin-present'],
+    ['full administration left from an earlier setup with the switch off (M2): ServiceAccount', (c: ReturnType<typeof fakeCluster>) => { c.state.superAdminLeft = 'account' }, 'super-admin-present'],
     ['tokens the API server rejects', (c: ReturnType<typeof fakeCluster>) => { c.state.rejectAll = true }, 'token-rejected'],
     ['an API server the Console cannot reach', (c: ReturnType<typeof fakeCluster>) => { c.state.unreachable = true }, 'api-unreachable'],
   ])('refuses %s', async (_, arrange, reason) => {
@@ -345,6 +351,13 @@ describe('owner script', () => {
     expect(script).not.toMatch(/Bearer \$\(/)
     expect(script).toContain("trap 'rm -rf \"$WORK\"' EXIT INT TERM")
     expect(script).not.toContain('cluster-admin')
+    // M2: with the switch off, Renew removes full administration from an earlier setup, after applying the setup.
+    expect(script.indexOf('kubectl delete clusterrolebinding openkubes-super-admin --ignore-not-found')).toBeGreaterThan(script.indexOf('kubectl apply'))
+    expect(script).toContain('kubectl -n openkubes-access delete serviceaccount ok-super-admin --ignore-not-found')
+    const on = onboardingScript({ origin: 'https://console.example.test', code: 'okon_' + 'A'.repeat(43), cluster: { name: 'pull-a', uid: CLUSTER_UID },
+      audience: AUD, expiresAt: '2026-12-30T12:00:00.000Z', superAdmin: true, accessSetup: '{}' })
+    expect(on).not.toContain('delete clusterrolebinding')
+    expect(on).not.toContain('delete serviceaccount')
   })
 })
 

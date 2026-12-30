@@ -21,7 +21,7 @@ export function onboardingScript({ origin, code, cluster, audience, expiresAt, s
 #   1. checks that the context points at cluster ${cluster.name} (kube-system UID ${cluster.uid});
 #   2. checks that the API server accepts the token audience ${audience};
 #   3. applies the OpenKubes access setup below (namespaces openkubes-system and openkubes-access, the Console issuer
-#      and writer, the Viewer and Editor presets and the admission guards)${superAdmin ? ',\n#      including full administration for the Console\'s Super Admins (cluster-admin bound to openkubes-access/ok-super-admin)' : ''};
+#      and writer, the Viewer and Editor presets and the admission guards)${superAdmin ? ',\n#      including full administration for the Console\'s Super Admins (cluster-admin bound to openkubes-access/ok-super-admin)' : ',\n#      and removes full administration for the Console\'s Super Admins if it was set up before (the binding openkubes-super-admin\n#      and the ServiceAccount openkubes-access/ok-super-admin, which ends its kubeconfigs)'};
 #   4. creates one-hour tokens for the issuer and the writer and submits them to the Console with a single-use code.
 # A Super Admin then reviews and approves the submission in the Console. The code expires at ${expiresAt}.
 #
@@ -62,7 +62,10 @@ esac
 kubectl apply -f - <<'OPENKUBES_ACCESS_SETUP'
 ${accessSetup.trimEnd()}
 OPENKUBES_ACCESS_SETUP
-
+${superAdmin ? '' : `# Full administration is off for this cluster: remove it if an earlier setup granted it.
+kubectl delete clusterrolebinding openkubes-super-admin --ignore-not-found
+kubectl -n openkubes-access delete serviceaccount ok-super-admin --ignore-not-found
+`}
 ISSUER_UID=$(kubectl -n openkubes-system get serviceaccount console-issuer -o jsonpath='{.metadata.uid}')
 WRITER_UID=$(kubectl -n openkubes-system get serviceaccount console-writer -o jsonpath='{.metadata.uid}')
 # The API server picks up changed admission policies within seconds: retry token creation briefly.

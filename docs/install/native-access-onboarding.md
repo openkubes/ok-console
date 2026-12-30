@@ -81,6 +81,13 @@ the Super Admin starts again.
 - **Recovery and rotation: Renew.** A Super Admin selects **Renew credentials of &lt;cluster&gt;** and the owner runs the
   new script. Renew also rotates: new ServiceAccounts, a new API server, CA or audience are shown as changes before
   approval. User assignments are not affected.
+- **Full administration on or off: Renew.** Renew sets the full-administration switch again. With it off, the script
+  removes the binding `openkubes-super-admin` and the ServiceAccount `openkubes-access/ok-super-admin` from an earlier
+  setup, which ends every full-administration kubeconfig at once; the Console refuses a submission while either still
+  exists (`super-admin-present`).
+- **The owner's one-hour tokens** are discarded by the Console at approval, but Kubernetes accepts them until they
+  expire (at most one hour after the script ran). Keep the script's machine private until then, or delete and recreate
+  `console-issuer` and `console-writer` and Renew.
 - A restart, upgrade or rollback within the token lifetime needs nothing: the Console restores its tokens. An Outbound
   cluster becomes current again with its Producer's next delivery, up to about a minute after the restart; until
   then a kubeconfig request answers *temporarily unavailable* and can be retried.
@@ -101,7 +108,10 @@ The Console never reports a removal as done without that confirmation.
 **Disable Native Access on &lt;cluster&gt;** (Super Admin, with password and authenticator code) requests removal of every
 assignment and kubeconfig on the cluster and stops issuance at once. The cluster shows *Disabling* until every removal
 is confirmed, then *Not set up*. The issuer and writer stay only to confirm the removals. The owner can then delete the
-access setup.
+access setup. A kubeconfig shown as *Administrator cleanup required* (the Console could not tell whether its anchor
+was created) is never counted as removed, so it keeps the cluster *Disabling*: an administrator verifies the journaled
+anchor name and deletes the anchor by UID, as described in the
+[development notes](../development/native-access.md).
 
 ## Who can get access
 

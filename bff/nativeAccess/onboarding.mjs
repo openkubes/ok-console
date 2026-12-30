@@ -225,11 +225,24 @@ export function createOnboarding({ store, live, catalogue, custody, assignments,
       answered = undefined
       const expected = renderAccessSetup({ protectedNamespaces, superAdminClusterAdmin: row.super_admin_cluster_admin, audience: row.audience })
       if ((await setupDrift(asWriter, expected)).length) return { refusal: 'setup-drift' }
+      const { status: listed, json: accounts } = await asWriter({ method: 'GET', path: `/api/v1/namespaces/${ACCESS_NAMESPACE}/serviceaccounts` })
+      answered = listed
+      if (listed !== 200 || !Array.isArray(accounts?.items)) throw new Error('list failed')
+      const account = accounts.items.find(item => item?.metadata?.name === SUPER_ADMIN_SERVICE_ACCOUNT)
       if (row.super_admin_cluster_admin) {
-        const { status: listed, json: accounts } = await asWriter({ method: 'GET', path: `/api/v1/namespaces/${ACCESS_NAMESPACE}/serviceaccounts` })
-        const account = listed === 200 ? accounts?.items?.find(item => item?.metadata?.name === SUPER_ADMIN_SERVICE_ACCOUNT) : undefined
         if (account?.metadata?.uid !== fields.superAdminUid) return { refusal: 'super-admin-mismatch' }
+      } else {
+        // Independent qualification M2: with the switch off, full administration from an earlier setup must be gone
+        // (the script removes it), so Renew can withdraw it.
+        const { status: bound } = await asWriter({ method: 'GET', path: '/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/openkubes-super-admin' })
+        answered = bound
+        if (bound !== 404) {
+          if (bound !== 200) throw new Error('get failed')
+          return { refusal: 'super-admin-present' }
+        }
+        if (account) return { refusal: 'super-admin-present' }
       }
+      answered = undefined
     } catch (error) {
       const reason = failureOf(error, answered)
       return { refusal: reason === ISSUER_HEALTH.unreachable ? 'api-unreachable' : reason === ISSUER_HEALTH.untrusted ? 'api-untrusted' : 'verification-failed' }

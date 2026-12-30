@@ -49,10 +49,13 @@ kubectl -n kube-public create token default --duration=10m > "$WORK/probe"
 payload=$(cut -d. -f2 < "$WORK/probe" | tr '_-' '/+')
 case $(( \${#payload} % 4 )) in 2) payload="$payload==" ;; 3) payload="$payload=" ;; esac
 claims=$(printf '%s' "$payload" | base64 -d 2>/dev/null || printf '%s' "$payload" | base64 -D)
-case "$claims" in
+# Only the aud claim counts: the default audience usually equals the issuer (iss) string.
+aud=$(printf '%s' "$claims" | sed -n 's/.*"aud":\\[\\([^]]*\\)\\].*/\\1/p')
+[ -n "$aud" ] || aud=$(printf '%s' "$claims" | sed -n 's/.*"aud":\\("[^"]*"\\).*/\\1/p')
+case "$aud" in
   *"\\"$AUDIENCE\\""*) ;;
   *) echo "The API server does not accept the audience $AUDIENCE. Its token claims: $claims" >&2
-     echo "Start the onboarding again in the Console with the API server's audience." >&2
+     echo "Start the onboarding again in the Console with the API server's audience (aud: $aud)." >&2
      exit 1 ;;
 esac
 
@@ -62,8 +65,17 @@ OPENKUBES_ACCESS_SETUP
 
 ISSUER_UID=$(kubectl -n openkubes-system get serviceaccount console-issuer -o jsonpath='{.metadata.uid}')
 WRITER_UID=$(kubectl -n openkubes-system get serviceaccount console-writer -o jsonpath='{.metadata.uid}')
-${superAdmin ? `SUPER_ADMIN_UID=$(kubectl -n openkubes-access get serviceaccount ok-super-admin -o jsonpath='{.metadata.uid}')\n` : 'SUPER_ADMIN_UID=\n'}kubectl -n openkubes-system create token console-issuer --audience "$AUDIENCE" --duration=1h > "$WORK/issuer"
-kubectl -n openkubes-system create token console-writer --audience "$AUDIENCE" --duration=1h > "$WORK/writer"
+# The API server picks up changed admission policies within seconds: retry token creation briefly.
+token() {
+  n=0
+  until kubectl -n openkubes-system create token "$1" --audience "$AUDIENCE" --duration=1h > "$WORK/$2" 2> "$WORK/error"; do
+    n=$((n + 1))
+    if [ "$n" -ge 15 ]; then cat "$WORK/error" >&2; exit 1; fi
+    sleep 2
+  done
+}
+${superAdmin ? `SUPER_ADMIN_UID=$(kubectl -n openkubes-access get serviceaccount ok-super-admin -o jsonpath='{.metadata.uid}')\n` : 'SUPER_ADMIN_UID=\n'}token console-issuer issuer
+token console-writer writer
 API_SERVER=\${API_SERVER:-$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')}
 if [ -n "\${API_CA_FILE:-}" ]; then cp "$API_CA_FILE" "$WORK/ca"; else
   kubectl -n kube-public get configmap kube-root-ca.crt -o jsonpath='{.data.ca\\.crt}' > "$WORK/ca"; fi

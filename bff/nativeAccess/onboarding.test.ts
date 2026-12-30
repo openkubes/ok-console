@@ -348,6 +348,20 @@ describe('owner script', () => {
   })
 })
 
+describe('owner script audience probe', () => {
+  it('reads only the aud claim (the default audience usually equals iss) and retries token creation', () => {
+    const script = onboardingScript({ origin: 'https://console.example.test', code: 'okon_' + 'A'.repeat(43), cluster: { name: 'late', uid: CLUSTER_UID },
+      audience: AUD, expiresAt: '2026-12-30T12:00:00.000Z', accessSetup: '{}' })
+    const parse = script.split('\n').filter(line => /^(aud=|\[ -n "\$aud" \])/.test(line)).join('\n')
+    const audOf = (claims: string) => execFileSync('sh', ['-c', `claims='${claims}'\n${parse}\nprintf '%s' "$aud"`], { encoding: 'utf8', timeout: 5000 })
+    expect(audOf(`{"aud":["https://late.example"],"iss":"${AUD}"}`)).toBe('"https://late.example"')
+    expect(audOf(`{"iss":"${AUD}","aud":["${AUD}","k3s"]}`)).toBe(`"${AUD}","k3s"`)
+    expect(audOf(`{"aud":"${AUD}","iss":"x"}`)).toBe(`"${AUD}"`)
+    expect(script).toContain('case "$aud" in')
+    expect(script).toMatch(/until kubectl -n openkubes-system create token "\$1"/)
+  })
+})
+
 describe('setup comparison', () => {
   it('tolerates server defaults, never a changed or missing rendered value', () => {
     expect(contains({ a: 1, b: { c: [1, 2], d: 'x' }, extra: true }, { a: 1, b: { c: [1, 2] } })).toBe(true)

@@ -206,6 +206,32 @@ suite('access assignments on PostgreSQL (022, 024)', () => {
     }
   })
 
+  it('B1: one live ServiceAccount per person; records without a subject are adopted once, then never change', async () => {
+    const issuer = 'https://idp.example.test/realms/ok'
+    const x = { providerId: 'kc', issuer, subjectId: 'sub-x' }
+    const y = { providerId: 'kc', issuer, subjectId: 'sub-y' }
+    const identity = 'alice'
+    // As written by 1.3.0: no subject.
+    const legacy = record({ method: 'OIDC', identity_id: identity, namespace: 'demo' })
+    await store.start(legacy, actor)
+    const first = record({ method: 'OIDC', identity_id: identity, namespace: 'team-a', service_account: legacy.service_account, subject: x })
+    await store.start(first, actor)
+    expect(await store.get(legacy.id)).toMatchObject({ provider_id: 'kc', issuer, subject_id: 'sub-x' })
+    const { rows: audited } = await admin.query(`SELECT action FROM ok_console.access_assignment_audit WHERE assignment_id = $1 ORDER BY event_id`, [legacy.id])
+    expect(audited.map(row => row.action)).toEqual(['AssignmentStarted', 'AssignmentReconciled'])
+    // The identity now names another person: refused while the earlier person has live records.
+    await expect(store.start(record({ method: 'OIDC', identity_id: identity, namespace: 'ops', subject: y }), actor)).rejects.toMatchObject({ code: 'IDENTITY_REASSIGNED' })
+    // A record without a subject cannot join them either.
+    await expect(store.start(record({ method: 'OIDC', identity_id: identity, namespace: 'ops' }), actor)).rejects.toMatchObject({ code: 'IDENTITY_REASSIGNED' })
+    // Adopted means set once.
+    await expect(admin.query(`UPDATE ok_console.access_assignments SET subject_id = 'sub-y' WHERE id = $1`, [legacy.id])).rejects.toThrow()
+    // Final guard (036 trigger), past the store: same identity and ServiceAccount, another subject.
+    await expect(admin.query(`INSERT INTO ok_console.access_assignments (id, environment_id, tenant_id, cluster_id, method, identity_id, scope,
+        namespace, preset, service_account, owner, state, created_by, provider_id, issuer, subject_id)
+      VALUES ($1, '${ENV}', '${TENANT}', 'cluster-native', 'OIDC', $2, 'Namespace', 'ops', 'Viewer', $3, 'console', 'Pending', 'a', 'kc', $4, 'sub-y')`,
+    [randomUUID(), identity, legacy.service_account, issuer])).rejects.toThrow('belongs to another person')
+  })
+
   it('036: the subject shape is enforced (OIDC only, https issuer, all or nothing)', async () => {
     const insert = (values) => admin.query(`INSERT INTO ok_console.access_assignments (id, environment_id, tenant_id, cluster_id, method, identity_id, scope,
         namespace, preset, service_account, owner, state, created_by, provider_id, issuer, subject_id)

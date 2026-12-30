@@ -81,11 +81,12 @@ BEGIN
   AS $function$
   BEGIN
     IF (NEW.id, NEW.environment_id, NEW.tenant_id, NEW.cluster_id, NEW.method, NEW.identity_id, NEW.namespace, NEW.preset,
-        NEW.service_account, NEW.owner, NEW.created_by, NEW.created_at, NEW.scope, NEW.binding_name,
-        NEW.provider_id, NEW.issuer, NEW.subject_id)
+        NEW.service_account, NEW.owner, NEW.created_by, NEW.created_at, NEW.scope, NEW.binding_name)
       IS DISTINCT FROM (OLD.id, OLD.environment_id, OLD.tenant_id, OLD.cluster_id, OLD.method, OLD.identity_id, OLD.namespace, OLD.preset,
-        OLD.service_account, OLD.owner, OLD.created_by, OLD.created_at, OLD.scope, OLD.binding_name,
-        OLD.provider_id, OLD.issuer, OLD.subject_id)
+        OLD.service_account, OLD.owner, OLD.created_by, OLD.created_at, OLD.scope, OLD.binding_name)
+      -- The subject is set once: at creation, or when a record from before 1.4.0 is bound to its person (adoption,
+      -- independent qualification B1); it never changes afterwards (access_assignments_subject_shape keeps it whole).
+      OR (OLD.subject_id IS NOT NULL AND (NEW.provider_id, NEW.issuer, NEW.subject_id) IS DISTINCT FROM (OLD.provider_id, OLD.issuer, OLD.subject_id))
       OR OLD.state = 'Revoked'
       OR (OLD.state = 'Revoking' AND NEW.state NOT IN ('Revoking', 'Revoked'))
       OR (OLD.revocation_requested_at IS NOT NULL AND (NEW.revocation_requested_at, NEW.revocation_requested_by)
@@ -97,5 +98,26 @@ BEGIN
   END
   $function$;
   REVOKE ALL ON FUNCTION ok_console.access_assignment_immutable() FROM PUBLIC;
+
+  -- One live ServiceAccount belongs to one person (independent qualification B1): a subject-bound record never shares
+  -- a live ServiceAccount with a record of another subject. Its own trigger name, so 024 and 1.3.0 replays (which
+  -- re-create access_assignment_service_account_owner) leave it in place; 1.3.0 writes no subject, so it never fires
+  -- there.
+  CREATE OR REPLACE FUNCTION ok_console.access_assignment_service_account_subject() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+  AS $function$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM ok_console.access_assignments a WHERE a.cluster_id = NEW.cluster_id AND a.service_account = NEW.service_account
+        AND a.state <> 'Revoked' AND (a.subject_id IS NOT NULL OR NEW.subject_id IS NOT NULL)
+        AND (a.provider_id, a.issuer, a.subject_id) IS DISTINCT FROM (NEW.provider_id, NEW.issuer, NEW.subject_id)) THEN
+      RAISE EXCEPTION 'The Console ServiceAccount belongs to another person' USING ERRCODE = '23505';
+    END IF;
+    RETURN NEW;
+  END
+  $function$;
+  REVOKE ALL ON FUNCTION ok_console.access_assignment_service_account_subject() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS access_assignment_service_account_subject ON ok_console.access_assignments;
+  CREATE TRIGGER access_assignment_service_account_subject BEFORE INSERT ON ok_console.access_assignments
+    FOR EACH ROW EXECUTE FUNCTION ok_console.access_assignment_service_account_subject();
 END
 $migration$;

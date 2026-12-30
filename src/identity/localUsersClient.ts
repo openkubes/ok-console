@@ -78,6 +78,7 @@ export const ASSIGNMENT_ERRORS: Record<string, string> = {
   UNKNOWN_IDENTITY: 'Choose an enabled user of this installation.',
   UNKNOWN_CLUSTER: 'That cluster is not available for direct assignment.',
   ACTOR_CHANGED: 'Your account changed meanwhile. Sign in again.',
+  IDENTITY_REASSIGNED: 'This user entry now belongs to another person at the identity provider, and the earlier person still has access on this cluster. Remove that access first; access never moves between people.',
   // UAM-3a onboarding.
   REAUTHENTICATION_REQUIRED: 'Confirm with your password (and authenticator code, if you use one).',
   FILE_PROFILE: 'This cluster’s Native Access comes from the profile file. Change it there; one credential source per cluster.',

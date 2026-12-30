@@ -123,6 +123,24 @@ export function createAssignmentStore(pool, { environmentId, tenantId }) {
         [environmentId, tenantId, first.cluster_id, first.method, first.identity_id])
         const taken = new Set(live.map(row => row.scope_key))
         if (list.some(record => taken.has(record.namespace ?? '*'))) throw new AssignmentConflict('ALREADY_ASSIGNED')
+        // UAM-3a (independent qualification B1): one identity's live records on a cluster belong to one person. Another
+        // subject among them means the identity was pointed at someone else: refuse. Records from before 1.4.0 (no
+        // subject) are bound to this person now, set once and audited, so they never follow a re-pointed entry later.
+        const subject = first.method === 'OIDC' ? first.subject : undefined
+        const { rows: subjects } = await pgQuery(db, `SELECT DISTINCT provider_id, issuer, subject_id FROM ok_console.access_assignments
+          WHERE environment_id = $1 AND tenant_id = $2 AND cluster_id = $3 AND method = $4 AND identity_id = $5 AND state <> 'Revoked'
+            AND subject_id IS NOT NULL`, [environmentId, tenantId, first.cluster_id, first.method, first.identity_id])
+        if (subjects.some(row => !subject || row.provider_id !== subject.providerId || row.issuer !== subject.issuer || row.subject_id !== subject.subjectId)) {
+          throw new AssignmentConflict('IDENTITY_REASSIGNED')
+        }
+        if (subject) {
+          const { rows: adopted } = await pgQuery(db, `UPDATE ok_console.access_assignments SET provider_id = $6, issuer = $7, subject_id = $8,
+              updated_at = clock_timestamp(), revision = revision + 1
+            WHERE environment_id = $1 AND tenant_id = $2 AND cluster_id = $3 AND method = $4 AND identity_id = $5 AND state <> 'Revoked'
+              AND subject_id IS NULL RETURNING ${COLUMNS}`,
+          [environmentId, tenantId, first.cluster_id, first.method, first.identity_id, subject.providerId, subject.issuer, subject.subjectId])
+          for (const row of adopted) await audit(db, row, { actorId, action: 'AssignmentReconciled', correlationId })
+        }
         const inserted = []
         for (const record of list) {
           // UAM-3a (036): an OIDC record carries the identity provider's immutable subject (provider, issuer, subject).

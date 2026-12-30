@@ -42,9 +42,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const LOCAL_PROVIDER = 'installation-local'
 const RBAC_API = '/apis/rbac.authorization.k8s.io/v1'
 
-/** The one Console ServiceAccount of an identity on a cluster (deterministic; 022 records keep their own name). */
-export const serviceAccountName = ({ environmentId, tenantId, clusterId, method, identityId }) =>
-  `ok-dev-${createHash('sha256').update(JSON.stringify(['ok-access-sa:v1', environmentId, tenantId, clusterId, method, identityId])).digest('hex').slice(0, 12)}`
+/**
+ * The one Console ServiceAccount of an identity on a cluster (deterministic; 022 records keep their own name). UAM-3a:
+ * a subject-bound record's ServiceAccount is named from the identity provider subject, never from the Console identity
+ * alone, so an identity pointed at another person can never land on the earlier person's ServiceAccount.
+ */
+export const serviceAccountName = ({ environmentId, tenantId, clusterId, method, identityId, subject }) =>
+  `ok-dev-${createHash('sha256').update(JSON.stringify(subject
+    ? ['ok-access-sa:v2', environmentId, tenantId, clusterId, method, subject.providerId, subject.issuer, subject.subjectId]
+    : ['ok-access-sa:v1', environmentId, tenantId, clusterId, method, identityId])).digest('hex').slice(0, 12)}`
+const sameSubject = (row, subject) => row.provider_id === subject.providerId && row.issuer === subject.issuer && row.subject_id === subject.subjectId
 /** The RoleBinding name of a record in each of its namespaces (022 records: the ServiceAccount's name). */
 export const bindingNameOf = row => row.binding_name ?? row.service_account
 const newBindingName = (serviceAccount, id) => `${serviceAccount}-${id.replaceAll('-', '').slice(0, 8)}`
@@ -462,11 +469,15 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
         }
       }
       const live = await store.live({ clusterId, method, identityId })
+      // UAM-3a (independent qualification B1): one ServiceAccount belongs to one person. A live record of this identity
+      // bound to another subject means the identity now names someone else (a re-pointed subjects.json entry, a reused
+      // email or username): refuse until the earlier person's access is removed, never share their ServiceAccount.
+      if (live.some(row => row.subject_id && !(subject && sameSubject(row, subject)))) throw new AssignmentError(409, 'IDENTITY_REASSIGNED')
       const holder = live.find(row => row.service_account_uid && ['Applied', 'Pending'].includes(row.state))
       // Never extend access of a ServiceAccount instance that is gone (OK-269 C): remove the broken access first.
       if (holder && brokenOf(holder, observed)) throw new AssignmentError(409, 'SERVICE_ACCOUNT_MISSING')
       const serviceAccount = holder?.service_account ?? live[0]?.service_account ??
-        serviceAccountName({ environmentId, tenantId, clusterId, method, identityId })
+        serviceAccountName({ environmentId, tenantId, clusterId, method, identityId, subject })
       const records = (namespaces ?? [null]).map(namespace => {
         const id = randomUUID()
         return { id, cluster_id: clusterId, method, identity_id: identityId, scope: namespace ? 'Namespace' : 'All', namespace, preset: level,

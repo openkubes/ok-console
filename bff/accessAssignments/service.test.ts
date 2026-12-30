@@ -62,6 +62,17 @@ function memoryStore({ environmentId = route.environmentId, tenantId = route.ten
       const taken = new Set([...rows.values()].filter(row => scoped(row) && row.cluster_id === first.cluster_id && row.method === first.method &&
         row.identity_id === first.identity_id && row.state !== 'Revoked').map(row => row.namespace ?? '*'))
       if (records.some(record => taken.has(record.namespace ?? '*'))) throw new AssignmentConflict('ALREADY_ASSIGNED')
+      // As the SQL store (B1): another subject among the identity's live records refuses; records without one are adopted.
+      const want = first.method === 'OIDC' ? (first as Row & { subject?: Record<string, string> }).subject : undefined
+      const mine = [...rows.values()].filter(row => scoped(row) && row.cluster_id === first.cluster_id && row.method === first.method &&
+        row.identity_id === first.identity_id && row.state !== 'Revoked')
+      if (mine.some(row => row.subject_id && (!want || row.provider_id !== want.providerId || row.issuer !== want.issuer || row.subject_id !== want.subjectId))) {
+        throw new AssignmentConflict('IDENTITY_REASSIGNED')
+      }
+      if (want) for (const row of mine.filter(item => !item.subject_id)) {
+        Object.assign(row, { provider_id: want.providerId, issuer: want.issuer, subject_id: want.subjectId, revision: (row.revision as number) + 1 })
+        audit.push({ action: 'AssignmentReconciled', id: row.id as string, state: row.state as string, actorId })
+      }
       return records.map(record => {
         const { subject, ...fields } = record as Row & { subject?: { providerId: string, issuer: string, subjectId: string } }
         const row = { ...fields, environment_id: environmentId, tenant_id: tenantId, owner: 'console', state: 'Pending', target_status: {},
@@ -961,5 +972,68 @@ describe('UAM-3a D5: explicitly named clusters', () => {
     void _single
     expect(await code(access.createMany(ACTOR, { ...rest, ...overrides }, 'corr'))).toBe('400 INVALID')
     expect(bindings(fake)).toEqual([])
+  })
+})
+
+describe('UAM-3a independent qualification B1: one ServiceAccount per person', () => {
+  const ISSUER = 'https://idp.example.test/realms/ok'
+  const X = '11111111-1111-4111-8111-111111111111'
+  const Y = '22222222-2222-4222-8222-222222222222'
+  const entries = new Map<string, Record<string, string>>([
+    [X, { id: X, provider_id: 'kc', subject_id: 'sub-x', state: 'Active', display_name: 'Alice (old)' }],
+    [Y, { id: Y, provider_id: 'kc', subject_id: 'sub-y', state: 'Active', display_name: 'Alice (new)' }],
+  ])
+  const directory = {
+    byId: async (key: string) => entries.get(key),
+    bySubject: async ({ providerId, subjectId }: Record<string, string>) => [...entries.values()].find(row => row.provider_id === providerId && row.subject_id === subjectId),
+    list: async () => [...entries.values()],
+  }
+  const mk = (sub: string) => federatedEntries([{ providerSubject: sub, identityId: 'alice', displayName: 'Alice', tenantIds: [route.tenantId], permissions: ['clusters.read'], assurance: ['Federated'] }],
+    { providerId: 'kc', environmentId: route.environmentId })
+  const oldPerson = { id: `oidc-user-${X}`, method: 'OIDC', providerId: 'kc', subjectId: 'sub-x' }
+  const newPerson = { id: 'alice', method: 'OIDC', providerId: 'kc', subjectId: 'sub-y' }
+
+  async function world() {
+    const state = { fed: mk('sub-x'), t: Date.now() }
+    const store = memoryStore()
+    const base = await setup({ store, now: () => state.t })
+    const access = createAccessAssignments({ store, profiles: base.profiles, writers: { get: (cluster: string) => (cluster === clusterId ? base.fake : undefined) },
+      fileEntries: [], federated: () => state.fed, environmentId: route.environmentId, tenantId: route.tenantId,
+      now: () => state.t, providerId: 'kc', oidcIssuer: ISSUER, directory })
+    return { state, store, access }
+  }
+
+  it('refuses an assignment for an identity re-pointed at another person while the earlier person has access', async () => {
+    const { state, store, access } = await world()
+    const { assignments: [r1] } = await access.create(ACTOR, assign({ method: 'OIDC', identityId: 'alice', namespaces: ['demo'] }), 'c')
+    expect(await store.get(r1.id)).toMatchObject({ subject_id: 'sub-x' })
+    state.fed = mk('sub-y')
+    state.t += 11_000
+    expect(await code(access.create(ACTOR, assign({ method: 'OIDC', identityId: 'alice', namespaces: ['team-a'], level: 'Editor' }), 'c'))).toBe('409 IDENTITY_REASSIGNED')
+    // The earlier person keeps exactly their own access; the new person gets nothing of it.
+    expect((await access.mapping(clusterId, oldPerson))?.serviceAccount?.name).toBe(r1.serviceAccount)
+    expect(await access.mapping(clusterId, newPerson)).toBeUndefined()
+    // Once the earlier access is removed, the new person's ServiceAccount is a different one.
+    await access.revoke(ACTOR, r1.id, 'r')
+    state.t += 11_000
+    const { assignments: [r2] } = await access.create(ACTOR, assign({ method: 'OIDC', identityId: 'alice', namespaces: ['team-a'] }), 'c')
+    expect(r2.serviceAccount).not.toBe(r1.serviceAccount)
+    expect(await access.mapping(clusterId, oldPerson)).toBeUndefined()
+  })
+
+  it('binds records from before 1.4.0 to their person at the first 1.4.0 assignment (adoption), so they never follow a re-pointed entry', async () => {
+    const { state, store, access } = await world()
+    const { assignments: [legacy] } = await access.create(ACTOR, assign({ method: 'OIDC', identityId: 'alice', namespaces: ['demo'] }), 'c')
+    // As written by 1.3.0: no subject.
+    Object.assign(store.rows.get(legacy.id)!, { provider_id: null, issuer: null, subject_id: null })
+    state.t += 11_000
+    const { assignments: [fresh] } = await access.create(ACTOR, assign({ method: 'OIDC', identityId: 'alice', namespaces: ['team-a'] }), 'c')
+    expect(fresh.serviceAccount).toBe(legacy.serviceAccount)
+    expect(await store.get(legacy.id)).toMatchObject({ provider_id: 'kc', issuer: ISSUER, subject_id: 'sub-x' })
+    expect(store.audit.some(item => item.action === 'AssignmentReconciled' && item.id === legacy.id)).toBe(true)
+    state.fed = mk('sub-y')
+    state.t += 11_000
+    expect(await access.mapping(clusterId, newPerson)).toBeUndefined()
+    expect((await access.mapping(clusterId, oldPerson))?.serviceAccount?.name).toBe(legacy.serviceAccount)
   })
 })

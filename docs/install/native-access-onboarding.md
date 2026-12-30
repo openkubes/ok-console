@@ -132,7 +132,11 @@ Editor is unchanged from earlier releases (see [access-setup.md](access-setup.md
 - Clusters configured in the kubeconfig profile file (`accessProfiles.existingSecret`) keep working unchanged. Their
   readiness shows *from the profile file*; the Console does not offer onboarding for them. One cluster has exactly one
   credential source.
-- Existing assignments and kubeconfigs keep working. Single sign-on assignments made earlier keep matching.
+- Existing assignments and kubeconfigs keep working. Single sign-on assignments made earlier keep matching the
+  `subjects.json` entry, as in 1.3.0, until the first 1.4.0 assignment for that person on the cluster: it binds them to
+  the person's subject (recorded in the audit), and from then on they never follow the entry. Before pointing a
+  `subjects.json` entry at another person, remove its access; while the earlier person still has access on a cluster,
+  a new assignment for the entry is refused there (*This user entry now belongs to another person*).
 - **Rolling back to 1.3.0** leaves the new tables (migrations 036 and 037) in place. 1.3.0 ignores Console-managed
   credentials, so clusters set up from the Console have no Native Access until rolling forward again; profile-file
   clusters keep working. Removals that were requested but not confirmed are not counted as access by 1.3.0 and are

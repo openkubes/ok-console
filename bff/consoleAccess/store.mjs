@@ -28,6 +28,29 @@ async function transaction(pool, fn) {
   }
 }
 
+// The identity of the database this Console is connected to (migration 033, console_access_fence). Components a managed
+// service restricts are null and not compared.
+const CURRENT_IDENTITY = `SELECT (SELECT oid FROM pg_database WHERE datname = current_database())::text AS database_oid,
+  'ok_console.console_access_grants'::regclass::oid::text AS grants_oid`
+const CURRENT_CONTROL = `SELECT (SELECT system_identifier::text FROM pg_control_system()) AS system_identifier,
+  substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8) AS timeline`
+const FENCE_COMPONENTS = { system_identifier: 'instance', timeline: 'timeline', database_oid: 'database', grants_oid: 'schema' }
+
+async function currentIdentity(db) {
+  const { rows: [identity] } = await pgQuery(db, CURRENT_IDENTITY)
+  let control = { system_identifier: null, timeline: null }
+  try { control = (await pgQuery(db, CURRENT_CONTROL)).rows[0] ?? control } catch { /* restricted: not compared */ }
+  return { ...control, ...identity }
+}
+
+/** Compares the recorded database identity with the current one; returns the names of the components that differ. */
+export function fenceDifferences(recorded, current) {
+  if (!recorded) return ['missing']
+  return Object.entries(FENCE_COMPONENTS)
+    .filter(([key]) => recorded[key] != null && current[key] != null && String(recorded[key]) !== String(current[key]))
+    .map(([, name]) => name)
+}
+
 export function createConsoleAccessStore(pool, { environmentId, tenantId, uuid = randomUUID }) {
   const audit = async (db, row, { actorId, action, correlationId }) => {
     const result = await pgQuery(db, `INSERT INTO ok_console.console_access_audit (grant_id, environment_id, tenant_id, actor_id, action,
@@ -101,6 +124,34 @@ export function createConsoleAccessStore(pool, { environmentId, tenantId, uuid =
           created.push(row)
         }
         return created
+      })
+    },
+
+    /**
+     * Whether this database is still the one Console access was recorded in. A restore, point-in-time recovery, failover
+     * to another timeline or a copy into another instance, database or schema differs: Console access is paused.
+     */
+    async fence() {
+      const current = await currentIdentity(pool)
+      const { rows: [recorded] } = await pgQuery(pool, `SELECT system_identifier, timeline, database_oid::text AS database_oid,
+          grants_oid::text AS grants_oid, recorded_by, recorded_at FROM ok_console.console_access_fence WHERE singleton`)
+      const differences = fenceDifferences(recorded, current)
+      return { paused: differences.length > 0, differences, recordedAt: recorded?.recorded_at ?? null, recordedBy: recorded?.recorded_by ?? null }
+    },
+
+    /** A Super Admin resumes Console access on this database after reviewing the grants; audited as 'Resumed'. */
+    async resume({ actorId, correlationId, authorize }) {
+      return transaction(pool, async (db) => {
+        if (authorize && await authorize(db) !== true) throw Object.assign(new Error('actor'), { status: 403, code: 'ACCESS_ACTOR_REFUSED' })
+        const current = await currentIdentity(db)
+        const { rowCount } = await pgQuery(db, `UPDATE ok_console.console_access_fence SET system_identifier = $1, timeline = $2,
+            database_oid = $3::oid, grants_oid = $4::oid, recorded_by = $5, recorded_at = clock_timestamp() WHERE singleton`,
+        [current.system_identifier, current.timeline, current.database_oid, current.grants_oid, actorId])
+        if (rowCount !== 1) throw new Error('The Console access fence is missing.')
+        const result = await pgQuery(db, `INSERT INTO ok_console.console_access_audit (environment_id, tenant_id, actor_id, action, correlation_id)
+          VALUES ($1, $2, $3, 'Resumed', $4)`, [environmentId, tenantId, actorId, correlationId ?? null])
+        if (result.rowCount !== 1) throw new Error('The Console access audit could not be written.')
+        return true
       })
     },
 

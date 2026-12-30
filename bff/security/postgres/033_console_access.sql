@@ -12,6 +12,11 @@
 --   scope never change. A withdrawn grant therefore cannot come back through a replay, a migration, an import or a
 --   rollback and roll-forward; granting again creates a new, audited record.
 -- console_access_audit: append-only, written in the same transaction as every change.
+-- console_access_fence: the identity of the database the grants were recorded in (PostgreSQL system identifier, WAL
+--   timeline, database OID and the grants table OID), recorded once by this migration and kept on every replay. A
+--   restore from a backup, a point-in-time recovery, a failover to another timeline or a copy into another instance or
+--   database no longer matches it: Console access then grants nothing until a Super Admin has reviewed the grants and
+--   resumed it (audited). A grant withdrawn after the backup was taken can therefore never come back silently.
 DO $migration$
 BEGIN
 
@@ -83,24 +88,51 @@ CREATE TRIGGER console_access_grant_final BEFORE INSERT OR UPDATE ON ok_console.
 
 CREATE TABLE IF NOT EXISTS ok_console.console_access_audit (
   id bigserial PRIMARY KEY,
-  grant_id uuid NOT NULL,
+  grant_id uuid,
   environment_id text NOT NULL,
   tenant_id text NOT NULL,
   actor_id text NOT NULL CHECK (length(actor_id) BETWEEN 1 AND 255),
-  action text NOT NULL CHECK (action IN ('Granted', 'Revoked', 'Superseded')),
-  method text NOT NULL,
-  provider_id text NOT NULL,
-  subject_id text NOT NULL,
-  cluster_id text NOT NULL,
-  namespace_scope text NOT NULL,
-  namespaces text[] NOT NULL,
-  level text NOT NULL,
+  action text NOT NULL CHECK (action IN ('Granted', 'Revoked', 'Superseded', 'Resumed')),
+  method text,
+  provider_id text,
+  subject_id text,
+  cluster_id text,
+  namespace_scope text,
+  namespaces text[],
+  level text,
   correlation_id text,
-  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  -- A grant change names its grant and principal; 'Resumed' (after a database recovery) names neither.
+  CONSTRAINT console_access_audit_subject CHECK ((action = 'Resumed') = (grant_id IS NULL)
+    AND (action = 'Resumed' OR (method IS NOT NULL AND provider_id IS NOT NULL AND subject_id IS NOT NULL AND cluster_id IS NOT NULL
+      AND namespace_scope IS NOT NULL AND namespaces IS NOT NULL AND level IS NOT NULL)))
 );
 CREATE INDEX IF NOT EXISTS console_access_audit_grant_idx ON ok_console.console_access_audit (grant_id);
+
+-- One row: the database identity Console access was recorded in (see the header). NULL components are unknown (a
+-- managed service may restrict them) and are not compared.
+CREATE TABLE IF NOT EXISTS ok_console.console_access_fence (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  system_identifier text,
+  timeline text,
+  database_oid oid NOT NULL,
+  grants_oid oid NOT NULL,
+  recorded_by text NOT NULL CHECK (length(recorded_by) BETWEEN 1 AND 255),
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+BEGIN
+  INSERT INTO ok_console.console_access_fence (system_identifier, timeline, database_oid, grants_oid, recorded_by)
+  SELECT (SELECT system_identifier::text FROM pg_control_system()), substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8),
+    (SELECT oid FROM pg_database WHERE datname = current_database()), 'ok_console.console_access_grants'::regclass::oid, 'migration'
+  ON CONFLICT (singleton) DO NOTHING;
+EXCEPTION WHEN insufficient_privilege OR feature_not_supported OR object_not_in_prerequisite_state THEN
+  INSERT INTO ok_console.console_access_fence (database_oid, grants_oid, recorded_by)
+  SELECT (SELECT oid FROM pg_database WHERE datname = current_database()), 'ok_console.console_access_grants'::regclass::oid, 'migration'
+  ON CONFLICT (singleton) DO NOTHING;
+END;
 
 END
 $migration$;
 -- Runtime grants (okdev: scripts/dev/okdev.sh; Helm: files/runtime-roles.sql): SELECT, INSERT, UPDATE on
--- federated_users and console_access_grants; INSERT on console_access_audit; USAGE on its sequence. No DELETE anywhere.
+-- federated_users and console_access_grants; SELECT, UPDATE on console_access_fence; INSERT on console_access_audit;
+-- USAGE on its sequence. No DELETE anywhere.

@@ -22,6 +22,7 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
   const [busy, setBusy] = useState<string>()
   const [assigning, setAssigning] = useState(false)
   const [confirming, setConfirming] = useState<ConsoleAccessGrant>()
+  const [resuming, setResuming] = useState(false)
   const [user, setUser] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [allNamespaces, setAllNamespaces] = useState(true)
@@ -73,6 +74,13 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
       reset(); setAssigning(false)
     } catch (failure) { fail(failure) } finally { setBusy(undefined) }
   }
+  const resume = async () => {
+    setBusy('resume'); setMessage(undefined)
+    try {
+      setView(await client.resumeConsoleAccess())
+      setMessage({ text: 'Console access is active again on this database. The listed grants apply on each user\'s next request.', error: false })
+    } catch (failure) { fail(failure); await load() } finally { setBusy(undefined); setResuming(false) }
+  }
   const revoke = async (grant: ConsoleAccessGrant) => {
     setBusy(grant.id); setMessage(undefined)
     try {
@@ -85,6 +93,17 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
     <div className="panel-title"><div><span className="eyebrow">Super Admin · {active.length} active</span><h2 id="console-access-title">Console access</h2></div>
       <button type="button" className="primary-button" aria-expanded={assigning} onClick={() => { setAssigning(!assigning); setMessage(undefined) }}>{assigning ? 'Cancel' : 'Assign Console access'}</button></div>
     <p>Choose what a user can see in the Console: a Local or single sign-on user, one or more clusters, all or selected namespaces, and the Viewer role. It applies on the user's next request, without a restart. It does not create a kubeconfig: kubectl access is managed separately under Cluster access.</p>
+    {view.paused && <div className="local-users-confirm" role="alert" aria-labelledby="console-access-paused-title">
+      <p id="console-access-paused-title"><strong>Console access is paused.</strong> This database is not the one the grants were
+        recorded in{view.paused.recordedAt ? ` on ${new Date(view.paused.recordedAt).toLocaleString()}` : ''}: it was restored from a backup,
+        recovered to an earlier point, failed over or moved. Grants removed after that backup was taken may be listed as active again.
+        Until you resume, no grant gives anyone access.</p>
+      <p>Review the list below and remove every grant that should not be active, then resume.</p>
+      {!resuming ? <button type="button" className="primary-button" disabled={busy !== undefined} onClick={() => setResuming(true)}>Review complete — resume Console access</button>
+        : <><p>Resume Console access with the {active.length} active {active.length === 1 ? 'grant' : 'grants'} listed below?</p>
+          <button type="button" className="primary-button" disabled={busy !== undefined} onClick={resume}>Resume</button>
+          <button type="button" className="secondary-button" disabled={busy !== undefined} onClick={() => setResuming(false)}>Cancel</button></>}
+    </div>}
     {waiting.length > 0 && <p className="local-users-hint" role="note">Signed in, waiting for access: {waiting.map(item => item.displayName).join(', ')}.</p>}
     {assigning && <form className="local-users-form local-users-assign" onSubmit={assign} aria-label="Assign Console access">
       <label><span>User</span><select value={user} onChange={event => setUser(event.target.value)} required>

@@ -32,6 +32,7 @@ const client = (overrides = {}) => ({
   consoleAccess: vi.fn(async () => undefined),
   grantConsoleAccess: vi.fn(async () => { throw new Error('not used') }),
   revokeConsoleAccess: vi.fn(async () => { throw new Error('not used') }),
+  resumeConsoleAccess: vi.fn(async () => { throw new Error('not used') }),
   ...overrides,
 })
 

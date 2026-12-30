@@ -140,7 +140,16 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
           createdAt: new Date(row.created_at).toISOString(), ...(row.revoked_at ? { revokedAt: new Date(row.revoked_at).toISOString() } : {}),
         }
       })
-      return { users: users.map(user => user.view), grants, levels: [...CONSOLE_ACCESS_LEVELS] }
+      const fence = await store.fence()
+      return { users: users.map(user => user.view), grants, levels: [...CONSOLE_ACCESS_LEVELS],
+        ...(fence.paused ? { paused: { differences: fence.differences, recordedAt: fence.recordedAt ? new Date(fence.recordedAt).toISOString() : null } } : {}) }
+    },
+
+    /** After a database recovery: a Super Admin has reviewed the grants and resumes Console access on this database. */
+    async resume(actor, correlationId) {
+      if (!(await store.fence()).paused) throw new ConsoleAccessError(409, 'ACCESS_NOT_PAUSED')
+      await store.resume({ actorId: actor.id, correlationId, authorize: actor.current })
+      return { resumed: true, ...(await this.view()) }
     },
 
     async grant(actor, input, correlationId) {
@@ -171,7 +180,10 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
       if (!subject || !['Local', 'OIDC'].includes(subject.method) || typeof subject.providerId !== 'string' || typeof subject.subjectId !== 'string') return []
       if (subject.method === 'OIDC' && subject.providerId !== providerId) return []
       if (subject.method === 'Local' && subject.providerId !== LOCAL_PROVIDER) return []
-      return effectiveGrants(await store.activeFor({ providerId: subject.providerId, subjectId: subject.subjectId }))
+      const rows = await store.activeFor({ providerId: subject.providerId, subjectId: subject.subjectId })
+      // A recovered or moved database grants nothing until a Super Admin has reviewed and resumed Console access.
+      if (!rows.length || (await store.fence()).paused) return []
+      return effectiveGrants(rows)
     },
 
     /**
@@ -194,7 +206,7 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
         if (authorization) return authorization
         if (entry?.state !== 'Active') return null
         const grants = await store.activeFor({ providerId, subjectId: claims.sub })
-        if (!grants.length) return { denied: 'ACCESS_PENDING' }
+        if (!grants.length || (await store.fence()).paused) return { denied: 'ACCESS_PENDING' }
         return {
           subject: { id: `oidc-user-${entry.id}`, providerId, subjectId: claims.sub, displayName: entry.display_name, method: 'OIDC', assurance: ['OIDC'] },
           scope: { environmentId, tenantIds: [tenantId] },

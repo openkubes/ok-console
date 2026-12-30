@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { createConsoleAccessStore } from './store.mjs'
+import { createConsoleAccessStore, fenceDifferences } from './store.mjs'
 
 const url = process.env.OK_CONSOLE_TEST_POSTGRES_URL
 const suite = url ? describe : describe.skip
@@ -37,6 +37,7 @@ suite('Console access on PostgreSQL (033)', () => {
       GRANT USAGE ON SCHEMA ok_console TO okaccess_runtime;
       GRANT SELECT, INSERT, UPDATE ON ok_console.federated_users, ok_console.console_access_grants TO okaccess_runtime;
       GRANT INSERT ON ok_console.console_access_audit TO okaccess_runtime;
+      GRANT SELECT, UPDATE ON ok_console.console_access_fence TO okaccess_runtime;
       GRANT USAGE ON SEQUENCE ok_console.console_access_audit_id_seq TO okaccess_runtime;`)
     const runtimeUrl = new URL(isolated)
     runtimeUrl.username = 'okaccess_runtime'
@@ -138,5 +139,59 @@ suite('Console access on PostgreSQL (033)', () => {
     const rows = (await admin.query('SELECT id, state FROM ok_console.console_access_grants ORDER BY created_at')).rows
     expect(rows).toEqual([{ id: kept.id, state: 'Active' }, { id: withdrawn.id, state: 'Revoked' }])
     expect(await store.activeFor({ providerId: PROVIDER, subjectId: 'sub-bob' })).toEqual([])
+    // A replay never re-records the fence: the migration's ON CONFLICT keeps the first identity.
+    expect(await store.fence()).toMatchObject({ paused: false, differences: [], recordedBy: 'migration' })
+  })
+
+  it('database recovery: a copy of the database pauses Console access until a Super Admin resumes it (audited)', async () => {
+    expect(await store.fence()).toMatchObject({ paused: false, recordedBy: 'migration' })
+    const [restoredLater] = await grant({ subjectId: 'sub-carol', clusterIds: ['cluster-c'] })
+    // "Backup": a byte copy of this database, then the grant is withdrawn in the original.
+    const copy = `${database}_copy`
+    await runtime.end(); await admin.end()
+    await maintenance.query(`CREATE DATABASE ${copy} TEMPLATE ${database}`)
+    const reopen = (name, user) => {
+      const target = new URL(url); target.pathname = `/${name}`
+      if (user) { target.username = 'okaccess_runtime'; target.password = 'disposable-runtime-only' }
+      return new pg.Pool({ connectionString: target.toString(), max: 2 })
+    }
+    admin = reopen(database); runtime = reopen(database, true)
+    store = createConsoleAccessStore(runtime, { environmentId: ENV, tenantId: TENANT })
+    await store.revoke(restoredLater.id, actor())
+    // "Restore": the Console now runs on the copy, where the withdrawn grant is still Active.
+    const copyRuntime = reopen(copy, true), copyAdmin = reopen(copy)
+    try {
+      const restored = createConsoleAccessStore(copyRuntime, { environmentId: ENV, tenantId: TENANT })
+      expect((await restored.activeFor({ providerId: PROVIDER, subjectId: 'sub-carol' })).map(row => row.id)).toEqual([restoredLater.id])
+      expect(await restored.fence()).toMatchObject({ paused: true, differences: ['database'], recordedBy: 'migration' })
+      // Replaying the migrations on start does not clear the pause.
+      for (const file of files) await copyAdmin.query(await readFile(new URL(file, directory), 'utf8'))
+      expect((await restored.fence()).paused).toBe(true)
+      // Only a Super Admin resumes, inside a transaction that rechecks the actor.
+      await expect(restored.resume(actor(async () => false))).rejects.toMatchObject({ code: 'ACCESS_ACTOR_REFUSED' })
+      expect((await restored.fence()).paused).toBe(true)
+      await restored.resume(actor())
+      expect(await restored.fence()).toMatchObject({ paused: false, differences: [], recordedBy: 'admin-1' })
+      expect((await copyAdmin.query(`SELECT action, grant_id, actor_id FROM ok_console.console_access_audit WHERE action = 'Resumed'`)).rows)
+        .toEqual([{ action: 'Resumed', grant_id: null, actor_id: 'admin-1' }])
+      // The runtime can neither delete the fence nor insert a second one.
+      await expect(copyRuntime.query('DELETE FROM ok_console.console_access_fence')).rejects.toMatchObject({ code: '42501' })
+      await expect(copyRuntime.query(`INSERT INTO ok_console.console_access_fence (database_oid, grants_oid, recorded_by) VALUES (1, 1, 'x')`))
+        .rejects.toMatchObject({ code: '42501' })
+    } finally {
+      await copyRuntime.end(); await copyAdmin.end()
+      await maintenance.query(`DROP DATABASE IF EXISTS ${copy}`)
+    }
+    // The original database was never paused.
+    expect((await store.fence()).paused).toBe(false)
+  })
+
+  it('compares only the identity components both sides know', () => {
+    const recorded = { system_identifier: '1', timeline: '00000001', database_oid: '5', grants_oid: '9' }
+    expect(fenceDifferences(recorded, { ...recorded })).toEqual([])
+    expect(fenceDifferences(recorded, { ...recorded, timeline: '00000002' })).toEqual(['timeline'])
+    expect(fenceDifferences(recorded, { ...recorded, system_identifier: '2', grants_oid: '10' })).toEqual(['instance', 'schema'])
+    expect(fenceDifferences({ ...recorded, system_identifier: null, timeline: null }, { ...recorded, system_identifier: '7', timeline: '9' })).toEqual([])
+    expect(fenceDifferences(undefined, recorded)).toEqual(['missing'])
   })
 })

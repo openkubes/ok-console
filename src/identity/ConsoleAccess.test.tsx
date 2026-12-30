@@ -88,6 +88,24 @@ describe('Console access (Super Admin)', () => {
     expect(await within(section).findByText('No Console access assigned yet.')).toBeInTheDocument()
   })
 
+  it('after a database recovery: says access is paused, keeps removal possible, and resumes only after confirmation', async () => {
+    const paused = { ...view, paused: { differences: ['database' as const], recordedAt: '2026-12-30T01:00:00Z' } }
+    const api = client({ consoleAccess: vi.fn(async () => paused), resumeConsoleAccess: vi.fn(async () => view) })
+    render(<ConsoleAccess client={api} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)
+    const section = await panel()
+    const banner = await within(section).findByRole('alert')
+    expect(banner).toHaveTextContent('Console access is paused.')
+    expect(banner).toHaveTextContent('Grants removed after that backup was taken may be listed as active again.')
+    expect(within(section).getByRole('button', { name: 'Remove Console access of Operator on prod-eu' })).toBeEnabled()
+    fireEvent.click(within(banner).getByRole('button', { name: 'Review complete — resume Console access' }))
+    expect(banner).toHaveTextContent('Resume Console access with the 1 active grant listed below?')
+    expect(fn(api, 'resumeConsoleAccess')).not.toHaveBeenCalled()
+    fireEvent.click(within(banner).getByRole('button', { name: 'Resume' }))
+    await waitFor(() => expect(fn(api, 'resumeConsoleAccess')).toHaveBeenCalledTimes(1))
+    expect(await within(section).findByRole('status')).toHaveTextContent('Console access is active again on this database.')
+    expect(within(section).queryByText('Console access is paused.', { exact: false })).not.toBeInTheDocument()
+  })
+
   it('stays hidden on an older BFF and ends the session on 401', async () => {
     const { container } = render(<ConsoleAccess client={client({ consoleAccess: vi.fn(async () => undefined) })} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)
     await waitFor(() => expect(container).toBeEmptyDOMElement())

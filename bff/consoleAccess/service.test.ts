@@ -15,6 +15,8 @@ const fakeStore = (overrides = {}) => ({
   recordSignIn: vi.fn(async ({ subjectId, displayName }) => row({ subject_id: subjectId, display_name: displayName })),
   federatedUsers: vi.fn(async () => [row()]),
   activeFor: vi.fn(async () => []),
+  fence: vi.fn(async () => ({ paused: false, differences: [], recordedAt: null, recordedBy: 'migration' })),
+  resume: vi.fn(async () => true),
   list: vi.fn(async () => []),
   grant: vi.fn(async (input) => input.clusterIds.map((clusterId: string) => grantRow({ cluster_id: clusterId }))),
   revoke: vi.fn(async () => grantRow({ state: 'Revoked', revoked_at: '2026-12-30T03:00:00Z' })),
@@ -104,6 +106,21 @@ describe('Console access service', () => {
     expect(store.activeFor).toHaveBeenCalledTimes(1)
     expect(CONSOLE_ACCESS_PERMISSIONS).not.toContain('inventory.all')
   })
+
+  it('grants nothing while the database is paused after a recovery, and shows the pause to the Super Admin', async () => {
+    const paused = vi.fn(async () => ({ paused: true, differences: ['database'], recordedAt: new Date('2026-12-30T01:00:00Z'), recordedBy: 'migration' }))
+    const store = fakeStore({ activeFor: vi.fn(async () => [grantRow()]), fence: paused })
+    expect(await service(store).grantsFor({ method: 'OIDC', providerId: PROVIDER, subjectId: 'sub-alice' })).toEqual([])
+    expect((await service(store).view()).paused).toEqual({ differences: ['database'], recordedAt: '2026-12-30T01:00:00.000Z' })
+    await service(store).resume(actor, 'c')
+    expect(store.resume).toHaveBeenCalledWith({ actorId: actor.id, correlationId: 'c', authorize: actor.current })
+    // An unpaused database has nothing to resume; a user without grants never reads the fence.
+    await expect(service(fakeStore()).resume(actor, 'c')).rejects.toMatchObject({ status: 409, code: 'ACCESS_NOT_PAUSED' })
+    const empty = fakeStore()
+    expect(await service(empty).grantsFor({ method: 'OIDC', providerId: PROVIDER, subjectId: 'sub-alice' })).toEqual([])
+    expect(empty.fence).not.toHaveBeenCalled()
+    expect((await service(fakeStore()).view()).paused).toBeUndefined()
+  })
 })
 
 describe('OIDC sign-in mapper', () => {
@@ -122,6 +139,11 @@ describe('OIDC sign-in mapper', () => {
     const store = fakeStore()
     expect(await mapper(store)({ sub: 'sub-alice', name: 'Alice' })).toEqual({ denied: 'ACCESS_PENDING' })
     expect(store.recordSignIn).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a granted but unmapped subject pending while the database is paused after a recovery', async () => {
+    const store = fakeStore({ activeFor: vi.fn(async () => [grantRow()]), fence: vi.fn(async () => ({ paused: true, differences: ['instance'] })) })
+    expect(await mapper(store)({ sub: 'sub-alice', name: 'Alice' })).toEqual({ denied: 'ACCESS_PENDING' })
   })
 
   it('signs a granted subject in with no stored permissions (derived per request)', async () => {

@@ -64,6 +64,7 @@ const ASSIGNMENT_ERRORS: Record<string, string> = {
   ACCESS_GRANT_UNKNOWN: 'That access was already removed. Reload the list.',
   ACCESS_ACTOR_REFUSED: 'Your account changed meanwhile. Sign in again.',
   ACCESS_CHANGED: 'Another administrator changed this access at the same moment. Reload and try again.',
+  ACCESS_NOT_PAUSED: 'Console access is already active. Reload the list.',
 }
 
 // UAM-1 (ADR-Platform-052): Console resource access. Users are addressed by an opaque key; raw IdP subjects never reach the browser.
@@ -71,7 +72,8 @@ export type ConsoleAccessUser = { key: string, displayName: string, source: 'Loc
   enabled: boolean, lastSignInAt?: string, email?: string }
 export type ConsoleAccessGrant = { id: string, user: string | null, displayName: string, source: 'Local' | 'Federated', clusterId: string,
   namespaceScope: 'All' | 'Selected', namespaces: string[], level: 'Viewer', state: 'Active' | 'Revoked', createdAt: string, revokedAt?: string }
-export type ConsoleAccessView = { users: ConsoleAccessUser[], grants: ConsoleAccessGrant[], levels: Array<'Viewer'> }
+export type ConsoleAccessPause = { differences: Array<'missing' | 'instance' | 'timeline' | 'database' | 'schema'>, recordedAt: string | null }
+export type ConsoleAccessView = { users: ConsoleAccessUser[], grants: ConsoleAccessGrant[], levels: Array<'Viewer'>, paused?: ConsoleAccessPause }
 export type ConsoleAccessInput = { user: string, clusterIds: string[], namespaceScope: 'All' | 'Selected', namespaces: string[], level: 'Viewer' }
 
 export const localUsersEnabled = localAccountsEnabled
@@ -148,6 +150,7 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
     },
     grantConsoleAccess: (input: ConsoleAccessInput) => request<ConsoleAccessView & { granted: string[] }>('grant-console-access', input),
     revokeConsoleAccess: (id: string) => request<ConsoleAccessView & { revoked: string }>('revoke-console-access', { id }),
+    resumeConsoleAccess: () => request<ConsoleAccessView & { resumed: true }>('resume-console-access', {}),
     changePassword: (currentPassword: string, newPassword: string) => request<{ changed: true }>('change-password', { currentPassword, newPassword }, 'Your account changed meanwhile. Sign in again.'),
   }
 }

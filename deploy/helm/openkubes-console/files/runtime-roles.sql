@@ -36,6 +36,7 @@ GRANT SELECT, INSERT ON ok_console.catalog_operation_events TO okdev_runtime;
 -- UAM-1 Console access (033): directory entries and grants are updated, never deleted; the audit is append-only.
 GRANT SELECT, INSERT, UPDATE ON ok_console.federated_users, ok_console.console_access_grants TO okdev_runtime;
 GRANT INSERT ON ok_console.console_access_audit TO okdev_runtime;
+GRANT SELECT, UPDATE ON ok_console.console_access_fence TO okdev_runtime;
 GRANT USAGE ON SEQUENCE ok_console.console_access_audit_id_seq TO okdev_runtime;
 -- The runtime already may lock enrollments here; owning the definer function grants it nothing more than it has.
 ALTER FUNCTION ok_console.native_lock_enrollment(text, uuid, uuid, text, text, text) OWNER TO okdev_runtime;

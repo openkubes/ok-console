@@ -196,7 +196,7 @@ describe('UAM-3a attended onboarding (Super Admin)', () => {
   const submission = { apiServer: 'https://192.0.2.20:6443', caSha256: 'a'.repeat(64), audience: 'https://kubernetes.default.svc.cluster.local',
     issuerUid: '00000000-0000-4000-8000-000000000002', writerUid: '00000000-0000-4000-8000-000000000003', tokensExpireAt: '2026-12-30T13:00:00Z',
     checks: ['claims', 'authenticated', 'cluster-uid', 'least-privilege', 'setup-matches'] }
-  const listWith = (onboarding: AssignmentList['onboarding'], cluster = notSetUp) => ({ ...ready, clusters: [...ready.clusters, cluster], onboarding })
+  const listWith = (onboarding: AssignmentList['onboarding'], cluster: AssignmentList['clusters'][number] = notSetUp) => ({ ...ready, clusters: [...ready.clusters, cluster], onboarding })
 
   it('starts onboarding with a fresh authentication and shows the owner script once', async () => {
     const api = client({ assignments: vi.fn(async () => listWith({ requests: [], profiles: [] })),

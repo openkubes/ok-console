@@ -39,6 +39,21 @@ const fn = (api: unknown, name: string) => (api as Record<string, ReturnType<typ
 const panel = async () => (await screen.findByRole('heading', { name: 'Cluster access' })).closest('section')!
 
 describe('Cluster access (Super Admin)', () => {
+  it('UAM-1 M4: the Console access panel shows the same Cluster access per user and follows changes made here', async () => {
+    const view = { levels: ['Viewer'], grants: [], users: [{ key: `local:${dev.id}`, displayName: 'dev-one', source: 'Local', origins: ['local'], enabled: true }] }
+    const api = client({ consoleAccess: vi.fn(async () => view), assignments: vi.fn()
+      .mockResolvedValueOnce(ready).mockResolvedValue({ ...ready, assignments: [everywhere] }) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const consoleAccess = (await screen.findByRole('heading', { name: 'Console access' })).closest('section')!
+    const devGroup = await within(consoleAccess).findByRole('region', { name: 'Console access of dev-one (Local)' })
+    await waitFor(() => expect(devGroup).toHaveTextContent('Cluster access (kubeconfig), managed separately under Cluster access: Editor in demo on native; Viewer in all namespaces except protected ones on native.'))
+    fireEvent.click(within(await panel()).getByRole('button', { name: /Remove access of dev-one.* in demo on native/ }))
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /Remove/ }))
+    await waitFor(() => expect(within(consoleAccess).getByRole('region', { name: 'Console access of dev-one (Local)' }))
+      .toHaveTextContent('managed separately under Cluster access: Viewer in all namespaces except protected ones on native.'))
+    expect(fn(api, 'revokeAssignment')).toHaveBeenCalledWith('a-1')
+  })
+
   it('lists access grouped by user and cluster with per-namespace status and the owner switch', async () => {
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={client()}/>)
     const section = await panel()

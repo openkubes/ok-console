@@ -95,6 +95,33 @@ describe('Console access (Super Admin)', () => {
     expect(within(await screen.findByRole('region', { name: 'Console access of Operator (Single sign-on)' })).getByRole('checkbox', { name: /See all clusters/ })).toBeChecked()
   })
 
+  it('shows each user\'s Cluster access read-only beside Console access, without managing it here', async () => {
+    const assignment = (over: Record<string, unknown>) => ({ id: 'a', clusterId: 'cluster-local', clusterName: 'local', method: 'OIDC', identityId: 'operator', scope: 'Namespace',
+      namespace: 'team-a', level: 'Viewer', serviceAccount: 'sa', owner: 'console', state: 'Applied', serviceAccountStatus: null, namespaces: [], createdBy: 'admin',
+      createdAt: '2026-12-30T00:00:00Z', revision: 1, ...over })
+    const native = { clusters: [], assignments: [
+      assignment({}),
+      assignment({ id: 'b', method: 'Local', identityId: '1', scope: 'All', namespace: null, level: 'Editor', state: 'Pending' }),
+      assignment({ id: 'c', namespace: 'team-b', state: 'Revoked' }),
+    ] } as never
+    render(<ConsoleAccess client={client()} onSessionEnded={vi.fn()} loadClusters={async () => clusters} native={native}/>)
+    const section = await panel()
+    const operator = await within(section).findByRole('region', { name: 'Console access of Operator (Single sign-on)' })
+    expect(operator).toHaveTextContent('Cluster access (kubeconfig), managed separately under Cluster access: Viewer in team-a on local.')
+    // A Local user with Cluster access but no Console access gets a group, and no control for Cluster access.
+    const admin = within(section).getByRole('region', { name: 'Console access of admin (Local)' })
+    expect(admin).toHaveTextContent('admin (Local): no Console access assigned. They see no resources in the Console.')
+    expect(admin).toHaveTextContent('Editor in all namespaces except protected ones on local (Pending).')
+    expect(within(admin).queryByRole('button')).toBeNull()
+    expect(within(section).queryByRole('region', { name: 'Console access of Alice (Single sign-on)' })).toBeNull()
+  })
+
+  it('hides the Cluster access summary when Cluster access is unavailable', async () => {
+    render(<ConsoleAccess client={client()} onSessionEnded={vi.fn()} loadClusters={async () => clusters} native={null}/>)
+    const operator = await within(await panel()).findByRole('region', { name: 'Console access of Operator (Single sign-on)' })
+    expect(operator).not.toHaveTextContent('Cluster access (kubeconfig)')
+  })
+
   it('removes a grant after confirmation', async () => {
     const api = client()
     render(<ConsoleAccess client={api} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)

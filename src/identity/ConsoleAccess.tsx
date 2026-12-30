@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { loadActivatedClusters, NAMESPACE, parseNamespaces, type ConsoleAccessCluster } from './consoleAccessClusters'
-import { ALL_CLUSTERS, LocalUsersError, type ConsoleAccessGrant, type ConsoleAccessUser, type ConsoleAccessView, type createLocalUsersClient } from './localUsersClient'
+import { ALL_CLUSTERS, LocalUsersError, type AccessAssignment, type AssignmentList, type ConsoleAccessGrant, type ConsoleAccessUser, type ConsoleAccessView, type createLocalUsersClient } from './localUsersClient'
 
 type Client = ReturnType<typeof createLocalUsersClient>
 
@@ -12,9 +12,16 @@ const scopeText = (grant: Pick<ConsoleAccessGrant, 'namespaceScope' | 'namespace
 // clusters (or All clusters, including clusters registered later), all or selected namespaces, and the Viewer role. The grant decides what the user sees in the Console and applies
 // on their next request. It never creates a kubeconfig: Kubernetes access stays managed separately (Cluster access).
 const defaultLoadClusters = () => loadActivatedClusters()
+// UAM-1 M4: Cluster access (Native Kubernetes Access) is the same Console identity: a Local account ID or a configured
+// single sign-on identity. Shown here read-only beside Console access; it is managed only under Cluster access.
+const nativeOf = (user: Pick<ConsoleAccessUser, 'key'>, list: AssignmentList | null | undefined) => (list?.assignments ?? [])
+  .filter(item => item.state !== 'Revoked' && user.key === `${item.method === 'Local' ? 'local' : 'config'}:${item.identityId}`)
+const nativeText = (item: AccessAssignment) => `${item.level} in ${item.namespace ?? 'all namespaces except protected ones'} on ${item.clusterName}${item.state === 'Applied' ? '' : ` (${item.state})`}`
 
-export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLoadClusters }: {
+export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLoadClusters, native }: {
   client: Client, onSessionEnded: () => void, loadClusters?: () => Promise<ConsoleAccessCluster[]>,
+  /** The Cluster access list as the Cluster access panel loaded it; null or absent hides the read-only summary. */
+  native?: AssignmentList | null,
 }) {
   const [view, setView] = useState<ConsoleAccessView | null>()
   const [clusters, setClusters] = useState<ConsoleAccessCluster[]>([])
@@ -55,8 +62,8 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
     key: first.user ?? first.id, label: userLabel(first), user: users.find(item => item.key === first.user),
     grants: active.filter(grant => (grant.user ?? grant.id) === (first.user ?? first.id)).sort((a, b) => order(a).localeCompare(order(b))),
   }))
-  // A user who sees all clusters keeps their group (and the switch) after their last grant is removed.
-  for (const item of users) if (item.seeAllClusters && !groups.some(group => group.key === item.key)) {
+  // A user who sees all clusters, or holds Cluster access, keeps a group (and the switch) without a Console grant.
+  for (const item of users) if ((item.seeAllClusters || nativeOf(item, native).length > 0) && !groups.some(group => group.key === item.key)) {
     groups.push({ key: item.key, label: userLabel(item), user: item, grants: [] })
   }
   const reset = () => { setUser(''); setSelected([]); setEveryCluster(false); setAllNamespaces(true); setNamespaceText('') }
@@ -153,7 +160,7 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
         {group.user && <label className="local-users-choice"><input type="checkbox" checked={group.user.seeAllClusters === true} disabled={busy !== undefined}
           onChange={event => seeAll(group.user!, event.target.checked)}/>
           <span><strong>See all clusters</strong> — also list the status of the clusters this user has no access to. No access to their resources.</span></label>}
-        {group.grants.length === 0 ? <p className="local-users-hint">{group.label}: no cluster assigned. They see no resources.</p> : <table>
+        {group.grants.length === 0 ? <p className="local-users-hint">{group.label}: no Console access assigned. They see no resources in the Console.</p> : <table>
         <caption>{group.label}</caption>
         <thead><tr><th scope="col">Cluster</th><th scope="col">Namespaces</th><th scope="col">Role</th><th scope="col">Since</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>{group.grants.map(grant => <tr key={grant.id}>
@@ -162,7 +169,11 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
           <td><button type="button" className="secondary-button" disabled={busy !== undefined} aria-label={`Remove Console access of ${grant.displayName} on ${clusterName(grant.clusterId)}`}
             onClick={() => setConfirming(grant)}>Remove</button></td>
         </tr>)}</tbody>
-      </table>}</div>)}
+      </table>}
+        {native && group.user && (() => {
+          const kubeconfig = nativeOf(group.user, native)
+          return <p className="local-users-hint">Cluster access (kubeconfig), managed separately under Cluster access: {kubeconfig.length ? kubeconfig.map(nativeText).join('; ') : 'none'}.</p>
+        })()}</div>)}
     {removed > 0 && <p className="local-users-hint">{removed} removed {removed === 1 ? 'grant is' : 'grants are'} kept for audit.</p>}
     {confirming && <div className="local-users-confirm" role="alertdialog" aria-labelledby="remove-console-access-title">
       <p id="remove-console-access-title">Remove Console access of {confirming.displayName} on {clusterName(confirming.clusterId)} ({scopeText(confirming)})? It applies on their next request. Kubeconfig access, if any, is not changed.</p>

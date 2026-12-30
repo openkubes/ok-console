@@ -61,10 +61,13 @@ export type OnboardingStart = { request: { id: string, clusterId: string, kind: 
   code: string, script: string }
 /** UAM-3a: why a requested removal is not confirmed yet. */
 export type RevocationPending = 'cluster-not-configured' | 'writer-not-configured' | 'writer-not-ready' | 'removal-unconfirmed'
+export type MultiClusterAssignmentInput = { method: 'Local' | 'OIDC', identityId: string, clusterIds: string[], level: AccessLevel } &
+  ({ namespaces: string[] } | { allNamespaces: true })
+export type ClusterAssignmentResult = { clusterId: string, assignments?: AccessAssignment[], applied?: boolean, error?: string, status?: number }
 export type AssignmentInput = { method: 'Local' | 'OIDC', identityId: string, clusterId: string, level: AccessLevel } &
   ({ namespaces: string[] } | { allNamespaces: true })
 
-const ASSIGNMENT_ERRORS: Record<string, string> = {
+export const ASSIGNMENT_ERRORS: Record<string, string> = {
   FILE_OWNED: 'This user already has access to this cluster through the declarative (file/GitOps) mapping, which takes precedence. Change it there.',
   ALREADY_ASSIGNED: 'This user already has access in one of these namespaces (or in all namespaces) on this cluster. Remove it first to change the level.',
   WRITER_NOT_CONFIGURED: 'This cluster has no Console writer configured, so access is read-only here.',
@@ -196,6 +199,8 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
       try { return await request<AssignmentList>('assignments') } catch (failure) { if (failure instanceof LocalUsersError && failure.status === 404 && !(failure.code && failure.code in ASSIGNMENT_ERRORS)) return undefined; throw failure }
     },
     assign: (input: AssignmentInput) => request<{ assignments: AccessAssignment[], applied: boolean }>('assign-access', input),
+    /** UAM-3a (D5): the same assignment on several explicitly named clusters, reported per cluster. */
+    assignMany: (input: MultiClusterAssignmentInput) => request<{ results: ClusterAssignmentResult[] }>('assign-access', input),
     startOnboarding: (input: { clusterId: string, audience?: string, superAdminClusterAdmin?: boolean, reauthentication: Reauthentication }) =>
       request<OnboardingStart>('start-native-onboarding', input),
     approveOnboarding: (id: string, reauthentication: Reauthentication) =>

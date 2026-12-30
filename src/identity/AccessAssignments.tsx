@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { ClusterReadinessList } from './ClusterReadiness'
 import { NativeOnboardingActions } from './NativeOnboarding'
-import { LocalUsersError, type AccessAssignment, type AccessLevel, type AssignmentList, type createLocalUsersClient, type Directory, type LocalUser, type RevocationPending } from './localUsersClient'
+import { ASSIGNMENT_ERRORS as ASSIGNMENT_ERROR_TEXT, LocalUsersError, type AccessAssignment, type AccessLevel, type AssignmentList, type createLocalUsersClient, type Directory, type LocalUser, type RevocationPending } from './localUsersClient'
 
 type Client = ReturnType<typeof createLocalUsersClient>
 type Identity = { key: string, method: 'Local' | 'OIDC', identityId: string, label: string }
@@ -63,6 +63,7 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
   const [clusterId, setClusterId] = useState('')
   const [all, setAll] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
+  const [also, setAlso] = useState<string[]>([])
   const [level, setLevel] = useState<AccessLevel>('Viewer')
 
   const fail = useCallback((failure: unknown) => {
@@ -82,12 +83,26 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
   const isAssignable = (item: AssignmentList['clusters'][number]) => item.assignable ?? item.writer === 'Ready'
   const writable = list.clusters.filter(isAssignable)
   const cluster = list.clusters.find(item => item.clusterId === clusterId)
-  const reset = () => { setIdentity(''); setClusterId(''); setAll(false); setSelected([]); setLevel('Viewer') }
+  const reset = () => { setIdentity(''); setClusterId(''); setAll(false); setSelected([]); setAlso([]); setLevel('Viewer') }
   const assign = async (event: FormEvent) => {
     event.preventDefault()
     const who = identities.find(item => item.key === identity)
     if (!who || !cluster || (!all && !selected.length)) return setMessage({ text: 'Choose a user, a cluster and at least one namespace.', error: true })
     setBusy('assign'); setMessage(undefined)
+    const scope = all ? { allNamespaces: true as const } : { namespaces: selected }
+    if (also.length) {
+      // UAM-3a (D5): each named cluster is applied and reported on its own.
+      try {
+        const { results } = await client.assignMany({ method: who.method, identityId: who.identityId, clusterIds: [cluster.clusterId, ...also], level, ...scope })
+        const nameOfCluster = (id: string) => list?.clusters.find(item => item.clusterId === id)?.clusterName ?? id
+        const done = results.filter(item => item.applied).map(item => nameOfCluster(item.clusterId))
+        const failed = results.filter(item => !item.applied).map(item => `${nameOfCluster(item.clusterId)} (${item.error ? (ASSIGNMENT_ERROR_TEXT[item.error] ?? item.error) : 'not applied'})`)
+        setMessage({ text: [done.length ? `${who.label} now has ${level} access on ${done.join(', ')}.` : '', failed.length ? `Not granted on ${failed.join('; ')}.` : ''].filter(Boolean).join(' '),
+          error: failed.length > 0 })
+        if (!failed.length) { reset(); setAssigning(false) }
+      } catch (failure) { fail(failure) } finally { setBusy(undefined); await load() }
+      return
+    }
     try {
       const { assignments, applied } = await client.assign({ method: who.method, identityId: who.identityId, clusterId: cluster.clusterId, level,
         ...(all ? { allNamespaces: true as const } : { namespaces: selected }) })
@@ -139,7 +154,7 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
     {assigning && <form className="local-users-form local-users-assign" onSubmit={assign} aria-label="Assign cluster access">
       <label><span>User</span><select value={identity} onChange={event => setIdentity(event.target.value)} required>
         <option value="">Choose a user…</option>{identities.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
-      <label><span>Cluster</span><select value={clusterId} onChange={event => { setClusterId(event.target.value); setSelected([]); setAll(false) }} required>
+      <label><span>Cluster</span><select value={clusterId} onChange={event => { setClusterId(event.target.value); setSelected([]); setAll(false); setAlso([]) }} required>
         <option value="">Choose a cluster…</option>{writable.map(item => <option key={item.clusterId} value={item.clusterId}>{item.clusterName}</option>)}</select></label>
       <fieldset className="local-users-namespaces" disabled={!cluster} aria-describedby="namespaces-help"><legend>Namespaces</legend>
         <label className="local-users-choice"><input type="checkbox" checked={all} onChange={event => { setAll(event.target.checked); setSelected([]) }}/><span>{ALL}</span></label>
@@ -148,6 +163,12 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
           <span>{item.name}{level === 'Editor' && !item.editor ? ` (Viewer only: ${reasonText(item.editorReason)})` : ''}</span></label>)}
         <p id="namespaces-help" className="local-users-hint">{cluster && !cluster.namespaces.length ? 'No assignable namespace observed yet.' : 'Protected namespaces (Kubernetes and platform system namespaces) are never offered.'}</p>
       </fieldset>
+      {cluster && writable.length > 1 && <fieldset className="local-users-namespaces" aria-describedby="also-help"><legend>Also apply to</legend>
+        {writable.filter(item => item.clusterId !== cluster.clusterId).map(item => <label key={item.clusterId} className="local-users-choice">
+          <input type="checkbox" checked={also.includes(item.clusterId)} onChange={() => setAlso(current => current.includes(item.clusterId)
+            ? current.filter(id => id !== item.clusterId) : [...current, item.clusterId])}/><span>{item.clusterName}</span></label>)}
+        <p id="also-help" className="local-users-hint">The same level and namespaces on each chosen cluster. Every cluster is named here; each is applied and reported on its own.</p>
+      </fieldset>}
       <fieldset><legend>Access level</legend>
         {(['Viewer', 'Editor'] as const).map(value => <label key={value} className="local-users-choice">
           <input type="radio" name="access-level" value={value} checked={level === value} onChange={() => setLevel(value)}/>

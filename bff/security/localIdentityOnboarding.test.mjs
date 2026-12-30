@@ -45,3 +45,14 @@ describe('Native Access onboarding operations', () => {
     expect(await run(crashing.self, 'disable-native-access', { clusterId: 'c', reauthentication: { password: 'p' } })).toBe('503')
   })
 })
+
+describe('UAM-3a D5 dispatch', () => {
+  it('assign-access with clusterIds goes to createMany; a single clusterId keeps the existing path', async () => {
+    const access = { create: vi.fn(async () => ({ applied: true })), createMany: vi.fn(async () => ({ results: [] })) }
+    const self = Object.assign(Object.create(LocalIdentity.prototype), { access: () => access, transaction: async (work) => work({}), actor: async () => ({ id: 'admin-1' }) })
+    await self.assignments('assign-access', context, { clusterIds: ['a', 'b'] }, 'corr')
+    await self.assignments('assign-access', context, { clusterId: 'a' }, 'corr')
+    expect(access.createMany).toHaveBeenCalledTimes(1)
+    expect(access.create).toHaveBeenCalledTimes(1)
+  })
+})

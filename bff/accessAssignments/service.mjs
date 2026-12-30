@@ -20,6 +20,8 @@ export const SERVICE_ACCOUNT_LABEL = 'access.openkubes.io/service-account'
 export const PRESETS = PRESET_ROLES
 export const LEVELS = Object.freeze(Object.keys(PRESET_ROLES))
 export const MAX_NAMESPACES_PER_REQUEST = 50
+// UAM-3a (D5): explicitly named clusters per multi-cluster assignment.
+export const MAX_CLUSTERS_PER_REQUEST = 20
 // Reasons a namespace is not bound (shown to the Super Admin as "Skipped").
 export const SKIP = Object.freeze({
   protected: 'protected', terminating: 'terminating', notFound: 'namespace-not-found',
@@ -406,6 +408,31 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     }
     if (!all && namespaces.some(item => isProtected(item, protectedNamespaces))) throw new AssignmentError(400, 'PROTECTED_NAMESPACE')
     return { method, identityId, clusterId, level, namespaces: all ? null : [...namespaces].sort() }
+  }
+
+  // UAM-3a (D5): one assignment on several explicitly named clusters. No wildcard and no "all clusters": every cluster
+  // is named by the Super Admin. Each cluster is applied independently with the same rules as a single assignment
+  // and reported on its own; one refused cluster never hides or undoes another.
+  async function createMany(actor, input, correlationId) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new AssignmentError(400, 'INVALID')
+    const { clusterIds, ...rest } = input
+    if ('clusterId' in rest || !Array.isArray(clusterIds) || !clusterIds.length || clusterIds.length > MAX_CLUSTERS_PER_REQUEST ||
+      clusterIds.some(id => typeof id !== 'string' || !id || id.length > 255) || new Set(clusterIds).size !== clusterIds.length) {
+      throw new AssignmentError(400, 'INVALID')
+    }
+    // Shape errors are the same for every cluster: refuse before any write.
+    parse({ ...rest, clusterId: clusterIds[0] })
+    const results = []
+    for (const clusterId of clusterIds) {
+      try {
+        const created = await create(actor, { ...rest, clusterId }, correlationId)
+        results.push({ clusterId, ...created })
+      } catch (error) {
+        if (!(error instanceof AssignmentError)) throw error
+        results.push({ clusterId, error: error.code, status: error.status })
+      }
+    }
+    return { results }
   }
 
   async function create(actor, input, correlationId) {
@@ -801,6 +828,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
         protectedNamespaces: [...protectedNamespaces], ...(onboardingView ? { onboarding: onboardingView } : {}) }
     },
     create,
+    createMany,
     revoke,
     revokeCluster,
     /** Whether every record on the cluster is confirmed removed (none live, none pending). */

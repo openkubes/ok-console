@@ -235,3 +235,26 @@ describe('UAM-3a attended onboarding (Super Admin)', () => {
     expect(await within(section).findByText(/Native Access on pull-b is active \(generation 1\)/)).toBeInTheDocument()
   })
 })
+
+describe('UAM-3a D5: assignment on several named clusters', () => {
+  it('applies the same access on each chosen cluster and reports each cluster', async () => {
+    const second = { ...ready.clusters[0], clusterId: 'cluster-pull-b', clusterName: 'pull-b' }
+    const api = client({ assignments: vi.fn(async () => ({ ...ready, clusters: [...ready.clusters, second] })),
+      assignMany: vi.fn(async () => ({ results: [{ clusterId: 'cluster-native', applied: true, assignments: [demo] },
+        { clusterId: 'cluster-pull-b', error: 'NAMESPACE_NOT_FOUND', status: 400 }] })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    fireEvent.click(await within(section).findByRole('button', { name: /Assign/ }))
+    const form = within(section).getByRole('form', { name: 'Assign cluster access' })
+    fireEvent.change(within(form).getByLabelText('User'), { target: { value: `Local:${dev.id}` } })
+    fireEvent.change(within(form).getByLabelText('Cluster'), { target: { value: 'cluster-native' } })
+    fireEvent.click(within(form).getByRole('checkbox', { name: 'demo' }))
+    fireEvent.click(within(within(form).getByRole('group', { name: 'Also apply to' })).getByRole('checkbox', { name: 'pull-b' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Assign access' }))
+    await waitFor(() => expect(fn(api, 'assignMany')).toHaveBeenCalledWith({ method: 'Local', identityId: dev.id, clusterIds: ['cluster-native', 'cluster-pull-b'],
+      level: 'Viewer', namespaces: ['demo'] }))
+    const alert = await within(section).findByRole('alert')
+    expect(alert).toHaveTextContent('dev-one (Local) now has Viewer access on native.')
+    expect(alert).toHaveTextContent('Not granted on pull-b (One of the chosen namespaces no longer exists.')
+  })
+})

@@ -934,3 +934,32 @@ describe('UAM-3a: federated identities bound to provider, issuer and immutable s
     expect((await access.entries()).map(entry => entry.identityId)).toEqual(['own-id'])
   })
 })
+
+describe('UAM-3a D5: explicitly named clusters', () => {
+  it('applies one assignment per named cluster and reports each cluster on its own', async () => {
+    const { access, fake } = await setup()
+    const { clusterId: _single, ...rest } = assign()
+    void _single
+    const { results } = await access.createMany(ACTOR, { ...rest, clusterIds: [clusterId, 'cluster-unknown'] }, 'corr')
+    expect(results).toHaveLength(2)
+    expect(results[0]).toMatchObject({ clusterId, applied: true })
+    expect(results[0].assignments[0]).toMatchObject({ clusterId, namespace: 'demo', level: 'Viewer' })
+    expect(results[1]).toEqual({ clusterId: 'cluster-unknown', error: 'UNKNOWN_CLUSTER', status: 404 })
+    expect(bindings(fake)).toHaveLength(1)
+  })
+
+  it.each([
+    ['no cluster', { clusterIds: [] }],
+    ['a duplicate cluster', { clusterIds: [clusterId, clusterId] }],
+    ['a single and a list', { clusterIds: [clusterId], clusterId }],
+    ['more than 20 clusters', { clusterIds: Array.from({ length: 21 }, (_, n) => `cluster-${n}`) }],
+    ['a wildcard-like value', { clusterIds: [''] }],
+    ['an invalid shape for every cluster', { clusterIds: [clusterId], namespaces: ['Not_A_Label'] }],
+  ])('refuses %s before any write', async (_, overrides) => {
+    const { access, fake } = await setup()
+    const { clusterId: _single, ...rest } = assign()
+    void _single
+    expect(await code(access.createMany(ACTOR, { ...rest, ...overrides }, 'corr'))).toBe('400 INVALID')
+    expect(bindings(fake)).toEqual([])
+  })
+})

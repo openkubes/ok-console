@@ -97,7 +97,8 @@ export class LocalIdentity {
     } }
     try {
       if (operation === 'assignments') return await access.list()
-      if (operation === 'assign-access') return await access.create(actor, input, correlationId)
+      // UAM-3a (D5): several explicitly named clusters at once, reported per cluster.
+      if (operation === 'assign-access') return await (input && typeof input === 'object' && 'clusterIds' in input ? access.createMany : access.create)(actor, input, correlationId)
       return await access.revoke(actor, input.id, correlationId)
     } catch (error) {
       if (error instanceof IdentityError) throw error

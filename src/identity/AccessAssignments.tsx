@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { ClusterReadinessList } from './ClusterReadiness'
-import { LocalUsersError, type AccessAssignment, type AccessLevel, type AssignmentList, type createLocalUsersClient, type Directory, type LocalUser } from './localUsersClient'
+import { LocalUsersError, type AccessAssignment, type AccessLevel, type AssignmentList, type createLocalUsersClient, type Directory, type LocalUser, type RevocationPending } from './localUsersClient'
 
 type Client = ReturnType<typeof createLocalUsersClient>
 type Identity = { key: string, method: 'Local' | 'OIDC', identityId: string, label: string }
-const STATE_CLASS: Record<AccessAssignment['state'], string> = { Applied: 'status-ready', Pending: 'status-pending', Failed: 'status-failed', Revoked: 'status-unknown' }
+const STATE_CLASS: Record<AccessAssignment['state'], string> = { Applied: 'status-ready', Pending: 'status-pending', Failed: 'status-failed', Revoking: 'status-pending', Revoked: 'status-unknown' }
+// UAM-3a: a requested removal is reported as confirmed only when Kubernetes showed every object absent.
+const PENDING_TEXT: Record<RevocationPending, string> = {
+  'cluster-not-configured': 'Native Access is no longer set up on this cluster',
+  'writer-not-configured': 'the cluster has no Console writer',
+  'writer-not-ready': 'the cluster cannot be reached or its writer is not ready',
+  'removal-unconfirmed': 'Kubernetes did not confirm every deletion yet',
+}
 const ALL = 'All namespaces (except protected)'
 
 const LEVEL_HELP: Record<AccessLevel, string> = {
@@ -35,15 +42,19 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
   /** UAM-1 M4: every loaded list (null when unavailable), so the Console access panel can show it per user, read-only. */
   onLoaded?: (list: AssignmentList | null) => void,
 }) {
-  const [list, setList] = useState<AssignmentList | null>()
   const [message, setMessage] = useState<{ text: string, error: boolean }>()
   const [busy, setBusy] = useState<string>()
   const [assigning, setAssigning] = useState(false)
   const [confirming, setConfirming] = useState<{ kind: 'remove', item: AccessAssignment } | { kind: 'revoke', user: LocalUser }>()
+  const [list, setList] = useState<AssignmentList | null>()
+  // UAM-3a: single sign-on users from subjects.json and from the user directory (signed in at least once), as the server
+  // lists them; an older server sends none, and the subjects.json entries are offered as before.
+  const configured = (directory?.federated ?? []).map(subject => ({ key: `OIDC:${subject.identityId}`, method: 'OIDC' as const, identityId: subject.identityId,
+    label: `${subject.displayName} (${subject.providerId})` }))
   const identities: Identity[] = [
     ...users.filter(user => user.enabled).map(user => ({ key: `Local:${user.id}`, method: 'Local' as const, identityId: user.id, label: `${user.username} (Local)` })),
-    ...(directory?.federated ?? []).map(subject => ({ key: `OIDC:${subject.identityId}`, method: 'OIDC' as const, identityId: subject.identityId,
-      label: `${subject.displayName} (${subject.providerId})` })),
+    ...(list?.federatedUsers ? list.federatedUsers.map(user => configured.find(item => item.identityId === user.identityId) ??
+      { key: `OIDC:${user.identityId}`, method: 'OIDC' as const, identityId: user.identityId, label: `${user.displayName} (single sign-on)` }) : configured),
   ]
   const nameOf = (item: { method: string, identityId: string }) => identities.find(identity => identity.method === item.method && identity.identityId === item.identityId)?.label
     ?? users.find(user => item.method === 'Local' && user.id === item.identityId)?.username ?? `${item.method} identity ${item.identityId}`
@@ -88,10 +99,11 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
   const remove = async (item: AccessAssignment) => {
     setBusy(item.id); setMessage(undefined)
     try {
-      const { revoked, assignment } = await client.revokeAssignment(item.id)
-      const pending = assignment.namespaces.filter(entry => entry.reason === 'removal-unconfirmed').map(entry => entry.name)
-      setMessage(revoked ? { text: `Removed ${item.level} access of ${nameOf(item)} in ${item.namespace ?? 'all namespaces'} on ${item.clusterName}.`, error: false }
-        : { text: `Removal is not confirmed yet${pending.length ? ` in ${pending.join(', ')}` : ''}. Try again.`, error: true })
+      const { revoked, assignment, pending } = await client.revokeAssignment(item.id)
+      const open = assignment.namespaces.filter(entry => entry.reason === 'removal-unconfirmed').map(entry => entry.name)
+      setMessage(revoked ? { text: `Removed ${item.level} access of ${nameOf(item)} in ${item.namespace ?? 'all namespaces'} on ${item.clusterName}. Kubernetes confirmed the removal.`, error: false }
+        : { text: `Removal requested, not confirmed yet: ${PENDING_TEXT[pending ?? 'removal-unconfirmed']}${open.length ? ` (${open.join(', ')})` : ''}. `
+          + 'The Console no longer grants this access and its kubeconfigs are being revoked; the Console completes the removal in Kubernetes as soon as it can and shows Removed only then.', error: true })
     } catch (failure) { fail(failure) } finally { setBusy(undefined); setConfirming(undefined); await load() }
   }
   // Revoke kubeconfigs: every active native kubeconfig of the user; their access (assignments) stays.
@@ -161,12 +173,14 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
                 return <tr key={item.id}>
                   <th scope="row">{item.scope === 'All' ? ALL : item.namespace}</th>
                   <td>{item.level}</td>
-                  <td><span className={`status ${STATE_CLASS[item.state]}`}>{item.state === 'Applied' ? (item.scope === 'All' ? `Applied in ${applied.length}` : applied.length ? 'Applied' : 'Skipped') : item.state}</span>
+                  <td><span className={`status ${STATE_CLASS[item.state]}`}>{item.state === 'Applied' ? (item.scope === 'All' ? `Applied in ${applied.length}` : applied.length ? 'Applied' : 'Skipped')
+                    : item.state === 'Revoking' ? 'Removal requested' : item.state}</span>
+                    {item.state === 'Revoking' && <small>Requested {item.revocationRequestedAt ? new Date(item.revocationRequestedAt).toLocaleString() : ''}; not confirmed by Kubernetes yet. The Console no longer grants it. To cut access at once, the cluster owner can delete ServiceAccount {item.serviceAccount} in namespace openkubes-access.</small>}
                     {item.scope === 'All' && applied.length > 0 && <small>{applied.map(entry => entry.name).join(', ')}</small>}
                     {other.map(entry => <small key={entry.name}>{entry.name}: {entry.status === 'Skipped' ? `skipped — ${reasonText(entry.reason)}` : `${entry.status.toLowerCase()}${entry.reason ? ` — ${reasonText(entry.reason)}` : ''}`}</small>)}</td>
                   <td>{canWrite && <button type="button" className="secondary-button" disabled={busy !== undefined}
                     aria-label={`Remove access of ${group.label} in ${item.scope === 'All' ? 'all namespaces' : item.namespace} on ${item.clusterName}`}
-                    onClick={() => setConfirming({ kind: 'remove', item })}>Remove access</button>}</td>
+                    onClick={() => setConfirming({ kind: 'remove', item })}>{item.state === 'Revoking' ? 'Retry removal' : 'Remove access'}</button>}</td>
                 </tr>
               })}</tbody>
             </table></div>

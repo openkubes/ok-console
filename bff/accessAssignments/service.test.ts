@@ -46,6 +46,8 @@ function memoryStore({ environmentId = route.environmentId, tenantId = route.ten
   const credentialsRetired: string[] = []
   const scoped = (row?: Row) => row && row.environment_id === environmentId && row.tenant_id === tenantId ? row : undefined
   const copy = (row?: Row) => row && structuredClone(row)
+  // The SQL store queues a ServiceAccount's credentials idempotently (only Starting/Issued ones change).
+  const retire = (uid: unknown) => { if (uid && !credentialsRetired.includes(uid as string)) credentialsRetired.push(uid as string) }
   return {
     rows, audit, credentialsRetired,
     localAccountEnabled: async (accountId: string) => localEnabled.includes(accountId),
@@ -61,8 +63,11 @@ function memoryStore({ environmentId = route.environmentId, tenantId = route.ten
         row.identity_id === first.identity_id && row.state !== 'Revoked').map(row => row.namespace ?? '*'))
       if (records.some(record => taken.has(record.namespace ?? '*'))) throw new AssignmentConflict('ALREADY_ASSIGNED')
       return records.map(record => {
-        const row = { ...record, environment_id: environmentId, tenant_id: tenantId, owner: 'console', state: 'Pending', target_status: {},
-          created_by: actorId, created_at: new Date(), revoked_at: null, revision: 1, service_account_uid: null }
+        const { subject, ...fields } = record as Row & { subject?: { providerId: string, issuer: string, subjectId: string } }
+        const row = { ...fields, environment_id: environmentId, tenant_id: tenantId, owner: 'console', state: 'Pending', target_status: {},
+          created_by: actorId, created_at: new Date(), revoked_at: null, revision: 1, service_account_uid: null,
+          provider_id: subject?.providerId ?? null, issuer: subject?.issuer ?? null, subject_id: subject?.subjectId ?? null,
+          revocation_requested_at: null, revocation_requested_by: null }
         rows.set(record.id as string, row)
         audit.push({ action: 'AssignmentStarted', id: record.id as string, state: 'Pending', actorId })
         return copy(row)
@@ -74,7 +79,18 @@ function memoryStore({ environmentId = route.environmentId, tenantId = route.ten
       Object.assign(row, { state: to, service_account_uid: row.service_account_uid ?? serviceAccountUid ?? null, target_status: targetStatus,
         revoked_at: to === 'Revoked' ? new Date() : null, revision: (row.revision as number) + 1 })
       audit.push({ action, id: key, state: to, actorId })
-      if ((to === 'Revoked' || (to === 'Failed' && clusterUid)) && serviceAccountDeleted) credentialsRetired.push(row.service_account_uid as string)
+      if ((to === 'Revoked' || (to === 'Failed' && clusterUid)) && serviceAccountDeleted) retire(row.service_account_uid)
+      return copy(row)
+    },
+    liveBySubject: async ({ clusterId: cluster, providerId, issuer, subjectId }: Record<string, string>) => [...rows.values()].filter(row => scoped(row) &&
+      row.cluster_id === cluster && row.method === 'OIDC' && row.provider_id === providerId && row.issuer === issuer && row.subject_id === subjectId &&
+      row.state !== 'Revoked').map(copy),
+    requestRevocation: async (key: string, { from = ['Pending', 'Applied', 'Failed'], actorId, serviceAccountDeleted = true }: { from?: string[], actorId: string, serviceAccountDeleted?: boolean }) => {
+      const row = scoped(rows.get(key))
+      if (!row || !from.includes(row.state as string)) return undefined
+      Object.assign(row, { state: 'Revoking', revocation_requested_at: new Date(), revocation_requested_by: actorId, revision: (row.revision as number) + 1 })
+      audit.push({ action: 'RevocationRequested', id: key, state: 'Revoking', actorId })
+      if (serviceAccountDeleted) retire(row.service_account_uid)
       return copy(row)
     },
     reconciled: async (key: string, { targetStatus, actorId }: Record<string, never>) => {
@@ -116,10 +132,11 @@ function fakeWriter({ ready = true } = {}) {
   ])
   const clusterBindings: unknown[] = [{ metadata: { name: 'discovery' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts' }] }]
   const externalBindings: unknown[] = []
-  const behaviour: { refuseRoleBinding?: boolean, keepOnDelete?: boolean, failDelete?: boolean, forbidBindingsList?: boolean, forbidServiceAccountList?: boolean } = {}
+  const behaviour: { refuseRoleBinding?: boolean, keepOnDelete?: boolean, failDelete?: boolean, forbidBindingsList?: boolean, forbidServiceAccountList?: boolean,
+    unavailable?: boolean } = {}
   return {
     calls, objects, behaviour, namespaces, clusterBindings, externalBindings,
-    ready: () => ready,
+    ready: () => ready && !behaviour.unavailable,
     writes: () => calls.filter(call => call.method !== 'GET'),
     call: async (request: Call) => {
       calls.push(request)
@@ -416,20 +433,42 @@ describe('direct access assignment: removal, ServiceAccount sharing and lifecycl
     expect(fake.objects.size).toBe(0)
   })
 
-  it('reports removal only when observed: an unconfirmed deletion keeps the record and is audited', async () => {
+  it('reports removal only when observed: an unconfirmed deletion is a pending request (UAM-3a), audited, never Revoked', async () => {
     const { access, fake, store } = await setup()
     const { assignments: [record] } = await access.create(ACTOR, assign(), 'c')
     fake.behaviour.keepOnDelete = true
     const stuck = await access.revoke(ACTOR, record.id, 'r1')
-    expect(stuck).toMatchObject({ revoked: false, assignment: { state: 'Applied', serviceAccountStatus: 'Present',
+    expect(stuck).toMatchObject({ revoked: false, requested: true, pending: 'removal-unconfirmed', assignment: { state: 'Revoking', serviceAccountStatus: 'Present',
       namespaces: [{ name: 'demo', status: 'Applied', reason: 'removal-unconfirmed' }] } })
+    expect(stuck.assignment.revocationRequestedAt).toEqual(expect.any(String))
+    // Requested: the Console stops granting it at once (R1), although Kubernetes still holds the objects.
+    expect(await access.entries()).toEqual([])
     fake.behaviour.keepOnDelete = false
     fake.behaviour.failDelete = true
     expect((await access.revoke(ACTOR, record.id, 'r2')).assignment).toMatchObject({ serviceAccountStatus: 'Unknown',
       namespaces: [{ name: 'demo', status: 'Failed', reason: 'removal-unconfirmed' }] })
     fake.behaviour.failDelete = false
     expect((await access.revoke(ACTOR, record.id, 'r3')).revoked).toBe(true)
-    expect(store.audit.map(entry => entry.action)).toEqual(['AssignmentStarted', 'AssignmentApplied', 'RevocationFailed', 'RevocationFailed', 'AssignmentRevoked'])
+    expect(store.audit.map(entry => entry.action)).toEqual(['AssignmentStarted', 'AssignmentApplied', 'RevocationRequested', 'RevocationFailed', 'RevocationFailed', 'AssignmentRevoked'])
+  })
+
+  it('UAM-3a: a removal requested while the writer is unavailable is recorded, reported pending and completed by the reconcile', async () => {
+    const { access, fake, store } = await setup()
+    const { assignments: [record] } = await access.create(ACTOR, assign(), 'c')
+    const uid = (await store.get(record.id))!.service_account_uid
+    fake.behaviour.unavailable = true
+    const pending = await access.revoke(ACTOR, record.id, 'r1')
+    expect(pending).toMatchObject({ revoked: false, requested: true, assignment: { state: 'Revoking' } })
+    expect(['writer-not-ready', 'removal-unconfirmed']).toContain(pending.pending)
+    expect(await access.entries()).toEqual([])
+    // The ServiceAccount goes with the record: its kubeconfigs are queued for revocation with the request.
+    expect(store.credentialsRetired).toContain(uid)
+    expect(fake.objects.size).toBeGreaterThan(0)
+    fake.behaviour.unavailable = false
+    await access.reconcile()
+    expect((await store.get(record.id))!.state).toBe('Revoked')
+    expect([...fake.objects.keys()].filter(key => key.includes('rolebindings') || key.includes('serviceaccounts'))).toEqual([])
+    expect(store.audit.map(entry => entry.action).slice(-1)).toEqual(['AssignmentRevoked'])
   })
 
   it('records Failed and leaves nothing behind when a RoleBinding is refused', async () => {
@@ -817,5 +856,81 @@ describe('Native Access readiness in the Cluster access list (UAM-3a)', () => {
     const { clusters } = await access.list()
     expect(clusters).toHaveLength(1)
     expect(clusters[0]).toMatchObject({ clusterId, state: 'Degraded', assignable: false })
+  })
+})
+
+describe('UAM-3a: federated identities bound to provider, issuer and immutable subject', () => {
+  const ISSUER = 'https://idp.example.test/realms/ok'
+  const DIR = '77777777-7777-4777-8777-777777777777'
+  const OWN_DIR = '88888888-8888-4888-8888-888888888888'
+  async function directorySetup({ issuer = ISSUER, store = memoryStore(), clock = { t: Date.now() } } = {}) {
+    const entries = new Map<string, Record<string, string>>([
+      [DIR, { id: DIR, provider_id: 'kc', subject_id: 'sub-dir', state: 'Active', display_name: 'Dana' }],
+      [OWN_DIR, { id: OWN_DIR, provider_id: 'kc', subject_id: 'sub-own', state: 'Active', display_name: 'Own (signed in)' }],
+    ])
+    const directory = {
+      byId: async (key: string) => entries.get(key),
+      bySubject: async ({ providerId, subjectId }: Record<string, string>) => [...entries.values()].find(row => row.provider_id === providerId && row.subject_id === subjectId),
+      list: async () => [...entries.values()],
+    }
+    const base = await setup({ store, now: () => clock.t })
+    const access = createAccessAssignments({ store, profiles: base.profiles, writers: { get: (cluster: string) => (cluster === clusterId ? base.fake : undefined) },
+      fileEntries: nativeAssignments(base.profiles, federated), federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId,
+      now: () => clock.t, providerId: 'kc', oidcIssuer: issuer, directory })
+    return { ...base, access, entries, clock }
+  }
+  const dana = { id: `oidc-user-${DIR}`, method: 'OIDC', providerId: 'kc', subjectId: 'sub-dir' }
+
+  it('assigns a directory user without subjects.json; the record carries provider, issuer and subject, never a name or email', async () => {
+    const { access, store } = await directorySetup()
+    const { assignments: [record] } = await access.create(ACTOR, assign({ method: 'OIDC', identityId: `oidc-user-${DIR}` }), 'c')
+    expect(record).toMatchObject({ identityId: `oidc-user-${DIR}`, subjectBound: true, state: 'Applied' })
+    expect(record).not.toHaveProperty('subjectId')
+    expect(await store.get(record.id)).toMatchObject({ provider_id: 'kc', issuer: ISSUER, subject_id: 'sub-dir' })
+    expect((await access.entries()).map(entry => entry.identityId)).toEqual([`oidc-user-${DIR}`])
+    expect(await access.mapping(clusterId, dana)).toMatchObject({ owner: 'console', namespace: 'demo' })
+    expect(await access.holdsNativeAccess({ providerId: 'kc', subjectId: 'sub-dir', identityId: dana.id })).toBe(true)
+    // The Console identity alone never matches: another subject presenting the same id gets nothing.
+    expect(await access.mapping(clusterId, { ...dana, subjectId: 'sub-other' })).toBeUndefined()
+    expect(await access.mapping(clusterId, { ...dana, providerId: 'other-idp' })).toBeUndefined()
+    expect((await access.list()).federatedUsers).toEqual(expect.arrayContaining([{ identityId: `oidc-user-${DIR}`, displayName: 'Dana', source: 'directory' }]))
+  })
+
+  it('a subjects.json user is keyed by its configured identity and also serves its directory sign-in; one ServiceAccount per person', async () => {
+    const { access, store } = await directorySetup()
+    const { assignments: [first] } = await access.create(ACTOR, assign({ method: 'OIDC', identityId: `oidc-user-${OWN_DIR}` }), 'c')
+    expect(first.identityId).toBe('own-id')
+    expect(await store.get(first.id)).toMatchObject({ subject_id: 'sub-own', issuer: ISSUER })
+    const { assignments: [second] } = await access.create(ACTOR, assign({ method: 'OIDC', identityId: 'own-id', namespaces: ['team-a'] }), 'c')
+    expect(second.serviceAccount).toBe(first.serviceAccount)
+    expect(new Set((await access.entries()).map(entry => entry.identityId))).toEqual(new Set(['own-id', `oidc-user-${OWN_DIR}`]))
+    // Listed once, under the identity it signs in as.
+    expect((await access.list()).federatedUsers?.filter((user: { displayName: string }) => user.displayName.startsWith('Own'))).toEqual([{ identityId: 'own-id', displayName: 'Own', source: 'configuration' }])
+  })
+
+  it('a disabled directory entry, an unknown entry or a changed issuer grants nothing (fail closed)', async () => {
+    const store = memoryStore()
+    const { access, entries, clock } = await directorySetup({ store })
+    await access.create(ACTOR, assign({ method: 'OIDC', identityId: `oidc-user-${DIR}` }), 'c')
+    expect(await code(access.create(ACTOR, assign({ method: 'OIDC', identityId: 'oidc-user-99999999-9999-4999-8999-999999999999' }), 'c'))).toBe('400 UNKNOWN_IDENTITY')
+    expect(await code(access.create(ACTOR, assign({ method: 'OIDC', identityId: 'dana@example.test' }), 'c'))).toBe('400 UNKNOWN_IDENTITY')
+    entries.get(DIR)!.state = 'Disabled'
+    clock.t += 11_000
+    expect(await access.entries()).toEqual([])
+    expect(await access.mapping(clusterId, dana)).toBeUndefined()
+    expect(await access.holdsNativeAccess({ providerId: 'kc', subjectId: 'sub-dir', identityId: dana.id })).toBe(false)
+    expect(await code(access.create(ACTOR, assign({ method: 'OIDC', identityId: `oidc-user-${DIR}`, namespaces: ['team-a'] }), 'c'))).toBe('400 UNKNOWN_IDENTITY')
+    entries.get(DIR)!.state = 'Active'
+    const moved = await directorySetup({ store, issuer: 'https://other-idp.example.test/realms/ok' })
+    expect(await moved.access.entries()).toEqual([])
+    expect(await moved.access.mapping(clusterId, dana)).toBeUndefined()
+  })
+
+  it('without a configured issuer only the unchanged subjects.json path remains (legacy records keep matching by identity)', async () => {
+    const { access, store } = await directorySetup({ issuer: '' })
+    expect(await code(access.create(ACTOR, assign({ method: 'OIDC', identityId: `oidc-user-${DIR}` }), 'c'))).toBe('400 UNKNOWN_IDENTITY')
+    const { assignments: [record] } = await access.create(ACTOR, assign({ method: 'OIDC', identityId: 'own-id' }), 'c')
+    expect(await store.get(record.id)).toMatchObject({ subject_id: null })
+    expect((await access.entries()).map(entry => entry.identityId)).toEqual(['own-id'])
   })
 })

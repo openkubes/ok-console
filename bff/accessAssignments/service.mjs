@@ -47,6 +47,11 @@ export const serviceAccountName = ({ environmentId, tenantId, clusterId, method,
 export const bindingNameOf = row => row.binding_name ?? row.service_account
 const newBindingName = (serviceAccount, id) => `${serviceAccount}-${id.replaceAll('-', '').slice(0, 8)}`
 
+// UAM-3a directory (1.3.0 federated_users): entries by ID and by (provider, subject). None: directory users are not offered.
+const NO_DIRECTORY = Object.freeze({ byId: async () => undefined, bySubject: async () => undefined, list: async () => [] })
+export const DIRECTORY_IDENTITY = /^oidc-user-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+const SUBJECT_TTL_MS = 10_000
+
 export class AssignmentError extends Error {
   constructor(status, code) { super('The access assignment request could not be completed.'); this.status = status; this.code = code }
 }
@@ -72,6 +77,10 @@ export const assignmentView = (row, clusterName) => ({
     .map(([name, value]) => ({ name, status: value.binding, ...(value.reason ? { reason: value.reason } : {}) })),
   createdBy: row.created_by, createdAt: new Date(row.created_at).toISOString(),
   ...(row.revoked_at ? { revokedAt: new Date(row.revoked_at).toISOString() } : {}), revision: Number(row.revision),
+  // UAM-3a: when removal was requested (Revoking: Kubernetes removal not yet confirmed), and whether the record is bound
+  // to the identity provider's subject. The subject itself is never sent to the browser.
+  ...(row.revocation_requested_at ? { revocationRequestedAt: new Date(row.revocation_requested_at).toISOString() } : {}),
+  ...(row.subject_id ? { subjectBound: true } : {}),
 })
 
 // Namespaces where a ServiceAccount holds any RBAC binding (a RoleBinding anywhere or a ClusterRoleBinding, to the
@@ -123,7 +132,8 @@ export function desiredBinding(row, namespace, observed, protectedNamespaces) {
  */
 export function createAccessAssignments({ store, profiles, writers, fileEntries = [], federated = () => [], environmentId, tenantId,
   protectedNamespaces = DEFAULT_PROTECTED_NAMESPACES, now = Date.now, onWithdrawn = () => {},
-  catalogue = async () => [], issuerHealth = () => undefined, sourceOf = () => 'ProfileFile', pendingOf = () => undefined }) {
+  catalogue = async () => [], issuerHealth = () => undefined, sourceOf = () => 'ProfileFile', pendingOf = () => undefined,
+  providerId, oidcIssuer, directory = NO_DIRECTORY }) {
   const withdrawn = (row) => { try { onWithdrawn(row.cluster_id, row.service_account) } catch { /* best effort; the assignment gate already denies */ } }
   // UAM-3a: profiles may change at runtime (Console-managed onboarding), so every use reads the current set.
   const currentProfiles = typeof profiles === 'function' ? profiles : () => profiles
@@ -233,6 +243,85 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
       subject.providerId !== LOCAL_PROVIDER && subject.tenantIds.includes(tenantId))
     return false
   }
+  // subjects.json entries of this installation's provider, environment and tenant.
+  const mappedSubjects = () => federated().filter(subject => subject.providerId !== LOCAL_PROVIDER && subject.environmentId === environmentId &&
+    subject.tenantIds.includes(tenantId) && (!providerId || subject.providerId === providerId))
+
+  /**
+   * UAM-3a (ADR-052 §16, founder requirement 2026-12-30): the Native Access target of an assignment request. A Local
+   * account by its enabled account row. A federated user by the identity provider's immutable subject (provider, issuer,
+   * subject; never an email or a username), named either by a subjects.json identity or by a directory entry
+   * (`oidc-user-<id>`). The record is keyed by the identity the subject signs in as (its subjects.json entry if one
+   * exists, else its directory entry) and carries the subject. A directory entry that is not Active refuses.
+   */
+  async function resolveTarget({ method, identityId }) {
+    if (method === 'Local') return await resolveIdentity({ method, identityId }) ? { method, identityId } : undefined
+    if (method !== 'OIDC') return undefined
+    let subject
+    const configured = mappedSubjects().find(item => item.identityId === identityId)
+    if (configured) subject = { providerId: configured.providerId, subjectId: configured.subjectId }
+    else {
+      const id = DIRECTORY_IDENTITY.exec(identityId)?.[1]
+      const row = id ? await directory.byId(id) : undefined
+      if (!row || row.state !== 'Active' || (providerId && row.provider_id !== providerId)) return undefined
+      subject = { providerId: row.provider_id, subjectId: row.subject_id }
+    }
+    // Without a configured issuer the subject cannot be bound: only the unchanged subjects.json path remains.
+    if (!oidcIssuer || typeof subject.subjectId !== 'string' || !subject.subjectId) return configured ? { method, identityId } : undefined
+    const entry = await directory.bySubject(subject)
+    if (entry && entry.state !== 'Active') return undefined
+    const mapped = mappedSubjects().find(item => item.providerId === subject.providerId && item.subjectId === subject.subjectId)
+    const signsInAs = mapped?.identityId ?? (entry ? `oidc-user-${entry.id}` : undefined)
+    return signsInAs ? { method, identityId: signsInAs, subject: { ...subject, issuer: oidcIssuer } } : undefined
+  }
+
+  // UAM-3a: the single sign-on users a Super Admin can assign: every subjects.json entry and every Active directory
+  // entry (signed in at least once), once each, under the identity they sign in as. Display names are never keys.
+  async function federatedUsers() {
+    const users = new Map()
+    for (const item of mappedSubjects()) {
+      users.set(JSON.stringify([item.providerId, item.subjectId]), { identityId: item.identityId, displayName: item.displayName ?? item.identityId, source: 'configuration' })
+    }
+    if (oidcIssuer) {
+      let rows = []
+      try { rows = await directory.list() } catch { rows = [] }
+      for (const row of rows) {
+        const key = JSON.stringify([row.provider_id, row.subject_id])
+        if (row.state !== 'Active' || users.has(key) || (providerId && row.provider_id !== providerId)) continue
+        users.set(key, { identityId: `oidc-user-${row.id}`, displayName: row.display_name, source: 'directory' })
+      }
+    }
+    return [...users.values()].sort((a, b) => a.displayName.localeCompare(b.displayName))
+  }
+
+  // The Console identities a subject-bound record serves now: the subject's subjects.json identity and its Active
+  // directory entry, only while the configured issuer is the record's. Cached for 10 s (the R1 freshness window).
+  const subjectCache = new Map()
+  async function identitiesOf(row) {
+    if (!row.subject_id) return [row.identity_id]
+    if (!oidcIssuer || row.issuer !== oidcIssuer || (providerId && row.provider_id !== providerId)) return []
+    const key = JSON.stringify([row.provider_id, row.subject_id])
+    const cached = subjectCache.get(key)
+    if (cached && now() - cached.at < SUBJECT_TTL_MS) return cached.ids
+    let ids = []
+    try {
+      const entry = await directory.bySubject({ providerId: row.provider_id, subjectId: row.subject_id })
+      if (!entry || entry.state === 'Active') {
+        const mapped = mappedSubjects().find(item => item.providerId === row.provider_id && item.subjectId === row.subject_id)
+        ids = [...new Set([mapped?.identityId, entry ? `oidc-user-${entry.id}` : undefined].filter(Boolean))]
+      }
+    } catch { ids = [] }
+    subjectCache.set(key, { at: now(), ids })
+    return ids
+  }
+  // Whether a record serves a session subject: a subject-bound record by provider, issuer and subject (and an Active
+  // directory state); an earlier record by its identity, exactly as before.
+  async function serves(row, subject) {
+    if (row.method !== subject.method) return false
+    if (!row.subject_id) return row.identity_id === subject.id
+    return subject.method === 'OIDC' && row.provider_id === subject.providerId && row.subject_id === subject.subjectId &&
+      (await identitiesOf(row)).includes(subject.id)
+  }
 
   // DELETE until Kubernetes answers NotFound (absence observed). Accepted is not absence: delete once more to confirm.
   async function remove(writer, path, uid) {
@@ -320,10 +409,16 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
   }
 
   async function create(actor, input, correlationId) {
-    const { method, identityId, clusterId, level, namespaces } = parse(input)
+    const parsed = parse(input)
+    const { clusterId, level, namespaces } = parsed
     const { profile, configured, writer } = writerOf(clusterId)
     if (!profile) throw new AssignmentError(404, 'UNKNOWN_CLUSTER')
-    if (!await resolveIdentity({ method, identityId })) throw new AssignmentError(400, 'UNKNOWN_IDENTITY')
+    const target = await resolveTarget(parsed)
+    if (!target) throw new AssignmentError(400, 'UNKNOWN_IDENTITY')
+    const { method, subject } = target
+    // An existing subject-bound record on this cluster keeps the person's identity and ServiceAccount.
+    const bound = subject ? (await store.liveBySubject({ clusterId, ...subject }))[0] : undefined
+    const identityId = bound?.identity_id ?? target.identityId
     // Declarative (file) record wins: the direct write is refused and reported.
     if (fileOwned(method, identityId, clusterId)) throw new AssignmentError(409, 'FILE_OWNED')
     if (!configured) throw new AssignmentError(409, 'WRITER_NOT_CONFIGURED')
@@ -347,7 +442,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
       const records = (namespaces ?? [null]).map(namespace => {
         const id = randomUUID()
         return { id, cluster_id: clusterId, method, identity_id: identityId, scope: namespace ? 'Namespace' : 'All', namespace, preset: level,
-          service_account: serviceAccount, binding_name: newBindingName(serviceAccount, id) }
+          service_account: serviceAccount, binding_name: newBindingName(serviceAccount, id), ...(subject ? { subject } : {}) }
       })
       let rows
       try {
@@ -412,44 +507,84 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     })
   }
 
-  // "Remove access": the record's RoleBindings, then the ServiceAccount when the identity holds no other live record on
-  // the cluster (its native kubeconfigs die with it). Kubeconfig revocation is a separate action and never touches records.
+  // "Remove access" (UAM-3a, ADR-052 §16: requested, pending and confirmed are distinct). First a durable request: the
+  // record stops counting for the Console at once (R1, kubeconfig issuance) and, when its ServiceAccount goes with it,
+  // the identity's kubeconfigs on the cluster are queued for revocation. Then the record's RoleBindings, and the
+  // ServiceAccount when the identity holds no other live record there, are deleted. Revoked is reported only once every
+  // object was observed absent; otherwise the request stays pending (Revoking) and the reconcile completes it when the
+  // cluster's writer is ready. Kubeconfig revocation alone is a separate action and never touches records.
+  async function removeObjects(writer, row, observed) {
+    const targets = new Set(Object.entries(namespaceStatus(row)).filter(([, value]) => ['Applied', 'Failed'].includes(value.binding)).map(([name]) => name))
+    if (row.namespace) targets.add(row.namespace)
+    const name = bindingNameOf(row)
+    // Bindings as Kubernetes holds them (by assignment label or name), and for an all-namespaces record whose create may
+    // have been interrupted, every observed namespace.
+    if (observed?.bindings) {
+      for (const [, item] of observed.bindings) {
+        if (item.metadata?.labels?.[ASSIGNMENT_ID] === row.id || (item.metadata?.name === name && (row.scope === 'All' || item.metadata.namespace === row.namespace))) {
+          targets.add(item.metadata.namespace)
+        }
+      }
+    }
+    if (row.scope === 'All' && (row.state === 'Pending' || (row.state === 'Revoking' && !observed?.bindings)) && observed?.namespaces) {
+      for (const namespace of observed.namespaces.keys()) targets.add(namespace)
+    }
+    const removal = {}
+    for (const namespace of [...targets].sort()) {
+      removal[namespace] = await remove(writer, rbPath(namespace, name))
+      if (removal[namespace] === 'Absent') observed?.bindings?.delete(`${namespace}/${name}`)
+    }
+    const others = (await store.live({ clusterId: row.cluster_id, method: row.method, identityId: row.identity_id }))
+      .filter(item => item.id !== row.id && item.service_account === row.service_account && holds(item))
+    const serviceAccountDeleted = others.length === 0
+    const serviceAccount = serviceAccountDeleted ? await remove(writer, saPath(row.service_account), row.service_account_uid ?? undefined) : 'Shared'
+    if (serviceAccount === 'Absent') {
+      observedCache.get(row.cluster_id)?.serviceAccounts?.delete(row.service_account)
+      observed?.serviceAccounts?.delete(row.service_account)
+    }
+    const removed = Object.values(removal).every(value => value === 'Absent') && ['Absent', 'Shared'].includes(serviceAccount)
+    const targetStatus = { serviceAccount, namespaces: Object.fromEntries(Object.entries(removal).map(([namespace, value]) =>
+      [namespace, value === 'Absent' ? { binding: 'Removed' } : { binding: value === 'Present' ? 'Applied' : 'Failed', reason: 'removal-unconfirmed' }])) }
+    return { removed, targetStatus, serviceAccountDeleted }
+  }
+
+  // Confirm a pending removal: Revoked with the observed per-target status, or the attempt audited (still Revoking).
+  async function confirmRemoval(writer, row, actorId, correlationId, observed) {
+    const { removed, targetStatus, serviceAccountDeleted } = await removeObjects(writer, row, observed)
+    if (!removed) return { row: await store.revocationFailed(row.id, { targetStatus, actorId, correlationId }) ?? row, revoked: false }
+    const revoked = await store.transition(row.id, { from: ['Revoking'], to: 'Revoked', targetStatus, actorId, action: 'AssignmentRevoked',
+      correlationId, clusterUid: byCluster().get(row.cluster_id)?.clusterUid, serviceAccountDeleted })
+    return { row: revoked ?? row, revoked: Boolean(revoked) }
+  }
+
   async function revoke(actor, id, correlationId) {
     if (typeof id !== 'string' || !UUID.test(id)) throw new AssignmentError(400, 'INVALID')
     const found = await store.get(id)
     if (!found || found.state === 'Revoked') throw new AssignmentError(404, 'NOT_FOUND')
     const { profile, configured, writer } = writerOf(found.cluster_id)
-    if (!configured) throw new AssignmentError(409, 'WRITER_NOT_CONFIGURED')
-    if (!writer) throw new AssignmentError(503, 'WRITER_NOT_READY')
-    const clusterName = profile.nativeIssuer.clusterName
+    const clusterName = profile?.nativeIssuer.clusterName
     return locked(lockKey(found.cluster_id, found.method, found.identity_id), async () => {
-      const row = await store.get(id)
+      let row = await store.get(id)
       if (!row || row.state === 'Revoked') throw new AssignmentError(404, 'NOT_FOUND')
       withdrawn(row)
-      const targets = new Set(Object.entries(namespaceStatus(row)).filter(([, value]) => ['Applied', 'Failed'].includes(value.binding)).map(([name]) => name))
-      if (row.namespace) targets.add(row.namespace)
-      // An interrupted all-namespaces record may have bound anywhere: look in every observed namespace.
-      if (row.scope === 'All' && row.state === 'Pending') {
-        try { for (const name of (await observe(row.cluster_id, writer, { fresh: true })).namespaces.keys()) targets.add(name) } catch { /* retried */ }
+      if (row.state !== 'Revoking') {
+        const others = (await store.live({ clusterId: row.cluster_id, method: row.method, identityId: row.identity_id }))
+          .filter(item => item.id !== row.id && item.service_account === row.service_account && holds(item))
+        const requested = await store.requestRevocation(id, { actorId: actor.id, correlationId, clusterUid: profile?.clusterUid,
+          serviceAccountDeleted: others.length === 0 })
+        if (!requested) throw new AssignmentError(404, 'NOT_FOUND')
+        row = requested
       }
-      const removal = {}
-      for (const namespace of [...targets].sort()) removal[namespace] = await remove(writer, rbPath(namespace, bindingNameOf(row)))
-      const others = (await store.live({ clusterId: row.cluster_id, method: row.method, identityId: row.identity_id }))
-        .filter(item => item.id !== row.id && ['Applied', 'Pending'].includes(item.state))
-      const serviceAccountDeleted = others.length === 0
-      const serviceAccount = serviceAccountDeleted ? await remove(writer, saPath(row.service_account), row.service_account_uid ?? undefined) : 'Shared'
-      if (serviceAccount === 'Absent') observedCache.get(row.cluster_id)?.serviceAccounts?.delete(row.service_account)
-      const removed = Object.values(removal).every(value => value === 'Absent') && ['Absent', 'Shared'].includes(serviceAccount)
-      const targetStatus = { serviceAccount, namespaces: Object.fromEntries(Object.entries(removal).map(([name, value]) =>
-        [name, value === 'Absent' ? { binding: 'Removed' } : { binding: value === 'Present' ? 'Applied' : 'Failed', reason: 'removal-unconfirmed' }])) }
-      if (!removed) {
-        const failed = await store.revocationFailed(id, { targetStatus, actorId: actor.id, correlationId })
-        return { assignment: assignmentView(failed ?? row, clusterName), revoked: false }
+      // Pending: the cluster cannot be written now. The request stays durable; nothing is reported as removed.
+      if (!writer) {
+        return { assignment: assignmentView(row, clusterName), revoked: false, requested: true,
+          pending: !profile ? 'cluster-not-configured' : !configured ? 'writer-not-configured' : 'writer-not-ready' }
       }
-      const revoked = await store.transition(id, { from: ['Pending', 'Applied', 'Failed'], to: 'Revoked', targetStatus, actorId: actor.id,
-        action: 'AssignmentRevoked', correlationId, clusterUid: profile.clusterUid, serviceAccountDeleted })
-      if (!revoked) throw new AssignmentError(404, 'NOT_FOUND')
-      return { assignment: assignmentView(revoked, clusterName), revoked: true }
+      let observed
+      try { observed = await observe(row.cluster_id, writer, { fresh: true }) } catch { observed = undefined }
+      const result = await confirmRemoval(writer, row, actor.id, correlationId, observed)
+      return { assignment: assignmentView(result.row, clusterName), revoked: result.revoked, requested: true,
+        ...(result.revoked ? {} : { pending: 'removal-unconfirmed' }) }
     })
   }
 
@@ -546,6 +681,13 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     if (!writer) return
     const observed = await observe(clusterId, writer, { fresh: true })
     const rows = await store.forCluster(clusterId)
+    // UAM-3a: complete pending removals first (requested while the cluster could not be written, or unconfirmed).
+    for (const row of rows.filter(item => item.state === 'Revoking')) {
+      await locked(lockKey(row.cluster_id, row.method, row.identity_id), async () => {
+        const current = await store.get(row.id)
+        if (current?.state === 'Revoking') await confirmRemoval(writer, current, RECONCILER, randomUUID(), observed)
+      }).catch(() => {})
+    }
     const applied = rows.filter(row => row.state === 'Applied')
     if (observed.serviceAccounts) {
       const byServiceAccount = new Map()
@@ -629,7 +771,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
       const rows = await readiness()
       for (const row of rows) if (!names.has(row.clusterId) && row.clusterName) names.set(row.clusterId, row.clusterName)
       const managed = new Map(clusters().map(item => [item.clusterId, item]))
-      return { assignments: (await store.list()).map(row => assignmentView(row, names.get(row.cluster_id))),
+      return { assignments: (await store.list()).map(row => assignmentView(row, names.get(row.cluster_id))), federatedUsers: await federatedUsers(),
         clusters: rows.map(row => ({ ...row, ...(managed.get(row.clusterId) ?? { writer: 'NotConfigured', namespaces: [], levels: [...LEVELS], fullAdministration: false }),
           // Assignment needs a Ready cluster with a ready writer.
           assignable: row.state === READINESS.ready && managed.get(row.clusterId)?.writer === 'Ready' })),
@@ -641,10 +783,29 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     /** R1 entries (same shape as nativeAssignments): one per bound namespace. Fail closed: an unavailable store yields none. */
     async entries() {
       try {
-        return (await current(await effective())).flatMap(({ row, namespaces }) => namespaces.map(namespace => ({ method: row.method, identityId: row.identity_id,
-          clusterId: row.cluster_id, namespace, principal: { kind: 'ServiceAccount', name: row.service_account, uid: row.service_account_uid },
-          environmentId: row.environment_id, tenantId: row.tenant_id, owner: 'console' })))
+        const usable = await current(await effective())
+        const out = []
+        for (const { row, namespaces } of usable) {
+          for (const identityId of await identitiesOf(row)) {
+            for (const namespace of namespaces) out.push({ method: row.method, identityId, clusterId: row.cluster_id, namespace,
+              principal: { kind: 'ServiceAccount', name: row.service_account, uid: row.service_account_uid },
+              environmentId: row.environment_id, tenantId: row.tenant_id, owner: 'console' })
+          }
+        }
+        return out
       } catch { return [] }
+    },
+    /**
+     * UAM-3a D1: whether a federated subject holds effective Console-owned Native Access (a subject-bound Applied record
+     * whose issuer is the configured one and that serves the directory identity it signs in as). Fail closed.
+     */
+    async holdsNativeAccess({ providerId: provider, subjectId, identityId }) {
+      try {
+        for (const row of await effective()) {
+          if (row.method === 'OIDC' && row.subject_id && await serves(row, { method: 'OIDC', id: identityId, providerId: provider, subjectId })) return true
+        }
+        return false
+      } catch { return false }
     },
     /**
      * The native kubeconfig mapping of a session subject on a cluster, in the file account shape; none when absent. All
@@ -653,7 +814,9 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     async mapping(clusterId, subject) {
       if (!subject || !['Local', 'OIDC'].includes(subject.method) || typeof subject.id !== 'string') return undefined
       try {
-        const usable = await current((await effective()).filter(item => item.cluster_id === clusterId && item.method === subject.method && item.identity_id === subject.id))
+        const candidates = []
+        for (const item of await effective()) if (item.cluster_id === clusterId && await serves(item, subject)) candidates.push(item)
+        const usable = await current(candidates)
         const rows = usable.map(({ row }) => row)
         if (!rows.length || new Set(rows.map(row => row.service_account_uid)).size !== 1) return undefined
         const [first] = rows

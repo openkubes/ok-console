@@ -119,7 +119,9 @@ describe('Cluster access (Super Admin)', () => {
     const dialog = screen.getByRole('alertdialog')
     expect(dialog).toHaveTextContent('Remove Editor access of dev-one (Local) in demo on native?')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove access' }))
-    expect(await screen.findByText('Removal is not confirmed yet in demo. Try again.')).toBeInTheDocument()
+    // UAM-3a: requested, not confirmed; never reported as removed.
+    expect(await screen.findByText(/^Removal requested, not confirmed yet: Kubernetes did not confirm every deletion yet \(demo\)\./)).toBeInTheDocument()
+    expect(screen.queryByText(/Kubernetes confirmed the removal/)).not.toBeInTheDocument()
     expect(fn(api, 'revokeAssignment')).toHaveBeenCalledWith('a-1')
     expect(fn(api, 'revokeCredential')).not.toHaveBeenCalled()
   })

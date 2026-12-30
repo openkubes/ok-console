@@ -29,9 +29,13 @@ export type AccessLevel = 'Viewer' | 'Editor'
 export type NamespaceStatus = { name: string, status: 'Applied' | 'Skipped' | 'Failed' | 'Removed', reason?: string }
 export type AccessAssignment = {
   id: string, clusterId: string, clusterName: string, method: 'Local' | 'OIDC', identityId: string, scope: 'Namespace' | 'All', namespace: string | null,
-  level: AccessLevel, serviceAccount: string, owner: 'console', state: 'Pending' | 'Applied' | 'Failed' | 'Revoked',
+  level: AccessLevel, serviceAccount: string, owner: 'console', state: 'Pending' | 'Applied' | 'Failed' | 'Revoking' | 'Revoked',
   serviceAccountStatus: string | null, namespaces: NamespaceStatus[], createdBy: string, createdAt: string, revokedAt?: string, revision: number,
+  /** UAM-3a: removal requested (Revoking: Kubernetes removal not confirmed yet). */
+  revocationRequestedAt?: string, subjectBound?: boolean,
 }
+/** UAM-3a: a single sign-on user a Super Admin can assign (subjects.json entry or directory entry), under the identity they sign in as. */
+export type FederatedAssignee = { identityId: string, displayName: string, source: 'configuration' | 'directory' }
 /** An assignable namespace (never a protected one) and whether Editor may be granted there. */
 export type AssignableNamespace = { name: string, editor: boolean, editorReason?: string }
 /** Writer: NotConfigured (read-only), NotReady (temporarily unavailable) or Ready. fullAdministration: the owner's switch. */
@@ -42,7 +46,9 @@ export type ReadinessState = 'Ready' | 'NotSetUp' | 'WaitingForApproval' | 'Degr
 export type ReadinessAction = 'setup' | 'renew' | 'approve' | 'egress' | 'owner' | 'none'
 export type ClusterReadiness = { binding: 'Local' | 'Pull' | 'Outbound', state: ReadinessState, reasons: Array<{ reason: string, role?: 'issuer' | 'writer', cause?: string }>,
   action: ReadinessAction, source?: 'ProfileFile' | 'Console', apiServer?: string, audience?: string, credentialsExpireAt?: string, assignable: boolean }
-export type AssignmentList = { assignments: AccessAssignment[], clusters: AssignableCluster[], protectedNamespaces?: string[] }
+export type AssignmentList = { assignments: AccessAssignment[], clusters: AssignableCluster[], protectedNamespaces?: string[], federatedUsers?: FederatedAssignee[] }
+/** UAM-3a: why a requested removal is not confirmed yet. */
+export type RevocationPending = 'cluster-not-configured' | 'writer-not-configured' | 'writer-not-ready' | 'removal-unconfirmed'
 export type AssignmentInput = { method: 'Local' | 'OIDC', identityId: string, clusterId: string, level: AccessLevel } &
   ({ namespaces: string[] } | { allNamespaces: true })
 
@@ -161,7 +167,7 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
       try { return await request<AssignmentList>('assignments') } catch (failure) { if (failure instanceof LocalUsersError && failure.status === 404 && !(failure.code && failure.code in ASSIGNMENT_ERRORS)) return undefined; throw failure }
     },
     assign: (input: AssignmentInput) => request<{ assignments: AccessAssignment[], applied: boolean }>('assign-access', input),
-    revokeAssignment: (id: string) => request<{ assignment: AccessAssignment, revoked: boolean }>('revoke-access', { id }),
+    revokeAssignment: (id: string) => request<{ assignment: AccessAssignment, revoked: boolean, requested?: boolean, pending?: RevocationPending }>('revoke-access', { id }),
     // An older BFF answers 404: the Console access panel is then hidden.
     consoleAccess: async (): Promise<ConsoleAccessView | undefined> => {
       try { return await request<ConsoleAccessView>('console-access') } catch (failure) { if (failure instanceof LocalUsersError && failure.status === 404 && !failure.code) return undefined; throw failure }

@@ -13,8 +13,13 @@ import { serviceAccountPrincipal } from '../security/kubernetesDecisions.mjs'
 //   POST /api/console/v0/clusters/<id>/native-kubeconfig                 (CSRF; issues one credential)
 //   POST /api/console/v0/clusters/<id>/native-kubeconfig-revoke[?grant=] (CSRF; one or all of the caller's credentials)
 //   GET  /api/console/v0/clusters/<id>/native-kubeconfig-credentials
+//   GET  /api/console/v0/native-access/mine                              (UAM-3a: the clusters where the caller has Native Access)
 export const ACCESS_NAMESPACE = 'openkubes-access'
 const ROUTE = /^\/api\/console\/v0\/clusters\/(cluster-[a-z0-9-]{1,63})\/native-kubeconfig(-availability|-revoke|-credentials)?$/
+const MINE = '/api/console/v0/native-access/mine'
+// UAM-3a decision D1: a federated user with Native Access and no Console access holds only this permission. It lets the
+// session list and download its own kubeconfigs and releases no Console resource (R1 and every view need clusters.read).
+export const NATIVE_KUBECONFIG_PERMISSION = 'native.kubeconfig'
 
 const claimsOf = token => JSON.parse(Buffer.from(String(token).split('.')[1] ?? '', 'base64url').toString('utf8'))
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -110,8 +115,11 @@ const SUPER_ADMIN_SERVICE_ACCOUNT = 'ok-super-admin'
 
 export function createNativeAccess({ profiles, registry, store, kubeconfig, readCatalogue, authorize, sessions, expectedOrigin,
   environmentId, tenantId, now = Date.now, allowPeer = () => true, issuance = () => true, consoleMapping = async () => undefined }) {
-  const byCluster = new Map([...profiles.values()].filter(profile => profile.nativeIssuer).map(profile => [profile.nativeIssuer.clusterId, profile]))
+  // UAM-3a: profiles may change at runtime (Console-managed onboarding): every use reads the current set.
+  const currentProfiles = typeof profiles === 'function' ? profiles : () => profiles
+  const byCluster = () => new Map([...currentProfiles().values()].filter(profile => profile.nativeIssuer).map(profile => [profile.nativeIssuer.clusterId, profile]))
   const request = { permission: 'clusters.read', environmentId, tenantId }
+  const nativeOnly = { permission: NATIVE_KUBECONFIG_PERMISSION, environmentId, tenantId }
 
   // The authoritative target: the enabled profile with its ready issuer, verified by the kubeconfig service's native
   // fence (catalogue ownership, the one active enrollment of the pinned cluster UID, Pull or Outbound, with its pin,
@@ -125,7 +133,7 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
   //   `issuer-starting` / `cluster-not-current` (503, transient, safe to show): the issuer is not ready yet, or the
   //     cluster's observation is not current right now.
   async function resolveTarget(clusterId, incoming, context) {
-    const profile = byCluster.get(clusterId)
+    const profile = byCluster().get(clusterId)
     const native = profile?.nativeIssuer
     if (issuance() !== true || !native?.enabled || !kubeconfig) return { unavailable: 'not-offered' }
     // No issuer (stopped by a disabled or replaced profile) is not offered; an issuer that is not ready yet (seed, renewal)
@@ -185,7 +193,7 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     await consoleMapping(native.clusterId, subject)
   // An active, permitted account: a valid session with the existing kubeconfig permission, and an enabled Local account.
   const eligible = async (context) => Boolean(context?.subject && ['Local', 'OIDC'].includes(context.subject.method) &&
-    authorizeSecurityContext(context, request).allowed &&
+    (authorizeSecurityContext(context, request).allowed || authorizeSecurityContext(context, nativeOnly).allowed) &&
     (context.subject.method !== 'Local' || await store.accountEnabled(accountIdOf(context.subject))))
 
   async function issue(t, mapping, context, recheck, requestId) {
@@ -293,7 +301,7 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
   // Deletes pending anchors by UID, one cluster at a time and independently of the others. A grant is Revoked only
   // once its pinned anchor is confirmed absent: a UID-scoped DELETE answering NotFound (no Secret read access needed).
   async function reconcileCluster(clusterId) {
-    const profile = byCluster.get(clusterId)
+    const profile = byCluster().get(clusterId)
     if (!profile) return
     // Interrupted issuance: never minted from, never deleted by name. A known anchor UID is queued for deletion; an
     // unknown one needs the administrator cleanup of the journaled name.
@@ -332,9 +340,9 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
 
   // Local Cluster credentials whose binding no longer holds (another UID pin, or no enabled Local profile) are queued for
   // revocation first, on every pass, independently of any issuer; then every cluster's pass runs as before.
-  const localUid = [...byCluster.values()].find(profile => profile.nativeIssuer.local && profile.nativeIssuer.enabled)?.clusterUid ?? null
+  const localUid = () => [...byCluster().values()].find(profile => profile.nativeIssuer.local && profile.nativeIssuer.enabled)?.clusterUid ?? null
   const reconcile = async () => {
-    try { await store.retireLocal({ keepClusterUid: localUid, requestId: randomUUID() }) } catch { /* retried on the next pass */ }
+    try { await store.retireLocal({ keepClusterUid: localUid(), requestId: randomUUID() }) } catch { /* retried on the next pass */ }
     await Promise.allSettled(registry.clusters().map(clusterId => reconcileCluster(clusterId)))
   }
 
@@ -350,12 +358,41 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
     return { mapping }
   }
 
+  // UAM-3a: the enabled clusters where the caller has a Native Access mapping (file, Console-owned or the Super Admin
+  // switch), names only. The download itself goes through the per-cluster routes with every existing check.
+  async function mine(incoming, response) {
+    const send = (status, body) => {
+      response.writeHead(status, { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+        ...(body ? { 'Content-Type': 'application/json' } : {}) })
+      response.end(body)
+      return true
+    }
+    try {
+      const url = new URL(incoming.url ?? '/', 'https://console.invalid')
+      if (incoming.method !== 'GET' || url.search) return send(404)
+      if (!allowPeer(incoming.socket)) return send(403)
+      const context = await sessions.resolve(incoming.headers.cookie, { touch: false })
+      if (!await eligible(context)) return send(403)
+      const clusters = []
+      for (const profile of byCluster().values()) {
+        if (!profile.nativeIssuer.enabled) continue
+        if (await mappingFor(profile.nativeIssuer, context.subject)) clusters.push({ clusterId: profile.nativeIssuer.clusterId, clusterName: profile.nativeIssuer.clusterName })
+      }
+      clusters.sort((a, b) => a.clusterName.localeCompare(b.clusterName))
+      return send(200, JSON.stringify({ clusters }))
+    } catch {
+      if (!response.headersSent) return send(503)
+      response.destroy()
+      return true
+    }
+  }
+
   const personal = Object.freeze({
     /** The verified target and the personal mapping, or `{ refused }`: forbidden, not-offered, issuer-starting,
      * cluster-not-current, ambiguous or no-mapping. Same eligibility and fence as kubeconfig issuance. */
     async resolve(clusterId, incoming, context) {
       if (!await eligible(context)) return { refused: 'forbidden' }
-      const profile = byCluster.get(clusterId)
+      const profile = byCluster().get(clusterId)
       if (!profile?.nativeIssuer) return { refused: 'not-offered' }
       const chosen = await personalMapping(profile.nativeIssuer, context.subject)
       if (chosen.refused) return chosen
@@ -364,7 +401,7 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
       return { target: resolved.target, mapping: chosen.mapping }
     },
     /** The pinned cluster UID of a native cluster (for audit of refusals before a target is resolved). */
-    clusterUidOf: (clusterId) => byCluster.get(clusterId)?.clusterUid ?? null,
+    clusterUidOf: (clusterId) => byCluster().get(clusterId)?.clusterUid ?? null,
     /** The pinned API target of the resolved cluster, for requests with the personal token. */
     apiTarget: (t) => targetOf(t.profile),
     /**
@@ -408,11 +445,13 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
   })
 
   return {
-    clusters: () => [...byCluster.keys()],
+    clusters: () => [...byCluster().keys()],
     reconcile,
     personal,
     async handler({ request: incoming, response }) {
-      const match = ROUTE.exec(new URL(incoming.url ?? '/', 'https://console.invalid').pathname)
+      const pathname = new URL(incoming.url ?? '/', 'https://console.invalid').pathname
+      if (pathname === MINE) return mine(incoming, response)
+      const match = ROUTE.exec(pathname)
       if (!match) return false
       const requestId = randomUUID()
       const send = (status, body, headers = {}) => {
@@ -440,7 +479,7 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
           (incoming.headers['content-length'] !== undefined && incoming.headers['content-length'] !== '0'))) return send(403)
         // Revocation works for the caller's own grants even while the cluster is unready; nothing else does.
         if (revoke || suffix === '-credentials') {
-          const profile = byCluster.get(clusterId)
+          const profile = byCluster().get(clusterId)
           if (!profile?.nativeIssuer) return send(404)
           const accountId = accountIdOf(context.subject)
           if (suffix === '-credentials') return send(200, JSON.stringify({ credentials: await store.list(accountId, profile.clusterUid) }))
@@ -452,7 +491,7 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
         }
         // 404 NOT_PROVISIONED means exactly "no access for you on this cluster". Transient states answer 503
         // TEMPORARILY_UNAVAILABLE with a safe reason and Retry-After, so the page can say so and check again.
-        const profile = byCluster.get(clusterId)
+        const profile = byCluster().get(clusterId)
         const mapping = profile?.nativeIssuer ? await mappingFor(profile.nativeIssuer, context.subject) : undefined
         if (!mapping) return send(404, JSON.stringify({ error: { code: 'NOT_PROVISIONED' } }))
         const resolved = await resolveTarget(clusterId, incoming, context)

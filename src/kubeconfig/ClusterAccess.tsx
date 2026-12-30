@@ -58,7 +58,9 @@ const statusText = (method: Method, availability: Availability) => {
 
 // One panel for the three Get Kubeconfig models (Native, Local Gateway, Federated OIDC). Each model keeps its existing
 // route, issuance and revocation contract; the BFF decides availability and authorizes every request.
-export function ClusterAccess({ clusterId, preferLocal = false }: { clusterId: string; preferLocal?: boolean }) {
+// UAM-3a D1: `nativeOnly` shows only Native Kubernetes access (a session with Native Access and no Console access), with
+// the cluster's name as the heading; several panels may then share one page.
+export function ClusterAccess({ clusterId, preferLocal = false, nativeOnly = false, heading }: { clusterId: string; preferLocal?: boolean; nativeOnly?: boolean; heading?: string }) {
   const endpoint = `/api/console/v0/clusters/${encodeURIComponent(clusterId)}/kubeconfig`
   const endpoints: Record<Method, string> = {
     native: endpoint.replace(/kubeconfig$/, 'native-kubeconfig'),
@@ -115,6 +117,7 @@ export function ClusterAccess({ clusterId, preferLocal = false }: { clusterId: s
     void (async () => {
       await checkNative()
       if (controller.signal.aborted) return
+      if (nativeOnly) return
       if (preferLocal) await watchLocal()
       if (controller.signal.aborted) return
       set('federated', await check(endpoint))
@@ -125,7 +128,7 @@ export function ClusterAccess({ clusterId, preferLocal = false }: { clusterId: s
       window.clearInterval(interval)
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [endpoint, preferLocal])
+  }, [endpoint, preferLocal, nativeOnly])
 
   useEffect(() => {
     const urls = pendingUrls.current
@@ -229,11 +232,12 @@ export function ClusterAccess({ clusterId, preferLocal = false }: { clusterId: s
     }
   }
 
-  return <section className="panel cluster-access" aria-labelledby="cluster-access-title">
-    <div className="panel-title"><div><span className="eyebrow">Get kubeconfig</span><h2 id="cluster-access-title">Cluster access</h2></div></div>
+  const titleId = `cluster-access-title-${clusterId}`
+  return <section className="panel cluster-access" aria-labelledby={titleId}>
+    <div className="panel-title"><div><span className="eyebrow">Get kubeconfig</span><h2 id={titleId}>{heading ?? 'Cluster access'}</h2></div></div>
     <p className="cluster-access-intro">Kubernetes RBAC on this cluster stays the authority for every method: a kubeconfig grants exactly what your mapped Kubernetes identity may do.</p>
     <div className="cluster-access-methods">
-      {METHOD_ORDER.map(method => {
+      {METHOD_ORDER.filter(method => !nativeOnly || method === 'native').map(method => {
         const state = availability[method]
         const available = state.state === 'available'
         return <section key={method} className={`cluster-access-method${available ? ' is-available' : ''}`} aria-label={METHODS[method].title}>

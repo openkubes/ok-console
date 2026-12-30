@@ -14,7 +14,7 @@ import { createIssuerCustody } from '../nativeAccess/custody.mjs'
 import { createAccessAssignments } from '../accessAssignments/service.mjs'
 import { protectedNamespacesFrom } from '../accessAssignments/protectedNamespaces.mjs'
 import { createAssignmentStore } from '../accessAssignments/store.mjs'
-import { createNativeAccess } from '../nativeAccess/service.mjs'
+import { NATIVE_KUBECONFIG_PERMISSION, createNativeAccess } from '../nativeAccess/service.mjs'
 import { createNativeStore, nativeLocksReady } from '../nativeAccess/store.mjs'
 import { startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError } from './pgFailure.mjs'
@@ -421,8 +421,9 @@ export const createSessionRuntime = async ({
   // UAM-1 M1 (ADR-Platform-052): Console resource access grants, managed by Super Admins in the Console (PostgreSQL,
   // audited) and read for every decision, so they apply without a restart. The federated directory records every
   // verified OIDC sign-in. A database without migration 033 grants nothing and keeps the v1.2.7 behaviour.
+  const consoleAccessStore = createConsoleAccessStore(pool, { environmentId, tenantId })
   const consoleAccess = createConsoleAccess({
-    store: createConsoleAccessStore(pool, { environmentId, tenantId }),
+    store: consoleAccessStore,
     providerId: env.OK_CONSOLE_OIDC_ENABLED === 'true' ? env.OK_CONSOLE_OIDC_PROVIDER_ID : undefined,
     configured: () => directoryFederated,
     tenantId,
@@ -572,6 +573,9 @@ export const createSessionRuntime = async ({
         mapped: staticMapper,
         environmentId, tenantId, authorizationRevision,
         log: error => console.error(JSON.stringify({ event: 'FEDERATED_DIRECTORY_WRITE_FAILED', errorCode: startErrorCode(classifyPgError(error)) })),
+        // UAM-3a D1: read at sign-in time (the assignment service is wired after the cluster profiles load).
+        nativeAccessHeld: subject => accessAssignments?.holdsNativeAccess(subject) ?? false,
+        nativePermission: NATIVE_KUBECONFIG_PERMISSION,
       })
       // Cluster registration (terminal client) keeps the v1.2.7 rule: only configuration-mapped subjects with
       // clusters.register; Console access grants never authorize a registration.
@@ -839,7 +843,11 @@ export const createSessionRuntime = async ({
       accessAssignments = createAccessAssignments({ store: createAssignmentStore(localPool, { environmentId, tenantId }), profiles, writers,
         fileEntries: nativeAssigned, federated: () => directoryFederated, environmentId, tenantId, protectedNamespaces,
         onWithdrawn: (clusterId, serviceAccount) => decisions.forget?.(clusterId, serviceAccount),
-        catalogue: nativeCatalogue, issuerHealth: clusterId => issuerRegistry?.get(clusterId)?.health?.() })
+        catalogue: nativeCatalogue, issuerHealth: clusterId => issuerRegistry?.get(clusterId)?.health?.(),
+        // UAM-3a: federated users from the directory, bound to provider, issuer and immutable subject.
+        ...(env.OK_CONSOLE_OIDC_ENABLED === 'true' ? { providerId: env.OK_CONSOLE_OIDC_PROVIDER_ID, oidcIssuer: env.OK_CONSOLE_OIDC_ISSUER,
+          directory: { byId: id => consoleAccessStore.federatedUserById(id), bySubject: subject => consoleAccessStore.federatedUser(subject),
+            list: () => consoleAccessStore.federatedUsers() } } : {}) })
     }
     const consoleAssigned = async () => accessAssignments ? accessAssignments.entries() : []
     assignments = async () => [...nativeAssigned, ...await consoleAssigned(), ...await gatewayAssigned()]
@@ -868,7 +876,11 @@ export const createSessionRuntime = async ({
         return issuer.call(review)
       } })
       const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,
-        authorize: request => authorizer({ request, permission: 'clusters.read', touch: false }),
+        // UAM-3a D1: a Native-only session holds native.kubeconfig instead of clusters.read.
+        authorize: async request => {
+          const decision = await authorizer({ request, permission: 'clusters.read', touch: false })
+          return decision?.allowed ? decision : authorizer({ request, permission: NATIVE_KUBECONFIG_PERMISSION, touch: false })
+        },
         environmentId, tenantId, allowPeer: allowLocalPeer, issuance: () => nativeLock,
         consoleMapping: async (clusterId, subject) => accessAssignments?.mapping(clusterId, subject),
         store: createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, environmentId, tenantId, requireDurableAudit: kubernetesLocal }) })

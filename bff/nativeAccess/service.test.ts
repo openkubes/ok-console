@@ -168,10 +168,11 @@ async function setup({ superAdmin = false, ready = true, prepare = 'ok' as 'ok' 
     return { enrollment: { intent_id: id(1), route_id: route.id, connection_method: 'Pull', server_certificate: 'pin' } }
   } }
   let who = DEV
+  const grant = { permissions: ['clusters.read'] }
   const context = () => ({ apiVersion: SECURITY_CONTRACT_VERSION, kind: 'AuthorizationContext', sessionId: `sha256:${'a'.repeat(43)}`,
     authorizationRevision: `local:${who}:${store.accounts[who].revision}`,
     subject: { id: who, providerId: 'installation-local', subjectId: who, displayName: 'User', method: 'Local', assurance: [] },
-    permissions: ['clusters.read'], scope: { environmentId: route.environmentId, tenantIds: [route.tenantId] },
+    permissions: grant.permissions, scope: { environmentId: route.environmentId, tenantIds: [route.tenantId] },
     session: { idleExpiresAt: new Date(Date.now() + 600_000).toISOString(), absoluteExpiresAt: new Date(Date.now() + 600_000).toISOString() },
     csrfDigest: digestSessionValue(CSRF) })
   const access = createNativeAccess({ profiles, registry, store, kubeconfig, expectedOrigin: ORIGIN, readCatalogue: async () => ({}),
@@ -188,7 +189,14 @@ async function setup({ superAdmin = false, ready = true, prepare = 'ok' as 'ok' 
     return { status, headers, body, json: (() => { try { return JSON.parse(body) } catch { return undefined } })() }
   }
   const contextOf = (as = DEV) => { who = as; return context() }
-  return { access, call, cluster, store, state, mode, clock, contextOf, issuer }
+  const get = async (url: string, method = 'GET') => {
+    let status = 0
+    let body = ''
+    const response = { headersSent: false, destroy() {}, writeHead(s: number) { status = s }, end(b?: string) { body = b ?? '' } }
+    const handled = await access.handler({ request: { method, url, socket: {}, headers: { cookie: 'c', origin: ORIGIN } } as never, response: response as never })
+    return { handled, status, json: (() => { try { return JSON.parse(body) } catch { return undefined } })() }
+  }
+  return { access, call, cluster, store, state, mode, clock, contextOf, issuer, grant, get }
 }
 
 // A Console assignment of DEV on the cluster (as accessAssignments.mapping returns it); the test checks it never changes.
@@ -529,5 +537,27 @@ describe('catalog personal access', () => {
     await expect(mint({ ...target.issuer, call: async () => { throw new Error('ECONNRESET') } })).rejects.toMatchObject({ reason: 'anchor-unknown' })
     await expect(mint({ ...target.issuer, call: async () => ({ status: 403, json: {} }) })).rejects.toMatchObject({ reason: 'anchor-refused' })
     await expect(mint({ ...target.issuer, call: async () => ({ status: 500, json: {} }) })).rejects.toMatchObject({ reason: 'anchor-unknown' })
+  })
+})
+
+describe('UAM-3a D1: Native-only sessions and the own-clusters list', () => {
+  it('lists only the enabled clusters where the caller has Native Access, names only', async () => {
+    const { get } = await setup(assignment())
+    expect(await get('/api/console/v0/native-access/mine')).toEqual({ handled: true, status: 200, json: { clusters: [{ clusterId, clusterName: route.clusterName }] } })
+    const none = await setup()
+    expect((await none.get('/api/console/v0/native-access/mine')).json).toEqual({ clusters: [] })
+    expect((await none.get('/api/console/v0/native-access/mine', 'POST')).status).toBe(404)
+    expect((await none.get('/api/console/v0/native-access/mine?all=1')).status).toBe(404)
+  })
+
+  it('a session holding only native.kubeconfig may list, check and download its own kubeconfig; no other permission does', async () => {
+    const { get, call, grant } = await setup(assignment())
+    grant.permissions = ['native.kubeconfig']
+    expect((await get('/api/console/v0/native-access/mine')).json.clusters).toHaveLength(1)
+    expect((await call('GET', '-availability')).status).toBe(200)
+    expect((await call('POST')).status).toBe(200)
+    grant.permissions = ['platform.read']
+    expect((await get('/api/console/v0/native-access/mine')).status).toBe(403)
+    expect((await call('GET', '-availability')).status).toBe(403)
   })
 })

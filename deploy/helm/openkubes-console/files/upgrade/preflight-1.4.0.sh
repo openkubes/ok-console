@@ -35,10 +35,11 @@ failed=0 incompatible=0 review=0
 
 echo "OpenKubes Console 1.4.0 upgrade preflight: release $release in namespace $namespace"
 selector="app.kubernetes.io/name=openkubes-console,app.kubernetes.io/instance=$release,app.kubernetes.io/component=console"
-if ! deployment="$("${k[@]}" get deployment -l "$selector" -o jsonpath='{.items[0].metadata.name}')"; then
+if ! deployments="$("${k[@]}" get deployment -l "$selector" -o jsonpath='{.items[*].metadata.name}')"; then
   echo "ERROR  Could not list Deployments in $namespace (see the kubectl message above)."
   exit 1
 fi
+deployment="${deployments%% *}"
 if [ -z "$deployment" ]; then
   echo "ERROR  No Console Deployment of release $release found in namespace $namespace."
   exit 1

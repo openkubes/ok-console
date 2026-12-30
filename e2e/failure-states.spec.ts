@@ -51,7 +51,9 @@ for (const failure of ['forbidden', 'unavailable', 'incompatible'] as const) {
     await page.getByRole('button', { name: 'Enter Console' }).click()
 
     const alert = page.getByRole('alert')
-    await expect(alert).toContainText('Platform data is unavailable')
+    // UAM-1 M1: a single sign-on session (this prototype sign-in is federated) whose observation is FORBIDDEN has no
+    // Console access; every other failure keeps the generic view. Both stay bounded and correlation-bearing.
+    await expect(alert).toContainText(failure === 'forbidden' ? 'No Console access' : 'Platform data is unavailable')
     await expect(alert).toContainText(/Correlation ID corr-[0-9a-f-]+/)
     await expect(alert).not.toContainText(/stack|exception|postgres|observed-state|cookie|authorization header/i)
     if (failure === 'unavailable') await expect(page.getByRole('button', { name: 'Retry safely' })).toBeVisible()

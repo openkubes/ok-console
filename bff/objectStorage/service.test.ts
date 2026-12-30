@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { ObjectStorageRequestError } from './client.mjs'
-import { capacitySection, createObjectStorageService, infoMessage, MAX_BUCKETS, quotaOf, serverSection } from './service.mjs'
+import { bucketItems, capacitySection, createObjectStorageService, healthOf, infoMessage, MAX_BUCKETS, quotaOf, serverSection, usageSection } from './service.mjs'
 
 // Shapes of RustFS 1.1.0 (crates/madmin info_commands.rs, crates/data-usage data_usage.rs, ecstore bucket/quota),
 // reduced to what the overview reads plus fields that must never leave the BFF.
@@ -45,7 +45,8 @@ describe('object storage overview', () => {
       server: { status: 'observed', version: '1.1.0', uptimeSeconds: 7200, servers: { total: 1, online: 1 }, drives: { total: 1, online: 1, offline: 0 } },
       capacity: { status: 'observed', totalBytes: 1000, usedBytes: 250, freeBytes: 750 },
       usage: { status: 'observed', lastUpdate: '2026-12-30T20:00:00.000Z', complete: true, bucketCount: 2, objects: 5, bytes: 2048 },
-      buckets: { status: 'observed', truncated: false, items: [
+      // Bad_Name is not a bucket name: not shown, but counted.
+      buckets: { status: 'observed', truncated: false, unrecognized: 1, items: [
         { name: 'example-backups', sizeBytes: 2000, objects: 4, quota: { status: 'observed', bytes: 10_000, type: 'Hard' } },
         { name: 'z-archive', sizeBytes: 48, objects: 1, quota: { status: 'none' } },
       ] },
@@ -90,6 +91,77 @@ describe('object storage overview', () => {
     expect(client.getJson.mock.calls.filter(([path]) => String(path).includes('/get-bucket-quota?')).length).toBe(MAX_BUCKETS)
   })
 
+  // Finding 4 (Codex T5): missing, malformed or unrecognized responses are Unavailable, never empty or "no quota".
+  it.each([
+    ['a missing quota body', null], ['a non-object quota body', 'quota: 10'], ['an array', [10]], ['no quota field', { size: 10 }],
+    ['a string quota', { quota: '10' }], ['a negative quota', { quota: -1 }], ['a fractional quota', { quota: 1.5 }],
+  ])('reports %s as an unavailable quota, not as "no quota"', (_, payload) => {
+    expect(quotaOf(payload)).toEqual({ status: 'unavailable', reason: 'INVALID_RESPONSE' })
+  })
+
+  it.each([
+    ['a non-object body', 'not json'], ['an empty object', {}], ['an array', []],
+    ['a missing bucket map', { objects_total_count: 5 }], ['a bucket map that is an array', { buckets_usage: [] }],
+  ])('reports %s from datausageinfo as unavailable usage and buckets, not as an empty list', async (_, body) => {
+    const client = fakeClient({ '/rustfs/admin/v3/datausageinfo': body })
+    const overview = await createObjectStorageService({ client, now: () => NOW }).overview()
+    expect(overview.usage).toEqual({ status: 'unavailable', reason: 'INVALID_RESPONSE' })
+    expect(overview.buckets).toEqual({ status: 'unavailable', reason: 'INVALID_RESPONSE' })
+    expect(client.getJson.mock.calls.filter(([path]) => String(path).includes('get-bucket-quota')).length).toBe(0)
+  })
+
+  it('keeps valid empty and zero values: no buckets is an empty list, an empty bucket is 0', () => {
+    expect(bucketItems({ buckets_usage: {} })).toEqual({ items: [], unrecognized: 0 })
+    expect(bucketItems({ buckets_usage: { 'empty-bucket': { size: 0, objects_count: 0 } } }))
+      .toEqual({ items: [{ name: 'empty-bucket', sizeBytes: 0, objects: 0 }], unrecognized: 0 })
+    expect(usageSection(null, { buckets_usage: {}, objects_total_count: 0, objects_total_size: 0, buckets_count: 0 }))
+      .toMatchObject({ status: 'observed', bucketCount: 0, objects: 0, bytes: 0 })
+  })
+
+  it('shows a malformed bucket entry with unknown size and objects, never 0', () => {
+    expect(bucketItems({ buckets_usage: { 'odd-bucket': 'x', 'half-bucket': { size: '12' } } })).toEqual({
+      items: [{ name: 'half-bucket', sizeBytes: null, objects: null }, { name: 'odd-bucket', sizeBytes: null, objects: null }], unrecognized: 0 })
+  })
+
+  it('reads only 200 and 503 as readiness answers', () => {
+    expect(healthOf(200)).toEqual({ status: 'Ready' })
+    expect(healthOf(503)).toEqual({ status: 'NotReady' })
+    expect(healthOf(404)).toEqual({ status: 'Unavailable', reason: 'HTTP' })
+  })
+
+  // Finding 5 (Codex T5): one absolute deadline for the whole overview, all quota batches included.
+  it('stops at the overview deadline: open requests report TIMEOUT and later quota batches are not sent', async () => {
+    const many = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`bucket-${index}`, { size: 1, objects_count: 1 }]))
+    const client = fakeClient()
+    const signals: AbortSignal[] = []
+    client.getJson.mockImplementation(async (path: string, options?: { signal?: AbortSignal }) => {
+      if (options?.signal) signals.push(options.signal)
+      if (path === '/rustfs/admin/v3/info') return { info: INFO }
+      if (path === '/rustfs/admin/v3/datausageinfo') return { ...USAGE, buckets_usage: many }
+      return new Promise(() => {})   // a quota request that never answers and ignores its signal
+    })
+    const started = Date.now()
+    const overview = await createObjectStorageService({ client, now: () => NOW, deadlineMs: 50 }).overview()
+    expect(Date.now() - started).toBeLessThan(2_000)
+    const quotaCalls = client.getJson.mock.calls.filter(([path]) => String(path).includes('get-bucket-quota'))
+    expect(quotaCalls.length).toBe(4)   // the first batch only
+    expect(overview.buckets.status === 'observed' && overview.buckets.items.map(item => item.quota))
+      .toEqual(Array.from({ length: 10 }, () => ({ status: 'unavailable', reason: 'TIMEOUT' })))
+    expect(overview.server).toMatchObject({ status: 'observed' })
+    expect(signals.length).toBeGreaterThan(0)
+    expect(signals.every(signal => signal.aborted)).toBe(true)
+  })
+
+  it('bounds the first requests too: a hanging info request reports TIMEOUT', async () => {
+    const client = fakeClient()
+    client.getJson.mockImplementation(async (path: string) => (path === '/rustfs/admin/v3/info' ? new Promise(() => {}) : path === '/rustfs/admin/v3/datausageinfo'
+      ? USAGE : { quota: 0 }))
+    const overview = await createObjectStorageService({ client, now: () => NOW, deadlineMs: 50 }).overview()
+    expect(overview.server).toEqual({ status: 'unavailable', reason: 'TIMEOUT' })
+    expect(overview.capacity).toEqual({ status: 'unavailable', reason: 'TIMEOUT' })
+    expect(overview.health).toEqual({ status: 'Ready' })
+  })
+
   it('caches the overview briefly and shares one load between concurrent requests', async () => {
     let now = NOW.getTime()
     const client = fakeClient()
@@ -115,8 +187,8 @@ describe('object storage overview', () => {
     expect(capacitySection({ servers: [{ drives: [{ totalspace: 10, usedspace: -1, availspace: 5 }] }] }))
       .toEqual({ status: 'observed', totalBytes: 10, usedBytes: null, freeBytes: 5 })
     expect(quotaOf({ quota: 5, quotatype: 'hard' })).toEqual({ status: 'observed', bytes: 5, type: 'Hard' })
+    expect(quotaOf({ quota: 0, size: 0, rate: 0, requests: 0 })).toEqual({ status: 'none' })
     // The native route's size is usage: it must never be read as a limit.
-    expect(quotaOf({ bucket: 'b', quota: null, size: 123, quota_type: 'HARD' })).toEqual({ status: 'none' })
-    expect(quotaOf(null)).toEqual({ status: 'none' })
+    expect(quotaOf({ bucket: 'b', quota: null, size: 123, quota_type: 'HARD' })).toEqual({ status: 'unavailable', reason: 'INVALID_RESPONSE' })
   })
 })

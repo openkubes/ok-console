@@ -11,7 +11,7 @@ const OBSERVED: Overview = {
   server: { status: 'observed', version: '1.1.0', uptimeSeconds: 90_000, servers: { total: 1, online: 1 }, drives: { total: 1, online: 1, offline: 0 } },
   capacity: { status: 'observed', totalBytes: 100 * 2 ** 30, usedBytes: 25 * 2 ** 30, freeBytes: 75 * 2 ** 30 },
   usage: { status: 'observed', lastUpdate: '2026-12-30T19:55:00.000Z', complete: true, bucketCount: 2, objects: 1234, bytes: 3 * 2 ** 30 },
-  buckets: { status: 'observed', truncated: false, items: [
+  buckets: { status: 'observed', truncated: false, unrecognized: 0, items: [
     { name: 'example-backups', sizeBytes: 3 * 2 ** 30, objects: 1233, quota: { status: 'observed', bytes: 50 * 2 ** 30, type: 'Hard' } },
     { name: 'empty-bucket', sizeBytes: 0, objects: 0, quota: { status: 'none' } },
   ] },
@@ -58,6 +58,12 @@ describe('Object Storage add-on', () => {
     expect(screen.getByRole('article', { name: 'Health' })).toHaveTextContent('unreachable')
     expect(screen.getByText(/Buckets are not shown/)).toBeInTheDocument()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  })
+
+  it('reports usage entries it does not recognize instead of hiding them silently', async () => {
+    serve(200, { data: { ...OBSERVED, buckets: { ...OBSERVED.buckets, unrecognized: 2 } } })
+    renderPage()
+    expect(await screen.findByText(/2 usage entries were not recognized as a bucket and are not shown\./)).toBeInTheDocument()
   })
 
   it('warns when the usage scan is incomplete', async () => {

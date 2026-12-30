@@ -64,6 +64,8 @@ function BucketsSection({ overview }: { overview: Overview }) {
       : <>
         {usage.status === 'observed' && !usage.complete && <p className="data-warning" role="note">The usage scan has not completed: sizes may be incomplete.</p>}
         {buckets.truncated && <p className="data-warning" role="note">Only the first {buckets.items.length} buckets are listed.</p>}
+        {buckets.unrecognized > 0 && <p className="data-warning" role="note">{buckets.unrecognized === 1 ? 'One usage entry was' : `${buckets.unrecognized} usage entries were`} not
+          recognized as a bucket and {buckets.unrecognized === 1 ? 'is' : 'are'} not shown.</p>}
         <DataTable label="Buckets of the object storage" rows={buckets.items} rowKey={row => row.name} columns={COLUMNS}
           empty={<StateMessage kind="empty">The object storage has no buckets.</StateMessage>}/>
       </>}

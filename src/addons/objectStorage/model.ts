@@ -12,7 +12,7 @@ export type Overview = {
     drives: { total: number, online: number, offline: number } } | Unavailable
   capacity: { status: 'observed', totalBytes: number, usedBytes: number | null, freeBytes: number | null } | Unavailable
   usage: { status: 'observed', lastUpdate: string | null, complete: boolean, bucketCount: number | null, objects: number | null, bytes: number | null } | Unavailable
-  buckets: { status: 'observed', truncated: boolean, items: Bucket[] } | Unavailable
+  buckets: { status: 'observed', truncated: boolean, unrecognized: number, items: Bucket[] } | Unavailable
 }
 
 const trim = (value: number) => (value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')

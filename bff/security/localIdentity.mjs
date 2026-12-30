@@ -1,4 +1,5 @@
 import { settingsPermission } from './securityPolicy.mjs'
+import { SUPER_ADMIN_SERVICE_ACCOUNT } from '../kubeconfig/profiles.mjs'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { classifyPgError } from './pgFailure.mjs'
 import { createKdf } from './kdf.mjs'
@@ -256,14 +257,7 @@ export class LocalIdentity {
         // ADR-046 two-role access: deactivation fences native issuance and durably queues every native grant of the
         // account, on every cluster, for anchor deletion. Kubernetes cannot see Console account state.
         // Installations without native access (no migration 017) have nothing to queue.
-        const native = await db.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='ok_console'
-          AND table_name='local_gateway_credentials' AND column_name='native_state') AS present`)
-        if (native.rows[0]?.present) {
-          await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('ok-native-access:' || $1, 0))`, [row.id])
-          await db.query(`UPDATE ok_console.local_gateway_credentials SET revoked_at=COALESCE(revoked_at, clock_timestamp()),
-              revoke_reason=COALESCE(revoke_reason, 'Revoked'), native_state='RevokePending'
-            WHERE kind='native' AND account_id=$1 AND native_state IN ('Starting', 'Issued')`, [row.id])
-        }
+        await this.queueNative(db, row)
         await this.audit(db, context.subject.id, row.id, 'Disabled', correlationId)
         return { user: { ...publicAccount(row), enabled: false } }
       }
@@ -318,6 +312,17 @@ export class LocalIdentity {
         undefined, operation === 'initialize' ? auditDetail : undefined)
       return { user: publicAccount(row) }
     })
+  }
+  // ADR-046 two-role access: durably queues the account's live native grants (all, or those of one ServiceAccount) for
+  // anchor deletion by the reconciler. Installations without native access (no migration 017) have nothing to queue.
+  async queueNative(db, row, serviceAccount = null) {
+    const native = await db.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='ok_console'
+      AND table_name='local_gateway_credentials' AND column_name='native_state') AS present`)
+    if (!native.rows[0]?.present) return
+    await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('ok-native-access:' || $1, 0))`, [row.id])
+    await db.query(`UPDATE ok_console.local_gateway_credentials SET revoked_at=COALESCE(revoked_at, clock_timestamp()),
+        revoke_reason=COALESCE(revoke_reason, 'Revoked'), native_state='RevokePending'
+      WHERE kind='native' AND account_id=$1 AND native_state IN ('Starting', 'Issued') AND ($2::text IS NULL OR service_account=$2)`, [row.id, serviceAccount])
   }
   async revoke(db, row) {
     await db.query(`UPDATE ok_console.sessions SET revoked_at=COALESCE(revoked_at,clock_timestamp()),revoke_reason=COALESCE(revoke_reason,'LOCAL_ACCOUNT_CHANGED')
@@ -409,6 +414,10 @@ export class LocalIdentity {
       // still cancels any in-flight native delivery (ADR-046 two-role access). Deactivation queues native grants.
       const updated = await db.query('UPDATE ok_identity.accounts SET administrator=$2,super_admin=$3,revision=revision+1 WHERE id=$1 RETURNING *', [row.id, administrator, superAdmin])
       await this.revoke(db, row)
+      // OK-269 (UAM-3a qualification): leaving Super Admin withdraws the owner-authorized full administration at once,
+      // including kubeconfigs already issued for the Super Admin ServiceAccount (Kubernetes cannot see Console roles).
+      // The account's own assignment kubeconfigs stay valid.
+      if (row.super_admin && !superAdmin) await this.queueNative(db, row, SUPER_ADMIN_SERVICE_ACCOUNT)
       await this.audit(db, context.subject.id, row.id, 'RoleChanged', correlationId)
       return { user: publicAccount(updated.rows[0]) }
     }

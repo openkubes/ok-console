@@ -56,6 +56,9 @@ All policies are fail-closed (`failurePolicy: Fail`, `validationActions: [Deny]`
 - **Off:** `kubectl delete clusterrolebinding openkubes-super-admin` and `kubectl -n openkubes-access delete
   serviceaccount ok-super-admin` (deleting the ServiceAccount ends every kubeconfig issued for it), and remove
   `superAdmin` from the profile. Super Admins then get access like Developers, by assigning themselves Editor.
+  For a Console-managed cluster (1.4.0), renew its credentials without full administration instead of editing a profile.
+- **One person:** removing the Super Admin role from a Local user (or disabling the user) withdraws at once the
+  full-administration kubeconfigs already issued to them; their own Cluster access kubeconfigs stay valid.
 - Enabling the switch makes the Console issuer able to mint cluster-admin tokens for the tenant's Super Admins. Enable it
   only where that is intended.
 

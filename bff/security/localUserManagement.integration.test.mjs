@@ -301,6 +301,29 @@ suite('OK-260 Local User Management on PostgreSQL', () => {
       expect(await active(gateway)).toBe(true)
     })
 
+    it('withdraws issued Super Admin kubeconfigs when the account leaves Super Admin, and only those (OK-269)', async () => {
+      const actor = await login('admin-one')
+      await manage('create', actor, { username: 'erin', password, consoleReader: true, administrator: true })
+      const erin = await account('erin')
+      await manage('set-role', actor, { id: erin.id, role: 'Super Admin' })
+      const native = async (serviceAccount) => {
+        seq += 1
+        const grant = `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`
+        await admin.query(`INSERT INTO ok_console.local_gateway_credentials (grant_id, kind, account_id, revision, expires_at, route_id, cluster_uid,
+            enrollment_id, service_account, service_account_uid, anchor_name, anchor_uid, native_state)
+          VALUES ($1::uuid, 'native', $2, $3, clock_timestamp() + interval '1 hour', 'e1', gen_random_uuid(), gen_random_uuid(), $4,
+            gen_random_uuid(), 'cred-' || replace($5, '-', ''), gen_random_uuid(), 'Issued')`, [grant, erin.id, 'c'.repeat(64), serviceAccount, grant])
+        return grant
+      }
+      const state = async (grant) => (await admin.query('SELECT native_state FROM ok_console.local_gateway_credentials WHERE grant_id=$1', [grant])).rows[0].native_state
+      const [full, own] = [await native('ok-super-admin'), await native('ok-dev-0123456789ab')]
+      // A change that keeps Super Admin, or a promotion, withdraws nothing.
+      await manage('set-role', actor, { id: erin.id, role: 'Super Admin' })
+      expect([await state(full), await state(own)]).toEqual(['Issued', 'Issued'])
+      await manage('set-role', actor, { id: erin.id, role: 'Administrator' })
+      expect([await state(full), await state(own)]).toEqual(['RevokePending', 'Issued'])
+    })
+
     it('keeps the existing hierarchy: Readers have no access and only a Super Admin acts on a Super Admin', async () => {
       const superAdmin = await login('admin-one')
       await manage('create', superAdmin, { username: 'admin-two', password, consoleReader: true, administrator: true })

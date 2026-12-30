@@ -33,7 +33,7 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
   it('re-applies 001 onwards on a populated database without losing or rejecting rows', async () => {
     const directory = new URL('./postgres/', import.meta.url)
     const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
-    expect(files.at(-1)).toBe('034_console_access_clusters.sql')
+    expect(files.at(-1)).toBe('035_console_access_moved.sql')
     const pool = new pg.Pool({ connectionString, max: 1, statement_timeout: 10000 })
     const client = await pool.connect()
     try {
@@ -77,8 +77,11 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
       await client.query(`INSERT INTO ok_console.console_access_grants (id, environment_id, tenant_id, method, provider_id, subject_id, cluster_id,
           namespace_scope, namespaces, level, created_by) VALUES ($1, 'dev', 'operators', 'OIDC', 'kc', 'sub-upgrade', '*', 'Selected', '{team-a}', 'Viewer', $2)`,
       [everywhere, account])
-      await client.query(`INSERT INTO ok_console.console_access_options (environment_id, tenant_id, method, provider_id, subject_id, see_all_clusters, updated_by)
-        VALUES ('dev', 'operators', 'OIDC', 'kc', 'sub-upgrade', true, $1)`, [account])
+      // 035 (UAM-1 M6): a recorded move survives every replay too.
+      await client.query(`INSERT INTO ok_console.console_access_options (environment_id, tenant_id, method, provider_id, subject_id, see_all_clusters, updated_by,
+          moved_at, moved_by) VALUES ('dev', 'operators', 'OIDC', 'kc', 'sub-upgrade', true, $1, '2026-12-30T05:00:00Z', $1)`, [account])
+      await client.query(`INSERT INTO ok_console.console_access_audit (environment_id, tenant_id, actor_id, action, method, provider_id, subject_id)
+        VALUES ('dev', 'operators', $1, 'Moved', 'OIDC', 'kc', 'sub-upgrade')`, [account])
       await client.query(`INSERT INTO ok_console.console_access_audit (environment_id, tenant_id, actor_id, action, method, provider_id, subject_id)
         VALUES ('dev', 'operators', $1, 'SeeAllClustersOn', 'OIDC', 'kc', 'sub-upgrade')`, [account])
       // Second and third application, as on every okdev restart: 022's IF NOT EXISTS objects stay replaced by 024's.
@@ -95,8 +98,10 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
         ['access_assignments_live_idx', true, true], ['access_assignments_service_account_idx', false, false]])
       const { rows: grants } = await client.query(`SELECT id, state FROM ok_console.console_access_grants WHERE subject_id = 'sub-upgrade' ORDER BY cluster_id`)
       expect(grants).toEqual([{ id: everywhere, state: 'Active' }, { id: active, state: 'Active' }, { id: revoked, state: 'Revoked' }])
-      const { rows: options } = await client.query(`SELECT see_all_clusters FROM ok_console.console_access_options WHERE subject_id = 'sub-upgrade'`)
-      expect(options).toEqual([{ see_all_clusters: true }])
+      const { rows: options } = await client.query(`SELECT see_all_clusters, moved_at FROM ok_console.console_access_options WHERE subject_id = 'sub-upgrade'`)
+      expect(options).toEqual([{ see_all_clusters: true, moved_at: new Date('2026-12-30T05:00:00Z') }])
+      const { rows: [moves] } = await client.query(`SELECT count(*)::int AS count FROM ok_console.console_access_audit WHERE action = 'Moved'`)
+      expect(moves.count).toBe(1)
       const { rows: [optionAudit] } = await client.query(`SELECT count(*)::int AS count FROM ok_console.console_access_audit WHERE action = 'SeeAllClustersOn'`)
       expect(optionAudit.count).toBe(1)
       await client.query('SAVEPOINT malformed')

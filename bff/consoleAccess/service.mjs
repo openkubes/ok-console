@@ -81,13 +81,22 @@ export const effectiveGrants = rows => rows.map(row => ({
   clusterId: row.cluster_id, namespaceScope: row.namespace_scope, namespaces: [...row.namespaces], level: row.level,
 }))
 
+// UAM-1 M6 (ADR-Platform-052 §10): what a subjects.json entry may carry to move to Console management without any change
+// of effective access (F3). Console access always gives exactly CONSOLE_ACCESS_PERMISSIONS within its grants; See all
+// clusters reproduces visibility.all. Everything else (inventory.all, settings, registration) has no Console access
+// equivalent, so such an entry stays in subjects.json.
+const MOVABLE_PERMISSIONS = new Set([...CONSOLE_ACCESS_PERMISSIONS, 'visibility.all'])
+
 /**
  * @param store       createConsoleAccessStore
  * @param providerId  the configured OIDC provider (federated users), or undefined without OIDC
  * @param configured  () => configuration-owned federated subjects (subjects.json; federatedEntries shape)
  * @param localAccounts async () => [{ id, username, enabled }]
+ * @param tenantId    the installation tenant (a movable entry lists exactly this tenant)
+ * @param assignedIdentities async () => Set of configured identity IDs that hold any Native Access (file, Console or
+ *   Local Gateway). Native Access is keyed by that identity, so such an entry stays. Unknown (throws) blocks every move.
  */
-export function createConsoleAccess({ store, providerId, configured = () => [], localAccounts = async () => [] }) {
+export function createConsoleAccess({ store, providerId, configured = () => [], localAccounts = async () => [], tenantId, assignedIdentities = async () => new Set() }) {
   const configuredSubjects = () => (configured() ?? []).filter(item => item.providerId === providerId)
 
   /** Every user an administrator can assign, merged by provider and subject. Keys are opaque to the browser. */
@@ -143,12 +152,30 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
   }
 
   const keyOf = (users, row) => users.find(user => user.principal.providerId === row.provider_id && user.principal.subjectId === row.subject_id)?.view
+  const principalKey = (providerIdValue, subjectId) => `${providerIdValue}\u0000${subjectId}`
+
+  /** Why one subjects.json entry cannot move to Console management now (empty: it can). */
+  const moveBlockers = (subject, { active, assigned, paused }) => {
+    const blockers = []
+    const beyond = subject.permissions.filter(permission => !MOVABLE_PERMISSIONS.has(permission))
+    if (beyond.length) blockers.push({ code: 'MORE_THAN_CONSOLE_ACCESS', permissions: beyond })
+    if (CONSOLE_ACCESS_PERMISSIONS.some(permission => !subject.permissions.includes(permission))) blockers.push({ code: 'LESS_THAN_CONSOLE_ACCESS' })
+    if (subject.tenantIds.length !== 1 || subject.tenantIds[0] !== tenantId) blockers.push({ code: 'OTHER_TENANTS' })
+    if (!assigned || assigned.has(subject.identityId)) blockers.push({ code: 'NATIVE_ACCESS' })
+    if (!active.has(principalKey(subject.providerId, subject.subjectId))) blockers.push({ code: 'NO_CONSOLE_ACCESS' })
+    if (paused) blockers.push({ code: 'PAUSED' })
+    return blockers
+  }
+  const assignedOrNull = async () => { try { return await assignedIdentities() } catch { return null } }
 
   return {
     async view() {
       const users = await directory()
-      const seeAll = new Set((await store.listOptions()).filter(row => row.see_all_clusters).map(row => `${row.provider_id}\u0000${row.subject_id}`))
-      const grants = (await store.list()).map(row => {
+      const options = await store.listOptions()
+      const seeAll = new Set(options.filter(row => row.see_all_clusters).map(row => principalKey(row.provider_id, row.subject_id)))
+      const moved = new Map(options.filter(row => row.moved_at).map(row => [principalKey(row.provider_id, row.subject_id), new Date(row.moved_at).toISOString()]))
+      const rows = await store.list()
+      const grants = rows.map(row => {
         const user = keyOf(users, row)
         return {
           id: row.id, user: user?.key ?? null, displayName: user?.displayName ?? 'Unknown user', source: row.method === 'Local' ? 'Local' : 'Federated',
@@ -157,7 +184,17 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
         }
       })
       const fence = await store.fence()
-      return { users: users.map(user => ({ ...user.view, seeAllClusters: seeAll.has(`${user.principal.providerId}\u0000${user.principal.subjectId}`) })),
+      const active = new Set(rows.filter(row => row.state === 'Active').map(row => principalKey(row.provider_id, row.subject_id)))
+      const assigned = await assignedOrNull()
+      const configuredBy = new Map(configuredSubjects().map(subject => [principalKey(subject.providerId, subject.subjectId), subject]))
+      const configuration = (user) => {
+        const id = principalKey(user.principal.providerId, user.principal.subjectId)
+        const subject = configuredBy.get(id)
+        if (!subject) return {}
+        return { configuration: { permissions: [...subject.permissions], blockers: moveBlockers(subject, { active, assigned, paused: fence.paused }),
+          ...(moved.has(id) ? { movedAt: moved.get(id) } : {}) } }
+      }
+      return { users: users.map(user => ({ ...user.view, seeAllClusters: seeAll.has(principalKey(user.principal.providerId, user.principal.subjectId)), ...configuration(user) })),
         grants, levels: [...CONSOLE_ACCESS_LEVELS],
         ...(fence.paused ? { paused: { differences: fence.differences, recordedAt: fence.recordedAt ? new Date(fence.recordedAt).toISOString() : null } } : {}) }
     },
@@ -195,6 +232,31 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
       const changed = (current?.see_all_clusters === true) === input.enabled ? false
         : await store.setSeeAllClusters({ ...principal, enabled: input.enabled }, { actorId: actor.id, correlationId, authorize: actor.current })
       return { changed, ...(await this.view()) }
+    },
+
+    /**
+     * UAM-1 M6: moves a subjects.json entry to Console management after checking that the Console reproduces its
+     * effective access exactly (F3). Audited; changes no grant. The entry keeps applying until it is removed from
+     * subjects.json; the user then signs in as a Console-managed user with the same access.
+     */
+    async moveToConsole(actor, input, correlationId) {
+      if (!input || typeof input !== 'object' || typeof input.user !== 'string' || input.user.length > 220) throw invalid('ACCESS_USER_INVALID')
+      const principal = await resolve(input.user)
+      if (!principal) throw new ConsoleAccessError(404, 'ACCESS_USER_UNKNOWN')
+      const subject = principal.method === 'OIDC' && configuredSubjects().find(item => item.subjectId === principal.subjectId)
+      if (!subject) throw new ConsoleAccessError(409, 'MOVE_NOT_CONFIGURED')
+      const fence = await store.fence()
+      const active = new Set((await store.activeFor(principal)).length ? [principalKey(principal.providerId, principal.subjectId)] : [])
+      const blockers = moveBlockers(subject, { active, assigned: await assignedOrNull(), paused: fence.paused })
+      if (blockers.length) throw Object.assign(new ConsoleAccessError(409, 'MOVE_BLOCKED'), { blockers })
+      try {
+        await store.move({ ...principal, seeAllClusters: subject.permissions.includes('visibility.all') }, { actorId: actor.id, correlationId, authorize: actor.current })
+      } catch (error) {
+        // Removed or paused between the check and the transaction: nothing was written.
+        if (error?.code === 'MOVE_NO_CONSOLE_ACCESS' || error?.code === 'ACCESS_PAUSED') throw new ConsoleAccessError(409, 'ACCESS_CHANGED')
+        throw error
+      }
+      return { moved: true, ...(await this.view()) }
     },
 
     /** Whether one session subject may see the status rows of every cluster; read for every ClusterList request. */

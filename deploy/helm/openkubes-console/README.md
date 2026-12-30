@@ -439,6 +439,14 @@ selected namespaces, and the Viewer role.
 - **See all clusters.** A per-user switch. The user's Clusters page also lists the status of every other activated
   cluster: name, role, Kubernetes version, readiness and freshness. It gives no access to those clusters' resources. It
   works for Local and single sign-on users and replaces adding `visibility.all` to `subjects.json`, which still works.
+- **Single sign-on users and `subjects.json`.** The Console access panel lists every single sign-on user: where they
+  come from, their last sign-in and their Console access. An entry in `subjects.json` can move to Console management
+  when the Console reproduces it exactly: it grants only the platform, cluster and evidence views (optionally
+  `visibility.all`), lists this tenant only, holds no Cluster access, and the user already has Console access. **Move
+  to Console management** records the move (audited) and switches See all clusters on when the entry had
+  `visibility.all`. Nothing changes for the user. Then remove the entry from `subjects.json` with your next
+  configuration change (it applies at the next Console restart); until then it still applies. Every other entry,
+  including administrators and entries with `inventory.all`, stays in `subjects.json` and the panel says why.
 - **No kubeconfig.** Console access never creates Kubernetes RBAC and never issues a kubeconfig. Each user's Cluster
   access (kubeconfig) is shown read-only beside their Console access and is managed only under Cluster access. kubectl access stays
   under **Cluster access** and needs the cluster's access setup.

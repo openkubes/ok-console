@@ -14,7 +14,7 @@ const TENANT = 'operators'
 const directory = new URL('../security/postgres/', import.meta.url)
 const PROVIDER = 'keycloak'
 
-suite('Console access on PostgreSQL (033, 034)', () => {
+suite('Console access on PostgreSQL (033, 034, 035)', () => {
   let admin, runtime, store, foreign, maintenance, files
   const database = `console_access_${randomBytes(6).toString('hex')}`
   const actor = (authorize = async () => true) => ({ actorId: 'admin-1', correlationId: 'corr-1', authorize })
@@ -222,6 +222,38 @@ suite('Console access on PostgreSQL (033, 034)', () => {
     await expect(store.setSeeAllClusters({ ...bob, enabled: true }, actor(async () => false))).rejects.toMatchObject({ code: 'ACCESS_ACTOR_REFUSED' })
     expect(await store.optionsFor(bob)).toMatchObject({ see_all_clusters: false })
     await expect(runtime.query('DELETE FROM ok_console.console_access_options')).rejects.toMatchObject({ code: '42501' })
+  })
+
+  it('UAM-1 M6: records a move once, audited, with See all clusters when asked; refuses without Console access or while paused', async () => {
+    const dave = { method: 'OIDC', providerId: PROVIDER, subjectId: 'sub-dave' }
+    await expect(store.move({ ...dave, seeAllClusters: true }, actor())).rejects.toMatchObject({ status: 409, code: 'MOVE_NO_CONSOLE_ACCESS' })
+    expect(await store.optionsFor(dave)).toBeUndefined()
+    await grant({ subjectId: 'sub-dave', clusterIds: ['cluster-a'] })
+    await expect(store.move({ ...dave, seeAllClusters: false }, actor(async () => false))).rejects.toMatchObject({ code: 'ACCESS_ACTOR_REFUSED' })
+    expect(await store.move({ ...dave, seeAllClusters: true }, actor())).toBe(true)
+    const [first] = (await store.listOptions()).filter(row => row.subject_id === 'sub-dave')
+    expect(first).toMatchObject({ see_all_clusters: true, moved_by: 'admin-1' })
+    expect(first.moved_at).toBeInstanceOf(Date)
+    // A second move keeps the first time and never switches See all clusters off.
+    expect(await store.move({ ...dave, seeAllClusters: false }, actor())).toBe(true)
+    const [again] = (await store.listOptions()).filter(row => row.subject_id === 'sub-dave')
+    expect(again).toMatchObject({ see_all_clusters: true, moved_at: first.moved_at })
+    const { rows } = await admin.query(`SELECT action, subject_id, grant_id, cluster_id FROM ok_console.console_access_audit WHERE subject_id = 'sub-dave' ORDER BY id`)
+    expect(rows.map(row => row.action)).toEqual(['Granted', 'SeeAllClustersOn', 'Moved', 'Moved'])
+    expect(rows.slice(1).every(row => row.grant_id === null && row.cluster_id === null)).toBe(true)
+    // The grant itself is untouched.
+    expect((await store.activeFor(dave)).map(row => row.cluster_id)).toEqual(['cluster-a'])
+    // Paused after a recovery: refused, nothing written.
+    await admin.query(`UPDATE ok_console.console_access_fence SET timeline = 'FFFFFFFF' WHERE singleton`)
+    await expect(store.move({ ...dave, seeAllClusters: false }, actor())).rejects.toMatchObject({ status: 409, code: 'ACCESS_PAUSED' })
+    expect((await admin.query(`SELECT count(*)::int AS n FROM ok_console.console_access_audit WHERE action = 'Moved'`)).rows[0].n).toBe(2)
+    await store.resume(actor())
+    expect((await store.fence()).paused).toBe(false)
+    // A move row must name its principal and no cluster.
+    await expect(admin.query(`INSERT INTO ok_console.console_access_audit (environment_id, tenant_id, actor_id, action, method, provider_id, subject_id, cluster_id)
+      VALUES ('${ENV}', '${TENANT}', 'a', 'Moved', 'OIDC', 'p', 's', 'cluster-a')`)).rejects.toMatchObject({ constraint: 'console_access_audit_record' })
+    await expect(admin.query(`UPDATE ok_console.console_access_options SET moved_at = now(), moved_by = 'x', method = 'Local' WHERE subject_id = 'sub-dave'`))
+      .rejects.toMatchObject({ constraint: 'console_access_options_moved' })
   })
 
   it('compares only the identity components both sides know', () => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { loadActivatedClusters, NAMESPACE, parseNamespaces, type ConsoleAccessCluster } from './consoleAccessClusters'
-import { ALL_CLUSTERS, LocalUsersError, type AccessAssignment, type AssignmentList, type ConsoleAccessGrant, type ConsoleAccessUser, type ConsoleAccessView, type createLocalUsersClient } from './localUsersClient'
+import { ALL_CLUSTERS, LocalUsersError, type AccessAssignment, type AssignmentList, type ConsoleAccessGrant, type ConsoleAccessUser, type ConsoleAccessView, type createLocalUsersClient, type MoveBlocker } from './localUsersClient'
 
 type Client = ReturnType<typeof createLocalUsersClient>
 
@@ -16,6 +16,14 @@ const defaultLoadClusters = () => loadActivatedClusters()
 // single sign-on identity. Shown here read-only beside Console access; it is managed only under Cluster access.
 const nativeOf = (user: Pick<ConsoleAccessUser, 'nativeIdentity'>, list: AssignmentList | null | undefined) => (list?.assignments ?? [])
   .filter(item => item.state !== 'Revoked' && item.method === user.nativeIdentity?.method && item.identityId === user.nativeIdentity.identityId)
+// UAM-1 M6: why a subjects.json entry stays there (ADR-052 §10: a move never changes effective access).
+const blockerText = (blocker: MoveBlocker) => blocker.code === 'MORE_THAN_CONSOLE_ACCESS'
+  ? `it also grants ${blocker.permissions.join(', ')}, which Console access never gives`
+  : { LESS_THAN_CONSOLE_ACCESS: 'it grants less than Console access does', OTHER_TENANTS: 'it lists other tenants',
+    NATIVE_ACCESS: 'Cluster access (kubeconfig) is tied to this entry', NO_CONSOLE_ACCESS: 'assign Console access first',
+    PAUSED: 'Console access is paused' }[blocker.code]
+const sourceText = (user: ConsoleAccessUser) => user.origins.includes('configuration')
+  ? (user.origins.includes('signed-in') ? 'subjects.json, signed in' : 'subjects.json') : 'Signed in'
 const nativeText = (item: AccessAssignment) => `${item.level} in ${item.namespace ?? 'all namespaces except protected ones'} on ${item.clusterName}${item.state === 'Applied' ? '' : ` (${item.state})`}`
 
 export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLoadClusters, native }: {
@@ -30,6 +38,7 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
   const [assigning, setAssigning] = useState(false)
   const [confirming, setConfirming] = useState<ConsoleAccessGrant>()
   const [resuming, setResuming] = useState(false)
+  const [moving, setMoving] = useState<ConsoleAccessUser>()
   const [user, setUser] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [everyCluster, setEveryCluster] = useState(false)
@@ -59,6 +68,11 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
   // A configuration-mapped user already has access through the mapping, so is never waiting.
   const waiting = users.filter(item => item.source === 'Federated' && item.origins.includes('signed-in') && !item.origins.includes('configuration') &&
     !active.some(grant => grant.user === item.key))
+  const federated = users.filter(item => item.source === 'Federated' && (item.origins.includes('configuration') || item.lastSignInAt))
+  const accessText = (item: ConsoleAccessUser) => {
+    const mine = active.filter(grant => grant.user === item.key)
+    return mine.some(grant => grant.clusterId === ALL_CLUSTERS) ? 'All clusters' : mine.length ? `${mine.length} ${mine.length === 1 ? 'cluster' : 'clusters'}` : 'None'
+  }
   const order = (grant: ConsoleAccessGrant) => grant.clusterId === ALL_CLUSTERS ? '' : clusterName(grant.clusterId)
   const groups = [...new Map(active.map(grant => [grant.user ?? grant.id, grant])).values()].map(first => ({
     key: first.user ?? first.id, label: userLabel(first), user: users.find(item => item.key === first.user),
@@ -104,6 +118,13 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
       setMessage({ text: enabled ? `${target.displayName} now also sees the status of every other cluster. It gives no access to their resources.`
         : `${target.displayName} no longer sees the status of clusters without access.`, error: false })
     } catch (failure) { fail(failure); await load() } finally { setBusy(undefined) }
+  }
+  const move = async (target: ConsoleAccessUser) => {
+    setBusy(`move:${target.key}`); setMessage(undefined)
+    try {
+      setView(await client.moveToConsole(target.key))
+      setMessage({ text: `${target.displayName} is now managed in the Console. Remove their entry from subjects.json with your next configuration change; until then it still applies. Their access stays the same.`, error: false })
+    } catch (failure) { fail(failure); await load() } finally { setBusy(undefined); setMoving(undefined) }
   }
   const revoke = async (grant: ConsoleAccessGrant) => {
     setBusy(grant.id); setMessage(undefined)
@@ -177,6 +198,26 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
           return <p className="local-users-hint">Cluster access (kubeconfig), managed separately under Cluster access: {kubeconfig.length ? kubeconfig.map(nativeText).join('; ') : 'none'}.</p>
         })()}</div>)}
     {removed > 0 && <p className="local-users-hint">{removed} removed {removed === 1 ? 'grant is' : 'grants are'} kept for audit.</p>}
+    {federated.length > 0 && <div className="local-users-table" role="region" aria-label="Single sign-on users" tabIndex={0}><table>
+      <caption>Single sign-on users</caption>
+      <thead><tr><th scope="col">User</th><th scope="col">Source</th><th scope="col">Last sign-in</th><th scope="col">Console access</th><th scope="col">subjects.json</th></tr></thead>
+      <tbody>{federated.map(item => <tr key={item.key}>
+        <th scope="row">{item.displayName}{item.email && <><br/><small>{item.email}</small></>}</th>
+        <td>{sourceText(item)}</td>
+        <td>{item.lastSignInAt ? <time dateTime={item.lastSignInAt}>{new Date(item.lastSignInAt).toLocaleString()}</time> : 'Not yet'}</td>
+        <td>{accessText(item)}</td>
+        <td>{!item.configuration ? 'Not listed'
+          : item.configuration.movedAt ? <>Managed in the Console since <time dateTime={item.configuration.movedAt}>{new Date(item.configuration.movedAt).toLocaleDateString()}</time>. Remove the entry from subjects.json; until then it still applies.</>
+            : item.configuration.blockers.length === 0 ? <button type="button" className="secondary-button" disabled={busy !== undefined}
+              aria-label={`Move ${item.displayName} to Console management`} onClick={() => setMoving(item)}>Move to Console management</button>
+              : `Stays: ${item.configuration.blockers.map(blockerText).join('; ')}.`}</td>
+      </tr>)}</tbody>
+    </table></div>}
+    {moving && <div className="local-users-confirm" role="alertdialog" aria-labelledby="move-to-console-title">
+      <p id="move-to-console-title">Move {moving.displayName} to Console management? Their Console access already matches their subjects.json entry{moving.configuration?.permissions.includes('visibility.all') ? ', and See all clusters is switched on for them' : ''}, so nothing changes for them. Afterwards remove the entry from subjects.json.</p>
+      <button type="button" className="primary-button" disabled={busy !== undefined} onClick={() => move(moving)}>Move</button>
+      <button type="button" className="secondary-button" disabled={busy !== undefined} onClick={() => setMoving(undefined)}>Cancel</button>
+    </div>}
     {confirming && <div className="local-users-confirm" role="alertdialog" aria-labelledby="remove-console-access-title">
       <p id="remove-console-access-title">Remove Console access of {confirming.displayName} on {clusterName(confirming.clusterId)} ({scopeText(confirming)})? It applies on their next request. Kubeconfig access, if any, is not changed.</p>
       <button type="button" className="secondary-button local-users-danger" disabled={busy !== undefined} onClick={() => revoke(confirming)}>Remove</button>

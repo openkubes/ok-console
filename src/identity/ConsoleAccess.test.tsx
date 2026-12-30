@@ -123,6 +123,43 @@ describe('Console access (Super Admin)', () => {
     expect(operator).not.toHaveTextContent('Cluster access (kubeconfig)')
   })
 
+  it('UAM-1 M6: lists single sign-on users and moves a subjects.json entry only when the Console reproduces it exactly', async () => {
+    const reader = { key: 'oidc:reader-row', displayName: 'Reader', source: 'Federated' as const, origins: ['configuration', 'signed-in'] as Array<'configuration' | 'signed-in'>,
+      enabled: true, lastSignInAt: '2026-12-30T04:00:00Z', email: 'reader@example.test', nativeIdentity: { method: 'OIDC' as const, identityId: 'reader' },
+      configuration: { permissions: ['platform.read', 'clusters.read', 'evidence.read', 'visibility.all'], blockers: [] } }
+    const admin = { key: 'config:ops-admin', displayName: 'Ops Admin', source: 'Federated' as const, origins: ['configuration'] as Array<'configuration'>, enabled: true,
+      configuration: { permissions: ['platform.read', 'clusters.read', 'evidence.read', 'inventory.all'], blockers: [{ code: 'MORE_THAN_CONSOLE_ACCESS' as const, permissions: ['inventory.all'] }] } }
+    const tied = { key: 'config:kube', displayName: 'Kube User', source: 'Federated' as const, origins: ['configuration'] as Array<'configuration'>, enabled: true,
+      configuration: { permissions: ['platform.read', 'clusters.read', 'evidence.read'], blockers: [{ code: 'NATIVE_ACCESS' as const }, { code: 'NO_CONSOLE_ACCESS' as const }] } }
+    const directory: ConsoleAccessView = { ...view, users: [...view.users, reader, admin, tied], grants: [...view.grants,
+      { id: 'g-r', user: 'oidc:reader-row', displayName: 'Reader', source: 'Federated', clusterId: '*', namespaceScope: 'All', namespaces: [], level: 'Viewer', state: 'Active', createdAt: '2026-12-30T03:00:00Z' }] }
+    const moved: ConsoleAccessView = { ...directory, users: directory.users.map(item => item.key === 'oidc:reader-row'
+      ? { ...reader, seeAllClusters: true, configuration: { ...reader.configuration, movedAt: '2026-12-30T05:00:00Z' } } : item) }
+    const api = client({ consoleAccess: vi.fn(async () => directory), moveToConsole: vi.fn(async () => ({ ...moved, moved: true })) })
+    render(<ConsoleAccess client={api} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)
+    const table = await within(await panel()).findByRole('region', { name: 'Single sign-on users' })
+    const rowOf = (name: string) => within(table).getByRole('rowheader', { name: new RegExp(name) }).closest('tr')!
+    // Local users are not in this list; Alice (signed in, no access) is.
+    expect(within(table).queryByRole('rowheader', { name: /^admin/ })).toBeNull()
+    expect(rowOf('Alice')).toHaveTextContent('Signed in')
+    expect(rowOf('Alice')).toHaveTextContent('None')
+    expect(rowOf('Alice')).toHaveTextContent('Not listed')
+    expect(rowOf('Reader')).toHaveTextContent('subjects.json, signed in')
+    expect(rowOf('Reader')).toHaveTextContent('All clusters')
+    expect(rowOf('Ops Admin')).toHaveTextContent('Stays: it also grants inventory.all, which Console access never gives.')
+    expect(rowOf('Kube User')).toHaveTextContent('Stays: Cluster access (kubeconfig) is tied to this entry; assign Console access first.')
+    expect(within(rowOf('Ops Admin')).queryByRole('button')).toBeNull()
+    fireEvent.click(within(rowOf('Reader')).getByRole('button', { name: 'Move Reader to Console management' }))
+    const confirm = await screen.findByRole('alertdialog')
+    expect(confirm).toHaveTextContent('See all clusters is switched on for them, so nothing changes for them. Afterwards remove the entry from subjects.json.')
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Move' }))
+    await waitFor(() => expect(fn(api, 'moveToConsole')).toHaveBeenCalledWith('oidc:reader-row'))
+    expect(await screen.findByRole('status')).toHaveTextContent('Reader is now managed in the Console. Remove their entry from subjects.json')
+    const updated = within(await within(await panel()).findByRole('region', { name: 'Single sign-on users' })).getByRole('rowheader', { name: /Reader/ }).closest('tr')!
+    expect(updated).toHaveTextContent('Managed in the Console since')
+    expect(updated).toHaveTextContent('Remove the entry from subjects.json; until then it still applies.')
+  })
+
   it('removes a grant after confirmation', async () => {
     const api = client()
     render(<ConsoleAccess client={api} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)

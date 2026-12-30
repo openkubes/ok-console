@@ -66,13 +66,19 @@ const ASSIGNMENT_ERRORS: Record<string, string> = {
   ACCESS_CHANGED: 'Another administrator changed this access at the same moment. Reload and try again.',
   ACCESS_NOT_PAUSED: 'Console access is already active. Reload the list.',
   ACCESS_OPTION_INVALID: 'That option could not be changed. Reload the list and try again.',
+  MOVE_BLOCKED: 'This entry cannot move to Console management now. Reload the list to see why.',
+  MOVE_NOT_CONFIGURED: 'This user is not in subjects.json. Reload the list and try again.',
 }
 
 // UAM-1 (ADR-Platform-052): Console resource access. Users are addressed by an opaque key; raw IdP subjects never reach the browser.
 export type ConsoleAccessUser = { key: string, displayName: string, source: 'Local' | 'Federated', origins: Array<'local' | 'configuration' | 'signed-in'>,
   enabled: boolean, lastSignInAt?: string, email?: string, seeAllClusters?: boolean,
   /** The identity Cluster access records use (Local account or configured single sign-on identity); absent otherwise. */
-  nativeIdentity?: { method: 'Local' | 'OIDC', identityId: string } }
+  nativeIdentity?: { method: 'Local' | 'OIDC', identityId: string },
+  /** UAM-1 M6: present for a subjects.json entry: its permissions, why it cannot move to Console management (none: it can), and the move. */
+  configuration?: { permissions: string[], blockers: MoveBlocker[], movedAt?: string } }
+export type MoveBlocker = { code: 'MORE_THAN_CONSOLE_ACCESS', permissions: string[] }
+  | { code: 'LESS_THAN_CONSOLE_ACCESS' | 'OTHER_TENANTS' | 'NATIVE_ACCESS' | 'NO_CONSOLE_ACCESS' | 'PAUSED' }
 export type ConsoleAccessGrant = { id: string, user: string | null, displayName: string, source: 'Local' | 'Federated', clusterId: string,
   namespaceScope: 'All' | 'Selected', namespaces: string[], level: 'Viewer', state: 'Active' | 'Revoked', createdAt: string, revokedAt?: string }
 export type ConsoleAccessPause = { differences: Array<'missing' | 'instance' | 'timeline' | 'database' | 'schema'>, recordedAt: string | null }
@@ -159,6 +165,7 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
     revokeConsoleAccess: (id: string) => request<ConsoleAccessView & { revoked: string }>('revoke-console-access', { id }),
     resumeConsoleAccess: () => request<ConsoleAccessView & { resumed: true }>('resume-console-access', {}),
     setSeeAllClusters: (user: string, enabled: boolean) => request<ConsoleAccessView & { changed: boolean }>('set-console-access-option', { user, enabled }),
+    moveToConsole: (user: string) => request<ConsoleAccessView & { moved: true }>('move-to-console', { user }),
     changePassword: (currentPassword: string, newPassword: string) => request<{ changed: true }>('change-password', { currentPassword, newPassword }, 'Your account changed meanwhile. Sign in again.'),
   }
 }

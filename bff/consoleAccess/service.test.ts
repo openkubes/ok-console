@@ -219,3 +219,71 @@ describe('OIDC sign-in mapper', () => {
     expect(log).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('Moving a subjects.json entry to Console management (UAM-1 M6)', () => {
+  const entry = (overrides = {}) => ({ identityId: 'reader', displayName: 'Reader', providerId: PROVIDER, subjectId: 'sub-reader',
+    permissions: ['platform.read', 'clusters.read', 'evidence.read'], environmentId: 'dev', tenantIds: ['operators'], ...overrides })
+  const READER_KEY = 'config:reader'
+  const withEntry = (subject: ReturnType<typeof entry>, store = fakeStore(), assignedIdentities = async () => new Set<string>()) => createConsoleAccess({
+    store, providerId: PROVIDER, configured: () => [subject], tenantId: 'operators', assignedIdentities, localAccounts: async () => [] })
+  const active = { activeFor: vi.fn(async () => [grantRow({ subject_id: 'sub-reader' })]),
+    list: vi.fn(async () => [grantRow({ subject_id: 'sub-reader' })]), move: vi.fn(async () => true) }
+  const blockersOf = async (subject: ReturnType<typeof entry>, store = fakeStore(active), assigned?: () => Promise<Set<string>>) =>
+    (await withEntry(subject, store, assigned).view()).users.find((user: { key: string }) => user.key === READER_KEY).configuration.blockers
+
+  it('can move an entry the Console reproduces exactly; the move is audited and changes no grant', async () => {
+    const store = fakeStore({ ...active })
+    expect(await blockersOf(entry(), store)).toEqual([])
+    const result = await withEntry(entry(), store).moveToConsole(actor, { user: READER_KEY }, 'corr')
+    expect(result.moved).toBe(true)
+    expect(store.move).toHaveBeenCalledWith(expect.objectContaining({ method: 'OIDC', providerId: PROVIDER, subjectId: 'sub-reader', seeAllClusters: false }),
+      expect.objectContaining({ actorId: 'admin-id', correlationId: 'corr' }))
+    expect(store.grant).not.toHaveBeenCalled()
+    expect(store.revoke).not.toHaveBeenCalled()
+  })
+
+  it('switches See all clusters on when the entry carries visibility.all, so nothing changes for the user', async () => {
+    const store = fakeStore({ ...active })
+    await withEntry(entry({ permissions: ['platform.read', 'clusters.read', 'evidence.read', 'visibility.all'] }), store).moveToConsole(actor, { user: READER_KEY }, 'corr')
+    expect(store.move).toHaveBeenCalledWith(expect.objectContaining({ seeAllClusters: true }), expect.anything())
+  })
+
+  it.each([
+    ['inventory.all (also Ask OKAI and App Catalog administration)', entry({ permissions: ['platform.read', 'clusters.read', 'evidence.read', 'inventory.all'] }),
+      [{ code: 'MORE_THAN_CONSOLE_ACCESS', permissions: ['inventory.all'] }]],
+    ['settings and registration', entry({ permissions: ['platform.read', 'clusters.read', 'evidence.read', 'clusters.register', 'platform.settings.manage'] }),
+      [{ code: 'MORE_THAN_CONSOLE_ACCESS', permissions: ['clusters.register', 'platform.settings.manage'] }]],
+    ['less than Console access (a move would elevate)', entry({ permissions: ['platform.read', 'clusters.read'] }), [{ code: 'LESS_THAN_CONSOLE_ACCESS' }]],
+    ['other tenants', entry({ tenantIds: ['operators', 'other'] }), [{ code: 'OTHER_TENANTS' }]],
+  ])('keeps an entry with %s in subjects.json', async (_name, subject, expected) => {
+    expect(await blockersOf(subject)).toEqual(expected)
+  })
+
+  it('keeps an entry that holds Native Access, or when Native Access cannot be read (fail closed)', async () => {
+    expect(await blockersOf(entry(), fakeStore(active), async () => new Set(['reader']))).toEqual([{ code: 'NATIVE_ACCESS' }])
+    expect(await blockersOf(entry(), fakeStore(active), async () => { throw new Error('profiles not loaded') })).toEqual([{ code: 'NATIVE_ACCESS' }])
+  })
+
+  it('asks for Console access first, and refuses while Console access is paused', async () => {
+    expect(await blockersOf(entry(), fakeStore())).toEqual([{ code: 'NO_CONSOLE_ACCESS' }])
+    const paused = fakeStore({ ...active, fence: vi.fn(async () => ({ paused: true, differences: ['timeline'], recordedAt: null, recordedBy: 'migration' })) })
+    expect(await blockersOf(entry(), paused)).toEqual([{ code: 'PAUSED' }])
+  })
+
+  it('refuses a blocked move, a user outside subjects.json, and a concurrent removal without writing', async () => {
+    const store = fakeStore()
+    await expect(withEntry(entry(), store).moveToConsole(actor, { user: READER_KEY }, 'corr')).rejects.toMatchObject({ status: 409, code: 'MOVE_BLOCKED' })
+    await expect(withEntry(entry(), fakeStore(active)).moveToConsole(actor, { user: `oidc:${UUID_A}` }, 'corr')).rejects.toMatchObject({ status: 409, code: 'MOVE_NOT_CONFIGURED' })
+    await expect(withEntry(entry(), fakeStore(active)).moveToConsole(actor, { user: 7 }, 'corr')).rejects.toMatchObject({ status: 400, code: 'ACCESS_USER_INVALID' })
+    const raced = fakeStore({ ...active, move: vi.fn(async () => { throw Object.assign(new Error('x'), { status: 409, code: 'MOVE_NO_CONSOLE_ACCESS' }) }) })
+    await expect(withEntry(entry(), raced).moveToConsole(actor, { user: READER_KEY }, 'corr')).rejects.toMatchObject({ status: 409, code: 'ACCESS_CHANGED' })
+    expect(store.move).toBeUndefined()
+  })
+
+  it('shows a recorded move', async () => {
+    const store = fakeStore({ ...active, listOptions: vi.fn(async () => [{ method: 'OIDC', provider_id: PROVIDER, subject_id: 'sub-reader', see_all_clusters: false,
+      moved_at: '2026-12-30T05:00:00Z', moved_by: 'admin-id' }]) })
+    const user = (await withEntry(entry(), store).view()).users.find((item: { key: string }) => item.key === READER_KEY)
+    expect(user.configuration).toEqual({ permissions: ['platform.read', 'clusters.read', 'evidence.read'], blockers: [], movedAt: '2026-12-30T05:00:00.000Z' })
+  })
+})

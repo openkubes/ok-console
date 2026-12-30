@@ -8,6 +8,8 @@ const GRANT_COLUMNS = `id, method, provider_id, subject_id, cluster_id, namespac
   created_by, created_at, revoked_by, revoked_at`
 const USER_COLUMNS = 'id, provider_id, subject_id, display_name, email, state, first_sign_in_at, last_sign_in_at'
 const OPTION_COLUMNS = 'method, provider_id, subject_id, see_all_clusters, updated_by, updated_at'
+// Migration 035: the move of a subjects.json entry to Console management (absent before 035).
+const MOVED_COLUMNS = 'moved_at, moved_by'
 export const ALL_CLUSTERS = '*'
 
 async function transaction(pool, fn) {
@@ -166,9 +168,49 @@ export function createConsoleAccessStore(pool, { environmentId, tenantId, uuid =
     },
 
     async listOptions({ limit = 2000 } = {}) {
-      const { rows } = await pgQuery(pool, `SELECT ${OPTION_COLUMNS} FROM ok_console.console_access_options
+      const query = (columns) => pgQuery(pool, `SELECT ${columns} FROM ok_console.console_access_options
         WHERE environment_id = $1 AND tenant_id = $2 ORDER BY provider_id, subject_id LIMIT $3`, [environmentId, tenantId, limit])
-      return rows
+      // Before migration 035 the move columns do not exist: options still list, with no move recorded.
+      try { return (await query(`${OPTION_COLUMNS}, ${MOVED_COLUMNS}`)).rows } catch (error) {
+        if (error?.code !== '42703') throw error
+        return (await query(OPTION_COLUMNS)).rows
+      }
+    },
+
+    /**
+     * UAM-1 M6: records the move of a subjects.json entry to Console management. In one transaction: the actor recheck,
+     * Console access not paused, at least one active grant (held FOR SHARE, so a concurrent removal waits), See all
+     * clusters on when the entry carries visibility.all (audited as a change), the first move kept, and a 'Moved' audit.
+     * Changes no grant. The caller has checked the entry itself (permissions, tenant, Native Access).
+     */
+    async move({ method, providerId, subjectId, seeAllClusters }, { actorId, correlationId, authorize }) {
+      return transaction(pool, async (db) => {
+        if (authorize && await authorize(db) !== true) throw Object.assign(new Error('actor'), { status: 403, code: 'ACCESS_ACTOR_REFUSED' })
+        const { rows: [recorded] } = await pgQuery(db, `SELECT system_identifier, timeline, database_oid::text AS database_oid,
+            grants_oid::text AS grants_oid FROM ok_console.console_access_fence WHERE singleton FOR SHARE`)
+        if (fenceDifferences(recorded, await currentIdentity(db)).length) throw Object.assign(new Error('paused'), { status: 409, code: 'ACCESS_PAUSED' })
+        const { rowCount } = await pgQuery(db, `SELECT 1 FROM ok_console.console_access_grants WHERE environment_id = $1 AND tenant_id = $2
+            AND provider_id = $3 AND subject_id = $4 AND state = 'Active' FOR SHARE`, [environmentId, tenantId, providerId, subjectId])
+        if (!rowCount) throw Object.assign(new Error('no access'), { status: 409, code: 'MOVE_NO_CONSOLE_ACCESS' })
+        const write = async (action) => {
+          const result = await pgQuery(db, `INSERT INTO ok_console.console_access_audit (environment_id, tenant_id, actor_id, action, method,
+              provider_id, subject_id, correlation_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [environmentId, tenantId, actorId, action, method, providerId, subjectId, correlationId ?? null])
+          if (result.rowCount !== 1) throw new Error('The Console access audit could not be written.')
+        }
+        const { rows: [before] } = await pgQuery(db, `SELECT see_all_clusters FROM ok_console.console_access_options WHERE environment_id = $1
+            AND tenant_id = $2 AND provider_id = $3 AND subject_id = $4 FOR UPDATE`, [environmentId, tenantId, providerId, subjectId])
+        await pgQuery(db, `INSERT INTO ok_console.console_access_options AS current (environment_id, tenant_id, method, provider_id, subject_id,
+            see_all_clusters, updated_by, moved_at, moved_by) VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp(), $7)
+          ON CONFLICT (environment_id, tenant_id, provider_id, subject_id) DO UPDATE
+            SET see_all_clusters = current.see_all_clusters OR EXCLUDED.see_all_clusters, updated_by = EXCLUDED.updated_by,
+              updated_at = clock_timestamp(), moved_at = COALESCE(current.moved_at, EXCLUDED.moved_at),
+              moved_by = COALESCE(current.moved_by, EXCLUDED.moved_by)`,
+        [environmentId, tenantId, method, providerId, subjectId, seeAllClusters === true, actorId])
+        if (seeAllClusters === true && before?.see_all_clusters !== true) await write('SeeAllClustersOn')
+        await write('Moved')
+        return true
+      })
     },
 
     /** Switches See all clusters for one user. A change that alters nothing writes nothing; a real change is audited. */

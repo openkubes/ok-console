@@ -1,0 +1,45 @@
+# Branch-only qualification of installer/ok-console.sh for Console v1.2.7. Not for merge.
+name: qualify-installer-1.2.7
+on:
+  push:
+    branches: [qualify/ok-console-installer-1.2.7]
+  workflow_dispatch:
+permissions:
+  contents: read
+  attestations: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [artifacts, fresh, existing]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: helm/kind-action@v1
+        with:
+          install_only: true
+      - uses: azure/setup-helm@v4
+      - uses: sigstore/cosign-installer@v3
+      - name: Tools
+        run: docker version --format '{{.Server.Version}}'; kind version; helm version --short; kubectl version --client; cosign version | head -3
+      - name: Qualify ${{ matrix.mode }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE: ${{ github.workspace }}/evidence
+        run: timeout 25m bash installer/qualify/kind-qualify.sh ${{ matrix.mode }}
+      - name: Diagnostics
+        if: failure() && matrix.mode != 'artifacts'
+        run: |
+          k="kubectl --kubeconfig $HOME/.kube/ok-console -n openkubes"
+          $k get all,pvc,events -o wide || true
+          $k logs deploy/ok-console-console --all-containers --tail=200 || true
+      - name: Clean up the disposable cluster
+        if: always()
+        run: kind delete cluster --name ok-console || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-${{ matrix.mode }}
+          path: evidence/

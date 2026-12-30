@@ -228,6 +228,28 @@ describe('UAM-3a attended onboarding (Super Admin)', () => {
     expect(within(script).getByText(/Shown once/)).toBeInTheDocument()
   })
 
+  it('Renew starts from the cluster\'s full-administration state and warns before removing it (M2)', async () => {
+    const active = { ...notSetUp, state: 'Ready' as const, reasons: [], action: undefined, assignable: true }
+    const profile = { clusterId: 'cluster-pull-b', generation: 2, state: 'Active' as const, audience: submission.audience, apiServer: submission.apiServer,
+      caSha256: submission.caSha256, approvedAt: '2026-12-30T12:00:00Z', fullAdministration: true }
+    const api = client({ assignments: vi.fn(async () => listWith({ requests: [], profiles: [profile] }, active as never)),
+      startOnboarding: vi.fn(async () => ({ request: { id: 'r-2', clusterId: 'cluster-pull-b', kind: 'Renew', state: 'Open', audience: submission.audience,
+        expiresAt: '2026-12-30T12:30:00Z' }, code: 'okon_y', script: '#!/bin/sh\n' })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    fireEvent.click(await within(section).findByRole('button', { name: 'Renew credentials of pull-b' }))
+    const form = within(section).getByRole('form', { name: 'Renew Native Access on pull-b' })
+    const keep = within(form).getByRole('checkbox', { name: /Keep full administration/ })
+    expect(keep).toBeChecked()
+    expect(within(form).queryByRole('note')).toBeNull()
+    fireEvent.click(keep)
+    expect(within(form).getByRole('note')).toHaveTextContent(/removes full administration/)
+    fireEvent.click(keep)
+    fireEvent.change(within(form).getByLabelText('Your password'), { target: { value: 'secret-password' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Create code and script' }))
+    await waitFor(() => expect(fn(api, 'startOnboarding')).toHaveBeenCalledWith(expect.objectContaining({ clusterId: 'cluster-pull-b', superAdminClusterAdmin: true })))
+  })
+
   it('reviews the verified submission and approves it with a fresh authentication; a profile-file cluster offers no onboarding', async () => {
     const waiting = { ...notSetUp, state: 'WaitingForApproval' as const, reasons: [{ reason: 'waiting-for-approval' }], action: 'approve' as const }
     const api = client({ assignments: vi.fn(async () => listWith({ requests: [{ id: 'r-1', clusterId: 'cluster-pull-b', kind: 'Setup', state: 'Submitted',

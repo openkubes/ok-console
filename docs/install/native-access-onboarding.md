@@ -81,7 +81,8 @@ the Super Admin starts again.
 - **Recovery and rotation: Renew.** A Super Admin selects **Renew credentials of &lt;cluster&gt;** and the owner runs the
   new script. Renew also rotates: new ServiceAccounts, a new API server, CA or audience are shown as changes before
   approval. User assignments are not affected.
-- **Full administration on or off: Renew.** Renew sets the full-administration switch again. With it off, the script
+- **Full administration on or off: Renew.** Renew sets the full-administration switch again; the form starts from the
+  cluster's current setting and warns before removing it. With it off, the script
   removes the binding `openkubes-super-admin` and the ServiceAccount `openkubes-access/ok-super-admin` from an earlier
   setup, which ends every full-administration kubeconfig at once; the Console refuses a submission while either still
   exists (`super-admin-present`).

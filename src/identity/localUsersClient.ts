@@ -54,7 +54,7 @@ export type OnboardingSubmission = { apiServer: string, caSha256: string, audien
 export type OnboardingRequest = { id: string, clusterId: string, kind: 'Setup' | 'Renew', state: 'Open' | 'Submitted', audience: string,
   superAdminClusterAdmin: boolean, createdAt: string, expiresAt: string, submission?: OnboardingSubmission, submissionLost?: boolean }
 export type OnboardingProfile = { clusterId: string, generation: number, state: 'Active' | 'DisablePending', audience: string, apiServer: string,
-  caSha256: string, approvedAt: string, disableRequestedAt?: string }
+  caSha256: string, approvedAt: string, disableRequestedAt?: string, fullAdministration?: boolean }
 export type OnboardingView = { requests: OnboardingRequest[], profiles: OnboardingProfile[] }
 export type Reauthentication = { password: string, code?: string }
 export type OnboardingStart = { request: { id: string, clusterId: string, kind: 'Setup' | 'Renew', state: 'Open', audience: string, expiresAt: string },

@@ -54,6 +54,11 @@ export function NativeOnboardingActions({ cluster, onboarding, client, onChanged
       setMessage({ text: failure instanceof LocalUsersError ? failure.message : 'The request could not be completed.', error: true })
     } finally { setBusy(false) }
   }
+  // Renew sets full administration again (M2): the form starts from the cluster's current state, never silently off.
+  const toggle = () => {
+    if (mode !== 'start') setSuperAdmin(Boolean(managed?.fullAdministration))
+    setMode(mode === 'start' ? undefined : 'start')
+  }
   const start = (event: FormEvent) => {
     event.preventDefault()
     void run(async () => {
@@ -79,7 +84,7 @@ export function NativeOnboardingActions({ cluster, onboarding, client, onChanged
       {!request && !managed && cluster.state === 'NotSetUp' && <button type="button" className="secondary-button" disabled={busy}
         onClick={() => setMode(mode === 'start' ? undefined : 'start')} aria-expanded={mode === 'start'}>Set up Native Access on {label}</button>}
       {!request && managed?.state === 'Active' && <button type="button" className="secondary-button" disabled={busy}
-        onClick={() => setMode(mode === 'start' ? undefined : 'start')} aria-expanded={mode === 'start'}>Renew credentials of {label}</button>}
+        onClick={toggle} aria-expanded={mode === 'start'}>Renew credentials of {label}</button>}
       {request?.state === 'Submitted' && <button type="button" className="primary-button" disabled={busy}
         onClick={() => setMode(mode === 'review' ? undefined : 'review')} aria-expanded={mode === 'review'}>Review submission for {label}</button>}
       {request && <button type="button" className="secondary-button" disabled={busy}
@@ -94,8 +99,9 @@ export function NativeOnboardingActions({ cluster, onboarding, client, onChanged
       <p>The Console creates a single-use code (valid 30 minutes) and a script. The cluster owner reviews and runs it with their own kubectl
         credential: it applies the access setup and submits one-hour credentials for the Console’s issuer and writer. You then review and approve them.</p>
       <label><span>Token audience of this API server</span><input value={audience} onChange={event => setAudience(event.target.value.trim())} required maxLength={255}/></label>
-      {!managed && <label className="checkbox"><input type="checkbox" checked={superAdmin} onChange={event => setSuperAdmin(event.target.checked)}/>
-        <span>Ask the owner to enable full administration for Super Admins (cluster-admin) on this cluster</span></label>}
+      <label className="checkbox"><input type="checkbox" checked={superAdmin} onChange={event => setSuperAdmin(event.target.checked)}/>
+        <span>{managed ? 'Keep full administration for Super Admins (cluster-admin) on this cluster' : 'Ask the owner to enable full administration for Super Admins (cluster-admin) on this cluster'}</span></label>
+      {managed?.fullAdministration && !superAdmin && <small role="note">The owner’s script removes full administration from this cluster and ends every full-administration kubeconfig.</small>}
       <ReauthenticationFields value={reauth} onChange={setReauth}/>
       <button type="submit" className="primary-button" disabled={busy || !reauth.password}>Create code and script</button>
     </form>}

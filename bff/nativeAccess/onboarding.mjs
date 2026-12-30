@@ -149,6 +149,7 @@ export function createOnboarding({ store, live, catalogue, custody, assignments,
         ...(row.state === 'Submitted' && !held.has(row.id) ? { submissionLost: true } : {}) })),
       profiles: managed.map(row => ({ clusterId: row.cluster_id, generation: row.generation, state: row.state, audience: row.audience,
         apiServer: row.api_server, caSha256: caFingerprint(row.api_ca), approvedAt: new Date(row.approved_at).toISOString(),
+        fullAdministration: Boolean(row.super_admin_sa_uid),
         ...(row.disable_requested_at ? { disableRequestedAt: new Date(row.disable_requested_at).toISOString() } : {}) })),
     }
   }

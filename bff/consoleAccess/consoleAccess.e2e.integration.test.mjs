@@ -222,7 +222,7 @@ suite('UAM-1 M1: Console access for a single sign-on user, end to end without re
 
     // 6. A new sign-in is refused again (pending), and the audit holds every step.
     expect((await federatedSignIn({ sub: 'sub-alice', name: 'Alice Example' })).callback.headers.location).toBe('/#/access-pending')
-    const audit = (await admin.query(`SELECT action FROM ok_console.console_access_audit ORDER BY id`)).rows.map(item => item.action)
+    const audit = (await admin.query(`SELECT action FROM ok_console.console_access_audit WHERE subject_id = 'sub-alice' ORDER BY id`)).rows.map(item => item.action)
     expect(audit).toEqual(['Granted', 'Granted', 'Revoked', 'Revoked'])
   }, 60000)
 
@@ -238,6 +238,45 @@ suite('UAM-1 M1: Console access for a single sign-on user, end to end without re
     expect(mapped.origins).toEqual(['configuration', 'signed-in'])
     expect((await grantAccess(adminJar, { user: mapped.key, clusterIds: [first], namespaceScope: 'All', level: 'Viewer' })).status).toBe(200)
     expect(await clusterIds(before.jar)).toEqual([first])
+  }, 60000)
+
+  // UAM-1 M2 (ADR-Platform-052 D3, D7): All clusters and See all clusters, on the same running server.
+  it('All clusters: one grant covers every cluster of the fleet; See all clusters opens the status block only while it is on', async () => {
+    const adminJar = await superAdmin()
+    const fleet = await clusterIds(adminJar)
+    await federatedSignIn({ sub: 'sub-carol', name: 'Carol Example' })
+    const carol = (await view(adminJar)).users.find(user => user.displayName === 'Carol Example')
+    const everywhere = await grantAccess(adminJar, { user: carol.key, allClusters: true, namespaceScope: 'Selected', namespaces: ['team-a'], level: 'Viewer' })
+    expect(everywhere.status).toBe(200)
+    expect(everywhere.body.grants.find(grant => grant.user === carol.key && grant.state === 'Active')).toMatchObject({ clusterId: '*', namespaceScope: 'Selected' })
+    const { jar } = await federatedSignIn({ sub: 'sub-carol', name: 'Carol Example' })
+    expect((await clusterIds(jar)).sort()).toEqual([...fleet].sort())
+    // Selected namespaces on all clusters: every record stays minimal; the permission set gains no inventory.all.
+    expect((await send(jar, `${API}/clusters`)).body.data.items.every(item => item.provider === 'Withheld')).toBe(true)
+    expect(JSON.stringify((await send(jar, `${API}/auth/session`)).body)).not.toContain('inventory.all')
+    // A client cannot name '*' as a cluster.
+    expect((await grantAccess(adminJar, { user: carol.key, clusterIds: ['*'], namespaceScope: 'All', level: 'Viewer' })).status).toBe(400)
+
+    // See all clusters for a user with one cluster: the ClusterList carries the status block only while the option is on.
+    const [first] = fleet
+    await federatedSignIn({ sub: 'sub-dave', name: 'Dave Example' })
+    const dave = (await view(adminJar)).users.find(user => user.displayName === 'Dave Example')
+    expect((await grantAccess(adminJar, { user: dave.key, clusterIds: [first], namespaceScope: 'All', level: 'Viewer' })).status).toBe(200)
+    const daveJar = (await federatedSignIn({ sub: 'sub-dave', name: 'Dave Example' })).jar
+    expect((await send(daveJar, `${API}/clusters`)).body.data.visibility).toBeUndefined()
+    const on = await send(adminJar, `${API}/local-identity/set-console-access-option`, { method: 'POST', body: { user: dave.key, enabled: true } })
+    expect(on.status).toBe(200)
+    expect(on.body.users.find(user => user.key === dave.key).seeAllClusters).toBe(true)
+    const listed = (await send(daveJar, `${API}/clusters`)).body
+    expect(listed.data.visibility).toMatchObject({ status: 'available' })
+    expect(listed.data.items.map(item => item.id)).toEqual([first])
+    expect(listed.data.visibility.clusters.every(row => !('id' in row) && row.name !== listed.data.items[0].name)).toBe(true)
+    expect((await send(adminJar, `${API}/local-identity/set-console-access-option`, { method: 'POST', body: { user: dave.key, enabled: false } })).status).toBe(200)
+    expect((await send(daveJar, `${API}/clusters`)).body.data.visibility).toBeUndefined()
+    // Only a Super Admin changes options.
+    expect((await send(daveJar, `${API}/local-identity/set-console-access-option`, { method: 'POST', body: { user: dave.key, enabled: true } })).status).toBe(403)
+    const actions = (await admin.query(`SELECT action FROM ok_console.console_access_audit WHERE action LIKE 'SeeAllClusters%' ORDER BY id`)).rows.map(item => item.action)
+    expect(actions).toEqual(['SeeAllClustersOn', 'SeeAllClustersOff'])
   }, 60000)
 
   it('refuses grants from anyone but a Super Admin, and refuses unknown users', async () => {

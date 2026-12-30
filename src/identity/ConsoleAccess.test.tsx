@@ -57,14 +57,15 @@ describe('Console access (Super Admin)', () => {
     expect(await within(section).findByRole('status')).toHaveTextContent('Alice can now see team-a, team-b on ai-lab, shared-dev as Viewer. It applies on their next page load; no restart is needed.')
   })
 
-  it('defaults to all namespaces, selects all listed clusters, and refuses invalid namespace names before sending', async () => {
+  it('defaults to all namespaces, grants All clusters including later ones, and refuses invalid namespace names before sending', async () => {
     const api = client()
     render(<ConsoleAccess client={api} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)
     const section = await panel()
     fireEvent.click(within(section).getByRole('button', { name: 'Assign Console access' }))
     const form = within(section).getByRole('form', { name: 'Assign Console access' })
     fireEvent.change(within(form).getByRole('combobox'), { target: { value: 'local:1' } })
-    fireEvent.click(await within(form).findByRole('checkbox', { name: 'All listed clusters' }))
+    fireEvent.click(await within(form).findByRole('radio', { name: /All clusters/ }))
+    expect(within(form).queryByRole('checkbox', { name: 'ai-lab' })).not.toBeInTheDocument()
     fireEvent.click(within(form).getByRole('radio', { name: /Selected namespaces/ }))
     fireEvent.change(within(form).getByRole('textbox'), { target: { value: 'Bad_Name' } })
     expect(within(form).getByRole('alert')).toHaveTextContent('Not a valid namespace name: Bad_Name')
@@ -72,8 +73,26 @@ describe('Console access (Super Admin)', () => {
     expect(fn(api, 'grantConsoleAccess')).not.toHaveBeenCalled()
     fireEvent.click(within(form).getByRole('radio', { name: /All namespaces/ }))
     fireEvent.click(within(form).getByRole('button', { name: 'Assign Console access' }))
-    await waitFor(() => expect(fn(api, 'grantConsoleAccess')).toHaveBeenCalledWith({ user: 'local:1', clusterIds: ['cluster-ai', 'cluster-prod', 'cluster-shared'],
+    await waitFor(() => expect(fn(api, 'grantConsoleAccess')).toHaveBeenCalledWith({ user: 'local:1', allClusters: true,
       namespaceScope: 'All', namespaces: [], level: 'Viewer' }))
+    expect(await within(section).findByRole('status')).toHaveTextContent('admin can now see all namespaces on all clusters, including clusters registered later, as Viewer.')
+  })
+
+  it('lists an All-clusters grant first as "All clusters" and switches See all clusters per user', async () => {
+    const withAll: ConsoleAccessView = { ...view, grants: [...view.grants, { id: 'g-3', user: 'config:operator', displayName: 'Operator', source: 'Federated',
+      clusterId: '*', namespaceScope: 'Selected', namespaces: ['team-a'], level: 'Viewer', state: 'Active', createdAt: '2026-12-30T02:00:00Z' }] }
+    const switched: ConsoleAccessView = { ...withAll, users: withAll.users.map(item => item.key === 'config:operator' ? { ...item, seeAllClusters: true } : item) }
+    const api = client({ consoleAccess: vi.fn(async () => withAll), setSeeAllClusters: vi.fn(async () => ({ ...switched, changed: true })) })
+    render(<ConsoleAccess client={api} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)
+    const table = await within(await panel()).findByRole('region', { name: 'Console access of Operator (Single sign-on)' })
+    await waitFor(() => expect(within(table).getAllByRole('rowheader').map(cell => cell.textContent)).toEqual(['All clusters', 'prod-eu']))
+    expect(within(table).getByRole('button', { name: 'Remove Console access of Operator on All clusters' })).toBeInTheDocument()
+    const option = within(table).getByRole('checkbox', { name: /See all clusters/ })
+    expect(option).not.toBeChecked()
+    fireEvent.click(option)
+    await waitFor(() => expect(fn(api, 'setSeeAllClusters')).toHaveBeenCalledWith('config:operator', true))
+    expect(await screen.findByRole('status')).toHaveTextContent('Operator now also sees the status of every other cluster. It gives no access to their resources.')
+    expect(within(await screen.findByRole('region', { name: 'Console access of Operator (Single sign-on)' })).getByRole('checkbox', { name: /See all clusters/ })).toBeChecked()
   })
 
   it('removes a grant after confirmation', async () => {

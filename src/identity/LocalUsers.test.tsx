@@ -33,6 +33,7 @@ const client = (overrides = {}) => ({
   grantConsoleAccess: vi.fn(async () => { throw new Error('not used') }),
   revokeConsoleAccess: vi.fn(async () => { throw new Error('not used') }),
   resumeConsoleAccess: vi.fn(async () => { throw new Error('not used') }),
+  setSeeAllClusters: vi.fn(async () => { throw new Error('not used') }),
   ...overrides,
 })
 

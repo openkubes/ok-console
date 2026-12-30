@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { pgConnect, pgQuery } from '../security/pgFailure.mjs'
 
-// UAM-1 M1 (ADR-Platform-052, migration 033): the federated user directory and Console resource access grants. Every
-// change and its audit row commit together; every query is bound to this Console's environment and tenant.
+// UAM-1 (ADR-Platform-052, migrations 033 and 034): the federated user directory, Console resource access grants (a
+// cluster, or '*' for all clusters including later ones) and per-user options. Every change and its audit row commit
+// together; every query is bound to this Console's environment and tenant.
 const GRANT_COLUMNS = `id, method, provider_id, subject_id, cluster_id, namespace_scope, namespaces, level, state,
   created_by, created_at, revoked_by, revoked_at`
 const USER_COLUMNS = 'id, provider_id, subject_id, display_name, email, state, first_sign_in_at, last_sign_in_at'
+const OPTION_COLUMNS = 'method, provider_id, subject_id, see_all_clusters, updated_by, updated_at'
+export const ALL_CLUSTERS = '*'
 
 async function transaction(pool, fn) {
   if (typeof pool.connect !== 'function') return fn(pool)
@@ -150,6 +153,38 @@ export function createConsoleAccessStore(pool, { environmentId, tenantId, uuid =
         if (rowCount !== 1) throw new Error('The Console access fence is missing.')
         const result = await pgQuery(db, `INSERT INTO ok_console.console_access_audit (environment_id, tenant_id, actor_id, action, correlation_id)
           VALUES ($1, $2, $3, 'Resumed', $4)`, [environmentId, tenantId, actorId, correlationId ?? null])
+        if (result.rowCount !== 1) throw new Error('The Console access audit could not be written.')
+        return true
+      })
+    },
+
+    /** Per-user options of one user (migration 034), read for every gated request; undefined when never set. */
+    async optionsFor({ providerId, subjectId }) {
+      const { rows: [row] } = await pgQuery(pool, `SELECT ${OPTION_COLUMNS} FROM ok_console.console_access_options
+        WHERE environment_id = $1 AND tenant_id = $2 AND provider_id = $3 AND subject_id = $4`, [environmentId, tenantId, providerId, subjectId])
+      return row
+    },
+
+    async listOptions({ limit = 2000 } = {}) {
+      const { rows } = await pgQuery(pool, `SELECT ${OPTION_COLUMNS} FROM ok_console.console_access_options
+        WHERE environment_id = $1 AND tenant_id = $2 ORDER BY provider_id, subject_id LIMIT $3`, [environmentId, tenantId, limit])
+      return rows
+    },
+
+    /** Switches See all clusters for one user. A change that alters nothing writes nothing; a real change is audited. */
+    async setSeeAllClusters({ method, providerId, subjectId, enabled }, { actorId, correlationId, authorize }) {
+      return transaction(pool, async (db) => {
+        if (authorize && await authorize(db) !== true) throw Object.assign(new Error('actor'), { status: 403, code: 'ACCESS_ACTOR_REFUSED' })
+        const { rows: [row] } = await pgQuery(db, `INSERT INTO ok_console.console_access_options AS current (environment_id, tenant_id, method,
+            provider_id, subject_id, see_all_clusters, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7)
+          ON CONFLICT (environment_id, tenant_id, provider_id, subject_id) DO UPDATE
+            SET see_all_clusters = EXCLUDED.see_all_clusters, updated_by = EXCLUDED.updated_by, updated_at = clock_timestamp()
+            WHERE current.see_all_clusters IS DISTINCT FROM EXCLUDED.see_all_clusters
+          RETURNING ${OPTION_COLUMNS}`, [environmentId, tenantId, method, providerId, subjectId, enabled === true, actorId])
+        if (!row) return false
+        const result = await pgQuery(db, `INSERT INTO ok_console.console_access_audit (environment_id, tenant_id, actor_id, action, method,
+            provider_id, subject_id, correlation_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [environmentId, tenantId, actorId, enabled === true ? 'SeeAllClustersOn' : 'SeeAllClustersOff', method, providerId, subjectId, correlationId ?? null])
         if (result.rowCount !== 1) throw new Error('The Console access audit could not be written.')
         return true
       })

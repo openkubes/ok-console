@@ -151,7 +151,7 @@ migrate() {
   local f
   for f in 001_console_sessions 002_oidc_transactions 003_local_access_throttle 004_local_access_audit 005_local_identity \
            006_cluster_enrollments 007_enrollment_authentication_method 008_outbound_enrollment 009_enrollment_lifecycle \
-           010_pull_to_outbound 011_local_gateway 012_local_user_management 013_local_gateway_credentials 014_credential_lifetime_policy 015_credential_inventory 016_multiple_credentials 017_native_access 018_native_enrollment_lock 019_native_session_lock 020_native_credential_scope 021_local_mfa 022_access_assignments 023_native_binding_lock 024_final_access_model 025_issuer_custody 026_okai_provider 027_security_settings 028_setup_code 029_catalog_sources 030_native_local_binding 031_platform_settings 032_catalog_lifecycle 033_console_access; do
+           010_pull_to_outbound 011_local_gateway 012_local_user_management 013_local_gateway_credentials 014_credential_lifetime_policy 015_credential_inventory 016_multiple_credentials 017_native_access 018_native_enrollment_lock 019_native_session_lock 020_native_credential_scope 021_local_mfa 022_access_assignments 023_native_binding_lock 024_final_access_model 025_issuer_custody 026_okai_provider 027_security_settings 028_setup_code 029_catalog_sources 030_native_local_binding 031_platform_settings 032_catalog_lifecycle 033_console_access 034_console_access_clusters; do
     psql_admin < "bff/security/postgres/$f.sql" >/dev/null
   done
   [ -f "$STATE/pg-runtime" ] || openssl rand -hex 24 > "$STATE/pg-runtime"
@@ -192,7 +192,7 @@ GRANT INSERT ON ok_console.platform_settings_audit TO okdev_runtime;
 GRANT SELECT, INSERT, UPDATE ON ok_console.catalog_deployments TO okdev_runtime;
 GRANT SELECT, INSERT ON ok_console.catalog_operation_events TO okdev_runtime;
 -- UAM-1 Console access (033): directory entries and grants are updated, never deleted; the audit is append-only.
-GRANT SELECT, INSERT, UPDATE ON ok_console.federated_users, ok_console.console_access_grants TO okdev_runtime;
+GRANT SELECT, INSERT, UPDATE ON ok_console.federated_users, ok_console.console_access_grants, ok_console.console_access_options TO okdev_runtime;
 GRANT INSERT ON ok_console.console_access_audit TO okdev_runtime;
 GRANT SELECT, UPDATE ON ok_console.console_access_fence TO okdev_runtime;
 GRANT USAGE ON SEQUENCE ok_console.console_access_audit_id_seq TO okdev_runtime;

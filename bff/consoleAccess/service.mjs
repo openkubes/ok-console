@@ -6,6 +6,12 @@
 // creates Kubernetes RBAC and never issues a kubeconfig (Native Access stays separately managed).
 //
 // Raw IdP subject identifiers never leave the server: the browser addresses users by an opaque key.
+//
+// UAM-1 M2: a grant can cover All clusters (stored as cluster '*'), which includes clusters activated later. The per-user
+// See all clusters option shows display-only status rows for the clusters the user has no access to (the v1.2.7
+// visibility.all rows); it never grants resource access. Both give nothing while Console access is paused.
+
+import { ALL_CLUSTERS } from './store.mjs'
 
 export const CONSOLE_ACCESS_LEVELS = Object.freeze(['Viewer'])
 // What a session with at least one active grant may additionally do: read the Console views (the Reader permission set).
@@ -42,11 +48,17 @@ export const emailFromClaims = (claims) => {
   return email && /^[^\s@]+@[^\s@]+$/.test(email) ? email : null
 }
 
-/** Validates one grant request from the browser. Clusters and namespaces are deduplicated and sorted. */
+/**
+ * Validates one grant request from the browser. Clusters and namespaces are deduplicated and sorted. `allClusters: true`
+ * (without clusterIds) grants All clusters, including clusters activated later.
+ */
 export function parseGrantInput(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('ACCESS_INPUT_INVALID')
   if (typeof input.user !== 'string' || input.user.length > 220) throw invalid('ACCESS_USER_INVALID')
-  if (!Array.isArray(input.clusterIds) || input.clusterIds.length < 1 || input.clusterIds.length > MAX_CLUSTERS_PER_GRANT ||
+  if (input.allClusters !== undefined && input.allClusters !== true) throw invalid('ACCESS_CLUSTER_INVALID')
+  if (input.allClusters === true) {
+    if (input.clusterIds !== undefined && !(Array.isArray(input.clusterIds) && input.clusterIds.length === 0)) throw invalid('ACCESS_CLUSTER_INVALID')
+  } else if (!Array.isArray(input.clusterIds) || input.clusterIds.length < 1 || input.clusterIds.length > MAX_CLUSTERS_PER_GRANT ||
     !input.clusterIds.every(id => typeof id === 'string' && CLUSTER_ID.test(id))) throw invalid('ACCESS_CLUSTER_INVALID')
   if (!CONSOLE_ACCESS_LEVELS.includes(input.level)) throw invalid('ACCESS_LEVEL_INVALID')
   if (input.namespaceScope === 'All') {
@@ -57,7 +69,7 @@ export function parseGrantInput(input) {
   } else throw invalid('ACCESS_NAMESPACE_INVALID')
   return {
     user: input.user,
-    clusterIds: [...new Set(input.clusterIds)].sort(),
+    clusterIds: input.allClusters === true ? [ALL_CLUSTERS] : [...new Set(input.clusterIds)].sort(),
     namespaceScope: input.namespaceScope,
     namespaces: input.namespaceScope === 'All' ? [] : [...new Set(input.namespaces)].sort(),
     level: input.level,
@@ -132,6 +144,7 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
   return {
     async view() {
       const users = await directory()
+      const seeAll = new Set((await store.listOptions()).filter(row => row.see_all_clusters).map(row => `${row.provider_id}\u0000${row.subject_id}`))
       const grants = (await store.list()).map(row => {
         const user = keyOf(users, row)
         return {
@@ -141,7 +154,8 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
         }
       })
       const fence = await store.fence()
-      return { users: users.map(user => user.view), grants, levels: [...CONSOLE_ACCESS_LEVELS],
+      return { users: users.map(user => ({ ...user.view, seeAllClusters: seeAll.has(`${user.principal.providerId}\u0000${user.principal.subjectId}`) })),
+        grants, levels: [...CONSOLE_ACCESS_LEVELS],
         ...(fence.paused ? { paused: { differences: fence.differences, recordedAt: fence.recordedAt ? new Date(fence.recordedAt).toISOString() : null } } : {}) }
     },
 
@@ -166,6 +180,27 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
         throw error
       }
       return { granted: rows.map(row => row.id), ...(await this.view()) }
+    },
+
+    /** Switches the See all clusters option of one user (display-only status rows; never resource access). */
+    async setSeeAllClusters(actor, input, correlationId) {
+      if (!input || typeof input !== 'object' || typeof input.user !== 'string' || input.user.length > 220) throw invalid('ACCESS_USER_INVALID')
+      if (typeof input.enabled !== 'boolean') throw invalid('ACCESS_OPTION_INVALID')
+      const principal = await resolve(input.user)
+      if (!principal) throw new ConsoleAccessError(404, 'ACCESS_USER_UNKNOWN')
+      const current = await store.optionsFor(principal)
+      const changed = (current?.see_all_clusters === true) === input.enabled ? false
+        : await store.setSeeAllClusters({ ...principal, enabled: input.enabled }, { actorId: actor.id, correlationId, authorize: actor.current })
+      return { changed, ...(await this.view()) }
+    },
+
+    /** Whether one session subject may see the status rows of every cluster; read for every ClusterList request. */
+    async seeAllClustersFor(subject) {
+      if (!subject || !['Local', 'OIDC'].includes(subject.method) || typeof subject.providerId !== 'string' || typeof subject.subjectId !== 'string') return false
+      if (subject.method === 'OIDC' && subject.providerId !== providerId) return false
+      if (subject.method === 'Local' && subject.providerId !== LOCAL_PROVIDER) return false
+      const row = await store.optionsFor({ providerId: subject.providerId, subjectId: subject.subjectId })
+      return row?.see_all_clusters === true && !(await store.fence()).paused
     },
 
     async revoke(actor, id, correlationId) {

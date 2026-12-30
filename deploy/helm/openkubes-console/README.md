@@ -427,13 +427,18 @@ Use `accessProfiles` only for evaluation until then.
 ### Console access (UAM-1, Console 1.3.0, in development)
 
 A Local Super Admin assigns what a user sees in the Console under **Users → Console access**. The steps are: choose a
-Local or single sign-on user, one or more activated clusters (Local, Pull or Outbound), all or selected namespaces,
-and the Viewer role.
+Local or single sign-on user, one or more activated clusters (Local, Pull or Outbound) or **All clusters**, all or
+selected namespaces, and the Viewer role.
 
 - **Applies immediately.** The change takes effect on the user's next request: no `subjects.json` edit and no Console
   restart. Removing access works the same way.
 - **What Viewer shows.** All namespaces shows the cluster's whole observed view, including Nodes and storage.
   Selected namespaces shows those namespaces only. Secrets and ConfigMaps are never part of the inventory.
+- **All clusters.** Covers every activated cluster, including clusters registered later, without another change. All
+  clusters with all namespaces shows the whole installation. It still grants no administration and no kubeconfig.
+- **See all clusters.** A per-user switch. The user's Clusters page also lists the status of every other activated
+  cluster: name, role, Kubernetes version, readiness and freshness. It gives no access to those clusters' resources. It
+  works for Local and single sign-on users and replaces adding `visibility.all` to `subjects.json`, which still works.
 - **No kubeconfig.** Console access never creates Kubernetes RBAC and never issues a kubeconfig. kubectl access stays
   under **Cluster access** and needs the cluster's access setup.
 - **Single sign-on users.** Anyone the identity provider authenticates is recorded at first sign-in with no access, and
@@ -441,11 +446,12 @@ and the Viewer role.
   before; Console access only adds to what the mapping grants.
 - **Audit and withdrawal.** Every grant and removal is audited in PostgreSQL. A removed grant can never become active
   again, and granting again creates a new record.
-- **Rolling back to 1.2.7.** The new tables (migration 033) are ignored, so database-granted access stops. Rolling
-  forward again restores exactly the grants that were active.
+- **Rolling back to 1.2.7.** The new tables (migrations 033 and 034) are ignored, so database-granted access stops.
+  Rolling forward again restores exactly the grants that were active. An earlier 1.3 development build ignores All
+  clusters grants and See all clusters (they grant nothing there).
 - **After a database recovery, access is paused.** A backup can still list grants that were removed after it was
   taken. When the Console finds itself on a restored, recovered, failed-over or copied database, no Console access
-  grant gives access, and **Users → Console access** shows "Console access is paused". Remove every grant that
+  grant or See all clusters switch gives access, and **Users → Console access** shows "Console access is paused". Remove every grant that
   should not be active, then select **Review complete — resume Console access**. The resume is audited. A planned
   failover to a new timeline, or a major PostgreSQL upgrade by dump and restore, pauses access the same way.
   `subjects.json` subjects and Local accounts are not affected.

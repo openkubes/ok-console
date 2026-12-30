@@ -437,6 +437,12 @@ export const createSessionRuntime = async ({
   // display block. Set by the OIDC configuration below; without OIDC no session can pass it.
   let visibilityOidc = null
   const visibilityGate = async (context) => {
+    // UAM-1 M2 (ADR-Platform-052 D7): the per-user See all clusters option, set by a Super Admin for a Local or
+    // federated user and read for every gated request (paused with Console access after a database recovery). The
+    // caller already passed clusters.read for this request. The v1.2.7 mapping path below is unchanged.
+    if (['Local', 'OIDC'].includes(context?.subject?.method) && !context.permissions.includes(UNRESTRICTED_INVENTORY) &&
+      !context.authorizationRevision?.startsWith('local-mfa:') &&
+      await consoleAccess.seeAllClustersFor(context.subject).catch(() => false)) return { status: 'available' }
     if (context?.subject?.method !== 'OIDC' || !context.permissions.includes(VISIBILITY_PERMISSION) ||
       context.permissions.includes(UNRESTRICTED_INVENTORY)) return undefined
     // Only the issuer recorded from this session's validated ID token counts; no fallback, no backfill.

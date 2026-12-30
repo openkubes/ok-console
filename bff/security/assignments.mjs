@@ -7,6 +7,8 @@
 // without SAR, and never a source of Kubernetes access. See restrictSnapshot.
 
 import { CLUSTER_KINDS, NAMESPACED_KINDS, withoutHiddenReferences } from '../resourceInventory.mjs'
+// UAM-1 M2: the cluster of an All-clusters Console access grant (consoleAccess/store.mjs, migration 034).
+const ALL_CLUSTERS = '*'
 
 export const UNRESTRICTED_INVENTORY = 'inventory.all'
 export const WITHHELD = 'Withheld'
@@ -176,9 +178,19 @@ export function consoleGrantScope(grants) {
 export function restrictSnapshot(snapshot, identity, scope, entries, permitted = () => false, grants = []) {
   if (identity?.permissions?.includes(UNRESTRICTED_INVENTORY)) return snapshot
   const assigned = assignedScope(entries, identity, scope)
-  const granted = consoleGrantScope(grants)
+  const byCluster = consoleGrantScope(grants)
+  // UAM-1 M2: an All-clusters grant ('*') applies to every cluster of this tenant-authorized snapshot, including clusters
+  // activated after the grant. All clusters with all namespaces is the tenant's whole observed view, exactly as
+  // inventory.all releases it here (the permission itself is never derived, so nothing beyond viewing is unlocked).
+  const everywhere = byCluster.get(ALL_CLUSTERS)
+  if (everywhere?.all === true) return snapshot
+  const granted = { get: (clusterId) => {
+    const own = byCluster.get(clusterId)
+    if (!everywhere || clusterId === ALL_CLUSTERS) return own
+    return { all: own?.all === true, namespaces: new Set([...(own?.namespaces ?? []), ...everywhere.namespaces]) }
+  } }
   const clusterWide = (clusterId) => granted.get(clusterId)?.all === true
-  const visible = (clusterId) => assigned.has(clusterId) || granted.has(clusterId)
+  const visible = (clusterId) => clusterId !== ALL_CLUSTERS && (assigned.has(clusterId) || Boolean(everywhere) || byCluster.has(clusterId))
   // A Console grant covers the namespace, or both native conditions hold: the namespace is assigned (GitOps) and
   // Kubernetes allows the resource there.
   const allows = (clusterId, namespace, key) => (typeof namespace === 'string' &&

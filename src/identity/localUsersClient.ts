@@ -65,16 +65,21 @@ const ASSIGNMENT_ERRORS: Record<string, string> = {
   ACCESS_ACTOR_REFUSED: 'Your account changed meanwhile. Sign in again.',
   ACCESS_CHANGED: 'Another administrator changed this access at the same moment. Reload and try again.',
   ACCESS_NOT_PAUSED: 'Console access is already active. Reload the list.',
+  ACCESS_OPTION_INVALID: 'That option could not be changed. Reload the list and try again.',
 }
 
 // UAM-1 (ADR-Platform-052): Console resource access. Users are addressed by an opaque key; raw IdP subjects never reach the browser.
 export type ConsoleAccessUser = { key: string, displayName: string, source: 'Local' | 'Federated', origins: Array<'local' | 'configuration' | 'signed-in'>,
-  enabled: boolean, lastSignInAt?: string, email?: string }
+  enabled: boolean, lastSignInAt?: string, email?: string, seeAllClusters?: boolean }
 export type ConsoleAccessGrant = { id: string, user: string | null, displayName: string, source: 'Local' | 'Federated', clusterId: string,
   namespaceScope: 'All' | 'Selected', namespaces: string[], level: 'Viewer', state: 'Active' | 'Revoked', createdAt: string, revokedAt?: string }
 export type ConsoleAccessPause = { differences: Array<'missing' | 'instance' | 'timeline' | 'database' | 'schema'>, recordedAt: string | null }
 export type ConsoleAccessView = { users: ConsoleAccessUser[], grants: ConsoleAccessGrant[], levels: Array<'Viewer'>, paused?: ConsoleAccessPause }
-export type ConsoleAccessInput = { user: string, clusterIds: string[], namespaceScope: 'All' | 'Selected', namespaces: string[], level: 'Viewer' }
+// UAM-1 M2: `allClusters: true` (with no clusterIds) grants All clusters, including clusters registered later. Such a grant
+// is listed with clusterId '*'.
+export type ConsoleAccessInput = { user: string, namespaceScope: 'All' | 'Selected', namespaces: string[], level: 'Viewer' }
+  & ({ clusterIds: string[], allClusters?: never } | { allClusters: true, clusterIds?: never })
+export const ALL_CLUSTERS = '*'
 
 export const localUsersEnabled = localAccountsEnabled
 
@@ -151,6 +156,7 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
     grantConsoleAccess: (input: ConsoleAccessInput) => request<ConsoleAccessView & { granted: string[] }>('grant-console-access', input),
     revokeConsoleAccess: (id: string) => request<ConsoleAccessView & { revoked: string }>('revoke-console-access', { id }),
     resumeConsoleAccess: () => request<ConsoleAccessView & { resumed: true }>('resume-console-access', {}),
+    setSeeAllClusters: (user: string, enabled: boolean) => request<ConsoleAccessView & { changed: boolean }>('set-console-access-option', { user, enabled }),
     changePassword: (currentPassword: string, newPassword: string) => request<{ changed: true }>('change-password', { currentPassword, newPassword }, 'Your account changed meanwhile. Sign in again.'),
   }
 }

@@ -91,3 +91,41 @@ describe('Console access grants in the release filter', () => {
     expect(restrictSnapshot(value, federated([UNRESTRICTED_INVENTORY]), scope, [], () => false, [selected('cluster-a', ['demo'])])).toBe(value)
   })
 })
+
+describe('All-clusters Console access grants (UAM-1 M2)', () => {
+  it('selected namespaces on all clusters: every cluster of the snapshot, including one activated after the grant, with those namespaces only', () => {
+    const value = snapshot()
+    const later = { ...value, clusters: [...value.clusters, cluster('cluster-new')], enrolledClusterIds: [...value.enrolledClusterIds, 'cluster-new'] }
+    const result = restrictSnapshot(later, federated(), scope, [], () => false, [selected('*', ['demo'])])
+    expect(ids(result)).toEqual(['cluster-a', 'cluster-b', 'cluster-x', 'cluster-new'])
+    expect(result.clusters.every((item: { provider: string }) => item.provider === WITHHELD)).toBe(true)
+    const inventory = result.resourceInventory as Inventory
+    expect(inventory.kinds.namespaces.items.map(item => item.name)).toEqual(['demo'])
+    for (const kind of CLUSTER_KINDS.filter(kind => kind !== 'namespaces')) expect(inventory.kinds[kind]).toMatchObject({ status: 'withheld', items: [] })
+    expect(result.workloadInventory.deployments.map((item: { namespace: string }) => item.namespace)).toEqual(['demo'])
+    expect(result).toMatchObject({ placements: [], metrics: { capabilities: { total: null, ready: null } } })
+  })
+
+  it('all namespaces on all clusters: the whole tenant-authorized view, exactly as inventory.all releases it here', () => {
+    const value = snapshot()
+    expect(restrictSnapshot(value, federated(), scope, [], () => false, [all('*')])).toBe(value)
+    // The permission itself is never derived: the identity is unchanged.
+    expect(federated().permissions).not.toContain(UNRESTRICTED_INVENTORY)
+  })
+
+  it('combines with cluster grants: the most permissive scope per cluster and namespace', () => {
+    const value = snapshot()
+    const result = restrictSnapshot(value, federated(), scope, [], () => false, [selected('*', ['shop']), all('cluster-a'), selected('cluster-b', ['demo'])])
+    expect(ids(result)).toEqual(['cluster-a', 'cluster-b', 'cluster-x'])
+    expect(result.clusters[0]).toEqual(cluster('cluster-a'))
+    expect(result.resourceInventory).toBe(value.resourceInventory)
+    const onB = restrictSnapshot(snapshot(resourceInventoryFixture('cluster-b')), federated(), scope, [], () => false,
+      [selected('*', ['shop']), selected('cluster-b', ['demo'])])
+    expect((onB.resourceInventory as Inventory).kinds.namespaces.items.map(item => item.name).sort()).toEqual(['demo', 'shop'])
+  })
+
+  it('a cluster named "*" in the snapshot is never released by an All-clusters grant', () => {
+    const value = { ...snapshot(), clusters: [cluster('*')], enrolledClusterIds: ['*'] }
+    expect(ids(restrictSnapshot(value, federated(), scope, [], () => false, [selected('*', ['demo'])]))).toEqual([])
+  })
+})

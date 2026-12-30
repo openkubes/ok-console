@@ -104,7 +104,7 @@ export class LocalIdentity {
       throw new IdentityError()
     }
   }
-  // UAM-1 M1 (ADR-Platform-052): Console resource access grants, Super Admin only, with the same actor rules as direct
+  // UAM-1 (ADR-Platform-052): Console resource access grants and per-user options, Super Admin only, with the same actor rules as direct
   // access assignments: access.assign on the session, rechecked against the Local account row inside the write.
   async consoleGrants(operation, context, input, correlationId) {
     const service = this.consoleAccess()
@@ -120,6 +120,7 @@ export class LocalIdentity {
       if (operation === 'console-access') return await service.view()
       if (operation === 'grant-console-access') return await service.grant(actor, input, correlationId)
       if (operation === 'resume-console-access') return await service.resume(actor, correlationId)
+      if (operation === 'set-console-access-option') return await service.setSeeAllClusters(actor, input, correlationId)
       return await service.revoke(actor, input.id, correlationId)
     } catch (error) {
       if (error instanceof IdentityError) throw error
@@ -186,7 +187,7 @@ export class LocalIdentity {
   // auditDetail ({ reason, host }) is recorded with the Initialized event of the attended bootstrap-admin command.
   async manage(operation, context, input, correlationId, auditDetail, setupDigest) {
     if (['assignments', 'assign-access', 'revoke-access'].includes(operation)) return this.assignments(operation, context, input, correlationId)
-    if (['console-access', 'grant-console-access', 'revoke-console-access', 'resume-console-access'].includes(operation)) return this.consoleGrants(operation, context, input, correlationId)
+    if (['console-access', 'grant-console-access', 'revoke-console-access', 'resume-console-access', 'set-console-access-option'].includes(operation)) return this.consoleGrants(operation, context, input, correlationId)
     if (operation === 'recover' && !this.recoveryEnabled) throw new IdentityError(403)
     const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : operation === 'set-policy' ? POLICY : ADMIN
     // Hash only after authenticating/authorizing the request. Never expose verifier fields.

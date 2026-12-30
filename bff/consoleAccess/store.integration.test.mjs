@@ -14,7 +14,7 @@ const TENANT = 'operators'
 const directory = new URL('../security/postgres/', import.meta.url)
 const PROVIDER = 'keycloak'
 
-suite('Console access on PostgreSQL (033)', () => {
+suite('Console access on PostgreSQL (033, 034)', () => {
   let admin, runtime, store, foreign, maintenance, files
   const database = `console_access_${randomBytes(6).toString('hex')}`
   const actor = (authorize = async () => true) => ({ actorId: 'admin-1', correlationId: 'corr-1', authorize })
@@ -35,7 +35,7 @@ suite('Console access on PostgreSQL (033)', () => {
         IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='okaccess_runtime') THEN CREATE ROLE okaccess_runtime LOGIN PASSWORD 'disposable-runtime-only'; END IF;
       END $$;
       GRANT USAGE ON SCHEMA ok_console TO okaccess_runtime;
-      GRANT SELECT, INSERT, UPDATE ON ok_console.federated_users, ok_console.console_access_grants TO okaccess_runtime;
+      GRANT SELECT, INSERT, UPDATE ON ok_console.federated_users, ok_console.console_access_grants, ok_console.console_access_options TO okaccess_runtime;
       GRANT INSERT ON ok_console.console_access_audit TO okaccess_runtime;
       GRANT SELECT, UPDATE ON ok_console.console_access_fence TO okaccess_runtime;
       GRANT USAGE ON SEQUENCE ok_console.console_access_audit_id_seq TO okaccess_runtime;`)
@@ -46,7 +46,7 @@ suite('Console access on PostgreSQL (033)', () => {
     store = createConsoleAccessStore(runtime, { environmentId: ENV, tenantId: TENANT })
     foreign = createConsoleAccessStore(runtime, { environmentId: ENV, tenantId: 'tenant-b' })
   }, 60000)
-  beforeEach(async () => { await admin.query('TRUNCATE ok_console.federated_users, ok_console.console_access_grants, ok_console.console_access_audit') })
+  beforeEach(async () => { await admin.query('TRUNCATE ok_console.federated_users, ok_console.console_access_grants, ok_console.console_access_audit, ok_console.console_access_options') })
   afterAll(async () => {
     await runtime?.end()
     await admin?.end()
@@ -157,6 +157,7 @@ suite('Console access on PostgreSQL (033)', () => {
     }
     admin = reopen(database); runtime = reopen(database, true)
     store = createConsoleAccessStore(runtime, { environmentId: ENV, tenantId: TENANT })
+    foreign = createConsoleAccessStore(runtime, { environmentId: ENV, tenantId: 'tenant-b' })
     await store.revoke(restoredLater.id, actor())
     // "Restore": the Console now runs on the copy, where the withdrawn grant is still Active.
     const copyRuntime = reopen(copy, true), copyAdmin = reopen(copy)
@@ -184,6 +185,43 @@ suite('Console access on PostgreSQL (033)', () => {
     }
     // The original database was never paused.
     expect((await store.fence()).paused).toBe(false)
+  })
+
+  // UAM-1 M2 (034): All clusters and See all clusters.
+  it('stores All clusters as cluster "*": superseded only by another All-clusters grant, combined with cluster grants', async () => {
+    const alice = { method: 'OIDC', providerId: PROVIDER, subjectId: 'sub-alice' }
+    await store.grant({ ...alice, clusterIds: ['cluster-a'], namespaceScope: 'All', namespaces: [], level: 'Viewer' }, actor())
+    const [first] = await store.grant({ ...alice, clusterIds: ['*'], namespaceScope: 'Selected', namespaces: ['team-a'], level: 'Viewer' }, actor())
+    expect((await store.activeFor(alice)).map(row => row.cluster_id)).toEqual(['*', 'cluster-a'])
+    const [second] = await store.grant({ ...alice, clusterIds: ['*'], namespaceScope: 'All', namespaces: [], level: 'Viewer' }, actor())
+    expect((await store.activeFor(alice)).map(row => [row.cluster_id, row.namespace_scope])).toEqual([['*', 'All'], ['cluster-a', 'All']])
+    const { rows } = await admin.query(`SELECT action, cluster_id FROM ok_console.console_access_audit WHERE grant_id = ANY($1::uuid[]) ORDER BY id`, [[first.id, second.id]])
+    expect(rows).toEqual([{ action: 'Granted', cluster_id: '*' }, { action: 'Superseded', cluster_id: '*' }, { action: 'Granted', cluster_id: '*' }])
+    // Revoked stays final for an All-clusters grant too.
+    await store.revoke(second.id, actor())
+    await expect(runtime.query(`UPDATE ok_console.console_access_grants SET state = 'Active', revoked_at = NULL, revoked_by = NULL WHERE id = $1`, [second.id]))
+      .rejects.toMatchObject({ code: '42501' })
+    await expect(runtime.query(`INSERT INTO ok_console.console_access_grants (id, environment_id, tenant_id, method, provider_id, subject_id, cluster_id,
+        namespace_scope, namespaces, level, created_by) VALUES (gen_random_uuid(), $1, $2, 'OIDC', $3, 'sub-x', '**', 'All', '{}', 'Viewer', 'x')`, [ENV, TENANT, PROVIDER]))
+      .rejects.toMatchObject({ code: '23514' })
+  })
+
+  it('switches See all clusters in place with one audit row per real change; the runtime cannot delete options', async () => {
+    const bob = { method: 'OIDC', providerId: PROVIDER, subjectId: 'sub-bob' }
+    expect(await store.optionsFor(bob)).toBeUndefined()
+    expect(await store.setSeeAllClusters({ ...bob, enabled: true }, actor())).toBe(true)
+    expect(await store.setSeeAllClusters({ ...bob, enabled: true }, actor())).toBe(false)
+    expect(await store.optionsFor(bob)).toMatchObject({ see_all_clusters: true, updated_by: 'admin-1' })
+    expect(await store.setSeeAllClusters({ ...bob, enabled: false }, actor())).toBe(true)
+    expect((await store.listOptions()).map(row => [row.subject_id, row.see_all_clusters])).toEqual([['sub-bob', false]])
+    expect(await foreign.optionsFor(bob)).toBeUndefined()
+    const { rows } = await admin.query(`SELECT action, actor_id, subject_id, grant_id, cluster_id FROM ok_console.console_access_audit ORDER BY id`)
+    expect(rows).toEqual([
+      { action: 'SeeAllClustersOn', actor_id: 'admin-1', subject_id: 'sub-bob', grant_id: null, cluster_id: null },
+      { action: 'SeeAllClustersOff', actor_id: 'admin-1', subject_id: 'sub-bob', grant_id: null, cluster_id: null }])
+    await expect(store.setSeeAllClusters({ ...bob, enabled: true }, actor(async () => false))).rejects.toMatchObject({ code: 'ACCESS_ACTOR_REFUSED' })
+    expect(await store.optionsFor(bob)).toMatchObject({ see_all_clusters: false })
+    await expect(runtime.query('DELETE FROM ok_console.console_access_options')).rejects.toMatchObject({ code: '42501' })
   })
 
   it('compares only the identity components both sides know', () => {

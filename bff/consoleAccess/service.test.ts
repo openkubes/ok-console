@@ -18,6 +18,9 @@ const fakeStore = (overrides = {}) => ({
   fence: vi.fn(async () => ({ paused: false, differences: [], recordedAt: null, recordedBy: 'migration' })),
   resume: vi.fn(async () => true),
   list: vi.fn(async () => []),
+  listOptions: vi.fn(async () => []),
+  optionsFor: vi.fn(async () => undefined),
+  setSeeAllClusters: vi.fn(async () => true),
   grant: vi.fn(async (input) => input.clusterIds.map((clusterId: string) => grantRow({ cluster_id: clusterId }))),
   revoke: vi.fn(async () => grantRow({ state: 'Revoked', revoked_at: '2026-12-30T03:00:00Z' })),
   ...overrides,
@@ -44,8 +47,56 @@ describe('grant input', () => {
     [{ user: 'u', clusterIds: ['cluster-a'], namespaceScope: 'Selected', namespaces: [], level: 'Viewer' }, 'ACCESS_NAMESPACE_INVALID'],
     [{ user: 'u', clusterIds: ['cluster-a'], namespaceScope: 'Selected', namespaces: ['Bad_NS'], level: 'Viewer' }, 'ACCESS_NAMESPACE_INVALID'],
     [{ user: 'u', clusterIds: ['cluster-a'], level: 'Viewer' }, 'ACCESS_NAMESPACE_INVALID'],
+    [{ user: 'u', clusterIds: ['*'], namespaceScope: 'All', level: 'Viewer' }, 'ACCESS_CLUSTER_INVALID'],
+    [{ user: 'u', allClusters: true, clusterIds: ['cluster-a'], namespaceScope: 'All', level: 'Viewer' }, 'ACCESS_CLUSTER_INVALID'],
+    [{ user: 'u', allClusters: 'yes', namespaceScope: 'All', level: 'Viewer' }, 'ACCESS_CLUSTER_INVALID'],
+    [{ user: 'u', allClusters: false, namespaceScope: 'All', level: 'Viewer' }, 'ACCESS_CLUSTER_INVALID'],
   ])('refuses %o with %s', (input, code) => {
     expect(() => parseGrantInput(input)).toThrow(expect.objectContaining({ status: 400, code }))
+  })
+})
+
+describe('All clusters and See all clusters (UAM-1 M2)', () => {
+  it('stores All clusters as the single cluster "*"; a client cannot name "*" itself', async () => {
+    expect(parseGrantInput({ user: 'u', allClusters: true, namespaceScope: 'Selected', namespaces: ['a'], level: 'Viewer' }).clusterIds).toEqual(['*'])
+    expect(parseGrantInput({ user: 'u', allClusters: true, clusterIds: [], namespaceScope: 'All', level: 'Viewer' }).clusterIds).toEqual(['*'])
+    const store = fakeStore()
+    await service(store).grant(actor, { user: `oidc:${UUID_A}`, allClusters: true, namespaceScope: 'All', level: 'Viewer' }, 'corr')
+    expect(store.grant).toHaveBeenCalledWith(expect.objectContaining({ clusterIds: ['*'], subjectId: 'sub-alice' }), expect.anything())
+  })
+
+  it('switches See all clusters only on a real change, and shows it per user', async () => {
+    const store = fakeStore({ listOptions: vi.fn(async () => [{ method: 'OIDC', provider_id: PROVIDER, subject_id: 'sub-alice', see_all_clusters: true }]) })
+    const result = await service(store).setSeeAllClusters(actor, { user: `oidc:${UUID_A}`, enabled: true }, 'corr')
+    expect(store.setSeeAllClusters).toHaveBeenCalledWith({ method: 'OIDC', providerId: PROVIDER, subjectId: 'sub-alice', enabled: true },
+      expect.objectContaining({ actorId: 'admin-id', correlationId: 'corr' }))
+    expect(result.changed).toBe(true)
+    expect(result.users.find((user: { key: string }) => user.key === `oidc:${UUID_A}`)).toMatchObject({ seeAllClusters: true })
+    expect(result.users.find((user: { key: string }) => user.key === `local:${UUID_L}`)).toMatchObject({ seeAllClusters: false })
+    const unchanged = fakeStore({ optionsFor: vi.fn(async () => ({ see_all_clusters: true })) })
+    expect((await service(unchanged).setSeeAllClusters(actor, { user: `oidc:${UUID_A}`, enabled: true }, 'corr')).changed).toBe(false)
+    expect(unchanged.setSeeAllClusters).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ user: 'oidc:x', enabled: 'yes' }, 400, 'ACCESS_OPTION_INVALID'],
+    [{ enabled: true }, 400, 'ACCESS_USER_INVALID'],
+    [{ user: `oidc:${UUID_L}`, enabled: true }, 404, 'ACCESS_USER_UNKNOWN'],
+  ])('refuses the option change %o', async (input, status, code) => {
+    await expect(service().setSeeAllClusters(actor, input, 'corr')).rejects.toMatchObject({ status, code })
+  })
+
+  it('answers See all clusters per request: only an active option of this provider, and never while paused', async () => {
+    const on = { optionsFor: vi.fn(async () => ({ see_all_clusters: true })) }
+    const oidc = { method: 'OIDC', providerId: PROVIDER, subjectId: 'sub-alice' }
+    expect(await service(fakeStore(on)).seeAllClustersFor(oidc)).toBe(true)
+    expect(await service(fakeStore(on)).seeAllClustersFor({ method: 'Local', providerId: 'installation-local', subjectId: UUID_L })).toBe(true)
+    expect(await service(fakeStore(on)).seeAllClustersFor({ ...oidc, providerId: 'other' })).toBe(false)
+    expect(await service(fakeStore(on)).seeAllClustersFor({ method: 'Local', providerId: PROVIDER, subjectId: UUID_L })).toBe(false)
+    expect(await service(fakeStore({ optionsFor: vi.fn(async () => ({ see_all_clusters: false })) })).seeAllClustersFor(oidc)).toBe(false)
+    expect(await service(fakeStore()).seeAllClustersFor(oidc)).toBe(false)
+    expect(await service(fakeStore({ ...on, fence: vi.fn(async () => ({ paused: true, differences: ['database'], recordedAt: null, recordedBy: 'x' })) }))
+      .seeAllClustersFor(oidc)).toBe(false)
   })
 })
 

@@ -135,6 +135,26 @@ suite('native onboarding on PostgreSQL (037)', () => {
     await expect(store.start(record(), actor)).resolves.toMatchObject({ state: 'Open' })
   })
 
+  it('m2: a code that expires during verification is refused and audited; the approval window stays within 60 minutes of the start', async () => {
+    const codeOf = async id => (await admin.query('SELECT code_hash FROM ok_console.native_onboarding_requests WHERE id = $1', [id])).rows[0].code_hash
+    const late = await store.start(record(), actor)
+    await admin.query(`UPDATE ok_console.native_onboarding_requests SET expires_at = clock_timestamp() + interval '1 second' WHERE id = $1`, [late.id])
+    const slow = async () => { await new Promise(resolve => setTimeout(resolve, 1500)); return { submission, approveBy: Math.floor(Date.now() / 1000) + 2400 } }
+    expect((await store.consume(await codeOf(late.id), slow)).refusal).toBe('code-expired')
+    expect(await store.request(late.id)).toMatchObject({ state: 'Refused', refusal: 'code-expired', submission: null })
+    const { rows: audited } = await admin.query(`SELECT action, detail FROM ok_console.native_onboarding_audit WHERE request_id = $1 ORDER BY 1`, [late.id])
+    expect(audited).toContainEqual(expect.objectContaining({ action: 'SubmissionRefused', detail: 'code-expired' }))
+    // Submitted 50 minutes after the start: the window ends at 60 minutes, not 30 minutes after the submission.
+    const near = await store.start(record({ clusterId: 'cluster-pull-b' }), actor)
+    await admin.query(`UPDATE ok_console.native_onboarding_requests SET created_at = clock_timestamp() - interval '50 minutes',
+      expires_at = clock_timestamp() + interval '5 minutes' WHERE id = $1`, [near.id])
+    const { row } = await store.consume(await codeOf(near.id), async () => ({ submission, approveBy: Math.floor(Date.now() / 1000) + 2400 }))
+    expect(row.state).toBe('Submitted')
+    const { rows: [bounds] } = await admin.query(`SELECT expires_at <= created_at + interval '60 minutes' AS bounded,
+      expires_at < clock_timestamp() + interval '11 minutes' AS clamped FROM ok_console.native_onboarding_requests WHERE id = $1`, [near.id])
+    expect(bounds).toEqual({ bounded: true, clamped: true })
+  })
+
   it('constraints: Local requests and profiles carry no enrollment; the code window is bounded', async () => {
     await expect(store.start(record({ binding: 'Local' }), actor)).rejects.toThrow()
     await expect(store.start(record({ windowSeconds: 7200 }), actor)).rejects.toThrow()

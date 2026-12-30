@@ -435,7 +435,13 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
         const created = await create(actor, { ...rest, clusterId }, correlationId)
         results.push({ clusterId, ...created })
       } catch (error) {
-        if (!(error instanceof AssignmentError)) throw error
+        // Independent qualification m4: an unexpected error on one cluster is that cluster's result; the clusters
+        // already done stay reported (their objects exist), the rest are still attempted.
+        if (!(error instanceof AssignmentError)) {
+          console.error(JSON.stringify({ level: 'error', msg: 'access-assignment-failed', clusterId, correlationId, error: String(error?.message ?? error) }))
+          results.push({ clusterId, error: 'FAILED', status: 500 })
+          continue
+        }
         results.push({ clusterId, error: error.code, status: error.status })
       }
     }
@@ -581,7 +587,9 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
       observedCache.get(row.cluster_id)?.serviceAccounts?.delete(row.service_account)
       observed?.serviceAccounts?.delete(row.service_account)
     }
-    const removed = Object.values(removal).every(value => value === 'Absent') && ['Absent', 'Shared'].includes(serviceAccount)
+    // Independent qualification m6: nothing to check and nothing observed is not a confirmation.
+    const blind = targets.size === 0 && !observed?.bindings && !observed?.namespaces
+    const removed = !blind && Object.values(removal).every(value => value === 'Absent') && ['Absent', 'Shared'].includes(serviceAccount)
     const targetStatus = { serviceAccount, namespaces: Object.fromEntries(Object.entries(removal).map(([namespace, value]) =>
       [namespace, value === 'Absent' ? { binding: 'Removed' } : { binding: value === 'Present' ? 'Applied' : 'Failed', reason: 'removal-unconfirmed' }])) }
     return { removed, targetStatus, serviceAccountDeleted }

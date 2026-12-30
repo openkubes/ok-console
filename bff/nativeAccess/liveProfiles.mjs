@@ -34,6 +34,7 @@ export function createLiveProfiles({ fileDocument = [], routes, options = {}, lo
   const fileProfiles = parseProfileDocument(fileDocument, routes, options)
   let current = fileProfiles
   let accepted = []
+  let queue = Promise.resolve()
 
   // The profile map for the file entries plus the given managed entries; throws when they do not validate together.
   const build = entries => parseProfileDocument([...fileDocument, ...entries.map(item => item.entry)], routes,
@@ -52,34 +53,44 @@ export function createLiveProfiles({ fileDocument = [], routes, options = {}, lo
         return build([...accepted.filter(other => other.key !== item.key), item]).get(item.key)
       } catch { return undefined }
     },
-    /** Reloads the managed profiles and applies the new set (registries are re-synced by `onChange`). */
-    async refresh() {
-      const rows = await loadManaged()
-      const next = []
-      let profiles = fileProfiles
-      const disabling = new Set()
-      for (const row of rows) {
-        const item = managedEntry(row)
-        try {
-          profiles = build([...next, item])
-          next.push(item)
-          if (row.state === 'DisablePending') disabling.add(item.key)
-        } catch {
-          log({ event: 'NATIVE_MANAGED_PROFILE_REFUSED', clusterId: row.cluster_id })
-        }
-      }
-      accepted = next
-      // An unchanged profile keeps its object: issuers, writers and issuance compare profiles by identity, and a
-      // running issuer keeps the profile it started with (found in lab qualification).
-      const previous = current
-      current = new Map([...profiles].map(([key, profile]) => {
-        const value = disabling.has(key)
-          ? Object.freeze({ ...profile, nativeIssuer: Object.freeze({ ...profile.nativeIssuer, disabling: true }) }) : profile
-        const before = previous.get(key)
-        return [key, before && fingerprint(before) === fingerprint(value) ? before : value]
-      }))
-      await onChange(current)
-      return current
+    /**
+     * Reloads the managed profiles and applies the new set (registries are re-synced by `onChange`). Refreshes run one
+     * at a time, in call order, so a later refresh always reads the database after an earlier one has applied
+     * (independent qualification m3).
+     */
+    refresh() {
+      const run = queue.then(apply, apply)
+      queue = run.catch(() => {})
+      return run
     },
+  }
+
+  async function apply() {
+    const rows = await loadManaged()
+    const next = []
+    let profiles = fileProfiles
+    const disabling = new Set()
+    for (const row of rows) {
+      const item = managedEntry(row)
+      try {
+        profiles = build([...next, item])
+        next.push(item)
+        if (row.state === 'DisablePending') disabling.add(item.key)
+      } catch {
+        log({ event: 'NATIVE_MANAGED_PROFILE_REFUSED', clusterId: row.cluster_id })
+      }
+    }
+    accepted = next
+    // An unchanged profile keeps its object: issuers, writers and issuance compare profiles by identity, and a
+    // running issuer keeps the profile it started with (found in lab qualification).
+    const previous = current
+    current = new Map([...profiles].map(([key, profile]) => {
+      const value = disabling.has(key)
+        ? Object.freeze({ ...profile, nativeIssuer: Object.freeze({ ...profile.nativeIssuer, disabling: true }) }) : profile
+      const before = previous.get(key)
+      return [key, before && fingerprint(before) === fingerprint(value) ? before : value]
+    }))
+    await onChange(current)
+    return current
   }
 }

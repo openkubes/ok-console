@@ -41,6 +41,31 @@ describe('live profile set', () => {
     expect(changes).toEqual([2, 2, 2, 1])
   })
 
+  it('m3: runs refreshes one at a time in call order, so a slow earlier load never overwrites a later one; a failure does not block the next', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const loads = [
+      async () => { await gate; return [row()] },                       // stale: still Active
+      async () => [row({ state: 'DisablePending' })],                    // current
+      async () => { throw new Error('database unavailable') },
+      async () => [row({ state: 'DisablePending' })],
+    ]
+    let n = 0
+    const live = createLiveProfiles({ fileDocument: [fileEntry()], routes, loadManaged: () => loads[n++]() })
+    const first = live.refresh()
+    const second = live.refresh()
+    await Promise.resolve()
+    expect(n).toBe(1)
+    release()
+    await Promise.all([first, second])
+    expect(n).toBe(2)
+    expect(live.get().get('pull-b')!.nativeIssuer.disabling).toBe(true)
+    await expect(live.refresh()).rejects.toThrow('database unavailable')
+    expect(live.get().get('pull-b')!.nativeIssuer.disabling).toBe(true)
+    await live.refresh()
+    expect(n).toBe(4)
+  })
+
   it('keeps the object of an unchanged profile across refreshes (issuers compare by identity)', async () => {
     let rows = [row()]
     const live = createLiveProfiles({ fileDocument: [fileEntry()], routes, loadManaged: async () => rows })

@@ -2,7 +2,7 @@
 // ADR-046 amendment (final access model; GitOps optional I2a): Console-owned access assignments over the real profile
 // loader, with an in-memory store and a fake bounded writer (a small Kubernetes API) that records every request.
 import { randomUUID } from 'node:crypto'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { certificateFixture, otherUid, profile, route } from '../kubeconfig/fixtures'
 import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { nativeAssignments } from '../security/assignments.mjs'
@@ -144,7 +144,7 @@ function fakeWriter({ ready = true } = {}) {
   const clusterBindings: unknown[] = [{ metadata: { name: 'discovery' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts' }] }]
   const externalBindings: unknown[] = []
   const behaviour: { refuseRoleBinding?: boolean, keepOnDelete?: boolean, failDelete?: boolean, forbidBindingsList?: boolean, forbidServiceAccountList?: boolean,
-    unavailable?: boolean } = {}
+    unavailable?: boolean, forbidNamespacesList?: boolean } = {}
   return {
     calls, objects, behaviour, namespaces, clusterBindings, externalBindings,
     ready: () => ready && !behaviour.unavailable,
@@ -153,6 +153,7 @@ function fakeWriter({ ready = true } = {}) {
       calls.push(request)
       const path = request.path.split('?')[0]
       if (request.method === 'GET') {
+        if (path === '/api/v1/namespaces' && behaviour.forbidNamespacesList) return { status: 403, json: { kind: 'Status' } }
         if (path === '/api/v1/namespaces') return { status: 200, json: { items: [...namespaces].map(([name, value]) => ({ metadata: { name, uid: value.uid ?? `uid-${name}`, labels: value.labels ?? {},
           ...(value.terminating ? { deletionTimestamp: '2026-12-26T00:00:00Z' } : {}) }, status: { phase: value.terminating ? 'Terminating' : 'Active' } })), metadata: {} } }
         if (path === `${RB}/rolebindings`) {
@@ -461,6 +462,21 @@ describe('direct access assignment: removal, ServiceAccount sharing and lifecycl
     fake.behaviour.failDelete = false
     expect((await access.revoke(ACTOR, record.id, 'r3')).revoked).toBe(true)
     expect(store.audit.map(entry => entry.action)).toEqual(['AssignmentStarted', 'AssignmentApplied', 'RevocationRequested', 'RevocationFailed', 'RevocationFailed', 'AssignmentRevoked'])
+  })
+
+  it('m6: never confirms a removal of an interrupted all-namespaces record when the cluster could not be observed', async () => {
+    const { access, fake, store } = await setup()
+    const { assignments: [record] } = await access.create(ACTOR, assign({ namespaces: undefined, allNamespaces: true }), 'c')
+    // As left by an interrupted create: no per-namespace status.
+    Object.assign(store.rows.get(record.id)!, { target_status: {} })
+    fake.behaviour.forbidNamespacesList = true
+    fake.behaviour.forbidBindingsList = true
+    expect(await access.revoke(ACTOR, record.id, 'r1')).toMatchObject({ revoked: false, requested: true, pending: 'removal-unconfirmed' })
+    expect((await store.get(record.id))!.state).toBe('Revoking')
+    fake.behaviour.forbidNamespacesList = false
+    fake.behaviour.forbidBindingsList = false
+    expect((await access.revoke(ACTOR, record.id, 'r2')).revoked).toBe(true)
+    expect([...fake.objects.keys()].filter(key => key.includes('/rolebindings/'))).toEqual([])
   })
 
   it('UAM-3a: a removal requested while the writer is unavailable is recorded, reported pending and completed by the reconcile', async () => {
@@ -957,6 +973,20 @@ describe('UAM-3a D5: explicitly named clusters', () => {
     expect(results[0].assignments[0]).toMatchObject({ clusterId, namespace: 'demo', level: 'Viewer' })
     expect(results[1]).toEqual({ clusterId: 'cluster-unknown', error: 'UNKNOWN_CLUSTER', status: 404 })
     expect(bindings(fake)).toHaveLength(1)
+  })
+
+  it('m4: reports an unexpected error on one cluster as that cluster\'s result and still attempts the others', async () => {
+    const store = memoryStore()
+    const { access } = await setup({ store })
+    const { clusterId: _single, ...rest } = assign()
+    void _single
+    store.live = async () => { throw new Error('database unavailable') }
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { results } = await access.createMany(ACTOR, { ...rest, clusterIds: [clusterId, 'cluster-unknown'] }, 'corr')
+      expect(results).toEqual([{ clusterId, error: 'FAILED', status: 500 }, { clusterId: 'cluster-unknown', error: 'UNKNOWN_CLUSTER', status: 404 }])
+      expect(quiet).toHaveBeenCalledWith(expect.stringContaining('access-assignment-failed'))
+    } finally { quiet.mockRestore() }
   })
 
   it.each([

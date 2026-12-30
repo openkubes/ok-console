@@ -6,6 +6,8 @@
 
 // Single-quoted shell literal (the values are validated, but quoting never depends on that).
 const sh = value => `'${String(value).replaceAll("'", `'"'"'`)}'`
+// For comments: one line of plain characters (independent qualification m7).
+const plain = value => String(value).replace(/[^A-Za-z0-9._:-]/g, '_')
 
 /**
  * `origin`: the Console's external HTTPS origin; `code`: the single-use code (shown once); `cluster`: { name, uid };
@@ -13,12 +15,13 @@ const sh = value => `'${String(value).replaceAll("'", `'"'"'`)}'`
  */
 export function onboardingScript({ origin, code, cluster, audience, expiresAt, superAdmin = false, kind = 'Setup', accessSetup }) {
   if (accessSetup.includes('\nOPENKUBES_ACCESS_SETUP\n')) throw new Error('Unexpected access-setup content.')
+  const name = plain(cluster.name)
   return `#!/bin/sh
-# OpenKubes Native Access ${kind === 'Renew' ? 'renewal' : 'onboarding'} for cluster ${cluster.name}
+# OpenKubes Native Access ${kind === 'Renew' ? 'renewal' : 'onboarding'} for cluster ${name}
 #
 # Review this script before running it. It runs with YOUR current kubectl context and credential, which never leave
 # this machine. It:
-#   1. checks that the context points at cluster ${cluster.name} (kube-system UID ${cluster.uid});
+#   1. checks that the context points at cluster ${name} (kube-system UID ${plain(cluster.uid)});
 #   2. checks that the API server accepts the token audience ${audience};
 #   3. applies the OpenKubes access setup below (namespaces openkubes-system and openkubes-access, the Console issuer
 #      and writer, the Viewer and Editor presets and the admission guards)${superAdmin ? ',\n#      including full administration for the Console\'s Super Admins (cluster-admin bound to openkubes-access/ok-super-admin)' : ',\n#      and removes full administration for the Console\'s Super Admins if it was set up before (the binding openkubes-super-admin\n#      and the ServiceAccount openkubes-access/ok-super-admin, which ends its kubeconfigs)'};
@@ -32,6 +35,7 @@ set -eu
 umask 077
 
 CONSOLE=${sh(origin)}
+CLUSTER=${sh(cluster.name)}
 EXPECTED_UID=${sh(cluster.uid)}
 AUDIENCE=${sh(audience)}
 WORK=$(mktemp -d)
@@ -40,7 +44,7 @@ printf 'Authorization: Bearer %s\n' ${sh(code)} > "$WORK/header"
 
 uid=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
 if [ "$uid" != "$EXPECTED_UID" ]; then
-  echo "This kubectl context is not cluster ${cluster.name}: kube-system UID $uid, expected $EXPECTED_UID." >&2
+  echo "This kubectl context is not cluster $CLUSTER: kube-system UID $uid, expected $EXPECTED_UID." >&2
   exit 1
 fi
 

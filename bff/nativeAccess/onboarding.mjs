@@ -79,6 +79,23 @@ const PATHS = {
   ValidatingAdmissionPolicy: o => `/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/${o.metadata.name}`,
   ValidatingAdmissionPolicyBinding: o => `/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/${o.metadata.name}`,
 }
+// Independent qualification m8: extra fields are tolerated as API defaults, except those that narrow or switch off an
+// admission guard: a selector, exclusion or match condition the Console did not render.
+const extraSelection = (actual, expected) => Object.keys(actual?.matchLabels ?? {}).length > Object.keys(expected?.matchLabels ?? {}).length
+  || (actual?.matchExpressions?.length ?? 0) > (expected?.matchExpressions?.length ?? 0)
+const narrowsMatch = (actual, expected = {}) => Boolean(actual) && (
+  extraSelection(actual.namespaceSelector, expected.namespaceSelector) || extraSelection(actual.objectSelector, expected.objectSelector)
+  || (!expected.excludeResourceRules?.length && actual.excludeResourceRules?.length > 0)
+  || (!expected.resourceRules && actual.resourceRules?.length > 0))
+export function narrowsGuard(kind, actual, expected) {
+  if (kind === 'ValidatingAdmissionPolicy') {
+    return (!expected.spec?.matchConditions?.length && actual?.spec?.matchConditions?.length > 0)
+      || narrowsMatch(actual?.spec?.matchConstraints, expected.spec?.matchConstraints)
+  }
+  if (kind === 'ValidatingAdmissionPolicyBinding') return narrowsMatch(actual?.spec?.matchResources, expected.spec?.matchResources)
+  return false
+}
+
 const COMPARED = { Role: ['rules'], ClusterRole: ['rules'], RoleBinding: ['roleRef', 'subjects'], ClusterRoleBinding: ['roleRef', 'subjects'],
   ValidatingAdmissionPolicy: ['spec'], ValidatingAdmissionPolicyBinding: ['spec'], ServiceAccount: [] }
 
@@ -93,7 +110,9 @@ export async function setupDrift(call, expected) {
     const path = PATHS[object.kind]?.(object)
     if (!path || (object.kind === 'ServiceAccount' && object.metadata.namespace === ACCESS_NAMESPACE)) continue
     const { status, json } = await call({ method: 'GET', path })
-    if (status !== 200 || !COMPARED[object.kind].every(field => contains(json?.[field], object[field]))) drift.push(`${object.kind}/${object.metadata.name}`)
+    if (status !== 200 || !COMPARED[object.kind].every(field => contains(json?.[field], object[field])) || narrowsGuard(object.kind, json, object)) {
+      drift.push(`${object.kind}/${object.metadata.name}`)
+    }
   }
   return drift
 }

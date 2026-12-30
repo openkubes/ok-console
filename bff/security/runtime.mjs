@@ -927,7 +927,13 @@ export const createSessionRuntime = async ({
       }
       // One 15 s pass: native anchor revocations, then the access-assignment reconcile (all-namespaces scope, protected
       // and no longer eligible namespaces), each cluster independently.
+      // Independent qualification m3: the Console-managed profile set is also reloaded every minute, so a failed load
+      // at start or a missed change heals without an approval, a disable or a restart.
+      let tick = 0
       const timer = setInterval(() => {
+        if (onboardingStore && ++tick % 4 === 0) {
+          void live.refresh().catch(() => console.error(JSON.stringify({ event: 'NATIVE_MANAGED_PROFILES_UNAVAILABLE' })))
+        }
         void access.reconcile().catch(() => {})
         void accessAssignments?.reconcile().catch(() => {})
         void onboarding?.reconcile().catch(() => {})

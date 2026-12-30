@@ -122,6 +122,9 @@ describe('Cluster access (Super Admin)', () => {
     // UAM-3a: requested, not confirmed; never reported as removed.
     expect(await screen.findByText(/^Removal requested, not confirmed yet: Kubernetes did not confirm every deletion yet \(demo\)\./)).toBeInTheDocument()
     expect(screen.queryByText(/Kubernetes confirmed the removal/)).not.toBeInTheDocument()
+    // m5: the all-namespaces record keeps the same ServiceAccount, so the kubeconfigs stay (with only those rights).
+    expect(screen.getByText(/the person keeps their other access on this cluster and their kubeconfigs/)).toBeInTheDocument()
+    expect(screen.queryByText(/its kubeconfigs are being revoked/)).not.toBeInTheDocument()
     expect(fn(api, 'revokeAssignment')).toHaveBeenCalledWith('a-1')
     expect(fn(api, 'revokeCredential')).not.toHaveBeenCalled()
   })

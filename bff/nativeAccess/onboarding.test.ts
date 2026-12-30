@@ -10,7 +10,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { renderAccessSetup } from '../accessAssignments/accessSetup.mjs'
 import { certificateFixture, ownership, uid as CLUSTER_UID } from '../kubeconfig/fixtures'
 import { createLiveProfiles } from './liveProfiles.mjs'
-import { codeHash, contains, createOnboarding, MIN_BOOTSTRAP_SECONDS } from './onboarding.mjs'
+import { codeHash, contains, createOnboarding, MIN_BOOTSTRAP_SECONDS, narrowsGuard } from './onboarding.mjs'
 import { OnboardingConflict } from './onboardingStore.mjs'
 import { onboardingScript } from './onboardingScript.mjs'
 
@@ -351,6 +351,12 @@ describe('owner script', () => {
     expect(script).not.toMatch(/Bearer \$\(/)
     expect(script).toContain("trap 'rm -rf \"$WORK\"' EXIT INT TERM")
     expect(script).not.toContain('cluster-admin')
+    // m7: a cluster name never reaches the shell unquoted, nor breaks out of a comment line.
+    const odd = onboardingScript({ origin: 'https://console.example.test', code: 'okon_' + 'A'.repeat(43), cluster: { name: 'a$(id)\nrm -rf "x"', uid: CLUSTER_UID },
+      audience: AUD, expiresAt: '2026-12-30T12:00:00.000Z', accessSetup: '{}' })
+    expect(odd.split('\n').filter(line => line.includes('(id)'))).toEqual(["CLUSTER='a$(id)"])
+    expect(odd).toContain(`CLUSTER='a$(id)\nrm -rf "x"'\n`)
+    expect(odd).toContain('for cluster a__id__rm_-rf__x_\n')
     // M2: with the switch off, Renew removes full administration from an earlier setup, after applying the setup.
     expect(script.indexOf('kubectl delete clusterrolebinding openkubes-super-admin --ignore-not-found')).toBeGreaterThan(script.indexOf('kubectl apply'))
     expect(script).toContain('kubectl -n openkubes-access delete serviceaccount ok-super-admin --ignore-not-found')
@@ -372,6 +378,33 @@ describe('owner script audience probe', () => {
     expect(audOf(`{"aud":"${AUD}","iss":"x"}`)).toBe(`"${AUD}"`)
     expect(script).toContain('case "$aud" in')
     expect(script).toMatch(/until kubectl -n openkubes-system create token "\$1"/)
+  })
+})
+
+describe('setup comparison: guards never narrowed (m8)', () => {
+  const guards = renderAccessSetup().filter(object => object.kind.startsWith('ValidatingAdmission'))
+  const policy = (name: string) => guards.find(object => object.kind === 'ValidatingAdmissionPolicy' && object.metadata.name === name)!
+  const binding = guards.find(object => object.kind === 'ValidatingAdmissionPolicyBinding')!
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test mutations of rendered Kubernetes objects
+  type Loose = any
+  const served = (object: Record<string, unknown>, change: (copy: Loose) => void) => { const copy = structuredClone(object); change(copy); return copy }
+  it('tolerates API defaults (empty selectors, match policy)', () => {
+    for (const object of guards) {
+      const defaults = served(object, copy => {
+        const key = copy.kind === 'ValidatingAdmissionPolicy' ? 'matchConstraints' : 'matchResources'
+        copy.spec[key] = { ...(copy.spec[key] ?? {}), matchPolicy: 'Equivalent', namespaceSelector: copy.spec[key]?.namespaceSelector ?? {}, objectSelector: {} }
+      })
+      expect(narrowsGuard(object.kind, defaults, object)).toBe(false)
+    }
+  })
+  it('detects an added selector, exclusion or match condition', () => {
+    expect(narrowsGuard(binding.kind, served(binding, copy => { copy.spec.matchResources = { namespaceSelector: { matchLabels: { team: 'x' } } } }), binding)).toBe(true)
+    expect(narrowsGuard(binding.kind, served(binding, copy => { copy.spec.matchResources = { objectSelector: { matchExpressions: [{ key: 'a', operator: 'Exists' }] } } }), binding)).toBe(true)
+    const noConditions = policy('openkubes-access-no-token-secrets')
+    expect(narrowsGuard(noConditions.kind, served(noConditions, copy => { copy.spec.matchConditions = [{ name: 'never', expression: 'false' }] }), noConditions)).toBe(true)
+    const issuer = policy('openkubes-access-issuer-guard')
+    expect(narrowsGuard(issuer.kind, served(issuer, copy => { copy.spec.matchConstraints.namespaceSelector.matchLabels = { x: 'y' } }), issuer)).toBe(true)
+    expect(narrowsGuard(issuer.kind, served(issuer, copy => { copy.spec.matchConstraints.excludeResourceRules = [{ apiGroups: [''], apiVersions: ['*'], operations: ['*'], resources: ['secrets'] }] }), issuer)).toBe(true)
   })
 })
 

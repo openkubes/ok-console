@@ -94,6 +94,9 @@ the Super Admin starts again.
 - A lost or changed key file (`keys.json`) or a database restored from backup needs *Renew*.
 - **The owner can always cut the Console off** by deleting the `console-issuer` or `console-writer` ServiceAccount
   in `openkubes-system`, or namespace `openkubes-access`.
+- The Console compares the access setup with the one it renders at every submission (setup and Renew), including any
+  selector, exclusion or match condition that would narrow an admission guard. It does not watch the setup between
+  submissions: after changing it by hand, run Renew.
 
 ## Removing access: requested, pending, confirmed
 

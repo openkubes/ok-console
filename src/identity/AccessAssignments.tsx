@@ -112,6 +112,9 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
       if (applied) { reset(); setAssigning(false) }
     } catch (failure) { fail(failure) } finally { setBusy(undefined); await load() }
   }
+  // The person's other access on the cluster that keeps the same ServiceAccount (and so their kubeconfigs) after a removal.
+  const shared = (item: AccessAssignment) => list.assignments.some(other => other.id !== item.id && other.clusterId === item.clusterId
+    && other.serviceAccount === item.serviceAccount && !['Revoked', 'Revoking'].includes(other.state))
   const remove = async (item: AccessAssignment) => {
     setBusy(item.id); setMessage(undefined)
     try {
@@ -119,7 +122,9 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
       const open = assignment.namespaces.filter(entry => entry.reason === 'removal-unconfirmed').map(entry => entry.name)
       setMessage(revoked ? { text: `Removed ${item.level} access of ${nameOf(item)} in ${item.namespace ?? 'all namespaces'} on ${item.clusterName}. Kubernetes confirmed the removal.`, error: false }
         : { text: `Removal requested, not confirmed yet: ${PENDING_TEXT[pending ?? 'removal-unconfirmed']}${open.length ? ` (${open.join(', ')})` : ''}. `
-          + 'The Console no longer grants this access and its kubeconfigs are being revoked; the Console completes the removal in Kubernetes as soon as it can and shows Removed only then.', error: true })
+          + (shared(item) ? 'The Console no longer grants this access; the person keeps their other access on this cluster and their kubeconfigs, which keep only those rights.'
+            : 'The Console no longer grants this access and its kubeconfigs are being revoked.')
+          + ' The Console completes the removal in Kubernetes as soon as it can and shows Removed only then.', error: true })
     } catch (failure) { fail(failure) } finally { setBusy(undefined); setConfirming(undefined); await load() }
   }
   // Revoke kubeconfigs: every active native kubeconfig of the user; their access (assignments) stays.
@@ -198,7 +203,9 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
                   <td>{item.level}</td>
                   <td><span className={`status ${STATE_CLASS[item.state]}`}>{item.state === 'Applied' ? (item.scope === 'All' ? `Applied in ${applied.length}` : applied.length ? 'Applied' : 'Skipped')
                     : item.state === 'Revoking' ? 'Removal requested' : item.state}</span>
-                    {item.state === 'Revoking' && <small>Requested {item.revocationRequestedAt ? new Date(item.revocationRequestedAt).toLocaleString() : ''}; not confirmed by Kubernetes yet. The Console no longer grants it. To cut access at once, the cluster owner can delete ServiceAccount {item.serviceAccount} in namespace openkubes-access.</small>}
+                    {item.state === 'Revoking' && <small>Requested {item.revocationRequestedAt ? new Date(item.revocationRequestedAt).toLocaleString() : ''}; not confirmed by Kubernetes yet. The Console no longer grants it. {shared(item)
+                      ? <>To cut it at once, the cluster owner can delete its RoleBinding {item.scope === 'All' ? 'in each namespace' : `in namespace ${item.namespace}`} (deleting ServiceAccount {item.serviceAccount} would also end the person's other access on this cluster).</>
+                      : <>To cut access at once, the cluster owner can delete ServiceAccount {item.serviceAccount} in namespace openkubes-access.</>}</small>}
                     {item.scope === 'All' && applied.length > 0 && <small>{applied.map(entry => entry.name).join(', ')}</small>}
                     {other.map(entry => <small key={entry.name}>{entry.name}: {entry.status === 'Skipped' ? `skipped — ${reasonText(entry.reason)}` : `${entry.status.toLowerCase()}${entry.reason ? ` — ${reasonText(entry.reason)}` : ''}`}</small>)}</td>
                   <td>{canWrite && <button type="button" className="secondary-button" disabled={busy !== undefined}

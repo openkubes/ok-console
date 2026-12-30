@@ -104,16 +104,18 @@ END
 $migration$;
 
 -- Append-only audit; the immutable identity of a profile generation.
-CREATE OR REPLACE FUNCTION ok_console.native_onboarding_audit_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION ok_console.native_onboarding_audit_append_only() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   RAISE EXCEPTION 'native_onboarding_audit is append-only';
 END
 $$;
+-- As 022 and 036 (independent qualification n5): fixed search_path, trigger use only.
+REVOKE ALL ON FUNCTION ok_console.native_onboarding_audit_append_only() FROM PUBLIC;
 DROP TRIGGER IF EXISTS native_onboarding_audit_append_only ON ok_console.native_onboarding_audit;
 CREATE TRIGGER native_onboarding_audit_append_only BEFORE UPDATE OR DELETE ON ok_console.native_onboarding_audit
   FOR EACH ROW EXECUTE FUNCTION ok_console.native_onboarding_audit_append_only();
 
-CREATE OR REPLACE FUNCTION ok_console.native_cluster_profile_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION ok_console.native_cluster_profile_immutable() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF ROW(NEW.id, NEW.environment_id, NEW.tenant_id, NEW.cluster_id, NEW.cluster_name, NEW.binding, NEW.route_id, NEW.cluster_uid,
       NEW.enrollment_id, NEW.api_server, NEW.api_ca, NEW.audience, NEW.issuer_sa_uid, NEW.writer_sa_uid, NEW.super_admin_sa_uid,
@@ -131,6 +133,7 @@ BEGIN
   RETURN NEW;
 END
 $$;
+REVOKE ALL ON FUNCTION ok_console.native_cluster_profile_immutable() FROM PUBLIC;
 DROP TRIGGER IF EXISTS native_cluster_profile_immutable ON ok_console.native_cluster_profiles;
 CREATE TRIGGER native_cluster_profile_immutable BEFORE UPDATE ON ok_console.native_cluster_profiles
   FOR EACH ROW EXECUTE FUNCTION ok_console.native_cluster_profile_immutable();

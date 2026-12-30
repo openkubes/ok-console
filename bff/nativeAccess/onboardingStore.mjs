@@ -111,16 +111,22 @@ export function createOnboardingStore(pool, { environmentId, tenantId }) {
         const { rows: [row] } = await pgQuery(db, `SELECT ${REQUEST_COLUMNS} FROM ok_console.native_onboarding_requests
           WHERE environment_id = $1 AND tenant_id = $2 AND code_hash = $3 AND state = 'Open' FOR UPDATE`, [environmentId, tenantId, codeHash])
         if (!row) return undefined
-        const outcome = await verify(row)
+        let outcome = await verify(row)
+        // Independent qualification m2: a code that expired while its submission was verified is refused (recorded and
+        // audited), never a failed transaction. Moving verification out of the transaction is a follow-up.
+        const { rows: [{ late }] } = await pgQuery(db, 'SELECT clock_timestamp() >= $1::timestamptz AS late', [row.expires_at])
+        if (late && !outcome.refusal) outcome = { refusal: 'code-expired' }
         if (outcome.refusal) {
           await pgQuery(db, `UPDATE ok_console.native_onboarding_requests SET state = 'Refused', refusal = $2, submitted_at = clock_timestamp(),
             updated_at = clock_timestamp() WHERE id = $1::uuid`, [row.id, outcome.refusal])
           await audit(db, { clusterId: row.cluster_id, requestId: row.id, action: 'SubmissionRefused', detail: outcome.refusal, actorId: 'cluster-owner' })
           return { row, refusal: outcome.refusal }
         }
-        // The approval window: 30 minutes from the submission, never beyond what the bootstrap tokens allow.
+        // The approval window: 30 minutes from the submission, never beyond what the bootstrap tokens allow, nor beyond
+        // 60 minutes from the start (the 037 bound).
         const { rows: [updated] } = await pgQuery(db, `UPDATE ok_console.native_onboarding_requests SET state = 'Submitted', submission = $2::jsonb,
-            submitted_at = clock_timestamp(), expires_at = LEAST(clock_timestamp() + interval '30 minutes', to_timestamp($3)),
+            submitted_at = clock_timestamp(),
+            expires_at = LEAST(clock_timestamp() + interval '30 minutes', to_timestamp($3), created_at + interval '60 minutes'),
             updated_at = clock_timestamp()
           WHERE id = $1::uuid RETURNING ${REQUEST_COLUMNS}`, [row.id, JSON.stringify(outcome.submission), outcome.approveBy])
         await audit(db, { clusterId: row.cluster_id, requestId: row.id, action: 'SubmissionAccepted', actorId: 'cluster-owner' })

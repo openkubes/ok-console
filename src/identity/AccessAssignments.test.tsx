@@ -57,7 +57,8 @@ describe('Cluster access (Super Admin)', () => {
   it('lists access grouped by user and cluster with per-namespace status and the owner switch', async () => {
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={client()}/>)
     const section = await panel()
-    expect(within(section).getByRole('list', { name: 'Clusters' })).toHaveTextContent('native · access management ready · Full administration: not enabled')
+    const clusterList = within(section).getByRole('list', { name: 'Clusters' })
+    expect(within(clusterList).getByRole('listitem', { name: 'native: Ready' })).toHaveTextContent('Full administration: not enabled')
     const table = within(section).getByRole('region', { name: 'Access of dev-one (Local) on native' })
     const rows = within(table).getAllByRole('row').slice(1)
     expect(rows.map(item => within(item).getByRole('rowheader').textContent)).toEqual(['All namespaces (except protected)', 'demo'])
@@ -137,7 +138,8 @@ describe('Cluster access (Super Admin)', () => {
   it('shows the owner switch per cluster and is read-only without a writer', async () => {
     const readOnly = client({ assignments: vi.fn(async () => ({ ...ready, clusters: [{ ...ready.clusters[0], writer: 'NotConfigured', namespaces: [], fullAdministration: true }] })) })
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={readOnly}/>)
-    expect(await screen.findByRole('note')).toHaveTextContent('Read-only: no cluster has a Console writer configured.')
+    expect(await screen.findByRole('note')).toHaveTextContent('No cluster is ready for access management yet.')
+    expect(screen.getByRole('listitem', { name: 'native: Degraded' })).toHaveTextContent('No Console writer is configured')
     expect(screen.getByRole('list', { name: 'Clusters' })).toHaveTextContent('Full administration: enabled by cluster owner')
     expect(screen.queryByRole('button', { name: 'Assign access' })).toBeNull()
     expect(screen.queryByRole('button', { name: /^Remove access of/ })).toBeNull()
@@ -152,6 +154,29 @@ describe('Cluster access (Super Admin)', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'team-a' }))
     fireEvent.click(within(screen.getByRole('form', { name: 'Assign cluster access' })).getByRole('button', { name: 'Assign access' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Editor needs namespaces that enforce Pod Security "restricted"')
+  })
+
+  it('lists every activated cluster with its Native Access readiness and next step, and offers only Ready clusters (UAM-3a)', async () => {
+    const clusters: AssignmentList['clusters'] = [
+      { ...ready.clusters[0], binding: 'Local', state: 'Ready', reasons: [], action: 'none', source: 'ProfileFile', assignable: true },
+      { clusterId: 'cluster-shared', clusterName: 'shared', writer: 'NotConfigured', namespaces: [], levels: ['Viewer', 'Editor'], fullAdministration: false,
+        binding: 'Outbound', state: 'NotSetUp', reasons: [{ reason: 'not-set-up' }], action: 'setup', assignable: false },
+      { clusterId: 'cluster-ai', clusterName: 'ai', writer: 'NotReady', namespaces: [], levels: ['Viewer', 'Editor'], fullAdministration: false,
+        binding: 'Pull', state: 'Degraded', reasons: [{ role: 'issuer', reason: 'credentials-expired', cause: 'api-unreachable' }],
+        action: 'egress', source: 'Console', apiServer: 'https://10.0.0.5:6443', assignable: false },
+    ]
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={client({ assignments: vi.fn(async () => ({ ...ready, clusters })) })}/>)
+    const list = await screen.findByRole('list', { name: 'Clusters' })
+    expect(within(list).getByRole('listitem', { name: 'native: Ready' })).toHaveTextContent('Local Cluster')
+    expect(within(list).getByRole('listitem', { name: 'shared: Not set up' })).toHaveTextContent('Outbound registration')
+    expect(within(list).getByRole('listitem', { name: 'shared: Not set up' })).toHaveTextContent('the cluster owner runs the access setup')
+    const degraded = within(list).getByRole('listitem', { name: 'ai: Degraded' })
+    expect(degraded).toHaveTextContent('Issuer: its credentials expired; they must be renewed by the cluster owner (the API server was unreachable).')
+    expect(degraded).toHaveTextContent('The Console never changes network policy. API server: https://10.0.0.5:6443')
+    expect(degraded).toHaveTextContent('Credentials managed by the Console')
+    fireEvent.click(screen.getByRole('button', { name: 'Assign access' }))
+    const options = within(screen.getByRole('combobox', { name: 'Cluster' })).getAllByRole('option').map(item => item.textContent)
+    expect(options).toEqual(['Choose a cluster…', 'native'])
   })
 
   it('is not shown to an Administrator who is not a Super Admin', async () => {

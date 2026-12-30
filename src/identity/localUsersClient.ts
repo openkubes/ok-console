@@ -36,7 +36,12 @@ export type AccessAssignment = {
 export type AssignableNamespace = { name: string, editor: boolean, editorReason?: string }
 /** Writer: NotConfigured (read-only), NotReady (temporarily unavailable) or Ready. fullAdministration: the owner's switch. */
 export type AssignableCluster = { clusterId: string, clusterName: string, writer: 'NotConfigured' | 'NotReady' | 'Ready', namespaces: AssignableNamespace[],
-  levels: AccessLevel[], fullAdministration: boolean }
+  levels: AccessLevel[], fullAdministration: boolean } & Partial<ClusterReadiness>
+/** UAM-3a readiness (ADR-052 §16) of every activated cluster: state, reasons (stable codes) and the next action. */
+export type ReadinessState = 'Ready' | 'NotSetUp' | 'WaitingForApproval' | 'Degraded'
+export type ReadinessAction = 'setup' | 'renew' | 'approve' | 'egress' | 'owner' | 'none'
+export type ClusterReadiness = { binding: 'Local' | 'Pull' | 'Outbound', state: ReadinessState, reasons: Array<{ reason: string, role?: 'issuer' | 'writer', cause?: string }>,
+  action: ReadinessAction, source?: 'ProfileFile' | 'Console', apiServer?: string, audience?: string, credentialsExpireAt?: string, assignable: boolean }
 export type AssignmentList = { assignments: AccessAssignment[], clusters: AssignableCluster[], protectedNamespaces?: string[] }
 export type AssignmentInput = { method: 'Local' | 'OIDC', identityId: string, clusterId: string, level: AccessLevel } &
   ({ namespaces: string[] } | { allNamespaces: true })

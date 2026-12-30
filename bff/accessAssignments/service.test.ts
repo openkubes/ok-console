@@ -795,3 +795,27 @@ describe('ServiceAccount grants (OK-269 D)', () => {
     ], usable)].sort()).toEqual(['w'])
   })
 })
+
+describe('Native Access readiness in the Cluster access list (UAM-3a)', () => {
+  it('lists every activated cluster, Not set up ones included, and offers only Ready clusters with a ready writer', async () => {
+    const profiles = await load([{ ...target, nativeIssuer: nativeIssuer(1, { writer: writer(1) }) }])
+    const fake = fakeWriter()
+    const ready = { ready: true, expiresAt: '2030-01-01T00:00:00.000Z' }
+    const access = createAccessAssignments({ store: memoryStore(), profiles, writers: { get: (cluster: string) => (cluster === clusterId ? { ...fake, health: () => ready } : undefined) },
+      environmentId: route.environmentId, tenantId: route.tenantId, issuerHealth: () => ready,
+      catalogue: async () => [{ clusterId, clusterName: route.clusterName, binding: 'Pull', clusterUid: target.clusterUid },
+        { clusterId: 'cluster-later', clusterName: 'later', binding: 'Outbound', clusterUid: id(99) }] })
+    const { clusters } = await access.list()
+    expect(clusters.map((item: { clusterId: string, state: string, assignable: boolean }) => [item.clusterId, item.state, item.assignable]))
+      .toEqual([[clusterId, 'Ready', true], ['cluster-later', 'NotSetUp', false]].sort((a, b) => String(a[0]).localeCompare(String(b[0]))))
+    expect(clusters.find((item: { clusterId: string }) => item.clusterId === 'cluster-later')).toMatchObject({ action: 'setup', writer: 'NotConfigured', namespaces: [] })
+  })
+  it('falls back to the configured clusters when the catalogue cannot be read', async () => {
+    const profiles = await load([{ ...target, nativeIssuer: nativeIssuer(1, { writer: writer(1) }) }])
+    const access = createAccessAssignments({ store: memoryStore(), profiles, writers: { get: () => undefined },
+      environmentId: route.environmentId, tenantId: route.tenantId, catalogue: async () => { throw new Error('down') } })
+    const { clusters } = await access.list()
+    expect(clusters).toHaveLength(1)
+    expect(clusters[0]).toMatchObject({ clusterId, state: 'Degraded', assignable: false })
+  })
+})

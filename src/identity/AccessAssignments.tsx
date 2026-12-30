@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { ClusterReadinessList } from './ClusterReadiness'
 import { LocalUsersError, type AccessAssignment, type AccessLevel, type AssignmentList, type createLocalUsersClient, type Directory, type LocalUser } from './localUsersClient'
 
 type Client = ReturnType<typeof createLocalUsersClient>
@@ -65,7 +66,9 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
     <div className="panel-title"><div><span className="eyebrow">Super Admin</span><h2 id="cluster-access-title">Cluster access</h2></div></div>
     <p className="local-users-error" role="alert">{message.text}</p></section> : null
 
-  const writable = list.clusters.filter(cluster => cluster.writer !== 'NotConfigured')
+  // UAM-3a: every activated cluster is listed with its readiness; only Ready clusters with a ready writer take assignments.
+  const isAssignable = (item: AssignmentList['clusters'][number]) => item.assignable ?? item.writer === 'Ready'
+  const writable = list.clusters.filter(isAssignable)
   const cluster = list.clusters.find(item => item.clusterId === clusterId)
   const reset = () => { setIdentity(''); setClusterId(''); setAll(false); setSelected([]); setLevel('Viewer') }
   const assign = async (event: FormEvent) => {
@@ -117,18 +120,13 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
     <div className="panel-title"><div><span className="eyebrow">Super Admin · {live.length} active</span><h2 id="cluster-access-title">Cluster access</h2></div>
       {writable.length > 0 && <button type="button" className="primary-button" aria-expanded={assigning} onClick={() => { setAssigning(!assigning); setMessage(undefined) }}>{assigning ? 'Cancel' : 'Assign access'}</button>}</div>
     <p>Give a Developer Viewer or Editor access in chosen namespaces of a cluster, or in all namespaces except protected ones. Kubernetes RBAC stays the authority: the kubeconfig grants exactly this access. Access defined in the declarative mapping takes precedence and is changed there.</p>
-    <ul className="local-users-clusters" aria-label="Clusters">{list.clusters.map(item => <li key={item.clusterId}>
-      <strong>{item.clusterName}</strong>{' · '}{item.writer === 'Ready' ? 'access management ready' : item.writer === 'NotReady' ? 'writer not ready' : 'read-only (no Console writer)'}
-      {' · '}Full administration: {item.fullAdministration ? 'enabled by cluster owner' : 'not enabled'}</li>)}</ul>
-    {writable.length === 0 && <p className="local-users-hint" role="note">{list.clusters.length === 0
-      ? 'No native cluster is configured for direct access management.'
-      : 'Read-only: no cluster has a Console writer configured. Existing assignments are listed below; ask the cluster owner to run the access setup to grant or remove access here.'}</p>}
+    <ClusterReadinessList clusters={list.clusters}/>
+    {writable.length === 0 && list.clusters.length > 0 && <p className="local-users-hint" role="note">No cluster is ready for access management yet. Existing assignments are listed below; each cluster shows its next step.</p>}
     {assigning && <form className="local-users-form local-users-assign" onSubmit={assign} aria-label="Assign cluster access">
       <label><span>User</span><select value={identity} onChange={event => setIdentity(event.target.value)} required>
         <option value="">Choose a user…</option>{identities.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
       <label><span>Cluster</span><select value={clusterId} onChange={event => { setClusterId(event.target.value); setSelected([]); setAll(false) }} required>
-        <option value="">Choose a cluster…</option>{writable.map(item => <option key={item.clusterId} value={item.clusterId} disabled={item.writer !== 'Ready'}>
-          {item.clusterName}{item.writer === 'Ready' ? '' : ' (writer not ready)'}</option>)}</select></label>
+        <option value="">Choose a cluster…</option>{writable.map(item => <option key={item.clusterId} value={item.clusterId}>{item.clusterName}</option>)}</select></label>
       <fieldset className="local-users-namespaces" disabled={!cluster} aria-describedby="namespaces-help"><legend>Namespaces</legend>
         <label className="local-users-choice"><input type="checkbox" checked={all} onChange={event => { setAll(event.target.checked); setSelected([]) }}/><span>{ALL}</span></label>
         {(cluster?.namespaces ?? []).map(item => <label key={item.name} className="local-users-choice">
@@ -152,7 +150,8 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
           <header><h3>{group.label}</h3>
             {user && <button type="button" className="secondary-button" disabled={busy !== undefined} onClick={() => setConfirming({ kind: 'revoke', user })}>Revoke kubeconfigs</button>}</header>
           {group.clusters.map(({ clusterId: id, items }) => {
-            const canWrite = list.clusters.find(entry => entry.clusterId === id)?.writer === 'Ready'
+            const entry = list.clusters.find(candidate => candidate.clusterId === id)
+            const canWrite = entry ? isAssignable(entry) : false
             return <div key={id} className="local-users-table" role="region" aria-label={`Access of ${group.label} on ${items[0].clusterName}`} tabIndex={0}><table>
               <caption>{items[0].clusterName}<small> · ServiceAccount {items[0].serviceAccount}</small></caption>
               <thead><tr><th scope="col">Namespaces</th><th scope="col">Access level</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>

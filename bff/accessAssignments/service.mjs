@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { AssignmentConflict } from './store.mjs'
 import { ACCESS_NAMESPACE, POD_SECURITY_ENFORCE, PRESET_ROLES, USABLE_ANNOTATION } from './accessSetup.mjs'
 import { DEFAULT_PROTECTED_NAMESPACES, isProtected } from './protectedNamespaces.mjs'
+import { READINESS, clusterReadiness } from './readiness.mjs'
 
 // ADR-046 amendment (final access model; builds on GitOps optional, I2a direct write path). A Super Admin assigns a
 // user a Kubernetes access level (Viewer or Editor) on a cluster, in a list of namespaces or in all namespaces except
@@ -121,14 +122,18 @@ export function desiredBinding(row, namespace, observed, protectedNamespaces) {
  * namespace that loses its binding), so R1 drops its cached decisions (OK-269 B).
  */
 export function createAccessAssignments({ store, profiles, writers, fileEntries = [], federated = () => [], environmentId, tenantId,
-  protectedNamespaces = DEFAULT_PROTECTED_NAMESPACES, now = Date.now, onWithdrawn = () => {} }) {
+  protectedNamespaces = DEFAULT_PROTECTED_NAMESPACES, now = Date.now, onWithdrawn = () => {},
+  catalogue = async () => [], issuerHealth = () => undefined, sourceOf = () => 'ProfileFile', pendingOf = () => undefined }) {
   const withdrawn = (row) => { try { onWithdrawn(row.cluster_id, row.service_account) } catch { /* best effort; the assignment gate already denies */ } }
-  const byCluster = new Map([...profiles.values()].filter(profile => profile.nativeIssuer?.enabled)
+  // UAM-3a: profiles may change at runtime (Console-managed onboarding), so every use reads the current set.
+  const currentProfiles = typeof profiles === 'function' ? profiles : () => profiles
+  const enabledOf = (map) => new Map([...map.values()].filter(profile => profile.nativeIssuer?.enabled)
     .map(profile => [profile.nativeIssuer.clusterId, profile]))
+  const byCluster = () => enabledOf(currentProfiles())
   const fileOwned = (method, identityId, clusterId) => fileEntries.some(item => item.method === method && item.identityId === identityId &&
     item.clusterId === clusterId)
   const writerOf = (clusterId) => {
-    const profile = byCluster.get(clusterId)
+    const profile = byCluster().get(clusterId)
     if (!profile?.nativeIssuer.writer) return { profile }
     const writer = writers.get(clusterId)
     return { profile, configured: true, writer: writer?.ready() ? writer : undefined }
@@ -204,13 +209,23 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     return { name, editor: editor.binding === 'Applied', ...(editor.reason ? { editorReason: editor.reason } : {}) }
   })
 
-  const clusters = () => [...byCluster.values()].map(profile => {
+  const clusters = () => [...byCluster().values()].map(profile => {
     const { configured, writer } = writerOf(profile.nativeIssuer.clusterId)
     const observed = observedCache.get(profile.nativeIssuer.clusterId)
     return { clusterId: profile.nativeIssuer.clusterId, clusterName: profile.nativeIssuer.clusterName,
       writer: !configured ? 'NotConfigured' : writer ? 'Ready' : 'NotReady', namespaces: observed ? assignable(observed) : [],
       levels: [...LEVELS], fullAdministration: Boolean(profile.nativeIssuer.superAdmin) }
   })
+
+  // UAM-3a readiness: every activated cluster (and every profile-configured one), with its state, reasons and next
+  // action. A catalogue failure lists the configured clusters only. Management (assign) needs Ready.
+  async function readiness() {
+    let entries = []
+    try { entries = await catalogue() } catch { entries = [] }
+    const writerHealth = (clusterId) => writers.get(clusterId)?.health?.()
+    const all = currentProfiles()
+    return clusterReadiness({ catalogue: entries, profiles: all, sourceOf, issuerHealth, writerHealth, pendingOf })
+  }
 
   const resolveIdentity = async ({ method, identityId }) => {
     if (method === 'Local') return UUID.test(identityId) && await store.localAccountEnabled(identityId)
@@ -439,7 +454,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
   }
 
   // Effective Console-owned records in the file-mapping shape. A record the file also maps is ignored (file wins).
-  const effective = async () => (await store.applied()).filter(row => byCluster.has(row.cluster_id) &&
+  const effective = async () => (await store.applied()).filter(row => byCluster().has(row.cluster_id) &&
     row.environment_id === environmentId && row.tenant_id === tenantId && !fileOwned(row.method, row.identity_id, row.cluster_id))
   // Namespaces where the record's RoleBinding is in place (never a protected one).
   const boundNamespaces = row => Object.entries(namespaceStatus(row)).filter(([name, value]) => value.binding === 'Applied' &&
@@ -483,7 +498,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     await store.transition(row.id, { from: ['Pending'], to: 'Failed', targetStatus: { serviceAccount, reason: 'interrupted',
       namespaces: Object.fromEntries(Object.keys(removal).map(namespace => [namespace, { binding: 'Removed' }])) },
     serviceAccountUid: actual ?? null, actorId: RECONCILER, action: 'AssignmentFailed', correlationId: randomUUID(),
-    clusterUid: byCluster.get(row.cluster_id)?.clusterUid, serviceAccountDeleted: serviceAccount === 'Absent' })
+    clusterUid: byCluster().get(row.cluster_id)?.clusterUid, serviceAccountDeleted: serviceAccount === 'Absent' })
     withdrawn(row)
   }
 
@@ -516,7 +531,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
         const removed = await remove(writer, saPath(name), uid)
         if (removed === 'Absent') observed.serviceAccounts.delete(name)
         await store.swept(owners.at(-1).id, { swept: { kind: 'ServiceAccount', name, result: removed }, serviceAccountUid: removed === 'Absent' ? uid : null,
-          clusterUid: byCluster.get(clusterId)?.clusterUid, actorId: RECONCILER, correlationId: randomUUID() })
+          clusterUid: byCluster().get(clusterId)?.clusterUid, actorId: RECONCILER, correlationId: randomUUID() })
       }).catch(() => {})
     }
   }
@@ -555,7 +570,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
         const next = broken ? { ...rest, serviceAccount: 'Missing', namespaces } : { ...rest, namespaces }
         if (broken && rest.serviceAccount !== 'Missing') {
           await store.swept(current.id, { swept: { kind: 'ServiceAccount', name: current.service_account, result: 'Missing' },
-            serviceAccountUid: current.service_account_uid, clusterUid: byCluster.get(clusterId)?.clusterUid, actorId: RECONCILER, correlationId: randomUUID() })
+            serviceAccountUid: current.service_account_uid, clusterUid: byCluster().get(clusterId)?.clusterUid, actorId: RECONCILER, correlationId: randomUUID() })
         }
         if (JSON.stringify(namespaces) !== JSON.stringify(before) || roleBinding !== undefined || (broken && rest.serviceAccount !== 'Missing')) {
           await store.reconciled(row.id, { targetStatus: next, actorId: RECONCILER, correlationId: randomUUID() })
@@ -606,17 +621,23 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
   return {
     clusters,
     async list() {
-      await Promise.allSettled([...byCluster.keys()].map(async clusterId => {
+      await Promise.allSettled([...byCluster().keys()].map(async clusterId => {
         const { writer } = writerOf(clusterId)
         if (writer) await observe(clusterId, writer)
       }))
-      const names = new Map([...byCluster.values()].map(profile => [profile.nativeIssuer.clusterId, profile.nativeIssuer.clusterName]))
-      return { assignments: (await store.list()).map(row => assignmentView(row, names.get(row.cluster_id))), clusters: clusters(),
+      const names = new Map([...byCluster().values()].map(profile => [profile.nativeIssuer.clusterId, profile.nativeIssuer.clusterName]))
+      const rows = await readiness()
+      for (const row of rows) if (!names.has(row.clusterId) && row.clusterName) names.set(row.clusterId, row.clusterName)
+      const managed = new Map(clusters().map(item => [item.clusterId, item]))
+      return { assignments: (await store.list()).map(row => assignmentView(row, names.get(row.cluster_id))),
+        clusters: rows.map(row => ({ ...row, ...(managed.get(row.clusterId) ?? { writer: 'NotConfigured', namespaces: [], levels: [...LEVELS], fullAdministration: false }),
+          // Assignment needs a Ready cluster with a ready writer.
+          assignable: row.state === READINESS.ready && managed.get(row.clusterId)?.writer === 'Ready' })),
         protectedNamespaces: [...protectedNamespaces] }
     },
     create,
     revoke,
-    reconcile: async () => { await Promise.allSettled([...byCluster.keys()].map(clusterId => reconcileCluster(clusterId))) },
+    reconcile: async () => { await Promise.allSettled([...byCluster().keys()].map(clusterId => reconcileCluster(clusterId))) },
     /** R1 entries (same shape as nativeAssignments): one per bound namespace. Fail closed: an unavailable store yields none. */
     async entries() {
       try {

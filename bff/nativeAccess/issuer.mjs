@@ -21,6 +21,25 @@ export class IssuerUnavailable extends Error {
   constructor() { super('The native issuer for this cluster is not ready.') }
 }
 
+// UAM-3a readiness (ADR-052 §16): why an issuer (or writer) is not ready, as a stable code the Console shows with its
+// next action. Never a token, claim value or Kubernetes message.
+export const ISSUER_HEALTH = Object.freeze({
+  starting: 'starting', missing: 'credentials-missing', expired: 'credentials-expired', invalid: 'credentials-invalid',
+  rejected: 'credentials-rejected',
+  unreachable: 'api-unreachable', untrusted: 'api-untrusted', failed: 'renewal-failed', stopped: 'stopped',
+})
+const NETWORK_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EPIPE'])
+/** The health code of a failed Kubernetes call: unreachable, untrusted TLS, rejected credential or another failure. */
+export const failureOf = (error, status) => {
+  if (status === 401) return ISSUER_HEALTH.rejected
+  if (status !== undefined) return ISSUER_HEALTH.failed
+  const code = String(error?.code ?? '')
+  if (NETWORK_CODES.has(code) || ['AbortError', 'TimeoutError'].includes(error?.name)) return ISSUER_HEALTH.unreachable
+  if (code.startsWith('CERT_') || code.startsWith('ERR_TLS') || code.includes('SELF_SIGNED') || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    code === 'DEPTH_ZERO_SELF_SIGNED_CERT') return ISSUER_HEALTH.untrusted
+  return ISSUER_HEALTH.failed
+}
+
 const claimsOf = (token) => {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) throw new IssuerUnavailable()
   return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
@@ -60,7 +79,8 @@ export function createIssuer(profile, { request = kubernetesRequest, readSeed = 
   now = Date.now, schedule = (fn, ms) => setTimeout(fn, ms), cancel = clearTimeout, custody = NO_CUSTODY } = {}) {
   const native = profile.nativeIssuer
   const target = targetOf(profile)
-  const state = { token: undefined, claims: undefined, timer: undefined, stopped: false, epoch: 0, failures: 0 }
+  const state = { token: undefined, claims: undefined, timer: undefined, stopped: false, epoch: 0, failures: 0,
+    started: false, lastFailure: undefined, candidate: undefined }
   const seconds = () => Math.floor(now() / 1000)
   const usable = () => !state.stopped && state.token !== undefined && state.claims.exp > seconds() + SKEW_SECONDS
 
@@ -77,18 +97,30 @@ export function createIssuer(profile, { request = kubernetesRequest, readSeed = 
   // Candidates: the mounted seed and the sealed stored token (another replica's or this Console's before a restart).
   // Each passes the same custody check; the one that expires last wins. Neither is ever logged.
   const candidate = async (read) => {
+    let token
     try {
-      const token = String(await read() ?? '').trim()
+      token = String(await read() ?? '').trim()
       return { token, claims: checkIssuerToken(native, token, seconds()) }
-    } catch { return undefined }
+    } catch {
+      // Only for the health reason: an expired candidate, or one that fails the custody check otherwise (invalid wins).
+      if (token) {
+        let exp
+        try { exp = claimsOf(token).exp } catch { /* unreadable */ }
+        const reason = Number.isInteger(exp) && exp <= seconds() + SKEW_SECONDS ? ISSUER_HEALTH.expired : ISSUER_HEALTH.invalid
+        if (state.candidate !== ISSUER_HEALTH.invalid) state.candidate = reason
+      }
+      return undefined
+    }
   }
   async function adoptSeed() {
+    state.candidate = undefined
     const [seed, stored] = await Promise.all([candidate(() => readSeed(native.seedFile)), candidate(() => custody.load(profile))])
     const best = [seed, stored].filter(Boolean).sort((a, b) => b.claims.exp - a.claims.exp)[0]
     if (!best || state.stopped) return false
     state.token = best.token
     state.claims = best.claims
     state.failures = 0
+    state.lastFailure = undefined
     return true
   }
   async function reseed(epoch) {
@@ -101,6 +133,7 @@ export function createIssuer(profile, { request = kubernetesRequest, readSeed = 
   async function renew(epoch) {
     if (state.stopped || epoch !== state.epoch) return
     if (!usable()) { planSeed(); return }
+    let answered
     try {
       const { status, json } = await request(target, {
         method: 'POST', path: `/api/v1/namespaces/${ISSUER_NAMESPACE}/serviceaccounts/${native.serviceAccount.name}/token`,
@@ -110,17 +143,20 @@ export function createIssuer(profile, { request = kubernetesRequest, readSeed = 
       })
       // A late answer for a stopped, replaced or superseded issuer is discarded.
       if (state.stopped || epoch !== state.epoch) return
+      answered = status
       if (status !== 201) throw new IssuerUnavailable()
       const token = json?.status?.token
       const claims = checkIssuerToken(native, token, seconds())
       state.token = token
       state.claims = claims
       state.failures = 0
+      state.lastFailure = undefined
       planRenewal()
       void custody.save(profile, token, claims)
-    } catch {
+    } catch (error) {
       if (state.stopped || epoch !== state.epoch) return
       state.failures += 1
+      state.lastFailure = failureOf(error, answered)
       // Bounded backoff while the current token is still valid; afterwards the issuer is unready and watches its seed.
       if (usable()) plan(Math.min(MIN_BACKOFF_MS * 2 ** (state.failures - 1), MAX_BACKOFF_MS,
         (state.claims.exp - SKEW_SECONDS) * 1000 - now()))
@@ -131,11 +167,24 @@ export function createIssuer(profile, { request = kubernetesRequest, readSeed = 
   return {
     profile,
     async start() {
+      state.started = true
       if (await adoptSeed()) planRenewal()
       else { state.token = undefined; state.claims = undefined; planSeed() }
       return usable()
     },
     ready: usable,
+    /**
+     * Readiness with a reason code (ISSUER_HEALTH) and the current token's expiry, for the readiness view. A ready issuer
+     * may still carry the last renewal failure (it retries while its token is valid).
+     */
+    health() {
+      const expiresAt = state.claims ? new Date(state.claims.exp * 1000).toISOString() : undefined
+      if (usable()) return { ready: true, ...(state.lastFailure ? { reason: state.lastFailure } : {}), expiresAt }
+      // A held token that expired (renewal lost: the cause is the last failure), else the best candidate's state.
+      const reason = state.stopped ? ISSUER_HEALTH.stopped : !state.started ? ISSUER_HEALTH.starting
+        : state.claims ? ISSUER_HEALTH.expired : state.candidate ?? ISSUER_HEALTH.missing
+      return { ready: false, reason, ...(state.claims && state.lastFailure ? { cause: state.lastFailure } : {}), ...(expiresAt ? { expiresAt } : {}) }
+    },
     // Kubernetes call as this cluster's issuer. Fails closed when the issuer is stopped, expired or never seeded.
     async call(options) {
       if (!usable()) throw new IssuerUnavailable()

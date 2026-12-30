@@ -45,7 +45,7 @@ import { sessionMeetsRequiredAmr, validateSessionCreationInput, validSessionStri
 import { federatedEntries, nativeEntries } from './directory.mjs'
 import { gatewayAssignment, nativeAssignments, ownEntries, UNRESTRICTED_INVENTORY } from './assignments.mjs'
 import { createKubernetesDecisions } from './kubernetesDecisions.mjs'
-import { VISIBILITY_PERMISSION } from '../clusterVisibility.mjs'
+import { VISIBILITY_PERMISSION, localHostClusterId } from '../clusterVisibility.mjs'
 import { createConsoleAccess } from '../consoleAccess/service.mjs'
 import { createConsoleAccessStore } from '../consoleAccess/store.mjs'
 
@@ -803,13 +803,43 @@ export const createSessionRuntime = async ({
     // OK-269 Q3: renewed issuer and writer tokens survive restarts and upgrades, sealed with a key derived from the
     // envelope key (custody.mjs). Any custody failure falls back to the mounted seed.
     const custody = createIssuerCustody({ pool: localPool, keys, primaryKeyId, environmentId, tenantId })
+    // UAM-3a readiness (ADR-052 §16): the activated clusters of this installation's tenant. The Local Cluster is the
+    // hosting cluster the UID-pinned primary source observes; registrations are the activated, unrevoked enrollments
+    // (never the Local Cluster's UID). Names follow the catalogue: the Pull route's cluster name, the Outbound name.
+    let issuerRegistry = null
+    const nativeCatalogue = async () => {
+      const entries = new Map()
+      if (localPin && readCatalogue) {
+        try {
+          const raw = await readCatalogue()
+          const hostId = localHostClusterId(raw)
+          const host = raw.clusters.find(item => item.id === hostId)
+          if (host && host.ownership?.tenantId === tenantId) {
+            entries.set(host.id, { clusterId: host.id, clusterName: host.name, binding: 'Local', clusterUid: localPin })
+          }
+        } catch { /* the Local Cluster is listed when its observation is readable */ }
+      }
+      const rows = await store.eligible({ environmentId, tenantIds: [tenantId] })
+      for (const row of rows) {
+        if (!row.activated_at || row.revoked_at || row.tenant_id !== tenantId || row.cluster_uid === localPin) continue
+        const name = row.connection_method === 'Outbound' ? row.outbound_cluster_name ?? row.route_id : settings.routes.get(row.route_id)?.clusterName
+        if (typeof name !== 'string' || !name) continue
+        const clusterId = `cluster-${name}`
+        if (!entries.has(clusterId)) {
+          entries.set(clusterId, { clusterId, clusterName: name, binding: row.connection_method === 'Outbound' ? 'Outbound' : 'Pull',
+            clusterUid: row.cluster_uid, enrollmentId: row.intent_id })
+        }
+      }
+      return [...entries.values()]
+    }
     if (identity && !kubernetesLocal) {
       writers = createIssuerRegistry({ custody })
       await writers.sync(new Map([...profiles].filter(([, profile]) => profile.nativeIssuer?.enabled && profile.nativeIssuer.writer)
         .map(([routeId, profile]) => [routeId, writerProfileOf(profile)])))
       accessAssignments = createAccessAssignments({ store: createAssignmentStore(localPool, { environmentId, tenantId }), profiles, writers,
         fileEntries: nativeAssigned, federated: () => directoryFederated, environmentId, tenantId, protectedNamespaces,
-        onWithdrawn: (clusterId, serviceAccount) => decisions.forget?.(clusterId, serviceAccount) })
+        onWithdrawn: (clusterId, serviceAccount) => decisions.forget?.(clusterId, serviceAccount),
+        catalogue: nativeCatalogue, issuerHealth: clusterId => issuerRegistry?.get(clusterId)?.health?.() })
     }
     const consoleAssigned = async () => accessAssignments ? accessAssignments.entries() : []
     assignments = async () => [...nativeAssigned, ...await consoleAssigned(), ...await gatewayAssigned()]
@@ -829,6 +859,7 @@ export const createSessionRuntime = async ({
     if (nativeEnabled && !nativeLock) console.error(JSON.stringify({ event: 'NATIVE_ISSUANCE_DISABLED', cause: 'LOCK_FUNCTIONS_UNAVAILABLE' }))
     if (nativeEnabled) {
       const registry = createIssuerRegistry({ custody })
+      issuerRegistry = registry
       await registry.sync(profiles)
       // R1: LocalSubjectAccessReview with this cluster's native issuer; no issuer or an unready one → deny, cache or not.
       decisions = createKubernetesDecisions({ ready: clusterId => registry.get(clusterId)?.ready() === true, call: async (clusterId, review) => {

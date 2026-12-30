@@ -232,6 +232,13 @@ registration:
 accessProfiles:
   existingSecret: ""
 
+# Console-managed Native Access (1.4.0): a Super Admin sets up Native Access on Local, Pull and Outbound clusters from
+# the Console with the cluster owner's script. Available with Local identity (profile standalone). It needs one Console
+# process (replicaCount: 1, Recreate strategy). Set false to run several replicas without it (profile files still work
+# with one replica).
+nativeAccess:
+  consoleManaged: true
+
 service:
   type: ClusterIP
   port: 8787

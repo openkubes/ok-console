@@ -622,21 +622,23 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
   })
 
   it('renders a PodDisruptionBudget for several replicas and refuses one that blocks every voluntary eviction', () => {
-    const pdb = (sets: string[]) => byKind(render(modes.bundled, sets), 'PodDisruptionBudget').map((doc: K8s) => doc.spec)
+    // Several replicas run without Console-managed Native Access (UAM-3a M1).
+    const many = (sets: string[]) => sets.length ? [...sets, 'nativeAccess.consoleManaged=false'] : sets
+    const pdb = (sets: string[]) => byKind(render(modes.bundled, many(sets)), 'PodDisruptionBudget').map((doc: K8s) => doc.spec)
     const selector = { matchLabels: { 'app.kubernetes.io/name': 'openkubes-console', 'app.kubernetes.io/instance': 'qa', 'app.kubernetes.io/component': 'console' } }
     expect(pdb([])).toEqual([])
     expect(pdb(['replicaCount=2'])).toEqual([{ minAvailable: 1, selector }])
     expect(pdb(['replicaCount=3', 'podDisruptionBudget.minAvailable=2'])).toEqual([{ minAvailable: 2, selector }])
     expect(pdb(['replicaCount=3', 'podDisruptionBudget.maxUnavailable=1'])).toEqual([{ maxUnavailable: 1, selector }])
     expect(pdb(['replicaCount=3', 'podDisruptionBudget.enabled=false', 'podDisruptionBudget.minAvailable=5'])).toEqual([])
-    expect(one(render(modes.bundled, ['replicaCount=3', 'podDisruptionBudget.minAvailable=2']), 'Deployment', 'qa-console').spec.replicas).toBe(3)
-    expect(renderFails(modes.bundled, ['replicaCount=2', 'podDisruptionBudget.minAvailable=2'])).toMatch(/minAvailable \(2\) must be lower than replicaCount \(2\).*at least 3/)
+    expect(one(render(modes.bundled, many(['replicaCount=3', 'podDisruptionBudget.minAvailable=2'])), 'Deployment', 'qa-console').spec.replicas).toBe(3)
+    expect(renderFails(modes.bundled, many(['replicaCount=2', 'podDisruptionBudget.minAvailable=2']))).toMatch(/minAvailable \(2\) must be lower than replicaCount \(2\).*at least 3/)
     expect(renderFails(modes.bundled, ['podDisruptionBudget.minAvailable=2'])).toMatch(/lower than replicaCount \(1\)/)
-    expect(renderFails(modes.bundled, ['replicaCount=3', 'podDisruptionBudget.maxUnavailable=3'])).toMatch(/maxUnavailable \(3\) must be lower/)
-    expect(renderFails(modes.bundled, ['replicaCount=3', 'podDisruptionBudget.minAvailable=1', 'podDisruptionBudget.maxUnavailable=1'])).toMatch(/not both/)
-    expect(renderFails(modes.bundled, ['replicaCount=3', 'podDisruptionBudget.minAvailable=50%'])).toMatch(/percentages are not supported/)
-    expect(renderFails(modes.bundled, ['replicaCount=3', 'podDisruptionBudget.minAvailable=0'])).toMatch(/at least 1/)
-    expect(renderFails(modes.bundled, ['replicaCount=1.5'])).toMatch(/whole number/)
+    expect(renderFails(modes.bundled, many(['replicaCount=3', 'podDisruptionBudget.maxUnavailable=3']))).toMatch(/maxUnavailable \(3\) must be lower/)
+    expect(renderFails(modes.bundled, many(['replicaCount=3', 'podDisruptionBudget.minAvailable=1', 'podDisruptionBudget.maxUnavailable=1']))).toMatch(/not both/)
+    expect(renderFails(modes.bundled, many(['replicaCount=3', 'podDisruptionBudget.minAvailable=50%']))).toMatch(/percentages are not supported/)
+    expect(renderFails(modes.bundled, many(['replicaCount=3', 'podDisruptionBudget.minAvailable=0']))).toMatch(/at least 1/)
+    expect(renderFails(modes.bundled, many(['replicaCount=1.5']))).toMatch(/whole number/)
   })
 
   it('keeps native access and OKAI on one replica, and on one process during upgrades (Recreate)', () => {
@@ -649,10 +651,18 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     expect(deployment.spec.replicas).toBe(1)
     expect(deployment.spec.strategy).toEqual({ type: 'Recreate' })
     expect(byKind(native, 'PodDisruptionBudget')).toEqual([])
-    // Supported configurations keep the zero-downtime rolling update, also with several replicas and a PDB.
+    // UAM-3a (independent qualification M1): Console-managed Native Access (Local identity, the default) is one
+    // process too; several replicas need it off, and then keep the zero-downtime rolling update.
     const rolling = { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
-    expect(one(render([], [observerImage]), 'Deployment', 'qa-console').spec.strategy).toEqual(rolling)
-    expect(one(render(modes.bundled, registration), 'Deployment', 'qa-console').spec.strategy).toEqual(rolling)
-    expect(one(render(modes.external, ['replicaCount=3', 'podDisruptionBudget.minAvailable=2']), 'Deployment', 'qa-console').spec.strategy).toEqual(rolling)
+    const managed = one(render(modes.bundled, registration), 'Deployment', 'qa-console')
+    expect(managed.spec.strategy).toEqual({ type: 'Recreate' })
+    expect(JSON.stringify(managed.spec.template.spec.containers)).not.toContain('OK_CONSOLE_NATIVE_MANAGED')
+    expect(renderFails(modes.bundled, ['replicaCount=2', 'podDisruptionBudget.minAvailable=1'])).toMatch(/Console-managed Native Access needs replicaCount: 1/)
+    const off = one(render(modes.bundled, [...registration, 'nativeAccess.consoleManaged=false']), 'Deployment', 'qa-console')
+    expect(off.spec.strategy).toEqual(rolling)
+    expect(JSON.stringify(off.spec.template.spec.containers)).toContain('{"name":"OK_CONSOLE_NATIVE_MANAGED","value":"false"}')
+    expect(one(render(modes.external, ['replicaCount=3', 'podDisruptionBudget.minAvailable=2', 'nativeAccess.consoleManaged=false']), 'Deployment', 'qa-console').spec.strategy).toEqual(rolling)
+    // Without Local identity there is nothing Console-managed: rolling update as before.
+    expect(one(render([], [observerImage, 'identity.local.enabled=false']), 'Deployment', 'qa-console').spec.strategy).toEqual(rolling)
   })
 })

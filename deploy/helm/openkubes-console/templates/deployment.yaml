@@ -11,6 +11,10 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- $registration := .Values.registration -}}
 {{- $profiles := .Values.accessProfiles.existingSecret -}}
 {{- $local := .Values.identity.local.enabled -}}
+{{- /* UAM-3a (independent qualification M1): Console-managed Native Access keeps bootstrap tokens and the live profile
+set in one process, so it needs exactly one Console process, also during upgrades. */ -}}
+{{- $managed := and $local (ne .Values.identity.local.profile "ok-kubernetes-dev") (ne (toString (dig "consoleManaged" true (default dict .Values.nativeAccess))) "false") -}}
+{{- if and $managed (ne (int .Values.replicaCount) 1) (not .Values.okai.enabled) (not .Values.accessProfiles.existingSecret) -}}{{- fail "Console-managed Native Access needs replicaCount: 1. To run several replicas without it, set nativeAccess.consoleManaged: false." -}}{{- end -}}
 {{- $bootstrap := .Values.identity.local.bootstrap.existingSecret -}}
 {{- if and $bootstrap (or (not $local) (ne .Values.identity.local.profile "standalone")) -}}{{- fail "identity.local.bootstrap.existingSecret requires identity.local.enabled with profile standalone" -}}{{- end -}}
 {{- $oidc := .Values.identity.oidc -}}
@@ -56,7 +60,7 @@ spec:
   revisionHistoryLimit: 2
   {{- /* One Console process at a time also during upgrades: OKAI and native access (issuer renewal, Kubernetes writes)
   are serialized per process, so a surge pod must never run next to the old one. */}}
-  {{- if or $ai.enabled $profiles }}
+  {{- if or $ai.enabled $profiles $managed }}
   strategy: { type: Recreate }
   {{- else }}
   strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
@@ -245,6 +249,9 @@ spec:
             - { name: OK_CONSOLE_LOCAL_IDENTITY_ENABLED, value: {{ $local | quote }} }
             {{- if $local }}
             - { name: OK_CONSOLE_PROFILE, value: {{ .Values.identity.local.profile | quote }} }
+            {{- if not $managed }}
+            - { name: OK_CONSOLE_NATIVE_MANAGED, value: "false" }
+            {{- end }}
             - { name: OK_CONSOLE_LOCAL_TLS_CERT_FILE, value: /run/secrets/ok-console/tls/tls.crt }
             - { name: OK_CONSOLE_LOCAL_TLS_KEY_FILE, value: /run/secrets/ok-console/tls/tls.key }
             - { name: OK_CONSOLE_LOCAL_TLS_CA_FILE, value: /run/secrets/ok-console/tls/ca.crt }

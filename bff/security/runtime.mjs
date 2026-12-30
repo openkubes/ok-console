@@ -803,7 +803,9 @@ export const createSessionRuntime = async ({
     const profiles = parseProfileDocument(fileDocument, settings.routes, profileOptions)
     // UAM-3a (ADR-052 §16.3): Console-managed profiles join the file's at runtime (approval, renewal, disable), without a
     // restart. Only where a Local Super Admin can manage access (the same condition as the writers).
-    const managedCapable = !isolatedLocal && Boolean(identity) && !kubernetesLocal
+    // The chart turns it off (OK_CONSOLE_NATIVE_MANAGED=false) where several Console replicas run (independent
+    // qualification M1): bootstrap tokens and the live profile set are per process.
+    const managedCapable = !isolatedLocal && Boolean(identity) && !kubernetesLocal && env.OK_CONSOLE_NATIVE_MANAGED !== 'false'
     const onboardingStore = managedCapable ? createOnboardingStore(localPool, { environmentId, tenantId }) : null
     let syncRegistries = async () => {}
     const live = createLiveProfiles({ fileDocument, routes: settings.routes, options: profileOptions,

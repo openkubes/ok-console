@@ -189,3 +189,49 @@ describe('Cluster access (Super Admin)', () => {
     expect(fn(api, 'assignments')).not.toHaveBeenCalled()
   })
 })
+
+describe('UAM-3a attended onboarding (Super Admin)', () => {
+  const notSetUp = { clusterId: 'cluster-pull-b', clusterName: 'pull-b', writer: 'NotConfigured' as const, levels: ['Viewer' as const, 'Editor' as const],
+    fullAdministration: false, namespaces: [], binding: 'Pull' as const, state: 'NotSetUp' as const, reasons: [{ reason: 'not-set-up' }], action: 'setup' as const, assignable: false }
+  const submission = { apiServer: 'https://192.0.2.20:6443', caSha256: 'a'.repeat(64), audience: 'https://kubernetes.default.svc.cluster.local',
+    issuerUid: '00000000-0000-4000-8000-000000000002', writerUid: '00000000-0000-4000-8000-000000000003', tokensExpireAt: '2026-12-30T13:00:00Z',
+    checks: ['claims', 'authenticated', 'cluster-uid', 'least-privilege', 'setup-matches'] }
+  const listWith = (onboarding: AssignmentList['onboarding'], cluster = notSetUp) => ({ ...ready, clusters: [...ready.clusters, cluster], onboarding })
+
+  it('starts onboarding with a fresh authentication and shows the owner script once', async () => {
+    const api = client({ assignments: vi.fn(async () => listWith({ requests: [], profiles: [] })),
+      startOnboarding: vi.fn(async () => ({ request: { id: 'r-1', clusterId: 'cluster-pull-b', kind: 'Setup', state: 'Open', audience: submission.audience,
+        expiresAt: '2026-12-30T12:30:00Z' }, code: 'okon_x', script: '#!/bin/sh\n# OpenKubes Native Access onboarding for cluster pull-b\n' })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    fireEvent.click(await within(section).findByRole('button', { name: 'Set up Native Access on pull-b' }))
+    const form = within(section).getByRole('form', { name: 'Set up Native Access on pull-b' })
+    fireEvent.change(within(form).getByLabelText('Your password'), { target: { value: 'secret-password' } })
+    fireEvent.click(within(form).getByRole('checkbox', { name: /full administration/ }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Create code and script' }))
+    await waitFor(() => expect(fn(api, 'startOnboarding')).toHaveBeenCalledWith({ clusterId: 'cluster-pull-b', superAdminClusterAdmin: true,
+      reauthentication: { password: 'secret-password' } }))
+    const script = await within(section).findByRole('region', { name: 'Owner script for pull-b' })
+    expect(within(script).getByRole('textbox', { name: 'Owner script' })).toHaveValue('#!/bin/sh\n# OpenKubes Native Access onboarding for cluster pull-b\n')
+    expect(within(script).getByText(/Shown once/)).toBeInTheDocument()
+  })
+
+  it('reviews the verified submission and approves it with a fresh authentication; a profile-file cluster offers no onboarding', async () => {
+    const waiting = { ...notSetUp, state: 'WaitingForApproval' as const, reasons: [{ reason: 'waiting-for-approval' }], action: 'approve' as const }
+    const api = client({ assignments: vi.fn(async () => listWith({ requests: [{ id: 'r-1', clusterId: 'cluster-pull-b', kind: 'Setup', state: 'Submitted',
+      audience: submission.audience, superAdminClusterAdmin: false, createdAt: '2026-12-30T12:00:00Z', expiresAt: '2026-12-30T12:40:00Z', submission }], profiles: [] }, waiting)),
+    approveOnboarding: vi.fn(async () => ({ clusterId: 'cluster-pull-b', generation: 1, state: 'Active', replaced: false })), rejectOnboarding: vi.fn() })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    expect(within(section).queryByRole('button', { name: /Native Access on native/ })).not.toBeInTheDocument()
+    fireEvent.click(await within(section).findByRole('button', { name: 'Review submission for pull-b' }))
+    const form = within(section).getByRole('form', { name: 'Review submission for pull-b' })
+    expect(form).toHaveTextContent('https://192.0.2.20:6443')
+    expect(form).toHaveTextContent('Neither identity holds more than the access setup grants')
+    fireEvent.change(within(form).getByLabelText('Your password'), { target: { value: 'secret-password' } })
+    fireEvent.change(within(form).getByLabelText('Authenticator code (if you use one)'), { target: { value: '123456' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(fn(api, 'approveOnboarding')).toHaveBeenCalledWith('r-1', { password: 'secret-password', code: '123456' }))
+    expect(await within(section).findByText(/Native Access on pull-b is active \(generation 1\)/)).toBeInTheDocument()
+  })
+})

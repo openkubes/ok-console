@@ -8,7 +8,10 @@ import { createOutboundReceiver } from '../enrollment/outbound.mjs'
 import { enrollmentSettings, REGISTRATION_PERMISSION } from '../enrollment/settings.mjs'
 import { createEnrollmentStore } from '../enrollment/store.mjs'
 import { createKubeconfigService } from '../kubeconfig/http.mjs'
-import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
+import { parseProfileDocument, readProfileDocument } from '../kubeconfig/profiles.mjs'
+import { createLiveProfiles } from '../nativeAccess/liveProfiles.mjs'
+import { createOnboarding } from '../nativeAccess/onboarding.mjs'
+import { createOnboardingStore } from '../nativeAccess/onboardingStore.mjs'
 import { createIssuerRegistry, writerProfileOf } from '../nativeAccess/issuer.mjs'
 import { createIssuerCustody } from '../nativeAccess/custody.mjs'
 import { createAccessAssignments } from '../accessAssignments/service.mjs'
@@ -531,6 +534,8 @@ export const createSessionRuntime = async ({
   let decisions = async () => () => false
   // ADR-046 amendment (GitOps optional, I2a): Console-owned access assignments (Super Admin, Local identity surface).
   let accessAssignments = null
+  // UAM-3a: attended onboarding of Console-managed Native Access profiles (wired with the native runtime).
+  let onboarding = null
   let writers = null
   let enrollmentOidc
   let authenticationAudit = null
@@ -712,6 +717,7 @@ export const createSessionRuntime = async ({
         scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision,
         directory: () => ({ federated: directoryFederated, kubernetesAccounts: directoryKubernetesAccounts }),
         access: () => accessAssignments,
+        onboarding: () => onboarding,
         consoleAccess: () => consoleAccess,
         // Administrators see credentials of an earlier access-profile revision as Inactive (OK-214 S1).
         ...(accessFile ? { credentialRevision: async () => (await loadAccessProfile(accessFile)).revision } : {}) })
@@ -790,10 +796,25 @@ export const createSessionRuntime = async ({
     // A Local profile (the Local Cluster, never enrolled) is accepted only where the primary source is pinned to the
     // hosting cluster's kube-system UID; it is then scoped to this installation's environment and tenant.
     const localPin = env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID
-    const profiles = await loadKubeconfigProfiles(profileFile, settings.routes, fileReader, {
-      ...(settings.outbound ? { outbound: { environmentId, tenantId } } : {}),
-      ...(localPin ? { local: { clusterUid: localPin, environmentId, tenantId } } : {}) })
-    localKeep = [...profiles.values()].find(profile => profile.nativeIssuer?.local && profile.nativeIssuer.enabled)?.clusterUid ?? null
+    const profileOptions = { ...(settings.outbound ? { outbound: { environmentId, tenantId } } : {}),
+      ...(localPin ? { local: { clusterUid: localPin, environmentId, tenantId } } : {}) }
+    const fileDocument = await readProfileDocument(profileFile, fileReader)
+    // The profile file keeps every existing check and fails the start as before.
+    const profiles = parseProfileDocument(fileDocument, settings.routes, profileOptions)
+    // UAM-3a (ADR-052 §16.3): Console-managed profiles join the file's at runtime (approval, renewal, disable), without a
+    // restart. Only where a Local Super Admin can manage access (the same condition as the writers).
+    const managedCapable = !isolatedLocal && Boolean(identity) && !kubernetesLocal
+    const onboardingStore = managedCapable ? createOnboardingStore(localPool, { environmentId, tenantId }) : null
+    let syncRegistries = async () => {}
+    const live = createLiveProfiles({ fileDocument, routes: settings.routes, options: profileOptions,
+      loadManaged: onboardingStore ? () => onboardingStore.liveProfiles() : async () => [],
+      onChange: map => syncRegistries(map),
+      log: entry => console.error(JSON.stringify(entry)) })
+    const localUidOf = map => [...map.values()].find(profile => profile.nativeIssuer?.local && profile.nativeIssuer.enabled)?.clusterUid ?? null
+    if (onboardingStore) {
+      try { await live.refresh() } catch { console.error(JSON.stringify({ event: 'NATIVE_MANAGED_PROFILES_UNAVAILABLE' })) }
+    }
+    localKeep = localUidOf(live.get())
     directoryKubernetesAccounts = nativeEntries(profiles)
     const nativeAssigned = nativeAssignments(profiles, directoryFederated)
     const gatewayAssigned = accessEnabled && settings.outbound ? async () => {
@@ -831,19 +852,21 @@ export const createSessionRuntime = async ({
         const clusterId = `cluster-${name}`
         if (!entries.has(clusterId)) {
           entries.set(clusterId, { clusterId, clusterName: name, binding: row.connection_method === 'Outbound' ? 'Outbound' : 'Pull',
-            clusterUid: row.cluster_uid, enrollmentId: row.intent_id })
+            clusterUid: row.cluster_uid, enrollmentId: row.intent_id, routeId: row.route_id })
         }
       }
       return [...entries.values()]
     }
+    const writerProfiles = map => new Map([...map].filter(([, profile]) => profile.nativeIssuer?.enabled && profile.nativeIssuer.writer)
+      .map(([routeId, profile]) => [routeId, writerProfileOf(profile)]))
     if (identity && !kubernetesLocal) {
       writers = createIssuerRegistry({ custody })
-      await writers.sync(new Map([...profiles].filter(([, profile]) => profile.nativeIssuer?.enabled && profile.nativeIssuer.writer)
-        .map(([routeId, profile]) => [routeId, writerProfileOf(profile)])))
-      accessAssignments = createAccessAssignments({ store: createAssignmentStore(localPool, { environmentId, tenantId }), profiles, writers,
+      await writers.sync(writerProfiles(live.get()))
+      accessAssignments = createAccessAssignments({ store: createAssignmentStore(localPool, { environmentId, tenantId }), profiles: () => live.get(), writers,
         fileEntries: nativeAssigned, federated: () => directoryFederated, environmentId, tenantId, protectedNamespaces,
         onWithdrawn: (clusterId, serviceAccount) => decisions.forget?.(clusterId, serviceAccount),
         catalogue: nativeCatalogue, issuerHealth: clusterId => issuerRegistry?.get(clusterId)?.health?.(),
+        pendingOf: clusterId => onboarding?.pendingOf(clusterId), onboarding: () => onboarding,
         // UAM-3a: federated users from the directory, bound to provider, issuer and immutable subject.
         ...(env.OK_CONSOLE_OIDC_ENABLED === 'true' ? { providerId: env.OK_CONSOLE_OIDC_PROVIDER_ID, oidcIssuer: env.OK_CONSOLE_OIDC_ISSUER,
           directory: { byId: id => consoleAccessStore.federatedUserById(id), bySubject: subject => consoleAccessStore.federatedUser(subject),
@@ -851,10 +874,13 @@ export const createSessionRuntime = async ({
     }
     const consoleAssigned = async () => accessAssignments ? accessAssignments.entries() : []
     assignments = async () => [...nativeAssigned, ...await consoleAssigned(), ...await gatewayAssigned()]
-    if (profiles.size) kubeconfig = createKubeconfigService({
-      profiles, routes: settings.routes, store, pepper: authenticationAuditPepper, outbound: settings.outbound,
+    // One kubeconfig service over the live set: native issuance uses its target fence for every cluster; the OIDC
+    // kubeconfig route stays offered only where the profile file configures profiles (unchanged).
+    const kubeconfigService = profiles.size || managedCapable ? createKubeconfigService({
+      profiles: () => live.get(), routes: settings.routes, store, pepper: authenticationAuditPepper, outbound: settings.outbound,
       primaryEndpoint: env.OK_CONSOLE_OBSERVED_STATE_URL, primaryClusterUid: env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID,
-    })
+    }) : null
+    if (profiles.size) kubeconfig = kubeconfigService
     // ADR-046 amendment (two-role access): one isolated native issuer per explicitly enabled cluster. Optional and
     // independent of the OIDC kubeconfig and the Local gateway; a cluster without an enabled nativeIssuer has none.
     // It reuses the OIDC kubeconfig's target, freshness and reauthorization fence.
@@ -862,20 +888,21 @@ export const createSessionRuntime = async ({
     // unsafe or not granted), or if it cannot be checked at startup, no native credential is issued until a restart
     // passes the check. Listing, revocation and anchor reconciliation of credentials issued earlier stay available
     // with their unchanged issuer, audit, cluster and UID fences. Every other path is unaffected.
-    const nativeEnabled = !isolatedLocal && [...profiles.values()].some(profile => profile.nativeIssuer?.enabled)
+    const nativeEnabled = !isolatedLocal && ([...profiles.values()].some(profile => profile.nativeIssuer?.enabled) || managedCapable)
     const nativeLock = nativeEnabled && await nativeLocksReady(localPool).catch(() => false)
     if (nativeEnabled && !nativeLock) console.error(JSON.stringify({ event: 'NATIVE_ISSUANCE_DISABLED', cause: 'LOCK_FUNCTIONS_UNAVAILABLE' }))
     if (nativeEnabled) {
       const registry = createIssuerRegistry({ custody })
       issuerRegistry = registry
-      await registry.sync(profiles)
+      await registry.sync(live.get())
       // R1: LocalSubjectAccessReview with this cluster's native issuer; no issuer or an unready one → deny, cache or not.
       decisions = createKubernetesDecisions({ ready: clusterId => registry.get(clusterId)?.ready() === true, call: async (clusterId, review) => {
         const issuer = registry.get(clusterId)
         if (!issuer) throw new Error('No native issuer for this cluster.')
         return issuer.call(review)
       } })
-      const access = createNativeAccess({ profiles, registry, kubeconfig, readCatalogue, sessions: sessionStore, expectedOrigin,
+      const nativeStore = createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, environmentId, tenantId, requireDurableAudit: kubernetesLocal })
+      const access = createNativeAccess({ profiles: () => live.get(), registry, kubeconfig: kubeconfigService, readCatalogue, sessions: sessionStore, expectedOrigin,
         // UAM-3a D1: a Native-only session holds native.kubeconfig instead of clusters.read.
         authorize: async request => {
           const decision = await authorizer({ request, permission: 'clusters.read', touch: false })
@@ -883,12 +910,25 @@ export const createSessionRuntime = async ({
         },
         environmentId, tenantId, allowPeer: allowLocalPeer, issuance: () => nativeLock,
         consoleMapping: async (clusterId, subject) => accessAssignments?.mapping(clusterId, subject),
-        store: createNativeStore(localPool, { installationId: env.OK_CONSOLE_INSTALLATION_ID ?? environmentId, environmentId, tenantId, requireDurableAudit: kubernetesLocal }) })
+        store: nativeStore })
+      // Profile changes (approval, renewal, disable) re-sync the issuers and writers: a replaced or removed identity is
+      // stopped and its stored token discarded before a new one starts (issuerKey).
+      syncRegistries = async (map) => {
+        await writers?.sync(writerProfiles(map))
+        await registry.sync(map)
+        localKeep = localUidOf(map)
+      }
+      if (onboardingStore) {
+        onboarding = createOnboarding({ store: onboardingStore, live, catalogue: nativeCatalogue, custody, assignments: accessAssignments,
+          credentials: nativeStore, origin: expectedOrigin, protectedNamespaces,
+          log: entry => console.error(JSON.stringify(entry)) })
+      }
       // One 15 s pass: native anchor revocations, then the access-assignment reconcile (all-namespaces scope, protected
       // and no longer eligible namespaces), each cluster independently.
       const timer = setInterval(() => {
         void access.reconcile().catch(() => {})
         void accessAssignments?.reconcile().catch(() => {})
+        void onboarding?.reconcile().catch(() => {})
       }, 15_000)
       timer.unref?.()
       nativePersonal = access.personal
@@ -1023,7 +1063,10 @@ export const createSessionRuntime = async ({
       authorize: request => currentOkai(sessionStore.authorizeContext(request.headers.cookie, authorizationRequest('okai.settings.manage'))) } } : {}),
     oidcHandler,
     localAccessHandler,
-    nativeAccessHandler: nativeAccess?.handler ?? null,
+    // UAM-3a: the owner script's onboarding submission (code-authenticated, no session) before the native routes.
+    nativeAccessHandler: onboarding || nativeAccess?.handler
+      ? async (context) => (onboarding ? await onboarding.handler(context) : false) || (nativeAccess?.handler ? nativeAccess.handler(context) : false)
+      : null,
     authenticationAudit,
     localIdentityHandler,
     securitySettingsHandler,

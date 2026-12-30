@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { READINESS_REASONS, reasonSentence } from './clusterReadinessText'
 import type { AssignableCluster, ReadinessAction, ReadinessState } from './localUsersClient'
 
@@ -18,7 +19,7 @@ const ACTION_TEXT: Record<ReadinessAction, string> = {
   none: '',
 }
 
-export function ClusterReadinessList({ clusters }: { clusters: AssignableCluster[] }) {
+export function ClusterReadinessList({ clusters, actions }: { clusters: AssignableCluster[], actions?: (cluster: AssignableCluster) => ReactNode }) {
   if (!clusters.length) return <p className="local-users-hint" role="note">No activated cluster yet. Register a cluster first; the Local Cluster appears when its observation is available.</p>
   return <ul className="local-users-clusters cluster-readiness" aria-label="Clusters">{clusters.map(item => {
     const state = item.state ?? (item.writer === 'Ready' ? 'Ready' : 'Degraded')
@@ -31,6 +32,7 @@ export function ClusterReadinessList({ clusters }: { clusters: AssignableCluster
       {!item.reasons && item.writer === 'NotConfigured' && <small>{READINESS_REASONS['writer-not-configured']}</small>}
       {(item.reasons ?? []).map((reason, index) => <small key={`${reason.reason}-${index}`}>{reasonSentence(reason)}</small>)}
       {item.action && item.action !== 'none' && <small className="cluster-readiness-action">{ACTION_TEXT[item.action]}{item.action === 'egress' && item.apiServer ? ` API server: ${item.apiServer}` : ''}</small>}
+      {actions?.(item)}
     </li>
   })}</ul>
 }

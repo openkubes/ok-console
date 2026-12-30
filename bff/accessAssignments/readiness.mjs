@@ -12,6 +12,7 @@ export const READINESS = Object.freeze({
 export const REASON = Object.freeze({
   notSetUp: 'not-set-up', waiting: 'waiting-for-approval', writerNotConfigured: 'writer-not-configured',
   registrationInactive: 'registration-inactive', uidMismatch: 'cluster-uid-mismatch', disabled: 'profile-disabled',
+  waitingForOwner: 'waiting-for-owner', disablePending: 'disable-pending',
 })
 
 // The next action a Super Admin (or the cluster owner, or the operator) takes. `setup` and `renew` start the attended
@@ -40,8 +41,13 @@ const problemsOf = (role, health) => {
  * when a profile names a cluster that is not activated. profile: the loaded profile or undefined. source:
  * 'ProfileFile' | 'Console'. issuer, writer: health() results (undefined: not started). pending: a pending onboarding.
  */
-export function readinessOf({ entry, profile, source, issuer, writer, pending }) {
+export function readinessOf({ entry, profile, source, issuer, writer, pending: onboarding }) {
   const native = profile?.nativeIssuer
+  // A started onboarding (code issued, owner script not submitted yet) is shown with the current state; a verified
+  // submission waits for approval.
+  const pending = onboarding?.state === 'WaitingForOwner' ? undefined : onboarding
+  const started = onboarding?.state === 'WaitingForOwner' ? [{ reason: REASON.waitingForOwner, until: onboarding.expiresAt }] : []
+  const withOnboarding = view => onboarding ? { ...view, onboarding } : view
   const base = {
     clusterId: entry?.clusterId ?? native?.clusterId,
     clusterName: entry?.clusterName ?? native?.clusterName,
@@ -50,9 +56,11 @@ export function readinessOf({ entry, profile, source, issuer, writer, pending })
     ...(native?.audience ? { audience: native.audience } : {}),
   }
   if (!native) {
-    if (pending) return { ...base, state: READINESS.waiting, reasons: [{ reason: REASON.waiting }], action: ACTION.approve }
-    return { ...base, state: READINESS.notSetUp, reasons: [{ reason: REASON.notSetUp }], action: ACTION.setup }
+    if (pending) return withOnboarding({ ...base, state: READINESS.waiting, reasons: [{ reason: REASON.waiting }], action: ACTION.approve })
+    return withOnboarding({ ...base, state: READINESS.notSetUp, reasons: [...started, { reason: REASON.notSetUp }], action: started.length ? ACTION.none : ACTION.setup })
   }
+  // Disable requested: nothing new is issued or assigned; removals are being confirmed.
+  if (native.disabling) return { ...base, state: READINESS.degraded, reasons: [{ reason: REASON.disablePending }], action: ACTION.none }
   const problems = []
   if (!native.enabled) problems.push({ reason: REASON.disabled })
   if (!entry) problems.push({ reason: REASON.registrationInactive })
@@ -62,13 +70,13 @@ export function readinessOf({ entry, profile, source, issuer, writer, pending })
   else problems.push(...problemsOf('writer', writer))
   const expiresAt = [issuer?.expiresAt, writer?.expiresAt].filter(Boolean).sort()[0]
   const view = { ...base, ...(expiresAt ? { credentialsExpireAt: expiresAt } : {}) }
-  if (!problems.length) return { ...view, state: READINESS.ready, reasons: [], action: ACTION.none }
+  if (!problems.length && !pending) return withOnboarding({ ...view, state: READINESS.ready, reasons: started, action: ACTION.none })
   // A pending renewal is shown with the problem it fixes.
-  if (pending) return { ...view, state: READINESS.waiting, reasons: [{ reason: REASON.waiting }, ...problems], action: ACTION.approve }
+  if (pending) return withOnboarding({ ...view, state: READINESS.waiting, reasons: [{ reason: REASON.waiting }, ...problems], action: ACTION.approve })
   const action = problems.some(item => [REASON.registrationInactive, REASON.uidMismatch].includes(item.reason)) ? ACTION.owner
     : problems.some(item => item.reason === REASON.writerNotConfigured) ? ACTION.renew
       : problems.map(item => actionFor(item.reason)).find(item => item !== ACTION.none) ?? ACTION.none
-  return { ...view, state: READINESS.degraded, reasons: problems, action }
+  return withOnboarding({ ...view, state: READINESS.degraded, reasons: [...started, ...problems], action: started.length ? ACTION.none : action })
 }
 
 /**

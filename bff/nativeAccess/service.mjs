@@ -135,7 +135,7 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
   async function resolveTarget(clusterId, incoming, context) {
     const profile = byCluster().get(clusterId)
     const native = profile?.nativeIssuer
-    if (issuance() !== true || !native?.enabled || !kubeconfig) return { unavailable: 'not-offered' }
+    if (issuance() !== true || !native?.enabled || native.disabling || !kubeconfig) return { unavailable: 'not-offered' }
     // No issuer (stopped by a disabled or replaced profile) is not offered; an issuer that is not ready yet (seed, renewal)
     // is transient.
     const issuer = registry.get(clusterId)
@@ -375,7 +375,7 @@ export function createNativeAccess({ profiles, registry, store, kubeconfig, read
       if (!await eligible(context)) return send(403)
       const clusters = []
       for (const profile of byCluster().values()) {
-        if (!profile.nativeIssuer.enabled) continue
+        if (!profile.nativeIssuer.enabled || profile.nativeIssuer.disabling) continue
         if (await mappingFor(profile.nativeIssuer, context.subject)) clusters.push({ clusterId: profile.nativeIssuer.clusterId, clusterName: profile.nativeIssuer.clusterName })
       }
       clusters.sort((a, b) => a.clusterName.localeCompare(b.clusterName))

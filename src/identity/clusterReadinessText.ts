@@ -7,6 +7,8 @@ export const READINESS_REASONS: Record<string, string> = {
   'registration-inactive': 'The cluster registration is no longer active.',
   'cluster-uid-mismatch': 'The credentials belong to another cluster than the one registered under this name.',
   'profile-disabled': 'Native Access is disabled for this cluster in its profile.',
+  'waiting-for-owner': 'Onboarding started: waiting for the cluster owner to run the script.',
+  'disable-pending': 'Disabling: nothing new is issued; the Console is confirming that every access and kubeconfig is removed.',
   starting: 'starting',
   'credentials-missing': 'no credentials were provided',
   'credentials-expired': 'its credentials expired; they must be renewed by the cluster owner',

@@ -235,6 +235,28 @@ export function createNativeStore(pool, { installationId, environmentId, tenantI
       })
     },
 
+    // UAM-3a Disable Native Access (ADR-052 §16.6): every live credential on the cluster is queued for revocation.
+    async retireCluster({ clusterUid, requestId }) {
+      return transaction(pool, async (db) => {
+        await durable(db)
+        const { rows } = await pgQuery(db, `UPDATE ok_console.local_gateway_credentials SET native_state = 'RevokePending',
+            revoked_at = COALESCE(revoked_at, clock_timestamp()), revoke_reason = COALESCE(revoke_reason, 'Revoked')
+          WHERE kind = 'native' AND cluster_uid = $1::uuid AND native_state IN ('Starting', 'Issued')
+            AND (environment_id IS NULL OR environment_id = $2) AND (tenant_id IS NULL OR tenant_id = $3)
+          RETURNING ${NATIVE_COLUMNS}`, [clusterUid, environmentId, tenantId])
+        await audited(rows, requestId, 'native-cluster-disabled', 'revoke-pending', 202)(db)
+        return rows.length
+      })
+    },
+
+    // Credentials on the cluster whose revocation is not confirmed (including CleanupRequired, which never is by itself).
+    async unconfirmed(clusterUid) {
+      const result = await pgQuery(pool, `SELECT count(*)::int AS open FROM ok_console.local_gateway_credentials
+        WHERE kind = 'native' AND cluster_uid = $1::uuid AND native_state IN ('Starting', 'Issued', 'RevokePending', 'CleanupRequired')
+          AND (environment_id IS NULL OR environment_id = $2) AND (tenant_id IS NULL OR tenant_id = $3)`, [clusterUid, environmentId, tenantId])
+      return result.rows[0]?.open ?? 0
+    },
+
     async list(accountId, clusterUid) {
       const result = await pgQuery(pool, `SELECT ${CREDENTIAL_COLUMNS} FROM ok_console.local_gateway_credentials
         WHERE kind = 'native' AND account_id = $1::uuid AND cluster_uid = $2::uuid ORDER BY issued_at DESC, grant_id LIMIT ${CREDENTIAL_LIST_LIMIT}`,

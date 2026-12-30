@@ -17,6 +17,7 @@ const POLICY = 'local.policy.admin'
 // Granular permission for direct access assignments (ADR-046 amendment, final access model). Granted only to Super Admins
 // at sign-in; every use also rechecks the account row (enabled Super Admin, unchanged revision) under a row lock.
 export const ACCESS_ASSIGN = 'access.assign'
+export const NATIVE_ONBOARDING_OPERATIONS = Object.freeze(['start-native-onboarding', 'approve-native-onboarding', 'reject-native-onboarding', 'disable-native-access'])
 // App Catalog sources (bff/appCatalog/sourcesStore.mjs): Super Admins only, under the same TOTP rule as Security settings.
 const CATALOG_SOURCES = 'catalog.sources.manage'
 // Console v1.2.4 WP02: platform settings (Show Virtual Machines). Only a Super Admin session opened with an authenticator
@@ -57,9 +58,9 @@ export class LocalIdentity {
   // Kubernetes profile passes false, where the pinned client certificate is the possession factor (or the DEV-only
   // single-operator waiver applies). TOTP secrets are sealed with the session envelope codec.
   constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
-    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), okai = false, totp = true, totpRequired = true, getSecurityPolicy = null, securitySettings = false, appCatalog = false, codec, clock = () => Date.now(), access = () => null, consoleAccess = () => null }) {
+    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), okai = false, totp = true, totpRequired = true, getSecurityPolicy = null, securitySettings = false, appCatalog = false, codec, clock = () => Date.now(), access = () => null, consoleAccess = () => null, onboarding = () => null }) {
     if (totp && (typeof codec?.encrypt !== 'function' || typeof codec?.decrypt !== 'function')) throw new IdentityError()
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, totpRequired, getSecurityPolicy, securitySettings, appCatalog, codec, clock, access, consoleAccess, okai })
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, totpRequired, getSecurityPolicy, securitySettings, appCatalog, codec, clock, access, consoleAccess, onboarding, okai })
   }
   sealTotp(row, secret) {
     try { return sealLocalTotp(this.codec, row.id, secret) } catch { throw new IdentityError() }
@@ -98,6 +99,35 @@ export class LocalIdentity {
       if (operation === 'assignments') return await access.list()
       if (operation === 'assign-access') return await access.create(actor, input, correlationId)
       return await access.revoke(actor, input.id, correlationId)
+    } catch (error) {
+      if (error instanceof IdentityError) throw error
+      if (Number.isInteger(error?.status) && typeof error.code === 'string') throw new IdentityError(error.status, error.code)
+      throw new IdentityError()
+    }
+  }
+  // UAM-3a (ADR-052 §16.3, D3): attended Native Access onboarding. Super Admin only, with the same actor rules as access
+  // assignments; starting, approving and disabling also need a fresh authentication (password, and the authenticator
+  // code when one is enrolled). Rejecting a request needs none.
+  async nativeOnboarding(operation, context, input, correlationId) {
+    const service = this.onboarding?.()
+    if (!service) throw new IdentityError(404)
+    const actorRow = await this.transaction(async (db) => this.actor(db, context, ACCESS_ASSIGN))
+    if (!actorRow) throw new IdentityError(403)
+    const actor = { id: actorRow.id, current: async (db) => {
+      const { rows: [row] } = await db.query('SELECT enabled, administrator, super_admin, revision FROM ok_identity.accounts WHERE id=$1 FOR SHARE', [actorRow.id])
+      return context.permissions.includes(ACCESS_ASSIGN) && !!row?.enabled && !!row.administrator && !!row.super_admin &&
+        revisionFor({ id: actorRow.id, revision: row.revision }) === context.authorizationRevision
+    } }
+    const { reauthentication, ...request } = input && typeof input === 'object' && !Array.isArray(input) ? input : {}
+    if (operation !== 'reject-native-onboarding') {
+      if (!reauthentication || typeof reauthentication !== 'object' || typeof reauthentication.password !== 'string') throw new IdentityError(428, 'REAUTHENTICATION_REQUIRED')
+      await this.verifySecurityReauthentication(context, { password: reauthentication.password, code: reauthentication.code }, correlationId, { relaxes: false })
+    }
+    try {
+      if (operation === 'start-native-onboarding') return await service.start(actor, request, correlationId)
+      if (operation === 'approve-native-onboarding') return await service.approve(actor, request.id, correlationId)
+      if (operation === 'reject-native-onboarding') return await service.reject(actor, request.id, correlationId)
+      return await service.disable(actor, request, correlationId)
     } catch (error) {
       if (error instanceof IdentityError) throw error
       if (Number.isInteger(error?.status) && typeof error.code === 'string') throw new IdentityError(error.status, error.code)
@@ -188,6 +218,7 @@ export class LocalIdentity {
   // auditDetail ({ reason, host }) is recorded with the Initialized event of the attended bootstrap-admin command.
   async manage(operation, context, input, correlationId, auditDetail, setupDigest) {
     if (['assignments', 'assign-access', 'revoke-access'].includes(operation)) return this.assignments(operation, context, input, correlationId)
+    if (NATIVE_ONBOARDING_OPERATIONS.includes(operation)) return this.nativeOnboarding(operation, context, input, correlationId)
     if (['console-access', 'grant-console-access', 'revoke-console-access', 'resume-console-access', 'set-console-access-option', 'move-to-console'].includes(operation)) return this.consoleGrants(operation, context, input, correlationId)
     if (operation === 'recover' && !this.recoveryEnabled) throw new IdentityError(403)
     const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : operation === 'set-policy' ? POLICY : ADMIN

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { ClusterReadinessList } from './ClusterReadiness'
+import { NativeOnboardingActions } from './NativeOnboarding'
 import { LocalUsersError, type AccessAssignment, type AccessLevel, type AssignmentList, type createLocalUsersClient, type Directory, type LocalUser, type RevocationPending } from './localUsersClient'
 
 type Client = ReturnType<typeof createLocalUsersClient>
@@ -132,7 +133,8 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
     <div className="panel-title"><div><span className="eyebrow">Super Admin · {live.length} active</span><h2 id="cluster-access-title">Cluster access</h2></div>
       {writable.length > 0 && <button type="button" className="primary-button" aria-expanded={assigning} onClick={() => { setAssigning(!assigning); setMessage(undefined) }}>{assigning ? 'Cancel' : 'Assign access'}</button>}</div>
     <p>Give a Developer Viewer or Editor access in chosen namespaces of a cluster, or in all namespaces except protected ones. Kubernetes RBAC stays the authority: the kubeconfig grants exactly this access. Access defined in the declarative mapping takes precedence and is changed there.</p>
-    <ClusterReadinessList clusters={list.clusters}/>
+    <ClusterReadinessList clusters={list.clusters} actions={cluster => <NativeOnboardingActions key={cluster.clusterId} cluster={cluster}
+      onboarding={list.onboarding} client={client} onChanged={() => { void load() }}/>}/>
     {writable.length === 0 && list.clusters.length > 0 && <p className="local-users-hint" role="note">No cluster is ready for access management yet. Existing assignments are listed below; each cluster shows its next step.</p>}
     {assigning && <form className="local-users-form local-users-assign" onSubmit={assign} aria-label="Assign cluster access">
       <label><span>User</span><select value={identity} onChange={event => setIdentity(event.target.value)} required>

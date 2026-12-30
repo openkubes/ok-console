@@ -132,8 +132,8 @@ export function desiredBinding(row, namespace, observed, protectedNamespaces) {
  */
 export function createAccessAssignments({ store, profiles, writers, fileEntries = [], federated = () => [], environmentId, tenantId,
   protectedNamespaces = DEFAULT_PROTECTED_NAMESPACES, now = Date.now, onWithdrawn = () => {},
-  catalogue = async () => [], issuerHealth = () => undefined, sourceOf = () => 'ProfileFile', pendingOf = () => undefined,
-  providerId, oidcIssuer, directory = NO_DIRECTORY }) {
+  catalogue = async () => [], issuerHealth = () => undefined, sourceOf = profile => (profile?.nativeIssuer?.source === 'Console' ? 'Console' : 'ProfileFile'), pendingOf = () => undefined,
+  providerId, oidcIssuer, directory = NO_DIRECTORY, onboarding = () => undefined }) {
   const withdrawn = (row) => { try { onWithdrawn(row.cluster_id, row.service_account) } catch { /* best effort; the assignment gate already denies */ } }
   // UAM-3a: profiles may change at runtime (Console-managed onboarding), so every use reads the current set.
   const currentProfiles = typeof profiles === 'function' ? profiles : () => profiles
@@ -413,6 +413,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     const { clusterId, level, namespaces } = parsed
     const { profile, configured, writer } = writerOf(clusterId)
     if (!profile) throw new AssignmentError(404, 'UNKNOWN_CLUSTER')
+    if (profile.nativeIssuer.disabling) throw new AssignmentError(409, 'CLUSTER_DISABLING')
     const target = await resolveTarget(parsed)
     if (!target) throw new AssignmentError(400, 'UNKNOWN_IDENTITY')
     const { method, subject } = target
@@ -555,6 +556,25 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     const revoked = await store.transition(row.id, { from: ['Revoking'], to: 'Revoked', targetStatus, actorId, action: 'AssignmentRevoked',
       correlationId, clusterUid: byCluster().get(row.cluster_id)?.clusterUid, serviceAccountDeleted })
     return { row: revoked ?? row, revoked: Boolean(revoked) }
+  }
+
+  // UAM-3a Disable Native Access: a removal request for every live record on the cluster (each completes like any other
+  // removal, confirmed by Kubernetes). Returns the number requested.
+  async function revokeCluster(actor, clusterId, correlationId) {
+    let requested = 0
+    for (const row of await store.forCluster(clusterId)) {
+      if (['Revoking', 'Revoked'].includes(row.state)) continue
+      await locked(lockKey(row.cluster_id, row.method, row.identity_id), async () => {
+        const current = await store.get(row.id)
+        if (!current || ['Revoking', 'Revoked'].includes(current.state)) return
+        withdrawn(current)
+        const others = (await store.live({ clusterId, method: current.method, identityId: current.identity_id }))
+          .filter(item => item.id !== current.id && item.service_account === current.service_account && holds(item))
+        if (await store.requestRevocation(current.id, { actorId: actor.id, correlationId, clusterUid: byCluster().get(clusterId)?.clusterUid,
+          serviceAccountDeleted: others.length === 0 })) requested += 1
+      })
+    }
+    return requested
   }
 
   async function revoke(actor, id, correlationId) {
@@ -768,6 +788,9 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
         if (writer) await observe(clusterId, writer)
       }))
       const names = new Map([...byCluster().values()].map(profile => [profile.nativeIssuer.clusterId, profile.nativeIssuer.clusterName]))
+      // UAM-3a: the onboarding view first (it refreshes the pending requests readiness reads).
+      let onboardingView
+      try { onboardingView = await onboarding()?.view() } catch { onboardingView = undefined }
       const rows = await readiness()
       for (const row of rows) if (!names.has(row.clusterId) && row.clusterName) names.set(row.clusterId, row.clusterName)
       const managed = new Map(clusters().map(item => [item.clusterId, item]))
@@ -775,10 +798,13 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
         clusters: rows.map(row => ({ ...row, ...(managed.get(row.clusterId) ?? { writer: 'NotConfigured', namespaces: [], levels: [...LEVELS], fullAdministration: false }),
           // Assignment needs a Ready cluster with a ready writer.
           assignable: row.state === READINESS.ready && managed.get(row.clusterId)?.writer === 'Ready' })),
-        protectedNamespaces: [...protectedNamespaces] }
+        protectedNamespaces: [...protectedNamespaces], ...(onboardingView ? { onboarding: onboardingView } : {}) }
     },
     create,
     revoke,
+    revokeCluster,
+    /** Whether every record on the cluster is confirmed removed (none live, none pending). */
+    settled: async clusterId => (await store.forCluster(clusterId)).every(row => row.state === 'Revoked'),
     reconcile: async () => { await Promise.allSettled([...byCluster().keys()].map(clusterId => reconcileCluster(clusterId))) },
     /** R1 entries (same shape as nativeAssignments): one per bound namespace. Fail closed: an unavailable store yields none. */
     async entries() {

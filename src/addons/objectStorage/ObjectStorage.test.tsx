@@ -1,0 +1,91 @@
+import { cleanup, render, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { platformFixture } from '../../data/fixtures'
+import { addOns } from '../registry'
+import { formatBytes, formatCount, share, type Overview } from './model'
+import ObjectStorage from './ObjectStorage'
+
+const OBSERVED: Overview = {
+  schema: 'openkubes.object-storage/v1alpha1', provider: 'RustFS', observedAt: '2026-12-30T20:00:00.000Z',
+  health: { status: 'Ready' },
+  server: { status: 'observed', version: '1.1.0', uptimeSeconds: 90_000, servers: { total: 1, online: 1 }, drives: { total: 1, online: 1, offline: 0 } },
+  capacity: { status: 'observed', totalBytes: 100 * 2 ** 30, usedBytes: 25 * 2 ** 30, freeBytes: 75 * 2 ** 30 },
+  usage: { status: 'observed', lastUpdate: '2026-12-30T19:55:00.000Z', complete: true, bucketCount: 2, objects: 1234, bytes: 3 * 2 ** 30 },
+  buckets: { status: 'observed', truncated: false, items: [
+    { name: 'example-backups', sizeBytes: 3 * 2 ** 30, objects: 1233, quota: { status: 'observed', bytes: 50 * 2 ** 30, type: 'Hard' } },
+    { name: 'empty-bucket', sizeBytes: 0, objects: 0, quota: { status: 'none' } },
+  ] },
+}
+
+function serve(status: number, body: unknown) {
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }))
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
+}
+const renderPage = (onSessionEnded = vi.fn()) => render(<ObjectStorage data={platformFixture} generation={0} onSessionEnded={onSessionEnded}/>)
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+describe('Object Storage add-on', () => {
+  it('is registered as a read-only Preview add-on', () => {
+    expect(addOns.find(addOn => addOn.id === 'object-storage')).toMatchObject({ name: 'Object Storage', maturity: 'Preview', requiredPermission: 'platform.read' })
+  })
+
+  it('shows health, version, capacity and buckets from the BFF', async () => {
+    const fetchMock = serve(200, { data: OBSERVED })
+    renderPage()
+    expect(await screen.findByRole('article', { name: 'Health' })).toHaveTextContent('Ready')
+    expect(screen.getByRole('article', { name: 'Version' })).toHaveTextContent('1.1.0')
+    expect(screen.getByRole('article', { name: 'Capacity' })).toHaveTextContent('100 GiB')
+    expect(screen.getByRole('article', { name: 'Capacity' })).toHaveTextContent('25% used')
+    const table = screen.getByRole('table', { name: 'Buckets of the object storage' })
+    expect(within(table).getByRole('rowheader', { name: 'example-backups' })).toBeInTheDocument()
+    expect(within(table).getByText(/50 GiB \(hard\)/)).toBeInTheDocument()
+    expect(within(table).getByText('No quota')).toBeInTheDocument()
+    expect(screen.getByText('The RustFS management console is not exposed through OpenKubes.')).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledWith('/api/console/v0/object-storage', expect.objectContaining({ credentials: 'same-origin' }))
+  })
+
+  it('shows unavailable data as Unavailable, never as zero', async () => {
+    serve(200, { data: { ...OBSERVED, health: { status: 'Unavailable', reason: 'UNREACHABLE' },
+      capacity: { status: 'unavailable', reason: 'DENIED' }, usage: { status: 'unavailable', reason: 'TIMEOUT' }, buckets: { status: 'unavailable', reason: 'TIMEOUT' } } })
+    renderPage()
+    const capacity = await screen.findByRole('article', { name: 'Capacity' })
+    expect(capacity).toHaveTextContent('Unavailable')
+    expect(capacity).toHaveTextContent('not allowed this request')
+    expect(capacity).not.toHaveTextContent(/\b0 B\b/)
+    expect(screen.getByRole('article', { name: 'Buckets' })).toHaveTextContent('Unavailable')
+    expect(screen.getByRole('article', { name: 'Health' })).toHaveTextContent('unreachable')
+    expect(screen.getByText(/Buckets are not shown/)).toBeInTheDocument()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  })
+
+  it('warns when the usage scan is incomplete', async () => {
+    serve(200, { data: { ...OBSERVED, usage: { ...OBSERVED.usage, complete: false } } })
+    renderPage()
+    expect(await screen.findByText('The usage scan has not completed: sizes may be incomplete.')).toBeInTheDocument()
+  })
+
+  it('explains a denial and ends the session on 401', async () => {
+    serve(403, { error: { code: 'FORBIDDEN', message: 'Object storage is shared platform infrastructure.' } })
+    renderPage()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Object storage is shared platform infrastructure.')
+    cleanup()
+    serve(401, { error: { code: 'UNAUTHENTICATED' } })
+    const ended = vi.fn()
+    renderPage(ended)
+    await vi.waitFor(() => expect(ended).toHaveBeenCalled())
+  })
+
+  it('formats sizes without turning unknown into zero', () => {
+    expect(formatBytes(null)).toBe('Unavailable')
+    expect(formatBytes(0)).toBe('0 B')
+    expect(formatBytes(1536)).toBe('1.5 KiB')
+    expect(formatBytes(100 * 2 ** 30)).toBe('100 GiB')
+    expect(formatBytes(10 * 2 ** 30)).toBe('10 GiB')
+    expect(formatBytes(5 * 2 ** 40)).toBe('5 TiB')
+    expect(formatCount(null)).toBe('Unavailable')
+    expect(share(1, null)).toBeNull()
+    expect(share(5, 0)).toBeNull()
+  })
+})

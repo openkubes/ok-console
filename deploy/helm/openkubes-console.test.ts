@@ -492,6 +492,34 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     expect(enabled.containers[0].securityContext.readOnlyRootFilesystem).toBe(true)
   })
 
+  it('Object Storage (OK-293): off by default; with an endpoint, verified-TLS env and read-only CA and reader mounts only', () => {
+    const podOf = (sets: string[] = []) => one(render(modes.bundled, sets), 'Deployment', 'qa-console').spec.template.spec
+    const names = (items: K8s[] = []) => items.map((item: K8s) => item.name)
+    const plain = podOf()
+    expect(names(plain.containers[0].env).filter((name: string) => name.startsWith('OK_CONSOLE_OBJECT_STORAGE'))).toEqual([])
+    expect(names(plain.volumes)).not.toContain('object-storage-reader')
+    // Enabled without an endpoint: the page says Not configured; nothing is mounted.
+    expect(names(podOf(['addOns.enabled={object-storage}']).volumes)).not.toContain('object-storage-reader')
+    const configured = ['addOns.enabled={object-storage}', 'objectStorage.endpoint=https://rustfs-svc.object-storage.svc:9000',
+      'objectStorage.caSecret=object-storage-ca', 'objectStorage.readerSecret=object-storage-console-reader']
+    const pod = podOf(configured)
+    const env = Object.fromEntries(pod.containers[0].env.map((item: K8s) => [item.name, item.value]))
+    expect(env).toMatchObject({ OK_CONSOLE_OBJECT_STORAGE_ENDPOINT: 'https://rustfs-svc.object-storage.svc:9000',
+      OK_CONSOLE_OBJECT_STORAGE_CA_FILE: '/run/secrets/ok-console/object-storage/ca/ca.crt',
+      OK_CONSOLE_OBJECT_STORAGE_CREDENTIALS_DIR: '/run/secrets/ok-console/object-storage/reader' })
+    expect(env.OK_CONSOLE_OBJECT_STORAGE_TLS_SERVER_NAME).toBeUndefined()
+    expect(JSON.stringify(pod.containers[0].env)).not.toMatch(/ACCESS_(KEY_ID|SECRET_KEY)|valueFrom/)
+    expect(pod.volumes).toContainEqual({ name: 'object-storage-reader', secret: { secretName: 'object-storage-console-reader', defaultMode: 288,
+      items: [{ key: 'ACCESS_KEY_ID', path: 'ACCESS_KEY_ID' }, { key: 'ACCESS_SECRET_KEY', path: 'ACCESS_SECRET_KEY' }] } })
+    expect(pod.volumes).toContainEqual({ name: 'object-storage-ca', secret: { secretName: 'object-storage-ca', defaultMode: 288, items: [{ key: 'ca.crt', path: 'ca.crt' }] } })
+    expect(pod.containers[0].volumeMounts).toContainEqual({ name: 'object-storage-reader', mountPath: '/run/secrets/ok-console/object-storage/reader', readOnly: true })
+    expect(pod.initContainers.flatMap((container: K8s) => names(container.volumeMounts))).not.toContain('object-storage-reader')
+    expect(renderFails(modes.bundled, ['addOns.enabled={object-storage}', 'objectStorage.endpoint=http://rustfs:9000',
+      'objectStorage.caSecret=a', 'objectStorage.readerSecret=b'])).toMatch(/https/)
+    expect(renderFails(modes.bundled, ['addOns.enabled={object-storage}', 'objectStorage.endpoint=https://rustfs:9000', 'objectStorage.caSecret=a']))
+      .toMatch(/objectStorage.readerSecret/)
+  })
+
   it('installs with no values at all: default image, localhost origin, bundled PostgreSQL, browser setup', () => {
     // A release pins observer.image in values.yaml; this stands in for that pin.
     const docs = render([], [observerImage])

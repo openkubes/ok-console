@@ -122,6 +122,7 @@ secrets, so they are generated once and preserved across upgrades like every oth
 | `identity.oidc.*` | off | `issuer`, `clientId` and `providerId`, plus `existingSecret` holding the keys `client-secret` and `subjects.json`. Optional: `caSecret` (key `ca.crt`) and `requiredAmr`. |
 | `observer.enabled` | `true` | Bundled read-only observer for the cluster the Console runs on. See below. |
 | `addOns.enabled` | `[resource-explorer, observability, security-posture, resource-map]` | Add-ons this installation shows. See below. |
+| `objectStorage.*` | off | Object Storage add-on (Preview): `endpoint`, `caSecret` (key `caKey`), `readerSecret`, optional `tlsServerName`. See below. |
 | `registration.enabled` | `false` | Register Existing Cluster. The Console shows Super Admins how to enable it. See below. |
 | `okai.enabled` | `false` | Ask OKAI. The OK AI Hub shows Not configured until it is enabled. See below. |
 | `postgresql.mode` | `bundled` | `bundled` or `external`. |
@@ -348,6 +349,31 @@ Add-ons are compiled into the Console image. `addOns.enabled` decides which of t
 `[resource-explorer, observability, security-posture, resource-map]`; `[]` enables none). These values are the authoritative source (GitOps): there is no
 runtime toggle, and a change rolls out like any other value change. An unknown id refuses startup. Enablement controls
 navigation and pages only; every data read stays authorized per request by the Console server and Kubernetes RBAC.
+
+### Object Storage (Preview)
+
+`object-storage` shows a read-only overview of one RustFS S3 endpoint: readiness, version, drives, raw capacity and the
+buckets with their size, object count and quota. It never reads object data and offers no change. Unavailable data is
+shown as *Unavailable*, never as zero. Only accounts with `platform.read` and unrestricted inventory (`inventory.all`)
+see it: buckets belong to every tenant of the store, so assignment-scoped accounts are refused.
+
+Create a dedicated RustFS reader whose policy allows only `admin:ServerInfo`, `admin:DataUsageInfo` and
+`s3:GetBucketQuota`, store its keys as `ACCESS_KEY_ID` and `ACCESS_SECRET_KEY` in a Secret next to the Console, and
+allow the Console to reach the endpoint:
+
+    addOns:
+      enabled: [resource-explorer, observability, security-posture, resource-map, object-storage]
+    objectStorage:
+      endpoint: https://rustfs-svc.object-storage.svc:9000
+      caSecret: object-storage-ca
+      readerSecret: object-storage-console-reader
+    networkPolicy:
+      extraEgress:
+        - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: object-storage}}}]
+          ports: [{protocol: TCP, port: 9000}]
+
+TLS is always verified against `caSecret`. The keys are read from the mounted Secret on each request, so a rotation
+needs no restart. The RustFS management console is not linked.
 
 ## Register Existing Cluster and native access
 

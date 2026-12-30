@@ -261,6 +261,8 @@ export const createConsoleBffHandler = ({
   platformSettings = null,
   // App Catalog M1 (bff/appCatalog/http.mjs): read-only Git sources and catalog; it has no cluster access.
   appCatalogHandler = null,
+  // OK-293 Object Storage (bff/objectStorage/http.mjs, Preview): read-only RustFS overview; no write route.
+  objectStorageHandler = null,
   authenticationAudit = null,
   dryRunExecutor = null,
   investigationService = null,
@@ -309,6 +311,7 @@ export const createConsoleBffHandler = ({
       if (localAccessHandler && await localAccessHandler({ request, response, pathname: url.pathname, correlationId: requestCorrelationId })) return
       if (nativeAccessHandler && await nativeAccessHandler({ request, response })) return
       if (appCatalogHandler && await appCatalogHandler({ request, response, readJson: readJsonBody, correlationId: requestCorrelationId })) return
+      if (objectStorageHandler && await objectStorageHandler({ request, response, correlationId: requestCorrelationId })) return
       if (await handleSessionHttp({
         request,
         response,

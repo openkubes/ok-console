@@ -29,10 +29,11 @@ const ROOT = '/api/console/v0/local-identity'
 // setup-status and setup (founder D3) exist only until the first Super Admin; setup authenticates by its single-use code.
 const PUBLIC = new Set(['login', 'redeem', 'setup-status', 'setup'])
 const OPERATIONS = new Set(['directory','login','initialize','create','list','disable','recover','enable','set-role','reset','redeem','change-password','policy','set-policy','credentials','revoke-credential',
-  'mfa-enrol','mfa-confirm','reset-mfa','assignments','assign-access','revoke-access','setup-status','setup'])
+  'mfa-enrol','mfa-confirm','reset-mfa','assignments','assign-access','revoke-access','setup-status','setup',
+  'console-access','grant-console-access','revoke-console-access','resume-console-access','set-console-access-option','move-to-console'])
 // The only operations an enrolment-limited session (Local account without a confirmed TOTP factor) can call.
 const ENROLMENT = new Set(['mfa-enrol', 'mfa-confirm'])
-const READS = new Set(['list', 'policy', 'directory', 'assignments', 'setup-status'])
+const READS = new Set(['list', 'policy', 'directory', 'assignments', 'setup-status', 'console-access'])
 const REJECTION = JSON.stringify({ error: { code: 'LOCAL_IDENTITY_REJECTED', message: 'Local identity request could not be completed.' } })
 
 export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, audit = async () => {}, allowPeer = () => true, management = true, ready = async () => true }) => async ({ request, response, pathname, correlationId }) => {
@@ -59,7 +60,8 @@ export const createLocalIdentityHttp = ({ identity, sessions, expectedOrigin, au
       let size = 0
       for await (const chunk of request) {
         size += chunk.length
-        if (size > 4096) throw new IdentityError(413)
+        // A Console access grant may name up to 50 clusters and 50 namespaces.
+        if (size > (operation === 'grant-console-access' ? 16384 : 4096)) throw new IdentityError(413)
         chunks.push(chunk)
       }
       try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw new IdentityError(400) }

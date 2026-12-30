@@ -29,8 +29,10 @@ const reasonText = (reason?: string) => reason ? REASONS[reason] ?? reason : ''
 // cluster, in chosen namespaces or in all namespaces except the protected ones. The Console writer creates one
 // ServiceAccount per user and cluster and one RoleBinding per namespace; Kubernetes RBAC stays the authority. "Remove
 // access" deletes those bindings; "Revoke kubeconfigs" only invalidates downloaded kubeconfigs and keeps the access.
-export function AccessAssignments({ client, users, directory, onSessionEnded }: {
+export function AccessAssignments({ client, users, directory, onSessionEnded, onLoaded }: {
   client: Client, users: LocalUser[], directory?: Directory, onSessionEnded: () => void,
+  /** UAM-1 M4: every loaded list (null when unavailable), so the Console access panel can show it per user, read-only. */
+  onLoaded?: (list: AssignmentList | null) => void,
 }) {
   const [list, setList] = useState<AssignmentList | null>()
   const [message, setMessage] = useState<{ text: string, error: boolean }>()
@@ -55,8 +57,8 @@ export function AccessAssignments({ client, users, directory, onSessionEnded }: 
     setMessage({ text: failure instanceof Error ? failure.message : 'Cluster access is unavailable.', error: true })
   }, [onSessionEnded])
   const load = useCallback(async () => {
-    try { setList((await client.assignments()) ?? null) } catch (failure) { setList(null); fail(failure) }
-  }, [client, fail])
+    try { const loaded = (await client.assignments()) ?? null; setList(loaded); onLoaded?.(loaded) } catch (failure) { setList(null); onLoaded?.(null); fail(failure) }
+  }, [client, fail, onLoaded])
   useEffect(() => { void load() }, [load])
 
   if (list === undefined || list === null) return list === null && message ? <section className="panel local-users-section" aria-labelledby="cluster-access-title">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { createLocalUsersClient, LocalUsersError, type CredentialPolicy, type Directory, type IssuedReset, type KubeconfigCredential, type KubernetesAccount, type LocalUser, type Role } from './localUsersClient'
+import { createLocalUsersClient, LocalUsersError, type AssignmentList, type CredentialPolicy, type Directory, type IssuedReset, type KubeconfigCredential, type KubernetesAccount, type LocalUser, type Role } from './localUsersClient'
 import { AccessAssignments } from './AccessAssignments'
+import { ConsoleAccess } from './ConsoleAccess'
 import { CredentialList } from '../kubeconfig/CredentialList'
 import { credentialName } from '../kubeconfig/credentialName'
 import { DataTable } from '../ui/DataTable'
@@ -183,6 +184,7 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('All')
   const [selectedId, setSelectedId] = useState<string>()
+  const [native, setNative] = useState<AssignmentList | null>(null)
   const [tab, setTab] = useState<DrawerTab>('Account')
   const [directory, setDirectory] = useState<Directory>()
 
@@ -297,7 +299,8 @@ export default function LocalUsers({ currentUsername, onSessionEnded, client: pr
         })}</tbody>
       </table></div>
     </section>}
-    {access === 'admin' && users && selfSuper && <AccessAssignments client={client} users={users} directory={directory} onSessionEnded={onSessionEnded}/>}
+    {access === 'admin' && users && selfSuper && <ConsoleAccess client={client} onSessionEnded={onSessionEnded} native={native}/>}
+    {access === 'admin' && users && selfSuper && <AccessAssignments client={client} users={users} directory={directory} onSessionEnded={onSessionEnded} onLoaded={setNative}/>}
     {access === 'admin' && users && <CredentialLifetime client={client} editable={selfSuper} onSessionEnded={onSessionEnded}/>}
     <ChangePassword client={client} onSessionEnded={onSessionEnded}/>
     {selected && (() => {

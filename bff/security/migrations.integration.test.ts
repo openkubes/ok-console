@@ -33,7 +33,7 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
   it('re-applies 001 onwards on a populated database without losing or rejecting rows', async () => {
     const directory = new URL('./postgres/', import.meta.url)
     const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
-    expect(files.at(-1)).toBe('032_catalog_lifecycle.sql')
+    expect(files.at(-1)).toBe('035_console_access_moved.sql')
     const pool = new pg.Pool({ connectionString, max: 1, statement_timeout: 10000 })
     const client = await pool.connect()
     try {
@@ -62,6 +62,28 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
         VALUES ($1, $2, 'test-envelope', 'opaque')`, [installation, revision])
       await client.query(`INSERT INTO ok_console.okai_provider_audit (revision, installation, actor, action, provider, model)
         VALUES ($1, $2, $3, 'save', 'ollama', 'test-model')`, [revision, installation, account])
+      // 033 (UAM-1): a directory entry, an active and a revoked Console access grant survive every replay unchanged.
+      await client.query(`INSERT INTO ok_console.federated_users (id, environment_id, tenant_id, provider_id, subject_id, display_name)
+        VALUES ($1, 'dev', 'operators', 'kc', 'sub-upgrade', 'Upgrade User')`, [randomUUID()])
+      const [active, revoked] = [randomUUID(), randomUUID()]
+      for (const [id, cluster] of [[active, 'cluster-a'], [revoked, 'cluster-b']]) {
+        await client.query(`INSERT INTO ok_console.console_access_grants (id, environment_id, tenant_id, method, provider_id, subject_id, cluster_id,
+            namespace_scope, namespaces, level, created_by) VALUES ($1, 'dev', 'operators', 'OIDC', 'kc', 'sub-upgrade', $2, 'All', '{}', 'Viewer', $3)`,
+        [id, cluster, account])
+      }
+      await client.query(`UPDATE ok_console.console_access_grants SET state = 'Revoked', revoked_by = $2, revoked_at = now() WHERE id = $1`, [revoked, account])
+      // 034 (UAM-1 M2): an all-clusters grant, a See-all-clusters option and its audit survive every replay unchanged.
+      const everywhere = randomUUID()
+      await client.query(`INSERT INTO ok_console.console_access_grants (id, environment_id, tenant_id, method, provider_id, subject_id, cluster_id,
+          namespace_scope, namespaces, level, created_by) VALUES ($1, 'dev', 'operators', 'OIDC', 'kc', 'sub-upgrade', '*', 'Selected', '{team-a}', 'Viewer', $2)`,
+      [everywhere, account])
+      // 035 (UAM-1 M6): a recorded move survives every replay too.
+      await client.query(`INSERT INTO ok_console.console_access_options (environment_id, tenant_id, method, provider_id, subject_id, see_all_clusters, updated_by,
+          moved_at, moved_by) VALUES ('dev', 'operators', 'OIDC', 'kc', 'sub-upgrade', true, $1, '2026-12-30T05:00:00Z', $1)`, [account])
+      await client.query(`INSERT INTO ok_console.console_access_audit (environment_id, tenant_id, actor_id, action, method, provider_id, subject_id)
+        VALUES ('dev', 'operators', $1, 'Moved', 'OIDC', 'kc', 'sub-upgrade')`, [account])
+      await client.query(`INSERT INTO ok_console.console_access_audit (environment_id, tenant_id, actor_id, action, method, provider_id, subject_id)
+        VALUES ('dev', 'operators', $1, 'SeeAllClustersOn', 'OIDC', 'kc', 'sub-upgrade')`, [account])
       // Second and third application, as on every okdev restart: 022's IF NOT EXISTS objects stay replaced by 024's.
       await applyAll()
       await applyAll()
@@ -74,6 +96,24 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
         AND indexname IN ('access_assignments_live_idx', 'access_assignments_service_account_idx') ORDER BY indexname`)
       expect(indexes.map(row => [row.indexname, /UNIQUE/.test(row.indexdef), /COALESCE/.test(row.indexdef)])).toEqual([
         ['access_assignments_live_idx', true, true], ['access_assignments_service_account_idx', false, false]])
+      const { rows: grants } = await client.query(`SELECT id, state FROM ok_console.console_access_grants WHERE subject_id = 'sub-upgrade' ORDER BY cluster_id`)
+      expect(grants).toEqual([{ id: everywhere, state: 'Active' }, { id: active, state: 'Active' }, { id: revoked, state: 'Revoked' }])
+      const { rows: options } = await client.query(`SELECT see_all_clusters, moved_at FROM ok_console.console_access_options WHERE subject_id = 'sub-upgrade'`)
+      expect(options).toEqual([{ see_all_clusters: true, moved_at: new Date('2026-12-30T05:00:00Z') }])
+      const { rows: [moves] } = await client.query(`SELECT count(*)::int AS count FROM ok_console.console_access_audit WHERE action = 'Moved'`)
+      expect(moves.count).toBe(1)
+      const { rows: [optionAudit] } = await client.query(`SELECT count(*)::int AS count FROM ok_console.console_access_audit WHERE action = 'SeeAllClustersOn'`)
+      expect(optionAudit.count).toBe(1)
+      await client.query('SAVEPOINT malformed')
+      await expect(client.query(`INSERT INTO ok_console.console_access_grants (id, environment_id, tenant_id, method, provider_id, subject_id, cluster_id,
+          namespace_scope, namespaces, level, created_by) VALUES ($1, 'dev', 'operators', 'OIDC', 'kc', 'sub-x', '*x', 'All', '{}', 'Viewer', 'x')`, [randomUUID()]))
+        .rejects.toThrow(/console_access_grants_cluster/)
+      await client.query('ROLLBACK TO SAVEPOINT malformed')
+      await expect(client.query(`INSERT INTO ok_console.console_access_audit (environment_id, tenant_id, actor_id, action, method, provider_id, subject_id, cluster_id)
+        VALUES ('dev', 'operators', 'x', 'SeeAllClustersOff', 'OIDC', 'kc', 'sub-x', 'cluster-a')`)).rejects.toThrow(/console_access_audit_record/)
+      await client.query('ROLLBACK TO SAVEPOINT malformed')
+      const { rows: [entry] } = await client.query(`SELECT count(*)::int AS count FROM ok_console.federated_users WHERE subject_id = 'sub-upgrade'`)
+      expect(entry.count).toBe(1)
       const { rows: [assigned] } = await client.query(`SELECT count(*)::int AS count FROM ok_console.access_assignments WHERE identity_id = $1`, [account])
       expect(assigned.count).toBe(3)
       const { rows } = await client.query('SELECT action FROM ok_identity.audit WHERE target_id = $1 ORDER BY event_id', [account])

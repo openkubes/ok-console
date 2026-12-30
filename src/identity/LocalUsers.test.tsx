@@ -29,6 +29,12 @@ const client = (overrides = {}) => ({
   assignments: vi.fn(async () => undefined),
   assign: vi.fn(async () => { throw new Error('not used') }),
   revokeAssignment: vi.fn(async () => { throw new Error('not used') }),
+  consoleAccess: vi.fn(async () => undefined),
+  grantConsoleAccess: vi.fn(async () => { throw new Error('not used') }),
+  revokeConsoleAccess: vi.fn(async () => { throw new Error('not used') }),
+  resumeConsoleAccess: vi.fn(async () => { throw new Error('not used') }),
+  setSeeAllClusters: vi.fn(async () => { throw new Error('not used') }),
+  moveToConsole: vi.fn(async () => { throw new Error('not used') }),
   ...overrides,
 })
 

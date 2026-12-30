@@ -21,11 +21,12 @@ With App Catalog enabled, deploy supported applications from Git using your Kube
 | Resource Explorer and Resource Map | Browse resources and trace declared relationships between Services, workloads, Pods and storage. |
 | Observability and Security Posture | Inspect events, workload health and observed security indicators. |
 | Evidence & Audit | Review observations, recorded outcomes and access decisions. |
+| Users and Console access | Give single sign-on users read access to chosen clusters and namespaces, managed and audited in the Console. |
 | App Catalog | Preview, install, upgrade and uninstall supported Git-defined applications. |
 
 **App Catalog M2 is an opt-in Preview.** Deployments require [Native Access](docs/install/access-setup.md)
 and Kubernetes permissions on the target. Console administration alone grants no deployment rights.
-See the [reference catalog](examples/app-catalog-reference/) and [v1.2.7 limits](https://github.com/openkubes/ok-console/releases/tag/console-v1.2.7).
+See the [reference catalog](examples/app-catalog-reference/) and [v1.3.0 limits](https://github.com/openkubes/ok-console/releases/tag/console-v1.3.0).
 
 ## Learn it
 
@@ -46,7 +47,7 @@ curl -fsSL https://get.openkubes.ai/ok-console | sh
 ```
 
 The installer creates or reuses the local kind cluster `ok-console` with its own kubeconfig.
-Running it again can upgrade that installation. It currently installs Console 1.2.5. For 1.2.7, use Helm below.
+Running it again can upgrade that installation. It currently installs Console 1.2.7. For 1.3.0, use Helm below.
 
 ### Install with Helm
 
@@ -55,12 +56,12 @@ Bundled PostgreSQL requires a default StorageClass.
 
 ```sh
 helm install ok-console oci://ghcr.io/openkubes/charts/ok-console \
-  --version 1.2.7 \
+  --version 1.3.0 \
   --namespace openkubes --create-namespace \
   --wait --timeout 10m
 ```
 
-[Helm configuration](deploy/helm/openkubes-console/README.md) · [Local cluster access](docs/install/local-cluster-native-access.md) · [Upgrade notes](https://github.com/openkubes/ok-console/releases/tag/console-v1.2.7)
+[Helm configuration](deploy/helm/openkubes-console/README.md) · [Local cluster access](docs/install/local-cluster-native-access.md) · [Upgrade notes](https://github.com/openkubes/ok-console/releases/tag/console-v1.3.0)
 
 ## Engineering
 

@@ -95,7 +95,12 @@ export const handleSessionHttp = async ({
       sendJson(response, 503, securityError('SESSION_UNAVAILABLE', 'The Console session service is not configured.', correlationId), correlationId)
       return true
     }
-    sendJson(response, 200, consoleSessionProjection(context), correlationId)
+    // UAM-1: the projection shows the permissions this session has right now, Console access grants included.
+    let projected = context
+    if (typeof sessionStore.withConsoleAccess === 'function') {
+      try { projected = (await sessionStore.withConsoleAccess(context)).effective } catch { projected = context }
+    }
+    sendJson(response, 200, consoleSessionProjection(projected), correlationId)
     return true
   }
 

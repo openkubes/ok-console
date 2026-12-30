@@ -424,6 +424,55 @@ every 30 seconds, without a restart. Until the issuer is ready again, kubeconfig
 kubeconfigs keep working until they expire. This stays an open release gate (OK-269) until independently qualified.
 Use `accessProfiles` only for evaluation until then.
 
+### Console access (Console 1.3.0)
+
+A Local Super Admin assigns what a user sees in the Console under **Users → Console access**. The steps are: choose a
+Local or single sign-on user, one or more activated clusters (Local, Pull or Outbound) or **All clusters**, all or
+selected namespaces, and the Viewer role.
+
+- **Applies immediately.** The change takes effect on the user's next request: no `subjects.json` edit and no Console
+  restart. Removing access works the same way.
+- **What Viewer shows.** All namespaces shows the cluster's whole observed view, including Nodes and storage.
+  Selected namespaces shows those namespaces only. Secrets and ConfigMaps are never part of the inventory.
+- **All clusters.** Covers every activated cluster, including clusters registered later, without another change. It
+  releases exactly what a grant on each cluster would: with all namespaces, every cluster's whole observed view, but no
+  installation-wide totals and no evidence beyond each cluster's observation (that stays with `inventory.all`). It
+  grants no administration and no kubeconfig.
+- **See all clusters.** A per-user switch. The user's Clusters page also lists the status of every other activated
+  cluster: name, role, Kubernetes version, readiness and freshness. It gives no access to those clusters' resources. It
+  works for Local and single sign-on users and replaces adding `visibility.all` to `subjects.json`, which still works.
+- **Single sign-on users and `subjects.json`.** The Console access panel lists every single sign-on user: where they
+  come from, their last sign-in and their Console access. An entry in `subjects.json` can move to Console management
+  when the Console reproduces it exactly: it grants only the platform, cluster and evidence views (optionally
+  `visibility.all`), lists this tenant only, holds no Cluster access, and the user already has Console access. **Move
+  to Console management** records the move (audited) and switches See all clusters on when the entry had
+  `visibility.all`. Nothing changes for the user. Then remove the entry from `subjects.json` with your next
+  configuration change (it applies at the next Console restart); until then it still applies. Every other entry,
+  including administrators and entries with `inventory.all`, stays in `subjects.json` and the panel says why.
+- **No kubeconfig.** Console access never creates Kubernetes RBAC and never issues a kubeconfig: a user whose cluster
+  permission comes only from Console access cannot download an OIDC kubeconfig either. Each user's Cluster access
+  (kubeconfig) is shown read-only beside their Console access and is managed only under Cluster access. kubectl access
+  stays under **Cluster access** and needs the cluster's access setup. Console access users can browse the App Catalog,
+  read-only; deploying needs Native Access.
+- **Single sign-on users.** Anyone the identity provider authenticates is recorded at first sign-in with no access, and
+  sees "No access yet" until a Super Admin assigns access. Subjects in `subjects.json` keep signing in exactly as
+  before; Console access only adds to what the mapping grants. Names and email addresses in the panel come from the
+  identity provider's claims: if users can edit their own profile there, confirm who you grant. The panel lists up to
+  2,000 single sign-on users.
+- **Audit and withdrawal.** Every grant and removal is audited in PostgreSQL. A removed grant can never become active
+  again, and granting again creates a new record.
+- **Rolling back to 1.2.7.** `helm rollback` to the 1.2.7 revision leaves the new tables (migrations 033, 034 and 035)
+  in place and ignores them, so database-granted access stops; `subjects.json` and Local accounts work as before. Rolling
+  forward again restores exactly the grants that were active. Do not drop the tables.
+- **After a database recovery, access is paused.** A backup can still list grants that were removed after it was
+  taken. When the Console finds itself on a restored, recovered, failed-over or copied database, no Console access
+  grant or See all clusters switch gives access, and **Users → Console access** shows "Console access is paused". Remove every grant that
+  should not be active, then select **Review complete — resume Console access**. The resume is audited. A planned
+  failover to a new timeline, or a major PostgreSQL upgrade by dump and restore, pauses access the same way.
+  `subjects.json` subjects and Local accounts are not affected. A restore from a volume snapshot of the same instance
+  keeps the database's identity and is **not** detected: after such a restore, review **Users → Console access** and
+  remove every grant that was withdrawn after the snapshot.
+
 ### Tenant-wide cluster visibility (`visibility.all`)
 
 Grant `visibility.all` together with `clusters.read` to an OIDC subject in `subjects.json`, with this installation's

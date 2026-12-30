@@ -24,7 +24,7 @@ afterEach(async () => {
   write.mockReset()
 })
 
-const start = async (enabled = true) => {
+const start = async (enabled = true, decision: Record<string, unknown> = { allowed: true }) => {
   const kubeconfig = enabled ? {
     prepare: vi.fn(async () => ({ filename: 'dev-example.kubeconfig', body: 'kind: Config' })),
     audit: vi.fn(({ outcome, reason, operation }) => ({ event: 'kubeconfig_access', outcome, reason, operation })),
@@ -33,7 +33,7 @@ const start = async (enabled = true) => {
   const runtime = await createConsoleServer({
     env: {},
     sourceFactory: () => ({}),
-    sessionRuntimeFactory: async () => ({ authorizer: async () => ({ allowed: true }), kubeconfig }),
+    sessionRuntimeFactory: async () => ({ authorizer: async () => decision, kubeconfig }),
     runtimeHttpFactory,
   })
   server = runtime.server
@@ -77,4 +77,28 @@ it.each(['a short write', 'a write error'])('denies the attachment on %s from th
   expect(write).toHaveBeenLastCalledWith(process.stdout.fd, Buffer.from(
     '{"event":"kubeconfig_access","outcome":"deny","reason":"AUDIT_UNAVAILABLE","operation":"kubeconfig"}\n',
   ))
+})
+
+// UAM-1 (ADR-Platform-052): Console access never issues a kubeconfig, even where an OIDC kubeconfig profile exists.
+const grant = [{ clusterId: 'cluster-dev-example', namespaceScope: 'All', namespaces: [], level: 'Viewer' }]
+it.each(['kubeconfig', 'kubeconfig-availability'])('denies %s when the cluster permission comes only from Console access', async operation => {
+  write.mockImplementation((_fd, line) => Buffer.byteLength(line))
+  const { url, kubeconfig } = await start(true, { allowed: true, consoleAccess: grant, consoleAccessOnly: ['platform.read', 'clusters.read', 'evidence.read'] })
+  const response = await fetch(url.replace(/kubeconfig$/, operation))
+  expect(response.status).toBe(404)
+  expect(response.headers.get('content-disposition')).toBeNull()
+  expect(await response.text()).not.toMatch(/kind: Config/)
+  expect(kubeconfig?.prepare).not.toHaveBeenCalled()
+  expect(write).toHaveBeenCalledExactlyOnceWith(process.stdout.fd, Buffer.from(
+    `{"event":"kubeconfig_access","outcome":"deny","reason":"CONSOLE_ACCESS_ONLY","operation":"${operation}"}\n`,
+  ))
+})
+
+it('keeps the kubeconfig of a session whose own mapping grants the cluster permission, Console access aside', async () => {
+  write.mockImplementation((_fd, line) => Buffer.byteLength(line))
+  const { url, kubeconfig } = await start(true, { allowed: true, consoleAccess: grant, consoleAccessOnly: [] })
+  const response = await fetch(url)
+  expect(response.status).toBe(200)
+  expect(await response.text()).toBe('kind: Config')
+  expect(kubeconfig?.prepare).toHaveBeenCalledTimes(1)
 })

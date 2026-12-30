@@ -267,6 +267,17 @@ function AuthLoading() {
   return <main className="loading"><BrandMark/><p>Checking secure Console session…</p></main>
 }
 
+// UAM-1 (ADR-Platform-052): a verified single sign-on user without Console access yet. The sign-in recorded the user,
+// so an administrator can now assign access; nothing else is shown.
+function AccessPending() {
+  return <main className="loading load-failure" aria-labelledby="access-pending-title">
+    <BrandMark/>
+    <h1 id="access-pending-title">No access yet</h1>
+    <p>You signed in successfully, but no cluster has been assigned to you yet. Ask your administrator to assign access, then sign in again.</p>
+    <button type="button" className="primary-button" onClick={() => { window.location.hash = '#/overview' }}>Sign in again</button>
+  </main>
+}
+
 function DemoSessionNotice({ title }: { title: string }) {
   return <main className="loading load-failure" lang="de" aria-labelledby="demo-session-title">
     <BrandMark/>
@@ -278,7 +289,13 @@ function DemoSessionNotice({ title }: { title: string }) {
 
 // `account` is the signed-in session's exit (F-2): a FORBIDDEN or unavailable observation replaces the shell, so the
 // sidebar sign-out is gone and this is the only way to end the session or switch accounts.
-function LoadFailure({ error, retry, account }: { error: ConsoleDataError; retry: () => void; account?: ReactNode }) {
+function LoadFailure({ error, retry, account, singleSignOn = false }: { error: ConsoleDataError; retry: () => void; account?: ReactNode; singleSignOn?: boolean }) {
+  // UAM-1: a single sign-on user whose Console access was never assigned or was removed meanwhile (Users → Console access).
+  if (singleSignOn && error.code === 'FORBIDDEN') return <main className="loading load-failure" role="alert" aria-labelledby="no-console-access-title"><BrandMark/>
+    <h1 id="no-console-access-title">No Console access</h1>
+    <p>You are signed in, but no cluster is assigned to you, or your access was removed. Ask your administrator to assign access.</p>
+    <small>{error.correlationId ? `Correlation ID ${error.correlationId}` : ''}</small>
+    <button className="primary-button" onClick={retry}>Check again</button>{account}</main>
   return <main className="loading load-failure" role="alert"><BrandMark/><span className="eyebrow">Read-only Console</span><h1>Platform data is unavailable</h1><p>{error.message}</p><small>{error.code}{error.correlationId ? ` · Correlation ID ${error.correlationId}` : ''}</small>{error.retryable && <button className="primary-button" onClick={retry}>Retry safely</button>}{account}</main>
 }
 
@@ -963,6 +980,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const [signingOut, setSigningOut] = useState(false)
   const [signOutError, setSignOutError] = useState<string>()
   const [page, setPage] = useState<Page>(pageFromHash)
+  const [accessPending, setAccessPending] = useState(() => window.location.hash === '#/access-pending')
   const [selectedCluster, setSelectedCluster] = useState<Cluster>()
   const [clusterRoute, setClusterRoute] = useState(clusterIdFromHash)
   const ownClusterHash = useRef<string | undefined>(undefined)
@@ -1088,6 +1106,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       setReturnToClusterId(current => window.location.hash === '#/clusters' ? current : undefined)
       setShellCluster(undefined)
       setMenuOpen(false)
+      setAccessPending(window.location.hash === '#/access-pending')
       window.scrollTo({ top: 0, behavior: 'auto' })
     }
     window.addEventListener('hashchange', onHash)
@@ -1123,12 +1142,13 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   if (authStatus === 'checking') return <AuthLoading/>
   if (!session && demoAuthentication) return <DemoSessionNotice title={entryTitle}/>
   if (!session && needsSetup && localUsersEnabled) return <FirstSetup onDone={() => setNeedsSetup(false)}/>
+  if (!session && accessPending) return <AccessPending/>
   if (!session && page === 'set-password' && localUsersEnabled) return <SetPassword onDone={() => { window.location.hash = '#/overview' }}/>
   if (!session) return <AuthEntry onAuthenticated={setSession} authMode={auth.mode} onStartOidc={auth.startOidc} onAuthenticateLocal={auth.authenticateLocal} onAuthenticateOrdinary={(policy.canonicalLocalLogin || (import.meta.env.VITE_CONSOLE_AUTH_MODE === 'runtime' && localAccountsEnabled)) && auth.mode === 'breakglass' ? credentials => auth.authenticateLocal(credentials, 'Local') : undefined} exceptionalAccess={exceptionalAccessEnabled} serviceError={authError} onRetry={() => setAuthAttempt((attempt) => attempt + 1)}/>
   const publicDemo = publicDemoBuild() && auth.mode === 'prototype' && consoleDataMode === 'fixture'
   // The signed-in identity and its sign-out, shared by the sidebar and the failure view that replaces the shell.
   const sessionAccount = (className: string) => <div className={className}><div className="avatar">{session.identity.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase()}</div><span><strong>{session.identity}</strong><small>{signOutError ?? sessionMethodLabel(session, { simulated: publicDemo, fixtureIdentity })}</small></span><button className="signout-button" aria-label={`Sign out of ${branding.productName}`} disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>
-  if (observation.error && !data) return <LoadFailure error={observation.error} retry={observation.retry} account={sessionAccount('sidebar-footer load-failure-account')}/>
+  if (observation.error && !data) return <LoadFailure error={observation.error} retry={observation.retry} account={sessionAccount('sidebar-footer load-failure-account')} singleSignOn={session.method === 'oidc'}/>
   if (!data) return <EmptyLoading/>
   const latestShellCluster = shellCluster && (effectiveDetail?.id === shellCluster.id ? effectiveDetail : data.clusters.find(item => item.id === shellCluster.id) ?? { ...shellCluster, freshness: 'Unknown' as const })
   // Live observation behind real authentication carries no prototype wording.

@@ -54,7 +54,40 @@ const ASSIGNMENT_ERRORS: Record<string, string> = {
   ACTOR_CHANGED: 'Your account changed meanwhile. Sign in again.',
   NOT_FOUND: 'That assignment is no longer active.',
   CHANGED: 'The assignment changed meanwhile. Reload the list.',
+  // UAM-1 Console access grants.
+  ACCESS_USER_INVALID: 'Choose a user.',
+  ACCESS_USER_UNKNOWN: 'That user is no longer available. Reload and choose again.',
+  ACCESS_CLUSTER_INVALID: 'Choose between one and 50 clusters.',
+  ACCESS_NAMESPACE_INVALID: 'Choose all namespaces, or enter between one and 50 valid namespace names.',
+  ACCESS_LEVEL_INVALID: 'Choose a role.',
+  ACCESS_GRANT_INVALID: 'That access no longer exists. Reload the list.',
+  ACCESS_GRANT_UNKNOWN: 'That access was already removed. Reload the list.',
+  ACCESS_ACTOR_REFUSED: 'Your account changed meanwhile. Sign in again.',
+  ACCESS_CHANGED: 'Another administrator changed this access at the same moment. Reload and try again.',
+  ACCESS_NOT_PAUSED: 'Console access is already active. Reload the list.',
+  ACCESS_OPTION_INVALID: 'That option could not be changed. Reload the list and try again.',
+  MOVE_BLOCKED: 'This entry cannot move to Console management now. Reload the list to see why.',
+  MOVE_NOT_CONFIGURED: 'This user is not in subjects.json. Reload the list and try again.',
 }
+
+// UAM-1 (ADR-Platform-052): Console resource access. Users are addressed by an opaque key; raw IdP subjects never reach the browser.
+export type ConsoleAccessUser = { key: string, displayName: string, source: 'Local' | 'Federated', origins: Array<'local' | 'configuration' | 'signed-in'>,
+  enabled: boolean, lastSignInAt?: string, email?: string, seeAllClusters?: boolean,
+  /** The identity Cluster access records use (Local account or configured single sign-on identity); absent otherwise. */
+  nativeIdentity?: { method: 'Local' | 'OIDC', identityId: string },
+  /** UAM-1 M6: present for a subjects.json entry: its permissions, why it cannot move to Console management (none: it can), and the move. */
+  configuration?: { permissions: string[], seesAllClusters: boolean, blockers: MoveBlocker[], movedAt?: string } }
+export type MoveBlocker = { code: 'MORE_THAN_CONSOLE_ACCESS', permissions: string[] }
+  | { code: 'LESS_THAN_CONSOLE_ACCESS' | 'OTHER_TENANTS' | 'NATIVE_ACCESS' | 'NO_CONSOLE_ACCESS' | 'PAUSED' }
+export type ConsoleAccessGrant = { id: string, user: string | null, displayName: string, source: 'Local' | 'Federated', clusterId: string,
+  namespaceScope: 'All' | 'Selected', namespaces: string[], level: 'Viewer', state: 'Active' | 'Revoked', createdAt: string, revokedAt?: string }
+export type ConsoleAccessPause = { differences: Array<'missing' | 'instance' | 'timeline' | 'database' | 'schema'>, recordedAt: string | null }
+export type ConsoleAccessView = { users: ConsoleAccessUser[], grants: ConsoleAccessGrant[], levels: Array<'Viewer'>, paused?: ConsoleAccessPause }
+// UAM-1 M2: `allClusters: true` (with no clusterIds) grants All clusters, including clusters registered later. Such a grant
+// is listed with clusterId '*'.
+export type ConsoleAccessInput = { user: string, namespaceScope: 'All' | 'Selected', namespaces: string[], level: 'Viewer' }
+  & ({ clusterIds: string[], allClusters?: never } | { allClusters: true, clusterIds?: never })
+export const ALL_CLUSTERS = '*'
 
 export const localUsersEnabled = localAccountsEnabled
 
@@ -124,6 +157,15 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
     },
     assign: (input: AssignmentInput) => request<{ assignments: AccessAssignment[], applied: boolean }>('assign-access', input),
     revokeAssignment: (id: string) => request<{ assignment: AccessAssignment, revoked: boolean }>('revoke-access', { id }),
+    // An older BFF answers 404: the Console access panel is then hidden.
+    consoleAccess: async (): Promise<ConsoleAccessView | undefined> => {
+      try { return await request<ConsoleAccessView>('console-access') } catch (failure) { if (failure instanceof LocalUsersError && failure.status === 404 && !failure.code) return undefined; throw failure }
+    },
+    grantConsoleAccess: (input: ConsoleAccessInput) => request<ConsoleAccessView & { granted: string[] }>('grant-console-access', input),
+    revokeConsoleAccess: (id: string) => request<ConsoleAccessView & { revoked: string }>('revoke-console-access', { id }),
+    resumeConsoleAccess: () => request<ConsoleAccessView & { resumed: true }>('resume-console-access', {}),
+    setSeeAllClusters: (user: string, enabled: boolean) => request<ConsoleAccessView & { changed: boolean }>('set-console-access-option', { user, enabled }),
+    moveToConsole: (user: string) => request<ConsoleAccessView & { moved: true }>('move-to-console', { user }),
     changePassword: (currentPassword: string, newPassword: string) => request<{ changed: true }>('change-password', { currentPassword, newPassword }, 'Your account changed meanwhile. Sign in again.'),
   }
 }

@@ -1,6 +1,8 @@
 import { ISSUER, SUPER_ADMIN_SERVICE_ACCOUNT, WRITER } from '../accessAssignments/accessSetup.mjs'
 import { managedSeedFile, parseProfileDocument } from '../kubeconfig/profiles.mjs'
 
+const fingerprint = value => JSON.stringify(value, (_, item) => item instanceof Map || item instanceof Set ? [...item] : item instanceof URL ? item.href : item)
+
 // UAM-3a (ADR-052 §16.3, D8): the live Native Access profile set. The profile file (read once at start, as before) and
 // the Console-managed profiles (037, approved by a Super Admin) are validated by the same parser, so one credential
 // source per cluster holds across both: a managed entry that collides with a file profile, or is otherwise invalid,
@@ -67,8 +69,15 @@ export function createLiveProfiles({ fileDocument = [], routes, options = {}, lo
         }
       }
       accepted = next
-      current = new Map([...profiles].map(([key, profile]) => [key, disabling.has(key)
-        ? Object.freeze({ ...profile, nativeIssuer: Object.freeze({ ...profile.nativeIssuer, disabling: true }) }) : profile]))
+      // An unchanged profile keeps its object: issuers, writers and issuance compare profiles by identity, and a
+      // running issuer keeps the profile it started with (found in lab qualification).
+      const previous = current
+      current = new Map([...profiles].map(([key, profile]) => {
+        const value = disabling.has(key)
+          ? Object.freeze({ ...profile, nativeIssuer: Object.freeze({ ...profile.nativeIssuer, disabling: true }) }) : profile
+        const before = previous.get(key)
+        return [key, before && fingerprint(before) === fingerprint(value) ? before : value]
+      }))
       await onChange(current)
       return current
     },

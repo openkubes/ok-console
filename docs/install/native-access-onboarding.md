@@ -107,6 +107,8 @@ access setup.
   subject, never to an email address or username: renaming a user or reusing an email address does not move access.
 - A single sign-on user with Cluster access but no Console access signs in to a page that shows only their own
   clusters and kubeconfig downloads.
+- A single sign-on user who gets their first Cluster access while signed in signs in again before downloading a
+  kubeconfig; removing access applies at once.
 - **Several clusters at once.** An assignment can name several clusters explicitly (up to 20). Each cluster is applied
   and reported on its own; there is no "all clusters" for Cluster access.
 

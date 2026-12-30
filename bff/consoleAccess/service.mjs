@@ -315,20 +315,21 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
         const subject = { id: `oidc-user-${entry.id}`, providerId, subjectId: claims.sub, displayName: entry.display_name, method: 'OIDC', assurance: ['OIDC'] }
         // A database paused after a recovery admits neither kind of session (its records may predate a revocation).
         if ((await store.fence()).paused) return { denied: 'ACCESS_PENDING' }
+        // UAM-3a decision D1: Native Access lets the session list and download the user's own kubeconfigs (Kubernetes
+        // RBAC decides what they allow); it releases no Console resource. Console access never authorizes a kubeconfig,
+        // so a user holding both needs native.kubeconfig as well (found in lab qualification). Each issuance still
+        // requires the user's current assignment on that cluster.
+        let held = false
+        try { held = await nativeAccessHeld({ providerId, subjectId: claims.sub, identityId: subject.id }) === true } catch (error) { log(error) }
         if (grants.length) {
           return {
             subject,
             scope: { environmentId, tenantIds: [tenantId] },
-            // Nothing is stored in the session: every request derives its permissions from the grants of that moment.
-            permissions: [],
+            // Console access is not stored in the session: every request derives it from the grants of that moment.
+            permissions: held ? [nativePermission] : [],
             authorizationRevision,
           }
         }
-        // UAM-3a decision D1: Native Access without Console access. The session can only list and download the user's own
-        // kubeconfigs (Kubernetes RBAC decides what they allow); it releases no Console resource. Console access and its
-        // recovery fence stay separate: neither grants, changes nor removes the other.
-        let held = false
-        try { held = await nativeAccessHeld({ providerId, subjectId: claims.sub, identityId: subject.id }) === true } catch (error) { log(error) }
         if (held) return { subject, scope: { environmentId, tenantIds: [tenantId] }, permissions: [nativePermission], authorizationRevision }
         return { denied: 'ACCESS_PENDING' }
       }

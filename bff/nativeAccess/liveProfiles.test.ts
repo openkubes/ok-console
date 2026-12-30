@@ -41,6 +41,25 @@ describe('live profile set', () => {
     expect(changes).toEqual([2, 2, 2, 1])
   })
 
+  it('keeps the object of an unchanged profile across refreshes (issuers compare by identity)', async () => {
+    let rows = [row()]
+    const live = createLiveProfiles({ fileDocument: [fileEntry()], routes, loadManaged: async () => rows })
+    await live.refresh()
+    const [file, managed] = [live.get().get('pull-a'), live.get().get('pull-b')]
+    await live.refresh()
+    expect(live.get().get('pull-a')).toBe(file)
+    expect(live.get().get('pull-b')).toBe(managed)
+    rows = [row({ api_server: 'https://192.0.2.21:6443' })]
+    await live.refresh()
+    expect(live.get().get('pull-a')).toBe(file)
+    expect(live.get().get('pull-b')).not.toBe(managed)
+    rows = [row({ api_server: 'https://192.0.2.21:6443', state: 'DisablePending' })]
+    await live.refresh()
+    const disabling = live.get().get('pull-b')
+    await live.refresh()
+    expect(live.get().get('pull-b')).toBe(disabling)
+  })
+
   it('a managed profile for a file-profile cluster (or another invalid one) is left out; the file profiles keep working', async () => {
     const logged: unknown[] = []
     const collision = row({ id: 'p2', cluster_id: 'cluster-pull-a', cluster_name: 'pull-a', route_id: 'pull-a', cluster_uid: uid })

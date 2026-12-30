@@ -235,10 +235,14 @@ describe('UAM-3a D1: Native Access without Console access', () => {
     expect(held).toHaveBeenCalledWith({ providerId: PROVIDER, subjectId: 'sub-alice', identityId: `oidc-user-${UUID_A}` })
   })
 
-  it('a Console grant keeps the Console session (no native-only downgrade); no Native Access stays pending', async () => {
-    const held = vi.fn(async () => true)
-    expect(await nativeMapper(fakeStore({ activeFor: vi.fn(async () => [grantRow()]) }), held)({ sub: 'sub-alice' })).toMatchObject({ permissions: [] })
-    expect(held).not.toHaveBeenCalled()
+  it('a Console grant keeps the Console session and adds native.kubeconfig only with Native Access; neither stays pending', async () => {
+    const granted = () => fakeStore({ activeFor: vi.fn(async () => [grantRow()]) })
+    // Console access never authorizes a kubeconfig: a user holding both needs native.kubeconfig too (lab finding).
+    expect(await nativeMapper(granted(), vi.fn(async () => true))({ sub: 'sub-alice' })).toMatchObject({ permissions: ['native.kubeconfig'] })
+    expect(await nativeMapper(granted(), vi.fn(async () => false))({ sub: 'sub-alice' })).toMatchObject({ permissions: [] })
+    const log = vi.fn()
+    expect(await nativeMapper(granted(), vi.fn(async () => { throw new Error('down') }), log)({ sub: 'sub-alice' })).toMatchObject({ permissions: [] })
+    expect(log).toHaveBeenCalledTimes(1)
     expect(await nativeMapper(fakeStore(), vi.fn(async () => false))({ sub: 'sub-alice' })).toEqual({ denied: 'ACCESS_PENDING' })
   })
 

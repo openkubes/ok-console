@@ -241,6 +241,18 @@ export const createOidcHttpHandler = ({
       boundedError(response, 403, 'OIDC_SUBJECT_UNMAPPED')
       return true
     }
+    // UAM-1 (ADR-Platform-052): the subject is now in the user directory, with no access until an administrator assigns it.
+    if (authorization.denied === 'ACCESS_PENDING') {
+      step = 'AUDIT'
+      await audit({ method: 'OIDC', outcome: 'Denied', cause: 'ACCESS_PENDING', correlationId, reason: 'OIDC subject has no Console access yet' })
+      step = 'OTHER'
+      if (transaction.security) boundedError(response, 403, 'OIDC_ACCESS_PENDING')
+      else {
+        response.writeHead(303, headers({ Location: '/#/access-pending', 'Set-Cookie': clearOidcTransactionCookie() }))
+        response.end()
+      }
+      return true
+    }
     if (transaction.security) {
       if (!securityReauthentication) throw new Error('Security reauthentication unavailable.')
       await securityReauthentication.finishOidc({ request, authorization, claims, pending: transaction.security, correlationId })

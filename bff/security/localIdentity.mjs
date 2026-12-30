@@ -57,9 +57,9 @@ export class LocalIdentity {
   // Kubernetes profile passes false, where the pinned client certificate is the possession factor (or the DEV-only
   // single-operator waiver applies). TOTP secrets are sealed with the session envelope codec.
   constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
-    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), okai = false, totp = true, totpRequired = true, getSecurityPolicy = null, securitySettings = false, appCatalog = false, codec, clock = () => Date.now(), access = () => null }) {
+    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), okai = false, totp = true, totpRequired = true, getSecurityPolicy = null, securitySettings = false, appCatalog = false, codec, clock = () => Date.now(), access = () => null, consoleAccess = () => null }) {
     if (totp && (typeof codec?.encrypt !== 'function' || typeof codec?.decrypt !== 'function')) throw new IdentityError()
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, totpRequired, getSecurityPolicy, securitySettings, appCatalog, codec, clock, access, okai })
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, totpRequired, getSecurityPolicy, securitySettings, appCatalog, codec, clock, access, consoleAccess, okai })
   }
   sealTotp(row, secret) {
     try { return sealLocalTotp(this.codec, row.id, secret) } catch { throw new IdentityError() }
@@ -98,6 +98,28 @@ export class LocalIdentity {
       if (operation === 'assignments') return await access.list()
       if (operation === 'assign-access') return await access.create(actor, input, correlationId)
       return await access.revoke(actor, input.id, correlationId)
+    } catch (error) {
+      if (error instanceof IdentityError) throw error
+      if (Number.isInteger(error?.status) && typeof error.code === 'string') throw new IdentityError(error.status, error.code)
+      throw new IdentityError()
+    }
+  }
+  // UAM-1 M1 (ADR-Platform-052): Console resource access grants, Super Admin only, with the same actor rules as direct
+  // access assignments: access.assign on the session, rechecked against the Local account row inside the write.
+  async consoleGrants(operation, context, input, correlationId) {
+    const service = this.consoleAccess()
+    if (!service) throw new IdentityError(404)
+    const actorRow = await this.transaction(async (db) => this.actor(db, context, ACCESS_ASSIGN))
+    if (!actorRow) throw new IdentityError(403)
+    const actor = { id: actorRow.id, current: async (db) => {
+      const { rows: [row] } = await db.query('SELECT enabled, administrator, super_admin, revision FROM ok_identity.accounts WHERE id=$1 FOR SHARE', [actorRow.id])
+      return context.permissions.includes(ACCESS_ASSIGN) && !!row?.enabled && !!row.administrator && !!row.super_admin &&
+        revisionFor({ id: actorRow.id, revision: row.revision }) === context.authorizationRevision
+    } }
+    try {
+      if (operation === 'console-access') return await service.view()
+      if (operation === 'grant-console-access') return await service.grant(actor, input, correlationId)
+      return await service.revoke(actor, input.id, correlationId)
     } catch (error) {
       if (error instanceof IdentityError) throw error
       if (Number.isInteger(error?.status) && typeof error.code === 'string') throw new IdentityError(error.status, error.code)
@@ -163,6 +185,7 @@ export class LocalIdentity {
   // auditDetail ({ reason, host }) is recorded with the Initialized event of the attended bootstrap-admin command.
   async manage(operation, context, input, correlationId, auditDetail, setupDigest) {
     if (['assignments', 'assign-access', 'revoke-access'].includes(operation)) return this.assignments(operation, context, input, correlationId)
+    if (['console-access', 'grant-console-access', 'revoke-console-access'].includes(operation)) return this.consoleGrants(operation, context, input, correlationId)
     if (operation === 'recover' && !this.recoveryEnabled) throw new IdentityError(403)
     const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : operation === 'set-policy' ? POLICY : ADMIN
     // Hash only after authenticating/authorizing the request. Never expose verifier fields.

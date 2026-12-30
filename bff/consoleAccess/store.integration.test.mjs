@@ -1,0 +1,142 @@
+// @vitest-environment node
+// UAM-1 M1 (ADR-Platform-052): migration 033 and the Console access store on real PostgreSQL under the least-privilege
+// runtime grants of files/runtime-roles.sql, in its own disposable database (created and dropped here).
+import { randomBytes } from 'node:crypto'
+import { readdir, readFile } from 'node:fs/promises'
+import pg from 'pg'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { createConsoleAccessStore } from './store.mjs'
+
+const url = process.env.OK_CONSOLE_TEST_POSTGRES_URL
+const suite = url ? describe : describe.skip
+const ENV = 'dev'
+const TENANT = 'operators'
+const directory = new URL('../security/postgres/', import.meta.url)
+const PROVIDER = 'keycloak'
+
+suite('Console access on PostgreSQL (033)', () => {
+  let admin, runtime, store, foreign, maintenance, files
+  const database = `console_access_${randomBytes(6).toString('hex')}`
+  const actor = (authorize = async () => true) => ({ actorId: 'admin-1', correlationId: 'corr-1', authorize })
+  const replay = async (names) => { for (const file of names) await admin.query(await readFile(new URL(file, directory), 'utf8')) }
+
+  beforeAll(async () => {
+    maintenance = new pg.Client({ connectionString: url })
+    await maintenance.connect()
+    await maintenance.query(`CREATE DATABASE ${database}`)
+    const isolated = new URL(url)
+    isolated.pathname = `/${database}`
+    admin = new pg.Pool({ connectionString: isolated.toString(), max: 2 })
+    files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
+    // Twice: every start replays the whole chain.
+    for (let pass = 0; pass < 2; pass++) await replay(files)
+    // The runtime grants of files/runtime-roles.sql for 033.
+    await admin.query(`DO $$ BEGIN
+        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='okaccess_runtime') THEN CREATE ROLE okaccess_runtime LOGIN PASSWORD 'disposable-runtime-only'; END IF;
+      END $$;
+      GRANT USAGE ON SCHEMA ok_console TO okaccess_runtime;
+      GRANT SELECT, INSERT, UPDATE ON ok_console.federated_users, ok_console.console_access_grants TO okaccess_runtime;
+      GRANT INSERT ON ok_console.console_access_audit TO okaccess_runtime;
+      GRANT USAGE ON SEQUENCE ok_console.console_access_audit_id_seq TO okaccess_runtime;`)
+    const runtimeUrl = new URL(isolated)
+    runtimeUrl.username = 'okaccess_runtime'
+    runtimeUrl.password = 'disposable-runtime-only'
+    runtime = new pg.Pool({ connectionString: runtimeUrl.toString(), max: 4 })
+    store = createConsoleAccessStore(runtime, { environmentId: ENV, tenantId: TENANT })
+    foreign = createConsoleAccessStore(runtime, { environmentId: ENV, tenantId: 'tenant-b' })
+  }, 60000)
+  beforeEach(async () => { await admin.query('TRUNCATE ok_console.federated_users, ok_console.console_access_grants, ok_console.console_access_audit') })
+  afterAll(async () => {
+    await runtime?.end()
+    await admin?.end()
+    await maintenance?.query(`DROP DATABASE IF EXISTS ${database}`).catch(() => {})
+    await maintenance?.end()
+  })
+
+  const grant = (overrides = {}) => store.grant({ method: 'OIDC', providerId: PROVIDER, subjectId: 'sub-alice', clusterIds: ['cluster-a'],
+    namespaceScope: 'All', namespaces: [], level: 'Viewer', ...overrides }, actor())
+  const audit = async () => (await admin.query('SELECT action, cluster_id, actor_id FROM ok_console.console_access_audit ORDER BY id')).rows
+
+  it('records a federated sign-in once and refreshes it later, with no access', async () => {
+    const first = await store.recordSignIn({ providerId: PROVIDER, subjectId: 'sub-alice', displayName: 'Alice', email: 'alice@example.test' })
+    const again = await store.recordSignIn({ providerId: PROVIDER, subjectId: 'sub-alice', displayName: 'Alice Example', email: null })
+    expect(again.id).toBe(first.id)
+    expect(again).toMatchObject({ display_name: 'Alice Example', email: null, state: 'Active' })
+    expect(await store.activeFor({ providerId: PROVIDER, subjectId: 'sub-alice' })).toEqual([])
+    expect(await foreign.federatedUsers()).toEqual([])
+  })
+
+  it('grants several clusters in one audited transaction and supersedes an earlier grant of the same cluster', async () => {
+    await grant({ clusterIds: ['cluster-b', 'cluster-a'] })
+    await grant({ clusterIds: ['cluster-a'], namespaceScope: 'Selected', namespaces: ['team-a'] })
+    const active = await store.activeFor({ providerId: PROVIDER, subjectId: 'sub-alice' })
+    expect(active.map(row => [row.cluster_id, row.namespace_scope, row.namespaces])).toEqual([['cluster-a', 'Selected', ['team-a']], ['cluster-b', 'All', []]])
+    expect(await audit()).toEqual([
+      { action: 'Granted', cluster_id: 'cluster-b', actor_id: 'admin-1' }, { action: 'Granted', cluster_id: 'cluster-a', actor_id: 'admin-1' },
+      { action: 'Superseded', cluster_id: 'cluster-a', actor_id: 'admin-1' }, { action: 'Granted', cluster_id: 'cluster-a', actor_id: 'admin-1' }])
+    expect(await foreign.activeFor({ providerId: PROVIDER, subjectId: 'sub-alice' })).toEqual([])
+  })
+
+  it('writes nothing when the actor is refused inside the transaction', async () => {
+    await expect(store.grant({ method: 'OIDC', providerId: PROVIDER, subjectId: 'sub-alice', clusterIds: ['cluster-a'], namespaceScope: 'All',
+      namespaces: [], level: 'Viewer' }, actor(async () => false))).rejects.toMatchObject({ status: 403 })
+    expect((await admin.query('SELECT count(*)::int AS n FROM ok_console.console_access_grants')).rows[0].n).toBe(0)
+    expect(await audit()).toEqual([])
+  })
+
+  it('revokes with audit; a revoked grant is final and can never become active again', async () => {
+    const [row] = await grant()
+    const revoked = await store.revoke(row.id, actor())
+    expect(revoked).toMatchObject({ id: row.id, state: 'Revoked', revoked_by: 'admin-1' })
+    expect(await store.revoke(row.id, actor())).toBeUndefined()
+    expect(await store.activeFor({ providerId: PROVIDER, subjectId: 'sub-alice' })).toEqual([])
+    // Not even the runtime role, by a direct statement, can restore or edit it.
+    await expect(runtime.query(`UPDATE ok_console.console_access_grants SET state='Active', revoked_at=NULL, revoked_by=NULL WHERE id=$1`, [row.id]))
+      .rejects.toMatchObject({ code: '42501' })
+    await expect(runtime.query(`UPDATE ok_console.console_access_grants SET revoked_by='someone' WHERE id=$1`, [row.id])).rejects.toMatchObject({ code: '42501' })
+    expect(await audit()).toEqual([{ action: 'Granted', cluster_id: 'cluster-a', actor_id: 'admin-1' }, { action: 'Revoked', cluster_id: 'cluster-a', actor_id: 'admin-1' }])
+  })
+
+  it('keeps identity and scope of an active grant immutable, and new grants start Active', async () => {
+    const [row] = await grant()
+    await expect(runtime.query(`UPDATE ok_console.console_access_grants SET cluster_id='cluster-z' WHERE id=$1`, [row.id])).rejects.toMatchObject({ code: '42501' })
+    await expect(runtime.query(`UPDATE ok_console.console_access_grants SET namespace_scope='Selected', namespaces='{x}' WHERE id=$1`, [row.id]))
+      .rejects.toMatchObject({ code: '42501' })
+    await expect(runtime.query(`INSERT INTO ok_console.console_access_grants (id, environment_id, tenant_id, method, provider_id, subject_id, cluster_id,
+      namespace_scope, level, state, created_by, revoked_at, revoked_by) VALUES (gen_random_uuid(), 'dev', 'operators', 'OIDC', 'keycloak', 'sub-x',
+      'cluster-a', 'All', 'Viewer', 'Revoked', 'a', now(), 'a')`)).rejects.toMatchObject({ code: '23514' })
+  })
+
+  it('refuses invalid shapes and a second active grant of one user and cluster', async () => {
+    await expect(grant({ namespaceScope: 'All', namespaces: ['x'] })).rejects.toMatchObject({ code: '23514' })
+    await expect(grant({ namespaceScope: 'Selected', namespaces: [] })).rejects.toMatchObject({ code: '23514' })
+    await expect(grant({ level: 'Editor' })).rejects.toMatchObject({ code: '23514' })
+    await expect(grant({ clusterIds: ['Cluster_A'] })).rejects.toMatchObject({ code: '23514' })
+    await grant()
+    await expect(runtime.query(`INSERT INTO ok_console.console_access_grants (id, environment_id, tenant_id, method, provider_id, subject_id, cluster_id,
+      namespace_scope, level, created_by) VALUES (gen_random_uuid(), 'dev', 'operators', 'OIDC', 'keycloak', 'sub-alice', 'cluster-a', 'All', 'Viewer', 'a')`))
+      .rejects.toMatchObject({ code: '23505' })
+  })
+
+  it('gives the runtime no DELETE on directory, grants or audit, and no UPDATE on the audit', async () => {
+    await store.recordSignIn({ providerId: PROVIDER, subjectId: 'sub-alice', displayName: 'Alice' })
+    await grant()
+    for (const statement of ['DELETE FROM ok_console.federated_users', 'DELETE FROM ok_console.console_access_grants',
+      'DELETE FROM ok_console.console_access_audit', `UPDATE ok_console.console_access_audit SET actor_id='x'`]) {
+      await expect(runtime.query(statement)).rejects.toMatchObject({ code: '42501' })
+    }
+  })
+
+  it('rollback: the previous release replays its own migrations on this schema; withdrawn grants stay withdrawn on roll-forward', async () => {
+    const [kept] = await grant({ clusterIds: ['cluster-a'] })
+    const [withdrawn] = await grant({ subjectId: 'sub-bob', clusterIds: ['cluster-b'] })
+    await store.revoke(withdrawn.id, actor())
+    // v1.2.7 ships 001–032 only and applies them on every start.
+    await replay(files.filter(name => name < '033'))
+    // Roll forward: the full chain again.
+    await replay(files)
+    const rows = (await admin.query('SELECT id, state FROM ok_console.console_access_grants ORDER BY created_at')).rows
+    expect(rows).toEqual([{ id: kept.id, state: 'Active' }, { id: withdrawn.id, state: 'Revoked' }])
+    expect(await store.activeFor({ providerId: PROVIDER, subjectId: 'sub-bob' })).toEqual([])
+  })
+})

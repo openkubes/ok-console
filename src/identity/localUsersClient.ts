@@ -54,7 +54,25 @@ const ASSIGNMENT_ERRORS: Record<string, string> = {
   ACTOR_CHANGED: 'Your account changed meanwhile. Sign in again.',
   NOT_FOUND: 'That assignment is no longer active.',
   CHANGED: 'The assignment changed meanwhile. Reload the list.',
+  // UAM-1 Console access grants.
+  ACCESS_USER_INVALID: 'Choose a user.',
+  ACCESS_USER_UNKNOWN: 'That user is no longer available. Reload and choose again.',
+  ACCESS_CLUSTER_INVALID: 'Choose between one and 50 clusters.',
+  ACCESS_NAMESPACE_INVALID: 'Choose all namespaces, or enter between one and 50 valid namespace names.',
+  ACCESS_LEVEL_INVALID: 'Choose a role.',
+  ACCESS_GRANT_INVALID: 'That access no longer exists. Reload the list.',
+  ACCESS_GRANT_UNKNOWN: 'That access was already removed. Reload the list.',
+  ACCESS_ACTOR_REFUSED: 'Your account changed meanwhile. Sign in again.',
+  ACCESS_CHANGED: 'Another administrator changed this access at the same moment. Reload and try again.',
 }
+
+// UAM-1 (ADR-Platform-052): Console resource access. Users are addressed by an opaque key; raw IdP subjects never reach the browser.
+export type ConsoleAccessUser = { key: string, displayName: string, source: 'Local' | 'Federated', origins: Array<'local' | 'configuration' | 'signed-in'>,
+  enabled: boolean, lastSignInAt?: string, email?: string }
+export type ConsoleAccessGrant = { id: string, user: string | null, displayName: string, source: 'Local' | 'Federated', clusterId: string,
+  namespaceScope: 'All' | 'Selected', namespaces: string[], level: 'Viewer', state: 'Active' | 'Revoked', createdAt: string, revokedAt?: string }
+export type ConsoleAccessView = { users: ConsoleAccessUser[], grants: ConsoleAccessGrant[], levels: Array<'Viewer'> }
+export type ConsoleAccessInput = { user: string, clusterIds: string[], namespaceScope: 'All' | 'Selected', namespaces: string[], level: 'Viewer' }
 
 export const localUsersEnabled = localAccountsEnabled
 
@@ -124,6 +142,12 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
     },
     assign: (input: AssignmentInput) => request<{ assignments: AccessAssignment[], applied: boolean }>('assign-access', input),
     revokeAssignment: (id: string) => request<{ assignment: AccessAssignment, revoked: boolean }>('revoke-access', { id }),
+    // An older BFF answers 404: the Console access panel is then hidden.
+    consoleAccess: async (): Promise<ConsoleAccessView | undefined> => {
+      try { return await request<ConsoleAccessView>('console-access') } catch (failure) { if (failure instanceof LocalUsersError && failure.status === 404 && !failure.code) return undefined; throw failure }
+    },
+    grantConsoleAccess: (input: ConsoleAccessInput) => request<ConsoleAccessView & { granted: string[] }>('grant-console-access', input),
+    revokeConsoleAccess: (id: string) => request<ConsoleAccessView & { revoked: string }>('revoke-console-access', { id }),
     changePassword: (currentPassword: string, newPassword: string) => request<{ changed: true }>('change-password', { currentPassword, newPassword }, 'Your account changed meanwhile. Sign in again.'),
   }
 }

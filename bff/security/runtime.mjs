@@ -46,6 +46,8 @@ import { federatedEntries, nativeEntries } from './directory.mjs'
 import { gatewayAssignment, nativeAssignments, ownEntries, UNRESTRICTED_INVENTORY } from './assignments.mjs'
 import { createKubernetesDecisions } from './kubernetesDecisions.mjs'
 import { VISIBILITY_PERMISSION } from '../clusterVisibility.mjs'
+import { createConsoleAccess } from '../consoleAccess/service.mjs'
+import { createConsoleAccessStore } from '../consoleAccess/store.mjs'
 
 const { Pool } = pg
 const MAX_SECRET_FILE_BYTES = 64 * 1_024
@@ -416,6 +418,20 @@ export const createSessionRuntime = async ({
     throw error
   }
   const authorizationRequest = (permission) => ({ permission, environmentId, tenantId })
+  // UAM-1 M1 (ADR-Platform-052): Console resource access grants, managed by Super Admins in the Console (PostgreSQL,
+  // audited) and read for every decision, so they apply without a restart. The federated directory records every
+  // verified OIDC sign-in. A database without migration 033 grants nothing and keeps the v1.2.7 behaviour.
+  const consoleAccess = createConsoleAccess({
+    store: createConsoleAccessStore(pool, { environmentId, tenantId }),
+    providerId: env.OK_CONSOLE_OIDC_ENABLED === 'true' ? env.OK_CONSOLE_OIDC_PROVIDER_ID : undefined,
+    configured: () => directoryFederated,
+    localAccounts: async () => {
+      if (!ordinaryLocal || !identity) return []
+      const { rows } = await localPool.query('SELECT id, username, enabled FROM ok_identity.accounts ORDER BY username LIMIT 1000')
+      return rows.map(row => ({ id: row.id, username: row.username, enabled: row.enabled }))
+    },
+  })
+  sessionStore.consoleAccessGrants = subject => consoleAccess.grantsFor(subject)
   // v1.2.7 visibility.all: the private ClusterList gate (display rows in bff/clusterVisibility.mjs). It reads the context
   // of the session resolution that produced the decision, never changes that decision and grants nothing beyond the
   // display block. Set by the OIDC configuration below; without OIDC no session can pass it.
@@ -538,13 +554,17 @@ export const createSessionRuntime = async ({
       authenticationAuditPepper = Buffer.from(auditPepper, 'base64')
       authenticationAudit = authenticationAuditFactory({ pool, pepper: authenticationAuditPepper })
       const transactionStore = transactionStoreFactory({ pool, codec, deploymentEpoch: oidcTransactionEpoch })
-      const identityMapper = createStaticOidcIdentityMapper({
-        providerId,
-        environmentId,
-        authorizationRevision,
-        subjects,
+      // UAM-1: configuration-mapped subjects sign in exactly as before; every other verified subject is recorded in the
+      // directory and signs in once a Super Admin has granted it Console access.
+      const staticMapper = createStaticOidcIdentityMapper({ providerId, environmentId, authorizationRevision, subjects })
+      const identityMapper = consoleAccess.signInMapper({
+        mapped: staticMapper,
+        environmentId, tenantId, authorizationRevision,
+        log: error => console.error(JSON.stringify({ event: 'FEDERATED_DIRECTORY_WRITE_FAILED', errorCode: startErrorCode(classifyPgError(error)) })),
       })
-      if (protocol) enrollmentOidc = { issuer, identityMapper }
+      // Cluster registration (terminal client) keeps the v1.2.7 rule: only configuration-mapped subjects with
+      // clusters.register; Console access grants never authorize a registration.
+      if (protocol) enrollmentOidc = { issuer, identityMapper: staticMapper }
       const createHandler = protocol => createOidcHttpHandler({
         protocol,
         transactionStore,
@@ -677,6 +697,7 @@ export const createSessionRuntime = async ({
         scope: { environmentId, tenantIds: [tenantId] }, authorizationRevision,
         directory: () => ({ federated: directoryFederated, kubernetesAccounts: directoryKubernetesAccounts }),
         access: () => accessAssignments,
+        consoleAccess: () => consoleAccess,
         // Administrators see credentials of an earlier access-profile revision as Inactive (OK-214 S1).
         ...(accessFile ? { credentialRevision: async () => (await loadAccessProfile(accessFile)).revision } : {}) })
       // Before any first administrator: a fresh installation starts with the deployment's Local TOTP minimum.

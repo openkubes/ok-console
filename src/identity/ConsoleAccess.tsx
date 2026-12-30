@@ -1,0 +1,133 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { loadActivatedClusters, NAMESPACE, parseNamespaces, type ConsoleAccessCluster } from './consoleAccessClusters'
+import { LocalUsersError, type ConsoleAccessGrant, type ConsoleAccessUser, type ConsoleAccessView, type createLocalUsersClient } from './localUsersClient'
+
+type Client = ReturnType<typeof createLocalUsersClient>
+
+const userLabel = (user: Pick<ConsoleAccessUser, 'displayName' | 'source'>) => `${user.displayName} (${user.source === 'Local' ? 'Local' : 'Single sign-on'})`
+const scopeText = (grant: Pick<ConsoleAccessGrant, 'namespaceScope' | 'namespaces'>) => grant.namespaceScope === 'All'
+  ? 'All namespaces, including cluster resources' : grant.namespaces.join(', ')
+
+// UAM-1 (ADR-Platform-052), the primary use case: a Super Admin selects a Local or single sign-on user, one or more
+// clusters, all or selected namespaces, and the Viewer role. The grant decides what the user sees in the Console and applies
+// on their next request. It never creates a kubeconfig: Kubernetes access stays managed separately (Cluster access).
+const defaultLoadClusters = () => loadActivatedClusters()
+
+export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLoadClusters }: {
+  client: Client, onSessionEnded: () => void, loadClusters?: () => Promise<ConsoleAccessCluster[]>,
+}) {
+  const [view, setView] = useState<ConsoleAccessView | null>()
+  const [clusters, setClusters] = useState<ConsoleAccessCluster[]>([])
+  const [message, setMessage] = useState<{ text: string, error: boolean }>()
+  const [busy, setBusy] = useState<string>()
+  const [assigning, setAssigning] = useState(false)
+  const [confirming, setConfirming] = useState<ConsoleAccessGrant>()
+  const [user, setUser] = useState('')
+  const [selected, setSelected] = useState<string[]>([])
+  const [allNamespaces, setAllNamespaces] = useState(true)
+  const [namespaceText, setNamespaceText] = useState('')
+
+  const fail = useCallback((failure: unknown) => {
+    if (failure instanceof LocalUsersError && failure.status === 401) return onSessionEnded()
+    setMessage({ text: failure instanceof Error ? failure.message : 'Console access is unavailable.', error: true })
+  }, [onSessionEnded])
+  const load = useCallback(async () => {
+    let loaded: ConsoleAccessView | undefined
+    try { loaded = await client.consoleAccess(); setView(loaded ?? null) } catch (failure) { setView(null); fail(failure) }
+    if (loaded) try { setClusters(await loadClusters()) } catch { setClusters([]) }
+  }, [client, fail, loadClusters])
+  useEffect(() => { void load() }, [load])
+
+  if (view === undefined || (view === null && !message)) return null
+  if (view === null) return <section className="panel local-users-section" aria-labelledby="console-access-title">
+    <div className="panel-title"><div><span className="eyebrow">Super Admin</span><h2 id="console-access-title">Console access</h2></div></div>
+    <p className="local-users-error" role="alert">{message?.text}</p></section>
+
+  const clusterName = (id: string) => clusters.find(item => item.id === id)?.name ?? id
+  const users = view.users.filter(item => item.enabled)
+  const active = view.grants.filter(item => item.state === 'Active')
+  const removed = view.grants.length - active.length
+  const waiting = users.filter(item => item.source === 'Federated' && item.origins.includes('signed-in') && !active.some(grant => grant.user === item.key))
+  const groups = [...new Map(active.map(grant => [grant.user ?? grant.id, grant])).values()].map(first => ({
+    key: first.user ?? first.id, label: userLabel(first), grants: active.filter(grant => (grant.user ?? grant.id) === (first.user ?? first.id))
+      .sort((a, b) => clusterName(a.clusterId).localeCompare(clusterName(b.clusterId))),
+  }))
+  const reset = () => { setUser(''); setSelected([]); setAllNamespaces(true); setNamespaceText('') }
+  const toggle = (id: string) => setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id].sort())
+  const namespaces = parseNamespaces(namespaceText)
+  const invalidNamespaces = namespaces.filter(name => !NAMESPACE.test(name))
+
+  const assign = async (event: FormEvent) => {
+    event.preventDefault()
+    const who = users.find(item => item.key === user)
+    if (!who || !selected.length) return setMessage({ text: 'Choose a user and at least one cluster.', error: true })
+    if (!allNamespaces && (!namespaces.length || invalidNamespaces.length || namespaces.length > 50)) {
+      return setMessage({ text: 'Enter between one and 50 valid namespace names, or choose all namespaces.', error: true })
+    }
+    setBusy('assign'); setMessage(undefined)
+    try {
+      setView(await client.grantConsoleAccess({ user: who.key, clusterIds: selected, namespaceScope: allNamespaces ? 'All' : 'Selected',
+        namespaces: allNamespaces ? [] : namespaces, level: 'Viewer' }))
+      const where = allNamespaces ? 'all namespaces' : namespaces.join(', ')
+      setMessage({ text: `${who.displayName} can now see ${where} on ${selected.map(clusterName).join(', ')} as Viewer. It applies on their next page load; no restart is needed.`, error: false })
+      reset(); setAssigning(false)
+    } catch (failure) { fail(failure) } finally { setBusy(undefined) }
+  }
+  const revoke = async (grant: ConsoleAccessGrant) => {
+    setBusy(grant.id); setMessage(undefined)
+    try {
+      setView(await client.revokeConsoleAccess(grant.id))
+      setMessage({ text: `Removed Console access of ${grant.displayName} on ${clusterName(grant.clusterId)}. It applies on their next request.`, error: false })
+    } catch (failure) { fail(failure); await load() } finally { setBusy(undefined); setConfirming(undefined) }
+  }
+
+  return <section className="panel local-users-section" aria-labelledby="console-access-title">
+    <div className="panel-title"><div><span className="eyebrow">Super Admin · {active.length} active</span><h2 id="console-access-title">Console access</h2></div>
+      <button type="button" className="primary-button" aria-expanded={assigning} onClick={() => { setAssigning(!assigning); setMessage(undefined) }}>{assigning ? 'Cancel' : 'Assign Console access'}</button></div>
+    <p>Choose what a user can see in the Console: a Local or single sign-on user, one or more clusters, all or selected namespaces, and the Viewer role. It applies on the user's next request, without a restart. It does not create a kubeconfig: kubectl access is managed separately under Cluster access.</p>
+    {waiting.length > 0 && <p className="local-users-hint" role="note">Signed in, waiting for access: {waiting.map(item => item.displayName).join(', ')}.</p>}
+    {assigning && <form className="local-users-form local-users-assign" onSubmit={assign} aria-label="Assign Console access">
+      <label><span>User</span><select value={user} onChange={event => setUser(event.target.value)} required>
+        <option value="">Choose a user…</option>{users.map(item => <option key={item.key} value={item.key}>{userLabel(item)}</option>)}</select></label>
+      <fieldset className="local-users-namespaces" aria-describedby="console-clusters-help"><legend>Clusters</legend>
+        {clusters.length > 1 && <label className="local-users-choice"><input type="checkbox" checked={selected.length === clusters.length}
+          onChange={event => setSelected(event.target.checked ? clusters.map(item => item.id).sort() : [])}/><span>All listed clusters</span></label>}
+        {clusters.map(item => <label key={item.id} className="local-users-choice">
+          <input type="checkbox" checked={selected.includes(item.id)} onChange={() => toggle(item.id)}/><span>{item.name}</span></label>)}
+        <p id="console-clusters-help" className="local-users-hint">{clusters.length ? 'Every activated cluster can be assigned: Local, Pull and Outbound. No access setup is needed.' : 'No activated cluster is visible yet.'}</p>
+      </fieldset>
+      <fieldset className="local-users-namespaces"><legend>Namespaces</legend>
+        <label className="local-users-choice"><input type="radio" name="console-namespaces" checked={allNamespaces} onChange={() => setAllNamespaces(true)}/>
+          <span><strong>All namespaces</strong> — every namespace and the cluster resources (Nodes, storage)</span></label>
+        <label className="local-users-choice"><input type="radio" name="console-namespaces" checked={!allNamespaces} onChange={() => setAllNamespaces(false)}/>
+          <span><strong>Selected namespaces</strong></span></label>
+        {!allNamespaces && <label><span>Namespace names, separated by commas</span>
+          <input value={namespaceText} onChange={event => setNamespaceText(event.target.value)} placeholder="team-a, team-b" aria-invalid={invalidNamespaces.length > 0}/></label>}
+        {!allNamespaces && invalidNamespaces.length > 0 && <p className="local-users-error" role="alert">Not a valid namespace name: {invalidNamespaces.join(', ')}</p>}
+      </fieldset>
+      <fieldset><legend>Role</legend>
+        <label className="local-users-choice"><input type="radio" name="console-level" checked readOnly/>
+          <span><strong>Viewer</strong> — see resources, status and events in the Console. No changes. Secrets and ConfigMaps are never shown.</span></label>
+      </fieldset>
+      <div className="local-users-assign-actions"><button type="submit" className="primary-button" disabled={busy === 'assign'}>{busy === 'assign' ? 'Assigning…' : 'Assign Console access'}</button></div>
+    </form>}
+    {message && <p className={message.error ? 'local-users-error' : 'local-users-note'} role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+    {groups.length === 0 ? <p className="local-users-hint">No Console access assigned yet.</p>
+      : groups.map(group => <div key={group.key} className="local-users-table" role="region" aria-label={`Console access of ${group.label}`} tabIndex={0}><table>
+        <caption>{group.label}</caption>
+        <thead><tr><th scope="col">Cluster</th><th scope="col">Namespaces</th><th scope="col">Role</th><th scope="col">Since</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+        <tbody>{group.grants.map(grant => <tr key={grant.id}>
+          <th scope="row">{clusterName(grant.clusterId)}</th><td>{scopeText(grant)}</td><td>{grant.level}</td>
+          <td><time dateTime={grant.createdAt}>{new Date(grant.createdAt).toLocaleString()}</time></td>
+          <td><button type="button" className="secondary-button" disabled={busy !== undefined} aria-label={`Remove Console access of ${grant.displayName} on ${clusterName(grant.clusterId)}`}
+            onClick={() => setConfirming(grant)}>Remove</button></td>
+        </tr>)}</tbody>
+      </table></div>)}
+    {removed > 0 && <p className="local-users-hint">{removed} removed {removed === 1 ? 'grant is' : 'grants are'} kept for audit.</p>}
+    {confirming && <div className="local-users-confirm" role="alertdialog" aria-labelledby="remove-console-access-title">
+      <p id="remove-console-access-title">Remove Console access of {confirming.displayName} on {clusterName(confirming.clusterId)} ({scopeText(confirming)})? It applies on their next request. Kubeconfig access, if any, is not changed.</p>
+      <button type="button" className="secondary-button local-users-danger" disabled={busy !== undefined} onClick={() => revoke(confirming)}>Remove</button>
+      <button type="button" className="secondary-button" disabled={busy !== undefined} onClick={() => setConfirming(undefined)}>Cancel</button>
+    </div>}
+  </section>
+}

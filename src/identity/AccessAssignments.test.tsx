@@ -32,6 +32,7 @@ const client = (overrides = {}) => ({
     { grantId: 'g-2', issuedAt: '2026-12-25T10:00:00Z', expiresAt: null, state: 'Revoked', kind: 'native' },
     { grantId: 'g-3', issuedAt: '2026-12-25T10:00:00Z', expiresAt: null, state: 'Active' }] })),
   revokeCredential: vi.fn(async () => ({ user: dev, credentials: [] })),
+  consoleAccess: vi.fn(async () => undefined),
   ...overrides,
 }) as never
 const fn = (api: unknown, name: string) => (api as Record<string, ReturnType<typeof vi.fn>>)[name]

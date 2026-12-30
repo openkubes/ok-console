@@ -33,7 +33,7 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
   it('re-applies 001 onwards on a populated database without losing or rejecting rows', async () => {
     const directory = new URL('./postgres/', import.meta.url)
     const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
-    expect(files.at(-1)).toBe('032_catalog_lifecycle.sql')
+    expect(files.at(-1)).toBe('033_console_access.sql')
     const pool = new pg.Pool({ connectionString, max: 1, statement_timeout: 10000 })
     const client = await pool.connect()
     try {
@@ -62,6 +62,16 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
         VALUES ($1, $2, 'test-envelope', 'opaque')`, [installation, revision])
       await client.query(`INSERT INTO ok_console.okai_provider_audit (revision, installation, actor, action, provider, model)
         VALUES ($1, $2, $3, 'save', 'ollama', 'test-model')`, [revision, installation, account])
+      // 033 (UAM-1): a directory entry, an active and a revoked Console access grant survive every replay unchanged.
+      await client.query(`INSERT INTO ok_console.federated_users (id, environment_id, tenant_id, provider_id, subject_id, display_name)
+        VALUES ($1, 'dev', 'operators', 'kc', 'sub-upgrade', 'Upgrade User')`, [randomUUID()])
+      const [active, revoked] = [randomUUID(), randomUUID()]
+      for (const [id, cluster] of [[active, 'cluster-a'], [revoked, 'cluster-b']]) {
+        await client.query(`INSERT INTO ok_console.console_access_grants (id, environment_id, tenant_id, method, provider_id, subject_id, cluster_id,
+            namespace_scope, namespaces, level, created_by) VALUES ($1, 'dev', 'operators', 'OIDC', 'kc', 'sub-upgrade', $2, 'All', '{}', 'Viewer', $3)`,
+        [id, cluster, account])
+      }
+      await client.query(`UPDATE ok_console.console_access_grants SET state = 'Revoked', revoked_by = $2, revoked_at = now() WHERE id = $1`, [revoked, account])
       // Second and third application, as on every okdev restart: 022's IF NOT EXISTS objects stay replaced by 024's.
       await applyAll()
       await applyAll()
@@ -74,6 +84,10 @@ suite('PostgreSQL migrations are additive and re-applicable', () => {
         AND indexname IN ('access_assignments_live_idx', 'access_assignments_service_account_idx') ORDER BY indexname`)
       expect(indexes.map(row => [row.indexname, /UNIQUE/.test(row.indexdef), /COALESCE/.test(row.indexdef)])).toEqual([
         ['access_assignments_live_idx', true, true], ['access_assignments_service_account_idx', false, false]])
+      const { rows: grants } = await client.query(`SELECT id, state FROM ok_console.console_access_grants WHERE subject_id = 'sub-upgrade' ORDER BY cluster_id`)
+      expect(grants).toEqual([{ id: active, state: 'Active' }, { id: revoked, state: 'Revoked' }])
+      const { rows: [entry] } = await client.query(`SELECT count(*)::int AS count FROM ok_console.federated_users WHERE subject_id = 'sub-upgrade'`)
+      expect(entry.count).toBe(1)
       const { rows: [assigned] } = await client.query(`SELECT count(*)::int AS count FROM ok_console.access_assignments WHERE identity_id = $1`, [account])
       expect(assigned.count).toBe(3)
       const { rows } = await client.query('SELECT action FROM ok_identity.audit WHERE target_id = $1 ORDER BY event_id', [account])

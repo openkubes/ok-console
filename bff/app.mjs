@@ -525,7 +525,7 @@ export const createConsoleBffHandler = ({
         try { entries = ownEntries(await assignments(), authorization.identity, authorization.scope) } catch { entries = [] }
         let permitted = () => false
         try { permitted = await decisions(entries) } catch { permitted = () => false }
-        snapshot = restrictSnapshot(snapshot, authorization.identity, authorization.scope, entries, permitted)
+        snapshot = restrictSnapshot(snapshot, authorization.identity, authorization.scope, entries, permitted, authorization.consoleAccess)
       }
       // v1.2.7 visibility.all: display-only rows on the ClusterList response, never in items or any other route.
       const visibility = clusterList && authorization.visibility

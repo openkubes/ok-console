@@ -267,6 +267,17 @@ function AuthLoading() {
   return <main className="loading"><BrandMark/><p>Checking secure Console session…</p></main>
 }
 
+// UAM-1 (ADR-Platform-052): a verified single sign-on user without Console access yet. The sign-in recorded the user,
+// so an administrator can now assign access; nothing else is shown.
+function AccessPending() {
+  return <main className="loading load-failure" aria-labelledby="access-pending-title">
+    <BrandMark/>
+    <h1 id="access-pending-title">No access yet</h1>
+    <p>You signed in successfully, but no cluster has been assigned to you yet. Ask your administrator to assign access, then sign in again.</p>
+    <button type="button" className="primary-button" onClick={() => { window.location.hash = '#/overview' }}>Sign in again</button>
+  </main>
+}
+
 function DemoSessionNotice({ title }: { title: string }) {
   return <main className="loading load-failure" lang="de" aria-labelledby="demo-session-title">
     <BrandMark/>
@@ -963,6 +974,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const [signingOut, setSigningOut] = useState(false)
   const [signOutError, setSignOutError] = useState<string>()
   const [page, setPage] = useState<Page>(pageFromHash)
+  const [accessPending, setAccessPending] = useState(() => window.location.hash === '#/access-pending')
   const [selectedCluster, setSelectedCluster] = useState<Cluster>()
   const [clusterRoute, setClusterRoute] = useState(clusterIdFromHash)
   const ownClusterHash = useRef<string | undefined>(undefined)
@@ -1088,6 +1100,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
       setReturnToClusterId(current => window.location.hash === '#/clusters' ? current : undefined)
       setShellCluster(undefined)
       setMenuOpen(false)
+      setAccessPending(window.location.hash === '#/access-pending')
       window.scrollTo({ top: 0, behavior: 'auto' })
     }
     window.addEventListener('hashchange', onHash)
@@ -1123,6 +1136,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   if (authStatus === 'checking') return <AuthLoading/>
   if (!session && demoAuthentication) return <DemoSessionNotice title={entryTitle}/>
   if (!session && needsSetup && localUsersEnabled) return <FirstSetup onDone={() => setNeedsSetup(false)}/>
+  if (!session && accessPending) return <AccessPending/>
   if (!session && page === 'set-password' && localUsersEnabled) return <SetPassword onDone={() => { window.location.hash = '#/overview' }}/>
   if (!session) return <AuthEntry onAuthenticated={setSession} authMode={auth.mode} onStartOidc={auth.startOidc} onAuthenticateLocal={auth.authenticateLocal} onAuthenticateOrdinary={(policy.canonicalLocalLogin || (import.meta.env.VITE_CONSOLE_AUTH_MODE === 'runtime' && localAccountsEnabled)) && auth.mode === 'breakglass' ? credentials => auth.authenticateLocal(credentials, 'Local') : undefined} exceptionalAccess={exceptionalAccessEnabled} serviceError={authError} onRetry={() => setAuthAttempt((attempt) => attempt + 1)}/>
   const publicDemo = publicDemoBuild() && auth.mode === 'prototype' && consoleDataMode === 'fixture'

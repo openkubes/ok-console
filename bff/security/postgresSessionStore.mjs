@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { boundedCorrelation, boundedMs, currentLifecycle, startErrorCode } from '../diagnostics.mjs'
 import { classifyPgError, pgQuery, pgConnect } from './pgFailure.mjs'
 import { SECURITY_CONTRACT_VERSION, authorizeSecurityContext } from './authorization.mjs'
+import { CONSOLE_ACCESS_PERMISSIONS } from '../consoleAccess/service.mjs'
 import { SessionEnvelopeError } from './envelope.mjs'
 import {
   consoleSessionProjection,
@@ -137,6 +138,7 @@ export class PostgresSessionStore {
     random = randomBytes,
     lifetimesFor = sessionLifetimesFor,
     getSecurityPolicy = null,
+    consoleAccessGrants = null,
     now = () => new Date(),
   }) {
     if (!pool?.query || !pool?.connect || !codec?.encrypt || !codec?.decrypt || !validSessionString(deploymentEpoch)
@@ -152,6 +154,9 @@ export class PostgresSessionStore {
     this.random = random
     this.lifetimesFor = lifetimesFor
     this.getSecurityPolicy = getSecurityPolicy
+    // UAM-1 (ADR-Platform-052): (subject) => active Console access grants, read for every decision. Set by the runtime
+    // once the Console access service exists; null keeps the v1.2.7 behaviour.
+    this.consoleAccessGrants = consoleAccessGrants
     this.now = now
   }
 
@@ -400,6 +405,19 @@ export class PostgresSessionStore {
   }
 
   // Internal consumers can bind work to the exact validated session without exposing it to clients.
+  // UAM-1 (ADR-Platform-052): active Console access grants add the read permissions of the Console views for this
+  // request only; they are never stored in the session, so a revoke applies on the next request. A failed read adds
+  // nothing (fail closed). An enrolment-limited Local session (no confirmed TOTP yet) never gains anything.
+  async withConsoleAccess(context) {
+    if (typeof this.consoleAccessGrants !== 'function' || !['Local', 'OIDC'].includes(context?.subject?.method) ||
+      context.authorizationRevision?.startsWith('local-mfa:')) return { effective: context, consoleAccess: undefined }
+    let consoleAccess
+    try { consoleAccess = await this.consoleAccessGrants(context.subject) } catch { consoleAccess = [] }
+    if (!Array.isArray(consoleAccess)) consoleAccess = []
+    if (!consoleAccess.length) return { effective: context, consoleAccess }
+    return { effective: { ...context, permissions: [...new Set([...context.permissions, ...CONSOLE_ACCESS_PERMISSIONS])] }, consoleAccess }
+  }
+
   async authorizeContext(cookieHeader, request, { touch = false, additionalPermissions = [] } = {}) {
     const denied = (reason) => ({ decision: { allowed: false, reason, identity: null } })
     const context = await this.resolve(cookieHeader, { touch: false })
@@ -420,10 +438,12 @@ export class PostgresSessionStore {
     if (revisionCurrent !== true) {
       return denied('AUTHORIZATION_REVISION_STALE')
     }
-    const result = authorizeSecurityContext(context, request, this.now)
+    const { effective, consoleAccess } = await this.withConsoleAccess(context)
+    const authorized = authorizeSecurityContext(effective, request, this.now)
+    const result = consoleAccess && authorized.allowed ? { ...authorized, consoleAccess } : authorized
     if (!result.allowed) return { decision: result }
     for (const permission of additionalPermissions) {
-      const check = authorizeSecurityContext(context, { ...request, permission }, this.now)
+      const check = authorizeSecurityContext(effective, { ...request, permission }, this.now)
       if (!check.allowed) return { decision: check }
     }
     if (!touch || (this.getSecurityPolicy && ['Local', 'OIDC'].includes(context.subject.method))) return { decision: result, context }

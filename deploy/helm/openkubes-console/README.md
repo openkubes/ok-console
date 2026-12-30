@@ -424,6 +424,26 @@ every 30 seconds, without a restart. Until the issuer is ready again, kubeconfig
 kubeconfigs keep working until they expire. This stays an open release gate (OK-269) until independently qualified.
 Use `accessProfiles` only for evaluation until then.
 
+### Console access (UAM-1, Console 1.3.0, in development)
+
+A Local Super Admin assigns what a user sees in the Console under **Users → Console access**. The steps are: choose a
+Local or single sign-on user, one or more activated clusters (Local, Pull or Outbound), all or selected namespaces,
+and the Viewer role.
+
+- **Applies immediately.** The change takes effect on the user's next request: no `subjects.json` edit and no Console
+  restart. Removing access works the same way.
+- **What Viewer shows.** All namespaces shows the cluster's whole observed view, including Nodes and storage.
+  Selected namespaces shows those namespaces only. Secrets and ConfigMaps are never part of the inventory.
+- **No kubeconfig.** Console access never creates Kubernetes RBAC and never issues a kubeconfig. kubectl access stays
+  under **Cluster access** and needs the cluster's access setup.
+- **Single sign-on users.** Anyone the identity provider authenticates is recorded at first sign-in with no access, and
+  sees "No access yet" until a Super Admin assigns access. Subjects in `subjects.json` keep signing in exactly as
+  before; Console access only adds to what the mapping grants.
+- **Audit and withdrawal.** Every grant and removal is audited in PostgreSQL. A removed grant can never become active
+  again, and granting again creates a new record.
+- **Rolling back to 1.2.7.** The new tables (migration 033) are ignored, so database-granted access stops. Rolling
+  forward again restores exactly the grants that were active.
+
 ### Tenant-wide cluster visibility (`visibility.all`)
 
 Grant `visibility.all` together with `clusters.read` to an OIDC subject in `subjects.json`, with this installation's

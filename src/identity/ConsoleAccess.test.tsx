@@ -1,0 +1,102 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { ConsoleAccess } from './ConsoleAccess'
+import { parseNamespaces } from './consoleAccessClusters'
+import { LocalUsersError, type ConsoleAccessView } from './localUsersClient'
+
+// UAM-1 M1 (ADR-Platform-052): the Super Admin "Console access" panel. User → clusters → all or selected namespaces → Viewer.
+const view: ConsoleAccessView = {
+  levels: ['Viewer'],
+  users: [
+    { key: 'local:1', displayName: 'admin', source: 'Local', origins: ['local'], enabled: true },
+    { key: 'oidc:alice', displayName: 'Alice', source: 'Federated', origins: ['signed-in'], enabled: true, lastSignInAt: '2026-12-30T01:00:00Z' },
+    { key: 'config:operator', displayName: 'Operator', source: 'Federated', origins: ['configuration'], enabled: true },
+  ],
+  grants: [
+    { id: 'g-1', user: 'config:operator', displayName: 'Operator', source: 'Federated', clusterId: 'cluster-prod', namespaceScope: 'All', namespaces: [], level: 'Viewer', state: 'Active', createdAt: '2026-12-30T00:00:00Z' },
+    { id: 'g-0', user: 'config:operator', displayName: 'Operator', source: 'Federated', clusterId: 'cluster-ai', namespaceScope: 'Selected', namespaces: ['x'], level: 'Viewer', state: 'Revoked', createdAt: '2026-12-29T00:00:00Z', revokedAt: '2026-12-29T01:00:00Z' },
+  ],
+}
+const clusters = [{ id: 'cluster-prod', name: 'prod-eu' }, { id: 'cluster-ai', name: 'ai-lab' }, { id: 'cluster-shared', name: 'shared-dev' }]
+const client = (overrides = {}) => ({
+  consoleAccess: vi.fn(async () => view),
+  grantConsoleAccess: vi.fn(async () => ({ ...view, granted: ['g-2'] })),
+  revokeConsoleAccess: vi.fn(async () => ({ ...view, grants: [], revoked: 'g-1' })),
+  ...overrides,
+}) as never
+const fn = (api: unknown, name: string) => (api as Record<string, ReturnType<typeof vi.fn>>)[name]
+const panel = async () => (await screen.findByRole('heading', { name: 'Console access' })).closest('section')!
+
+describe('Console access (Super Admin)', () => {
+  it('lists active grants by user with cluster names, says who waits for access, and counts removed grants', async () => {
+    render(<ConsoleAccess client={client()} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)
+    const section = await panel()
+    const table = await within(section).findByRole('region', { name: 'Console access of Operator (Single sign-on)' })
+    await waitFor(() => expect(within(table).getByRole('rowheader')).toHaveTextContent('prod-eu'))
+    expect(table).toHaveTextContent('All namespaces, including cluster resources')
+    expect(table).toHaveTextContent('Viewer')
+    expect(within(section).getByRole('note')).toHaveTextContent('Signed in, waiting for access: Alice.')
+    expect(section).toHaveTextContent('1 removed grant is kept for audit.')
+    expect(section).toHaveTextContent('It does not create a kubeconfig')
+  })
+
+  it('assigns a single sign-on user to several clusters with selected namespaces as Viewer', async () => {
+    const api = client()
+    render(<ConsoleAccess client={api} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)
+    const section = await panel()
+    fireEvent.click(within(section).getByRole('button', { name: 'Assign Console access' }))
+    const form = within(section).getByRole('form', { name: 'Assign Console access' })
+    fireEvent.change(within(form).getByRole('combobox'), { target: { value: 'oidc:alice' } })
+    fireEvent.click(await within(form).findByRole('checkbox', { name: 'ai-lab' }))
+    fireEvent.click(within(form).getByRole('checkbox', { name: 'shared-dev' }))
+    fireEvent.click(within(form).getByRole('radio', { name: /Selected namespaces/ }))
+    fireEvent.change(within(form).getByRole('textbox'), { target: { value: 'team-b, team-a team-a' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Assign Console access' }))
+    await waitFor(() => expect(fn(api, 'grantConsoleAccess')).toHaveBeenCalledWith({ user: 'oidc:alice', clusterIds: ['cluster-ai', 'cluster-shared'],
+      namespaceScope: 'Selected', namespaces: ['team-a', 'team-b'], level: 'Viewer' }))
+    expect(await within(section).findByRole('status')).toHaveTextContent('Alice can now see team-a, team-b on ai-lab, shared-dev as Viewer. It applies on their next page load; no restart is needed.')
+  })
+
+  it('defaults to all namespaces, selects all listed clusters, and refuses invalid namespace names before sending', async () => {
+    const api = client()
+    render(<ConsoleAccess client={api} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)
+    const section = await panel()
+    fireEvent.click(within(section).getByRole('button', { name: 'Assign Console access' }))
+    const form = within(section).getByRole('form', { name: 'Assign Console access' })
+    fireEvent.change(within(form).getByRole('combobox'), { target: { value: 'local:1' } })
+    fireEvent.click(await within(form).findByRole('checkbox', { name: 'All listed clusters' }))
+    fireEvent.click(within(form).getByRole('radio', { name: /Selected namespaces/ }))
+    fireEvent.change(within(form).getByRole('textbox'), { target: { value: 'Bad_Name' } })
+    expect(within(form).getByRole('alert')).toHaveTextContent('Not a valid namespace name: Bad_Name')
+    fireEvent.click(within(form).getByRole('button', { name: 'Assign Console access' }))
+    expect(fn(api, 'grantConsoleAccess')).not.toHaveBeenCalled()
+    fireEvent.click(within(form).getByRole('radio', { name: /All namespaces/ }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Assign Console access' }))
+    await waitFor(() => expect(fn(api, 'grantConsoleAccess')).toHaveBeenCalledWith({ user: 'local:1', clusterIds: ['cluster-ai', 'cluster-prod', 'cluster-shared'],
+      namespaceScope: 'All', namespaces: [], level: 'Viewer' }))
+  })
+
+  it('removes a grant after confirmation', async () => {
+    const api = client()
+    render(<ConsoleAccess client={api} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)
+    const section = await panel()
+    fireEvent.click(await within(section).findByRole('button', { name: 'Remove Console access of Operator on prod-eu' }))
+    const dialog = within(section).getByRole('alertdialog')
+    expect(dialog).toHaveTextContent('Kubeconfig access, if any, is not changed.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(fn(api, 'revokeConsoleAccess')).toHaveBeenCalledWith('g-1'))
+    expect(await within(section).findByText('No Console access assigned yet.')).toBeInTheDocument()
+  })
+
+  it('stays hidden on an older BFF and ends the session on 401', async () => {
+    const { container } = render(<ConsoleAccess client={client({ consoleAccess: vi.fn(async () => undefined) })} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)
+    await waitFor(() => expect(container).toBeEmptyDOMElement())
+    const ended = vi.fn()
+    render(<ConsoleAccess client={client({ consoleAccess: vi.fn(async () => { throw new LocalUsersError('ended', 401) }) })} onSessionEnded={ended} loadClusters={async () => clusters}/>)
+    await waitFor(() => expect(ended).toHaveBeenCalled())
+  })
+
+  it('parses namespace lists', () => {
+    expect(parseNamespaces(' b, a\na  ,, c ')).toEqual(['a', 'b', 'c'])
+  })
+})

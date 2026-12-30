@@ -3,6 +3,8 @@
 // verifies each namespaced resource. Missing, ambiguous, denied or unavailable decisions release nothing.
 // No new store: assignments come from the existing native issuer profiles (nativeIssuer.accounts) and the Local
 // Gateway profile (operator + namespace). kubectl access is unaffected: Kubernetes RBAC stays the authority there.
+// UAM-1 (ADR-Platform-052) adds Console access grants: stored and decided by the Console (PostgreSQL, audited), released
+// without SAR, and never a source of Kubernetes access. See restrictSnapshot.
 
 import { CLUSTER_KINDS, NAMESPACED_KINDS, withoutHiddenReferences } from '../resourceInventory.mjs'
 
@@ -143,16 +145,46 @@ export function restrictResourceInventory(inventory, namespaces, allows) {
 }
 
 /**
+/**
+ * UAM-1 (ADR-Platform-052): Console access grants of this session (decision.consoleAccess) as cluster → scope. Fail
+ * closed: anything malformed or of an unknown level grants nothing. Several grants of one cluster are merged.
+ */
+export function consoleGrantScope(grants) {
+  const scope = new Map()
+  for (const grant of Array.isArray(grants) ? grants : []) {
+    if (typeof grant?.clusterId !== 'string' || grant.level !== 'Viewer' || !['All', 'Selected'].includes(grant.namespaceScope)) continue
+    if (grant.namespaceScope === 'Selected' && !(Array.isArray(grant.namespaces) && grant.namespaces.every(name => typeof name === 'string'))) continue
+    const current = scope.get(grant.clusterId) ?? { all: false, namespaces: new Set() }
+    if (grant.namespaceScope === 'All') current.all = true
+    else for (const name of grant.namespaces) current.namespaces.add(name)
+    scope.set(grant.clusterId, current)
+  }
+  return scope
+}
+
+/**
  * The single release filter for restricted sessions, applied to the fully composed snapshot right before the response.
  * `permitted(clusterId, namespace, resourceKey)` answers from verified Kubernetes authorization decisions; the default
  * denies. Sessions holding `inventory.all` are returned unchanged (tenant and Console permission checks ran earlier).
+ *
+ * UAM-1 (ADR-Platform-052): `grants` are the session's Console access grants, decided by the Console alone (no SAR):
+ * - a grant with selected namespaces releases every observed kind in those namespaces;
+ * - a grant with all namespaces releases that cluster's whole observed view, cluster-scoped kinds and the full cluster
+ *   record included, exactly as `inventory.all` would for that one cluster.
+ * Cross-cluster metric totals stay unknown, and native (SAR-verified) assignments keep working alongside.
  */
-export function restrictSnapshot(snapshot, identity, scope, entries, permitted = () => false) {
+export function restrictSnapshot(snapshot, identity, scope, entries, permitted = () => false, grants = []) {
   if (identity?.permissions?.includes(UNRESTRICTED_INVENTORY)) return snapshot
   const assigned = assignedScope(entries, identity, scope)
-  const visible = (clusterId) => assigned.has(clusterId)
-  // Both conditions: the namespace is assigned (GitOps) and Kubernetes allows the resource there.
-  const allows = (clusterId, namespace, key) => assigned.get(clusterId)?.has(namespace) === true && permitted(clusterId, namespace, key) === true
+  const granted = consoleGrantScope(grants)
+  const clusterWide = (clusterId) => granted.get(clusterId)?.all === true
+  const visible = (clusterId) => assigned.has(clusterId) || granted.has(clusterId)
+  // A Console grant covers the namespace, or both native conditions hold: the namespace is assigned (GitOps) and
+  // Kubernetes allows the resource there.
+  const allows = (clusterId, namespace, key) => (typeof namespace === 'string' &&
+    (clusterWide(clusterId) || granted.get(clusterId)?.namespaces.has(namespace) === true)) ||
+    (assigned.get(clusterId)?.has(namespace) === true && permitted(clusterId, namespace, key) === true)
+  const namespacesOf = (clusterId) => new Set([...(assigned.get(clusterId) ?? []), ...(granted.get(clusterId)?.namespaces ?? [])])
   const workload = snapshot.workloadInventory
   const resources = snapshot.resourceInventory
   const vms = snapshot.virtualMachineInventory
@@ -165,7 +197,7 @@ export function restrictSnapshot(snapshot, identity, scope, entries, permitted =
   })
   return {
     ...snapshot,
-    clusters: snapshot.clusters.filter(cluster => visible(cluster.id)).map(minimalCluster),
+    clusters: snapshot.clusters.filter(cluster => visible(cluster.id)).map(cluster => clusterWide(cluster.id) ? cluster : minimalCluster(cluster)),
     enrolledClusterIds: snapshot.enrolledClusterIds?.filter(visible),
     placements: [],
     evidence: snapshot.evidence.filter(item => item.type === 'Observation' && snapshot.clusters.some(cluster =>
@@ -174,15 +206,16 @@ export function restrictSnapshot(snapshot, identity, scope, entries, permitted =
     metrics: Object.fromEntries(Object.entries(snapshot.metrics ?? {}).map(([category, fields]) => [category,
       Object.fromEntries(Object.keys(fields).map(field => [field, null]))])),
     workloadInventory: workload && visible(workload.clusterId)
-      ? (workload.status === 'observed'
+      ? (workload.status === 'observed' && !clusterWide(workload.clusterId)
         ? { ...workload, deployments: workload.deployments.filter(item => allows(workload.clusterId, item.namespace, 'deployments')).map(deployment(workload.clusterId)) }
         : workload)
       : undefined,
     resourceInventory: resources && visible(resources.clusterId)
-      ? restrictResourceInventory(resources, assigned.get(resources.clusterId), (namespace, kind) => allows(resources.clusterId, namespace, kind))
+      ? (clusterWide(resources.clusterId) ? resources
+        : restrictResourceInventory(resources, namespacesOf(resources.clusterId), (namespace, kind) => allows(resources.clusterId, namespace, kind)))
       : undefined,
     virtualMachineInventory: vms && visible(vms.clusterId)
-      ? (vms.status === 'observed'
+      ? (vms.status === 'observed' && !clusterWide(vms.clusterId)
         // Explicit fields: the truncation hint would point at VMs outside the assigned namespaces.
         ? { schema: vms.schema, clusterId: vms.clusterId, status: vms.status, observedAt: vms.observedAt,
           virtualMachines: vms.virtualMachines.filter(item => allows(vms.clusterId, item.namespace, 'virtualmachines')) }

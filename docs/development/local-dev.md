@@ -180,7 +180,8 @@ tenant and manages users and access. **Developer** sees only assigned clusters a
   one ServiceAccount per user and cluster (`openkubes-access/ok-dev-<hash>`) and one RoleBinding per namespace to
   `openkubes-access-viewer` or `openkubes-access-editor` (labels `access.openkubes.io/managed-by=console`,
   `access.openkubes.io/assignment-id`, `access.openkubes.io/service-account`). Records live in PostgreSQL (migrations
-  022 and 024) and every change is audited in `ok_console.access_assignment_audit`.
+  022, 024 and 036) and every change is audited in `ok_console.access_assignment_audit`; a removal request (1.4.0) is
+  audited in `ok_console.access_assignment_revocation_audit`, so that the replayed 024 action list keeps holding.
 - **All namespaces** is reconciled every 15 s with the native reconcile: new namespaces get a RoleBinding, deleted or
   newly protected namespaces lose it, and Editor is skipped (listed as *Skipped* with the reason) where the namespace
   does not enforce Pod Security `restricted` or its `default` ServiceAccount holds RBAC grants.

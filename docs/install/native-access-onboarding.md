@@ -81,7 +81,9 @@ the Super Admin starts again.
 - **Recovery and rotation: Renew.** A Super Admin selects **Renew credentials of &lt;cluster&gt;** and the owner runs the
   new script. Renew also rotates: new ServiceAccounts, a new API server, CA or audience are shown as changes before
   approval. User assignments are not affected.
-- A restart, upgrade or rollback within the token lifetime needs nothing: the Console restores its tokens.
+- A restart, upgrade or rollback within the token lifetime needs nothing: the Console restores its tokens. An Outbound
+  cluster becomes current again with its Producer's next delivery, up to about a minute after the restart; until
+  then a kubeconfig request answers *temporarily unavailable* and can be retried.
 - A lost or changed key file (`keys.json`) or a database restored from backup needs *Renew*.
 - **The owner can always cut the Console off** by deleting the `console-issuer` or `console-writer` ServiceAccount
   in `openkubes-system`, or namespace `openkubes-access`.

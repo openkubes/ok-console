@@ -15,6 +15,18 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 set in one process, so it needs exactly one Console process, also during upgrades. */ -}}
 {{- $managed := and $local (ne .Values.identity.local.profile "ok-kubernetes-dev") (ne (toString (dig "consoleManaged" true (default dict .Values.nativeAccess))) "false") -}}
 {{- if and $managed (gt (int .Values.replicaCount) 1) (not .Values.okai.enabled) (not .Values.accessProfiles.existingSecret) -}}{{- fail "Console-managed Native Access needs replicaCount: 1. To run several replicas without it, set nativeAccess.consoleManaged: false." -}}{{- end -}}
+{{- /* Release preparation for 1.4.0 (mandatory upgrade preflight): an upgrade from Console 1.3.0 or earlier needs
+files/upgrade/preflight-1.4.0.sh run against the installed release and its findings resolved: single sign-on Native Access
+granted before 1.4.0 (which 1.4.0 binds to whoever signs in as the entry) and anything that runs several Console
+processes. `lookup` reads only this release's own Deployment and finds nothing in `helm template` or a client dry run. */ -}}
+{{- with lookup "apps/v1" "Deployment" .Release.Namespace (include "okc.console" .) -}}
+{{- $from := toString (dig "metadata" "labels" "app.kubernetes.io/version" "" .) -}}
+{{- $old := true -}}
+{{- if regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+" $from -}}{{- $old = semverCompare "<1.4.0-0" $from -}}{{- end -}}
+{{- if and $old (ne (toString (dig "preflight" "" (default dict $.Values.upgrade))) "1.4.0") -}}
+{{- fail (printf "Upgrading from Console %s to 1.4.0 needs the upgrade preflight: run files/upgrade/preflight-1.4.0.sh from this chart against the installed release, resolve its findings, then upgrade with --set upgrade.preflight=1.4.0." (default "unknown" $from)) -}}
+{{- end -}}
+{{- end -}}
 {{- $bootstrap := .Values.identity.local.bootstrap.existingSecret -}}
 {{- if and $bootstrap (or (not $local) (ne .Values.identity.local.profile "standalone")) -}}{{- fail "identity.local.bootstrap.existingSecret requires identity.local.enabled with profile standalone" -}}{{- end -}}
 {{- $oidc := .Values.identity.oidc -}}

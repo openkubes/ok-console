@@ -152,7 +152,9 @@ Editor is unchanged from earlier releases (see [access-setup.md](access-setup.md
   `subjects.json` entry at another person, remove its access; while the earlier person still has access on a cluster,
   a new assignment for the entry is refused there (*This user entry now belongs to another person*). The binding
   cannot tell who held a pre-1.4.0 record: if an entry was pointed at another person **before** the first 1.4.0
-  assignment, remove the entry's earlier access on each cluster before assigning again.
+  assignment, remove the entry's earlier access on each cluster before assigning again. The mandatory upgrade
+  preflight (`files/upgrade/preflight-1.4.0.sh` in the chart, see the chart README) lists every such record before an
+  upgrade from 1.3.0 or earlier, and the chart refuses that upgrade until it is confirmed.
 - **Rolling back to 1.3.0** leaves the new tables (migrations 036 and 037) in place. 1.3.0 ignores Console-managed
   credentials, so clusters set up from the Console have no Native Access until rolling forward again; profile-file
   clusters keep working. 1.3.0 ignores the subject binding of records created by 1.4.0, and refuses (as *already

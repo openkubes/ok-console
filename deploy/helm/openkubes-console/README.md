@@ -446,7 +446,33 @@ authenticator code. Readiness, renewal, rotation, removal states and Disable are
 - Migrations 036 and 037 add the onboarding tables and the subject columns of assignments. `helm rollback` to 1.3.0
   leaves them in place and ignores them: clusters set up from the Console have no Native Access until rolling forward;
   profile-file clusters are not affected.
-- Native Access on further production clusters waits for the open qualification gates (OK-269, OK-275).
+
+#### Upgrading from Console 1.3.0 or earlier: mandatory preflight
+
+The chart refuses an upgrade from Console 1.3.0 or earlier until you run the upgrade preflight it ships and confirm it
+with `upgrade.preflight: "1.4.0"`. New installations and upgrades from 1.4.0 or later do not need it. The preflight
+only reads. It needs `get` on Deployments and HorizontalPodAutoscalers and `pods/exec` into the Console pod:
+
+    helm pull oci://ghcr.io/openkubes/charts/ok-console --version 1.4.0 --untar
+    bash ok-console/files/upgrade/preflight-1.4.0.sh --namespace NAMESPACE --release RELEASE
+    # resolve every BLOCK and REVIEW finding, run it again, then:
+    helm upgrade RELEASE oci://ghcr.io/openkubes/charts/ok-console --version 1.4.0 --reuse-values --set upgrade.preflight=1.4.0
+
+It checks two things:
+
+- **One Console process.** With Local identity, Console-managed Native Access is on by default and needs one replica
+  and no HorizontalPodAutoscaler on the Console Deployment (*Several replicas*). If you will upgrade with
+  `nativeAccess.consoleManaged: false`, pass `--console-managed false`.
+- **Single sign-on Native Access granted before 1.4.0.** 1.4.0 ties Native Access to a person (provider, issuer,
+  subject). Earlier access is tied only to a `subjects.json` entry, and 1.3.0 recorded no one who signed in as it: the
+  first 1.4.0 assignment to the entry binds its earlier access to whoever the entry names then. The preflight lists
+  each such entry with the subject it names now (**REVIEW**). Confirm that it is still the person who received the
+  access, or remove that access before upgrading. It also lists entries that several subjects sign in as, and access
+  whose entry no longer exists (an entry added later under that name would receive it). Directory users (signed in
+  without a `subjects.json` entry) are already tied to their subject.
+
+Exit codes: 0 pass, 3 review needed, 2 incompatible, 1 a check could not run. After `helm rollback` to 1.3.0, rolling
+forward needs the preflight again.
 
 ### Console access (Console 1.3.0)
 

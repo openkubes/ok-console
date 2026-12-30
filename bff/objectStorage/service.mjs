@@ -4,7 +4,12 @@
 //   GET /health/ready                       unsigned            readiness
 //   GET /rustfs/admin/v3/info               admin:ServerInfo    version, uptime, drives, bucket and object counts
 //   GET /rustfs/admin/v3/datausageinfo      admin:DataUsageInfo per-bucket size and objects (scanner snapshot)
-//   GET /rustfs/admin/v3/quota/<bucket>     s3:GetBucketQuota   configured quota per bucket
+//   GET /rustfs/admin/v3/get-bucket-quota?bucket=<bucket>
+//                                           s3:GetBucketQuota   configured quota per bucket
+//
+// The quota route is the compatible one on purpose: it returns the configuration only ({quota, size, rate, requests,
+// quotatype}, quota 0 = none, durable reservations already resolved). The native /v3/quota/<bucket> also needs
+// authoritative usage and answers 503 until the scanner has run, and its `size` is usage, not the limit.
 //
 // Every section carries its own status, so "unavailable" is never shown as zero. Only allowlisted fields leave this
 // module: the raw admin payloads (which include endpoints, environment variables and memory statistics) never do.
@@ -27,6 +32,11 @@ const timestamp = (value) => {
   if (value && typeof value === 'object' && Number.isSafeInteger(value.secs_since_epoch)) return new Date(value.secs_since_epoch * 1000).toISOString()
   return null
 }
+
+// /rustfs/admin/v3/info answers {info: InfoMessage, admin_discovery, bitrotSelftest} (RustFS 1.1.0
+// encode_server_info_response); only the MinIO-compatible path answers the bare InfoMessage. Accept both.
+export const infoMessage = (payload) =>
+  (payload && typeof payload.info === 'object' && payload.info !== null && !Array.isArray(payload.info) ? payload.info : payload)
 
 export function serverSection(info) {
   const servers = Array.isArray(info?.servers) ? info.servers : null
@@ -70,8 +80,9 @@ export function bucketItems(usage) {
 }
 
 export function quotaOf(payload) {
-  const bytes = count(payload?.quota ?? payload?.size)
-  const type = typeof (payload?.quotatype ?? payload?.quota_type) === 'string' ? (payload.quotatype ?? payload.quota_type).toLowerCase() : null
+  // Only `quota` is the limit. Never fall back to `size`: on the native route it is current usage.
+  const bytes = count(payload?.quota)
+  const type = typeof payload?.quotatype === 'string' && payload.quotatype ? payload.quotatype.toLowerCase() : null
   return bytes === null || bytes === 0 ? { status: 'none' } : { status: 'observed', bytes, type: type === 'hard' ? 'Hard' : type }
 }
 
@@ -97,15 +108,15 @@ export function createObjectStorageService({ client, now = () => new Date(), cac
     const all = usage.error ? [] : bucketItems(usage.value)
     const listed = all.slice(0, MAX_BUCKETS)
     const quotas = await inBatches(listed, QUOTA_CONCURRENCY, item =>
-      client.getJson(`/rustfs/admin/v3/quota/${encodeURIComponent(item.name)}`).then(quotaOf, error => unavailable(error)))
+      client.getJson(`/rustfs/admin/v3/get-bucket-quota?bucket=${encodeURIComponent(item.name)}`).then(quotaOf, error => unavailable(error)))
     return {
       schema: OVERVIEW_SCHEMA,
       provider: 'RustFS',
       observedAt: now().toISOString(),
       health: healthSection,
-      server: info.error ? unavailable(info.error) : serverSection(info.value),
-      capacity: info.error ? unavailable(info.error) : capacitySection(info.value),
-      usage: usage.error ? unavailable(usage.error) : usageSection(info.value, usage.value),
+      server: info.error ? unavailable(info.error) : serverSection(infoMessage(info.value)),
+      capacity: info.error ? unavailable(info.error) : capacitySection(infoMessage(info.value)),
+      usage: usage.error ? unavailable(usage.error) : usageSection(info.error ? null : infoMessage(info.value), usage.value),
       buckets: usage.error ? unavailable(usage.error) : {
         status: 'observed', truncated: all.length > listed.length,
         items: listed.map((item, index) => ({ ...item, quota: quotas[index] })),

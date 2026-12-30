@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { ObjectStorageRequestError } from './client.mjs'
-import { capacitySection, createObjectStorageService, MAX_BUCKETS, quotaOf, serverSection } from './service.mjs'
+import { capacitySection, createObjectStorageService, infoMessage, MAX_BUCKETS, quotaOf, serverSection } from './service.mjs'
 
 // Shapes of RustFS 1.1.0 (crates/madmin info_commands.rs, crates/data-usage data_usage.rs, ecstore bucket/quota),
 // reduced to what the overview reads plus fields that must never leave the BFF.
@@ -25,10 +25,12 @@ const fakeClient = (overrides: Record<string, unknown> = {}) => ({
       if (value instanceof Error) throw value
       return value
     }
-    if (path === '/rustfs/admin/v3/info') return INFO
+    // The native path wraps InfoMessage (RustFS 1.1.0 ServerInfoResponse).
+    if (path === '/rustfs/admin/v3/info') return { info: INFO, admin_discovery: { extensions_catalog: 'x' }, bitrotSelftest: 'passed' }
     if (path === '/rustfs/admin/v3/datausageinfo') return USAGE
-    if (path === '/rustfs/admin/v3/quota/example-backups') return { quota: 10_000, quotatype: 'HARD' }
-    if (path === '/rustfs/admin/v3/quota/z-archive') return { quota: 0, quotatype: 'HARD' }
+    // Compatible route, RustFS 1.1.0 CompatibleBucketQuotaResponse: size mirrors quota, quotatype empty without a quota.
+    if (path === '/rustfs/admin/v3/get-bucket-quota?bucket=example-backups') return { quota: 10_000, size: 10_000, rate: 0, requests: 0, quotatype: 'hard' }
+    if (path === '/rustfs/admin/v3/get-bucket-quota?bucket=z-archive') return { quota: 0, size: 0, rate: 0, requests: 0 }
     throw new Error(`unexpected ${path}`)
   }),
 })
@@ -65,7 +67,7 @@ describe('object storage overview', () => {
   })
 
   it('reports a per-bucket quota failure without hiding the bucket', async () => {
-    const client = fakeClient({ '/rustfs/admin/v3/quota/example-backups': new ObjectStorageRequestError('DENIED', 'denied', 403) })
+    const client = fakeClient({ '/rustfs/admin/v3/get-bucket-quota?bucket=example-backups': new ObjectStorageRequestError('DENIED', 'denied', 403) })
     const overview = await createObjectStorageService({ client, now: () => NOW }).overview()
     expect(overview.buckets.status === 'observed' && overview.buckets.items[0]).toEqual(
       { name: 'example-backups', sizeBytes: 2000, objects: 4, quota: { status: 'unavailable', reason: 'DENIED' } })
@@ -85,7 +87,7 @@ describe('object storage overview', () => {
     const overview = await createObjectStorageService({ client, now: () => NOW }).overview()
     expect(overview.buckets.status === 'observed' && overview.buckets.items.length).toBe(MAX_BUCKETS)
     expect(overview.buckets.status === 'observed' && overview.buckets.truncated).toBe(true)
-    expect(client.getJson.mock.calls.filter(([path]) => String(path).includes('/quota/')).length).toBe(MAX_BUCKETS)
+    expect(client.getJson.mock.calls.filter(([path]) => String(path).includes('/get-bucket-quota?')).length).toBe(MAX_BUCKETS)
   })
 
   it('caches the overview briefly and shares one load between concurrent requests', async () => {
@@ -101,12 +103,20 @@ describe('object storage overview', () => {
     expect(client.get).toHaveBeenCalledTimes(2)
   })
 
+  it('reads the server info envelope of the native path and the bare compatible body alike', () => {
+    expect(infoMessage({ info: INFO, bitrotSelftest: 'passed' })).toBe(INFO)
+    expect(infoMessage(INFO)).toBe(INFO)
+    expect(serverSection(infoMessage({ info: INFO }))).toMatchObject({ status: 'observed', version: '1.1.0' })
+  })
+
   it('reads sections defensively', () => {
     expect(serverSection({})).toEqual({ status: 'unavailable', reason: 'NOT_REPORTED' })
     expect(capacitySection({ servers: [{ drives: [{ totalspace: 0 }] }] })).toEqual({ status: 'unavailable', reason: 'NOT_REPORTED' })
     expect(capacitySection({ servers: [{ drives: [{ totalspace: 10, usedspace: -1, availspace: 5 }] }] }))
       .toEqual({ status: 'observed', totalBytes: 10, usedBytes: null, freeBytes: 5 })
-    expect(quotaOf({ quota: 5, quota_type: 'hard' })).toEqual({ status: 'observed', bytes: 5, type: 'Hard' })
+    expect(quotaOf({ quota: 5, quotatype: 'hard' })).toEqual({ status: 'observed', bytes: 5, type: 'Hard' })
+    // The native route's size is usage: it must never be read as a limit.
+    expect(quotaOf({ bucket: 'b', quota: null, size: 123, quota_type: 'HARD' })).toEqual({ status: 'none' })
     expect(quotaOf(null)).toEqual({ status: 'none' })
   })
 })

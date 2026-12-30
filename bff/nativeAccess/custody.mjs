@@ -53,6 +53,18 @@ export function createIssuerCustody({ pool, keys, primaryKeyId, environmentId, t
         return stored ? open(row, stored.key_id, stored.sealed) : undefined
       } catch { return undefined }
     },
+    // UAM-3a lab qualification: whether this identity's stored token exists but expired (an outage longer than the
+    // renewal window), so readiness says "credentials expired" instead of "missing". Never returns the token.
+    async expired(profile) {
+      try {
+        const row = rowOf(profile)
+        const { rows: [stored] } = await pool.query(`SELECT 1 FROM ok_console.native_issuer_custody
+          WHERE environment_id = $1 AND tenant_id = $2 AND cluster_id = $3 AND service_account_uid = $4::uuid
+            AND issuer_identity = $5 AND expires_at <= clock_timestamp()`,
+        [environmentId, tenantId, row.clusterId, row.saUid, row.identity])
+        return Boolean(stored)
+      } catch { return false }
+    },
     async save(profile, token, claims) {
       try {
         const row = rowOf(profile)

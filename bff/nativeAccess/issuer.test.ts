@@ -391,6 +391,10 @@ describe('issuer health for the readiness view (UAM-3a)', () => {
     const missing = harness(p, '')
     await missing.issuer.start()
     expect(missing.issuer.health()).toEqual({ ready: false, reason: 'credentials-missing' })
+    // After an outage longer than the renewal window the stored token expired (found in lab qualification): expired.
+    const outage = harness(p, '', undefined, { load: async () => undefined, expired: async () => true, save: async () => true, forget: async () => {} } as unknown as Custody)
+    await outage.issuer.start()
+    expect(outage.issuer.health()).toEqual({ ready: false, reason: 'credentials-expired' })
     const expired = harness(p, token(p, { iat: T0 - 7200 }))
     await expired.issuer.start()
     expect(expired.issuer.health()).toEqual({ ready: false, reason: 'credentials-expired' })

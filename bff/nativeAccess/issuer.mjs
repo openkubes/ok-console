@@ -73,7 +73,7 @@ export const issuerKey = profile => JSON.stringify([profile.nativeIssuer.routeId
 export const writerProfileOf = profile => Object.freeze({ ...profile, nativeIssuer: Object.freeze({ ...profile.nativeIssuer,
   serviceAccount: profile.nativeIssuer.writer.serviceAccount, seedFile: profile.nativeIssuer.writer.seedFile }) })
 
-const NO_CUSTODY = Object.freeze({ load: async () => undefined, save: async () => false, forget: async () => {} })
+const NO_CUSTODY = Object.freeze({ load: async () => undefined, expired: async () => false, save: async () => false, forget: async () => {} })
 
 export function createIssuer(profile, { request = kubernetesRequest, readSeed = path => readFile(path, 'utf8'),
   now = Date.now, schedule = (fn, ms) => setTimeout(fn, ms), cancel = clearTimeout, custody = NO_CUSTODY } = {}) {
@@ -116,6 +116,8 @@ export function createIssuer(profile, { request = kubernetesRequest, readSeed = 
     state.candidate = undefined
     const [seed, stored] = await Promise.all([candidate(() => readSeed(native.seedFile)), candidate(() => custody.load(profile))])
     const best = [seed, stored].filter(Boolean).sort((a, b) => b.claims.exp - a.claims.exp)[0]
+    // Nothing usable, but a stored token that expired: an outage longer than the renewal window (Renew needed).
+    if (!best && !state.candidate && await custody.expired?.(profile).catch(() => false)) state.candidate = ISSUER_HEALTH.expired
     if (!best || state.stopped) return false
     state.token = best.token
     state.claims = best.claims

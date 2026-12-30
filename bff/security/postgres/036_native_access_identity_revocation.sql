@@ -101,8 +101,9 @@ BEGIN
 
   -- One live ServiceAccount belongs to one person (independent qualification B1): a subject-bound record never shares
   -- a live ServiceAccount with a record of another subject. Its own trigger name, so 024 and 1.3.0 replays (which
-  -- re-create access_assignment_service_account_owner) leave it in place; 1.3.0 writes no subject, so it never fires
-  -- there.
+  -- re-create access_assignment_service_account_owner) leave it in place. It stays active after a rollback: 1.3.0 writes
+  -- no subject, so it refuses a 1.3.0 assignment that would join a live ServiceAccount of a subject-bound record
+  -- (reported by 1.3.0 as already assigned) and never anything else.
   CREATE OR REPLACE FUNCTION ok_console.access_assignment_service_account_subject() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
   AS $function$

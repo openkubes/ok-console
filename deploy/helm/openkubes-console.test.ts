@@ -658,6 +658,9 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
     expect(managed.spec.strategy).toEqual({ type: 'Recreate' })
     expect(JSON.stringify(managed.spec.template.spec.containers)).not.toContain('OK_CONSOLE_NATIVE_MANAGED')
     expect(renderFails(modes.bundled, ['replicaCount=2', 'podDisruptionBudget.minAvailable=1'])).toMatch(/Console-managed Native Access needs replicaCount: 1/)
+    // Scaled to zero stays possible (N4); the runtime switch is set only through the value (N5).
+    expect(one(render(modes.bundled, ['replicaCount=0']), 'Deployment', 'qa-console').spec.replicas).toBe(0)
+    expect(renderFails(modes.bundled, ['console.extraEnv[0].name=OK_CONSOLE_NATIVE_MANAGED', 'console.extraEnv[0].value=true'])).toMatch(/Use nativeAccess.consoleManaged/)
     const off = one(render(modes.bundled, [...registration, 'nativeAccess.consoleManaged=false']), 'Deployment', 'qa-console')
     expect(off.spec.strategy).toEqual(rolling)
     expect(JSON.stringify(off.spec.template.spec.containers)).toContain('{"name":"OK_CONSOLE_NATIVE_MANAGED","value":"false"}')

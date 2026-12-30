@@ -129,6 +129,15 @@ describe('Cluster access (Super Admin)', () => {
     expect(fn(api, 'revokeCredential')).not.toHaveBeenCalled()
   })
 
+  it('N3: a Failed record of the same person does not keep the ServiceAccount, so kubeconfigs are revoked with the removal', async () => {
+    const api = client({ assignments: vi.fn(async () => ({ ...ready, assignments: [demo, { ...everywhere, state: 'Failed' as const }] })),
+      revokeAssignment: vi.fn(async () => ({ assignment: { ...demo, namespaces: [{ name: 'demo', status: 'Applied', reason: 'removal-unconfirmed' }] }, revoked: false })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove access of dev-one (Local) in demo on native' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove access' }))
+    expect(await screen.findByText(/its kubeconfigs are being revoked/)).toBeInTheDocument()
+  })
+
   it('revokes kubeconfigs separately: only active native credentials, never the access', async () => {
     const api = client()
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)

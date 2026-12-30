@@ -14,13 +14,14 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- /* UAM-3a (independent qualification M1): Console-managed Native Access keeps bootstrap tokens and the live profile
 set in one process, so it needs exactly one Console process, also during upgrades. */ -}}
 {{- $managed := and $local (ne .Values.identity.local.profile "ok-kubernetes-dev") (ne (toString (dig "consoleManaged" true (default dict .Values.nativeAccess))) "false") -}}
-{{- if and $managed (ne (int .Values.replicaCount) 1) (not .Values.okai.enabled) (not .Values.accessProfiles.existingSecret) -}}{{- fail "Console-managed Native Access needs replicaCount: 1. To run several replicas without it, set nativeAccess.consoleManaged: false." -}}{{- end -}}
+{{- if and $managed (gt (int .Values.replicaCount) 1) (not .Values.okai.enabled) (not .Values.accessProfiles.existingSecret) -}}{{- fail "Console-managed Native Access needs replicaCount: 1. To run several replicas without it, set nativeAccess.consoleManaged: false." -}}{{- end -}}
 {{- $bootstrap := .Values.identity.local.bootstrap.existingSecret -}}
 {{- if and $bootstrap (or (not $local) (ne .Values.identity.local.profile "standalone")) -}}{{- fail "identity.local.bootstrap.existingSecret requires identity.local.enabled with profile standalone" -}}{{- end -}}
 {{- $oidc := .Values.identity.oidc -}}
 {{- $ai := .Values.okai -}}
 {{- range .Values.console.extraEnv -}}
 {{- if hasPrefix "OK_CONSOLE_OKAI_" .name }}{{ fail "Use okai values instead of overriding OKAI in console.extraEnv" }}{{ end -}}
+{{- if eq .name "OK_CONSOLE_NATIVE_MANAGED" }}{{ fail "Use nativeAccess.consoleManaged instead of overriding OK_CONSOLE_NATIVE_MANAGED in console.extraEnv" }}{{ end -}}
 {{- end -}}
 {{- if $ai.enabled -}}
 {{- if or (ne (int .Values.replicaCount) 1) (not (include "okc.observed" .)) (not .Values.producer.clusterUid) (not $ai.profiles) (not (has $ai.management (list "deployment" "console"))) -}}

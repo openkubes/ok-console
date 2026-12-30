@@ -197,7 +197,10 @@ Limitations in this release (enforced by the chart):
   serialized within one Console process.
 - **Console-managed Native Access** (1.4.0, on by default with Local identity) needs `replicaCount: 1`: the owner's
   bootstrap tokens and the set of Console-managed clusters live in one Console process. To run several replicas, set
-  `nativeAccess.consoleManaged: false` (Native Access from a profile file still needs one replica).
+  `nativeAccess.consoleManaged: false` (Native Access from a profile file still needs one replica). Upgrading an
+  installation that runs several replicas with Local identity therefore needs that value. Before turning it off on an
+  installation with clusters set up from the Console, select **Disable Native Access** on each of them: with it off,
+  the Console no longer issues for them nor removes their objects.
 - **Ask OKAI** (`okai.enabled`) needs `replicaCount: 1`.
 - With any of them the Deployment uses the **Recreate** strategy: during an upgrade or restart the old pod stops
   before the new one starts (a short interruption), so two Console processes never overlap. Native access recovers

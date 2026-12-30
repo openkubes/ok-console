@@ -149,8 +149,12 @@ Editor is unchanged from earlier releases (see [access-setup.md](access-setup.md
   `subjects.json` entry, as in 1.3.0, until the first 1.4.0 assignment for that person on the cluster: it binds them to
   the person's subject (recorded in the audit), and from then on they never follow the entry. Before pointing a
   `subjects.json` entry at another person, remove its access; while the earlier person still has access on a cluster,
-  a new assignment for the entry is refused there (*This user entry now belongs to another person*).
+  a new assignment for the entry is refused there (*This user entry now belongs to another person*). The binding
+  cannot tell who held a pre-1.4.0 record: if an entry was pointed at another person **before** the first 1.4.0
+  assignment, remove the entry's earlier access on each cluster before assigning again.
 - **Rolling back to 1.3.0** leaves the new tables (migrations 036 and 037) in place. 1.3.0 ignores Console-managed
   credentials, so clusters set up from the Console have no Native Access until rolling forward again; profile-file
-  clusters keep working. Removals that were requested but not confirmed are not counted as access by 1.3.0 and are
+  clusters keep working. 1.3.0 ignores the subject binding of records created by 1.4.0, and refuses (as *already
+  assigned*) a new single sign-on assignment that would share a ServiceAccount with such a record. Removals that were
+  requested but not confirmed are not counted as access by 1.3.0 and are
   completed after rolling forward. Do not drop the tables.

@@ -112,9 +112,11 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
       if (applied) { reset(); setAssigning(false) }
     } catch (failure) { fail(failure) } finally { setBusy(undefined); await load() }
   }
-  // The person's other access on the cluster that keeps the same ServiceAccount (and so their kubeconfigs) after a removal.
+  // The person's other access on the cluster that keeps the same ServiceAccount (and so their kubeconfigs) after a removal:
+  // exactly what the server counts (Applied, or Pending for less than 2 minutes; independent qualification N3).
   const shared = (item: AccessAssignment) => list.assignments.some(other => other.id !== item.id && other.clusterId === item.clusterId
-    && other.serviceAccount === item.serviceAccount && !['Revoked', 'Revoking'].includes(other.state))
+    && other.serviceAccount === item.serviceAccount && (other.state === 'Applied'
+      || (other.state === 'Pending' && Date.now() - new Date(other.createdAt).getTime() <= 120_000)))
   const remove = async (item: AccessAssignment) => {
     setBusy(item.id); setMessage(undefined)
     try {

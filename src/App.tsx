@@ -289,7 +289,13 @@ function DemoSessionNotice({ title }: { title: string }) {
 
 // `account` is the signed-in session's exit (F-2): a FORBIDDEN or unavailable observation replaces the shell, so the
 // sidebar sign-out is gone and this is the only way to end the session or switch accounts.
-function LoadFailure({ error, retry, account }: { error: ConsoleDataError; retry: () => void; account?: ReactNode }) {
+function LoadFailure({ error, retry, account, singleSignOn = false }: { error: ConsoleDataError; retry: () => void; account?: ReactNode; singleSignOn?: boolean }) {
+  // UAM-1: a single sign-on user whose Console access was never assigned or was removed meanwhile (Users → Console access).
+  if (singleSignOn && error.code === 'FORBIDDEN') return <main className="loading load-failure" role="alert" aria-labelledby="no-console-access-title"><BrandMark/>
+    <h1 id="no-console-access-title">No Console access</h1>
+    <p>You are signed in, but no cluster is assigned to you, or your access was removed. Ask your administrator to assign access.</p>
+    <small>{error.correlationId ? `Correlation ID ${error.correlationId}` : ''}</small>
+    <button className="primary-button" onClick={retry}>Check again</button>{account}</main>
   return <main className="loading load-failure" role="alert"><BrandMark/><span className="eyebrow">Read-only Console</span><h1>Platform data is unavailable</h1><p>{error.message}</p><small>{error.code}{error.correlationId ? ` · Correlation ID ${error.correlationId}` : ''}</small>{error.retryable && <button className="primary-button" onClick={retry}>Retry safely</button>}{account}</main>
 }
 
@@ -1142,7 +1148,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const publicDemo = publicDemoBuild() && auth.mode === 'prototype' && consoleDataMode === 'fixture'
   // The signed-in identity and its sign-out, shared by the sidebar and the failure view that replaces the shell.
   const sessionAccount = (className: string) => <div className={className}><div className="avatar">{session.identity.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase()}</div><span><strong>{session.identity}</strong><small>{signOutError ?? sessionMethodLabel(session, { simulated: publicDemo, fixtureIdentity })}</small></span><button className="signout-button" aria-label={`Sign out of ${branding.productName}`} disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>
-  if (observation.error && !data) return <LoadFailure error={observation.error} retry={observation.retry} account={sessionAccount('sidebar-footer load-failure-account')}/>
+  if (observation.error && !data) return <LoadFailure error={observation.error} retry={observation.retry} account={sessionAccount('sidebar-footer load-failure-account')} singleSignOn={session.method === 'oidc'}/>
   if (!data) return <EmptyLoading/>
   const latestShellCluster = shellCluster && (effectiveDetail?.id === shellCluster.id ? effectiveDetail : data.clusters.find(item => item.id === shellCluster.id) ?? { ...shellCluster, freshness: 'Unknown' as const })
   // Live observation behind real authentication carries no prototype wording.

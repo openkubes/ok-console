@@ -29,16 +29,18 @@ describe('platform data failure view', () => {
     const logout = vi.fn(async () => {})
     render(<App auth={authWith(logout)}/>)
 
+    // UAM-1: for a single sign-on session, FORBIDDEN means no Console access is assigned (or it was removed).
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Platform data is unavailable')
-    expect(alert).toHaveTextContent('FORBIDDEN · Correlation ID corr-1')
+    expect(alert).toHaveTextContent('No Console access')
+    expect(alert).toHaveTextContent('no cluster is assigned to you, or your access was removed')
+    expect(alert).toHaveTextContent('Correlation ID corr-1')
     expect(within(alert).getByText('Tenant B Operator')).toBeInTheDocument()
     expect(within(alert).getByText('Federated identity')).toBeInTheDocument()
-    expect(within(alert).queryByRole('button', { name: 'Retry safely' })).not.toBeInTheDocument()
+    expect(within(alert).getByRole('button', { name: 'Check again' })).toBeInTheDocument()
 
     fireEvent.click(within(alert).getByRole('button', { name: /Sign out of OpenKubes Console/i }))
     await waitFor(() => expect(logout).toHaveBeenCalledOnce())
-    await waitFor(() => expect(screen.queryByText('Platform data is unavailable')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText('No Console access')).not.toBeInTheDocument())
     expect(screen.queryByText('Tenant B Operator')).not.toBeInTheDocument()
   })
 
@@ -50,7 +52,18 @@ describe('platform data failure view', () => {
     const alert = await screen.findByRole('alert')
     fireEvent.click(within(alert).getByRole('button', { name: /Sign out of OpenKubes Console/i }))
     expect(await within(alert).findByText('Sign-out could not be completed safely.')).toBeInTheDocument()
+    expect(alert).toHaveTextContent('No Console access')
+  })
+
+  it('keeps the generic failure view for a FORBIDDEN observation of a Local session', async () => {
+    failure.next = new ConsoleDataError('You are not authorized to view this platform.', 'FORBIDDEN', false, 'corr-4')
+    const local: PrototypeSession = { ...session, method: 'local', source: 'Ordinary local account' }
+    render(<App auth={{ ...authWith(vi.fn(async () => {})), restoreSession: vi.fn(async () => local) }}/>)
+
+    const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Platform data is unavailable')
+    expect(alert).toHaveTextContent('FORBIDDEN · Correlation ID corr-4')
+    expect(within(alert).queryByText('No Console access')).not.toBeInTheDocument()
   })
 
   it('keeps Retry next to the sign-out for a retryable failure', async () => {

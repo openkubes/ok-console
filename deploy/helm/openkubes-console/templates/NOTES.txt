@@ -38,9 +38,13 @@ PostgreSQL: {{ .Values.postgresql.mode }} · Local identity: {{ ternary "enabled
 
    The browser shows a one-time warning for the chart-generated certificate. Set ingress.host and a
    trusted certificate to avoid it.
+{{- else }}
+   External HTTPS: the Ingress serves {{ if .Values.ingress.tlsSecret }}Secret {{ .Values.ingress.tlsSecret }}{{ else }}the controller's default certificate{{ end }}, which you or cert-manager own and renew.
+   It is separate from the internal PKI ({{ include "okc.tls" . }}): renewing or replacing it never affects the backend,
+   the receiver or registered Producers.
 {{- end }}
 {{- if .Values.identity.local.enabled }}
-   The Console serves HTTPS with a certificate from this release's CA:
+   Internally the Console serves HTTPS with a certificate from this release's CA (backend and receiver):
 
      kubectl -n {{ .Release.Namespace }} get secret {{ include "okc.tls" . }} -o jsonpath='{.data.ca\.crt}' | base64 -d > openkubes-console-ca.crt
 {{- end }}

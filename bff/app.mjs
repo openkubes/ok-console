@@ -29,6 +29,7 @@ import { RESOURCE_INVENTORY_HEADER } from './resourceInventory.mjs'
 import { classifyKubeconfigTarget, KubeconfigAuthorizationDenied, KubeconfigDenied, sendKubeconfig } from './kubeconfig/http.mjs'
 import { PILOT_CLUSTER_ID, projectOk162Pilot } from './ok162Pilot.mjs'
 import { ownEntries, restrictSnapshot, UNRESTRICTED_INVENTORY } from './security/assignments.mjs'
+import { visibilityBlock } from './clusterVisibility.mjs'
 
 const ROUTE_PREFIX = '/api/console/v0'
 const ROUTE_PATTERN_PREFIX = ROUTE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -141,7 +142,7 @@ const withheldInProjection = (snapshot) => JSON.stringify({
   placements: snapshot.placements, evidence: snapshot.evidence,
 }).includes(REDACTED_TEXT)
 
-const routeResponse = ({ pathname, snapshot, identity, now, correlationId, failure, metricCoverage = false }) => {
+const routeResponse = ({ pathname, snapshot, identity, now, correlationId, failure, metricCoverage = false, visibility }) => {
   const warnings = (snapshot.sourceHealth?.warnings ?? []).filter((warning) => warning.code !== 'REDACTED')
   if (withheldInProjection(snapshot)) {
     warnings.push({ code: 'REDACTED', message: 'Observed-state values were withheld by grammar checks or the Console redaction boundary.' })
@@ -201,7 +202,7 @@ const routeResponse = ({ pathname, snapshot, identity, now, correlationId, failu
     return successResponse('PlatformOverview', data, meta)
   }
   if (pathname === `${ROUTE_PREFIX}/clusters`) {
-    return successResponse('ClusterList', clusterListProjection(snapshot), meta)
+    return successResponse('ClusterList', clusterListProjection(snapshot, visibility), meta)
   }
 
   if (clusterMatch) {
@@ -266,6 +267,9 @@ export const createConsoleBffHandler = ({
   assignments = async () => [],
   // R1: Kubernetes decisions for the identity's own assignments → (clusterId, namespace, resource) lookup. Default denies.
   decisions = async () => () => false,
+  // v1.2.7 visibility.all: the primary source is pinned to the hosting cluster's kube-system UID, so its hosting record
+  // is the verified Local Cluster. Without the pin only activated registrations are eligible.
+  localPrimaryPinned = false,
 }) => {
   if (typeof authorizer !== 'function') {
     throw new TypeError('createConsoleBffHandler requires an explicit callable authorizer.')
@@ -387,10 +391,13 @@ export const createConsoleBffHandler = ({
         throw new ConsoleBffError(404, 'NOT_FOUND', 'No read-only Console resource exists at this path.')
       }
 
+      const clusterList = url.pathname === `${ROUTE_PREFIX}/clusters`
       const authorizationInput = {
         request,
         pathname: url.pathname,
         permission: permissionFor(url.pathname),
+        // v1.2.7: only the exact ClusterList route asks the authorizer for the private visibility.all gate.
+        ...(clusterList && !kubeconfigTarget ? { visibility: true } : {}),
       }
       const authorization = await authorizer(kubeconfigTarget ? { ...authorizationInput, touch: true } : authorizationInput)
       lifecycle.mark('AUTHZ_CHECKED')
@@ -510,6 +517,8 @@ export const createConsoleBffHandler = ({
         !(snapshot.clusters.some(cluster => cluster.id === vmClusterId) || snapshot.enrolledClusterIds?.includes(vmClusterId)))) {
         snapshot = { ...snapshot, virtualMachineInventory: undefined }
       }
+      // The tenant-authorized view before the R1 release filter: the only input of the visibility.all display rows.
+      const tenantView = snapshot
       // R1 release filter: sessions without inventory.all see only their assigned clusters and namespaces.
       if (!authorization.identity.permissions.includes(UNRESTRICTED_INVENTORY)) {
         let entries = []
@@ -518,6 +527,10 @@ export const createConsoleBffHandler = ({
         try { permitted = await decisions(entries) } catch { permitted = () => false }
         snapshot = restrictSnapshot(snapshot, authorization.identity, authorization.scope, entries, permitted)
       }
+      // v1.2.7 visibility.all: display-only rows on the ClusterList response, never in items or any other route.
+      const visibility = clusterList && authorization.visibility
+        ? visibilityBlock(authorization.visibility, { tenant: tenantView, primary, items: snapshot.clusters, localPrimaryPinned })
+        : undefined
       const payload = routeResponse({
         pathname: url.pathname,
         snapshot,
@@ -526,6 +539,7 @@ export const createConsoleBffHandler = ({
         correlationId: requestCorrelationId,
         failure,
         metricCoverage: request.headers[METRIC_COVERAGE_HEADER] === 'v1',
+        ...(visibility ? { visibility } : {}),
       })
       sendJson(response, 200, payload, requestCorrelationId)
     } catch (error) {

@@ -95,6 +95,11 @@ security:
 observer:
   enabled: true
   nameOverride: ok-console-observer       # fixed: the Console and the generated trust refer to it
+  # Observer RBAC ownership. false: the cluster owner provisions the observer's ClusterRoles and its Roles in other
+  # namespaces (restricted Helm deployers); the release keeps only its namespace-local grants and never adopts, changes
+  # or deletes owner objects. See README "Owner-provisioned Observer RBAC".
+  rbac:
+    create: true
   image: "ghcr.io/openkubes/observed-state-producer@sha256:c1ef138a3c86bbcae6c3aa1b7c22e9c6c3c2b73f57eda107859e11467178e471"  # Producer 0.9.0 (console-observer-dev-v0.9.0), signed
   clusterName: local
   environmentId: local
@@ -190,10 +195,10 @@ registration:
     lifecycleBindings: []
   # The Producer chart the install command deploys on a registered cluster: an HTTPS URL of the chart archive (.tgz),
   # its sha256 and the digest-pinned Producer image (repository@sha256:...). The installer verifies the digest.
-  # Defaults: the Producer 0.9.0 chart release archive and observer.image, shared by both connection methods.
+  # Defaults: the Producer 0.9.1 chart release archive and observer.image, shared by both connection methods.
   producerChart:
-    archive: "https://github.com/openkubes/openkubes/releases/download/console-observer-chart-v0.9.0/openkubes-observed-state-producer-0.9.0.tgz"
-    sha256: "50e49344d99a8743abb932fb31a86168624fb9fd4450acde7e24b51385e281a4"
+    archive: "https://github.com/openkubes/openkubes/releases/download/console-observer-chart-v0.9.1/openkubes-observed-state-producer-0.9.1.tgz"
+    sha256: "793a8f7a4d56a75fc7954c72bc614171339cf32cc0af9a7ae5f5817feb755878"
     image: ""   # empty: observer.image
   outbound:
     # Exact receiver URL as registered clusters reach it:
@@ -236,6 +241,16 @@ service:
   # Optional, LoadBalancer or NodePort only: Local keeps the client address and lets the load balancer send traffic
   # only to a node that runs a Console pod (for example MetalLB in L2 mode). Empty: the Kubernetes default (Cluster).
   externalTrafficPolicy: ""
+
+# Internal PKI (<release>-tls): the CA and certificates the Console backend, the Outbound receiver and the bundled
+# PostgreSQL serve, and that registered Producers trust. Generated on install, never re-issued on upgrade; external
+# HTTPS (Ingress) is separate. See README "Keys and certificates".
+tls:
+  # true: keep the existing <release>-tls bytes and annotations exactly, also when the chart cannot prove they match
+  # the current names (Secrets from chart 1.2.6 or earlier). Run the TLS preflight first.
+  retainExisting: false
+  # Render-only TLS preflight Pod for sites without pods/exec (README, Keys and certificates). Never set in a release.
+  preflightPod: false
 
 ingress:
   enabled: false

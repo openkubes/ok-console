@@ -1,0 +1,43 @@
+{{- /*
+TLS preflight fallback (D3) for sites that forbid pods/exec: a short-lived, restricted check Pod that runs the same check
+as Console startup (bff/internalTls.mjs) with the candidate image against the existing internal PKI, mounted read-only.
+Render-only, never part of a release:
+  helm template <release> <chart> -n <namespace> -f values.yaml --set tls.preflightPod=true \
+    --show-only templates/tls-preflight.yaml | kubectl apply -f -
+It prints PASS or FAIL and fingerprints (kubectl logs), never key material, and stops itself after 120 seconds.
+*/ -}}
+{{- if .Values.tls.preflightPod }}
+{{- if or .Release.IsUpgrade (lookup "v1" "ServiceAccount" .Release.Namespace "") -}}
+{{- fail "tls.preflightPod is only for helm template --show-only templates/tls-preflight.yaml; never install or upgrade with it" -}}
+{{- end }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "okc.console" . }}-tls-preflight
+  # Explicit: `kubectl apply -f -` must create it next to the Secret, never in the kubeconfig's default namespace.
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "okc.selector" (list . "tls-preflight") | nindent 4 }}
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 120
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  # fsGroup as in the Console Deployment: the Secret volume (0440) is group-readable for the check.
+  securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: check
+      image: {{ include "okc.image" . | quote }}
+      command: [/nodejs/bin/node, bff/internalTls.mjs, --expect-names, {{ include "okc.internalTlsNames" . | squote }}]
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
+      volumeMounts: [{ name: tls, mountPath: /run/secrets/ok-console/tls, readOnly: true }]
+  volumes:
+    - name: tls
+      secret:
+        secretName: {{ include "okc.tls" . }}
+        defaultMode: 0440
+        items:
+          - { key: console.crt, path: tls.crt }
+          - { key: console.key, path: tls.key }
+          - { key: ca.crt, path: ca.crt }
+{{- end }}

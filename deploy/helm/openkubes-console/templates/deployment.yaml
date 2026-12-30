@@ -67,7 +67,7 @@ spec:
     metadata:
       labels: {{- include "okc.selector" (list . "console") | nindent 8 }}
       annotations:
-        checksum/pki: {{ include "okc.pkiInputs" . }}
+        checksum/pki: {{ include "okc.pkiChecksum" (list . "Deployment" (include "okc.console" .)) | quote }}
         {{- if $registration.enabled }}
         checksum/enrollment: {{ include (print $.Template.BasePath "/registration.yaml") . | sha256sum }}
         {{- end }}
@@ -248,6 +248,7 @@ spec:
             - { name: OK_CONSOLE_LOCAL_TLS_CERT_FILE, value: /run/secrets/ok-console/tls/tls.crt }
             - { name: OK_CONSOLE_LOCAL_TLS_KEY_FILE, value: /run/secrets/ok-console/tls/tls.key }
             - { name: OK_CONSOLE_LOCAL_TLS_CA_FILE, value: /run/secrets/ok-console/tls/ca.crt }
+            - { name: OK_CONSOLE_INTERNAL_TLS_NAMES, value: {{ include "okc.internalTlsNames" . | squote }} }
             {{- end }}
             - { name: OK_CONSOLE_OIDC_ENABLED, value: {{ $oidc.enabled | quote }} }
             {{- if $oidc.enabled }}

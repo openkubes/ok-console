@@ -2,8 +2,8 @@ apiVersion: v2
 name: ok-console
 description: OpenKubes Console with bundled or external PostgreSQL, Local and/or OIDC identity.
 type: application
-version: 1.2.6
-appVersion: "1.2.6"
+version: 1.2.7
+appVersion: "1.2.7"
 kubeVersion: ">=1.27.0-0"
 home: https://github.com/openkubes/ok-console
 sources:
@@ -13,7 +13,7 @@ dependencies:
   # Observe this cluster out of the box (observer.enabled). Vendored in charts/ from openkubes
   # platform/console/observed-state-producer/chart; published as oci://ghcr.io/openkubes/charts.
   - name: openkubes-observed-state-producer
-    version: 0.9.0
+    version: 0.9.1
     repository: oci://ghcr.io/openkubes/charts
     alias: observer
     condition: observer.enabled

@@ -206,14 +206,60 @@ Limitations in this release (enforced by the chart):
 `<release>-generated` holds the runtime and bundled superuser passwords, `keys.json` (one 32-byte envelope key,
 `session-key-1`) and the 32-byte `pepper`.
 
-`<release>-tls` holds the chart CA certificate and two leaf certificates, all valid for ten years:
+`<release>-tls` is the **internal PKI**. OpenKubes owns it, and it stays independent of external HTTPS. It holds the
+chart CA certificate and two leaf certificates, all valid for ten years:
 
-- the Console serving certificate (Service DNS names and the origin host);
-- the bundled PostgreSQL server certificate.
+- **The Console certificate.** The backend and the Outbound receiver serve it. It covers:
+  - the Service DNS names;
+  - the receiver URL host or IP;
+  - the origin host only when clients reach the Console directly, without an Ingress for that host.
+- **The bundled PostgreSQL server certificate.**
 
-The CA private key is used once and never stored. If the certificate names change, the whole set is re-issued.
+The CA private key is used once and never stored. Registered Producers receive `ca.crt` at enrollment and keep trusting
+it. Therefore:
 
-To rotate everything, delete `<release>-tls` and run `helm upgrade`, then `kubectl rollout restart` both workloads.
+- **Generated only on install. Upgrades never re-issue it.** An upgrade reuses the stored bytes while their recorded
+  names (`openkubes.io/pki-names`) cover the required ones. It stops with guidance when:
+  - the Secret is missing or unreadable (for example, `helm upgrade` without cluster access);
+  - a required internal name changed: the Service, the receiver URL, a direct origin, or the PostgreSQL mode.
+- **External HTTPS never touches it.** An Ingress host, `ingress.tlsSecret`, or a certificate renewal by the customer
+  or cert-manager changes neither the internal certificates nor `checksum/pki`. It therefore neither restarts the
+  Console or PostgreSQL nor affects Producers. A change of `console.origin` can restart the Console for its settings,
+  never PostgreSQL.
+- **Secrets from chart 1.2.6 or earlier** are recognized while the internal names are unchanged; their names are then
+  recorded. If the chart cannot prove that (for example, an Ingress host changed in the same upgrade, or the
+  annotation is stale), keep the existing material deliberately with `tls.retainExisting: true` after the TLS
+  preflight. The bytes and annotations then stay exactly as they are.
+- **At startup** the Console refuses to serve a leaf that does not match its key, is outside its validity, or does not
+  chain to `ca.crt`.
+
+**TLS preflight before an upgrade.** It checks that the existing internal certificate matches its key, that it and
+its CA are within validity, that it chains to `ca.crt`, and that it covers every name the candidate requires. Those
+names are the Service name the ingress controller verifies, a direct origin, and the receiver host or IP; Ingress-only
+hosts are never required. The Console runs the same check at startup. Take the names from the candidate chart with your
+values (an offline render), then run the check in the running Console pod. It reads only the mounted files and prints
+PASS or FAIL with fingerprints. Keys never leave the pod:
+
+    NAMES=$(helm template <release> <chart> -n <namespace> -f values.yaml --show-only templates/deployment.yaml \
+      | sed -n "s/.*OK_CONSOLE_INTERNAL_TLS_NAMES, value: '\\(.*\\)' }$/\\1/p")
+    [ -n "$NAMES" ] || { echo "No internal TLS names rendered: stop"; exit 1; }
+    kubectl -n <namespace> exec -i deploy/<release>-console -c console -- /nodejs/bin/node --input-type=module - \
+      --expect-names "$NAMES" < bff/internalTls.mjs
+
+Run it from a checkout of the target Console version, and proceed only on PASS. Missing, empty or invalid names fail. Where `pods/exec` is forbidden, use the
+restricted check Pod instead. It runs the same check with the candidate image, mounts the Secret read-only, has no
+ServiceAccount token, and stops itself after 120 seconds. It must run in the release namespace, next to the Secret: the
+rendered Pod names that namespace, and `kubectl -n` states it again. Wait for `Succeeded` (PASS) or `Failed` (FAIL):
+
+    helm template <release> <chart> -n <namespace> -f values.yaml --set tls.preflightPod=true \
+      --show-only templates/tls-preflight.yaml | kubectl -n <namespace> apply -f -
+    kubectl -n <namespace> wait --for=jsonpath='{.status.phase}'=Succeeded pod/<release>-console-tls-preflight --timeout=120s \
+      || kubectl -n <namespace> get pod <release>-console-tls-preflight -o jsonpath='{.status.phase}'
+    kubectl -n <namespace> logs pod/<release>-console-tls-preflight
+    kubectl -n <namespace> delete pod <release>-console-tls-preflight
+
+**Rotation** is not part of v1.2.7. Upgrades never mint, so a deleted `<release>-tls` stops the upgrade. A deliberate
+internal CA rotation re-enrolls every registered cluster and will be a separate, planned procedure.
 
 Tools that render without cluster access (`helm template`, some GitOps controllers) cannot `lookup`. They would
 generate new values on every render, so use `helm install` / `helm upgrade` for this chart.
@@ -260,6 +306,33 @@ authenticator code. Federated Super Admins cannot change it yet. The setting is 
 upgrades and restarts keep it; there is no Helm value for it. While it is off the Console serves no VM data, whatever
 a browser asks for. It changes neither VM collection (`observer.vmInventory`, Pull route `vmInventory`) nor anyone's
 permissions; every change is audited.
+
+### Owner-provisioned Observer RBAC (restricted deployers)
+
+By default the release creates and owns the observer's RBAC (`observer.rbac.create: true`). Where the Helm deployer is
+restricted to the release namespace and may not create ClusterRoles or Roles in other namespaces, the cluster owner
+provisions those grants and the release sets `observer.rbac.create: false`:
+- The release then contains no cluster-scoped object and nothing outside its namespace. It keeps the observer's
+  ServiceAccount and namespace-local Role. Helm never adopts, changes or deletes the owner objects, and no
+  post-renderer is needed.
+- The owner renders exactly those grants from the same values (VM namespaces from `observer.vmInventory` included)
+  and applies them with their own credentials:
+
+  ```sh
+  helm template <release> <chart> -n <namespace> -f values.yaml \
+    --set observer.rbac.create=false --set observer.rbac.ownerManifest=true \
+    --show-only charts/observer/templates/rbac.yaml > owner-rbac.yaml
+  ```
+
+  Re-render after changing the release name or namespace, `observer.vmInventory` or any other observer inventory value.
+  `observer.rbac.ownerManifest` is render-only; the chart refuses it on upgrades and on renders connected to a cluster.
+- A release whose observer RBAC the chart created cannot switch to `false`. The chart refuses, because Helm would delete
+  those grants. Moving them to owner provisioning is a separate, planned ownership migration. Releases from chart
+  1.2.6 or earlier carry no marker, so before such a switch compare `helm get manifest` with the
+  `helm upgrade --dry-run=server` render and stop if any RBAC object would disappear.
+- If an upgrade reports that ClusterRole `<namespace>-ok-console-observer-observer` "exists and cannot be imported into
+  the current release", the grants are owner-provisioned. Set `observer.rbac.create: false`. Never use
+  `--take-ownership` or delete the owner objects.
 
 ## Release version
 
@@ -351,6 +424,27 @@ every 30 seconds, without a restart. Until the issuer is ready again, kubeconfig
 kubeconfigs keep working until they expire. This stays an open release gate (OK-269) until independently qualified.
 Use `accessProfiles` only for evaluation until then.
 
+### Tenant-wide cluster visibility (`visibility.all`)
+
+Grant `visibility.all` together with `clusters.read` to an OIDC subject in `subjects.json`, with this installation's
+`console.tenantId` in its `tenantIds`. The Clusters page then also lists the Local Cluster and every activated
+registered cluster (Pull and Outbound) that the user is not assigned to. These rows are display-only: they show name, role,
+Kubernetes version, readiness and observation freshness. They do not provide detail, Evidence, resources, kubeconfig,
+native access or operations. Newly activated clusters appear automatically. Sessions with `inventory.all` already see
+every cluster. Local accounts cannot use the permission.
+
+- A session must be signed in on Console 1.2.7 or later, which records the validated ID token issuer. Older
+  sessions, and sessions from another issuer, show "Sign in again".
+- Every Clusters request reads the mounted mapping again. If you remove the permission, `clusters.read`, the subject
+  or the tenant, the rows disappear on the next request after the kubelet updates the mounted Secret. That update is
+  asynchronous and happens on each Pod separately. Re-adding the permission restores the rows for sessions that are
+  still valid.
+- To withdraw it urgently: fence traffic, update and verify the mapping, advance `console.authorizationRevision`
+  (this ends all sessions), drain the previous Pods, and verify the denial. A database restore never restores
+  visibility: the current mapping decides.
+- Ask OKAI rechecks that every permission of a session is still mapped. If you withdraw `visibility.all` from a subject
+  who also uses OKAI, OKAI is denied until that user signs in again.
+
 ## Ingress
 
 With Local identity the Console serves HTTPS with a certificate from the chart CA (Secret `<release>-tls`, key
@@ -377,6 +471,33 @@ and, in the release namespace:
     kind: ServersTransport
     metadata: {name: ok-console-backend, namespace: openkubes}
     spec: {serverName: ok-console-console.openkubes.svc, rootCAsSecrets: [ok-console-tls]}
+
+### External HTTPS certificate (customer PKI, private cert-manager issuer, Let's Encrypt)
+
+The Ingress terminates external HTTPS with a certificate you own, in its own Secret. The chart never writes that Secret
+and refuses an `ingress.tlsSecret` that names one of its internal Secrets. Choose exactly one owner:
+
+- **Customer PKI.** Create a `kubernetes.io/tls` Secret in the release namespace. `tls.crt` holds the leaf and its
+  intermediates, `tls.key` the key. Set `ingress.tlsSecret` to it, without issuer annotations. To renew, replace both
+  keys of the same Secret (`kubectl create secret tls … --dry-run=client -o yaml | kubectl apply -f -`). The controller
+  serves the new certificate without a Console upgrade or restart.
+- **cert-manager with a private issuer.** Set `ingress.tlsSecret` to a new Secret name, and set
+  `ingress.annotations` to `cert-manager.io/issuer: <name>` or `cert-manager.io/cluster-issuer: <name>`. Alternatively,
+  point `ingress.tlsSecret` at the output Secret of a Certificate you manage. cert-manager renews it in place.
+- **Let's Encrypt.** This is the same as the cert-manager path with an ACME issuer (HTTP-01 through the Ingress class,
+  or DNS-01). The host must be publicly resolvable, and the HTTP-01 solver must be reachable on port 80. *Not
+  qualified by OpenKubes yet:* the issuance and renewal behaviour follows cert-manager and was not exercised against
+  Let's Encrypt in v1.2.7 qualification.
+
+In every case:
+
+- **Backend.** The ingress controller keeps verifying the Console backend with the internal CA and the Service name,
+  as shown below.
+- **Producers.** They never use the external chain.
+- **Hostname changes.** Update `ingress.host` and `console.origin` together, and add the new redirect URI at the OIDC
+  provider. Internal certificates are unaffected.
+- **Clients.** Browsers must trust the external issuer. Private issuers need their CA distributed to clients.
+- **Rollback.** Restoring the previous Secret, or the previous issuer annotations, restores the previous certificate.
 
 If the OIDC issuer has a private name that cluster DNS does not resolve, add it with `console.hostAliases` and allow
 egress to it with `networkPolicy.extraEgress`.

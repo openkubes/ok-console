@@ -24,6 +24,7 @@ import { loadObservedInvestigation } from './investigations/observed.mjs'
 import { providerSettings } from './investigations/providerSettings.mjs'
 import { loadLiveWorkloadEvaluation } from './investigations/liveWorkload.mjs'
 import { createTlsPairReload, MIN_RELOADED_TLS_VERSION, TLS_RELOAD_INTERVAL_MS } from './tlsFiles.mjs'
+import { expectedNames, requireInternalTls } from './internalTls.mjs'
 import { createAppCatalogRuntime } from './appCatalog/runtime.mjs'
 
 const receiverIdentityMatches = (leaf, hostname) => isIP(hostname)
@@ -153,6 +154,8 @@ export const createConsoleServer = async ({
     dryRunExecutor,
     investigationService,
     investigationAuthorizer: sessionRuntime.investigationAuthorizer,
+    // v1.2.7 visibility.all: the UID pin (enforced by the openkubes source adapter) verifies the Local Cluster record.
+    localPrimaryPinned: env.OK_CONSOLE_OBSERVED_STATE_MODE === 'openkubes' && Boolean(env.OK_CONSOLE_OBSERVED_STATE_CLUSTER_UID),
     sourceFailureObserver: sourceFailureLog,
     requestObserver: ({ stage, method, pathname, correlationId }) => {
       console.log(`${method} ${pathname} · ${correlationId} stage=${stage}`)
@@ -173,6 +176,15 @@ export const createConsoleServer = async ({
     const certificateFile = `${prefix}_CERT_FILE`
     const privateKeyFile = `${prefix}_KEY_FILE`
     const tls = { cert: await tlsFile(certificateFile), key: await tlsFile(privateKeyFile), minVersion: 'TLSv1.2' }
+    // The chart's internal PKI (retained across upgrades): never serve a leaf that fails its key, dates or chain.
+    if (prefix === 'OK_CONSOLE_LOCAL_TLS' && env.OK_CONSOLE_LOCAL_TLS_CA_FILE) {
+      try {
+        requireInternalTls({ ...tls, ca: await tlsFile('OK_CONSOLE_LOCAL_TLS_CA_FILE'), ...expectedNames(env.OK_CONSOLE_INTERNAL_TLS_NAMES) })
+      } catch (error) {
+        await sessionRuntime.close?.()
+        throw error
+      }
+    }
     if (outbound) {
       const leaf = new X509Certificate(tls.cert)
       const hostname = outbound.url.hostname.replace(/^\[|\]$/g, '')

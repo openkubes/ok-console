@@ -82,8 +82,10 @@ const baseOverview = (snapshot, configured) => ({
   })),
 })
 
-export const clusterListProjection = (snapshot) => ({
+export const clusterListProjection = (snapshot, visibility) => ({
   items: snapshot.clusters.map(clusterSummary),
+  // v1.2.7 visibility.all (bff/clusterVisibility.mjs): present only when the gate applies.
+  ...(visibility ? { visibility } : {}),
 })
 
 export const clusterDetailProjection = (cluster) => ({

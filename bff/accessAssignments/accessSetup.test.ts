@@ -83,14 +83,28 @@ describe('access setup: writer, issuer and owner switch', () => {
     const bind = rules.filter(rule => rule.verbs.includes('bind'))
     expect(bind).toEqual([{ apiGroups: ['rbac.authorization.k8s.io'], resources: ['clusterroles'], resourceNames: Object.values(PRESET_ROLES), verbs: ['bind'] }])
     expect(JSON.stringify(rules)).not.toContain('cluster-admin')
-    expect(rules.filter(rule => rule.resources.includes('clusterrolebindings')).flatMap(rule => rule.verbs)).toEqual(['list'])
-    expect(rules.some(rule => rule.verbs.some(verb => ['escalate', 'impersonate', '*'].includes(verb)))).toBe(false)
-    expect(rules.some(rule => ['roles', 'clusterroles'].some(resource => rule.resources.includes(resource)) && rule.verbs.some(verb => verb !== 'bind'))).toBe(false)
+    // UAM-3a D4: besides the existing verbs, only read-only `get` by name on its own setup objects (drift detection).
+    const reads = rules.filter(rule => rule.verbs.includes('get') && !rule.resources.includes('namespaces'))
+    expect(reads.every(rule => rule.verbs.length === 1 && rule.resourceNames?.length)).toBe(true)
+    expect(reads.flatMap(rule => rule.resourceNames)).not.toContain('cluster-admin')
+    expect(rules.filter(rule => rule.resources.includes('clusterrolebindings') && !rule.resourceNames).flatMap(rule => rule.verbs)).toEqual(['list'])
+    expect(rules.some(rule => rule.verbs.some(verb => ['escalate', 'impersonate', '*', 'update', 'patch'].includes(verb)))).toBe(false)
+    expect(rules.some(rule => ['roles', 'clusterroles'].some(resource => rule.resources.includes(resource)) && rule.verbs.some(verb => !['bind', 'get'].includes(verb)))).toBe(false)
+    expect(rules.some(rule => rule.resources.some(resource => resource.startsWith('validatingadmissionpolic')) && rule.verbs.some(verb => verb !== 'get'))).toBe(false)
     // ServiceAccount writes only in openkubes-access; RoleBinding writes create/delete only (never update).
     expect(find(objects, 'Role', 'console-writer')).toMatchObject({ metadata: { namespace: 'openkubes-access' },
-      rules: [{ apiGroups: [''], resources: ['serviceaccounts'], verbs: ['create', 'delete', 'list'] }] })
+      rules: [{ apiGroups: [''], resources: ['serviceaccounts'], verbs: ['create', 'delete', 'list'] },
+        { apiGroups: ['rbac.authorization.k8s.io'], resources: ['roles', 'rolebindings'], resourceNames: ['credential-issuer', 'console-writer'], verbs: ['get'] }] })
     expect(rules.find(rule => rule.resources.includes('rolebindings'))!.verbs).toEqual(['create', 'delete', 'list'])
     expect(subjectsOf(objects, 'openkubes-access-writer')).toEqual([{ kind: 'ServiceAccount', name: 'console-writer', namespace: 'openkubes-system' }])
+  })
+
+  it('OK-275: the issuer guards enforce the cluster\'s own audience; a malformed audience renders nothing', () => {
+    const custom = renderAccessSetup({ audience: 'https://kubernetes.default.svc' })
+    const guards = JSON.stringify([find(custom, 'ValidatingAdmissionPolicy', 'openkubes-issuer-token-guard'), find(custom, 'ValidatingAdmissionPolicy', 'openkubes-access-issuer-guard')])
+    expect(guards).toContain('https://kubernetes.default.svc\\"]')
+    expect(guards).not.toContain('svc.cluster.local')
+    for (const audience of ['', 'a,b', 'two words', 'x'.repeat(256)]) expect(() => renderAccessSetup({ audience })).toThrow('Invalid token audience.')
   })
 
   it('the issuer may review in every namespace and mint only in openkubes-access; no RBAC verbs', () => {

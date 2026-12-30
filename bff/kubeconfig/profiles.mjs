@@ -50,6 +50,9 @@ const ca = (value) => {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const DNS_LABEL = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/
 export const API_AUDIENCE = 'https://kubernetes.default.svc.cluster.local'
+// OK-275 (ADR-052 §16.9): one audience per cluster, the API server's own (k3s, managed services and custom issuers use
+// others). Printable, no whitespace or commas, at most 255 characters; the default stays the in-cluster API audience.
+export const validAudience = value => typeof value === 'string' && /^[\x21-\x2b\x2d-\x7e]{1,255}$/.test(value)
 const exactKeys = (value, required, optional = []) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid()
   const keys = Object.keys(value)
@@ -116,7 +119,7 @@ function nativeIssuer(value, route) {
   if (typeof value.enabled !== 'boolean') throw invalid()
   if (typeof value.seedFile !== 'string' || !value.seedFile.startsWith('/') || hasControls(value.seedFile)) throw invalid()
   const audience = value.audience ?? API_AUDIENCE
-  if (audience !== API_AUDIENCE) throw invalid()
+  if (!validAudience(audience)) throw invalid()
   // One Native Access kubeconfig lifetime policy (Super Admin and Developer alike): 10 min–1 h, default 1 h.
   const lifetimeSeconds = value.lifetimeSeconds ?? CREDENTIAL_MAX_SECONDS
   if (!Number.isInteger(lifetimeSeconds) || lifetimeSeconds < 600 || lifetimeSeconds > CREDENTIAL_MAX_SECONDS) throw invalid()

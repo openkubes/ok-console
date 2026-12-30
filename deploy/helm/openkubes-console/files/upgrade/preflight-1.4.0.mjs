@@ -11,6 +11,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 
 const DIRECTORY = /^oidc-user-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -41,7 +42,7 @@ export async function legacyRecords(client) {
   const { rows: [{ subjects }] } = await client.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'ok_console' AND table_name = 'access_assignments' AND column_name = 'subject_id') AS subjects`)
   const { rows } = await client.query(`SELECT environment_id, tenant_id, cluster_id, identity_id, count(*)::int AS records,
-      min(created_at) AS since
+      min(created_at) AS since, bool_and(state = 'Revoking') AS revoking
     FROM ok_console.access_assignments
     WHERE method = 'OIDC' AND state <> 'Revoked'${subjects ? ' AND subject_id IS NULL' : ''}
     GROUP BY environment_id, tenant_id, cluster_id, identity_id
@@ -51,14 +52,17 @@ export async function legacyRecords(client) {
 
 // review: a subjects.json entry (the operator confirms it still names the person who received the access);
 // shared: an entry several subjects sign in as (they all hold its access); orphaned: no entry signs in as the identity
-// (if one is added later, it receives the access); directory: bound to its directory entry's subject, no action.
+// (if one is added later, it receives the access); removing: removal already requested (1.4.0), it only completes;
+// directory: bound to its directory entry's subject, no action. A subjects.json entry wins at sign-in, also one named
+// like a directory identity, so entries are checked first.
 export function assess(rows, entries) {
   return rows.map(row => {
     const named = entries.get(row.identity_id) ?? []
-    const finding = DIRECTORY.test(row.identity_id) ? 'directory'
+    const finding = row.revoking ? 'removing'
       : named.length > 1 ? 'shared'
         : named.length === 1 ? 'review'
-          : 'orphaned'
+          : DIRECTORY.test(row.identity_id) ? 'directory'
+            : 'orphaned'
     return { finding, ...row, named }
   })
 }
@@ -67,6 +71,7 @@ const ACTION = {
   review: 'Confirm that this entry still names the person who received this access. If it was pointed at someone else since then, remove the access before upgrading.',
   shared: 'Several people sign in as this entry and all hold this access. Give each person an entry of their own and remove this access before upgrading.',
   orphaned: 'No subjects.json entry signs in as this identity any more. Remove this access before upgrading: an entry added later under this name would receive it.',
+  removing: 'Removal already requested: let it complete (the cluster must be reachable) before upgrading.',
   directory: 'No action: bound to the subject of its directory entry.',
 }
 
@@ -85,14 +90,22 @@ export function report({ schema, findings }) {
   return { lines, code: open.length ? 3 : 0 }
 }
 
-export async function preflight({ env = process.env, read = path => readFile(path, 'utf8'), pg } = {}) {
-  const url = await read(required(env, 'OK_CONSOLE_POSTGRES_URL_FILE'))
-  const loopback = env.OK_CONSOLE_POSTGRES_ALLOW_INSECURE_LOOPBACK === 'true'
-  const ssl = loopback ? false : { ca: await read(required(env, 'OK_CONSOLE_POSTGRES_CA_FILE')), rejectUnauthorized: true }
+// The installed Console's own connection rules (exported since 1.2.7): URL secret without ssl parameters, TLS with the
+// CA, plaintext only to loopback when allowed.
+const runtimeConnection = async (env) => {
+  const app = env.OK_PREFLIGHT_APP ?? '/app'
+  const { postgresConnection } = await import(pathToFileURL(`${app}/bff/security/runtime.mjs`).href)
+  return postgresConnection(env)
+}
+
+export async function preflight({ env = process.env, read = path => readFile(path, 'utf8'), pg, connection = runtimeConnection } = {}) {
+  required(env, 'OK_CONSOLE_POSTGRES_URL_FILE')
+  const { connectionString, ssl } = await connection(env)
   const mappings = env.OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE ? await read(env.OK_CONSOLE_OIDC_SUBJECT_MAPPINGS_FILE) : undefined
   const entries = entriesOf(mappings)
-  const driver = pg ?? createRequire(env.OK_PREFLIGHT_PACKAGE ?? '/app/package.json')('pg')
-  const client = new driver.Client({ connectionString: url.trim(), ssl, application_name: 'ok-console-upgrade-preflight' })
+  const driver = pg ?? createRequire(`${env.OK_PREFLIGHT_APP ?? '/app'}/package.json`)('pg')
+  const client = new driver.Client({ connectionString, ssl, application_name: 'ok-console-upgrade-preflight',
+    connectionTimeoutMillis: 10_000, statement_timeout: 15_000, query_timeout: 20_000 })
   await client.connect()
   try {
     await client.query('SET default_transaction_read_only = on')
@@ -110,7 +123,9 @@ if (!globalThis.__okConsolePreflightImport) {
     process.exitCode = code
   } catch (error) {
     // Never echo driver errors: they can carry connection details.
-    console.log(`ERROR  ${error instanceof PreflightError ? error.message : `The database check failed (${error?.code ?? 'unknown'}).`}`)
+    // The runtime's configuration errors carry fixed texts without values.
+    const known = error instanceof PreflightError || error?.name === 'SessionRuntimeConfigurationError' || error?.constructor?.name === 'SessionRuntimeConfigurationError'
+    console.log(`ERROR  ${known ? error.message : `The database check failed (${error?.code ?? 'unknown'}).`}`)
     process.exitCode = 1
   }
 }

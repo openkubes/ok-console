@@ -18,11 +18,12 @@ set in one process, so it needs exactly one Console process, also during upgrade
 {{- /* Release preparation for 1.4.0 (mandatory upgrade preflight): an upgrade from Console 1.3.0 or earlier needs
 files/upgrade/preflight-1.4.0.sh run against the installed release and its findings resolved: single sign-on Native Access
 granted before 1.4.0 (which 1.4.0 binds to whoever signs in as the entry) and anything that runs several Console
-processes. `lookup` reads only this release's own Deployment and finds nothing in `helm template` or a client dry run. */ -}}
+processes. `lookup` reads only this release's own Deployment and finds nothing in `helm template` or a client dry run,
+and `helm rollback` does not render templates: the README says to roll forward with `helm upgrade`. */ -}}
 {{- with lookup "apps/v1" "Deployment" .Release.Namespace (include "okc.console" .) -}}
 {{- $from := toString (dig "metadata" "labels" "app.kubernetes.io/version" "" .) -}}
 {{- $old := true -}}
-{{- if regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+" $from -}}{{- $old = semverCompare "<1.4.0-0" $from -}}{{- end -}}
+{{- if regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $from -}}{{- $old = semverCompare "<1.4.0-0" $from -}}{{- end -}}
 {{- if and $old (ne (toString (dig "preflight" "" (default dict $.Values.upgrade))) "1.4.0") -}}
 {{- fail (printf "Upgrading from Console %s to 1.4.0 needs the upgrade preflight: run files/upgrade/preflight-1.4.0.sh from this chart against the installed release, resolve its findings, then upgrade with --set upgrade.preflight=1.4.0." (default "unknown" $from)) -}}
 {{- end -}}

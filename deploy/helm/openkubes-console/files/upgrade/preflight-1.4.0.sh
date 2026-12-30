@@ -5,13 +5,18 @@
 #   preflight-1.4.0.sh --namespace NAMESPACE [--release RELEASE] [--context CONTEXT] [--console-managed true|false]
 #
 # --console-managed: the nativeAccess.consoleManaged value you will upgrade with (default true).
-# Needs: kubectl get on Deployments and HorizontalPodAutoscalers, and pods/exec into the Console pod.
+# Needs, in the namespace: get and list on deployments, horizontalpodautoscalers and pods, and create on pods/exec.
+# It is a snapshot: do not grant access or change subjects.json between the preflight and the upgrade.
 # Exit codes: 0 pass, 3 review needed, 2 incompatible (the upgrade would fail or run two Console processes),
 # 1 a check could not run.
 set -uo pipefail
 
 namespace='' release='ok-console' context='' managed_value='true'
+usage() { echo "Usage: $0 --namespace NAMESPACE [--release RELEASE] [--context CONTEXT] [--console-managed true|false]" >&2; exit 1; }
 while [ $# -gt 0 ]; do
+  case "$1" in
+    --namespace|-n|--release|-r|--context|--console-managed) [ $# -ge 2 ] || usage ;;
+  esac
   case "$1" in
     --namespace|-n) namespace="${2:-}"; shift 2 ;;
     --release|-r) release="${2:-}"; shift 2 ;;
@@ -21,10 +26,7 @@ while [ $# -gt 0 ]; do
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
-if [ -z "$namespace" ] || { [ "$managed_value" != true ] && [ "$managed_value" != false ]; }; then
-  echo "Usage: $0 --namespace NAMESPACE [--release RELEASE] [--context CONTEXT] [--console-managed true|false]" >&2
-  exit 1
-fi
+if [ -z "$namespace" ] || [ -z "$release" ] || { [ "$managed_value" != true ] && [ "$managed_value" != false ]; }; then usage; fi
 
 here="$(cd "$(dirname "$0")" && pwd)"
 k=(kubectl -n "$namespace")
@@ -33,7 +35,10 @@ failed=0 incompatible=0 review=0
 
 echo "OpenKubes Console 1.4.0 upgrade preflight: release $release in namespace $namespace"
 selector="app.kubernetes.io/name=openkubes-console,app.kubernetes.io/instance=$release,app.kubernetes.io/component=console"
-deployment="$("${k[@]}" get deployment -l "$selector" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)"
+if ! deployment="$("${k[@]}" get deployment -l "$selector" -o jsonpath='{.items[0].metadata.name}')"; then
+  echo "ERROR  Could not list Deployments in $namespace (see the kubectl message above)."
+  exit 1
+fi
 if [ -z "$deployment" ]; then
   echo "ERROR  No Console Deployment of release $release found in namespace $namespace."
   exit 1
@@ -52,7 +57,7 @@ if [ "$local_identity" = true ] && [ "$profile" != ok-kubernetes-dev ] && [ "$ma
     echo "BLOCK  $deployment runs $replicas replicas. Upgrade with replicaCount: 1, or keep several replicas with nativeAccess.consoleManaged: false (see the chart README, Several replicas)."
     incompatible=1
   fi
-  if hpas="$("${k[@]}" get horizontalpodautoscalers -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.scaleTargetRef.kind}{" "}{.spec.scaleTargetRef.name}{"\n"}{end}' 2>/dev/null)"; then
+  if hpas="$("${k[@]}" get horizontalpodautoscalers -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.scaleTargetRef.kind}{" "}{.spec.scaleTargetRef.name}{"\n"}{end}')"; then
     while read -r name kind target; do
       if [ "$kind" = Deployment ] && [ "$target" = "$deployment" ]; then
         echo "BLOCK  HorizontalPodAutoscaler $name scales $deployment. Remove it, or upgrade with nativeAccess.consoleManaged: false."

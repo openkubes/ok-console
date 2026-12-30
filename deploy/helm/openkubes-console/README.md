@@ -451,7 +451,8 @@ authenticator code. Readiness, renewal, rotation, removal states and Disable are
 
 The chart refuses an upgrade from Console 1.3.0 or earlier until you run the upgrade preflight it ships and confirm it
 with `upgrade.preflight: "1.4.0"`. New installations and upgrades from 1.4.0 or later do not need it. The preflight
-only reads. It needs `get` on Deployments and HorizontalPodAutoscalers and `pods/exec` into the Console pod:
+only reads. It needs, in the release namespace, `get` and `list` on deployments, horizontalpodautoscalers and pods, and
+`create` on pods/exec:
 
     helm pull oci://ghcr.io/openkubes/charts/ok-console --version 1.4.0 --untar
     bash ok-console/files/upgrade/preflight-1.4.0.sh --namespace NAMESPACE --release RELEASE
@@ -471,8 +472,14 @@ It checks two things:
   whose entry no longer exists (an entry added later under that name would receive it). Directory users (signed in
   without a `subjects.json` entry) are already tied to their subject.
 
-Exit codes: 0 pass, 3 review needed, 2 incompatible, 1 a check could not run. After `helm rollback` to 1.3.0, rolling
-forward needs the preflight again.
+Exit codes: 0 pass, 3 review needed, 2 incompatible, 1 a check could not run.
+
+- The preflight is a snapshot of the installed release: grant no access and leave `subjects.json` unchanged between
+  the preflight and the upgrade, and do not change `subjects.json` in the same upgrade.
+- The guard runs only when Helm renders against the cluster (`helm upgrade`, `helm upgrade --dry-run=server`). After
+  `helm rollback` to 1.3.0, roll forward with `helm upgrade` and a new preflight, never with `helm rollback` to a 1.4.0
+  revision (Helm does not render templates on rollback). Pipelines that only run `helm template` (for example Argo
+  CD) skip the guard: run the preflight yourself before syncing 1.4.0.
 
 ### Console access (Console 1.3.0)
 

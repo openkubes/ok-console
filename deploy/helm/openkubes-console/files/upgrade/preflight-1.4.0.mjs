@@ -81,7 +81,7 @@ export function report({ schema, findings }) {
       + ` since ${new Date(item.since).toISOString()})${who ? `: subjects.json names ${who}` : ''}`)
     lines.push(`       ${ACTION[item.finding]}`)
   }
-  if (open.length) lines.push(`${open.length} access record group${open.length === 1 ? '' : 's'} to review. Remove access in Local Users → Cluster access, or confirm each entry, then run the preflight again.`)
+  if (open.length) lines.push(`${open.length} access record group${open.length === 1 ? '' : 's'} to review. Remove access in Users → Cluster access, or confirm each entry, then run the preflight again.`)
   return { lines, code: open.length ? 3 : 0 }
 }
 

@@ -339,6 +339,8 @@ describe('owner script', () => {
     } finally { rmSync(dir, { recursive: true, force: true }) }
     expect(script.indexOf('kube-system -o jsonpath')).toBeLessThan(script.indexOf('kubectl apply'))
     expect(script).toContain('-H @"$WORK/header"')
+    expect(script).toContain('${CONSOLE_CA_FILE:+--cacert "$CONSOLE_CA_FILE"}')
+    expect(script).toContain('if [ "$status" != 202 ]; then')
     expect(script).toContain('--data-urlencode "issuerToken@$WORK/issuer"')
     expect(script).not.toMatch(/Bearer \$\(/)
     expect(script).toContain("trap 'rm -rf \"$WORK\"' EXIT INT TERM")

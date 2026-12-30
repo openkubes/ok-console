@@ -43,7 +43,9 @@ Each row also shows where the credentials come from: *managed by the Console* or
      to the Console. The code and the tokens never appear on a command line.
 
    `API_SERVER=https://…` and `API_CA_FILE=…` override the URL and CA the Console should use, for example when the
-   Console reaches the API server under another name than `kubectl` does.
+   Console reaches the API server under another name than `kubectl` does. `CONSOLE_CA_FILE=…` names the CA to trust for the
+   Console's own HTTPS certificate when it comes from a private CA. When the Console refuses the submission, the script
+   prints the reason.
 4. **The Console verifies the submission** before storing anything. It refuses, and shows the reason, when:
    - token claims do not match the issuer and writer ServiceAccounts, carry another audience, live longer than one
      hour or have less than 45 minutes left;

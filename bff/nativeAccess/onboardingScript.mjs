@@ -26,7 +26,8 @@ export function onboardingScript({ origin, code, cluster, audience, expiresAt, s
 # A Super Admin then reviews and approves the submission in the Console. The code expires at ${expiresAt}.
 #
 # Overrides (environment): API_SERVER (the API server URL the Console reaches, default: the current context's),
-# API_CA_FILE (a PEM file with the API server's CA, default: kube-public/kube-root-ca.crt).
+# API_CA_FILE (a PEM file with the API server's CA, default: kube-public/kube-root-ca.crt), CONSOLE_CA_FILE (a PEM file
+# to trust the Console's HTTPS certificate when it comes from a private CA).
 set -eu
 umask 077
 
@@ -68,12 +69,17 @@ if [ -n "\${API_CA_FILE:-}" ]; then cp "$API_CA_FILE" "$WORK/ca"; else
   kubectl -n kube-public get configmap kube-root-ca.crt -o jsonpath='{.data.ca\\.crt}' > "$WORK/ca"; fi
 
 echo "Submitting to $CONSOLE: API server $API_SERVER, issuer $ISSUER_UID, writer $WRITER_UID."
-curl -fsS -X POST "$CONSOLE/api/console/v0/native-access/onboarding/submit" \\
+status=$(curl -sS \${CONSOLE_CA_FILE:+--cacert "$CONSOLE_CA_FILE"} -o "$WORK/response" -w '%{http_code}' \\
+  -X POST "$CONSOLE/api/console/v0/native-access/onboarding/submit" \\
   -H @"$WORK/header" \\
   --data-urlencode "issuerToken@$WORK/issuer" --data-urlencode "writerToken@$WORK/writer" \\
   --data-urlencode "issuerUid=$ISSUER_UID" --data-urlencode "writerUid=$WRITER_UID" --data-urlencode "superAdminUid=$SUPER_ADMIN_UID" \\
-  --data-urlencode "apiServer=$API_SERVER" --data-urlencode "apiCa@$WORK/ca" --data-urlencode "audience=$AUDIENCE"
-echo
+  --data-urlencode "apiServer=$API_SERVER" --data-urlencode "apiCa@$WORK/ca" --data-urlencode "audience=$AUDIENCE")
+if [ "$status" != 202 ]; then
+  echo "The Console did not accept the submission (HTTP $status): $(cat "$WORK/response")" >&2
+  echo "A refused or expired code is used up: ask a Super Admin to start the onboarding again." >&2
+  exit 1
+fi
 echo "Submitted. A Super Admin must now review and approve it in the Console (Users → Cluster access)."
 `
 }

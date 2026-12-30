@@ -10,6 +10,10 @@ Nothing is registered for it, and you must not register it again. Its identity i
 pinned in the chart with `producer.clusterUid`. Every observation of the bundled observer is checked against that UID
 over the chart's mutual TLS.
 
+From Console 1.4.0 the Local Cluster can also be set up from **Users → Cluster access** with the onboarding script
+([native-access-onboarding.md](native-access-onboarding.md)) instead of the profile described below. Use one of the
+two, not both: a cluster has exactly one credential source.
+
 ## What you need
 
 - Console chart 0.1.4 or later, with Local identity (for the Super Admin) and optionally OIDC for federated users.

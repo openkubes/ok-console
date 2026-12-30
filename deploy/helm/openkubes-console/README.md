@@ -424,6 +424,24 @@ every 30 seconds, without a restart. Until the issuer is ready again, kubeconfig
 kubeconfigs keep working until they expire. This stays an open release gate (OK-269) until independently qualified.
 Use `accessProfiles` only for evaluation until then.
 
+### Native Access on every cluster (Console 1.4.0)
+
+A Local Super Admin sets up Native Access for any activated cluster (Local, Pull or Outbound) from **Users → Cluster
+access**, without a profile file or a restart: the Console generates a script with a single-use code, the cluster
+owner runs it with their own credential, and a Super Admin reviews and approves the verified result with password and
+authenticator code. Readiness, renewal, rotation, removal states and Disable are described in
+`docs/install/native-access-onboarding.md`.
+
+- The Console must reach each cluster's API server directly. Allow it with `networkPolicy.extraEgress`; the Console
+  never changes network policy.
+- Native Access needs one Console replica (`replicaCount: 1`).
+- Clusters in `accessProfiles` keep working unchanged and are not offered for onboarding (one credential source per
+  cluster).
+- Migrations 036 and 037 add the onboarding tables and the subject columns of assignments. `helm rollback` to 1.3.0
+  leaves them in place and ignores them: clusters set up from the Console have no Native Access until rolling forward;
+  profile-file clusters are not affected.
+- Native Access on further production clusters waits for the open qualification gates (OK-269, OK-275).
+
 ### Console access (Console 1.3.0)
 
 A Local Super Admin assigns what a user sees in the Console under **Users → Console access**. The steps are: choose a

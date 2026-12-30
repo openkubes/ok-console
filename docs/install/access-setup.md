@@ -6,6 +6,11 @@ owner, apply with your own credentials (ADR-046 amendment *final access model*).
 registrations, and for the Local Cluster the Console runs on ([local-cluster-native-access.md](local-cluster-native-access.md)),
 which needs no registration.
 
+From Console 1.4.0 the usual way is the **onboarding script** the Console generates for each cluster: it checks the
+cluster, applies this access setup and hands the Console its credentials for a Super Admin to approve
+([native-access-onboarding.md](native-access-onboarding.md)). Rendering and applying it by hand, as below, stays
+supported for clusters configured through the profile file.
+
 ## Render and apply
 
 ```sh
@@ -16,7 +21,9 @@ kubectl apply -f access-setup.yaml                            # with your cluste
 ```
 
 Options: `--protected kube-system,kube-public,…,openkubes-*` (must match the Console's `OK_CONSOLE_PROTECTED_NAMESPACES`;
-entries ending in `*` are prefixes) and `--console-namespace <ns>` (the Console's own namespace, always protected).
+entries ending in `*` are prefixes), `--console-namespace <ns>` (the Console's own namespace, always protected) and
+`--audience <aud>` (the API server's token audience when it is not `https://kubernetes.default.svc.cluster.local`;
+check with `kubectl create token default -n kube-public` and read the token's `aud` claim).
 The output is a stream of JSON documents, which `kubectl` reads like YAML. Review it before applying.
 
 Then give the Console the issuer and writer identities (their ServiceAccount UIDs and one-hour seed tokens) through
@@ -28,13 +35,13 @@ its kubeconfig profile, as for any native cluster (`nativeIssuer`, `nativeIssuer
 | Object | Grants |
 |---|---|
 | `openkubes-system/console-issuer` | Create anchor Secrets and Secret-bound tokens for ServiceAccounts in `openkubes-access`; renew its own token; `create localsubjectaccessreviews` in every namespace (yes/no questions about mapped identities, no object access). |
-| `openkubes-system/console-writer` | Create/delete ServiceAccounts in `openkubes-access`; create/delete RoleBindings in any namespace, `bind` only `openkubes-access-viewer` and `openkubes-access-editor`; read namespaces, RoleBindings and ClusterRoleBindings (to report where Editor is unsafe). No ClusterRoleBinding writes, no Role/ClusterRole writes, no `escalate`, never `cluster-admin`. |
+| `openkubes-system/console-writer` | Create/delete ServiceAccounts in `openkubes-access`; create/delete RoleBindings in any namespace, `bind` only `openkubes-access-viewer` and `openkubes-access-editor`; read namespaces, RoleBindings and ClusterRoleBindings (to report where Editor is unsafe); `get` by name, read-only, on the access setup's own objects (its ClusterRoles, ClusterRoleBindings, Roles, RoleBindings, the issuer and writer ServiceAccounts and the admission policies), so the Console can report a changed setup. No ClusterRoleBinding writes, no Role/ClusterRole writes, no `escalate`, never `cluster-admin`. |
 | `ClusterRole openkubes-access-viewer` | get/list/watch on pods, pods/log, deployments, replicasets, statefulsets, daemonsets, services, jobs, cronjobs, PVCs, events, configmaps, ingresses, HPAs, quotas, limit ranges, KubeVirt VirtualMachines. No Secrets, exec, attach, port-forward or RBAC. |
 | `ClusterRole openkubes-access-editor` | Viewer plus get/list/watch/create/update/patch/delete on workloads (deployments, statefulsets, daemonsets, replicasets, jobs, cronjobs), pods, services, configmaps, Secrets and HPAs, and the scale subresources. PVCs and ingresses stay read-only: a PVC can claim a pre-provisioned PersistentVolume by name, and ingress annotations are inputs to cluster-wide ingress controllers. Together: ordinary `kubectl apply/edit/patch/scale/rollout restart/delete`. Never RBAC, ServiceAccounts, namespaces, CRDs, exec/attach/port-forward/ephemeral containers, endpoints or platform controllers (Argo CD, Flux, Crossplane, cert-manager). |
 | `ValidatingAdmissionPolicy openkubes-access-writer-guard` | Whatever RBAC allows, the writer may only create Console-labelled `ok-dev-*` ServiceAccounts in `openkubes-access` and Console-labelled RoleBindings of exactly one such ServiceAccount to a preset, never in a protected namespace, Editor only where the namespace enforces Pod Security `restricted`; never UPDATE, never ClusterRoleBindings. |
 | `ValidatingAdmissionPolicy openkubes-access-preset-guard` | Whoever writes: a preset RoleBinding never lands in a protected namespace, and Editor only where Pod Security `restricted` is enforced. |
 | `ValidatingAdmissionPolicy openkubes-access-developer-workloads` | For requests by Console-managed Developer identities (`system:serviceaccount:openkubes-access:ok-dev-*`): Pods and workload templates run as the namespace `default` ServiceAccount or one you list as developer-usable; no projected ServiceAccount token for a custom audience unless the ServiceAccount is usable (the default-audience token Kubernetes injects, as with automounting, is allowed); no `spec.externalIPs` on Services; no ServiceAccount token Secrets. Every such write is re-checked against the namespace: never in a protected namespace, only where Pod Security `restricted` is enforced (a relabelled namespace is fenced at once). |
-| `ValidatingAdmissionPolicy openkubes-issuer-token-guard` | Every token for `openkubes-system/console-issuer` or `console-writer`, whoever requests it (your seed, the Console's self-renewal), carries exactly the API audience and lives at most one hour. |
+| `ValidatingAdmissionPolicy openkubes-issuer-token-guard` | Every token for `openkubes-system/console-issuer` or `console-writer`, whoever requests it (your seed, the Console's self-renewal), carries exactly the API audience (or the `--audience` value) and lives at most one hour. |
 | `ValidatingAdmissionPolicy openkubes-access-issuer-guard` | For the issuer's own requests in `openkubes-access`: tokens only for Console ServiceAccounts (`ok-dev-*`, `ok-super-admin`), with exactly the API audience, at most one hour, and bound to that ServiceAccount's anchor Secret (`<serviceaccount>-cred-<32 hex>`; Kubernetes checks the anchor's UID). Secrets only as empty Opaque anchors of that shape, created and deleted, never updated. A leaked issuer credential therefore cannot mint unbound, long-lived or foreign tokens. File-mapped (GitOps) Developer ServiceAccounts in `nativeIssuer.accounts` must therefore be named `ok-dev-<name>` (not the Console's own `ok-dev-<12 hex>` shape); the Console refuses other names at startup, and the developer-workloads guard covers them too. |
 | `ValidatingAdmissionPolicy openkubes-access-no-token-secrets` | Whoever writes: no ServiceAccount token Secret (a non-expiring legacy token) in `openkubes-access`. |
 | Optional: `ClusterRoleBinding openkubes-super-admin` | Only with `--super-admin-cluster-admin`: `cluster-admin` for `openkubes-access/ok-super-admin`. Every enabled Super Admin of the tenant then downloads a native kubeconfig for that ServiceAccount (each issuance audited per user and grant). The Console's writer can never create or change this binding. |

@@ -4,6 +4,8 @@ Plugin-free Developer kubeconfigs from native, Secret-bound ServiceAccount token
 
 The feature is optional and enabled per cluster. It is independent of the OIDC kubeconfig, the Local Access Gateway and OpenKubes provisioning.
 
+From Console 1.4.0 a cluster can instead be onboarded from the Console (ADR-Platform-052 §16, `bff/nativeAccess/onboarding.mjs`): its profile is stored in `ok_console.native_cluster_profiles` and joins the file profiles in one live, validated set (`bff/nativeAccess/liveProfiles.mjs`) without a restart. See [../install/native-access-onboarding.md](../install/native-access-onboarding.md).
+
 ## Cluster side (platform administrator, GitOps)
 
 Apply the reviewed cluster policy:

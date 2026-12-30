@@ -126,11 +126,11 @@ describe('Console access (Super Admin)', () => {
   it('UAM-1 M6: lists single sign-on users and moves a subjects.json entry only when the Console reproduces it exactly', async () => {
     const reader = { key: 'oidc:reader-row', displayName: 'Reader', source: 'Federated' as const, origins: ['configuration', 'signed-in'] as Array<'configuration' | 'signed-in'>,
       enabled: true, lastSignInAt: '2026-12-30T04:00:00Z', email: 'reader@example.test', nativeIdentity: { method: 'OIDC' as const, identityId: 'reader' },
-      configuration: { permissions: ['platform.read', 'clusters.read', 'evidence.read', 'visibility.all'], blockers: [] } }
+      configuration: { permissions: ['platform.read', 'clusters.read', 'evidence.read', 'visibility.all'], seesAllClusters: true, blockers: [] } }
     const admin = { key: 'config:ops-admin', displayName: 'Ops Admin', source: 'Federated' as const, origins: ['configuration'] as Array<'configuration'>, enabled: true,
-      configuration: { permissions: ['platform.read', 'clusters.read', 'evidence.read', 'inventory.all'], blockers: [{ code: 'MORE_THAN_CONSOLE_ACCESS' as const, permissions: ['inventory.all'] }] } }
+      configuration: { permissions: ['platform.read', 'clusters.read', 'evidence.read', 'inventory.all'], seesAllClusters: false, blockers: [{ code: 'MORE_THAN_CONSOLE_ACCESS' as const, permissions: ['inventory.all'] }] } }
     const tied = { key: 'config:kube', displayName: 'Kube User', source: 'Federated' as const, origins: ['configuration'] as Array<'configuration'>, enabled: true,
-      configuration: { permissions: ['platform.read', 'clusters.read', 'evidence.read'], blockers: [{ code: 'NATIVE_ACCESS' as const }, { code: 'NO_CONSOLE_ACCESS' as const }] } }
+      configuration: { permissions: ['platform.read', 'clusters.read', 'evidence.read'], seesAllClusters: false, blockers: [{ code: 'NATIVE_ACCESS' as const }, { code: 'NO_CONSOLE_ACCESS' as const }] } }
     const directory: ConsoleAccessView = { ...view, users: [...view.users, reader, admin, tied], grants: [...view.grants,
       { id: 'g-r', user: 'oidc:reader-row', displayName: 'Reader', source: 'Federated', clusterId: '*', namespaceScope: 'All', namespaces: [], level: 'Viewer', state: 'Active', createdAt: '2026-12-30T03:00:00Z' }] }
     const moved: ConsoleAccessView = { ...directory, users: directory.users.map(item => item.key === 'oidc:reader-row'

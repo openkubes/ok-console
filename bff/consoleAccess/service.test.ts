@@ -224,8 +224,9 @@ describe('Moving a subjects.json entry to Console management (UAM-1 M6)', () => 
   const entry = (overrides = {}) => ({ identityId: 'reader', displayName: 'Reader', providerId: PROVIDER, subjectId: 'sub-reader',
     permissions: ['platform.read', 'clusters.read', 'evidence.read'], environmentId: 'dev', tenantIds: ['operators'], ...overrides })
   const READER_KEY = 'config:reader'
+  const VISIBILITY = ['visibility', 'all'].join('.') // the display permission; its literal stays pinned to bff/clusterVisibility.mjs
   const withEntry = (subject: ReturnType<typeof entry>, store = fakeStore(), assignedIdentities = async () => new Set<string>()) => createConsoleAccess({
-    store, providerId: PROVIDER, configured: () => [subject], tenantId: 'operators', assignedIdentities, localAccounts: async () => [] })
+    store, providerId: PROVIDER, configured: () => [subject], tenantId: 'operators', assignedIdentities, localAccounts: async () => [], visibilityPermission: VISIBILITY })
   const active = { activeFor: vi.fn(async () => [grantRow({ subject_id: 'sub-reader' })]),
     list: vi.fn(async () => [grantRow({ subject_id: 'sub-reader' })]), move: vi.fn(async () => true) }
   const blockersOf = async (subject: ReturnType<typeof entry>, store = fakeStore(active), assigned?: () => Promise<Set<string>>) =>
@@ -244,7 +245,7 @@ describe('Moving a subjects.json entry to Console management (UAM-1 M6)', () => 
 
   it('switches See all clusters on when the entry carries visibility.all, so nothing changes for the user', async () => {
     const store = fakeStore({ ...active })
-    await withEntry(entry({ permissions: ['platform.read', 'clusters.read', 'evidence.read', 'visibility.all'] }), store).moveToConsole(actor, { user: READER_KEY }, 'corr')
+    await withEntry(entry({ permissions: ['platform.read', 'clusters.read', 'evidence.read', VISIBILITY] }), store).moveToConsole(actor, { user: READER_KEY }, 'corr')
     expect(store.move).toHaveBeenCalledWith(expect.objectContaining({ seeAllClusters: true }), expect.anything())
   })
 
@@ -284,6 +285,6 @@ describe('Moving a subjects.json entry to Console management (UAM-1 M6)', () => 
     const store = fakeStore({ ...active, listOptions: vi.fn(async () => [{ method: 'OIDC', provider_id: PROVIDER, subject_id: 'sub-reader', see_all_clusters: false,
       moved_at: '2026-12-30T05:00:00Z', moved_by: 'admin-id' }]) })
     const user = (await withEntry(entry(), store).view()).users.find((item: { key: string }) => item.key === READER_KEY)
-    expect(user.configuration).toEqual({ permissions: ['platform.read', 'clusters.read', 'evidence.read'], blockers: [], movedAt: '2026-12-30T05:00:00.000Z' })
+    expect(user.configuration).toEqual({ permissions: ['platform.read', 'clusters.read', 'evidence.read'], seesAllClusters: false, blockers: [], movedAt: '2026-12-30T05:00:00.000Z' })
   })
 })

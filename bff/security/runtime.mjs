@@ -426,6 +426,7 @@ export const createSessionRuntime = async ({
     providerId: env.OK_CONSOLE_OIDC_ENABLED === 'true' ? env.OK_CONSOLE_OIDC_PROVIDER_ID : undefined,
     configured: () => directoryFederated,
     tenantId,
+    visibilityPermission: VISIBILITY_PERMISSION,
     // UAM-1 M6: Native Access of every kind (file, Console-owned, Local Gateway) is keyed by the configured identity, so
     // an entry holding any stays in subjects.json. Read at call time: the list is wired after cluster profiles load.
     assignedIdentities: async () => new Set((await assignments()).filter(item => item.method === 'OIDC').map(item => item.identityId)),

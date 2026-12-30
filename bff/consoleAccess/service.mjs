@@ -83,9 +83,9 @@ export const effectiveGrants = rows => rows.map(row => ({
 
 // UAM-1 M6 (ADR-Platform-052 §10): what a subjects.json entry may carry to move to Console management without any change
 // of effective access (F3). Console access always gives exactly CONSOLE_ACCESS_PERMISSIONS within its grants; See all
-// clusters reproduces visibility.all. Everything else (inventory.all, settings, registration) has no Console access
-// equivalent, so such an entry stays in subjects.json.
-const MOVABLE_PERMISSIONS = new Set([...CONSOLE_ACCESS_PERMISSIONS, 'visibility.all'])
+// clusters reproduces the display permission the runtime names (visibilityPermission; the literal stays pinned to its
+// module). Everything else (inventory.all, settings, registration) has no Console access equivalent, so such an entry
+// stays in subjects.json.
 
 /**
  * @param store       createConsoleAccessStore
@@ -95,8 +95,11 @@ const MOVABLE_PERMISSIONS = new Set([...CONSOLE_ACCESS_PERMISSIONS, 'visibility.
  * @param tenantId    the installation tenant (a movable entry lists exactly this tenant)
  * @param assignedIdentities async () => Set of configured identity IDs that hold any Native Access (file, Console or
  *   Local Gateway). Native Access is keyed by that identity, so such an entry stays. Unknown (throws) blocks every move.
+ * @param visibilityPermission the display permission See all clusters reproduces; absent, an entry carrying it stays
  */
-export function createConsoleAccess({ store, providerId, configured = () => [], localAccounts = async () => [], tenantId, assignedIdentities = async () => new Set() }) {
+export function createConsoleAccess({ store, providerId, configured = () => [], localAccounts = async () => [], tenantId, assignedIdentities = async () => new Set(), visibilityPermission }) {
+  const MOVABLE_PERMISSIONS = new Set([...CONSOLE_ACCESS_PERMISSIONS, ...(visibilityPermission ? [visibilityPermission] : [])])
+  const seesAllClusters = (subject) => Boolean(visibilityPermission) && subject.permissions.includes(visibilityPermission)
   const configuredSubjects = () => (configured() ?? []).filter(item => item.providerId === providerId)
 
   /** Every user an administrator can assign, merged by provider and subject. Keys are opaque to the browser. */
@@ -191,7 +194,7 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
         const id = principalKey(user.principal.providerId, user.principal.subjectId)
         const subject = configuredBy.get(id)
         if (!subject) return {}
-        return { configuration: { permissions: [...subject.permissions], blockers: moveBlockers(subject, { active, assigned, paused: fence.paused }),
+        return { configuration: { permissions: [...subject.permissions], seesAllClusters: seesAllClusters(subject), blockers: moveBlockers(subject, { active, assigned, paused: fence.paused }),
           ...(moved.has(id) ? { movedAt: moved.get(id) } : {}) } }
       }
       return { users: users.map(user => ({ ...user.view, seeAllClusters: seeAll.has(principalKey(user.principal.providerId, user.principal.subjectId)), ...configuration(user) })),
@@ -250,7 +253,7 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
       const blockers = moveBlockers(subject, { active, assigned: await assignedOrNull(), paused: fence.paused })
       if (blockers.length) throw Object.assign(new ConsoleAccessError(409, 'MOVE_BLOCKED'), { blockers })
       try {
-        await store.move({ ...principal, seeAllClusters: subject.permissions.includes('visibility.all') }, { actorId: actor.id, correlationId, authorize: actor.current })
+        await store.move({ ...principal, seeAllClusters: seesAllClusters(subject) }, { actorId: actor.id, correlationId, authorize: actor.current })
       } catch (error) {
         // Removed or paused between the check and the transaction: nothing was written.
         if (error?.code === 'MOVE_NO_CONSOLE_ACCESS' || error?.code === 'ACCESS_PAUSED') throw new ConsoleAccessError(409, 'ACCESS_CHANGED')

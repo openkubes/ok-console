@@ -214,7 +214,7 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
       </tr>)}</tbody>
     </table></div>}
     {moving && <div className="local-users-confirm" role="alertdialog" aria-labelledby="move-to-console-title">
-      <p id="move-to-console-title">Move {moving.displayName} to Console management? Their Console access already matches their subjects.json entry{moving.configuration?.permissions.includes('visibility.all') ? ', and See all clusters is switched on for them' : ''}, so nothing changes for them. Afterwards remove the entry from subjects.json.</p>
+      <p id="move-to-console-title">Move {moving.displayName} to Console management? Their Console access already matches their subjects.json entry{moving.configuration?.seesAllClusters ? ', and See all clusters is switched on for them' : ''}, so nothing changes for them. Afterwards remove the entry from subjects.json.</p>
       <button type="button" className="primary-button" disabled={busy !== undefined} onClick={() => move(moving)}>Move</button>
       <button type="button" className="secondary-button" disabled={busy !== undefined} onClick={() => setMoving(undefined)}>Cancel</button>
     </div>}

@@ -76,7 +76,7 @@ export type ConsoleAccessUser = { key: string, displayName: string, source: 'Loc
   /** The identity Cluster access records use (Local account or configured single sign-on identity); absent otherwise. */
   nativeIdentity?: { method: 'Local' | 'OIDC', identityId: string },
   /** UAM-1 M6: present for a subjects.json entry: its permissions, why it cannot move to Console management (none: it can), and the move. */
-  configuration?: { permissions: string[], blockers: MoveBlocker[], movedAt?: string } }
+  configuration?: { permissions: string[], seesAllClusters: boolean, blockers: MoveBlocker[], movedAt?: string } }
 export type MoveBlocker = { code: 'MORE_THAN_CONSOLE_ACCESS', permissions: string[] }
   | { code: 'LESS_THAN_CONSOLE_ACCESS' | 'OTHER_TENANTS' | 'NATIVE_ACCESS' | 'NO_CONSOLE_ACCESS' | 'PAUSED' }
 export type ConsoleAccessGrant = { id: string, user: string | null, displayName: string, source: 'Local' | 'Federated', clusterId: string,

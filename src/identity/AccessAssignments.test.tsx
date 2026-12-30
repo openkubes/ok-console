@@ -40,7 +40,7 @@ const panel = async () => (await screen.findByRole('heading', { name: 'Cluster a
 
 describe('Cluster access (Super Admin)', () => {
   it('UAM-1 M4: the Console access panel shows the same Cluster access per user and follows changes made here', async () => {
-    const view = { levels: ['Viewer'], grants: [], users: [{ key: `local:${dev.id}`, displayName: 'dev-one', source: 'Local', origins: ['local'], enabled: true }] }
+    const view = { levels: ['Viewer'], grants: [], users: [{ key: `local:${dev.id}`, displayName: 'dev-one', source: 'Local', origins: ['local'], enabled: true, nativeIdentity: { method: 'Local', identityId: dev.id } }] }
     const api = client({ consoleAccess: vi.fn(async () => view), assignments: vi.fn()
       .mockResolvedValueOnce(ready).mockResolvedValue({ ...ready, assignments: [everywhere] }) })
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)

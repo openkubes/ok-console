@@ -14,8 +14,8 @@ const scopeText = (grant: Pick<ConsoleAccessGrant, 'namespaceScope' | 'namespace
 const defaultLoadClusters = () => loadActivatedClusters()
 // UAM-1 M4: Cluster access (Native Kubernetes Access) is the same Console identity: a Local account ID or a configured
 // single sign-on identity. Shown here read-only beside Console access; it is managed only under Cluster access.
-const nativeOf = (user: Pick<ConsoleAccessUser, 'key'>, list: AssignmentList | null | undefined) => (list?.assignments ?? [])
-  .filter(item => item.state !== 'Revoked' && user.key === `${item.method === 'Local' ? 'local' : 'config'}:${item.identityId}`)
+const nativeOf = (user: Pick<ConsoleAccessUser, 'nativeIdentity'>, list: AssignmentList | null | undefined) => (list?.assignments ?? [])
+  .filter(item => item.state !== 'Revoked' && item.method === user.nativeIdentity?.method && item.identityId === user.nativeIdentity.identityId)
 const nativeText = (item: AccessAssignment) => `${item.level} in ${item.namespace ?? 'all namespaces except protected ones'} on ${item.clusterName}${item.state === 'Applied' ? '' : ` (${item.state})`}`
 
 export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLoadClusters, native }: {
@@ -56,7 +56,9 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
   const users = view.users.filter(item => item.enabled)
   const active = view.grants.filter(item => item.state === 'Active')
   const removed = view.grants.length - active.length
-  const waiting = users.filter(item => item.source === 'Federated' && item.origins.includes('signed-in') && !active.some(grant => grant.user === item.key))
+  // A configuration-mapped user already has access through the mapping, so is never waiting.
+  const waiting = users.filter(item => item.source === 'Federated' && item.origins.includes('signed-in') && !item.origins.includes('configuration') &&
+    !active.some(grant => grant.user === item.key))
   const order = (grant: ConsoleAccessGrant) => grant.clusterId === ALL_CLUSTERS ? '' : clusterName(grant.clusterId)
   const groups = [...new Map(active.map(grant => [grant.user ?? grant.id, grant])).values()].map(first => ({
     key: first.user ?? first.id, label: userLabel(first), user: users.find(item => item.key === first.user),

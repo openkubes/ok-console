@@ -8,13 +8,14 @@ import { LocalUsersError, type ConsoleAccessView } from './localUsersClient'
 const view: ConsoleAccessView = {
   levels: ['Viewer'],
   users: [
-    { key: 'local:1', displayName: 'admin', source: 'Local', origins: ['local'], enabled: true },
+    { key: 'local:1', displayName: 'admin', source: 'Local', origins: ['local'], enabled: true, nativeIdentity: { method: 'Local', identityId: '1' } },
     { key: 'oidc:alice', displayName: 'Alice', source: 'Federated', origins: ['signed-in'], enabled: true, lastSignInAt: '2026-12-30T01:00:00Z' },
-    { key: 'config:operator', displayName: 'Operator', source: 'Federated', origins: ['configuration'], enabled: true },
+    // Mapped in the configuration and signed in since: the signed-in key is canonical; never "waiting".
+    { key: 'oidc:op-row', displayName: 'Operator', source: 'Federated', origins: ['configuration', 'signed-in'], enabled: true, nativeIdentity: { method: 'OIDC', identityId: 'operator' } },
   ],
   grants: [
-    { id: 'g-1', user: 'config:operator', displayName: 'Operator', source: 'Federated', clusterId: 'cluster-prod', namespaceScope: 'All', namespaces: [], level: 'Viewer', state: 'Active', createdAt: '2026-12-30T00:00:00Z' },
-    { id: 'g-0', user: 'config:operator', displayName: 'Operator', source: 'Federated', clusterId: 'cluster-ai', namespaceScope: 'Selected', namespaces: ['x'], level: 'Viewer', state: 'Revoked', createdAt: '2026-12-29T00:00:00Z', revokedAt: '2026-12-29T01:00:00Z' },
+    { id: 'g-1', user: 'oidc:op-row', displayName: 'Operator', source: 'Federated', clusterId: 'cluster-prod', namespaceScope: 'All', namespaces: [], level: 'Viewer', state: 'Active', createdAt: '2026-12-30T00:00:00Z' },
+    { id: 'g-0', user: 'oidc:op-row', displayName: 'Operator', source: 'Federated', clusterId: 'cluster-ai', namespaceScope: 'Selected', namespaces: ['x'], level: 'Viewer', state: 'Revoked', createdAt: '2026-12-29T00:00:00Z', revokedAt: '2026-12-29T01:00:00Z' },
   ],
 }
 const clusters = [{ id: 'cluster-prod', name: 'prod-eu' }, { id: 'cluster-ai', name: 'ai-lab' }, { id: 'cluster-shared', name: 'shared-dev' }]
@@ -79,9 +80,9 @@ describe('Console access (Super Admin)', () => {
   })
 
   it('lists an All-clusters grant first as "All clusters" and switches See all clusters per user', async () => {
-    const withAll: ConsoleAccessView = { ...view, grants: [...view.grants, { id: 'g-3', user: 'config:operator', displayName: 'Operator', source: 'Federated',
+    const withAll: ConsoleAccessView = { ...view, grants: [...view.grants, { id: 'g-3', user: 'oidc:op-row', displayName: 'Operator', source: 'Federated',
       clusterId: '*', namespaceScope: 'Selected', namespaces: ['team-a'], level: 'Viewer', state: 'Active', createdAt: '2026-12-30T02:00:00Z' }] }
-    const switched: ConsoleAccessView = { ...withAll, users: withAll.users.map(item => item.key === 'config:operator' ? { ...item, seeAllClusters: true } : item) }
+    const switched: ConsoleAccessView = { ...withAll, users: withAll.users.map(item => item.key === 'oidc:op-row' ? { ...item, seeAllClusters: true } : item) }
     const api = client({ consoleAccess: vi.fn(async () => withAll), setSeeAllClusters: vi.fn(async () => ({ ...switched, changed: true })) })
     render(<ConsoleAccess client={api} onSessionEnded={vi.fn()} loadClusters={async () => clusters}/>)
     const table = await within(await panel()).findByRole('region', { name: 'Console access of Operator (Single sign-on)' })
@@ -90,7 +91,7 @@ describe('Console access (Super Admin)', () => {
     const option = within(table).getByRole('checkbox', { name: /See all clusters/ })
     expect(option).not.toBeChecked()
     fireEvent.click(option)
-    await waitFor(() => expect(fn(api, 'setSeeAllClusters')).toHaveBeenCalledWith('config:operator', true))
+    await waitFor(() => expect(fn(api, 'setSeeAllClusters')).toHaveBeenCalledWith('oidc:op-row', true))
     expect(await screen.findByRole('status')).toHaveTextContent('Operator now also sees the status of every other cluster. It gives no access to their resources.')
     expect(within(await screen.findByRole('region', { name: 'Console access of Operator (Single sign-on)' })).getByRole('checkbox', { name: /See all clusters/ })).toBeChecked()
   })

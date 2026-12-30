@@ -121,6 +121,8 @@ describe('Console access service', () => {
       ['oidc:44444444-4444-4444-8444-444444444444', 'Operator', 'Federated', ['configuration', 'signed-in']],
       [`oidc:${UUID_A}`, 'Alice', 'Federated', ['signed-in']],
     ])
+    // M4: the Cluster access identity survives the merge with a signed-in entry; an unmapped user has none.
+    expect(view.users.map(user => user.nativeIdentity)).toEqual([{ method: 'Local', identityId: UUID_L }, { method: 'OIDC', identityId: 'operator' }, undefined])
     expect(view.grants).toEqual([expect.objectContaining({ user: `oidc:${UUID_A}`, displayName: 'Alice', clusterId: 'cluster-a', namespaceScope: 'All' })])
     expect(JSON.stringify(view)).not.toMatch(/sub-alice|sub-operator|keycloak/)
   })

@@ -70,7 +70,9 @@ const ASSIGNMENT_ERRORS: Record<string, string> = {
 
 // UAM-1 (ADR-Platform-052): Console resource access. Users are addressed by an opaque key; raw IdP subjects never reach the browser.
 export type ConsoleAccessUser = { key: string, displayName: string, source: 'Local' | 'Federated', origins: Array<'local' | 'configuration' | 'signed-in'>,
-  enabled: boolean, lastSignInAt?: string, email?: string, seeAllClusters?: boolean }
+  enabled: boolean, lastSignInAt?: string, email?: string, seeAllClusters?: boolean,
+  /** The identity Cluster access records use (Local account or configured single sign-on identity); absent otherwise. */
+  nativeIdentity?: { method: 'Local' | 'OIDC', identityId: string } }
 export type ConsoleAccessGrant = { id: string, user: string | null, displayName: string, source: 'Local' | 'Federated', clusterId: string,
   namespaceScope: 'All' | 'Selected', namespaces: string[], level: 'Viewer', state: 'Active' | 'Revoked', createdAt: string, revokedAt?: string }
 export type ConsoleAccessPause = { differences: Array<'missing' | 'instance' | 'timeline' | 'database' | 'schema'>, recordedAt: string | null }

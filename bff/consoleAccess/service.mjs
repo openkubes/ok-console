@@ -101,12 +101,15 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
     }
     for (const account of await localAccounts()) {
       add({ method: 'Local', providerId: LOCAL_PROVIDER, subjectId: account.id },
-        { key: `local:${account.id}`, displayName: account.username, source: 'Local', origins: ['local'], enabled: account.enabled !== false })
+        { key: `local:${account.id}`, displayName: account.username, source: 'Local', origins: ['local'], enabled: account.enabled !== false,
+          nativeIdentity: { method: 'Local', identityId: account.id } })
     }
     if (providerId) {
       for (const subject of configuredSubjects()) {
         add({ method: 'OIDC', providerId, subjectId: subject.subjectId },
-          { key: `config:${subject.identityId}`, displayName: subject.displayName, source: 'Federated', origins: ['configuration'], enabled: true })
+          { key: `config:${subject.identityId}`, displayName: subject.displayName, source: 'Federated', origins: ['configuration'], enabled: true,
+            // UAM-1 M4: the identity Cluster access (Native Access) records use, so both are shown per user. Kept after sign-in.
+            nativeIdentity: { method: 'OIDC', identityId: subject.identityId } })
       }
       for (const row of await store.federatedUsers()) {
         if (row.provider_id !== providerId) continue

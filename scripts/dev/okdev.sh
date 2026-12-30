@@ -180,6 +180,7 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console TO okdev_runtime;
 -- Direct access assignments (022): records are updated, never deleted; the audit is append-only.
 GRANT SELECT, INSERT, UPDATE ON ok_console.access_assignments TO okdev_runtime;
 GRANT INSERT ON ok_console.access_assignment_audit TO okdev_runtime;
+GRANT INSERT ON ok_console.access_assignment_revocation_audit TO okdev_runtime;
 -- Sealed issuer custody (025): the latest renewed issuer/writer token per cluster; replaced and deleted by the Console.
 GRANT SELECT, INSERT, UPDATE, DELETE ON ok_console.native_issuer_custody TO okdev_runtime;
 -- UAM-3a onboarding (037): Console-managed profiles and onboarding requests; append-only audit. No DELETE.

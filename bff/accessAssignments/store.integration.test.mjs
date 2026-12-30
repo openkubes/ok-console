@@ -42,6 +42,7 @@ suite('access assignments on PostgreSQL (022, 024)', () => {
       GRANT SELECT, INSERT, UPDATE ON ok_console.local_gateway_credentials TO okassign_runtime;
       GRANT SELECT, INSERT, UPDATE ON ok_console.access_assignments TO okassign_runtime;
       GRANT INSERT ON ok_console.access_assignment_audit TO okassign_runtime;
+      GRANT INSERT ON ok_console.access_assignment_revocation_audit TO okassign_runtime;
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console TO okassign_runtime;`)
     const runtimeUrl = new URL(isolated)
     runtimeUrl.username = 'okassign_runtime'
@@ -50,7 +51,7 @@ suite('access assignments on PostgreSQL (022, 024)', () => {
     store = createAssignmentStore(runtime, { environmentId: ENV, tenantId: TENANT })
     foreign = createAssignmentStore(runtime, { environmentId: ENV, tenantId: 'tenant-b' })
   }, 60000)
-  beforeEach(async () => { await admin.query('TRUNCATE ok_console.access_assignments, ok_console.access_assignment_audit') })
+  beforeEach(async () => { await admin.query('TRUNCATE ok_console.access_assignments, ok_console.access_assignment_audit, ok_console.access_assignment_revocation_audit') })
   afterAll(async () => {
     await runtime?.end()
     await admin?.end()
@@ -242,8 +243,15 @@ suite('access assignments on PostgreSQL (022, 024)', () => {
     const revoked = await store.transition(input.id, { from: ['Revoking'], to: 'Revoked', targetStatus: { serviceAccount: 'Absent' }, actorId: 'reconciler',
       action: 'AssignmentRevoked', correlationId: 'r4' })
     expect(revoked).toMatchObject({ state: 'Revoked', revocation_requested_by: 'admin-2' })
-    const { rows } = await admin.query('SELECT action FROM ok_console.access_assignment_audit WHERE assignment_id = $1 ORDER BY event_id', [input.id])
+    const { rows } = await admin.query(`SELECT action, occurred_at FROM ok_console.access_assignment_audit WHERE assignment_id = $1
+      UNION ALL SELECT action, occurred_at FROM ok_console.access_assignment_revocation_audit WHERE assignment_id = $1 ORDER BY occurred_at`, [input.id])
     expect(rows.map(row => row.action)).toEqual(['AssignmentStarted', 'AssignmentApplied', 'RevocationRequested', 'RevocationFailed', 'AssignmentRevoked'])
+    await expect(admin.query('DELETE FROM ok_console.access_assignment_revocation_audit')).rejects.toThrow('append-only')
+    // Every start replays the whole chain, and a Console 1.3.0 after a rollback replays 001-035: both must still apply
+    // with revocation requests recorded (lab finding: 024 re-adds its audit action list).
+    const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
+    for (const file of files) await admin.query(await readFile(new URL(file, directory), 'utf8'))
+    for (const file of files.filter(name => name < '036')) await admin.query(await readFile(new URL(file, directory), 'utf8'))
     // The same namespace is free again only after the confirmed removal.
     await expect(store.start({ ...record(), identity_id: input.identity_id, service_account: input.service_account }, actor)).resolves.toBeDefined()
   })

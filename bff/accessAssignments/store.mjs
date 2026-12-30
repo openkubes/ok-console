@@ -33,6 +33,16 @@ export class AssignmentConflict extends Error {
 
 export function createAssignmentStore(pool, { environmentId, tenantId }) {
   const audit = async (db, row, { actorId, action, correlationId }) => {
+    // UAM-3a: the revocation request has its own append-only table (036), so that 024's replayed action list holds.
+    if (action === 'RevocationRequested') {
+      const requested = await pgQuery(db, `INSERT INTO ok_console.access_assignment_revocation_audit (assignment_id, environment_id, tenant_id,
+          actor_id, action, owner, cluster_id, namespace, scope, method, identity_id, preset, state, correlation_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [row.id, row.environment_id, row.tenant_id, actorId, action, row.owner, row.cluster_id, row.namespace, row.scope ?? 'Namespace', row.method,
+        row.identity_id, row.preset, row.state, correlationId])
+      if (requested.rowCount !== 1) throw new Error('The access assignment audit could not be written.')
+      return
+    }
     const result = await pgQuery(db, `INSERT INTO ok_console.access_assignment_audit (assignment_id, environment_id, tenant_id, actor_id,
         action, owner, cluster_id, namespace, method, identity_id, preset, state, target_status, correlation_id, scope)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)`,

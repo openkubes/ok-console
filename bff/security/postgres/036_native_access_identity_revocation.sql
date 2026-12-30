@@ -13,7 +13,8 @@
 --             (R1 and kubeconfig issuance), and its kubeconfigs are queued for revocation. The Kubernetes objects may
 --             still exist: the reconcile deletes them when the cluster's writer is ready.
 --   Revoked:  every Kubernetes object of the record was observed absent (revoked_at = confirmation time).
--- Runtime grants are unchanged (022: SELECT, INSERT, UPDATE on access_assignments; INSERT on the audit).
+-- Runtime grants: as 022 (SELECT, INSERT, UPDATE on access_assignments; INSERT on the audit), plus INSERT on
+-- access_assignment_revocation_audit.
 DO $migration$
 BEGIN
   ALTER TABLE ok_console.access_assignments
@@ -40,9 +41,38 @@ BEGIN
   CREATE INDEX IF NOT EXISTS access_assignments_subject_idx ON ok_console.access_assignments (provider_id, subject_id)
     WHERE subject_id IS NOT NULL AND state <> 'Revoked';
 
-  ALTER TABLE ok_console.access_assignment_audit DROP CONSTRAINT IF EXISTS access_assignment_audit_action_check;
-  ALTER TABLE ok_console.access_assignment_audit ADD CONSTRAINT access_assignment_audit_action_check CHECK (action IN ('AssignmentStarted',
-    'AssignmentApplied', 'AssignmentFailed', 'AssignmentRevoked', 'RevocationFailed', 'AssignmentReconciled', 'RevocationRequested'));
+  -- RevocationRequested is audited in its own append-only table. Every start replays 024, which re-adds its audit action
+  -- list to access_assignment_audit (so does a Console 1.3.0 after a rollback): that list must keep holding for every
+  -- row there (found in lab qualification: a widened list broke the next start once a removal was requested).
+  CREATE TABLE IF NOT EXISTS ok_console.access_assignment_revocation_audit (
+    event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    assignment_id uuid NOT NULL,
+    environment_id text NOT NULL,
+    tenant_id text NOT NULL,
+    actor_id text NOT NULL,
+    action text NOT NULL CHECK (action = 'RevocationRequested'),
+    owner text NOT NULL,
+    cluster_id text NOT NULL,
+    namespace text,
+    scope text NOT NULL,
+    method text NOT NULL,
+    identity_id text NOT NULL,
+    preset text NOT NULL,
+    state text NOT NULL,
+    correlation_id text NOT NULL,
+    occurred_at timestamptz NOT NULL DEFAULT clock_timestamp()
+  );
+  CREATE OR REPLACE FUNCTION ok_console.access_assignment_revocation_audit_append_only() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+  AS $function$
+  BEGIN
+    RAISE EXCEPTION 'The access assignment revocation audit is append-only' USING ERRCODE = '42501';
+  END
+  $function$;
+  REVOKE ALL ON FUNCTION ok_console.access_assignment_revocation_audit_append_only() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS access_assignment_revocation_audit_append_only ON ok_console.access_assignment_revocation_audit;
+  CREATE TRIGGER access_assignment_revocation_audit_append_only BEFORE UPDATE OR DELETE ON ok_console.access_assignment_revocation_audit
+    FOR EACH ROW EXECUTE FUNCTION ok_console.access_assignment_revocation_audit_append_only();
 
   -- 024's rule plus the subject binding and the revocation request: once set, neither changes; a Revoking record never
   -- becomes effective again (only Revoked may follow).

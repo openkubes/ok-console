@@ -82,16 +82,20 @@ export function createConsoleAccessStore(pool, { environmentId, tenantId, uuid =
      */
     async recordSignIn({ providerId, subjectId, displayName, email = null }) {
       const { rows: [row] } = await pgQuery(pool, `INSERT INTO ok_console.federated_users
-          (id, environment_id, tenant_id, provider_id, subject_id, display_name, email)
-        VALUES ($1::uuid, $2, $3, $4, $5, $6, $7)
+          (id, environment_id, tenant_id, provider_id, subject_id, display_name, email, last_sign_in_at, email_verified_at)
+        VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, statement_timestamp(),
+                CASE WHEN $7::text IS NOT NULL THEN statement_timestamp() END)
         ON CONFLICT (environment_id, tenant_id, provider_id, subject_id)
-        DO UPDATE SET display_name = EXCLUDED.display_name, email = EXCLUDED.email, last_sign_in_at = clock_timestamp()
+        DO UPDATE SET display_name = EXCLUDED.display_name, email = EXCLUDED.email,
+                      last_sign_in_at = EXCLUDED.last_sign_in_at, email_verified_at = EXCLUDED.email_verified_at
         RETURNING ${USER_COLUMNS}`, [uuid(), environmentId, tenantId, providerId, subjectId, displayName, email])
       return row
     },
 
     async federatedUsers({ limit = 2000 } = {}) {
-      const { rows } = await pgQuery(pool, `SELECT ${USER_COLUMNS} FROM ok_console.federated_users
+      const { rows } = await pgQuery(pool, `SELECT ${USER_COLUMNS},
+          CASE WHEN email_verified_at = last_sign_in_at THEN email END AS verified_email
+        FROM ok_console.federated_users
         WHERE environment_id = $1 AND tenant_id = $2 ORDER BY lower(display_name), id LIMIT $3`, [environmentId, tenantId, limit])
       return rows
     },

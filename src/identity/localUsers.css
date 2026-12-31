@@ -77,6 +77,7 @@
 /* Assign cluster access: User and Cluster side by side; Namespaces, Access level and the action on full-width rows. */
 .local-users-assign { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 .local-users-assign fieldset { grid-column: 1 / -1; min-width: 0; }
+.local-users-assign > label { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
 .local-users-assign select { width: 100%; min-width: 0; }
 .local-users-namespaces { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); column-gap: 14px; }
 .local-users-namespaces > p { grid-column: 1 / -1; margin: 4px 0 0; }

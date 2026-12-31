@@ -171,13 +171,14 @@ suite('UAM-1 M1: Console access for a single sign-on user, end to end without re
     const [first, second] = fleet
 
     // 1. First sign-in of an unknown user: recorded in the directory, no access, no session.
-    const pending = await federatedSignIn({ sub: 'sub-alice', name: 'Alice Example', email: 'alice@example.test' })
+    const pending = await federatedSignIn({ sub: 'sub-alice', name: 'Alice Example', email: 'alice@example.test', email_verified: true })
     expect(pending.callback.status).toBe(303)
     expect(pending.callback.headers.location).toBe('/#/access-pending')
     expect(pending.jar.cookies.has('__Host-ok_console_session')).toBe(false)
     const listed = await view(adminJar)
     const alice = listed.users.find(user => user.displayName === 'Alice Example')
     expect(alice).toMatchObject({ source: 'Federated', origins: ['signed-in'], enabled: true })
+    expect(alice.verifiedEmail).toBe('alice@example.test')
     expect(alice.key).toMatch(/^oidc:/)
     expect(JSON.stringify(listed)).not.toContain('sub-alice')
 
@@ -188,6 +189,8 @@ suite('UAM-1 M1: Console access for a single sign-on user, end to end without re
     // 3. The user signs in and sees exactly that cluster, with full detail (all namespaces includes cluster resources).
     const { jar: aliceJar, callback } = await federatedSignIn({ sub: 'sub-alice', name: 'Alice Example', email: 'alice@example.test' })
     expect(callback.status).toBe(303)
+    expect((await view(adminJar)).users.find(user => user.key === alice.key)).not.toHaveProperty('verifiedEmail')
+    expect((await send(aliceJar, `${API}/local-identity/console-access`)).status).toBe(403)
     expect(aliceJar.cookies.has('__Host-ok_console_session')).toBe(true)
     const session = await send(aliceJar, `${API}/auth/session`)
     expect(session.status).toBe(200)

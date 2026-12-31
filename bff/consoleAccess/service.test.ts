@@ -106,8 +106,12 @@ describe('claims', () => {
     expect(claimText('x'.repeat(300))).toHaveLength(255)
     expect(displayNameFromClaims({ sub: 's', preferred_username: 'alice' })).toBe('alice')
     expect(displayNameFromClaims({ sub: 's' })).toBe('Federated user')
-    expect(emailFromClaims({ email: 'alice@example.test' })).toBe('alice@example.test')
-    expect(emailFromClaims({ email: 'not an email' })).toBeNull()
+    expect(emailFromClaims({ email: 'alice@example.test', email_verified: true })).toBe('alice@example.test')
+    for (const email_verified of [false, undefined, 'true', 1]) {
+      expect(emailFromClaims({ email: 'alice@example.test', email_verified })).toBeNull()
+    }
+    expect(emailFromClaims({ email: 'not an email', email_verified: true })).toBeNull()
+    expect(displayNameFromClaims({ email: 'unverified@example.test' })).toBe('Federated user')
   })
 })
 

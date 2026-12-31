@@ -293,7 +293,8 @@ live data from the cluster it runs on. No separate installation or certificates 
 
 **Existing installations with an external Producer must set `observer.enabled=false`** when they upgrade to this chart.
 The bundled observer is on by default, and the chart refuses to render with both
-(`helm upgrade … --reuse-values --set observer.enabled=false`). Nothing else changes for them.
+(`helm upgrade … --reset-then-reuse-values --set observer.enabled=false`, Helm 3.14 or later). Nothing else changes
+for them.
 
 Remote clusters join through Register Existing Cluster. To use a separately installed Producer for this cluster
 instead, set `observer.enabled=false` and `producer.enabled=true`:
@@ -489,7 +490,12 @@ only reads. It needs, in the release namespace, `get` and `list` on deployments,
     helm pull oci://ghcr.io/openkubes/charts/ok-console --version 1.4.1 --untar
     bash ok-console/files/upgrade/preflight-1.4.0.sh --namespace NAMESPACE --release RELEASE
     # resolve every BLOCK and REVIEW finding, run it again, then:
-    helm upgrade RELEASE oci://ghcr.io/openkubes/charts/ok-console --version 1.4.1 --reuse-values --set upgrade.preflight=1.4.0
+    helm upgrade RELEASE oci://ghcr.io/openkubes/charts/ok-console --version 1.4.1 --reset-then-reuse-values --set upgrade.preflight=1.4.0
+
+Use `--reset-then-reuse-values` (Helm 3.14 or later), not `--reuse-values`. `--reuse-values` keeps the previous chart's
+values, including its pinned Console image digest: the 1.4.1 chart would then run the old image, its migrations stop
+at 035 and the Console does not start. `--reset-then-reuse-values` starts from the new chart's defaults and keeps
+only your own values.
 
 It checks two things:
 

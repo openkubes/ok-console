@@ -260,6 +260,14 @@ spec:
             - { name: OK_CONSOLE_OKAI_DEPLOYMENT_UID, value: {{ required "Set okai.deploymentUid" $ai.deploymentUid | quote }} }
             {{- end }}
             - { name: OK_CONSOLE_ADDONS, value: {{ join "," .Values.addOns.enabled | quote }} }
+            {{- if and (has "object-storage" .Values.addOns.enabled) .Values.objectStorage.endpoint }}
+            - { name: OK_CONSOLE_OBJECT_STORAGE_ENDPOINT, value: {{ .Values.objectStorage.endpoint | quote }} }
+            - { name: OK_CONSOLE_OBJECT_STORAGE_CA_FILE, value: /run/secrets/ok-console/object-storage/ca/ca.crt }
+            - { name: OK_CONSOLE_OBJECT_STORAGE_CREDENTIALS_DIR, value: /run/secrets/ok-console/object-storage/reader }
+            {{- with .Values.objectStorage.tlsServerName }}
+            - { name: OK_CONSOLE_OBJECT_STORAGE_TLS_SERVER_NAME, value: {{ . | quote }} }
+            {{- end }}
+            {{- end }}
             - { name: OK_CONSOLE_LOCAL_IDENTITY_ENABLED, value: {{ $local | quote }} }
             {{- if $local }}
             - { name: OK_CONSOLE_PROFILE, value: {{ .Values.identity.local.profile | quote }} }
@@ -351,6 +359,10 @@ spec:
             {{- if has "app-catalog" .Values.addOns.enabled }}
             # App Catalog M2: per-operation Helm directories (charts, values, confirmed chart; no credential is written here).
             - { name: catalog-work, mountPath: /run/ok-console/catalog }
+            {{- end }}
+            {{- if and (has "object-storage" .Values.addOns.enabled) .Values.objectStorage.endpoint }}
+            - { name: object-storage-ca, mountPath: /run/secrets/ok-console/object-storage/ca, readOnly: true }
+            - { name: object-storage-reader, mountPath: /run/secrets/ok-console/object-storage/reader, readOnly: true }
             {{- end }}
       volumes:
         {{- if and $ai.enabled $ai.clientTlsSecret }}
@@ -467,4 +479,22 @@ spec:
         {{- if has "app-catalog" .Values.addOns.enabled }}
         - name: catalog-work
           emptyDir: { medium: Memory, sizeLimit: 64Mi }
+        {{- end }}
+        {{- if and (has "object-storage" .Values.addOns.enabled) .Values.objectStorage.endpoint }}
+        {{- if not (hasPrefix "https://" .Values.objectStorage.endpoint) }}
+        {{- fail "objectStorage.endpoint must be an https URL" }}
+        {{- end }}
+        - name: object-storage-ca
+          secret:
+            secretName: {{ required "Set objectStorage.caSecret" .Values.objectStorage.caSecret | quote }}
+            defaultMode: 288 # 0440
+            items:
+              - { key: {{ .Values.objectStorage.caKey | quote }}, path: ca.crt }
+        - name: object-storage-reader
+          secret:
+            secretName: {{ required "Set objectStorage.readerSecret" .Values.objectStorage.readerSecret | quote }}
+            defaultMode: 288 # 0440
+            items:
+              - { key: ACCESS_KEY_ID, path: ACCESS_KEY_ID }
+              - { key: ACCESS_SECRET_KEY, path: ACCESS_SECRET_KEY }
         {{- end }}

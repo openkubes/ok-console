@@ -49,8 +49,25 @@ console:
 # Deployments (App Catalog M2, Preview) are available only with native access: each install, upgrade or uninstall runs
 # with the user's own short-lived Developer token against the target cluster. Allow the hosts of external charts
 # (HTTPS repositories, OCI registries) in networkPolicy.extraEgress as well; values always come from Git.
+# object-storage (Preview, not enabled by default) shows a read-only overview of a RustFS object storage: configure
+# objectStorage below and allow TCP to the endpoint with networkPolicy.extraEgress.
 addOns:
   enabled: [resource-explorer, observability, security-posture, resource-map]
+
+# Object Storage add-on (Preview; only with object-storage in addOns.enabled). Read-only: health, version, capacity and
+# buckets of one RustFS S3 endpoint over verified TLS. Without an endpoint the page shows Not configured.
+# The reader is a dedicated RustFS user whose policy allows only admin:ServerInfo, admin:DataUsageInfo and
+# s3:GetBucketQuota: no object access, no IAM. Its keys stay in the Console server and never reach a browser.
+objectStorage:
+  # https origin of the S3 API, e.g. https://rustfs-svc.object-storage.svc:9000
+  endpoint: ""
+  # Secret with the CA that issued the endpoint certificate (key caKey). Required with an endpoint.
+  caSecret: ""
+  caKey: ca.crt
+  # Secret with the reader's ACCESS_KEY_ID and ACCESS_SECRET_KEY. Required with an endpoint.
+  readerSecret: ""
+  # Optional TLS name to verify instead of the endpoint host. Verification is never disabled.
+  tlsServerName: ""
 
 identity:
   # Local accounts (ADR-046 amendment, standalone install). There is no default account and no

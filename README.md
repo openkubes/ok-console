@@ -27,7 +27,7 @@ With App Catalog enabled, deploy supported applications from Git using your Kube
 
 **App Catalog M2 is an opt-in Preview.** Deployments require [Native Access](docs/install/access-setup.md)
 and Kubernetes permissions on the target. Console administration alone grants no deployment rights.
-See the [reference catalog](examples/app-catalog-reference/) and [v1.4.1 limits](https://github.com/openkubes/ok-console/releases/tag/console-v1.4.1).
+See the [reference catalog](examples/app-catalog-reference/) and [v1.5.0 limits](https://github.com/openkubes/ok-console/releases/tag/console-v1.5.0).
 
 ## Learn it
 
@@ -48,7 +48,7 @@ curl -fsSL https://get.openkubes.ai/ok-console | sh
 ```
 
 The installer creates or reuses the local kind cluster `ok-console` with its own kubeconfig.
-Running it again can upgrade that installation. It currently installs Console 1.2.7. For 1.4.1, use Helm below.
+Running it again can upgrade that installation. It currently installs Console 1.2.7. For 1.5.0, use Helm below.
 
 ### Install with Helm
 
@@ -57,12 +57,12 @@ Bundled PostgreSQL requires a default StorageClass.
 
 ```sh
 helm install ok-console oci://ghcr.io/openkubes/charts/ok-console \
-  --version 1.4.1 \
+  --version 1.5.0 \
   --namespace openkubes --create-namespace \
   --wait --timeout 10m
 ```
 
-[Helm configuration](deploy/helm/openkubes-console/README.md) · [Local cluster access](docs/install/local-cluster-native-access.md) · [Upgrade notes](https://github.com/openkubes/ok-console/releases/tag/console-v1.4.1) · [Native Access onboarding](docs/install/native-access-onboarding.md)
+[Helm configuration](deploy/helm/openkubes-console/README.md) · [Local cluster access](docs/install/local-cluster-native-access.md) · [Upgrade notes](https://github.com/openkubes/ok-console/releases/tag/console-v1.5.0) · [Native Access onboarding](docs/install/native-access-onboarding.md)
 
 ## Engineering
 

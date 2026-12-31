@@ -432,6 +432,11 @@ Use `accessProfiles` only for evaluation until then.
 
 ### Native Access on every cluster (Console 1.4.0)
 
+Console 1.4.0 was not released: its publication failed the vulnerability gate (js-yaml, GHSA-2xrw-5p2q-h55j), and no
+1.4.0 chart exists. Install or upgrade to **1.4.1**, which contains the same Native Access and preflight with js-yaml
+4.3.3. The preflight keeps its name and its acknowledgement value `1.4.0`: it marks the boundary, not the version you
+install.
+
 A Local Super Admin sets up Native Access for any activated cluster (Local, Pull or Outbound) from **Users → Cluster
 access**, without a profile file or a restart: the Console generates a script with a single-use code, the cluster
 owner runs it with their own credential, and a Super Admin reviews and approves the verified result with password and
@@ -454,10 +459,10 @@ with `upgrade.preflight: "1.4.0"`. New installations and upgrades from 1.4.0 or 
 only reads. It needs, in the release namespace, `get` and `list` on deployments, horizontalpodautoscalers and pods, and
 `create` on pods/exec:
 
-    helm pull oci://ghcr.io/openkubes/charts/ok-console --version 1.4.0 --untar
+    helm pull oci://ghcr.io/openkubes/charts/ok-console --version 1.4.1 --untar
     bash ok-console/files/upgrade/preflight-1.4.0.sh --namespace NAMESPACE --release RELEASE
     # resolve every BLOCK and REVIEW finding, run it again, then:
-    helm upgrade RELEASE oci://ghcr.io/openkubes/charts/ok-console --version 1.4.0 --reuse-values --set upgrade.preflight=1.4.0
+    helm upgrade RELEASE oci://ghcr.io/openkubes/charts/ok-console --version 1.4.1 --reuse-values --set upgrade.preflight=1.4.0
 
 It checks two things:
 

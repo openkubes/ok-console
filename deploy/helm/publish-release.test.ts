@@ -75,6 +75,8 @@ describe('Console release publication (founder D5)', () => {
     const state = readFileSync(here('../release/publication-state.sh'), 'utf8')
     expect(state).toContain('--certificate-github-workflow-sha "$SIGNER_SHA"')
     expect(state).not.toMatch(/cosign verify[^\n]*>\/dev\/null/)
+    // Under pipefail a failing state check aborts the step; it must still name the remedy (re-run, never clean up).
+    expect(workflow).toContain('| tee state.txt \\\n            || { echo "The publication state of ${GITHUB_REF_NAME} could not be determined (see above): re-run the job." >&2; exit 1; }')
     const script = readFileSync(here('../release/oci-image.sh'), 'utf8')
     expect(script.match(/skopeo copy --all --preserve-digests/g)).toHaveLength(2)
     expect(script).toContain('not the scanned index')

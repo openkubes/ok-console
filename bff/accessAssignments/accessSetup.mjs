@@ -19,8 +19,9 @@
 // Output: Kubernetes objects; `renderAccessSetup` returns them, `accessSetupDocuments` a multi-document stream (JSON
 // documents, which kubectl reads as YAML).
 import { DEFAULT_PROTECTED_NAMESPACES, splitProtected } from './protectedNamespaces.mjs'
-// The one token audience of the Console's native credentials (profiles accept no other).
-import { API_AUDIENCE } from '../kubeconfig/profiles.mjs'
+// The token audience of the Console's native credentials: the in-cluster default, or the cluster's own (OK-275), the same
+// value as the cluster's profile.
+import { API_AUDIENCE, validAudience } from '../kubeconfig/profiles.mjs'
 
 export const ACCESS_NAMESPACE = 'openkubes-access'
 export const SYSTEM_NAMESPACE = 'openkubes-system'
@@ -217,9 +218,14 @@ function developerWorkloadGuard(list) {
 //     given UID. The issuer's Secrets there are only empty Opaque anchors of that shape, labelled with their
 //     ServiceAccount; it creates and deletes them, never updates.
 //  3. No ServiceAccount token Secret (a legacy, non-expiring token) in openkubes-access, whoever writes.
+// UAM-3a D4: the cluster-scoped setup objects the writer may read by name.
+const SETUP_CLUSTER_ROLES = ['openkubes-access-reviewer', 'openkubes-access-writer', 'openkubes-access-viewer', 'openkubes-access-editor']
+const SETUP_CLUSTER_ROLE_BINDINGS = ['openkubes-access-reviewer', 'openkubes-access-writer', 'openkubes-super-admin']
+const SETUP_POLICIES = ['openkubes-access-writer-guard', 'openkubes-access-preset-guard', 'openkubes-access-developer-workloads',
+  'openkubes-issuer-token-guard', 'openkubes-access-issuer-guard', 'openkubes-access-no-token-secrets']
 export const ANCHOR_PATTERN = '^(ok-dev-[a-z0-9]([-a-z0-9]*[a-z0-9])?|ok-super-admin)-cred-[0-9a-f]{32}$'
 const ANCHOR = ANCHOR_PATTERN
-function issuerSelfTokenGuard() {
+function issuerSelfTokenGuard(audience) {
   return policy('openkubes-issuer-token-guard', {
     matchConstraints: {
       namespaceSelector: { matchExpressions: [{ key: 'kubernetes.io/metadata.name', operator: 'In', values: [SYSTEM_NAMESPACE] }] },
@@ -227,14 +233,14 @@ function issuerSelfTokenGuard() {
     },
     matchConditions: [{ name: 'console-identity', expression: `request.name in ${cel([ISSUER, WRITER])}` }],
     validations: [
-      { expression: `has(object.spec.audiences) && object.spec.audiences == ${cel([API_AUDIENCE])}`,
+      { expression: `has(object.spec.audiences) && object.spec.audiences == ${cel([audience])}`,
         message: 'The issuer and writer tokens carry exactly the API audience.' },
       { expression: `has(object.spec.expirationSeconds) && object.spec.expirationSeconds <= ${SELF_TOKEN_MAX_SECONDS}`,
         message: 'The issuer and writer tokens live at most one hour.' },
     ],
   })
 }
-function issuerCredentialGuard() {
+function issuerCredentialGuard(audience) {
   return policy('openkubes-access-issuer-guard', {
     matchConstraints: {
       namespaceSelector: { matchExpressions: [{ key: 'kubernetes.io/metadata.name', operator: 'In', values: [ACCESS_NAMESPACE] }] },
@@ -251,7 +257,7 @@ function issuerCredentialGuard() {
     validations: [
       { expression: `!variables.token || request.name.startsWith('${DEVELOPER_PREFIX}') || request.name == '${SUPER_ADMIN_SERVICE_ACCOUNT}'`,
         message: 'The issuer mints tokens only for Console ServiceAccounts.' },
-      { expression: `!variables.token || (has(object.spec.audiences) && object.spec.audiences == ${cel([API_AUDIENCE])})`,
+      { expression: `!variables.token || (has(object.spec.audiences) && object.spec.audiences == ${cel([audience])})`,
         message: 'Issued credentials carry exactly the API audience.' },
       { expression: `!variables.token || (has(object.spec.expirationSeconds) && object.spec.expirationSeconds <= ${CREDENTIAL_MAX_SECONDS})`,
         message: 'Issued credentials live at most one hour.' },
@@ -284,7 +290,8 @@ function accessTokenSecretGuard() {
  * The access-setup objects. `protectedNamespaces`: the installation's central list (protectedNamespaces.mjs).
  * `superAdminClusterAdmin`: the cluster owner's explicit switch for full administration by the tenant's Super Admins.
  */
-export function renderAccessSetup({ protectedNamespaces = DEFAULT_PROTECTED_NAMESPACES, superAdminClusterAdmin = false } = {}) {
+export function renderAccessSetup({ protectedNamespaces = DEFAULT_PROTECTED_NAMESPACES, superAdminClusterAdmin = false, audience = API_AUDIENCE } = {}) {
+  if (!validAudience(audience)) throw new Error('Invalid token audience.')
   const issuer = subject(ISSUER, SYSTEM_NAMESPACE)
   const writer = subject(WRITER, SYSTEM_NAMESPACE)
   const objects = [
@@ -306,24 +313,34 @@ export function renderAccessSetup({ protectedNamespaces = DEFAULT_PROTECTED_NAME
     clusterRoleBinding('openkubes-access-reviewer', 'openkubes-access-reviewer', issuer),
     sa(WRITER, SYSTEM_NAMESPACE),
     // The reconcile reads back the Console ServiceAccounts (name and UID) it manages here (OK-269 C).
-    role(WRITER, ACCESS_NAMESPACE, [{ apiGroups: [''], resources: ['serviceaccounts'], verbs: ['create', 'delete', 'list'] }]),
+    role(WRITER, ACCESS_NAMESPACE, [{ apiGroups: [''], resources: ['serviceaccounts'], verbs: ['create', 'delete', 'list'] },
+      // UAM-3a D4: read-only, by name, its own setup objects here (drift detection).
+      { apiGroups: [RBAC], resources: ['roles', 'rolebindings'], resourceNames: ['credential-issuer', WRITER], verbs: ['get'] }]),
     roleBinding(WRITER, ACCESS_NAMESPACE, WRITER, writer),
     clusterRole('openkubes-access-writer', [
       { apiGroups: [RBAC], resources: ['rolebindings'], verbs: ['create', 'delete', 'list'] },
       { apiGroups: [RBAC], resources: ['clusterrolebindings'], verbs: ['list'] },
       { apiGroups: [RBAC], resources: ['clusterroles'], resourceNames: Object.values(PRESET_ROLES), verbs: ['bind'] },
       { apiGroups: [''], resources: ['namespaces'], verbs: ['get', 'list'] },
+      // UAM-3a D4: read-only, by name, the cluster-scoped setup objects (drift detection). No other object is readable.
+      { apiGroups: [RBAC], resources: ['clusterroles'], resourceNames: SETUP_CLUSTER_ROLES, verbs: ['get'] },
+      { apiGroups: [RBAC], resources: ['clusterrolebindings'], resourceNames: SETUP_CLUSTER_ROLE_BINDINGS, verbs: ['get'] },
+      { apiGroups: ['admissionregistration.k8s.io'], resources: ['validatingadmissionpolicies', 'validatingadmissionpolicybindings'],
+        resourceNames: SETUP_POLICIES, verbs: ['get'] },
     ]),
     clusterRoleBinding('openkubes-access-writer', 'openkubes-access-writer', writer),
-    role('console-writer-renew', SYSTEM_NAMESPACE, [{ apiGroups: [''], resources: ['serviceaccounts/token'], resourceNames: [WRITER], verbs: ['create'] }]),
+    role('console-writer-renew', SYSTEM_NAMESPACE, [{ apiGroups: [''], resources: ['serviceaccounts/token'], resourceNames: [WRITER], verbs: ['create'] },
+      // UAM-3a D4: read-only, by name, the Console identities and their renewal grants here (drift detection).
+      { apiGroups: [''], resources: ['serviceaccounts'], resourceNames: [ISSUER, WRITER], verbs: ['get'] },
+      { apiGroups: [RBAC], resources: ['roles', 'rolebindings'], resourceNames: ['console-issuer-renew', 'console-writer-renew'], verbs: ['get'] }]),
     roleBinding('console-writer-renew', SYSTEM_NAMESPACE, 'console-writer-renew', writer),
     clusterRole(PRESET_ROLES.Viewer, VIEWER_RULES, { 'access.openkubes.io/preset': 'viewer' }),
     clusterRole(PRESET_ROLES.Editor, EDITOR_RULES, { 'access.openkubes.io/preset': 'editor' }),
     ...writerGuard(protectedNamespaces),
     ...presetGuard(protectedNamespaces),
     ...developerWorkloadGuard(protectedNamespaces),
-    ...issuerSelfTokenGuard(),
-    ...issuerCredentialGuard(),
+    ...issuerSelfTokenGuard(audience),
+    ...issuerCredentialGuard(audience),
     ...accessTokenSecretGuard(),
   ]
   if (superAdminClusterAdmin === true) {

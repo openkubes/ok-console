@@ -232,6 +232,18 @@ registration:
 accessProfiles:
   existingSecret: ""
 
+# Console-managed Native Access (1.4.0): a Super Admin sets up Native Access on Local, Pull and Outbound clusters from
+# the Console with the cluster owner's script. Available with Local identity (profile standalone). It needs one Console
+# process (replicaCount: 1, Recreate strategy). Set false to run several replicas without it (profile files still work
+# with one replica).
+nativeAccess:
+  consoleManaged: true
+
+# Upgrading from Console 1.3.0 or earlier: run files/upgrade/preflight-1.4.0.sh against the installed release, resolve
+# its findings, then set preflight: "1.4.0". Not needed for a new installation or an upgrade from 1.4.0 or later.
+upgrade:
+  preflight: ""
+
 service:
   type: ClusterIP
   port: 8787

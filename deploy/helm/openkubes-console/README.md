@@ -195,8 +195,14 @@ Limitations in this release (enforced by the chart):
 
 - **Native access** (`accessProfiles`) needs `replicaCount: 1`. Its issuer renewal and its Kubernetes writes are
   serialized within one Console process.
+- **Console-managed Native Access** (1.4.0, on by default with Local identity) needs `replicaCount: 1`: the owner's
+  bootstrap tokens and the set of Console-managed clusters live in one Console process. To run several replicas, set
+  `nativeAccess.consoleManaged: false` (Native Access from a profile file still needs one replica). Upgrading an
+  installation that runs several replicas with Local identity therefore needs that value. Before turning it off on an
+  installation with clusters set up from the Console, select **Disable Native Access** on each of them: with it off,
+  the Console no longer issues for them nor removes their objects.
 - **Ask OKAI** (`okai.enabled`) needs `replicaCount: 1`.
-- With either of them the Deployment uses the **Recreate** strategy: during an upgrade or restart the old pod stops
+- With any of them the Deployment uses the **Recreate** strategy: during an upgrade or restart the old pod stops
   before the new one starts (a short interruption), so two Console processes never overlap. Native access recovers
   its issuer from the sealed custody in PostgreSQL within the token lifetime.
 - The bundled PostgreSQL is a single instance. For a highly available database use `postgresql.mode: external`.
@@ -423,6 +429,57 @@ an hour, or if `keys.json` changed, a cluster owner writes a new seed into the S
 every 30 seconds, without a restart. Until the issuer is ready again, kubeconfig revocations are queued and issued
 kubeconfigs keep working until they expire. This stays an open release gate (OK-269) until independently qualified.
 Use `accessProfiles` only for evaluation until then.
+
+### Native Access on every cluster (Console 1.4.0)
+
+A Local Super Admin sets up Native Access for any activated cluster (Local, Pull or Outbound) from **Users → Cluster
+access**, without a profile file or a restart: the Console generates a script with a single-use code, the cluster
+owner runs it with their own credential, and a Super Admin reviews and approves the verified result with password and
+authenticator code. Readiness, renewal, rotation, removal states and Disable are described in
+`docs/install/native-access-onboarding.md`.
+
+- The Console must reach each cluster's API server directly. Allow it with `networkPolicy.extraEgress`; the Console
+  never changes network policy.
+- Native Access needs one Console replica (`replicaCount: 1`).
+- Clusters in `accessProfiles` keep working unchanged and are not offered for onboarding (one credential source per
+  cluster).
+- Migrations 036 and 037 add the onboarding tables and the subject columns of assignments. `helm rollback` to 1.3.0
+  leaves them in place and ignores them: clusters set up from the Console have no Native Access until rolling forward;
+  profile-file clusters are not affected.
+
+#### Upgrading from Console 1.3.0 or earlier: mandatory preflight
+
+The chart refuses an upgrade from Console 1.3.0 or earlier until you run the upgrade preflight it ships and confirm it
+with `upgrade.preflight: "1.4.0"`. New installations and upgrades from 1.4.0 or later do not need it. The preflight
+only reads. It needs, in the release namespace, `get` and `list` on deployments, horizontalpodautoscalers and pods, and
+`create` on pods/exec:
+
+    helm pull oci://ghcr.io/openkubes/charts/ok-console --version 1.4.0 --untar
+    bash ok-console/files/upgrade/preflight-1.4.0.sh --namespace NAMESPACE --release RELEASE
+    # resolve every BLOCK and REVIEW finding, run it again, then:
+    helm upgrade RELEASE oci://ghcr.io/openkubes/charts/ok-console --version 1.4.0 --reuse-values --set upgrade.preflight=1.4.0
+
+It checks two things:
+
+- **One Console process.** With Local identity, Console-managed Native Access is on by default and needs one replica
+  and no HorizontalPodAutoscaler on the Console Deployment (*Several replicas*). If you will upgrade with
+  `nativeAccess.consoleManaged: false`, pass `--console-managed false`.
+- **Single sign-on Native Access granted before 1.4.0.** 1.4.0 ties Native Access to a person (provider, issuer,
+  subject). Earlier access is tied only to a `subjects.json` entry, and 1.3.0 recorded no one who signed in as it: the
+  first 1.4.0 assignment to the entry binds its earlier access to whoever the entry names then. The preflight lists
+  each such entry with the subject it names now (**REVIEW**). Confirm that it is still the person who received the
+  access, or remove that access before upgrading. It also lists entries that several subjects sign in as, and access
+  whose entry no longer exists (an entry added later under that name would receive it). Directory users (signed in
+  without a `subjects.json` entry) are already tied to their subject.
+
+Exit codes: 0 pass, 3 review needed, 2 incompatible, 1 a check could not run.
+
+- The preflight is a snapshot of the installed release: grant no access and leave `subjects.json` unchanged between
+  the preflight and the upgrade, and do not change `subjects.json` in the same upgrade.
+- The guard runs only when Helm renders against the cluster (`helm upgrade`, `helm upgrade --dry-run=server`). After
+  `helm rollback` to 1.3.0, roll forward with `helm upgrade` and a new preflight, never with `helm rollback` to a 1.4.0
+  revision (Helm does not render templates on rollback). Pipelines that only run `helm template` (for example Argo
+  CD) skip the guard: run the preflight yourself before syncing 1.4.0.
 
 ### Console access (Console 1.3.0)
 

@@ -131,6 +131,8 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
           key: `oidc:${row.id}`, displayName: existing?.view.displayName ?? row.display_name, source: 'Federated', origins: ['signed-in'],
           enabled: row.state === 'Active', lastSignInAt: new Date(row.last_sign_in_at).toISOString(),
           ...(row.email ? { email: row.email } : {}),
+          // UAM-3a: a directory user's Native Access is keyed by its directory entry (a configuration-mapped one keeps its own).
+          ...(existing ? {} : { nativeIdentity: { method: 'OIDC', identityId: `oidc-user-${row.id}` } }),
         })
       }
     }
@@ -294,7 +296,8 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
      * entry. A configuration-mapped subject signs in exactly as before. Any other subject signs in only with at least one
      * active grant; without one it is refused with ACCESS_PENDING (the entry stays, with no access, for an administrator).
      */
-    signInMapper({ mapped, environmentId, tenantId, authorizationRevision, log = () => {} }) {
+    signInMapper({ mapped, environmentId, tenantId, authorizationRevision, log = () => {}, nativeAccessHeld = async () => false,
+      nativePermission = 'native.kubeconfig' }) {
       return async (claims) => {
         const authorization = await mapped(claims)
         let entry
@@ -309,14 +312,26 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
         if (authorization) return authorization
         if (entry?.state !== 'Active') return null
         const grants = await store.activeFor({ providerId, subjectId: claims.sub })
-        if (!grants.length || (await store.fence()).paused) return { denied: 'ACCESS_PENDING' }
-        return {
-          subject: { id: `oidc-user-${entry.id}`, providerId, subjectId: claims.sub, displayName: entry.display_name, method: 'OIDC', assurance: ['OIDC'] },
-          scope: { environmentId, tenantIds: [tenantId] },
-          // Nothing is stored in the session: every request derives its permissions from the grants of that moment.
-          permissions: [],
-          authorizationRevision,
+        const subject = { id: `oidc-user-${entry.id}`, providerId, subjectId: claims.sub, displayName: entry.display_name, method: 'OIDC', assurance: ['OIDC'] }
+        // A database paused after a recovery admits neither kind of session (its records may predate a revocation).
+        if ((await store.fence()).paused) return { denied: 'ACCESS_PENDING' }
+        // UAM-3a decision D1: Native Access lets the session list and download the user's own kubeconfigs (Kubernetes
+        // RBAC decides what they allow); it releases no Console resource. Console access never authorizes a kubeconfig,
+        // so a user holding both needs native.kubeconfig as well (found in lab qualification). Each issuance still
+        // requires the user's current assignment on that cluster.
+        let held = false
+        try { held = await nativeAccessHeld({ providerId, subjectId: claims.sub, identityId: subject.id }) === true } catch (error) { log(error) }
+        if (grants.length) {
+          return {
+            subject,
+            scope: { environmentId, tenantIds: [tenantId] },
+            // Console access is not stored in the session: every request derives it from the grants of that moment.
+            permissions: held ? [nativePermission] : [],
+            authorizationRevision,
+          }
         }
+        if (held) return { subject, scope: { environmentId, tenantIds: [tenantId] }, permissions: [nativePermission], authorizationRevision }
+        return { denied: 'ACCESS_PENDING' }
       }
     },
   }

@@ -59,16 +59,18 @@ test.describe('responsive forms (F01, F04)', () => {
       const [user, cluster] = [(await form.getByLabel('User').boundingBox())!, (await form.getByLabel('Cluster').boundingBox())!]
       if (viewport.name === 'mobile') expect(cluster.y).toBeGreaterThan(user.y + user.height)
       else expect(Math.abs(cluster.y - user.y)).toBeLessThanOrEqual(1)
-      // Viewer and Editor descriptions get the full form width.
+      // Viewer and Editor descriptions get the full form width. (By name: UAM-3a adds "Also apply to" before it when
+      // several clusters are writable.)
       const formBox = (await form.boundingBox())!
-      for (const option of await form.locator('fieldset').nth(1).locator('label').all())
+      const accessLevel = form.getByRole('group', { name: 'Access level' })
+      for (const option of await accessLevel.locator('label').all())
         expect((await option.boundingBox())!.width).toBeGreaterThan(formBox.width * 0.8)
       // The action sits on its own row below the fields, at the right edge (full width on mobile), and is visible.
       const submit = form.getByRole('button', { name: 'Assign access' })
       await submit.scrollIntoViewIfNeeded()
       await expect(submit).toBeInViewport()
       const button = (await submit.boundingBox())!
-      const level = (await form.locator('fieldset').nth(1).boundingBox())!
+      const level = (await accessLevel.boundingBox())!
       expect(button.y).toBeGreaterThanOrEqual(level.y + level.height)
       expect(Math.abs(button.x + button.width - (formBox.x + formBox.width))).toBeLessThanOrEqual(1)
       await keep(page, `f01-assign-${viewport.name}`)

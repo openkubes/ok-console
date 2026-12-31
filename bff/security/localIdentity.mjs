@@ -1,4 +1,5 @@
 import { settingsPermission } from './securityPolicy.mjs'
+import { SUPER_ADMIN_SERVICE_ACCOUNT } from '../kubeconfig/profiles.mjs'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { classifyPgError } from './pgFailure.mjs'
 import { createKdf } from './kdf.mjs'
@@ -17,6 +18,7 @@ const POLICY = 'local.policy.admin'
 // Granular permission for direct access assignments (ADR-046 amendment, final access model). Granted only to Super Admins
 // at sign-in; every use also rechecks the account row (enabled Super Admin, unchanged revision) under a row lock.
 export const ACCESS_ASSIGN = 'access.assign'
+export const NATIVE_ONBOARDING_OPERATIONS = Object.freeze(['start-native-onboarding', 'approve-native-onboarding', 'reject-native-onboarding', 'disable-native-access'])
 // App Catalog sources (bff/appCatalog/sourcesStore.mjs): Super Admins only, under the same TOTP rule as Security settings.
 const CATALOG_SOURCES = 'catalog.sources.manage'
 // Console v1.2.4 WP02: platform settings (Show Virtual Machines). Only a Super Admin session opened with an authenticator
@@ -57,9 +59,9 @@ export class LocalIdentity {
   // Kubernetes profile passes false, where the pinned client certificate is the possession factor (or the DEV-only
   // single-operator waiver applies). TOTP secrets are sealed with the session envelope codec.
   constructor({ pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled = false, assurance = ['Password', 'LocalDevelopment'], kdf = createKdf({ slots: 2 }),
-    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), okai = false, totp = true, totpRequired = true, getSecurityPolicy = null, securitySettings = false, appCatalog = false, codec, clock = () => Date.now(), access = () => null, consoleAccess = () => null }) {
+    credentialRevision = async () => undefined, directory = () => ({ federated: [], kubernetesAccounts: [] }), okai = false, totp = true, totpRequired = true, getSecurityPolicy = null, securitySettings = false, appCatalog = false, codec, clock = () => Date.now(), access = () => null, consoleAccess = () => null, onboarding = () => null }) {
     if (totp && (typeof codec?.encrypt !== 'function' || typeof codec?.decrypt !== 'function')) throw new IdentityError()
-    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, totpRequired, getSecurityPolicy, securitySettings, appCatalog, codec, clock, access, consoleAccess, okai })
+    Object.assign(this, { pool, sessions, throttle, scope, authorizationRevision, recoveryEnabled, assurance, kdf, credentialRevision, directory, totp: totp !== false, totpRequired, getSecurityPolicy, securitySettings, appCatalog, codec, clock, access, consoleAccess, onboarding, okai })
   }
   sealTotp(row, secret) {
     try { return sealLocalTotp(this.codec, row.id, secret) } catch { throw new IdentityError() }
@@ -96,8 +98,38 @@ export class LocalIdentity {
     } }
     try {
       if (operation === 'assignments') return await access.list()
-      if (operation === 'assign-access') return await access.create(actor, input, correlationId)
+      // UAM-3a (D5): several explicitly named clusters at once, reported per cluster.
+      if (operation === 'assign-access') return await (input && typeof input === 'object' && 'clusterIds' in input ? access.createMany : access.create)(actor, input, correlationId)
       return await access.revoke(actor, input.id, correlationId)
+    } catch (error) {
+      if (error instanceof IdentityError) throw error
+      if (Number.isInteger(error?.status) && typeof error.code === 'string') throw new IdentityError(error.status, error.code)
+      throw new IdentityError()
+    }
+  }
+  // UAM-3a (ADR-052 §16.3, D3): attended Native Access onboarding. Super Admin only, with the same actor rules as access
+  // assignments; starting, approving and disabling also need a fresh authentication (password, and the authenticator
+  // code when one is enrolled). Rejecting a request needs none.
+  async nativeOnboarding(operation, context, input, correlationId) {
+    const service = this.onboarding?.()
+    if (!service) throw new IdentityError(404)
+    const actorRow = await this.transaction(async (db) => this.actor(db, context, ACCESS_ASSIGN))
+    if (!actorRow) throw new IdentityError(403)
+    const actor = { id: actorRow.id, current: async (db) => {
+      const { rows: [row] } = await db.query('SELECT enabled, administrator, super_admin, revision FROM ok_identity.accounts WHERE id=$1 FOR SHARE', [actorRow.id])
+      return context.permissions.includes(ACCESS_ASSIGN) && !!row?.enabled && !!row.administrator && !!row.super_admin &&
+        revisionFor({ id: actorRow.id, revision: row.revision }) === context.authorizationRevision
+    } }
+    const { reauthentication, ...request } = input && typeof input === 'object' && !Array.isArray(input) ? input : {}
+    if (operation !== 'reject-native-onboarding') {
+      if (!reauthentication || typeof reauthentication !== 'object' || typeof reauthentication.password !== 'string') throw new IdentityError(428, 'REAUTHENTICATION_REQUIRED')
+      await this.verifySecurityReauthentication(context, { password: reauthentication.password, code: reauthentication.code }, correlationId, { relaxes: false })
+    }
+    try {
+      if (operation === 'start-native-onboarding') return await service.start(actor, request, correlationId)
+      if (operation === 'approve-native-onboarding') return await service.approve(actor, request.id, correlationId)
+      if (operation === 'reject-native-onboarding') return await service.reject(actor, request.id, correlationId)
+      return await service.disable(actor, request, correlationId)
     } catch (error) {
       if (error instanceof IdentityError) throw error
       if (Number.isInteger(error?.status) && typeof error.code === 'string') throw new IdentityError(error.status, error.code)
@@ -188,6 +220,7 @@ export class LocalIdentity {
   // auditDetail ({ reason, host }) is recorded with the Initialized event of the attended bootstrap-admin command.
   async manage(operation, context, input, correlationId, auditDetail, setupDigest) {
     if (['assignments', 'assign-access', 'revoke-access'].includes(operation)) return this.assignments(operation, context, input, correlationId)
+    if (NATIVE_ONBOARDING_OPERATIONS.includes(operation)) return this.nativeOnboarding(operation, context, input, correlationId)
     if (['console-access', 'grant-console-access', 'revoke-console-access', 'resume-console-access', 'set-console-access-option', 'move-to-console'].includes(operation)) return this.consoleGrants(operation, context, input, correlationId)
     if (operation === 'recover' && !this.recoveryEnabled) throw new IdentityError(403)
     const permission = operation === 'initialize' ? INITIALIZE : operation === 'recover' ? RECOVER : operation === 'set-policy' ? POLICY : ADMIN
@@ -224,14 +257,7 @@ export class LocalIdentity {
         // ADR-046 two-role access: deactivation fences native issuance and durably queues every native grant of the
         // account, on every cluster, for anchor deletion. Kubernetes cannot see Console account state.
         // Installations without native access (no migration 017) have nothing to queue.
-        const native = await db.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='ok_console'
-          AND table_name='local_gateway_credentials' AND column_name='native_state') AS present`)
-        if (native.rows[0]?.present) {
-          await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('ok-native-access:' || $1, 0))`, [row.id])
-          await db.query(`UPDATE ok_console.local_gateway_credentials SET revoked_at=COALESCE(revoked_at, clock_timestamp()),
-              revoke_reason=COALESCE(revoke_reason, 'Revoked'), native_state='RevokePending'
-            WHERE kind='native' AND account_id=$1 AND native_state IN ('Starting', 'Issued')`, [row.id])
-        }
+        await this.queueNative(db, row)
         await this.audit(db, context.subject.id, row.id, 'Disabled', correlationId)
         return { user: { ...publicAccount(row), enabled: false } }
       }
@@ -286,6 +312,17 @@ export class LocalIdentity {
         undefined, operation === 'initialize' ? auditDetail : undefined)
       return { user: publicAccount(row) }
     })
+  }
+  // ADR-046 two-role access: durably queues the account's live native grants (all, or those of one ServiceAccount) for
+  // anchor deletion by the reconciler. Installations without native access (no migration 017) have nothing to queue.
+  async queueNative(db, row, serviceAccount = null) {
+    const native = await db.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='ok_console'
+      AND table_name='local_gateway_credentials' AND column_name='native_state') AS present`)
+    if (!native.rows[0]?.present) return
+    await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('ok-native-access:' || $1, 0))`, [row.id])
+    await db.query(`UPDATE ok_console.local_gateway_credentials SET revoked_at=COALESCE(revoked_at, clock_timestamp()),
+        revoke_reason=COALESCE(revoke_reason, 'Revoked'), native_state='RevokePending'
+      WHERE kind='native' AND account_id=$1 AND native_state IN ('Starting', 'Issued') AND ($2::text IS NULL OR service_account=$2)`, [row.id, serviceAccount])
   }
   async revoke(db, row) {
     await db.query(`UPDATE ok_console.sessions SET revoked_at=COALESCE(revoked_at,clock_timestamp()),revoke_reason=COALESCE(revoke_reason,'LOCAL_ACCOUNT_CHANGED')
@@ -377,6 +414,10 @@ export class LocalIdentity {
       // still cancels any in-flight native delivery (ADR-046 two-role access). Deactivation queues native grants.
       const updated = await db.query('UPDATE ok_identity.accounts SET administrator=$2,super_admin=$3,revision=revision+1 WHERE id=$1 RETURNING *', [row.id, administrator, superAdmin])
       await this.revoke(db, row)
+      // OK-269 (UAM-3a qualification): leaving Super Admin withdraws the owner-authorized full administration at once,
+      // including kubeconfigs already issued for the Super Admin ServiceAccount (Kubernetes cannot see Console roles).
+      // The account's own assignment kubeconfigs stay valid.
+      if (row.super_admin && !superAdmin) await this.queueNative(db, row, SUPER_ADMIN_SERVICE_ACCOUNT)
       await this.audit(db, context.subject.id, row.id, 'RoleChanged', correlationId)
       return { user: publicAccount(updated.rows[0]) }
     }

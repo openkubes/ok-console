@@ -11,12 +11,30 @@ identity (bundled: the postgres superuser; external: admin-username/admin-passwo
 {{- $registration := .Values.registration -}}
 {{- $profiles := .Values.accessProfiles.existingSecret -}}
 {{- $local := .Values.identity.local.enabled -}}
+{{- /* UAM-3a (independent qualification M1): Console-managed Native Access keeps bootstrap tokens and the live profile
+set in one process, so it needs exactly one Console process, also during upgrades. */ -}}
+{{- $managed := and $local (ne .Values.identity.local.profile "ok-kubernetes-dev") (ne (toString (dig "consoleManaged" true (default dict .Values.nativeAccess))) "false") -}}
+{{- if and $managed (gt (int .Values.replicaCount) 1) (not .Values.okai.enabled) (not .Values.accessProfiles.existingSecret) -}}{{- fail "Console-managed Native Access needs replicaCount: 1. To run several replicas without it, set nativeAccess.consoleManaged: false." -}}{{- end -}}
+{{- /* Release preparation for 1.4.0 (mandatory upgrade preflight): an upgrade from Console 1.3.0 or earlier needs
+files/upgrade/preflight-1.4.0.sh run against the installed release and its findings resolved: single sign-on Native Access
+granted before 1.4.0 (which 1.4.0 binds to whoever signs in as the entry) and anything that runs several Console
+processes. `lookup` reads only this release's own Deployment and finds nothing in `helm template` or a client dry run,
+and `helm rollback` does not render templates: the README says to roll forward with `helm upgrade`. */ -}}
+{{- with lookup "apps/v1" "Deployment" .Release.Namespace (include "okc.console" .) -}}
+{{- $from := toString (dig "metadata" "labels" "app.kubernetes.io/version" "" .) -}}
+{{- $old := true -}}
+{{- if regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $from -}}{{- $old = semverCompare "<1.4.0-0" $from -}}{{- end -}}
+{{- if and $old (ne (toString (dig "preflight" "" (default dict $.Values.upgrade))) "1.4.0") -}}
+{{- fail (printf "Upgrading from Console %s to 1.4.0 needs the upgrade preflight: run files/upgrade/preflight-1.4.0.sh from this chart against the installed release, resolve its findings, then upgrade with --set upgrade.preflight=1.4.0." (default "unknown" $from)) -}}
+{{- end -}}
+{{- end -}}
 {{- $bootstrap := .Values.identity.local.bootstrap.existingSecret -}}
 {{- if and $bootstrap (or (not $local) (ne .Values.identity.local.profile "standalone")) -}}{{- fail "identity.local.bootstrap.existingSecret requires identity.local.enabled with profile standalone" -}}{{- end -}}
 {{- $oidc := .Values.identity.oidc -}}
 {{- $ai := .Values.okai -}}
 {{- range .Values.console.extraEnv -}}
 {{- if hasPrefix "OK_CONSOLE_OKAI_" .name }}{{ fail "Use okai values instead of overriding OKAI in console.extraEnv" }}{{ end -}}
+{{- if eq .name "OK_CONSOLE_NATIVE_MANAGED" }}{{ fail "Use nativeAccess.consoleManaged instead of overriding OK_CONSOLE_NATIVE_MANAGED in console.extraEnv" }}{{ end -}}
 {{- end -}}
 {{- if $ai.enabled -}}
 {{- if or (ne (int .Values.replicaCount) 1) (not (include "okc.observed" .)) (not .Values.producer.clusterUid) (not $ai.profiles) (not (has $ai.management (list "deployment" "console"))) -}}
@@ -56,7 +74,7 @@ spec:
   revisionHistoryLimit: 2
   {{- /* One Console process at a time also during upgrades: OKAI and native access (issuer renewal, Kubernetes writes)
   are serialized per process, so a surge pod must never run next to the old one. */}}
-  {{- if or $ai.enabled $profiles }}
+  {{- if or $ai.enabled $profiles $managed }}
   strategy: { type: Recreate }
   {{- else }}
   strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
@@ -245,6 +263,9 @@ spec:
             - { name: OK_CONSOLE_LOCAL_IDENTITY_ENABLED, value: {{ $local | quote }} }
             {{- if $local }}
             - { name: OK_CONSOLE_PROFILE, value: {{ .Values.identity.local.profile | quote }} }
+            {{- if not $managed }}
+            - { name: OK_CONSOLE_NATIVE_MANAGED, value: "false" }
+            {{- end }}
             - { name: OK_CONSOLE_LOCAL_TLS_CERT_FILE, value: /run/secrets/ok-console/tls/tls.crt }
             - { name: OK_CONSOLE_LOCAL_TLS_KEY_FILE, value: /run/secrets/ok-console/tls/tls.key }
             - { name: OK_CONSOLE_LOCAL_TLS_CA_FILE, value: /run/secrets/ok-console/tls/ca.crt }

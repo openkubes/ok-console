@@ -96,6 +96,14 @@ export function createConsoleAccessStore(pool, { environmentId, tenantId, uuid =
       return rows
     },
 
+    /** UAM-3a: one directory entry by its immutable ID (the `oidc-user-<id>` Console identity). */
+    async federatedUserById(id) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(id))) return undefined
+      const { rows: [row] } = await pgQuery(pool, `SELECT ${USER_COLUMNS} FROM ok_console.federated_users
+        WHERE environment_id = $1 AND tenant_id = $2 AND id = $3::uuid`, [environmentId, tenantId, id])
+      return row
+    },
+
     async federatedUser({ providerId, subjectId }) {
       const { rows: [row] } = await pgQuery(pool, `SELECT ${USER_COLUMNS} FROM ok_console.federated_users
         WHERE environment_id = $1 AND tenant_id = $2 AND provider_id = $3 AND subject_id = $4`, [environmentId, tenantId, providerId, subjectId])

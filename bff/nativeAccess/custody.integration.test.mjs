@@ -100,6 +100,9 @@ suite('sealed issuer custody on PostgreSQL (025)', () => {
     // Expired.
     await admin.query(`UPDATE ok_console.native_issuer_custody SET expires_at = clock_timestamp() - interval '1 second' WHERE cluster_id = 'cluster-a'`)
     expect(await custody.load(a)).toBeUndefined()
+    // Readiness can still tell an expired token from a missing one (never the token itself).
+    expect(await custody.expired(a)).toBe(true)
+    expect(await custody.expired(b)).toBe(false)
     await custody.forget(b)
     expect((await admin.query('SELECT cluster_id FROM ok_console.native_issuer_custody')).rows).toEqual([{ cluster_id: 'cluster-a' }])
   })

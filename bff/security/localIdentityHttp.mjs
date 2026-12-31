@@ -30,7 +30,8 @@ const ROOT = '/api/console/v0/local-identity'
 const PUBLIC = new Set(['login', 'redeem', 'setup-status', 'setup'])
 const OPERATIONS = new Set(['directory','login','initialize','create','list','disable','recover','enable','set-role','reset','redeem','change-password','policy','set-policy','credentials','revoke-credential',
   'mfa-enrol','mfa-confirm','reset-mfa','assignments','assign-access','revoke-access','setup-status','setup',
-  'console-access','grant-console-access','revoke-console-access','resume-console-access','set-console-access-option','move-to-console'])
+  'console-access','grant-console-access','revoke-console-access','resume-console-access','set-console-access-option','move-to-console',
+  'start-native-onboarding','approve-native-onboarding','reject-native-onboarding','disable-native-access'])
 // The only operations an enrolment-limited session (Local account without a confirmed TOTP factor) can call.
 const ENROLMENT = new Set(['mfa-enrol', 'mfa-confirm'])
 const READS = new Set(['list', 'policy', 'directory', 'assignments', 'setup-status', 'console-access'])

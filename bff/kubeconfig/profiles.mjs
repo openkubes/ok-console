@@ -50,6 +50,9 @@ const ca = (value) => {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const DNS_LABEL = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/
 export const API_AUDIENCE = 'https://kubernetes.default.svc.cluster.local'
+// OK-275 (ADR-052 §16.9): one audience per cluster, the API server's own (k3s, managed services and custom issuers use
+// others). Printable, no whitespace or commas, at most 255 characters; the default stays the in-cluster API audience.
+export const validAudience = value => typeof value === 'string' && /^[\x21-\x2b\x2d-\x7e]{1,255}$/.test(value)
 const exactKeys = (value, required, optional = []) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid()
   const keys = Object.keys(value)
@@ -116,7 +119,7 @@ function nativeIssuer(value, route) {
   if (typeof value.enabled !== 'boolean') throw invalid()
   if (typeof value.seedFile !== 'string' || !value.seedFile.startsWith('/') || hasControls(value.seedFile)) throw invalid()
   const audience = value.audience ?? API_AUDIENCE
-  if (audience !== API_AUDIENCE) throw invalid()
+  if (!validAudience(audience)) throw invalid()
   // One Native Access kubeconfig lifetime policy (Super Admin and Developer alike): 10 min–1 h, default 1 h.
   const lifetimeSeconds = value.lifetimeSeconds ?? CREDENTIAL_MAX_SECONDS
   if (!Number.isInteger(lifetimeSeconds) || lifetimeSeconds < 600 || lifetimeSeconds > CREDENTIAL_MAX_SECONDS) throw invalid()
@@ -158,13 +161,39 @@ function nativeIssuer(value, route) {
 // tenant are the Console's own. The UID is unique across all profiles, so the Local Cluster is never also served as a
 // registered cluster.
 export async function loadKubeconfigProfiles(file, routes, fileReader = readFile, { outbound, local } = {}) {
-  const profiles = new Map()
-  if (file === undefined) return profiles
+  if (file === undefined) return new Map()
+  return parseProfileDocument(await readProfileDocument(file, fileReader), routes, { outbound, local })
+}
+
+/** The profile file's document (duplicate keys refused), or [] without a file. */
+export async function readProfileDocument(file, fileReader = readFile) {
+  if (file === undefined) return []
   try {
     if (typeof file !== 'string' || !file.startsWith('/')) throw invalid()
     const bytes = await fileReader(file)
     if (bytes.length > 2 * 1024 * 1024) throw invalid()
     const document = parseProfiles(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    if (!Array.isArray(document)) throw invalid()
+    return document
+  } catch {
+    throw invalid()
+  }
+}
+
+// UAM-3a (ADR-052 §16.3): Console-managed profiles are built in the file format and validated by exactly the same
+// rules. Their seed paths name no mounted file (custody holds their tokens) and are derived from the cluster, so the
+// generation, and with it the custody binding, is the same on every rebuild.
+export const MANAGED_SEED_ROOT = '/openkubes-console-managed'
+export const managedSeedFile = (clusterId, role) => `${MANAGED_SEED_ROOT}/${clusterId}/${role}`
+
+/**
+ * Validates a profile document (an array of entries) and returns the profiles by route ID (or `local:<name>`). File
+ * profiles and Console-managed profiles share it, so one credential source per cluster (UID and cluster ID unique
+ * across both) is enforced in one place. `managed` names the route IDs of Console-managed entries.
+ */
+export function parseProfileDocument(document, routes, { outbound, local, managed = new Set() } = {}) {
+  const profiles = new Map()
+  try {
     if (!Array.isArray(document)) throw invalid()
     const pullNames = new Set([...routes.values()].map(item => item.clusterName))
     for (const entry of document) {
@@ -180,7 +209,7 @@ export async function loadKubeconfigProfiles(file, routes, fileReader = readFile
         const parsed = nativeIssuer(entry.nativeIssuer, route)
         const generation = createHash('sha256').update(JSON.stringify([key, base, parsed])).digest('hex')
         profiles.set(key, Object.freeze({ ...base, nativeIssuer: Object.freeze({ ...parsed, routeId: null, generation,
-          environmentId: local.environmentId, tenantId: local.tenantId, local: true }) }))
+          environmentId: local.environmentId, tenantId: local.tenantId, local: true, ...(managed.has(key) ? { source: 'Console' } : {}) }) }))
         continue
       }
       if (requiredKeys.some(key => !Object.hasOwn(entry, key)) ||
@@ -216,7 +245,7 @@ export async function loadKubeconfigProfiles(file, routes, fileReader = readFile
         // The generation pins this exact owner-approved native configuration: target, issuer identity and mappings.
         const generation = createHash('sha256').update(JSON.stringify([routeId, base, parsed])).digest('hex')
         nativeProfile = { nativeIssuer: Object.freeze({ ...parsed, routeId, generation, environmentId: route?.environmentId, tenantId: route?.tenantId,
-          ...(route.outbound ? { outbound: true } : {}) }) }
+          ...(route.outbound ? { outbound: true } : {}), ...(managed.has(routeId) ? { source: 'Console' } : {}) }) }
       }
       profiles.set(routeId, Object.freeze({ ...base, ...oidcProfile, ...nativeProfile }))
     }

@@ -42,6 +42,7 @@ suite('access assignments on PostgreSQL (022, 024)', () => {
       GRANT SELECT, INSERT, UPDATE ON ok_console.local_gateway_credentials TO okassign_runtime;
       GRANT SELECT, INSERT, UPDATE ON ok_console.access_assignments TO okassign_runtime;
       GRANT INSERT ON ok_console.access_assignment_audit TO okassign_runtime;
+      GRANT INSERT ON ok_console.access_assignment_revocation_audit TO okassign_runtime;
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA ok_console TO okassign_runtime;`)
     const runtimeUrl = new URL(isolated)
     runtimeUrl.username = 'okassign_runtime'
@@ -50,7 +51,7 @@ suite('access assignments on PostgreSQL (022, 024)', () => {
     store = createAssignmentStore(runtime, { environmentId: ENV, tenantId: TENANT })
     foreign = createAssignmentStore(runtime, { environmentId: ENV, tenantId: 'tenant-b' })
   }, 60000)
-  beforeEach(async () => { await admin.query('TRUNCATE ok_console.access_assignments, ok_console.access_assignment_audit') })
+  beforeEach(async () => { await admin.query('TRUNCATE ok_console.access_assignments, ok_console.access_assignment_audit, ok_console.access_assignment_revocation_audit') })
   afterAll(async () => {
     await runtime?.end()
     await admin?.end()
@@ -185,5 +186,99 @@ suite('access assignments on PostgreSQL (022, 024)', () => {
     const { rows } = await admin.query('SELECT grant_id, native_state FROM ok_console.local_gateway_credentials WHERE grant_id = ANY($1::uuid[])', [[grant, other]])
     expect(Object.fromEntries(rows.map(row => [row.grant_id, row.native_state]))).toEqual({ [grant]: 'RevokePending', [other]: 'Issued' })
     await admin.query('DELETE FROM ok_console.local_gateway_credentials WHERE grant_id = ANY($1::uuid[])', [[grant, other]])
+  })
+
+  // UAM-3a (036): subject binding, requested-pending-confirmed revocation, immutability.
+  it('036: stores the subject of an OIDC record, finds it by subject, and keeps it immutable', async () => {
+    const subject = { providerId: 'kc', issuer: 'https://idp.example.test/realms/ok', subjectId: 'sub-dana' }
+    const input = record({ method: 'OIDC', identity_id: `oidc-user-${randomUUID()}`, subject })
+    await store.start(input, actor)
+    expect(await store.get(input.id)).toMatchObject({ provider_id: 'kc', issuer: subject.issuer, subject_id: 'sub-dana', revocation_requested_at: null })
+    expect((await store.liveBySubject({ clusterId: 'cluster-native', ...subject })).map(row => row.id)).toEqual([input.id])
+    expect(await store.liveBySubject({ clusterId: 'cluster-native', ...subject, issuer: 'https://other.example.test' })).toEqual([])
+    expect(await foreign.liveBySubject({ clusterId: 'cluster-native', ...subject })).toEqual([])
+    // A Local record never carries a subject, whatever the caller passes.
+    const local = record({ subject })
+    await store.start(local, actor)
+    expect(await store.get(local.id)).toMatchObject({ provider_id: null, issuer: null, subject_id: null })
+    for (const change of ["subject_id = 'sub-other'", "issuer = 'https://other.example.test'", "provider_id = 'other'"]) {
+      await expect(admin.query(`UPDATE ok_console.access_assignments SET ${change} WHERE id = $1`, [input.id])).rejects.toThrow()
+    }
+  })
+
+  it('B1: one live ServiceAccount per person; records without a subject are adopted once, then never change', async () => {
+    const issuer = 'https://idp.example.test/realms/ok'
+    const x = { providerId: 'kc', issuer, subjectId: 'sub-x' }
+    const y = { providerId: 'kc', issuer, subjectId: 'sub-y' }
+    const identity = 'alice'
+    // As written by 1.3.0: no subject.
+    const legacy = record({ method: 'OIDC', identity_id: identity, namespace: 'demo' })
+    await store.start(legacy, actor)
+    const first = record({ method: 'OIDC', identity_id: identity, namespace: 'team-a', service_account: legacy.service_account, subject: x })
+    await store.start(first, actor)
+    expect(await store.get(legacy.id)).toMatchObject({ provider_id: 'kc', issuer, subject_id: 'sub-x' })
+    const { rows: audited } = await admin.query(`SELECT action FROM ok_console.access_assignment_audit WHERE assignment_id = $1 ORDER BY event_id`, [legacy.id])
+    expect(audited.map(row => row.action)).toEqual(['AssignmentStarted', 'AssignmentReconciled'])
+    // The identity now names another person: refused while the earlier person has live records.
+    await expect(store.start(record({ method: 'OIDC', identity_id: identity, namespace: 'ops', subject: y }), actor)).rejects.toMatchObject({ code: 'IDENTITY_REASSIGNED' })
+    // A record without a subject cannot join them either.
+    await expect(store.start(record({ method: 'OIDC', identity_id: identity, namespace: 'ops' }), actor)).rejects.toMatchObject({ code: 'IDENTITY_REASSIGNED' })
+    // Adopted means set once.
+    await expect(admin.query(`UPDATE ok_console.access_assignments SET subject_id = 'sub-y' WHERE id = $1`, [legacy.id])).rejects.toThrow()
+    // Final guard (036 trigger), past the store: same identity and ServiceAccount, another subject.
+    await expect(admin.query(`INSERT INTO ok_console.access_assignments (id, environment_id, tenant_id, cluster_id, method, identity_id, scope,
+        namespace, preset, service_account, owner, state, created_by, provider_id, issuer, subject_id)
+      VALUES ($1, '${ENV}', '${TENANT}', 'cluster-native', 'OIDC', $2, 'Namespace', 'ops', 'Viewer', $3, 'console', 'Pending', 'a', 'kc', $4, 'sub-y')`,
+    [randomUUID(), identity, legacy.service_account, issuer])).rejects.toThrow('belongs to another person')
+  })
+
+  it('036: the subject shape is enforced (OIDC only, https issuer, all or nothing)', async () => {
+    const insert = (values) => admin.query(`INSERT INTO ok_console.access_assignments (id, environment_id, tenant_id, cluster_id, method, identity_id, scope,
+        namespace, preset, service_account, owner, state, created_by, provider_id, issuer, subject_id)
+      VALUES ($1, '${ENV}', '${TENANT}', 'cluster-native', $2, $3, 'Namespace', 'demo', 'Viewer', 'ok-dev-aaaaaaaaaaaa', 'console', 'Pending', 'a', $4, $5, $6)`,
+    [randomUUID(), ...values])
+    await expect(insert(['Local', randomUUID(), 'kc', 'https://idp.example.test', 'sub'])).rejects.toThrow()
+    await expect(insert(['OIDC', 'x', 'kc', 'http://idp.example.test', 'sub'])).rejects.toThrow()
+    await expect(insert(['OIDC', 'y', 'kc', null, 'sub'])).rejects.toThrow()
+    await expect(insert(['OIDC', 'w', null, 'https://idp.example.test', 'sub'])).rejects.toThrow()
+    await expect(insert(['OIDC', 'v', 'kc', 'https://idp.example.test', null])).rejects.toThrow()
+    await expect(insert(['OIDC', 'z', 'kc', 'https://idp.example.test', 'sub'])).resolves.toBeDefined()
+    // Revoking always names when and by whom removal was requested.
+    const id = randomUUID()
+    await admin.query(`INSERT INTO ok_console.access_assignments (id, environment_id, tenant_id, cluster_id, method, identity_id, scope, namespace, preset,
+      service_account, owner, state, created_by) VALUES ($1, '${ENV}', '${TENANT}', 'cluster-native', 'Local', $2, 'Namespace', 'demo', 'Viewer',
+      'ok-dev-bbbbbbbbbbbb', 'console', 'Pending', 'a')`, [id, randomUUID()])
+    await expect(admin.query(`UPDATE ok_console.access_assignments SET state = 'Revoking', revocation_requested_at = now() WHERE id = $1`, [id])).rejects.toThrow()
+  })
+
+  it('036: a requested revocation is Revoking until confirmed; it never returns to a granting state', async () => {
+    const input = record()
+    await store.start(input, actor)
+    const uid = randomUUID()
+    await store.transition(input.id, { from: ['Pending'], to: 'Applied', serviceAccountUid: uid, targetStatus: {}, actorId: 'admin-1', action: 'AssignmentApplied', correlationId: 'c' })
+    const requested = await store.requestRevocation(input.id, { actorId: 'admin-2', correlationId: 'r1', clusterUid: randomUUID() })
+    expect(requested).toMatchObject({ state: 'Revoking', revocation_requested_by: 'admin-2' })
+    expect(requested.revocation_requested_at).toBeInstanceOf(Date)
+    expect(await store.applied()).toEqual([])
+    expect(await store.requestRevocation(input.id, { actorId: 'admin-3', correlationId: 'r2' })).toBeUndefined()
+    expect(await foreign.requestRevocation(input.id, { actorId: 'x', correlationId: 'x' })).toBeUndefined()
+    await expect(admin.query(`UPDATE ok_console.access_assignments SET state = 'Applied' WHERE id = $1`, [input.id])).rejects.toThrow()
+    await expect(admin.query(`UPDATE ok_console.access_assignments SET revocation_requested_by = 'someone' WHERE id = $1`, [input.id])).rejects.toThrow()
+    // A failed attempt changes nothing but the observed status; the confirmation completes it.
+    expect(await store.revocationFailed(input.id, { targetStatus: { serviceAccount: 'Present' }, actorId: 'reconciler', correlationId: 'r3' })).toMatchObject({ state: 'Revoking' })
+    const revoked = await store.transition(input.id, { from: ['Revoking'], to: 'Revoked', targetStatus: { serviceAccount: 'Absent' }, actorId: 'reconciler',
+      action: 'AssignmentRevoked', correlationId: 'r4' })
+    expect(revoked).toMatchObject({ state: 'Revoked', revocation_requested_by: 'admin-2' })
+    const { rows } = await admin.query(`SELECT action, occurred_at FROM ok_console.access_assignment_audit WHERE assignment_id = $1
+      UNION ALL SELECT action, occurred_at FROM ok_console.access_assignment_revocation_audit WHERE assignment_id = $1 ORDER BY occurred_at`, [input.id])
+    expect(rows.map(row => row.action)).toEqual(['AssignmentStarted', 'AssignmentApplied', 'RevocationRequested', 'RevocationFailed', 'AssignmentRevoked'])
+    await expect(admin.query('DELETE FROM ok_console.access_assignment_revocation_audit')).rejects.toThrow('append-only')
+    // Every start replays the whole chain, and a Console 1.3.0 after a rollback replays 001-035: both must still apply
+    // with revocation requests recorded (lab finding: 024 re-adds its audit action list).
+    const files = (await readdir(directory)).filter(name => /^\d{3}_.*\.sql$/.test(name)).sort()
+    for (const file of files) await admin.query(await readFile(new URL(file, directory), 'utf8'))
+    for (const file of files.filter(name => name < '036')) await admin.query(await readFile(new URL(file, directory), 'utf8'))
+    // The same namespace is free again only after the confirmed removal.
+    await expect(store.start({ ...record(), identity_id: input.identity_id, service_account: input.service_account }, actor)).resolves.toBeDefined()
   })
 })

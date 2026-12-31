@@ -85,7 +85,9 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
   outbound, createOutboundSource = outboundSource }) {
   if (!Buffer.isBuffer(pepper) || pepper.length !== 32) throw new Error('Kubeconfig auditing requires a configured pepper.')
   const clusterRoutes = new Map([...routes.values()].map(route => [`cluster-${route.clusterName}`, route]))
-  const nativeProfiles = new Map([...profiles.values()].filter(profile => profile.nativeIssuer)
+  // UAM-3a: the profile set may change at runtime (Console-managed onboarding); every use reads the current one.
+  const currentProfiles = typeof profiles === 'function' ? profiles : () => profiles
+  const nativeProfilesOf = () => new Map([...currentProfiles().values()].filter(profile => profile.nativeIssuer)
     .map(profile => [profile.nativeIssuer.clusterId, profile]))
 
   // ADR-046 two-role access: the native issuer's target, freshness and reauthorization fence. The operator-declared
@@ -94,7 +96,7 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
   // connector's peer fingerprint). Two live enrollments for one UID, a renamed cluster, another tenant or environment, a
   // revoked, replaced or re-pinned row, or an unverified observation refuse issuance.
   async function prepareNative({ clusterId, authorization, source, now, reauthorize }) {
-    const profile = nativeProfiles.get(clusterId)
+    const profile = nativeProfilesOf().get(clusterId)
     const native = profile?.nativeIssuer
     requireAccess(native?.enabled, 'NO_PROFILE')
     const { identity, scope } = authorization
@@ -225,7 +227,7 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
       }
       const row = await readRow('INACTIVE_ENROLLMENT')
       requireAccess(active(row), 'INACTIVE_ENROLLMENT')
-      const profile = profiles.get(route.id)
+      const profile = currentProfiles().get(route.id)
       requireAccess(profile?.oidcIssuer, 'NO_PROFILE')
       requireAccess(row.cluster_uid === profile.clusterUid && profile.clusterUid === route.expectedClusterUid, 'ENROLLMENT_UID_MISMATCH')
       requireAccess(!(primaryClusterUid === row.cluster_uid && primaryEndpoint === route.endpoint.href), 'PRIMARY_OBSERVATION')
@@ -275,7 +277,7 @@ export function createKubeconfigService({ profiles, routes, store, pepper, creat
             .update('ok-console:kubeconfig-audit:principal:v1\0')
             .update(JSON.stringify([identity.identitySource, identity.id])).digest('hex'),
         } : {}),
-        clusterId: clusterRoutes.has(clusterId) || nativeProfiles.has(clusterId) ? clusterId : 'invalid',
+        clusterId: clusterRoutes.has(clusterId) || nativeProfilesOf().has(clusterId) ? clusterId : 'invalid',
         correlationId: boundedCorrelation(correlationId),
         outcome,
         reason,

@@ -57,7 +57,8 @@ describe('Cluster access (Super Admin)', () => {
   it('lists access grouped by user and cluster with per-namespace status and the owner switch', async () => {
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={client()}/>)
     const section = await panel()
-    expect(within(section).getByRole('list', { name: 'Clusters' })).toHaveTextContent('native · access management ready · Full administration: not enabled')
+    const clusterList = within(section).getByRole('list', { name: 'Clusters' })
+    expect(within(clusterList).getByRole('listitem', { name: 'native: Ready' })).toHaveTextContent('Full administration: not enabled')
     const table = within(section).getByRole('region', { name: 'Access of dev-one (Local) on native' })
     const rows = within(table).getAllByRole('row').slice(1)
     expect(rows.map(item => within(item).getByRole('rowheader').textContent)).toEqual(['All namespaces (except protected)', 'demo'])
@@ -118,9 +119,23 @@ describe('Cluster access (Super Admin)', () => {
     const dialog = screen.getByRole('alertdialog')
     expect(dialog).toHaveTextContent('Remove Editor access of dev-one (Local) in demo on native?')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove access' }))
-    expect(await screen.findByText('Removal is not confirmed yet in demo. Try again.')).toBeInTheDocument()
+    // UAM-3a: requested, not confirmed; never reported as removed.
+    expect(await screen.findByText(/^Removal requested, not confirmed yet: Kubernetes did not confirm every deletion yet \(demo\)\./)).toBeInTheDocument()
+    expect(screen.queryByText(/Kubernetes confirmed the removal/)).not.toBeInTheDocument()
+    // m5: the all-namespaces record keeps the same ServiceAccount, so the kubeconfigs stay (with only those rights).
+    expect(screen.getByText(/the person keeps their other access on this cluster and their kubeconfigs/)).toBeInTheDocument()
+    expect(screen.queryByText(/its kubeconfigs are being revoked/)).not.toBeInTheDocument()
     expect(fn(api, 'revokeAssignment')).toHaveBeenCalledWith('a-1')
     expect(fn(api, 'revokeCredential')).not.toHaveBeenCalled()
+  })
+
+  it('N3: a Failed record of the same person does not keep the ServiceAccount, so kubeconfigs are revoked with the removal', async () => {
+    const api = client({ assignments: vi.fn(async () => ({ ...ready, assignments: [demo, { ...everywhere, state: 'Failed' as const }] })),
+      revokeAssignment: vi.fn(async () => ({ assignment: { ...demo, namespaces: [{ name: 'demo', status: 'Applied', reason: 'removal-unconfirmed' }] }, revoked: false })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove access of dev-one (Local) in demo on native' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove access' }))
+    expect(await screen.findByText(/its kubeconfigs are being revoked/)).toBeInTheDocument()
   })
 
   it('revokes kubeconfigs separately: only active native credentials, never the access', async () => {
@@ -137,7 +152,8 @@ describe('Cluster access (Super Admin)', () => {
   it('shows the owner switch per cluster and is read-only without a writer', async () => {
     const readOnly = client({ assignments: vi.fn(async () => ({ ...ready, clusters: [{ ...ready.clusters[0], writer: 'NotConfigured', namespaces: [], fullAdministration: true }] })) })
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={readOnly}/>)
-    expect(await screen.findByRole('note')).toHaveTextContent('Read-only: no cluster has a Console writer configured.')
+    expect(await screen.findByRole('note')).toHaveTextContent('No cluster is ready for access management yet.')
+    expect(screen.getByRole('listitem', { name: 'native: Degraded' })).toHaveTextContent('No Console writer is configured')
     expect(screen.getByRole('list', { name: 'Clusters' })).toHaveTextContent('Full administration: enabled by cluster owner')
     expect(screen.queryByRole('button', { name: 'Assign access' })).toBeNull()
     expect(screen.queryByRole('button', { name: /^Remove access of/ })).toBeNull()
@@ -154,11 +170,125 @@ describe('Cluster access (Super Admin)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Editor needs namespaces that enforce Pod Security "restricted"')
   })
 
+  it('lists every activated cluster with its Native Access readiness and next step, and offers only Ready clusters (UAM-3a)', async () => {
+    const clusters: AssignmentList['clusters'] = [
+      { ...ready.clusters[0], binding: 'Local', state: 'Ready', reasons: [], action: 'none', source: 'ProfileFile', assignable: true },
+      { clusterId: 'cluster-shared', clusterName: 'shared', writer: 'NotConfigured', namespaces: [], levels: ['Viewer', 'Editor'], fullAdministration: false,
+        binding: 'Outbound', state: 'NotSetUp', reasons: [{ reason: 'not-set-up' }], action: 'setup', assignable: false },
+      { clusterId: 'cluster-ai', clusterName: 'ai', writer: 'NotReady', namespaces: [], levels: ['Viewer', 'Editor'], fullAdministration: false,
+        binding: 'Pull', state: 'Degraded', reasons: [{ role: 'issuer', reason: 'credentials-expired', cause: 'api-unreachable' }],
+        action: 'egress', source: 'Console', apiServer: 'https://10.0.0.5:6443', assignable: false },
+    ]
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={client({ assignments: vi.fn(async () => ({ ...ready, clusters })) })}/>)
+    const list = await screen.findByRole('list', { name: 'Clusters' })
+    expect(within(list).getByRole('listitem', { name: 'native: Ready' })).toHaveTextContent('Local Cluster')
+    expect(within(list).getByRole('listitem', { name: 'shared: Not set up' })).toHaveTextContent('Outbound registration')
+    expect(within(list).getByRole('listitem', { name: 'shared: Not set up' })).toHaveTextContent('the cluster owner runs the access setup')
+    const degraded = within(list).getByRole('listitem', { name: 'ai: Degraded' })
+    expect(degraded).toHaveTextContent('Issuer: its credentials expired; they must be renewed by the cluster owner (the API server was unreachable).')
+    expect(degraded).toHaveTextContent('The Console never changes network policy. API server: https://10.0.0.5:6443')
+    expect(degraded).toHaveTextContent('Credentials managed by the Console')
+    fireEvent.click(screen.getByRole('button', { name: 'Assign access' }))
+    const options = within(screen.getByRole('combobox', { name: 'Cluster' })).getAllByRole('option').map(item => item.textContent)
+    expect(options).toEqual(['Choose a cluster…', 'native'])
+  })
+
   it('is not shown to an Administrator who is not a Super Admin', async () => {
     const api = client({ list: vi.fn(async () => [{ ...root, superAdmin: false }, dev]) })
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
     await screen.findByRole('region', { name: 'Local user accounts' })
     expect(screen.queryByRole('heading', { name: 'Cluster access' })).toBeNull()
     expect(fn(api, 'assignments')).not.toHaveBeenCalled()
+  })
+})
+
+describe('UAM-3a attended onboarding (Super Admin)', () => {
+  const notSetUp = { clusterId: 'cluster-pull-b', clusterName: 'pull-b', writer: 'NotConfigured' as const, levels: ['Viewer' as const, 'Editor' as const],
+    fullAdministration: false, namespaces: [], binding: 'Pull' as const, state: 'NotSetUp' as const, reasons: [{ reason: 'not-set-up' }], action: 'setup' as const, assignable: false }
+  const submission = { apiServer: 'https://192.0.2.20:6443', caSha256: 'a'.repeat(64), audience: 'https://kubernetes.default.svc.cluster.local',
+    issuerUid: '00000000-0000-4000-8000-000000000002', writerUid: '00000000-0000-4000-8000-000000000003', tokensExpireAt: '2026-12-30T13:00:00Z',
+    checks: ['claims', 'authenticated', 'cluster-uid', 'least-privilege', 'setup-matches'] }
+  const listWith = (onboarding: AssignmentList['onboarding'], cluster: AssignmentList['clusters'][number] = notSetUp) => ({ ...ready, clusters: [...ready.clusters, cluster], onboarding })
+
+  it('starts onboarding with a fresh authentication and shows the owner script once', async () => {
+    const api = client({ assignments: vi.fn(async () => listWith({ requests: [], profiles: [] })),
+      startOnboarding: vi.fn(async () => ({ request: { id: 'r-1', clusterId: 'cluster-pull-b', kind: 'Setup', state: 'Open', audience: submission.audience,
+        expiresAt: '2026-12-30T12:30:00Z' }, code: 'okon_x', script: '#!/bin/sh\n# OpenKubes Native Access onboarding for cluster pull-b\n' })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    fireEvent.click(await within(section).findByRole('button', { name: 'Set up Native Access on pull-b' }))
+    const form = within(section).getByRole('form', { name: 'Set up Native Access on pull-b' })
+    fireEvent.change(within(form).getByLabelText('Your password'), { target: { value: 'secret-password' } })
+    fireEvent.click(within(form).getByRole('checkbox', { name: /full administration/ }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Create code and script' }))
+    await waitFor(() => expect(fn(api, 'startOnboarding')).toHaveBeenCalledWith({ clusterId: 'cluster-pull-b', superAdminClusterAdmin: true,
+      reauthentication: { password: 'secret-password' } }))
+    const script = await within(section).findByRole('region', { name: 'Owner script for pull-b' })
+    expect(within(script).getByRole('textbox', { name: 'Owner script' })).toHaveValue('#!/bin/sh\n# OpenKubes Native Access onboarding for cluster pull-b\n')
+    expect(within(script).getByText(/Shown once/)).toBeInTheDocument()
+  })
+
+  it('Renew starts from the cluster\'s full-administration state and warns before removing it (M2)', async () => {
+    const active = { ...notSetUp, state: 'Ready' as const, reasons: [], action: undefined, assignable: true }
+    const profile = { clusterId: 'cluster-pull-b', generation: 2, state: 'Active' as const, audience: submission.audience, apiServer: submission.apiServer,
+      caSha256: submission.caSha256, approvedAt: '2026-12-30T12:00:00Z', fullAdministration: true }
+    const api = client({ assignments: vi.fn(async () => listWith({ requests: [], profiles: [profile] }, active as never)),
+      startOnboarding: vi.fn(async () => ({ request: { id: 'r-2', clusterId: 'cluster-pull-b', kind: 'Renew', state: 'Open', audience: submission.audience,
+        expiresAt: '2026-12-30T12:30:00Z' }, code: 'okon_y', script: '#!/bin/sh\n' })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    fireEvent.click(await within(section).findByRole('button', { name: 'Renew credentials of pull-b' }))
+    const form = within(section).getByRole('form', { name: 'Renew Native Access on pull-b' })
+    const keep = within(form).getByRole('checkbox', { name: /Keep full administration/ })
+    expect(keep).toBeChecked()
+    expect(within(form).queryByRole('note')).toBeNull()
+    fireEvent.click(keep)
+    expect(within(form).getByRole('note')).toHaveTextContent(/removes full administration/)
+    fireEvent.click(keep)
+    fireEvent.change(within(form).getByLabelText('Your password'), { target: { value: 'secret-password' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Create code and script' }))
+    await waitFor(() => expect(fn(api, 'startOnboarding')).toHaveBeenCalledWith(expect.objectContaining({ clusterId: 'cluster-pull-b', superAdminClusterAdmin: true })))
+  })
+
+  it('reviews the verified submission and approves it with a fresh authentication; a profile-file cluster offers no onboarding', async () => {
+    const waiting = { ...notSetUp, state: 'WaitingForApproval' as const, reasons: [{ reason: 'waiting-for-approval' }], action: 'approve' as const }
+    const api = client({ assignments: vi.fn(async () => listWith({ requests: [{ id: 'r-1', clusterId: 'cluster-pull-b', kind: 'Setup', state: 'Submitted',
+      audience: submission.audience, superAdminClusterAdmin: false, createdAt: '2026-12-30T12:00:00Z', expiresAt: '2026-12-30T12:40:00Z', submission }], profiles: [] }, waiting)),
+    approveOnboarding: vi.fn(async () => ({ clusterId: 'cluster-pull-b', generation: 1, state: 'Active', replaced: false })), rejectOnboarding: vi.fn() })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    expect(within(section).queryByRole('button', { name: /Native Access on native/ })).not.toBeInTheDocument()
+    fireEvent.click(await within(section).findByRole('button', { name: 'Review submission for pull-b' }))
+    const form = within(section).getByRole('form', { name: 'Review submission for pull-b' })
+    expect(form).toHaveTextContent('https://192.0.2.20:6443')
+    expect(form).toHaveTextContent('Neither identity holds more than the access setup grants')
+    fireEvent.change(within(form).getByLabelText('Your password'), { target: { value: 'secret-password' } })
+    fireEvent.change(within(form).getByLabelText('Authenticator code (if you use one)'), { target: { value: '123456' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(fn(api, 'approveOnboarding')).toHaveBeenCalledWith('r-1', { password: 'secret-password', code: '123456' }))
+    expect(await within(section).findByText(/Native Access on pull-b is active \(generation 1\)/)).toBeInTheDocument()
+  })
+})
+
+describe('UAM-3a D5: assignment on several named clusters', () => {
+  it('applies the same access on each chosen cluster and reports each cluster', async () => {
+    const second = { ...ready.clusters[0], clusterId: 'cluster-pull-b', clusterName: 'pull-b' }
+    const api = client({ assignments: vi.fn(async () => ({ ...ready, clusters: [...ready.clusters, second] })),
+      assignMany: vi.fn(async () => ({ results: [{ clusterId: 'cluster-native', applied: true, assignments: [demo] },
+        { clusterId: 'cluster-pull-b', error: 'NAMESPACE_NOT_FOUND', status: 400 }] })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    fireEvent.click(await within(section).findByRole('button', { name: /Assign/ }))
+    const form = within(section).getByRole('form', { name: 'Assign cluster access' })
+    fireEvent.change(within(form).getByLabelText('User'), { target: { value: `Local:${dev.id}` } })
+    fireEvent.change(within(form).getByLabelText('Cluster'), { target: { value: 'cluster-native' } })
+    fireEvent.click(within(form).getByRole('checkbox', { name: 'demo' }))
+    fireEvent.click(within(within(form).getByRole('group', { name: 'Also apply to' })).getByRole('checkbox', { name: 'pull-b' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Assign access' }))
+    await waitFor(() => expect(fn(api, 'assignMany')).toHaveBeenCalledWith({ method: 'Local', identityId: dev.id, clusterIds: ['cluster-native', 'cluster-pull-b'],
+      level: 'Viewer', namespaces: ['demo'] }))
+    const alert = await within(section).findByRole('alert')
+    expect(alert).toHaveTextContent('dev-one (Local) now has Viewer access on native.')
+    expect(alert).toHaveTextContent('Not granted on pull-b (One of the chosen namespaces no longer exists.')
   })
 })

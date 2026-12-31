@@ -121,8 +121,10 @@ describe('Console access service', () => {
       ['oidc:44444444-4444-4444-8444-444444444444', 'Operator', 'Federated', ['configuration', 'signed-in']],
       [`oidc:${UUID_A}`, 'Alice', 'Federated', ['signed-in']],
     ])
-    // M4: the Cluster access identity survives the merge with a signed-in entry; an unmapped user has none.
-    expect(view.users.map(user => user.nativeIdentity)).toEqual([{ method: 'Local', identityId: UUID_L }, { method: 'OIDC', identityId: 'operator' }, undefined])
+    // M4: the Cluster access identity survives the merge with a signed-in entry.
+    // UAM-3a: an unmapped signed-in user's Native Access identity is its directory entry.
+    expect(view.users.map(user => user.nativeIdentity)).toEqual([{ method: 'Local', identityId: UUID_L }, { method: 'OIDC', identityId: 'operator' },
+      { method: 'OIDC', identityId: `oidc-user-${UUID_A}` }])
     expect(view.grants).toEqual([expect.objectContaining({ user: `oidc:${UUID_A}`, displayName: 'Alice', clusterId: 'cluster-a', namespaceScope: 'All' })])
     expect(JSON.stringify(view)).not.toMatch(/sub-alice|sub-operator|keycloak/)
   })
@@ -217,6 +219,40 @@ describe('OIDC sign-in mapper', () => {
     expect(await mapper(failing, log)({ sub: 'sub-operator' })).toMatchObject({ subject: { id: 'operator' } })
     await expect(mapper(failing, log)({ sub: 'sub-alice' })).rejects.toThrow('db down')
     expect(log).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('UAM-3a D1: Native Access without Console access', () => {
+  const mapped = vi.fn(async () => null)
+  const nativeMapper = (store: ReturnType<typeof fakeStore>, nativeAccessHeld: (subject: Record<string, string>) => Promise<boolean>, log = vi.fn()) =>
+    service(store).signInMapper({ mapped, environmentId: 'dev', tenantId: 'operators', authorizationRevision: 'rev-1', log, nativeAccessHeld })
+
+  it('signs a subject with Native Access and no Console grant in with only native.kubeconfig', async () => {
+    const held = vi.fn(async () => true)
+    expect(await nativeMapper(fakeStore(), held)({ sub: 'sub-alice', name: 'Alice' })).toEqual({
+      subject: { id: `oidc-user-${UUID_A}`, providerId: PROVIDER, subjectId: 'sub-alice', displayName: 'Alice', method: 'OIDC', assurance: ['OIDC'] },
+      scope: { environmentId: 'dev', tenantIds: ['operators'] }, permissions: ['native.kubeconfig'], authorizationRevision: 'rev-1' })
+    expect(held).toHaveBeenCalledWith({ providerId: PROVIDER, subjectId: 'sub-alice', identityId: `oidc-user-${UUID_A}` })
+  })
+
+  it('a Console grant keeps the Console session and adds native.kubeconfig only with Native Access; neither stays pending', async () => {
+    const granted = () => fakeStore({ activeFor: vi.fn(async () => [grantRow()]) })
+    // Console access never authorizes a kubeconfig: a user holding both needs native.kubeconfig too (lab finding).
+    expect(await nativeMapper(granted(), vi.fn(async () => true))({ sub: 'sub-alice' })).toMatchObject({ permissions: ['native.kubeconfig'] })
+    expect(await nativeMapper(granted(), vi.fn(async () => false))({ sub: 'sub-alice' })).toMatchObject({ permissions: [] })
+    const log = vi.fn()
+    expect(await nativeMapper(granted(), vi.fn(async () => { throw new Error('down') }), log)({ sub: 'sub-alice' })).toMatchObject({ permissions: [] })
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(await nativeMapper(fakeStore(), vi.fn(async () => false))({ sub: 'sub-alice' })).toEqual({ denied: 'ACCESS_PENDING' })
+  })
+
+  it('fails closed: a failing check, a paused database or a disabled entry admits no session', async () => {
+    const log = vi.fn()
+    expect(await nativeMapper(fakeStore(), vi.fn(async () => { throw new Error('down') }), log)({ sub: 'sub-alice' })).toEqual({ denied: 'ACCESS_PENDING' })
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(await nativeMapper(fakeStore({ fence: vi.fn(async () => ({ paused: true, differences: ['instance'] })) }), vi.fn(async () => true))({ sub: 'sub-alice' }))
+      .toEqual({ denied: 'ACCESS_PENDING' })
+    expect(await nativeMapper(fakeStore({ recordSignIn: vi.fn(async () => row({ state: 'Disabled' })) }), vi.fn(async () => true))({ sub: 'sub-alice' })).toBeNull()
   })
 })
 

@@ -29,19 +29,45 @@ export type AccessLevel = 'Viewer' | 'Editor'
 export type NamespaceStatus = { name: string, status: 'Applied' | 'Skipped' | 'Failed' | 'Removed', reason?: string }
 export type AccessAssignment = {
   id: string, clusterId: string, clusterName: string, method: 'Local' | 'OIDC', identityId: string, scope: 'Namespace' | 'All', namespace: string | null,
-  level: AccessLevel, serviceAccount: string, owner: 'console', state: 'Pending' | 'Applied' | 'Failed' | 'Revoked',
+  level: AccessLevel, serviceAccount: string, owner: 'console', state: 'Pending' | 'Applied' | 'Failed' | 'Revoking' | 'Revoked',
   serviceAccountStatus: string | null, namespaces: NamespaceStatus[], createdBy: string, createdAt: string, revokedAt?: string, revision: number,
+  /** UAM-3a: removal requested (Revoking: Kubernetes removal not confirmed yet). */
+  revocationRequestedAt?: string, subjectBound?: boolean,
 }
+/** UAM-3a: a single sign-on user a Super Admin can assign (subjects.json entry or directory entry), under the identity they sign in as. */
+export type FederatedAssignee = { identityId: string, displayName: string, source: 'configuration' | 'directory' }
 /** An assignable namespace (never a protected one) and whether Editor may be granted there. */
 export type AssignableNamespace = { name: string, editor: boolean, editorReason?: string }
 /** Writer: NotConfigured (read-only), NotReady (temporarily unavailable) or Ready. fullAdministration: the owner's switch. */
 export type AssignableCluster = { clusterId: string, clusterName: string, writer: 'NotConfigured' | 'NotReady' | 'Ready', namespaces: AssignableNamespace[],
-  levels: AccessLevel[], fullAdministration: boolean }
-export type AssignmentList = { assignments: AccessAssignment[], clusters: AssignableCluster[], protectedNamespaces?: string[] }
+  levels: AccessLevel[], fullAdministration: boolean } & Partial<ClusterReadiness>
+/** UAM-3a readiness (ADR-052 §16) of every activated cluster: state, reasons (stable codes) and the next action. */
+export type ReadinessState = 'Ready' | 'NotSetUp' | 'WaitingForApproval' | 'Degraded'
+export type ReadinessAction = 'setup' | 'renew' | 'approve' | 'egress' | 'owner' | 'none'
+export type ClusterReadiness = { binding: 'Local' | 'Pull' | 'Outbound', state: ReadinessState, reasons: Array<{ reason: string, role?: 'issuer' | 'writer', cause?: string }>,
+  action: ReadinessAction, source?: 'ProfileFile' | 'Console', apiServer?: string, audience?: string, credentialsExpireAt?: string, assignable: boolean }
+export type AssignmentList = { assignments: AccessAssignment[], clusters: AssignableCluster[], protectedNamespaces?: string[], federatedUsers?: FederatedAssignee[],
+  onboarding?: OnboardingView }
+/** UAM-3a attended onboarding (ADR-052 §16.3): pending requests and Console-managed profiles; never a token or the code. */
+export type OnboardingSubmission = { apiServer: string, caSha256: string, audience: string, issuerUid: string, writerUid: string, superAdminUid?: string,
+  tokensExpireAt: string, checks: string[], changes?: string[] }
+export type OnboardingRequest = { id: string, clusterId: string, kind: 'Setup' | 'Renew', state: 'Open' | 'Submitted', audience: string,
+  superAdminClusterAdmin: boolean, createdAt: string, expiresAt: string, submission?: OnboardingSubmission, submissionLost?: boolean }
+export type OnboardingProfile = { clusterId: string, generation: number, state: 'Active' | 'DisablePending', audience: string, apiServer: string,
+  caSha256: string, approvedAt: string, disableRequestedAt?: string, fullAdministration?: boolean }
+export type OnboardingView = { requests: OnboardingRequest[], profiles: OnboardingProfile[] }
+export type Reauthentication = { password: string, code?: string }
+export type OnboardingStart = { request: { id: string, clusterId: string, kind: 'Setup' | 'Renew', state: 'Open', audience: string, expiresAt: string },
+  code: string, script: string }
+/** UAM-3a: why a requested removal is not confirmed yet. */
+export type RevocationPending = 'cluster-not-configured' | 'writer-not-configured' | 'writer-not-ready' | 'removal-unconfirmed'
+export type MultiClusterAssignmentInput = { method: 'Local' | 'OIDC', identityId: string, clusterIds: string[], level: AccessLevel } &
+  ({ namespaces: string[] } | { allNamespaces: true })
+export type ClusterAssignmentResult = { clusterId: string, assignments?: AccessAssignment[], applied?: boolean, error?: string, status?: number }
 export type AssignmentInput = { method: 'Local' | 'OIDC', identityId: string, clusterId: string, level: AccessLevel } &
   ({ namespaces: string[] } | { allNamespaces: true })
 
-const ASSIGNMENT_ERRORS: Record<string, string> = {
+export const ASSIGNMENT_ERRORS: Record<string, string> = {
   FILE_OWNED: 'This user already has access to this cluster through the declarative (file/GitOps) mapping, which takes precedence. Change it there.',
   ALREADY_ASSIGNED: 'This user already has access in one of these namespaces (or in all namespaces) on this cluster. Remove it first to change the level.',
   WRITER_NOT_CONFIGURED: 'This cluster has no Console writer configured, so access is read-only here.',
@@ -52,6 +78,21 @@ const ASSIGNMENT_ERRORS: Record<string, string> = {
   UNKNOWN_IDENTITY: 'Choose an enabled user of this installation.',
   UNKNOWN_CLUSTER: 'That cluster is not available for direct assignment.',
   ACTOR_CHANGED: 'Your account changed meanwhile. Sign in again.',
+  FAILED: 'This cluster could not be updated. Check its state, then try again.',
+  IDENTITY_REASSIGNED: 'This user entry now belongs to another person at the identity provider, and the earlier person still has access on this cluster. Remove that access first; access never moves between people.',
+  // UAM-3a onboarding.
+  REAUTHENTICATION_REQUIRED: 'Confirm with your password (and authenticator code, if you use one).',
+  FILE_PROFILE: 'This cluster’s Native Access comes from the profile file. Change it there; one credential source per cluster.',
+  ONBOARDING_PENDING: 'An onboarding for this cluster is already in progress. Finish or reject it first.',
+  CLUSTER_DISABLING: 'Native Access is being disabled on this cluster. Wait until it is disabled.',
+  INVALID_AUDIENCE: 'Enter one token audience without spaces or commas.',
+  NOT_PENDING: 'This request is no longer waiting. Reload the list.',
+  SUBMISSION_LOST: 'The Console restarted after the submission, so its one-hour tokens are gone. Start again and have the owner run the new script.',
+  REGISTRATION_CHANGED: 'The cluster registration changed after the submission. Start again.',
+  PROFILE_INVALID: 'The submitted values do not form a valid profile for this cluster. Start again.',
+  PROFILE_CHANGED: 'The cluster’s Native Access changed meanwhile. Reload the list.',
+  CUSTODY_UNAVAILABLE: 'The Console could not store the credentials securely. Nothing was activated; try again.',
+  NOT_ACTIVE: 'Native Access is not active on this cluster.',
   NOT_FOUND: 'That assignment is no longer active.',
   CHANGED: 'The assignment changed meanwhile. Reload the list.',
   // UAM-1 Console access grants.
@@ -129,7 +170,11 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
         const body = await response.json() as { error?: { code?: unknown } }
         code = typeof body?.error?.code === 'string' ? body.error.code : undefined
       } catch { code = undefined }
-      throw new LocalUsersError(code && ASSIGNMENT_ERRORS[code] ? ASSIGNMENT_ERRORS[code] : message(response.status, conflict), response.status, code)
+      // UAM-3a: a refused first renewal at approval (RENEWAL_<reason>) keeps the submission for a retry.
+      const text = code && ASSIGNMENT_ERRORS[code] ? ASSIGNMENT_ERRORS[code]
+        : code?.startsWith('RENEWAL_') ? 'The first credential renewal failed, so nothing was activated. Check that the Console reaches the API server, then approve again before the submission expires.'
+          : message(response.status, conflict)
+      throw new LocalUsersError(text, response.status, code)
     }
     return await response.json() as T
   }
@@ -156,7 +201,16 @@ export const createLocalUsersClient = ({ fetcher = window.fetch.bind(window), re
       try { return await request<AssignmentList>('assignments') } catch (failure) { if (failure instanceof LocalUsersError && failure.status === 404 && !(failure.code && failure.code in ASSIGNMENT_ERRORS)) return undefined; throw failure }
     },
     assign: (input: AssignmentInput) => request<{ assignments: AccessAssignment[], applied: boolean }>('assign-access', input),
-    revokeAssignment: (id: string) => request<{ assignment: AccessAssignment, revoked: boolean }>('revoke-access', { id }),
+    /** UAM-3a (D5): the same assignment on several explicitly named clusters, reported per cluster. */
+    assignMany: (input: MultiClusterAssignmentInput) => request<{ results: ClusterAssignmentResult[] }>('assign-access', input),
+    startOnboarding: (input: { clusterId: string, audience?: string, superAdminClusterAdmin?: boolean, reauthentication: Reauthentication }) =>
+      request<OnboardingStart>('start-native-onboarding', input),
+    approveOnboarding: (id: string, reauthentication: Reauthentication) =>
+      request<{ clusterId: string, generation: number, state: 'Active', replaced: boolean }>('approve-native-onboarding', { id, reauthentication }),
+    rejectOnboarding: (id: string) => request<{ id: string, state: 'Rejected' }>('reject-native-onboarding', { id }),
+    disableNativeAccess: (clusterId: string, reauthentication: Reauthentication) =>
+      request<{ clusterId: string, state: 'DisablePending', removalsRequested: number, kubeconfigsQueued: number }>('disable-native-access', { clusterId, reauthentication }),
+    revokeAssignment: (id: string) => request<{ assignment: AccessAssignment, revoked: boolean, requested?: boolean, pending?: RevocationPending }>('revoke-access', { id }),
     // An older BFF answers 404: the Console access panel is then hidden.
     consoleAccess: async (): Promise<ConsoleAccessView | undefined> => {
       try { return await request<ConsoleAccessView>('console-access') } catch (failure) { if (failure instanceof LocalUsersError && failure.status === 404 && !failure.code) return undefined; throw failure }

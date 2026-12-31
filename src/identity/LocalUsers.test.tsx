@@ -35,6 +35,11 @@ const client = (overrides = {}) => ({
   resumeConsoleAccess: vi.fn(async () => { throw new Error('not used') }),
   setSeeAllClusters: vi.fn(async () => { throw new Error('not used') }),
   moveToConsole: vi.fn(async () => { throw new Error('not used') }),
+  assignMany: vi.fn(async () => { throw new Error('not used') }),
+  startOnboarding: vi.fn(async () => { throw new Error('not used') }),
+  approveOnboarding: vi.fn(async () => { throw new Error('not used') }),
+  rejectOnboarding: vi.fn(async () => { throw new Error('not used') }),
+  disableNativeAccess: vi.fn(async () => { throw new Error('not used') }),
   ...overrides,
 })
 

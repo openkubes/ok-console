@@ -5,6 +5,7 @@ import { PageHeader } from './ui/PageHeader'
 import { StateMessage } from './ui/StateMessage'
 import { ScopeSelect } from './ui/ScopeSelect'
 import { ClusterAccess } from './kubeconfig/ClusterAccess'
+import { NativeOnlyAccess } from './kubeconfig/NativeOnlyAccess'
 import { ClusterConnectionActions, useDeregisterTargets } from './enrollment/ClusterConnectionActions'
 import { useCanRegister } from './enrollment/connectionApi'
 import { RegisterObservedCluster } from './enrollment/RegisterObservedCluster'
@@ -294,6 +295,7 @@ function LoadFailure({ error, retry, account, singleSignOn = false }: { error: C
   if (singleSignOn && error.code === 'FORBIDDEN') return <main className="loading load-failure" role="alert" aria-labelledby="no-console-access-title"><BrandMark/>
     <h1 id="no-console-access-title">No Console access</h1>
     <p>You are signed in, but no cluster is assigned to you, or your access was removed. Ask your administrator to assign access.</p>
+    <NativeOnlyAccess/>
     <small>{error.correlationId ? `Correlation ID ${error.correlationId}` : ''}</small>
     <button className="primary-button" onClick={retry}>Check again</button>{account}</main>
   return <main className="loading load-failure" role="alert"><BrandMark/><span className="eyebrow">Read-only Console</span><h1>Platform data is unavailable</h1><p>{error.message}</p><small>{error.code}{error.correlationId ? ` · Correlation ID ${error.correlationId}` : ''}</small>{error.retryable && <button className="primary-button" onClick={retry}>Retry safely</button>}{account}</main>

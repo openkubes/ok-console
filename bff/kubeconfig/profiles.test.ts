@@ -292,6 +292,13 @@ describe('native issuer profiles (ADR-046 two-role access)', () => {
     expect(loaded.oidcIssuer).toBe(entry.oidcIssuer)
     expect(loaded.nativeIssuer.enabled).toBe(true)
   })
+  it('OK-275: carries the cluster API server\'s own audience, defaulting to the in-cluster one; it changes the generation', async () => {
+    const standard = (await load([nativeOnly()])).get(route.id).nativeIssuer
+    expect(standard.audience).toBe('https://kubernetes.default.svc.cluster.local')
+    const k3s = (await load([nativeOnly({ audience: 'https://kubernetes.default.svc' })])).get(route.id).nativeIssuer
+    expect(k3s.audience).toBe('https://kubernetes.default.svc')
+    expect(k3s.generation).not.toBe(standard.generation)
+  })
   it('changes the generation when the mapping or issuer identity changes', async () => {
     const a = (await load([nativeOnly()])).get(route.id).nativeIssuer.generation
     const b = (await load([nativeOnly({ serviceAccount: { name: 'console-issuer', uid: uid(9) } })])).get(route.id).nativeIssuer.generation
@@ -300,7 +307,12 @@ describe('native issuer profiles (ADR-046 two-role access)', () => {
   it.each([
     ['an unknown key', { extra: true }],
     ['a relative seed', { seedFile: 'seed' }],
-    ['a foreign audience', { audience: 'vault' }],
+    // OK-275: one audience per cluster; malformed or multiple values are refused.
+    ['an empty audience', { audience: '' }],
+    ['an audience list', { audience: ['https://kubernetes.default.svc'] }],
+    ['two comma-separated audiences', { audience: 'a,b' }],
+    ['an audience with whitespace', { audience: 'k3s api' }],
+    ['an over-long audience', { audience: 'a'.repeat(256) }],
     ['a lifetime above 1 h', { lifetimeSeconds: 3601 }],
     ['a non-UUID enrollment', { enrollmentId: 'e1' }],
     ['a non-boolean enable flag', { enabled: 'yes' }],

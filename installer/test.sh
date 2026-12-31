@@ -48,7 +48,7 @@ rm -rf "$h"
 setup; out=$(run); rc=$?; calls=$(cat "$h/stub/calls")
 check "fresh install succeeds" test "$rc" -eq 0
 check "creates kind cluster with its own kubeconfig" has "$calls" "kind create cluster --name ok-console --kubeconfig $h/.kube/ok-console --wait 120s"
-check "installs the official chart, pinned version" has "$calls" "helm install ok-console oci://ghcr.io/openkubes/charts/ok-console --version 1.2.7 --namespace openkubes --create-namespace --wait --timeout 10m --kubeconfig $h/.kube/ok-console"
+check "installs the official chart, pinned version" has "$calls" "helm install ok-console oci://ghcr.io/openkubes/charts/ok-console --version 1.4.1 --namespace openkubes --create-namespace --wait --timeout 10m --kubeconfig $h/.kube/ok-console"
 check "waits for the Console rollout" has "$calls" "kubectl --kubeconfig $h/.kube/ok-console -n openkubes rollout status deploy/ok-console-console --timeout=5m"
 check "user's ~/.kube/config untouched" grep -qx 'apiVersion: v1 # existing user config' "$h/.kube/config"
 check "no command uses the default kubeconfig" sh -c '! grep -E "^(kubectl|helm) " "$1" | grep -v -- "--kubeconfig"' _ "$h/stub/calls"
@@ -81,25 +81,29 @@ out=$(sh -c 'cat "$1" | HOME=$2 PATH="$3:/usr/bin:/bin" sh -s -- --bogus 2>&1; e
 check "piped run: bad argument stops, caller continues" sh -c 'case "$1" in *"unknown argument"*"parent continues"*) exit 0;; esac; exit 1' _ "$out"
 rm -rf "$h"
 
-# Existing installations are detected and never changed (Console 1.2.7 upgrade needs TLS/RBAC steps).
+setup; out=$(run --version 1.4.0); rc=$?; calls=$(cat "$h/stub/calls" 2>/dev/null)
+check "--version 1.4.0 (failed publication) refused before kind and Helm" sh -c '[ "$1" -ne 0 ] && case "$2" in *"1.4.0 was not a completed release"*) case "$3" in *"kind create"*|*"helm "*) exit 1;; esac; exit 0;; esac; exit 1' _ "$rc" "$out" "$calls"
+rm -rf "$h"
+
+# Existing installations are detected and never changed (an upgrade from 1.3.0 needs the 1.4.0 preflight).
 rel() { printf '[{"name":"ok-console","namespace":"openkubes","revision":"1","updated":"2026-12-28 10:00:00","status":"%s","chart":"ok-console-%s","app_version":"%s"}]\n' "$2" "$1" "$1" > "$h/stub/release"; }
-setup; touch "$h/stub/cluster-exists"; rel 1.2.5 deployed; out=$(run); rc=$?; calls=$(cat "$h/stub/calls")
-check "existing 1.2.5 + default 1.2.7: STOP, no silent upgrade" sh -c '[ "$1" -ne 0 ] && case "$2" in *"Console 1.2.5 is already installed"*"never upgrades"*"Before you upgrade"*"console-v1.2.7"*"--version 1.2.5"*) exit 0;; esac; exit 1' _ "$rc" "$out"
+setup; touch "$h/stub/cluster-exists"; rel 1.3.0 deployed; out=$(run); rc=$?; calls=$(cat "$h/stub/calls")
+check "existing 1.3.0 + default 1.4.1: STOP, no silent upgrade" sh -c '[ "$1" -ne 0 ] && case "$2" in *"Console 1.3.0 is already installed"*"never upgrades"*"Before you upgrade"*"console-v1.4.1"*"--version 1.3.0"*) exit 0;; esac; exit 1' _ "$rc" "$out"
 check "existing installation: no helm install or upgrade" sh -c 'case "$1" in *"helm install"*|*"helm upgrade"*) exit 1;; esac; exit 0' _ "$calls"
 check "release lookup uses the cluster's kubeconfig" has "$calls" "helm list --kubeconfig $h/.kube/ok-console -n openkubes --filter ^ok-console\$ -o json"
 rm -rf "$h"
 
-setup; touch "$h/stub/cluster-exists"; rel 1.2.5 deployed; out=$(run --version 1.2.5); rc=$?; calls=$(cat "$h/stub/calls")
-check "existing 1.2.5 + --version 1.2.5: nothing changed, summary shown" sh -c '[ "$1" -eq 0 ] && case "$2" in *"already installed; nothing changed"*"port-forward svc/ok-console-console"*) exit 0;; esac; exit 1' _ "$rc" "$out"
+setup; touch "$h/stub/cluster-exists"; rel 1.3.0 deployed; out=$(run --version 1.3.0); rc=$?; calls=$(cat "$h/stub/calls")
+check "existing 1.3.0 + --version 1.3.0: nothing changed, summary shown" sh -c '[ "$1" -eq 0 ] && case "$2" in *"already installed; nothing changed"*"port-forward svc/ok-console-console"*) exit 0;; esac; exit 1' _ "$rc" "$out"
 check "same version: no helm install or upgrade" sh -c 'case "$1" in *"helm install"*|*"helm upgrade"*) exit 1;; esac; exit 0' _ "$calls"
 rm -rf "$h"
 
-setup; touch "$h/stub/cluster-exists"; rel 1.2.7 failed; out=$(run); rc=$?
+setup; touch "$h/stub/cluster-exists"; rel 1.4.1 failed; out=$(run); rc=$?
 check "failed release: STOP, not repaired" sh -c '[ "$1" -ne 0 ] && case "$2" in *"is '"'"'failed'"'"', not deployed"*) exit 0;; esac; exit 1' _ "$rc" "$out"
 rm -rf "$h"
 
 setup; touch "$h/stub/cluster-exists"; out=$(run); calls=$(cat "$h/stub/calls")
-check "existing cluster without a release: fresh install" has "$calls" "helm install ok-console oci://ghcr.io/openkubes/charts/ok-console --version 1.2.7"
+check "existing cluster without a release: fresh install" has "$calls" "helm install ok-console oci://ghcr.io/openkubes/charts/ok-console --version 1.4.1"
 rm -rf "$h"
 
 echo "ok-console installer tests: $pass passed, $fail failed"

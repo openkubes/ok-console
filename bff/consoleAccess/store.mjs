@@ -78,7 +78,9 @@ export function createConsoleAccessStore(pool, { environmentId, tenantId, uuid =
   return {
     /**
      * Records a verified federated sign-in: creates the directory entry with no access on first sign-in, otherwise
-     * refreshes the display fields and the last sign-in time. Returns the entry (its state decides admission).
+     * Only pass email verified by the provider. Both timestamps must come from the same
+     * statement, so an older writer refreshing last_sign_in_at invalidates verification.
+     * Refreshes the display fields and the last sign-in time. Returns the entry (its state decides admission).
      */
     async recordSignIn({ providerId, subjectId, displayName, email = null }) {
       const { rows: [row] } = await pgQuery(pool, `INSERT INTO ok_console.federated_users

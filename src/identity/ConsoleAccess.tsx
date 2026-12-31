@@ -68,7 +68,7 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
   const selectedUser = users.find(item => item.key === user)
   const grantLabel = (grant: ConsoleAccessGrant) => {
     const target = view.users.find(item => item.key === grant.user)
-    return target ? userLabel(target) : `${grant.displayName} (grant ${grant.id})`
+    return target ? userLabel(target) : `${grant.user ?? grant.displayName} (grant ${grant.id})`
   }
   const active = view.grants.filter(item => item.state === 'Active')
   const removed = view.grants.length - active.length
@@ -197,7 +197,7 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
         <tbody>{group.grants.map(grant => <tr key={grant.id}>
           <th scope="row">{clusterName(grant.clusterId)}</th><td>{scopeText(grant)}</td><td>{grant.level}</td>
           <td><time dateTime={grant.createdAt}>{new Date(grant.createdAt).toLocaleString()}</time></td>
-          <td><button type="button" className="secondary-button" disabled={busy !== undefined} aria-label={`Remove Console access of ${group.label} on ${clusterName(grant.clusterId)}`}
+          <td><button type="button" className="secondary-button" disabled={busy !== undefined} aria-label={`Remove Console access of ${grantLabel(grant)} on ${clusterName(grant.clusterId)}`}
             onClick={() => setConfirming(grant)}>Remove</button></td>
         </tr>)}</tbody>
       </table>}

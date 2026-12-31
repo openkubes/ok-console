@@ -187,9 +187,9 @@ suite('UAM-1 M1: Console access for a single sign-on user, end to end without re
     expect(granted.status).toBe(200)
 
     // 3. The user signs in and sees exactly that cluster, with full detail (all namespaces includes cluster resources).
-    const { jar: aliceJar, callback } = await federatedSignIn({ sub: 'sub-alice', name: 'Alice Example', email: 'alice@example.test' })
+    const { jar: aliceJar, callback } = await federatedSignIn({ sub: 'sub-alice', name: 'Alice Example', email: 'alice@example.test', email_verified: true })
     expect(callback.status).toBe(303)
-    expect((await view(adminJar)).users.find(user => user.key === alice.key)).not.toHaveProperty('email')
+    expect((await view(adminJar)).users.find(user => user.key === alice.key)).toHaveProperty('emailVerified', true)
     expect((await send(aliceJar, `${API}/local-identity/console-access`)).status).toBe(403)
     expect(aliceJar.cookies.has('__Host-ok_console_session')).toBe(true)
     const session = await send(aliceJar, `${API}/auth/session`)
@@ -226,6 +226,7 @@ suite('UAM-1 M1: Console access for a single sign-on user, end to end without re
 
     // 6. A new sign-in is refused again (pending), and the audit holds every step.
     expect((await federatedSignIn({ sub: 'sub-alice', name: 'Alice Example' })).callback.headers.location).toBe('/#/access-pending')
+    expect((await view(adminJar)).users.find(user => user.key === alice.key)).not.toHaveProperty('email')
     const audit = (await admin.query(`SELECT action FROM ok_console.console_access_audit WHERE subject_id = 'sub-alice' ORDER BY id`)).rows.map(item => item.action)
     expect(audit).toEqual(['Granted', 'Granted', 'Revoked', 'Revoked'])
   }, 60000)

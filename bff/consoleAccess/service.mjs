@@ -40,8 +40,7 @@ export const claimText = (value, max = 255) => {
   return text.length ? text : undefined
 }
 
-export const displayNameFromClaims = (claims) => claimText(claims.name) ?? claimText(claims.preferred_username) ??
-  'Federated user'
+export const displayNameFromClaims = (claims) => claimText(claims.name) ?? claimText(claims.preferred_username) ?? 'Federated user'
 
 export const emailFromClaims = (claims) => {
   if (claims.email_verified !== true) return null
@@ -131,7 +130,7 @@ export function createConsoleAccess({ store, providerId, configured = () => [], 
         add({ method: 'OIDC', providerId, subjectId: row.subject_id }, {
           key: `oidc:${row.id}`, displayName: existing?.view.displayName ?? row.display_name, source: 'Federated', origins: ['signed-in'],
           enabled: row.state === 'Active', lastSignInAt: new Date(row.last_sign_in_at).toISOString(),
-          ...(row.verified_email ? { verifiedEmail: row.verified_email } : {}),
+          ...(row.verified_email ? { email: row.verified_email, emailVerified: true } : {}),
           // UAM-3a: a directory user's Native Access is keyed by its directory entry (a configuration-mapped one keeps its own).
           ...(existing ? {} : { nativeIdentity: { method: 'OIDC', identityId: `oidc-user-${row.id}` } }),
         })

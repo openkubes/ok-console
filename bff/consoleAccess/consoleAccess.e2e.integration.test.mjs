@@ -178,7 +178,7 @@ suite('UAM-1 M1: Console access for a single sign-on user, end to end without re
     const listed = await view(adminJar)
     const alice = listed.users.find(user => user.displayName === 'Alice Example')
     expect(alice).toMatchObject({ source: 'Federated', origins: ['signed-in'], enabled: true })
-    expect(alice.verifiedEmail).toBe('alice@example.test')
+    expect(alice).toMatchObject({ email: 'alice@example.test', emailVerified: true })
     expect(alice.key).toMatch(/^oidc:/)
     expect(JSON.stringify(listed)).not.toContain('sub-alice')
 
@@ -189,7 +189,7 @@ suite('UAM-1 M1: Console access for a single sign-on user, end to end without re
     // 3. The user signs in and sees exactly that cluster, with full detail (all namespaces includes cluster resources).
     const { jar: aliceJar, callback } = await federatedSignIn({ sub: 'sub-alice', name: 'Alice Example', email: 'alice@example.test' })
     expect(callback.status).toBe(303)
-    expect((await view(adminJar)).users.find(user => user.key === alice.key)).not.toHaveProperty('verifiedEmail')
+    expect((await view(adminJar)).users.find(user => user.key === alice.key)).not.toHaveProperty('email')
     expect((await send(aliceJar, `${API}/local-identity/console-access`)).status).toBe(403)
     expect(aliceJar.cookies.has('__Host-ok_console_session')).toBe(true)
     const session = await send(aliceJar, `${API}/auth/session`)
@@ -199,6 +199,7 @@ suite('UAM-1 M1: Console access for a single sign-on user, end to end without re
     expect(await clusterIds(aliceJar)).toEqual([first])
     const overview = await send(aliceJar, `${API}/overview`, { headers: OVERVIEW_HEADERS })
     expect(overview.status).toBe(200)
+    expect(JSON.stringify([session.body, overview.body])).not.toMatch(/emailVerified|alice@example\.test/)
     expect(overview.body.data.clusters.total).toBe(1)
     // All namespaces: the full cluster record (nothing withheld); the cluster detail is readable, another cluster's is not.
     const items = (await send(aliceJar, `${API}/clusters`)).body.data.items

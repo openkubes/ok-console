@@ -110,7 +110,9 @@ describe('claims', () => {
     for (const email_verified of [false, undefined, 'true', 1]) {
       expect(emailFromClaims({ email: 'alice@example.test', email_verified })).toBeNull()
     }
-    expect(emailFromClaims({ email: 'not an email', email_verified: true })).toBeNull()
+    for (const email of ['not an email', ' alice@example.test', 'a'.repeat(320) + '@example.test']) {
+      expect(emailFromClaims({ email, email_verified: true })).toBeNull()
+    }
     expect(displayNameFromClaims({ email: 'unverified@example.test' })).toBe('Federated user')
   })
 })

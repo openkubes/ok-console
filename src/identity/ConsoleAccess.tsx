@@ -6,7 +6,7 @@ type Client = ReturnType<typeof createLocalUsersClient>
 
 // Keep the full opaque key visible even when the IdP supplies neither name nor email.
 const userLabel = (user: ConsoleAccessUser) => user.source === 'Local' ? `${user.displayName} (Local)`
-  : `${user.displayName} (Single sign-on) · ${user.key}${user.verifiedEmail ? ` · ${user.verifiedEmail}` : ''}`
+  : `${user.key} · ${user.emailVerified && user.email ? `Verified email ${user.email} · ` : ''}${user.displayName} (Single sign-on)`
 const scopeText = (grant: Pick<ConsoleAccessGrant, 'namespaceScope' | 'namespaces'>) => grant.namespaceScope === 'All'
   ? 'All namespaces, including cluster resources' : grant.namespaces.join(', ')
 

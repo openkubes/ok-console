@@ -433,7 +433,8 @@ Use `accessProfiles` only for evaluation until then.
 ### Native Access on every cluster (Console 1.4.0)
 
 Console 1.4.0 was not released: its publication failed the vulnerability gate (js-yaml, GHSA-2xrw-5p2q-h55j), and no
-1.4.0 chart exists. Install or upgrade to **1.4.1**, which contains the same Native Access and preflight with js-yaml
+1.4.0 chart exists. Do not use a Console image tagged `1.4.0` or `console-v1.4.0`: it is unsigned and contains the
+vulnerable js-yaml. Install or upgrade to **1.4.1**, which contains the same Native Access and preflight with js-yaml
 4.3.3. The preflight keeps its name and its acknowledgement value `1.4.0`: it marks the boundary, not the version you
 install.
 

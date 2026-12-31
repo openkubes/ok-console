@@ -23,7 +23,9 @@ mkdir -p "$scratch/bin"; : > "$scratch/signed"
 cat > "$scratch/bin/cosign" <<EOF
 #!/usr/bin/env bash
 [[ \$1 == verify ]] || exit 2
-ref=\${@: -1}; grep -qxF "\${ref##*@}" "$scratch/signed"
+ref=\${@: -1}
+[[ -e "$scratch/cosign-down" ]] && { echo "Error: getting Rekor public keys: connection refused" >&2; exit 1; }
+grep -qxF "\${ref##*@}" "$scratch/signed" || { echo "Error: no matching signatures: no signatures found" >&2; exit 1; }
 EOF
 chmod +x "$scratch/bin/cosign"; export PATH="$scratch/bin:$PATH"
 sign() { echo "$1" >> "$scratch/signed"; }
@@ -75,6 +77,9 @@ use "$run-d"
 chart "$digest" >/dev/null
 "$oci" promote "$IMAGE_NAME" "$amd64" "$version" >/dev/null
 check "a release tag serves another image than the chart pins: inconsistent" "$(state_of)" inconsistent
+touch "$scratch/cosign-down"
+fails "a signature service failure stops the state check instead of reporting inconsistent" "$state" "$version"
+rm -f "$scratch/cosign-down"
 
 use "$run-e"
 fails "push refuses when the registry would serve another digest than the scanned one" \

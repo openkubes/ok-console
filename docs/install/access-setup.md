@@ -85,8 +85,22 @@ when every cluster with Native Access has passed this gate:
 
 1. **Freeze assignment changes.** Tell the Super Admins not to create, change or remove Cluster access assignments until
    step 4 is done.
-2. **Roll the Console back** (`helm rollback` or `helm upgrade` to the earlier chart). Do not delete the bindings before
-   this step: while Console 1.5.0 is running, it re-creates the bindings of live assignments within a minute.
+2. **Roll the Console back.** Do not delete the bindings before this step: while Console 1.5.0 is running, it
+   re-creates the bindings of live assignments within a minute.
+   - `helm rollback RELEASE REVISION` works only while Helm still keeps the earlier revision (by default the last 10;
+     check with `helm history RELEASE`).
+   - If that revision is no longer kept, upgrade to the earlier chart with the values of the earlier installation. This
+     is the supported path, and it works whether or not the revision is kept:
+
+     ```bash
+     helm upgrade RELEASE oci://ghcr.io/openkubes/charts/ok-console --version 1.4.1 --namespace NAMESPACE \
+       -f values-1.4.1.yaml --wait
+     ```
+
+     Save that file before upgrading to 1.5.0 (`helm get values RELEASE --namespace NAMESPACE -o yaml >
+     values-1.4.1.yaml`). Without it, use the current `helm get values` output: 1.4.1 ignores settings it does not
+     know, such as `objectStorage`.
+   - Database migration 038 stays in place and earlier versions ignore it; nothing needs to be removed.
 3. **On each cluster, as its owner,** delete the bindings and check that none is left and no Console ServiceAccount can
    list pods across namespaces:
 

@@ -492,7 +492,11 @@ nodes, PersistentVolumes, StorageClasses), without Secrets, ConfigMaps, pod logs
 set up with an earlier Console keep their access unchanged until their owner updates the access setup (Renew, or apply
 the rendered setup for a profile-file cluster). **A rollback below 1.5.0 has a mandatory acceptance gate**: freeze
 assignment changes, roll back, then delete and verify the Console-managed ClusterRoleBindings on each cluster. See
-`docs/install/access-setup.md`.
+`docs/install/access-setup.md`. If Helm no longer keeps the earlier revision, roll back with `helm upgrade` to the
+earlier chart (`--version 1.4.1`) and the earlier installation's values instead of `helm rollback`.
+
+Migration 038 adds one nullable column for verified email addresses of federated users. A rollback leaves it in place
+and earlier versions ignore it.
 
 #### Upgrading from Console 1.3.0 or earlier: mandatory preflight
 

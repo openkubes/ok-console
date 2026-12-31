@@ -98,3 +98,24 @@ test.describe('responsive forms (F01, F04)', () => {
     }
   }
 })
+
+test.describe('Object Storage tiles (OK-293 D2)', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1000, 'runs once, in the desktop project')
+
+  for (const viewport of VIEWPORTS) {
+    for (const variant of ['object-storage', 'object-storage-mixed'] as const) {
+      test(`D2 ${variant === 'object-storage' ? 'build stamp' : 'mixed builds'}: no tile figure is clipped at ${viewport.name} ${viewport.width}px`, async ({ page }) => {
+        await page.setViewportSize(viewport)
+        await page.goto(`${E2E_LAYOUT_ORIGIN}/e2e/layout/harness.html#${variant}`)
+        const version = page.getByRole('article', { name: 'Version' })
+        await expect(version).toContainText(variant === 'object-storage' ? 'Build 6fcef9a75' : 'Builds 6fcef9a75 (2026-12-18), abcdef1 (2026-12-01)')
+        const tiles = page.locator('.addon-tile')
+        await expect(tiles).toHaveCount(4)
+        await expectNoHorizontalOverflow(page, tiles, tiles.locator('.addon-figure'))
+        await expectNoOverlap(tiles)
+        for (const tile of await tiles.all()) await expectInside(tile.locator('.addon-figure, p'), tile)
+        await keep(page, `d2-${variant}-${viewport.name}`)
+      })
+    }
+  }
+})

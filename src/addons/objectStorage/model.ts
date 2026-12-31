@@ -36,6 +36,19 @@ export function formatUptime(seconds: number | null) {
   return days ? `${days}d ${hours}h` : hours ? `${hours}h ${Math.floor((seconds % 3600) / 60)}m` : `${Math.floor(seconds / 60)}m`
 }
 
+/** RustFS 1.1.0 reports its version as a build stamp, `<RFC 3339 build time>@<commit>` (for example
+ * 2026-12-18T21:25:00+08:00@6fcef9a75), too long for a tile figure. Show the build date as the figure and the commit as
+ * detail; the full string stays available as a tooltip. Servers on different builds (the BFF joins their versions with
+ * ", ") show "Mixed builds" and each build. Any other form is shown as reported (the figure wraps, never clips). */
+const STAMP = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})@([0-9a-f]{7,40})$/
+export function versionLabel(version: string | null): { figure: string, detail: string | null, full: string | null } {
+  if (!version) return { figure: 'Unavailable', detail: null, full: null }
+  const stamps = version.split(', ').map(part => STAMP.exec(part))
+  if (stamps.some(stamp => !stamp)) return { figure: version, detail: null, full: version }
+  if (stamps.length === 1) return { figure: stamps[0]![1], detail: `Build ${stamps[0]![2]}`, full: version }
+  return { figure: 'Mixed builds', detail: `Builds ${stamps.map(stamp => `${stamp![2]} (${stamp![1]})`).join(', ')}`, full: version }
+}
+
 /** Share of a whole in percent, or null when either side is unknown. */
 export const share = (part: number | null, whole: number | null) => (part === null || whole === null || whole === 0 ? null : Math.min(100, (part / whole) * 100))
 

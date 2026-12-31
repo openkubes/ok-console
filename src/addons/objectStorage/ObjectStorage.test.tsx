@@ -2,7 +2,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { platformFixture } from '../../data/fixtures'
 import { addOns } from '../registry'
-import { formatBytes, formatCount, share, type Overview } from './model'
+import { formatBytes, formatCount, share, versionLabel, type Overview } from './model'
 import ObjectStorage from './ObjectStorage'
 
 const OBSERVED: Overview = {
@@ -44,6 +44,31 @@ describe('Object Storage add-on', () => {
     expect(within(table).getByText('No quota')).toBeInTheDocument()
     expect(screen.getByText('The RustFS management console is not exposed through OpenKubes.')).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledWith('/api/console/v0/object-storage', expect.objectContaining({ credentials: 'same-origin' }))
+  })
+
+  it('shows the RustFS build stamp as its build date and commit, never clipped (OK-293 D2)', async () => {
+    // RustFS 1.1.0 as observed in the functional qualification: version is `<build time>@<commit>`.
+    const stamp = '2026-12-18T21:25:00+08:00@6fcef9a75'
+    serve(200, { data: { ...OBSERVED, server: { ...OBSERVED.server, version: stamp } } })
+    renderPage()
+    const tile = await screen.findByRole('article', { name: 'Version' })
+    const figure = tile.querySelector('.addon-figure')
+    expect(figure).toHaveTextContent(/^2026-12-18$/)
+    expect(figure).toHaveAttribute('title', stamp)
+    expect(tile).toHaveTextContent('Build 6fcef9a75 · 1 of 1 server online')
+  })
+
+  it('formats versions: build stamps split, mixed builds named, other forms shown as reported', () => {
+    expect(versionLabel('2026-12-18T21:25:00+08:00@6fcef9a75')).toEqual({ figure: '2026-12-18', detail: 'Build 6fcef9a75', full: '2026-12-18T21:25:00+08:00@6fcef9a75' })
+    expect(versionLabel('2027-01-02T03:04:05.123Z@0123456789abcdef0123456789abcdef01234567').detail).toBe('Build 0123456789abcdef0123456789abcdef01234567')
+    expect(versionLabel('1.1.0')).toEqual({ figure: '1.1.0', detail: null, full: '1.1.0' })
+    // Two servers on different builds (the BFF joins them with ", ").
+    const mixed = '2026-12-18T21:25:00+08:00@6fcef9a75, 2026-12-01T10:00:00Z@abcdef1'
+    expect(versionLabel(mixed)).toEqual({ figure: 'Mixed builds', detail: 'Builds 6fcef9a75 (2026-12-18), abcdef1 (2026-12-01)', full: mixed })
+    expect(versionLabel('2026-12-18T21:25:00+08:00@6fcef9a75, 1.1.0')).toEqual({ figure: '2026-12-18T21:25:00+08:00@6fcef9a75, 1.1.0', detail: null, full: '2026-12-18T21:25:00+08:00@6fcef9a75, 1.1.0' })
+    expect(versionLabel('2026-12-18@6fcef9a75').detail).toBeNull()
+    expect(versionLabel(null)).toEqual({ figure: 'Unavailable', detail: null, full: null })
+    expect(versionLabel('')).toEqual({ figure: 'Unavailable', detail: null, full: null })
   })
 
   it('shows unavailable data as Unavailable, never as zero', async () => {

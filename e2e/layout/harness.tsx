@@ -6,6 +6,8 @@ import { createRoot } from 'react-dom/client'
 import { AccessAssignments } from '../../src/identity/AccessAssignments'
 import type { AssignmentList, Directory, LocalUser } from '../../src/identity/localUsersClient'
 import { RegisterObservedCluster } from '../../src/enrollment/RegisterObservedCluster'
+import ObjectStorage from '../../src/addons/objectStorage/ObjectStorage'
+import { platformFixture } from '../../src/data/fixtures'
 import '../../src/styles.css'
 import '../../src/ui/ui.css'
 import '../../src/identity/localUsers.css'
@@ -26,11 +28,26 @@ const client = { assignments: async () => list, assign: async () => ({ assignmen
 const routes = window.location.hash === '#register-routes' ? [{ id: 'edge', clusterName: 'edge' }] : []
 const outbound = { environmentId: 'lab', receiverUrl: 'https://console.example.test:30789/api/cluster-connection/v0alpha1/observations',
   namespace: 'openkubes-observer', producer: { version: '0.9.0' }, connections: [] }
-window.fetch = async () => new Response(JSON.stringify({ routes, outbound }), { status: 200, headers: { 'content-type': 'application/json' } })
+// OK-293 D2: the Object Storage overview with the RustFS 1.1.0 build stamp as observed (#object-storage), or with two
+// servers on different builds, which the BFF reports joined (#object-storage-mixed).
+const stamp = '2026-12-18T21:25:00+08:00@6fcef9a75'
+const objectStorage = { schema: 'openkubes.object-storage/v1alpha1', provider: 'RustFS', observedAt: '2026-12-30T23:29:02.872Z',
+  health: { status: 'Ready' },
+  server: { status: 'observed', version: window.location.hash === '#object-storage-mixed' ? `${stamp}, 2026-12-01T10:00:00Z@abcdef1` : stamp,
+    uptimeSeconds: 869, servers: { total: 1, online: 1 }, drives: { total: 1, online: 1, offline: 0 } },
+  capacity: { status: 'observed', totalBytes: 99701784576, usedBytes: 75140984832, freeBytes: 24560799744 },
+  usage: { status: 'observed', lastUpdate: '2026-12-30T23:23:23.000Z', complete: true, bucketCount: 2, objects: 440, bytes: 254345216 },
+  buckets: { status: 'observed', truncated: false, unrecognized: 0, items: [
+    { name: 'analytics-events', sizeBytes: 1635778, objects: 400, quota: { status: 'observed', bytes: 268435456, type: 'Hard' } },
+    { name: 'archive-cold', sizeBytes: 0, objects: 0, quota: { status: 'none' } }] } }
+const answer = window.location.hash.startsWith('#object-storage') ? { data: objectStorage } : { routes, outbound }
+window.fetch = async () => new Response(JSON.stringify(answer), { status: 200, headers: { 'content-type': 'application/json' } })
 
 const view = window.location.hash === '#assign'
   ? <div className="local-users"><AccessAssignments client={client} users={users} directory={directory} onSessionEnded={() => {}}/></div>
-  : <RegisterObservedCluster openRegisteredCluster={async () => {}}/>
+  : window.location.hash.startsWith('#object-storage')
+    ? <ObjectStorage data={platformFixture} generation={0} onSessionEnded={() => {}}/>
+    : <RegisterObservedCluster openRegisteredCluster={async () => {}}/>
 createRoot(document.getElementById('root')!).render(<StrictMode>
   <div className="app-shell" data-ui="solar"><aside className="sidebar" aria-label="Navigation"/>
     <div className="main-column"><main id="main-content" className="content">{view}</main></div></div>

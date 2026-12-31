@@ -20,11 +20,23 @@ version=${1:?version}
 here=$(cd "$(dirname "$0")" && pwd)
 digest() { "$here/oci-image.sh" digest "$1"; }
 say() { echo "publication-state: $*" >&2; }
+# True when the reference carries a signature of this workflow for this tag (and, with SIGNER_SHA, this commit); false
+# only when cosign finds no such signature. Any other failure (registry, transparency log, network) stops the script
+# instead of turning a valid partial publication into "inconsistent".
 signed() {
-  cosign verify --certificate-identity "$SIGNER_IDENTITY" \
+  local out status
+  set +e
+  out=$(cosign verify --certificate-identity "$SIGNER_IDENTITY" \
     --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+    ${SIGNER_SHA:+--certificate-github-workflow-sha "$SIGNER_SHA"} \
     $([[ ${OKC_REGISTRY_INSECURE:-} == 1 ]] && echo --allow-insecure-registry --allow-http-registry) \
-    "$1" >/dev/null 2>&1
+    "$1" 2>&1)
+  status=$?
+  set -e
+  [[ $status == 0 ]] && return 0
+  grep -qiE 'no signatures found|no matching signatures' <<<"$out" && return 1
+  printf '%s\n' "$out" | tail -5 >&2
+  say "cannot verify the signatures of $1"; exit 2
 }
 result() { echo "state=$1"; [[ -n ${2:-} ]] && echo "digest=$2"; [[ -n ${3:-} ]] && echo "chart_digest=$3"; exit 0; }
 

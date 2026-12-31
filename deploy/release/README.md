@@ -15,10 +15,10 @@ pushed first and failed its vulnerability gate afterwards, which left an unsigne
    findings ignored).
    - The database comes from `ghcr.io/aquasecurity/trivy-db`, with `mirror.gcr.io` as a fallback, and is not restored
      from a cache.
-   - The gate refuses a database older than 24 hours.
+   - The gate refuses a database older than 24 hours. Steps run under `bash -eo pipefail`.
 5. **Publish exactly the scanned bytes:** `oci-image.sh push` copies that index and its manifests with digests
    preserved (`skopeo copy --all --preserve-digests`). It publishes them under the candidate tag `sha-<commit>` only,
-   then checks that the registry serves the scanned digest. Nothing is rebuilt and no digest is substituted.
+   then checks by digest that the registry serves the scanned index. Nothing is rebuilt and no digest is substituted.
 6. **SBOM, attestations and signature:** the SPDX SBOM, the provenance and SBOM attestations, and the keyless Cosign
    signature are made for that digest.
 7. **Chart:** packaged pinned to that digest, then published, attested and signed.
@@ -37,6 +37,10 @@ summary.
 | `resume` | The chart is published and pins an image signed by this workflow for this tag, but chart signing or the image release tags are incomplete. | Skips the build and finishes chart attestation, signing and tagging for exactly that image. |
 | `published` | The chart and both image release tags point at the same signed image, and the chart is signed. | Refuses, as before ("already exists in GHCR"). |
 | `inconsistent` | Anything else: a release tag without a chart, a chart that pins an unsigned image, or a tag serving a different image. | Refuses. |
+
+Signatures count only when they come from this workflow, for this tag and this commit. A failure to read the
+registry or to verify a signature, as opposed to finding no signature, stops the state check: the job then reports
+that the state could not be determined, and a re-run is the remedy, never a clean-up.
 
 So a failed or interrupted run is completed by **re-running the failed job**. Never move, delete or recreate the
 signed release tag.

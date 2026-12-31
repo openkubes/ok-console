@@ -28,6 +28,11 @@ env:
   AUTH_MODE: runtime
   OBSERVER_IDENTITY: ^https://github\.com/openkubes/openkubes/\.github/workflows/publish-console-observed-state-producer\.yaml@refs/tags/console-observer-dev-v
 
+# bash runs with -eo pipefail, so a failing command piped into tee fails its step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -125,6 +130,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SIGNER_IDENTITY: https://github.com/openkubes/ok-console/.github/workflows/publish-release.yaml@${{ github.ref }}
+          SIGNER_SHA: ${{ github.sha }}
         run: |
           helm version --short
           skopeo --version
@@ -134,6 +140,7 @@ jobs:
           case "$(awk -F= '$1=="state"{print $2}' state.txt)" in
             fresh|resume) ;;
             published) echo "Release ${GITHUB_REF_NAME} already exists in GHCR." >&2; exit 1 ;;
+            '') echo "The publication state of ${GITHUB_REF_NAME} could not be determined: re-run the job." >&2; exit 1 ;;
             *) echo "Release ${GITHUB_REF_NAME} is in an inconsistent state in GHCR: clean up as described in deploy/release/README.md." >&2; exit 1 ;;
           esac
 
@@ -284,6 +291,7 @@ jobs:
         env:
           DIGEST: ${{ steps.release.outputs.digest }}
           SIGNER_IDENTITY: https://github.com/openkubes/ok-console/.github/workflows/publish-release.yaml@${{ github.ref }}
+          SIGNER_SHA: ${{ github.sha }}
         run: |
           deploy/release/publication-state.sh "${VERSION}" | tee final.txt
           grep -qx 'state=published' final.txt
@@ -319,7 +327,13 @@ jobs:
         if: failure()
         env:
           SIGNER_IDENTITY: https://github.com/openkubes/ok-console/.github/workflows/publish-release.yaml@${{ github.ref }}
+          SIGNER_SHA: ${{ github.sha }}
+          STATE: ${{ steps.state.outputs.state }}
         run: |
+          if [ -z "${STATE}" ]; then
+            echo '## Publication did not start: the job failed before the publication state was read. Nothing was published by this run.' >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
           report=$(deploy/release/publication-state.sh "${VERSION:-unknown}" 2>&1 || true)
           {
             echo '## Publication did not complete'

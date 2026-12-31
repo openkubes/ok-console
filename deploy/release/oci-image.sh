@@ -26,18 +26,18 @@ digest_re='^sha256:[0-9a-f]{64}$'
 # Prints the manifest digest of a reference, nothing when the registry has no such manifest; any other failure
 # (authentication, network, registry error) stops the pipeline instead of being read as "absent".
 remote_digest() {
-  local ref=$1 out err status
-  err=$(mktemp)
+  local ref=$1 raw err status
+  raw=$(mktemp); err=$(mktemp)
   set +e
-  out=$(skopeo inspect --raw $(insecure && echo --tls-verify=false) "docker://$ref" 2>"$err")
+  skopeo inspect --raw $(insecure && echo --tls-verify=false) "docker://$ref" >"$raw" 2>"$err"
   status=$?
   set -e
   if [[ $status != 0 ]]; then
-    if grep -qE 'manifest unknown|name unknown' "$err"; then rm -f "$err"; return 0; fi
-    cat "$err" >&2; rm -f "$err"; die "cannot read $ref"
+    if grep -qE 'manifest unknown|name unknown' "$err"; then rm -f "$raw" "$err"; return 0; fi
+    cat "$err" >&2; rm -f "$raw" "$err"; die "cannot read $ref"
   fi
-  rm -f "$err"
-  printf 'sha256:%s\n' "$(printf '%s' "$out" | sha256)"
+  # The digest of the exact bytes the registry serves (no shell variable, which would drop trailing newlines).
+  printf 'sha256:%s\n' "$(sha256 < "$raw")"; rm -f "$raw" "$err"
 }
 
 cmd_layouts() {
@@ -97,8 +97,10 @@ cmd_push() {
   [[ $digest =~ $digest_re ]] || die "index digest must be sha256:<64 hex>"
   [[ -f $work/oci/index.json ]] || die "$work/oci is not an unpacked layout (run layouts first)"
   skopeo copy --all --preserve-digests $(insecure && echo --dest-tls-verify=false) "oci:$work/oci" "docker://$ref"
-  local served; served=$(remote_digest "$ref")
-  [[ $served == "$digest" ]] || die "$ref serves ${served:-nothing}, not the scanned index $digest"
+  # Verified by digest: the repository must now serve the scanned index. (A development build of the same commit may
+  # move the sha- tag at any time; the chart and the release tags use the digest, never this tag.)
+  local served; served=$(remote_digest "${ref%:*}@$digest")
+  [[ $served == "$digest" ]] || die "${ref%:*} serves ${served:-nothing} for $digest, not the scanned index"
   echo "published $ref = $digest"
 }
 

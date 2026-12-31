@@ -69,6 +69,12 @@ describe('Console release publication (founder D5)', () => {
     expect(workflow).not.toContain('steps.build.outputs.digest')
     expect(workflow.match(/steps\.release\.outputs\.digest/g)!.length).toBeGreaterThanOrEqual(8)
     expect(workflow).toContain('if: failure()')
+    // Steps run under bash -eo pipefail, so `script | tee` fails when the script fails (database age, state, layouts).
+    expect(workflow).toContain('defaults:\n  run:\n    shell: bash\n')
+    expect(workflow.match(/SIGNER_SHA: \$\{\{ github\.sha \}\}/g)).toHaveLength(3)
+    const state = readFileSync(here('../release/publication-state.sh'), 'utf8')
+    expect(state).toContain('--certificate-github-workflow-sha "$SIGNER_SHA"')
+    expect(state).not.toMatch(/cosign verify[^\n]*>\/dev\/null/)
     const script = readFileSync(here('../release/oci-image.sh'), 'utf8')
     expect(script.match(/skopeo copy --all --preserve-digests/g)).toHaveLength(2)
     expect(script).toContain('not the scanned index')
@@ -90,6 +96,7 @@ describe('Console release publication (founder D5)', () => {
     }
     for (const action of qualify.matchAll(/uses: ([^\s#]+)/g)) expect(action[1]).toMatch(/@[a-f0-9]{40}$/)
     expect(qualify).toMatch(/image: registry:3@sha256:[0-9a-f]{64}/)
+    expect(qualify).toContain('defaults:\n  run:\n    shell: bash\n')
     // The workflows run the release scripts directly, so each must be executable as checked out.
     for (const name of ['oci-image.sh', 'publication-state.sh', 'qualify-publication.sh']) {
       expect(statSync(here(`../release/${name}`)).mode & 0o111, `${name} is executable`).toBe(0o111)

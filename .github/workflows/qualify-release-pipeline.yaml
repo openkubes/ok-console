@@ -19,6 +19,11 @@ concurrency:
   group: qualify-release-pipeline-${{ github.ref }}
   cancel-in-progress: false
 
+# bash runs with -eo pipefail, as in publish-release.yaml.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   qualify:
     runs-on: ubuntu-latest

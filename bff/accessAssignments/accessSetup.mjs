@@ -6,15 +6,19 @@
 //     openkubes-access, renews its own token, and may ask LocalSubjectAccessReview in every namespace (decision 8);
 //   - the bounded Console writer (openkubes-system/console-writer, decision 7): ServiceAccounts in openkubes-access,
 //     RoleBindings in any namespace that bind only the two presets, read namespaces and bindings (to report where Editor
-//     is unsafe); no ClusterRoleBinding writes, no Role/ClusterRole writes, no escalate;
+//     is unsafe); UAM-3b: ClusterRoleBindings only to the read-only cluster viewer (the writer guard fixes their shape);
+//     no Role/ClusterRole writes, no escalate;
 //   - the pinned presets openkubes-access-viewer and openkubes-access-editor (ADR-046 §4; explicit rules, no
 //     aggregation). Viewer and Editor give the same visibility; Editor adds mutation only;
+//   - UAM-3b (ADR-052 §6, founder decision 2026-12-31, Option 2): the pinned read-only openkubes-access-cluster-viewer
+//     for all-namespaces assignments: cluster-scoped kinds and the Viewer kinds in every namespace, without Secrets,
+//     ConfigMaps and pod logs. Never a write verb;
 //   - fail-closed ValidatingAdmissionPolicies: the writer guard, the preset-binding guard (whoever writes), the
 //     Developer-workload guard (decision 6, the Editor escalation boundary) and the issuer guards (OK-269): Kubernetes,
 //     not only the Console process, enforces the issuer's subjects, audience, lifetime, anchor binding and Secret types;
 //   - optionally (`superAdminClusterAdmin`), the owner-authorized full administration: `cluster-admin` bound to
 //     openkubes-access/ok-super-admin. Only the owner applies it with their own credential; the writer can never
-//     create it (no ClusterRoleBinding verbs, `bind` only on the presets, and the writer guard).
+//     create it (`bind` only on the presets and the cluster viewer, and the writer guard).
 //
 // Output: Kubernetes objects; `renderAccessSetup` returns them, `accessSetupDocuments` a multi-document stream (JSON
 // documents, which kubectl reads as YAML).
@@ -29,6 +33,7 @@ export const ISSUER = 'console-issuer'
 export const WRITER = 'console-writer'
 export const SUPER_ADMIN_SERVICE_ACCOUNT = 'ok-super-admin'
 export const PRESET_ROLES = Object.freeze({ Viewer: 'openkubes-access-viewer', Editor: 'openkubes-access-editor' })
+export const CLUSTER_VIEWER = 'openkubes-access-cluster-viewer'
 export const DEVELOPER_PREFIX = 'ok-dev-'
 export const USABLE_ANNOTATION = 'access.openkubes.io/developer-usable-serviceaccounts'
 export const POD_SECURITY_ENFORCE = 'pod-security.kubernetes.io/enforce'
@@ -54,6 +59,18 @@ export const VIEWER_RULES = Object.freeze([
   { apiGroups: ['policy'], resources: ['poddisruptionbudgets'], verbs: READ },
   { apiGroups: ['events.k8s.io'], resources: ['events'], verbs: READ },
   { apiGroups: ['kubevirt.io'], resources: ['virtualmachines'], verbs: READ },
+])
+
+// UAM-3b (ADR-052 §6; founder decision 2026-12-31, Option 2): read-only, cluster-wide. The cluster-scoped kinds kubectl
+// needs for `get namespaces`, `get nodes`, PersistentVolumes and StorageClasses, and the Viewer kinds in every namespace
+// (so `kubectl get pods -A` works), except ConfigMaps and pod logs: those stay readable only through the namespace
+// bindings in eligible namespaces, so platform configuration and logs in protected namespaces stay closed. Never Secrets,
+// never a write verb, never RBAC objects.
+export const CLUSTER_EXCLUDED = Object.freeze(['secrets', 'configmaps', 'pods/log'])
+export const CLUSTER_VIEWER_RULES = Object.freeze([
+  { apiGroups: [''], resources: ['namespaces', 'nodes', 'persistentvolumes'], verbs: READ },
+  { apiGroups: ['storage.k8s.io'], resources: ['storageclasses'], verbs: READ },
+  ...VIEWER_RULES.map(rule => ({ ...rule, resources: rule.resources.filter(resource => !CLUSTER_EXCLUDED.includes(resource)) })),
 ])
 
 // Viewer + ordinary kubectl lifecycle (create/apply, edit, patch, scale, rollout restart, delete) of workloads, pods,
@@ -94,10 +111,22 @@ export function protectedExpression(list) {
 const RESTRICTED = `namespaceObject != null && has(namespaceObject.metadata.labels) && '${POD_SECURITY_ENFORCE}' in namespaceObject.metadata.labels && ` +
   `namespaceObject.metadata.labels['${POD_SECURITY_ENFORCE}'] == 'restricted'`
 
+// A Console binding (RoleBinding or ClusterRoleBinding) binds exactly its own Console ServiceAccount, by name and label,
+// to one of `roles`.
+const ownBinding = roles => `variables.target.roleRef.apiGroup == '${RBAC}' && variables.target.roleRef.kind == 'ClusterRole' && ` +
+  `variables.target.roleRef.name in ${cel(roles)} && size(variables.target.subjects) == 1 && ` +
+  `variables.target.subjects[0].kind == 'ServiceAccount' && variables.target.subjects[0].namespace == '${ACCESS_NAMESPACE}' && ` +
+  `variables.target.subjects[0].name.startsWith('${DEVELOPER_PREFIX}') && (variables.target.metadata.name == variables.target.subjects[0].name || ` +
+  "variables.target.metadata.name.startsWith(variables.target.subjects[0].name + '-')) && " +
+  "'access.openkubes.io/service-account' in variables.target.metadata.labels && " +
+  "variables.target.metadata.labels['access.openkubes.io/service-account'] == variables.target.subjects[0].name"
+
 // (a) Writer guard: whatever RBAC allows, a writer request is a Console-labelled ok-dev-* ServiceAccount in
-// openkubes-access or a Console-labelled RoleBinding of exactly one such ServiceAccount to a preset, in a namespace that
-// is not protected, Editor only where Pod Security `restricted` is enforced. Never UPDATE, never a ClusterRoleBinding.
-// DELETE stays allowed in a namespace that became protected, so access can always be removed.
+// openkubes-access, a Console-labelled RoleBinding of exactly one such ServiceAccount to a preset, in a namespace that
+// is not protected, Editor only where Pod Security `restricted` is enforced, or (UAM-3b) a Console-labelled
+// ClusterRoleBinding of exactly one such ServiceAccount to the read-only cluster viewer, created or deleted, never any
+// other ClusterRoleBinding. Never UPDATE. DELETE of a RoleBinding stays allowed in a namespace that became protected, so
+// access can always be removed.
 function writerGuard(list) {
   const presets = Object.values(PRESET_ROLES)
   return policy('openkubes-access-writer-guard', {
@@ -115,17 +144,12 @@ function writerGuard(list) {
     ],
     validations: [
       { expression: "request.operation != 'UPDATE'", message: 'The Console writer never updates access objects.' },
-      { expression: "request.resource.resource != 'clusterrolebindings'", message: 'The Console writer never writes ClusterRoleBindings.' },
+      { expression: `request.resource.resource != 'clusterrolebindings' || (${ownBinding([CLUSTER_VIEWER])})`,
+        message: `The Console writer writes only ClusterRoleBindings of exactly its own Console ServiceAccount to ${CLUSTER_VIEWER}.` },
       { expression: 'variables.console', message: `The Console writer manages only Console-labelled ${DEVELOPER_PREFIX}* objects.` },
       { expression: `request.resource.resource != 'serviceaccounts' || request.namespace == '${ACCESS_NAMESPACE}'`,
         message: `Console ServiceAccounts live in ${ACCESS_NAMESPACE} only.` },
-      { expression: `!variables.binding || (variables.target.roleRef.apiGroup == '${RBAC}' && variables.target.roleRef.kind == 'ClusterRole' && ` +
-        `variables.target.roleRef.name in ${cel(presets)} && size(variables.target.subjects) == 1 && ` +
-        `variables.target.subjects[0].kind == 'ServiceAccount' && variables.target.subjects[0].namespace == '${ACCESS_NAMESPACE}' && ` +
-        `variables.target.subjects[0].name.startsWith('${DEVELOPER_PREFIX}') && (variables.target.metadata.name == variables.target.subjects[0].name || ` +
-        "variables.target.metadata.name.startsWith(variables.target.subjects[0].name + '-')) && " +
-        "'access.openkubes.io/service-account' in variables.target.metadata.labels && " +
-        "variables.target.metadata.labels['access.openkubes.io/service-account'] == variables.target.subjects[0].name)",
+      { expression: `!variables.binding || (${ownBinding(presets)})`,
       message: 'A Console RoleBinding binds exactly its own Console ServiceAccount to a preset ClusterRole.' },
       { expression: '!variables.binding || !variables.protected', message: 'Protected namespaces are never Console assignment targets.' },
       { expression: `!variables.binding || variables.target.roleRef.name != '${PRESET_ROLES.Editor}' || (${RESTRICTED})`,
@@ -219,7 +243,7 @@ function developerWorkloadGuard(list) {
 //     ServiceAccount; it creates and deletes them, never updates.
 //  3. No ServiceAccount token Secret (a legacy, non-expiring token) in openkubes-access, whoever writes.
 // UAM-3a D4: the cluster-scoped setup objects the writer may read by name.
-const SETUP_CLUSTER_ROLES = ['openkubes-access-reviewer', 'openkubes-access-writer', 'openkubes-access-viewer', 'openkubes-access-editor']
+const SETUP_CLUSTER_ROLES = ['openkubes-access-reviewer', 'openkubes-access-writer', 'openkubes-access-viewer', 'openkubes-access-editor', CLUSTER_VIEWER]
 const SETUP_CLUSTER_ROLE_BINDINGS = ['openkubes-access-reviewer', 'openkubes-access-writer', 'openkubes-super-admin']
 const SETUP_POLICIES = ['openkubes-access-writer-guard', 'openkubes-access-preset-guard', 'openkubes-access-developer-workloads',
   'openkubes-issuer-token-guard', 'openkubes-access-issuer-guard', 'openkubes-access-no-token-secrets']
@@ -319,8 +343,9 @@ export function renderAccessSetup({ protectedNamespaces = DEFAULT_PROTECTED_NAME
     roleBinding(WRITER, ACCESS_NAMESPACE, WRITER, writer),
     clusterRole('openkubes-access-writer', [
       { apiGroups: [RBAC], resources: ['rolebindings'], verbs: ['create', 'delete', 'list'] },
-      { apiGroups: [RBAC], resources: ['clusterrolebindings'], verbs: ['list'] },
-      { apiGroups: [RBAC], resources: ['clusterroles'], resourceNames: Object.values(PRESET_ROLES), verbs: ['bind'] },
+      // UAM-3b: ClusterRoleBindings to the cluster viewer only (`bind` on it; the writer guard fixes name, role and subject).
+      { apiGroups: [RBAC], resources: ['clusterrolebindings'], verbs: ['create', 'delete', 'list'] },
+      { apiGroups: [RBAC], resources: ['clusterroles'], resourceNames: [...Object.values(PRESET_ROLES), CLUSTER_VIEWER], verbs: ['bind'] },
       { apiGroups: [''], resources: ['namespaces'], verbs: ['get', 'list'] },
       // UAM-3a D4: read-only, by name, the cluster-scoped setup objects (drift detection). No other object is readable.
       { apiGroups: [RBAC], resources: ['clusterroles'], resourceNames: SETUP_CLUSTER_ROLES, verbs: ['get'] },
@@ -336,6 +361,7 @@ export function renderAccessSetup({ protectedNamespaces = DEFAULT_PROTECTED_NAME
     roleBinding('console-writer-renew', SYSTEM_NAMESPACE, 'console-writer-renew', writer),
     clusterRole(PRESET_ROLES.Viewer, VIEWER_RULES, { 'access.openkubes.io/preset': 'viewer' }),
     clusterRole(PRESET_ROLES.Editor, EDITOR_RULES, { 'access.openkubes.io/preset': 'editor' }),
+    clusterRole(CLUSTER_VIEWER, CLUSTER_VIEWER_RULES, { 'access.openkubes.io/preset': 'cluster-viewer' }),
     ...writerGuard(protectedNamespaces),
     ...presetGuard(protectedNamespaces),
     ...developerWorkloadGuard(protectedNamespaces),

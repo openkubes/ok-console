@@ -8,6 +8,7 @@ import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { nativeAssignments } from '../security/assignments.mjs'
 import { federatedEntries } from '../security/directory.mjs'
 import { writerProfileOf } from '../nativeAccess/issuer.mjs'
+import { CLUSTER_VIEWER_RULES } from './accessSetup.mjs'
 import { ASSIGNMENT_ID, createAccessAssignments, MANAGED_BY, PENDING_STALE_MS, serviceAccountGrantNamespaces, SERVICE_ACCOUNT_LABEL, serviceAccountName } from './service.mjs'
 import { AssignmentConflict } from './store.mjs'
 
@@ -133,7 +134,9 @@ type Call = { method: string, path: string, body?: { metadata: { name: string } 
 type Namespace = { labels?: Record<string, string>, terminating?: boolean, uid?: string }
 // A fake Kubernetes API as the writer sees it: namespaces and bindings to list, ServiceAccounts in openkubes-access,
 // RoleBindings in namespaces. It does not apply the admission guard: the service must never even try a protected write.
-function fakeWriter({ ready = true } = {}) {
+// UAM-3b: `clusterViewer` is the cluster's access setup: 'absent' (before UAM-3b; the default, as every 1.4 cluster),
+// 'ready' (the rendered cluster viewer) or 'changed' (altered by someone else).
+function fakeWriter({ ready = true, clusterViewer = 'absent' as 'absent' | 'ready' | 'changed' | 'forbidden' | 'error' } = {}) {
   const objects = new Map<string, { uid: string, body: Call['body'] }>()
   const calls: Call[] = []
   const namespaces = new Map<string, Namespace>([
@@ -144,7 +147,7 @@ function fakeWriter({ ready = true } = {}) {
   const clusterBindings: unknown[] = [{ metadata: { name: 'discovery' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts' }] }]
   const externalBindings: unknown[] = []
   const behaviour: { refuseRoleBinding?: boolean, keepOnDelete?: boolean, failDelete?: boolean, forbidBindingsList?: boolean, forbidServiceAccountList?: boolean,
-    unavailable?: boolean, forbidNamespacesList?: boolean } = {}
+    unavailable?: boolean, forbidNamespacesList?: boolean, clusterViewer: string, refuseClusterBinding?: boolean } = { clusterViewer }
   return {
     calls, objects, behaviour, namespaces, clusterBindings, externalBindings,
     ready: () => ready && !behaviour.unavailable,
@@ -166,11 +169,21 @@ function fakeWriter({ ready = true } = {}) {
           return { status: 200, json: { items: [...objects].filter(([key]) => key.startsWith("/api/v1/namespaces/openkubes-access/serviceaccounts/"))
             .map(([, value]) => ({ ...value.body, metadata: { ...value.body?.metadata, uid: value.uid } })), metadata: {} } }
         }
-        if (path === `${RB}/clusterrolebindings`) return { status: 200, json: { items: clusterBindings, metadata: {} } }
+        if (path === `${RB}/clusterrolebindings`) return { status: 200, json: { items: [...clusterBindings, ...[...objects].filter(([key]) => key.startsWith(`${RB}/clusterrolebindings/`))
+          .map(([, value]) => ({ ...value.body, metadata: { ...value.body?.metadata, uid: value.uid } }))], metadata: {} } }
+        if (path === `${RB}/clusterroles/openkubes-access-cluster-viewer`) {
+          if (behaviour.clusterViewer === 'error') throw new Error('timeout')
+          if (behaviour.clusterViewer === 'forbidden') return { status: 403, json: { kind: 'Status' } }
+          if (behaviour.clusterViewer === 'absent') return { status: 404, json: { kind: 'Status' } }
+          const rules = structuredClone(CLUSTER_VIEWER_RULES) as { resources: string[] }[]
+          if (behaviour.clusterViewer === 'changed') rules[0].resources.push('secrets')
+          return { status: 200, json: { metadata: { name: 'openkubes-access-cluster-viewer', uid: 'uid-cv' }, rules } }
+        }
         return { status: 404 }
       }
       if (request.method === 'POST') {
         if (path.endsWith('/rolebindings') && behaviour.refuseRoleBinding) return { status: 403, json: { kind: 'Status', reason: 'Forbidden' } }
+        if (path === `${RB}/clusterrolebindings` && (behaviour.refuseClusterBinding || behaviour.clusterViewer !== 'ready')) return { status: 403, json: { kind: 'Status', reason: 'Forbidden' } }
         const key = `${path}/${request.body?.metadata.name}`
         if (objects.has(key)) return { status: 409, json: { kind: 'Status', reason: 'AlreadyExists' } }
         const uid = randomUUID()
@@ -189,16 +202,16 @@ function fakeWriter({ ready = true } = {}) {
 }
 
 async function setup({ withWriter = true, writerReady = true, store = memoryStore(), superAdmin = false, onWithdrawn = (() => {}) as (cluster: string, serviceAccount: string) => void,
-  now = Date.now } = {}) {
+  now = Date.now, clusterViewer = 'absent' as 'absent' | 'ready' | 'changed' | 'forbidden' | 'error', protectedNamespaces = undefined as string[] | undefined } = {}) {
   const profiles = await load([
     { ...target, nativeIssuer: nativeIssuer(1, { ...(withWriter ? { writer: writer(1) } : {}),
       ...(superAdmin ? { superAdmin: { serviceAccount: { name: 'ok-super-admin', uid: id(60) } } } : {}) }) },
     { ...target, routeId: foreignRoute.id, clusterUid: otherUid, nativeIssuer: nativeIssuer(10, { writer: writer(10) }) },
   ])
-  const fake = fakeWriter({ ready: writerReady })
+  const fake = fakeWriter({ ready: writerReady, clusterViewer })
   const writers = { get: (cluster: string) => (cluster === clusterId && withWriter ? fake : undefined) }
   const access = createAccessAssignments({ store, profiles, writers, fileEntries: nativeAssignments(profiles, federated),
-    federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId, onWithdrawn, now })
+    federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId, onWithdrawn, now, ...(protectedNamespaces ? { protectedNamespaces } : {}) })
   return { access, store, fake, profiles }
 }
 const assign = (overrides: Record<string, unknown> = {}) => ({ method: 'Local', identityId: LOCAL_DEV, clusterId, namespaces: ['demo'], level: 'Viewer', ...overrides })
@@ -1084,5 +1097,255 @@ describe('UAM-3a independent qualification B1: one ServiceAccount per person', (
     state.t += 11_000
     expect(await access.mapping(clusterId, newPerson)).toBeUndefined()
     expect((await access.mapping(clusterId, oldPerson))?.serviceAccount?.name).toBe(legacy.serviceAccount)
+  })
+})
+
+describe('UAM-3b: cluster-wide read for all-namespaces assignments (ADR-052 §6)', () => {
+  const crbKey = (name: string) => `${RB}/clusterrolebindings/${name}`
+  const crbs = (fake: ReturnType<typeof fakeWriter>) => [...fake.objects.keys()].filter(key => key.startsWith(`${RB}/clusterrolebindings/`)).map(key => key.split('/').at(-1)!).sort()
+  const all = (overrides: Record<string, unknown> = {}) => assign({ namespaces: undefined, allNamespaces: true, ...overrides })
+  type ClusterView = View & { clusterRead?: { status: string, reason?: string } }
+  const clusterOf = async (store: ReturnType<typeof memoryStore>, key: string) => ((await store.get(key))!.target_status as { cluster?: Record<string, string> }).cluster
+  // Everything but `default` and `legacy` (neither enforces Pod Security restricted) is protected; with them, nothing is assignable.
+  const MOST = ['kube-*', 'openkubes-*', 'argocd', 'demo', 'team-*']
+  const EVERY = [...MOST, 'default', 'legacy']
+
+  it('Viewer, all namespaces: one ClusterRoleBinding of its own ServiceAccount to the cluster viewer, plus the namespace bindings', async () => {
+    const { access, fake, store } = await setup({ clusterViewer: 'ready' })
+    const { assignments: [viewer], applied } = await access.create(ACTOR, all(), 'c')
+    expect(applied).toBe(true)
+    const name = bindings(fake).find(item => item.startsWith('demo/'))!.split('/')[2]
+    expect(crbs(fake)).toEqual([name])
+    expect(fake.objects.get(crbKey(name))!.body).toEqual({ apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding',
+      metadata: { name, labels: { [MANAGED_BY]: 'console', [ASSIGNMENT_ID]: viewer.id, [SERVICE_ACCOUNT_LABEL]: viewer.serviceAccount } },
+      roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'openkubes-access-cluster-viewer' },
+      subjects: [{ kind: 'ServiceAccount', name: viewer.serviceAccount, namespace: 'openkubes-access' }] })
+    expect((viewer as ClusterView).clusterRead).toEqual({ status: 'Applied' })
+    expect((viewer as View).namespaces.filter(item => item.status === 'Applied').map(item => item.name)).toEqual(['default', 'demo', 'legacy', 'team-a'])
+    expect(await access.mapping(clusterId, subject)).toMatchObject({ serviceAccount: { name: viewer.serviceAccount } })
+    expect((await access.mapping(clusterId, subject))!.namespace).toBeUndefined()
+    expect((await access.list()).clusters[0].clusterRead).toBe('Ready')
+    // Stable: an intact binding is neither rewritten nor audited.
+    const [writes, audits] = [fake.writes().length, store.audit.length]
+    await access.reconcile()
+    expect([fake.writes().length, store.audit.length]).toEqual([writes, audits])
+  })
+
+  it('namespace-scoped records never get cluster-wide read', async () => {
+    const { access, fake } = await setup({ clusterViewer: 'ready' })
+    const { assignments } = await access.create(ACTOR, assign({ namespaces: ['demo', 'team-a'], level: 'Editor' }), 'c')
+    expect(crbs(fake)).toEqual([])
+    expect(assignments.every((item: ClusterView) => item.clusterRead === undefined)).toBe(true)
+    expect(fake.writes().some(call => call.path.includes('clusterrolebindings'))).toBe(false)
+  })
+
+  it('OK-294 adjusted: Viewer for all namespaces is effective with every namespace protected (cluster-wide read only)', async () => {
+    const { access, fake } = await setup({ clusterViewer: 'ready', protectedNamespaces: EVERY })
+    const { assignments: [viewer], applied } = await access.create(ACTOR, all(), 'c')
+    expect(applied).toBe(true)
+    expect((viewer as View).namespaces.every(item => item.status === 'Skipped')).toBe(true)
+    expect((viewer as ClusterView).clusterRead).toEqual({ status: 'Applied' })
+    expect(crbs(fake)).toHaveLength(1)
+    // The kubeconfig can be issued (cluster-wide read); R1 gets no entry (Console views follow Console access).
+    expect(await access.mapping(clusterId, subject)).toMatchObject({ serviceAccount: { name: viewer.serviceAccount } })
+    expect(await access.entries()).toEqual([])
+  })
+
+  it('OK-294 adjusted: Editor for all namespaces needs a namespace that qualifies for Editor (409 NO_EDITOR_NAMESPACE, nothing written)', async () => {
+    const { access, fake, store } = await setup({ clusterViewer: 'ready', protectedNamespaces: MOST })
+    expect(await code(access.create(ACTOR, all({ level: 'Editor' }), 'c'))).toBe('409 NO_EDITOR_NAMESPACE')
+    expect([fake.writes(), store.audit]).toEqual([[], []])
+    // With a restricted namespace: cluster-wide read plus Editor only there.
+    const second = await setup({ clusterViewer: 'ready' })
+    const { assignments: [editor] } = await second.access.create(ACTOR, all({ level: 'Editor' }), 'c')
+    expect((editor as View).namespaces.filter(item => item.status === 'Applied').map(item => item.name)).toEqual(['demo', 'team-a'])
+    expect((editor as ClusterView).clusterRead).toEqual({ status: 'Applied' })
+    expect(crbs(second.fake)).toHaveLength(1)
+    expect(second.fake.objects.get(crbKey(crbs(second.fake)[0]))!.body).toMatchObject({ roleRef: { name: 'openkubes-access-cluster-viewer' } })
+  })
+
+  it('upgrade compatibility: on a 1.4 access setup, all namespaces behaves as before and never tries a ClusterRoleBinding', async () => {
+    for (const setupState of ['absent', 'forbidden'] as const) {
+      const { access, fake, store } = await setup({ clusterViewer: setupState })
+      const { assignments: [viewer] } = await access.create(ACTOR, all(), 'c')
+      expect((viewer as ClusterView).clusterRead).toEqual({ status: 'Skipped', reason: 'access-setup-update-required' })
+      expect(fake.writes().some(call => call.path.includes('clusterrolebindings'))).toBe(false)
+      expect((await access.list()).clusters[0].clusterRead).toBe('UpdateRequired')
+      // OK-294 as in 1.4: nothing bindable is still refused there.
+      const blocked = await setup({ clusterViewer: setupState, protectedNamespaces: EVERY })
+      expect(await code(blocked.access.create(ACTOR, all(), 'c'))).toBe('409 NO_EFFECTIVE_NAMESPACE')
+      // Removal never needs ClusterRoleBinding verbs the 1.4 writer lacks.
+      expect((await access.revoke(ACTOR, viewer.id, 'r')).revoked).toBe(true)
+      expect(fake.calls.some(call => call.method === 'DELETE' && call.path.includes('clusterrolebindings'))).toBe(false)
+      expect((await store.get(viewer.id))!.state).toBe('Revoked')
+    }
+  })
+
+  it('upgrade: once the owner applies the current setup, the reconcile adds cluster-wide read to existing all-namespaces records (audited)', async () => {
+    const { access, fake, store } = await setup()
+    const { assignments: [viewer] } = await access.create(ACTOR, all(), 'c')
+    const { assignments: [scoped] } = await access.create(ACTOR, assign({ identityId: OTHER_DEV }), 'c')
+    fake.behaviour.clusterViewer = 'ready'
+    await access.reconcile()
+    expect(crbs(fake)).toEqual([`${viewer.serviceAccount}-${viewer.id.replaceAll('-', '').slice(0, 8)}`])
+    expect(await clusterOf(store, viewer.id)).toEqual({ binding: 'Applied' })
+    expect(await clusterOf(store, scoped.id)).toBeUndefined()
+    expect(store.audit.at(-1)).toMatchObject({ action: 'AssignmentReconciled', id: viewer.id })
+  })
+
+  it('an altered cluster viewer is never bound to: the binding is removed (fail closed) and the withdrawal reported', async () => {
+    const withdrawn: string[] = []
+    const { access, fake, store } = await setup({ clusterViewer: 'ready', protectedNamespaces: EVERY, onWithdrawn: (_c, sa) => withdrawn.push(sa) })
+    const { assignments: [viewer] } = await access.create(ACTOR, all(), 'c')
+    fake.behaviour.clusterViewer = 'changed'
+    await access.reconcile()
+    expect(crbs(fake)).toEqual([])
+    expect(await clusterOf(store, viewer.id)).toEqual({ binding: 'Skipped', reason: 'access-setup-changed' })
+    expect(withdrawn).toContain(viewer.serviceAccount)
+    // Nothing left to issue for (every namespace is protected).
+    expect(await access.mapping(clusterId, subject)).toBeUndefined()
+    expect((await access.list()).clusters[0].clusterRead).toBe('Changed')
+    // Restored: bound again.
+    fake.behaviour.clusterViewer = 'ready'
+    await access.reconcile()
+    expect(crbs(fake)).toHaveLength(1)
+  })
+
+  it('an unobservable setup keeps the recorded status: nothing bound or removed on a guess', async () => {
+    const { access, fake, store } = await setup({ clusterViewer: 'ready' })
+    const { assignments: [viewer] } = await access.create(ACTOR, all(), 'c')
+    fake.behaviour.clusterViewer = 'error'
+    const writes = fake.writes().length
+    await access.reconcile()
+    expect(fake.writes().length).toBe(writes)
+    expect(await clusterOf(store, viewer.id)).toEqual({ binding: 'Applied' })
+    // But nothing is issued on the cluster-wide read alone once the setup cannot be confirmed (after the 10 s window).
+    let clock = Date.now()
+    const viewerOnly = await setup({ clusterViewer: 'ready', protectedNamespaces: EVERY, now: () => clock })
+    await viewerOnly.access.create(ACTOR, all(), 'c')
+    viewerOnly.fake.behaviour.clusterViewer = 'error'
+    expect(await viewerOnly.access.mapping(clusterId, subject)).toBeDefined()
+    clock += 10_001
+    expect(await viewerOnly.access.mapping(clusterId, subject)).toBeUndefined()
+  })
+
+  it('removal: the ClusterRoleBinding is deleted with the record; Revoked only once Kubernetes confirmed it', async () => {
+    const withdrawn: string[] = []
+    const { access, fake, store } = await setup({ clusterViewer: 'ready', onWithdrawn: (_c, sa) => withdrawn.push(sa) })
+    const { assignments: [viewer] } = await access.create(ACTOR, all(), 'c')
+    const [name] = crbs(fake)
+    fake.behaviour.keepOnDelete = true
+    const pending = await access.revoke(ACTOR, viewer.id, 'r')
+    expect(pending).toMatchObject({ revoked: false, pending: 'removal-unconfirmed' })
+    expect((await store.get(viewer.id))!.target_status).toMatchObject({ cluster: { binding: 'Applied', reason: 'removal-unconfirmed' } })
+    expect(withdrawn).toContain(viewer.serviceAccount)
+    expect(await access.mapping(clusterId, subject)).toBeUndefined()
+    fake.behaviour.keepOnDelete = false
+    await access.reconcile()
+    expect(crbs(fake)).toEqual([])
+    expect((await store.get(viewer.id))!).toMatchObject({ state: 'Revoked', target_status: { cluster: { binding: 'Removed' } } })
+    expect(fake.calls.filter(call => call.method === 'DELETE' && call.path === crbKey(name)).length).toBeGreaterThan(0)
+  })
+
+  it('removing the all-namespaces record keeps the person\'s namespace access and drops only the cluster-wide read', async () => {
+    const { access, fake } = await setup({ clusterViewer: 'ready', protectedNamespaces: ['kube-*', 'openkubes-*', 'argocd', 'default', 'legacy', 'demo'] })
+    const { assignments: [scoped] } = await access.create(ACTOR, assign({ namespaces: ['team-a'], level: 'Editor' }), 'c')
+    const { assignments: [wide] } = await access.create(ACTOR, all(), 'c')
+    expect(wide.serviceAccount).toBe(scoped.serviceAccount)
+    expect(crbs(fake)).toHaveLength(1)
+    expect((await access.mapping(clusterId, subject))!.namespace).toBeUndefined()
+    expect((await access.revoke(ACTOR, wide.id, 'r')).revoked).toBe(true)
+    expect(crbs(fake)).toEqual([])
+    expect(fake.objects.has(saKey(wide.serviceAccount))).toBe(true)
+    expect((await access.mapping(clusterId, subject))!.namespace).toBe('team-a')
+  })
+
+  it('reconcile replaces a deleted or altered ClusterRoleBinding (repairedAt) instead of trusting the recorded status', async () => {
+    const { access, fake, store } = await setup({ clusterViewer: 'ready' })
+    const { assignments: [viewer] } = await access.create(ACTOR, all(), 'c')
+    const [name] = crbs(fake)
+    fake.objects.delete(crbKey(name))
+    await access.reconcile()
+    expect(crbs(fake)).toEqual([name])
+    expect(await clusterOf(store, viewer.id)).toMatchObject({ binding: 'Applied', repairedAt: expect.any(String) })
+    const tampered = fake.objects.get(crbKey(name))!
+    ;(tampered.body as unknown as { roleRef: { name: string } }).roleRef.name = 'cluster-admin'
+    await access.reconcile()
+    const repaired = fake.objects.get(crbKey(name))!
+    expect(repaired.uid).not.toBe(tampered.uid)
+    expect(repaired.body).toMatchObject({ roleRef: { name: 'openkubes-access-cluster-viewer' } })
+  })
+
+  it('a refused ClusterRoleBinding is reported Failed and retried by the reconcile; the record keeps its namespace access', async () => {
+    const { access, fake, store } = await setup({ clusterViewer: 'ready' })
+    fake.behaviour.refuseClusterBinding = true
+    const { assignments: [viewer], applied } = await access.create(ACTOR, all(), 'c')
+    expect(applied).toBe(true)
+    expect((viewer as ClusterView).clusterRead).toEqual({ status: 'Failed' })
+    fake.behaviour.refuseClusterBinding = false
+    await access.reconcile()
+    expect(await clusterOf(store, viewer.id)).toEqual({ binding: 'Applied' })
+  })
+
+  it('a ServiceAccount replaced outside the Console: the ClusterRoleBinding goes too (no inherited cluster-wide read)', async () => {
+    let clock = Date.now()
+    const { access, fake, store } = await setup({ clusterViewer: 'ready', now: () => clock })
+    const { assignments: [viewer] } = await access.create(ACTOR, all(), 'c')
+    const sa = viewer.serviceAccount
+    fake.objects.set(saKey(sa), { uid: randomUUID(), body: fake.objects.get(saKey(sa))!.body })
+    clock += 10_001
+    expect(await access.mapping(clusterId, subject)).toBeUndefined()
+    await access.reconcile()
+    expect(crbs(fake)).toEqual([])
+    expect(await clusterOf(store, viewer.id)).toEqual({ binding: 'Skipped', reason: 'service-account-missing' })
+  })
+
+  it('sweeps a ClusterRoleBinding no record holds (revoked, interrupted, renamed); never one it cannot attribute', async () => {
+    const { access, fake, store } = await setup({ clusterViewer: 'ready' })
+    const { assignments: [gone] } = await access.create(ACTOR, all({ identityId: OTHER_DEV }), 'c')
+    const { assignments: [kept] } = await access.create(ACTOR, all(), 'c')
+    const goneName = crbs(fake).find(item => item.startsWith(gone.serviceAccount))!
+    const keptName = crbs(fake).find(item => item.startsWith(kept.serviceAccount))!
+    Object.assign(store.rows.get(gone.id)!, { state: 'Revoked' })
+    // A copy of the kept record's binding under another name, and a foreign Console-labelled one.
+    const copy = structuredClone(fake.objects.get(crbKey(keptName))!)
+    ;(copy.body as unknown as { metadata: { name: string } }).metadata.name = `${kept.serviceAccount}-copy`
+    fake.objects.set(crbKey(`${kept.serviceAccount}-copy`), copy)
+    fake.objects.set(crbKey('ok-dev-ffffffffffff-12345678'), { uid: randomUUID(), body: { metadata: { name: 'ok-dev-ffffffffffff-12345678',
+      labels: { [MANAGED_BY]: 'console', [ASSIGNMENT_ID]: id(3998) } } } as unknown as Call['body'] })
+    await access.reconcile()
+    expect(crbs(fake)).toEqual([keptName, 'ok-dev-ffffffffffff-12345678'].sort())
+    expect(fake.calls.filter(call => call.method === 'DELETE' && call.path === crbKey(goneName)).every(call =>
+      (call.body as unknown as { preconditions?: { uid: string } }).preconditions?.uid)).toBe(true)
+  })
+
+  it('rolls back an interrupted all-namespaces create: its ClusterRoleBinding goes', async () => {
+    const { access, fake, store } = await setup({ clusterViewer: 'ready' })
+    const key = id(2101)
+    const sa = 'ok-dev-bbbbbbbbbbbb'
+    const name = `${sa}-${key.replaceAll('-', '').slice(0, 8)}`
+    store.rows.set(key, { id: key, environment_id: route.environmentId, tenant_id: route.tenantId, cluster_id: clusterId, method: 'Local', identity_id: OTHER_DEV,
+      scope: 'All', namespace: null, preset: 'Viewer', service_account: sa, binding_name: name, service_account_uid: null, owner: 'console',
+      state: 'Pending', target_status: {}, created_by: ACTOR.id, created_at: new Date(Date.now() - PENDING_STALE_MS - 1), revoked_at: null, revision: 1 })
+    fake.objects.set(crbKey(name), { uid: randomUUID(), body: { metadata: { name, labels: { [MANAGED_BY]: 'console', [ASSIGNMENT_ID]: key, [SERVICE_ACCOUNT_LABEL]: sa } },
+      roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'openkubes-access-cluster-viewer' },
+      subjects: [{ kind: 'ServiceAccount', name: sa, namespace: 'openkubes-access' }] } as unknown as Call['body'] })
+    await access.reconcile()
+    expect(crbs(fake)).toEqual([])
+    expect((await store.get(key))!.state).toBe('Failed')
+  })
+
+  it('Local and OIDC users alike: a subject-bound OIDC record gets the same cluster-wide read', async () => {
+    const { access, fake } = await setup({ clusterViewer: 'ready' })
+    const { assignments: [federatedViewer] } = await access.create(ACTOR, all({ method: 'OIDC', identityId: 'own-id' }), 'c')
+    expect((federatedViewer as ClusterView).clusterRead).toEqual({ status: 'Applied' })
+    expect(fake.objects.get(crbKey(crbs(fake)[0]))!.body).toMatchObject({ subjects: [{ name: federatedViewer.serviceAccount }] })
+  })
+
+  it('multi-cluster (D5): each named cluster gets its own cluster-wide read where its setup provides it', async () => {
+    const { access, fake } = await setup({ clusterViewer: 'ready' })
+    const { results } = await access.createMany(ACTOR, { method: 'Local', identityId: LOCAL_DEV, clusterIds: [clusterId], allNamespaces: true, level: 'Viewer' }, 'c')
+    expect(results.map((item: { clusterId: string, applied: boolean }) => [item.clusterId, item.applied])).toEqual([[clusterId, true]])
+    expect(crbs(fake)).toHaveLength(1)
   })
 })

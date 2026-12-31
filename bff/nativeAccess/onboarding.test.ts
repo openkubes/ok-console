@@ -39,13 +39,17 @@ function fakeCluster({ superAdmin = false } = {}) {
   const setup = new Map(renderAccessSetup({ superAdminClusterAdmin: superAdmin }).map(object => [`${object.kind}/${object.metadata.name}/${object.metadata.namespace ?? ''}`, object]))
   const state = { kubeSystemUid: CLUSTER_UID, extra: undefined as undefined | ((name: string, a: Record<string, string>) => boolean), missing: false,
     drift: false, unreachable: false, rejectAll: false, renewRefused: false, superAdminUid: '00000000-0000-4000-8000-000000000004',
-    superAdminLeft: false as false | 'binding' | 'account' }
+    superAdminLeft: false as false | 'binding' | 'account', missingClusterViewer: false }
   const calls: Options[] = []
   const allowed = (name: string, a: Record<string, string>) => {
     if (state.extra?.(name, a)) return true
     if (state.missing) return false
+    if (state.missingClusterViewer && (a.resource === 'clusterrolebindings' || a.name === 'openkubes-access-cluster-viewer')) return false
     if (name === 'console-issuer') return (a.resource === 'serviceaccounts' && a.subresource === 'token' && a.namespace === 'openkubes-access') || a.resource === 'localsubjectaccessreviews'
     return (a.resource === 'rolebindings' && a.verb === 'list') || (a.resource === 'serviceaccounts' && a.verb === 'create' && a.namespace === 'openkubes-access')
+      // UAM-3b: ClusterRoleBindings to the cluster viewer only.
+      || (a.resource === 'clusterrolebindings' && a.verb === 'create')
+      || (a.resource === 'clusterroles' && a.verb === 'bind' && a.name === 'openkubes-access-cluster-viewer')
   }
   const request = async (_target: unknown, options: Options) => {
     calls.push(options)
@@ -260,6 +264,13 @@ describe('onboarding: start, submit, approve (D3)', () => {
     ['an identity with more than the access setup grants', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name, a) => name === 'console-writer' && a.resource === 'secrets' }, 'excess-privilege'],
     ['an identity bound to cluster-admin', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name) => name === 'console-issuer' }, 'excess-privilege'],
     ['a setup that is not applied', (c: ReturnType<typeof fakeCluster>) => { c.state.missing = true }, 'setup-incomplete'],
+    // UAM-3b: the issuer never creates ClusterRoleBindings; the writer binds no ClusterRole but the presets and the cluster viewer.
+    ['an issuer that may create ClusterRoleBindings', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name, a) => name === 'console-issuer' && a.resource === 'clusterrolebindings' && a.verb === 'create' }, 'excess-privilege'],
+    ['a writer that may bind admin', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name, a) => name === 'console-writer' && a.verb === 'bind' && a.name === 'admin' }, 'excess-privilege'],
+    ['a writer that may update ClusterRoleBindings', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name, a) => name === 'console-writer' && a.resource === 'clusterrolebindings' && a.verb === 'update' }, 'excess-privilege'],
+    ['a 1.4 setup without the cluster viewer (Renew applies it)', (c: ReturnType<typeof fakeCluster>) => {
+      c.state.missingClusterViewer = true
+    }, 'setup-incomplete'],
     ['a setup that differs from the rendered one (D4)', (c: ReturnType<typeof fakeCluster>) => { c.state.drift = true }, 'setup-drift'],
     ['full administration left from an earlier setup with the switch off (M2): binding', (c: ReturnType<typeof fakeCluster>) => { c.state.superAdminLeft = 'binding' }, 'super-admin-present'],
     ['full administration left from an earlier setup with the switch off (M2): ServiceAccount', (c: ReturnType<typeof fakeCluster>) => { c.state.superAdminLeft = 'account' }, 'super-admin-present'],

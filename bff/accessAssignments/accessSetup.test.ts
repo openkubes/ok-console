@@ -1,11 +1,11 @@
 // @vitest-environment node
 // ADR-046 amendment (final access model): the cluster owner's access setup. Pinned presets (exact verbs), the bounded
-// writer (never cluster-admin, no ClusterRoleBinding writes, bind only on the presets), the admission policies and
-// the explicit owner switch for full Super Admin administration.
+// writer (never cluster-admin, ClusterRoleBindings only to the read-only cluster viewer (UAM-3b), bind only on the
+// presets and the cluster viewer), the admission policies and the explicit owner switch for full Super Admin administration.
 import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { RESOURCES } from '../security/assignments.mjs'
-import { accessSetupDocuments, EDITOR_RULES, PRESET_ROLES, protectedExpression, renderAccessSetup, VIEWER_RULES } from './accessSetup.mjs'
+import { accessSetupDocuments, CLUSTER_VIEWER, CLUSTER_VIEWER_RULES, EDITOR_RULES, PRESET_ROLES, protectedExpression, renderAccessSetup, VIEWER_RULES } from './accessSetup.mjs'
 import { DEFAULT_PROTECTED_NAMESPACES, isProtected, protectedNamespacesFrom } from './protectedNamespaces.mjs'
 
 type Rule = { apiGroups: string[], resources: string[], verbs: string[], resourceNames?: string[] }
@@ -74,20 +74,46 @@ describe('presets: Viewer and Editor (ADR-046 §4, pinned)', () => {
   })
 })
 
+describe('UAM-3b: the read-only cluster viewer (ADR-052 §6, founder Option 2)', () => {
+  const objects = renderAccessSetup() as K8sObject[]
+  it('is rendered, pinned and read-only', () => {
+    expect(find(objects, 'ClusterRole', CLUSTER_VIEWER).rules).toEqual(CLUSTER_VIEWER_RULES)
+    expect(CLUSTER_VIEWER_RULES.every(rule => rule.verbs.join() === 'get,list,watch')).toBe(true)
+    expect(CLUSTER_VIEWER_RULES.some(rule => rule.resourceNames)).toBe(false)
+  })
+  it('kubectl get pods -A, get namespaces, nodes, PersistentVolumes and StorageClasses', () => {
+    for (const [group, resource] of [['', 'pods'], ['', 'namespaces'], ['', 'nodes'], ['', 'persistentvolumes'], ['storage.k8s.io', 'storageclasses'],
+      ['', 'events'], ['', 'services'], ['apps', 'deployments'], ['batch', 'jobs'], ['networking.k8s.io', 'ingresses']]) {
+      for (const verb of ['get', 'list', 'watch']) expect({ resource, verb, allowed: allows(CLUSTER_VIEWER_RULES, group, resource, verb) }).toEqual({ resource, verb, allowed: true })
+    }
+  })
+  it('never Secrets, ConfigMaps or pod logs, never exec, tokens, RBAC or a wildcard', () => {
+    const resources = CLUSTER_VIEWER_RULES.flatMap(rule => rule.resources)
+    for (const forbidden of ['secrets', 'configmaps', 'pods/log', 'pods/exec', 'pods/attach', 'pods/portforward', 'pods/proxy', 'nodes/proxy',
+      'serviceaccounts/token', 'roles', 'rolebindings', 'clusterroles', 'clusterrolebindings', '*']) expect(resources).not.toContain(forbidden)
+    expect(CLUSTER_VIEWER_RULES.flatMap(rule => rule.apiGroups)).not.toContain('*')
+    expect(CLUSTER_VIEWER_RULES.flatMap(rule => rule.apiGroups)).not.toContain('rbac.authorization.k8s.io')
+  })
+  it('the namespace presets keep ConfigMaps and pod logs (eligible namespaces)', () => {
+    expect(allows(VIEWER_RULES, '', 'configmaps', 'get') && allows(VIEWER_RULES, '', 'pods/log', 'get')).toBe(true)
+  })
+})
+
 describe('access setup: writer, issuer and owner switch', () => {
   const objects = renderAccessSetup() as K8sObject[]
 
-  it('the writer never binds cluster-admin, never writes ClusterRoleBindings and binds only the two presets', () => {
+  it('the writer never binds cluster-admin, writes ClusterRoleBindings only through the guard and binds only the presets and the cluster viewer', () => {
     const writerRoles = [find(objects, 'ClusterRole', 'openkubes-access-writer'), find(objects, 'Role', 'console-writer'), find(objects, 'Role', 'console-writer-renew')]
     const rules = writerRoles.flatMap(role => role.rules!)
     const bind = rules.filter(rule => rule.verbs.includes('bind'))
-    expect(bind).toEqual([{ apiGroups: ['rbac.authorization.k8s.io'], resources: ['clusterroles'], resourceNames: Object.values(PRESET_ROLES), verbs: ['bind'] }])
+    expect(bind).toEqual([{ apiGroups: ['rbac.authorization.k8s.io'], resources: ['clusterroles'], resourceNames: [...Object.values(PRESET_ROLES), CLUSTER_VIEWER], verbs: ['bind'] }])
     expect(JSON.stringify(rules)).not.toContain('cluster-admin')
     // UAM-3a D4: besides the existing verbs, only read-only `get` by name on its own setup objects (drift detection).
     const reads = rules.filter(rule => rule.verbs.includes('get') && !rule.resources.includes('namespaces'))
     expect(reads.every(rule => rule.verbs.length === 1 && rule.resourceNames?.length)).toBe(true)
     expect(reads.flatMap(rule => rule.resourceNames)).not.toContain('cluster-admin')
-    expect(rules.filter(rule => rule.resources.includes('clusterrolebindings') && !rule.resourceNames).flatMap(rule => rule.verbs)).toEqual(['list'])
+    // UAM-3b: create/delete (the writer guard admits only the cluster viewer shape), never update or patch.
+    expect(rules.filter(rule => rule.resources.includes('clusterrolebindings') && !rule.resourceNames).flatMap(rule => rule.verbs)).toEqual(['create', 'delete', 'list'])
     expect(rules.some(rule => rule.verbs.some(verb => ['escalate', 'impersonate', '*', 'update', 'patch'].includes(verb)))).toBe(false)
     expect(rules.some(rule => ['roles', 'clusterroles'].some(resource => rule.resources.includes(resource)) && rule.verbs.some(verb => !['bind', 'get'].includes(verb)))).toBe(false)
     expect(rules.some(rule => rule.resources.some(resource => resource.startsWith('validatingadmissionpolic')) && rule.verbs.some(verb => verb !== 'get'))).toBe(false)
@@ -156,12 +182,25 @@ describe('access setup: admission policies', () => {
     expect(guard.matchConditions[0].expression).toBe("request.userInfo.username == 'system:serviceaccount:openkubes-system:console-writer'")
     expect(guard.matchConstraints.resourceRules.flatMap(rule => rule.resources)).toEqual(['serviceaccounts', 'rolebindings', 'clusterrolebindings'])
     const all = text('openkubes-access-writer-guard')
-    for (const fragment of ["request.operation != 'UPDATE'", "request.resource.resource != 'clusterrolebindings'", 'access.openkubes.io/managed-by',
+    for (const fragment of ["request.operation != 'UPDATE'", "request.resource.resource != 'clusterrolebindings' || (", 'access.openkubes.io/managed-by',
       'openkubes-access-viewer', 'openkubes-access-editor', 'size(variables.target.subjects) == 1', 'access.openkubes.io/service-account',
       "namespaceObject.metadata.labels['pod-security.kubernetes.io/enforce'] == 'restricted'", '!variables.binding || !variables.protected']) {
       expect(all).toContain(fragment.replaceAll('"', '\\"'))
     }
     expect(all).not.toContain('cluster-admin')
+    // UAM-3b: a writer ClusterRoleBinding binds exactly its own Console ServiceAccount to the cluster viewer, nothing else.
+    const crb = guard.validations.find(item => item.expression.startsWith("request.resource.resource != 'clusterrolebindings'"))!.expression
+    expect(crb).toContain('variables.target.roleRef.name in ["openkubes-access-cluster-viewer"]')
+    expect(crb).not.toContain('openkubes-access-viewer"')
+    expect(crb).not.toContain('openkubes-access-editor')
+    for (const fragment of ['size(variables.target.subjects) == 1', "variables.target.subjects[0].namespace == 'openkubes-access'",
+      "variables.target.subjects[0].name.startsWith('ok-dev-')", "variables.target.metadata.labels['access.openkubes.io/service-account'] == variables.target.subjects[0].name"]) {
+      expect(crb).toContain(fragment)
+    }
+    // A RoleBinding can never bind the cluster viewer (the preset list does not contain it).
+    const rb = guard.validations.find(item => item.expression.startsWith('!variables.binding || ('))!.expression
+    expect(rb).toContain('in ["openkubes-access-viewer","openkubes-access-editor"]')
+    expect(rb).not.toContain(CLUSTER_VIEWER)
   })
 
   it('renders the protected list from the central configuration (names and prefixes)', () => {

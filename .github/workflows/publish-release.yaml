@@ -3,7 +3,8 @@ name: publish-release
 # The publishable Console (founder D5, Option B): one image for every installation (its sign-in page shows the
 # methods the installation configures: Local, OIDC, break-glass) and the ok-console chart pinned to that image's digest. Same controls as publish-dev-image.yaml:
 # candidate on main, full verification with PostgreSQL, no overwrite, vulnerability gate, SBOM, provenance and keyless
-# signatures. The tag is console-v<chart version>.
+# signatures. The tag is console-v<chart version>. Since 1.4.1 the image is scanned on every platform before it is
+# public, and exactly the scanned bytes are published (deploy/release/README.md).
 
 on:
   push:
@@ -115,27 +116,34 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Refuse to overwrite a published release
+      # Publication order (Console 1.4.1 hardening, after the 1.4.0 publication failed its vulnerability gate only after
+      # the image was public): build without pushing, scan every platform of exactly that build, publish those bytes
+      # under the candidate tag sha-<commit>, sign and attest them, publish and sign the chart pinned to their digest,
+      # and only then point the release tags at them. deploy/release/README.md describes the states and recovery.
+      - name: Determine the publication state
+        id: state
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGNER_IDENTITY: https://github.com/openkubes/ok-console/.github/workflows/publish-release.yaml@${{ github.ref }}
         run: |
-          if docker buildx imagetools inspect "${IMAGE_NAME}:${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            echo "Release tag ${GITHUB_REF_NAME} already exists in GHCR." >&2
-            exit 1
-          fi
           helm version --short
+          skopeo --version
           echo "${GITHUB_TOKEN}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-          if helm show chart "oci://${CHART_REPOSITORY}/${CHART_NAME}" --version "${VERSION}" >/dev/null 2>&1; then
-            echo "Chart ${CHART_NAME} ${VERSION} already exists in GHCR." >&2
-            exit 1
-          fi
+          deploy/release/publication-state.sh "${VERSION}" | tee state.txt
+          cat state.txt >> "${GITHUB_OUTPUT}"
+          case "$(awk -F= '$1=="state"{print $2}' state.txt)" in
+            fresh|resume) ;;
+            published) echo "Release ${GITHUB_REF_NAME} already exists in GHCR." >&2; exit 1 ;;
+            *) echo "Release ${GITHUB_REF_NAME} is in an inconsistent state in GHCR: clean up as described in deploy/release/README.md." >&2; exit 1 ;;
+          esac
 
-      - name: Build and publish the Console image
+      - name: Build the Console image without publishing it
         id: build
+        if: steps.state.outputs.state == 'fresh'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
-          push: true
+          push: false
           platforms: linux/amd64,linux/arm64
           provenance: false
           sbom: false
@@ -144,46 +152,93 @@ jobs:
             OK_CONSOLE_RELEASE=${{ env.VERSION }}
             VITE_CONSOLE_DATA_MODE=bff
             VITE_CONSOLE_AUTH_MODE=${{ env.AUTH_MODE }}
-          tags: |
-            ${{ env.IMAGE_NAME }}:${{ github.ref_name }}
-            ${{ env.IMAGE_NAME }}:${{ env.VERSION }}
-            ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          outputs: type=oci,dest=${{ runner.temp }}/console-image.tar
 
-      - name: Enforce the vulnerability gate
+      - name: Verify the built image and prepare one scan layout per platform
+        id: image
+        if: steps.state.outputs.state == 'fresh'
+        run: deploy/release/oci-image.sh layouts "${RUNNER_TEMP}/console-image.tar" "${RUNNER_TEMP}/console-image" | tee -a "${GITHUB_OUTPUT}"
+
+      - name: Enforce the vulnerability gate on linux/amd64 before publication
+        if: steps.state.outputs.state == 'fresh'
         uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297 # master pinned 2026-08-22
+        env:
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,mirror.gcr.io/aquasec/trivy-db:2
         with:
-          image-ref: ${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          input: ${{ runner.temp }}/console-image/amd64
           format: table
           exit-code: '1'
           ignore-unfixed: true
           severity: CRITICAL,HIGH
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
+
+      - name: Enforce the vulnerability gate on linux/arm64 before publication
+        if: steps.state.outputs.state == 'fresh'
+        uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297 # master pinned 2026-08-22
+        env:
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,mirror.gcr.io/aquasec/trivy-db:2
+        with:
+          input: ${{ runner.temp }}/console-image/arm64
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
+
+      - name: Require a current vulnerability database
+        id: database
+        if: steps.state.outputs.state == 'fresh'
+        run: deploy/release/oci-image.sh db-age "${GITHUB_WORKSPACE}/.cache/trivy/db/metadata.json" 24 | tee -a "${GITHUB_OUTPUT}"
+
+      - name: Publish the scanned image under its candidate tag
+        if: steps.state.outputs.state == 'fresh'
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: deploy/release/oci-image.sh push "${RUNNER_TEMP}/console-image" "${IMAGE_NAME}:sha-${GITHUB_SHA}" "${DIGEST}"
+
+      - name: Select the release digest
+        id: release
+        env:
+          STATE: ${{ steps.state.outputs.state }}
+          BUILT: ${{ steps.image.outputs.digest }}
+          PINNED: ${{ steps.state.outputs.digest }}
+        run: |
+          if [ "${STATE}" = fresh ]; then digest="${BUILT}"; else digest="${PINNED}"; fi
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
 
       - name: Generate SPDX SBOM for the published digest
+        if: steps.state.outputs.state == 'fresh'
         uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
         with:
-          image: ${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          image: ${{ env.IMAGE_NAME }}@${{ steps.release.outputs.digest }}
           format: spdx-json
           output-file: ok-console.spdx.json
           upload-artifact: false
 
       - name: Attest image build provenance
+        if: steps.state.outputs.state == 'fresh'
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-name: ${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ steps.release.outputs.digest }}
           push-to-registry: true
 
       - name: Attest the SBOM
+        if: steps.state.outputs.state == 'fresh'
         uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2
         with:
           subject-name: ${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ steps.release.outputs.digest }}
           sbom-path: ok-console.spdx.json
           push-to-registry: true
 
       - name: Sign and verify the immutable image digest
+        if: steps.state.outputs.state == 'fresh'
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.release.outputs.digest }}
         run: |
           cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
           cosign verify \
@@ -193,8 +248,9 @@ jobs:
 
       - name: Package and publish the chart pinned to the image digest
         id: chart
+        if: steps.state.outputs.state == 'fresh'
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.release.outputs.digest }}
         run: |
           package=$(deploy/helm/package-release.sh "${VERSION}" "${DIGEST}" dist)
           helm push "${package}" "oci://${CHART_REPOSITORY}" 2>&1 | tee helm-push.log
@@ -206,12 +262,12 @@ jobs:
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-name: ${{ env.CHART_REPOSITORY }}/${{ env.CHART_NAME }}
-          subject-digest: ${{ steps.chart.outputs.digest }}
+          subject-digest: ${{ steps.chart.outputs.digest || steps.state.outputs.chart_digest }}
           push-to-registry: true
 
       - name: Sign and verify the chart digest
         env:
-          CHART_DIGEST: ${{ steps.chart.outputs.digest }}
+          CHART_DIGEST: ${{ steps.chart.outputs.digest || steps.state.outputs.chart_digest }}
         run: |
           cosign sign --yes "${CHART_REPOSITORY}/${CHART_NAME}@${CHART_DIGEST}"
           cosign verify \
@@ -219,10 +275,28 @@ jobs:
             --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
             "${CHART_REPOSITORY}/${CHART_NAME}@${CHART_DIGEST}"
 
+      - name: Point the release tags at the verified image
+        env:
+          DIGEST: ${{ steps.release.outputs.digest }}
+        run: deploy/release/oci-image.sh promote "${IMAGE_NAME}" "${DIGEST}" "${VERSION}" "${GITHUB_REF_NAME}"
+
+      - name: Verify the completed publication
+        env:
+          DIGEST: ${{ steps.release.outputs.digest }}
+          SIGNER_IDENTITY: https://github.com/openkubes/ok-console/.github/workflows/publish-release.yaml@${{ github.ref }}
+        run: |
+          deploy/release/publication-state.sh "${VERSION}" | tee final.txt
+          grep -qx 'state=published' final.txt
+          grep -qx "digest=${DIGEST}" final.txt
+
       - name: Record release identity
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          CHART_DIGEST: ${{ steps.chart.outputs.digest }}
+          DIGEST: ${{ steps.release.outputs.digest }}
+          CHART_DIGEST: ${{ steps.chart.outputs.digest || steps.state.outputs.chart_digest }}
+          STATE: ${{ steps.state.outputs.state }}
+          AMD64: ${{ steps.image.outputs.amd64 }}
+          ARM64: ${{ steps.image.outputs.arm64 }}
+          DB_UPDATED: ${{ steps.database.outputs.db_updated }}
         run: |
           {
             echo '## OpenKubes Console release'
@@ -233,5 +307,27 @@ jobs:
             echo "- Chart: \`oci://${CHART_REPOSITORY}/${CHART_NAME}\` version \`${VERSION}\` (\`${CHART_DIGEST}\`)"
             echo "- Browser data profile: bff"
             echo "- Browser authentication profile: ${AUTH_MODE}"
-            echo '- Vulnerability gate: CRITICAL,HIGH (unfixed findings ignored)'
+            echo '- Vulnerability gate: CRITICAL,HIGH (unfixed findings ignored), linux/amd64 and linux/arm64, before publication'
+            if [ "${STATE}" = fresh ]; then
+              echo "- Scanned manifests: linux/amd64 \`${AMD64}\`, linux/arm64 \`${ARM64}\`; vulnerability database ${DB_UPDATED}"
+            else
+              echo "- Resumed an interrupted publication of the image signed for this tag (no rebuild)"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Report an incomplete publication
+        if: failure()
+        env:
+          SIGNER_IDENTITY: https://github.com/openkubes/ok-console/.github/workflows/publish-release.yaml@${{ github.ref }}
+        run: |
+          report=$(deploy/release/publication-state.sh "${VERSION:-unknown}" 2>&1 || true)
+          {
+            echo '## Publication did not complete'
+            echo
+            echo '```'
+            echo "${report}"
+            echo '```'
+            echo 'Re-run the failed job: a fresh state builds and scans again (the candidate tag is not a release tag);'
+            echo 'a resume state finishes signing and tagging the image the chart pins. An inconsistent state needs the'
+            echo 'clean-up in deploy/release/README.md before any re-run. Never move or recreate the release tag.'
           } >> "${GITHUB_STEP_SUMMARY}"

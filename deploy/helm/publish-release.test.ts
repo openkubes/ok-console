@@ -45,6 +45,53 @@ describe('Console release publication (founder D5)', () => {
     for (const action of workflow.matchAll(/uses: ([^\s#]+)/g)) expect(action[1]).toMatch(/@[a-f0-9]{40}$/)
   })
 
+  it('scans every platform of the build before anything is public and publishes exactly the scanned bytes (1.4.1)', () => {
+    const at = (text: string) => { const index = workflow.indexOf(text); expect(index, text).toBeGreaterThan(-1); return index }
+    // The build never pushes: it writes an OCI archive that is verified and scanned on the runner.
+    expect(workflow).not.toMatch(/push: true/)
+    expect(workflow).toContain('push: false')
+    expect(workflow).toContain('outputs: type=oci,dest=${{ runner.temp }}/console-image.tar')
+    expect(workflow.match(/severity: CRITICAL,HIGH/g)).toHaveLength(2)
+    expect(workflow.match(/ignore-unfixed: true/g)).toHaveLength(2)
+    expect(workflow).toContain('input: ${{ runner.temp }}/console-image/amd64')
+    expect(workflow).toContain('input: ${{ runner.temp }}/console-image/arm64')
+    expect(workflow).toContain("cache: 'false'")
+    expect(workflow).toContain('oci-image.sh db-age "${GITHUB_WORKSPACE}/.cache/trivy/db/metadata.json" 24')
+    // Order: state, build, layouts, both gates, database age, then the first push; release tags only at the end.
+    const order = ['deploy/release/publication-state.sh "${VERSION}" | tee state.txt', 'docker/build-push-action@',
+      'oci-image.sh layouts', 'console-image/amd64', 'console-image/arm64', 'oci-image.sh db-age',
+      'oci-image.sh push "${RUNNER_TEMP}/console-image" "${IMAGE_NAME}:sha-${GITHUB_SHA}" "${DIGEST}"',
+      'anchore/sbom-action@', 'cosign sign --yes "${IMAGE_NAME}@${DIGEST}"', 'deploy/helm/package-release.sh',
+      'cosign sign --yes "${CHART_REPOSITORY}', 'oci-image.sh promote "${IMAGE_NAME}" "${DIGEST}" "${VERSION}" "${GITHUB_REF_NAME}"',
+      "grep -qx 'state=published' final.txt"]
+    for (let i = 1; i < order.length; i += 1) expect(at(order[i]), `${order[i - 1]} before ${order[i]}`).toBeGreaterThan(at(order[i - 1]))
+    // Signing, attestation, chart and tags all use the one selected digest: the scanned one, or the one the chart pins.
+    expect(workflow).not.toContain('steps.build.outputs.digest')
+    expect(workflow.match(/steps\.release\.outputs\.digest/g)!.length).toBeGreaterThanOrEqual(8)
+    expect(workflow).toContain('if: failure()')
+    const script = readFileSync(here('../release/oci-image.sh'), 'utf8')
+    expect(script.match(/skopeo copy --all --preserve-digests/g)).toHaveLength(2)
+    expect(script).toContain('not the scanned index')
+    expect(script).not.toMatch(/docker (build|push)\b|imagetools create/)
+  })
+
+  it('qualifies the release pipeline separately, read-only and without publishing', () => {
+    const qualify = readFileSync(here('../../.github/workflows/qualify-release-pipeline.yaml'), 'utf8')
+    expect(qualify).toContain("branches:\n      - 'qualify/release-pipeline'")
+    expect(qualify).toContain('permissions:\n  contents: read\n')
+    expect(qualify).not.toMatch(/packages: write|id-token: write|attestations: write|docker\/login-action|cosign sign|push: true|ghcr\.io\/openkubes/)
+    expect(qualify).toContain('deploy/release/qualify-publication.sh "${RUNNER_TEMP}/console-image" "${DIGEST}" localhost:5000')
+    // The qualification builds and scans exactly as the release does.
+    for (const line of ['outputs: type=oci,dest=${{ runner.temp }}/console-image.tar', 'input: ${{ runner.temp }}/console-image/amd64',
+      'input: ${{ runner.temp }}/console-image/arm64', 'TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,mirror.gcr.io/aquasec/trivy-db:2',
+      'aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297', 'docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8']) {
+      expect(qualify, line).toContain(line)
+      expect(workflow, line).toContain(line)
+    }
+    for (const action of qualify.matchAll(/uses: ([^\s#]+)/g)) expect(action[1]).toMatch(/@[a-f0-9]{40}$/)
+    expect(qualify).toMatch(/image: registry:3@sha256:[0-9a-f]{64}/)
+  })
+
   it('packages the chart with the Console digest and refuses an unpinned observer, a wrong version or a bad digest', () => {
     const ok = run(version, digest, 'OUT', '', observer)
     expect(ok.status, ok.stderr).toBe(0)

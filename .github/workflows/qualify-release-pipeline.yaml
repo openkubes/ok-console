@@ -1,0 +1,99 @@
+name: qualify-release-pipeline
+
+# Qualifies the release image pipeline of publish-release.yaml on the real Console image without publishing anything:
+# the same build (type=oci, no push), the same per-platform verification and vulnerability gate (same Trivy action,
+# thresholds and database sources), then deploy/release/qualify-publication.sh drives the digest-preserving
+# publication, the chart pinned to that digest, the release-tag promotion and every publication state (including
+# interrupted runs) against a registry that exists only inside this job. Read-only token; no GHCR login; no signing.
+on:
+  push:
+    branches:
+      - 'qualify/release-pipeline'
+      - 'qualify/release-pipeline-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qualify-release-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      registry:
+        image: registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
+        ports:
+          - 5000:5000
+    env:
+      AUTH_MODE: runtime
+    steps:
+      - name: Check out the revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Read the release version from the chart
+        run: echo "VERSION=$(awk '/^version:/ {print $2}' deploy/helm/openkubes-console/Chart.yaml)" >> "${GITHUB_ENV}"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build the Console image without publishing it
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          push: false
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          sbom: false
+          build-args: |
+            VCS_REF=${{ github.sha }}
+            OK_CONSOLE_RELEASE=${{ env.VERSION }}
+            VITE_CONSOLE_DATA_MODE=bff
+            VITE_CONSOLE_AUTH_MODE=${{ env.AUTH_MODE }}
+          outputs: type=oci,dest=${{ runner.temp }}/console-image.tar
+
+      - name: Verify the built image and prepare one scan layout per platform
+        id: image
+        run: deploy/release/oci-image.sh layouts "${RUNNER_TEMP}/console-image.tar" "${RUNNER_TEMP}/console-image" | tee -a "${GITHUB_OUTPUT}"
+
+      - name: Enforce the vulnerability gate on linux/amd64 before publication
+        uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297 # master pinned 2026-08-22
+        env:
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,mirror.gcr.io/aquasec/trivy-db:2
+        with:
+          input: ${{ runner.temp }}/console-image/amd64
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
+
+      - name: Enforce the vulnerability gate on linux/arm64 before publication
+        uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297 # master pinned 2026-08-22
+        env:
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2,mirror.gcr.io/aquasec/trivy-db:2
+        with:
+          input: ${{ runner.temp }}/console-image/arm64
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
+
+      - name: Require a current vulnerability database
+        run: deploy/release/oci-image.sh db-age "${GITHUB_WORKSPACE}/.cache/trivy/db/metadata.json" 24
+
+      - name: Qualify publication, promotion and every publication state against the job-local registry
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          skopeo --version
+          helm version --short
+          deploy/release/qualify-publication.sh "${RUNNER_TEMP}/console-image" "${DIGEST}" localhost:5000

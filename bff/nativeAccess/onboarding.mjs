@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { kubernetesRequest } from '../../access-gateway/renewal.mjs'
-import { ACCESS_NAMESPACE, ISSUER, renderAccessSetup, SUPER_ADMIN_SERVICE_ACCOUNT, SYSTEM_NAMESPACE, WRITER } from '../accessAssignments/accessSetup.mjs'
+import { ACCESS_NAMESPACE, CLUSTER_VIEWER, ISSUER, renderAccessSetup, SUPER_ADMIN_SERVICE_ACCOUNT, SYSTEM_NAMESPACE, WRITER } from '../accessAssignments/accessSetup.mjs'
 import { DEFAULT_PROTECTED_NAMESPACES } from '../accessAssignments/protectedNamespaces.mjs'
 import { API_AUDIENCE, validAudience } from '../kubeconfig/profiles.mjs'
 import { checkIssuerToken, failureOf, ISSUER_HEALTH, ISSUER_LIFETIME_SECONDS, writerProfileOf } from './issuer.mjs'
@@ -38,11 +38,17 @@ const caFingerprint = pem => createHash('sha256').update(pemOf(pem)).digest('hex
 const subjectOf = name => `system:serviceaccount:${SYSTEM_NAMESPACE}:${name}`
 
 // Access reviews every Console identity must be denied: the access setup grants none of these (no silent elevation).
+// UAM-3b: the writer creates ClusterRoleBindings (to the cluster viewer only; the writer guard fixes their shape), the
+// issuer never; neither may bind any other ClusterRole.
 const FORBIDDEN = [
   { verb: '*', group: '*', resource: '*' },
-  { verb: 'create', group: 'rbac.authorization.k8s.io', resource: 'clusterrolebindings' },
   { verb: 'escalate', group: 'rbac.authorization.k8s.io', resource: 'clusterroles' },
   { verb: 'bind', group: 'rbac.authorization.k8s.io', resource: 'clusterroles', name: 'cluster-admin' },
+  { verb: 'bind', group: 'rbac.authorization.k8s.io', resource: 'clusterroles', name: 'admin' },
+  { verb: 'bind', group: 'rbac.authorization.k8s.io', resource: 'clusterroles', name: 'edit' },
+  { verb: 'bind', group: 'rbac.authorization.k8s.io', resource: 'clusterroles', name: 'view' },
+  { verb: 'update', group: 'rbac.authorization.k8s.io', resource: 'clusterrolebindings' },
+  { verb: 'patch', group: 'rbac.authorization.k8s.io', resource: 'clusterrolebindings' },
   { verb: 'impersonate', group: '', resource: 'users' },
   { verb: 'get', group: '', resource: 'secrets', namespace: 'kube-system' },
   { verb: 'list', group: '', resource: 'secrets', namespace: 'default' },
@@ -51,6 +57,12 @@ const FORBIDDEN = [
   { verb: 'update', group: 'admissionregistration.k8s.io', resource: 'validatingadmissionpolicies' },
   { verb: 'delete', group: 'admissionregistration.k8s.io', resource: 'validatingadmissionpolicybindings' },
 ]
+const FORBIDDEN_FOR = {
+  [ISSUER]: [{ verb: 'create', group: 'rbac.authorization.k8s.io', resource: 'clusterrolebindings' },
+    { verb: 'delete', group: 'rbac.authorization.k8s.io', resource: 'clusterrolebindings' },
+    { verb: 'bind', group: 'rbac.authorization.k8s.io', resource: 'clusterroles', name: CLUSTER_VIEWER }],
+  [WRITER]: [],
+}
 // And what each must be allowed (the setup is applied).
 const REQUIRED = {
   [ISSUER]: [
@@ -60,6 +72,9 @@ const REQUIRED = {
   [WRITER]: [
     { verb: 'list', group: 'rbac.authorization.k8s.io', resource: 'rolebindings' },
     { verb: 'create', group: '', resource: 'serviceaccounts', namespace: ACCESS_NAMESPACE },
+    // UAM-3b: the cluster-wide read of all-namespaces assignments.
+    { verb: 'create', group: 'rbac.authorization.k8s.io', resource: 'clusterrolebindings' },
+    { verb: 'bind', group: 'rbac.authorization.k8s.io', resource: 'clusterroles', name: CLUSTER_VIEWER },
   ],
 }
 
@@ -239,7 +254,7 @@ export function createOnboarding({ store, live, catalogue, custody, assignments,
           if (result.status !== 201 || typeof result.json?.status?.allowed !== 'boolean') throw new Error('review failed')
           return result.json.status.allowed
         }
-        for (const attributes of FORBIDDEN) if (await review(attributes)) return { refusal: 'excess-privilege' }
+        for (const attributes of [...FORBIDDEN, ...FORBIDDEN_FOR[name]]) if (await review(attributes)) return { refusal: 'excess-privilege' }
         for (const attributes of REQUIRED[name]) if (!await review(attributes)) return { refusal: 'setup-incomplete' }
       }
       answered = undefined

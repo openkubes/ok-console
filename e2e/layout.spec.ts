@@ -46,7 +46,7 @@ test.describe('responsive forms (F01, F04)', () => {
       await page.getByRole('button', { name: 'Assign access' }).click()
       const form = page.getByRole('form', { name: 'Assign cluster access' })
       await form.getByLabel('User').selectOption({ label: 'platform-operator-with-a-long-name (Local)' })
-      await form.getByLabel('Cluster').selectOption({ label: 'local' })
+      await form.getByRole('combobox', { name: /^Cluster/ }).selectOption({ label: 'local' })
       await form.getByRole('radio', { name: /^Editor/ }).check()
 
       await expectNoHorizontalOverflow(page, form, form.locator('fieldset'))
@@ -56,7 +56,7 @@ test.describe('responsive forms (F01, F04)', () => {
         await expectInside(fieldset.locator('label, p'), fieldset)
       }
       // User and Cluster share a row where there is room; on mobile they stack.
-      const [user, cluster] = [(await form.getByLabel('User').boundingBox())!, (await form.getByLabel('Cluster').boundingBox())!]
+      const [user, cluster] = [(await form.getByLabel('User').boundingBox())!, (await form.getByRole('combobox', { name: /^Cluster/ }).boundingBox())!]
       if (viewport.name === 'mobile') expect(cluster.y).toBeGreaterThan(user.y + user.height)
       else expect(Math.abs(cluster.y - user.y)).toBeLessThanOrEqual(1)
       // Viewer and Editor descriptions get the full form width. (By name: UAM-3a adds "Also apply to" before it when
@@ -94,6 +94,27 @@ test.describe('responsive forms (F01, F04)', () => {
         await expectNoOverlap(options.locator('label'))
         await expectInside(options.locator('label'), options)
         await keep(page, `f04-register-${routes}-${viewport.name}`)
+      })
+    }
+  }
+})
+
+test.describe('Object Storage tiles (OK-293 D2)', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1000, 'runs once, in the desktop project')
+
+  for (const viewport of VIEWPORTS) {
+    for (const variant of ['object-storage', 'object-storage-mixed'] as const) {
+      test(`D2 ${variant === 'object-storage' ? 'build stamp' : 'mixed builds'}: no tile figure is clipped at ${viewport.name} ${viewport.width}px`, async ({ page }) => {
+        await page.setViewportSize(viewport)
+        await page.goto(`${E2E_LAYOUT_ORIGIN}/e2e/layout/harness.html#${variant}`)
+        const version = page.getByRole('article', { name: 'Version' })
+        await expect(version).toContainText(variant === 'object-storage' ? 'Build 6fcef9a75' : 'Builds 6fcef9a75 (2026-12-18), abcdef1 (2026-12-01)')
+        const tiles = page.locator('.addon-tile')
+        await expect(tiles).toHaveCount(4)
+        await expectNoHorizontalOverflow(page, tiles, tiles.locator('.addon-figure'))
+        await expectNoOverlap(tiles)
+        for (const tile of await tiles.all()) await expectInside(tile.locator('.addon-figure, p'), tile)
+        await keep(page, `d2-${variant}-${viewport.name}`)
       })
     }
   }

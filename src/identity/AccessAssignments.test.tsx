@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import LocalUsers from './LocalUsers'
 import { LocalUsersError, type AccessAssignment, type AssignmentList, type Directory, type LocalUser } from './localUsersClient'
@@ -96,6 +96,30 @@ describe('Cluster access (Super Admin)', () => {
     fireEvent.click(within(form).getByRole('button', { name: 'Assign access' }))
     await waitFor(() => expect(fn(api, 'assign')).toHaveBeenCalledWith({ method: 'Local', identityId: dev.id, clusterId: 'cluster-native', level: 'Editor', namespaces: ['demo', 'team-a'] }))
     expect(await within(section).findByRole('status')).toHaveTextContent('dev-one (Local) now has Editor access in demo, team-a on native.')
+  })
+
+  it('OK-294: an all-namespaces record that binds no namespace is a warning, never green, and a zero-namespace result is not a success', async () => {
+    const nothing: AccessAssignment = { ...base, id: 'a-9', scope: 'All', namespace: null, level: 'Editor', state: 'Applied', namespaces: [
+      { name: 'kube-system', status: 'Skipped', reason: 'protected' }, { name: 'ok-ai', status: 'Skipped', reason: 'protected' },
+      { name: 'legacy', status: 'Skipped', reason: 'pod-security-not-restricted' }] }
+    const api = client({ assignments: vi.fn(async () => ({ ...ready, assignments: [nothing] })), assign: vi.fn(async () => ({ assignments: [nothing], applied: true })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    const row = within(within(section).getByRole('region', { name: 'Access of dev-one (Local) on native' })).getAllByRole('row')[1]
+    const status = within(row).getByText('No namespace qualifies')
+    expect(status).toHaveClass('status-pending')
+    expect(row).not.toHaveTextContent('Applied in 0')
+    expect(row).toHaveTextContent('This access grants nothing and no kubeconfig can be issued for it.')
+    expect(row).toHaveTextContent('2 protected namespaces skipped')
+    expect(row).toHaveTextContent('legacy: skipped — Editor needs Pod Security "restricted" on the namespace')
+    fireEvent.click(within(section).getByRole('button', { name: 'Assign access' }))
+    const form = within(section).getByRole('form', { name: 'Assign cluster access' })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'User' }), { target: { value: 'OIDC:own-id' } })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'Cluster' }), { target: { value: 'cluster-native' } })
+    fireEvent.click(within(form).getByRole('checkbox', { name: 'All namespaces (except protected)' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Assign access' }))
+    expect(await within(section).findByText(/got no access on native: no namespace qualifies/)).toBeInTheDocument()
+    expect(within(section).queryByText(/now has Viewer access/)).not.toBeInTheDocument()
   })
 
   it('assigns all namespaces except protected ones', async () => {
@@ -290,5 +314,82 @@ describe('UAM-3a D5: assignment on several named clusters', () => {
     const alert = await within(section).findByRole('alert')
     expect(alert).toHaveTextContent('dev-one (Local) now has Viewer access on native.')
     expect(alert).toHaveTextContent('Not granted on pull-b (One of the chosen namespaces no longer exists.')
+  })
+})
+
+describe('UAM-3b: cluster-wide read for all namespaces', () => {
+  const wide: AccessAssignment = { ...everywhere, id: 'a-3', level: 'Viewer', namespaces: [
+    { name: 'kube-system', status: 'Skipped', reason: 'protected' }, { name: 'ok-ai', status: 'Skipped', reason: 'protected' }], clusterRead: { status: 'Applied' } }
+  const row = async (assignments: AccessAssignment[], clusterRead = 'Ready') => {
+    const api = client({ assignments: vi.fn(async () => ({ ...ready, assignments, clusters: [{ ...ready.clusters[0], clusterRead }] })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    return { section, api, row: within(within(section).getByRole('region', { name: 'Access of dev-one (Local) on native' })).getAllByRole('row')[1] }
+  }
+
+  it('an all-namespaces record with cluster-wide read and no namespace binding is access, not the OK-294 warning', async () => {
+    const { row: line } = await row([wide])
+    expect(within(line).getByText('Cluster-wide read · Viewer in 0')).toHaveClass('status-ready')
+    expect(line).not.toHaveTextContent('No namespace qualifies')
+    expect(line).toHaveTextContent('kubectl get pods -A, namespaces, nodes, PersistentVolumes and StorageClasses')
+    expect(line).toHaveTextContent('without Secrets, ConfigMaps, pod logs or VirtualMachines')
+  })
+
+  it('a cluster on the earlier access setup: namespace access only, with the owner\'s next step', async () => {
+    const { row: line } = await row([{ ...everywhere, clusterRead: { status: 'Skipped', reason: 'access-setup-update-required' } }], 'UpdateRequired')
+    expect(within(line).getByText('Applied in 2')).toBeInTheDocument()
+    expect(line).toHaveTextContent('Cluster-wide read needs the current access setup on this cluster: the cluster owner renews it.')
+  })
+
+  it('an altered cluster viewer role switches cluster-wide read off and says so', async () => {
+    const { row: line } = await row([{ ...wide, namespaces: [{ name: 'demo', status: 'Applied' }], clusterRead: { status: 'Skipped', reason: 'access-setup-changed' } }], 'Changed')
+    expect(line).toHaveTextContent('Cluster-wide read is off: the cluster viewer role or the writer guard on this cluster was changed outside the Console.')
+  })
+
+  it('the form explains cluster-wide read for all namespaces, per cluster setup', async () => {
+    for (const [support, text] of [['Ready', 'Cluster-wide read: kubectl get pods -A'], ['UpdateRequired', 'predates cluster-wide read']] as const) {
+      const { section } = await row([wide], support)
+      fireEvent.click(within(section).getByRole('button', { name: 'Assign access' }))
+      const form = within(section).getByRole('form', { name: 'Assign cluster access' })
+      fireEvent.change(within(form).getByRole('combobox', { name: 'Cluster' }), { target: { value: 'cluster-native' } })
+      fireEvent.click(within(form).getByRole('checkbox', { name: 'All namespaces (except protected)' }))
+      expect(within(form).getByRole('note')).toHaveTextContent(text)
+      cleanup()
+    }
+  })
+
+  it('a Viewer all-namespaces result with only cluster-wide read is reported as granted', async () => {
+    const api = client({ assign: vi.fn(async () => ({ assignments: [wide], applied: true })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    fireEvent.click(within(section).getByRole('button', { name: 'Assign access' }))
+    const form = within(section).getByRole('form', { name: 'Assign cluster access' })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'User' }), { target: { value: `Local:${dev.id}` } })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'Cluster' }), { target: { value: 'cluster-native' } })
+    fireEvent.click(within(form).getByRole('checkbox', { name: 'All namespaces (except protected)' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Assign access' }))
+    expect(await within(section).findByText(/now has Viewer access in all namespaces \(cluster-wide read/)).toBeInTheDocument()
+  })
+
+  it('selects all Ready clusters at once (named clusters; later ones not included)', async () => {
+    const clusters = [ready.clusters[0], { ...ready.clusters[0], clusterId: 'cluster-b', clusterName: 'b' }, { ...ready.clusters[0], clusterId: 'cluster-c', clusterName: 'c' },
+      { ...ready.clusters[0], clusterId: 'cluster-d', clusterName: 'd', writer: 'NotReady' as const }]
+    const api = client({ assignments: vi.fn(async () => ({ ...ready, clusters })),
+      assignMany: vi.fn(async () => ({ results: ['cluster-native', 'cluster-b', 'cluster-c'].map(clusterId => ({ clusterId, applied: true, assignments: [wide] })) })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    fireEvent.click(within(section).getByRole('button', { name: 'Assign access' }))
+    const form = within(section).getByRole('form', { name: 'Assign cluster access' })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'User' }), { target: { value: `Local:${dev.id}` } })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'Cluster' }), { target: { value: 'cluster-native' } })
+    fireEvent.click(within(form).getByRole('checkbox', { name: 'All namespaces (except protected)' }))
+    const group = within(form).getByRole('group', { name: 'Also apply to' })
+    fireEvent.click(within(group).getByRole('checkbox', { name: 'All ready clusters (2)' }))
+    expect(within(group).getByRole('checkbox', { name: 'b' })).toBeChecked()
+    expect(within(group).queryByRole('checkbox', { name: 'd' })).not.toBeInTheDocument()
+    expect(group).toHaveTextContent('Clusters set up later are not included.')
+    fireEvent.click(within(form).getByRole('button', { name: 'Assign access' }))
+    await waitFor(() => expect(fn(api, 'assignMany')).toHaveBeenCalledWith({ method: 'Local', identityId: dev.id, clusterIds: ['cluster-native', 'cluster-b', 'cluster-c'],
+      level: 'Viewer', allNamespaces: true }))
   })
 })

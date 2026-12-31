@@ -382,6 +382,11 @@ allow the Console to reach the endpoint:
 TLS is always verified against `caSecret`. The keys are read from the mounted Secret on each request, so a rotation
 needs no restart. The RustFS management console is not linked.
 
+To turn the add-on on in an existing installation, upgrade with `--reset-then-reuse-values` (Helm 3.14 or later) and
+the values above, as for any upgrade. If the values come from an older chart without `objectStorage` (for example
+under `--reuse-values`), the chart still mounts the CA from key `ca.crt`, the default of `caKey`; set `caKey` only when
+the CA Secret stores it under another key.
+
 ## Register Existing Cluster and native access
 
 Registration is off by default. To offer **Outbound**, **Private mTLS pull**, or both to users with
@@ -461,7 +466,7 @@ Use `accessProfiles` only for evaluation until then.
 
 Console 1.4.0 was not released: its publication failed the vulnerability gate (js-yaml, GHSA-2xrw-5p2q-h55j), and no
 1.4.0 chart exists. Do not use a Console image tagged `1.4.0` or `console-v1.4.0`: it is unsigned and contains the
-vulnerable js-yaml. Install or upgrade to **1.4.1**, which contains the same Native Access and preflight with js-yaml
+vulnerable js-yaml. Install or upgrade to **1.4.1 or later**, which contain the same Native Access and preflight with js-yaml
 4.3.3. The preflight keeps its name and its acknowledgement value `1.4.0`: it marks the boundary, not the version you
 install.
 
@@ -480,6 +485,19 @@ authenticator code. Readiness, renewal, rotation, removal states and Disable are
   leaves them in place and ignores them: clusters set up from the Console have no Native Access until rolling forward;
   profile-file clusters are not affected.
 
+#### Console 1.5.0: cluster-wide read for all-namespaces assignments
+
+An assignment for all namespaces also gives read-only access across the cluster (`kubectl get pods -A`, namespaces,
+nodes, PersistentVolumes, StorageClasses), without Secrets, ConfigMaps, pod logs or KubeVirt VirtualMachines. Clusters
+set up with an earlier Console keep their access unchanged until their owner updates the access setup (Renew, or apply
+the rendered setup for a profile-file cluster). **A rollback below 1.5.0 has a mandatory acceptance gate**: freeze
+assignment changes, roll back, then delete and verify the Console-managed ClusterRoleBindings on each cluster. See
+`docs/install/access-setup.md`. If Helm no longer keeps the earlier revision, roll back with `helm upgrade` to the
+earlier chart (`--version 1.4.1`) and the earlier installation's values instead of `helm rollback`.
+
+Migration 038 adds one nullable column for verified email addresses of federated users. A rollback leaves it in place
+and earlier versions ignore it.
+
 #### Upgrading from Console 1.3.0 or earlier: mandatory preflight
 
 The chart refuses an upgrade from Console 1.3.0 or earlier until you run the upgrade preflight it ships and confirm it
@@ -487,13 +505,13 @@ with `upgrade.preflight: "1.4.0"`. New installations and upgrades from 1.4.0 or 
 only reads. It needs, in the release namespace, `get` and `list` on deployments, horizontalpodautoscalers and pods, and
 `create` on pods/exec:
 
-    helm pull oci://ghcr.io/openkubes/charts/ok-console --version 1.4.1 --untar
+    helm pull oci://ghcr.io/openkubes/charts/ok-console --version 1.5.0 --untar
     bash ok-console/files/upgrade/preflight-1.4.0.sh --namespace NAMESPACE --release RELEASE
     # resolve every BLOCK and REVIEW finding, run it again, then:
-    helm upgrade RELEASE oci://ghcr.io/openkubes/charts/ok-console --version 1.4.1 --reset-then-reuse-values --set upgrade.preflight=1.4.0
+    helm upgrade RELEASE oci://ghcr.io/openkubes/charts/ok-console --version 1.5.0 --reset-then-reuse-values --set upgrade.preflight=1.4.0
 
 Use `--reset-then-reuse-values` (Helm 3.14 or later), not `--reuse-values`. `--reuse-values` keeps the previous chart's
-values, including its pinned Console image digest: the 1.4.1 chart would then run the old image, its migrations stop
+values, including its pinned Console image digest: the new chart would then run the old image, its migrations stop
 at 035 and the Console does not start. `--reset-then-reuse-values` starts from the new chart's defaults and keeps
 only your own values.
 

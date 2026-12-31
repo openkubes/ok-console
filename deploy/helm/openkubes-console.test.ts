@@ -520,6 +520,24 @@ describe.skipIf(!helmAvailable)('openkubes-console Helm chart', { timeout: 30_00
       .toMatch(/objectStorage.readerSecret/)
   })
 
+  it('Object Storage (OK-293 D4): values from a chart without objectStorage, as helm upgrade --reuse-values keeps them', () => {
+    // --reuse-values replaces the chart defaults with the previous release's values, so objectStorage or its later key caKey
+    // is missing; `=null` removes a key the same way. Enabling the add-on must still mount the CA under key ca.crt.
+    const caOf = (sets: string[]) => one(render(modes.bundled, sets), 'Deployment', 'qa-console').spec.template.spec.volumes
+      .find((volume: K8s) => volume.name === 'object-storage-ca')
+    const enable = ['addOns.enabled={object-storage}', 'objectStorage.endpoint=https://rustfs-svc.object-storage.svc:9000',
+      'objectStorage.caSecret=object-storage-ca', 'objectStorage.readerSecret=object-storage-console-reader']
+    const expected = { name: 'object-storage-ca', secret: { secretName: 'object-storage-ca', defaultMode: 288, items: [{ key: 'ca.crt', path: 'ca.crt' }] } }
+    expect(caOf([...enable, 'objectStorage.caKey=null'])).toEqual(expected)
+    expect(caOf([...enable, 'objectStorage.caKey='])).toEqual(expected)
+    expect(caOf([...enable, 'objectStorage.caKey=bundle.pem']).secret.items).toEqual([{ key: 'bundle.pem', path: 'ca.crt' }])
+    // The add-on enabled while objectStorage is missing entirely: rendered as Not configured (no mounts), no nil-pointer failure.
+    const bare = one(render(modes.bundled, ['addOns.enabled={object-storage}', 'objectStorage=null']), 'Deployment', 'qa-console').spec.template.spec
+    expect(bare.volumes.map((volume: K8s) => volume.name)).not.toContain('object-storage-ca')
+    expect(bare.containers[0].env.map((item: K8s) => item.name)).toContain('OK_CONSOLE_ADDONS')
+    expect(bare.containers[0].env.map((item: K8s) => item.name).filter((name: string) => name.startsWith('OK_CONSOLE_OBJECT_STORAGE'))).toEqual([])
+  })
+
   it('installs with no values at all: default image, localhost origin, bundled PostgreSQL, browser setup', () => {
     // A release pins observer.image in values.yaml; this stands in for that pin.
     const docs = render([], [observerImage])

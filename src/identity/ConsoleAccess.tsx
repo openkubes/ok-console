@@ -4,7 +4,9 @@ import { ALL_CLUSTERS, LocalUsersError, type AccessAssignment, type AssignmentLi
 
 type Client = ReturnType<typeof createLocalUsersClient>
 
-const userLabel = (user: Pick<ConsoleAccessUser, 'displayName' | 'source'>) => `${user.displayName} (${user.source === 'Local' ? 'Local' : 'Single sign-on'})`
+// Keep the full opaque key visible even when the IdP supplies neither name nor email.
+const userLabel = (user: ConsoleAccessUser) => user.source === 'Local' ? `${user.displayName} (Local)`
+  : `${user.key} · ${user.emailVerified && user.email ? `Verified email ${user.email} · ` : ''}${user.displayName} (Single sign-on)`
 const scopeText = (grant: Pick<ConsoleAccessGrant, 'namespaceScope' | 'namespaces'>) => grant.namespaceScope === 'All'
   ? 'All namespaces, including cluster resources' : grant.namespaces.join(', ')
 
@@ -63,6 +65,11 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
 
   const clusterName = (id: string) => id === ALL_CLUSTERS ? 'All clusters' : clusters.find(item => item.id === id)?.name ?? id
   const users = view.users.filter(item => item.enabled)
+  const selectedUser = users.find(item => item.key === user)
+  const grantLabel = (grant: ConsoleAccessGrant) => {
+    const target = view.users.find(item => item.key === grant.user)
+    return target ? userLabel(target) : `${grant.user ?? grant.displayName} (grant ${grant.id})`
+  }
   const active = view.grants.filter(item => item.state === 'Active')
   const removed = view.grants.length - active.length
   // A configuration-mapped user already has access through the mapping, so is never waiting.
@@ -75,7 +82,7 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
   }
   const order = (grant: ConsoleAccessGrant) => grant.clusterId === ALL_CLUSTERS ? '' : clusterName(grant.clusterId)
   const groups = [...new Map(active.map(grant => [grant.user ?? grant.id, grant])).values()].map(first => ({
-    key: first.user ?? first.id, label: userLabel(first), user: users.find(item => item.key === first.user),
+    key: first.user ?? first.id, label: grantLabel(first), user: users.find(item => item.key === first.user),
     grants: active.filter(grant => (grant.user ?? grant.id) === (first.user ?? first.id)).sort((a, b) => order(a).localeCompare(order(b))),
   }))
   // A user who sees all clusters, or holds Cluster access, keeps a group (and the switch) without a Console grant.
@@ -89,7 +96,7 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
 
   const assign = async (event: FormEvent) => {
     event.preventDefault()
-    const who = users.find(item => item.key === user)
+    const who = selectedUser
     if (!who || (!everyCluster && !selected.length)) return setMessage({ text: 'Choose a user and at least one cluster, or all clusters.', error: true })
     if (!allNamespaces && (!namespaces.length || invalidNamespaces.length || namespaces.length > 50)) {
       return setMessage({ text: 'Enter between one and 50 valid namespace names, or choose all namespaces.', error: true })
@@ -100,7 +107,7 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
       setView(await client.grantConsoleAccess(everyCluster ? { user: who.key, allClusters: true, ...scope } : { user: who.key, clusterIds: selected, ...scope }))
       const where = allNamespaces ? 'all namespaces' : namespaces.join(', ')
       const on = everyCluster ? 'all clusters, including clusters registered later,' : selected.map(clusterName).join(', ')
-      setMessage({ text: `${who.displayName} can now see ${where} on ${on} as Viewer. It applies on their next page load; no restart is needed.`, error: false })
+      setMessage({ text: `${who.source === 'Local' ? who.displayName : userLabel(who)} can now see ${where} on ${on} as Viewer. It applies on their next page load; no restart is needed.`, error: false })
       reset(); setAssigning(false)
     } catch (failure) { fail(failure) } finally { setBusy(undefined) }
   }
@@ -115,22 +122,22 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
     setBusy(`see-all:${target.key}`); setMessage(undefined)
     try {
       setView(await client.setSeeAllClusters(target.key, enabled))
-      setMessage({ text: enabled ? `${target.displayName} now also sees the status of every other cluster. It gives no access to their resources.`
-        : `${target.displayName} no longer sees the status of clusters without access.`, error: false })
+      setMessage({ text: enabled ? `${userLabel(target)} now also sees the status of every other cluster. It gives no access to their resources.`
+        : `${userLabel(target)} no longer sees the status of clusters without access.`, error: false })
     } catch (failure) { fail(failure); await load() } finally { setBusy(undefined) }
   }
   const move = async (target: ConsoleAccessUser) => {
     setBusy(`move:${target.key}`); setMessage(undefined)
     try {
       setView(await client.moveToConsole(target.key))
-      setMessage({ text: `${target.displayName} is now managed in the Console. Remove their entry from subjects.json with your next configuration change; until then it still applies. Their access stays the same.`, error: false })
+      setMessage({ text: `${userLabel(target)} is now managed in the Console. Remove their entry from subjects.json with your next configuration change; until then it still applies. Their access stays the same.`, error: false })
     } catch (failure) { fail(failure); await load() } finally { setBusy(undefined); setMoving(undefined) }
   }
   const revoke = async (grant: ConsoleAccessGrant) => {
     setBusy(grant.id); setMessage(undefined)
     try {
       setView(await client.revokeConsoleAccess(grant.id))
-      setMessage({ text: `Removed Console access of ${grant.displayName} on ${clusterName(grant.clusterId)}. It applies on their next request.`, error: false })
+      setMessage({ text: `Removed Console access of ${grantLabel(grant)} on ${clusterName(grant.clusterId)}. It applies on their next request.`, error: false })
     } catch (failure) { fail(failure); await load() } finally { setBusy(undefined); setConfirming(undefined) }
   }
 
@@ -149,10 +156,11 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
           <button type="button" className="primary-button" disabled={busy !== undefined} onClick={resume}>Resume</button>
           <button type="button" className="secondary-button" disabled={busy !== undefined} onClick={() => setResuming(false)}>Cancel</button></>}
     </div>}
-    {waiting.length > 0 && <p className="local-users-hint" role="note">Signed in, waiting for access: {waiting.map(item => item.displayName).join(', ')}.</p>}
+    {waiting.length > 0 && <p className="local-users-hint" role="note">Signed in, waiting for access: {waiting.map(userLabel).join(', ')}.</p>}
     {assigning && <form className="local-users-form local-users-assign" onSubmit={assign} aria-label="Assign Console access">
       <label><span>User</span><select value={user} onChange={event => setUser(event.target.value)} required>
-        <option value="">Choose a user…</option>{users.map(item => <option key={item.key} value={item.key}>{userLabel(item)}</option>)}</select></label>
+        <option value="">Choose a user…</option>{users.map(item => <option key={item.key} value={item.key}>{userLabel(item)}</option>)}</select>
+        {selectedUser?.source === 'Federated' && <small>{userLabel(selectedUser)}</small>}</label>
       <fieldset className="local-users-namespaces" aria-describedby="console-clusters-help"><legend>Clusters</legend>
         <label className="local-users-choice"><input type="radio" name="console-clusters" checked={!everyCluster} onChange={() => setEveryCluster(false)}/>
           <span><strong>Selected clusters</strong></span></label>
@@ -189,7 +197,7 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
         <tbody>{group.grants.map(grant => <tr key={grant.id}>
           <th scope="row">{clusterName(grant.clusterId)}</th><td>{scopeText(grant)}</td><td>{grant.level}</td>
           <td><time dateTime={grant.createdAt}>{new Date(grant.createdAt).toLocaleString()}</time></td>
-          <td><button type="button" className="secondary-button" disabled={busy !== undefined} aria-label={`Remove Console access of ${grant.displayName} on ${clusterName(grant.clusterId)}`}
+          <td><button type="button" className="secondary-button" disabled={busy !== undefined} aria-label={`Remove Console access of ${grantLabel(grant)} on ${clusterName(grant.clusterId)}`}
             onClick={() => setConfirming(grant)}>Remove</button></td>
         </tr>)}</tbody>
       </table>}
@@ -202,24 +210,24 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
       <caption>Single sign-on users</caption>
       <thead><tr><th scope="col">User</th><th scope="col">Source</th><th scope="col">Last sign-in</th><th scope="col">Console access</th><th scope="col">subjects.json</th></tr></thead>
       <tbody>{federated.map(item => <tr key={item.key}>
-        <th scope="row">{item.displayName}{item.email && <><br/><small>{item.email}</small></>}</th>
+        <th scope="row">{userLabel(item)}</th>
         <td>{sourceText(item)}</td>
         <td>{item.lastSignInAt ? <time dateTime={item.lastSignInAt}>{new Date(item.lastSignInAt).toLocaleString()}</time> : 'Not yet'}</td>
         <td>{accessText(item)}</td>
         <td>{!item.configuration ? 'Not listed'
           : item.configuration.movedAt ? <>Managed in the Console since <time dateTime={item.configuration.movedAt}>{new Date(item.configuration.movedAt).toLocaleDateString()}</time>. Remove the entry from subjects.json; until then it still applies.</>
             : item.configuration.blockers.length === 0 ? <button type="button" className="secondary-button" disabled={busy !== undefined}
-              aria-label={`Move ${item.displayName} to Console management`} onClick={() => setMoving(item)}>Move to Console management</button>
+              aria-label={`Move ${userLabel(item)} to Console management`} onClick={() => setMoving(item)}>Move to Console management</button>
               : `Stays: ${item.configuration.blockers.map(blockerText).join('; ')}.`}</td>
       </tr>)}</tbody>
     </table></div>}
     {moving && <div className="local-users-confirm" role="alertdialog" aria-labelledby="move-to-console-title">
-      <p id="move-to-console-title">Move {moving.displayName} to Console management? Their Console access already matches their subjects.json entry{moving.configuration?.seesAllClusters ? ', and See all clusters is switched on for them' : ''}, so nothing changes for them. Afterwards remove the entry from subjects.json.</p>
+      <p id="move-to-console-title">Move {userLabel(moving)} to Console management? Their Console access already matches their subjects.json entry{moving.configuration?.seesAllClusters ? ', and See all clusters is switched on for them' : ''}, so nothing changes for them. Afterwards remove the entry from subjects.json.</p>
       <button type="button" className="primary-button" disabled={busy !== undefined} onClick={() => move(moving)}>Move</button>
       <button type="button" className="secondary-button" disabled={busy !== undefined} onClick={() => setMoving(undefined)}>Cancel</button>
     </div>}
     {confirming && <div className="local-users-confirm" role="alertdialog" aria-labelledby="remove-console-access-title">
-      <p id="remove-console-access-title">Remove Console access of {confirming.displayName} on {clusterName(confirming.clusterId)} ({scopeText(confirming)})? It applies on their next request. Kubeconfig access, if any, is not changed.</p>
+      <p id="remove-console-access-title">Remove Console access of {grantLabel(confirming)} on {clusterName(confirming.clusterId)} ({scopeText(confirming)})? It applies on their next request. Kubeconfig access, if any, is not changed.</p>
       <button type="button" className="secondary-button local-users-danger" disabled={busy !== undefined} onClick={() => revoke(confirming)}>Remove</button>
       <button type="button" className="secondary-button" disabled={busy !== undefined} onClick={() => setConfirming(undefined)}>Cancel</button>
     </div>}

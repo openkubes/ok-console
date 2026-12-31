@@ -120,7 +120,7 @@ export const ASSIGNMENT_ERRORS: Record<string, string> = {
 
 // UAM-1 (ADR-Platform-052): Console resource access. Users are addressed by an opaque key; raw IdP subjects never reach the browser.
 export type ConsoleAccessUser = { key: string, displayName: string, source: 'Local' | 'Federated', origins: Array<'local' | 'configuration' | 'signed-in'>,
-  enabled: boolean, lastSignInAt?: string, email?: string, seeAllClusters?: boolean,
+  enabled: boolean, lastSignInAt?: string, email?: string, emailVerified?: boolean, seeAllClusters?: boolean,
   /** The identity Cluster access records use (Local account or configured single sign-on identity); absent otherwise. */
   nativeIdentity?: { method: 'Local' | 'OIDC', identityId: string },
   /** UAM-1 M6: present for a subjects.json entry: its permissions, why it cannot move to Console management (none: it can), and the move. */

@@ -60,6 +60,10 @@ suite('Console access on PostgreSQL (033, 034, 035)', () => {
 
   it('records a federated sign-in once and refreshes it later, with no access', async () => {
     const first = await store.recordSignIn({ providerId: PROVIDER, subjectId: 'sub-alice', displayName: 'Alice', email: 'alice@example.test' })
+    expect(await store.federatedUsers()).toMatchObject([{ verified_email: 'alice@example.test' }])
+    // A legacy writer changes the address without attesting verification.
+    await admin.query("UPDATE ok_console.federated_users SET email='legacy@example.test', last_sign_in_at=clock_timestamp() WHERE id=$1", [first.id])
+    expect(await store.federatedUsers()).toMatchObject([{ verified_email: null }])
     const again = await store.recordSignIn({ providerId: PROVIDER, subjectId: 'sub-alice', displayName: 'Alice Example', email: null })
     expect(again.id).toBe(first.id)
     expect(again).toMatchObject({ display_name: 'Alice Example', email: null, state: 'Active' })

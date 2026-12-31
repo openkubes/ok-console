@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -90,6 +90,10 @@ describe('Console release publication (founder D5)', () => {
     }
     for (const action of qualify.matchAll(/uses: ([^\s#]+)/g)) expect(action[1]).toMatch(/@[a-f0-9]{40}$/)
     expect(qualify).toMatch(/image: registry:3@sha256:[0-9a-f]{64}/)
+    // The workflows run the release scripts directly, so each must be executable as checked out.
+    for (const name of ['oci-image.sh', 'publication-state.sh', 'qualify-publication.sh']) {
+      expect(statSync(here(`../release/${name}`)).mode & 0o111, `${name} is executable`).toBe(0o111)
+    }
   })
 
   it('packages the chart with the Console digest and refuses an unpinned observer, a wrong version or a bad digest', () => {

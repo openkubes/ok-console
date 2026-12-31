@@ -1,6 +1,7 @@
 // Object Storage overview (OK-293, Preview): one read-only view of a RustFS 1.1.0 endpoint.
 //
-// Sources (shapes taken from the RustFS 1.1.0 source; not yet verified against a running RustFS):
+// Sources (shapes taken from the RustFS 1.1.0 source and verified against a running RustFS 1.1.0, build
+// 2026-12-18T21:25:00+08:00@6fcef9a75, in the OK-293 functional qualification on a disposable cluster):
 //   GET /health/ready                       unsigned            readiness
 //   GET /rustfs/admin/v3/info               admin:ServerInfo    version, uptime, drives, bucket and object counts
 //   GET /rustfs/admin/v3/datausageinfo      admin:DataUsageInfo per-bucket size and objects (scanner snapshot)

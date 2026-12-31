@@ -382,6 +382,11 @@ allow the Console to reach the endpoint:
 TLS is always verified against `caSecret`. The keys are read from the mounted Secret on each request, so a rotation
 needs no restart. The RustFS management console is not linked.
 
+To turn the add-on on in an existing installation, upgrade with `--reset-then-reuse-values` (Helm 3.14 or later) and
+the values above, as for any upgrade. If the values come from an older chart without `objectStorage` (for example
+under `--reuse-values`), the chart still mounts the CA from key `ca.crt`, the default of `caKey`; set `caKey` only when
+the CA Secret stores it under another key.
+
 ## Register Existing Cluster and native access
 
 Registration is off by default. To offer **Outbound**, **Private mTLS pull**, or both to users with

@@ -4,7 +4,7 @@ import { PageHeader } from '../../ui/PageHeader'
 import { StateMessage } from '../../ui/StateMessage'
 import type { AddOnPageProps } from '../contract'
 import { Tile } from '../shared/Tile'
-import { formatBytes, formatCount, formatUptime, reasonText, share, type Bucket, type Overview } from './model'
+import { formatBytes, formatCount, formatUptime, reasonText, share, versionLabel, type Bucket, type Overview } from './model'
 
 const API = '/api/console/v0/object-storage'
 type Failure = { status: number, message: string }
@@ -30,15 +30,16 @@ const COLUMNS: Column<Bucket>[] = [
 function Tiles({ overview }: { overview: Overview }) {
   const { health, server, capacity, usage } = overview
   const used = capacity.status === 'observed' ? share(capacity.usedBytes, capacity.totalBytes) : null
+  const version = versionLabel(server.status === 'observed' ? server.version : null)
   return <div className="addon-tiles">
     <Tile label="Health" value={health.status === 'Unavailable' ? 'Unavailable' : health.status === 'Ready' ? 'Ready' : 'Not ready'}
       tone={health.status === 'Ready' ? 'ready' : health.status === 'NotReady' ? 'failed' : 'unknown'}
       verdict={health.status === 'Unavailable' ? 'Unknown' : health.status === 'Ready' ? 'Serving' : 'Not serving'}>
       {health.status === 'Unavailable' ? reasonText(health.reason) : 'Readiness of the S3 endpoint.'}</Tile>
     {server.status === 'observed'
-      ? <Tile label="Version" value={server.version ?? 'Unavailable'} tone={server.drives.offline ? 'pending' : 'ready'}
+      ? <Tile label="Version" value={version.figure} title={version.full ?? undefined} tone={server.drives.offline ? 'pending' : 'ready'}
         verdict={server.drives.offline ? `${server.drives.offline} drive${server.drives.offline === 1 ? '' : 's'} offline` : 'All drives online'}>
-        {server.servers.online} of {server.servers.total} server{server.servers.total === 1 ? '' : 's'} online · {server.drives.total} drive{server.drives.total === 1 ? '' : 's'} · up {formatUptime(server.uptimeSeconds)}</Tile>
+        {version.detail && <>{version.detail} · </>}{server.servers.online} of {server.servers.total} server{server.servers.total === 1 ? '' : 's'} online · {server.drives.total} drive{server.drives.total === 1 ? '' : 's'} · up {formatUptime(server.uptimeSeconds)}</Tile>
       : <Tile label="Version" value="Unavailable" tone="unknown" verdict="Unknown">{reasonText(server.reason)}</Tile>}
     {capacity.status === 'observed'
       ? <Tile label="Capacity" value={formatBytes(capacity.totalBytes)} tone={used !== null && used >= 85 ? 'pending' : 'ready'}

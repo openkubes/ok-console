@@ -32,6 +32,10 @@ and `helm rollback` does not render templates: the README says to roll forward w
 {{- if and $bootstrap (or (not $local) (ne .Values.identity.local.profile "standalone")) -}}{{- fail "identity.local.bootstrap.existingSecret requires identity.local.enabled with profile standalone" -}}{{- end -}}
 {{- $oidc := .Values.identity.oidc -}}
 {{- $ai := .Values.okai -}}
+{{- /* OK-293 D4: helm upgrade --reuse-values from a chart without objectStorage keeps the previous chart's values, so
+objectStorage (or keys added later, such as caKey) can be missing. Read them nil-safe and fall back to the chart defaults. */ -}}
+{{- $os := default dict .Values.objectStorage -}}
+{{- $osOn := and (has "object-storage" .Values.addOns.enabled) $os.endpoint -}}
 {{- range .Values.console.extraEnv -}}
 {{- if hasPrefix "OK_CONSOLE_OKAI_" .name }}{{ fail "Use okai values instead of overriding OKAI in console.extraEnv" }}{{ end -}}
 {{- if eq .name "OK_CONSOLE_NATIVE_MANAGED" }}{{ fail "Use nativeAccess.consoleManaged instead of overriding OK_CONSOLE_NATIVE_MANAGED in console.extraEnv" }}{{ end -}}
@@ -260,11 +264,11 @@ spec:
             - { name: OK_CONSOLE_OKAI_DEPLOYMENT_UID, value: {{ required "Set okai.deploymentUid" $ai.deploymentUid | quote }} }
             {{- end }}
             - { name: OK_CONSOLE_ADDONS, value: {{ join "," .Values.addOns.enabled | quote }} }
-            {{- if and (has "object-storage" .Values.addOns.enabled) .Values.objectStorage.endpoint }}
-            - { name: OK_CONSOLE_OBJECT_STORAGE_ENDPOINT, value: {{ .Values.objectStorage.endpoint | quote }} }
+            {{- if $osOn }}
+            - { name: OK_CONSOLE_OBJECT_STORAGE_ENDPOINT, value: {{ $os.endpoint | quote }} }
             - { name: OK_CONSOLE_OBJECT_STORAGE_CA_FILE, value: /run/secrets/ok-console/object-storage/ca/ca.crt }
             - { name: OK_CONSOLE_OBJECT_STORAGE_CREDENTIALS_DIR, value: /run/secrets/ok-console/object-storage/reader }
-            {{- with .Values.objectStorage.tlsServerName }}
+            {{- with $os.tlsServerName }}
             - { name: OK_CONSOLE_OBJECT_STORAGE_TLS_SERVER_NAME, value: {{ . | quote }} }
             {{- end }}
             {{- end }}
@@ -360,7 +364,7 @@ spec:
             # App Catalog M2: per-operation Helm directories (charts, values, confirmed chart; no credential is written here).
             - { name: catalog-work, mountPath: /run/ok-console/catalog }
             {{- end }}
-            {{- if and (has "object-storage" .Values.addOns.enabled) .Values.objectStorage.endpoint }}
+            {{- if $osOn }}
             - { name: object-storage-ca, mountPath: /run/secrets/ok-console/object-storage/ca, readOnly: true }
             - { name: object-storage-reader, mountPath: /run/secrets/ok-console/object-storage/reader, readOnly: true }
             {{- end }}
@@ -480,19 +484,19 @@ spec:
         - name: catalog-work
           emptyDir: { medium: Memory, sizeLimit: 64Mi }
         {{- end }}
-        {{- if and (has "object-storage" .Values.addOns.enabled) .Values.objectStorage.endpoint }}
-        {{- if not (hasPrefix "https://" .Values.objectStorage.endpoint) }}
+        {{- if $osOn }}
+        {{- if not (hasPrefix "https://" (toString $os.endpoint)) }}
         {{- fail "objectStorage.endpoint must be an https URL" }}
         {{- end }}
         - name: object-storage-ca
           secret:
-            secretName: {{ required "Set objectStorage.caSecret" .Values.objectStorage.caSecret | quote }}
+            secretName: {{ required "Set objectStorage.caSecret" $os.caSecret | quote }}
             defaultMode: 288 # 0440
             items:
-              - { key: {{ .Values.objectStorage.caKey | quote }}, path: ca.crt }
+              - { key: {{ default "ca.crt" $os.caKey | quote }}, path: ca.crt }
         - name: object-storage-reader
           secret:
-            secretName: {{ required "Set objectStorage.readerSecret" .Values.objectStorage.readerSecret | quote }}
+            secretName: {{ required "Set objectStorage.readerSecret" $os.readerSecret | quote }}
             defaultMode: 288 # 0440
             items:
               - { key: ACCESS_KEY_ID, path: ACCESS_KEY_ID }

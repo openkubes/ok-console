@@ -36,7 +36,8 @@ const reasonText = (reason?: string) => reason ? REASONS[reason] ?? reason : ''
 // UAM-3b: the cluster-wide read of an all-namespaces record when it is not in place.
 const CLUSTER_READ_TEXT: Record<string, string> = {
   'access-setup-update-required': 'Cluster-wide read needs the current access setup on this cluster: the cluster owner renews it. Until then, namespace access only.',
-  'access-setup-changed': 'Cluster-wide read is off: the cluster viewer role on this cluster was changed outside the Console.',
+  'access-setup-changed': 'Cluster-wide read is off: the cluster viewer role or the writer guard on this cluster was changed outside the Console.',
+  'cluster-read-unknown': 'Cluster-wide read is not in place yet: the access setup on this cluster could not be checked. The Console retries.',
   'service-account-missing': 'Cluster-wide read is off: its ServiceAccount was deleted or replaced outside the Console.',
   'removal-unconfirmed': 'Removal of the cluster-wide read is not confirmed yet.',
 }
@@ -184,7 +185,7 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
         {all && cluster && <p className="local-users-hint" role="note">{cluster.clusterRead === 'Ready'
           ? `${CLUSTER_WIDE} The access level applies in every eligible namespace.`
           : cluster.clusterRead === 'UpdateRequired' ? 'This cluster\'s access setup predates cluster-wide read: all namespaces gives access in eligible namespaces only until the cluster owner renews the setup.'
-            : cluster.clusterRead === 'Changed' ? 'Cluster-wide read is off on this cluster: its cluster viewer role was changed outside the Console. All namespaces gives access in eligible namespaces only.'
+            : cluster.clusterRead === 'Changed' ? 'Cluster-wide read is off on this cluster: its cluster viewer role or writer guard was changed outside the Console. All namespaces gives access in eligible namespaces only.'
               : 'All namespaces gives access in every eligible namespace, and cluster-wide read where the cluster\'s access setup provides it.'}</p>}
       </fieldset>
       {cluster && writable.length > 1 && <fieldset className="local-users-namespaces" aria-describedby="also-help"><legend>Also apply to</legend>

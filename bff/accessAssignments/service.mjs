@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { AssignmentConflict } from './store.mjs'
-import { ACCESS_NAMESPACE, CLUSTER_VIEWER, CLUSTER_VIEWER_RULES, POD_SECURITY_ENFORCE, PRESET_ROLES, USABLE_ANNOTATION } from './accessSetup.mjs'
+import { ACCESS_NAMESPACE, CLUSTER_VIEWER, CLUSTER_VIEWER_RULES, POD_SECURITY_ENFORCE, PRESET_ROLES, renderAccessSetup, USABLE_ANNOTATION } from './accessSetup.mjs'
+import { setupDrift } from '../nativeAccess/onboarding.mjs'
 import { DEFAULT_PROTECTED_NAMESPACES, isProtected } from './protectedNamespaces.mjs'
 import { READINESS, clusterReadiness } from './readiness.mjs'
 
@@ -35,7 +36,7 @@ export const SKIP = Object.freeze({
 //                  applies the current setup (Renew, or the profile-file setup); namespace access is unaffected;
 //   Changed        the role differs from the rendered one: nothing is bound to it (fail closed).
 export const CLUSTER_READ = Object.freeze({ ready: 'Ready', updateRequired: 'UpdateRequired', changed: 'Changed' })
-export const CLUSTER_SKIP = Object.freeze({ updateRequired: 'access-setup-update-required', changed: 'access-setup-changed' })
+export const CLUSTER_SKIP = Object.freeze({ updateRequired: 'access-setup-update-required', changed: 'access-setup-changed', unknown: 'cluster-read-unknown' })
 // The freshness window of observed Kubernetes state (namespaces, Console RoleBindings and ServiceAccounts): the same
 // 10 s as R1 decisions (OK-269 B).
 const NAMESPACE_TTL_MS = 10_000
@@ -186,6 +187,8 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
   // Observed namespaces (Pod Security enforcement, terminating) and the namespaces whose default ServiceAccount holds
   // grants, per cluster, read with the writer's get/list.
   const observedCache = new Map()
+  // UAM-3b: the writer guard and its binding as this installation renders them (its protected namespaces).
+  const writerGuardObjects = renderAccessSetup({ protectedNamespaces }).filter(object => object.metadata.name === 'openkubes-access-writer-guard')
   async function list(writer, path) {
     const items = []
     let token
@@ -236,6 +239,9 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
       const role = await writer.call({ method: 'GET', path: `${RBAC_API}/clusterroles/${CLUSTER_VIEWER}` })
       clusterRead = role?.status === 200 ? (ruleKey(role.json?.rules) === CLUSTER_VIEWER_KEY && !role.json?.aggregationRule ? CLUSTER_READ.ready : CLUSTER_READ.changed)
         : [403, 404].includes(role?.status) ? CLUSTER_READ.updateRequired : null
+      // The writer may create and delete ClusterRoleBindings only because its guard confines them to the cluster viewer:
+      // cluster-wide read is Ready only while that guard and its binding are exactly the rendered ones (D4 drift check).
+      if (clusterRead === CLUSTER_READ.ready && (await setupDrift(request => writer.call(request), writerGuardObjects)).length) clusterRead = CLUSTER_READ.changed
     } catch { clusterRead = null }
     let serviceAccounts = null
     try {
@@ -467,7 +473,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     else if (observed.clusterRead === CLUSTER_READ.ready) want = { binding: 'Applied' }
     else if (observed.clusterRead === CLUSTER_READ.changed) want = { binding: 'Skipped', reason: CLUSTER_SKIP.changed }
     else if (observed.clusterRead === CLUSTER_READ.updateRequired) want = { binding: 'Skipped', reason: CLUSTER_SKIP.updateRequired }
-    else return was.binding ? was : { binding: 'Skipped', reason: CLUSTER_SKIP.updateRequired }
+    else return was.binding ? was : { binding: 'Skipped', reason: CLUSTER_SKIP.unknown }
     if (want.binding === 'Applied') {
       const kept = readback ? intactCluster(actual, row) : was.binding === 'Applied'
       if (kept) return { binding: 'Applied', ...(was.repairedAt ? { repairedAt: was.repairedAt } : {}) }
@@ -676,8 +682,11 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     if (row.scope === 'All') {
       if (['Applied', 'Failed'].includes(row.target_status?.cluster?.binding)) clusterTargets.add(name)
       for (const [key, item] of observed?.clusterBindings ?? []) if (item.metadata?.labels?.[ASSIGNMENT_ID] === row.id || key === name) clusterTargets.add(key)
-      if (!observed?.clusterBindings && observed?.clusterRead === CLUSTER_READ.ready && ['Pending', 'Revoking'].includes(row.state)) clusterTargets.add(name)
+      // Without a readback a binding may exist wherever the setup could have admitted it (Ready or Changed); on a setup
+      // without cluster-wide read the writer could never create one. Unknown setup: not confirmable, stays pending.
+      if (!observed?.clusterBindings && [CLUSTER_READ.ready, CLUSTER_READ.changed].includes(observed?.clusterRead)) clusterTargets.add(name)
     }
+    const clusterUnconfirmed = row.scope === 'All' && !observed?.clusterBindings && !clusterTargets.size && observed?.clusterRead !== CLUSTER_READ.updateRequired
     const clusterRemoval = {}
     for (const key of [...clusterTargets].sort()) {
       clusterRemoval[key] = await remove(writer, crbPath(key))
@@ -693,7 +702,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
     }
     // Independent qualification m6: nothing to check and nothing observed is not a confirmation.
     const blind = targets.size === 0 && !observed?.bindings && !observed?.namespaces
-    const removed = !blind && Object.values(removal).every(value => value === 'Absent') && Object.values(clusterRemoval).every(value => value === 'Absent') &&
+    const removed = !blind && !clusterUnconfirmed && Object.values(removal).every(value => value === 'Absent') && Object.values(clusterRemoval).every(value => value === 'Absent') &&
       ['Absent', 'Shared'].includes(serviceAccount)
     const clusterValues = Object.values(clusterRemoval)
     const targetStatus = { serviceAccount, namespaces: Object.fromEntries(Object.entries(removal).map(([namespace, value]) =>
@@ -935,8 +944,8 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
   // in. This is the reconcile's namespace-instance fence on the request path, so a deleted or same-name replaced
   // namespace stops counting before the next reconcile pass. A namespace-scoped record without a recorded namespace UID
   // (applied before OK-269 C) counts once the reconcile has recorded it (within one pass). Without an observation
-  // (writer not ready, list refused): none (fail closed). Returns [{ row, namespaces, clusterRead }] with at least one
-  // namespace or the cluster-wide read (UAM-3b).
+  // (writer not ready, list refused): none (fail closed). Returns [{ row, namespaces, clusterRead, stray }] with at least
+  // one namespace or the cluster-wide read (UAM-3b).
   async function current(rows) {
     const observedFor = new Map()
     for (const clusterId of new Set(rows.map(row => row.cluster_id))) {
@@ -962,7 +971,13 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
       // holds the binding.
       const clusterRead = row.scope === 'All' && row.target_status?.cluster?.binding === 'Applied' && observed.clusterRead === CLUSTER_READ.ready &&
         (!observed.clusterBindings || observed.clusterBindings.has(bindingNameOf(row)))
-      return namespaces.length || clusterRead ? [{ row, namespaces, clusterRead }] : []
+      // A Console ClusterRoleBinding of this ServiceAccount that no counting all-namespaces record holds (removal pending,
+      // or left by an earlier version) would widen a kubeconfig of it: `stray`, and issuance refuses (fail closed).
+      const held = new Set(rows.filter(item => item.cluster_id === row.cluster_id && item.service_account === row.service_account && item.scope === 'All' &&
+        item.target_status?.cluster?.binding === 'Applied').map(bindingNameOf))
+      const stray = [...observed.clusterBindings?.values() ?? []].some(item => item.subjects?.some(subject => subject?.name === row.service_account &&
+        subject?.namespace === ACCESS_NAMESPACE) && !held.has(item.metadata.name))
+      return namespaces.length || clusterRead ? [{ row, namespaces, clusterRead, stray }] : []
     })
   }
 
@@ -1034,6 +1049,7 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
         for (const item of await effective()) if (item.cluster_id === clusterId && await serves(item, subject)) candidates.push(item)
         const usable = await current(candidates)
         const rows = usable.map(({ row }) => row)
+        if (usable.some(item => item.stray)) return undefined
         if (!rows.length || new Set(rows.map(row => row.service_account_uid)).size !== 1) return undefined
         const [first] = rows
         const namespace = rows.some(row => row.scope === 'All') ? undefined : usable.flatMap(({ namespaces }) => namespaces).sort()[0]

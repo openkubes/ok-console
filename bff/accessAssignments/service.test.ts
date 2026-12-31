@@ -8,7 +8,7 @@ import { loadKubeconfigProfiles } from '../kubeconfig/profiles.mjs'
 import { nativeAssignments } from '../security/assignments.mjs'
 import { federatedEntries } from '../security/directory.mjs'
 import { writerProfileOf } from '../nativeAccess/issuer.mjs'
-import { CLUSTER_VIEWER_RULES } from './accessSetup.mjs'
+import { CLUSTER_VIEWER_RULES, renderAccessSetup } from './accessSetup.mjs'
 import { ASSIGNMENT_ID, createAccessAssignments, MANAGED_BY, PENDING_STALE_MS, serviceAccountGrantNamespaces, SERVICE_ACCOUNT_LABEL, serviceAccountName } from './service.mjs'
 import { AssignmentConflict } from './store.mjs'
 
@@ -136,7 +136,10 @@ type Namespace = { labels?: Record<string, string>, terminating?: boolean, uid?:
 // RoleBindings in namespaces. It does not apply the admission guard: the service must never even try a protected write.
 // UAM-3b: `clusterViewer` is the cluster's access setup: 'absent' (before UAM-3b; the default, as every 1.4 cluster),
 // 'ready' (the rendered cluster viewer) or 'changed' (altered by someone else).
-function fakeWriter({ ready = true, clusterViewer = 'absent' as 'absent' | 'ready' | 'changed' | 'forbidden' | 'error' } = {}) {
+// `guard`: the writer guard and its binding as rendered (the default), missing, or narrowed by someone else.
+function fakeWriter({ ready = true, clusterViewer = 'absent' as 'absent' | 'ready' | 'changed' | 'forbidden' | 'error', protectedNamespaces = undefined as string[] | undefined } = {}) {
+  const guardObjects = new Map(renderAccessSetup(protectedNamespaces ? { protectedNamespaces } : {}).filter(object => object.metadata.name === 'openkubes-access-writer-guard')
+    .map(object => [`/apis/admissionregistration.k8s.io/v1/${object.kind === 'ValidatingAdmissionPolicy' ? 'validatingadmissionpolicies' : 'validatingadmissionpolicybindings'}/${object.metadata.name}`, object]))
   const objects = new Map<string, { uid: string, body: Call['body'] }>()
   const calls: Call[] = []
   const namespaces = new Map<string, Namespace>([
@@ -147,7 +150,7 @@ function fakeWriter({ ready = true, clusterViewer = 'absent' as 'absent' | 'read
   const clusterBindings: unknown[] = [{ metadata: { name: 'discovery' }, subjects: [{ kind: 'Group', name: 'system:serviceaccounts' }] }]
   const externalBindings: unknown[] = []
   const behaviour: { refuseRoleBinding?: boolean, keepOnDelete?: boolean, failDelete?: boolean, forbidBindingsList?: boolean, forbidServiceAccountList?: boolean,
-    unavailable?: boolean, forbidNamespacesList?: boolean, clusterViewer: string, refuseClusterBinding?: boolean } = { clusterViewer }
+    unavailable?: boolean, forbidNamespacesList?: boolean, clusterViewer: string, refuseClusterBinding?: boolean, guard?: 'missing' | 'narrowed' } = { clusterViewer }
   return {
     calls, objects, behaviour, namespaces, clusterBindings, externalBindings,
     ready: () => ready && !behaviour.unavailable,
@@ -179,6 +182,12 @@ function fakeWriter({ ready = true, clusterViewer = 'absent' as 'absent' | 'read
           if (behaviour.clusterViewer === 'changed') rules[0].resources.push('secrets')
           return { status: 200, json: { metadata: { name: 'openkubes-access-cluster-viewer', uid: 'uid-cv' }, rules } }
         }
+        if (guardObjects.has(path)) {
+          if (behaviour.guard === 'missing') return { status: 404, json: { kind: 'Status' } }
+          const object = structuredClone(guardObjects.get(path)) as { kind: string, spec: Record<string, unknown> }
+          if (behaviour.guard === 'narrowed' && object.kind === 'ValidatingAdmissionPolicyBinding') object.spec.matchResources = { excludeResourceRules: [{ resources: ['clusterrolebindings'] }] }
+          return { status: 200, json: { ...object, spec: { ...object.spec, matchPolicy: 'Equivalent' } } }
+        }
         return { status: 404 }
       }
       if (request.method === 'POST') {
@@ -208,7 +217,7 @@ async function setup({ withWriter = true, writerReady = true, store = memoryStor
       ...(superAdmin ? { superAdmin: { serviceAccount: { name: 'ok-super-admin', uid: id(60) } } } : {}) }) },
     { ...target, routeId: foreignRoute.id, clusterUid: otherUid, nativeIssuer: nativeIssuer(10, { writer: writer(10) }) },
   ])
-  const fake = fakeWriter({ ready: writerReady, clusterViewer })
+  const fake = fakeWriter({ ready: writerReady, clusterViewer, protectedNamespaces })
   const writers = { get: (cluster: string) => (cluster === clusterId && withWriter ? fake : undefined) }
   const access = createAccessAssignments({ store, profiles, writers, fileEntries: nativeAssignments(profiles, federated),
     federated: () => federated, environmentId: route.environmentId, tenantId: route.tenantId, onWithdrawn, now, ...(protectedNamespaces ? { protectedNamespaces } : {}) })
@@ -1333,6 +1342,70 @@ describe('UAM-3b: cluster-wide read for all-namespaces assignments (ADR-052 §6)
     await access.reconcile()
     expect(crbs(fake)).toEqual([])
     expect((await store.get(key))!.state).toBe('Failed')
+  })
+
+  it('the writer guard is part of the setup: missing or narrowed, cluster-wide read is Changed and nothing is bound', async () => {
+    for (const guard of ['missing', 'narrowed'] as const) {
+      const { access, fake, store } = await setup({ clusterViewer: 'ready' })
+      fake.behaviour.guard = guard
+      const { assignments: [viewer] } = await access.create(ACTOR, all(), 'c')
+      expect((viewer as ClusterView).clusterRead).toEqual({ status: 'Skipped', reason: 'access-setup-changed' })
+      expect(fake.writes().some(call => call.path.includes('clusterrolebindings'))).toBe(false)
+      expect((await access.list()).clusters[0].clusterRead).toBe('Changed')
+      // Restored by the owner: the reconcile binds.
+      delete fake.behaviour.guard
+      await new Promise(resolve => setTimeout(resolve, 0))
+      await access.reconcile()
+      expect(await clusterOf(store, viewer.id)).toEqual({ binding: 'Applied' })
+      expect(crbs(fake)).toHaveLength(1)
+    }
+  })
+
+  it('a setup that cannot be observed is reported as unknown, never as "update required"', async () => {
+    const { access, fake } = await setup({ clusterViewer: 'error' })
+    const { assignments: [viewer] } = await access.create(ACTOR, all(), 'c')
+    expect((viewer as ClusterView).clusterRead).toEqual({ status: 'Skipped', reason: 'cluster-read-unknown' })
+    expect(fake.writes().some(call => call.path.includes('clusterrolebindings'))).toBe(false)
+  })
+
+  it('removal without any readback of bindings or setup is not confirmed: Revoking until Kubernetes can be read', async () => {
+    let clock = Date.now()
+    const { access, fake, store } = await setup({ clusterViewer: 'error', now: () => clock })
+    const { assignments: [viewer] } = await access.create(ACTOR, all(), 'c')
+    fake.behaviour.forbidBindingsList = true
+    clock += 10_001
+    const pending = await access.revoke(ACTOR, viewer.id, 'r')
+    expect(pending.revoked).toBe(false)
+    expect((await store.get(viewer.id))!.state).toBe('Revoking')
+    // A 1.4 setup (no cluster viewer: the writer could never have created a ClusterRoleBinding): confirmable.
+    fake.behaviour.clusterViewer = 'absent'
+    clock += 10_001
+    await access.reconcile()
+    expect((await store.get(viewer.id))!.state).toBe('Revoked')
+    expect(fake.writes().some(call => call.path.includes('clusterrolebindings'))).toBe(false)
+  })
+
+  it('a Console ClusterRoleBinding of the ServiceAccount that no counting record holds blocks kubeconfig issuance', async () => {
+    const { access, fake } = await setup({ clusterViewer: 'ready' })
+    const { assignments: [record] } = await access.create(ACTOR, assign({ namespaces: ['demo'] }), 'c')
+    expect(await access.mapping(clusterId, subject)).toBeDefined()
+    // Left by an earlier version (or a removal still pending): same ServiceAccount, cluster viewer.
+    const stray = `${record.serviceAccount}-left`
+    fake.objects.set(crbKey(stray), { uid: randomUUID(), body: { apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding',
+      metadata: { name: stray, labels: { [MANAGED_BY]: 'console', [SERVICE_ACCOUNT_LABEL]: record.serviceAccount } },
+      roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'openkubes-access-cluster-viewer' },
+      subjects: [{ kind: 'ServiceAccount', name: record.serviceAccount, namespace: 'openkubes-access' }] } as never })
+    // Not attributable to a record (no assignment label): the sweep leaves it to the owner; until then nothing is
+    // issued, while the namespace view (R1) is unaffected.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await access.reconcile()
+    expect(crbs(fake)).toEqual([stray])
+    expect(await access.mapping(clusterId, subject)).toBeUndefined()
+    expect((await access.entries()).some(entry => entry.namespace === 'demo')).toBe(true)
+    fake.objects.delete(crbKey(stray))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await access.reconcile()
+    expect(await access.mapping(clusterId, subject)).toBeDefined()
   })
 
   it('Local and OIDC users alike: a subject-bound OIDC record gets the same cluster-wide read', async () => {

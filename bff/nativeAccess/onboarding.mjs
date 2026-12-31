@@ -46,7 +46,9 @@ const FORBIDDEN = [
   { verb: 'bind', group: 'rbac.authorization.k8s.io', resource: 'clusterroles', name: 'cluster-admin' },
   { verb: 'bind', group: 'rbac.authorization.k8s.io', resource: 'clusterroles', name: 'admin' },
   { verb: 'bind', group: 'rbac.authorization.k8s.io', resource: 'clusterroles', name: 'edit' },
+  { verb: 'bind', group: 'rbac.authorization.k8s.io', resource: 'clusterroles', name: 'view' },
   { verb: 'update', group: 'rbac.authorization.k8s.io', resource: 'clusterrolebindings' },
+  { verb: 'patch', group: 'rbac.authorization.k8s.io', resource: 'clusterrolebindings' },
   { verb: 'impersonate', group: '', resource: 'users' },
   { verb: 'get', group: '', resource: 'secrets', namespace: 'kube-system' },
   { verb: 'list', group: '', resource: 'secrets', namespace: 'default' },
@@ -57,6 +59,7 @@ const FORBIDDEN = [
 ]
 const FORBIDDEN_FOR = {
   [ISSUER]: [{ verb: 'create', group: 'rbac.authorization.k8s.io', resource: 'clusterrolebindings' },
+    { verb: 'delete', group: 'rbac.authorization.k8s.io', resource: 'clusterrolebindings' },
     { verb: 'bind', group: 'rbac.authorization.k8s.io', resource: 'clusterroles', name: CLUSTER_VIEWER }],
   [WRITER]: [],
 }

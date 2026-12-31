@@ -64,6 +64,19 @@ applies the updated setup); for a profile-file cluster, render it with the insta
 as above (`kubectl apply` updates the writer role and guard and adds the cluster viewer; nothing else changes). Existing
 assignments receive cluster-wide read at the next reconcile, within a minute.
 
+The writer may create and delete ClusterRoleBindings only because its guard confines them to Console bindings of one
+Console ServiceAccount to the cluster viewer. The Console therefore offers cluster-wide read only while the cluster
+viewer, the writer guard and its binding are exactly as rendered; otherwise it shows *changed outside the Console*
+and removes the bindings it made.
+
+**Before rolling the Console back to a version before 1.5.0**, delete the cluster-wide read bindings on each cluster
+(earlier versions neither show nor remove them, and a person assigned again later would receive them back):
+
+```bash
+kubectl delete clusterrolebinding -l access.openkubes.io/managed-by=console
+kubectl get clusterrolebinding -l access.openkubes.io/managed-by=console   # expect: No resources found
+```
+
 ## Full administration for Super Admins (the switch)
 
 - **On:** render with `--super-admin-cluster-admin`, apply, and add `nativeIssuer.superAdmin { serviceAccount: { name:

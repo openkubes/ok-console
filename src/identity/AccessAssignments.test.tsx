@@ -343,7 +343,7 @@ describe('UAM-3b: cluster-wide read for all namespaces', () => {
 
   it('an altered cluster viewer role switches cluster-wide read off and says so', async () => {
     const { row: line } = await row([{ ...wide, namespaces: [{ name: 'demo', status: 'Applied' }], clusterRead: { status: 'Skipped', reason: 'access-setup-changed' } }], 'Changed')
-    expect(line).toHaveTextContent('Cluster-wide read is off: the cluster viewer role on this cluster was changed outside the Console.')
+    expect(line).toHaveTextContent('Cluster-wide read is off: the cluster viewer role or the writer guard on this cluster was changed outside the Console.')
   })
 
   it('the form explains cluster-wide read for all namespaces, per cluster setup', async () => {

@@ -268,6 +268,9 @@ describe('onboarding: start, submit, approve (D3)', () => {
     ['an issuer that may create ClusterRoleBindings', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name, a) => name === 'console-issuer' && a.resource === 'clusterrolebindings' && a.verb === 'create' }, 'excess-privilege'],
     ['a writer that may bind admin', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name, a) => name === 'console-writer' && a.verb === 'bind' && a.name === 'admin' }, 'excess-privilege'],
     ['a writer that may update ClusterRoleBindings', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name, a) => name === 'console-writer' && a.resource === 'clusterrolebindings' && a.verb === 'update' }, 'excess-privilege'],
+    ['an issuer that may delete ClusterRoleBindings', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name, a) => name === 'console-issuer' && a.resource === 'clusterrolebindings' && a.verb === 'delete' }, 'excess-privilege'],
+    ['a writer that may patch ClusterRoleBindings', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name, a) => name === 'console-writer' && a.resource === 'clusterrolebindings' && a.verb === 'patch' }, 'excess-privilege'],
+    ['a writer that may bind view', (c: ReturnType<typeof fakeCluster>) => { c.state.extra = (name, a) => name === 'console-writer' && a.verb === 'bind' && a.name === 'view' }, 'excess-privilege'],
     ['a 1.4 setup without the cluster viewer (Renew applies it)', (c: ReturnType<typeof fakeCluster>) => {
       c.state.missingClusterViewer = true
     }, 'setup-incomplete'],

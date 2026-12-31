@@ -157,7 +157,7 @@ export function ConsoleAccess({ client, onSessionEnded, loadClusters = defaultLo
           <button type="button" className="secondary-button" disabled={busy !== undefined} onClick={() => setResuming(false)}>Cancel</button></>}
     </div>}
     {waiting.length > 0 && <p className="local-users-hint" role="note">Signed in, waiting for access: {waiting.map(userLabel).join(', ')}.</p>}
-    {assigning && <form className="local-users-form local-users-assign" onSubmit={assign} aria-label="Assign Console access">
+    {assigning && <form className="local-users-form local-users-assign local-users-console-assign" onSubmit={assign} aria-label="Assign Console access">
       <label><span>User</span><select value={user} onChange={event => setUser(event.target.value)} required>
         <option value="">Choose a user…</option>{users.map(item => <option key={item.key} value={item.key}>{userLabel(item)}</option>)}</select>
         {selectedUser?.source === 'Federated' && <small>{userLabel(selectedUser)}</small>}</label>

@@ -41,7 +41,7 @@ const CLUSTER_READ_TEXT: Record<string, string> = {
   'service-account-missing': 'Cluster-wide read is off: its ServiceAccount was deleted or replaced outside the Console.',
   'removal-unconfirmed': 'Removal of the cluster-wide read is not confirmed yet.',
 }
-const CLUSTER_WIDE = 'Cluster-wide read: kubectl get pods -A, namespaces, nodes, PersistentVolumes and StorageClasses, protected namespaces included, without Secrets, ConfigMaps or pod logs.'
+const CLUSTER_WIDE = 'Cluster-wide read: kubectl get pods -A, namespaces, nodes, PersistentVolumes and StorageClasses, protected namespaces included, without Secrets, ConfigMaps, pod logs or VirtualMachines.'
 
 // ADR-046 amendment (final access model): a Super Admin gives a user a Kubernetes access level (Viewer or Editor) on a
 // cluster, in chosen namespaces or in all namespaces except the protected ones. The Console writer creates one

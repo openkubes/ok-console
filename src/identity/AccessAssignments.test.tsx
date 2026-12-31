@@ -332,7 +332,7 @@ describe('UAM-3b: cluster-wide read for all namespaces', () => {
     expect(within(line).getByText('Cluster-wide read · Viewer in 0')).toHaveClass('status-ready')
     expect(line).not.toHaveTextContent('No namespace qualifies')
     expect(line).toHaveTextContent('kubectl get pods -A, namespaces, nodes, PersistentVolumes and StorageClasses')
-    expect(line).toHaveTextContent('without Secrets, ConfigMaps or pod logs')
+    expect(line).toHaveTextContent('without Secrets, ConfigMaps, pod logs or VirtualMachines')
   })
 
   it('a cluster on the earlier access setup: namespace access only, with the owner\'s next step', async () => {

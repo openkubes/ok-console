@@ -87,15 +87,18 @@ describe('UAM-3b: the read-only cluster viewer (ADR-052 §6, founder Option 2)',
       for (const verb of ['get', 'list', 'watch']) expect({ resource, verb, allowed: allows(CLUSTER_VIEWER_RULES, group, resource, verb) }).toEqual({ resource, verb, allowed: true })
     }
   })
-  it('never Secrets, ConfigMaps or pod logs, never exec, tokens, RBAC or a wildcard', () => {
+  it('never Secrets, ConfigMaps, pod logs or KubeVirt VirtualMachines, never exec, tokens, RBAC or a wildcard', () => {
     const resources = CLUSTER_VIEWER_RULES.flatMap(rule => rule.resources)
-    for (const forbidden of ['secrets', 'configmaps', 'pods/log', 'pods/exec', 'pods/attach', 'pods/portforward', 'pods/proxy', 'nodes/proxy',
+    expect(CLUSTER_VIEWER_RULES.every(rule => rule.resources.length > 0)).toBe(true)
+    expect(CLUSTER_VIEWER_RULES.flatMap(rule => rule.apiGroups)).not.toContain('kubevirt.io')
+    for (const forbidden of ['secrets', 'configmaps', 'pods/log', 'virtualmachines', 'virtualmachineinstances', 'pods/exec', 'pods/attach', 'pods/portforward', 'pods/proxy', 'nodes/proxy',
       'serviceaccounts/token', 'roles', 'rolebindings', 'clusterroles', 'clusterrolebindings', '*']) expect(resources).not.toContain(forbidden)
     expect(CLUSTER_VIEWER_RULES.flatMap(rule => rule.apiGroups)).not.toContain('*')
     expect(CLUSTER_VIEWER_RULES.flatMap(rule => rule.apiGroups)).not.toContain('rbac.authorization.k8s.io')
   })
-  it('the namespace presets keep ConfigMaps and pod logs (eligible namespaces)', () => {
+  it('the namespace presets keep ConfigMaps, pod logs and KubeVirt VirtualMachines (eligible namespaces)', () => {
     expect(allows(VIEWER_RULES, '', 'configmaps', 'get') && allows(VIEWER_RULES, '', 'pods/log', 'get')).toBe(true)
+    expect(allows(VIEWER_RULES, 'kubevirt.io', 'virtualmachines', 'list')).toBe(true)
   })
 })
 

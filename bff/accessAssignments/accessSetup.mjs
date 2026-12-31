@@ -63,14 +63,16 @@ export const VIEWER_RULES = Object.freeze([
 
 // UAM-3b (ADR-052 §6; founder decision 2026-12-31, Option 2): read-only, cluster-wide. The cluster-scoped kinds kubectl
 // needs for `get namespaces`, `get nodes`, PersistentVolumes and StorageClasses, and the Viewer kinds in every namespace
-// (so `kubectl get pods -A` works), except ConfigMaps and pod logs: those stay readable only through the namespace
-// bindings in eligible namespaces, so platform configuration and logs in protected namespaces stay closed. Never Secrets,
-// never a write verb, never RBAC objects.
-export const CLUSTER_EXCLUDED = Object.freeze(['secrets', 'configmaps', 'pods/log'])
+// (so `kubectl get pods -A` works), except ConfigMaps, pod logs and KubeVirt VirtualMachines: those stay readable only
+// through the namespace bindings in eligible namespaces, so platform configuration, logs and VM specs (cloud-init user
+// data often carries credentials; founder decision 2026-12-31) in protected namespaces stay closed. Never Secrets, never
+// a write verb, never RBAC objects.
+export const CLUSTER_EXCLUDED = Object.freeze(['secrets', 'configmaps', 'pods/log', 'virtualmachines'])
 export const CLUSTER_VIEWER_RULES = Object.freeze([
   { apiGroups: [''], resources: ['namespaces', 'nodes', 'persistentvolumes'], verbs: READ },
   { apiGroups: ['storage.k8s.io'], resources: ['storageclasses'], verbs: READ },
-  ...VIEWER_RULES.map(rule => ({ ...rule, resources: rule.resources.filter(resource => !CLUSTER_EXCLUDED.includes(resource)) })),
+  ...VIEWER_RULES.map(rule => ({ ...rule, resources: rule.resources.filter(resource => !CLUSTER_EXCLUDED.includes(resource)) }))
+    .filter(rule => rule.resources.length),
 ])
 
 // Viewer + ordinary kubectl lifecycle (create/apply, edit, patch, scale, rollout restart, delete) of workloads, pods,

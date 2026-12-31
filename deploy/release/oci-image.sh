@@ -96,6 +96,7 @@ cmd_push() {
   local work=${1:?work dir} ref=${2:?repository:tag} digest=${3:?index digest}
   [[ $digest =~ $digest_re ]] || die "index digest must be sha256:<64 hex>"
   [[ -f $work/oci/index.json ]] || die "$work/oci is not an unpacked layout (run layouts first)"
+  [[ ${ref##*/} == *:* ]] || die "push needs repository:tag, not $ref"
   skopeo copy --all --preserve-digests $(insecure && echo --dest-tls-verify=false) "oci:$work/oci" "docker://$ref"
   # Verified by digest: the repository must now serve the scanned index. (A development build of the same commit may
   # move the sha- tag at any time; the chart and the release tags use the digest, never this tag.)

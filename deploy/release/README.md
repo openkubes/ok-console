@@ -40,7 +40,9 @@ summary.
 
 Signatures count only when they come from this workflow, for this tag and this commit. A failure to read the
 registry or to verify a signature, as opposed to finding no signature, stops the state check: the job then reports
-that the state could not be determined, and a re-run is the remedy, never a clean-up.
+that the state could not be determined, and a re-run is the remedy, never a clean-up. Cosign reports some transient
+transparency-log failures as "no matching signatures", so re-run the job once before acting on an `inconsistent`
+state.
 
 So a failed or interrupted run is completed by **re-running the failed job**. Never move, delete or recreate the
 signed release tag.

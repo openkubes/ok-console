@@ -135,7 +135,8 @@ jobs:
           helm version --short
           skopeo --version
           echo "${GITHUB_TOKEN}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-          deploy/release/publication-state.sh "${VERSION}" | tee state.txt
+          deploy/release/publication-state.sh "${VERSION}" | tee state.txt \
+            || { echo "The publication state of ${GITHUB_REF_NAME} could not be determined (see above): re-run the job." >&2; exit 1; }
           cat state.txt >> "${GITHUB_OUTPUT}"
           case "$(awk -F= '$1=="state"{print $2}' state.txt)" in
             fresh|resume) ;;
@@ -331,7 +332,11 @@ jobs:
           STATE: ${{ steps.state.outputs.state }}
         run: |
           if [ -z "${STATE}" ]; then
-            echo '## Publication did not start: the job failed before the publication state was read. Nothing was published by this run.' >> "${GITHUB_STEP_SUMMARY}"
+            echo '## Publication did not start: the job failed before the publication state was determined. Nothing was published by this run. If the state check itself failed, re-run the job.' >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          if [ "${STATE}" = published ]; then
+            echo "## ${GITHUB_REF_NAME} is already published. This run changed nothing." >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
           report=$(deploy/release/publication-state.sh "${VERSION:-unknown}" 2>&1 || true)

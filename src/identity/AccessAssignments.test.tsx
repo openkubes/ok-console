@@ -98,6 +98,30 @@ describe('Cluster access (Super Admin)', () => {
     expect(await within(section).findByRole('status')).toHaveTextContent('dev-one (Local) now has Editor access in demo, team-a on native.')
   })
 
+  it('OK-294: an all-namespaces record that binds no namespace is a warning, never green, and a zero-namespace result is not a success', async () => {
+    const nothing: AccessAssignment = { ...base, id: 'a-9', scope: 'All', namespace: null, level: 'Editor', state: 'Applied', namespaces: [
+      { name: 'kube-system', status: 'Skipped', reason: 'protected' }, { name: 'ok-ai', status: 'Skipped', reason: 'protected' },
+      { name: 'legacy', status: 'Skipped', reason: 'pod-security-not-restricted' }] }
+    const api = client({ assignments: vi.fn(async () => ({ ...ready, assignments: [nothing] })), assign: vi.fn(async () => ({ assignments: [nothing], applied: true })) })
+    render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)
+    const section = await panel()
+    const row = within(within(section).getByRole('region', { name: 'Access of dev-one (Local) on native' })).getAllByRole('row')[1]
+    const status = within(row).getByText('No namespace qualifies')
+    expect(status).toHaveClass('status-pending')
+    expect(row).not.toHaveTextContent('Applied in 0')
+    expect(row).toHaveTextContent('This access grants nothing and no kubeconfig can be issued for it.')
+    expect(row).toHaveTextContent('2 protected namespaces skipped')
+    expect(row).toHaveTextContent('legacy: skipped — Editor needs Pod Security "restricted" on the namespace')
+    fireEvent.click(within(section).getByRole('button', { name: 'Assign access' }))
+    const form = within(section).getByRole('form', { name: 'Assign cluster access' })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'User' }), { target: { value: 'OIDC:own-id' } })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'Cluster' }), { target: { value: 'cluster-native' } })
+    fireEvent.click(within(form).getByRole('checkbox', { name: 'All namespaces (except protected)' }))
+    fireEvent.click(within(form).getByRole('button', { name: 'Assign access' }))
+    expect(await within(section).findByText(/got no access on native: no namespace qualifies/)).toBeInTheDocument()
+    expect(within(section).queryByText(/now has Viewer access/)).not.toBeInTheDocument()
+  })
+
   it('assigns all namespaces except protected ones', async () => {
     const api = client()
     render(<LocalUsers currentUsername="root" onSessionEnded={vi.fn()} client={api}/>)

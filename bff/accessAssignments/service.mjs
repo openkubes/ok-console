@@ -473,6 +473,14 @@ export function createAccessAssignments({ store, profiles, writers, fileEntries 
         if (level === 'Editor' && namespaces.some(name => desiredBinding({ preset: 'Editor' }, name, observed, protectedNamespaces).binding !== 'Applied')) {
           throw new AssignmentError(400, 'EDITOR_NOT_ALLOWED')
         }
+      } else if (![...observed.namespaces.keys()].some(name => {
+        const want = desiredBinding({ preset: level }, name, observed, protectedNamespaces)
+        return want.binding === 'Applied' || want.reason === SKIP.bindingsUnreadable
+      })) {
+        // OK-294: an all-namespaces record that would bind no namespace (every one protected, or for Editor none that
+        // qualifies) is refused before anything is written, instead of an Applied record that grants nothing. Unreadable
+        // bindings are transient: that record is kept as before and the reconcile binds once they can be checked.
+        throw new AssignmentError(409, 'NO_EFFECTIVE_NAMESPACE')
       }
       const live = await store.live({ clusterId, method, identityId })
       // UAM-3a (independent qualification B1): one ServiceAccount belongs to one person. A live record of this identity

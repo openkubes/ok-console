@@ -107,7 +107,9 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
       const { assignments, applied } = await client.assign({ method: who.method, identityId: who.identityId, clusterId: cluster.clusterId, level,
         ...(all ? { allNamespaces: true as const } : { namespaces: selected }) })
       const where = all ? 'all namespaces except protected ones' : selected.join(', ')
-      setMessage(applied ? { text: `${who.label} now has ${level} access in ${where} on ${cluster.clusterName}. They download a kubeconfig from the cluster page.`, error: false }
+      const bound = assignments.some(item => item.namespaces.some(entry => entry.status === 'Applied'))
+      setMessage(applied && !bound ? { text: `${who.label} got no access on ${cluster.clusterName}: no namespace qualifies. Remove the entry, or assign namespaces that qualify.`, error: true }
+        : applied ? { text: `${who.label} now has ${level} access in ${where} on ${cluster.clusterName}. They download a kubeconfig from the cluster page.`, error: false }
         : { text: `Access could not be applied on ${cluster.clusterName} (${assignments.filter(item => item.state === 'Failed').map(item => item.namespace ?? ALL).join(', ') || 'ServiceAccount'}). Nothing was granted there.`, error: true })
       if (applied) { reset(); setAssigning(false) }
     } catch (failure) { fail(failure) } finally { setBusy(undefined); await load() }
@@ -200,15 +202,20 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
               <tbody>{items.map(item => {
                 const applied = item.namespaces.filter(entry => entry.status === 'Applied')
                 const other = item.namespaces.filter(entry => entry.status !== 'Applied' && !(item.scope === 'All' && entry.reason === 'protected'))
+                const protectedSkips = item.scope === 'All' ? item.namespaces.filter(entry => entry.reason === 'protected').length : 0
+                // OK-294: an Applied all-namespaces record that binds nothing grants no access; say so instead of green.
+                const empty = item.state === 'Applied' && item.scope === 'All' && applied.length === 0
                 return <tr key={item.id}>
                   <th scope="row">{item.scope === 'All' ? ALL : item.namespace}</th>
                   <td>{item.level}</td>
-                  <td><span className={`status ${STATE_CLASS[item.state]}`}>{item.state === 'Applied' ? (item.scope === 'All' ? `Applied in ${applied.length}` : applied.length ? 'Applied' : 'Skipped')
+                  <td><span className={`status ${empty ? 'status-pending' : STATE_CLASS[item.state]}`}>{empty ? 'No namespace qualifies' : item.state === 'Applied' ? (item.scope === 'All' ? `Applied in ${applied.length}` : applied.length ? 'Applied' : 'Skipped')
                     : item.state === 'Revoking' ? 'Removal requested' : item.state}</span>
                     {item.state === 'Revoking' && <small>Requested {item.revocationRequestedAt ? new Date(item.revocationRequestedAt).toLocaleString() : ''}; not confirmed by Kubernetes yet. The Console no longer grants it. {shared(item)
                       ? <>To cut it at once, the cluster owner can delete its RoleBinding {item.scope === 'All' ? 'in each namespace' : `in namespace ${item.namespace}`} (deleting ServiceAccount {item.serviceAccount} would also end the person's other access on this cluster).</>
                       : <>To cut access at once, the cluster owner can delete ServiceAccount {item.serviceAccount} in namespace openkubes-access.</>}</small>}
                     {item.scope === 'All' && applied.length > 0 && <small>{applied.map(entry => entry.name).join(', ')}</small>}
+                    {empty && <small>This access grants nothing and no kubeconfig can be issued for it. Remove it, or assign namespaces that qualify.</small>}
+                    {protectedSkips > 0 && <small>{protectedSkips} protected {protectedSkips === 1 ? 'namespace' : 'namespaces'} skipped</small>}
                     {other.map(entry => <small key={entry.name}>{entry.name}: {entry.status === 'Skipped' ? `skipped — ${reasonText(entry.reason)}` : `${entry.status.toLowerCase()}${entry.reason ? ` — ${reasonText(entry.reason)}` : ''}`}</small>)}</td>
                   <td>{canWrite && <button type="button" className="secondary-button" disabled={busy !== undefined}
                     aria-label={`Remove access of ${group.label} in ${item.scope === 'All' ? 'all namespaces' : item.namespace} on ${item.clusterName}`}

@@ -75,6 +75,7 @@ export const ASSIGNMENT_ERRORS: Record<string, string> = {
   PROTECTED_NAMESPACE: 'Protected namespaces (Kubernetes and platform system namespaces) cannot be assigned.',
   NAMESPACE_NOT_FOUND: 'One of the chosen namespaces no longer exists. Reload and choose again.',
   EDITOR_NOT_ALLOWED: 'Editor needs namespaces that enforce Pod Security "restricted" and whose default ServiceAccount has no grants. Choose Viewer or other namespaces.',
+  NO_EFFECTIVE_NAMESPACE: 'No namespace on this cluster qualifies, so nothing was assigned: every namespace is protected, or for Editor none enforces Pod Security "restricted" with a default ServiceAccount that has no grants.',
   UNKNOWN_IDENTITY: 'Choose an enabled user of this installation.',
   UNKNOWN_CLUSTER: 'That cluster is not available for direct assignment.',
   ACTOR_CHANGED: 'Your account changed meanwhile. Sign in again.',

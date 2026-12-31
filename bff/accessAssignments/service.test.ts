@@ -379,6 +379,25 @@ describe('direct access assignment: scopes and levels', () => {
     expect((all as View).namespaces.find(item => item.name === 'demo')).toEqual({ name: 'demo', status: 'Skipped', reason: 'bindings-unreadable' })
   })
 
+  it('all namespaces: refuses a record that would bind no namespace before any write (OK-294)', async () => {
+    const store = memoryStore()
+    const profiles = await load([{ ...target, nativeIssuer: nativeIssuer(1, { writer: writer(1) }) }])
+    const fake = fakeWriter()
+    // Every namespace but the unrestricted `default` and `legacy` is protected: Editor qualifies nowhere, Viewer does.
+    const access = createAccessAssignments({ store, profiles, writers: { get: () => fake }, environmentId: route.environmentId, tenantId: route.tenantId,
+      protectedNamespaces: ['kube-*', 'openkubes-*', 'argocd', 'demo', 'team-*'] })
+    expect(await code(access.create(ACTOR, assign({ namespaces: undefined, allNamespaces: true, level: 'Editor' }), 'c'))).toBe('409 NO_EFFECTIVE_NAMESPACE')
+    expect(fake.writes()).toEqual([])
+    expect(store.audit).toEqual([])
+    expect((await access.list()).assignments).toEqual([])
+    const { assignments: [viewer] } = await access.create(ACTOR, assign({ namespaces: undefined, allNamespaces: true }), 'c')
+    expect((viewer as View).namespaces.filter(item => item.status === 'Applied').map(item => item.name)).toEqual(['default', 'legacy'])
+    // Viewer with everything protected is refused too.
+    const none = createAccessAssignments({ store: memoryStore(), profiles, writers: { get: () => fakeWriter() }, environmentId: route.environmentId,
+      tenantId: route.tenantId, protectedNamespaces: ['kube-*', 'openkubes-*', 'argocd', 'demo', 'team-*', 'default', 'legacy'] })
+    expect(await code(none.create(ACTOR, assign({ namespaces: undefined, allNamespaces: true }), 'c'))).toBe('409 NO_EFFECTIVE_NAMESPACE')
+  })
+
   it('a central list replaces the default: configured names and prefixes are refused and skipped', async () => {
     const store = memoryStore()
     const profiles = await load([{ ...target, nativeIssuer: nativeIssuer(1, { writer: writer(1) }) }])

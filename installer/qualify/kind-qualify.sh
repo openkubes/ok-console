@@ -148,9 +148,12 @@ existing() {
   expect "preflight passes on the 1.3.0 installation (exit $rc)" test "$rc" -eq 0
   fingerprint "$EVIDENCE/fingerprint-after-preflight.txt"
   expect "the preflight changed nothing" diff "$EVIDENCE/fingerprint-before.txt" "$EVIDENCE/fingerprint-after-preflight.txt"
-  helm upgrade ok-console "$CHART" --version "$VERSION" --reuse-values --set upgrade.preflight=1.4.0 \
-    -n "$NS" --kubeconfig "$cfg" --wait --timeout 10m > "$EVIDENCE/upgrade.txt" 2>&1 || { cat "$EVIDENCE/upgrade.txt"; fail "helm upgrade with the preflight acknowledgement"; }
-  pass "helm upgrade $PREVIOUS -> $VERSION with upgrade.preflight=1.4.0"
+  # Run 52958141832 showed that the release notes' --reuse-values keeps the 1.3.0 chart's pinned image digest, so the
+  # 1.4.1 templates run the 1.3.0 image and its migrations stop at 035. --reset-then-reuse-values (Helm >= 3.14) starts
+  # from the new chart's defaults and keeps only the user's own overrides.
+  helm upgrade ok-console "$CHART" --version "$VERSION" --reset-then-reuse-values --set upgrade.preflight=1.4.0 \
+    -n "$NS" --kubeconfig "$cfg" --wait --timeout 10m > "$EVIDENCE/upgrade.txt" 2>&1 || { cat "$EVIDENCE/upgrade.txt"; fail "helm upgrade --reset-then-reuse-values with the preflight acknowledgement"; }
+  pass "helm upgrade $PREVIOUS -> $VERSION with --reset-then-reuse-values and upgrade.preflight=1.4.0"
   k rollout status deploy/ok-console-console --timeout=5m >/dev/null
   check_running "$VERSION"
   durable "$EVIDENCE/durable-after-upgrade.txt"

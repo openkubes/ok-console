@@ -46,7 +46,7 @@ test.describe('responsive forms (F01, F04)', () => {
       await page.getByRole('button', { name: 'Assign access' }).click()
       const form = page.getByRole('form', { name: 'Assign cluster access' })
       await form.getByLabel('User').selectOption({ label: 'platform-operator-with-a-long-name (Local)' })
-      await form.getByLabel('Cluster').selectOption({ label: 'local' })
+      await form.getByRole('combobox', { name: /^Cluster/ }).selectOption({ label: 'local' })
       await form.getByRole('radio', { name: /^Editor/ }).check()
 
       await expectNoHorizontalOverflow(page, form, form.locator('fieldset'))
@@ -56,7 +56,7 @@ test.describe('responsive forms (F01, F04)', () => {
         await expectInside(fieldset.locator('label, p'), fieldset)
       }
       // User and Cluster share a row where there is room; on mobile they stack.
-      const [user, cluster] = [(await form.getByLabel('User').boundingBox())!, (await form.getByLabel('Cluster').boundingBox())!]
+      const [user, cluster] = [(await form.getByLabel('User').boundingBox())!, (await form.getByRole('combobox', { name: /^Cluster/ }).boundingBox())!]
       if (viewport.name === 'mobile') expect(cluster.y).toBeGreaterThan(user.y + user.height)
       else expect(Math.abs(cluster.y - user.y)).toBeLessThanOrEqual(1)
       // Viewer and Editor descriptions get the full form width. (By name: UAM-3a adds "Also apply to" before it when

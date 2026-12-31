@@ -1,0 +1,12 @@
+{
+  "apiVersion": "skills.openkubes.io/v0alpha1",
+  "kind": "Skill",
+  "id": "kubernetes.troubleshooting",
+  "version": "0.1.0",
+  "title": "Kubernetes Troubleshooting",
+  "effect": "ReadOnly",
+  "inputs": { "cluster": "string", "namespace": "string", "deployment": "string" },
+  "access": { "resource": "apps/deployments", "verb": "get" },
+  "diagnostic": "investigate_workload",
+  "verification": { "condition": "availableReplicasMatchDesired", "maxAgeSeconds": 300 }
+}

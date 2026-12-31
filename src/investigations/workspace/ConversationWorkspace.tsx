@@ -3,6 +3,7 @@ import { Breadcrumbs, SourceLabel } from '../aiHub/labels'
 import '../aiHub/aiHub.css'
 import '../askOkai.css'
 import './conversationWorkspace.css'
+import { offerAskRecommendation } from '../../skills/askRecommendation'
 
 // Conversational Ask OKAI workspace (presentation only). It restores the OK AI Hub language: breadcrumbs, source labels,
 // context card, banners and the WP15 conversation pattern. It holds no authority and no state: the controller
@@ -168,6 +169,10 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
               {'text' in message && message.text !== undefined ? <div className="okai-bubble okai-bubble--okai" data-kind={message.kind}>
                 <span className="okai-bubble-author">{LABELS[message.kind ?? 'interpretation']}</span>
                 <p className="okai-explanation">{message.text}</p>
+                {import.meta.env.DEV && import.meta.env.MODE === 'skills-local'
+                  && 'suggestion' in message && message.suggestion === 'kubernetes.troubleshooting' &&
+                  <a className="text-button" href="#/gitops-skills/troubleshooting"
+                    onClick={(event) => offerAskRecommendation('kubernetes.troubleshooting', '#/gitops-skills/troubleshooting', event)}>Review Kubernetes Troubleshooting</a>}
               </div> : <div className="okai-bubble okai-bubble--okai okai-bubble--pending">
                 <span className="okai-bubble-author">{name || 'Model'}</span><p className="okai-progress">Waiting for the model…</p>
               </div>}

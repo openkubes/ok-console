@@ -12,8 +12,9 @@ export const INSTALLATION_ELEMENT_ID = 'ok-console-installation'
 // addOns: the add-ons enabled for this installation (bff/addOns.mjs), omitted when not known (every installed one).
 // authentication: the sign-in methods this installation accepts (authenticationMethods), omitted when not known.
 // release: the verified release version of this image (bff/release.mjs), null for a development build.
-export const installationDocument = ({ branding = null, deploymentPolicy = null, brandingErrors = null, policyErrors = null, addOns = null, authentication = null, release = null } = {}) => ({
+export const installationDocument = ({ skills = false, branding = null, deploymentPolicy = null, brandingErrors = null, policyErrors = null, addOns = null, authentication = null, release = null } = {}) => ({
   schema: INSTALLATION_SCHEMA,
+  ...(skills === true && { skills: true }),
   branding: brandingErrors ? { errors: brandingErrors } : branding,
   deploymentPolicy: policyErrors ? { errors: policyErrors } : deploymentPolicyDocument(deploymentPolicy),
   ...(addOns ? { addOns: { enabled: [...addOns] } } : {}),

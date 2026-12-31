@@ -1039,6 +1039,12 @@ export const createSessionRuntime = async ({
     expectedOrigin,
     authorizer,
     investigationAuthorizer,
+    // OK-270 Skills: the shared R1 decision source (uncached decideOnce), not a second LSAR path.
+    ...(env.OK_CONSOLE_SKILL_QUALIFICATION && typeof decisions.decideOnce === 'function' && nativePersonal && appCatalogEnabled ? { skillAccess: {
+      assignments, decide: decisions.decideOnce, clusterUidOf: nativePersonal.clusterUidOf,
+      authorize: request => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest('platform.read'),
+        { additionalPermissions: ['clusters.read', 'evidence.read'] }),
+    } } : {}),
     // App Catalog M1: sources sealed with the session envelope codec; only catalog.sources.manage changes them.
     ...(appCatalogEnabled ? { appCatalog: { pool, codec, identity, installation: JSON.stringify([environmentId, tenantId]),
       authorize: (request, permission) => sessionStore.authorizeContext(request.headers.cookie, authorizationRequest(permission)),

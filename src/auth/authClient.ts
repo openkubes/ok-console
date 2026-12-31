@@ -38,7 +38,9 @@ export type ConsoleAuthClient = {
 }
 
 const API_ROOT = '/api/console/v0'
-const CSRF_COOKIE = '__Host-ok_console_csrf'
+// The isolated, loopback-only demo never reads or overwrites a real Console cookie.
+const CSRF_COOKIE = import.meta.env.DEV && import.meta.env.MODE === 'skills-local'
+  ? 'ok270_fixture_owner' : '__Host-ok_console_csrf'
 
 const sessionProjection = (value: unknown): PrototypeSession => {
   const response = value as {

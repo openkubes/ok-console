@@ -26,6 +26,7 @@ import { useWorkloadInventory } from './useWorkloadInventory'
 import { ClusterHealth, ClusterResources, FleetReadiness } from './clusterHealth'
 import { fleetReadiness, GAP_LABEL, resourceSummary, restrictedProjection, workloadHealth, type Gap } from './clusterHealthModel'
 import { useResourceInventory, type ResourceInventoryView } from './addons/resourceExplorer/useResourceInventory'
+import { endAskRecommendation } from './skills/askRecommendation'
 import AuthEntry, { type PrototypeSession } from './auth/AuthEntry'
 import { sessionMethodLabel } from './auth/sessionLabel'
 import DiagnosticWidget from './DiagnosticWidget'
@@ -50,21 +51,25 @@ import { localUsersEnabled, setupRequired } from './identity/localUsersClient'
 import { AddOnPrimaryLinks, AddOns, AddOnsNavLink, useAddOnTitle } from './addons/AddOns'
 import { Settings } from './settings/Settings'
 import { consoleReleaseLabel, readInstallation } from './installation'
+import type { SkillRun } from './skills/Skills'
 import { GitOpsSkillsPreview, PlannedBadge } from './roadmap/GitOpsSkillsPreview'
 
 // Excluded from production builds; fetched only when this local demo route opens.
 const GetKubeconfig = import.meta.env.DEV ? lazy(() => import('./kubeconfig/GetKubeconfig')) : null
 const WjaxClusterView = import.meta.env.DEV ? lazy(() => import('./wjax/WjaxClusterView')) : null
+const skillsDemo = import.meta.env.DEV && import.meta.env.MODE === 'skills-local'
+const skillsEnabled = skillsDemo || (import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff' && readInstallation().skills === true)
+const Skills = skillsEnabled ? lazy(() => import('./skills/Skills')) : null
 const fixtureOkaiUi = import.meta.env.MODE === 'okai-fixture'
 // Build-time constants, so each build ships only its own OKAI UI. The one-image "runtime" build ships the governed
 // product UI for every sign-in combination and never the Dev break-glass pilot.
 const liveOkaiUi = import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff'
   && import.meta.env.VITE_CONSOLE_AUTH_MODE === 'breakglass'
-const productUi = import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff' &&
+const productUi = skillsDemo || import.meta.env.VITE_CONSOLE_DATA_MODE === 'bff' &&
   (import.meta.env.VITE_CONSOLE_AUTH_MODE === 'runtime' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local-oidc' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'local' || import.meta.env.VITE_CONSOLE_AUTH_MODE === 'oidc')
 const ProductHub = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/aiHub/Hub')) : null
 // Console 0.1.1: Register Existing Cluster stays discoverable without the enrollment service (setup steps instead).
-const productRegistrationSetup = productUi && !fixtureOkaiUi
+const productRegistrationSetup = productUi && !fixtureOkaiUi && !skillsDemo
 const ObservedAsk = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/ObservedAsk')) : null
 // The OK AI Hub landing while this installation has no usable OKAI backend (product builds only).
 const OkAiNotConnected = productUi && !fixtureOkaiUi ? lazy(() => import('./investigations/aiHub/NotConnected')) : null
@@ -102,7 +107,7 @@ const NAV: Array<{ id: Exclude<Page, 'wjax' | 'local-users' | 'set-password' | O
   { id: 'capabilities', label: 'Capabilities', caption: 'Platform capabilities' },
   { id: 'evidence', label: 'Evidence & Audit', caption: 'Receipts & provenance' },
   // Roadmap preview (OK-270 Track A): a static page with no data source, offered to every signed-in user in every mode.
-  { id: 'gitops-skills', label: 'GitOps and Skills', caption: 'Skills-as-Code', planned: true },
+  { id: 'gitops-skills', label: 'GitOps and Skills', caption: 'Skills-as-Code', planned: !skillsEnabled },
 ]
 
 // Live mode offers only pages backed by a real integration. Developer Workspaces and AI Agents are prototypes;
@@ -926,6 +931,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const liveKindFixture = demoAuthentication && import.meta.env.VITE_OKAI_WP06_FIXTURE === 'true'
     && policy.policy === 'fixture-read-only'
   const [session, setSession] = useState<PrototypeSession>()
+  // An Ask recommendation never carries over to another session (or sign-out).
+  useEffect(() => endAskRecommendation, [session])
   // Register entries appear only where enrollment exists, for sessions the server authorizes to register.
   // Product builds also ask without enrollment: the server then tells sessions allowed to register (only them) that
   // registration is not configured, and Register Existing Cluster opens the setup steps instead of being hidden.
@@ -989,6 +996,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   const [clusterList, setClusterList] = useState(initialClusterList)
   const [returnToClusterId, setReturnToClusterId] = useState<string>()
   const [shellCluster, setShellCluster] = useState<Cluster>()
+  // Skill receipts are visible in the current session only. Never persist across sessions.
+  const [skillRuns, setSkillRuns] = useState<SkillRun[]>([])
   const [selectedEvidence, setSelectedEvidence] = useState<EvidenceRef>()
   const [menuOpen, setMenuOpen] = useState(false)
   // Desktop only: the narrow layout keeps its slide-in navigation. The preference (a single flag, nothing else) persists
@@ -1014,7 +1023,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
   }, [auth, authAttempt])
 
   // Investigation history never outlives the session it belongs to: sign-out, session end, replacement or a new identity.
-  useEffect(() => { clearInvestigationHistory() }, [session])
+  useEffect(() => { clearInvestigationHistory(); if (skillsEnabled) setSkillRuns([]) }, [session])
 
   const signOut = async () => {
     setSigningOut(true)
@@ -1070,7 +1079,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
     ...observation.data,
     clusters: localKubeconfig && auth.mode === 'prototype' && observation.data.source === 'fixture'
       ? [...observation.data.clusters, localKubeconfigCluster] : observation.data.clusters,
-    evidence: observation.data.evidence.map(item => ({
+    evidence: (skillsEnabled && (page === 'evidence' || page === 'gitops-skills') ? [...skillRuns.flatMap(run => run.receipt ? [run.receipt] : []), ...observation.data.evidence]
+      : observation.data.evidence).map(item => ({
       ...(rawDetail && (item.cluster === rawDetail.id || item.cluster === rawDetail.name)
         ? { ...item, freshness: conservativeVerdict(item.freshness, rawDetail.freshness, lifecycleObservationVerdict(rawDetail)) } : item),
       title: evidenceTitle(item),
@@ -1166,6 +1176,8 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         setClusterRoute(undefined)
         window.location.hash = '#/clusters'
       }} openEvidence={setSelectedEvidence} openShell={(cluster) => { setSelectedEvidence(undefined); setShellCluster(cluster) }}/>
+    : Skills && page === 'gitops-skills'
+      ? <Suspense fallback={<p role="status">Loading skills…</p>}><Skills runs={skillRuns} setRuns={setSkillRuns} openEvidence={setSelectedEvidence}/></Suspense>
     : page === 'wjax' && wjaxLocalPreviewEnabled && WjaxClusterView
       ? <Suspense fallback={<p role="status">Loading local Kubernetes view…</p>}><WjaxClusterView/></Suspense>
     : (page === 'local-users' || page === 'set-password') && localUsersEnabled && session.method === 'local' && !session.exceptionalMethod
@@ -1257,7 +1269,7 @@ export default function App({ auth = consoleAuth }: { auth?: ConsoleAuthClient }
         : terms.whiteLabel ? `${branding.productName} Prototype · Built on OpenKubes Console` : `${branding.productName} Prototype`}</span><span>{page === 'wjax' && wjaxLocalPreviewEnabled ? 'W-JAX local Reader · read-only Kubernetes observation' : <>{data.presentationVersion} · {consoleDataMode === 'bff' ? 'Console BFF' : 'deterministic fixtures'}</>}</span></footer></main>
     </div>
     {/* The OK AI diagnostic is a read-only preview without a live AI backend. */}
-    {prototypesVisible() && !okAiPageTitle && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}
+    {prototypesVisible() && !skillsDemo && !okAiPageTitle && !(page === 'wjax' && wjaxLocalPreviewEnabled) && <DiagnosticWidget generation={observation.generation} data={data} openEvidence={setSelectedEvidence}/>}
     {selectedEvidence && <EvidenceDrawer observedStale={observation.originalEvidence?.some(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster && item.freshness === 'Stale')} fixture={data.source !== 'bff'} item={data.evidence.find(item => item.id === selectedEvidence.id && item.cluster === selectedEvidence.cluster) ?? { ...selectedEvidence, freshness: 'Unknown' }} close={() => setSelectedEvidence(undefined)}/>}
     {latestShellCluster && <ClusterShell generation={observation.generation} observedAt={data.generatedAt} cluster={latestShellCluster} source={data.source} presentation={consoleDataMode === 'bff' ? clusterReadinessPresentation(latestShellCluster, data) : undefined} close={() => setShellCluster(undefined)}/>}
   </div>

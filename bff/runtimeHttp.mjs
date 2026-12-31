@@ -61,6 +61,7 @@ const assetFor = (pathname) => {
 
 export const createRuntimeHttpHandler = ({
   apiHandler,
+  skills = false,
   kubeconfigEnabled = false,
   localGatewayBrowser,
   readiness = async () => true,
@@ -74,7 +75,7 @@ export const createRuntimeHttpHandler = ({
   readAsset = readFile,
   statAsset = stat,
 }) => {
-  const installation = installationDocument({ branding: brandingDocument, deploymentPolicy, addOns, authentication, release })
+  const installation = installationDocument({ branding: brandingDocument, deploymentPolicy, addOns, authentication, release, skills })
   return async (request, response) => {
     // Send these targets to the BFF before normalization so all operation denials are audited.
     if (kubeconfigEnabled && classifyKubeconfigTarget(request.url)) {

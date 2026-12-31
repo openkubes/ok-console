@@ -33,14 +33,18 @@ export type AccessAssignment = {
   serviceAccountStatus: string | null, namespaces: NamespaceStatus[], createdBy: string, createdAt: string, revokedAt?: string, revision: number,
   /** UAM-3a: removal requested (Revoking: Kubernetes removal not confirmed yet). */
   revocationRequestedAt?: string, subjectBound?: boolean,
+  /** UAM-3b: the cluster-wide read of an all-namespaces record (Applied, Skipped, Failed or Removed, with a reason). */
+  clusterRead?: { status: string, reason?: string },
 }
+/** UAM-3b: whether a cluster's access setup provides cluster-wide read (Ready), predates it (UpdateRequired) or was altered (Changed). */
+export type ClusterReadSupport = 'Ready' | 'UpdateRequired' | 'Changed' | 'Unknown'
 /** UAM-3a: a single sign-on user a Super Admin can assign (subjects.json entry or directory entry), under the identity they sign in as. */
 export type FederatedAssignee = { identityId: string, displayName: string, source: 'configuration' | 'directory' }
 /** An assignable namespace (never a protected one) and whether Editor may be granted there. */
 export type AssignableNamespace = { name: string, editor: boolean, editorReason?: string }
 /** Writer: NotConfigured (read-only), NotReady (temporarily unavailable) or Ready. fullAdministration: the owner's switch. */
 export type AssignableCluster = { clusterId: string, clusterName: string, writer: 'NotConfigured' | 'NotReady' | 'Ready', namespaces: AssignableNamespace[],
-  levels: AccessLevel[], fullAdministration: boolean } & Partial<ClusterReadiness>
+  levels: AccessLevel[], fullAdministration: boolean, clusterRead?: ClusterReadSupport } & Partial<ClusterReadiness>
 /** UAM-3a readiness (ADR-052 §16) of every activated cluster: state, reasons (stable codes) and the next action. */
 export type ReadinessState = 'Ready' | 'NotSetUp' | 'WaitingForApproval' | 'Degraded'
 export type ReadinessAction = 'setup' | 'renew' | 'approve' | 'egress' | 'owner' | 'none'
@@ -75,6 +79,9 @@ export const ASSIGNMENT_ERRORS: Record<string, string> = {
   PROTECTED_NAMESPACE: 'Protected namespaces (Kubernetes and platform system namespaces) cannot be assigned.',
   NAMESPACE_NOT_FOUND: 'One of the chosen namespaces no longer exists. Reload and choose again.',
   EDITOR_NOT_ALLOWED: 'Editor needs namespaces that enforce Pod Security "restricted" and whose default ServiceAccount has no grants. Choose Viewer or other namespaces.',
+  NO_EFFECTIVE_NAMESPACE: 'No namespace on this cluster qualifies, so nothing was assigned: every namespace is protected, or for Editor none enforces Pod Security "restricted" with a default ServiceAccount that has no grants. Cluster-wide read needs the current access setup on this cluster (the cluster owner renews it).',
+  // UAM-3b (OK-294 adjusted): Editor for all namespaces with nowhere to write would only be Viewer.
+  NO_EDITOR_NAMESPACE: 'No namespace on this cluster qualifies for Editor (Pod Security "restricted", no ServiceAccount grants), so nothing was assigned. Assign Viewer for cluster-wide read, or Editor in namespaces that qualify.',
   UNKNOWN_IDENTITY: 'Choose an enabled user of this installation.',
   UNKNOWN_CLUSTER: 'That cluster is not available for direct assignment.',
   ACTOR_CHANGED: 'Your account changed meanwhile. Sign in again.',

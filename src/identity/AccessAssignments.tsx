@@ -33,6 +33,15 @@ const REASONS: Record<string, string> = {
   'removal-unconfirmed': 'removal not confirmed yet',
 }
 const reasonText = (reason?: string) => reason ? REASONS[reason] ?? reason : ''
+// UAM-3b: the cluster-wide read of an all-namespaces record when it is not in place.
+const CLUSTER_READ_TEXT: Record<string, string> = {
+  'access-setup-update-required': 'Cluster-wide read needs the current access setup on this cluster: the cluster owner renews it. Until then, namespace access only.',
+  'access-setup-changed': 'Cluster-wide read is off: the cluster viewer role or the writer guard on this cluster was changed outside the Console.',
+  'cluster-read-unknown': 'Cluster-wide read is not in place yet: the access setup on this cluster could not be checked. The Console retries.',
+  'service-account-missing': 'Cluster-wide read is off: its ServiceAccount was deleted or replaced outside the Console.',
+  'removal-unconfirmed': 'Removal of the cluster-wide read is not confirmed yet.',
+}
+const CLUSTER_WIDE = 'Cluster-wide read: kubectl get pods -A, namespaces, nodes, PersistentVolumes and StorageClasses, protected namespaces included, without Secrets, ConfigMaps, pod logs or VirtualMachines.'
 
 // ADR-046 amendment (final access model): a Super Admin gives a user a Kubernetes access level (Viewer or Editor) on a
 // cluster, in chosen namespaces or in all namespaces except the protected ones. The Console writer creates one
@@ -106,8 +115,11 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
     try {
       const { assignments, applied } = await client.assign({ method: who.method, identityId: who.identityId, clusterId: cluster.clusterId, level,
         ...(all ? { allNamespaces: true as const } : { namespaces: selected }) })
-      const where = all ? 'all namespaces except protected ones' : selected.join(', ')
-      setMessage(applied ? { text: `${who.label} now has ${level} access in ${where} on ${cluster.clusterName}. They download a kubeconfig from the cluster page.`, error: false }
+      const wide = assignments.some(item => item.clusterRead?.status === 'Applied')
+      const where = all ? (wide ? 'all namespaces (cluster-wide read; access level in eligible namespaces)' : 'all namespaces except protected ones') : selected.join(', ')
+      const bound = wide || assignments.some(item => item.namespaces.some(entry => entry.status === 'Applied'))
+      setMessage(applied && !bound ? { text: `${who.label} got no access on ${cluster.clusterName}: no namespace qualifies. Remove the entry, or assign namespaces that qualify.`, error: true }
+        : applied ? { text: `${who.label} now has ${level} access in ${where} on ${cluster.clusterName}. They download a kubeconfig from the cluster page.`, error: false }
         : { text: `Access could not be applied on ${cluster.clusterName} (${assignments.filter(item => item.state === 'Failed').map(item => item.namespace ?? ALL).join(', ') || 'ServiceAccount'}). Nothing was granted there.`, error: true })
       if (applied) { reset(); setAssigning(false) }
     } catch (failure) { fail(failure) } finally { setBusy(undefined); await load() }
@@ -150,11 +162,12 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
   }))
   const toggle = (name: string) => setSelected(current => current.includes(name) ? current.filter(item => item !== name) : [...current, name].sort())
   const editorBlocked = level === 'Editor' && !all && selected.some(name => cluster?.namespaces.find(item => item.name === name)?.editor === false)
+  const others = cluster ? writable.filter(item => item.clusterId !== cluster.clusterId) : []
 
   return <section className="panel local-users-section" aria-labelledby="cluster-access-title">
     <div className="panel-title"><div><span className="eyebrow">Super Admin · {live.length} active</span><h2 id="cluster-access-title">Cluster access</h2></div>
       {writable.length > 0 && <button type="button" className="primary-button" aria-expanded={assigning} onClick={() => { setAssigning(!assigning); setMessage(undefined) }}>{assigning ? 'Cancel' : 'Assign access'}</button>}</div>
-    <p>Give a Developer Viewer or Editor access in chosen namespaces of a cluster, or in all namespaces except protected ones. Kubernetes RBAC stays the authority: the kubeconfig grants exactly this access. Access defined in the declarative mapping takes precedence and is changed there.</p>
+    <p>Give a Developer Viewer or Editor access in chosen namespaces of a cluster, or in all namespaces: read-only cluster-wide, and the access level in every namespace that is not protected. Kubernetes RBAC stays the authority: the kubeconfig grants exactly this access. Access defined in the declarative mapping takes precedence and is changed there.</p>
     <ClusterReadinessList clusters={list.clusters} actions={cluster => <NativeOnboardingActions key={cluster.clusterId} cluster={cluster}
       onboarding={list.onboarding} client={client} onChanged={() => { void load() }}/>}/>
     {writable.length === 0 && list.clusters.length > 0 && <p className="local-users-hint" role="note">No cluster is ready for access management yet. Existing assignments are listed below; each cluster shows its next step.</p>}
@@ -169,12 +182,20 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
           <input type="checkbox" checked={selected.includes(item.name)} disabled={all} onChange={() => toggle(item.name)}/>
           <span>{item.name}{level === 'Editor' && !item.editor ? ` (Viewer only: ${reasonText(item.editorReason)})` : ''}</span></label>)}
         <p id="namespaces-help" className="local-users-hint">{cluster && !cluster.namespaces.length ? 'No assignable namespace observed yet.' : 'Protected namespaces (Kubernetes and platform system namespaces) are never offered.'}</p>
+        {all && cluster && <p className="local-users-hint" role="note">{cluster.clusterRead === 'Ready'
+          ? `${CLUSTER_WIDE} The access level applies in every eligible namespace.`
+          : cluster.clusterRead === 'UpdateRequired' ? 'This cluster\'s access setup predates cluster-wide read: all namespaces gives access in eligible namespaces only until the cluster owner renews the setup.'
+            : cluster.clusterRead === 'Changed' ? 'Cluster-wide read is off on this cluster: its cluster viewer role or writer guard was changed outside the Console. All namespaces gives access in eligible namespaces only.'
+              : 'All namespaces gives access in every eligible namespace, and cluster-wide read where the cluster\'s access setup provides it.'}</p>}
       </fieldset>
       {cluster && writable.length > 1 && <fieldset className="local-users-namespaces" aria-describedby="also-help"><legend>Also apply to</legend>
-        {writable.filter(item => item.clusterId !== cluster.clusterId).map(item => <label key={item.clusterId} className="local-users-choice">
+        {/* UAM-3b: select every cluster that is Ready now (D5: named clusters, no standing grant for clusters set up later). */}
+        <label className="local-users-choice"><input type="checkbox" checked={others.length > 0 && others.every(item => also.includes(item.clusterId))}
+          onChange={event => setAlso(event.target.checked ? others.map(item => item.clusterId) : [])}/><span>All ready clusters ({others.length})</span></label>
+        {others.map(item => <label key={item.clusterId} className="local-users-choice">
           <input type="checkbox" checked={also.includes(item.clusterId)} onChange={() => setAlso(current => current.includes(item.clusterId)
             ? current.filter(id => id !== item.clusterId) : [...current, item.clusterId])}/><span>{item.clusterName}</span></label>)}
-        <p id="also-help" className="local-users-hint">The same level and namespaces on each chosen cluster. Every cluster is named here; each is applied and reported on its own.</p>
+        <p id="also-help" className="local-users-hint">The same level and namespaces on each chosen cluster. Every cluster is named here; each is applied and reported on its own. Clusters set up later are not included.</p>
       </fieldset>}
       <fieldset><legend>Access level</legend>
         {(['Viewer', 'Editor'] as const).map(value => <label key={value} className="local-users-choice">
@@ -200,15 +221,26 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
               <tbody>{items.map(item => {
                 const applied = item.namespaces.filter(entry => entry.status === 'Applied')
                 const other = item.namespaces.filter(entry => entry.status !== 'Applied' && !(item.scope === 'All' && entry.reason === 'protected'))
+                const protectedSkips = item.scope === 'All' ? item.namespaces.filter(entry => entry.reason === 'protected').length : 0
+                // OK-294: an Applied all-namespaces record that binds nothing grants no access; say so instead of green.
+                // UAM-3b: the cluster-wide read counts as access.
+                const wide = item.scope === 'All' && item.clusterRead?.status === 'Applied'
+                const empty = item.state === 'Applied' && item.scope === 'All' && applied.length === 0 && !wide
+                const clusterNote = item.scope === 'All' && item.state === 'Applied' && item.clusterRead && item.clusterRead.status !== 'Applied'
+                  ? (item.clusterRead.reason ? CLUSTER_READ_TEXT[item.clusterRead.reason] ?? item.clusterRead.reason : 'Cluster-wide read is not applied yet; the Console retries.') : undefined
                 return <tr key={item.id}>
                   <th scope="row">{item.scope === 'All' ? ALL : item.namespace}</th>
                   <td>{item.level}</td>
-                  <td><span className={`status ${STATE_CLASS[item.state]}`}>{item.state === 'Applied' ? (item.scope === 'All' ? `Applied in ${applied.length}` : applied.length ? 'Applied' : 'Skipped')
+                  <td><span className={`status ${empty ? 'status-pending' : STATE_CLASS[item.state]}`}>{empty ? 'No namespace qualifies' : item.state === 'Applied' ? (item.scope === 'All' ? (wide ? `Cluster-wide read · ${item.level} in ${applied.length}` : `Applied in ${applied.length}`) : applied.length ? 'Applied' : 'Skipped')
                     : item.state === 'Revoking' ? 'Removal requested' : item.state}</span>
                     {item.state === 'Revoking' && <small>Requested {item.revocationRequestedAt ? new Date(item.revocationRequestedAt).toLocaleString() : ''}; not confirmed by Kubernetes yet. The Console no longer grants it. {shared(item)
-                      ? <>To cut it at once, the cluster owner can delete its RoleBinding {item.scope === 'All' ? 'in each namespace' : `in namespace ${item.namespace}`} (deleting ServiceAccount {item.serviceAccount} would also end the person's other access on this cluster).</>
+                      ? <>To cut it at once, the cluster owner can delete its RoleBinding {item.scope === 'All' ? 'in each namespace and its ClusterRoleBinding' : `in namespace ${item.namespace}`} (deleting ServiceAccount {item.serviceAccount} would also end the person's other access on this cluster).</>
                       : <>To cut access at once, the cluster owner can delete ServiceAccount {item.serviceAccount} in namespace openkubes-access.</>}</small>}
                     {item.scope === 'All' && applied.length > 0 && <small>{applied.map(entry => entry.name).join(', ')}</small>}
+                    {empty && <small>This access grants nothing and no kubeconfig can be issued for it. Remove it, or assign namespaces that qualify.</small>}
+                    {wide && <small>{CLUSTER_WIDE}</small>}
+                    {clusterNote && <small>{clusterNote}</small>}
+                    {protectedSkips > 0 && <small>{protectedSkips} protected {protectedSkips === 1 ? 'namespace' : 'namespaces'} skipped</small>}
                     {other.map(entry => <small key={entry.name}>{entry.name}: {entry.status === 'Skipped' ? `skipped — ${reasonText(entry.reason)}` : `${entry.status.toLowerCase()}${entry.reason ? ` — ${reasonText(entry.reason)}` : ''}`}</small>)}</td>
                   <td>{canWrite && <button type="button" className="secondary-button" disabled={busy !== undefined}
                     aria-label={`Remove access of ${group.label} in ${item.scope === 'All' ? 'all namespaces' : item.namespace} on ${item.clusterName}`}
@@ -221,7 +253,7 @@ export function AccessAssignments({ client, users, directory, onSessionEnded, on
       })}
     {revokedCount > 0 && <p className="local-users-hint">{revokedCount} removed {revokedCount === 1 ? 'assignment is' : 'assignments are'} kept for audit.</p>}
     {confirming?.kind === 'remove' && <div className="local-users-confirm" role="alertdialog" aria-labelledby="remove-assignment-title">
-      <p id="remove-assignment-title">Remove {confirming.item.level} access of {nameOf(confirming.item)} in {confirming.item.scope === 'All' ? 'all namespaces' : confirming.item.namespace} on {confirming.item.clusterName}? The RoleBindings are deleted; with no access left on the cluster, the ServiceAccount and its kubeconfigs are deleted too.</p>
+      <p id="remove-assignment-title">Remove {confirming.item.level} access of {nameOf(confirming.item)} in {confirming.item.scope === 'All' ? 'all namespaces' : confirming.item.namespace} on {confirming.item.clusterName}? The RoleBindings{confirming.item.scope === 'All' ? ' and the cluster-wide read' : ''} are deleted; with no access left on the cluster, the ServiceAccount and its kubeconfigs are deleted too.</p>
       <button type="button" className="secondary-button local-users-danger" disabled={busy !== undefined} onClick={() => remove(confirming.item)}>Remove access</button>
       <button type="button" className="secondary-button" disabled={busy !== undefined} onClick={() => setConfirming(undefined)}>Cancel</button>
     </div>}

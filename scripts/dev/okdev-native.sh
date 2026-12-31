@@ -11,7 +11,8 @@
 #     openkubes-access, renews its own token, asks LocalSubjectAccessReview in every namespace (R1);
 #   - the bounded Console writer (openkubes-system/console-writer): ServiceAccounts in openkubes-access, RoleBindings in
 #     any non-protected namespace that bind only openkubes-access-viewer / openkubes-access-editor, reads namespaces and
-#     bindings; no ClusterRoleBinding writes, no Role/ClusterRole writes, no escalate;
+#     bindings; ClusterRoleBindings only to the read-only openkubes-access-cluster-viewer (UAM-3b, all-namespaces
+#     assignments); no Role/ClusterRole writes, no escalate;
 #   - the pinned Viewer and Editor presets and three admission policies (writer guard, preset guard, Developer-workload
 #     guard);
 #   - OKDEV_SUPERADMIN_CLUSTER_ADMIN=true (the owner's explicit switch): cluster-admin bound to

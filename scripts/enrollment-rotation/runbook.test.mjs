@@ -3,13 +3,17 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { setImmediate } from 'node:timers/promises'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { successResponse } from '../../bff/contract.mjs'
 import { createEnrollmentHttp } from '../../bff/enrollment/http.mjs'
 import { ENROLLMENT_PATH } from '../../bff/enrollment/settings.mjs'
 import { clusterListProjection, evidenceProjection } from '../../bff/presentation.mjs'
 import { digestSessionValue } from '../../bff/security/session.mjs'
 import { OPERATIONS } from './enrollment-row.mjs'
+
+// Let Vitest service worker RPC between cases that run synchronous shell commands.
+afterEach(() => setImmediate())
 
 const runbook = readFileSync(new URL('../../deploy/kubernetes/overlays/ok-shared-live/remote-leaf-rotation.md', import.meta.url), 'utf8')
 const blocks = [...runbook.matchAll(/^```bash\n([\s\S]*?)^```$/gm)].map(match => match[1])
@@ -525,15 +529,12 @@ spec:
           secretName: ${secret}
 `
 
+const outboundLeaves = new Map()
+
 function outbound(command, fixtures = () => {}) {
   const work = mkdtempSync(join(tmpdir(), 'outbound-runbook-'))
   try {
-    for (const version of ['old', 'new', 'foreign']) {
-      const result = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
-        '-nodes', '-days', '30', '-keyout', join(work, `${version}.key`), '-out', join(work, `${version}.crt`),
-        '-subj', `/CN=${version}`], { encoding: 'utf8', timeout: 5000 })
-      expect(result.status, result.stderr).toBe(0)
-    }
+    for (const [name, contents] of outboundLeaves) writeFileSync(join(work, name), contents, { mode: 0o600 })
     const file = name => readFileSync(join(work, name))
     writeFileSync(join(work, 'receiver-ca.crt'), file('old.crt'))
     for (const version of ['old', 'new']) {
@@ -555,6 +556,23 @@ function outbound(command, fixtures = () => {}) {
 }
 
 describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
+  beforeAll(() => {
+    // Cache only the generated fixtures; every case still gets its own mutable WORK and runs the helper.
+    const work = mkdtempSync(join(tmpdir(), 'outbound-runbook-leaves-'))
+    try {
+      for (const version of ['old', 'new', 'foreign']) {
+        const result = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+          '-nodes', '-days', '30', '-keyout', `${version}.key`, '-out', `${version}.crt`, '-subj', `/CN=${version}`],
+        { cwd: work, encoding: 'utf8', timeout: 5000 })
+        expect(result.status, result.stderr).toBe(0)
+        for (const extension of ['key', 'crt']) {
+          const name = `${version}.${extension}`
+          outboundLeaves.set(name, readFileSync(join(work, name)))
+        }
+      }
+    } finally { rmSync(work, { recursive: true, force: true }) }
+  })
+
   it('sources the reviewed helper and has Bash syntax in every executable block', () => {
     expect(outboundRunbook).toContain('source scripts/enrollment-rotation/outbound-producer.sh')
     for (const source of [readFileSync(outboundHelper, 'utf8'), ...[...outboundRunbook.matchAll(/^\x60\x60\x60bash\n([\s\S]*?)^\x60\x60\x60$/gm)].map(match => match[1])]) {

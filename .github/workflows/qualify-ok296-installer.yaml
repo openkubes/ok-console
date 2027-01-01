@@ -52,7 +52,7 @@ jobs:
       - name: Real Helm credential scenarios
         env:
           EVIDENCE: ${{ github.workspace }}/evidence
-        run: timeout 15m bash installer/qualify/ok296/registry-qualify.sh
+        run: perl -e 'alarm 900; exec @ARGV' bash installer/qualify/ok296/registry-qualify.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,0 +1,94 @@
+# Branch-only qualification of the OK-296 installer correction (anonymous public chart pull). Not for merge.
+name: qualify-ok296-installer
+on:
+  push:
+    branches: [qualify/ok-296-installer-registry]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stub tests, corrected installer (gate)
+        run: LC_ALL=C sh installer/test.sh | tee unit-fixed.txt
+      - name: Stub tests, default locale (pre-existing locale finding only)
+        run: |
+          sh installer/test.sh > unit-fixed-default-locale.txt 2>&1 || true
+          tail -1 unit-fixed-default-locale.txt
+          grep '^FAIL' unit-fixed-default-locale.txt | grep -vx 'FAIL invalid cluster name refused' && exit 1 || true
+      - name: New tests against the merged installer (expected to fail)
+        run: |
+          d=$(mktemp -d); mkdir "$d/installer"; cp installer/test.sh "$d/installer/"; cp installer/qualify/ok296/baseline-ok-console.sh "$d/installer/ok-console.sh"
+          if LC_ALL=C sh "$d/installer/test.sh" > unit-baseline.txt 2>&1; then echo "baseline unexpectedly passes"; exit 1; fi
+          grep '^FAIL' unit-baseline.txt; tail -1 unit-baseline.txt
+      - name: shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck installer/ok-console.sh && shellcheck -S warning installer/test.sh installer/qualify/ok296/*.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-${{ matrix.os }}
+          path: unit-*.txt
+  registry:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        helm: [v3.22.2, v4.3.1, v4.3.3]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ matrix.helm }}
+      - name: Real Helm credential scenarios
+        env:
+          EVIDENCE: ${{ github.workspace }}/evidence
+        run: timeout 15m bash installer/qualify/ok296/registry-qualify.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: registry-${{ matrix.os }}-helm-${{ matrix.helm }}
+          path: evidence/
+  kind-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        helm: [v4.3.1, v3.22.2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: helm/kind-action@v1
+        with:
+          install_only: true
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ matrix.helm }}
+      - uses: sigstore/cosign-installer@v3
+      - name: End-to-end on a disposable kind cluster
+        env:
+          EVIDENCE: ${{ github.workspace }}/evidence
+        run: timeout 40m bash installer/qualify/ok296/kind-e2e.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          k="kubectl --kubeconfig $HOME/.kube/ok-console -n openkubes"
+          $k get all,pvc,events -o wide || true
+          $k logs deploy/ok-console-console --all-containers --tail=200 || true
+      - name: Clean up the disposable cluster
+        if: always()
+        run: kind delete cluster --name ok-console || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kind-e2e-helm-${{ matrix.helm }}
+          path: evidence/

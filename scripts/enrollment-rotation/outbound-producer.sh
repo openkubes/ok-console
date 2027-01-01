@@ -155,8 +155,14 @@ helm_latest() {
 
 helm_manifest() { ht get manifest "$OBS" -n "$NS" --revision "$1"; }
 
+helm_revision() {
+  ht history "$OBS" -n "$NS" -o json | jq -e --argjson revision "$1" --arg chart "$CHART_NAME-$VERSION" --arg description "${2:-}" '
+    any(.[]; .revision == $revision and .chart == $chart and ($description == "" or .description == $description))
+  ' > /dev/null
+}
+
 helm_ours() {
-  test -s "$WORK/manifest-expected.yaml" || return 1
+  test -s "$WORK/manifest-expected.yaml" && helm_revision "$((REV + 1))" || return 1
   helm_manifest "$((REV + 1))" > "$WORK/manifest-ours.yaml" || return 1
   cmp -s "$WORK/manifest-expected.yaml" "$WORK/manifest-ours.yaml"
 }
@@ -166,10 +172,12 @@ at_baseline() {
   latest=$(helm_latest) || return 1
   case "$latest" in
     "$REV deployed") ;;
-    "$((REV + 2)) deployed") helm_ours || return 1 ;;
+    "$((REV + 2)) deployed")
+      [[ -f "$WORK/helm-rollback-attempted" && "$(<"$WORK/helm-rollback-attempted")" == "$REV" ]] && helm_ours &&
+        helm_revision "$((REV + 2))" "Rollback to $REV" || return 1 ;;
     *) return 1 ;;
   esac
-  helm_manifest "${latest% *}" > "$WORK/manifest-now.yaml" || return 1
+  helm_revision "${latest% *}" && helm_manifest "${latest% *}" > "$WORK/manifest-now.yaml" || return 1
   cmp -s "$WORK/manifest-before.yaml" "$WORK/manifest-now.yaml" && running "$OLD_SECRET"
 }
 
@@ -256,6 +264,7 @@ helm_back() {
       *) stop "Latest Helm revision is $latest."; return 1 ;;
     esac
     helm_ours && { running "$OLD_SECRET" || running "$NEW_SECRET"; } || return 1
+    printf '%s\n' "$REV" | write_record "$WORK/helm-rollback-attempted" || return 1
     ht rollback "$OBS" "$REV" -n "$NS" --no-hooks --wait --timeout 90s || return 1
   fi
   at_baseline && rollout_ready "$OLD_SECRET"

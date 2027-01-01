@@ -101,7 +101,7 @@ readiness alone cannot prove an observation because the publisher runs separatel
 Before any retry, confirm the first Helm or database process has exited. Use `helm_latest`, `inspection`, `at_baseline`
 and `helm_ready` to establish the state. `helm_back` checks the old Secret and only rolls back the revision whose stored
 manifest matches this rotation's saved preview, including the unique replacement Secret name. It will also verify an
-already completed rollback. A foreign Helm revision, deployment image, Secret or enrollment requires operator reconciliation
+already completed rollback by checking its saved attempt, the Helm rollback destination and the chart version. A foreign Helm revision, deployment image, Secret or enrollment requires operator reconciliation
 before any further write.
 
 | Interruption | Expected state | Safe next step |

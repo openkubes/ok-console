@@ -406,11 +406,11 @@ OLD_SECRET=secret-old NEW_SECRET=secret-new OLD_UID=uid-old
 ID=(--environment "$ENVIRONMENT" --tenant "$TENANT" --route "$ROUTE")
 export OLD_SECRET NEW_SECRET IMAGE
 printf 'uid-new\n' > "$WORK/new-secret-uid"
-BASELINE='{"revision":5,"status":"deployed"}'
-ORIGINAL='{"revision":5,"status":"superseded"}'
-CURRENT='{"revision":6,"status":"deployed"}'
-FAILED='{"revision":6,"status":"failed"}'
-RESTORED='{"revision":7,"status":"deployed"}'
+BASELINE='{"revision":5,"chart":"producer-0.9.0","status":"deployed"}'
+ORIGINAL='{"revision":5,"chart":"producer-0.9.0","status":"superseded"}'
+CURRENT='{"revision":6,"chart":"producer-0.9.0","status":"deployed"}'
+FAILED='{"revision":6,"chart":"producer-0.9.0","status":"failed"}'
+RESTORED='{"revision":7,"chart":"producer-0.9.0","status":"deployed","description":"Rollback to 5"}'
 printf '[%s]\n' "$BASELINE" > "$WORK/history"
 printf '%s\n' "$OLD_SECRET" > "$WORK/mounted"
 printf 'old\n' > "$WORK/pin"
@@ -521,7 +521,7 @@ function outbound(command, fixtures = () => {}) {
       const secret = { immutable: version === 'new', metadata: { uid: `uid-${version}` },
         data: { 'tls.crt': file(`${version}.crt`).toString('base64'), 'tls.key': file(`${version}.key`).toString('base64'),
           'client-ca.crt': file('receiver-ca.crt').toString('base64') } }
-      fixtures(version, secret)
+      fixtures(version, secret, file)
       writeFileSync(join(work, `${version}.json`), JSON.stringify(secret))
     }
     writeFileSync(join(work, 'manifest-before.yaml'), producerManifest('secret-old', 'before'))
@@ -586,7 +586,7 @@ describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
   it.each([
     ['missing Secret', 'NEW_FIXTURE=missing.json', () => {}],
     ['missing key', '', (name, secret) => { if (name === 'new') delete secret.data['tls.key'] }],
-    ['key mismatch', '', (name, secret) => { if (name === 'new') secret.data['tls.key'] = Buffer.from('wrong').toString('base64') }],
+    ['key mismatch', '', (name, secret, read) => { if (name === 'new') secret.data['tls.key'] = read('old.key').toString('base64') }],
     ['substituted Secret', '', (name, secret) => { if (name === 'new') secret.metadata.uid = 'substitution' }],
   ])('refuses to upgrade with a %s', (_, setup, fixtures) => {
     const result = outbound(`${setup}\nif helm_forward; then exit 9; fi`, fixtures)
@@ -602,6 +602,25 @@ describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
     expect(result).toMatchObject({ status: 0, pin: 'new', mounted: 'secret-new' })
     expect(result.log.includes('rollback')).toBe(attempted)
     expect(result.log.some(line => line.endsWith('rollback') && line.startsWith('repin'))).toBe(false)
+  })
+
+  it.each([
+    ['another chart with the same manifests', `jq '.[1].chart = "producer-0.9.1"' "$WORK/history" > "$WORK/edited"; mv "$WORK/edited" "$WORK/history"`, 'helm_ready'],
+    ['a foreign revision restoring the original manifest', `
+      printf '%s\n' "$REV" > "$WORK/helm-rollback-attempted"
+      printf '[%s,%s,%s]\n' "$ORIGINAL" "$CURRENT" '{"revision":7,"status":"deployed","chart":"producer-0.9.0","description":"Upgrade complete"}' > "$WORK/history"
+      printf '%s\n' "$OLD_SECRET" > "$WORK/mounted"
+    `, 'at_baseline'],
+    ['a rollback that this procedure never started', `
+      printf '[%s,%s,%s]\n' "$ORIGINAL" "$CURRENT" "$RESTORED" > "$WORK/history"
+      printf '%s\n' "$OLD_SECRET" > "$WORK/mounted"
+    `, 'at_baseline'],
+  ])('refuses a release that is %s', (_, setup, predicate) => {
+    const result = outbound(`helm_forward
+${setup}
+if ${predicate}; then exit 9; fi`)
+    expect(result.status).toBe(0)
+    expect(result.log.filter(line => line !== 'ready')).toEqual(['upgrade'])
   })
 
   it('times out when the accepted observation did not advance', () => {

@@ -430,12 +430,13 @@ ht() {
         jq -Rs '{manifest: .}' "$WORK/preview.yaml"
       else
         append_log upgrade
+        [[ "\${FAIL_ROLLOUT:-}" != no-revision ]] || return 1
         printf '%s\n' "$NEW_SECRET" > "$WORK/mounted"
         case "\${FAIL_ROLLOUT:-}" in
           failed) printf '[%s,%s]\n' "$BASELINE" "$FAILED" > "$WORK/history"; return 1 ;;
-          pending) jq -cn --argjson original "$BASELINE" --argjson failed "$FAILED" --arg desc "Outbound rotation $DIGEST" '[$original,($failed + {description:$desc,status:"pending-upgrade"})]' > "$WORK/history"; return 1 ;;
+          pending) jq -cn --argjson original "$BASELINE" --argjson failed "$FAILED" '[$original,($failed + {description:"Preparing upgrade",status:"pending-upgrade"})]' > "$WORK/history"; return 1 ;;
         esac
-        jq -cn --argjson original "$ORIGINAL" --argjson current "$CURRENT" --arg desc "Outbound rotation $DIGEST" '[$original,($current + {description:$desc})]' > "$WORK/history"
+        jq -cn --argjson original "$ORIGINAL" --argjson current "$CURRENT" '[$original,($current + {description:"Upgrade complete"})]' > "$WORK/history"
       fi ;;
     'rollback observer')
       append_log rollback
@@ -443,9 +444,11 @@ ht() {
       [[ "$status" != no-revision ]] || return 1
       history=$(<"$WORK/history")
       jq -cn --argjson history "$history" --argjson template "$RESTORED" --arg status "$status" \
-        '$history + [($template + {revision:($history[-1].revision + 1),status:$status})]' > "$WORK/history"
-      printf '%s\n' "$OLD_SECRET" > "$WORK/mounted"
+        '$history + [($template + {revision:($history[-1].revision + 1),status:$status} | if $status == "failed" then
+          .description="Release \\"observer\\" failed: context deadline exceeded" else . end)]' > "$WORK/history"
+      if [[ "\${KEEP_MOUNT:-}" != yes ]]; then printf '%s\n' "$OLD_SECRET" > "$WORK/mounted"; fi
       [[ "$status" == deployed ]] ;;
+    'show chart') printf 'name: %s\nversion: %s\n' "\${FIXTURE_CHART_NAME:-$CHART_NAME}" "\${FIXTURE_VERSION:-$VERSION}" ;;
     *) return 1 ;;
   esac
 }
@@ -457,14 +460,13 @@ kt() {
     *' get pods '*)
       jq -cn --arg name "$(<"$WORK/mounted")" '{items:[{metadata:{uid:$name,ownerReferences:[{kind:"ReplicaSet",controller:true,name:"rs",uid:"rs"}]},
         spec:{nodeName:"node",volumes:[{name:"tls",secret:{secretName:$name}}]},status:{conditions:[{type:"Ready",status:"True"}]}}]}' ;;
-    *' get rs '*) echo '{"metadata":{"uid":"rs","annotations":{"deployment.kubernetes.io/revision":"1"},"ownerReferences":[{"kind":"Deployment","controller":true,"uid":"dep"}]}}' ;;
-    'get node node '*) echo '{"status":{"conditions":[{"type":"Ready","status":"True"}]}}' ;;
-    *' rollout status '*) append_log ready ;;
+
     *' get secret secret-new '*) cat "$WORK/\${NEW_FIXTURE:-new.json}" ;;
     *' get secret secret-old '*) cat "$WORK/\${OLD_FIXTURE:-old.json}" ;;
     *) return 1 ;;
   esac
 }
+eval "$(declare -f chart_ok | { read -r name; printf 'actual_chart_ok ()\n'; command cat; })"
 chart_ok() { :; }
 row() {
   local operation=$1 direction=''
@@ -474,21 +476,22 @@ row() {
   done
   case "$operation" in
     inspect)
-      jq -cn --arg peer "$(fp "$WORK/$(cat "$WORK/pin").crt")" --arg at "$(cat "$WORK/observed")" --arg uid "\${LIVE_UID:-expected}" \
-        '{serverVersion:"16.10",method:"Outbound",phase:"activated",uid:$uid,intent:"original",clusterName:"target",
-          peer:$peer,pins:[$peer],observedAt:$at}' ;;
+      jq -cn --arg peer "$(fp "$WORK/$(cat "$WORK/pin").crt")" --arg at "$(cat "$WORK/observed")" --arg uid "\${LIVE_UID:-expected}" --arg mixed "\${EXTRA_PIN:-}" \
+        '{serverVersion:"16.10",otherSessions:0,method:"Outbound",phase:"activated",uid:$uid,intent:"original",clusterName:"target",
+          peer:$peer,pins:([$peer] + (if $mixed == "" then [] else [$mixed] end)),observedAt:$at,operationId:"unattributed-fixture"}' ;;
     repin-plan)
       local from=old to=new
       if [[ "$direction" == rollback ]]; then from=new; to=old; fi
       jq -cn --arg id "$direction-id" --arg direction "$direction" --arg from "$from" --arg to "$to" --arg operator "\${LIVE_OPERATOR:-operator}" \
-        '{operationId:$id,operation:"repin-plan",direction:$direction,from:$from,to:$to,operator:$operator}' ;;
+        '{operationId:$id,operation:"repin-plan",direction:$direction,from:{fingerprint:$from,expiresAt:"2035-01-01T00:00:00Z"},
+          to:{fingerprint:$to,expiresAt:"2035-01-01T00:00:00Z"},operator:$operator}' ;;
     outbound-repin)
       append_log "repin $direction"
       local to=old
       [[ "$direction" != forward ]] || to=new
       printf '%s\n' "$to" > "$WORK/pin"
       [[ "\${LOSE_COMMIT:-}" != yes ]] || { echo 'The commit was not confirmed.' >&2; return 1; }
-      jq -cn --arg at "$(cat "$WORK/observed")" --arg id "$direction-id" '{observedAt:$at,changed:1,operationId:$id}' ;;
+      jq -cn --arg at "$(cat "$WORK/observed")" --arg id "\${RESULT_ID:-$direction-id}" '{observedAt:$at,changed:1,operationId:$id}' ;;
     *) return 1 ;;
   esac
 }
@@ -524,7 +527,7 @@ spec:
 function outbound(command, fixtures = () => {}) {
   const work = mkdtempSync(join(tmpdir(), 'outbound-runbook-'))
   try {
-    for (const version of ['old', 'new']) {
+    for (const version of ['old', 'new', 'foreign']) {
       const result = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
         '-nodes', '-days', '30', '-keyout', join(work, `${version}.key`), '-out', join(work, `${version}.crt`),
         '-subj', `/CN=${version}`], { encoding: 'utf8', timeout: 5000 })
@@ -562,12 +565,11 @@ describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
   it('switches Helm before the pin and proves a newer observation at sub-millisecond precision', () => {
     const result = outbound(`approve
       helm_forward "$DIGEST"
-      pin_is "$WORK/old.crt"
+      rotation_status | grep -F 'H=ours (deployed) S=new P=old'
       repin_forward "$DIGEST"
-      baseline=$(jq -er '.observedAt' "$WORK/forward-outcome.json")
-      if OBS_WAIT_SECONDS=0 wait_observation forward "$baseline"; then exit 9; fi
+      if OBS_WAIT_SECONDS=0 wait_observation forward; then exit 9; fi
       newer
-      OBS_WAIT_SECONDS=0 wait_observation forward "$baseline"`)
+      OBS_WAIT_SECONDS=0 wait_observation forward`)
     expect(result).toMatchObject({ status: 0, pin: 'new', mounted: 'secret-new' })
     expect(result.log.filter(line => line !== 'ready')).toEqual(['upgrade', 'repin forward'])
     expect(result.stdout).toContain('.123457')
@@ -578,33 +580,46 @@ describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
       if FAIL_ROLLOUT=${mode} helm_forward "$DIGEST"; then exit 9; fi
       test "$(<"$WORK/mounted")" = "$NEW_SECRET"
       test "$(jq -er '.[0].status' "$WORK/history")" = deployed
-      helm_back "$DIGEST"`)
+      go_back "$DIGEST"`)
     expect(result).toMatchObject({ status: 0, pin: 'old', mounted: 'secret-old' })
-    expect(result.log.filter(line => line !== 'ready')).toEqual(['upgrade', 'rollback'])
+    expect(result.log).toEqual(['upgrade', 'rollback'])
+  })
+
+  it('advises waiting for a future window without sealing the rotation', () => {
+    const result = outbound(`approve_manifest "$(date -u -d '+1 minute' +%FT%TZ)" "$(date -u -d '+2 hours' +%FT%TZ)" > /dev/null
+      rotation_status
+      if helm_forward "$(digest_file "$WORK/approval.json")"; then exit 9; fi
+      test ! -e "$WORK/back-started"`)
+    expect(result).toMatchObject({ status: 0, stdout: expect.stringContaining('Next: rotation_status (at window start)'), log: [''] })
+  })
+
+  it('allows a forward retry only if Helm created no revision', () => {
+    const result = outbound(`approve
+      if FAIL_ROLLOUT=no-revision helm_forward "$DIGEST"; then exit 9; fi
+      rotation_status | grep -F 'Next: helm_forward DIGEST'
+      helm_forward "$DIGEST"
+      if helm_forward "$DIGEST"; then exit 9; fi`)
+    expect(result).toMatchObject({ status: 0, pin: 'old', mounted: 'secret-new', log: ['upgrade', 'upgrade'] })
   })
 
   it('never reopens forward when a Helm-only abort failed before creating a revision', () => {
     const result = outbound(`approve
       helm_forward "$DIGEST"
-      if FAIL_ROLLBACK=no-revision helm_back "$DIGEST"; then exit 9; fi
+      if FAIL_ROLLBACK=no-revision go_back "$DIGEST"; then exit 9; fi
       if repin_forward "$DIGEST"; then exit 9; fi
-      helm_back "$DIGEST"
+      go_back "$DIGEST"
       if helm_forward "$DIGEST"; then exit 9; fi`)
     expect(result).toMatchObject({ status: 0, pin: 'old', mounted: 'secret-old' })
     expect(result.log.filter(line => line !== 'ready')).toEqual(['upgrade', 'rollback', 'rollback'])
   })
 
-  it.each(['failed', 'pending-rollback'])('retries a recorded %s rollback before reversing the pin', status => {
+  it.each(['failed', 'pending-rollback'])('retries a %s rollback before reversing the pin', status => {
     const result = outbound(`put_forward
-      if FAIL_ROLLBACK=${status} helm_back "$DIGEST"; then exit 9; fi
-      pin_is "$WORK/new.crt"
-      if repin_rollback "$DIGEST"; then exit 9; fi
-      helm_back "$DIGEST"
-      at_baseline
-      repin_rollback "$DIGEST"
+      if FAIL_ROLLBACK=${status} go_back "$DIGEST"; then exit 9; fi
+      rotation_status | grep -F 'H=baseline-incomplete (${status}) S=old P=new'
+      go_back "$DIGEST"
       newer
-      baseline=$(jq -er '.observedAt' "$WORK/rollback-outcome.json")
-      wait_observation rollback "$baseline"`)
+      wait_observation back`)
     expect(result).toMatchObject({ status: 0, pin: 'old', mounted: 'secret-old' })
     expect(result.log.filter(line => line !== 'ready')).toEqual(['upgrade', 'repin forward', 'rollback', 'rollback', 'repin rollback'])
   })
@@ -623,32 +638,22 @@ describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
   })
 
   it.each([
-    ['foreign revision', 'REVISION6=manifest-before.yaml', false],
-    ['newer revision', `printf '[%s,%s,{"revision":8,"status":"deployed"}]\\n' "$ORIGINAL" "$CURRENT" > "$WORK/history"`, false],
-  ])('stops at a %s without reversing the pin', (_, setup, attempted) => {
-    const result = outbound(`put_forward\n${setup}\nif helm_back "$DIGEST"; then exit 9; fi`)
+    ['foreign revision', 'REVISION6=old.crt'],
+    ['missing historical revision', `printf '[%s,%s,{"revision":8,"chart":"producer-0.9.0","status":"deployed"}]\\n' "$ORIGINAL" "$CURRENT" > "$WORK/history"`],
+    ['foreign chart with matching manifests', `jq '.[1].chart = "producer-0.9.1"' "$WORK/history" > "$WORK/edited"; mv "$WORK/edited" "$WORK/history"`],
+  ])('stops at a %s without reversing the pin', (_, setup) => {
+    const result = outbound(`put_forward\n${setup}\nif go_back "$DIGEST"; then exit 9; fi`)
     expect(result).toMatchObject({ status: 0, pin: 'new', mounted: 'secret-new' })
-    expect(result.log.includes('rollback')).toBe(attempted)
+    expect(result.log.includes('rollback')).toBe(false)
     expect(result.log.some(line => line.endsWith('rollback') && line.startsWith('repin'))).toBe(false)
   })
 
-  it.each([
-    ['another chart with the same manifests', `jq '.[1].chart = "producer-0.9.1"' "$WORK/history" > "$WORK/edited"; mv "$WORK/edited" "$WORK/history"`, 'helm_ready'],
-    ['a foreign revision restoring the original manifest', `
-      printf '[%s,%s,%s]\n' "$ORIGINAL" "$CURRENT" '{"revision":7,"status":"deployed","chart":"producer-0.9.0","description":"Upgrade complete"}' > "$WORK/history"
+  it('recovers from a baseline revision without relying on Helm descriptions or a side ledger', () => {
+    const result = outbound(`put_forward
+      printf '[%s,%s,%s]\n' "$ORIGINAL" "$CURRENT" '{"revision":7,"status":"deployed","chart":"producer-0.9.0","description":"arbitrary text"}' > "$WORK/history"
       printf '%s\n' "$OLD_SECRET" > "$WORK/mounted"
-    `, 'at_baseline'],
-    ['a rollback that this procedure never started', `
-      printf '[%s,%s,%s]\n' "$ORIGINAL" "$CURRENT" "$RESTORED" > "$WORK/history"
-      printf '%s\n' "$OLD_SECRET" > "$WORK/mounted"
-    `, 'at_baseline'],
-  ])('refuses a release that is %s', (_, setup, predicate) => {
-    const result = outbound(`approve
-helm_forward "$DIGEST"
-${setup}
-if ${predicate}; then exit 9; fi`)
-    expect(result.status).toBe(0)
-    expect(result.log.filter(line => line !== 'ready')).toEqual(['upgrade'])
+      go_back "$DIGEST"`)
+    expect(result).toMatchObject({ status: 0, pin: 'old', mounted: 'secret-old', log: ['upgrade', 'repin forward', 'repin rollback'] })
   })
 
   it.each([
@@ -657,55 +662,96 @@ if ${predicate}; then exit 9; fi`)
     ['different rendering', `printf '\\n---\\nkind: Secret\\nmetadata: {name: extra}\\n' >> "$WORK/preview.yaml"`, 'helm_forward "$DIGEST"'],
     ['different live image', 'LIVE_IMAGE=other', 'helm_forward "$DIGEST"'],
     ['too little approved time left', `date() { if [[ "$*" == +%s ]]; then command date -d '+10 minutes' +%s; else command date "$@"; fi; }`, 'helm_forward "$DIGEST"'],
-    ['closed rollback window', `helm_forward "$DIGEST"; date() { if [[ "$*" == +%s ]]; then command date -d '+20 minutes' +%s; else command date "$@"; fi; }`, 'helm_back "$DIGEST"'],
+    ['different baseline mount', 'echo secret-new > "$WORK/mounted"', 'helm_forward "$DIGEST"'],
+    ['unknown return digest', 'helm_forward "$DIGEST"', 'go_back wrong'],
+    ['foreign pin on return', 'helm_forward "$DIGEST"; echo foreign > "$WORK/pin"', 'go_back "$DIGEST"'],
+    ['insecure WORK mode', 'chmod 755 "$WORK"', 'helm_forward "$DIGEST"'],
+    ['a symlink to WORK', 'ln -s "$WORK" "$WORK/link"; WORK="$WORK/link"', 'helm_forward "$DIGEST"'],
+    ['pin drift after publisher wait', `helm_forward "$DIGEST"; drain() { echo foreign > "$WORK/pin"; }`, 'repin_forward "$DIGEST"'],
+    ['live Secret drift after publisher wait', `helm_forward "$DIGEST"; drain() { echo "$OLD_SECRET" > "$WORK/mounted"; }`, 'repin_forward "$DIGEST"'],
+    ['Helm status changes after drain', `helm_forward "$DIGEST"; drain() { jq '.[1].status = "pending-upgrade"' "$WORK/history" > "$WORK/edited"; mv "$WORK/edited" "$WORK/history"; }`, 'repin_forward "$DIGEST"'],
+    ['a not-yet-live old leaf on return', `helm_forward "$DIGEST"; openssl() { if [[ "$*" == *'old.crt'*'-startdate'* ]]; then echo 'notBefore=Jan 1 00:00:00 2099 GMT'; else command openssl "$@"; fi; }`, 'go_back "$DIGEST"'],
     ['wrong initial pin', 'echo new > "$WORK/pin"', 'helm_forward "$DIGEST"'],
     ['different enrollment identity', 'LIVE_UID=foreign', 'helm_forward "$DIGEST"'],
+    ['an inconsistent stored pin bundle', 'EXTRA_PIN=foreign', 'helm_forward "$DIGEST"'],
+    ['baseline changes during preview', `eval "$(declare -f preview | { read -r name; printf 'actual_preview ()\\n'; command cat; })"; preview() { actual_preview && echo new > "$WORK/pin"; }`, 'helm_forward "$DIGEST"'],
     ['non-live old leaf', `openssl() { if [[ "$*" == *'old.crt'*'-checkend'* ]]; then return 1; fi; command openssl "$@"; }`, 'helm_forward "$DIGEST"'],
     ['plan drift', 'helm_forward "$DIGEST"; LIVE_OPERATOR=another', 'repin_forward "$DIGEST"'],
-    ['closed window after publisher wait', `helm_forward "$DIGEST"; wait_publisher() { date() { if [[ "$*" == +%s ]]; then command date -d '+20 minutes' +%s; else command date "$@"; fi; }; }`, 'repin_forward "$DIGEST"'],
+    ['closed window after publisher wait', `helm_forward "$DIGEST"; drain() { date() { if [[ "$*" == +%s ]]; then command date -d '+20 minutes' +%s; else command date "$@"; fi; }; }`, 'repin_forward "$DIGEST"'],
     ['forward before deployed', 'FAIL_ROLLOUT=pending helm_forward "$DIGEST" || :', 'repin_forward "$DIGEST"'],
-    ['reverse without baseline', 'helm_forward "$DIGEST"; repin_forward "$DIGEST"; helm_back "$DIGEST"; rm "$WORK/helm-7.json"', 'repin_rollback "$DIGEST"'],
+    ['no captured forward Pod UID', 'helm_forward "$DIGEST"; rm "$WORK/forward-pods.json"', 'repin_forward "$DIGEST"'],
   ])('declines to write with %s', (_, setup, call) => {
     const result = outbound(`approve\n${setup}\ntouch "$WORK/log"\nwrites() { awk '/^(upgrade|rollback|repin)/' "$WORK/log"; }\nbefore=$(writes)\nif ${call}; then exit 9; fi\n[[ $(writes) == "$before" ]]`)
     expect(result.status, result.stderr).toBe(0)
   })
 
+  it.each([
+    ['incorrect chart digest', 'CHART_SHA256=$(printf %064d 1)'],
+    ['incorrect chart identity', 'FIXTURE_CHART_NAME=foreign'],
+    ['incorrect chart version', 'FIXTURE_VERSION=9.9.9'],
+  ])('refuses %s', (_, setup) => {
+    const result = outbound(`CHART="$WORK/chart.tgz"
+      printf fixture > "$CHART"
+      CHART_SHA256=$(digest_file "$CHART")
+      actual_chart_ok
+      ${setup}
+      if actual_chart_ok; then exit 9; fi`)
+    expect(result.status, result.stderr).toBe(0)
+  })
+
+  it('does not reverse the pin if a successful Helm command did not restore the Secret', () => {
+    const result = outbound(`put_forward
+      drain() { :; }
+      if KEEP_MOUNT=yes go_back "$DIGEST"; then exit 9; fi`)
+    expect(result).toMatchObject({ status: 0, pin: 'new', mounted: 'secret-new', log: ['upgrade', 'repin forward', 'rollback'],
+      stderr: expect.stringContaining('manual recovery procedure') })
+  })
+
+  it('accepts no confirmed outcome on a foreign returned ID', () => {
+    const result = outbound(`approve
+      helm_forward "$DIGEST"
+      if RESULT_ID=foreign repin_forward "$DIGEST"; then exit 9; fi
+      test ! -e "$WORK/forward-outcome.json"`)
+    expect(result).toMatchObject({ status: 0, pin: 'new', outcome: '' })
+  })
+
+  it('rejects an operator-supplied observation baseline', () => {
+    const result = outbound('OBS_WAIT_SECONDS=0 wait_observation back 2027-01-01T00:00:00Z')
+    expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining('helper reads the baseline') })
+  })
+
   it.each(['', 'yesterday', '2027-02-31T01:02:03Z'])('rejects invalid observation baseline %j', baseline => {
-    const result = outbound(`newer\nOBS_WAIT_SECONDS=0 wait_observation restore '${baseline}'`)
+    const result = outbound(`printf '%s' '{"observedAt":"${baseline}"}' > "$WORK/back-outcome.json"\nOBS_WAIT_SECONDS=0 wait_observation back`)
     expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining('baseline is not an ISO timestamp') })
   })
 
   it.each([
-    ['a terminating Pod', '.items[0].metadata.deletionTimestamp = "2027-01-01T00:00:00Z"'],
-    ['two Pods, even if the old one is terminating', '.items += [(.items[0] | .metadata.uid = "previous" | .metadata.deletionTimestamp = "2027-01-01T00:00:00Z")]'],
-    ['the previous publisher UID', '.items[0].metadata.uid = "previous"'],
-    ['an unready Pod', '.items[0].status.conditions[0].status = "False"'],
-    ['a wrong Secret mount', '.items[0].spec.volumes[0].secret.secretName = "other"'],
-    ['a foreign ReplicaSet', '.items[0].metadata.ownerReferences[0].uid = "foreign"'],
-    ['an unreachable node', '.items[0].spec.nodeName = "offline"'],
+    ['a terminating Pod', '.[0].metadata.deletionTimestamp = "2027-01-01T00:00:00Z"'],
+    ['two Pods, even if the old one is terminating', '. += [(.[0] | .metadata.uid = "previous" | .metadata.deletionTimestamp = "2027-01-01T00:00:00Z")]'],
+    ['the previous publisher UID', '.[0].metadata.uid = "previous"'],
+    ['an unready Pod', '.[0].status.conditions[0].status = "False"'],
+    ['a wrong Secret mount', '.[0].spec.volumes[0].secret.secretName = "other"'],
   ])('does not allow %s through the Pod gate', (_, edit) => {
-    const result = outbound(`echo '[{"uid":"previous","node":"node"}]' > "$WORK/pods-$OLD_SECRET.json"
-      pods() { kt -n "$NS" get pods -o json | jq '${edit}'; }
-      if publisher_ready "$OLD_SECRET"; then exit 9; fi
-      pods() { kt -n "$NS" get pods -o json; }
-      publisher_ready "$OLD_SECRET"`)
-    expect(result.status, result.stderr).toBe(0)
-  })
-
-  it('stops if the vanished previous publisher was on an unreachable node', () => {
-    const result = outbound(`echo '[{"uid":"previous","node":"offline"}]' > "$WORK/pods-$OLD_SECRET.json"
-      if publisher_ready "$OLD_SECRET"; then exit 9; fi`)
+    const result = outbound(`if active_pods | jq '${edit}' | pod_ready "$OLD_SECRET" '["previous"]'; then exit 9; fi
+      active_pods | pod_ready "$OLD_SECRET" '["previous"]'`)
     expect(result.status, result.stderr).toBe(0)
   })
 
   it('stops when a newer observation exists under the wrong pin', () => {
-    const result = outbound(`put_forward\nnewer\necho old > "$WORK/pin"\nOBS_WAIT_SECONDS=0 wait_observation forward 2027-01-01T00:00:00Z`)
+    const result = outbound(`put_forward\nnewer\necho old > "$WORK/pin"\nOBS_WAIT_SECONDS=0 wait_observation forward`)
+    expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining('expected pin is not active') })
+  })
+
+  it('stops if a publication advances under a pin changed during polling', () => {
+    const result = outbound(`put_forward
+      sleep() { newer; echo old > "$WORK/pin"; }
+      OBS_WAIT_SECONDS=2 wait_observation forward`)
     expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining('pin changed while waiting') })
   })
 
   it('times out when the accepted observation did not advance', () => {
     const result = outbound(`put_forward
-      OBS_WAIT_SECONDS=0 wait_observation forward "$(jq -er '.observedAt' "$WORK/forward-outcome.json")"`)
+      OBS_WAIT_SECONDS=0 wait_observation forward`)
     expect(result).toMatchObject({ status: 1, pin: 'new' })
     expect(result.stderr).toContain('Timed out waiting')
   })
@@ -714,13 +760,12 @@ if ${predicate}; then exit 9; fi`)
     const result = outbound(`approve
       helm_forward "$DIGEST"
       if LOSE_COMMIT=yes repin_forward "$DIGEST"; then exit 9; fi
-      if repin_forward "$DIGEST"; then exit 9; fi
-      resolve_pin forward "$DIGEST"
-      baseline=$(jq -er '.observedAt' "$WORK/forward-outcome.json")
+      repin_forward "$DIGEST"
       newer
-      OBS_WAIT_SECONDS=0 wait_observation forward "$baseline"`)
-    expect(result).toMatchObject({ status: 0, pin: 'new', mounted: 'secret-new', outcome: expect.stringContaining('"resolution":"inspected"') })
+      OBS_WAIT_SECONDS=0 wait_observation forward`)
+    expect(result).toMatchObject({ status: 0, pin: 'new', mounted: 'secret-new', outcome: expect.stringContaining('"attribution":"unknown"') })
+    expect(JSON.parse(result.outcome)).not.toHaveProperty('operationId')
     expect(result.log.filter(line => line === 'repin forward')).toHaveLength(1)
-    expect(result.stderr).toContain('Resolve the earlier attempt')
+    expect(result.stdout).toContain('already applied')
   })
 })

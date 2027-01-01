@@ -139,11 +139,14 @@ function requireActive(row, args, method) {
 }
 
 async function inspect(client, args) {
-  // Read the clock before the row: a row that is not activated at a time after its expiry stays so.
+  // Count other tool sessions before reading the row: their final COMMIT may outlive the local CLI.
   const { rows: [server] } = await query(client, `SELECT current_setting('server_version') AS version,
-    floor(extract(epoch FROM clock_timestamp()))::int AS epoch`)
+    floor(extract(epoch FROM clock_timestamp()))::int AS epoch,
+    (SELECT count(*)::int FROM pg_stat_activity WHERE usename = current_user
+      AND application_name = 'enrollment-row' AND pid <> pg_backend_pid()) AS other_sessions`)
   const { row } = await readRow(client, args)
-  return { serverVersion: server.version, databaseEpoch: server.epoch, method: row.connection_method, clusterName: effectiveName(row), phase: phaseOf(row),
+  return { serverVersion: server.version, databaseEpoch: server.epoch, otherSessions: server.other_sessions,
+    method: row.connection_method, clusterName: effectiveName(row), phase: phaseOf(row),
     intent: row.intent_id, uid: row.cluster_uid ?? 'none', peer: row.peer_fingerprint ?? 'none',
     pins: fingerprints(row.server_certificate), activatedAt: row.activated_at, expiresAt: row.expires_at, observedAt: row.outbound_observed_at }
 }

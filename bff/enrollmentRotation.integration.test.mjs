@@ -580,7 +580,8 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
         await kill(label, invalidRepinGuards[label], 'repin-plan', input, message, { fallback, writeFallback })
       })
 
-      it.each(['normal', 'lost commit'])('runs the shipped shell workflow against PostgreSQL 16 (%s)', async scenario => {
+      it.each(['normal', 'lost commits', 'late commit', 'killed Helm', 'killed helper', 'baseline drift', 'window closes before pin'])(
+        'runs the shipped shell workflow against PostgreSQL 16 (%s)', async scenario => {
         const dir = mkdtempSync(join(root, 'joined-'))
         const work = join(dir, 'work')
         mkdirSync(work, { mode: 0o700 })
@@ -610,9 +611,8 @@ const deployment = target => ({kind:'Deployment',metadata:{name:'observer',names
   containers:[{name:'producer',image:${JSON.stringify(image)}}],volumes:[{name:'tls',secret:{secretName:target}}]}}}});
 const manifests = target => JSON.stringify(deployment(target));
 const mounted = get('mounted'); const history = get('history'); const rev = history.at(-1).revision;
+const visible = name => fs.existsSync(record(name));
 const ready = [{type:'Ready',status:'True'}];
-const metadata = uid => ({uid,annotations:{'deployment.kubernetes.io/revision':String(rev)}});
-const owner = (kind, uid) => [{kind,uid,name:'rs',controller:true}];
 if (bin === 'kubectl') {
   if (verb === 'get' && kind === 'namespace') out(process.env.EXPECTED_UID);
   else if (verb === 'get' && kind === 'secret') {
@@ -625,12 +625,11 @@ if (bin === 'kubectl') {
     } out({metadata:{name:args[3],uid:'new-secret-uid'},data});
   } else if (verb === 'create' && kind === '-f') {
     const secret = JSON.parse(fs.readFileSync(0, 'utf8')); put('secret-' + secret.metadata.name, secret); out('created');
-  } else if (verb === 'get' && kind === 'deployment') out({...deployment(mounted),metadata:metadata('deployment')});
-  else if (verb === 'get' && kind === 'pods') out({items:[{metadata:{uid:'pod-' + rev,ownerReferences:owner('ReplicaSet','rs-' + rev)},
-    spec:{...deployment(mounted).spec.template.spec,nodeName:'node'},status:{conditions:ready}}]});
-  else if (verb === 'get' && kind === 'rs') out({metadata:{...metadata('rs-' + rev),ownerReferences:owner('Deployment','deployment')}});
-  else if (verb === 'get' && kind === 'node') out({status:{conditions:ready}});
-  else if (verb !== 'rollout') throw Error(args.join(' '));
+  } else if (verb === 'get' && kind === 'deployment') out(deployment(mounted));
+  else if (verb === 'get' && kind === 'pods') out({items:[{metadata:{uid:'pod-' + rev + '-' + mounted},
+    spec:deployment(mounted).spec.template.spec,status:{phase:'Running',conditions:ready}},
+    ...(visible('evicted') ? [{metadata:{uid:'evicted-pod'},status:{phase:'Failed',reason:'Evicted'}}] : [])]});
+  else throw Error(args.join(' '));
 } else if (verb === 'history') out(history.map(({target,...item}) => item));
 else if (verb === 'show' && kind === 'chart') out({name:'producer',version:'0.9.0'});
 else if (verb === 'get' && kind === 'metadata') out({chart:'producer',version:'0.9.0'});
@@ -640,10 +639,23 @@ else if (verb === 'upgrade' || verb === 'rollback') {
   const target = verb === 'upgrade' ? opt('--set-string').split('=')[1] : history[0].target;
   if (args.includes('--dry-run=server')) out({manifest:manifests(target)});
   else {
-    history.at(-1).status = 'superseded';
-    history.push({revision:rev + 1,status:'deployed',chart:'producer-0.9.0',target,
-      description:verb === 'upgrade' ? opt('--description') : 'Rollback to ' + name});
-    put('history', history); put('mounted',target);
+    const fault = visible(verb + '-fault') ? get(verb + '-fault') : '';
+    const step = {revision:rev + 1,status:'deployed',chart:'producer-0.9.0',target,
+      description:verb === 'upgrade' ? 'Upgrade complete' : 'Rollback to ' + name};
+    const finish = () => { history[history.length - 2].status = 'superseded'; put('history', history); };
+    history.push(step); put('mounted',target);
+    if (fault && verb === 'upgrade') {
+      put('history', [...history.slice(0, -1), {...step,status:'pending-upgrade',description:'Preparing upgrade'}]);
+      if (fault === 'kill') process.kill(process.pid, 'SIGKILL');
+      else {
+        put('helm-parent', process.ppid);
+        const timer = setInterval(() => { if (visible('finish-upgrade')) { clearInterval(timer); finish(); } }, 40);
+        setTimeout(() => { if (!visible('finish-upgrade')) { clearInterval(timer); process.exitCode=1; } }, 12_000).unref();
+      }
+    } else if (fault === 'timeout') {
+      put('history', [...history.slice(0, -1), {...step,status:'failed',description:'Release "observer" failed: context deadline exceeded'}]);
+      process.stderr.write('Error: release observer failed: context deadline exceeded\\n'); process.exitCode=1;
+    } else finish();
   }
 } else throw Error(args.join(' '));
 `
@@ -653,19 +665,21 @@ else if (verb === 'upgrade' || verb === 'rollback') {
         // pg sends BEGIN and COMMIT as simple-query messages on this plaintext socket.
         const db = new URL(runtimeUrl)
         const sockets = new Set()
-        let fault = '', landed = 0
+        let fault = '', landed = 0, releaseCommit, probesWhileHeld = 0
         const proxy = createTcpServer(front => {
           const back = connect(Number(db.port || 5432), db.hostname)
-          let writing = false, dropping = false
-          for (const socket of [front, back]) {
-            sockets.add(socket)
-            socket.on('error', () => { front.destroy(); back.destroy() })
-            socket.on('close', () => { sockets.delete(socket); front.destroy(); back.destroy() })
-          }
+          let writing = false, dropping = false, detached = false, submitted = false
+          sockets.add(front).add(back)
+          front.on('error', () => front.destroy())
+          back.on('error', () => back.destroy())
+          front.on('close', () => { sockets.delete(front); if (!detached) back.destroy() })
+          back.on('close', () => { sockets.delete(back); front.destroy() })
           front.on('data', async data => {
             const query = data[0] === 0x51 ? data.subarray(5, -1).toString() : ''
+            if (query.includes('AS other_sessions') && releaseCommit) probesWhileHeld++
             if (query.endsWith('READ WRITE')) {
               writing = true
+              if (fault === 'before-write') { fault = ''; front.destroy(); return }
               if (fault === 'publish') {
                 fault = ''
                 front.pause()
@@ -673,10 +687,22 @@ else if (verb === 'upgrade' || verb === 'rollback') {
                 front.resume()
               }
             }
-            if (writing && fault === 'drop' && query === 'COMMIT') { fault = ''; dropping = true }
+            if (writing && query === 'COMMIT') {
+              if (fault === 'before-commit') { fault = ''; front.destroy(); return }
+              if (fault === 'drop') { fault = ''; dropping = true }
+              if (fault === 'late') {
+                fault = ''; detached = true
+                releaseCommit = () => { releaseCommit = undefined; submitted = true; back.write(data) }
+                front.destroy(); return
+              }
+            }
             back.write(data)
           })
-          back.on('data', data => { if (dropping) front.destroy(); else front.write(data) })
+          back.on('data', data => {
+            if (submitted) back.end()
+            else if (dropping) front.destroy()
+            else if (!detached) front.write(data)
+          })
         })
         await new Promise(done => proxy.listen(0, '127.0.0.1', done))
         onTestFinished(async () => { for (const socket of sockets) socket.destroy(); await new Promise(done => proxy.close(done)) })
@@ -702,47 +728,139 @@ else if (verb === 'upgrade' || verb === 'rollback') {
         const now = new Date(Date.now() - 10_000).toISOString(), end = new Date(Date.now() + 900_000).toISOString()
         await ok(`approve_manifest '${now}' '${end}'`)
         const digest = createHash('sha256').update(readFileSync(join(work, 'approval.json'))).digest('hex')
-        await ok(`helm_forward ${digest}`)
-        const before = await json()
-        const staged = get('mounted')
-        const stagedSecret = get(`secret-${staged}`)
-        const newPem = Buffer.from(stagedSecret.data['tls.crt'], 'base64')
-        writeFileSync(file('joined-peer.crt'), newPem)
-        writeFileSync(file('joined-peer.key'), Buffer.from(stagedSecret.data['tls.key'], 'base64'), { mode: 0o600 })
-        fault = 'publish'
-        expect((await shell(`repin_forward ${digest}`)).stderr).toMatch(/operation ID does not match.*database was not changed/i)
-        expect(landed).toBe(204)
-        expect((await rowOf(clusterName)).peer_fingerprint).toBe(fp('old-peer'))
-        expect(await json()).not.toBe(before)
-        const afterPublication = await json()
-        if (scenario === 'lost commit') {
-          fault = 'drop'
-          expect((await shell(`repin_forward ${digest}`)).stderr).toMatch(/commit was not confirmed/i)
-          expect((await shell(`repin_forward ${digest}`)).stderr).toMatch(/resolve_pin/)
-          await ok(`resolve_pin forward ${digest}`)
-        } else await ok(`repin_forward ${digest}`)
-        expect(await json()).toBe(afterPublication)
-        expect(await submit('old-peer')).toBe(403)
-        expect(await submit('joined-peer')).toBe(204)
-        await ok(`baseline=$(jq -er .observedAt "$WORK/forward-outcome.json"); OBS_WAIT_SECONDS=0 wait_observation forward "$baseline"`)
-        const history = get('history')
-        put('history', [...history, release(7, 'deployed', 'Rollback to 5', 'old')])
-        put('mounted', 'old')
-        expect((await shell(`helm_back ${digest}`)).code).toBe(1)
-        expect(get('history')).toHaveLength(3)
-        put('history', history)
-        put('mounted', staged)
-        await ok(`helm_back ${digest}`)
-        const beforeRollback = await json()
-        await ok(`repin_rollback ${digest}`)
-        expect(await json()).toBe(beforeRollback)
-        expect(await submit('joined-peer')).toBe(403)
+        const forward = `helm_forward ${digest}`, repin = `repin_forward ${digest}`, back = `go_back ${digest}`
+        const closed = `date() { if [[ "$*" == +%s ]]; then command date -d '+30 minutes' +%s; else command date "$@"; fi; }; `
+        const pin = async name => expect((await rowOf(clusterName)).peer_fingerprint).toBe(fp(name))
+        const fail = async (command, message) => {
+          const result = await shell(command)
+          expect(result.code).not.toBe(0)
+          if (message) expect(result.stderr).toMatch(message)
+        }
+        const status = async (state, next, prefix = '') => {
+          const result = await ok(`${prefix}rotation_status`)
+          expect(result).toContain(state)
+          expect(result).toContain(`Next: ${next}`)
+        }
+        let alreadyBack = false
+        if (scenario === 'baseline drift') {
+          put('mounted', 'drift')
+          await status('H=baseline (deployed) S=other P=old', 'go_back DIGEST')
+          await fail(forward)
+          await ok(back)
+          expect(get('history')).toHaveLength(2)
+          alreadyBack = true
+        } else if (scenario === 'killed Helm') {
+          put('upgrade-fault', 'kill')
+          await fail(forward)
+          expect(get('history')[0].status).toBe('deployed')
+          expect(get('history')[1].description).toBe('Preparing upgrade')
+          await status('H=ours (pending-upgrade) S=new P=old', 'go_back DIGEST')
+          await fail(repin)
+          await ok(back)
+          alreadyBack = true
+        } else if (scenario === 'killed helper') {
+          put('upgrade-fault', 'orphan')
+          const running = shell(forward)
+          await vi.waitFor(() => expect(get('helm-parent')).toBeGreaterThan(1), { timeout: 7000, interval: 30 })
+          process.kill(get('helm-parent'), 'SIGKILL')
+          try { await fail(back, /holds its lock/) } finally { put('finish-upgrade', true) }
+          expect((await running).code).not.toBe(0)
+          await status('H=ours (deployed) S=new P=old', 'repin_forward DIGEST')
+          await ok(back)
+          alreadyBack = true
+        } else {
+          if (scenario === 'normal') put('evicted', true)
+          await ok(forward)
+          if (scenario === 'window closes before pin') {
+            await status('H=ours (deployed) S=new P=old', 'go_back DIGEST', closed)
+            await fail(closed + repin)
+            await ok(closed + back)
+            alreadyBack = true
+          }
+        }
+
+        if (!alreadyBack) {
+          const staged = get('mounted'), secret = get(`secret-${staged}`)
+          writeFileSync(file('joined-peer.crt'), Buffer.from(secret.data['tls.crt'], 'base64'))
+          writeFileSync(file('joined-peer.key'), Buffer.from(secret.data['tls.key'], 'base64'), { mode: 0o600 })
+          const before = await json()
+          if (scenario === 'late commit') {
+            fault = 'late'
+            await fail(repin, /commit was not confirmed/i)
+            await pin('old-peer')
+            expect(await run('inspect', { environment: scope.environmentId, tenant: scope.tenantId, route: clusterName }, runtime))
+              .toMatchObject({ otherSessions: 1 })
+            const restore = shell(back)
+            try {
+              await vi.waitFor(() => expect(probesWhileHeld).toBeGreaterThanOrEqual(2), { timeout: 6500, interval: 20 })
+              expect(get('history')).toHaveLength(2)
+              expect(get('mounted')).toBe(staged)
+            } finally { releaseCommit?.() }
+            const result = await restore
+            expect(result.code, result.stderr).toBe(0)
+            expect(JSON.parse(result.stdout).direction).toBe('rollback')
+            expect(await json()).toBe(before)
+          } else {
+            if (scenario === 'normal') {
+              fault = 'publish'
+              await fail(repin, /operation ID does not match.*database was not changed/i)
+              expect(landed).toBe(204)
+              expect(await json()).not.toBe(before)
+            } else {
+              for (const mode of ['before-write', 'before-commit']) {
+                fault = mode
+                await fail(repin)
+                await pin('old-peer')
+                expect(await json()).toBe(before)
+              }
+            }
+            await pin('old-peer')
+            const beforePin = await json()
+            if (scenario === 'lost commits') {
+              fault = 'drop'
+              await fail(repin, /commit was not confirmed/i)
+              expect(await ok(repin)).toMatch(/already applied/)
+              const inferred = JSON.parse(readFileSync(join(work, 'forward-outcome.json')))
+              expect(inferred).toMatchObject({ attribution: 'unknown', manifestDigest: digest })
+              expect(inferred).not.toHaveProperty('operationId')
+            } else await ok(repin)
+            await pin('joined-peer')
+            expect(await json()).toBe(beforePin)
+            await status('H=ours (deployed) S=new P=new', 'wait_observation forward', closed)
+            expect(await submit('old-peer')).toBe(403)
+            expect(await submit('joined-peer')).toBe(204)
+            await ok('OBS_WAIT_SECONDS=0 wait_observation forward')
+
+            const history = get('history')
+            put('history', [...history, release(7, 'superseded', 'Foreign upgrade', 'foreign'), release(8, 'deployed', 'Rollback to 5', 'old')])
+            put('mounted', 'old')
+            await fail(back, /manual recovery/)
+            expect(get('history')).toHaveLength(4)
+            put('history', history)
+            put('mounted', staged)
+            const beforeRollback = await json()
+            if (scenario === 'normal') {
+              put('rollback-fault', 'timeout')
+              await fail(closed + back, /deadline exceeded/)
+              await status('H=baseline-incomplete (failed) S=old P=new', 'go_back DIGEST', closed)
+              await pin('joined-peer')
+              rmSync(join(dir, 'rollback-fault'))
+            }
+            await ok(closed + back)
+            expect(await json()).toBe(beforeRollback)
+          }
+          expect(await submit('joined-peer')).toBe(403)
+        }
+        const revisions = get('history').length, lastWrite = await revision()
+        await ok(closed + back)
+        expect(get('history')).toHaveLength(revisions)
+        expect(await revision()).toBe(lastWrite)
         expect(await submit('old-peer')).toBe(204)
-        await ok(`baseline=$(jq -er .observedAt "$WORK/rollback-outcome.json"); OBS_WAIT_SECONDS=0 wait_observation rollback "$baseline"`)
-        expect((await shell(`helm_forward ${digest}`)).code).toBe(1)
-        expect((await shell(`repin_forward ${digest}`)).code).toBe(1)
-        expect((await shell(`repin_rollback ${digest}`)).code).toBe(1)
-        expect((await rowOf(clusterName)).peer_fingerprint).toBe(fp('old-peer'))
+        await ok('OBS_WAIT_SECONDS=0 wait_observation back')
+        await status('H=baseline (deployed) S=old P=old', 'wait_observation back')
+        await fail(forward)
+        await fail(repin)
+        await pin('old-peer')
         expect(await audits()).toEqual([])
       }, 120_000)
 

@@ -25,514 +25,326 @@ row() (
     ' -- enrollment-row "$@"
 )
 
-stop() { printf 'Stop: %s\n' "$*" >&2; return 1; }
-
-save_rotation() (
-  set +x
-  local tmp
-  tmp=$(mktemp "$WORK/.state.XXXXXX") || return 1
-  trap 'rm -f -- "$tmp"' EXIT
-  declare -p WORK CONSOLE_KUBECONFIG TARGET_KUBECONFIG CONSOLE_NS DB DB_SECRET PGPORT NS OBS CHART CHART_SHA256 \
-    ENVIRONMENT TENANT ROUTE CLUSTER EXPECTED_UID INTENT OPERATOR CHANGE NEW_SECRET ID REV VERSION CHART_NAME IMAGE OLD_SECRET \
-    OLD_UID | while IFS= read -r declaration; do printf 'declare -g %s\n' "${declaration#declare }"; done > "$tmp" || return 1
-  mv -f -- "$tmp" "$WORK/state.sh"
-)
-
-write_record() (
-  local target=$1 tmp
-  tmp=$(mktemp "$WORK/.record.XXXXXX") || return 1
-  trap 'rm -f -- "$tmp"' EXIT
-  cat > "$tmp" && test -s "$tmp" || return 1
-  mv -fT -- "$tmp" "$target"
-)
-
+stop() { printf '%s: %s; run rotation_status.\n' "${ACTION:-${FUNCNAME[1]}}" "$*" >&2; return 1; }
 work_ok() {
   [[ "$WORK" == /* && -d "$WORK" && ! -L "$WORK" && "$(stat -c '%u %a' -- "$WORK")" == "$EUID 700" ]] ||
-    stop 'Use an absolute, operator-owned mode-0700 work directory.'
+    stop 'Use an absolute, operator-owned mode-0700 work directory'
+}
+locked() (
+  set +x; set -o pipefail; umask 077
+  local ACTION=$1 fd
+  shift
+  # The descriptor is inherited by Helm and the CLI: killing the shell alone does not release it.
+  work_ok && exec {fd}< "$WORK" && flock -n "$fd" || { stop 'WORK is invalid or another process still holds its lock'; return 1; }
+  "$@" || stop 'Checks did not complete; see any preceding diagnostic'
+)
+write_record() (
+  local tmp
+  tmp=$(mktemp "$WORK/.record.XXXXXX") || return 1
+  trap 'rm -f -- "$tmp"' EXIT
+  cat > "$tmp" && test -s "$tmp" && mv -fT -- "$tmp" "$WORK/$1"
+)
+save_rotation() {
+  declare -p WORK CONSOLE_KUBECONFIG TARGET_KUBECONFIG CONSOLE_NS DB DB_SECRET PGPORT NS OBS CHART CHART_SHA256 \
+    ENVIRONMENT TENANT ROUTE CLUSTER EXPECTED_UID INTENT OPERATOR CHANGE NEW_SECRET ID REV VERSION CHART_NAME IMAGE OLD_SECRET OLD_UID |
+    while IFS= read -r declaration; do printf 'declare -g %s\n' "${declaration#declare }"; done | write_record state.sh
 }
 
-locked() (
-  set +x
-  umask 077
-  local fd
-  work_ok && exec {fd}< "$WORK" && flock -n "$fd" || { stop 'Cannot lock the rotation directory.'; return 1; }
-  "$@"
-)
-
-prepare_rotation() { set +x; locked prepare && source "$WORK/state.sh"; }
-
+prepare_rotation() { set +x; locked prepare_rotation prepare && source "$WORK/state.sh"; }
 prepare() {
   local metadata values installed secret entries
-  entries=$(ls -A -- "$WORK") && [[ -z "$entries" ]] || stop 'Use a new, empty work directory.' || return 1
-  node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 10)) process.exit(1)' ||
-    stop 'Node 22.10 or newer is required.' || return 1
+  entries=$(ls -A -- "$WORK") && [[ -z "$entries" ]] || return 1
+  node -e 'const [m,n]=process.versions.node.split(".").map(Number); if (m<22 || (m===22 && n<10)) process.exit(1)' ||
+    { stop 'Node 22.10 or newer is required'; return 1; }
   ID=(--environment "$ENVIRONMENT" --tenant "$TENANT" --route "$ROUTE")
-  [[ "$(kt get namespace kube-system -o 'jsonpath={.metadata.uid}')" == "$EXPECTED_UID" ]] || stop "The target cluster UID differs." || return 1
-  installed=$(helm_latest) || return 1
-  [[ "$installed" =~ ^[1-9][0-9]*\ deployed$ ]] || stop "The latest Helm revision is not deployed." || return 1
-  REV=${installed% *}
-  metadata=$(ht get metadata "$OBS" -n "$NS" -o json) || return 1
-  VERSION=$(jq -er '.version | strings | select(length > 0)' <<< "$metadata") || return 1
-  CHART_NAME=$(jq -er '.chart | strings | select(length > 0)' <<< "$metadata") || return 1
-  values=$(ht get values "$OBS" -n "$NS" --revision "$REV" -o json) || return 1
-  OLD_SECRET=$(jq -er '.tls.existingSecret | strings | select(length > 0)' <<< "$values") || return 1
-  IMAGE=$(jq -er '.image | strings | select(test("@sha256:[0-9a-f]{64}$"))' <<< "$values") || return 1
-  NEW_SECRET="outbound-leaf-$(openssl rand -hex 12)" || return 1
-  chart_ok || return 1
-  helm_manifest "$REV" | write_record "$WORK/manifest-before.yaml" || return 1
-  secret=$(secret_read "$OLD_SECRET") || return 1
-  OLD_UID=$(printf '%s' "$secret" | jq -er '.metadata.uid | strings | select(length > 0)') || return 1
-  printf '%s' "$secret" | secret_field tls.crt | write_record "$WORK/old.crt" || return 1
-  printf '%s' "$secret" | secret_field client-ca.crt | write_record "$WORK/receiver-ca.crt" || return 1
-  inspection | write_record "$WORK/inspect-before.json" || return 1
-  at_baseline && old_secret 600 && pin_is "$WORK/old.crt" && save_rotation
+  [[ "$(kt get namespace kube-system -o 'jsonpath={.metadata.uid}')" == "$EXPECTED_UID" ]] || { stop 'Target cluster UID differs'; return 1; }
+  installed=$(ht history "$OBS" -n "$NS" -o json | jq -er 'max_by(.revision) | "\(.revision) \(.status)"') &&
+    [[ "$installed" =~ ^([1-9][0-9]*)\ deployed$ ]] || { stop 'Latest Helm revision is not deployed'; return 1; }
+  REV=${BASH_REMATCH[1]}
+  metadata=$(ht get metadata "$OBS" -n "$NS" -o json) && VERSION=$(jq -er '.version | strings' <<< "$metadata") &&
+    CHART_NAME=$(jq -er '.chart | strings' <<< "$metadata") && values=$(ht get values "$OBS" -n "$NS" --revision "$REV" -o json) &&
+    OLD_SECRET=$(jq -er '.tls.existingSecret | strings | select(length > 0)' <<< "$values") &&
+    IMAGE=$(jq -er '.image | strings | select(test("@sha256:[0-9a-f]{64}$"))' <<< "$values") &&
+    NEW_SECRET="outbound-leaf-$(openssl rand -hex 12)" && chart_ok && helm_manifest "$REV" | write_record manifest-before.yaml || return 1
+  secret=$(secret_read "$OLD_SECRET") && OLD_UID=$(jq -er '.metadata.uid | strings | select(length > 0)' <<< "$secret") &&
+    secret_field tls.crt <<< "$secret" | write_record old.crt && secret_field client-ca.crt <<< "$secret" | write_record receiver-ca.crt || return 1
+  facts && [[ "$H/$S/$P" == baseline/old/old ]] && old_secret 600 && save_rotation
 }
 
 secret_read() { kt -n "$NS" get secret "$1" -o json; }
 secret_field() { jq -er --arg key "$1" '.data[$key] | strings | select(length > 0)' | base64 -d; }
 fp() { openssl x509 -in "$1" -noout -fingerprint -sha256 | cut -d= -f2; }
-
-# Do not print or write the key. Parse the same Secret object for every check.
+leaf_live() {
+  local start
+  start=$(openssl x509 -in "$1" -noout -startdate) && [[ "$start" == notBefore=?* ]] &&
+    start=$(date -u -d "${start#notBefore=}" +%s) && (( start <= $(date +%s) )) &&
+    openssl x509 -in "$1" -noout -checkend "${2:-0}" >/dev/null
+}
 check_secret() (
   set +x
-  local secret cert_key private_key ca actual
-  secret=$(secret_read "$1") || return 1
-  actual=$(printf '%s' "$secret" | secret_field tls.crt) || return 1
-  [[ "$actual" == "$(<"$2")" ]] || stop "Secret $1 has a different certificate." || return 1
-  printf '%s' "$secret" | jq -e --arg uid "$3" '.metadata.uid == $uid' > /dev/null || stop "Secret $1 was replaced." || return 1
-  cert_key=$(openssl x509 -in "$2" -noout -pubkey) || return 1
-  private_key=$(printf '%s' "$secret" | secret_field tls.key | openssl pkey -passin pass: -pubout 2>/dev/null) ||
-    { stop "Secret $1 has no usable key."; return 1; }
-  [[ "$cert_key" == "$private_key" ]] || stop "Secret $1 has a mismatched key." || return 1
-  ca=$(printf '%s' "$secret" | secret_field client-ca.crt) || return 1
-  [[ "$ca" == "$(<"$WORK/receiver-ca.crt")" ]] || stop "Secret $1 has different receiver trust." || return 1
-  if [[ "$1" == "$NEW_SECRET" ]]; then printf '%s' "$secret" | jq -e '.immutable == true' > /dev/null; fi
+  local secret cert_key private_key actual ca
+  secret=$(secret_read "$1") && actual=$(secret_field tls.crt <<< "$secret") && [[ "$actual" == "$(<"$2")" ]] &&
+    jq -e --arg uid "$3" '.metadata.uid == $uid' <<< "$secret" >/dev/null &&
+    cert_key=$(openssl x509 -in "$2" -noout -pubkey) && private_key=$(secret_field tls.key <<< "$secret" | openssl pkey -passin pass: -pubout 2>/dev/null) &&
+    [[ "$cert_key" == "$private_key" ]] && ca=$(secret_field client-ca.crt <<< "$secret") && [[ "$ca" == "$(<"$WORK/receiver-ca.crt")" ]] &&
+    { [[ "$1" != "$NEW_SECRET" ]] || jq -e '.immutable == true' <<< "$secret" >/dev/null; } || stop "Secret $1 failed its UID, certificate, key, CA or immutability check"
 )
-
-new_secret() {
-  local uid
-  uid=$(cat "$WORK/new-secret-uid") && [[ -n "$uid" ]] || return 1
-  check_secret "$NEW_SECRET" "$WORK/new.crt" "$uid"
-}
-
-stage_leaf() { locked stage; }
-
+old_secret() { check_secret "$OLD_SECRET" "$WORK/old.crt" "$OLD_UID" && leaf_live "$WORK/old.crt" "${1:-0}"; }
+new_secret() { [[ -s "$WORK/new-secret-uid" ]] && check_secret "$NEW_SECRET" "$WORK/new.crt" "$(<"$WORK/new-secret-uid")" && leaf_live "$WORK/new.crt"; }
+stage_leaf() { locked stage_leaf stage; }
 stage() (
   local found key uid
-  [[ ! -e "$WORK/phase.json" ]] && at_baseline && old_secret && pin_is "$WORK/old.crt" || return 1
+  [[ ! -e "$WORK/approval.json" && ! -e "$WORK/back-started" ]] && facts && [[ "$H/$S/$P" == baseline/old/old ]] && old_secret || return 1
   found=$(kt -n "$NS" get secret "$NEW_SECRET" --ignore-not-found -o name) || return 1
-  if [[ -n "$found" ]]; then
-    # After a lost create response, the public leaf is still available to verify the immutable Secret.
-    [[ -s "$WORK/new.crt" ]] || stop "The replacement Secret exists without a saved certificate." || return 1
-  else
-    [[ ! -e "$WORK/new-secret-uid" ]] || stop "The recorded replacement Secret disappeared." || return 1
+  if [[ -z "$found" ]]; then
+    [[ ! -e "$WORK/new-secret-uid" ]] || { stop 'The recorded replacement Secret disappeared'; return 1; }
     key=$(openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -sha256 -nodes -days 30 \
-      -keyout /dev/stdout -out "$WORK/new.crt" -subj '/CN=OpenKubes Observer' \
-      -addext 'basicConstraints=critical,CA:FALSE' -addext 'extendedKeyUsage=clientAuth' \
-      -addext 'keyUsage=critical,digitalSignature') || return 1
-    printf '%s\n' "$key" |
-      kt -n "$NS" create secret generic "$NEW_SECRET" --type=kubernetes.io/tls --from-file=tls.key=/dev/stdin \
-        --from-file="tls.crt=$WORK/new.crt" --from-file="client-ca.crt=$WORK/receiver-ca.crt" --dry-run=client -o json |
+      -keyout /dev/stdout -out "$WORK/new.crt" -subj '/CN=OpenKubes Observer' -addext 'basicConstraints=critical,CA:FALSE' \
+      -addext 'extendedKeyUsage=clientAuth' -addext 'keyUsage=critical,digitalSignature') || return 1
+    printf '%s\n' "$key" | kt -n "$NS" create secret generic "$NEW_SECRET" --type=kubernetes.io/tls --from-file=tls.key=/dev/stdin \
+      --from-file="tls.crt=$WORK/new.crt" --from-file="client-ca.crt=$WORK/receiver-ca.crt" --dry-run=client -o json |
       jq '.immutable = true' | kt -n "$NS" create -f - || return 1
   fi
   if [[ ! -e "$WORK/new-secret-uid" ]]; then
-    uid=$(kt -n "$NS" get secret "$NEW_SECRET" -o 'jsonpath={.metadata.uid}') && [[ -n "$uid" ]] || return 1
-    check_secret "$NEW_SECRET" "$WORK/new.crt" "$uid" || return 1
-    printf '%s\n' "$uid" | write_record "$WORK/new-secret-uid" || return 1
+    [[ -s "$WORK/new.crt" ]] && uid=$(kt -n "$NS" get secret "$NEW_SECRET" -o 'jsonpath={.metadata.uid}') && [[ -n "$uid" ]] &&
+      check_secret "$NEW_SECRET" "$WORK/new.crt" "$uid" && write_record new-secret-uid <<< "$uid" || return 1
   fi
   new_secret
 )
 
+# Inspect counts other sessions before reading the row. Discard the row while a prior CLI might still commit.
 inspection() {
-  local observed
-  observed=$(row inspect "${ID[@]}") || return 1
+  local count until=$((SECONDS + 60))
+  while :; do
+    INSPECTED=$(row inspect "${ID[@]}") && count=$(jq -er '.otherSessions | numbers | select(. >= 0)' <<< "$INSPECTED") || return 1
+    (( count == 0 )) && break
+    (( SECONDS < until )) || { stop 'Another enrollment-row session did not finish within 60 seconds'; return 1; }
+    sleep 2 || return 1
+  done
   jq -e --arg uid "$EXPECTED_UID" --arg intent "$INTENT" --arg name "$CLUSTER" '
     (.serverVersion | startswith("16.")) and .method == "Outbound" and .phase == "activated" and
     .uid == $uid and .intent == $intent and .clusterName == $name and
-    (.peer | type == "string" and . != "none") and .pins == [.peer] and (.observedAt | type == "string")
-  ' <<< "$observed" > /dev/null || stop "The active enrollment identity or pin changed." || return 1
-  printf '%s\n' "$observed"
+    (.peer | type == "string" and . != "none") and .pins == [.peer] and (.observedAt | type == "string")' <<< "$INSPECTED" >/dev/null ||
+    { stop 'The active enrollment identity or pin changed'; return 1; }
+  printf '%s\n' "$INSPECTED"
 }
-
-pin_is() {
-  local inspected fingerprint
-  inspected=$(inspection) && fingerprint=$(fp "$1") && [[ -n "$fingerprint" ]] || return 1
-  jq -e --arg fp "$fingerprint" '.peer == $fp' <<< "$inspected" > /dev/null
+pin_state() {
+  local peer old new=''
+  INSPECTED=$(inspection) && peer=$(jq -er '.peer' <<< "$INSPECTED") && old=$(fp "$WORK/old.crt") || return 1
+  if [[ -s "$WORK/new.crt" ]]; then new=$(fp "$WORK/new.crt") || return 1; fi
+  case "$peer" in "$old") P=old ;; "$new") P=new ;; *) P=other ;; esac
 }
-
-running() {
-  kt -n "$NS" get deployment "$OBS" -o json | jq -e --arg image "$IMAGE" --arg secret "$1" '
-    any(.spec.template.spec.containers[]; .name == "producer" and .image == $image) and
-    any(.spec.template.spec.volumes[]; .name == "tls" and
-      (.secret.secretName == $secret or any(.projected.sources[]?; .secret.name == $secret)))' > /dev/null
-}
-
-helm_latest() {
-  ht history "$OBS" -n "$NS" -o json | jq -er 'max_by(.revision) | "\(.revision) \(.status)"'
-}
-
 helm_manifest() { ht get manifest "$OBS" -n "$NS" --revision "$1"; }
-
-revision_record() {
-  local revision=$1 manifest=$2 description=${3:-} rendered metadata hash
-  rendered=$(helm_manifest "$revision") && [[ "$rendered" == "$(<"$manifest")" ]] || return 1
-  metadata=$(ht history "$OBS" -n "$NS" -o json | jq -ceS --argjson revision "$revision" --arg chart "$CHART_NAME-$VERSION" \
-    --arg description "$description" 'map(select(.revision == $revision)) | if length == 1 then .[0] else error("revision is ambiguous") end |
-      select(.chart == $chart and ($description == "" or .description == $description)) | del(.status)') || return 1
-  hash=$(digest_file "$manifest") || return 1
-  jq -cS --arg hash "$hash" '. + {manifestDigest:$hash}' <<< "$metadata"
+helm_state() {
+  local history revision chart status rendered kind before expected=''
+  before=$(<"$WORK/manifest-before.yaml") && [[ -n "$before" ]] || return 1
+  if [[ -s "$WORK/manifest-expected.yaml" ]]; then expected=$(<"$WORK/manifest-expected.yaml"); fi
+  H=other H_STATUS=unknown H_REV=$((REV - 1))
+  history=$(ht history "$OBS" -n "$NS" -o json | jq -er --argjson rev "$REV" '
+    map(select(.revision >= $rev)) | sort_by(.revision)[] | "\(.revision) \(.chart) \(.status)"') || return 1
+  while read -r revision chart status; do
+    H_STATUS=$status
+    [[ "$revision" =~ ^[1-9][0-9]*$ ]] && (( revision == H_REV + 1 )) && [[ "$chart" == "$CHART_NAME-$VERSION" ]] || { H=other; return 0; }
+    rendered=$(helm_manifest "$revision") || return 1
+    case "$rendered" in
+      "$before") kind=baseline ;;
+      "$expected") [[ -n "$expected" && "$revision" != "$REV" ]] || { H=other; return 0; }; kind=ours ;;
+      *) H=other; return 0 ;;
+    esac
+    H=$kind H_REV=$revision
+  done <<< "$history"
+  if [[ "$H" == baseline && "$H_STATUS" != deployed ]]; then H=baseline-incomplete; fi
 }
-
-# Helm can update an older revision's status, so attest its stable metadata and manifest separately.
-revision_matches() {
-  local record
-  [[ -s "$WORK/helm-$1.json" ]] && record=$(revision_record "$@") && [[ "$record" == "$(<"$WORK/helm-$1.json")" ]]
+TLS_FILTER='def tls: [.volumes[]? | select(.name == "tls") | .secret.secretName // (.projected.sources[]? | .secret.name // empty)];'
+deployment_state() {
+  local mounted
+  mounted=$(kt -n "$NS" get deployment "$OBS" -o json | jq -cr --arg image "$IMAGE" "$TLS_FILTER"'
+    .spec.template.spec | select([.containers[] | select(.name=="producer") | .image] == [$image]) | tls' | jq -ec '.') ||
+    { stop 'Cannot read Deployment with the recorded producer image'; return 1; }
+  case "$mounted" in "[\"$OLD_SECRET\"]") S=old ;; "[\"$NEW_SECRET\"]") S=new ;; *) S=other ;; esac
 }
+facts() { helm_state && deployment_state && pin_state; }
 
-helm_ours() { revision_matches "$((REV + 1))" "$WORK/manifest-expected.yaml"; }
-
-rollback_chain() {
-  local n
-  helm_ours || return 1
-  for ((n=REV+2; n <= $1; n++)); do
-    revision_matches "$n" "$WORK/manifest-before.yaml" || return 1
-  done
-}
-
-at_baseline() {
-  local latest revision
-  latest=$(helm_latest) && [[ "$latest" =~ ^([1-9][0-9]*)\ deployed$ ]] || return 1
-  revision=${BASH_REMATCH[1]}
-  if (( revision == REV )); then
-    revision_record "$REV" "$WORK/manifest-before.yaml" >/dev/null || return 1
-  else
-    (( revision >= REV + 2 )) && rollback_chain "$revision" || return 1
-  fi
-  running "$OLD_SECRET"
-}
-
-rollout_ready() {
-  running "$1" && kt -n "$NS" rollout status "deployment/$OBS" --timeout=90s && running "$1"
-}
-
-helm_ready() {
-  [[ "$(helm_latest)" == "$((REV + 1)) deployed" ]] && helm_ours && new_secret && rollout_ready "$NEW_SECRET"
-}
-
-upgrade() {
-  ht upgrade "$OBS" "$CHART" -n "$NS" --reuse-values --set-string "tls.existingSecret=$NEW_SECRET" \
-    --no-hooks "$@"
-}
-
+upgrade() { ht upgrade "$OBS" "$CHART" -n "$NS" --reuse-values --set-string "tls.existingSecret=$NEW_SECRET" --no-hooks --history-max 0 "$@"; }
 chart_ok() {
   local metadata
-  printf '%s  %s\n' "$CHART_SHA256" "$CHART" | sha256sum -c --status || return 1
-  metadata=$(ht show chart "$CHART") || return 1
+  printf '%s  %s\n' "$CHART_SHA256" "$CHART" | sha256sum -c --status && metadata=$(ht show chart "$CHART") || return 1
   node --input-type=module -e '
-    import { readFileSync } from "node:fs"
-    import yaml from "js-yaml"
-    const chart = yaml.load(readFileSync(0, "utf8"))
+    import { readFileSync } from "node:fs"; import yaml from "js-yaml"
+    const chart = yaml.load(readFileSync(0,"utf8"))
     if (chart.name !== process.argv[1] || chart.version !== process.argv[2]) process.exit(1)
   ' "$CHART_NAME" "$VERSION" <<< "$metadata"
 }
-
 preview() {
-  chart_ok && new_secret || return 1
-  upgrade --dry-run=server --hide-secret -o json | jq -er '.manifest | strings | select(length > 0)' |
-    write_record "$WORK/manifest-expected.yaml" || return 1
-  # Normalize only the expected volume reference and pod-template checksum, then compare all manifests.
-  node --input-type=module - "$WORK" "$NS" "$OBS" "$OLD_SECRET" "$NEW_SECRET" <<'NODE'
+  local rendered
+  chart_ok && new_secret && rendered=$(upgrade --dry-run=server --hide-secret -o json | jq -er '.manifest | strings | select(length > 0)') || return 1
+  node --input-type=module - "$WORK" "$NS" "$OBS" "$OLD_SECRET" "$NEW_SECRET" 3<<< "$rendered" <<'NODE' || return 1
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import yaml from 'js-yaml'
-const [work, namespace, deployment, oldSecret, newSecret] = process.argv.slice(2)
-function normalized(file, expected) {
-  const manifests = yaml.loadAll(readFileSync(`${work}/${file}`, 'utf8')).filter(Boolean)
-  const matching = manifests.filter(value => value.kind === 'Deployment' && value.metadata.name === deployment &&
-    (value.metadata.namespace ?? namespace) === namespace)
-  assert.equal(matching.length, 1)
-  const template = matching[0].spec.template
-  const tls = template.spec.volumes.filter(volume => volume.name === 'tls')
-  assert.equal(tls.length, 1)
-  if (tls[0].secret) {
-    assert.equal(tls[0].secret.secretName, expected)
-    tls[0].secret.secretName = oldSecret
-  } else {
-    const sources = tls[0].projected.sources.filter(source => source.secret)
-    assert.equal(sources.length, 1)
-    assert.equal(sources[0].secret.name, expected)
-    sources[0].secret.name = oldSecret
-  }
-  delete template.metadata.annotations?.['openkubes.io/settings']
-  return manifests
+const [work, ns, name, oldSecret, newSecret] = process.argv.slice(2)
+function normalized(text, expected) {
+  const resources = yaml.loadAll(text).filter(Boolean)
+  const deployments = resources.filter(x => x.kind === 'Deployment' && x.metadata.name === name && (x.metadata.namespace ?? ns) === ns)
+  assert.equal(deployments.length, 1)
+  const { metadata, spec } = deployments[0].spec.template
+  const volumes = spec.volumes.filter(volume => volume.name === 'tls')
+  assert.equal(volumes.length, 1)
+  const [volume] = volumes
+  const refs = volume.secret ? [volume.secret] : volume.projected.sources.flatMap(source => source.secret ?? [])
+  assert.equal(refs.length, 1)
+  const key = volume.secret ? 'secretName' : 'name'
+  assert.equal(refs[0][key], expected)
+  refs[0][key] = oldSecret
+  delete metadata.annotations?.['openkubes.io/settings']
+  return resources
 }
-try {
-  assert.deepEqual(normalized('manifest-before.yaml', oldSecret), normalized('manifest-expected.yaml', newSecret))
-} catch { console.error('Stop: rendered change exceeds the allowed TLS Secret name and settings checksum.'); process.exit(1) }
+try { assert.deepEqual(normalized(readFileSync(`${work}/manifest-before.yaml`, 'utf8'), oldSecret), normalized(readFileSync(3, 'utf8'), newSecret)) }
+catch { console.error('Rendered change exceeds the allowed TLS Secret name and settings checksum.'); process.exit(1) }
 NODE
+  write_record manifest-expected.yaml <<< "$rendered"
 }
 
-leaf_live() {
-  local start
-  start=$(openssl x509 -in "$1" -noout -startdate) && start=$(date -u -d "${start#notBefore=}" +%s) &&
-    [[ "$start" =~ ^[0-9]+$ ]] && (( start <= $(date +%s) )) &&
-    openssl x509 -in "$1" -noout -checkend "${2:-0}" > /dev/null
-}
-
-old_secret() {
-  check_secret "$OLD_SECRET" "$WORK/old.crt" "$OLD_UID" && leaf_live "$WORK/old.crt" "${1:-0}"
-}
-
-live_secrets() { new_secret && leaf_live "$WORK/new.crt" && old_secret "${1:-0}"; }
-
+iso() { [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$ ]] && date -u -d "$1" "+$2"; }
+# Two Helm waits, two Pod drains, observation and checks before the original cutover budget elapses.
+ROTATION_RESERVE_SECONDS=480
 digest_file() { sha256sum < "$1" | cut -d ' ' -f1; }
-
-iso() {
-  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$ ]] &&
-    date -u -d "$1" "+$2"
+approval() { [[ "$1" =~ ^[a-f0-9]{64}$ && "$1" == "$(digest_file "$WORK/approval.json")" ]] || stop 'Supply the saved manifest SHA-256 approved on the ticket'; }
+read_window() {
+  WINDOW_START=$(jq -er '.window.start' "$WORK/approval.json") && WINDOW_START=$(iso "$WINDOW_START" %s) &&
+    WINDOW_CLOSE=$(jq -er '.window.closes' "$WORK/approval.json") && WINDOW_CLOSE=$(iso "$WINDOW_CLOSE" %s) && WINDOW_NOW=$(date +%s)
 }
-
-# Two 90s Helm waits, two 60s Pod drain waits, 120s observation, and 60s for checks.
-readonly ROTATION_RESERVE_SECONDS=480
-
-repin_args() {
-  REPIN=("${ID[@]}" --uid "$EXPECTED_UID" --intent "$INTENT" --cluster-name "$CLUSTER" --operator "$OPERATOR"
-    --change "$CHANGE" --direction "$1" --from-cert "$WORK/$2.crt" --to-cert "$WORK/$3.crt")
-}
-
-approve_manifest() { locked make_manifest "$@"; }
-
+window_open() { read_window && (( WINDOW_NOW >= WINDOW_START && WINDOW_NOW < WINDOW_CLOSE && WINDOW_CLOSE - WINDOW_NOW >= ${1:-0} )); }
+repin_args() { REPIN=("${ID[@]}" --uid "$EXPECTED_UID" --intent "$INTENT" --cluster-name "$CLUSTER" --operator "$OPERATOR"
+  --change "$CHANGE" --direction "$1" --from-cert "$WORK/$2.crt" --to-cert "$WORK/$3.crt"); }
+normalize_plan() { jq -ceS 'del(.operationId,.databaseTime,.observedAt)'; }
+approve_manifest() { locked approve_manifest make_manifest "$@"; }
 make_manifest() {
-  local start end plan normalized
-  [[ ! -e "$WORK/phase.json" ]] || return 1
-  start=$(iso "$1" %s) && end=$(iso "$2" %s) && (( end - start >= ROTATION_RESERVE_SECONDS && end > $(date +%s) )) ||
-    { stop 'Supply a future-ending ISO change window with enough time for recovery.'; return 1; }
-  at_baseline && live_secrets && pin_is "$WORK/old.crt" || return 1
+  local start close plan
+  [[ ! -e "$WORK/approval.json" && ! -e "$WORK/back-started" ]] && start=$(iso "$1" %s) && close=$(iso "$2" %s) &&
+    (( close - start >= ROTATION_RESERVE_SECONDS && close > $(date +%s) )) ||
+    { stop 'Need an unused approval and a valid ISO window with enough time'; return 1; }
+  facts && [[ "$H/$S/$P" == baseline/old/old ]] && old_secret && new_secret ||
+    { stop 'Approval requires baseline Helm, old pin and the two verified Secrets'; return 1; }
   repin_args forward old new
-  plan=$(row repin-plan "${REPIN[@]}") && normalized=$(normalize_plan <<< "$plan") || return 1
-  jq -enS --arg start "$1" --arg end "$2" --argjson forward "$normalized" '
-    {format:1,window:{start:$start,end:$end},forward:$forward,
-      rollback:($forward | .direction="rollback" | .from as $from | .from=.to | .to=$from)}' |
-    write_record "$WORK/approval.json" || return 1
+  plan=$(row repin-plan "${REPIN[@]}" | normalize_plan) && jq -enS --arg start "$1" --arg closes "$2" --argjson forward "$plan" '
+    {format:2,window:{start:$start,closes:$closes},returnUntil:$forward.from.expiresAt,forward:$forward,
+      rollback:($forward | .direction="rollback" | .from as $from | .from=.to | .to=$from)}' | write_record approval.json || return 1
   cat "$WORK/approval.json" && sha256sum -- "$WORK/approval.json"
 }
 
-normalize_plan() { jq -ceS 'del(.operationId,.databaseTime,.observedAt)'; }
-
-approved_plan() {
-  local direction=$1 plan normalized approved
-  shift
-  repin_args "$direction" "$@"
-  plan=$(row repin-plan "${REPIN[@]}") && normalized=$(normalize_plan <<< "$plan") &&
-    approved=$(jq -ceS --arg direction "$direction" '.[$direction]' "$WORK/approval.json") &&
-    [[ "$normalized" == "$approved" ]] || stop 'The fresh plan does not match the approved record.' || return 1
-  printf '%s\n' "$plan"
-}
-
-approval() {
-  local actual saved
-  DIGEST=$1
-  actual=$(digest_file "$WORK/approval.json") && [[ "$DIGEST" =~ ^[a-f0-9]{64}$ && "$DIGEST" == "$actual" ]] ||
-    { stop 'Supply the SHA-256 of the saved manifest approved on the change ticket.'; return 1; }
-  if [[ -e "$WORK/phase.json" ]]; then
-    saved=$(jq -er '.digest' "$WORK/phase.json") && [[ "$saved" == "$DIGEST" ]] || return 1
-    PHASE=$(jq -er '.phase' "$WORK/phase.json") || return 1
-  else
-    PHASE=approved
-  fi
-}
-
-window_open() {
-  local start end now
-  start=$(jq -er '.window.start' "$WORK/approval.json") && start=$(iso "$start" %s) &&
-    end=$(jq -er '.window.end' "$WORK/approval.json") && end=$(iso "$end" %s) && now=$(date +%s) &&
-    (( now >= start && now < end && end - now >= ${1:-0} )) || stop 'The approved window is closed or has too little time left.'
-}
-
-phase() {
-  jq -cn --arg digest "$DIGEST" --arg phase "$1" '{digest:$digest,phase:$phase}' | write_record "$WORK/phase.json"
-}
-
-pods() { kt -n "$NS" get pods -l "app.kubernetes.io/instance=$OBS" -o json; }
-
-remember_pods() {
-  # A retry can already be running the correct Pod. Only Pods mounting the opposite Secret must disappear.
-  local target=$1 previous='[]'
-  if [[ -e "$WORK/pods-$target.json" ]]; then previous=$(<"$WORK/pods-$target.json"); fi
-  pods | jq -ce --arg secret "$target" --argjson previous "$previous" '
-    $previous + [.items[] | select(any(.spec.volumes[]?; .name == "tls" and
-      (.secret.secretName == $secret or any(.projected.sources[]?; .secret.name == $secret))) | not) |
-      {uid:.metadata.uid,node:.spec.nodeName} | select(.uid | type == "string" and length > 0)] | unique' | write_record "$WORK/pods-$target.json"
-}
-
-publisher_ready() {
-  local found deployment rs owner node nodes previous
-  previous=$(<"$WORK/pods-$1.json") || return 1
-  found=$(pods) && jq -e --arg secret "$1" --argjson previous "$previous" '
-    .items | length == 1 and (.[0] | .metadata.uid as $uid | ($uid | type == "string" and length > 0) and
-      (all($previous[]; .uid != $uid)) and .metadata.deletionTimestamp == null and
-      any(.status.conditions[]?; .type == "Ready" and .status == "True") and any(.spec.volumes[]?; .name == "tls" and
-        (.secret.secretName == $secret or any(.projected.sources[]?; .secret.name == $secret))))' <<< "$found" >/dev/null || return 1
-  owner=$(jq -ce '.items[0].metadata.ownerReferences[] | select(.controller == true and .kind == "ReplicaSet")' <<< "$found") &&
-    rs=$(jq -er '.name' <<< "$owner") && rs=$(kt -n "$NS" get rs "$rs" -o json) &&
-    deployment=$(kt -n "$NS" get deployment "$OBS" -o json) || return 1
-  jq -e --argjson owner "$owner" --argjson deployment "$deployment" '
-    .metadata.uid == $owner.uid and .metadata.deletionTimestamp == null and
-    (.metadata.annotations["deployment.kubernetes.io/revision"] | strings | length > 0) and
-    .metadata.annotations["deployment.kubernetes.io/revision"] == $deployment.metadata.annotations["deployment.kubernetes.io/revision"] and
-    any(.metadata.ownerReferences[]?; .controller == true and .kind == "Deployment" and .uid == $deployment.metadata.uid)' <<< "$rs" >/dev/null || return 1
-  node=$(jq -er '.items[0].spec.nodeName | strings | select(length > 0)' <<< "$found") &&
-    nodes=$(jq -er --arg node "$node" '([$node] + [.[].node | strings | select(length > 0)]) | unique[]' <<< "$previous") || return 1
-  while IFS= read -r node; do
-    kt get node "$node" -o json | jq -e 'any(.status.conditions[]?; .type == "Ready" and .status == "True")' >/dev/null || return 1
-  done <<< "$nodes"
-}
-
-wait_publisher() {
-  local deadline=$((SECONDS + 60))
-  while ! publisher_ready "$1"; do
-    (( SECONDS < deadline )) || { stop 'The old publisher did not drain or the replacement is not Ready on a reachable node.'; return 1; }
+active_pods() { kt -n "$NS" get pods -l "app.kubernetes.io/instance=$OBS" -o json | jq -ec '[.items[] | select(.status.phase != "Failed" and .status.phase != "Succeeded")]'; }
+pod_ready() { jq -er --arg secret "$1" --argjson previous "${2:-[]}" "$TLS_FILTER"'
+  select(length == 1) | .[0] | .metadata.uid as $uid | select(($uid | strings | length > 0) and .metadata.deletionTimestamp == null and
+    all($previous[]; . != $uid) and any(.status.conditions[]?; .type == "Ready" and .status == "True") and (.spec | tls == [$secret])) | $uid'; }
+drain() {
+  local limit=$((SECONDS + 60)) previous='[]'
+  if [[ -e "$WORK/$2-pods.json" ]]; then previous=$(<"$WORK/$2-pods.json"); fi
+  while ! active_pods | pod_ready "$1" "$previous" >/dev/null; do
+    (( SECONDS < limit )) || { stop 'Publisher did not drain to one Ready Pod mounting the expected Secret'; return 1; }
     sleep 2 || return 1
   done
 }
 
-helm_forward() { locked switch_forward "$@"; }
-
+rotation_status() { locked rotation_status status_facts; }
+status_facts() {
+  local window=unrecorded next='manual recovery (see runbook)'
+  facts || return 1
+  if [[ -s "$WORK/approval.json" ]]; then
+    read_window || return 1
+    if (( WINDOW_NOW < WINDOW_START )); then window=not-started
+    elif (( WINDOW_NOW >= WINDOW_CLOSE )); then window=closed; else window=open; fi
+  fi
+  if [[ "$H" != other && "$P" != other && ( "$S" != other || "$H" == baseline ) ]]; then
+    case "$H/$S/$P" in
+      baseline/old/old)
+        if [[ -e "$WORK/back-started" ]]; then next='wait_observation back'
+        elif [[ ! -s "$WORK/new-secret-uid" ]]; then next=stage_leaf
+        elif [[ "$window" == unrecorded ]]; then next='approve_manifest WINDOW_START WINDOW_CLOSE'
+        elif [[ "$window" == not-started ]]; then next='rotation_status (at window start)'
+        elif window_open "$ROTATION_RESERVE_SECONDS"; then next='helm_forward DIGEST'; else next='go_back DIGEST'; fi ;;
+      ours/new/new) if [[ "$H_STATUS" == deployed && ! -e "$WORK/back-started" ]]; then next='wait_observation forward'; else next='go_back DIGEST'; fi ;;
+      ours/new/old) if [[ "$H_STATUS" == deployed && "$window" == open && ! -e "$WORK/back-started" ]]; then next='repin_forward DIGEST'; else next='go_back DIGEST'; fi ;;
+      *) next='go_back DIGEST' ;;
+    esac
+  fi
+  printf 'H=%s (%s) S=%s P=%s window=%s\n' "$H" "$H_STATUS" "$S" "$P" "$window"
+  if [[ "$window" != unrecorded ]]; then jq -r '.window | "Window: \(.start) to \(.closes)"' "$WORK/approval.json" || return 1; fi
+  printf 'Next: %s\n' "$next"
+}
+helm_forward() { locked helm_forward switch_forward "$@"; }
 switch_forward() {
-  local result=0 latest record description="Outbound rotation $1"
-  approval "$1" && [[ "$PHASE" == approved && "$(helm_latest)" == "$REV deployed" ]] &&
-    at_baseline && pin_is "$WORK/old.crt" && preview && remember_pods "$NEW_SECRET" &&
-    pin_is "$WORK/old.crt" && approved_plan forward old new >/dev/null && [[ "$(helm_latest)" == "$REV deployed" ]] && phase approved &&
-    live_secrets "$ROTATION_RESERVE_SECONDS" && window_open "$ROTATION_RESERVE_SECONDS" && phase helm-forward || return 1
-  upgrade --description "$description" --wait --timeout 90s || result=$?
-  latest=$(helm_latest) && [[ "${latest% *}" == "$((REV + 1))" ]] || return 1
-  # Failed Helm upgrades can replace the description with their error text.
-  if [[ "$latest" == *' failed' ]]; then description=''; fi
-  record=$(revision_record "$((REV + 1))" "$WORK/manifest-expected.yaml" "$description") &&
-    write_record "$WORK/helm-$((REV + 1)).json" <<< "$record" || return 1
-  (( result == 0 )) && helm_ready
+  local uid
+  approval "$1" && [[ ! -e "$WORK/back-started" ]] && facts && [[ "$H/$S/$P" == baseline/old/old ]] &&
+    preview && uid=$(active_pods | pod_ready "$OLD_SECRET") && jq -cn --arg uid "$uid" '[$uid]' | write_record forward-pods.json &&
+    facts && [[ "$H/$S/$P" == baseline/old/old ]] && old_secret "$ROTATION_RESERVE_SECONDS" && window_open "$ROTATION_RESERVE_SECONDS" ||
+    { stop 'Forward Helm requires the baseline, old pin and one Ready publisher inside the approved window'; return 1; }
+  upgrade --wait --timeout 90s
 }
 
-helm_back() { locked switch_back "$@"; }
-
-switch_back() {
-  local latest revision result=0 record expected=old next=aborted
-  approval "$1" || return 1
-  case "$PHASE" in
-    helm-forward|aborted) clear_refusal forward old || return 1 ;;
-    forward-committed|rollback-started) expected=new; next=rollback-started; [[ ! -e "$WORK/rollback-attempted.json" ]] || return 1 ;;
-    *) return 1 ;;
-  esac
-  pin_is "$WORK/$expected.crt" && window_open && old_secret || return 1
-  if ! at_baseline; then
-    latest=$(helm_latest) && [[ "$latest" =~ ^([1-9][0-9]*)\ (deployed|failed|pending-upgrade|pending-rollback)$ ]] || return 1
-    revision=${BASH_REMATCH[1]}
-    (( revision >= REV + 1 )) && rollback_chain "$revision" &&
-      { running "$OLD_SECRET" || running "$NEW_SECRET"; } && remember_pods "$OLD_SECRET" &&
-      [[ "$(helm_latest)" == "$latest" ]] && old_secret && window_open && phase "$next" || return 1
-    # The release must be exclusively held. Record only a revision seen after our synchronous Helm invocation returned.
-    ht rollback "$OBS" "$REV" -n "$NS" --no-hooks --wait --timeout 90s || result=$?
-    latest=$(helm_latest) && [[ "${latest% *}" == "$((revision + 1))" ]] || return 1
-    record=$(revision_record "$((revision + 1))" "$WORK/manifest-before.yaml") &&
-      jq -e --arg expected "Rollback to $REV" --arg failed "Rollback \"$OBS\" failed:" '
-        .description == $expected or (.description | startswith($failed))' <<< "$record" >/dev/null &&
-      write_record "$WORK/helm-$((revision + 1)).json" <<< "$record" || return 1
-    (( result == 0 )) || return "$result"
-  else
-    if [[ "$next" == rollback-started ]]; then helm_restored || return 1; fi
-    if [[ ! -e "$WORK/pods-$OLD_SECRET.json" ]]; then remember_pods "$OLD_SECRET" || return 1; fi
+record_observed() {
+  local output="$1-outcome.json"
+  if [[ ! -s "$WORK/$output" ]]; then
+    jq -cS --arg digest "$2" 'del(.operationId) | . + {manifestDigest:$digest,attribution:"unknown"}' <<< "$INSPECTED" | write_record "$output" || return 1
   fi
-  phase "$next" && at_baseline && rollout_ready "$OLD_SECRET" && wait_publisher "$OLD_SECRET"
+  cat "$WORK/$output"
 }
-
-helm_restored() {
-  local latest
-  latest=$(helm_latest) && [[ "$latest" =~ ^([1-9][0-9]*)\ deployed$ ]] && (( BASH_REMATCH[1] >= REV + 2 )) && at_baseline
-}
-
-clear_refusal() {
-  local direction=$1 from=$2 archive pending="$WORK/$1-attempted.json"
-  [[ -e "$pending" ]] || return 0
-  if [[ ! -s "$WORK/$direction-refusal.txt" ]] || ! pin_is "$WORK/$from.crt"; then
-    stop 'Resolve the earlier attempt with resolve_pin before any retry.'; return 1
-  fi
-  archive=$(mktemp -d "$WORK/$direction-refused.XXXXXX") || return 1
-  # Remove the attempt marker last; an interrupted archive must not enable a retry.
-  cp -- "$pending" "$WORK/$direction-plan.json" "$WORK/$direction-refusal.txt" "$archive/" &&
-    rm -- "$WORK/$direction-refusal.txt" && rm -- "$pending"
-}
-
-repin_forward() { locked change_pin forward old new helm-forward forward-committed "$@"; }
-repin_rollback() { locked change_pin rollback new old rollback-started rolled-back "$@"; }
-
-change_pin() (
-  local direction=$1 from=$2 to=$3 required=$4 next=$5 digest=$6 target plan id pending outcome error diagnostic
-  approval "$digest" && [[ "$PHASE" == "$required" ]] || return 1
-  pending="$WORK/$direction-attempted.json"
-  clear_refusal "$direction" "$from" || return 1
-  if [[ "$direction" == forward ]]; then helm_ready && target=$NEW_SECRET || return 1
-  else helm_restored && rollout_ready "$OLD_SECRET" && target=$OLD_SECRET || return 1; fi
-  wait_publisher "$target" && window_open && live_secrets || return 1
+apply_pin() {
+  local direction=$1 from=$2 to=$3 digest=$4 output=$5 plan expected id outcome
   repin_args "$direction" "$from" "$to"
-  plan=$(approved_plan "$direction" "$from" "$to") || return 1
-  id=$(jq -er '.operationId' <<< "$plan") && write_record "$WORK/$direction-plan.json" <<< "$plan" &&
-    jq -cn --arg digest "$DIGEST" --arg id "$id" '{manifestDigest:$digest,operationId:$id}' | write_record "$pending" || return 1
-  # No external waits between the plan and apply. The tool still rechecks xmin and certificate validity under the lock.
-  # Window and old leaf are checked after planning as well, just before spawning the writer.
-  if ! leaf_live "$WORK/old.crt" || ! leaf_live "$WORK/new.crt" || ! window_open; then
-    rm -- "$pending"; return 1
+  plan=$(row repin-plan "${REPIN[@]}") && expected=$(jq -ceS --arg direction "$direction" '.[$direction]' "$WORK/approval.json") &&
+    [[ "$(normalize_plan <<< "$plan")" == "$expected" ]] && id=$(jq -er '.operationId' <<< "$plan") ||
+    { stop 'Fresh plan does not match the approved record'; return 1; }
+  leaf_live "$WORK/old.crt" && { [[ "$direction" != forward ]] || { leaf_live "$WORK/new.crt" && window_open; }; } || return 1
+  if ! outcome=$(row outbound-repin "${REPIN[@]}" --operation-id "$id"); then
+    printf 'Unconfirmed operation %s (manifest %s)\n' "$id" "$digest" >&2; return 1
   fi
-  error=$(mktemp "$WORK/.repin-stderr.XXXXXX") || return 1
-  trap 'rm -f -- "$error"' EXIT
-  if ! outcome=$(row outbound-repin "${REPIN[@]}" --operation-id "$id" 2> "$error"); then
-    cat "$error" >&2
-    diagnostic=$(<"$error") || return 1
-    if [[ "$diagnostic" != *$'\n'* && "$diagnostic" == *' The database was not changed.' ]]; then
-      write_record "$WORK/$direction-refusal.txt" < "$error" || return 1
-    fi
-    cat "$pending"
-    return 1
-  fi
-  jq -ceS --arg digest "$DIGEST" --arg id "$id" 'select(.operationId == $id and .changed == 1) | . + {manifestDigest:$digest}' <<< "$outcome" |
-    write_record "$WORK/$direction-outcome.json" && phase "$next" && cat "$WORK/$direction-outcome.json"
-)
-
-resolve_pin() { locked resolve_outcome "$@"; }
-
-resolve_outcome() {
-  local direction=$1 digest=$2 prior next target observed fingerprint id
-  case "$direction" in
-    forward) prior=helm-forward; next=forward-committed; target=new ;;
-    rollback) prior=rollback-started; next=rolled-back; target=old ;;
-    *) return 1 ;;
-  esac
-  approval "$digest" && [[ "$PHASE" == "$prior" && ! -e "$WORK/$direction-refusal.txt" ]] || return 1
-  id=$(jq -er --arg digest "$DIGEST" 'select(.manifestDigest == $digest) | .operationId' "$WORK/$direction-attempted.json") &&
-    observed=$(inspection) && fingerprint=$(fp "$WORK/$target.crt") &&
-    jq -e --arg pin "$fingerprint" '.peer == $pin' <<< "$observed" >/dev/null ||
-    stop 'The attempt cannot be resolved as committed. Stop and reconcile on the change ticket.' || return 1
-  if [[ ! -s "$WORK/$direction-outcome.json" ]]; then
-    jq -ceS --arg digest "$DIGEST" --arg id "$id" '. + {resolution:"inspected",manifestDigest:$digest,operationId:$id}' <<< "$observed" |
-      write_record "$WORK/$direction-outcome.json" || return 1
-  fi
-  phase "$next" && cat "$WORK/$direction-outcome.json"
+  jq -ceS --arg digest "$digest" --arg id "$id" 'select(.operationId==$id and .changed==1) | . + {manifestDigest:$digest}' <<< "$outcome" |
+    write_record "$output-outcome.json" && cat "$WORK/$output-outcome.json"
+}
+repin_forward() { locked repin_forward switch_pin "$@"; }
+switch_pin() {
+  approval "$1" && [[ ! -e "$WORK/back-started" ]] && facts && [[ "$H/$H_STATUS/$S" == ours/deployed/new ]] ||
+    { stop 'Forward pin requires the deployed replacement and no baseline return in progress'; return 1; }
+  if [[ "$P" == new ]]; then printf 'Forward pin already applied.\n'; record_observed forward "$1"; return; fi
+  [[ "$P" == old ]] && window_open && [[ -s "$WORK/forward-pods.json" ]] && drain "$NEW_SECRET" forward &&
+    facts && [[ "$H/$H_STATUS/$S/$P" == ours/deployed/new/old ]] && old_secret && new_secret ||
+    { stop 'Need the old pin, both verified leaves, a drained publisher and an open window'; return 1; }
+  apply_pin forward old new "$1" forward
 }
 
-# Compare nanoseconds so PostgreSQL's fractional times are never rounded down.
-wait_observation() {
-  local direction=$1 target baseline observed before after fingerprint timestamp
-  case "$direction" in forward) target=new ;; rollback|restore) target=old ;; *) return 1 ;; esac
-  baseline=$2
-  before=$(iso "$baseline" %s%N) && fingerprint=$(fp "$WORK/$target.crt") || stop 'The observation baseline is not an ISO timestamp.' || return 1
-  [[ -n "$fingerprint" && "$before" =~ ^[0-9]{19}$ ]] || return 1
-  local deadline=$((SECONDS + ${OBS_WAIT_SECONDS:-120}))
+go_back() { locked go_back restore_baseline "$@"; }
+restore_baseline() {
+  approval "$1" && facts && [[ "$H" != other && "$P" != other && ( "$S" != other || "$H" == baseline ) ]] ||
+    { stop 'Helm, Deployment or enrollment does not match this rotation; use the manual recovery procedure'; return 1; }
+  old_secret && write_record back-started <<< "$1" || { stop 'Cannot return to the baseline: old leaf not usable or WORK not writable'; return 1; }
+  if [[ "$H/$S" != baseline/old ]]; then
+    local previous='[]'
+    if [[ -s "$WORK/back-pods.json" ]]; then previous=$(<"$WORK/back-pods.json"); fi
+    active_pods | jq -ce --argjson previous "$previous" --arg old "$OLD_SECRET" "$TLS_FILTER"'
+      $previous + [.[] | select(.spec | tls != [$old]) | .metadata.uid | strings | select(length > 0)] | unique' | write_record back-pods.json &&
+      leaf_live "$WORK/old.crt" && ht rollback "$OBS" "$REV" -n "$NS" --no-hooks --history-max 0 --wait --timeout 90s || return 1
+  fi
+  helm_state && deployment_state && [[ "$H/$S" == baseline/old ]] || { stop 'Helm did not restore the baseline and its Secret; use the manual recovery procedure'; return 1; }
+  drain "$OLD_SECRET" back && facts && [[ "$H/$S" == baseline/old ]] && old_secret || return 1
+  case "$P" in old) record_observed back "$1" ;; new) apply_pin rollback new old "$1" back ;; *) stop 'Foreign pin; use the manual recovery procedure' ;; esac
+}
+
+wait_observation() { locked wait_observation observe "$@"; }
+observe() {
+  local expected value baseline time limit=$((SECONDS + ${OBS_WAIT_SECONDS:-120}))
+  (( $# == 1 )) || { stop 'Supply only forward or back; the helper reads the baseline'; return 1; }
+  case "$1" in forward) expected=new ;; back) expected=old ;; *) stop 'Expected forward or back'; return 1 ;; esac
+  pin_state && [[ "$P" == "$expected" ]] || { stop 'The expected pin is not active'; return 1; }
+  value=$INSPECTED
+  if [[ -e "$WORK/$1-outcome.json" ]]; then value=$(<"$WORK/$1-outcome.json"); fi
+  time=$(jq -er '.observedAt' <<< "$value") && baseline=$(iso "$time" %s%N) && [[ "$baseline" =~ ^[0-9]{19}$ ]] ||
+    { stop 'The observation baseline is not an ISO timestamp'; return 1; }
   while :; do
-    if observed=$(inspection); then
-      jq -e --arg fp "$fingerprint" '.peer == $fp' <<< "$observed" > /dev/null || stop "The pin changed while waiting." || return 1
-      timestamp=$(jq -er '.observedAt' <<< "$observed") && after=$(iso "$timestamp" %s%N) || return 1
-      if [[ "$after" > "$before" ]]; then printf '%s\n' "$observed"; return 0; fi
-    fi
-    (( SECONDS < deadline )) || stop "Timed out waiting for a newer accepted observation." || return 1
+    pin_state && [[ "$P" == "$expected" ]] || { stop 'The pin changed while waiting'; return 1; }
+    time=$(jq -er '.observedAt' <<< "$INSPECTED") && time=$(iso "$time" %s%N) || return 1
+    if [[ "$time" > "$baseline" ]]; then printf '%s\n' "$INSPECTED"; return 0; fi
+    (( SECONDS < limit )) || { stop 'Timed out waiting for a newer accepted observation'; return 1; }
     sleep 3 || return 1
   done
 }

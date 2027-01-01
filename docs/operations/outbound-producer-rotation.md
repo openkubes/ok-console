@@ -1,56 +1,47 @@
 # Rotate an active Outbound Producer client certificate
 
-Rotate one enrollment per window. The row tool changes only `server_certificate` and `peer_fingerprint`. The
-intent, cluster UID, route, activation time, Native Access bindings, Producer chart and image stay in place. The
-receiver accepts one pin at a time and the Producer loads its leaf at startup. Publications pause between the Helm
-and database switches, in either direction.
+Rotate one enrollment at a time. The row tool changes only `server_certificate` and `peer_fingerprint`. The intent,
+cluster UID, route, activation time, Native Access bindings, Producer chart and image stay in place. The receiver
+accepts one pin at a time and the Producer loads its leaf at startup; publications pause between switches.
 
-Normally the Producer publishes every **15 seconds**; failures cause retries after **30**, then **60 seconds**, plus
-collection and request time. Expect roughly one interval to a minute **after repinning**, not a fixed outage bound.
-After **5 minutes** the Console marks the snapshot or evidence Stale; Console gateway and kubeconfig access may also
-be denied. Use cluster access that does not depend on the Console. At the **120-second** observation deadline, start
-recovery triage rather than waiting indefinitely.
+The Producer normally publishes every **15 seconds**; failures cause retries after **30**, then **60 seconds**,
+plus collection and request time. Expect one interval to a minute after repinning, not a fixed outage bound.
+After **5 minutes** the Console can mark the evidence Stale and deny gateway and kubeconfig access. Use cluster
+access independent of the Console. If observation misses the **120-second** deadline, inspect and triage.
 
-## Set up and stage
+## Setup and approval
 
-Use Bash, GNU coreutils, `flock` (util-linux), jq, OpenSSL, kubectl, Helm 3.17+ in the 3.x series, Node **22.10+**,
-PostgreSQL **16**, and the reviewed checkout with `pnpm install --frozen-lockfile` completed. Hold exclusive ownership
-of the release, its Secrets and the enrollment throughout the window; the local lock does not exclude another operator
-or controller. You need permission to read the Deployment, ReplicaSets, Pods (including Terminating Pods), Nodes and
-Secrets, and to create the replacement Secret and perform the Helm actions. Keep the old Secret. The old leaf's expiry
-is a hard limit for this helper: it requires ten minutes remaining at preparation, enough time for recovery at the
-switch, and a live old leaf for all subsequent writes. There is no forward-only mode.
+Use the reviewed checkout with `pnpm install --frozen-lockfile`, Bash, GNU coreutils, `flock`, jq 1.6+, OpenSSL,
+kubectl, Helm 3.17+ in the 3.x series, Node 22.10+ and PostgreSQL 16. Hold **exclusive ownership** of the release,
+Secrets and enrollment throughout forward and recovery work. No other process may mutate them during the rotation.
+The local WORK lock is not a distributed lock. Keep the old Secret. The old leaf must have at least ten minutes
+remaining at preparation; it must be live for all changes. There is no forward-only mode in this helper.
 
-Start a child Bash so an unsuccessful strict-mode command does not close the operator's interactive terminal:
-
-```bash
-bash --noprofile --norc
-```
-
-Set these variables inside it. `ROUTE` is the physical row key; `CLUSTER` is its effective name. Take `EXPECTED_UID`
-and `INTENT` from the recorded enrollment evidence.
+Start a child `bash --noprofile --norc` so a failed strict-mode command does not close the interactive terminal.
+Set the following in the child and retain them separately on the ticket or in its protected execution notes.
+`ROUTE` is the physical row key, not necessarily the effective `CLUSTER` name.
 
 | Variables | Values |
 | --- | --- |
 | `CONSOLE_KUBECONFIG`, `CONSOLE_NS`, `DB` | Console kubeconfig, namespace and CNPG Cluster name |
-| `DB_SECRET`, `PGPORT` | Runtime database Secret (default below) and local forwarded port |
+| `DB_SECRET`, `PGPORT` | Runtime DB Secret (default below) and local forwarded port |
 | `TARGET_KUBECONFIG`, `NS`, `OBS` | Producer kubeconfig, namespace and Helm release/Deployment name |
-| `ENVIRONMENT`, `TENANT`, `ROUTE`, `CLUSTER`, `EXPECTED_UID`, `INTENT` | Enrollment scope and recorded identity |
-| `CHART`, `CHART_SHA256` | Local published chart archive for the installed version, and its independently recorded SHA-256 |
-| `WORK` | Absolute path to a new empty directory you own, mode 0700, on protected persistent storage |
-| `OPERATOR`, `CHANGE` | Operator name and durable change-ticket ID |
+| `ENVIRONMENT`, `TENANT`, `ROUTE`, `CLUSTER`, `EXPECTED_UID`, `INTENT` | Enrollment scope and independently recorded identity |
+| `CHART`, `CHART_SHA256` | Installed version's published chart archive and its recorded SHA-256 |
+| `WORK` | Absolute path to an empty operator-owned mode-0700 directory on protected persistent storage |
+| `OPERATOR`, `CHANGE` | Declared operator and durable change-ticket ID |
 
-Open the port-forward from another terminal with the Console variables set. Repeat against the current primary if
-CNPG fails over. The helper uses the runtime database Secret's `url` and passes credentials in the tool environment.
-The runtime login needs SELECT and UPDATE on enrollments; it does not read or write the deregistration audit.
+Open the port-forward from another terminal using the Console settings. Repeat against the current primary if
+CNPG fails over. The helper passes the runtime login from the database Secret's `url` in the tool environment.
+It uses SELECT and UPDATE on enrollments and reads its login's own sessions; it needs no deregistration audit access.
 
 ```bash
 PRIMARY=$(kubectl --kubeconfig "$CONSOLE_KUBECONFIG" -n "$CONSOLE_NS" get cluster.postgresql.cnpg.io "$DB" -o jsonpath='{.status.currentPrimary}')
 kubectl --kubeconfig "$CONSOLE_KUBECONFIG" -n "$CONSOLE_NS" port-forward --address 127.0.0.1 "pod/${PRIMARY:?}" "$PGPORT:5432"
 ```
 
-The baseline requires a digest-pinned image and a TLS Secret with the old client key pair and `client-ca.crt` for
-receiver trust. The helper carries the trust bundle into the new immutable Secret.
+The baseline must have a digest-pinned image and an existing TLS Secret holding the old client key pair and
+`client-ca.crt`. The staged immutable Secret preserves receiver trust. Keep the old chart and Secret unchanged.
 
 ```bash
 set +x
@@ -60,12 +51,42 @@ source scripts/enrollment-rotation/outbound-producer.sh
 DB_SECRET=${DB_SECRET:-ok-console-console-database}
 prepare_rotation
 stage_leaf
+approve_manifest "${WINDOW_START:?Set the ISO start of the window}" "${WINDOW_CLOSE:?Set the ISO close of the window}"
 ```
 
-**Resume:** start a child `bash --noprofile --norc` as above, then use this block from the same reviewed checkout.
-Keep the port-forward running. Never edit the saved files to pass a check. If preparation failed before saving state,
-start with a new WORK. If staging was interrupted, rerun `stage_leaf`; it reconciles the staged public certificate
-and Secret without overwriting a substituted Secret. The state holds no private key or database password.
+Use ISO timestamps with a zone, preferably UTC `Z`. Prefer a window of **several hours**, ending before the old
+leaf expires. Before switching, the helper reserves 480 seconds for execution and recovery. Post the canonical
+manifest and SHA-256 to the ticket. Verify the approver's identity and authority. The approval must cite this digest
+and cover the Helm switch and forward pin **inside the window**, and one contingent return to baseline **until the
+old leaf expires**, even if the window has closed. The digest detects drift, not authorization; the CLI operator
+name is declared, and database access does not replace the browser's authenticated grant.
+
+```bash
+helm_forward "${APPROVED_DIGEST:?Copy the approved SHA-256 from the ticket}"
+repin_forward "$APPROVED_DIGEST"
+wait_observation forward
+```
+
+The helper permits only the TLS Secret reference and the Pod template's settings checksum to change in the render.
+Before Helm it checks for one active Ready publisher. Before repinning it waits for the earlier publisher UIDs to
+vanish and exactly one active Ready, non-terminating Pod mounting the expected Secret. Failed and Succeeded Pods
+are ignored. Never force-delete a Pod. After draining, the fresh plan must match the approved direction excluding
+operation ID, database time and last observation; then the tool applies immediately. The ID binds the plan to
+PostgreSQL's row version (`xmin`) for at most ten minutes. A publication between plan and apply invalidates that
+attempt; rerunning the command uses a fresh plan under the same approval.
+
+Post results and the manifest digest to the ticket, with operation IDs where returned. If the result was lost and
+inspection confirms the pin, report **attribution unknown**, not an operation ID. A successful observation must
+be newer than the recorded baseline (or, if no result is recorded, the observation seen when waiting began).
+It must have the same active identity and expected pin. An old-leaf publication in flight gets 403 or 409.
+
+## Resume or return
+
+Start a child Bash as before, in the same checkout. Re-establish the port-forward if needed. Never edit saved
+records. Before `go_back`, confirm the old leaf is **still trusted and not compromised**, and **no newer rotation**
+replaced this one. If the helper reports a held lock, wait for the earlier Helm process to finish. Do not bypass the
+lock or kill a writer to make the command proceed. The database check waits up to 60 seconds for other `enrollment-row`
+sessions under the runtime login to end **before** accepting the stored pin, even if the earlier shell has exited.
 
 ```bash
 set +x
@@ -75,82 +96,97 @@ read -r -p 'Absolute path to the existing WORK directory: ' WORK
 source scripts/enrollment-rotation/outbound-producer.sh
 work_ok
 source "$WORK/state.sh"
-helm_latest
-inspection
+rotation_status
 ```
 
-## Approve before switching Helm
+`H` is the latest Helm revision: `baseline` if deployed with the baseline manifest, `baseline-incomplete` if
+that manifest is pending or failed, `ours` if it matches this WORK's replacement render, or `other`. All history
+from the saved revision must use one of the two manifests and the same chart. The helper does not prune that
+history during a switch or retry. `S` is the Deployment's mounted Secret; `P` is the stored pin for this enrollment. `rotation_status` prints one next step. `DIGEST` below is the
+value copied from the ticket, not recomputed as an authorization.
 
-Set `WINDOW_START` and `WINDOW_END` to ISO 8601 timestamps with a zone (use UTC `Z`). The helper requires at least
-`ROTATION_RESERVE_SECONDS` (480 seconds) left before switching, to cover both Helm calls and Pod drains, observation
-and checks. Schedule the end before the old leaf expires.
+| H | S | P | Condition | Next step |
+| --- | --- | --- | --- | --- |
+| baseline | old | old | No return started; leaf not staged | `stage_leaf` |
+| baseline | old | old | Staged, manifest not generated | `approve_manifest "$WINDOW_START" "$WINDOW_CLOSE"` |
+| baseline | old | old | Window hasn't started | `rotation_status` at window start |
+| baseline | old | old | Forward authorized, enough time left | `helm_forward "$DIGEST"` |
+| baseline | old | old | Window closed or too short, no return started | `go_back "$DIGEST"` |
+| ours, deployed | new | old | Window open, no return started | `repin_forward "$DIGEST"` |
+| ours, deployed | new | new | No return started, even if the window closed | `wait_observation forward` |
+| baseline | old | old | Return started | `wait_observation back` |
+| baseline | not old | old or new | The Deployment needs reconciliation | `go_back "$DIGEST"` |
+| ours or baseline-incomplete, or baseline with the new pin | old or new | old or new | All other recognized states, including a failed/pending rollback | `go_back "$DIGEST"` |
+| Any foreign manifest, image or pin; other mount except with baseline Helm | — | — | Identity or provenance unclear | Manual recovery below |
+
+If an operator needs to return after a failed observation, `go_back "$DIGEST"` is allowed from the recognized
+forward states above. It seals this WORK against forward replay, restores Helm and its Secret first, then changes
+the pin only if it remains new. If interrupted or the rollback timed out, run it again. After Helm reports success,
+if the Deployment still does not mount the old Secret, stop and follow manual recovery. Confirm a newer old-leaf
+observation with `wait_observation back`. Any new forward attempt after a return needs a new WORK, leaf and approval.
+
+## Manual recovery: lost WORK or a foreign state
+
+Do not reconstruct a lost approval or reset the helper marker. Recover the baseline revision, Secret name,
+fingerprints and enrollment identity from the ticket and release records; stop if these disagree. Establish
+exclusive ownership, verify no Helm writer is still running, and set the recorded values `BASE_REV`, `BASE_SECRET`,
+`REPLACEMENT_SECRET` and the original scope variables. Use the same port-forward and the reviewed helper's row CLI.
+These commands are read-only; the readiness and recovery decisions remain with the release owner.
 
 ```bash
-approve_manifest "${WINDOW_START:?Set the start of the window}" "${WINDOW_END:?Set the end of the window}"
+set +x
+set -Eeuo pipefail
+umask 077
+source scripts/enrollment-rotation/outbound-producer.sh
+DB_SECRET=${DB_SECRET:-ok-console-console-database}
+ID=(--environment "$ENVIRONMENT" --tenant "$TENANT" --route "$ROUTE")
+ht history "$OBS" -n "$NS" -o json
+ht get manifest "$OBS" -n "$NS" --revision "${BASE_REV:?Use the recorded original revision}"
+kt -n "$NS" get deployment "$OBS" -o json | jq '.spec.template.spec | {containers:[.containers[] | {name,image}],volumes:[.volumes[] | select(.name=="tls")]}'
+INSPECTED=$(inspection)
+jq '{clusterName,uid,intent,peer,observedAt,otherSessions}' <<< "$INSPECTED"
 ```
 
-Post the canonical manifest and its SHA-256 to the change ticket. Get approval citing this digest for the **Helm
-switch, forward pin change and one contingent rollback**. Verify the approver's identity and authority on the ticket.
-The digest detects drift; it does not authorize the change. Database access is not the browser's authenticated grant,
-and `OPERATOR` is declared by the caller. Copy the digest from the ticket into `APPROVED_DIGEST` on each resume.
+If the state and the return are independently approved in a **new ticket record**, and the old leaf is live,
+trusted and uncompromised, restore only the identified release. Inspect the Deployment again; wait for old
+publisher UIDs from the replaced rollout to be gone and exactly one Ready, non-terminating active Pod mounting
+the baseline Secret. Stop rather than force-delete or repin if it does not converge.
 
 ```bash
-helm_forward "${APPROVED_DIGEST:?Copy the approved SHA-256 from the ticket}"
-repin_forward "$APPROVED_DIGEST"
-BASELINE=$(jq -er '.observedAt' "$WORK/forward-outcome.json")
-wait_observation forward "$BASELINE"
+kt -n "$NS" get pods -l "app.kubernetes.io/instance=$OBS" -o wide
+ht rollback "$OBS" "$BASE_REV" -n "$NS" --no-hooks --history-max 0 --wait --timeout 90s
+kt -n "$NS" get deployment "$OBS" -o json | jq '.spec.template.spec.volumes[] | select(.name=="tls")'
+kt -n "$NS" get pods -l "app.kubernetes.io/instance=$OBS" -o json
+INSPECTED=$(inspection)
+jq '{uid,intent,peer,observedAt}' <<< "$INSPECTED"
 ```
 
-`helm_forward` verifies the chart and compares the rendered manifests. Only the TLS Secret reference and the Pod
-template's settings checksum may change. A failed rollout leaves the old pin. Before repinning, the helper waits for
-old publisher UIDs to disappear and exactly one non-terminating Ready Pod owned by the current ReplicaSet, mounting
-the target Secret on a Ready node. On timeout or an unreachable node, stop; never force-delete a Pod.
-
-Each repin compares its fresh plan with the approved direction, ignoring only operation ID, database time and last
-observation. It applies the fresh plan immediately. The ID binds the plan to PostgreSQL's row version (`xmin`) for
-at most ten minutes. A publication between plan and apply invalidates the attempt without changing the pin.
-
-Post each attempted result (including refusals or an inspected resolution) with its operation ID and manifest digest.
-The observation must be newer than the time read under the row lock, on the same enrollment with the expected pin.
-An old publication in flight gets 403 or 409. Deployment readiness alone cannot prove the separately running
-publisher succeeded. Post the observation result to the same ticket.
-
-## Recover or roll back
-
-Before resuming, verify the earlier Helm and database processes have ended. Do not start another operator session
-while ownership is unclear. Before rollback, verify the old leaf is still trusted and not compromised. The rollback,
-including any Helm-only abort, requires the ticket digest and open window. The helper verifies that the release's
-revision chain has only recorded revisions with the expected manifests and rollback target. Stop on any ambiguity,
-foreign revision, closed window or expired leaf; reconcile with the release owner and obtain fresh approval.
-
-| Interruption | Safe next step |
-| --- | --- |
-| Before Helm | Check the staged Secret and the ticket, then start `helm_forward`. |
-| During or after a failed Helm switch; old pin still active | Once the earlier process has ended, use `helm_back` with the digest. If the forward revision was not recorded or attribution is unclear, stop. |
-| Helm ready, before repin | Run `repin_forward` with the digest; to abort instead, use `helm_back`. |
-| Definite “The database was not changed” | In the same phase, the helper archives the plan and refusal and retries under the same digest only if the FROM pin remains. |
-| Lost commit response | Use `resolve_pin forward "$APPROVED_DIGEST"` or `resolve_pin rollback "$APPROVED_DIGEST"`. If inspection confirms the TO pin, the helper records the outcome and a conservative baseline. A FROM or foreign pin is not proof of refusal: stop and reconcile rather than retry. |
-| Forward pin committed, before observation | Wait using the forward outcome. If observation misses its deadline, inspect and start rollback while the old leaf is usable. |
-| A recorded Helm rollback is failed or pending | Once the previous Helm process has ended, `helm_back` can retry under the same approval if the entire revision chain still matches. An unrecorded revision requires reconciliation. |
-| Helm restored after a confirmed forward commit | Run `repin_rollback`, then verify a later old-leaf observation. A successful reverse repin cannot be replayed. |
-
-If the old pin is still active, only Helm needs restoring:
+If the pin is old, do **not** write the row. If it is the recorded replacement fingerprint and the old publisher
+is ready, prepare a rollback plan from the two public leaves only. Stop on any other pin. Copy the approved
+normalized plan exactly into `APPROVED_RECORD`, a file from the new ticket record; replan and compare before applying.
+If a response is lost, repeat inspection before doing anything else; do not assume refusal. Again prove a newer
+observation with the old pin and record the result on the ticket.
 
 ```bash
-helm_back "${APPROVED_DIGEST:?Copy the approved SHA-256 from the ticket}"
-BASELINE=$(inspection | jq -er '.observedAt')
-wait_observation restore "$BASELINE"
+RECOVERY=$(mktemp -d)
+kt -n "$NS" get secret "${BASE_SECRET:?}" -o 'go-template={{ index .data "tls.crt" }}' | base64 -d > "$RECOVERY/old.crt"
+kt -n "$NS" get secret "${REPLACEMENT_SECRET:?}" -o 'go-template={{ index .data "tls.crt" }}' | base64 -d > "$RECOVERY/new.crt"
+REP=("${ID[@]}" --uid "$EXPECTED_UID" --intent "$INTENT" --cluster-name "$CLUSTER" --operator "$OPERATOR" --change "$CHANGE"
+  --direction rollback --from-cert "$RECOVERY/new.crt" --to-cert "$RECOVERY/old.crt")
+row repin-plan "${REP[@]}" | normalize_plan
 ```
 
-If the forward pin change committed, restore Helm before the reverse repin:
+After the new approval is recorded and before applying:
 
 ```bash
-helm_back "${APPROVED_DIGEST:?Copy the approved SHA-256 from the ticket}"
-repin_rollback "$APPROVED_DIGEST"
-BASELINE=$(jq -er '.observedAt' "$WORK/rollback-outcome.json")
-wait_observation rollback "$BASELINE"
+inspection >/dev/null
+PLAN=$(row repin-plan "${REP[@]}")
+APPROVED=$(jq -ceS . "${APPROVED_RECORD:?Copy the new approved normalized plan to a file}")
+ACTUAL=$(normalize_plan <<< "$PLAN")
+test "$APPROVED" = "$ACTUAL"
+OPERATION_ID=$(jq -er '.operationId' <<< "$PLAN")
+row outbound-repin "${REP[@]}" --operation-id "$OPERATION_ID"
 ```
 
-A baseline from `resolve_pin` may require one extra publication. After `helm_back`, a new forward rotation requires
-a new WORK, leaf and approval. Preserve WORK and both Secrets until the ticket records the outcome and the window
-closes. Plan automatic leaf renewal and a dedicated database audit table as follow-ups.
+Keep the records and both Secrets through recovery and ticket close. Plan automatic renewal and a dedicated
+repin audit table as follow-ups.

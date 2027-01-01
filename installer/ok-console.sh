@@ -15,6 +15,9 @@
 # For an existing cluster, use that Helm command directly. It never upgrades an
 # existing installation: an upgrade needs the upgrade instructions in the
 # release notes. Errors end this script only, never the calling shell.
+#
+# The official chart is public, so Helm pulls it anonymously: your registry
+# logins, Docker contexts and configuration files are neither used nor changed.
 
 set -u
 
@@ -24,6 +27,10 @@ RELEASE=ok-console
 NAMESPACE=openkubes
 
 stop() { printf 'ok-console installer: STOP: %s\n' "$*" >&2; exit 1; }
+anonymous=""
+cleanup() { [ -z "$anonymous" ] || { rm -f "$anonymous/config.json"; rmdir "$anonymous" 2>/dev/null; }; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 say() { printf 'ok-console installer: %s\n' "$*"; }
 
 usage() {
@@ -98,9 +105,15 @@ main() {
     say "OpenKubes Console $installed is already installed; nothing changed"
   else
     say "Installing OpenKubes Console $version with Helm (takes a few minutes)"
-    helm install "$RELEASE" "$CHART" --version "$version" \
+    # Pull the public chart anonymously. Otherwise Helm falls back to the Docker login (~/.docker/config.json, its
+    # credential helper or the platform keychain), and a stale or rejected ghcr.io login there fails with 403. The
+    # empty ghcr.io entry stops that fallback and the keychain lookup; the files exist only for this command.
+    anonymous=$(mktemp -d "${TMPDIR:-/tmp}/ok-console.XXXXXX") || stop "cannot create a temporary directory"
+    printf '{"auths":{"ghcr.io":{}}}\n' > "$anonymous/config.json" || stop "cannot write to the temporary directory $anonymous"
+    DOCKER_CONFIG=$anonymous HELM_REGISTRY_CONFIG=$anonymous/config.json helm install "$RELEASE" "$CHART" --version "$version" \
       --namespace "$NAMESPACE" --create-namespace --wait --timeout 10m --kubeconfig "$config" >/dev/null ||
       stop "helm could not install the Console. Check: kubectl --kubeconfig $config -n $NAMESPACE get pods"
+    cleanup; anonymous=""
   fi
   k -n "$NAMESPACE" rollout status "deploy/$RELEASE-console" --timeout=5m >/dev/null ||
     stop "the Console did not become ready. Check: kubectl --kubeconfig $config -n $NAMESPACE get pods"

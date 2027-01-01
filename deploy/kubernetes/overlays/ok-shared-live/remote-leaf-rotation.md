@@ -1,5 +1,8 @@
 # Remote Producers: rotate the ok-mgmt Pull leaf and the ok-ai Outbound leaf
 
+> **Retired procedure.** The installations named below no longer exist. Do not run these steps.
+> For active Outbound Producers, use [Rotate an Outbound Producer client leaf](../../../../docs/operations/outbound-producer-rotation.md).
+
 This procedure replaces two self-signed 30-day Producer certificates before they expire:
 
 | Cluster | Connection | Leaf | Expires (UTC) |

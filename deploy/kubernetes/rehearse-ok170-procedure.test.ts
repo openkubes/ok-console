@@ -3,10 +3,13 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { setImmediate } from 'node:timers/promises'
+import { afterEach, expect, it, vi } from 'vitest'
 import * as procedure from './rehearse-ok170/procedure.mjs'
 import { bashBlocks, commands } from './fixtures/ok170-rehearsal/procedure-markdown'
 import { positiveProcedure, procedureCases, repeatHandover } from './fixtures/ok170-rehearsal/procedure-cases.mjs'
+
+afterEach(() => setImmediate())
 
 vi.setConfig({ testTimeout: 30_000 })
 const api = { ...procedure, url: new URL('./rehearse-ok170/procedure.mjs', import.meta.url).href }

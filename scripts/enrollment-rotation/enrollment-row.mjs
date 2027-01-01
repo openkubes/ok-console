@@ -239,7 +239,7 @@ const repin = (apply) => async (client, args) => {
   const result = { ...record, operationId, databaseTime: check.databaseTime.toISOString(), observedAt: row.outbound_observed_at }
   if (!apply) return result
   if (operationId !== args['operation-id'] || planned > now || now - planned > PLAN_LIFETIME_MS) {
-    refuse('The operation ID does not match the current plan or has expired. Obtain a new approved plan.')
+    refuse('The operation ID does not match the current plan or has expired. Obtain a fresh plan before retrying.')
   }
   const changed = await query(client, `UPDATE ok_console.cluster_enrollments SET server_certificate=$1, peer_fingerprint=$2
     WHERE environment_id=$3 AND tenant_id=$4 AND route_id=$5 AND intent_id=$6`,

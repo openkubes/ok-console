@@ -4,6 +4,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto'
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpsRequest } from 'node:https'
+import { connect, createServer as createTcpServer } from 'node:net'
 import { open } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -12,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { compileFunction, constants as vmConstants } from 'node:vm'
 import pg from 'pg'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { runOperation } from '../scripts/enrollment-rotation/enrollment-row.mjs'
 import { createObservedStateMtlsFetch } from './adapters/mtlsFetch.mjs'
 import { createEnrollmentHttp } from './enrollment/http.mjs'
@@ -162,6 +163,7 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
     issue('long-peer', { eku: 'clientAuth', end: Date.now() + 32 * DAY })
     issue('ca-peer', { eku: 'clientAuth', ca: true })
     issue('wrong-signature', { eku: 'clientAuth', issuer: 'client-ca', subject: 'client-ca' })
+    issue('different-issuer', { eku: 'clientAuth', issuer: 'client-ca', key: 'client-ca' })
     writeFileSync(file('old-peer-pair.crt'), pem('old-peer') + pem('third-peer'))
     writeFileSync(file('new-peer-pair.crt'), pem('new-peer') + pem('third-peer'))
     writeFileSync(file('malformed.crt'), '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n')
@@ -443,7 +445,7 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
 
     describe('in-place Outbound repin using the runtime login', () => {
       const role = `rotation_runtime_${randomBytes(6).toString('hex')}`
-      let runtime
+      let runtime, runtimeUrl
       const args = (from = 'old-peer', to = 'new-peer', direction = 'forward') => ({
         environment: scope.environmentId, tenant: scope.tenantId, route: clusterName, 'cluster-name': clusterName,
         uid: outboundUid, intent: oldIntent, operator: 'operator@example.test', change: 'CHANGE-123', direction,
@@ -465,11 +467,28 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
         const line = readFileSync(file, 'utf8').split(edit[0])[0].split('\n').length
         console.log(`Mutation killed: ${file.pathname.split('/').at(-1)}:${line} — ${label}`)
       }
-      const kill = async (label, edit, operation, values, diagnostic) => {
+      const revision = async () => (await pool.query('SELECT xmin::text AS xmin FROM ok_console.cluster_enrollments WHERE intent_id=$1', [oldIntent])).rows[0]?.xmin
+      const kill = async (label, edit, operation, values, diagnostic, { writes = false, connection = runtime, fallback, writeFallback } = {}) => {
         const mutated = await mutation(edit)
-        const assertion = expect(mutated(runtime, [operation, ...flags(values)])).rejects.toThrow(diagnostic)
-        await expect(assertion).rejects.toThrow()
-        killed(label, edit)
+        const before = [await table(), await audits(), await revision()]
+        const invoke = (op, input) => mutated(connection, [op, ...flags(input)]).then(value => ({ value }), error => ({ error }))
+        let result = await invoke(operation, values)
+        expect(result.error?.message ?? '').not.toMatch(diagnostic)
+        if (operation === 'repin-plan' && !fallback) {
+          expect(result.value).toMatchObject({ operation: 'repin-plan' })
+          result = await invoke('outbound-repin', { ...values, 'operation-id': result.value.operationId })
+          writes = !writeFallback
+        }
+        if (writes) {
+          expect(result.value, result.error?.message).toMatchObject({ changed: 1 })
+          const intended = new X509Certificate(readFileSync(values['to-cert']))
+          expect(await rowOf(clusterName)).toMatchObject({ peer_fingerprint: intended.fingerprint256, server_certificate: intended.toString() })
+          expect(await revision()).not.toBe(before[2])
+        } else {
+          expect(result.error?.message).toMatch(fallback ?? writeFallback)
+          expect([await table(), await audits(), await revision()]).toEqual(before)
+        }
+        killed(`${label} (${writes ? 'wrote' : 'diagnostic only'})`, edit)
       }
 
       beforeAll(async () => {
@@ -480,7 +499,8 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
         const url = new URL(pool.options.connectionString)
         url.username = role
         url.password = password
-        runtime = new pg.Client({ connectionString: url.href })
+        runtimeUrl = url.href
+        runtime = new pg.Client({ connectionString: runtimeUrl })
         await runtime.connect()
       })
       afterAll(async () => {
@@ -555,8 +575,176 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
         const input = { ...args(), ...(value?.command ? {} : value) }
         await refused('repin-plan', input, message, runtime)
         await refused('outbound-repin', { ...input, 'operation-id': original.operationId }, message, runtime)
-        await kill(label, invalidRepinGuards[label], 'repin-plan', input, message)
+        const fallback = { 'missing row': /unexpected error/, 'serverAuth leaf': /not a valid self-signed Outbound leaf/ }[label]
+        const writeFallback = { 'foreign enrollment fingerprint': /Another active enrollment/, 'wrong intent': /change exactly one row, not 0/ }[label]
+        await kill(label, invalidRepinGuards[label], 'repin-plan', input, message, { fallback, writeFallback })
       })
+
+      it.each(['normal', 'lost commit'])('runs the shipped shell workflow against PostgreSQL 16 (%s)', async scenario => {
+        const dir = mkdtempSync(join(root, 'joined-'))
+        const work = join(dir, 'work')
+        mkdirSync(work, { mode: 0o700 })
+        const put = (name, value) => writeFileSync(join(dir, name), JSON.stringify(value))
+        const get = name => JSON.parse(readFileSync(join(dir, name), 'utf8'))
+        const chart = join(dir, 'chart.tgz')
+        writeFileSync(chart, 'chart fixture')
+        const image = `producer@sha256:${'1'.repeat(64)}`
+        const release = (revision, status, description, target) => ({ revision, status, description, chart: 'producer-0.9.0', target })
+        put('history', [release(5, 'deployed', 'Install complete', 'old')])
+        put('mounted', 'old')
+        const leafData = data => Buffer.from(data).toString('base64')
+        put('secret-old', { metadata: { uid: 'old-secret-uid' }, data: { 'tls.crt': leafData(pem('old-peer')),
+          'tls.key': leafData(readFileSync(file('old-peer.key'))), 'client-ca.crt': leafData(pem('client-ca')) } })
+        // Only the external orchestrators are fake. All Node invocations, certificates, fs locks, and SQL are real.
+        const fake = `#!/usr/bin/env node
+const fs = require('node:fs'); const path = require('node:path');
+const bin = path.basename(process.argv[1]);
+const args = process.argv.slice(2).filter(x => !x.startsWith('--request-timeout='));
+args.splice(args.indexOf('--kubeconfig'), 2); if (args.includes('-n')) args.splice(args.indexOf('-n'), 2);
+const [verb, kind, name] = args; const opt = x => args[args.indexOf(x) + 1];
+const record = name => path.join(process.env.FAKE_DIR, name);
+const get = name => JSON.parse(fs.readFileSync(record(name), 'utf8'));
+const put = (name, value) => fs.writeFileSync(record(name), JSON.stringify(value));
+const out = value => process.stdout.write(typeof value === 'string' ? value + '\\n' : JSON.stringify(value) + '\\n');
+const deployment = target => ({kind:'Deployment',metadata:{name:'observer',namespace:'observations'},spec:{template:{metadata:{},spec:{
+  containers:[{name:'producer',image:${JSON.stringify(image)}}],volumes:[{name:'tls',secret:{secretName:target}}]}}}});
+const manifests = target => JSON.stringify(deployment(target));
+const mounted = get('mounted'); const history = get('history'); const rev = history.at(-1).revision;
+const ready = [{type:'Ready',status:'True'}];
+const metadata = uid => ({uid,annotations:{'deployment.kubernetes.io/revision':String(rev)}});
+const owner = (kind, uid) => [{kind,uid,name:'rs',controller:true}];
+if (bin === 'kubectl') {
+  if (verb === 'get' && kind === 'namespace') out(process.env.EXPECTED_UID);
+  else if (verb === 'get' && kind === 'secret') {
+    if (name === 'database') out(Buffer.from(process.env.RUNTIME_URL).toString('base64'));
+    else if (args.includes('--ignore-not-found')) { if (fs.existsSync(record('secret-' + name))) out('secret/' + name); }
+    else { const secret = get('secret-' + name); out(args.some(x => x.includes('metadata.uid')) ? secret.metadata.uid : secret); }
+  } else if (verb === 'create' && kind === 'secret') {
+    const data = {}; for (const arg of args.filter(x => x.startsWith('--from-file='))) {
+      const [, key, file] = arg.split('='); data[key] = fs.readFileSync(file === '/dev/stdin' ? 0 : file).toString('base64');
+    } out({metadata:{name:args[3],uid:'new-secret-uid'},data});
+  } else if (verb === 'create' && kind === '-f') {
+    const secret = JSON.parse(fs.readFileSync(0, 'utf8')); put('secret-' + secret.metadata.name, secret); out('created');
+  } else if (verb === 'get' && kind === 'deployment') out({...deployment(mounted),metadata:metadata('deployment')});
+  else if (verb === 'get' && kind === 'pods') out({items:[{metadata:{uid:'pod-' + rev,ownerReferences:owner('ReplicaSet','rs-' + rev)},
+    spec:{...deployment(mounted).spec.template.spec,nodeName:'node'},status:{conditions:ready}}]});
+  else if (verb === 'get' && kind === 'rs') out({metadata:{...metadata('rs-' + rev),ownerReferences:owner('Deployment','deployment')}});
+  else if (verb === 'get' && kind === 'node') out({status:{conditions:ready}});
+  else if (verb !== 'rollout') throw Error(args.join(' '));
+} else if (verb === 'history') out(history.map(({target,...item}) => item));
+else if (verb === 'show' && kind === 'chart') out({name:'producer',version:'0.9.0'});
+else if (verb === 'get' && kind === 'metadata') out({chart:'producer',version:'0.9.0'});
+else if (verb === 'get' && kind === 'values') out({image:${JSON.stringify(image)},tls:{existingSecret:mounted}});
+else if (verb === 'get' && kind === 'manifest') out(manifests(history.find(item => item.revision === Number(opt('--revision'))).target));
+else if (verb === 'upgrade' || verb === 'rollback') {
+  const target = verb === 'upgrade' ? opt('--set-string').split('=')[1] : history[0].target;
+  if (args.includes('--dry-run=server')) out({manifest:manifests(target)});
+  else {
+    history.at(-1).status = 'superseded';
+    history.push({revision:rev + 1,status:'deployed',chart:'producer-0.9.0',target,
+      description:verb === 'upgrade' ? opt('--description') : 'Rollback to ' + name});
+    put('history', history); put('mounted',target);
+  }
+} else throw Error(args.join(' '));
+`
+        for (const bin of ['kubectl', 'helm']) writeFileSync(join(dir, bin), fake, { mode: 0o700 })
+
+        // A transparent localhost transport shim delivers a late real receiver publication or loses a real COMMIT reply.
+        // pg sends BEGIN and COMMIT as simple-query messages on this plaintext socket.
+        const db = new URL(runtimeUrl)
+        const sockets = new Set()
+        let fault = '', landed = 0
+        const proxy = createTcpServer(front => {
+          const back = connect(Number(db.port || 5432), db.hostname)
+          let writing = false, dropping = false
+          for (const socket of [front, back]) {
+            sockets.add(socket)
+            socket.on('error', () => { front.destroy(); back.destroy() })
+            socket.on('close', () => { sockets.delete(socket); front.destroy(); back.destroy() })
+          }
+          front.on('data', async data => {
+            const query = data[0] === 0x51 ? data.subarray(5, -1).toString() : ''
+            if (query.endsWith('READ WRITE')) {
+              writing = true
+              if (fault === 'publish') {
+                fault = ''
+                front.pause()
+                try { landed = await submit('old-peer') } catch { front.destroy(); return }
+                front.resume()
+              }
+            }
+            if (writing && fault === 'drop' && query === 'COMMIT') { fault = ''; dropping = true }
+            back.write(data)
+          })
+          back.on('data', data => { if (dropping) front.destroy(); else front.write(data) })
+        })
+        await new Promise(done => proxy.listen(0, '127.0.0.1', done))
+        onTestFinished(async () => { for (const socket of sockets) socket.destroy(); await new Promise(done => proxy.close(done)) })
+        const helper = 'source scripts/enrollment-rotation/outbound-producer.sh'
+        const shell = async (cmd, resume = true) => {
+          try {
+            const result = await promisify(execFile)('bash', ['-c', `set -Eeuo pipefail\n${helper}\n${resume ? 'source "$WORK/state.sh"' : 'prepare_rotation'}\n${cmd}`], {
+              timeout: 18_000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, RUNTIME_URL: runtimeUrl,
+                WORK: work, CONSOLE_KUBECONFIG: 'console', TARGET_KUBECONFIG: 'target', CONSOLE_NS: 'console', DB: 'db', DB_SECRET: 'database',
+                PGPORT: String(proxy.address().port), NS: 'observations', OBS: 'observer', CHART: chart, EXPECTED_UID: outboundUid,
+                CHART_SHA256: createHash('sha256').update('chart fixture').digest('hex'), ENVIRONMENT: scope.environmentId,
+                TENANT: scope.tenantId, ROUTE: clusterName, CLUSTER: clusterName, INTENT: oldIntent, OPERATOR: 'operator', CHANGE: 'CHANGE-123' },
+            })
+            return { code: 0, ...result }
+          } catch (failure) { return { code: failure.code, stderr: failure.stderr, stdout: failure.stdout } }
+        }
+        const ok = async (command, resume) => {
+          const result = await shell(command, resume)
+          expect(result.code, result.stderr).toBe(0)
+          return result.stdout
+        }
+        await ok('stage_leaf', false)
+        const now = new Date(Date.now() - 10_000).toISOString(), end = new Date(Date.now() + 900_000).toISOString()
+        await ok(`approve_manifest '${now}' '${end}'`)
+        const digest = createHash('sha256').update(readFileSync(join(work, 'approval.json'))).digest('hex')
+        await ok(`helm_forward ${digest}`)
+        const before = await json()
+        const staged = get('mounted')
+        const stagedSecret = get(`secret-${staged}`)
+        const newPem = Buffer.from(stagedSecret.data['tls.crt'], 'base64')
+        writeFileSync(file('joined-peer.crt'), newPem)
+        writeFileSync(file('joined-peer.key'), Buffer.from(stagedSecret.data['tls.key'], 'base64'), { mode: 0o600 })
+        fault = 'publish'
+        expect((await shell(`repin_forward ${digest}`)).stderr).toMatch(/operation ID does not match.*database was not changed/i)
+        expect(landed).toBe(204)
+        expect((await rowOf(clusterName)).peer_fingerprint).toBe(fp('old-peer'))
+        expect(await json()).not.toBe(before)
+        const afterPublication = await json()
+        if (scenario === 'lost commit') {
+          fault = 'drop'
+          expect((await shell(`repin_forward ${digest}`)).stderr).toMatch(/commit was not confirmed/i)
+          expect((await shell(`repin_forward ${digest}`)).stderr).toMatch(/resolve_pin/)
+          await ok(`resolve_pin forward ${digest}`)
+        } else await ok(`repin_forward ${digest}`)
+        expect(await json()).toBe(afterPublication)
+        expect(await submit('old-peer')).toBe(403)
+        expect(await submit('joined-peer')).toBe(204)
+        await ok(`baseline=$(jq -er .observedAt "$WORK/forward-outcome.json"); OBS_WAIT_SECONDS=0 wait_observation forward "$baseline"`)
+        const history = get('history')
+        put('history', [...history, release(7, 'deployed', 'Rollback to 5', 'old')])
+        put('mounted', 'old')
+        expect((await shell(`helm_back ${digest}`)).code).toBe(1)
+        expect(get('history')).toHaveLength(3)
+        put('history', history)
+        put('mounted', staged)
+        await ok(`helm_back ${digest}`)
+        const beforeRollback = await json()
+        await ok(`repin_rollback ${digest}`)
+        expect(await json()).toBe(beforeRollback)
+        expect(await submit('joined-peer')).toBe(403)
+        expect(await submit('old-peer')).toBe(204)
+        await ok(`baseline=$(jq -er .observedAt "$WORK/rollback-outcome.json"); OBS_WAIT_SECONDS=0 wait_observation rollback "$baseline"`)
+        expect((await shell(`helm_forward ${digest}`)).code).toBe(1)
+        expect((await shell(`repin_forward ${digest}`)).code).toBe(1)
+        expect((await shell(`repin_rollback ${digest}`)).code).toBe(1)
+        expect((await rowOf(clusterName)).peer_fingerprint).toBe(fp('old-peer'))
+        expect(await audits()).toEqual([])
+      }, 120_000)
 
       it('permits forward recovery from an expired stored leaf', async () => {
         await update('server_certificate=$2, peer_fingerprint=$3', pem('expired-peer'), fp('expired-peer'))
@@ -574,7 +762,8 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
           await blocker.query('SELECT 1 FROM ok_console.cluster_enrollments WHERE intent_id=$1 FOR UPDATE', [oldIntent])
           const input = { ...args(), 'operation-id': approved.operationId }
           await refused('outbound-repin', input, /Another session holds the row/, runtime)
-          await kill('concurrent lock', ["SET LOCAL lock_timeout='3s'; ", ''], 'outbound-repin', input, /Another session holds the row/)
+          await kill('concurrent lock', ["SET LOCAL lock_timeout='3s'; ", ''], 'outbound-repin', input, /Another session holds the row/,
+            { fallback: /operation failed \(57014\)/ })
         } finally {
           await blocker.query('ROLLBACK')
           blocker.release()
@@ -617,7 +806,8 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
         expect(await deregister(oldIntent)).toBe(true)
         const input = { ...args(), 'operation-id': approved.operationId }
         await refused('outbound-repin', input, /not active/, runtime)
-        await kill('revoked between plan and repin', invalidRepinGuards.revoked, 'outbound-repin', input, /not active/)
+        await kill('revoked between plan and repin', invalidRepinGuards.revoked, 'outbound-repin', input, /not active/,
+          { fallback: /operation ID does not match/ })
       })
 
       it('rejects a plan for a different pin, metadata, or a pre-rotation row version', async () => {
@@ -634,7 +824,7 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
         const reused = { ...input, ...operationArgs }
         await refused('outbound-repin', reused, /operation ID does not match/, runtime)
         await kill('reused ID after reversal', ["operationId !== args['operation-id'] || ", ""],
-          'outbound-repin', reused, /operation ID does not match/)
+          'outbound-repin', reused, /operation ID does not match/, { writes: true })
       })
 
       it('refuses an operation ID for a different row', async () => {
@@ -646,7 +836,35 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
         const approved = await plan(foreign)
         const input = { ...args(), 'operation-id': approved.operationId }
         await refused('outbound-repin', input, /operation ID does not match/, runtime)
-        await kill('foreign operation ID', ["operationId !== args['operation-id'] || ", ""], 'outbound-repin', input, /operation ID does not match/)
+        await kill('foreign operation ID', ["operationId !== args['operation-id'] || ", ""], 'outbound-repin', input, /operation ID does not match/, { writes: true })
+      })
+
+      it('refuses an expired unchanged plan under the row lock', async () => {
+        const input = args()
+        const approved = await plan(input)
+        const late = { query: async (text, values) => {
+          const result = await runtime.query(text, values)
+          if (text.includes('AS "databaseTime"')) result.rows[0].databaseTime = new Date(Number(approved.operationId.split('.')[0]) + 601_000)
+          return result
+        } }
+        const command = { ...input, 'operation-id': approved.operationId }
+        await refused('outbound-repin', command, /has expired/, late)
+        await kill('plan lifetime', [' || now - planned > PLAN_LIFETIME_MS', ''], 'outbound-repin', command, /has expired/,
+          { writes: true, connection: late })
+      })
+
+      it('refuses a leaf that verifies with its own key but was not self-issued', async () => {
+        const input = args('old-peer', 'different-issuer')
+        const certificate = new X509Certificate(pem('different-issuer'))
+        expect(certificate.verify(certificate.publicKey)).toBe(true)
+        expect(certificate.subject).not.toBe(certificate.issuer)
+        const edit = ['to.subject !== to.issuer || ', '']
+        await refused('repin-plan', input, /not a valid self-signed Outbound leaf/, runtime)
+        const mutated = await mutation(edit)
+        const approved = await mutated(runtime, ['repin-plan', ...flags(input)])
+        const command = { ...input, 'operation-id': approved.operationId }
+        await refused('outbound-repin', command, /not a valid self-signed Outbound leaf/, runtime)
+        await kill('leaf must be self-issued', edit, 'outbound-repin', command, /not a valid self-signed Outbound leaf/, { writes: true })
       })
 
       it('refuses both operations without UPDATE while inspection succeeds', async () => {
@@ -659,7 +877,8 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
           await refused('repin-plan', input, /cannot update/, runtime)
           await refused('outbound-repin', { ...input, 'operation-id': approved.operationId }, /cannot update/, runtime)
           await kill('login without UPDATE', ["if (!grants.pin) refuse('This database login cannot update the enrollment table.')\n  const { row, version }",
-            "if (false) refuse('This database login cannot update the enrollment table.')\n  const { row, version }"], 'repin-plan', input, /cannot update/)
+            "if (false) refuse('This database login cannot update the enrollment table.')\n  const { row, version }"], 'repin-plan', input, /cannot update/,
+          { writeFallback: /operation failed \(42501\)/ })
         } finally { await pool.query(`GRANT UPDATE ON ok_console.cluster_enrollments TO ${role}`) }
       })
     })

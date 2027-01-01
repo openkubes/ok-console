@@ -99,7 +99,7 @@ describe('remote leaf rotation runbook', { timeout: 30_000 }, () => {
     const arrays = Object.fromEntries(['ID', 'PIN'].map(name => [name, new RegExp(`^${name}=\\((.*)\\)$`, 'm').exec(script)[1]]))
     const expand = text => text.replaceAll(/"\$\{(ID|PIN)\[@\]\}"/g, (_, name) => expand(arrays[name]))
     const calls = [...script.replaceAll(/declare -f .*/g, '').matchAll(/\brow ([a-z-]+) ([^|;\n]*)/g)].map(([, operation, rest]) => [operation, flagsIn(expand(rest)).sort()])
-    expect(new Set(calls.map(([operation]) => operation))).toEqual(new Set(Object.keys(OPERATIONS)))
+    expect(new Set(calls.map(([operation]) => operation))).toEqual(new Set(Object.keys(OPERATIONS).filter(operation => !['repin-plan', 'outbound-repin'].includes(operation))))
     for (const [operation, flags] of calls) expect([operation, flags]).toEqual([operation, [...OPERATIONS[operation]].sort()])
   })
 
@@ -392,5 +392,236 @@ describe('remote leaf rotation runbook', { timeout: 30_000 }, () => {
     expect([first.status, first.stdout]).toEqual([1, ''])
     expect(readFileSync(join(work, 'state.sh'), 'utf8')).not.toContain('marker')
     expect(bash(`${resume}\nrow "\${ID[@]}" "$CAPTURE_SHA"`)).toMatchObject({ status: 0, stdout: '<--route><a b><abc>' })
+  })
+})
+
+const outboundHelper = new URL('./outbound-producer.sh', import.meta.url)
+const outboundRunbook = readFileSync(new URL('../../docs/operations/outbound-producer-rotation.md', import.meta.url), 'utf8')
+
+const OUTBOUND_MODEL = `
+REV=5 VERSION=0.9.0 CHART=chart.tgz CHART_NAME=producer OBS=observer NS=observations IMAGE=producer@sha256:012345
+CLUSTER=target EXPECTED_UID=expected INTENT=original ENVIRONMENT=env TENANT=tenant ROUTE=route
+OPERATOR=operator CHANGE=CHANGE-123
+OLD_SECRET=secret-old NEW_SECRET=secret-new OLD_UID=uid-old
+ID=(--environment "$ENVIRONMENT" --tenant "$TENANT" --route "$ROUTE")
+export OLD_SECRET NEW_SECRET IMAGE
+printf 'uid-new\n' > "$WORK/new-secret-uid"
+BASELINE='{"revision":5,"status":"deployed"}'
+ORIGINAL='{"revision":5,"status":"superseded"}'
+CURRENT='{"revision":6,"status":"deployed"}'
+FAILED='{"revision":6,"status":"failed"}'
+RESTORED='{"revision":7,"status":"deployed"}'
+printf '[%s]\n' "$BASELINE" > "$WORK/history"
+printf '%s\n' "$OLD_SECRET" > "$WORK/mounted"
+printf 'old\n' > "$WORK/pin"
+printf '2027-01-01T00:00:00.123456+00:00\n' > "$WORK/observed"
+append_log() { printf '%s\n' "$*" >> "$WORK/log"; }
+ht() {
+  case "$1 $2" in
+    'history observer') cat "$WORK/history" ;;
+    'get manifest')
+      case "\${!#}" in
+        5|7) cat "$WORK/manifest-before.yaml" ;;
+        6) { cat "$WORK/\${REVISION6:-preview.yaml}"; printf '\n'; } ;;
+        *) return 1 ;;
+      esac ;;
+    'upgrade observer')
+      if [[ "$*" == *--dry-run=server* ]]; then
+        jq -Rs '{manifest: .}' "$WORK/preview.yaml"
+      else
+        append_log upgrade
+        if [[ "\${FAIL_ROLLOUT:-}" == yes ]]; then
+          printf '[%s,%s]\n' "$ORIGINAL" "$FAILED" > "$WORK/history"
+          return 1
+        fi
+        printf '[%s,%s]\n' "$ORIGINAL" "$CURRENT" > "$WORK/history"
+        printf '%s\n' "$NEW_SECRET" > "$WORK/mounted"
+      fi ;;
+    'rollback observer')
+      append_log rollback
+      [[ "\${FAIL_ROLLBACK:-}" != yes ]] || return 1
+      printf '[%s,%s,%s]\n' "$ORIGINAL" "$CURRENT" "$RESTORED" > "$WORK/history"
+      printf '%s\n' "$OLD_SECRET" > "$WORK/mounted" ;;
+    *) return 1 ;;
+  esac
+}
+kt() {
+  case "$*" in
+    *' get deployment '*)
+      jq -cn --arg image "\${LIVE_IMAGE:-$IMAGE}" --arg name "$(<"$WORK/mounted")" \
+        '{spec:{template:{spec:{containers:[{name:"producer",image:$image}],volumes:[{name:"tls",secret:{secretName:$name}}]}}}}' ;;
+    *' rollout status '*) append_log ready ;;
+    *' get secret secret-new '*) cat "$WORK/\${NEW_FIXTURE:-new.json}" ;;
+    *' get secret secret-old '*) cat "$WORK/\${OLD_FIXTURE:-old.json}" ;;
+    *) return 1 ;;
+  esac
+}
+chart_ok() { :; }
+row() {
+  local operation=$1 direction=''
+  shift
+  for ((i=1; i <= $#; i++)); do
+    if [[ "\${!i}" == --direction ]]; then direction=$((i+1)); direction=\${!direction}; break; fi
+  done
+  case "$operation" in
+    inspect)
+      jq -cn --arg peer "$(fp "$WORK/$(cat "$WORK/pin").crt")" --arg at "$(cat "$WORK/observed")" \
+        '{serverVersion:"16.10",method:"Outbound",phase:"activated",uid:"expected",intent:"original",clusterName:"target",
+          peer:$peer,pins:[$peer],observedAt:$at}' ;;
+    repin-plan)
+      append_log "plan $direction"
+      jq -cn --arg id "$direction-id" '{operationId:$id}' ;;
+    outbound-repin)
+      append_log "repin $direction"
+      local to=old
+      [[ "$direction" != forward ]] || to=new
+      printf '%s\n' "$to" > "$WORK/pin"
+      [[ "\${LOSE_COMMIT:-}" != yes ]] || { echo 'The commit was not confirmed.' >&2; return 1; }
+      jq -cn --arg at "$(cat "$WORK/observed")" '{observedAt:$at,changed:1}' ;;
+    *) return 1 ;;
+  esac
+}
+newer() { printf '2027-01-01T00:00:00.123457+00:00\n' > "$WORK/observed"; }
+put_forward() { helm_forward && plan_pin forward && apply_pin forward forward-id; }
+`
+
+const producerManifest = (secret, checksum) => `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: observer
+  namespace: observations
+spec:
+  template:
+    metadata:
+      annotations:
+        openkubes.io/settings: "${checksum}"
+    spec:
+      containers:
+      - name: producer
+        image: producer@sha256:012345
+      volumes:
+      - name: tls
+        secret:
+          secretName: ${secret}
+`
+
+function outbound(command, fixtures = () => {}) {
+  const work = mkdtempSync(join(tmpdir(), 'outbound-runbook-'))
+  try {
+    for (const version of ['old', 'new']) {
+      const result = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+        '-nodes', '-days', '30', '-keyout', join(work, `${version}.key`), '-out', join(work, `${version}.crt`),
+        '-subj', `/CN=${version}`], { encoding: 'utf8', timeout: 5000 })
+      expect(result.status, result.stderr).toBe(0)
+    }
+    const file = name => readFileSync(join(work, name))
+    writeFileSync(join(work, 'receiver-ca.crt'), file('old.crt'))
+    for (const version of ['old', 'new']) {
+      const secret = { immutable: version === 'new', metadata: { uid: `uid-${version}` },
+        data: { 'tls.crt': file(`${version}.crt`).toString('base64'), 'tls.key': file(`${version}.key`).toString('base64'),
+          'client-ca.crt': file('receiver-ca.crt').toString('base64') } }
+      fixtures(version, secret)
+      writeFileSync(join(work, `${version}.json`), JSON.stringify(secret))
+    }
+    writeFileSync(join(work, 'manifest-before.yaml'), producerManifest('secret-old', 'before'))
+    writeFileSync(join(work, 'preview.yaml'), producerManifest('secret-new', 'after'))
+    const result = spawnSync('bash', ['-c', `set -Eeuo pipefail\nsource "$HELPER"\n${OUTBOUND_MODEL}\n${command}`], {
+      env: { PATH: process.env.PATH, WORK: work, HELPER: outboundHelper.pathname }, encoding: 'utf8', timeout: 20_000,
+    })
+    const read = name => { try { return file(name).toString().trim() } catch { return '' } }
+    return { status: result.status, stderr: result.stderr, stdout: result.stdout, log: read('log').split('\n'),
+      pin: read('pin'), mounted: read('mounted'), outcome: read('forward-outcome.json') }
+  } finally { rmSync(work, { recursive: true, force: true }) }
+}
+
+describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
+  it('sources the reviewed helper and has Bash syntax in every executable block', () => {
+    expect(outboundRunbook).toContain('source scripts/enrollment-rotation/outbound-producer.sh')
+    for (const source of [readFileSync(outboundHelper, 'utf8'), ...[...outboundRunbook.matchAll(/^\x60\x60\x60bash\n([\s\S]*?)^\x60\x60\x60$/gm)].map(match => match[1])]) {
+      const result = spawnSync('bash', ['-n'], { input: source, encoding: 'utf8' })
+      expect(result.status, result.stderr).toBe(0)
+    }
+  })
+
+  it('switches Helm before the pin and proves a newer observation at sub-millisecond precision', () => {
+    const result = outbound(`put_forward
+      baseline=$(jq -er '.observedAt' "$WORK/forward-outcome.json")
+      ! OBS_WAIT_SECONDS=0 wait_observation forward "$baseline" || exit 9
+      newer
+      OBS_WAIT_SECONDS=0 wait_observation forward "$baseline"`)
+    expect(result).toMatchObject({ status: 0, pin: 'new', mounted: 'secret-new' })
+    expect(result.log.filter(line => line !== 'ready')).toEqual(['upgrade', 'plan forward', 'repin forward'])
+    expect(result.stdout).toContain('.123457')
+  })
+
+  it('restores only Helm after a failed rollout', () => {
+    const result = outbound(`if FAIL_ROLLOUT=yes helm_forward; then exit 9; fi
+      helm_back`)
+    expect(result).toMatchObject({ status: 0, pin: 'old', mounted: 'secret-old' })
+    expect(result.log.filter(line => line !== 'ready')).toEqual(['upgrade', 'rollback'])
+  })
+
+  it('resumes between Helm and repin without another Helm upgrade', () => {
+    const result = outbound(`helm_forward
+      pin_is "$WORK/old.crt"
+      helm_ready
+      plan_pin forward
+      apply_pin forward forward-id`)
+    expect(result).toMatchObject({ status: 0, pin: 'new', mounted: 'secret-new' })
+    expect(result.log.filter(line => line !== 'ready')).toEqual(['upgrade', 'plan forward', 'repin forward'])
+  })
+
+  it('restores Helm before the separately approved reverse repin', () => {
+    const result = outbound(`put_forward
+      helm_back
+      plan_pin rollback
+      apply_pin rollback rollback-id
+      newer
+      wait_observation rollback "$(jq -er '.observedAt' "$WORK/rollback-outcome.json")"`)
+    expect(result).toMatchObject({ status: 0, pin: 'old', mounted: 'secret-old' })
+    expect(result.log.filter(line => line !== 'ready')).toEqual(['upgrade', 'plan forward', 'repin forward', 'rollback', 'plan rollback', 'repin rollback'])
+  })
+
+  it.each([
+    ['missing Secret', 'NEW_FIXTURE=missing.json', () => {}],
+    ['missing key', '', (name, secret) => { if (name === 'new') delete secret.data['tls.key'] }],
+    ['key mismatch', '', (name, secret) => { if (name === 'new') secret.data['tls.key'] = Buffer.from('wrong').toString('base64') }],
+    ['substituted Secret', '', (name, secret) => { if (name === 'new') secret.metadata.uid = 'substitution' }],
+  ])('refuses to upgrade with a %s', (_, setup, fixtures) => {
+    const result = outbound(`${setup}\nif helm_forward; then exit 9; fi`, fixtures)
+    expect(result).toMatchObject({ status: 0, pin: 'old', mounted: 'secret-old', log: [''] })
+  })
+
+  it.each([
+    ['foreign revision', 'REVISION6=manifest-before.yaml', false],
+    ['newer revision', `printf '[%s,%s,{"revision":8,"status":"deployed"}]\\n' "$ORIGINAL" "$CURRENT" > "$WORK/history"`, false],
+    ['failed rollback', 'FAIL_ROLLBACK=yes', true],
+  ])('stops at a %s without reversing the pin', (_, setup, attempted) => {
+    const result = outbound(`put_forward\n${setup}\nif helm_back; then exit 9; fi`)
+    expect(result).toMatchObject({ status: 0, pin: 'new', mounted: 'secret-new' })
+    expect(result.log.includes('rollback')).toBe(attempted)
+    expect(result.log.some(line => line.endsWith('rollback') && line.startsWith('repin'))).toBe(false)
+  })
+
+  it('times out when the accepted observation did not advance', () => {
+    const result = outbound(`put_forward
+      OBS_WAIT_SECONDS=0 wait_observation forward "$(jq -er '.observedAt' "$WORK/forward-outcome.json")"`)
+    expect(result).toMatchObject({ status: 1, pin: 'new' })
+    expect(result.stderr).toContain('Timed out waiting')
+  })
+
+  it('recovers a lost commit by inspecting the pin and waiting for another publication', () => {
+    const result = outbound(`helm_forward
+      plan_pin forward
+      if LOSE_COMMIT=yes apply_pin forward forward-id; then exit 9; fi
+      if apply_pin forward forward-id; then exit 9; fi
+      pin_is "$WORK/new.crt"
+      baseline=$(inspection | jq -er '.observedAt')
+      newer
+      OBS_WAIT_SECONDS=0 wait_observation forward "$baseline"`)
+    expect(result).toMatchObject({ status: 0, pin: 'new', mounted: 'secret-new', outcome: '' })
+    expect(result.log.filter(line => line === 'repin forward')).toHaveLength(1)
+    expect(result.stderr).toContain('Resolve the earlier attempt')
   })
 })

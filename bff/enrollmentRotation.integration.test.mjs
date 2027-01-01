@@ -5,10 +5,12 @@ import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypt
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpsRequest } from 'node:https'
 import { open } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { compileFunction, constants as vmConstants } from 'node:vm'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runOperation } from '../scripts/enrollment-rotation/enrollment-row.mjs'
@@ -29,6 +31,58 @@ const scope = { environmentId: 'openkubes-management', tenantId: 'platform' }
 const uid = 'c3b45aab-0000-4000-8000-000000000001'
 const outboundUid = 'c3b45aab-0000-4000-8000-000000000002'
 const secrets = ['session-secret-marker', 'grant-digest-marker', 'subject-marker']
+
+// Load a single edited guard in isolation. The original files and the runtime receiver stay untouched.
+const toolUrl = pathToFileURL(tool)
+const outboundUrl = new URL('./enrollment/outbound.mjs', import.meta.url)
+const nativeImport = compileFunction('return import(specifier)', ['specifier'], {
+  importModuleDynamically: vmConstants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+})
+const pgUrl = pathToFileURL(createRequire(import.meta.url).resolve('pg')).href
+const sourceModule = (url, edit, outbound) => {
+  let source = readFileSync(url, 'utf8')
+  if (edit) {
+    const [original, replacement] = edit
+    expect(source.split(original)).toHaveLength(2)
+    source = source.replace(original, replacement)
+  }
+  source = source.replace(/( from )'([^']+)'/g, (line, prefix, specifier) => {
+    if (specifier === 'pg') return `${prefix}${JSON.stringify(pgUrl)}`
+    if (outbound && specifier.endsWith('/enrollment/outbound.mjs')) return `${prefix}${JSON.stringify(outbound)}`
+    return specifier.startsWith('.') ? `${prefix}${JSON.stringify(new URL(specifier, url).href)}` : line
+  })
+  return `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
+}
+
+const invalidRepinGuards = {
+  'Pull row': ["if (row.connection_method !== method)", "if (false)"],
+  pending: ["if (phaseOf(row) !== 'activated')", "if (false)"],
+  revoked: ["if (phaseOf(row) !== 'activated')", "if (false)"],
+  'wrong UID': ["if (row.cluster_uid !== args.uid)", "if (false)"],
+  'wrong intent': ["if (row.intent_id !== args.intent)", "if (false)"],
+  'wrong name': ["if (effectiveName(row) !== args['cluster-name']) refuse('The row has a different effective cluster name.')\n  const stored",
+    "if (false) refuse('The row has a different effective cluster name.')\n  const stored"],
+  'missing row': ["if (!rows.length) refuse('No enrollment row exists for this scope and route.')", "if (false) refuse('No enrollment row exists for this scope and route.')"],
+  'null peer': ["if (row.peer_fingerprint !== from.fingerprint256)", "if (false)"],
+  'missing observation': ["if (method === 'Outbound' && row.outbound_observed_at === null)", "if (false)"],
+  'future observation': ["if (check.future)", "if (false)"],
+  'foreign enrollment fingerprint': ["if (check.occupied)", "if (false)"],
+  'stored leaf differs': ["if (stored.length !== 1 || !stored[0].raw.equals(from.raw))", "if (stored.length !== 1)"],
+  'stored bundle': ["if (stored.length !== 1 || !stored[0].raw.equals(from.raw))", "if (!stored[0]?.raw.equals(from.raw))"],
+  'peer differs': ["if (row.peer_fingerprint !== from.fingerprint256)", "if (false)"],
+  'two from certificates': ["if (found.length !== 1) refuse(`${label} must contain exactly one certificate.`)\n  return found[0]",
+    "if (false) refuse(`${label} must contain exactly one certificate.`)\n  return found[0]"],
+  'two to certificates': ["if (found.length !== 1) refuse(`${label} must contain exactly one certificate.`)\n  return found[0]",
+    "if (false) refuse(`${label} must contain exactly one certificate.`)\n  return found[0]"],
+  CA: ['!certificate.ca &&', '', true],
+  'invalid self-signature': ['certificate.verify(certificate.publicKey) &&', '', true],
+  'not yet valid': ['Date.parse(certificate.validFrom) <= Date.now() &&', '', true],
+  'expired new leaf': ['Date.parse(certificate.validTo) > Date.now()', 'true', true],
+  'more than 31 days': ['Date.parse(certificate.validTo) <= Date.now() + 31 * 86400_000', 'true', true],
+  'serverAuth leaf': ["if (to.keyUsage?.length !== 1 || to.keyUsage[0] !== CLIENT_AUTH)", "if (false)"],
+  'mixed usages': ["if (to.keyUsage?.length !== 1 || to.keyUsage[0] !== CLIENT_AUTH)", "if (false)"],
+  'identical leaves': ["if (from.raw.equals(to.raw))", "if (false)"],
+}
 
 suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_000 }, () => {
   const database = `enrollment_rotation_${randomBytes(6).toString('hex')}`
@@ -104,6 +158,12 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
     issue('new-peer', { eku: 'clientAuth', san: '' })
     issue('third-peer', { eku: 'clientAuth', san: '' })
     issue('expired-peer', { eku: 'clientAuth', san: '', start: Date.now() - 20 * DAY, end: Date.now() - DAY })
+    issue('future-peer', { eku: 'clientAuth', start: Date.now() + DAY })
+    issue('long-peer', { eku: 'clientAuth', end: Date.now() + 32 * DAY })
+    issue('ca-peer', { eku: 'clientAuth', ca: true })
+    issue('wrong-signature', { eku: 'clientAuth', issuer: 'client-ca', subject: 'client-ca' })
+    writeFileSync(file('old-peer-pair.crt'), pem('old-peer') + pem('third-peer'))
+    writeFileSync(file('new-peer-pair.crt'), pem('new-peer') + pem('third-peer'))
     writeFileSync(file('malformed.crt'), '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n')
     writeFileSync(file('noise.crt'), `${pem('new')}trailing text\n`)
     writeFileSync(file('blank.crt'), '\n')
@@ -379,6 +439,229 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
       baseline = await rowOf(clusterName)
       capturePath = join(captures, 'row.json')
       await captureRow()
+    })
+
+    describe('in-place Outbound repin using the runtime login', () => {
+      const role = `rotation_runtime_${randomBytes(6).toString('hex')}`
+      let runtime
+      const args = (from = 'old-peer', to = 'new-peer', direction = 'forward') => ({
+        environment: scope.environmentId, tenant: scope.tenantId, route: clusterName, 'cluster-name': clusterName,
+        uid: outboundUid, intent: oldIntent, operator: 'operator@example.test', change: 'CHANGE-123', direction,
+        'from-cert': file(`${from}.crt`), 'to-cert': file(`${to}.crt`),
+      })
+      const plan = input => run('repin-plan', input, runtime)
+      const apply = (input, operationId) => run('outbound-repin', { ...input, 'operation-id': operationId }, runtime)
+      const update = (expression, ...values) => pool.query(`UPDATE ok_console.cluster_enrollments SET ${expression}
+        WHERE intent_id=$1`, [oldIntent, ...values])
+      const json = async () => (await pool.query(`SELECT (to_jsonb(e) - 'server_certificate' - 'peer_fingerprint')::text AS unchanged
+        FROM ok_console.cluster_enrollments e WHERE intent_id=$1`, [oldIntent])).rows[0].unchanged
+
+      const mutation = async edit => {
+        const outbound = edit[2] ? sourceModule(outboundUrl, edit) : undefined
+        return (await nativeImport(sourceModule(toolUrl, outbound ? null : edit, outbound))).runOperation
+      }
+      const killed = (label, edit) => {
+        const file = edit[2] ? outboundUrl : toolUrl
+        const line = readFileSync(file, 'utf8').split(edit[0])[0].split('\n').length
+        console.log(`Mutation killed: ${file.pathname.split('/').at(-1)}:${line} — ${label}`)
+      }
+      const kill = async (label, edit, operation, values, diagnostic) => {
+        const mutated = await mutation(edit)
+        const assertion = expect(mutated(runtime, [operation, ...flags(values)])).rejects.toThrow(diagnostic)
+        await expect(assertion).rejects.toThrow()
+        killed(label, edit)
+      }
+
+      beforeAll(async () => {
+        const password = randomBytes(24).toString('hex')
+        await pool.query(`CREATE ROLE ${role} LOGIN PASSWORD '${password}'; GRANT USAGE ON SCHEMA ok_console TO ${role};
+          GRANT SELECT, UPDATE ON ok_console.cluster_enrollments TO ${role};
+          GRANT INSERT ON ok_console.cluster_deregistration_audit TO ${role}`)
+        const url = new URL(pool.options.connectionString)
+        url.username = role
+        url.password = password
+        runtime = new pg.Client({ connectionString: url.href })
+        await runtime.connect()
+      })
+      afterAll(async () => {
+        await runtime?.end()
+        await pool.query(`DROP OWNED BY ${role}; DROP ROLE IF EXISTS ${role}`)
+      })
+
+      it('preserves every other column and reverses which leaf the receiver accepts', async () => {
+        const { rows: [grants] } = await runtime.query(`SELECT current_user AS login,
+          has_table_privilege('ok_console.cluster_enrollments','SELECT') AS read,
+          has_table_privilege('ok_console.cluster_enrollments','UPDATE') AS pin,
+          has_table_privilege('ok_console.cluster_enrollments','INSERT,DELETE') AS other,
+          has_table_privilege('ok_console.cluster_deregistration_audit','INSERT') AS append,
+          has_table_privilege('ok_console.cluster_deregistration_audit','SELECT') AS audit_read`)
+        expect(grants).toEqual({ login: role, read: true, pin: true, other: false, append: true, audit_read: false })
+        await update('inventory_retired=true, outbound_cluster_name=NULL')
+        const scopeArgs = { environment: scope.environmentId, tenant: scope.tenantId, route: clusterName }
+        await expect(run('inspect', scopeArgs, runtime)).resolves.toMatchObject({ intent: oldIntent, peer: fp('old-peer') })
+        const otherRows = others(await table(), clusterName)
+        for (const [from, to, direction] of [['old-peer', 'new-peer', 'forward'], ['new-peer', 'old-peer', 'rollback']]) {
+          const input = args(from, to, direction)
+          const before = await rowOf(clusterName)
+          const unchanged = await json()
+          const planned = await plan(input)
+          expect(await rowOf(clusterName)).toEqual(before)
+          const leaf = name => ({ fingerprint: fp(name), expiresAt: new X509Certificate(pem(name)).validToDate.toISOString() })
+          expect(planned).toMatchObject({ environment: scope.environmentId, tenant: scope.tenantId, route: clusterName,
+            clusterName, uid: outboundUid, intent: oldIntent, direction, from: leaf(from), to: leaf(to),
+            operator: input.operator, change: input.change, observedAt: before.outbound_observed_at,
+            operationId: expect.stringMatching(/^\d{13}\.[a-f0-9]{64}$/), databaseTime: expect.any(String) })
+          const changed = await apply(input, planned.operationId)
+          expect(changed).toMatchObject({ ...without(planned, 'operation', 'databaseTime'), operation: 'outbound-repin', changed: 1 })
+          expect(await json()).toBe(unchanged)
+          expect(await rowOf(clusterName)).toMatchObject({ peer_fingerprint: fp(to), server_certificate: pem(to) })
+          expect(await submit(from)).toBe(403)
+          expect(await submit(to)).toBe(204)
+          const latest = await rowOf(clusterName)
+          expect(latest.intent_id).toBe(oldIntent)
+          expect(latest.peer_fingerprint).toBe(fp(to))
+          expect(Date.parse(latest.outbound_observed_at)).toBeGreaterThan(Date.parse(changed.observedAt))
+        }
+        expect(others(await table(), clusterName)).toEqual(otherRows)
+        expect(await audits()).toEqual([])
+      })
+
+      it.each([
+        ['Pull row', () => update("connection_method='Pull'"), /not an Outbound/],
+        ['pending', () => update('activated_at=NULL'), /not active/],
+        ['revoked', () => update('revoked_at=clock_timestamp()'), /not active/],
+        ['wrong UID', () => ({ uid }), /different cluster UID/],
+        ['wrong intent', () => ({ intent: uid }), /different intent/],
+        ['wrong name', () => ({ 'cluster-name': 'foreign' }), /different effective cluster name/],
+        ['missing row', () => ({ route: 'absent' }), /No enrollment row/],
+        ['null peer', () => update('peer_fingerprint=NULL'), /different peer fingerprint/],
+        ['missing observation', () => update('outbound_observed_at=NULL'), /no accepted observation/],
+        ['future observation', () => update("outbound_observed_at=clock_timestamp()+interval '1 minute'"), /observation is in the future/],
+        ['foreign enrollment fingerprint', () => pool.query("UPDATE ok_console.cluster_enrollments SET peer_fingerprint=$1 WHERE route_id='other'", [fp('new-peer')]), /Another active enrollment/],
+        ['stored leaf differs', () => update('server_certificate=$2', pem('third-peer')), /stored leaf/],
+        ['stored bundle', () => update('server_certificate=$2', pem('old-peer') + pem('third-peer')), /stored leaf/],
+        ['peer differs', () => update('peer_fingerprint=$2', fp('third-peer')), /different peer fingerprint/],
+        ['two from certificates', () => ({ 'from-cert': file('old-peer-pair.crt') }), /from file must contain exactly one/],
+        ['two to certificates', () => ({ 'to-cert': file('new-peer-pair.crt') }), /to file must contain exactly one/],
+        ...[['CA', 'ca-peer'], ['invalid self-signature', 'wrong-signature'], ['not yet valid', 'future-peer'],
+          ['expired new leaf', 'expired-peer'], ['more than 31 days', 'long-peer']]
+          .map(([label, name]) => [label, () => ({ 'to-cert': file(`${name}.crt`) }), /not a valid self-signed Outbound leaf/]),
+        ...[['serverAuth leaf', 'new'], ['mixed usages', 'both-usages']]
+          .map(([label, name]) => [label, () => ({ 'to-cert': file(`${name}.crt`) }), /exactly the clientAuth/]),
+        ['identical leaves', () => ({ 'to-cert': file('old-peer.crt') }), /identical/],
+      ])('rejects %s at planning and apply', async (label, setup, message) => {
+        const original = await plan(args())
+        const value = await setup()
+        const input = { ...args(), ...(value?.command ? {} : value) }
+        await refused('repin-plan', input, message, runtime)
+        await refused('outbound-repin', { ...input, 'operation-id': original.operationId }, message, runtime)
+        await kill(label, invalidRepinGuards[label], 'repin-plan', input, message)
+      })
+
+      it('permits forward recovery from an expired stored leaf', async () => {
+        await update('server_certificate=$2, peer_fingerprint=$3', pem('expired-peer'), fp('expired-peer'))
+        const input = args('expired-peer')
+        const approved = await plan(input)
+        await expect(apply(input, approved.operationId)).resolves.toMatchObject({ changed: 1 })
+        expect(await submit('new-peer')).toBe(204)
+      })
+
+      it('times out if another connection holds the row lock', async () => {
+        const approved = await plan(args())
+        const blocker = await pool.connect()
+        try {
+          await blocker.query('BEGIN')
+          await blocker.query('SELECT 1 FROM ok_console.cluster_enrollments WHERE intent_id=$1 FOR UPDATE', [oldIntent])
+          const input = { ...args(), 'operation-id': approved.operationId }
+          await refused('outbound-repin', input, /Another session holds the row/, runtime)
+          await kill('concurrent lock', ["SET LOCAL lock_timeout='3s'; ", ''], 'outbound-repin', input, /Another session holds the row/)
+        } finally {
+          await blocker.query('ROLLBACK')
+          blocker.release()
+        }
+      })
+
+      it('rechecks the pin after a competing transaction commits', async () => {
+        const race = async (operation) => {
+          const approved = await plan(args())
+          const competitor = await pool.connect()
+          try {
+            await competitor.query('BEGIN')
+            await competitor.query('UPDATE ok_console.cluster_enrollments SET server_certificate=$2, peer_fingerprint=$3 WHERE intent_id=$1',
+              [oldIntent, pem('third-peer'), fp('third-peer')])
+            const result = operation(runtime, ['outbound-repin', ...flags({ ...args(), 'operation-id': approved.operationId })])
+              .then(value => ({ value }), error => ({ error }))
+            // Release the competing writer only after the operation has reached its first row lock.
+            await vi.waitFor(async () => {
+              const { rows: [session] } = await pool.query('SELECT wait_event_type FROM pg_stat_activity WHERE pid=$1', [runtime.processID])
+              expect(session?.wait_event_type).toBe('Lock')
+            }, { timeout: 1000, interval: 20 })
+            await competitor.query('COMMIT')
+            return await result
+          } finally {
+            await competitor.query('ROLLBACK')
+            competitor.release()
+          }
+        }
+        expect((await race(runOperation)).error?.message).toMatch(/stored leaf/)
+        expect(await rowOf(clusterName)).toMatchObject({ peer_fingerprint: fp('third-peer') })
+        await update('server_certificate=$2, peer_fingerprint=$3', pem('old-peer'), fp('old-peer'))
+        const edit = ["${lock ? 'FOR UPDATE' : ''}", "${''}"]
+        expect((await race(await mutation(edit))).value).toMatchObject({ changed: 1 })
+        expect(await rowOf(clusterName)).toMatchObject({ peer_fingerprint: fp('new-peer') })
+        killed('competing repin overwrites the winner without the read lock', edit)
+      })
+
+      it('rechecks a revocation between plan and write', async () => {
+        const approved = await plan(args())
+        expect(await deregister(oldIntent)).toBe(true)
+        const input = { ...args(), 'operation-id': approved.operationId }
+        await refused('outbound-repin', input, /not active/, runtime)
+        await kill('revoked between plan and repin', invalidRepinGuards.revoked, 'outbound-repin', input, /not active/)
+      })
+
+      it('rejects a plan for a different pin, metadata, or a pre-rotation row version', async () => {
+        const input = args()
+        const approved = await plan(input)
+        const operationArgs = { 'operation-id': approved.operationId }
+        for (const foreign of [args('old-peer', 'third-peer'), { ...input, operator: 'someone-else' },
+          { ...input, change: 'OTHER-123' }, { ...input, direction: 'rollback' }]) {
+          await refused('outbound-repin', { ...foreign, ...operationArgs }, /operation ID does not match/, runtime)
+        }
+        await apply(input, approved.operationId)
+        const reverse = args('new-peer', 'old-peer', 'rollback')
+        await apply(reverse, (await plan(reverse)).operationId)
+        const reused = { ...input, ...operationArgs }
+        await refused('outbound-repin', reused, /operation ID does not match/, runtime)
+        await kill('reused ID after reversal', ["operationId !== args['operation-id'] || ", ""],
+          'outbound-repin', reused, /operation ID does not match/)
+      })
+
+      it('refuses an operation ID for a different row', async () => {
+        const other = await rowOf('other')
+        await pool.query(`UPDATE ok_console.cluster_enrollments SET connection_method='Outbound',
+          peer_fingerprint=$2, server_certificate=$3, outbound_observed_at=clock_timestamp() WHERE intent_id=$1`,
+        [other.intent_id, fp('third-peer'), pem('third-peer')])
+        const foreign = { ...args('third-peer'), route: 'other', 'cluster-name': 'other', uid: other.cluster_uid, intent: other.intent_id }
+        const approved = await plan(foreign)
+        const input = { ...args(), 'operation-id': approved.operationId }
+        await refused('outbound-repin', input, /operation ID does not match/, runtime)
+        await kill('foreign operation ID', ["operationId !== args['operation-id'] || ", ""], 'outbound-repin', input, /operation ID does not match/)
+      })
+
+      it('refuses both operations without UPDATE while inspection succeeds', async () => {
+        const input = args()
+        const approved = await plan(input)
+        await pool.query(`REVOKE UPDATE ON ok_console.cluster_enrollments FROM ${role}`)
+        try {
+          await expect(run('inspect', { environment: input.environment, tenant: input.tenant, route: input.route }, runtime))
+            .resolves.toMatchObject({ intent: oldIntent })
+          await refused('repin-plan', input, /cannot update/, runtime)
+          await refused('outbound-repin', { ...input, 'operation-id': approved.operationId }, /cannot update/, runtime)
+          await kill('login without UPDATE', ["if (!grants.pin) refuse('This database login cannot update the enrollment table.')\n  const { row, version }",
+            "if (false) refuse('This database login cannot update the enrollment table.')\n  const { row, version }"], 'repin-plan', input, /cannot update/)
+        } finally { await pool.query(`GRANT UPDATE ON ok_console.cluster_enrollments TO ${role}`) }
+      })
     })
 
     const phases = {

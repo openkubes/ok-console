@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Guarded operations on one row of ok_console.cluster_enrollments for a remote Producer leaf rotation.
-// Procedure: deploy/kubernetes/overlays/ok-shared-live/remote-leaf-rotation.md
+// Outbound procedure: docs/operations/outbound-producer-rotation.md
 //
 // Every write is one transaction that locks the row, compares it with the expected values given by the operator,
 // and changes exactly that row or nothing. Output is limited to identifiers, fingerprints, times and counts.
@@ -18,6 +18,8 @@ import { createEnrollmentStore } from '../../bff/enrollment/store.mjs'
 export class Refusal extends Error {}
 const refuse = (message) => { throw new Refusal(message) }
 
+const CLIENT_AUTH = '1.3.6.1.5.5.7.3.2'
+const PLAN_LIFETIME_MS = 10 * 60_000
 const SERVER_AUTH = '1.3.6.1.5.5.7.3.1'
 const MAX_REMAINING_MS = 31 * 86_400_000
 const MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -42,8 +44,11 @@ const LIVE_INDEXES = [
 
 const SCOPE = ['environment', 'tenant', 'route']
 const PIN = [...SCOPE, 'uid', 'intent', 'hostname', 'old-cert', 'new-cert']
+const REPIN = [...SCOPE, 'uid', 'intent', 'cluster-name', 'from-cert', 'to-cert', 'operator', 'change', 'direction']
 export const OPERATIONS = {
   inspect: SCOPE,
+  'repin-plan': REPIN,
+  'outbound-repin': [...REPIN, 'operation-id'],
   capture: [...SCOPE, 'method', 'cluster-name', 'uid', 'intent', 'fingerprint', 'out'],
   'pin-overlap': [...PIN, 'from'],
   'pin-new-only': PIN,
@@ -55,6 +60,7 @@ const FORMATS = {
   uid: UUID, intent: UUID, 'current-intent': UUID, fingerprint: FINGERPRINT, 'capture-sha256': /^[0-9a-f]{64}$/,
   method: /^(?:Pull|Outbound)$/, from: /^(?:old|new)$/, phase: /^(?:revoked|pending|bound|activated)$/,
   'current-uid': new RegExp(`^none$|${UUID.source}`), 'current-peer': new RegExp(`^none$|${FINGERPRINT.source}`),
+  direction: /^(?:forward|rollback)$/, 'operation-id': /^\d{13}\.[0-9a-f]{64}$/,
   hostname: /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/,
 }
 
@@ -110,13 +116,13 @@ async function serverLeaf(path, label, hostname) {
 
 const query = (client, text, values) => client.query(text, values)
 
-async function readRow(client, args, lock) {
-  const { rows } = await query(client, `SELECT to_jsonb(enrolled)::text AS row FROM ok_console.cluster_enrollments AS enrolled
+async function readRow(client, args, lock, versioned = false) {
+  const { rows } = await query(client, `SELECT to_jsonb(enrolled)::text AS row ${versioned ? ', xmin::text AS version' : ''} FROM ok_console.cluster_enrollments AS enrolled
     WHERE environment_id=$1 AND tenant_id=$2 AND route_id=$3 ${lock ? 'FOR UPDATE' : ''}`, [args.environment, args.tenant, args.route])
   if (!rows.length) refuse('No enrollment row exists for this scope and route.')
   const row = JSON.parse(rows[0].row)
   if (Object.keys(row).sort().join() !== COLUMNS.join()) refuse('The enrollment table does not have the reviewed columns.')
-  return { row, text: rows[0].row }
+  return { row, text: rows[0].row, version: rows[0].version }
 }
 
 // A renewed Outbound row can keep the earlier UID and certificate while it waits, so only its peer shows a binding.
@@ -190,6 +196,57 @@ const pin = (target) => async (client, args) => {
   return { changed: changed.rowCount, intent: row.intent_id, before, after: values[target].map(item => item.fingerprint256) }
 }
 
+async function singleLeaf(path, label) {
+  const found = certificates(await readBounded(path), label)
+  if (found.length !== 1) refuse(`${label} must contain exactly one certificate.`)
+  return found[0]
+}
+
+const leafRecord = leaf => ({ fingerprint: leaf.fingerprint256, expiresAt: leaf.validToDate.toISOString() })
+
+const repin = (apply) => async (client, args) => {
+  const from = await singleLeaf(args['from-cert'], 'The from file')
+  const to = await singleLeaf(args['to-cert'], 'The to file')
+  if (from.raw.equals(to.raw)) refuse('The from and to certificates are identical.')
+  if (to.keyUsage?.length !== 1 || to.keyUsage[0] !== CLIENT_AUTH) refuse('The to certificate must have exactly the clientAuth extended key usage.')
+
+  const { rows: [grants] } = await query(client, `SELECT has_table_privilege('ok_console.cluster_enrollments', 'UPDATE') AS pin`)
+  if (!grants.pin) refuse('This database login cannot update the enrollment table.')
+  const { row, version } = await readRow(client, args, apply, true)
+  requireActive(row, args, 'Outbound')
+  if (effectiveName(row) !== args['cluster-name']) refuse('The row has a different effective cluster name.')
+  const stored = row.server_certificate === null ? [] : certificates(row.server_certificate, 'The stored certificate')
+  if (stored.length !== 1 || !stored[0].raw.equals(from.raw)) refuse('The stored leaf is not exactly the from certificate.')
+  if (row.peer_fingerprint !== from.fingerprint256) refuse('The row holds a different peer fingerprint.')
+
+  const { rows: [check] } = await query(client, `SELECT clock.instant AS "databaseTime",
+    $1::timestamptz > clock.instant AS future, EXISTS (
+      SELECT 1 FROM ok_console.cluster_enrollments WHERE peer_fingerprint=$2 AND revoked_at IS NULL AND intent_id<>$3
+    ) AS occupied FROM (SELECT clock_timestamp() AS instant) AS clock`, [row.outbound_observed_at, to.fingerprint256, row.intent_id])
+  if (check.future) refuse('The last accepted observation is in the future.')
+  if (check.occupied) refuse('Another active enrollment holds the to fingerprint.')
+  // The unique active-peer index also enforces this if another row claims the fingerprint after the check.
+  if (to.subject !== to.issuer || !outboundClientCertificate(to)) refuse('The to certificate is not a valid self-signed Outbound leaf with at most 31 days remaining.')
+
+  const record = { operator: args.operator, change: args.change, direction: args.direction, environment: row.environment_id,
+    tenant: row.tenant_id, route: row.route_id, clusterName: effectiveName(row), uid: row.cluster_uid, intent: row.intent_id,
+    from: leafRecord(from), to: leafRecord(to) }
+  const now = check.databaseTime.getTime()
+  const planned = apply ? Number(args['operation-id'].split('.')[0]) : now
+  // xmin changes on any update, including an intervening observation or a repin followed by its reversal.
+  // The digest is a binding to the reviewed values. Authorization is recorded on the change ticket.
+  const operationId = `${planned}.${sha256(JSON.stringify(['outbound-repin/v1', version, planned, record]))}`
+  const result = { ...record, operationId, databaseTime: check.databaseTime.toISOString(), observedAt: row.outbound_observed_at }
+  if (!apply) return result
+  if (operationId !== args['operation-id'] || planned > now || now - planned > PLAN_LIFETIME_MS) {
+    refuse('The operation ID does not match the current plan or has expired. Obtain a new approved plan.')
+  }
+  const changed = await query(client, `UPDATE ok_console.cluster_enrollments SET server_certificate=$1, peer_fingerprint=$2
+    WHERE environment_id=$3 AND tenant_id=$4 AND route_id=$5 AND intent_id=$6`,
+  [to.toString(), to.fingerprint256, args.environment, args.tenant, args.route, args.intent])
+  return { ...result, changed: changed.rowCount }
+}
+
 async function restoreOutbound(client, args) {
   const text = await readBounded(args.capture, { ownerOnly: true })
   if (sha256(text) !== args['capture-sha256']) refuse('The capture file does not have the recorded SHA-256.')
@@ -259,11 +316,11 @@ async function restoreOutbound(client, args) {
 }
 
 const HANDLERS = { inspect, capture, 'pin-overlap': pin('overlap'), 'pin-new-only': pin('new'), 'pin-old-only': pin('old'),
-  'restore-outbound': restoreOutbound }
+  'restore-outbound': restoreOutbound, 'repin-plan': repin(false), 'outbound-repin': repin(true) }
 
 export async function runOperation(client, argv) {
   const { operation, args } = parseOperation(argv)
-  const readOnly = operation === 'inspect' || operation === 'capture'
+  const readOnly = ['inspect', 'capture', 'repin-plan'].includes(operation)
   let committing = false
   try {
     await client.query(`BEGIN ISOLATION LEVEL READ COMMITTED ${readOnly ? 'READ ONLY' : 'READ WRITE'}`)

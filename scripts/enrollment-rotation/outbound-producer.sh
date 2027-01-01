@@ -157,13 +157,17 @@ helm_state() {
 }
 TLS_FILTER='def tls: [.volumes[]? | select(.name == "tls") | .secret.secretName // (.projected.sources[]? | .secret.name // empty)];'
 deployment_state() {
-  local mounted
-  mounted=$(kt -n "$NS" get deployment "$OBS" -o json | jq -cr --arg image "$IMAGE" "$TLS_FILTER"'
-    .spec.template.spec | select([.containers[] | select(.name=="producer") | .image] == [$image]) | tls' | jq -ec '.') ||
-    { stop 'Cannot read Deployment with the recorded producer image'; return 1; }
+  local spec mounted
+  spec=$(kt -n "$NS" get deployment "$OBS" -o json | jq -ce '.spec.template.spec | objects') || return 1
+  if ! jq -e --arg image "$IMAGE" '[.containers[] | select(.name=="producer") | .image] == [$image]' <<< "$spec" >/dev/null; then
+    S=foreign-image
+    [[ ${1:-} == status ]] || stop 'The Deployment does not use the recorded producer image; use the manual recovery procedure'
+    return
+  fi
+  mounted=$(jq -ce "$TLS_FILTER"' tls' <<< "$spec") || return 1
   case "$mounted" in "[\"$OLD_SECRET\"]") S=old ;; "[\"$NEW_SECRET\"]") S=new ;; *) S=other ;; esac
 }
-facts() { helm_state && deployment_state && pin_state; }
+facts() { helm_state && deployment_state "${1:-}" && pin_state; }
 
 upgrade() { ht upgrade "$OBS" "$CHART" -n "$NS" --reuse-values --set-string "tls.existingSecret=$NEW_SECRET" --no-hooks --history-max 0 "$@"; }
 chart_ok() {
@@ -249,16 +253,17 @@ drain() {
 rotation_status() { locked rotation_status status_facts; }
 status_facts() {
   local window=unrecorded next='manual recovery (see runbook)'
-  facts || return 1
+  facts status || return 1
   if [[ -s "$WORK/approval.json" ]]; then
     read_window || return 1
     if (( WINDOW_NOW < WINDOW_START )); then window=not-started
     elif (( WINDOW_NOW >= WINDOW_CLOSE )); then window=closed; else window=open; fi
   fi
-  if [[ "$H" != other && "$P" != other && ( "$S" != other || "$H" == baseline ) ]]; then
+  if [[ "$H" != other && "$P" != other && "$S" != foreign-image && ( "$S" != other || "$H" == baseline ) ]]; then
     case "$H/$S/$P" in
       baseline/old/old)
         if [[ -e "$WORK/back-started" ]]; then next='wait_observation back'
+        elif [[ "$H_REV" != "$REV" ]]; then next='go_back DIGEST'
         elif [[ ! -s "$WORK/new-secret-uid" ]]; then next=stage_leaf
         elif [[ "$window" == unrecorded ]]; then next='approve_manifest WINDOW_START WINDOW_CLOSE'
         elif [[ "$window" == not-started ]]; then next='rotation_status (at window start)'
@@ -268,6 +273,10 @@ status_facts() {
       *) next='go_back DIGEST' ;;
     esac
   fi
+  case "$next" in
+    stage_leaf|approve_manifest*|helm_forward*|repin_forward*|go_back*)
+      leaf_live "$WORK/old.crt" || next='manual recovery (see runbook; old leaf is not live)' ;;
+  esac
   printf 'H=%s (%s) S=%s P=%s window=%s\n' "$H" "$H_STATUS" "$S" "$P" "$window"
   if [[ "$window" != unrecorded ]]; then jq -r '.window | "Window: \(.start) to \(.closes)"' "$WORK/approval.json" || return 1; fi
   printf 'Next: %s\n' "$next"
@@ -275,16 +284,16 @@ status_facts() {
 helm_forward() { locked helm_forward switch_forward "$@"; }
 switch_forward() {
   local uid
-  approval "$1" && [[ ! -e "$WORK/back-started" ]] && facts && [[ "$H/$S/$P" == baseline/old/old ]] &&
+  approval "$1" && [[ ! -e "$WORK/back-started" ]] && facts && [[ "$H/$S/$P" == baseline/old/old && "$H_REV" == "$REV" ]] &&
     preview && uid=$(active_pods | pod_ready "$OLD_SECRET") && jq -cn --arg uid "$uid" '[$uid]' | write_record forward-pods.json &&
-    facts && [[ "$H/$S/$P" == baseline/old/old ]] && old_secret "$ROTATION_RESERVE_SECONDS" && window_open "$ROTATION_RESERVE_SECONDS" ||
+    facts && [[ "$H/$S/$P" == baseline/old/old && "$H_REV" == "$REV" ]] && old_secret "$ROTATION_RESERVE_SECONDS" && window_open "$ROTATION_RESERVE_SECONDS" ||
     { stop 'Forward Helm requires the baseline, old pin and one Ready publisher inside the approved window'; return 1; }
   upgrade --wait --timeout 90s
 }
 
 record_observed() {
   local output="$1-outcome.json"
-  if [[ ! -s "$WORK/$output" ]]; then
+  if [[ ! -s "$WORK/$output" ]] || { [[ "$1" == back ]] && jq -e '.attribution == "unknown"' "$WORK/$output" >/dev/null; }; then
     jq -cS --arg digest "$2" 'del(.operationId) | . + {manifestDigest:$digest,attribution:"unknown"}' <<< "$INSPECTED" | write_record "$output" || return 1
   fi
   cat "$WORK/$output"
@@ -334,7 +343,12 @@ wait_observation() { locked wait_observation observe "$@"; }
 observe() {
   local expected value baseline time limit=$((SECONDS + ${OBS_WAIT_SECONDS:-120}))
   (( $# == 1 )) || { stop 'Supply only forward or back; the helper reads the baseline'; return 1; }
-  case "$1" in forward) expected=new ;; back) expected=old ;; *) stop 'Expected forward or back'; return 1 ;; esac
+  case "$1" in
+    forward) expected=new ;;
+    back) expected=old
+      helm_state && deployment_state && [[ "$H/$S" == baseline/old ]] || { stop 'Wait for Helm and the Deployment to return to baseline'; return 1; } ;;
+    *) stop 'Expected forward or back'; return 1 ;;
+  esac
   pin_state && [[ "$P" == "$expected" ]] || { stop 'The expected pin is not active'; return 1; }
   value=$INSPECTED
   if [[ -e "$WORK/$1-outcome.json" ]]; then value=$(<"$WORK/$1-outcome.json"); fi

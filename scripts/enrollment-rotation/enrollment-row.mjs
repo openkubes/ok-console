@@ -143,7 +143,8 @@ async function inspect(client, args) {
   const { rows: [server] } = await query(client, `SELECT current_setting('server_version') AS version,
     floor(extract(epoch FROM clock_timestamp()))::int AS epoch,
     (SELECT count(*)::int FROM pg_stat_activity WHERE usename = current_user
-      AND application_name = 'enrollment-row' AND pid <> pg_backend_pid()) AS other_sessions`)
+      AND application_name = 'enrollment-row' AND pid <> pg_backend_pid()
+      AND state IS DISTINCT FROM 'idle') AS other_sessions`)
   const { row } = await readRow(client, args)
   return { serverVersion: server.version, databaseEpoch: server.epoch, otherSessions: server.other_sessions,
     method: row.connection_method, clusterName: effectiveName(row), phase: phaseOf(row),

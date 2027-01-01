@@ -580,7 +580,31 @@ suite('remote leaf rotation on a disposable PostgreSQL database', { timeout: 30_
         await kill(label, invalidRepinGuards[label], 'repin-plan', input, message, { fallback, writeFallback })
       })
 
-      it.each(['normal', 'lost commits', 'late commit', 'killed Helm', 'killed helper', 'baseline drift', 'window closes before pin'])(
+      it('lists and terminates only the selected own non-idle session using the runbook SQL', async () => {
+        const doc = readFileSync(new URL('../docs/operations/outbound-producer-rotation.md', import.meta.url), 'utf8')
+        const [list, stop] = [...doc.matchAll(/^```sql\n([\s\S]+?)^```$/gm)].map(match => match[1])
+        expect(list).toContain('FROM pg_stat_activity')
+        expect(stop).toContain('pg_terminate_backend')
+        const terminate = stop.replace(":'target_pid'", '$1').replace(":'target_start'", '$2')
+        const idle = new pg.Client({ connectionString: runtimeUrl, application_name: 'enrollment-row' })
+        const writer = new pg.Client({ connectionString: runtimeUrl, application_name: 'enrollment-row' })
+        const foreign = new pg.Client({ connectionString: pool.options.connectionString, application_name: 'enrollment-row' })
+        writer.on('error', () => {}) // Expected when our own backend is terminated by the tested statement.
+        onTestFinished(() => Promise.all([idle.end(), writer.end(), foreign.end()]))
+        await Promise.all([idle.connect(), writer.connect(), foreign.connect()])
+        await Promise.all([writer.query('BEGIN'), foreign.query('BEGIN')])
+        const backendStart = async pid => (await pool.query('SELECT backend_start::text AS stamp FROM pg_stat_activity WHERE pid=$1', [pid])).rows[0].stamp
+        const stamp = await backendStart(writer.processID)
+        expect((await runtime.query(list)).rows).toEqual([expect.objectContaining({ pid: writer.processID, backend_start: stamp, state: 'idle in transaction' })])
+        for (const [pid, start] of [[idle.processID, await backendStart(idle.processID)], [foreign.processID, await backendStart(foreign.processID)],
+          [writer.processID, '1970-01-01T00:00:00Z']]) expect((await runtime.query(terminate, [pid, start])).rows).toEqual([])
+        expect((await runtime.query(terminate, [writer.processID, stamp])).rows).toEqual([{ terminated: true }])
+        await vi.waitFor(async () => expect((await runtime.query(list)).rows).toEqual([]))
+        expect((await idle.query('SELECT 1 AS live')).rows).toEqual([{ live: 1 }])
+        expect((await foreign.query('SELECT 1 AS live')).rows).toEqual([{ live: 1 }])
+      })
+
+      it.each(['normal', 'lost commits', 'late commit', 'killed Helm', 'killed helper', 'baseline drift with idle session', 'window closes before pin'])(
         'runs the shipped shell workflow against PostgreSQL 16 (%s)', async scenario => {
         const dir = mkdtempSync(join(root, 'joined-'))
         const work = join(dir, 'work')
@@ -742,7 +766,11 @@ else if (verb === 'upgrade' || verb === 'rollback') {
           expect(result).toContain(`Next: ${next}`)
         }
         let alreadyBack = false
-        if (scenario === 'baseline drift') {
+        if (scenario === 'baseline drift with idle session') {
+          const idle = new pg.Client({ connectionString: runtimeUrl, application_name: 'enrollment-row' })
+          await idle.connect()
+          onTestFinished(() => idle.end())
+          expect((await runtime.query('SELECT state FROM pg_stat_activity WHERE pid=$1', [idle.processID])).rows).toEqual([{ state: 'idle' }])
           put('mounted', 'drift')
           await status('H=baseline (deployed) S=other P=old', 'go_back DIGEST')
           await fail(forward)

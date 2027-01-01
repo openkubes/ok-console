@@ -491,7 +491,8 @@ row() {
       [[ "$direction" != forward ]] || to=new
       printf '%s\n' "$to" > "$WORK/pin"
       [[ "\${LOSE_COMMIT:-}" != yes ]] || { echo 'The commit was not confirmed.' >&2; return 1; }
-      jq -cn --arg at "$(cat "$WORK/observed")" --arg id "\${RESULT_ID:-$direction-id}" '{observedAt:$at,changed:1,operationId:$id}' ;;
+      jq -cn --arg at "$(cat "$WORK/observed")" --arg id "\${RESULT_ID:-$direction-id}" --argjson changed "\${RESULT_CHANGED:-1}" \
+        '{observedAt:$at,changed:$changed,operationId:$id}' ;;
     *) return 1 ;;
   esac
 }
@@ -593,6 +594,35 @@ describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
     expect(result).toMatchObject({ status: 0, stdout: expect.stringContaining('Next: rotation_status (at window start)'), log: [''] })
   })
 
+  const closedClock = `date() { if [[ "$*" == +%s ]]; then command date -d '+20 minutes' +%s; else command date "$@"; fi; }`
+  it.each([
+    ['unstaged', 'rm "$WORK/new-secret-uid"', 'stage_leaf'],
+    ['staged but unapproved', ':', 'approve_manifest WINDOW_START WINDOW_CLOSE'],
+    ['ready to switch', 'approve', 'helm_forward DIGEST'],
+    ['window closed at baseline', `approve; ${closedClock}`, 'go_back DIGEST'],
+    ['deployed replacement with the old pin', 'approve; helm_forward "$DIGEST"', 'repin_forward DIGEST'],
+    ['closed window with old pin on the replacement', `approve; helm_forward "$DIGEST"; ${closedClock}`, 'go_back DIGEST'],
+    ['committed forward in a closed window', `put_forward; ${closedClock}`, 'wait_observation forward'],
+    ['pending replacement with the new pin', `put_forward; jq '.[1].status = "pending-upgrade"' "$WORK/history" > "$WORK/edited"; mv "$WORK/edited" "$WORK/history"`, 'go_back DIGEST'],
+    ['return marker with the new pin', 'put_forward; touch "$WORK/back-started"', 'go_back DIGEST'],
+    ['return marker with the old pin', 'approve; helm_forward "$DIGEST"; touch "$WORK/back-started"', 'go_back DIGEST'],
+    ['baseline after a return', 'put_forward; go_back "$DIGEST"', 'wait_observation back'],
+    ['baseline without a return marker after rollback', 'put_forward; go_back "$DIGEST"; rm "$WORK/back-started"', 'go_back DIGEST'],
+    ['baseline Helm but another Secret', 'approve; echo other > "$WORK/mounted"', 'go_back DIGEST'],
+    ['failed rollback', 'put_forward; FAIL_ROLLBACK=failed go_back "$DIGEST" || :', 'go_back DIGEST'],
+    ['pending upgrade', 'approve; FAIL_ROLLOUT=pending helm_forward "$DIGEST" || :', 'go_back DIGEST'],
+    ['foreign manifest', 'approve; helm_forward "$DIGEST"; REVISION6=old.crt', 'manual recovery (see runbook)'],
+    ['foreign pin', 'approve; helm_forward "$DIGEST"; echo foreign > "$WORK/pin"', 'manual recovery (see runbook)'],
+    ['foreign image at baseline', 'approve; LIVE_IMAGE=other', 'manual recovery (see runbook)'],
+    ['foreign mount with replacement Helm', 'approve; helm_forward "$DIGEST"; echo other > "$WORK/mounted"', 'manual recovery (see runbook)'],
+    ['expired old leaf before return', `approve; FAIL_ROLLOUT=failed helm_forward "$DIGEST" || :;
+      openssl() { if [[ "$*" == *'old.crt'*'-checkend'* ]]; then return 1; fi; command openssl "$@"; }`, 'manual recovery (see runbook; old leaf is not live)'],
+  ])('reports the next command for %s', (_, setup, next) => {
+    const result = outbound(`${setup}\nrotation_status`)
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout.trim().split('\n').at(-1)).toBe(`Next: ${next}`)
+  })
+
   it('allows a forward retry only if Helm created no revision', () => {
     const result = outbound(`approve
       if FAIL_ROLLOUT=no-revision helm_forward "$DIGEST"; then exit 9; fi
@@ -600,6 +630,16 @@ describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
       helm_forward "$DIGEST"
       if helm_forward "$DIGEST"; then exit 9; fi`)
     expect(result).toMatchObject({ status: 0, pin: 'old', mounted: 'secret-new', log: ['upgrade', 'upgrade'] })
+  })
+
+  it('refuses a second forward after losing the return marker', () => {
+    const result = outbound(`put_forward
+      go_back "$DIGEST"
+      rm "$WORK/back-started"
+      rotation_status
+      if helm_forward "$DIGEST"; then exit 9; fi`)
+    expect(result).toMatchObject({ status: 0, pin: 'old', mounted: 'secret-old', log: ['upgrade', 'repin forward', 'rollback', 'repin rollback'],
+      stdout: expect.stringContaining('Next: go_back DIGEST') })
   })
 
   it('never reopens forward when a Helm-only abort failed before creating a revision', () => {
@@ -659,6 +699,8 @@ describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
   it.each([
     ['unapproved digest', '', 'helm_forward wrong'],
     ['modified approved manifest', 'echo >> "$WORK/approval.json"', 'helm_forward "$DIGEST"'],
+    ['wrong forward repin digest', 'helm_forward "$DIGEST"', 'repin_forward "$(printf %064d 1)"'],
+    ['WORK held by another lock', 'exec {other}< "$WORK"; flock -n "$other"', 'helm_forward "$DIGEST"'],
     ['different rendering', `printf '\\n---\\nkind: Secret\\nmetadata: {name: extra}\\n' >> "$WORK/preview.yaml"`, 'helm_forward "$DIGEST"'],
     ['different live image', 'LIVE_IMAGE=other', 'helm_forward "$DIGEST"'],
     ['too little approved time left', `date() { if [[ "$*" == +%s ]]; then command date -d '+10 minutes' +%s; else command date "$@"; fi; }`, 'helm_forward "$DIGEST"'],
@@ -675,6 +717,8 @@ describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
     ['different enrollment identity', 'LIVE_UID=foreign', 'helm_forward "$DIGEST"'],
     ['an inconsistent stored pin bundle', 'EXTRA_PIN=foreign', 'helm_forward "$DIGEST"'],
     ['baseline changes during preview', `eval "$(declare -f preview | { read -r name; printf 'actual_preview ()\\n'; command cat; })"; preview() { actual_preview && echo new > "$WORK/pin"; }`, 'helm_forward "$DIGEST"'],
+    ['new Helm revision during preview', `eval "$(declare -f preview | { read -r name; printf 'actual_preview ()\\n'; command cat; })"
+      preview() { actual_preview && jq --argjson rev "$((REV+1))" '. + [(.[0] | .revision = $rev)]' "$WORK/history" > "$WORK/edited" && mv "$WORK/edited" "$WORK/history"; REVISION6=manifest-before.yaml; }`, 'helm_forward "$DIGEST"'],
     ['non-live old leaf', `openssl() { if [[ "$*" == *'old.crt'*'-checkend'* ]]; then return 1; fi; command openssl "$@"; }`, 'helm_forward "$DIGEST"'],
     ['plan drift', 'helm_forward "$DIGEST"; LIVE_OPERATOR=another', 'repin_forward "$DIGEST"'],
     ['closed window after publisher wait', `helm_forward "$DIGEST"; drain() { date() { if [[ "$*" == +%s ]]; then command date -d '+20 minutes' +%s; else command date "$@"; fi; }; }`, 'repin_forward "$DIGEST"'],
@@ -707,12 +751,95 @@ describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
       stderr: expect.stringContaining('manual recovery procedure') })
   })
 
+  it.each([
+    ['a failed return drain', 'drain() { return 1; }'],
+    ['mount drift after return drain', 'drain() { echo "$NEW_SECRET" > "$WORK/mounted"; }'],
+    ['pin drift after return drain', 'drain() { echo foreign > "$WORK/pin"; }'],
+  ])('blocks the reverse repin on %s', (_, setup) => {
+    const result = outbound(`put_forward
+      ${setup}
+      if go_back "$DIGEST"; then exit 9; fi`)
+    expect(result).toMatchObject({ status: 0, log: ['upgrade', 'repin forward', 'rollback'] })
+  })
+
+  it.each([['old', 'forward'], ['new', 'forward'], ['old', 'rollback']])('rechecks the %s leaf after planning a %s write', (leaf, direction) => {
+    const result = outbound(`${direction === 'forward' ? 'approve; helm_forward "$DIGEST"' : 'put_forward'}
+      eval "$(declare -f row | { read -r name; printf 'actual_row ()\\n'; command cat; })"
+      row() { if [[ "$1" == repin-plan ]]; then touch "$WORK/after-plan"; fi; actual_row "$@"; }
+      openssl() { if [[ -e "$WORK/after-plan" && "$*" == *'${leaf}.crt'*'-checkend'* ]]; then return 1; fi; command openssl "$@"; }
+      if ${direction === 'forward' ? 'repin_forward' : 'go_back'} "$DIGEST"; then exit 9; fi
+      test -e "$WORK/after-plan"`)
+    expect(result).toMatchObject({ status: 0, pin: direction === 'forward' ? 'old' : 'new',
+      log: direction === 'forward' ? ['upgrade'] : ['upgrade', 'repin forward', 'rollback'] })
+  })
+
+  it('rechecks the old leaf immediately before writing a Helm rollback', () => {
+    const result = outbound(`put_forward
+      eval "$(declare -f active_pods | { read -r name; printf 'actual_pods ()\\n'; command cat; })"
+      active_pods() { touch "$WORK/after-snapshot"; actual_pods; }
+      openssl() { if [[ -e "$WORK/after-snapshot" && "$*" == *'old.crt'*'-checkend'* ]]; then return 1; fi; command openssl "$@"; }
+      if go_back "$DIGEST"; then exit 9; fi
+      test -e "$WORK/after-snapshot"`)
+    expect(result).toMatchObject({ status: 0, pin: 'new', log: ['upgrade', 'repin forward'] })
+  })
+
+  it('does not overwrite an existing approval', () => {
+    const result = outbound(`approve
+      if approve_manifest "$(date -u -d '-2 minutes' +%FT%TZ)" "$(date -u -d '+1 hour' +%FT%TZ)"; then exit 9; fi
+      test "$(digest_file "$WORK/approval.json")" = "$DIGEST"`)
+    expect(result).toMatchObject({ status: 0, log: [''] })
+  })
+
+  it.each([0, 2])('accepts no confirmed outcome when %i rows changed', changed => {
+    const result = outbound(`approve
+      helm_forward "$DIGEST"
+      if RESULT_CHANGED=${changed} repin_forward "$DIGEST"; then exit 9; fi
+      test ! -e "$WORK/forward-outcome.json"`)
+    expect(result).toMatchObject({ status: 0, outcome: '' })
+  })
+
   it('accepts no confirmed outcome on a foreign returned ID', () => {
     const result = outbound(`approve
       helm_forward "$DIGEST"
       if RESULT_ID=foreign repin_forward "$DIGEST"; then exit 9; fi
       test ! -e "$WORK/forward-outcome.json"`)
     expect(result).toMatchObject({ status: 0, pin: 'new', outcome: '' })
+  })
+
+  it.each([
+    ['Helm is failed, even with the old mount', 'approve; FAIL_ROLLOUT=failed helm_forward "$DIGEST" || :; echo "$OLD_SECRET" > "$WORK/mounted"'],
+    ['Helm is baseline but the mount is wrong', 'echo other > "$WORK/mounted"'],
+  ])('cannot prove a return while %s', (_, setup) => {
+    const result = outbound(`${setup}
+      printf '%s' '{"observedAt":"2027-01-01T00:00:00Z"}' > "$WORK/back-outcome.json"
+      newer
+      OBS_WAIT_SECONDS=0 wait_observation back`)
+    expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining('return to baseline') })
+  })
+
+  it('takes a new observation baseline on a repeated return with no confirmed write', () => {
+    const result = outbound(`approve
+      helm_forward "$DIGEST"
+      go_back "$DIGEST"
+      newer
+      echo other > "$WORK/mounted"
+      go_back "$DIGEST"
+      jq -e '.attribution == "unknown" and .observedAt == "2027-01-01T00:00:00.123457+00:00"' "$WORK/back-outcome.json"
+      if OBS_WAIT_SECONDS=0 wait_observation back; then exit 9; fi
+      printf '%s\\n' '2027-01-01T00:00:00.123458+00:00' > "$WORK/observed"
+      OBS_WAIT_SECONDS=0 wait_observation back`)
+    expect(result).toMatchObject({ status: 0, log: ['upgrade', 'rollback', 'rollback'],
+      stderr: expect.stringContaining('Timed out waiting') })
+  })
+
+  it('preserves a confirmed reverse outcome when repeated return is a no-op', () => {
+    const result = outbound(`put_forward
+      go_back "$DIGEST"
+      cp "$WORK/back-outcome.json" "$WORK/confirmed.json"
+      newer
+      go_back "$DIGEST"
+      cmp "$WORK/back-outcome.json" "$WORK/confirmed.json"`)
+    expect(result).toMatchObject({ status: 0, log: ['upgrade', 'repin forward', 'rollback', 'repin rollback'] })
   })
 
   it('rejects an operator-supplied observation baseline', () => {

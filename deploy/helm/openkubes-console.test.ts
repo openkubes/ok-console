@@ -4,10 +4,13 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { X509Certificate } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
+import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { checkInternalTls, expectedNames } from '../../bff/internalTls.mjs'
+
+afterEach(() => setImmediate())
 
 const chart = fileURLToPath(new URL('./openkubes-console', import.meta.url))
 const okdev = fileURLToPath(new URL('../../scripts/dev/okdev.sh', import.meta.url))

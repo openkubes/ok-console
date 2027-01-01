@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,10 +12,10 @@ vi.setConfig({ testTimeout: 20_000 })
 
 const tool = process.env.OK170_GATE_TOOL ?? fileURLToPath(new URL('./ok170-gates.mjs', import.meta.url))
 const dirs: string[] = []
-afterEach(async () => {
+afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
   // Let Vitest publish progress between synchronous CLI subprocess cases.
-  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  return setImmediate()
 })
 const copy = <T,>(x: T): T => structuredClone(x)
 const selector = ['f:spec', 'f:selector']

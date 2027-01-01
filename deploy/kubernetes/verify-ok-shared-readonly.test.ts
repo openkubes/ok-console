@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -17,7 +18,10 @@ const newImage = `ghcr.io/openkubes/ok-console@sha256:${'2'.repeat(64)}`
 const child = `sha256:${'3'.repeat(64)}`
 const imagePath = '/spec/template/spec/containers/0/image'
 const dirs: string[] = []
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  return setImmediate()
+})
 
 type Reply = { stdout?: string; stderr?: string; status?: number }
 const json = (x: unknown): Reply => ({ stdout: JSON.stringify(x) })

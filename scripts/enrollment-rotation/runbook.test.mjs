@@ -608,6 +608,7 @@ describe('Outbound Producer rotation runbook', { timeout: 25_000 }, () => {
     ['return marker with the old pin', 'approve; helm_forward "$DIGEST"; touch "$WORK/back-started"', 'go_back DIGEST'],
     ['baseline after a return', 'put_forward; go_back "$DIGEST"', 'wait_observation back'],
     ['baseline without a return marker after rollback', 'put_forward; go_back "$DIGEST"; rm "$WORK/back-started"', 'go_back DIGEST'],
+    ['newer baseline without an approval or return marker', 'put_forward; go_back "$DIGEST"; rm "$WORK/back-started" "$WORK/approval.json"', 'prepare again with a new WORK'],
     ['baseline Helm but another Secret', 'approve; echo other > "$WORK/mounted"', 'go_back DIGEST'],
     ['failed rollback', 'put_forward; FAIL_ROLLBACK=failed go_back "$DIGEST" || :', 'go_back DIGEST'],
     ['pending upgrade', 'approve; FAIL_ROLLOUT=pending helm_forward "$DIGEST" || :', 'go_back DIGEST'],

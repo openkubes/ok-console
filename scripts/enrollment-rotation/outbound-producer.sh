@@ -263,6 +263,7 @@ status_facts() {
     case "$H/$S/$P" in
       baseline/old/old)
         if [[ -e "$WORK/back-started" ]]; then next='wait_observation back'
+        elif [[ "$H_REV" != "$REV" && "$window" == unrecorded ]]; then next='prepare again with a new WORK'
         elif [[ "$H_REV" != "$REV" ]]; then next='go_back DIGEST'
         elif [[ ! -s "$WORK/new-secret-uid" ]]; then next=stage_leaf
         elif [[ "$window" == unrecorded ]]; then next='approve_manifest WINDOW_START WINDOW_CLOSE'
@@ -274,7 +275,7 @@ status_facts() {
     esac
   fi
   case "$next" in
-    stage_leaf|approve_manifest*|helm_forward*|repin_forward*|go_back*)
+    stage_leaf|approve_manifest*|helm_forward*|repin_forward*|go_back*|prepare\ again*)
       leaf_live "$WORK/old.crt" || next='manual recovery (see runbook; old leaf is not live)' ;;
   esac
   printf 'H=%s (%s) S=%s P=%s window=%s\n' "$H" "$H_STATUS" "$S" "$P" "$window"

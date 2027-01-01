@@ -1,6 +1,6 @@
 # Rotate an active Outbound Producer client certificate
 
-Rotate one enrollment at a time. The row tool changes only `server_certificate` and `peer_fingerprint`. The intent,
+Rotate clusters one at a time, never in parallel. The row tool changes only `server_certificate` and `peer_fingerprint`. The intent,
 cluster UID, route, activation time, Native Access bindings, Producer chart and image stay in place. The receiver
 accepts one pin at a time and the Producer loads its leaf at startup; publications pause between switches.
 
@@ -12,8 +12,9 @@ access independent of the Console. If observation misses the **120-second** dead
 ## Setup and approval
 
 Use the reviewed checkout with `pnpm install --frozen-lockfile`, **Bash 5.1+**, GNU coreutils, `flock`, jq 1.6+,
-OpenSSL, kubectl, Helm 3.17+ in the 3.x series, Node 22.10+ and PostgreSQL 16. Use Bash, not POSIX `sh`: the
-helper uses Bash arrays for arguments and a named file descriptor whose lock is inherited by its children. Hold **exclusive ownership** of the release,
+OpenSSL, kubectl, Helm 3.17+ in the 3.x series, Node 22.10+, `psql` and PostgreSQL 16. The helper passes the
+Secret, including its private key, through Bash here-strings. Older Bash versions may write here-strings to a
+temporary file even for short inputs. Hold **exclusive ownership** of the release,
 Secrets and enrollment throughout forward and recovery work. No other process may mutate them during the rotation.
 The local WORK lock is not a distributed lock. Keep the old Secret. The old leaf must have at least ten minutes
 remaining at preparation; it must be live for all changes. There is no forward-only mode in this helper.
@@ -117,7 +118,8 @@ value copied from the ticket, not recomputed as an authorization.
 | baseline | old | old | Staged, manifest not generated | `approve_manifest "$WINDOW_START" "$WINDOW_CLOSE"` |
 | baseline | old | old | Window hasn't started | `rotation_status` at window start |
 | baseline | old | old | Original Helm revision, forward authorized, enough time left | `helm_forward "$DIGEST"` |
-| baseline | old | old | Latest revision is newer than the original, return marker absent | `go_back "$DIGEST"` |
+| baseline | old | old | Latest revision is newer than the original, return marker absent, no approval manifest | Prepare again with a new WORK |
+| baseline | old | old | Latest revision is newer than the original, return marker absent, approval manifest present | `go_back "$DIGEST"` |
 | baseline | old | old | Window closed or too short, no return started | `go_back "$DIGEST"` |
 | ours, deployed | new | old | Window open, no return started | `repin_forward "$DIGEST"` |
 | ours, deployed | new | new | No return started, even if the window closed | `wait_observation forward` |
@@ -137,9 +139,29 @@ attempt after a return needs a new WORK, leaf and approval.
 
 ### If a database writer does not end
 
+Read just the runtime user and database name using the Console settings from the resume block. The decoded URL
+is passed on stdin, and its password is neither printed nor passed in an argument:
+
+```bash
+set +x
+DB_LOGIN=$(kc -n "$CONSOLE_NS" get secret "$DB_SECRET" -o 'jsonpath={.data.url}' | base64 -d |
+  node --input-type=module -e '
+    import { readFileSync } from "node:fs"
+    try {
+      const url = new URL(readFileSync(0, "utf8").trim())
+      if (!["postgres:", "postgresql:"].includes(url.protocol)) throw Error()
+      const user = decodeURIComponent(url.username), db = decodeURIComponent(url.pathname.slice(1))
+      if (!user || !db || /[\r\n\0]/.test(user + db)) throw Error()
+      process.stdout.write(JSON.stringify({ user, db }))
+    } catch { console.error("The Console database Secret has no usable url."); process.exitCode = 1 }
+  ')
+RUNTIME_DB_USER=$(jq -er '.user' <<< "$DB_LOGIN")
+RUNTIME_DB_NAME=$(jq -er '.db' <<< "$DB_LOGIN")
+```
+
 Connect with `psql -h 127.0.0.1 -p "$PGPORT" -U "$RUNTIME_DB_USER" -d "$RUNTIME_DB_NAME" -W` through the same
-forward, using the runtime login from the database Secret. Enter the password at the prompt; do not put it in a
-command or ticket. List only that login's own non-idle enrollment tool sessions:
+forward. Enter the password at the prompt; do not put it in a command or ticket. List only that login's own
+non-idle enrollment tool sessions:
 
 ```sql
 SELECT pid, backend_start::text AS backend_start, state, xact_start, wait_event_type, wait_event

@@ -29,7 +29,7 @@ sum() { for f in "$@"; do [ -e "$f" ] && shasum -a 256 "$f"; done 2>/dev/null | 
 STALE_AUTH=$(printf 'ok296-stale:rejected-token' | base64)
 
 { echo "os: $OS $(uname -m)"; echo "helm: $("$REAL_HELM" version --short)"; echo "platform default helper: docker-credential-$PLATFORM_HELPER"
-  echo "pass on PATH: $(command -v pass || echo none)"; echo "fixed sha256: $(sum "$FIXED")"; echo "baseline sha256: $(sum "$BASELINE")"; } | tee "$EVIDENCE/environment.txt"
+  echo "pass (binary) on PATH: $(type -P pass || echo none)"; echo "fixed sha256: $(sum "$FIXED")"; echo "baseline sha256: $(sum "$BASELINE")"; } | tee "$EVIDENCE/environment.txt"
 
 # make_env DIR: stubs (docker kind kubectl), the helm wrapper and a fake credential helper that hands out a rejected
 # ghcr.io login and logs each call.
@@ -80,7 +80,7 @@ scenario() {
     files=("$h/.docker/config.json" "$h/helm-config/registry/config.json" "$h/custom-docker/config.json")
     before=$(sum "${files[@]}")
     out=$(env -i HOME="$h" TMPDIR="$h/tmp" PATH="$h/stub:${helperpath:+$helperpath:}/usr/bin:/bin" \
-      HELM_CONFIG_HOME="$h/helm-config" HELM_CACHE_HOME="$h/helm-cache" HELM_DATA_HOME="$h/helm-data" "${extra[@]}" \
+      HELM_CONFIG_HOME="$h/helm-config" HELM_CACHE_HOME="$h/helm-cache" HELM_DATA_HOME="$h/helm-data" ${extra[@]+"${extra[@]}"} \
       perl -e 'alarm 180; exec @ARGV' sh "$script" --cluster ok296 2>&1); rc=$?
     after=$(sum "${files[@]}")
     printf '%s\n' "$out" > "$EVIDENCE/$name-$label.log"; cat "$h/helm-env" "$h/helper-calls" 2>/dev/null >> "$EVIDENCE/$name-$label.log"
@@ -93,7 +93,9 @@ scenario() {
       [ "$before" = "$after" ] && pass "$name: user registry files unchanged" || fail "$name: user registry files changed"
       [ -z "$(ls -A "$h/tmp")" ] && pass "$name: temporary config removed" || fail "$name: temporary files left in TMPDIR"
     else
-      if [ "$rc" -eq 0 ]; then note "$name: baseline installer succeeds (helper calls: $calls)"; else note "$name: baseline installer REPRODUCES the defect: rc=$rc, registry refusal in output: $denied, helper calls: $calls"; fi
+      if [ "$rc" -eq 0 ]; then note "$name: baseline installer succeeds (helper calls: $calls)"
+      elif [ "$denied" -gt 0 ]; then note "$name: baseline installer REPRODUCES the defect: rc=$rc, registry refusal in output: $denied, helper calls: $calls"
+      else fail "$name: baseline installer failed without a registry refusal (harness problem, see $name-baseline.log)"; fi
     fi
     rm -rf "$h"
   done

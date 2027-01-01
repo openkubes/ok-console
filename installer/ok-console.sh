@@ -2,7 +2,7 @@
 # OpenKubes Console on a local kind cluster, installed with the official Helm chart.
 #
 #   curl -fsSL https://get.openkubes.ai/ok-console | sh
-#   curl -fsSL https://get.openkubes.ai/ok-console | sh -s -- --version 1.4.1
+#   curl -fsSL https://get.openkubes.ai/ok-console | sh -s -- --version 1.5.0
 #
 # Inspect first, then run:
 #   curl -fsSLo ok-console.sh https://get.openkubes.ai/ok-console && less ok-console.sh && sh ok-console.sh
@@ -13,12 +13,12 @@
 # README:
 #   helm install ok-console oci://ghcr.io/openkubes/charts/ok-console ...
 # For an existing cluster, use that Helm command directly. It never upgrades an
-# existing installation: an upgrade needs the steps in the release notes
-# ("Before you upgrade"). Errors end this script only, never the calling shell.
+# existing installation: an upgrade needs the upgrade instructions in the
+# release notes. Errors end this script only, never the calling shell.
 
 set -u
 
-DEFAULT_VERSION=1.4.1
+DEFAULT_VERSION=1.5.0
 CHART=oci://ghcr.io/openkubes/charts/ok-console
 RELEASE=ok-console
 NAMESPACE=openkubes
@@ -41,7 +41,7 @@ main() {
   version="" cluster=ok-console
   while [ $# -gt 0 ]; do
     case "$1" in
-      --version) [ $# -ge 2 ] || stop "--version needs a value such as 1.4.1"; version=$2; shift 2 ;;
+      --version) [ $# -ge 2 ] || stop "--version needs a value such as 1.5.0"; version=$2; shift 2 ;;
       --version=*) version=${1#*=}; shift ;;
       --cluster) [ $# -ge 2 ] || stop "--cluster needs a name"; cluster=$2; shift 2 ;;
       --cluster=*) cluster=${1#*=}; shift ;;
@@ -50,7 +50,7 @@ main() {
     esac
   done
   version=${version:-${OK_CONSOLE_VERSION:-$DEFAULT_VERSION}}
-  case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) stop "version must look like 1.4.1, not '$version'" ;; esac
+  case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) stop "version must look like 1.5.0, not '$version'" ;; esac
   case "$version" in *[!0-9A-Za-z.-]*) stop "unsupported characters in version '$version'" ;; esac
   [ "$version" != 1.4.0 ] || stop "Console 1.4.0 was not a completed release (unsigned image, no chart). Use 1.4.1 or later."
   case "$cluster" in [a-z]*) ;; *) stop "cluster name must start with a lowercase letter" ;; esac
@@ -92,7 +92,7 @@ main() {
       stop "the Helm release $RELEASE (Console $installed) is '$status', not deployed. This installer does not repair it. Check: helm --kubeconfig $config -n $NAMESPACE status $RELEASE. To start over (deletes the Console data): kind delete cluster --name $cluster"
     [ "$installed" = "$version" ] ||
       stop "OpenKubes Console $installed is already installed in the kind cluster $cluster. This installer never upgrades an existing installation, so nothing was changed.
-  To upgrade to $version, follow \"Before you upgrade\" in the release notes (https://github.com/openkubes/ok-console/releases/tag/console-v$version), then run helm upgrade yourself.
+  To upgrade to $version, follow the upgrade instructions in the release notes (https://github.com/openkubes/ok-console/releases/tag/console-v$version), then run helm upgrade yourself.
   To keep using Console $installed: curl -fsSL https://get.openkubes.ai/ok-console | sh -s -- --version $installed
   To start over with $version instead (deletes the Console data): kind delete cluster --name $cluster, then run this again."
     say "OpenKubes Console $installed is already installed; nothing changed"
